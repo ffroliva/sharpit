@@ -1,19 +1,17 @@
 """A pytest node id is test-author text: a parametrize value in it is masked in the report and the baseline.
 
-A baseline written with masked node ids still matches the same tests on the next run, and a baseline written before
-node ids were masked (owner digest of the clear node id, clear target) keeps matching and proving fixes.
+A baseline written with masked node ids still matches the same tests on the next run, and a released baseline that
+stores the clear node id as a target keeps matching: entries match by fingerprint, which masking does not change.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 from typing import Any
 
 import pytest
 from tests.pytest_plugin.inprocess import without_driver_modules
 
-from sharpit.engine.testsession.baseline import owner_of
 from sharpit.engine.testsession.gates import MAX_QUERIES
 from sharpit.engine.testsession.sink import report_masker
 from test_masking_corpus import AWS_KEY
@@ -22,7 +20,6 @@ PASSWORD = "hunter2secret"
 SECRETS = [f"password={PASSWORD}", AWS_KEY]
 NODE_IDS = [f"test_a.py::test_q[{secret}]" for secret in SECRETS]
 _RUN = ["--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-max-queries=2", "-q"]
-DID_NOT_RUN = "its test did not run"
 
 
 @pytest.fixture(autouse=True)
@@ -52,20 +49,17 @@ def _rerun(pytester: pytest.Pytester, source: str) -> dict[str, Any]:
     return json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))["baseline"]
 
 
-def _as_legacy(pytester: pytest.Pytester, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Rewrite the baseline as a version that stored clear targets and the owner digest of the clear node id."""
+def _as_released(pytester: pytest.Pytester, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rewrite the baseline as a released version wrote it: clear node ids as targets, no ``owner``."""
     masker = report_masker()
-    clear = {owner_of(masker.mask_text(node)): node for node in NODE_IDS}
+    clear = {masker.mask_text(node): node for node in NODE_IDS}
     for row in rows:
-        node = clear.get(row["owner"])
-        if node is None:
-            continue
-        row["owner"] = hashlib.sha256(node.encode("utf-8")).hexdigest()[:16]
+        row.pop("owner", None)
         if row["ruleId"] == MAX_QUERIES:
-            row["target"] = node
+            row["target"] = clear.get(row["target"], row["target"])
     payload = {"schema": "sharpit-baseline/1", "findings": rows}
     (pytester.path / "baseline.json").write_text(json.dumps(payload), encoding="utf-8")
-    assert any(row["target"] in NODE_IDS for row in rows), "the legacy baseline must hold a clear node id"
+    assert any(row["target"] in NODE_IDS for row in rows), "the released baseline must hold a clear node id"
     return rows
 
 
@@ -99,23 +93,8 @@ def test_masked_baseline_proves_a_real_fix(pytester: pytest.Pytester) -> None:
     assert result["fixed"] == len(rows)
 
 
-def test_legacy_unmasked_baseline_keeps_matching(pytester: pytest.Pytester) -> None:
-    rows = _as_legacy(pytester, _write_baseline(pytester))
+def test_released_unmasked_baseline_keeps_matching(pytester: pytest.Pytester) -> None:
+    rows = _as_released(pytester, _write_baseline(pytester))
     result = _rerun(pytester, _source(3))
     assert result["existing"] == len(rows)
     assert result["new"] == 0
-
-
-def test_legacy_unmasked_baseline_proves_a_real_fix(pytester: pytest.Pytester) -> None:
-    rows = _as_legacy(pytester, _write_baseline(pytester))
-    result = _rerun(pytester, _source(1))
-    assert result["inconclusive"] == 0
-    assert result["fixed"] == len(rows)
-
-
-def test_legacy_unmasked_baseline_entry_of_a_deleted_test_is_not_fixed(pytester: pytest.Pytester) -> None:
-    rows = _as_legacy(pytester, _write_baseline(pytester))
-    result = _rerun(pytester, "def test_other(): pass\n")
-    assert result["fixed"] == 0
-    assert {item["reason"] for item in result["inconclusiveFindings"]} == {DID_NOT_RUN}
-    assert len(result["inconclusiveFindings"]) == len(rows)

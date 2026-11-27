@@ -9,8 +9,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 - The pytest plugin masks node ids, and the gate finding targets that contain them, in the JSON report, the JUnit
   report, the terminal summary and the written baseline, as the SARIF report already did: a secret-shaped parametrize
-  value is no longer stored in clear. Baseline `owner` digests are taken over the masked node id; an entry written with
-  the digest of the unmasked node id still matches its test.
+  value is no longer stored in clear. Baseline `owner` digests are taken over the masked node id; baseline entries
+  still match by fingerprint, so an existing baseline keeps matching.
 
 ### Added
 

@@ -199,14 +199,8 @@ def compare(
         return Comparison(tuple(compared), None, "partial run", carried)
     masker = report_masker()  # findings carry the masked node id, so the owner is the digest of the masked id
     by_owner: dict[str | None, list[TestFacts]] = {}
-    legacy: dict[str | None, str | None] = {}
     for test in tests:  # digest each node once: per entry it was quadratic on a large suite
-        masked = masker.mask_text(test.key.node_id)
-        owner = owner_of(masked)
-        by_owner.setdefault(owner, []).append(test)
-        if masked != test.key.node_id:  # an entry written before node ids were masked holds the clear id's digest
-            legacy[owner_of(test.key.node_id)] = owner
-    unseen = [replace(e, owner=legacy.get(e.owner, e.owner)) for e in unseen]
+        by_owner.setdefault(owner_of(masker.mask_text(test.key.node_id)), []).append(test)
     new_of_rule = {(owner_of(f.test_node_id), f.rule_id) for f in compared if f.baseline_state == "new"}
     reasons = {e.fingerprint: reason for e in unseen if (reason := unproved(e, by_owner, incomplete, new_of_rule))}
     inconclusive = tuple(
