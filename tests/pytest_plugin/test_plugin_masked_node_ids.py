@@ -51,13 +51,14 @@ def _rerun(pytester: pytest.Pytester, source: str) -> dict[str, Any]:
 
 
 def _as_released(pytester: pytest.Pytester, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Rewrite the baseline as a released version wrote it: clear node ids as targets, no ``owner``."""
+    """Rewrite the baseline as a released version wrote it: clear node ids in targets and messages, no ``owner``."""
     masker = report_masker()
     clear = {masker.mask_text(node): node for node in NODE_IDS}
     for row in rows:
         row.pop("owner", None)
         if row["ruleId"] == MAX_QUERIES:
             row["target"] = clear.get(row["target"], row["target"])
+            row["message"] = f"{row['target']}: {row['message']}"
     payload = {"schema": "sharpit-baseline/1", "findings": rows}
     (pytester.path / "baseline.json").write_text(json.dumps(payload), encoding="utf-8")
     assert any(row["target"] in NODE_IDS for row in rows), "the released baseline must hold a clear node id"
@@ -139,3 +140,14 @@ def test_report_only_counts_each_test_whose_masked_id_is_the_same(pytester: pyte
     pytester.makepyfile(test_a=_source(3, [AWS_KEY, AWS_KEY[:-1] + "Q"]))
     output = pytester.runpytest_inprocess(*_RUN, "--sharpit-report-only").stdout.str()
     assert "sharpit report-only: 2 tests would fail" in output
+
+
+def test_rewriting_a_released_baseline_of_deleted_tests_keeps_its_rows_masked(pytester: pytest.Pytester) -> None:
+    rows = _as_released(pytester, _write_baseline(pytester))
+    pytester.makepyfile(test_a="def test_other(): pass\n")
+    pytester.runpytest_inprocess(*_RUN, "--sharpit-baseline=baseline.json", "--sharpit-write-baseline=baseline.json")
+    text = (pytester.path / "baseline.json").read_text(encoding="utf-8")
+    kept = json.loads(text)["findings"]
+    assert [row["fingerprint"] for row in kept] == sorted(row["fingerprint"] for row in rows)
+    assert PASSWORD not in text
+    assert AWS_KEY not in text
