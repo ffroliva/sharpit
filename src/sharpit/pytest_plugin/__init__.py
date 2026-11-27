@@ -29,9 +29,8 @@ from sharpit.engine.collectors.restapi.service import assess as assess  # compat
 from sharpit.engine.sources import dispatch, sqlite
 from sharpit.engine.sqltext import load_key
 from sharpit.engine.testsession import gates as gates
-from sharpit.engine.testsession import outcome, report
+from sharpit.engine.testsession import outcome
 from sharpit.engine.testsession.facts import SessionFacts
-from sharpit.engine.testsession.finish import masked_report
 from sharpit.engine.testsession.sink import TestSessionSink, report_masker_warnings
 from sharpit.pytest_plugin.apps import (
     load_app as _load_app,
@@ -48,6 +47,7 @@ from sharpit.pytest_plugin.options import PluginOptions
 from sharpit.pytest_plugin.options import pytest_addoption as pytest_addoption
 from sharpit.pytest_plugin.options import resolve as resolve
 from sharpit.pytest_plugin.report_io import write_report as _write_report  # noqa: F401 - compatibility re-export
+from sharpit.pytest_plugin.report_io import write_report_files
 from sharpit.pytest_plugin.session import MARKER_USAGE_ERROR
 from sharpit.pytest_plugin.session import pytest_collection_finish as pytest_collection_finish
 from sharpit.pytest_plugin.session import pytest_deselected as pytest_deselected
@@ -586,10 +586,7 @@ def _refresh_report_after_hook_failure(state: _State, config: Any, warning: str)
     if warning not in data["warnings"]:
         data["warnings"].append(warning)
     try:
-        written = masked_report(data)
-        report.write_json(state.options.report, written)
-        if state.options.junit:
-            report.write_junit(state.options.junit, written, allow_unknown=state.options.allow_unknown)
+        write_report_files(state, data)
     except Exception as write_exc:  # noqa: BLE001
         _record_hook_failure(state.sink, write_exc)
 

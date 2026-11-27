@@ -121,6 +121,7 @@ def finish(
     return data, status, reasons
 
 
+# `reason` is masked in memory in finish on purpose; node text is masked only at write time, so counts see clear ids
 _NODE_TEXT = ("target", "message", "testNodeId")  # a gate finding's target and message can hold its node id
 
 
