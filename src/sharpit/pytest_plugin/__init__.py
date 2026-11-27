@@ -31,6 +31,7 @@ from sharpit.engine.sqltext import load_key
 from sharpit.engine.testsession import gates as gates
 from sharpit.engine.testsession import outcome, report
 from sharpit.engine.testsession.facts import SessionFacts
+from sharpit.engine.testsession.finish import masked_report
 from sharpit.engine.testsession.sink import TestSessionSink, report_masker_warnings
 from sharpit.pytest_plugin.apps import (
     load_app as _load_app,
@@ -585,9 +586,10 @@ def _refresh_report_after_hook_failure(state: _State, config: Any, warning: str)
     if warning not in data["warnings"]:
         data["warnings"].append(warning)
     try:
-        report.write_json(state.options.report, data)
+        written = masked_report(data)
+        report.write_json(state.options.report, written)
         if state.options.junit:
-            report.write_junit(state.options.junit, data, allow_unknown=state.options.allow_unknown)
+            report.write_junit(state.options.junit, written, allow_unknown=state.options.allow_unknown)
     except Exception as write_exc:  # noqa: BLE001
         _record_hook_failure(state.sink, write_exc)
 
