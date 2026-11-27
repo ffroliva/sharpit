@@ -15,13 +15,14 @@ from sharpit.engine.testsession import gates
 from sharpit.engine.testsession.facts import PhaseFacts, TestFacts
 from sharpit.engine.testsession.outcome import deciding
 from sharpit.engine.testsession.report import clean_text
+from sharpit.engine.testsession.sink import report_masker
 
 SCHEMA = "sharpit-baseline/1"
 TEST_RUNTIME_PREFIX = "test-runtime:"
 
 
 def owner_of(node_id: str | None) -> str | None:
-    """A 16-hex digest of the owning test's node id; the baseline never stores the id itself."""
+    """A 16-hex digest of the owning test's masked node id; the baseline never stores the id itself."""
     if node_id is None:
         return None
     return hashlib.sha256(node_id.encode("utf-8", "surrogatepass")).hexdigest()[:16]
@@ -196,9 +197,16 @@ def compare(
     carried = tuple(e for e in unseen if ran is not None and e.fingerprint.split(":", 1)[0] not in ran)
     if partial:
         return Comparison(tuple(compared), None, "partial run", carried)
+    masker = report_masker()  # findings carry the masked node id, so the owner is the digest of the masked id
     by_owner: dict[str | None, list[TestFacts]] = {}
+    legacy: dict[str | None, str | None] = {}
     for test in tests:  # digest each node once: per entry it was quadratic on a large suite
-        by_owner.setdefault(owner_of(test.key.node_id), []).append(test)
+        masked = masker.mask_text(test.key.node_id)
+        owner = owner_of(masked)
+        by_owner.setdefault(owner, []).append(test)
+        if masked != test.key.node_id:  # an entry written before node ids were masked holds the clear id's digest
+            legacy[owner_of(test.key.node_id)] = owner
+    unseen = [replace(e, owner=legacy.get(e.owner, e.owner)) for e in unseen]
     new_of_rule = {(owner_of(f.test_node_id), f.rule_id) for f in compared if f.baseline_state == "new"}
     reasons = {e.fingerprint: reason for e in unseen if (reason := unproved(e, by_owner, incomplete, new_of_rule))}
     inconclusive = tuple(
@@ -221,7 +229,7 @@ def compare(
 
 
 def write(path: Path, findings: Sequence[Finding], keep: Sequence[Entry] = ()) -> None:
-    """Write stable, sorted baseline bytes. Findings arrive masked from the capture sink."""
+    """Write stable, sorted baseline bytes. Findings arrive masked, node ids included."""
     rows: dict[str, dict[str, Any]] = {
         e.fingerprint: {
             "fingerprint": e.fingerprint,

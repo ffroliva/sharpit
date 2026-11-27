@@ -5,6 +5,13 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- The pytest plugin masks node ids, and the gate finding targets that contain them, in the JSON report, the JUnit
+  report, the terminal summary and the written baseline, as the SARIF report already did: a secret-shaped parametrize
+  value is no longer stored in clear. Baseline `owner` digests are taken over the masked node id; an entry written with
+  the digest of the unmasked node id still matches its test.
+
 ### Added
 
 - Baseline entries record a digest of their test (`owner`); reports list `inconclusive` and `inconclusiveFindings`. Inconclusive entries are listed and kept on rewrite also while an advisor entry is carried. A max-queries entry is checked against the queries of all phases of its test summed, so queries moved into or split across fixtures are inconclusive, not fixed; a fixture that seeds rows keeps a fixed max-queries entry inconclusive until it is cleared. Max-queries, N+1 and unbounded-read entries are inconclusive when the run used a sqlite3 connection factory or cursor class that sharpit does not trace. Known limits: SQL sent through a raw driver cursor beside SQLAlchemy is not traced, and unbounded reads are recorded only in the call phase, so such a change can read fixed.

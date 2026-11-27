@@ -84,10 +84,6 @@ def finish(
     """Merge run facts and render the report without depending on pytest or adapter state."""
     merged = outcome.merge(parts, missing, fail_on=options.fail_on)
     _add_http_security(merged, parts, missing, options)
-    masker = report_masker()  # an accepted finding's reason is text the test author wrote, masked like target/message
-    for finding in merged.findings:
-        if finding.get("reason"):
-            finding["reason"] = masker.mask_text(finding["reason"]) or ""
     for warning in warnings:
         if warning not in merged.warnings:
             merged.warnings.append(warning)
@@ -118,4 +114,20 @@ def finish(
         mode="report-only" if options.report_only else "gate",
         unknown_reasons=session.unknown_reasons,
     )
+    _mask_test_author_text(data)
     return data, status, reasons
+
+
+_TEST_AUTHOR_TEXT = ("target", "message", "testNodeId", "reason")
+
+
+def _mask_test_author_text(data: dict[str, Any]) -> None:
+    """A node id carries parametrize values, a reason is what the test author wrote, and a gate finding's target holds
+    its node id: each is masked as the SARIF writer masks it, before any report, baseline or terminal reads it."""
+    masker = report_masker()
+    for test in data["tests"]:
+        test["nodeId"] = masker.mask_text(test["nodeId"]) or ""
+    for finding in [*data["findings"], *(f for advisor in data["advisors"] for f in advisor["findings"])]:
+        for key in _TEST_AUTHOR_TEXT:
+            if finding.get(key):
+                finding[key] = masker.mask_text(finding[key]) or ""
