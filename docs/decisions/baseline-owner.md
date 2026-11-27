@@ -12,7 +12,8 @@ unseen test-runtime entry is `inconclusive`, with a reason, and a rewrite with `
 assessed the whole app.
 
 Each test-runtime entry records `owner`, the first 16 hexadecimal characters of the SHA-256 digest of its test's pytest
-node id. An advisor entry is written with `owner: null`, and an `owner` read for it is ignored. An `owner` that is
+node id, masked as the report masks it. An entry whose `owner` is the digest of the unmasked node id, as earlier builds
+wrote it, is matched to the same test. An advisor entry is written with `owner: null`, and an `owner` read for it is ignored. An `owner` that is
 neither a string nor null makes the baseline malformed. The baseline schema stays `sharpit-baseline/1`.
 
 The reasons are checked in this order; the first that applies is the entry's reason, and an entry with none is `fixed`:
