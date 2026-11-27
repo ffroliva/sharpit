@@ -9,6 +9,7 @@ from sharpit.engine.testsession.facts import SessionFacts
 from sharpit.engine.testsession.gates import ADVISOR as TEST_RUNTIME_GATES
 from sharpit.engine.testsession.gates import GATE_IDS, SWALLOWED, TEST_DOUBLE_NOTE
 from sharpit.engine.testsession.report import TEST_RUNTIME, finding_fails
+from sharpit.engine.testsession.sink import report_masker
 from sharpit.pytest_plugin.apps import AUTODETECT, DETECTED_BY, advisor_assessors, skip_reason
 from sharpit.pytest_plugin.swallowed import SOURCE as SWALLOWED_SOURCE
 
@@ -50,8 +51,9 @@ def _write_summary(terminalreporter: Any, config: Any, state: Any, plugin: Any, 
         (test for test in data["tests"] if test["findings"]),
         key=lambda test: (-len(test["findings"]), test["nodeId"]),
     )[:5]
+    masker = report_masker()  # counts above use the clear ids; a printed node id is masked like the report's
     for test in worst:
-        terminalreporter.write_line(f"  {test['nodeId']}: {len(test['findings'])} finding(s)")
+        terminalreporter.write_line(f"  {masker.mask_text(test['nodeId'])}: {len(test['findings'])} finding(s)")
     if not worst:
         terminalreporter.write_line("  (none)")
     swallowed_to_show = (

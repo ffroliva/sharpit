@@ -22,7 +22,7 @@ TEST_RUNTIME_PREFIX = "test-runtime:"
 
 
 def owner_of(node_id: str | None) -> str | None:
-    """A 16-hex digest of the owning test's masked node id; the baseline never stores the id itself."""
+    """A 16-hex digest of the owning test's node id; the baseline never stores the id itself."""
     if node_id is None:
         return None
     return hashlib.sha256(node_id.encode("utf-8", "surrogatepass")).hexdigest()[:16]
@@ -197,10 +197,9 @@ def compare(
     carried = tuple(e for e in unseen if ran is not None and e.fingerprint.split(":", 1)[0] not in ran)
     if partial:
         return Comparison(tuple(compared), None, "partial run", carried)
-    masker = report_masker()  # findings carry the masked node id, so the owner is the digest of the masked id
     by_owner: dict[str | None, list[TestFacts]] = {}
     for test in tests:  # digest each node once: per entry it was quadratic on a large suite
-        by_owner.setdefault(owner_of(masker.mask_text(test.key.node_id)), []).append(test)
+        by_owner.setdefault(owner_of(test.key.node_id), []).append(test)
     new_of_rule = {(owner_of(f.test_node_id), f.rule_id) for f in compared if f.baseline_state == "new"}
     reasons = {e.fingerprint: reason for e in unseen if (reason := unproved(e, by_owner, incomplete, new_of_rule))}
     inconclusive = tuple(
@@ -223,7 +222,7 @@ def compare(
 
 
 def write(path: Path, findings: Sequence[Finding], keep: Sequence[Entry] = ()) -> None:
-    """Write stable, sorted baseline bytes. Findings arrive masked, node ids included."""
+    """Write stable, sorted baseline bytes. Targets and messages are masked here, node ids included."""
     rows: dict[str, dict[str, Any]] = {
         e.fingerprint: {
             "fingerprint": e.fingerprint,
@@ -248,6 +247,10 @@ def write(path: Path, findings: Sequence[Finding], keep: Sequence[Entry] = ()) -
             "observed": finding.observed,
             "owner": owner_of(finding.test_node_id),
         }
+    masker = report_masker()  # a gate finding's target and message can hold its node id, which carries parametrize text
+    for row in rows.values():
+        row["target"] = masker.mask_text(row["target"]) or ""
+        row["message"] = masker.mask_text(row["message"]) or ""
     payload = {"schema": SCHEMA, "findings": [rows[key] for key in sorted(rows)]}
     text = clean_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")  # same cleaning as the report
     path.parent.mkdir(parents=True, exist_ok=True)
