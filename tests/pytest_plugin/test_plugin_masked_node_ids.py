@@ -14,11 +14,12 @@ from tests.pytest_plugin.inprocess import without_driver_modules
 
 from sharpit.engine.testsession.gates import MAX_QUERIES
 from sharpit.engine.testsession.sink import report_masker
-from test_masking_corpus import AWS_KEY
+from test_masking_corpus import AWS_KEY, GITHUB_TOKEN
 
 PASSWORD = "hunter2secret"
 SECRETS = [f"password={PASSWORD}", AWS_KEY]
 NODE_IDS = [f"test_a.py::test_q[{secret}]" for secret in SECRETS]
+DID_NOT_RUN = "its test did not run"
 _RUN = ["--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-max-queries=2", "-q"]
 
 
@@ -29,9 +30,9 @@ def _isolated(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SHARPIT_IDENTITY_KEY", "0123456789abcdef" * 4)
 
 
-def _source(queries: int) -> str:
+def _source(queries: int, secrets: list[str] | None = None, name: str = "test_q") -> str:
     return (
-        f"import pytest, sqlite3\n@pytest.mark.parametrize('secret', {SECRETS!r})\ndef test_q(secret):\n"
+        f"import pytest, sqlite3\n@pytest.mark.parametrize('secret', {secrets or SECRETS!r})\ndef {name}(secret):\n"
         f" c=sqlite3.connect(':memory:')\n for _ in range({queries}): c.execute('SELECT 1').fetchone()\n"
     )
 
@@ -98,3 +99,43 @@ def test_released_unmasked_baseline_keeps_matching(pytester: pytest.Pytester) ->
     result = _rerun(pytester, _source(3))
     assert result["existing"] == len(rows)
     assert result["new"] == 0
+
+
+def _sharpit_section(output: str) -> str:
+    """sharpit's own terminal summary; pytest's own lines are not sharpit's to mask."""
+    return output[output.index("= sharpit:") :]
+
+
+def test_junit_report_holds_no_parametrize_secret(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(test_a=_source(3))
+    pytester.runpytest_inprocess(*_RUN, "--sharpit-junit=junit.xml")
+    text = (pytester.path / "junit.xml").read_text(encoding="utf-8")
+    assert MAX_QUERIES in text, "the run must report the max-queries findings"
+    assert PASSWORD not in text
+    assert AWS_KEY not in text
+
+
+def test_terminal_summary_holds_no_parametrize_secret(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(test_a=_source(3))
+    section = _sharpit_section(pytester.runpytest_inprocess(*_RUN, "--sharpit-report-only").stdout.str())
+    assert "worst tests:" in section, "the summary must list the worst tests"
+    assert PASSWORD not in section
+    assert AWS_KEY not in section
+
+
+def test_deleted_test_is_not_fixed_by_a_test_whose_masked_id_is_the_same(pytester: pytest.Pytester) -> None:
+    # both ids mask to the same text: the owner is the clear id's digest, so the other test cannot stand in for it
+    pytester.makepyfile(test_a=_source(3, [AWS_KEY]))
+    pytester.runpytest_inprocess(*_RUN, "--sharpit-write-baseline=baseline.json")
+    (pytester.path / "test_a.py").unlink()
+    pytester.makepyfile(test_b=_source(1, [GITHUB_TOKEN], "test_other"))
+    pytester.runpytest_subprocess(*_RUN, "--sharpit-baseline=baseline.json", "--sharpit-report=report.json")
+    result = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))["baseline"]
+    assert result["fixed"] == 0
+    assert {item["reason"] for item in result["inconclusiveFindings"]} == {DID_NOT_RUN}
+
+
+def test_report_only_counts_each_test_whose_masked_id_is_the_same(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(test_a=_source(3, [AWS_KEY, AWS_KEY[:-1] + "Q"]))
+    output = pytester.runpytest_inprocess(*_RUN, "--sharpit-report-only").stdout.str()
+    assert "sharpit report-only: 2 tests would fail" in output
