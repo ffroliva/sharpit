@@ -12,6 +12,8 @@ import pytest
 from sharpit.engine.sources import sqlite as sqlite_source
 from sharpit.engine.testsession import outcome
 
+SCAN_CACHE = ("_preexisting", "_count_failed", "_early", "_scanned_at")  # the sqlite source's cached scan
+
 
 class _WithoutEarlier:
     """``gc`` as the attach scan sees it, minus the connections that existed when the helper ran.
@@ -22,8 +24,8 @@ class _WithoutEarlier:
     def __init__(self) -> None:
         self._earlier = {id(o): o for o in gc.get_objects() if issubclass(type(o), sqlite3.Connection)}
 
-    def get_objects(self) -> list[Any]:
-        return [o for o in gc.get_objects() if id(o) not in self._earlier]
+    def get_objects(self, generation: int | None = None) -> list[Any]:
+        return [o for o in gc.get_objects(generation) if id(o) not in self._earlier]
 
     def __getattr__(self, name: str) -> Any:
         return getattr(gc, name)
@@ -36,7 +38,7 @@ def without_driver_modules(monkeypatch: pytest.MonkeyPatch) -> None:
     connection an earlier test left open (held or awaiting collection): the attach scan ignores every connection
     that exists when this runs, and scans afresh. The cached scan is restored when the test ends.
     """
-    for name in ("_preexisting", "_count_failed", "_early", "_scanned_at"):  # undo restores the cached scan
+    for name in SCAN_CACHE:  # undo restores the cached scan
         monkeypatch.setattr(sqlite_source, name, getattr(sqlite_source, name))
     sqlite_source._scanned_at = None  # an earlier test's cached scan would skip the filtered scan
     monkeypatch.setattr(sqlite_source, "gc", _WithoutEarlier())

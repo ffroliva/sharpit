@@ -4,7 +4,7 @@ import sqlite3
 import time
 
 import pytest
-from tests.pytest_plugin.inprocess import without_driver_modules
+from tests.pytest_plugin.inprocess import SCAN_CACHE, without_driver_modules
 
 from sharpit.engine.sources import sqlite as sqlite_source
 
@@ -69,7 +69,7 @@ def test_a_fresh_scan_an_earlier_test_cached_is_not_reused_by_the_inner_run(monk
 
 
 def _cache() -> tuple[object, ...]:
-    return (sqlite_source._preexisting, sqlite_source._count_failed, sqlite_source._early, sqlite_source._scanned_at)
+    return tuple(getattr(sqlite_source, name) for name in SCAN_CACHE)
 
 
 def test_the_inner_runs_scan_does_not_outlive_the_test(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -80,3 +80,17 @@ def test_the_inner_runs_scan_does_not_outlive_the_test(monkeypatch: pytest.Monke
         without_driver_modules(inner)
         _attached_count()
     assert _cache() == before
+
+
+def test_a_connection_reusing_a_freed_earlier_connections_address_is_still_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    earlier = sqlite3.connect(":memory:")
+    without_driver_modules(monkeypatch)
+    earlier.close()
+    del earlier  # freed at once unless the helper holds it; CPython then reuses its address for the next connection
+    early = sqlite3.connect(":memory:")
+    try:
+        assert _attached_count() == 1
+    finally:
+        early.close()
