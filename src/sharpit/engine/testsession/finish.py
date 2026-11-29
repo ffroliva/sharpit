@@ -119,3 +119,25 @@ def finish(
         unknown_reasons=session.unknown_reasons,
     )
     return data, status, reasons
+
+
+# `reason` is masked in memory in finish on purpose; node text is masked only at write time, so counts see clear ids
+_NODE_TEXT = ("target", "message", "testNodeId")  # a gate finding's target and message can hold its node id
+
+
+def masked_report(data: dict[str, Any]) -> dict[str, Any]:
+    """A copy of the report for a file, with node ids masked as the SARIF writer masks them: a node id carries
+    parametrize values. The report in memory keeps the clear ids, which tell apart tests whose masked ids are equal."""
+    masker = report_masker()
+
+    def finding(dto: dict[str, Any]) -> dict[str, Any]:
+        return {**dto, **{key: masker.mask_text(dto[key]) or "" for key in _NODE_TEXT if dto.get(key)}}
+
+    return {
+        **data,
+        "tests": [{**test, "nodeId": masker.mask_text(test["nodeId"]) or ""} for test in data["tests"]],
+        "findings": [finding(dto) for dto in data["findings"]],
+        "advisors": [
+            {**advisor, "findings": [finding(dto) for dto in advisor["findings"]]} for advisor in data["advisors"]
+        ],
+    }
