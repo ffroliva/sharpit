@@ -15,6 +15,7 @@ from sharpit.engine.testsession import gates
 from sharpit.engine.testsession.facts import PhaseFacts, TestFacts
 from sharpit.engine.testsession.outcome import deciding
 from sharpit.engine.testsession.report import clean_text
+from sharpit.engine.testsession.sink import report_masker
 
 SCHEMA = "sharpit-baseline/1"
 TEST_RUNTIME_PREFIX = "test-runtime:"
@@ -221,7 +222,7 @@ def compare(
 
 
 def write(path: Path, findings: Sequence[Finding], keep: Sequence[Entry] = ()) -> None:
-    """Write stable, sorted baseline bytes. Findings arrive masked from the capture sink."""
+    """Write stable, sorted baseline bytes. Targets and messages are masked here, node ids included."""
     rows: dict[str, dict[str, Any]] = {
         e.fingerprint: {
             "fingerprint": e.fingerprint,
@@ -246,6 +247,10 @@ def write(path: Path, findings: Sequence[Finding], keep: Sequence[Entry] = ()) -
             "observed": finding.observed,
             "owner": owner_of(finding.test_node_id),
         }
+    masker = report_masker()  # a gate finding's target and message can hold its node id, which carries parametrize text
+    for row in rows.values():
+        row["target"] = masker.mask_text(row["target"]) or ""
+        row["message"] = masker.mask_text(row["message"]) or ""
     payload = {"schema": SCHEMA, "findings": [rows[key] for key in sorted(rows)]}
     text = clean_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")  # same cleaning as the report
     path.parent.mkdir(parents=True, exist_ok=True)

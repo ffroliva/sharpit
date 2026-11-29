@@ -5,14 +5,29 @@ from __future__ import annotations
 import tomllib
 from pathlib import Path
 
+import pytest
+
 import sharpit
 
 PYPROJECT = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
 PROJECT = PYPROJECT["project"]
 
 
-def test_version_is_0_9_0() -> None:
-    assert sharpit.__version__ == "0.9.0"
+def test_version_is_0_10_0() -> None:
+    assert sharpit.__version__ == "0.10.0"
+
+
+@pytest.mark.parametrize(
+    ("page", "status"),
+    [
+        ("README.md", "**Status: alpha ("),
+        ("README.zh-CN.md", "**状态：alpha（"),
+        ("website/docs/index.md", "**Status: alpha ("),
+    ],
+)
+def test_status_line_names_the_current_version(page: str, status: str) -> None:
+    text = (Path(__file__).resolve().parents[1] / page).read_text(encoding="utf-8")
+    assert f"{status}{sharpit.__version__}" in text
 
 
 def test_record_security_event_is_public_api() -> None:

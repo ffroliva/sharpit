@@ -110,15 +110,16 @@ sharpit 0.9.0 stays on BootUI 2.5.0 and closes part of the gaps recorded against
 - **Accepted findings:** the pytest accept marker takes a `reason=`, and `--sharpit-require-reason` makes it mandatory ([#253](https://github.com/ffroliva/sharpit/issues/253) item 2). An invalid `SHARPIT_EMAIL_MASK_CONTENT` keeps email content masked.
 - **Offline documentation:** `sharpit docs` lists, reads and searches the documentation bundled with the package; the site publishes `llms.txt`.
 
-## What is next (0.10.0)
+## What is next (0.11.0)
 
-Deferred from 0.9.0, each with a follow-up issue:
+Deferred from 0.10.0, each with a follow-up issue on the 0.11.0 milestone (`docs/reports/2026-11-28-0.10.0-decisions.md`):
 
-- **Flask console** ([#260](https://github.com/ffroliva/sharpit/issues/260)): the console contract is in `engine/console` (0.9.0, not wired); next come the response corpus that guards the handler move, the handler extraction one panel group at a time, `sharpit.install(app)` for Flask, request correlation and an example app.
+- **Flask console** ([#348](https://github.com/ffroliva/sharpit/issues/348)): the console contract slice shipped in 0.10.0; next come the handler move, `sharpit.install(app)` for Flask, request correlation and an example app.
+- **API route parity** ([#347](https://github.com/ffroliva/sharpit/issues/347)): missing routes, same-route baselines and partial route differences after the 0.10.0 route inventory.
 - **Journal sources and insight kinds** ([#299](https://github.com/ffroliva/sharpit/issues/299)): transaction boundaries, transaction and ORM journal sources, authorization dependencies and the remaining kinds, within the 30 µs transaction budget.
-- **API route parity** ([#300](https://github.com/ffroliva/sharpit/issues/300)): missing routes, same-route baselines and partial route differences from the 2.5.0 inventory.
-- **`paged-without-order`** ([#301](https://github.com/ffroliva/sharpit/issues/301)): needs SQL row-limit and shape analysis that holds under masking.
-- **Masking follow-ups:** the masked exception message in swallowed-exception findings ([#253](https://github.com/ffroliva/sharpit/issues/253) item 1) and trace and journal masking on the matrix path ([#302](https://github.com/ffroliva/sharpit/issues/302)).
+- **Masking follow-ups:** the masked exception message in swallowed-exception findings ([#253](https://github.com/ffroliva/sharpit/issues/253) item 1), trace and journal masking on the matrix path ([#302](https://github.com/ffroliva/sharpit/issues/302)), and masking only the secret in a test identifier rather than the rest of the name.
+- **Security sinks** for SQL statements and outbound URLs, and the **BootUI 2.6.0 port**.
+- **`paged-without-order`** ([#301](https://github.com/ffroliva/sharpit/issues/301)) stays open: it needs SQL row-limit and shape analysis that holds under masking.
 
 ## After 0.7.0: Flask
 
@@ -129,6 +130,6 @@ were delivered in 0.8.0 ([#75](https://github.com/ffroliva/sharpit/issues/75), [
 the pytest plugin discovers Flask applications through adapter lookup, inspects routes over `url_map` for the REST API
 advisor, and enables N+1 and query-budget checks on Flask-SQLAlchemy.
 
-The console moves to 0.10.0 ([#260](https://github.com/ffroliva/sharpit/issues/260)): moving the console request
+The console contract moved into the engine in 0.10.0 ([#260](https://github.com/ffroliva/sharpit/issues/260)); the rest moves to 0.11.0 ([#348](https://github.com/ffroliva/sharpit/issues/348)): moving the console request
 pipeline into the framework-free engine, providing `sharpit.install(app)` for Flask, request building and response translation in `sharpit.flask`,
 and a `flask` extra.

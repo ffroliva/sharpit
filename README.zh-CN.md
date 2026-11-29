@@ -72,7 +72,7 @@ sharpit 默认关闭，只有检测到开发模式时才会启用：`fastapi dev
 **功能概览：** 共 47 个面板。可以在应用运行时调整日志级别、按路由发现 N+1 查询，并按需扫描已安装依赖包中的已知漏洞。
 全部面板的浅色和深色截图见 [截图目录](docs/screenshots.md)。
 
-> **状态：alpha（0.9.0；控制台支持 FastAPI 与 Starlette，Flask 支持测试门禁）。** 不支持 Django。更新记录见 [CHANGELOG.md](CHANGELOG.md)。
+> **状态：alpha（0.10.0；控制台支持 FastAPI 与 Starlette，Flask 支持测试门禁）。** 不支持 Django。更新记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 安全
 

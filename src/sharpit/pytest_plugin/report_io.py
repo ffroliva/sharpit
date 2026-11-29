@@ -15,7 +15,7 @@ from sharpit.engine.sources import sqlite
 from sharpit.engine.testsession import baseline as baseline_io
 from sharpit.engine.testsession import gates, outcome, report, sarif
 from sharpit.engine.testsession.facts import TestFacts, finding_from
-from sharpit.engine.testsession.finish import HOOK_FAILURE_PREFIX, GateOptions, finish
+from sharpit.engine.testsession.finish import HOOK_FAILURE_PREFIX, GateOptions, finish, masked_report
 
 
 def write_report(state: Any, session: Any, exitstatus: int) -> None:
@@ -62,9 +62,7 @@ def write_report(state: Any, session: Any, exitstatus: int) -> None:
         if not refusal:
             _write_baseline(state, data)  # before the report, so a write failure is in it
         _write_sarif(state, data, sink.masker)  # likewise
-        report.write_json(state.options.report, data)
-        if state.options.junit:
-            report.write_junit(state.options.junit, data, allow_unknown=state.options.allow_unknown)
+        write_report_files(state, data)
         if refusal:
             raise pytest.UsageError(refusal)
         if exitstatus == 0 and outcome.exit_fails(
@@ -82,6 +80,14 @@ def write_report(state: Any, session: Any, exitstatus: int) -> None:
         plugin._record_hook_failure(sink, exc)
         if exitstatus == 0:
             session.exitstatus = 1
+
+
+def write_report_files(state: Any, data: dict[str, Any]) -> None:
+    """The JSON and JUnit reports, written from one masked copy: every report file goes through here."""
+    written = masked_report(data)
+    report.write_json(state.options.report, written)
+    if state.options.junit:
+        report.write_junit(state.options.junit, written, allow_unknown=state.options.allow_unknown)
 
 
 def _report_parts(plugin: Any, session: Any, state: Any, facts: Any) -> list[Any]:
