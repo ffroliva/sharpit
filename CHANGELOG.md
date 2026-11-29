@@ -5,7 +5,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [0.10.0] - 2026-11-28
+## [0.10.0] - 2026-11-29
 
 ### Added
 
@@ -39,10 +39,13 @@ and the project uses [Semantic Versioning](https://semver.org/).
   from its environment. A github.com token is no longer sent to an Enterprise host. A setup that relied on
   `GITHUB_TOKEN` for an Enterprise host sets `GH_HOST` and `GH_ENTERPRISE_TOKEN`, or runs
   `gh auth login --hostname <host>`.
-- The pytest plugin masks node ids, and the gate finding targets that contain them, in the JSON report, the JUnit
+- The pytest plugin masks node ids, and the targets and messages of gate findings, in the JSON report, the JUnit
   report, the written baseline and sharpit's own terminal summary lines, as the SARIF report already did: a
   secret-shaped parametrize value is no longer stored in clear. pytest's own lines (`FAILED`, `-v` output) still print
-  the clear node id. Baseline entries still match by fingerprint, so an existing baseline keeps matching.
+  the clear node id. Baseline entries still match by fingerprint, so an existing baseline keeps matching. Known limit:
+  the masker treats a file, class or parameter name that contains a sensitive word (`auth`, `token`, `key`, `secret`)
+  as a key, so `tests/test_auth.py::test_login` is written as `tests/test_auth.py:******` and a secret-shaped
+  parameter blanks the whole identifier; counts and test owners still use the clear id.
 
 ## [0.9.0] - 2026-11-23
 
