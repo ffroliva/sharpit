@@ -107,7 +107,7 @@ The cause is most likely the machine, not the code: the `windows-latest` pool ap
 hardware, since the code-free rows slowed by the same factor. If a later run measures back near the earlier numbers,
 the budget can return to 6.0 µs. The worst failing run measured 6.20 µs.
 
-A dedicated sbx cloud box (Linux, 2 CPUs, Python 3.14, `6 rounds of `main` at `a6e300ba`) shows
+A dedicated sbx cloud box (Linux, 2 CPUs, Python 3.14, 6 rounds of `main` at `a6e300ba`) shows
 the same margin problem away from GitHub's pool: the 32-value row measured 5.01 to 6.27 µs, and one round of six went
 over 6.0. On a small machine 6.0 µs was already at the edge. Inlining the audit delivery, the journal append and the matcher check gained
 about 2.5 % in an alternating A/B against `origin/main` (32 values, minimum 3509 to 3417 ns locally), not the 15 to 20 %
