@@ -7,6 +7,7 @@ stores the clear node id as a target keeps matching: entries match by fingerprin
 from __future__ import annotations
 
 import json
+import shutil
 from typing import Any
 
 import pytest
@@ -46,6 +47,9 @@ def _write_baseline(pytester: pytest.Pytester) -> list[dict[str, Any]]:
 def _rerun(pytester: pytest.Pytester, source: str) -> dict[str, Any]:
     """A run against the baseline in its own process, so no leftover connection makes the SQL verdict incomplete."""
     pytester.makepyfile(test_a=source)
+    # an older pytest validates its rewritten-bytecode cache by mtime and size alone: a same-size source written in the
+    # same second would run the first run's test
+    shutil.rmtree(pytester.path / "__pycache__", ignore_errors=True)
     pytester.runpytest_subprocess(*_RUN, "--sharpit-baseline=baseline.json", "--sharpit-report=report.json")
     return json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))["baseline"]
 
