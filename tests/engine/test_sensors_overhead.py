@@ -23,7 +23,8 @@ RESIDENT_HOOK_BUDGET = 1.0e-6  # us/event the dispatcher adds over an empty hook
 PROCESSES_SENSOR_BUDGET = 6.0e-6  # us/event: minimise + offer, against the flag test
 # us/event on a hot set of 64 files (the sensor remembers 256 paths): lookup + offer. A path it has not seen costs about
 # 11 us once (pattern, mask, collapse); that is not budgeted here, it is paid per new file beside the open() itself.
-FILES_SENSOR_BUDGET = 6.0e-6
+# 7.0 since 2026-11-30 (owner's decision): a slower Windows runner, docs/development/overhead-budgets.md
+FILES_SENSOR_BUDGET = 7.0e-6
 
 CHILD = """
 import json, sys, time
