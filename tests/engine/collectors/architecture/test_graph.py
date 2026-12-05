@@ -145,7 +145,8 @@ def test_unresolved_test_module_import_is_not_collapsed_to_parent_package() -> N
                 ("app.tests", "app", "app.two.internal.test_fixture"),
                 (),
             ),
-        }
+        },
+        excluded_tests=frozenset({"app.tests", "app.test_helper", "app.two.internal.test_fixture"}),
     )
 
     graph = build_graph(index, "app")

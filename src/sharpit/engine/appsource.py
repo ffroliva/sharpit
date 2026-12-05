@@ -33,7 +33,8 @@ def is_test_module(name_parts: Sequence[str], filename: str) -> bool:
     if any(part in _TEST_SEGMENTS for part in name_parts):
         return True
     return filename == "conftest.py" or (
-        filename.endswith(".py") and (filename.startswith("test_") or filename.endswith("_test.py"))
+        filename.endswith(".py")
+        and (Path(filename).stem in _TEST_SEGMENTS or filename.startswith("test_") or filename.endswith("_test.py"))
     )
 
 
@@ -49,6 +50,7 @@ class ModuleInfo:
 @dataclass
 class SourceIndex:
     modules: dict[str, ModuleInfo] = field(default_factory=dict[str, ModuleInfo])
+    excluded_tests: frozenset[str] = frozenset()
     limitations: list[str] = field(default_factory=list[str])
     truncated: bool = False
 
@@ -371,10 +373,15 @@ def _python_files(
         if entry.is_symlink() or entry.is_junction() or not _inside(real, real_root):
             continue  # never followed; containment also catches a link the entry flags miss
         if entry.is_dir(follow_symlinks=False):
-            if entry.name not in _SKIP_DIRS and not is_test_module((*rel_parts, entry.name), ""):
+            if entry.name not in _SKIP_DIRS and is_test_module((*rel_parts, entry.name), ""):
+                index.excluded_tests = index.excluded_tests | {".".join((root.name, *rel_parts, entry.name))}
+            elif entry.name not in _SKIP_DIRS:
                 subdirs.append(Path(entry.path))
-        elif entry.name.endswith(".py") and not is_test_module(rel_parts, entry.name):
-            yield Path(entry.path), real
+        elif entry.name.endswith(".py"):
+            if is_test_module(rel_parts, entry.name):
+                index.excluded_tests = index.excluded_tests | {".".join((root.name, *rel_parts, Path(entry.name).stem))}
+            else:
+                yield Path(entry.path), real
 
 
 def _fill(index: SourceIndex, root: Path, max_files: int, max_file_bytes: int, deadline: float) -> None:

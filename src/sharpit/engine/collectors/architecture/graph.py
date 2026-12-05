@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from sharpit.engine.appsource import ModuleInfo, SourceIndex, is_test_module
+from sharpit.engine.appsource import ModuleInfo, SourceIndex
 
 
 @dataclass(frozen=True)
@@ -139,39 +139,52 @@ def _tarjan_cycles(nodes: set[str], edges: dict[str, list[ImportEdge]]) -> list[
     return sorted(tarjan.cycles, key=lambda c: (len(c.members), c.members[0]))
 
 
-def _is_test_alias(name: str) -> bool:
-    return name != "*" and (is_test_module((name,), "") or is_test_module((), f"{name}.py"))
+def _find_module_target(candidate: str, known_modules: dict[str, ModuleInfo]) -> str | None:
+    if candidate in known_modules:
+        return candidate
+    parts = candidate.split(".")
+    for i in range(len(parts) - 1, 0, -1):
+        prefix = ".".join(parts[:i])
+        if prefix in known_modules:
+            return prefix
+    return None
 
 
-def _import_targets(
-    node: ast.Import | ast.ImportFrom, package: str, known: dict[str, ModuleInfo]
-) -> Iterator[str | None]:
-    """The module target each name of an import statement resolves to (known or unresolved)."""
+def _excluded_test_target(candidate: str, excluded_tests: frozenset[str]) -> bool:
+    return any(candidate == excluded or candidate.startswith(f"{excluded}.") for excluded in excluded_tests)
+
+
+def _import_targets(node: ast.Import | ast.ImportFrom, package: str, index: SourceIndex) -> Iterator[str | None]:
+    """The module target each name of an import statement resolves to."""
+    known = index.modules
     if isinstance(node, ast.Import):
         for alias in node.names:
-            yield alias.name
+            yield (
+                alias.name
+                if _excluded_test_target(alias.name, index.excluded_tests)
+                else _find_module_target(alias.name, known)
+            )
         return
     base_target = _resolve_relative(package, node.level, node.module)
     if not base_target:
         return
     for alias in node.names:
         combined = f"{base_target}.{alias.name}"
-        if combined in known or _is_test_alias(alias.name):
-            yield combined
-        else:
-            yield base_target
+        yield (
+            combined
+            if _excluded_test_target(combined, index.excluded_tests)
+            else _find_module_target(combined, known) or _find_module_target(base_target, known)
+        )
 
 
-def _module_edges(
-    mod_name: str, mod_info: ModuleInfo, known: dict[str, ModuleInfo], base_pkgs: set[str]
-) -> list[ImportEdge]:
+def _module_edges(mod_name: str, mod_info: ModuleInfo, index: SourceIndex, base_pkgs: set[str]) -> list[ImportEdge]:
     package = _package_of(mod_name, mod_info.path)
     edges: list[ImportEdge] = []
     seen: set[str] = set()
     for node in _walk_ast(mod_info.tree):
         if not isinstance(node, ast.Import | ast.ImportFrom):
             continue
-        for target in _import_targets(node, package, known):
+        for target in _import_targets(node, package, index):
             if (
                 target
                 and target != mod_name
@@ -194,6 +207,6 @@ def build_graph(index: SourceIndex, app_package: str | None = None) -> ImportGra
     base_pkgs = {app_package} if app_package else {m.partition(".")[0] for m in known if m}
 
     for mod_name, mod_info in known.items():
-        graph.edges[mod_name] = _module_edges(mod_name, mod_info, known, base_pkgs)
+        graph.edges[mod_name] = _module_edges(mod_name, mod_info, index, base_pkgs)
 
     return graph
