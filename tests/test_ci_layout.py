@@ -1034,3 +1034,42 @@ def test_the_nightly_passes_its_matrix_legs_to_the_check() -> None:
 def test_the_nightly_pins_the_oracle_legs_ci_pins() -> None:
     ci = {key: legs for key, _, legs in _live_rows(CI)}
     assert _live_rows(NIGHTLY_LIVE) == [(key, image, ci[key]) for key, image in NIGHTLY_IMAGES]
+
+
+RELEASE = (Path(__file__).parent.parent / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+
+
+def test_release_publishes_an_sbom_and_keeps_attestations_on() -> None:
+    publish = RELEASE.split("  publish:\n", 1)[1]
+    workflow_permissions = RELEASE.split("permissions:\n", 1)[1].split("jobs:\n", 1)[0]
+    job_permissions = publish.split("    permissions:\n", 1)[1].split("    environment:\n", 1)[0]
+    assert "id-token: write" not in workflow_permissions
+    assert "id-token: write" in job_permissions
+    assert "actions/download-artifact" in publish
+    assert "files:" in publish
+    release_files = publish.split("files:", 1)[1].split("generate_release_notes:", 1)[0]
+    assert ".cdx.json" in release_files
+    assert "attestations: false" not in publish
+
+
+def test_release_smoke_test_installs_with_a_valid_uv_command() -> None:
+    publish = RELEASE.split("  publish:\n", 1)[1]
+    assert 'uv pip install --python "$RUNNER_TEMP/smoke/bin/python"' in publish
+
+
+def test_release_sbom_is_built_outside_the_publishing_job() -> None:
+    sbom_match = re.search(r"(?ms)^  sbom:\n(.*?)(?=^  [\w-]+:\n|\Z)", RELEASE)
+    sbom = sbom_match.group(1) if sbom_match else ""
+    publish = RELEASE.split("  publish:\n", 1)[-1]
+    assert sbom_match is not None
+    permissions_match = re.search(r"(?ms)^    permissions:\n(.*?)(?=^    steps:)", sbom)
+    assert permissions_match is not None
+    assert permissions_match.group(1) == "      contents: read\n"
+    assert "cyclonedx-py requirements" in sbom
+    assert "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" in sbom
+    assert "needs: sbom" in publish
+    assert "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333" in publish
+    assert "uvx" not in publish
+    assert "cyclonedx" not in publish
+    release_files = publish.split("files:", 1)[1].split("generate_release_notes:", 1)[0]
+    assert ".cdx.json" in release_files
