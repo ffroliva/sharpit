@@ -99,6 +99,8 @@ def _sentence(
     sufficient: bool,
 ) -> str:
     shown_statement = f"`{statement}`" if MASK not in statement else "one write statement shape"
+    if read_statement(statement).dml_verb == "replace":
+        shown_statement += " (REPLACE)"
     if sufficient:
         return (
             f"`{route}` ran {shown_statement} {MIN_STATEMENTS} or more times, each without a JDBC batch, "
@@ -124,6 +126,8 @@ def _limitations(total: int, unknown_time: bool) -> list[str]:
         "not counted, and neither is one whose batch size is unknown.",
         _total_time_text(total, unknown_time),
         "Transactions are not recorded, so executions are counted per request, not per transaction.",
+        "CTE-headed writes and procedure calls are not classified as writes, so no finding does not prove "
+        "read-only behavior.",
     ]
 
 

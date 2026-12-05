@@ -78,8 +78,8 @@ def test_unbatched_write_loop_requires_ten_single_executions_in_two_requests() -
         in finding["limitations"]
     )
     assert (
-        "CTE-headed writes and procedure calls are not classified as writes, so no finding does not prove read-only behavior."
-        in finding["limitations"]
+        "CTE-headed writes and procedure calls are not classified as writes, so no finding does not prove "
+        "read-only behavior." in finding["limitations"]
     )
     assert "secret-value-12345" not in str(finding)
     assert "secret-value-98765" not in str(finding)
@@ -124,8 +124,6 @@ def test_unbatched_zero_durations_use_bootui_unmeasured_text() -> None:
 
 
 # ported: UnbatchedWriteLoopTests.commentedWritesAndReplaceShareTheWriteClassifierButCommentedReadsDoNot
-# ported: SqlExecutionEvidenceTests.zeroDurationExecutedDmlIsNotAnOrmPreparationOnAnyStack
-# ported: SqlExecutionEvidenceTests.aCommentedWriteKeepsPreparationSeparateAndUnknownProvenanceUnreported
 def test_replace_is_a_write_but_function_and_comment_prefixed_reads_are_not() -> None:
     run = Run()
     for _ in range(2):

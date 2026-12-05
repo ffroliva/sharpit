@@ -10,9 +10,9 @@ from sharpit.engine.collectors.insights.text import stable_hash
 from sharpit.engine.sqltext import MASK, UNSUPPORTED_STATEMENT
 
 UNREADABLE = frozenset({MASK, UNSUPPORTED_STATEMENT})
-DML = ("insert", "update", "delete", "merge")
+DML = ("insert", "update", "delete", "merge", "replace")
 SET_OPERATION = re.compile(r"\b(union|intersect|except)\b", re.IGNORECASE)
-WRITE = re.compile(r"\s*(insert|update|delete|merge)\b", re.IGNORECASE)
+WRITE = re.compile(r"\s*(insert|update|delete|merge|replace)\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)

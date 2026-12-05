@@ -114,6 +114,8 @@ def test_safe_method_dml_only_get_and_head_are_safe(method: str, eligible: bool)
     assert run.check()["eligibleRequests"] == int(eligible)
 
 
+# ported: SqlExecutionEvidenceTests.zeroDurationExecutedDmlIsNotAnOrmPreparationOnAnyStack
+# ported: SqlExecutionEvidenceTests.aCommentedWriteKeepsPreparationSeparateAndUnknownProvenanceUnreported
 @pytest.mark.parametrize(
     ("text", "verb"),
     [
@@ -166,8 +168,8 @@ def test_safe_method_dml_text_uses_journal_fields_only() -> None:
     assert "hits" not in dumped
     assert "masked statement shape" in json.dumps(row["limitations"])
     assert (
-        "CTE-headed writes and procedure calls are not classified as writes, so no finding does not prove read-only behavior."
-        in row["limitations"]
+        "CTE-headed writes and procedure calls are not classified as writes, so no finding does not prove "
+        "read-only behavior." in row["limitations"]
     )
 
 
@@ -178,8 +180,8 @@ def test_safe_method_dml_limitation_names_what_is_failed_and_what_is_shape_only(
     row = one(run.rows())
     assert row["limitations"] == list(safe.LIMITATIONS)
     assert (
-        "CTE-headed writes and procedure calls are not classified as writes, so no finding does not prove read-only behavior."
-        in row["limitations"]
+        "CTE-headed writes and procedure calls are not classified as writes, so no finding does not prove "
+        "read-only behavior." in row["limitations"]
     )
 
 
