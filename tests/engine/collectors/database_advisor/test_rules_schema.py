@@ -648,3 +648,326 @@ def test_mysql_mixed_schema_coverage_stays_unknown_without_hiding_findings() -> 
                 assert _targets(outcome) == ["db/known_tbl: first, second"]
             else:
                 assert isinstance(outcome, str)
+
+
+def test_mysql_missing_key_fact_fails_closed() -> None:
+    # ported: VendorCatalogReaderTests.mysqlAndMariaDbCollectedRowsProveOnlyFullyReportedOrdinaryDuplicates
+    eng = [{"tbl": "t", "engine": "InnoDB"}]
+    table = _table(
+        "t", _column("id"), _column("a"), pk=("id",), pk_name="PRIMARY", indexes=(_index("i1", "a"), _index("i2", "a"))
+    )
+    for absent_key in ("COLUMN_EXTRA", "SUB_PART", "EXPRESSION"):
+        rows = [_stat_row("t", "i1", 1, "a"), _stat_row("t", "i2", 1, "a")]
+        for row in rows:
+            del row[absent_key]
+        outcome = _check("DB-SCHEMA-003", _mysql_source("mysql", table, engines=eng, index_details=rows))
+        assert isinstance(outcome, str), absent_key
+        assert "incomplete or unsupported" in outcome, absent_key
+
+    pk_table = _table("t", _column("id"), pk=("id",), pk_name="PRIMARY", indexes=(_index("uq_id", "id", unique=True),))
+    for absent_key in ("COLUMN_EXTRA", "SUB_PART", "EXPRESSION"):
+        pk_rows = [_stat_row("t", "PRIMARY", 1, "id", unique=True), _stat_row("t", "uq_id", 1, "id", unique=True)]
+        del pk_rows[1][absent_key]
+        pk_outcome = _check("DB-SCHEMA-005", _mysql_source("mysql", pk_table, engines=eng, index_details=pk_rows))
+        assert isinstance(pk_outcome, str), absent_key
+        assert "unknown comparison semantics" in pk_outcome, absent_key
+
+
+def test_mysql_safety_checks_block_duplicate_confirmation() -> None:
+    # ported: VendorCatalogReaderTests.mysqlExpressionDefaultsAreOrdinaryColumnsRatherThanGeneratedKeyExpressions
+    # ported: VendorCatalogReaderTests.mysqlContradictoryUniquenessWithinAnIndexMakesTheWholeDefinitionUnknown
+    # ported: VendorSchemaMergeTests.mysqlComparisonRequiresEveryOrdinaryKeyFactRatherThanJdbcTypeOrAbsentFilter
+    eng = [{"tbl": "t", "engine": "InnoDB"}]
+    single_table = _table("t", _column("id"), _column("a"), indexes=(_index("i1", "a"), _index("i2", "a")))
+    for label, r1_kwargs, r2_kwargs in (
+        ("virtual-generated", {"column_extra": "VIRTUAL GENERATED"}, {"column_extra": "VIRTUAL GENERATED"}),
+        ("stored-generated", {"column_extra": "STORED GENERATED"}, {"column_extra": "STORED GENERATED"}),
+        ("null-extra", {"column_extra": None}, {"column_extra": None}),
+        ("expression", {"expression": "lower(a)"}, {"expression": "lower(a)"}),
+        ("null-collation", {"collation": None}, {"collation": None}),
+    ):
+        rows = [_stat_row("t", "i1", 1, "a", **r1_kwargs), _stat_row("t", "i2", 1, "a", **r2_kwargs)]
+        outcome = _check("DB-SCHEMA-003", _mysql_source("mysql", single_table, engines=eng, index_details=rows))
+        assert isinstance(outcome, str), label
+
+    pair_table = _table(
+        "t", _column("id"), _column("a"), _column("b"), indexes=(_index("i1", "a", "b"), _index("i2", "a", "b"))
+    )
+    mixed_cases = (
+        (
+            "mixed-non-unique",
+            [
+                _stat_row("t", "i1", 1, "a", unique=True),
+                _stat_row("t", "i1", 2, "b", unique=False),
+                _stat_row("t", "i2", 1, "a", unique=False),
+                _stat_row("t", "i2", 2, "b", unique=False),
+            ],
+        ),
+        (
+            "mixed-visibility",
+            [
+                _stat_row("t", "i1", 1, "a", visible=True),
+                _stat_row("t", "i1", 2, "b", visible=False),
+                _stat_row("t", "i2", 1, "a", visible=True),
+                _stat_row("t", "i2", 2, "b", visible=True),
+            ],
+        ),
+        (
+            "seq-gap",
+            [
+                _stat_row("t", "i1", 1, "a"),
+                _stat_row("t", "i1", 3, "b"),
+                _stat_row("t", "i2", 1, "a"),
+                _stat_row("t", "i2", 2, "b"),
+            ],
+        ),
+    )
+    for label, rows in mixed_cases:
+        outcome = _check("DB-SCHEMA-003", _mysql_source("mysql", pair_table, engines=eng, index_details=rows))
+        assert isinstance(outcome, str), label
+        assert "incomplete or unsupported" in outcome, label
+
+
+def test_mysql_excluded_candidates_do_not_trigger_unknown() -> None:
+    # ported: DatabaseAdvisorSchemaRulesTests.aLoneNonBtreeIndexIsExcludedWithoutMakingItsTableUnknown
+    # ported: VendorCatalogReaderTests.mysqlExpressionDefaultsAreOrdinaryColumnsRatherThanGeneratedKeyExpressions
+    eng = [{"tbl": "t", "engine": "InnoDB"}]
+    pfx_table = _table(
+        "t",
+        _column("id"),
+        _column("a"),
+        _column("b"),
+        indexes=(_index("pfx", "a", mysql_length="{'a': 10}"), _index("i1", "a"), _index("i2", "b")),
+    )
+    pfx_rows = [_stat_row("t", "pfx", 1, "a", sub_part=10), _stat_row("t", "i1", 1, "a"), _stat_row("t", "i2", 1, "b")]
+    assert _check("DB-SCHEMA-003", _mysql_source("mysql", pfx_table, engines=eng, index_details=pfx_rows)) == []
+
+    for label, extra_kwargs in (
+        ("virtual-generated", {"column_extra": "VIRTUAL GENERATED"}),
+        ("stored-generated", {"column_extra": "STORED GENERATED"}),
+        ("expression", {"expression": "lower(a)"}),
+    ):
+        table = _table(
+            "t",
+            _column("id"),
+            _column("a"),
+            _column("b"),
+            indexes=(_index("ex1", "a"), _index("ex2", "a"), _index("i1", "a"), _index("i2", "b")),
+        )
+        rows = [
+            _stat_row("t", "ex1", 1, "a", **extra_kwargs),
+            _stat_row("t", "ex2", 1, "a", **extra_kwargs),
+            _stat_row("t", "i1", 1, "a"),
+            _stat_row("t", "i2", 1, "b"),
+        ]
+        assert _check("DB-SCHEMA-003", _mysql_source("mysql", table, engines=eng, index_details=rows)) == [], label
+
+
+def test_mysql_myisam_and_access_method_shape_matching() -> None:
+    # ported: DatabaseAdvisorSchemaRulesTests.differentAccessMethodsOnTheSameColumnCannotFormADuplicatePair
+    # ported: DatabaseAdvisorSchemaRulesTests.anUnknownAccessMethodStillCountsAsAPossibleDuplicateOfAKnownOne
+    # ported: VendorSchemaMergeTests.unknownOrUnmodelledStorageDoesNotPromoteComparisonOrEraseKnownAccessPaths
+    myisam_distinct = _table(
+        "t", _column("id"), _column("a"), _column("b"), indexes=(_index("i1", "a"), _index("i2", "b"))
+    )
+    myisam_rows = [_stat_row("t", "i1", 1, "a"), _stat_row("t", "i2", 1, "b")]
+    alone = _check(
+        "DB-SCHEMA-003",
+        _mysql_source("mysql", myisam_distinct, engines=[{"tbl": "t", "engine": "MyISAM"}], index_details=myisam_rows),
+    )
+    assert alone == "No comparable index pairs were observed."
+
+    innodb_distinct = _table(
+        "t2", _column("id"), _column("c"), _column("d"), indexes=(_index("j1", "c"), _index("j2", "d"))
+    )
+    innodb_rows = [_stat_row("t2", "j1", 1, "c"), _stat_row("t2", "j2", 1, "d")]
+    with_innodb = _check(
+        "DB-SCHEMA-003",
+        _mysql_source(
+            "mysql",
+            myisam_distinct,
+            innodb_distinct,
+            engines=[{"tbl": "t", "engine": "MyISAM"}, {"tbl": "t2", "engine": "InnoDB"}],
+            index_details=[*myisam_rows, *innodb_rows],
+        ),
+    )
+    assert with_innodb == []
+
+    myisam_shared = _table("t", _column("id"), _column("a"), indexes=(_index("i1", "a"), _index("i2", "a")))
+    shared_outcome = _check(
+        "DB-SCHEMA-003",
+        _mysql_source(
+            "mysql",
+            myisam_shared,
+            engines=[{"tbl": "t", "engine": "MyISAM"}],
+            index_details=[_stat_row("t", "i1", 1, "a"), _stat_row("t", "i2", 1, "a")],
+        ),
+    )
+    assert isinstance(shared_outcome, str)
+    assert "incomplete or unsupported" in shared_outcome
+
+    eng = [{"tbl": "t", "engine": "InnoDB"}]
+    ft_table = _table(
+        "t",
+        _column("id"),
+        _column("a"),
+        _column("b"),
+        indexes=(_index("ft", "a", mysql_prefix="FULLTEXT"), _index("i1", "a"), _index("i2", "b")),
+    )
+    ft_rows = [
+        _stat_row("t", "ft", 1, "a", index_type="FULLTEXT", collation=None),
+        _stat_row("t", "i1", 1, "a"),
+        _stat_row("t", "i2", 1, "b"),
+    ]
+    assert _check("DB-SCHEMA-003", _mysql_source("mysql", ft_table, engines=eng, index_details=ft_rows)) == []
+
+    unreported_method_rows = [
+        _stat_row("t", "ft", 1, "a", index_type=None),
+        _stat_row("t", "i1", 1, "a"),
+        _stat_row("t", "i2", 1, "b"),
+    ]
+    unreported_outcome = _check(
+        "DB-SCHEMA-003", _mysql_source("mysql", ft_table, engines=eng, index_details=unreported_method_rows)
+    )
+    assert isinstance(unreported_outcome, str)
+    assert "incomplete or unsupported" in unreported_outcome
+
+
+def test_mysql_truncated_index_details_only_marks_last_group_incomplete() -> None:
+    # ported: VendorCatalogReaderTests.mysqlTruncatedCatalogTailCannotTurnAnObservedKeyPrefixIntoACompleteIndex
+    eng = [{"tbl": "t", "engine": "InnoDB"}]
+    dup_table = _table(
+        "t",
+        _column("id"),
+        _column("a"),
+        _column("b"),
+        indexes=(_index("first", "a"), _index("same", "a"), _index("tail", "b")),
+    )
+    dup_rows = [_stat_row("t", "first", 1, "a"), _stat_row("t", "same", 1, "a"), _stat_row("t", "tail", 1, "b")]
+    dup_outcome = _check(
+        "DB-SCHEMA-003",
+        _mysql_source("mysql", dup_table, engines=eng, index_details={"rows": dup_rows, "truncated": True}),
+    )
+    assert _targets(dup_outcome) == ["db/t: first, same"]
+
+    tail_pair_table = _table("t", _column("id"), _column("a"), indexes=(_index("first", "a"), _index("second", "a")))
+    tail_pair_rows = [_stat_row("t", "first", 1, "a"), _stat_row("t", "second", 1, "a")]
+    tail_outcome = _check(
+        "DB-SCHEMA-003",
+        _mysql_source("mysql", tail_pair_table, engines=eng, index_details={"rows": tail_pair_rows, "truncated": True}),
+    )
+    assert isinstance(tail_outcome, str)
+    assert "incomplete or unsupported" in tail_outcome
+
+    pass_table = _table(
+        "t",
+        _column("id"),
+        _column("a"),
+        _column("b"),
+        _column("c"),
+        indexes=(_index("first", "a"), _index("second", "b"), _index("tail", "c")),
+    )
+    pass_rows = [_stat_row("t", "first", 1, "a"), _stat_row("t", "second", 1, "b"), _stat_row("t", "tail", 1, "c")]
+    assert (
+        _check(
+            "DB-SCHEMA-003",
+            _mysql_source("mysql", pass_table, engines=eng, index_details={"rows": pass_rows, "truncated": True}),
+        )
+        == []
+    )
+
+
+def test_mysql_pk_overlap_candidates_follow_could_duplicate_primary_key() -> None:
+    # ported: DatabaseAdvisorSchemaRulesTests.structurallyExcludedExtraUniqueIndexesAreNotReportedAsUnknown
+    # ported: DatabaseAdvisorSchemaRulesTests.tablesWithOnlyNonUniqueSecondaryIndexesOrUnrelatedUniqueIndexesDoNotTriggerUnknownBackingDiagnostics  # noqa: E501
+    eng = [{"tbl": "t", "engine": "InnoDB"}]
+    prefix_table = _table(
+        "t",
+        _column("id", "BIGINT", nullable=False),
+        _column("tenant_id", "BIGINT", nullable=False),
+        pk=("id", "tenant_id"),
+        pk_name="PRIMARY",
+        indexes=(_index("uq_id", "id", unique=True),),
+    )
+    complete_rows = [
+        _stat_row("t", "PRIMARY", 1, "id", unique=True),
+        _stat_row("t", "PRIMARY", 2, "tenant_id", unique=True),
+        _stat_row("t", "uq_id", 1, "id", unique=True),
+    ]
+    assert _check("DB-SCHEMA-005", _mysql_source("mysql", prefix_table, engines=eng, index_details=complete_rows)) == []
+
+    incomplete_prefix_rows = [
+        _stat_row("t", "PRIMARY", 1, "id", unique=True),
+        _stat_row("t", "PRIMARY", 2, "tenant_id", unique=True),
+        _stat_row("t", "uq_id", 1, "id", unique=True, visible=None),
+    ]
+    incomplete_outcome = _check(
+        "DB-SCHEMA-005", _mysql_source("mysql", prefix_table, engines=eng, index_details=incomplete_prefix_rows)
+    )
+    assert isinstance(incomplete_outcome, str)
+    assert "unknown comparison semantics" in incomplete_outcome
+
+    unrelated_table = _table(
+        "t",
+        _column("id", "BIGINT", nullable=False),
+        _column("tenant_id", "BIGINT", nullable=False),
+        pk=("id", "tenant_id"),
+        pk_name="PRIMARY",
+        indexes=(_index("uq_tenant", "tenant_id", unique=True),),
+    )
+    unrelated_rows = [
+        _stat_row("t", "PRIMARY", 1, "id", unique=True),
+        _stat_row("t", "PRIMARY", 2, "tenant_id", unique=True),
+        _stat_row("t", "uq_tenant", 1, "tenant_id", unique=True, visible=None),
+    ]
+    assert (
+        _check("DB-SCHEMA-005", _mysql_source("mysql", unrelated_table, engines=eng, index_details=unrelated_rows))
+        == "No comparable primary-key overlap candidates were observed."
+    )
+
+    unknown_unique_table = _table(
+        "t",
+        _column("id", "BIGINT", nullable=False),
+        pk=("id",),
+        pk_name="PRIMARY",
+        indexes=(_index("ix_id", "id", unique=False),),
+    )
+    contradictory_rows = [
+        _stat_row("t", "PRIMARY", 1, "id", unique=True),
+        _stat_row("t", "ix_id", 1, "id", unique=True),
+    ]
+    unknown_unique_outcome = _check(
+        "DB-SCHEMA-005", _mysql_source("mysql", unknown_unique_table, engines=eng, index_details=contradictory_rows)
+    )
+    assert isinstance(unknown_unique_outcome, str)
+    assert "unknown comparison semantics" in unknown_unique_outcome
+
+    expr_table = _table(
+        "t",
+        _column("id", "BIGINT", nullable=False),
+        _column("tenant_id", "BIGINT", nullable=False),
+        pk=("id", "tenant_id"),
+        pk_name="PRIMARY",
+        indexes=(_index("uq_expr", "id", unique=True), _index("uq_id", "id", unique=True)),
+    )
+    expr_rows = [
+        _stat_row("t", "PRIMARY", 1, "id", unique=True),
+        _stat_row("t", "PRIMARY", 2, "tenant_id", unique=True),
+        _stat_row("t", "uq_expr", 1, "id", unique=True, expression="abs(id)"),
+        _stat_row("t", "uq_id", 1, "id", unique=True),
+    ]
+    assert _check("DB-SCHEMA-005", _mysql_source("mysql", expr_table, engines=eng, index_details=expr_rows)) == []
+
+    blank_col_table = _table(
+        "t",
+        _column("id", "BIGINT", nullable=False),
+        pk=("id",),
+        pk_name="PRIMARY",
+        indexes=(_index("uq_blank", "", unique=True),),
+    )
+    blank_col_rows = [_stat_row("t", "PRIMARY", 1, "id", unique=True)]
+    blank_outcome = _check(
+        "DB-SCHEMA-005", _mysql_source("mysql", blank_col_table, engines=eng, index_details=blank_col_rows)
+    )
+    assert isinstance(blank_outcome, str)
+    assert "unknown comparison semantics" in blank_outcome
