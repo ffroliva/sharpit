@@ -224,7 +224,7 @@ def test_data_panel_warning() -> None:
         masker=Masker(Exposure.MASKED, True, None),
         capture=SimpleNamespace(raw_sqlite_seen=True, engine_registry=None),  # Task 29: an application on SQLite
     )
-    _assert_scanned(data._masked(ctx, f"Could not read a mapper (RuntimeError: {ERROR})"))  # type: ignore[arg-type]  # noqa: SLF001
+    _assert_scanned(data._masked(ctx, f"Could not read a mapper (RuntimeError: {ERROR})"))  # type: ignore[arg-type]
 
 
 # Task 35 council H1, end to end: a failing statement whose comment holds SQLAlchemy's docs-link line, through install()

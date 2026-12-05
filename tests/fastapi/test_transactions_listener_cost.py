@@ -103,7 +103,7 @@ def test_a_dead_context_in_the_table_is_skipped(handle: tuple[SharpitHandle, Any
     gone = Gone()
     dead = weakref.ref(gone)
     del gone
-    table: dict[str, Any] = getattr(transactions._contexts, "data")  # noqa: B009, SLF001  # pyright: ignore[reportPrivateUsage]
+    table: dict[str, Any] = getattr(transactions._contexts, "data")  # noqa: B009  # pyright: ignore[reportPrivateUsage]
     table["gone"] = dead
     try:
         _pairs(engine)
