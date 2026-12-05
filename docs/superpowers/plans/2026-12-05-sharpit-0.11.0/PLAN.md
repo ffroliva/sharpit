@@ -1,8 +1,7 @@
 # sharpit 0.11.0 Implementation Plan (master)
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or
-> superpowers:executing-plans to implement this plan task by task. Steps use checkbox (`- [ ]`) syntax. Every lane
-> that this plan marks *gate* runs `/sharpit:predict`, `/sharpit:scenario` and `/sharpit:llm-council --tier high`
+> Tasks are implemented one at a time, test first. Steps use checkbox (`- [ ]`) syntax. Every lane that this plan
+> marks *gate* runs `/sharpit:predict`, `/sharpit:scenario` and `/sharpit:llm-council --tier high`
 > before its first code change. `/sharpit:check` runs before every commit.
 
 **Goal:** sharpit 0.11.0 aligns with BootUI 2.6.0 and closes every open issue, with the dependency, workflow and
@@ -29,9 +28,9 @@ function signatures; a task below that says "see lane note §X" takes those as i
 
 - 0.10.0 is released (2026-11-29, tag `v0.10.0`). The 0.11.0 milestone holds #349, #348, #347, #302, #299, #253. Open
   without a milestone: #359, #343, #342, #335, #330, #328, #325, #320, #301.
-- BootUI 2.6.0 row S9 (host-bound GitHub credentials) already shipped in 0.10.0 (#354). The first-pass delta recorded it
+- BootUI 2.6.0 row S9 (host-bound GitHub credentials) already shipped in 0.10.0 (#354). the earlier delta draft recorded it
   as open because it was read from a stale checkout; every other row has been re-verified in the lane notes.
-- Corrections to the first-pass delta that change the work: C3 is MISS (the alert total is still extrapolated from
+- Corrections to the earlier delta draft that change the work: C3 is MISS (the alert total is still extrapolated from
   `rel="last"`); G2 is IN on the server (the change is UI-only); A14 is not IN (test files inside the app package are
   scanned); A7 is a false-positive bug in `DB-SCHEMA-003`; four 2.6.0 rule ids exist (688 to 692), none hostable as a
   port; `after-commit-writes`, `split-transaction-writes` and `event-loop-blocking` are stubs; Live Activity is not
@@ -76,8 +75,9 @@ From `AGENTS.md`; every task's requirements include these.
 Inputs and conditions the BootUI 2.6.0 text implies that no single task's tests would otherwise exercise, most likely
 first. Each has its test in the named task.
 
-1. A request with a present but empty `Origin` header, through every adapter (`fastapi/adapter.py`,
-   `fastapi/request_id_header.py`, `engine/console/console.py`): refused as cross-site, never read as absent. Task 1.2.
+1. A request with a present but empty `Origin` header, through every adapter that decides cross-site
+   (`fastapi/adapter.py`, `engine/console/console.py`; `fastapi/request_id_header.py` reads header names only and
+   never decides cross-site): refused as cross-site, never read as absent. Task 1.2.
 2. A browser navigation from another local origin (`Sec-Fetch-Site: same-site`, GET, no `Origin`) still loads the
    shell; the same metadata on a write is refused. Task 1.2.
 3. A GitHub refresh whose repository changed after consent (host or full name differs), or that carries only one of
@@ -93,7 +93,7 @@ it. A default marked *gate* is revisited by that lane's predict and council step
 
 | # | Decision | Default |
 |---|---|---|
-| D1 | Durable history exists in sharpit | Yes, in Wave 3, default off, one sharpit-owned SQLite file in `state_dir`; no `SHARED` host-database mode and no network `DEDICATED` mode (gate) |
+| D1 | Durable history exists in sharpit | Yes, in Wave 3, default off, one sharpit-owned SQLite file in `state_dir`; no `SHARED` host-database mode and no network `DEDICATED` mode; a console read opens the file read-only (`?mode=ro`), never creates it and never triggers a flush, pinned by a `no_side_effects` test (gate) |
 | D2 | Durable retention and bounds | BootUI defaults: 7 days, 500 entries, 32 MiB, 5 s flush |
 | D3 | Durable identity | namespace explicit else `local-` + sha256(user@host); application is the `appsource` package name; run is `uuid4().hex` (32 hex); instance random per interpreter |
 | D4 | Journal-fed Live Activity before any durable work | Yes; it also fixes the ignored `route`, `run` and `requestId` filters |
@@ -113,7 +113,7 @@ it. A default marked *gate* is revisited by that lane's predict and council step
 - Create: `tests/fixtures/bootui/2.6.0/{rule-ids,rule-ids-diff,meta,panels,properties,routes,tools}.json`,
   `docs/reference/BOOTUI-2.6.0-DELTA.md`
 - Modify: `tests/parity/test_tools_parity.py:15`, `tests/parity/test_properties_parity.py:17`,
-  `tests/parity/test_routes_parity.py:31`, `tests/test_bootui_fixtures.py:17`, `tests/parity/*_status.json`
+  `tests/parity/test_routes_parity.py:31`, `tests/parity/*_status.json`
 
 **Interfaces:**
 - Produces: the 2.6.0 fixture set beside the existing `bootui-tests.json`; parity tests pinned to 2.6.0; the delta
@@ -125,7 +125,8 @@ it. A default marked *gate* is revisited by that lane's predict and council step
   (about 4 minutes; it compiles the tagged sources). Expected evidence: tools 116 and 116; panels 65 and 65; rule ids
   688 to 692 with exactly `HIB-FETCH-010`, `HIB-QUERY-010`, `SEC-AUTHZ-006`, `SPRING-WIRING-012` added and none removed;
   the GitHub report route gains `repositoryContext`.
-- [ ] **Step 3:** Point the four fixture constants above at `2.6.0`. Run
+- [ ] **Step 3:** Point the three parity pins above at `2.6.0`. `tests/test_bootui_fixtures.py` keeps
+  `VERSIONS = ("2.3.0", "2.4.0")`: its assertions hard-code per-version counts (209 properties). Run
   `uv run pytest -q -n auto tests/parity tests/test_bootui_fixtures.py tests/test_ported_citations.py` in the
   background. Each red row is either closed by a later task or recorded with status and reason in the matching
   `tests/parity/*_status.json` (statuses only `matched|partial|missing`; the ratchet accepts no regression).
@@ -145,12 +146,13 @@ it. A default marked *gate* is revisited by that lane's predict and council step
 
 **Files:**
 - Modify: `.github/dependabot.yml`, `docs/development/ci.md` (section *Dependency updates*)
-- Test: `tests/test_ci_layout.py` (new `test_dependabot_covers_every_ecosystem_weekly_with_grouping`)
+- Test: `tests/docs/test_procurement_docs.py` (extend `test_dependabot_covers_uv_pip_actions_and_ui_npm`, which
+  already parses `.github/dependabot.yml` without PyYAML and checks the four ecosystems)
 
-- [ ] **Step 1:** Add the test: load `.github/dependabot.yml` with `yaml.safe_load`; assert the ecosystems are exactly
-  `uv` (`/`), `pip` (`/website`), `github-actions` (`/`), `npm` (`/ui`), every one `weekly`, `uv` and `github-actions`
-  carry a `groups` entry for minor and patch updates, and every ecosystem carries `cooldown.default-days >= 3`. Run
-  `uv run python scripts/dev/red_check.py tests/test_ci_layout.py::test_dependabot_covers_every_ecosystem_weekly_with_grouping`.
+- [ ] **Step 1:** Extend the existing test with the parser it already uses: every ecosystem is `weekly`, `uv` and
+  `github-actions` carry a `groups` entry for minor and patch updates, and every ecosystem carries
+  `cooldown.default-days >= 3` (one condition per assert). Run
+  `uv run python scripts/dev/red_check.py tests/docs/test_procurement_docs.py::test_dependabot_covers_uv_pip_actions_and_ui_npm`.
   Expected red: the `groups` and `cooldown` assertions.
 - [ ] **Step 2:** Add the `groups` and `cooldown` keys (security updates bypass a cooldown). Run the test: green.
 - [ ] **Step 3:** Document the standing protocol in `docs/development/ci.md`: at the start of every wave list open
@@ -191,9 +193,9 @@ it. A default marked *gate* is revisited by that lane's predict and council step
 - Modify: `.github/workflows/security-audit.yml`, `tests/test_ci_layout.py`
 - Create: `docs/decisions/004-dependency-audit-tooling.md` (add its line to `docs/decisions/README.md`)
 
-- [ ] **Step 1 (spike, verdict only):** `/sharpit:spike` the OWASP Dependency-Check against `uv.lock`,
-  `ui/package-lock.json` and an exported requirement set. Record in the decision file: decision, rationale,
-  consequences. Default verdict per D8.
+- [ ] **Step 1 (decision record):** Record D8 in the decision file (decision, rationale, consequences), citing the
+  OWASP Dependency-Check analyzer list for the missing `uv.lock` analyzer. A `/sharpit:spike` runs only if that
+  documentation does not settle it.
 - [ ] **Step 2:** Test `test_dependency_audit_covers_the_python_and_npm_locks`: the `dependencies` job runs on a
   schedule and on pull requests that touch `uv.lock`, `ui/package-lock.json` or `website/requirements.txt`; it runs
   `uv export --frozen --all-extras --all-groups --no-emit-project` into `pip-audit` (pinned, no dependency
@@ -208,8 +210,8 @@ it. A default marked *gate* is revisited by that lane's predict and council step
 - Modify: `pyproject.toml` (`[tool.ruff.lint]` select and per-file-ignores)
 
 - [ ] **Step 1:** `uv run ruff check --select S --ignore-noqa --statistics` to inventory suppressions. For each blanket
-  `S` ignore (`tests/**`, `scripts/**`, `examples/**`) keep it where the code is test or sample code, and for `scripts/**`
-  replace it with line-level `# noqa: S<nnn> - <reason>` where fewer than ten lines need it.
+  `S` ignore (`tests/**`, `scripts/**`, `examples/**`) keep it: the code is test, sample or development-script code
+  and never ships. Under `src/` no blanket `S` ignore is added.
 - [ ] **Step 2:** Add `PGH` and `RUF100` to `select`. Red evidence: `uv run ruff check` lists each blanket `noqa`,
   `type: ignore` or unused `noqa`; fix every one (no new global ignore).
 - [ ] **Step 3:** `uv run ruff check`, `uv run ruff format --check`, `uv run pyright`. Commit
@@ -234,10 +236,10 @@ it. A default marked *gate* is revisited by that lane's predict and council step
 - Create: `tests/fuzz/test_trust_boundary_fuzz.py`
 - Modify: `SECURITY.md`
 
-- [ ] **Step 1:** Add Hypothesis property tests for the parsers that read untrusted input: `extract_request_host`,
-  `_parse_origin` (after Task 1.1), the GitHub `Link` parser (after Task 1.7) and `parse_mode`. Properties: never
-  raises; an accepted origin re-serializes to a value that parses to the same tuple; the `Link` parser never returns a
-  URL's host or path. Each test lands with its parser's task (the file grows task by task).
+- [ ] **Step 1:** Add Hypothesis property tests for `extract_request_host` and `parse_mode` (never raises; an accepted
+  value round-trips). Task 1.1 Step 5 adds the `_parse_origin` property (an accepted origin re-serializes to a value
+  that parses to the same tuple) and Task 1.7 the `Link` parser property (it never returns the `Link` URL itself; the
+  next path is rebuilt) to the same file.
 - [ ] **Step 2:** Rewrite the `SECURITY.md` *Reporting a Vulnerability* section: private vulnerability reporting is
   enabled, so the button is the channel; drop "once enabled" and the placeholder-issue path; state the acknowledgement
   window (default 7 days, for the maintainer to confirm).
@@ -269,16 +271,20 @@ it. A default marked *gate* is revisited by that lane's predict and council step
   (an existing symbol, so the red is the assertion). Add accepted rows: `http://localhost:8080` to `localhost`,
   `HTTPS://LocalHost` to `localhost`, `http://[::1]:80` to `::1`.
 - [ ] **Step 2:** `uv run python scripts/dev/red_check.py tests/engine/test_guard.py::test_parses_origin_headers
-  tests/engine/test_guard.py::test_serialized_origin_rejects`. Expected red: the trailing-slash, path, query, fragment,
-  userinfo, scheme, port and trailing-colon rows return a host today.
+  tests/engine/test_guard.py::test_serialized_origin_rejects`. Expected red: the trailing-slash, path, no-scheme,
+  `ftp:`, out-of-range port and trailing-colon rows return a host today. The query, fragment, userinfo and tab rows
+  already return `None` (`guard.py:144-161`); they pin current behaviour and go in a separate parametrized test that
+  is not passed to `red_check.py`.
 - [ ] **Step 3:** Implement `_parse_origin` without `urllib.parse.urlsplit` (it silently removes tab and newline
   characters): scheme `http` or `https` (case-insensitive) then `://`; the remainder has no `/`, `?`, `#`, `@` or
   control character, no trailing `:`, port at most 65535, authority through the existing `_split_authority`; no
   trimming (BootUI builds a `URI` from the raw value). `extract_origin_host` returns its host.
 - [ ] **Step 4:** Run the two tests and `uv run pytest -q -n auto tests/engine/test_guard.py`. Fix the two ported
-  tests whose expectation 2.6.0 changed (`test_allows_same_origin_with_trailing_slash_origin` now expects the
-  cross-site denial; cite `# ported: LocalhostGuardTests.rejectsNonSerializedOriginWithTrailingSlash`).
-- [ ] **Step 5:** Add the Hypothesis property for `_parse_origin` to `tests/fuzz/test_trust_boundary_fuzz.py`. Commit
+  tests whose expectation 2.6.0 changed: `test_parses_origin_headers` (Step 1) and
+  `test_allows_same_origin_with_trailing_slash_origin`, which now expects the cross-site denial (cite
+  `# ported: LocalhostGuardTests.rejectsNonSerializedOriginWithTrailingSlash`). Tasks 1.1 and 1.2 ship in one pull
+  request, one commit each.
+- [ ] **Step 5:** Add the Hypothesis property for `_parse_origin` to `tests/fuzz/test_trust_boundary_fuzz.py` (created by Task 0.7; created here if Task 1.1 lands first). Commit
   `fix: accept only a serialized http(s) origin in the cross-site check`.
 
 ### Task 1.2: S1 cross-site decision
@@ -286,7 +292,7 @@ it. A default marked *gate* is revisited by that lane's predict and council step
 **Files:**
 - Modify: `src/sharpit/engine/guard.py` (`_is_cross_site`), `SECURITY.md` (guard section), `docs/reference/matrix-updates/0.11.0-guard.tsv`
 - Test: `tests/engine/test_guard.py`, the adapter tests that already send an `Origin` header
-  (`grep -rln -i "origin" tests/fastapi tests/engine/console`)
+  (`grep -rln -i "origin" tests/fastapi tests/engine/test_console_contract.py tests/engine/test_console_streams.py`)
 
 **Interfaces:**
 - Consumes: `_parse_origin` from Task 1.1.
@@ -310,8 +316,8 @@ it. A default marked *gate* is revisited by that lane's predict and council step
     equal `CROSS` (the sharpit deviation, documented in the matrix).
   - `test_a_same_site_navigation_get_is_still_served`: GET, `Sec-Fetch-Site: same-site`, no `Origin` equals `None`
     (D7 default); `test_cross_site_get_rejected` stays.
-  - Adapter level: an `Origin:` header with an empty value is refused with the cross-site body in the FastAPI adapter,
-    the request-id header path and the engine console path.
+  - Adapter level: an `Origin:` header with an empty value is refused with the cross-site body in the FastAPI adapter
+    (`adapter.py:84-88`) and the engine console path (`console.py:82-92`); both keep empty header values.
 - [ ] **Step 2:** `uv run python scripts/dev/red_check.py <the new node ids>`. Expected red: each test fails on its
   `CROSS` or `None` assertion (blank origins and `same-site` return `None` today).
 - [ ] **Step 3:** Rewrite `_is_cross_site`: (1) if `Sec-Fetch-Site` is present and the method is unsafe, it must be
@@ -319,22 +325,22 @@ it. A default marked *gate* is revisited by that lane's predict and council step
   (2) an absent `Origin` is not cross-site, a present one (blank included) that `_parse_origin` rejects, or whose host
   differs from `request_host`, is; (3) with `Sec-Fetch-Site: same-origin` on a non-API path the check ends; (4)
   otherwise `(scheme, host, port)` must equal the request's own origin when the method is unsafe or the path is an API
-  path.
-- [ ] **Step 4:** Run `uv run pytest -q -n auto tests/engine/test_guard.py tests/fastapi tests/engine/console -k
-  "guard or origin or cross"`. Update `SECURITY.md` and the guard row of the contract note. Matrix rows:
+  path. A request whose own origin cannot be formed (no `Host`) stays cross-site whenever step 4 applies.
+- [ ] **Step 4:** Run `uv run pytest -q -n 4 tests/engine/test_guard.py tests/fastapi
+  tests/engine/test_console_contract.py tests/engine/test_console_streams.py -k "guard or origin or cross"`. Update `SECURITY.md` and the guard row of the contract note. Matrix rows:
   `guard.cross-site.sec-fetch-site adapted` (every-method `Origin` scope kept), `guard.raw-host n-a`
   (BootUI `rawHostAvailable` guards Spring forwarded-host metadata; sharpit reads only `Host`).
 - [ ] **Step 5:** Commit `fix: refuse same-site and malformed browser metadata on a write (BootUI 2.6.0)`.
 
 ### Task 1.3: S4 a proxy-rewritten client address stays untrusted (test only)
 
-**Files:** Test: `tests/fastapi/test_proxy_headers_guard.py` (new)
+**Files:** none (already covered)
 
-- [ ] **Step 1:** Wrap a FastAPI app in `uvicorn.middleware.proxy_headers.ProxyHeadersMiddleware(trusted_hosts="*")`,
-  send from a loopback peer a request with `X-Forwarded-For: 203.0.113.9`, install sharpit, and assert the guard denies
-  with `MESSAGE_FORWARDED_SOURCE` (the rewritten `scope["client"]` is never trusted because the header is still present).
-  Expected: green on the base. Prove the test bites: delete the forwarding-header check in a scratch copy and see it fail.
-- [ ] **Step 2:** Commit `test: a proxy-rewritten client address stays untrusted`.
+- [ ] **Step 1:** The behaviour is pinned by `tests/fastapi/test_install.py::test_xff_spoof_through_uvicorn_proxy_headers`
+  (`ProxyHeadersMiddleware(trusted_hosts="*")`, a remote peer rewritten to `127.0.0.1` from `X-Forwarded-For`, denied
+  with `MESSAGE_FORWARDED_SOURCE`) and `tests/fastapi/test_client_address_headers.py`. Prove it bites: delete the
+  forwarding-header check in a scratch copy and see that test fail. The S4 matrix row (Task 2.13) cites the test; no
+  new test is added.
 
 ### Task 1.4: S11 value-free inactivity log
 
@@ -347,9 +353,12 @@ it. A default marked *gate* is revisited by that lane's predict and council step
   `to_dto`, so the contract is unchanged); `inactivity_message(status: ActivationStatus) -> tuple[int, str] | None` in
   `engine/activation.py` returning the logging level and a fixed text.
 
-- [ ] **Step 1:** Tests: `test_inactivity_log_carries_no_configured_value` sets `SHARPIT_ENABLED=secret-token-xyz` and a
-  profile named `secret-profile` in `SHARPIT_DISABLED_PROFILES`, installs, and asserts no record at any level contains
-  `secret-token-xyz` or `secret-profile`; `test_inactivity_levels` asserts AUTO inactive logs INFO, `OFF` and a disabled
+- [ ] **Step 1:** Tests, two cases because `decide` returns on an invalid mode before it reads profiles
+  (`activation.py:46-48`): `test_inactivity_log_carries_no_invalid_enabled_value` sets
+  `SHARPIT_ENABLED=secret-token-xyz`, installs, and asserts no record at any level contains `secret-token-xyz`;
+  `test_inactivity_log_carries_no_profile_name` leaves the mode AUTO, makes a profile named `secret-profile` active
+  through the profile variables while it is listed in `SHARPIT_DISABLED_PROFILES`, and asserts no record contains
+  `secret-profile`; `test_inactivity_levels` asserts AUTO inactive logs INFO, `OFF` and a disabled
   profile log DEBUG, an invalid value logs WARNING, each with a fixed text (`# ported:
   BootUiShellGuardAutoConfigurationTests`, exact method names read from the 2.6.0 tests). sharpit keeps its
   existing escalation to WARNING when sharpit was requested (`_requested`) yet ended inactive, because uvicorn drops
@@ -357,7 +366,11 @@ it. A default marked *gate* is revisited by that lane's predict and council step
   verbatim (it logs their count).
 - [ ] **Step 2:** `uv run python scripts/dev/red_check.py` the new ids; expected red: the raw reason is in the record.
 - [ ] **Step 3:** Implement: `decide` sets `inactivity`; `install.py` logs `inactivity_message(...)` instead of
-  `activation.reason`. Update the three existing assertions to the fixed texts.
+  `activation.reason`. The warnings loop (`install.py:322-323`) runs before the inactive branch and echoes the raw
+  `SHARPIT_ENABLED` value (`settings.py:276-277`): move it into the active branch, and on the inactive branch log only
+  the count of warnings. The repeated-install warning (`install.py:197-204`) also interpolates
+  `existing.activation.reason`: it uses the fixed text instead, pinned by `test_repeated_install_log_carries_no_configured_value`.
+  Update the three existing assertions to the fixed texts.
 - [ ] **Step 4:** Commit `fix: log inactivity with fixed texts and no configured value (BootUI 2.6.0)`.
 
 ### Task 1.5 to 1.8: GitHub panel (gate for S8 and S10)
@@ -370,8 +383,9 @@ dependencies.
   parses as `team/service` today. Files: `engine/collectors/github/detector.py`.
 - **Task 1.6 response decoding (G4):** invalid JSON, empty body, 204 Copilot response. Files: `github/client.py`, `github/mapping.py`.
 - **Task 1.7 alert pagination (C3):** `github/pagination.py` ports `GitHubAlertPagination` (next and cursor links,
-  link-safety rules, budget reservation, Dependabot detail cap across pages); an unavailable, malformed, blank or
-  non-array response gives a `null` total and `PARTIAL`. The three tests that assert the old behaviour
+  link-safety rules, budget reservation, Dependabot detail cap across pages); a `next` or `last` link with a duplicate
+  query parameter name (`?page=2&page=3`) is rejected as BootUI's `GitHubAlertPagination.selector` does, tested for
+  both; an unavailable, malformed, blank or non-array response gives a `null` total and `PARTIAL`. The three tests that assert the old behaviour
   (`test_github_last_page_uses_known_host`, `test_github_odd_last_page_links_keep_the_first_page_count`,
   `test_github_non_json_number_constants_report_error`) are rewritten to the 2.6.0 expectations. Adds the `Link`
   parser property to the fuzz file.
@@ -384,7 +398,11 @@ dependencies.
   configured GitHub repository changed after page permission was granted.` and makes no network call. MCP, CLI and the
   Scorecard stay on `origin`. `test_github_golden_shape_23` is rewritten for the new key. Review Focus items 3 and 4.
 
-Each of the four ends with `uv run pytest -q -n auto tests/engine/collectors/github tests/fastapi -k github`, a
+A task that adds a module (`github/pagination.py`, `github/selection.py`, and `vulns/assessment.py` in Task 1.9)
+first commits the module with its signature and a wrong return value, so the red is the assertion and never an
+`ImportError` at collection; or it goes red through an existing entry point (service, client, route).
+
+Each of the four ends with `uv run pytest -q -n 4 tests/engine/collectors/github tests/fastapi -k github`, a
 matrix fragment `docs/reference/matrix-updates/0.11.0-github.tsv`, and a commit `feat: <subject> (BootUI 2.6.0)`.
 
 ### Task 1.9: Vulnerabilities: unassessed advisory candidates (C4)
@@ -399,10 +417,11 @@ touches `engine/collectors/vulns/`), so it runs in parallel.
   `tests/engine/vulns/test_service.py:200, 258, 711, 713` are updated.
 - [ ] **Step 2:** Red-check, then implement in `vulns/osv.py` and `vulns/service.py` (ids whose OSV detail fetch failed
   or hit the deadline). Mask candidate ids as other advisory text.
-- [ ] **Step 3:** MCP: port BootUI's `advisories` object (`advisories.unassessedCandidates`, `candidateIdsListed`,
-  `candidateIdsOmitted`, scan summary `unassessedAdvisoryCandidates`); sharpit's `get_vulnerabilities_report` has no
-  top-level `advisories` object today and `vulnerabilities_scan` returns the full report, so the `advisories` object and
-  the compact scan summary are one task, each its own commit. UI: the vulnerabilities view shows "Not assessed".
+- [ ] **Step 3:** MCP: add BootUI's top-level `advisories` object to `get_vulnerabilities_report`
+  (`advisories.unassessedCandidates`, `candidateIdsListed`, `candidateIdsOmitted`), an additive change.
+  `vulnerabilities_scan` keeps returning the full report: switching it to BootUI's compact scan summary would remove
+  keys that MCP clients read, so the summary (and its `unassessedAdvisoryCandidates`) stays a recorded deviation row
+  until a maintainer decision. UI: the vulnerabilities view shows "Not assessed".
 - [ ] **Step 4:** Matrix rows from the lane note; commit `feat: report advisories that could not be assessed (BootUI 2.6.0)`.
 
 ### Task 1.10: Wave 1 documentation
@@ -427,20 +446,25 @@ green run, a matrix row, a commit. The lane note gives file, line and signature;
 | 2.7 | R1 | add `replace` to `DML` and `WRITE` in `collectors/insights/sql_readability.py`; limitation sentence "no finding does not prove read-only behavior" | `read_statement("replace into t values (?)")` has no verb today | S |
 | 2.8 | R5 | connection-overlap and write-atomicity evidence wording conditional (`kinds/connections_per_request.py`) | per lane note | S |
 | 2.9 | S6 | `engine/ignore_rules.py::ensure_ignored(directory: Path, patterns: Sequence[str]) -> None` (extracted from `engine/sqltext/identity.py:102-141`) called by `ConfigOverridesFileStore.save` before `os.replace` with `/overrides.env` and `/.overrides.env.tmp.*`; never overwrites a local rule | the first save writes no ignore rule today | S |
-| 2.10 | contract | `LiveActivityReport.origins` (`[]`), nine `RuntimeJournalStatusDto` keys after `agentEvidence`, run id 32 hex (`capture/journal.py:263`, `engine/context.py:45`, `tests/engine/test_overview.py:89`) | the keys are absent today | S |
+| 2.10 | contract | `LiveActivityReport.origins` (`[]`), nine `RuntimeJournalStatusDto` keys after `agentEvidence`, run id 32 hex as BootUI's conformance test requires (`AbstractBootUiApiConformanceTest.java:2045`; the instance id stays 8 hex) (`capture/journal.py:263`, `engine/context.py:45`, `tests/engine/test_overview.py:89`) | the keys are absent today | S |
 | 2.11 | L1 | `get_live_activity` qualifiers `route:` and the type and severity words (non-durable half; `engine/tools.py:549`, `capture/activity.py:255-281`) | `SQL` and `slow` are matched as text today | S |
 | 2.12 | S5, P8, P10 | tests only: concurrent override `put` serialised; owner-only file on Windows ACLs; SSE per-subscriber isolation and bounds; exception cause walk bound | none (pin existing behaviour; prove each bites) | S |
 | 2.13 | matrix | `n-a` rows for A1, A2, A4, A11, A16, `SEC-AUTHZ-006`, `RAPI-VALID-001`; property rows C7 from the Task 0.1 capture; C6 deviation rows | parity ratchet | S |
 | 2.14 | R3 | retained evidence through capture gaps and concurrent changes, parts a to c (lane note §3) | per lane note | M |
 
 Order: 2.1, 2.2, 2.3, 2.4, 2.7 to 2.9 first (no decision pending), then 2.5, 2.6, 2.10 to 2.14. Wave 2 tasks touch
-disjoint modules, so they can run in parallel worktrees.
+disjoint modules, so they can run in parallel worktrees, except 2.8 and 2.14, which both change
+`kinds/connections_per_request.py`: 2.14 starts after 2.8 is merged. Tasks keep their numbers and commits; to bound
+CI runs they ship in five pull requests by subsystem: 2.7 + 2.8 + 2.14 (insights), 2.1 + 2.2 (source index and
+headers), 2.3 + 2.4 + 2.5 + 2.6 (database and security advisors), 2.10 + 2.11 + 2.13 (contract and matrix),
+2.9 + 2.12 (overrides and pinned behaviour).
 
 ## Wave 3: open issues and deferred features
 
 Each lane below gets its own plan file in this folder after its predict and scenario steps, as the 0.9.0 plan did.
 This plan does not pre-write their tasks because their scope depends on those outputs. Order inside the wave: defects
-first, then the lanes in the dependency order shown.
+first, then the lanes in the dependency order shown. The defect lanes 3.1 to 3.3 depend on nothing in Waves 1 and 2
+and may start once Task 0.1 is merged.
 
 | Lane | Source | Gate | Depends on |
 |---|---|---|---|
@@ -453,7 +477,7 @@ first, then the lanes in the dependency order shown.
 | 3.7 API route parity | #347 | `routes_status.json` ratchet | Task 0.1 |
 | 3.8 Masking: trace and journal masking on the matrix path, masked exception message, required reasons, whole-test-name masking | #302, #253 | predict + council high; corpus diff base against branch; one masking lane at a time | none |
 | 3.9 Journal sources and insight kinds (transaction, ORM, authorization, `rest-client`); `split-transaction-writes`, `after-commit-writes`, `event-loop-blocking` | #299, D5 | transaction budget `tests/fastapi/test_transactions_overhead.py` (30 µs), paired on/off timings | Task 2.14 |
-| 3.10 Security sinks for SQL statements and outbound URLs | 0.10.0 report | predict + council high | 3.8 |
+| 3.10 Security sinks for SQL statements and outbound URLs | 0.10.0 report | predict + council high; an outbound URL is masked (userinfo and query values) before it is stored or emitted | 3.8 |
 | 3.11 Files-sensor budget performance audit | 0.10.0 report | `/sharpit:perf-audit`; a budget is never raised | none |
 | 3.12 Flask console | #348 | predict + scenario; move the console pipeline into the engine | none |
 | 3.13 Journal-fed Live Activity, then durable history | D1 to D4, S7, R6, L2 | predict + council high; amends the `sqlite3` gatekeeper in `tests/engine/test_import_boundary.py:40` and `AGENTS.md` together | 3.9 |

@@ -2,7 +2,7 @@
 
 Static verification. sharpit = `origin/main` at b5283506, paths below relative to the repository root, `SW/` = `src/sharpit/`.
 BootUI = tag v2.6.0 (6efc78d31), `E/` = `bootui-engine/src/main/java/io/github/jdubois/bootui/engine/`, `S/` = `bootui-spring-boot-starter/.../autoconfigure/`.
-Status: IN / PART / MISS / N-A. Sizes S/M/L. The first-pass delta is wrong on several rows; corrections are marked **CORRECTS DELTA**.
+Status: IN / PART / MISS / N-A. Sizes S/M/L. the earlier delta draft is wrong on several rows; corrections are marked **CORRECTS DELTA**.
 
 ## 0. Findings the delta missed (read these first)
 
