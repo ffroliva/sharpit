@@ -196,29 +196,40 @@ def _clean_val(val: str) -> object:
 
 def _parse_block(block: str) -> dict[str, object]:
     entry: dict[str, object] = {}
-    for line in block.splitlines():
+    stack: list[tuple[int, dict[str, object] | list[object]]] = [(-1, entry)]
+    lines = block.splitlines()
+    for index, line in enumerate(lines):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip())
         stripped = line.strip()
-        if not stripped or stripped.startswith("#") or ":" not in stripped:
+        while stack[-1][0] >= indent:
+            stack.pop()
+        parent = stack[-1][1]
+        if stripped.startswith("- "):
+            assert isinstance(parent, list)
+            parent.append(_clean_val(stripped[2:]))
+            continue
+        if ":" not in stripped:
             continue
         k, v = stripped.split(":", 1)
         key, val = k.strip(), v.strip()
         if val:
-            entry[key] = _clean_val(val)
+            assert isinstance(parent, dict)
+            parent[key] = _clean_val(val)
         else:
-            entry[key] = {}
+            next_line = next(
+                (later for later in lines[index + 1 :] if later.strip() and not later.lstrip().startswith("#")),
+                "",
+            )
+            child: dict[str, object] | list[object] = [] if next_line.strip().startswith("- ") else {}
+            assert isinstance(parent, dict)
+            parent[key] = child
+            stack.append((indent, child))
     return entry
 
 
 def _parse_yaml(text: str) -> dict[str, object]:
-    try:
-        import yaml  # type: ignore[import-not-found]
-
-        loaded = yaml.safe_load(text)
-        if isinstance(loaded, dict):
-            return loaded
-    except ImportError:
-        pass
-
     result: dict[str, object] = {"version": 2, "updates": []}
     updates_list: list[dict[str, object]] = []
     result["updates"] = updates_list
@@ -250,6 +261,28 @@ def test_dependabot_covers_uv_pip_actions_and_ui_npm() -> None:
     assert ("pip", "/website") in entries, "Dependabot must cover pip at /website"
     assert ("github-actions", "/") in entries, "Dependabot must cover github-actions at /"
     assert ("npm", "/ui") in entries, "Dependabot must cover npm at /ui"
+
+    for update in updates:
+        assert isinstance(update, dict)
+        schedule = update.get("schedule")
+        assert isinstance(schedule, dict)
+        assert schedule.get("interval") == "weekly"
+
+    for ecosystem in ("uv", "github-actions"):
+        entry = next(u for u in updates if u.get("package-ecosystem") == ecosystem and u.get("directory") == "/")
+        groups = entry.get("groups")
+        assert isinstance(groups, dict)
+        group = next(iter(groups.values()))
+        assert isinstance(group, dict)
+        assert {"minor", "patch"}.issubset(set(group.get("update-types", [])))
+
+    for update in updates:
+        assert isinstance(update, dict)
+        ecosystem = update.get("package-ecosystem")
+        cooldown = update.get("cooldown")
+        assert isinstance(cooldown, dict), f"{ecosystem} needs a cooldown block"
+        assert isinstance(cooldown.get("default-days"), int), f"{ecosystem} needs an integer cooldown.default-days"
+        assert cooldown["default-days"] >= 3, f"{ecosystem} needs cooldown.default-days >= 3"
 
     npm_entry = next(
         (
