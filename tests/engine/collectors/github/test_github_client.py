@@ -34,6 +34,10 @@ _MISSING = object()
 BUDGET_TEXT = "because the configured GitHub API call budget was reached."
 
 
+def _ok_body(body: str | bytes) -> tuple[int, str | bytes, dict[str, str]]:
+    return ok(body) if isinstance(body, str) else (200, body, SCOPES)
+
+
 class _Output(io.BytesIO):
     """gh's stdout; ``consumed`` survives ``close()``."""
 
@@ -946,7 +950,6 @@ def test_github_non_https_api_base_never_sends_the_token(no_side_effects) -> Non
         (f"{REPO}/actions/artifacts", '{"total_count": "+5"}', "actions-artifacts", "used", 5),
         (f"{REPO}/actions/artifacts", '{"total_count": "\\u0663"}', "actions-artifacts", "used", None),
         (f"{REPO}/actions/artifacts", '{"total_count": "' + "1" * 5000 + '"}', "actions-artifacts", "used", None),
-        (f"{REPO}/actions/artifacts", '{"total_count": ' + "1" * 5000 + "}", "actions-artifacts", "used", None),
     ],
     ids=[
         "inf",
@@ -962,7 +965,6 @@ def test_github_non_https_api_base_never_sends_the_token(no_side_effects) -> Non
         "plus-string",
         "arabic-digit",
         "5000-digit-string",
-        "5000-digit-number",
     ],
 )
 def test_github_numbers_out_of_long_range_give_the_jackson_default(
@@ -974,6 +976,35 @@ def test_github_numbers_out_of_long_range_give_the_jackson_default(
     report = _refresh(github)
     assert report["status"] == "CONNECTED"
     assert _one(report["quotas"], "key", key)[field] == value
+
+
+@pytest.mark.parametrize("digits", [1000, 1001])
+@pytest.mark.parametrize("literal", ["integer", "float"])
+def test_github_number_literal_length_matches_jackson(digits: int, literal: str, no_side_effects) -> None:
+    number = "1" * digits if literal == "integer" else "1." + "0" * (digits - 2)
+    parsed = client_module._parse(('{"total_count": ' + number + "}").encode())
+    if digits == 1000:
+        assert parsed is not None
+    else:
+        assert parsed is None
+
+
+def test_github_oversized_artifact_number_warns_as_invalid_json(no_side_effects) -> None:
+    body = '{"total_count": ' + "1" * 5000 + "}"
+    github, _ = client(full_routes() | {f"{REPO}/actions/artifacts": (200, body, SCOPES)})
+    report = _refresh(github)
+    assert report["status"] == "PARTIAL"
+    assert "GitHub returned invalid JSON for Actions artifacts." in report["warnings"]
+
+
+def test_github_pull_request_body_decodes_utf8_with_replacement(no_side_effects) -> None:
+    body = b'[{"number":7,"title":"caf\xe9"}]'
+    github, _ = client(full_routes() | {f"{REPO}/pulls": (200, body, SCOPES)})
+    report = _refresh(github)
+    assert report["pullRequests"]
+    assert report["pullRequests"][0]["number"] == 7
+    assert report["pullRequests"][0]["title"] == "caf�"
+    assert report["warnings"] == []
 
 
 @pytest.mark.parametrize(
@@ -1042,6 +1073,8 @@ _INVALID_JSON_BODIES = (
     "[NaN]",
     '{"a": Infinity}',
     "[" * 100000 + "]" * 100000,
+    b"\xef\xbb\xbf[]",
+    "[]".encode("utf-16-le"),
 )
 _INVALID_JSON_IDS = (
     "empty",
@@ -1055,6 +1088,8 @@ _INVALID_JSON_IDS = (
     "nan",
     "infinity",
     "deep-nesting",
+    "utf-8-bom",
+    "utf-16-le",
 )
 
 
@@ -1063,9 +1098,9 @@ _INVALID_JSON_IDS = (
     [*_INVALID_JSON_BODIES, "<html>local-token</html>"],
     ids=[*_INVALID_JSON_IDS, "html"],
 )
-def test_malformed_optional_response_preserves_independent_sections(body: str, no_side_effects) -> None:
+def test_malformed_optional_response_preserves_independent_sections(body: str | bytes, no_side_effects) -> None:
     # ported: GitHubApiClientTests.malformedOptionalResponsePreservesIndependentSections
-    github, _ = client(full_routes() | {f"{REPO}/pulls": ok(body)})
+    github, _ = client(full_routes() | {f"{REPO}/pulls": _ok_body(body)})
     report = _refresh(github)
     assert report.get("status", _MISSING) == "PARTIAL"
     assert report.get("connected", _MISSING) is True
@@ -1093,9 +1128,9 @@ def test_malformed_optional_response_preserves_independent_sections(body: str, n
     [*_INVALID_JSON_BODIES, '{"resources":', "<html>local-token</html>"],
     ids=[*_INVALID_JSON_IDS, "truncated-object", "html"],
 )
-def test_malformed_rate_limit_response_returns_safe_error(body: str, no_side_effects) -> None:
+def test_malformed_rate_limit_response_returns_safe_error(body: str | bytes, no_side_effects) -> None:
     # ported: GitHubApiClientTests.malformedRateLimitResponseReturnsSafeError
-    github, _ = client({"/rate_limit": ok(body)})
+    github, _ = client({"/rate_limit": _ok_body(body)})
     report = _refresh(github)
     assert report.get("status", _MISSING) == "ERROR"
     assert report.get("connected", _MISSING) is False
@@ -1127,11 +1162,11 @@ def test_failed_rate_limit_response_keeps_http_status(status: int, no_side_effec
     ids=[*_INVALID_JSON_IDS, "html"],
 )
 def test_malformed_copilot_response_is_unavailable_without_discarding_other_sections(
-    body: str, no_side_effects
+    body: str | bytes, no_side_effects
 ) -> None:
     # ported: GitHubApiClientTests.malformedCopilotResponseIsUnavailableWithoutDiscardingOtherSections
     copilot_path = f"/orgs/{ORG}/copilot/metrics/reports/organization-28-day/latest"
-    github, _ = client(full_routes() | {copilot_path: ok(body)})
+    github, _ = client(full_routes() | {copilot_path: _ok_body(body)})
     report = _refresh(github)
     assert report.get("connected", _MISSING) is True
     assert report.get("status", _MISSING) == "CONNECTED"
