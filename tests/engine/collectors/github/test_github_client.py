@@ -30,7 +30,12 @@ from sharpit.engine.collectors.github.token import Token, resolve_token
 
 ORG = "jdubois"
 REPO = f"/repos/{ORG}/boot-ui"
+_MISSING = object()
 BUDGET_TEXT = "because the configured GitHub API call budget was reached."
+
+
+def _ok_body(body: str | bytes) -> tuple[int, str | bytes, dict[str, str]]:
+    return ok(body) if isinstance(body, str) else (200, body, SCOPES)
 
 
 class _Output(io.BytesIO):
@@ -945,7 +950,6 @@ def test_github_non_https_api_base_never_sends_the_token(no_side_effects) -> Non
         (f"{REPO}/actions/artifacts", '{"total_count": "+5"}', "actions-artifacts", "used", 5),
         (f"{REPO}/actions/artifacts", '{"total_count": "\\u0663"}', "actions-artifacts", "used", None),
         (f"{REPO}/actions/artifacts", '{"total_count": "' + "1" * 5000 + '"}', "actions-artifacts", "used", None),
-        (f"{REPO}/actions/artifacts", '{"total_count": ' + "1" * 5000 + "}", "actions-artifacts", "used", None),
     ],
     ids=[
         "inf",
@@ -961,7 +965,6 @@ def test_github_non_https_api_base_never_sends_the_token(no_side_effects) -> Non
         "plus-string",
         "arabic-digit",
         "5000-digit-string",
-        "5000-digit-number",
     ],
 )
 def test_github_numbers_out_of_long_range_give_the_jackson_default(
@@ -973,6 +976,72 @@ def test_github_numbers_out_of_long_range_give_the_jackson_default(
     report = _refresh(github)
     assert report["status"] == "CONNECTED"
     assert _one(report["quotas"], "key", key)[field] == value
+
+
+@pytest.mark.parametrize(
+    ("number", "accepted"),
+    [
+        ("-" + "1" * 1000, True),
+        ("1." + "0" * 999, True),
+        ("1" * 997 + "e+10", True),
+        ("1" * 999 + "e+10", False),
+        ("1" * 1001, False),
+    ],
+    ids=[
+        "negative-1000-digits",
+        "fraction-1000-digits",
+        "exponent-999-digits",
+        "exponent-1001-digits",
+        "integer-1001-digits",
+    ],
+)
+def test_github_number_digit_limit_matches_jackson(number: str, accepted: bool, no_side_effects) -> None:
+    parsed = client_module._parse(('{"total_count": ' + number + "}").encode())
+    if accepted:
+        assert parsed is not None
+    else:
+        assert parsed is None
+
+
+@pytest.mark.parametrize("digits", [1000, 1001])
+@pytest.mark.parametrize("literal", ["integer", "float"])
+def test_github_number_literal_length_matches_jackson(digits: int, literal: str, no_side_effects) -> None:
+    number = "1" * digits if literal == "integer" else "1." + "0" * (digits - 2)
+    parsed = client_module._parse(('{"total_count": ' + number + "}").encode())
+    if literal == "float" and digits == 1001 or digits == 1000:
+        assert parsed is not None
+    else:
+        assert parsed is None
+
+
+@pytest.mark.parametrize("name_length", [50000, 50001], ids=["accepted", "rejected"])
+def test_github_property_name_length_matches_jackson(name_length: int, no_side_effects) -> None:
+    parsed = client_module._parse(('{"' + "a" * name_length + '":1}').encode())
+    if name_length == 50000:
+        assert parsed is not None
+    else:
+        assert parsed is None
+
+
+def test_github_oversized_artifact_number_is_unavailable_without_warning(no_side_effects) -> None:
+    body = '{"total_count": ' + "1" * 5000 + "}"
+    github, _ = client(full_routes() | {f"{REPO}/actions/artifacts": (200, body, SCOPES)})
+    report = _refresh(github)
+    quota = _one(report["quotas"], "key", "actions-artifacts")
+    assert quota["status"] == "UNAVAILABLE"
+    assert quota["unavailableReason"] == "GitHub returned invalid JSON for Actions artifacts."
+    assert "GitHub returned invalid JSON for Actions artifacts." not in report["warnings"]
+    assert report["status"] == "CONNECTED"
+
+
+def test_github_pull_request_body_decodes_utf8_with_replacement(no_side_effects) -> None:
+    body = b'[{"number":7,"title":"caf\xe9"}]'
+    github, _ = client(full_routes() | {f"{REPO}/pulls": (200, body, SCOPES)})
+    report = _refresh(github)
+    assert report["pullRequests"]
+    assert report["pullRequests"][0]["number"] == 7
+    assert report["pullRequests"][0]["title"] == "caf�"
+    assert report["warnings"] == []
 
 
 @pytest.mark.parametrize(
@@ -1023,9 +1092,166 @@ def test_github_non_json_number_constants_report_error(constant: str, no_side_ef
     rate = ok('{"resources":{"core":{"limit":C,"remaining":C}}}'.replace("C", constant))
     github, _ = client(full_routes() | {"/rate_limit": rate}, token=CANARY)
     report = _refresh(github)
-    assert report["status"] == "ERROR"
-    assert report["message"] == client_module.NETWORK_FAILED
+    assert report.get("status", _MISSING) == "ERROR"
+    assert report.get("message", _MISSING) == "GitHub returned invalid JSON for rate limits."
+    assert report.get("credential", {}).get("scopes", _MISSING) == "repo, workflow"
     assert CANARY not in json.dumps(report)
+
+
+_INVALID_JSON_BODIES = (
+    "",
+    " \n\t",
+    "null",
+    "42",
+    "true",
+    '"x"',
+    "{} trailing",
+    "[] {}",
+    "[NaN]",
+    '{"a": Infinity}',
+    "[" * 501 + "1" + "]" * 501,
+    '{"a":' * 501 + "1" + "}" * 501,
+    "[" * 100000 + "]" * 100000,
+    b"\xef\xbb\xbf[]",
+    "[]".encode("utf-16-le"),
+)
+_INVALID_JSON_IDS = (
+    "empty",
+    "blank",
+    "null",
+    "number",
+    "bool",
+    "string",
+    "trailing-object",
+    "trailing-array",
+    "nan",
+    "infinity",
+    "arrays-depth-501",
+    "objects-depth-501",
+    "deep-nesting",
+    "utf-8-bom",
+    "utf-16-le",
+)
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["[" * 500 + "1" + "]" * 500, '{"a":' * 500 + "1" + "}" * 500],
+    ids=["arrays-depth-500", "objects-depth-500"],
+)
+def test_github_json_at_maximum_nesting_depth_parses(body: str) -> None:
+    assert client_module._parse(body.encode()) is not None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [*_INVALID_JSON_BODIES, "<html>local-token</html>"],
+    ids=[*_INVALID_JSON_IDS, "html"],
+)
+def test_malformed_optional_response_preserves_independent_sections(body: str | bytes, no_side_effects) -> None:
+    # ported: GitHubApiClientTests.malformedOptionalResponsePreservesIndependentSections
+    github, _ = client(full_routes() | {f"{REPO}/pulls": _ok_body(body)})
+    report = _refresh(github)
+    assert report.get("status", _MISSING) == "PARTIAL"
+    assert report.get("connected", _MISSING) is True
+    assert report.get("pullRequests", _MISSING) == []
+    assert [item.get("number", _MISSING) for item in report.get("issues", [])] == [7]
+    assert [item.get("id", _MISSING) for item in report.get("workflowRuns", [])] == [9, 10, 11, 12]
+    assert report.get("repository", {}).get("defaultBranch", _MISSING) == "main"
+    assert [s.get("status", _MISSING) for s in report.get("securitySignals", [])] == [
+        "AVAILABLE",
+        "AVAILABLE",
+        "AVAILABLE",
+    ]
+    copilot = report.get("copilotUsage", {})
+    assert copilot.get("status", _MISSING) == "AVAILABLE"
+    assert copilot.get("downloadLinkCount", _MISSING) == 1
+    assert copilot.get("unavailableReason", _MISSING) is None
+    assert report.get("warnings", _MISSING) == ["GitHub returned invalid JSON for pull requests."]
+    serialized = json.dumps(report)
+    assert "local-token" not in serialized
+    assert "<html>" not in serialized
+
+
+@pytest.mark.parametrize(
+    "body",
+    [*_INVALID_JSON_BODIES, '{"resources":', "<html>local-token</html>"],
+    ids=[*_INVALID_JSON_IDS, "truncated-object", "html"],
+)
+def test_malformed_rate_limit_response_returns_safe_error(body: str | bytes, no_side_effects) -> None:
+    # ported: GitHubApiClientTests.malformedRateLimitResponseReturnsSafeError
+    github, _ = client({"/rate_limit": _ok_body(body)})
+    report = _refresh(github)
+    assert report.get("status", _MISSING) == "ERROR"
+    assert report.get("connected", _MISSING) is False
+    assert report.get("message", _MISSING) == "GitHub returned invalid JSON for rate limits."
+    assert report.get("credential", {}).get("scopes", _MISSING) == "repo, workflow"
+    assert report.get("securitySignals", _MISSING) == []
+    serialized = json.dumps(report)
+    assert "local-token" not in serialized
+    assert "<html>" not in serialized
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 429, 502])
+def test_failed_rate_limit_response_keeps_http_status(status: int, no_side_effects) -> None:
+    # ported: GitHubApiClientTests.failedRateLimitResponseKeepsHttpStatus
+    github, _ = client({"/rate_limit": (status, "<html>local-token</html>", SCOPES)})
+    report = _refresh(github)
+    assert report.get("status", _MISSING) == "ERROR"
+    assert report.get("connected", _MISSING) is False
+    assert report.get("message", _MISSING) == f"GitHub returned HTTP {status} for rate limits."
+    assert report.get("credential", {}).get("scopes", _MISSING) == "repo, workflow"
+    serialized = json.dumps(report)
+    assert "local-token" not in serialized
+    assert "<html>" not in serialized
+
+
+@pytest.mark.parametrize(
+    "body",
+    [*_INVALID_JSON_BODIES, "<html>copilot-response-payload local-token</html>"],
+    ids=[*_INVALID_JSON_IDS, "html"],
+)
+def test_malformed_copilot_response_is_unavailable_without_discarding_other_sections(
+    body: str | bytes, no_side_effects
+) -> None:
+    # ported: GitHubApiClientTests.malformedCopilotResponseIsUnavailableWithoutDiscardingOtherSections
+    copilot_path = f"/orgs/{ORG}/copilot/metrics/reports/organization-28-day/latest"
+    github, _ = client(full_routes() | {copilot_path: _ok_body(body)})
+    report = _refresh(github)
+    assert report.get("connected", _MISSING) is True
+    assert report.get("status", _MISSING) == "CONNECTED"
+    copilot = report.get("copilotUsage", {})
+    assert copilot.get("status", _MISSING) == "UNAVAILABLE"
+    assert copilot.get("downloadLinkCount", _MISSING) is None
+    assert copilot.get("unavailableReason", _MISSING) == "GitHub returned invalid JSON for Copilot usage metrics."
+    assert report.get("repository", {}).get("defaultBranch", _MISSING) == "main"
+    assert [pr.get("number", _MISSING) for pr in report.get("pullRequests", [])] == [42]
+    assert [issue.get("number", _MISSING) for issue in report.get("issues", [])] == [7]
+    assert [run.get("id", _MISSING) for run in report.get("workflowRuns", [])] == [9, 10, 11, 12]
+    assert [s.get("status", _MISSING) for s in report.get("securitySignals", [])] == [
+        "AVAILABLE",
+        "AVAILABLE",
+        "AVAILABLE",
+    ]
+    serialized = json.dumps(report)
+    assert "local-token" not in serialized
+    assert "<html>" not in serialized
+    assert "copilot-response-payload" not in serialized
+
+
+def test_copilot_no_content_remains_no_data(no_side_effects) -> None:
+    # ported: GitHubApiClientTests.copilotNoContentRemainsNoData
+    copilot_path = f"/orgs/{ORG}/copilot/metrics/reports/organization-28-day/latest"
+    github, _ = client(full_routes() | {copilot_path: (204, "", SCOPES)})
+    report = _refresh(github)
+    assert report.get("status", _MISSING) == "CONNECTED"
+    assert report.get("warnings", _MISSING) == []
+    copilot = report.get("copilotUsage", {})
+    assert copilot.get("status", _MISSING) == "NO_DATA"
+    assert copilot.get("downloadLinkCount", _MISSING) == 0
+    signals = report.get("securitySignals", [])
+    assert [s.get("status", _MISSING) for s in signals] == ["AVAILABLE", "AVAILABLE", "AVAILABLE"]
+    assert [s.get("count", _MISSING) for s in signals] == [40, 0, 0]
 
 
 def test_github_unexpected_failure_is_an_error_report_with_fixed_text(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1115,9 +1341,29 @@ def test_an_api_github_com_remote_gets_no_generic_token(gh_env: dict[str, str]) 
     assert resolve_token("api.github.com", 1.0, {**gh_env, "GITHUB_TOKEN": "public-token"}, runner) is None
 
 
-@pytest.mark.parametrize("host", ["ghe one.example", "ghe.example/x", "--version", "ghe.example\x00", "ghé.example"])
+@pytest.mark.parametrize(
+    "host",
+    [
+        "ghe one.example",
+        "ghe.example/x",
+        "--version",
+        "ghe.example\x00",
+        "ghé.example",
+        "ghe\x00.example",
+        "\x01ghe.example",
+        "ghe.example\x7f",
+        "ghe.example\x85",
+    ],
+)
 def test_a_host_gh_could_misread_resolves_nothing(host: str, gh_env: dict[str, str]) -> None:
     runner = Runner()
     environ = {**gh_env, "GH_HOST": host, "GH_ENTERPRISE_TOKEN": "enterprise-token"}
     assert resolve_token(host, 1.0, environ, runner) is None
+    assert runner.calls == []
+
+
+def test_control_character_in_gh_host_does_not_match_remote_host(gh_env: dict[str, str]) -> None:
+    runner = Runner()
+    environ = {**gh_env, "GH_HOST": "\x01ghe.example", "GH_ENTERPRISE_TOKEN": "enterprise-token"}
+    assert resolve_token("ghe.example", 1.0, environ, runner) is None
     assert runner.calls == []

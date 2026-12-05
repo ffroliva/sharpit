@@ -46,7 +46,7 @@ from sharpit.pytest_plugin.marker import budget_for
 from sharpit.pytest_plugin.options import PluginOptions
 from sharpit.pytest_plugin.options import pytest_addoption as pytest_addoption
 from sharpit.pytest_plugin.options import resolve as resolve
-from sharpit.pytest_plugin.report_io import write_report as _write_report  # noqa: F401 - compatibility re-export
+from sharpit.pytest_plugin.report_io import write_report as _write_report  # compatibility re-export
 from sharpit.pytest_plugin.report_io import write_report_files
 from sharpit.pytest_plugin.session import MARKER_USAGE_ERROR
 from sharpit.pytest_plugin.session import pytest_collection_finish as pytest_collection_finish

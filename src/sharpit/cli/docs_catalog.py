@@ -42,6 +42,11 @@ TOPICS = {
         "Request values in memory",
         "Bounded request-lifetime matching for command and file path sinks",
     ),
+    "decision-004-dependency-audit-tooling": (
+        "docs/decisions/004-dependency-audit-tooling.md",
+        "Dependency audit tooling",
+        "Package and workflow audit coverage and the Dependency-Check decision",
+    ),
 }
 
 
