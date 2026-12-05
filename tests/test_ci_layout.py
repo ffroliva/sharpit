@@ -74,6 +74,11 @@ def test_dependency_audit_covers_the_python_and_npm_locks() -> None:
     assert re.search(r"working-directory: ui", dependencies)
 
 
+def test_zizmor_audit_does_not_run_on_pull_requests() -> None:
+    zizmor = SECURITY_AUDIT.split("  zizmor:\n", 1)[1]
+    assert "    if: github.event_name != 'pull_request'" in zizmor
+
+
 def test_pyright_and_format_run_in_the_lint_job_only() -> None:
     for command in (" pyright", " ruff format --check"):
         assert [name for name, body in JOBS.items() if command in body] == ["lint"]
