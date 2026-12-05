@@ -1,0 +1,1 @@
+S6	adapted	sharpit ignores its override file and adjacent temporary files on first save; its temporary-file naming differs from BootUI, and sharpit does not create heap dumps

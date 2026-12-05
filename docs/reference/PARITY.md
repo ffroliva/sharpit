@@ -425,7 +425,7 @@ the 0.10.0 lane fragments in `docs/reference/matrix-updates/` (57 entries):
 ## 0.11.0 against BootUI 2.6.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (19 entries):
+the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (20 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -448,3 +448,4 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (19 entries):
 | vulns | mcp:vulnerabilities_scan.summary | adapted | BootUI returns McpScanSummaries.vulnerabilities with unassessedAdvisoryCandidates; sharpit keeps returning the full DependenciesReport from vulnerabilities_scan so existing MCP clients keep reading the full report keys until the scan summary is ported. |
 | rules | PT-A05-060 | adapted | BootUI 2.6.0 severity, order, folding and advice; evidence and advice use sharpit's static wording without quoted CSP source tokens (pinned by test_csp_weakness_output_does_not_echo_policy_values); a wording difference, not a value echo |
 | rules | PT-A05-067 | adapted | BootUI 2.6.0 MissingCspHardeningDirectivesCheck emits nothing when PT-A05-060 fires (either weak script sources or unrestricted scripts) so missing object-src and base-uri are not penalized twice, and reports missing directive names using directive presence rather than truthiness. sharpit matches this gating, severity (LOW), evidence, recommendation, and learnMoreUrl; directive names remain the only header details mentioned. |
+| config | S6 | adapted | sharpit ignores its override file and adjacent temporary files on first save; its temporary-file naming differs from BootUI, and sharpit does not create heap dumps |
