@@ -760,9 +760,7 @@ def test_alert_page_digest_handles_non_finite_json_number(no_side_effects) -> No
 
 
 def test_alert_page_digest_accepts_lone_surrogates(no_side_effects) -> None:
-    routes = _successful_routes() | {
-        f"{_REPO}/code-scanning/alerts": ok('[{"number":1,"d":"x\\ud800y"}]')
-    }
+    routes = _successful_routes() | {f"{_REPO}/code-scanning/alerts": ok('[{"number":1,"d":"x\\ud800y"}]')}
     github, _ = client(routes)
 
     report = _refresh(github)
@@ -781,7 +779,7 @@ def test_alert_page_digest_replaces_lone_surrogate_before_repeat_check(no_side_e
         page += 1
         if page == 1:
             return ok('[{"number":1,"d":"x\\ud800y"}]', {"Link": '<?page=2>; rel="next"'})
-        return ok('[{"number":2,"d":"x?y"}]')
+        return ok('[{"number":1,"d":"x?y"}]')
 
     routes = _successful_routes() | {f"{_REPO}/code-scanning/alerts": handle}
     github, _ = client(routes)
@@ -797,7 +795,9 @@ def test_alert_page_digest_replaces_lone_surrogate_before_repeat_check(no_side_e
 
 
 @pytest.mark.parametrize("error", [ValueError, RecursionError])
-def test_alert_page_digest_failure_keeps_only_its_section_unavailable(error: type[Exception], monkeypatch, no_side_effects):
+def test_alert_page_digest_failure_keeps_only_its_section_unavailable(
+    error: type[Exception], monkeypatch, no_side_effects
+):
     original_dumps = json.dumps
 
     def fail_digest(value: Any, *args: Any, **kwargs: Any) -> str:
@@ -814,7 +814,10 @@ def test_alert_page_digest_failure_keeps_only_its_section_unavailable(error: typ
     assert report.get("status", _MISSING) == "PARTIAL"
     code_scan = _signal(report, "Code scanning alerts")
     assert code_scan.get("status", _MISSING) == "UNAVAILABLE"
-    assert code_scan.get("unavailableReason", _MISSING) == "GitHub returned an invalid alert response for Code scanning alerts."
+    assert (
+        code_scan.get("unavailableReason", _MISSING)
+        == "GitHub returned an invalid alert response for Code scanning alerts."
+    )
     assert _signal(report, "Dependabot alerts").get("status", _MISSING) == "AVAILABLE"
     assert _signal(report, "Secret scanning alerts").get("status", _MISSING) == "AVAILABLE"
 
