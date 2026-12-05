@@ -326,7 +326,8 @@
       "panel": "github",
       "route": "/sharpit/api/github",
       "status": "partial",
-      "difference": "github/captured.json parity: unavailableReason: null in payload, golden has string; not listed in nullable.json"
+      "difference": "github/captured.json parity: unavailableReason: null in payload, golden has string; not listed in nullable.json",
+      "reason": "BootUI 2.6.0 adds repositoryContext to the GitHub report; sharpit adds it in Task 1.8 of the 0.11.0 plan (docs/superpowers/plans/2026-12-05-sharpit-0.11.0/PLAN.md)."
     },
     {
       "golden": "graalvm/captured.json",
