@@ -543,6 +543,16 @@ def test_test_modules_excluded_from_index(tmp_path: Path) -> None:
     assert index.truncated is False
 
 
+@pytest.mark.parametrize("stem", ["tests", "test", "testing"])
+def test_test_module_files_are_excluded_from_index(tmp_path: Path, stem: str) -> None:
+    pkg = tmp_path / "app"
+    _write(pkg / f"{stem}.py", "VALUE = 1\n")
+
+    index = appsource.build_index(pkg, thread=False)
+
+    assert f"app.{stem}" not in index.modules
+
+
 def test_scan_packages_excludes_test_modules_and_keeps_substring_matches(tmp_path: Path) -> None:
     pkg = tmp_path / "app"
     _write(pkg / "__init__.py")

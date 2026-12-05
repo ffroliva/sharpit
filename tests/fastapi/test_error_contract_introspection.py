@@ -3,6 +3,8 @@
 import functools
 import inspect
 import json
+import sys
+import types
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -339,9 +341,6 @@ def test_error_contract_still_reports_application_handler_for_framework_exceptio
 
 
 def test_error_contract_route_derives_body_from_source_index_without_inspect(tmp_path, monkeypatch) -> None:
-    import sys  # noqa: PLC0415
-    import types  # noqa: PLC0415
-
     pkg = tmp_path / "sample_error_pkg"
     pkg.mkdir()
     (pkg / "__init__.py").write_text("", encoding="utf-8")
