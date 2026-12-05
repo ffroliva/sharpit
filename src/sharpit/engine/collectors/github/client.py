@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import http.client
 import json
-import math
 import re
 import time
 import urllib.error
@@ -21,7 +20,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from sharpit.engine.collectors.github import mapping as m
 from sharpit.engine.collectors.github.detector import Repository
@@ -40,7 +39,7 @@ QUOTA_WARNING = "Optional GitHub calls were skipped because the core API quota i
 QUOTA_MESSAGE = "GitHub rate limits loaded; live repository calls were skipped to preserve remaining quota."
 _QUOTA_COPILOT = "Live repository calls were skipped to preserve remaining quota."
 _ORGANIZATION = "Organization"
-_MAX_INT_DIGITS = 4000  # below sys.get_int_max_str_digits() (4300)
+_MAX_NUMBER_CHARS = 1000
 _PAGE_SIZE = 100
 _INT_MAX = 2**31 - 1  # Java Integer.parseInt bound on the Link page number
 _PAGE_NUMBER = re.compile(r"[+-]?\d+")
@@ -66,7 +65,7 @@ def no_redirect_opener(*handlers: urllib.request.BaseHandler) -> urllib.request.
 
 
 class _Failed(Exception):
-    """Transport failure, oversized or malformed body: the refresh reports ERROR (BootUI's ``IOException``)."""
+    """Transport failure or oversized body: the refresh reports ERROR (BootUI's ``IOException``)."""
 
 
 @dataclass(frozen=True)
@@ -78,7 +77,7 @@ class _Response:
 
     @property
     def success(self) -> bool:
-        return 200 <= self.status < 300
+        return 200 <= self.status < 300 and self.message is None
 
     def header(self, name: str) -> str | None:
         value = None if self.headers is None else self.headers.get(name)
@@ -247,7 +246,10 @@ class GitHubApiClient:
             raise _Failed
         if not 200 <= status < 300:
             return _Response(status, None, response_headers, f"GitHub returned HTTP {status} for {label}.")
-        return _Response(status, _parse(body), response_headers, None)
+        parsed = _parse(body)
+        if parsed is None:
+            return _Response(status, None, response_headers, f"GitHub returned invalid JSON for {label}.")
+        return _Response(status, parsed, response_headers, None)
 
 
 def _reject_constant(name: str) -> Any:
@@ -255,19 +257,36 @@ def _reject_constant(name: str) -> Any:
     raise ValueError(name)
 
 
-def _parse_int(digits: str) -> int | float:
-    """A JSON integer; one too long for Python's int-digit limit is out of any Jackson range anyway (infinity makes
-    ``as_long`` give its default, as Jackson's ``BigIntegerNode.asLong(default)`` does)."""
-    return int(digits) if len(digits) <= _MAX_INT_DIGITS else math.inf
+def _parse_int(digits: str) -> int:
+    """Reject numeric literals beyond Jackson's read limit."""
+    if len(digits) > _MAX_NUMBER_CHARS:
+        raise ValueError("JSON integer exceeds the read limit")
+    return int(digits)
 
 
-def _parse(body: bytes) -> Any:
+def _parse_float(literal: str) -> float:
+    """Reject numeric literals beyond Jackson's read limit."""
+    if len(literal) > _MAX_NUMBER_CHARS:
+        raise ValueError("JSON float exceeds the read limit")
+    return float(literal)
+
+
+def _parse(body: bytes) -> dict[str, Any] | list[Any] | None:
     if not body.strip():
-        return {}
+        return None
     try:
-        return json.loads(body, parse_constant=_reject_constant, parse_int=_parse_int)
-    except (ValueError, RecursionError):  # sharpit: BootUI's Jackson 3 throws unchecked here; report ERROR instead
-        raise _Failed from None
+        parsed = cast(
+            dict[str, Any] | list[Any] | bool | int | float | str | None,
+            json.loads(
+                body.decode("utf-8", "replace"),
+                parse_constant=_reject_constant,
+                parse_int=_parse_int,
+                parse_float=_parse_float,
+            ),
+        )
+    except (ValueError, RecursionError):
+        return None
+    return parsed if isinstance(parsed, dict | list) else None
 
 
 class _Refresh:
