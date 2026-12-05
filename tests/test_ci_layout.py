@@ -626,11 +626,35 @@ def test_workflow_lint_and_the_sharpit_gate_run_inside_lint() -> None:
     lint = JOBS["lint"]
     for step in (
         "uvx --from actionlint-py==1.7.12.25 actionlint",
-        "uvx zizmor@1.32.0 --offline --min-severity medium .github/workflows",
+        "uvx zizmor@1.32.0 --offline --min-severity low .github/workflows",
         "pytest examples/fastapi_sqla/tests_gate -k fixed --sharpit --sharpit-junit=sharpit-junit.xml",
         '"! uv run --no-sync python -m pytest examples/fastapi_sqla/tests_gate -k n_plus_one --sharpit',
     ):
         assert step in lint, step
+
+
+def test_zizmor_runs_online_on_a_schedule_and_uploads_sarif() -> None:
+    workflow_path = Path(__file__).parents[1] / ".github" / "workflows" / "security-audit.yml"
+    assert workflow_path.exists()
+    workflow = workflow_path.read_text(encoding="utf-8")
+    header, jobs = workflow.split("\njobs:\n", 1)
+    assert re.search(r"^  schedule:$", header, re.MULTILINE)
+    assert re.search(r"^  workflow_dispatch:$", header, re.MULTILINE)
+    assert re.search(r"^permissions:\s*\{\s*\}$", header, re.MULTILINE)
+    match = re.search(r"^  zizmor:\n(.*?)(?=^  [a-z-]+:|\Z)", jobs, re.MULTILINE | re.DOTALL)
+    assert match
+    job = match[1]
+    assert re.search(r"^    permissions:\n      contents: read\n      security-events: write$", job, re.MULTILINE)
+    assert all(
+        re.fullmatch(r".*uses: [^@\s]+@[0-9a-f]{40} # v[^\s]+", line.strip())
+        for line in workflow.splitlines()
+        if "uses:" in line
+    )
+    job_version = re.search(r"zizmor@([0-9.]+)", job)
+    assert job_version
+    ci_version = re.search(r"zizmor@([0-9.]+)", CI)
+    assert ci_version
+    assert job_version[1] == ci_version[1]
 
 
 def _matrix_jobs(body: str) -> int:
