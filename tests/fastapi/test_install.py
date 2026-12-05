@@ -549,7 +549,19 @@ def test_invalid_enabled_value_cannot_forge_a_log_line(
     assert [r for r in caplog.records if "\n" in r.getMessage()] == []
     assert [r for r in caplog.records if "forged" in _everything(r)] == []
     assert [r for r in caplog.records if len(r.getMessage()) >= 300] == []
-    assert [r.levelno for r in caplog.records if r.getMessage() == INVALID_TEXT] == [logging.WARNING]
+    assert _sharpit_records(caplog) == [(logging.WARNING, INVALID_TEXT)]
+
+
+def test_invalid_enabled_value_still_counts_other_warnings(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+):
+    _clear_activation_env(monkeypatch)
+    monkeypatch.setenv("SHARPIT_ENABLED", SECRET)
+    monkeypatch.setenv("SHARPIT_STREAM_MAX_SECONDS", "leak")
+    caplog.set_level(logging.DEBUG)
+    install(FastAPI())
+    count = "sharpit is inactive; 1 configuration warning(s) are not shown while it is inactive."
+    assert _sharpit_records(caplog) == [(logging.WARNING, INVALID_TEXT), (logging.WARNING, count)]
 
 
 def test_auto_inactivity_does_not_echo_custom_profiles_or_path(
