@@ -381,7 +381,10 @@ DependencyCoverageDto { status: "UNAVAILABLE"|"COMPLETE"|"INCOMPLETE", archivesF
   archivesUnidentified: int, unidentifiedArchives: str[], unidentifiedArchivesTruncated: bool }
 DependencyDto { groupId: str, artifactId: str, version: str, packageName: str /* "groupId:artifactId" */, source: str,
   vulnerabilityCount: int /* active only */, highestSeverity: str /* active only; "NONE" if none */,
-  vulnerabilities: DependencyVulnerabilityDto[], assessment: {queryComplete: bool, detailAssessmentComplete: bool} }
+  vulnerabilities: DependencyVulnerabilityDto[], assessment: DependencyAssessmentDto }
+DependencyAssessmentDto { queryComplete: bool, detailAssessmentComplete: bool,
+  unassessedAdvisoryIds: str[] /* <=100, <=240 chars, no ISO control chars */,
+  unassessedAdvisoryCount: int /* all distinct unassessed candidates, including omitted IDs */ }
 DependencyVulnerabilityDto { id: str, summary: str|null, details: str|null, severity: str, score: float|null,
   aliases: str[] /* <=20 */, references: str[] /* <=20, ADVISORY then FIX types first */,
   fixedVersions: str[] /* <=10 */, fixAvailable: bool, epssScore: float|null /* 0..1 */, epssPercentile: float|null /* 0..1 */,
@@ -392,7 +395,7 @@ AdvisorEvidenceDto { usable: bool, coverageComplete: bool, limitations: str[] }
 - Conformance requires `scanningEnabled`, `total`, `vulnerable`, `severityCounts`, `scan` and `dependencies`.
 - `AdvisorEvidenceDto` is defined in `DTO/AdvisorEvidenceDto.java`. `unknown()` is used when status is not SCANNED or PARTIAL.
 - [AMBIG] `DependenciesReport.status()` is a derived accessor, not a record component, so Jackson probably does **not** emit a top-level `status`. Use `scan.status`.
-- `assessment.detailAssessmentComplete` implies `queryComplete`. The default is `(false,false)`.
+- `assessment.detailAssessmentComplete` implies `queryComplete`, and unassessed candidates require `detailAssessmentComplete=false` (`unassessedAdvisoryCount >= len(unassessedAdvisoryIds)`). The default is `(false, false, [], 0)`.
 - Python mapping:
   - [JVM] `groupId`/`artifactId`/`packageName "g:a"` and `ecosystem: "Maven"` become PyPI. Set `groupId` = `""` or `"pypi"`, `artifactId` = the normalized dist name, and `packageName` = the dist name. Keep the field names so the UI does not change.
   - `coverage.archives*` (jar identification) becomes "installed distributions with/without metadata". [JVM]
@@ -580,7 +583,7 @@ Argument normalization:
 | get_beans | QUERY_LIMIT | beans | no | `BeanList` = `beans(query, classification=null, offset=null, limit)` |
 | get_mappings | QUERY_LIMIT | mappings | no | `MappingsReport` (flat) |
 | get_loggers | QUERY_LIMIT | loggers | no | `LoggersReport` |
-| get_vulnerabilities_report | NONE | vulnerabilities | no | `DependenciesReport` (cached or inventory; no network) |
+| get_vulnerabilities_report | QUERY_LIMIT | vulnerabilities | no | compacted `DependenciesReport` + `advisories` summary + `page` (cached or inventory; no network) |
 | vulnerabilities_scan | NONE | vulnerabilities | **yes** | runs the OSV scan (same as REST POST), returns `DependenciesReport` |
 
 Upstream has 89 tools in `ENG/McpToolCatalog.java`; 15 are Spring-only (graalvm, crac, transactions, conditions, startup, data, spring-security, jms, devtools, http-sessions).
@@ -632,9 +635,11 @@ McpToolInfo { name: str, description: str, panel: str, action: bool, panelEnable
      - the auto-detected container gateway, when `trust-container-gateway` is `AUTO` and running in a container, or when it is `ON`
      - Otherwise: 403 `"BootUI is restricted to loopback requests. Set bootui.allow-non-localhost=true to override, add a trusted source range to bootui.trusted-proxies, or (when running in a container) set bootui.trust-container-gateway=AUTO to trust the auto-detected container gateway."`
    - **Host check** (always on, against DNS rebinding). If a `Host` header is present, its parsed host must be in {`localhost`, `127.0.0.1`, `::1`, `0:0:0:0:0:0:0:1`} or `bootui.allowed-hosts`. An unparseable Host is rejected. Message: `"BootUI rejected an unrecognized Host header. Add it to bootui.allowed-hosts to allow this hostname."`
-   - **Cross-site write check** (always on). For methods other than GET, HEAD and OPTIONS, either of these gives a 403 `"BootUI rejected a cross-site request to a state-changing endpoint."`:
-     - `Sec-Fetch-Site: cross-site`
-     - an `Origin` whose host differs from the `Host` header (`Origin: null` counts as a mismatch)
+   - **Cross-site write check** (always on). For methods other than GET, HEAD and OPTIONS, any of these gives a 403 `"BootUI rejected a cross-site request to a state-changing endpoint."` (BootUI 2.6.0, `LocalhostGuard.isCrossSiteWrite`):
+     - a `Sec-Fetch-Site` other than `same-origin` or `none`, compared case-insensitively (`same-site`, `cross-site`, an empty value and an unknown value are refused)
+     - a present `Origin` that is not a serialized `http` or `https` origin, or whose host differs from the `Host` header. A serialized origin is `scheme://host[:port]`: a path (a trailing slash included), query, fragment or userinfo, a trailing colon, a port above 65535 and the opaque `null` origin all make it unreadable. An empty `Origin` is present, not absent.
+     - with `Sec-Fetch-Site: same-origin` the check ends there, so a development proxy may change the upstream port; without it the origin's scheme and effective port (80 for `http`, 443 for `https` when omitted) must equal the request's own.
+   - sharpit applies the `Origin` and `Sec-Fetch-Site: cross-site` checks to every method, applies the `Sec-Fetch-Site` allow-list to writes only (a same-site navigation GET still loads the shell), and on an API path always requires the request's own scheme, host and port, whatever `Sec-Fetch-Site` says (`docs/reference/matrix-updates/0.11.0-guard.tsv`).
    - Reject body: `{"error":"<message>"}`.
 3. `ApiAuthenticationFilter` (API paths only, always registered):
    - A trusted source (passed the loopback/proxy/gateway test) needs **no token**.
