@@ -270,11 +270,11 @@ def _valid_uri_port(authority: str) -> bool:
         closing_bracket = authority.find("]")
         suffix = authority[closing_bracket + 1 :] if closing_bracket >= 0 else "!"
         port = suffix[1:] if suffix.startswith(":") else ""
-        return not suffix or (bool(port) and port.isascii() and port.isdigit())
+        return not suffix or (suffix.startswith(":") and port.isascii() and (not port or port.isdigit()))
     if ":" not in authority:
         return True
     port = authority.rsplit(":", 1)[1]
-    return authority.count(":") == 1 and port.isascii() and port.isdigit()
+    return authority.count(":") == 1 and (not port or port.isascii() and port.isdigit())
 
 
 def _valid_uri_hostname(hostname: str) -> bool:
