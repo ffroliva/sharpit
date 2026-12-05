@@ -1,0 +1,3 @@
+R1	matched	The shared SQL write classifier recognizes REPLACE, and safe-method-dml and unbatched-write-loop state that CTE-headed writes and procedure calls are not classified as writes.
+after-commit-writes	n-a	Spring transactional event phases have no FastAPI counterpart.
+split-transaction-writes	partial	Blocked on a journaled transaction source.
