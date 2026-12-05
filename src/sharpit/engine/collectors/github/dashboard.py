@@ -9,8 +9,6 @@ from pathlib import Path
 from typing import Any, Protocol, cast
 
 from sharpit.engine.collectors.github.detector import (
-    NO_ORIGIN,
-    NO_REPOSITORY,
     NO_UPSTREAM,
     Remotes,
     Repository,
@@ -62,15 +60,19 @@ class GitHubDashboard:
         if expected_host is not None and (
             expected_host != repository.host or expected_repository != repository.full_name
         ):
-            return self._mismatch_report(repository, context)
+            return _with_context(self._stamped(repository, _MISMATCH_MESSAGE, "ERROR"), context)
         if not self._settings.github_api_enabled:
-            return self._disabled_report(remote, repository, context)
+            report = _with_context(self._stamped(repository, _DISABLED_MESSAGE, "DISABLED"), context)
+            self._reports[remote] = report
+            return copy.deepcopy(report)
         if self._client is None:
             return self._dashboard_for_repository(remote, repository, context)
-        report = _with_context(self._client.refresh(repository), context)
+        report = self._client.refresh(repository).copy()
+        report.pop("repositoryContext", None)
+        report["repositoryContext"] = context
         if report.get("status") != "ERROR":
-            self._reports[remote] = copy.deepcopy(report)
-        return report
+            self._reports[remote] = report
+        return copy.deepcopy(report)
 
     def _detect(self, remote: str) -> tuple[Remotes, dict[str, Any], Repository | None]:
         remotes = detect_remotes(self._start(), frozenset(self._settings.github_allowed_api_hosts))
@@ -83,22 +85,6 @@ class GitHubDashboard:
         if cached is not None and _matches_cached_repository(cached, repository):
             return _with_context(cached, context)
         return _with_context(self._ready(repository, _READY_MESSAGE), context)
-
-    def _mismatch_report(self, repository: Repository, context: dict[str, Any]) -> dict[str, Any]:
-        report = self._ready(repository, _MISMATCH_MESSAGE) | {
-            "status": "ERROR",
-            "refreshedAt": int(time.time() * 1000),
-        }
-        return _with_context(report, context)
-
-    def _disabled_report(self, remote: str, repository: Repository, context: dict[str, Any]) -> dict[str, Any]:
-        report = self._ready(repository, _DISABLED_MESSAGE) | {
-            "status": "DISABLED",
-            "refreshedAt": int(time.time() * 1000),
-        }
-        decorated = _with_context(report, context)
-        self._reports[remote] = copy.deepcopy(decorated)
-        return decorated
 
     @staticmethod
     def _unavailable(reason: str) -> dict[str, Any]:
@@ -130,6 +116,13 @@ class GitHubDashboard:
         copilot_reason = "Connect to GitHub to probe Copilot usage reports"
         return _report(True, None, "READY", message, repository, "not connected", copilot_reason)
 
+    @staticmethod
+    def _stamped(repository: Repository, message: str, status: str) -> dict[str, Any]:
+        return GitHubDashboard._ready(repository, message) | {
+            "status": status,
+            "refreshedAt": int(time.time() * 1000),
+        }
+
 
 def _matches_cached_repository(cached: dict[str, Any], repository: Repository) -> bool:
     cached_repo: object = cached.get("repository")
@@ -142,9 +135,7 @@ def _matches_cached_repository(cached: dict[str, Any], repository: Repository) -
 def _unavailable_reason(remote: str, remotes: Remotes) -> str:
     if remote == "upstream":
         return NO_UPSTREAM
-    if remotes.origin_unavailable_reason is not None:
-        return remotes.origin_unavailable_reason
-    return NO_REPOSITORY if remotes.upstream_unavailable_reason == NO_REPOSITORY else NO_ORIGIN
+    return cast(str, remotes.origin_unavailable_reason)
 
 
 def _remote_dto(name: str, repo: Repository | None) -> dict[str, Any] | None:

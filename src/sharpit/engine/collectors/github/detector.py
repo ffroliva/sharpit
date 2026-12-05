@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 from urllib.parse import unquote, urlsplit
@@ -48,7 +48,7 @@ class Remotes:
     origin: Repository | None
     upstream: Repository | None
     upstream_unavailable_reason: str | None
-    origin_unavailable_reason: str | None = field(default=None, compare=False, repr=False)
+    origin_unavailable_reason: str | None
 
 
 @dataclass(frozen=True)
