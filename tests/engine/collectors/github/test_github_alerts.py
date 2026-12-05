@@ -757,3 +757,39 @@ def test_alert_page_digest_handles_non_finite_json_number(no_side_effects) -> No
     dependabot = _signal(report, "Dependabot alerts")
     assert dependabot.get("status", _MISSING) == "AVAILABLE"
     assert dependabot.get("count", _MISSING) == 2
+
+
+@pytest.mark.parametrize("failure", ["timeout", "oversized"])
+def test_later_alert_page_transport_or_size_failure_keeps_section_only_unavailable(
+    failure: str, no_side_effects
+) -> None:
+    def handle(req: urllib.request.Request) -> Reply:
+        if "page=2" not in urllib.parse.urlsplit(req.full_url).query:
+            return ok(_alert_array(1, 100), {"Link": '<?page=2>; rel="next"'})
+        if failure == "timeout":
+            raise TimeoutError("timed out")
+        return 200, "[" + " " * (client_module.MAX_BODY_BYTES - 1) + "]", SCOPES
+
+    routes = _successful_routes() | {f"{_REPO}/dependabot/alerts": handle}
+    github, transport = client(routes, token=_CANARY, github_max_api_calls=17, github_max_security_alerts=3)
+    report = _refresh(github)
+    assert report.get("status", _MISSING) == "PARTIAL"
+    assert report.get("connected", _MISSING) is True
+    dependabot = _signal(report, "Dependabot alerts")
+    assert dependabot.get("status", _MISSING) == "UNAVAILABLE"
+    assert dependabot.get("count", _MISSING) is None
+    assert [a.get("number", _MISSING) for a in dependabot.get("alerts", [])] == [1, 2, 3]
+    reason = dependabot.get("unavailableReason") or ""
+    assert reason.startswith("GitHub request failed, timed out, or exceeded the response-size limit for")
+    assert "Dependabot alerts" in reason
+    assert "At least 100 alerts were observed" in reason
+    assert report.get("warnings", _MISSING) == [reason]
+    code_scan = _signal(report, "Code scanning alerts")
+    assert code_scan.get("status", _MISSING) == "AVAILABLE"
+    assert code_scan.get("count", _MISSING) == 1
+    secret_scan = _signal(report, "Secret scanning alerts")
+    assert secret_scan.get("status", _MISSING) == "AVAILABLE"
+    assert secret_scan.get("count", _MISSING) == 0
+    assert f"{_REPO}/code-scanning/alerts" in transport.paths()
+    assert f"{_REPO}/secret-scanning/alerts" in transport.paths()
+    assert _CANARY not in json.dumps(report)
