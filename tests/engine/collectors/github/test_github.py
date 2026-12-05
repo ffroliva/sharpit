@@ -11,6 +11,7 @@ from sharpit.engine.collectors.github.dashboard import GitHubDashboard
 from sharpit.engine.collectors.github.detector import (
     Remotes,
     Repository,
+    _parse_remote,
     credential_host,
     detect_remotes,
     detect_repository,
@@ -19,6 +20,24 @@ from sharpit.engine.collectors.github.token import resolve_token
 from sharpit.settings import SharpitSettings
 
 ALLOWED = frozenset({"api.github.com"})
+
+
+@pytest.mark.parametrize(
+    ("remote", "expected"),
+    [
+        pytest.param("https://github.com:/team/service", "team/service", id="https-empty-port"),
+        pytest.param(
+            "ssh://git@github.com22:/team/service.git", ("github.com22", "team", "service"), id="ssh-empty-port"
+        ),
+    ],
+)
+def test_detector_accepts_empty_uri_port(remote: str, expected: str | tuple[str, str, str], tmp_path: Path) -> None:
+    if isinstance(expected, str):
+        repository = detect_repository(_repo(tmp_path, remote), ALLOWED)
+        assert isinstance(repository, Repository)
+        assert repository.full_name == expected
+    else:
+        assert _parse_remote(remote) == expected
 
 
 def _repo(root: Path, remote: str, branch: str = "main") -> Path:
