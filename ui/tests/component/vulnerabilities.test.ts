@@ -47,6 +47,7 @@ function render(p: Panel = panel) {
 const phase = () => target.querySelector('[data-phase]')?.getAttribute('data-phase');
 const button = (name: RegExp) => [...target.querySelectorAll('button')].find((b) => name.test(b.textContent ?? ''))!;
 const text = () => target.textContent!.replace(/\s+/g, ' ');
+const summaryText = () => target.querySelector('.summary')!.textContent!.replace(/\s+/g, ' ').trim();
 const until = (fn: () => void) => vi.waitFor(fn, { timeout: 1000, interval: 5 });
 
 beforeEach(() => {
@@ -240,5 +241,139 @@ describe('Vulnerabilities copy and next steps', () => {
     await until(() => expect(phase()).toBe('results'));
     expect(text()).toContain('No fix listed above your version');
     expect(text()).not.toContain('pip install');
+  });
+
+  it('shows Not assessed and candidate details without Dismiss or No known vulnerabilities', async () => {
+    const r = scanned(true);
+    r.vulnerable = 0;
+    r.scan = { ...r.scan, status: 'PARTIAL', message: 'Scan completed against OSV.dev, but 3 advisory fetches failed.' };
+    r.dependencies = [
+      {
+        packageName: 'candidate',
+        version: '1.0',
+        vulnerabilityCount: 0,
+        highestSeverity: 'NONE',
+        vulnerabilities: [],
+        assessment: {
+          queryComplete: true,
+          detailAssessmentComplete: false,
+          unassessedAdvisoryIds: ['MAL-UNFETCHED', 'CVE-2026-1234'],
+          unassessedAdvisoryCount: 3,
+        },
+      },
+    ];
+    fetchMock.mockResolvedValue(json(200, r));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    expect(text()).toContain('Not assessed');
+    expect(text()).not.toContain('No known vulnerabilities');
+    expect(text()).toContain('Unassessed candidates: 3');
+    expect(text()).toContain('OSV returned these IDs, but their details were not assessed. Not counted as vulnerabilities.');
+    expect(text()).toContain('2 of 3 candidate IDs shown.');
+    expect(target.querySelectorAll('tbody button')).toHaveLength(0);
+  });
+
+  it('summary shows Assessment incomplete for SCANNED with unassessed candidates', async () => {
+    const r = scanned(true);
+    r.vulnerable = 0;
+    r.dependencies = [
+      {
+        packageName: 'candidate',
+        version: '1.0',
+        vulnerabilityCount: 0,
+        highestSeverity: 'NONE',
+        vulnerabilities: [],
+        assessment: {
+          queryComplete: true,
+          detailAssessmentComplete: false,
+          unassessedAdvisoryIds: ['V-UNFETCHED'],
+          unassessedAdvisoryCount: 1,
+        },
+      },
+    ];
+    fetchMock.mockResolvedValue(json(200, r));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    expect(summaryText()).toContain('Assessment incomplete');
+    expect(summaryText()).not.toContain('No known vulnerabilities');
+  });
+
+  it('summary shows Assessment incomplete for PARTIAL with unassessed candidates', async () => {
+    const r = scanned(true);
+    r.vulnerable = 0;
+    r.scan = { ...r.scan, status: 'PARTIAL', message: 'Scan completed against OSV.dev, but 1 advisory fetch failed.' };
+    r.dependencies = [
+      {
+        packageName: 'candidate',
+        version: '1.0',
+        vulnerabilityCount: 0,
+        highestSeverity: 'NONE',
+        vulnerabilities: [],
+        assessment: {
+          queryComplete: true,
+          detailAssessmentComplete: false,
+          unassessedAdvisoryIds: ['V-UNFETCHED'],
+          unassessedAdvisoryCount: 1,
+        },
+      },
+    ];
+    fetchMock.mockResolvedValue(json(200, r));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    expect(summaryText()).toContain('Assessment incomplete');
+    expect(summaryText()).not.toContain('No known vulnerabilities');
+  });
+
+  it('summary keeps No known vulnerabilities for PARTIAL with 0 candidates', async () => {
+    const r = scanned(true);
+    r.vulnerable = 0;
+    r.scan = { ...r.scan, status: 'PARTIAL', message: 'Scan completed against OSV.dev, but 1 package was skipped.' };
+    r.dependencies = [
+      {
+        packageName: 'clean',
+        version: '1.0',
+        vulnerabilityCount: 0,
+        highestSeverity: 'NONE',
+        vulnerabilities: [],
+        assessment: {
+          queryComplete: true,
+          detailAssessmentComplete: true,
+          unassessedAdvisoryIds: [],
+          unassessedAdvisoryCount: 0,
+        },
+      },
+    ];
+    fetchMock.mockResolvedValue(json(200, r));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    expect(summaryText()).toContain('No known vulnerabilities');
+    expect(summaryText()).not.toContain('Assessment incomplete');
+    expect(summaryText()).not.toContain('Not assessed');
+  });
+
+  it('summary shows No known vulnerabilities for SCANNED with 0 candidates', async () => {
+    const r = scanned(true);
+    r.vulnerable = 0;
+    r.dependencies = [
+      {
+        packageName: 'clean',
+        version: '1.0',
+        vulnerabilityCount: 0,
+        highestSeverity: 'NONE',
+        vulnerabilities: [],
+        assessment: {
+          queryComplete: true,
+          detailAssessmentComplete: true,
+          unassessedAdvisoryIds: [],
+          unassessedAdvisoryCount: 0,
+        },
+      },
+    ];
+    fetchMock.mockResolvedValue(json(200, r));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    expect(summaryText()).toContain('No known vulnerabilities');
+    expect(summaryText()).not.toContain('Assessment incomplete');
+    expect(summaryText()).not.toContain('Not assessed');
   });
 });
