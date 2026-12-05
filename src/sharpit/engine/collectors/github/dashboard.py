@@ -67,9 +67,7 @@ class GitHubDashboard:
             return copy.deepcopy(report)
         if self._client is None:
             return self._dashboard_for_repository(remote, repository, context)
-        report = self._client.refresh(repository).copy()
-        report.pop("repositoryContext", None)
-        report["repositoryContext"] = context
+        report = _with_context(self._client.refresh(repository), context)
         if report.get("status") != "ERROR":
             self._reports[remote] = report
         return copy.deepcopy(report)
