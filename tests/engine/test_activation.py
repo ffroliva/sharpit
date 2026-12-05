@@ -14,9 +14,11 @@ Dropped, no Python meaning:
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 
-from sharpit.engine.activation import ActivationStatus, active_profiles, decide
+from sharpit.engine.activation import ActivationStatus, active_profiles, decide, inactivity_message
 from sharpit.settings import SharpitSettings, load_settings
 
 SIGNAL = "uvicorn --reload"
@@ -299,3 +301,79 @@ def test_to_dto_shape():
 
 def test_decide_accepts_unnormalised_profiles():
     assert decide(SharpitSettings(), [" PROD "], None).enabled is False
+
+
+# ---- inactivity category and fixed log texts (BootUI 2.6.0) ---------------------------------------------------------
+
+AUTO_TEXT = (
+    "sharpit is inactive in AUTO mode: no enabled profile is active and no reloading development server was detected."
+    " For local development, activate a SHARPIT_ENABLED_PROFILES profile or set SHARPIT_ENABLED=ON."
+)
+OFF_TEXT = "sharpit is inactive: SHARPIT_ENABLED=OFF."
+DISABLED_PROFILE_TEXT = "sharpit is inactive: an active profile matches SHARPIT_DISABLED_PROFILES."
+INVALID_TEXT = "sharpit is inactive: invalid SHARPIT_ENABLED configuration (fail-closed). Use AUTO, ON, or OFF."
+
+
+@pytest.mark.parametrize(
+    ("environ", "expected"),
+    [
+        pytest.param(
+            {"APP_ENV": "dev", "SHARPIT_ENABLED": "maybe"}, "invalid", id="invalid"
+        ),  # ported: BootUiActivationConditionTests.invalidEnabledModeFailsClosedEvenWithEnabledProfile
+        pytest.param(
+            {"APP_ENV": "prod,dev"}, "disabled-profile", id="disabled-profile"
+        ),  # ported: BootUiActivationConditionTests.disabledProfileForcesOffByDefault
+        pytest.param(
+            {"APP_ENV": "dev", "SHARPIT_ENABLED": "OFF"}, "off", id="off"
+        ),  # ported: BootUiActivationConditionTests.enabledOffForcesDisabled
+        pytest.param(
+            {"APP_ENV": "staging"}, "auto", id="auto"
+        ),  # ported: BootUiActivationConditionTests.autoDisablesWithoutEnabledProfileAndWithoutDevtools
+    ],
+)
+def test_inactivity_category_per_branch(environ: dict[str, str], expected: str):
+    assert run(environ).inactivity == expected
+
+
+@pytest.mark.parametrize(
+    ("environ", "dev_signal"),
+    [
+        pytest.param({"SHARPIT_ENABLED": "ON"}, None, id="on"),
+        pytest.param(
+            {"APP_ENV": "dev"}, None, id="enabled-profile"
+        ),  # ported: BootUiActivationConditionTests.autoEnablesOnEnabledProfile
+        pytest.param(
+            {}, SIGNAL, id="dev-signal"
+        ),  # ported: BootUiActivationConditionTests.autoEnablesWhenDevtoolsIsPresent
+        pytest.param(
+            {"APP_ENV": "prod", "SHARPIT_ENABLED": "ON"}, None, id="on-despite-disabled-profile"
+        ),  # ported: BootUiActivationConditionTests.enabledOnOverridesDisabledProfileButRecordsWarning
+    ],
+)
+def test_inactivity_is_none_when_enabled(environ: dict[str, str], dev_signal: str | None):
+    status = run(environ, dev_signal=dev_signal)
+    assert status.enabled is True
+    assert status.inactivity is None
+
+
+def test_activation_dto_has_no_inactivity_key():
+    status = run({"APP_ENV": "dev", "SHARPIT_ENABLED": "OFF"})
+    assert status.inactivity == "off"
+    assert "inactivity" not in status.to_dto()
+
+
+@pytest.mark.parametrize(
+    ("environ", "level", "text"),
+    [
+        pytest.param({"APP_ENV": "staging"}, logging.INFO, AUTO_TEXT, id="auto"),
+        pytest.param({"SHARPIT_ENABLED": "OFF"}, logging.DEBUG, OFF_TEXT, id="off"),
+        pytest.param({"APP_ENV": "prod"}, logging.DEBUG, DISABLED_PROFILE_TEXT, id="disabled-profile"),
+        pytest.param({"SHARPIT_ENABLED": "maybe"}, logging.WARNING, INVALID_TEXT, id="invalid"),
+    ],
+)
+def test_inactivity_message_levels_and_texts(environ: dict[str, str], level: int, text: str):
+    assert inactivity_message(run(environ)) == (level, text)
+
+
+def test_inactivity_message_is_none_when_enabled():
+    assert inactivity_message(run({"SHARPIT_ENABLED": "ON"})) is None

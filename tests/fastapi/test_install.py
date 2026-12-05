@@ -61,10 +61,10 @@ def test_inactive_404_every_path_and_method():
             assert "x-frame-options" not in resp.headers
 
 
-def test_inactive_logs_reason(caplog: pytest.LogCaptureFixture):
-    with caplog.at_level(logging.INFO, logger="sharpit"):
+def test_inactive_logs_a_fixed_text(caplog: pytest.LogCaptureFixture):
+    with caplog.at_level(logging.DEBUG, logger="sharpit"):
         install(FastAPI(), enabled="OFF")
-    assert [r.getMessage() for r in caplog.records] == ["sharpit inactive: Disabled by SHARPIT_ENABLED=OFF"]
+    assert [r.getMessage() for r in caplog.records] == [OFF_TEXT]
 
 
 def test_an_inactive_install_creates_no_key(tmp_path: Any) -> None:
@@ -480,35 +480,6 @@ def test_settings_warnings_are_logged(caplog: pytest.LogCaptureFixture, monkeypa
     ]
 
 
-def test_explicit_off_is_info(caplog: pytest.LogCaptureFixture):
-    # review M3: switching sharpit off on purpose is not a warning
-    with caplog.at_level(logging.INFO, logger="sharpit"):
-        install(FastAPI(), enabled="OFF")
-    assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
-        (logging.INFO, "sharpit inactive: Disabled by SHARPIT_ENABLED=OFF")
-    ]
-
-
-def test_requested_but_inactive_is_a_warning(caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch):
-    # an enabled profile that a disabled profile overrides, and an unusable SHARPIT_ENABLED: asked for, still off
-    monkeypatch.setenv("SHARPIT_PROFILES", "dev,prod")
-    with caplog.at_level(logging.INFO, logger="sharpit"):
-        install(FastAPI(), show_banner=False)
-        install(FastAPI(), enabled="maybe")
-    inactive = [r for r in caplog.records if r.getMessage().startswith("sharpit inactive")]
-    assert [r.levelno for r in inactive] == [logging.WARNING, logging.WARNING]
-
-
-def test_second_install_after_an_inactive_one_names_the_reason(caplog: pytest.LogCaptureFixture):
-    # review M4
-    app = FastAPI()
-    install(app, enabled="OFF")
-    with caplog.at_level(logging.WARNING, logger="sharpit"):
-        install(app, enabled="ON")
-    (again,) = [r.getMessage() for r in caplog.records if "already called" in r.getMessage()]
-    assert "Disabled by SHARPIT_ENABLED=OFF" in again
-
-
 def test_inactive_reason_is_info_when_nothing_was_configured(
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ):
@@ -517,6 +488,148 @@ def test_inactive_reason_is_info_when_nothing_was_configured(
     with caplog.at_level(logging.INFO, logger="sharpit"):
         install(FastAPI())
     assert [r.levelno for r in caplog.records] == [logging.INFO]
+
+
+# --- inactivity log: fixed texts, no configured value (BootUI 2.6.0) ----------------------------------------------
+
+AUTO_TEXT = (
+    "sharpit is inactive in AUTO mode: no enabled profile is active and no reloading development server was detected."
+    " For local development, activate a SHARPIT_ENABLED_PROFILES profile or set SHARPIT_ENABLED=ON."
+)
+OFF_TEXT = "sharpit is inactive: SHARPIT_ENABLED=OFF."
+DISABLED_PROFILE_TEXT = "sharpit is inactive: an active profile matches SHARPIT_DISABLED_PROFILES."
+INVALID_TEXT = "sharpit is inactive: invalid SHARPIT_ENABLED configuration (fail-closed). Use AUTO, ON, or OFF."
+SECRET = "secret-token-xyz"
+
+
+def _clear_activation_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("SHARPIT_ENABLED", "SHARPIT_PROFILES", "APP_ENV", "ENVIRONMENT"):
+        monkeypatch.delenv(name, raising=False)
+    for name in [n for n in os.environ if n.upper().startswith(("SHARPIT_ENABLED_", "SHARPIT_DISABLED_"))]:
+        monkeypatch.delenv(name)
+
+
+def _everything(record: logging.LogRecord) -> str:
+    return f"{record.getMessage()}|{record.msg}|{record.args}"
+
+
+def _sharpit_records(caplog: pytest.LogCaptureFixture) -> list[tuple[int, str]]:
+    return [(r.levelno, r.getMessage()) for r in caplog.records if r.name.startswith("sharpit")]
+
+
+def test_inactivity_log_carries_no_invalid_enabled_value(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+):
+    _clear_activation_env(monkeypatch)
+    monkeypatch.setenv("SHARPIT_ENABLED", SECRET)
+    caplog.set_level(logging.DEBUG)
+    install(FastAPI())
+    assert caplog.records
+    assert [r for r in caplog.records if SECRET in _everything(r)] == []
+
+
+def test_inactivity_log_carries_no_profile_name(caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch):
+    _clear_activation_env(monkeypatch)
+    monkeypatch.setenv("SHARPIT_PROFILES", "secret-profile")
+    monkeypatch.setenv("SHARPIT_DISABLED_PROFILES", "secret-profile")
+    caplog.set_level(logging.DEBUG)
+    install(FastAPI())
+    assert caplog.records
+    assert [r for r in caplog.records if "secret-profile" in _everything(r)] == []
+
+
+def test_invalid_enabled_value_cannot_forge_a_log_line(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+):
+    # ported: BootUiInactiveStartupDiagnosticTests.invalidConfigurationStaysClosedAndLogsOnlyAFixedSafeWarning
+    _clear_activation_env(monkeypatch)
+    monkeypatch.setenv("SHARPIT_ENABLED", "x\nforged " + "a" * 4096)
+    caplog.set_level(logging.DEBUG)
+    install(FastAPI())
+    assert [r for r in caplog.records if "\n" in r.getMessage()] == []
+    assert [r for r in caplog.records if "forged" in _everything(r)] == []
+    assert [r for r in caplog.records if len(r.getMessage()) >= 300] == []
+    assert [r.levelno for r in caplog.records if r.getMessage() == INVALID_TEXT] == [logging.WARNING]
+
+
+def test_auto_inactivity_does_not_echo_custom_profiles_or_path(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+):
+    # ported: BootUiInactiveStartupDiagnosticTests.ordinaryAutoDiagnosticDoesNotEchoCustomProfilesOrPaths
+    _clear_activation_env(monkeypatch)
+    monkeypatch.setenv("SHARPIT_ENABLED_PROFILES", "private-enabled")
+    monkeypatch.setenv("SHARPIT_DISABLED_PROFILES", "private-disabled")
+    monkeypatch.setenv("SHARPIT_PATH", "/private-console")
+    monkeypatch.setenv("SHARPIT_API_PATH", "/private-console/api")
+    caplog.set_level(logging.DEBUG)
+    install(FastAPI())
+    assert _sharpit_records(caplog) == [(logging.INFO, AUTO_TEXT)]
+    assert [r for r in caplog.records if "private-" in _everything(r)] == []
+
+
+@pytest.mark.parametrize(
+    ("mode", "profiles"),
+    [
+        pytest.param("OFF", "", id="OFF"),
+        pytest.param("false", "", id="false"),
+        pytest.param("no", "", id="no"),
+        pytest.param(" off ", "", id="padded"),
+        pytest.param("OFF", "dev", id="OFF-with-dev-active"),
+    ],
+)
+def test_explicit_off_only_logs_at_debug(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, mode: str, profiles: str
+):
+    # ported: BootUiInactiveStartupDiagnosticTests.explicitOffOnlyLogsAtDebug
+    _clear_activation_env(monkeypatch)
+    monkeypatch.setenv("SHARPIT_ENABLED", mode)
+    if profiles:
+        monkeypatch.setenv("SHARPIT_PROFILES", profiles)
+    caplog.set_level(logging.DEBUG)
+    install(FastAPI())
+    assert _sharpit_records(caplog) == [(logging.DEBUG, OFF_TEXT)]
+
+
+@pytest.mark.parametrize("profile", ["prod", "production", "private-profile-secret"])
+def test_disabled_profile_only_logs_at_debug(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, profile: str
+):
+    # ported: BootUiInactiveStartupDiagnosticTests.disabledProfileOnlyLogsAtDebugWithoutEchoingTheProfile
+    _clear_activation_env(monkeypatch)
+    monkeypatch.setenv("SHARPIT_PROFILES", f"{profile},dev")
+    monkeypatch.setenv("SHARPIT_DISABLED_PROFILES", profile)
+    caplog.set_level(logging.DEBUG)
+    install(FastAPI())
+    assert _sharpit_records(caplog) == [(logging.DEBUG, DISABLED_PROFILE_TEXT)]
+    assert [r for r in caplog.records if profile in _everything(r)] == []
+
+
+def test_inactive_install_logs_warning_count_not_values(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+):
+    _clear_activation_env(monkeypatch)
+    monkeypatch.setenv("SHARPIT_STREAM_MAX_SECONDS", "leak\nx")
+    caplog.set_level(logging.DEBUG)
+    install(FastAPI(), enabled="OFF")
+    count = "sharpit is inactive; 1 configuration warning(s) are not shown while it is inactive."
+    assert [(r.levelno, r.getMessage()) for r in caplog.records if r.getMessage() == count] == [
+        (logging.WARNING, count)
+    ]
+    assert [r for r in caplog.records if "leak" in _everything(r)] == []
+
+
+def test_repeated_install_log_carries_no_configured_value(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+):
+    _clear_activation_env(monkeypatch)
+    monkeypatch.setenv("SHARPIT_ENABLED", SECRET)
+    app = FastAPI()
+    install(app)
+    caplog.set_level(logging.DEBUG)
+    install(app)
+    again = [r.getMessage() for r in caplog.records if "already called" in r.getMessage()]
+    assert again == ["sharpit.install() was already called on this app; ignoring this call (that install left sharpit inactive)"]
+    assert [r for r in caplog.records if SECRET in _everything(r)] == []
 
 
 def _nested(**options: Any) -> FastAPI:

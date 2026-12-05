@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from sharpit.engine.guard import remote_access_configured
 from sharpit.settings import SharpitSettings, parse_mode
@@ -16,6 +16,7 @@ class ActivationStatus:
     localhost_only: bool
     reason: str
     warnings: tuple[str, ...]
+    inactivity: Literal["auto", "off", "disabled-profile", "invalid"] | None = None
 
     def to_dto(self) -> dict[str, Any]:
         return {
@@ -24,6 +25,10 @@ class ActivationStatus:
             "reason": self.reason,
             "warnings": list(self.warnings),
         }
+
+
+def inactivity_message(status: ActivationStatus) -> tuple[int, str] | None:
+    return None
 
 
 def active_profiles(settings: SharpitSettings, environ: Mapping[str, str]) -> list[str]:
