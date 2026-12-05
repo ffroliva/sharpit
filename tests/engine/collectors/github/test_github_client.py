@@ -1115,9 +1115,29 @@ def test_an_api_github_com_remote_gets_no_generic_token(gh_env: dict[str, str]) 
     assert resolve_token("api.github.com", 1.0, {**gh_env, "GITHUB_TOKEN": "public-token"}, runner) is None
 
 
-@pytest.mark.parametrize("host", ["ghe one.example", "ghe.example/x", "--version", "ghe.example\x00", "ghé.example"])
+@pytest.mark.parametrize(
+    "host",
+    [
+        "ghe one.example",
+        "ghe.example/x",
+        "--version",
+        "ghe.example\x00",
+        "ghé.example",
+        "ghe\x00.example",
+        "\x01ghe.example",
+        "ghe.example\x7f",
+        "ghe.example\x85",
+    ],
+)
 def test_a_host_gh_could_misread_resolves_nothing(host: str, gh_env: dict[str, str]) -> None:
     runner = Runner()
     environ = {**gh_env, "GH_HOST": host, "GH_ENTERPRISE_TOKEN": "enterprise-token"}
     assert resolve_token(host, 1.0, environ, runner) is None
+    assert runner.calls == []
+
+
+def test_control_character_in_gh_host_does_not_match_remote_host(gh_env: dict[str, str]) -> None:
+    runner = Runner()
+    environ = {**gh_env, "GH_HOST": "\x01ghe.example", "GH_ENTERPRISE_TOKEN": "enterprise-token"}
+    assert resolve_token("ghe.example", 1.0, environ, runner) is None
     assert runner.calls == []

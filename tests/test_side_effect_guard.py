@@ -140,7 +140,7 @@ def test_side_effect_guard_allows_config_getenv_scan(tmp_path: Path, monkeypatch
     # spec §14: config's lazy getenv scan on its first GET is the one declared exemption from "no app source read"
     root = _app_root(tmp_path, monkeypatch)
     scan: dict[str, Any] = {"__name__": "sharpit.engine.collectors.config.getenv_scan"}
-    exec("def read(path):\n    return path.read_text(encoding='utf-8')\n", scan)  # noqa: S102 - a frame in config
+    exec("def read(path):\n    return path.read_text(encoding='utf-8')\n", scan)  # a frame in config
     guard = SideEffectGuard(tmp_path / "state")
     guard.watch_sources(root)
     try:
@@ -173,7 +173,7 @@ def test_side_effect_guard_reports_sharpit_monitoring_call_without_swallowing_it
     try:
         code = compile("import sys\nsys.monitoring.set_events(5, 0)", str(source), "exec")
         with pytest.raises(ValueError, match="tool"):
-            exec(code)  # noqa: S102
+            exec(code)
     finally:
         guard.unblock_network()
         guard.restore_runtime_state()
