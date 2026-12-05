@@ -1,3 +1,4 @@
 R1	matched	The shared SQL write classifier recognizes REPLACE, and safe-method-dml and unbatched-write-loop state that CTE-headed writes and procedure calls are not classified as writes.
 after-commit-writes	n-a	Spring transactional event phases have no FastAPI counterpart.
 split-transaction-writes	partial	Blocked on a journaled transaction source.
+R5	matched	BootUI 2.6.0 ConnectionsPerRequest.java whatToCheck and limitations (both pool-maximum variants, no hold-and-wait concurrency estimate inferred, and current pool maximum may differ) translated verbatim; panel names Transactions and Database Connection Pools match sharpit panels, REQUIRES_NEW and execution ids are retained verbatim as in 0.10.0, _shared_pool_notes is kept (w5a-P-connection.tsv), and split-transaction-writes stays a stub.

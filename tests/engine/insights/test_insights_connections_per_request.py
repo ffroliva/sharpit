@@ -86,17 +86,21 @@ def test_connections_held_together_are_found_and_back_to_back_connections_are_no
     assert set(found) == {"POST /api/orders"}
     row = found["POST /api/orders"]
     assert row["sentence"] == "`POST /api/orders` held 2 connections of `db` at the same time in 1 of 1 request."
-    estimate = str(row["whatToCheck"][1])  # type: ignore[index]
-    for part in ("pool of 10 connections", "10 concurrent requests", "estimate", "not proof"):
-        assert part in estimate
+    check = str(row["whatToCheck"][1])  # type: ignore[index]
+    assert "maximum of 10 connections" in check
+    assert "If checkouts are nested" in check
+    assert "concurrent" not in check
+    assert "estimate" not in check
     unsized = Run()
     unsized.request("POST /api/orders", connection("db", 1_000, 50_000_000), connection("db", 10_000_000, 5_000_000))
-    assert "floor((P - 1) / 1) + 1" in str(row_of(unsized, "POST /api/orders")["whatToCheck"][1])  # type: ignore[index]
+    unsized_check = str(row_of(unsized, "POST /api/orders")["whatToCheck"][1])  # type: ignore[index]
+    assert "Check the pool's maximum size" in unsized_check
+    assert "floor(" not in unsized_check
 
 
-# ported: RuntimeInsightsServiceTests.connectionEstimateRoundsUpWithThreeHeldAndOneRequestCanExhaustASmallerPool
-def test_connection_estimate_rounds_up_with_three_held_and_one_request_can_exhaust_a_smaller_pool() -> None:
-    def estimate(pool: int) -> str:
+# ported: RuntimeInsightsServiceTests.higherConnectionOverlapAndSmallPoolLimitsRemainFactsRatherThanExhaustionEstimates
+def test_higher_connection_overlap_and_small_pool_limits_remain_facts_rather_than_exhaustion_estimates() -> None:
+    def check_for(pool: int) -> Row:
         run = Run(pool_sizes=lambda name: pool)
         run.request(
             "POST /api/orders",
@@ -104,10 +108,76 @@ def test_connection_estimate_rounds_up_with_three_held_and_one_request_can_exhau
             connection("db", 1_000, 20 * MS),
             connection("db", 2_000, 10 * MS),
         )
-        return str(row_of(run, "POST /api/orders")["whatToCheck"][1])  # type: ignore[index]
+        return row_of(run, "POST /api/orders")
 
-    assert "5 concurrent requests" in estimate(10)
-    assert "1 concurrent request can" in estimate(1)
+    sized = check_for(10)
+    sized_check = str(sized["whatToCheck"][1])  # type: ignore[index]
+    assert "maximum of 10 connections" in sized_check
+    assert "concurrent requests" not in sized_check
+    assert "held 3 connections" in str(sized["sentence"])
+
+    small_check = str(check_for(1)["whatToCheck"][1])  # type: ignore[index]
+    assert "maximum of 1 connection" in small_check
+    assert "concurrent request" not in small_check
+
+
+# ported: RuntimeInsightsServiceTests.connectionOverlapDoesNotEstablishNestedHoldAndWait
+@pytest.mark.parametrize(
+    "provenance", ["parallel", "same-execution", "unknown-thread", "blank-thread", "reused-thread"]
+)
+def test_connection_overlap_does_not_establish_nested_hold_and_wait(provenance: str) -> None:
+    thread = None if provenance == "unknown-thread" else ("" if provenance == "blank-thread" else "worker")
+    first_execution = "task-first"
+    second_execution = first_execution if provenance == "same-execution" else "task-second"
+    run = Run(pool_sizes=lambda name: 10)
+    run.journal.offer(
+        {
+            **connection("db", 1_000, 50_000_000),
+            "requestId": "r1",
+            "executionId": first_execution,
+            "thread": thread,
+            "epochMillis": 1,
+        }
+    )
+    run.journal.offer(
+        {
+            **connection("db", 10_000_000, 5_000_000),
+            "requestId": "r1",
+            "executionId": second_execution,
+            "thread": "other-worker" if provenance == "parallel" else thread,
+            "epochMillis": 1,
+        }
+    )
+    run.request("POST /api/overlap")
+
+    overlap = row_of(run, "POST /api/overlap")
+    sentence = str(overlap["sentence"])
+    assert "held 2 connections" in sentence
+    assert "in 1 of 1 request" in sentence
+    assert overlap["eligible"] == 1
+    assert overlap["affected"] == 1
+    checks = [str(item) for item in overlap["whatToCheck"]]  # type: ignore[attr-defined]
+    joined_checks = " ".join(checks)
+    assert "10 concurrent" not in joined_checks
+    assert "floor(" not in joined_checks
+    assert "while waiting for another connection" not in joined_checks
+    assert "hold-and-wait" not in joined_checks
+    assert any("parallel" in item and "nested" in item for item in checks)
+    assert "hold-and-wait" not in sentence
+    assert "floor(" not in sentence
+    limitations = [str(item) for item in overlap["limitations"]]  # type: ignore[attr-defined]
+    assert limitations == [
+        "Counts logical connections the application obtained, not physical connections. Overlap does not establish "
+        "waiting or deadlock.",
+        "Captured checkout thread names and execution ids do not establish serial ownership or nesting, so no "
+        "hold-and-wait concurrency estimate is inferred.",
+        "The current pool maximum may differ from when these connections were recorded.",
+    ]
+    assert not any("floor(" in item for item in limitations)
+    assert not any(
+        "hold-and-wait" in item and "no hold-and-wait concurrency estimate is inferred" not in item
+        for item in limitations
+    )
 
 
 # BootUI fixture ObservationFixtures.connectionsPerRequest (positive): a REQUIRES_NEW connection inside the outer one
@@ -121,16 +191,17 @@ def test_connections_per_request_the_whole_finding_row() -> None:
     assert row["affected"] == 1
     assert row["exemplarRequestIds"] == ["r1"]
     assert row["whatToCheck"] == [
-        "Check for a REQUIRES_NEW transaction, or a second call to the data source, inside an open transaction "
-        "(Transactions).",
-        "With a pool of 10 connections and the observed maximum of 2 held per request, 10 concurrent requests can "
-        "exhaust the pool while waiting for another connection. This is a hold-and-wait estimate, not proof of a "
-        "deadlock (Database Connection Pools).",
+        "Check whether these checkouts were nested, such as REQUIRES_NEW inside an open transaction, or parallel "
+        "independent work (Transactions).",
+        "Compare the pool's current maximum of 10 connections against the work that uses it. If checkouts are "
+        "nested, could a request need another connection while holding one (Database Connection Pools)?",
     ]
     assert row["limitations"] == [
-        "Counts logical connections the application obtained. The estimate assumes nested checkouts, not parallel "
-        "independent work; other pool users can exhaust it at lower concurrency.",
-        "The estimate uses the pool's current maximum size.",
+        "Counts logical connections the application obtained, not physical connections. Overlap does not establish "
+        "waiting or deadlock.",
+        "Captured checkout thread names and execution ids do not establish serial ownership or nesting, so no "
+        "hold-and-wait concurrency estimate is inferred.",
+        "The current pool maximum may differ from when these connections were recorded.",
     ]
     detail = run.service().insight(str(row["id"]))
     assert detail["columns"] == ["Request", "Connections held together"]
@@ -141,14 +212,23 @@ def test_connections_per_request_without_a_pool_size_says_so() -> None:
     run = Run(pool_sizes=sizes(other=4))  # a name it does not know: no size
     run.request("GET /a", connection("db", 0, 10 * MS), connection("db", 1_000, 2 * MS))
     row = row_of(run, "GET /a")
-    assert row["limitations"][1] == "The pool's maximum size is unavailable; the estimate uses P."  # type: ignore[index]
+    assert row["limitations"] == [
+        "Counts logical connections the application obtained, not physical connections. Overlap does not establish "
+        "waiting or deadlock.",
+        "Captured checkout thread names and execution ids do not establish serial ownership or nesting, so no "
+        "hold-and-wait concurrency estimate is inferred.",
+        "The pool's maximum size is unavailable.",
+    ]
 
 
 @pytest.mark.parametrize("pool", [0, -3])
 def test_connections_per_request_a_non_positive_pool_size_is_unknown(pool: int) -> None:
     run = Run(pool_sizes=lambda name: pool)  # ``InsightsSnapshot.poolSize``: size <= 0 is empty
     run.request("GET /a", connection("db", 0, 10 * MS), connection("db", 1_000, 2 * MS))
-    assert "floor((P - 1)" in str(row_of(run, "GET /a")["whatToCheck"][1])  # type: ignore[index]
+    row = row_of(run, "GET /a")
+    assert "Check the pool's maximum size" in str(row["whatToCheck"][1])  # type: ignore[index]
+    assert "floor(" not in str(row["whatToCheck"][1])  # type: ignore[index]
+    assert "The pool's maximum size is unavailable." in row["limitations"]  # type: ignore[operator]
 
 
 def test_connections_per_request_a_failing_pool_size_lookup_is_unknown() -> None:
@@ -157,7 +237,10 @@ def test_connections_per_request_a_failing_pool_size_lookup_is_unknown() -> None
 
     run = Run(pool_sizes=boom)  # ``InsightsSnapshot.poolSize`` swallows a RuntimeException
     run.request("GET /a", connection("db", 0, 10 * MS), connection("db", 1_000, 2 * MS))
-    assert "floor((P - 1)" in str(row_of(run, "GET /a")["whatToCheck"][1])  # type: ignore[index]
+    row = row_of(run, "GET /a")
+    assert "Check the pool's maximum size" in str(row["whatToCheck"][1])  # type: ignore[index]
+    assert "floor(" not in str(row["whatToCheck"][1])  # type: ignore[index]
+    assert "The pool's maximum size is unavailable." in row["limitations"]  # type: ignore[operator]
 
 
 def test_connections_per_request_rows_run_most_held_first_and_exemplars_are_the_top_three() -> None:
@@ -176,7 +259,8 @@ def test_connections_per_request_rows_run_most_held_first_and_exemplars_are_the_
     assert row["exemplarRequestIds"] == [ids[1], ids[0], ids[2]]
     detail = run.service().insight(str(row["id"]))
     assert [r["cells"] for r in detail["rows"]] == [[ids[1], "3"], [ids[0], "2"], [ids[2], "2"], [ids[3], "2"]]
-    assert "maximum of 3 held per request, 5 concurrent requests" in str(row["whatToCheck"][1])  # type: ignore[index]
+    assert "Compare the pool's current maximum of 10 connections" in str(row["whatToCheck"][1])  # type: ignore[index]
+    assert "concurrent requests" not in str(row["whatToCheck"][1])  # type: ignore[index]
 
 
 def test_connections_per_request_one_finding_per_route_and_data_source() -> None:
