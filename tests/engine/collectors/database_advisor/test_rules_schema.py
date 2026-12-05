@@ -391,3 +391,260 @@ def test_catalog_carries_column_sorting_into_duplicate_index_comparison(monkeypa
 
     assert _targets(_check("DB-SCHEMA-003", source)) == ["db/orders: ix_desc, ix_desc_same"]
     assert _targets(_check("DB-SCHEMA-005", source)) == ["db/orders.uq_exact"]
+
+
+def _mysql_source(
+    dialect: str,
+    *tables: dict[str, Any],
+    engines: list[dict[str, Any]] | dict[str, Any] | None = None,
+    index_details: list[dict[str, Any]] | dict[str, Any] | None = None,
+) -> Source:
+    vendor: dict[str, Any] = {}
+    if engines is not None:
+        vendor["engines"] = engines if isinstance(engines, dict) else {"rows": engines, "truncated": False}
+    if index_details is not None:
+        vendor["indexDetails"] = (
+            index_details if isinstance(index_details, dict) else {"rows": index_details, "truncated": False}
+        )
+    catalog = {
+        "dialect": dialect,
+        "tables": list(tables),
+        "tableCount": len(tables),
+        "truncated": False,
+        "complete": True,
+        "diagnostics": [],
+        "server": {},
+        "vendor": vendor,
+    }
+    return Source("db", dialect, "driver", "AVAILABLE", None, catalog)
+
+
+def _stat_row(
+    table: str,
+    index: str,
+    seq: int,
+    column: str | None,
+    *,
+    collation: str | None = "A",
+    unique: bool = False,
+    index_type: str | None = "BTREE",
+    sub_part: int | None = None,
+    visible: bool | None = True,
+    dialect: str = "mysql",
+    expression: str | None = None,
+    column_extra: str | None = "",
+) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "TABLE_NAME": table,
+        "INDEX_NAME": index,
+        "SEQ_IN_INDEX": seq,
+        "COLUMN_NAME": column,
+        "SUB_PART": sub_part,
+        "COLLATION": collation,
+        "INDEX_TYPE": index_type,
+        "NON_UNIQUE": 0 if unique else 1,
+        "EXPRESSION": expression,
+        "COLUMN_EXTRA": column_extra,
+    }
+    vis_value = (
+        None
+        if visible is None
+        else ("NO" if visible else "YES")
+        if dialect == "mariadb"
+        else ("YES" if visible else "NO")
+    )
+    row["IGNORED" if dialect == "mariadb" else "IS_VISIBLE"] = vis_value
+    return row
+
+
+def test_mysql_comparison_preserves_key_order_direction_uniqueness_and_visibility() -> None:
+    # ported: DatabaseAdvisorSchemaRulesTests.mysqlComparisonPreservesKeyOrderDirectionUniquenessAndVisibility
+    indexes = (
+        _index("first", "a", "b"),
+        _index("reordered", "b", "a"),
+        _index("descending", "a", "b"),
+        _index("longer", "a", "b", "c"),
+        _index("unique", "a", "b", unique=True),
+        _index("invisible", "a", "b"),
+    )
+    table = _table(
+        "t", _column("a", "VARCHAR(20)"), _column("b", "VARCHAR(20)"), _column("c", "VARCHAR(20)"), indexes=indexes
+    )
+    for dialect in ("mysql", "mariadb"):
+        rows: list[dict[str, Any]] = []
+        for ix in indexes:
+            for pos, col in enumerate(ix["columns"], start=1):
+                rows.append(
+                    _stat_row(
+                        "t",
+                        ix["name"],
+                        pos,
+                        col,
+                        collation="D" if ix["name"] == "descending" and pos == 2 else "A",
+                        unique=ix["unique"],
+                        visible=ix["name"] != "invisible",
+                        dialect=dialect,
+                    )
+                )
+        source = _mysql_source(dialect, table, engines=[{"tbl": "t", "engine": "InnoDB"}], index_details=rows)
+        assert _targets(_check("DB-SCHEMA-003", source)) == []
+
+
+def test_mysql_and_mariadb_exact_duplicates_and_primary_key_overlap() -> None:
+    # ported: DatabaseAdvisorSchemaRulesTests.mysqlAndMariaDbCatalogDefinitionsEnableExactDuplicatesAndProvenPrimaryKeyOverlap  # noqa: E501
+    indexes = (
+        _index("uq_id", "id", unique=True),
+        _index("uq_desc", "id", unique=True),
+        _index("uq_invisible", "id", unique=True),
+        _index("first", "a", "b"),
+        _index("same", "a", "b"),
+    )
+    table = _table(
+        "t",
+        _column("id", "BIGINT", nullable=False),
+        _column("a", "VARCHAR(20)"),
+        _column("b", "VARCHAR(20)"),
+        pk=("id",),
+        pk_name="PRIMARY",
+        indexes=indexes,
+    )
+    for dialect in ("mysql", "mariadb"):
+        rows = [
+            _stat_row("t", "PRIMARY", 1, "id", collation="A", unique=True, dialect=dialect),
+            _stat_row("t", "uq_id", 1, "id", collation="A", unique=True, dialect=dialect),
+            _stat_row("t", "uq_desc", 1, "id", collation="D", unique=True, dialect=dialect),
+            _stat_row("t", "uq_invisible", 1, "id", collation="A", unique=True, visible=False, dialect=dialect),
+            _stat_row("t", "first", 1, "a", collation="A", dialect=dialect),
+            _stat_row("t", "first", 2, "b", collation="D", dialect=dialect),
+            _stat_row("t", "same", 1, "a", collation="A", dialect=dialect),
+            _stat_row("t", "same", 2, "b", collation="D", dialect=dialect),
+        ]
+        source = _mysql_source(dialect, table, engines=[{"tbl": "t", "engine": "InnoDB"}], index_details=rows)
+
+        duplicates = _check("DB-SCHEMA-003", source)
+        assert _targets(duplicates) == ["db/t: first, same"]
+        assert isinstance(duplicates, list)
+        assert "first" in duplicates[0][1]
+        assert "same" in duplicates[0][1]
+
+        primary = _check("DB-SCHEMA-005", source)
+        assert _targets(primary) == ["db/t.uq_id"]
+        assert isinstance(primary, list)
+        assert "uq_id" in primary[0][1]
+        assert "PRIMARY" in primary[0][1]
+
+
+def test_mysql_unknown_pairs_skip_unless_another_pair_is_confirmed() -> None:
+    # ported: VendorSchemaMergeTests.mysqlComparisonRequiresEveryOrdinaryKeyFactRatherThanJdbcTypeOrAbsentFilter
+    # ported: VendorSchemaMergeTests.mysqlContradictoryJdbcDirectionCannotProveAnExactDuplicate
+    # ported: VendorSchemaMergeTests.unknownOrUnmodelledStorageDoesNotPromoteComparisonOrEraseKnownAccessPaths
+    cols = (_column("id"), _column("a", "VARCHAR(50)"), _column("b", "VARCHAR(50)"))
+    cases = (
+        (
+            "prefix",
+            _table("t", *cols, indexes=(_index("p1", "a"), _index("p2", "a"))),
+            [{"tbl": "t", "engine": "InnoDB"}],
+            [_stat_row("t", "p1", 1, "a", sub_part=10), _stat_row("t", "p2", 1, "a", sub_part=10)],
+        ),
+        (
+            "non-btree",
+            _table("t", *cols, indexes=(_index("h1", "a"), _index("h2", "a"))),
+            [{"tbl": "t", "engine": "InnoDB"}],
+            [_stat_row("t", "h1", 1, "a", index_type="HASH"), _stat_row("t", "h2", 1, "a", index_type="HASH")],
+        ),
+        (
+            "non-innodb",
+            _table("t", *cols, indexes=(_index("m1", "a"), _index("m2", "a"))),
+            [{"tbl": "t", "engine": "MyISAM"}],
+            [_stat_row("t", "m1", 1, "a"), _stat_row("t", "m2", 1, "a")],
+        ),
+        (
+            "unreadable-visibility",
+            _table("t", *cols, indexes=(_index("v1", "a"), _index("v2", "a"))),
+            [{"tbl": "t", "engine": "InnoDB"}],
+            [_stat_row("t", "v1", 1, "a", visible=None), _stat_row("t", "v2", 1, "a", visible=None)],
+        ),
+        (
+            "contradictory-direction",
+            _table(
+                "t",
+                *cols,
+                indexes=(
+                    _index("c1", "a", column_sorting={"a": ("desc",)}),
+                    _index("c2", "a", column_sorting={"a": ("desc",)}),
+                ),
+            ),
+            [{"tbl": "t", "engine": "InnoDB"}],
+            [_stat_row("t", "c1", 1, "a", collation="A"), _stat_row("t", "c2", 1, "a", collation="A")],
+        ),
+    )
+    for label, table, engines, rows in cases:
+        skipped = _check("DB-SCHEMA-003", _mysql_source("mysql", table, engines=engines, index_details=rows))
+        assert isinstance(skipped, str), label
+
+        confirmed = _table("t2", *cols, indexes=(_index("first", "b"), _index("same", "b")))
+        confirmed_rows = [_stat_row("t2", "first", 1, "b"), _stat_row("t2", "same", 1, "b")]
+        with_confirmed = _mysql_source(
+            "mysql",
+            table,
+            confirmed,
+            engines=[*engines, {"tbl": "t2", "engine": "InnoDB"}],
+            index_details=[*rows, *confirmed_rows],
+        )
+        assert _targets(_check("DB-SCHEMA-003", with_confirmed)) == ["db/t2: first, same"], label
+
+
+def test_mariadb_potential_temporal_unique_semantics_stay_unknown() -> None:
+    # ported: DatabaseAdvisorSchemaRulesTests.mariaDbPotentialTemporalUniqueSemanticsStayUnknownRatherThanOrdinaryDuplicates  # noqa: E501
+    table = _table(
+        "t",
+        _column("start", "DATE"),
+        _column("end", "DATE"),
+        indexes=(_index("first", "start", "end", unique=True), _index("same", "start", "end", unique=True)),
+    )
+    rows = [
+        _stat_row("t", "first", 1, "start", unique=True, dialect="mariadb"),
+        _stat_row("t", "first", 2, "end", unique=True, dialect="mariadb"),
+        _stat_row("t", "same", 1, "start", unique=True, dialect="mariadb"),
+        _stat_row("t", "same", 2, "end", unique=True, dialect="mariadb"),
+    ]
+    maria_source = _mysql_source("mariadb", table, engines=[{"tbl": "t", "engine": "InnoDB"}], index_details=rows)
+    assert isinstance(_check("DB-SCHEMA-003", maria_source), str)
+
+    mysql_rows = [{k: v for k, v in r.items() if k != "IGNORED"} | {"IS_VISIBLE": "YES"} for r in rows]
+    mysql_source = _mysql_source("mysql", table, engines=[{"tbl": "t", "engine": "InnoDB"}], index_details=mysql_rows)
+    assert _targets(_check("DB-SCHEMA-003", mysql_source)) == ["db/t: first, same"]
+
+
+def test_mysql_mixed_schema_coverage_stays_unknown_without_hiding_findings() -> None:
+    # ported: DatabaseAdvisorSchemaRulesTests.duplicateIndexStatusKeepsMixedSchemaCoverageUnknownWithoutHidingKnownFindings  # noqa: E501
+    unknown_tbl = _table(
+        "unknown_tbl",
+        _column("a", "VARCHAR(20)"),
+        indexes=(_index("unread_a", "a"), _index("unread_b", "a")),
+    )
+    unknown_rows = [
+        _stat_row("unknown_tbl", "unread_a", 1, "a", visible=None),
+        _stat_row("unknown_tbl", "unread_b", 1, "a", visible=None),
+    ]
+    for duplicate in (False, True):
+        known_tbl = _table(
+            "known_tbl",
+            _column("a", "VARCHAR(20)"),
+            _column("b", "VARCHAR(20)"),
+            indexes=(_index("first", "a"), _index("second", "a" if duplicate else "b")),
+        )
+        known_rows = [
+            _stat_row("known_tbl", "first", 1, "a"),
+            _stat_row("known_tbl", "second", 1, "a" if duplicate else "b"),
+        ]
+        engines = [{"tbl": "unknown_tbl", "engine": "InnoDB"}, {"tbl": "known_tbl", "engine": "InnoDB"}]
+        for tables in ((unknown_tbl, known_tbl), (known_tbl, unknown_tbl)):
+            outcome = _check(
+                "DB-SCHEMA-003",
+                _mysql_source("mysql", *tables, engines=engines, index_details=[*unknown_rows, *known_rows]),
+            )
+            if duplicate:
+                assert _targets(outcome) == ["db/known_tbl: first, second"]
+            else:
+                assert isinstance(outcome, str)
