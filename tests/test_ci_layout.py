@@ -1045,17 +1045,27 @@ def test_release_publishes_an_sbom_and_keeps_attestations_on() -> None:
     job_permissions = publish.split("    permissions:\n", 1)[1].split("    environment:\n", 1)[0]
     assert "id-token: write" not in workflow_permissions
     assert "id-token: write" in job_permissions
-    assert "uv export --frozen --no-dev --no-default-groups --no-emit-project" in publish
-    assert "--format requirements.txt" in publish
-    assert "--no-default-groups" in publish
-    assert "cyclonedx-bom==9.0.2" in publish
-    assert "cyclonedx-py requirements" in publish
-    assert "--output-file" in publish
-    assert "--spec-version 1.5" in publish
-    sbom_step = publish.split("      - name: Generate the runtime dependency SBOM\n", 1)[1].split("      - name:", 1)[0]
-    assert "dist/" not in sbom_step
+    assert "actions/download-artifact" in publish
     assert "files:" in publish
     release_files = publish.split("files:", 1)[1].split("generate_release_notes:", 1)[0]
-    assert "${{ steps.sbom.outputs.version }}" in release_files
     assert ".cdx.json" in release_files
     assert "attestations: false" not in publish
+
+
+def test_release_sbom_is_built_outside_the_publishing_job() -> None:
+    sbom_match = re.search(r"(?ms)^  sbom:\n(.*?)(?=^  [\w-]+:\n|\Z)", RELEASE)
+    sbom = sbom_match.group(1) if sbom_match else ""
+    publish = RELEASE.split("  publish:\n", 1)[-1]
+    assert sbom_match is not None
+    permissions_match = re.search(r"(?ms)^    permissions:\n(.*?)(?=^    steps:)", sbom)
+    assert permissions_match is not None
+    assert permissions_match.group(1) == "      contents: read\n"
+    assert "cyclonedx-py requirements" in sbom
+    assert "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" in sbom
+    assert "needs: sbom" in publish
+    assert "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333" in publish
+    assert "uvx" not in publish
+    assert "cyclonedx" not in publish
+    assert "pip install" not in publish
+    release_files = publish.split("files:", 1)[1].split("generate_release_notes:", 1)[0]
+    assert ".cdx.json" in release_files
