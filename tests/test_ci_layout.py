@@ -14,6 +14,7 @@ import pytest
 
 CI_PATH = Path(__file__).parent.parent / ".github" / "workflows" / "ci.yml"
 CI = CI_PATH.read_text(encoding="utf-8")
+SECURITY_AUDIT = (CI_PATH.parent / "security-audit.yml").read_text(encoding="utf-8")
 
 
 def _jobs() -> dict[str, str]:
@@ -51,6 +52,31 @@ def _legs(job: str) -> dict[str, list[tuple[int, int]]]:
 def test_lint_runs_once_in_its_own_job_not_inside_a_test_shard() -> None:
     owners = [name for name, body in JOBS.items() if " ruff check" in body]
     assert owners == ["lint"], "lint inside a shard lengthens that shard's critical path"
+
+
+def test_dependency_audit_covers_the_python_and_npm_locks() -> None:
+    trigger = SECURITY_AUDIT.split("permissions:", 1)[0]
+    assert "  pull_request:" in trigger
+    assert "uv.lock" in trigger
+    assert "ui/package-lock.json" in trigger
+    assert "website/requirements.txt" in trigger
+    assert re.search(r"^  dependencies:\n", SECURITY_AUDIT, re.MULTILINE)
+    dependencies = SECURITY_AUDIT.split("  dependencies:\n", 1)[1]
+    assert "schedule" in trigger.split("on:", 1)[1]
+    assert "uv export --frozen --all-extras --all-groups --no-emit-project" in dependencies
+    assert "-o /tmp/sharpit-requirements.txt" in dependencies
+    assert dependencies.count("pip-audit") >= 3
+    assert "pip-audit==2.10.1" in dependencies
+    assert dependencies.count("--no-deps") == 2
+    assert "pip-audit -r /tmp/sharpit-requirements.txt --no-deps" in dependencies
+    assert "pip-audit -r website/requirements.txt --no-deps" in dependencies
+    assert "npm audit --audit-level=high" in dependencies
+    assert re.search(r"working-directory: ui", dependencies)
+
+
+def test_zizmor_audit_does_not_run_on_pull_requests() -> None:
+    zizmor = SECURITY_AUDIT.split("  zizmor:\n", 1)[1]
+    assert "    if: github.event_name != 'pull_request'" in zizmor
 
 
 def test_pyright_and_format_run_in_the_lint_job_only() -> None:
