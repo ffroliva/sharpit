@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 from urllib.parse import unquote, urlsplit
@@ -16,10 +16,10 @@ _HOSTNAME_GRAMMAR = re.compile(
     re.ASCII,
 )
 _JAVA_LINE_BREAK = re.compile(r"\r\n|[\n\x0b\x0c\r\x85\u2028\u2029]")
-_NO_REPOSITORY = "No local git repository was detected"
-_NO_ORIGIN = "No GitHub origin remote was detected"
+NO_REPOSITORY = "No local git repository was detected"
+NO_ORIGIN = "No GitHub origin remote was detected"
 _NOT_GITHUB = "Origin remote host is not github.com or an allowed GitHub Enterprise host"
-_NO_UPSTREAM = "No valid, allowed GitHub upstream remote was detected; upstream context is unknown."
+NO_UPSTREAM = "No valid, allowed GitHub upstream remote was detected; upstream context is unknown."
 _MAX_CONFIG_BYTES = 256 * 1024
 _MAX_METADATA_BYTES = 8192
 _MAX_WALK_DEPTH = 64
@@ -48,6 +48,7 @@ class Remotes:
     origin: Repository | None
     upstream: Repository | None
     upstream_unavailable_reason: str | None
+    origin_unavailable_reason: str | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -59,7 +60,7 @@ class _GitLayout:
 def detect_repository(start: Path, allowed_hosts: frozenset[str]) -> Repository | str:
     layout = _find_git_layout(start)
     if layout is None:
-        return _NO_REPOSITORY
+        return NO_REPOSITORY
     config = _read_config(layout.config_paths)
     return _build_repository(layout, config, allowed_hosts, "origin")
 
@@ -67,14 +68,15 @@ def detect_repository(start: Path, allowed_hosts: frozenset[str]) -> Repository 
 def detect_remotes(start: Path, allowed_hosts: frozenset[str]) -> Remotes:
     layout = _find_git_layout(start)
     if layout is None:
-        return Remotes(None, None, _NO_REPOSITORY)
+        return Remotes(None, None, NO_REPOSITORY, NO_REPOSITORY)
     config = _read_config(layout.config_paths)
     origin_result = _build_repository(layout, config, allowed_hosts, "origin")
     upstream_result = _build_repository(layout, config, allowed_hosts, "upstream")
     origin = origin_result if isinstance(origin_result, Repository) else None
     upstream = upstream_result if isinstance(upstream_result, Repository) else None
-    reason = None if upstream is not None else _NO_UPSTREAM
-    return Remotes(origin, upstream, reason)
+    reason = None if upstream is not None else NO_UPSTREAM
+    origin_reason = None if isinstance(origin_result, Repository) else origin_result
+    return Remotes(origin, upstream, reason, origin_reason)
 
 
 def _build_repository(
@@ -85,7 +87,7 @@ def _build_repository(
 ) -> Repository | str:
     remote = _parse_remote(config.get((f'remote "{remote_name}"', "url")))
     if remote is None:
-        return _NO_ORIGIN
+        return NO_ORIGIN
     host, owner, name = remote
     host = host.lower()
     allowed = {value.lower() for value in allowed_hosts}

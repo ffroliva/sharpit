@@ -15,7 +15,7 @@ from tests.engine.collectors.github.test_github_client import full_routes
 from fastapi import FastAPI
 from sharpit import install
 from sharpit.engine.collectors.github import client as client_module
-from sharpit.engine.tools import TOOLS, CallContext, call_tool
+from sharpit.engine.tools import TOOLS, CallContext, RpcError, call_tool
 from sharpit.engine.tools04 import github as tools_github
 from sharpit.fastapi.routes.github import build_routes
 
@@ -265,7 +265,7 @@ def test_github_mcp_and_cli_stay_on_origin_with_context(
     assert refreshed.json()["repository"]["fullName"] == "team/service"
 
     tool_def = next(tool for tool in TOOLS if tool.name == "get_github_dashboard")
-    assert tool_def.schema == {"type": "object", "properties": {}, "additionalProperties": False}
+    assert tool_def.input_schema == {"type": "object", "properties": {}, "additionalProperties": False}
 
     # MCP and CLI stay on origin, ignore an arbitrary remote arg, and do not touch network/token.
     monkeypatch.setattr(
@@ -279,16 +279,18 @@ def test_github_mcp_and_cli_stay_on_origin_with_context(
         assert "repositoryContext" in result
         assert result["repositoryContext"]["selectedRemote"] == "origin"
 
-        ignored_arg = call_tool(
-            CallContext(handle.context, {}), "get_github_dashboard", {"remote": "upstream"}, via=via
-        )
-        assert ignored_arg["repository"]["fullName"] == "fork/service"
-        assert ignored_arg["repositoryContext"]["selectedRemote"] == "origin"
+        with pytest.raises(RpcError, match="Unexpected tool argument: remote"):
+            call_tool(CallContext(handle.context, {}), "get_github_dashboard", {"remote": "upstream"}, via=via)
+
+    handler_result = tool_def.handler(CallContext(handle.context, {}), {"remote": "upstream"})
+    assert handler_result["repository"]["fullName"] == "fork/service"
+    assert handler_result["repositoryContext"]["selectedRemote"] == "origin"
 
     cli_http = client.post("/sharpit/api/cli/tools/get_github_dashboard", json={})
     assert cli_http.status_code == 200
     assert cli_http.json()["repository"]["fullName"] == "fork/service"
     assert cli_http.json()["repositoryContext"]["selectedRemote"] == "origin"
+    assert client.post("/sharpit/api/cli/tools/get_github_dashboard", json={"remote": "upstream"}).status_code == 400
 
 
 def test_github_routes_pass_the_selected_remote_to_service(
