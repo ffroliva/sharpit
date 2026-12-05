@@ -905,6 +905,9 @@ def test_mcp_query_only_candidates_remain_searchable_ahead_of_clean_dependencies
     assert [d["packageName"] for d in searched.get("dependencies", [])] == ["candidate"]
     assert searched.get("vulnerable") == 1
 
+    matching_all = _call_or_error(_ctx(), "get_vulnerabilities_report", {"query": "1.0", "limit": 2})
+    assert [d["packageName"] for d in matching_all.get("dependencies", [])] == ["risky", "candidate"]
+
 
 # ported: McpAgentViewsTests.candidateTotalsSurvivePagingAndSearchWhileOnlyTheProjectedIdPreviewIsShortened
 def test_mcp_candidate_totals_survive_paging_and_search_while_preview_is_shortened(monkeypatch: pytest.MonkeyPatch):
@@ -929,11 +932,6 @@ def test_mcp_candidate_totals_survive_paging_and_search_while_preview_is_shorten
     assert advisories.get("unassessedCandidates") == 107
     assert advisories.get("candidateIdsListed") == 0
     assert advisories.get("candidateIdsOmitted") == 0
-    hint = advisories.get("hint")
-    assert isinstance(hint, str)
-    assert "full report" in hint
-    assert "not findings" in hint
-    assert "Query a candidate ID to bring it into the preview." in hint
 
     searched = _call_or_error(_ctx(), "get_vulnerabilities_report", {"query": "CANDIDATE-99-", "limit": 1})
     projected = searched["dependencies"][0]
@@ -1004,3 +1002,65 @@ def test_mcp_vulnerabilities_masks_candidate_ids(monkeypatch: pytest.MonkeyPatch
     assert projected_ids != [f"password={secret}"]
     assert secret not in projected_ids[0]
     assert cached["dependencies"][0]["assessment"]["unassessedAdvisoryIds"] == [f"password={secret}"]
+
+
+_EXPECTED_VULNERABILITIES_HINT = (
+    "Each listed dependency keeps at most 5 advisories with masked details (detailsOmitted is 0) "
+    "and at most 3 aliases, references, and fixedVersions; listed and omitted include dismissed advisories. "
+    "Without query, clean dependencies are omitted; a query matches packageName, version, advisory IDs, "
+    "aliases, and unassessedAdvisoryIds (case-insensitive substring) across all dependencies without lifting "
+    "the 5-advisory cap. unassessedCandidates counts candidate associations across the full report before "
+    "filtering or paging, not findings. candidateIdsListed and candidateIdsOmitted describe the listed "
+    "dependencies; each keeps at most 3 candidate IDs, query matches first (dropped under METADATA_ONLY "
+    "exposure). Query a candidate ID to bring it into the preview."
+)
+
+
+def test_mcp_vulnerabilities_advisories_hint_is_exact(monkeypatch: pytest.MonkeyPatch):
+    from sharpit.engine import tools
+
+    cached, _ids = _candidate_report()
+    monkeypatch.setattr(tools, "vulnerability_service", lambda _ctx: _FakeVulnService(cached))
+    out = _call_or_error(_ctx(), "get_vulnerabilities_report", {"limit": 10})
+    advisories = out.get("advisories", _MISSING_FIELD)
+    assert isinstance(advisories, dict)
+    assert advisories.get("hint", _MISSING_FIELD) == _EXPECTED_VULNERABILITIES_HINT
+
+
+def test_mcp_vulnerabilities_exact_package_query_keeps_five_advisories_with_details(monkeypatch: pytest.MonkeyPatch):
+    from sharpit.engine import tools
+
+    cached = _vuln_report(vulnerable=1, clean=1)
+    monkeypatch.setattr(tools, "vulnerability_service", lambda _ctx: _FakeVulnService(cached))
+    out = _call_or_error(_ctx(), "get_vulnerabilities_report", {"query": "pkg-0", "limit": 10})
+    deps = out.get("dependencies", [])
+    assert len(deps) == 1
+    vulns = deps[0].get("vulnerabilities", [])
+    assert len(vulns) == 5
+    assert vulns[0].get("details", _MISSING_FIELD) == "d"
+    advisories = out.get("advisories", _MISSING_FIELD)
+    assert isinstance(advisories, dict)
+    assert advisories.get("listed", _MISSING_FIELD) == 5
+    assert advisories.get("omitted", _MISSING_FIELD) == 2
+    assert advisories.get("detailsOmitted", _MISSING_FIELD) == 0
+    assert advisories.get("hint", _MISSING_FIELD) == _EXPECTED_VULNERABILITIES_HINT
+
+
+def test_mcp_vulnerabilities_metadata_only_drops_candidate_ids_keeping_count(monkeypatch: pytest.MonkeyPatch):
+    from sharpit.engine import tools
+
+    cached, _ids = _candidate_report()
+    monkeypatch.setattr(tools, "vulnerability_service", lambda _ctx: _FakeVulnService(cached))
+    out = _call_or_error(
+        _ctx(expose_values="METADATA_ONLY"), "get_vulnerabilities_report", {"query": "candidate", "limit": 1}
+    )
+    deps = out.get("dependencies", [])
+    assert len(deps) == 1
+    assessment = deps[0].get("assessment", {})
+    assert assessment.get("unassessedAdvisoryIds", _MISSING_FIELD) == []
+    assert assessment.get("unassessedAdvisoryCount", _MISSING_FIELD) == 105
+    advisories = out.get("advisories", _MISSING_FIELD)
+    assert isinstance(advisories, dict)
+    assert advisories.get("unassessedCandidates", _MISSING_FIELD) == 107
+    assert advisories.get("candidateIdsListed", _MISSING_FIELD) == 0
+    assert advisories.get("candidateIdsOmitted", _MISSING_FIELD) == 105

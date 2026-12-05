@@ -23,7 +23,7 @@ from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.collectors.vulns.deadline import ScanDeadline
 from sharpit.engine.collectors.vulns.epss import EpssClient
 from sharpit.engine.collectors.vulns.inventory import Package
-from sharpit.engine.collectors.vulns.osv import OsvClient
+from sharpit.engine.collectors.vulns.osv import ADVISORY_MAX_BYTES, OsvClient
 from sharpit.engine.collectors.vulns.service import OPERATION, VulnerabilityService, _valid_withdrawal  # pyright: ignore[reportPrivateUsage]
 from sharpit.engine.singleflight import ActionBusy, SingleFlight
 from sharpit.settings import SharpitSettings
@@ -90,6 +90,8 @@ class FakeOsv:
             doc = self.docs.get(urllib.parse.unquote(path.removeprefix("/v1/vulns/")))
             if doc is None:
                 return 404, "{}"
+            if isinstance(doc, BaseException):
+                return doc
             return 200, doc if isinstance(doc, str) else json.dumps(doc)
         assert path == "/data/v1/epss", path
         return self.epss
@@ -706,10 +708,12 @@ def test_dismissal_matches_package_name_not_other_packages(tmp_state_dir: Path):
         ("missing", False, False),
         ("mismatch", False, False),
         ("malformed", False, False),
+        ("timeout", False, False),
+        ("body-cap", False, False),
         ("unresolved", False, True),
         ("unknown", True, True),
         ("known", True, True),
-        ("malformed-withdrawal", False, False),
+        ("malformed-withdrawal", False, True),
         ("non-string-withdrawal", False, True),
         ("blank-withdrawal", False, True),
         ("null-withdrawal", True, True),
@@ -727,13 +731,15 @@ def test_per_dependency_completion(tmp_state_dir: Path, outcome: str, detail_com
         "null-withdrawal": {**known, "withdrawn": None},
         "mismatch": {"id": "OTHER"},
         "malformed": "{bad",
+        "timeout": TimeoutError("timed out"),
+        "body-cap": " " * (ADVISORY_MAX_BYTES + 1),
         "unresolved": {"id": "V-RETAINED", "affected": {}},
         "missing": None,
     }.get(outcome, known)
     osv = FakeOsv(ids={} if outcome == "no-match" else {"widget": ["V-RETAINED"]}, docs={"V-RETAINED": detail})
     report = service(osv, [complete, widget], tmp_state_dir).scan()
     assert report["scan"]["packagesScanned"] == 2
-    expected_ids = ["V-RETAINED"] if outcome in ("missing", "mismatch", "malformed", "malformed-withdrawal") else []
+    expected_ids = ["V-RETAINED"] if outcome in ("missing", "mismatch", "malformed", "timeout", "body-cap") else []
     assert dep(report, "complete")["assessment"] == {
         "queryComplete": True,
         "detailAssessmentComplete": True,
@@ -748,13 +754,15 @@ def test_per_dependency_completion(tmp_state_dir: Path, outcome: str, detail_com
         "unassessedAdvisoryCount": len(expected_ids),
     }
     assert len(widget_dto["vulnerabilities"]) == (1 if kept else 0)
-    if outcome == "unknown":
+    if outcome in ("unknown", "malformed-withdrawal"):
         assert widget_dto["vulnerabilities"][0]["severity"] == "UNKNOWN"
+    if outcome == "malformed-withdrawal":
+        assert report["scan"]["status"] == "PARTIAL"
     fully_assessed = detail_complete and outcome != "unknown"
     assert report["evidence"]["usable"] is True
     assert report["evidence"]["coverageComplete"] is fully_assessed
     assert (report["evidence"]["limitations"] == []) is fully_assessed
-    failed_fetch = outcome in ("missing", "mismatch", "malformed")
+    failed_fetch = outcome in ("missing", "mismatch", "malformed", "timeout", "body-cap")
     assert ("1 advisory fetch failed" in report["scan"]["message"]) is failed_fetch
 
 
@@ -985,3 +993,49 @@ def test_advisory_cap_retains_bounded_candidate_preview_and_exact_count_without_
     assert row["vulnerabilities"][0]["severity"] == "HIGH"
     assert row["highestSeverity"] == "HIGH"
     assert report["scan"]["vulnerabilitiesFound"] == 1
+
+
+# ported: OsvVulnerabilityScannerTests.degradesToPartialAndRetainsFetchedAdvisoriesWhenWholeScanDeadlineExpiresDuringDetailFetch  # noqa: E501
+def test_scan_deadline_cutting_detail_fetches_lists_unfetched_candidates(
+    tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    class Clock:
+        now = 0.0
+
+        def __call__(self) -> float:
+            return self.now
+
+    clock = Clock()
+    widget = Package("widget", "1.0.0", None)
+    osv = FakeOsv(
+        ids={"widget": ["V-FAST", "V-SLOW"]},
+        docs={"V-FAST": advisory("V-FAST", widget, "HIGH"), "V-SLOW": advisory("V-SLOW", widget, "HIGH")},
+    )
+    original = osv.__call__
+
+    def answer(request: urllib.request.Request) -> Reply:
+        reply = original(request)
+        if urllib.parse.urlsplit(request.full_url).path == "/v1/vulns/V-FAST":
+            clock.now = 2.1
+        return reply
+
+    osv.opener.handler = answer
+    monkeypatch.setattr(vuln_service, "ScanDeadline", lambda timeout: ScanDeadline(timeout, clock))
+    monkeypatch.setattr(vuln_service, "ADVISORY_FETCH_CONCURRENCY", 1)
+
+    report = service(
+        osv,
+        [widget],
+        tmp_state_dir,
+        vulnerabilities_scan_timeout=2.0,
+        vulnerabilities_epss_enabled=False,
+    ).scan()
+
+    assert report["scan"]["status"] == "PARTIAL"
+    assert "the scan deadline was reached" in report["scan"]["message"]
+    assert "1 advisory fetch failed" in report["scan"]["message"]
+    row = dep(report, "widget")
+    assert [v["id"] for v in row["vulnerabilities"]] == ["V-FAST"]
+    assert row["assessment"].get("unassessedAdvisoryIds", _MISSING) == ["V-SLOW"]
+    assert row["assessment"].get("unassessedAdvisoryCount", _MISSING) == 1
+    assert row["assessment"].get("detailAssessmentComplete", _MISSING) is False
