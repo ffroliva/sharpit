@@ -707,7 +707,7 @@ _BASE_COMMANDS = {  # CliCommandPaths.BY_TOOL, MVP rows
     "rest_api_scan": "rest-api scan",
 }
 
-from sharpit.engine.panels04 import tool_definitions as _tool_definitions  # noqa: E402, I001
+from sharpit.engine.panels04 import tool_definitions as _tool_definitions  # noqa: E402
 from sharpit.engine.tools_lowfootprint import COMMANDS as _LOW_FOOTPRINT_COMMANDS  # noqa: E402
 from sharpit.engine.tools_lowfootprint import tool_definitions as _low_footprint_definitions  # noqa: E402
 

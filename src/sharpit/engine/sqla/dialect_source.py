@@ -19,7 +19,7 @@ def _attribute(value: object, name: str) -> object | None:
         return object.__getattribute__(value, name)
     except AttributeError:
         return None
-    except BaseException:  # noqa: BLE001 # NOSONAR - a host object's property can raise anything: unreadable
+    except BaseException:  # NOSONAR - a host object's property can raise anything: unreadable
         return _UNREADABLE
 
 

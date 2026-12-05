@@ -265,7 +265,7 @@ def test_a_file_row_reads_file_path_and_its_sentence() -> None:
 
 def test_a_report_written_outside_the_temporary_directory_is_an_application_write_of_its_route_by_pattern_only() -> (
     None
-):  # noqa: E501
+):
     # ported: SideEffectsServiceTests.aReportWrittenOutsideTheTemporaryDirectoryIsAnApplicationWriteOfItsRouteByPatternOnly  # noqa: E501
     service, rows = _service_with_rows()
     _append(
