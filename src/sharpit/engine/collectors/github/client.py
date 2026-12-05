@@ -21,7 +21,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from sharpit.engine.collectors.github import mapping as m
 from sharpit.engine.collectors.github.detector import Repository
@@ -66,7 +66,7 @@ def no_redirect_opener(*handlers: urllib.request.BaseHandler) -> urllib.request.
 
 
 class _Failed(Exception):
-    """Transport failure, oversized or malformed body: the refresh reports ERROR (BootUI's ``IOException``)."""
+    """Transport failure or oversized body: the refresh reports ERROR (BootUI's ``IOException``)."""
 
 
 @dataclass(frozen=True)
@@ -78,7 +78,7 @@ class _Response:
 
     @property
     def success(self) -> bool:
-        return 200 <= self.status < 300
+        return 200 <= self.status < 300 and self.message is None
 
     def header(self, name: str) -> str | None:
         value = None if self.headers is None else self.headers.get(name)
@@ -247,7 +247,10 @@ class GitHubApiClient:
             raise _Failed
         if not 200 <= status < 300:
             return _Response(status, None, response_headers, f"GitHub returned HTTP {status} for {label}.")
-        return _Response(status, _parse(body), response_headers, None)
+        parsed = _parse(body)
+        if parsed is None:
+            return _Response(status, None, response_headers, f"GitHub returned invalid JSON for {label}.")
+        return _Response(status, parsed, response_headers, None)
 
 
 def _reject_constant(name: str) -> Any:
@@ -263,11 +266,12 @@ def _parse_int(digits: str) -> int | float:
 
 def _parse(body: bytes) -> Any:
     if not body.strip():
-        return {}
+        return None
     try:
-        return json.loads(body, parse_constant=_reject_constant, parse_int=_parse_int)
-    except (ValueError, RecursionError):  # sharpit: BootUI's Jackson 3 throws unchecked here; report ERROR instead
-        raise _Failed from None
+        parsed = json.loads(body, parse_constant=_reject_constant, parse_int=_parse_int)
+    except (ValueError, RecursionError):
+        return None
+    return cast("dict[str, Any] | list[Any]", parsed) if isinstance(parsed, dict | list) else None
 
 
 class _Refresh:
