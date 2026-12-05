@@ -14,8 +14,8 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from tests.live import test_server_oracle as live  # noqa: E402
-from tests.masking.test_gates_bite import LEXER_MODULE, Mutant  # noqa: E402
+from tests.live import test_server_oracle as live
+from tests.masking.test_gates_bite import LEXER_MODULE, Mutant
 
 PACKAGE = Path(__file__).resolve().parents[2] / "src" / "sharpit"
 LEXER = Path(*LEXER_MODULE.split(".")[1:]).with_suffix(".py")
