@@ -8,7 +8,13 @@ from typing import Any
 import pytest
 
 from sharpit.engine.collectors.github.dashboard import GitHubDashboard
-from sharpit.engine.collectors.github.detector import Repository, detect_repository
+from sharpit.engine.collectors.github.detector import (
+    Remotes,
+    Repository,
+    credential_host,
+    detect_remotes,
+    detect_repository,
+)
 from sharpit.engine.collectors.github.token import resolve_token
 from sharpit.settings import SharpitSettings
 
@@ -233,3 +239,319 @@ def test_credential_lookup_uses_the_detected_host_without_the_git_transport_port
     assert resolve_token(repository.host, 1.0, {"PATH": str(bin_dir)}, no_credentials) is None
     credential_host = "github.com" if host == "ssh.github.com" else host
     assert commands == [["auth", "token", "--hostname", credential_host]]
+
+
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "https://github.com/team/service/",
+        "https://github.com/team/service.git/",
+        "git@github.com:team/service/",
+        "git@github.com:team/service.git/",
+    ],
+)
+def test_detector_trailing_slash_remotes_valid_for_origin_and_upstream(tmp_path: Path, remote: str) -> None:
+    # ported: GitHubRepositoryDetectorTests.trailingSlashRemotesRemainValidForBothOriginAndUpstream
+    root = _repo(tmp_path, remote)
+    with (root / ".git" / "config").open("a", encoding="utf-8", newline="\n") as config:
+        config.write(f'[remote "upstream"]\n    url = {remote}\n')
+    remotes = detect_remotes(root, ALLOWED)
+    assert remotes.origin is not None
+    assert remotes.origin.full_name == "team/service"
+    assert remotes.origin.html_url == "https://github.com/team/service"
+    assert remotes.upstream == remotes.origin
+    assert remotes.upstream_unavailable_reason is None
+    assert detect_repository(root, ALLOWED) == remotes.origin
+
+
+def test_detector_discovers_only_configured_upstream_without_exposing_userinfo(tmp_path: Path) -> None:
+    # ported: GitHubRepositoryDetectorTests.discoversOnlyTheConfiguredUpstreamWithoutChangingOriginOrExposingUserInfo
+    root = _repo(tmp_path, "https://origin-token@github.com/fork/service.git")
+    with (root / ".git" / "config").open("a", encoding="utf-8", newline="\n") as config:
+        config.write(
+            '[remote "upstream"]\n'
+            "    url = https://user:upstream-token@ghe.example.com/team/service.git\n"
+            '[remote "another"]\n'
+            "    url = https://ignored.example.com/team/service.git\n"
+        )
+    allowed = frozenset({"ghe.example.com"})
+    remotes = detect_remotes(root, allowed)
+    assert remotes.origin is not None
+    assert remotes.origin.full_name == "fork/service"
+    assert remotes.upstream is not None
+    assert remotes.upstream.host == "ghe.example.com"
+    assert remotes.upstream.html_url == "https://ghe.example.com/team/service"
+    assert remotes.upstream_unavailable_reason is None
+    rendered = repr(remotes)
+    assert "token" not in rendered
+    assert "user:" not in rendered
+    assert "ignored.example.com" not in rendered
+    assert detect_repository(root, allowed) == remotes.origin
+
+
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "file:///tmp/owner/repository",
+        "/tmp/owner/repository",
+        "https://gitlab.com/team/service.git",
+        "https://github.com/team/service/extra",
+        "https://github.com/team/service/extra/",
+        "https://github.com/team//service/",
+        "https://github.com/team/./",
+        "https://github.com/team/../service",
+        "https://github.com/team/../service/",
+        "https://github.com/team/service?token=hidden",
+        "https://github.com/team/service/?token=hidden",
+        "https://github.com/team/service#hidden",
+        "https://github.com/team/service/#hidden",
+        "https://github.com/team/secret@repository",
+        "not a remote",
+        "",
+    ],
+)
+def test_detector_invalid_upstream_remains_unknown_without_losing_origin(tmp_path: Path, remote: str) -> None:
+    # ported: GitHubRepositoryDetectorTests.invalidUpstreamRemainsUnknownWithoutLosingOrigin
+    root = _repo(tmp_path, "git@github.com:fork/service.git")
+    with (root / ".git" / "config").open("a", encoding="utf-8", newline="\n") as config:
+        config.write(f'[remote "upstream"]\n    url = {remote}\n')
+    remotes = detect_remotes(root, ALLOWED)
+    assert remotes.origin is not None
+    assert remotes.origin.full_name == "fork/service"
+    assert remotes.upstream is None
+    assert remotes.upstream_unavailable_reason is not None
+    assert "unknown" in remotes.upstream_unavailable_reason
+    assert "hidden" not in remotes.upstream_unavailable_reason
+    assert "token" not in remotes.upstream_unavailable_reason
+
+
+def test_detector_missing_upstream_and_oversized_metadata_remain_unknown(tmp_path: Path) -> None:
+    # ported: GitHubRepositoryDetectorTests.missingUpstreamAndOversizedMetadataRemainUnknown
+    root = _repo(tmp_path, "git@github.com:fork/service.git")
+    remotes = detect_remotes(root, frozenset())
+    assert remotes.origin is not None
+    assert remotes.upstream is None
+    assert remotes.upstream_unavailable_reason is not None
+    assert "unknown" in remotes.upstream_unavailable_reason
+
+    (root / ".git" / "config").write_text("x" * (256 * 1024 + 1), encoding="utf-8")
+    oversized = detect_remotes(root, frozenset())
+    assert oversized.origin is None
+    assert oversized.upstream is None
+    assert oversized.upstream_unavailable_reason is not None
+    assert "unknown" in oversized.upstream_unavailable_reason
+
+
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "https://github.com/team/service/extra",
+        "https://github.com/team/service/extra/",
+        "https://github.com/team/./",
+        "https://github.com/team/../service",
+        "https://github.com/team/../service/",
+        "https://github.com/team/service?token=hidden",
+        "https://github.com/team/service/?token=hidden",
+        "https://github.com/team/service#hidden",
+        "https://github.com/team/service/#hidden",
+        "https://github.com/team/secret@repository",
+        "https://git\thub.com/team/service",
+        "https://github.com:abc/team/service",
+        "https://github.com/team/service\u00a0",
+        "\u00a0https://github.com/team/service",
+        "https://github.com/team/" + ("a" * 101),
+        "https://github.com/" + ("a" * 101) + "/service",
+    ],
+)
+def test_detector_rejects_malformed_origin_remotes(tmp_path: Path, remote: str) -> None:
+    assert detect_repository(_repo(tmp_path, remote), ALLOWED) == "No GitHub origin remote was detected"
+
+
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "https://github.com/team/service?",
+        "https://github.com/team/service/?",
+        "https://github.com/team/service#",
+        "https://github.com/team/service/#",
+        "ssh://git@github.com/team/service?",
+        "ssh://git@github.com/team/service#",
+        "git@github.com:team/service?",
+        "git@github.com:team/service#",
+    ],
+)
+def test_detector_rejects_empty_query_and_fragment(tmp_path: Path, remote: str) -> None:
+    assert detect_repository(_repo(tmp_path, remote), ALLOWED) == "No GitHub origin remote was detected"
+
+
+def test_detector_walk_stops_at_64_levels(tmp_path: Path) -> None:
+    root = _repo(tmp_path / "r", "https://github.com/team/service.git")
+    depth_63 = root
+    for _ in range(63):
+        depth_63 = depth_63 / "a"
+    depth_64 = depth_63 / "a"
+    depth_64.mkdir(parents=True)
+    at_63 = detect_repository(depth_63, ALLOWED)
+    assert isinstance(at_63, Repository)
+    assert at_63.full_name == "team/service"
+    assert detect_repository(depth_64, ALLOWED) == "No local git repository was detected"
+    assert detect_remotes(depth_64, ALLOWED) == Remotes(None, None, "No local git repository was detected")
+
+
+@pytest.mark.parametrize(
+    "pointer",
+    [
+        "//server/share/repo.git",
+        r"\\server\share\repo.git",
+        r"\\?\C:\repo.git",
+        r"\\.\pipe\repo",
+        r"\?\C:\repo.git",
+        r"\.\pipe\repo",
+        "/\\server/share/repo.git",
+    ],
+)
+def test_gitdir_unc_pointer_is_not_resolved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pointer: str) -> None:
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    (worktree / ".git").write_text(f"gitdir: {pointer}\n", encoding="utf-8")
+    touched: list[str] = []
+    orig_resolve = Path.resolve
+    orig_is_file = Path.is_file
+
+    def _is_unc_or_device(path: Path) -> bool:
+        text = str(path)
+        return any(
+            token in text for token in ("server", "pipe", "\\\\?\\", "\\\\.\\", "\\?\\", "\\.\\")
+        ) or text.startswith(("//", "\\\\", "/\\"))
+
+    def guarded_resolve(self: Path, strict: bool = False) -> Path:
+        if _is_unc_or_device(self):
+            touched.append(f"resolve:{self}")
+            return self
+        return orig_resolve(self, strict)
+
+    def guarded_is_file(self: Path) -> bool:
+        if _is_unc_or_device(self):
+            touched.append(f"is_file:{self}")
+            return False
+        return orig_is_file(self)
+
+    monkeypatch.setattr(Path, "resolve", guarded_resolve)
+    monkeypatch.setattr(Path, "is_file", guarded_is_file)
+    assert detect_repository(worktree, ALLOWED) == "No local git repository was detected"
+    assert touched == []
+
+
+def test_commondir_unc_pointer_is_not_resolved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    gitdir = tmp_path / "gitdir"
+    gitdir.mkdir()
+    (worktree / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+    (gitdir / "commondir").write_text("//server/share/common\n", encoding="utf-8")
+    (gitdir / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    touched: list[str] = []
+    orig_resolve = Path.resolve
+    orig_is_file = Path.is_file
+
+    def guarded_resolve(self: Path, strict: bool = False) -> Path:
+        if "server" in str(self) or "share" in str(self):
+            touched.append(f"resolve:{self}")
+            return self
+        return orig_resolve(self, strict)
+
+    def guarded_is_file(self: Path) -> bool:
+        if "server" in str(self) or "share" in str(self):
+            touched.append(f"is_file:{self}")
+            return False
+        return orig_is_file(self)
+
+    monkeypatch.setattr(Path, "resolve", guarded_resolve)
+    monkeypatch.setattr(Path, "is_file", guarded_is_file)
+    assert detect_repository(worktree, ALLOWED) == "No GitHub origin remote was detected"
+    assert touched == []
+
+
+def test_detector_rejects_oversized_config_above_256_kib(tmp_path: Path) -> None:
+    root = _repo(tmp_path, "https://github.com/o/r.git")
+    config = root / ".git" / "config"
+    existing = config.read_bytes()
+    padding = b"#" + b"x" * (256 * 1024 + 1 - len(existing))
+    config.write_bytes(existing + padding)
+    assert detect_repository(root, ALLOWED) == "No GitHub origin remote was detected"
+
+
+def test_detector_rejects_oversized_head_above_8_kib(tmp_path: Path) -> None:
+    root = _repo(tmp_path, "https://github.com/o/r.git")
+    head = root / ".git" / "HEAD"
+    prefix = b"ref: refs/heads/main"
+    head.write_bytes(prefix + b" " * (8192 + 1 - len(prefix)))
+    result = detect_repository(root, ALLOWED)
+    assert isinstance(result, Repository)
+    assert result.local_branch is None
+
+
+def test_detector_rejects_oversized_gitdir_pointer_above_8_kib(tmp_path: Path) -> None:
+    gitdir = tmp_path / "gitdir"
+    gitdir.mkdir()
+    (gitdir / "config").write_text('[remote "origin"]\n url = https://github.com/o/r.git\n', encoding="utf-8")
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    line = f"gitdir: {gitdir}"
+    (worktree / ".git").write_bytes(line.encode("utf-8") + b" " * (8192 + 1 - len(line.encode("utf-8"))))
+    assert detect_repository(worktree, ALLOWED) == "No local git repository was detected"
+
+
+def test_detector_rejects_oversized_commondir_pointer_above_8_kib(tmp_path: Path) -> None:
+    common = tmp_path / "common"
+    common.mkdir()
+    (common / "config").write_text('[remote "origin"]\n url = https://github.com/o/r.git\n', encoding="utf-8")
+    gitdir = common / "worktrees" / "wt"
+    gitdir.mkdir(parents=True)
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    (worktree / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+    (gitdir / "commondir").write_bytes(b"../.." + b" " * (8192 + 1 - 5))
+    assert detect_repository(worktree, ALLOWED) == "No GitHub origin remote was detected"
+
+
+def test_detector_config_ignores_ascii_record_separators_as_line_breaks(tmp_path: Path) -> None:
+    root = _repo(tmp_path, "https://github.com/team/service\x1c# ignored")
+    assert detect_repository(root, ALLOWED) == "No GitHub origin remote was detected"
+
+
+def test_detector_nbsp_not_trimmed_in_credential_host() -> None:
+    assert credential_host("\u00a0github.com\u00a0") == "\u00a0github.com\u00a0"
+    assert credential_host(" \tSSH.GITHUB.COM\n") == "github.com"
+
+
+def test_detector_accepts_metadata_at_exact_limits(tmp_path: Path) -> None:
+    common = tmp_path / "common"
+    common.mkdir()
+    config_text = '[remote "origin"]\n url = https://github.com/o/r.git\n'
+    config_bytes = config_text.encode("utf-8")
+    (common / "config").write_bytes(config_bytes + b"#" + b"x" * (256 * 1024 - len(config_bytes) - 1))
+    gitdir = common / "worktrees" / "wt"
+    gitdir.mkdir(parents=True)
+    (gitdir / "commondir").write_bytes(b"../.." + b" " * (8192 - 5))
+    head_prefix = b"ref: refs/heads/main"
+    (gitdir / "HEAD").write_bytes(head_prefix + b" " * (8192 - len(head_prefix)))
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    pointer = f"gitdir: {gitdir}".encode()
+    (worktree / ".git").write_bytes(pointer + b" " * (8192 - len(pointer)))
+    result = detect_repository(worktree, ALLOWED)
+    assert isinstance(result, Repository)
+    assert result.full_name == "o/r"
+    assert result.local_branch == "main"
+
+
+def test_detector_rejects_percent_encoded_segments_and_non_utf8_config(tmp_path: Path) -> None:
+    assert (
+        detect_repository(_repo(tmp_path / "pct", "https://github.com/te%41m/service"), ALLOWED)
+        == "No GitHub origin remote was detected"
+    )
+    bad_utf8 = tmp_path / "bad_utf8"
+    (bad_utf8 / ".git").mkdir(parents=True)
+    (bad_utf8 / ".git" / "config").write_bytes(b'[remote "origin"]\n url = https://github.com/team/service\n# \xff\n')
+    assert detect_repository(bad_utf8, ALLOWED) == "No GitHub origin remote was detected"

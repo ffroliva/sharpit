@@ -31,9 +31,21 @@ class Repository:
 
 
 @dataclass(frozen=True)
+class Remotes:
+    origin: Repository | None
+    upstream: Repository | None
+    upstream_unavailable_reason: str | None
+
+
+@dataclass(frozen=True)
 class _GitLayout:
     git_dir: Path
     config_paths: tuple[Path, ...]
+
+
+def detect_remotes(start: Path, allowed_hosts: frozenset[str]) -> Remotes:
+    del start, allowed_hosts
+    return Remotes(None, None, "stub")
 
 
 def detect_repository(start: Path, allowed_hosts: frozenset[str]) -> Repository | str:
