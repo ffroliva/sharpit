@@ -1115,7 +1115,7 @@ def test_an_api_github_com_remote_gets_no_generic_token(gh_env: dict[str, str]) 
     assert resolve_token("api.github.com", 1.0, {**gh_env, "GITHUB_TOKEN": "public-token"}, runner) is None
 
 
-@pytest.mark.parametrize("host", ["ghe one.example", "ghe.example/x", "--version", "ghe.example\x00", "ghé.example"])
+@pytest.mark.parametrize("host", ["ghe one.example", "ghe.example/x", "--version", "ghe\x00.example", "ghé.example"])
 def test_a_host_gh_could_misread_resolves_nothing(host: str, gh_env: dict[str, str]) -> None:
     runner = Runner()
     environ = {**gh_env, "GH_HOST": host, "GH_ENTERPRISE_TOKEN": "enterprise-token"}

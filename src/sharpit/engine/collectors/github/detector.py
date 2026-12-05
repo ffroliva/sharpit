@@ -103,7 +103,7 @@ def _build_repository(
 
 def credential_host(host: str | None) -> str:
     """BootUI ``credentialHost``: trimmed, lower-cased, ``ssh.github.com`` as ``github.com``; ``""`` for none."""
-    normalized = "" if host is None else host.strip(" \t\r\n\x0b\x0c").lower()
+    normalized = "" if host is None else _java_trim(host).lower()
     return _GITHUB_HOST if normalized == _GITHUB_SSH_HOST else normalized
 
 

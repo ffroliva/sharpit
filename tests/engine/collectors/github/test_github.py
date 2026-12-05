@@ -525,6 +525,12 @@ def test_detector_nbsp_not_trimmed_in_credential_host() -> None:
     assert credential_host(" \tSSH.GITHUB.COM\n") == "github.com"
 
 
+def test_credential_host_trims_like_java() -> None:
+    assert credential_host("\x01github.com\x1f") == "github.com"
+    assert credential_host("\x00SSH.GitHub.com ") == "github.com"
+    assert credential_host("\xa0github.com") == "\xa0github.com"
+
+
 def test_detector_accepts_metadata_at_exact_limits(tmp_path: Path) -> None:
     common = tmp_path / "common"
     common.mkdir()
