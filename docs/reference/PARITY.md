@@ -425,7 +425,7 @@ the 0.10.0 lane fragments in `docs/reference/matrix-updates/` (57 entries):
 ## 0.11.0 against BootUI 2.6.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (17 entries):
+the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (19 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -446,3 +446,5 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (17 entries):
 | vulns | mcp:get_vulnerabilities_report.advisories.unassessedCandidates | adapted | get_vulnerabilities_report orders candidate-only dependencies after findings and before clean rows, cuts per-dependency unassessedAdvisoryIds to 3 (query matches first), and emits the top-level advisories object (listed, omitted, detailsOmitted, perDependency, unassessedCandidates, candidateIdsListed, candidateIdsOmitted, hint). Differences from BootUI: the hint is reworded to describe sharpit's actual view (5 advisories per dependency with masked details so detailsOmitted is 0, 3 items per alias/reference/fixedVersions list, and no exact-query expansion); the view drops clean dependencies when there is no query (BootUI lists them last, McpAgentViews.java 565, 772-775); page.total counts the filtered dependency list rather than all report dependencies. |
 | vulns | mcp:get_vulnerabilities_report.advisories.metadataOnlyCandidateIds | adapted | Under METADATA_ONLY exposure, candidate IDs pass through mask_text and are dropped when it returns None (candidateIdsListed=0, unassessedAdvisoryIds=[]); unassessedAdvisoryCount and unassessedCandidates remain exact. Advisory IDs are not masked, as before; BootUI retains candidate IDs because it lacks METADATA_ONLY text suppression (safety model: fails closed). |
 | vulns | mcp:vulnerabilities_scan.summary | adapted | BootUI returns McpScanSummaries.vulnerabilities with unassessedAdvisoryCandidates; sharpit keeps returning the full DependenciesReport from vulnerabilities_scan so existing MCP clients keep reading the full report keys until the scan summary is ported. |
+| rules | PT-A05-060 | adapted | BootUI 2.6.0 severity, order, folding and advice; evidence and advice use sharpit's static wording without quoted CSP source tokens (pinned by test_csp_weakness_output_does_not_echo_policy_values); a wording difference, not a value echo |
+| rules | PT-A05-067 | adapted | BootUI 2.6.0 MissingCspHardeningDirectivesCheck emits nothing when PT-A05-060 fires (either weak script sources or unrestricted scripts) so missing object-src and base-uri are not penalized twice, and reports missing directive names using directive presence rather than truthiness. sharpit matches this gating, severity (LOW), evidence, recommendation, and learnMoreUrl; directive names remain the only header details mentioned. |
