@@ -197,6 +197,26 @@ describe('Vulnerabilities state machine', () => {
 });
 
 describe('Vulnerabilities copy and next steps', () => {
+  it('shows Not assessed for a dependency whose scanned query is incomplete', async () => {
+    const r = scanned(true);
+    r.vulnerable = 0;
+    r.dependencies = [
+      {
+        packageName: 'incomplete-query',
+        version: '1.0',
+        vulnerabilityCount: 0,
+        highestSeverity: 'NONE',
+        vulnerabilities: [],
+        assessment: { queryComplete: false, detailAssessmentComplete: false },
+      },
+    ];
+    fetchMock.mockResolvedValue(json(200, r));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    const row = [...target.querySelectorAll('tbody tr')].find((tr) => tr.textContent?.includes('incomplete-query'));
+    expect(row?.textContent).toContain('Not assessed');
+  });
+
   it('while scanning, says what is being sent instead of "nothing leaves this machine"', async () => {
     fetchMock.mockResolvedValueOnce(json(200, inventory())).mockReturnValueOnce(new Promise<Response>(() => {}));
     render();

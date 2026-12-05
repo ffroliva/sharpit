@@ -142,8 +142,10 @@ def test_numbered_next_only_cannot_switch_to_cursor_traversal() -> None:
 )
 def test_contradictory_first_page_hints_cannot_authorize_another_request(header: str) -> None:
     # ported: GitHubAlertPaginationTests.contradictoryFirstPageHintsCannotAuthorizeAnotherRequest
+    pagination = _pagination()
+    links = [header]
     with pytest.raises(PaginationError):
-        _pagination().next_path([header])
+        pagination.next_path(links)
 
 
 @pytest.mark.parametrize("variant", ["decreasing-last", "next-beyond-last", "last-behind-current"])
@@ -163,8 +165,9 @@ def test_numbered_hints_stay_consistent_with_current_and_previously_advertised_p
         "next-beyond-last": '<?page=3>; rel="next"',
         "last-behind-current": '<?page=1>; rel="last"',
     }[variant]
+    links = [contradictory]
     with pytest.raises(PaginationError):
-        pagination.next_path([contradictory])
+        pagination.next_path(links)
 
 
 @pytest.mark.parametrize(
@@ -206,15 +209,19 @@ def test_numbered_hints_stay_consistent_with_current_and_previously_advertised_p
 )
 def test_rejects_malformed_unsafe_or_unsupported_links_with_safe_errors(header: str) -> None:
     # ported: GitHubAlertPaginationTests.rejectsMalformedUnsafeOrUnsupportedLinksWithSafeErrors
+    pagination = _pagination()
+    links = [header]
     with pytest.raises(PaginationError) as exc_info:
-        _pagination().next_path([header])
+        pagination.next_path(links)
     assert str(exc_info.value) == INVALID_MESSAGE
 
 
 def test_cannot_complete_an_unsupported_last_cursor_without_a_next_link() -> None:
     # ported: GitHubAlertPaginationTests.cannotCompleteAnUnsupportedLastCursorWithoutANextLink
+    pagination = _pagination()
+    links = ['<?after=private>; rel="last"']
     with pytest.raises(PaginationError):
-        _pagination().next_path(['<?after=private>; rel="last"'])
+        pagination.next_path(links)
 
 
 @pytest.mark.parametrize(
@@ -247,8 +254,10 @@ def test_cannot_complete_an_unsupported_last_cursor_without_a_next_link() -> Non
     ],
 )
 def test_link_parser_python_leniency(header: str) -> None:
+    pagination = _pagination()
+    links = [header]
     with pytest.raises(PaginationError) as exc_info:
-        _pagination().next_path([header])
+        pagination.next_path(links)
     assert str(exc_info.value) == INVALID_MESSAGE
 
 
