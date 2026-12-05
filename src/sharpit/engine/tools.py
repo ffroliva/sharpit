@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Literal, cast
@@ -354,18 +354,94 @@ ADVISORY_LIST_ITEMS: Final[int] = 3
 INVENTORY_DEFAULT_LIMIT: Final[int] = 25
 
 
+def _unassessed_count(dep: dict[str, Any]) -> int:
+    raw = dep.get("assessment")
+    if not isinstance(raw, Mapping):
+        return 0
+    assessment = cast("Mapping[str, Any]", raw)
+    return int(assessment.get("unassessedAdvisoryCount", 0))
+
+
+def _vulnerability_sort_key(dep: dict[str, Any]) -> int:
+    if dep["vulnerabilityCount"] > 0:
+        return 0
+    return 1 if _unassessed_count(dep) > 0 else 2
+
+
+def _compact_candidates(
+    ids: list[str],
+    count: int,
+    needle: str,
+    mask: Callable[[str | None], str | None],
+) -> tuple[list[str], int, int]:
+    ranked = sorted(ids, key=lambda cid: not (bool(needle) and needle in cid.lower()))
+    kept = [m for cid in ranked[:ADVISORY_LIST_ITEMS] if (m := mask(cid)) is not None]
+    return kept, len(kept), max(0, count - len(kept))
+
+
+def _advisories_summary(
+    listed: int,
+    omitted: int,
+    details_omitted: int,
+    unassessed_candidates: int,
+    candidate_ids_listed: int,
+    candidate_ids_omitted: int,
+) -> dict[str, Any]:
+    hint = (
+        None
+        if omitted == 0 and details_omitted == 0 and unassessed_candidates == 0
+        else (
+            f"Each dependency lists at most {ADVISORIES_PER_DEPENDENCY} advisories, active and most "
+            f"severe first, without details and with at most {ADVISORY_LIST_ITEMS} "
+            "references and symbols; listed and omitted include dismissed advisories, which "
+            "vulnerabilityCount leaves out. Query a dependency's "
+            "exact group:artifact to list all its advisories, or an exact advisory id or alias "
+            "to read it whole. unassessedCandidates counts candidate associations across the full "
+            "report, before filtering or paging, not findings. candidateIdsListed and "
+            "candidateIdsOmitted describe the listed dependencies; each normally keeps at most "
+            f"{ADVISORY_LIST_ITEMS} candidate IDs, query matches first, even for an exact "
+            "dependency query. Query a candidate ID to bring it into the preview."
+        )
+    )
+    return {
+        "listed": listed,
+        "omitted": omitted,
+        "detailsOmitted": details_omitted,
+        "perDependency": ADVISORIES_PER_DEPENDENCY,
+        "unassessedCandidates": unassessed_candidates,
+        "candidateIdsListed": candidate_ids_listed,
+        "candidateIdsOmitted": candidate_ids_omitted,
+        "hint": hint,
+    }
+
+
 def _vulnerabilities_view(ctx: SharpitContext, query: str | None, limit: int) -> dict[str, Any]:
-    """``McpAgentViews.vulnerabilities``: vulnerable dependencies only (any dependency under a ``query``), capped,
-    each with at most 5 advisories and 3 items per advisory list, plus ``page`` and per-dependency ``advisories``.
-    Free text is masked; the cached report is never mutated."""
+    """``McpAgentViews.vulnerabilities``: dependencies with findings or unassessed candidates (any dependency
+    under a ``query``), capped, each with at most 5 advisories and 3 items per advisory list, plus ``advisories``
+    and ``page``. Free text is masked; the cached report is never mutated."""
     report = vulnerability_service(ctx).report()
-    deps = report["dependencies"] if query else [d for d in report["dependencies"] if d["vulnerabilityCount"] > 0]
-    page_deps, page = paged(deps, query, None, limit, _dependency_text)
+    raw_deps: list[dict[str, Any]] = report["dependencies"]
+    needle = (query or "").strip().lower()
+    deps = raw_deps if needle else [d for d in raw_deps if d["vulnerabilityCount"] > 0 or _unassessed_count(d) > 0]
+    ordered = sorted(deps, key=_vulnerability_sort_key)
+    page_deps, page = paged(ordered, query, None, limit, _dependency_text)
     mask = ctx.masker.mask_text
+    compacted: list[dict[str, Any]] = []
+    listed = omitted = candidate_listed = candidate_omitted = 0
+    for dep in page_deps:
+        item, dep_listed, dep_omitted, dep_c_listed, dep_c_omitted = _compact_dependency(dep, mask, needle)
+        compacted.append(item)
+        listed += dep_listed
+        omitted += dep_omitted
+        candidate_listed += dep_c_listed
+        candidate_omitted += dep_c_omitted
+    unassessed_total = sum(_unassessed_count(d) for d in raw_deps)
+    advisories = _advisories_summary(listed, omitted, 0, unassessed_total, candidate_listed, candidate_omitted)
     return {
         **report,
         "scan": {**report["scan"], "message": mask(report["scan"]["message"])},
-        "dependencies": [_compact_dependency(d, mask) for d in page_deps],
+        "dependencies": compacted,
+        "advisories": advisories,
         "page": page,
     }
 
@@ -373,10 +449,17 @@ def _vulnerabilities_view(ctx: SharpitContext, query: str | None, limit: int) ->
 def _dependency_text(dep: dict[str, Any]) -> list[str | None]:
     vulns = dep["vulnerabilities"]
     aliases = (a for v in vulns for a in v["aliases"])
-    return [dep["packageName"], dep.get("version"), *(v["id"] for v in vulns), *aliases]
+    raw = dep.get("assessment")
+    unassessed: Sequence[str] = ()
+    if isinstance(raw, Mapping):
+        assessment = cast("Mapping[str, Any]", raw)
+        unassessed = cast("Sequence[str]", assessment.get("unassessedAdvisoryIds") or ())
+    return [dep["packageName"], dep.get("version"), *(v["id"] for v in vulns), *aliases, *unassessed]
 
 
-def _compact_dependency(dep: dict[str, Any], mask: Callable[[str | None], str | None]) -> dict[str, Any]:
+def _compact_dependency(
+    dep: dict[str, Any], mask: Callable[[str | None], str | None], needle: str
+) -> tuple[dict[str, Any], int, int, int, int]:
     vulns = dep["vulnerabilities"]
     kept = vulns[:ADVISORIES_PER_DEPENDENCY]
     advisories = [
@@ -389,7 +472,16 @@ def _compact_dependency(dep: dict[str, Any], mask: Callable[[str | None], str | 
         for v in kept
     ]
     summary = {"total": len(vulns), "returned": len(kept), "truncated": len(kept) < len(vulns)}
-    return {**dep, "vulnerabilities": advisories, "advisories": summary}
+    result: dict[str, Any] = {**dep, "vulnerabilities": advisories, "advisories": summary}
+    raw_assessment = dep.get("assessment")
+    c_listed = c_omitted = 0
+    if isinstance(raw_assessment, Mapping):
+        assessment = cast("Mapping[str, Any]", raw_assessment)
+        ids = [str(item) for item in cast("Iterable[Any]", assessment.get("unassessedAdvisoryIds") or ())]
+        count = int(assessment.get("unassessedAdvisoryCount", 0))
+        kept_ids, c_listed, c_omitted = _compact_candidates(ids, count, needle, mask)
+        result["assessment"] = {**assessment, "unassessedAdvisoryIds": kept_ids}
+    return result, len(kept), len(vulns) - len(kept), c_listed, c_omitted
 
 
 def log_tail_lines(ctx: SharpitContext) -> list[dict[str, Any]]:

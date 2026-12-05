@@ -957,7 +957,13 @@ def test_mcp_candidate_totals_survive_paging_and_search_while_preview_is_shorten
 def test_mcp_vulnerabilities_advisories_hint_is_null_when_nothing_is_omitted(monkeypatch: pytest.MonkeyPatch):
     from sharpit.engine import tools
 
-    report = _vuln_report(vulnerable=1, clean=1)
+    report = {
+        "scan": {"status": "SCANNED", "message": "Scan completed against OSV.dev."},
+        "dependencies": [
+            {"packageName": "pkg-1", "version": "1.0", "vulnerabilityCount": 1, "vulnerabilities": [_vuln(1)]},
+            {"packageName": "clean-0", "version": "1.0", "vulnerabilityCount": 0, "vulnerabilities": []},
+        ],
+    }
     monkeypatch.setattr(tools, "vulnerability_service", lambda _ctx: _FakeVulnService(report))
     out = _call_or_error(_ctx(), "get_vulnerabilities_report", {})
     advisories = out.get("advisories", _MISSING_FIELD)

@@ -359,9 +359,19 @@ def test_partial_on_failed_query(tmp_state_dir: Path):
     assert scan["status"] == "PARTIAL"
     assert scan["message"] == "Scan completed against OSV.dev, but 1 package query was not completed."
     assert scan["packagesScanned"] == 1
-    assert dep(report, "jinja2")["assessment"] == {"queryComplete": False, "detailAssessmentComplete": False}
+    assert dep(report, "jinja2")["assessment"] == {
+        "queryComplete": False,
+        "detailAssessmentComplete": False,
+        "unassessedAdvisoryIds": [],
+        "unassessedAdvisoryCount": 0,
+    }
     assert [v["id"] for v in dep(report, "jinja2")["vulnerabilities"]] == ["V-1"]  # the validated page is kept
-    assert dep(report, "flask")["assessment"] == {"queryComplete": True, "detailAssessmentComplete": True}
+    assert dep(report, "flask")["assessment"] == {
+        "queryComplete": True,
+        "detailAssessmentComplete": True,
+        "unassessedAdvisoryIds": [],
+        "unassessedAdvisoryCount": 0,
+    }
     assert "Some dependency queries were not completed." in report["evidence"]["limitations"]
 
 
@@ -420,7 +430,12 @@ def test_caps_max_packages(tmp_state_dir: Path):
     assert (scan["status"], scan["packagesScanned"], scan["packagesSkipped"]) == ("PARTIAL", 1, 1)
     assert scan["message"] == "Scan completed against OSV.dev, but configured package or advisory limits were applied."
     assert [len(json.loads(r.data)["queries"]) for r in osv.opener.requests if r.data] == [1]  # type: ignore[arg-type]
-    assert dep(report, "flask")["assessment"] == {"queryComplete": False, "detailAssessmentComplete": False}
+    assert dep(report, "flask")["assessment"] == {
+        "queryComplete": False,
+        "detailAssessmentComplete": False,
+        "unassessedAdvisoryIds": [],
+        "unassessedAdvisoryCount": 0,
+    }
     assert "Some inventory packages were excluded by the scan limit." in report["evidence"]["limitations"]
 
 

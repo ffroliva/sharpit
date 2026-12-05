@@ -241,4 +241,34 @@ describe('Vulnerabilities copy and next steps', () => {
     expect(text()).toContain('No fix listed above your version');
     expect(text()).not.toContain('pip install');
   });
+
+  it('shows Not assessed and candidate details without Dismiss or No known vulnerabilities', async () => {
+    const r = scanned(true);
+    r.vulnerable = 0;
+    r.scan = { ...r.scan, status: 'PARTIAL', message: 'Scan completed against OSV.dev, but 3 advisory fetches failed.' };
+    r.dependencies = [
+      {
+        packageName: 'candidate',
+        version: '1.0',
+        vulnerabilityCount: 0,
+        highestSeverity: 'NONE',
+        vulnerabilities: [],
+        assessment: {
+          queryComplete: true,
+          detailAssessmentComplete: false,
+          unassessedAdvisoryIds: ['MAL-UNFETCHED', 'CVE-2026-1234'],
+          unassessedAdvisoryCount: 3,
+        },
+      },
+    ];
+    fetchMock.mockResolvedValue(json(200, r));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    expect(text()).toContain('Not assessed');
+    expect(text()).not.toContain('No known vulnerabilities');
+    expect(text()).toContain('Unassessed candidates: 3');
+    expect(text()).toContain('OSV returned these IDs, but their details were not assessed. Not counted as vulnerabilities.');
+    expect(text()).toContain('2 of 3 candidate IDs shown.');
+    expect(target.querySelectorAll('tbody button')).toHaveLength(0);
+  });
 });
