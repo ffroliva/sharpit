@@ -46,3 +46,12 @@ def test_oversized_host_port_is_cross_site_without_error() -> None:
         )
 
     assert _outcome(response) == (403, {"error": MESSAGE_CROSS_SITE})
+
+
+def test_empty_origin_header_is_refused_by_the_fastapi_adapter() -> None:
+    # a present but empty Origin is not an absent one: it names no origin, so it is cross-site on every method
+    with _client() as client:
+        write = client.post(API_ACTION, headers={"Origin": ""})
+        read = client.get("/sharpit/api/overview", headers={"Origin": ""})
+
+    assert [_outcome(write), _outcome(read)] == [(403, {"error": MESSAGE_CROSS_SITE})] * 2

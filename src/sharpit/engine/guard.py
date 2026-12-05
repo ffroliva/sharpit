@@ -15,7 +15,6 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import cast
 
 from sharpit.engine.advisors.dismissals import owning_panel
 from sharpit.engine.panels import disabled_reason, panel_for_api_path, read_only_reason
@@ -335,21 +334,36 @@ def _panel_denied(panel: str, reason: str) -> Denial:
     return Denial(403, {"error": PANEL_ACCESS_DENIED, "panel": panel, "reason": reason})
 
 
+_SAME_ORIGIN_SITES = frozenset({"same-origin", "none"})
+
+
 def _is_cross_site(facts: RequestFacts, request_host: str | None) -> bool:
-    if facts.headers.get("sec-fetch-site", "").casefold() == "cross-site":
+    """Port of ``LocalhostGuard.isCrossSiteWrite`` (BootUI 2.6.0) with sharpit's scope: ``Origin`` and
+    ``Sec-Fetch-Site: cross-site`` are checked on every method, the ``Sec-Fetch-Site`` allow-list on writes only.
+
+    sharpit deviations: a write's metadata must be ``same-origin`` or ``none`` (a same-site navigation GET still loads
+    the shell); on an API path a present ``Origin`` must be the request's own origin, port included, whatever
+    ``Sec-Fetch-Site`` says, so a page served from another local port cannot drive sharpit with a no-preflight
+    "simple" request. A request whose own origin cannot be formed stays cross-site where that rule applies.
+    """
+    unsafe = facts.method not in _SAFE_METHODS
+    fetch_site = facts.headers.get("sec-fetch-site")
+    # ASCII only, so a Unicode look-alike of "same-origin" never passes
+    asserted = fetch_site.lower() if fetch_site is not None and fetch_site.isascii() else None
+    if fetch_site is not None and (
+        fetch_site.casefold() == "cross-site" or (unsafe and (asserted is None or asserted not in _SAME_ORIGIN_SITES))
+    ):
         return True
     origin = facts.headers.get("origin")
-    if _is_blank(origin):
-        return False
+    if origin is None:
+        return False  # absent; a present but empty value is an origin that cannot be read, so it is cross-site
     origin_host = extract_origin_host(origin)
     if origin_host is None or origin_host != request_host:
         return True
-    # sharpit deviation (stricter than BootUI): on API paths a present Origin must be the request's own origin, port
-    # included, so a page served from another local port cannot drive sharpit with a no-preflight "simple" request
-    if facts.api_sub_path is None:
-        return False
+    if facts.api_sub_path is None and (asserted == "same-origin" or not unsafe):
+        return False  # the browser's same-origin assertion survives a development proxy changing the upstream port
     expected = _request_origin(facts)
-    return expected is None or _parse_origin(cast("str", origin)) != expected
+    return expected is None or _parse_origin(origin) != expected
 
 
 def _panel_access(method: str, sub_path: str, settings: SharpitSettings) -> Denial | None:

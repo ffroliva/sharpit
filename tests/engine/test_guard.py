@@ -87,6 +87,7 @@ from __future__ import annotations
 
 import re
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -405,7 +406,7 @@ def test_odd_blank_host_is_present_and_rejected(host: str):
 
 def test_odd_blank_origin_is_cross_site():
     assert decide(facts("GET", "127.0.0.1", "localhost:8000", " ")) == CROSS
-    assert decide(facts("GET", "127.0.0.1", "localhost:8000", " \t ")) is None
+    # the ASCII blank spellings are covered by test_a_blank_origin_is_present_and_cross_site
 
 
 # ported: LocalhostGuardTests.rejectsMalformedHostHeaderEvenWhenAllowListIsConfigured
@@ -619,7 +620,91 @@ def test_same_origin_vite_port_allowed():
 
 # ported: LocalhostGuardTests.allowsViteProxyStateChangingRequestAcrossPorts
 def test_allows_vite_proxy_state_changing_request_across_ports():
-    assert decide(post("127.0.0.1", "localhost:8080", "http://localhost:5173", None)) is None
+    # BootUI 2.6.0 sends the browser's same-origin assertion; without it the origin must match port for port
+    assert decide(post("127.0.0.1", "localhost:8080", "http://localhost:5173", "same-origin")) is None
+
+
+# ported: LocalhostGuardTests.browserMetadataNeverMakesMalformedOrForeignOriginsAcceptable
+@pytest.mark.parametrize("api", [None, "/loggers/x"])
+def test_a_blank_origin_is_present_and_cross_site(api: str | None):
+    for origin in ("", " ", " \t "):
+        assert decide(facts("GET", "127.0.0.1", "localhost:8000", origin, api=api)) == CROSS
+
+
+# ported: LocalhostGuardTests.rejectsSameSiteWritesAndUnknownFetchMetadataWithoutAnOrigin
+def test_same_site_and_unknown_fetch_metadata_refuse_a_write():
+    assert decide(post("127.0.0.1", "localhost:8080", None, "same-site")) == CROSS
+    for site in ("cross-site", "", "unexpected", "Same-Site"):
+        assert decide(post("127.0.0.1", "localhost:8080", None, site)) == CROSS
+    for site in ("none", "same-origin", "NONE", "Same-Origin"):
+        assert decide(post("127.0.0.1", "localhost:8080", None, site)) is None
+
+
+# derived: Java's equalsIgnoreCase folds a few non-ASCII letters; the allow-list here is ASCII only and fails closed
+def test_fetch_metadata_allow_list_is_ascii_only():
+    for site in ("\u017fame-origin", "same-origin ", " none", "n\u00f6ne"):
+        assert decide(post("127.0.0.1", "localhost:8080", None, site)) == CROSS
+
+
+# ported: LocalhostGuardTests.originOnlyWritesMustMatchSchemeAndEffectivePort
+def test_origin_only_write_must_match_scheme_and_effective_port():
+    assert decide(post("127.0.0.1", "localhost:8080", "http://localhost:5173", None)) == CROSS
+    assert decide(post("127.0.0.1", "localhost:8080", "https://localhost:8080", None)) == CROSS
+    assert decide(post("127.0.0.1", "localhost:80", "http://localhost", None)) is None
+    secure = replace(post("127.0.0.1", "localhost", "https://localhost:443", None), scheme="https")
+    assert decide(secure) is None
+
+
+# ported: LocalhostGuardTests.browserMetadataNeverMakesMalformedOrForeignOriginsAcceptable
+@pytest.mark.parametrize("api", [None, "/loggers/x"])
+def test_browser_metadata_never_makes_malformed_or_foreign_origins_acceptable(api: str | None):
+    origins = (
+        "",
+        "localhost:8080",
+        "null",
+        "http://localhost:8080/",
+        "http://localhost:8080?x",
+        "http://user@localhost:8080",
+        "ftp://localhost:8080",
+        "http://localhost:999999",
+        "http://foreign.invalid:8080",
+    )
+    for origin in origins:
+        assert decide(facts("POST", "127.0.0.1", "localhost:8080", origin, "same-origin", api=api)) == CROSS
+
+
+# derived: sharpit keeps the full-origin match on an API path (spec section 14, row 35; no BootUI counterpart)
+def test_an_api_path_still_requires_the_full_origin_when_same_origin_is_asserted():
+    f = facts("POST", "127.0.0.1", "localhost:8080", "http://localhost:5173", "same-origin", api="/loggers/x")
+    assert decide(f) == CROSS
+
+
+def test_a_same_site_navigation_get_is_still_served():
+    assert decide(facts("GET", "127.0.0.1", "localhost:8080", None, "same-site")) is None
+
+
+def test_unknown_fetch_metadata_on_a_safe_api_read_is_served():
+    for site in ("same-site", "", "unexpected"):
+        assert decide(facts("GET", "127.0.0.1", "localhost:8080", None, site, api="/overview")) is None
+
+
+def test_ipv6_origin_with_port_matches_bracketed_host():
+    f = facts("POST", "127.0.0.1", "[::1]:8080", "http://[::1]:8080", api="/loggers/x")
+    assert decide(f) is None
+
+
+def test_ipv6_origin_without_port_uses_default_port():
+    assert decide(facts("POST", "127.0.0.1", "[::1]", "http://[::1]", api="/loggers/x")) is None
+
+
+def test_ipv6_origin_other_port_is_cross_site_on_api():
+    f = facts("POST", "127.0.0.1", "[::1]:8080", "http://[::1]:5173", api="/loggers/x")
+    assert decide(f) == CROSS
+
+
+def test_mixed_case_scheme_and_host_match_on_write():
+    f = facts("POST", "127.0.0.1", "LOCALHOST:8080", "HTTP://LocalHost:8080", api="/loggers/x")
+    assert decide(f) is None
 
 
 # ported: LocalhostGuardTests.rejectsOriginWriteWhenHostHeaderIsBlank

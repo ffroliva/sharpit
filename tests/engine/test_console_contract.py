@@ -81,6 +81,15 @@ def test_unknown_path_under_disabled_panel_is_forbidden(no_side_effects) -> None
     assert _json(response)["error"] == "sharpit panel access denied"
 
 
+def test_empty_origin_header_is_refused_by_the_console(no_side_effects) -> None:
+    no_side_effects.unblock_network()
+    ctx = _context(no_side_effects)
+
+    response = asyncio.run(Console(ctx).handle(_request(headers=((b"host", b"localhost"), (b"origin", b"")))))
+
+    assert (response.status, _json(response)) == (403, {"error": MESSAGE_CROSS_SITE})
+
+
 @pytest.mark.parametrize(
     ("headers", "error"),
     [
