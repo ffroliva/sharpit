@@ -219,7 +219,7 @@ def _parse_block(block: str) -> dict[str, object]:
             parent[key] = _clean_val(val)
         else:
             next_line = next(
-                (line for line in lines[index + 1 :] if line.strip() and not line.lstrip().startswith("#")),
+                (later for later in lines[index + 1 :] if later.strip() and not later.lstrip().startswith("#")),
                 "",
             )
             child: dict[str, object] | list[object] = [] if next_line.strip().startswith("- ") else {}
@@ -278,10 +278,11 @@ def test_dependabot_covers_uv_pip_actions_and_ui_npm() -> None:
 
     for update in updates:
         assert isinstance(update, dict)
+        ecosystem = update.get("package-ecosystem")
         cooldown = update.get("cooldown")
-        assert isinstance(cooldown, dict)
-        assert isinstance(cooldown.get("default-days"), int)
-        assert cooldown["default-days"] >= 3
+        assert isinstance(cooldown, dict), f"{ecosystem} needs a cooldown block"
+        assert isinstance(cooldown.get("default-days"), int), f"{ecosystem} needs an integer cooldown.default-days"
+        assert cooldown["default-days"] >= 3, f"{ecosystem} needs cooldown.default-days >= 3"
 
     npm_entry = next(
         (

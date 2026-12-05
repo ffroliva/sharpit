@@ -38,7 +38,7 @@ updates:
     commit-message:
       prefix: "chore(deps)"
 
-  # npm updates require running `npm --prefix ui run build` and committing built assets (checked by CI drift job)
+  # npm updates require rebuilding the committed UI with `npm --prefix ui run build` as described in docs/development/ci.md (Dependency updates); CI checks for drift
   - package-ecosystem: "npm"
     directory: "/ui"
     schedule:
