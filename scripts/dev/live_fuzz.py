@@ -111,7 +111,7 @@ def _mysql_runner(raw: Any) -> Run:
         try:
             if text.startswith((ROUTINE, "CREATE FUNCTION")):  # a JavaScript body is a string: its definition
                 where = "FROM information_schema.routines WHERE routine_schema = DATABASE() AND routine_name = %s"
-                cursor.execute(f"SELECT routine_definition {where}", (name,))  # noqa: S608 - a constant
+                cursor.execute(f"SELECT routine_definition {where}", (name,))  # a constant
             else:  # a SQL body's definition is its source, names included: what it returns is the value
                 cursor.execute(f"CALL {name}()")
             return repr(cursor.fetchall())
@@ -130,7 +130,7 @@ def server_runner(key: str, session: str) -> Iterator[tuple[str, Run]]:
         db.close()
         return
     import sqlalchemy as sa  # noqa: PLC0415 - the live profile's stack, not needed for sqlite
-    from tests.live.conftest import _boot  # noqa: PLC0415  # pyright: ignore[reportPrivateUsage]
+    from tests.live.conftest import _boot  # pyright: ignore[reportPrivateUsage]
 
     with _boot(key) as server:
         engine = sa.create_engine(server.url)
@@ -194,7 +194,7 @@ def _twin_holds(
             swapped = text[: found.start()] + twin + text[found.end() :]
             try:
                 rows = run(swapped)
-            except Exception:  # noqa: BLE001, S112 - a refused twin proves nothing either way
+            except Exception:  # a refused twin proves nothing either way
                 continue
             out = read(swapped)
             in_name = names_quoted and re.search(rf'"[^"]*{twin}[^"]*"', out)
@@ -215,7 +215,7 @@ def fuzz(key: str, session: str, seed: int, count: int, out: Path) -> dict[str, 
             for index, text in enumerate(strings(family, seed, count)):
                 try:
                     rows = run(text)
-                except Exception:  # noqa: BLE001, S112 - the server refused it: no value came back
+                except Exception:  # the server refused it: no value came back
                     continue
                 parsed += 1
                 for name, read in builds.items():
