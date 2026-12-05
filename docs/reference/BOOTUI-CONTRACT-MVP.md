@@ -632,9 +632,11 @@ McpToolInfo { name: str, description: str, panel: str, action: bool, panelEnable
      - the auto-detected container gateway, when `trust-container-gateway` is `AUTO` and running in a container, or when it is `ON`
      - Otherwise: 403 `"BootUI is restricted to loopback requests. Set bootui.allow-non-localhost=true to override, add a trusted source range to bootui.trusted-proxies, or (when running in a container) set bootui.trust-container-gateway=AUTO to trust the auto-detected container gateway."`
    - **Host check** (always on, against DNS rebinding). If a `Host` header is present, its parsed host must be in {`localhost`, `127.0.0.1`, `::1`, `0:0:0:0:0:0:0:1`} or `bootui.allowed-hosts`. An unparseable Host is rejected. Message: `"BootUI rejected an unrecognized Host header. Add it to bootui.allowed-hosts to allow this hostname."`
-   - **Cross-site write check** (always on). For methods other than GET, HEAD and OPTIONS, either of these gives a 403 `"BootUI rejected a cross-site request to a state-changing endpoint."`:
-     - `Sec-Fetch-Site: cross-site`
-     - an `Origin` whose host differs from the `Host` header (`Origin: null` counts as a mismatch)
+   - **Cross-site write check** (always on). For methods other than GET, HEAD and OPTIONS, any of these gives a 403 `"BootUI rejected a cross-site request to a state-changing endpoint."` (BootUI 2.6.0, `LocalhostGuard.isCrossSiteWrite`):
+     - a `Sec-Fetch-Site` other than `same-origin` or `none`, compared case-insensitively (`same-site`, `cross-site`, an empty value and an unknown value are refused)
+     - a present `Origin` that is not a serialized `http` or `https` origin, or whose host differs from the `Host` header. A serialized origin is `scheme://host[:port]`: a path (a trailing slash included), query, fragment or userinfo, a trailing colon, a port above 65535 and the opaque `null` origin all make it unreadable. An empty `Origin` is present, not absent.
+     - with `Sec-Fetch-Site: same-origin` the check ends there, so a development proxy may change the upstream port; without it the origin's scheme and effective port (80 for `http`, 443 for `https` when omitted) must equal the request's own.
+   - sharpit applies the `Origin` and `Sec-Fetch-Site: cross-site` checks to every method, applies the `Sec-Fetch-Site` allow-list to writes only (a same-site navigation GET still loads the shell), and on an API path always requires the request's own scheme, host and port, whatever `Sec-Fetch-Site` says (`docs/reference/matrix-updates/0.11.0-guard.tsv`).
    - Reject body: `{"error":"<message>"}`.
 3. `ApiAuthenticationFilter` (API paths only, always registered):
    - A trusted source (passed the loopback/proxy/gateway test) needs **no token**.
