@@ -162,3 +162,10 @@ export function advisorAssessment(report: any, { vulnerabilities = false } = {})
     invalid: false,
   };
 }
+
+export function dependencyRisk(
+  dependency: { highestSeverity: string; assessment?: { queryComplete?: boolean; detailAssessmentComplete?: boolean } },
+  _scanStatus: string | undefined,
+): string {
+  return dependency.highestSeverity;
+}
