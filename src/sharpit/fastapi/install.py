@@ -40,7 +40,7 @@ from sharpit.fastapi.capture import HOOK_TRANSACTIONS, CaptureWiring
 from sharpit.fastapi.handle import SharpitHandle  # not from adapter: it imports this module at its end
 from sharpit.fastapi.introspector import FastApiIntrospector
 from sharpit.fastapi.signals import dev_server_signal
-from sharpit.settings import SharpitSettings, load_settings
+from sharpit.settings import INVALID_ENABLED_WARNING_PREFIX, SharpitSettings, load_settings
 
 __all__ = ["install", "_configure_capture"]
 
@@ -271,11 +271,10 @@ def _log_inactivity(activation: ActivationStatus) -> None:
     """BootUI's levels and fixed texts: neither the reason nor a settings warning (both may hold a configured value)."""
     if (inactive := inactivity_message(activation)) is not None:
         logger.log(*inactive)
-    if activation.warnings:
-        logger.warning(
-            "sharpit is inactive; %d configuration warning(s) are not shown while it is inactive.",
-            len(activation.warnings),
-        )
+    # The invalid SHARPIT_ENABLED warning is left out: the fixed text above already reports it.
+    count = sum(not warning.startswith(INVALID_ENABLED_WARNING_PREFIX) for warning in activation.warnings)
+    if count:
+        logger.warning("sharpit is inactive; %d configuration warning(s) are not shown while it is inactive.", count)
 
 
 def install(
