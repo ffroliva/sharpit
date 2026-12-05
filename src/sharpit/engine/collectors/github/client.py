@@ -19,7 +19,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from sharpit.engine.collectors.github import mapping as m
 from sharpit.engine.collectors.github.detector import Repository
