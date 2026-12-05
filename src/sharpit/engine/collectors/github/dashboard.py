@@ -31,7 +31,7 @@ class GitHubDashboard:
         self._client = client
         self.last_report: dict[str, Any] | None = None
 
-    def dashboard(self) -> dict[str, Any]:
+    def dashboard(self, remote: str = "origin") -> dict[str, Any]:
         repo = self._repository()
         if not isinstance(repo, Repository):
             return self._unavailable(repo)
@@ -42,7 +42,12 @@ class GitHubDashboard:
                 return cached
         return self._ready(repo, _READY_MESSAGE)
 
-    def refresh(self) -> dict[str, Any]:
+    def refresh(
+        self,
+        remote: str = "origin",
+        expected_host: str | None = None,
+        expected_repository: str | None = None,
+    ) -> dict[str, Any]:
         repo = self._repository()
         if not isinstance(repo, Repository):
             return self._unavailable(repo)

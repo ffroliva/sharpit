@@ -140,8 +140,20 @@ def test_github_golden_shape_23(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
     golden = Path(__file__).parents[3] / "fixtures/bootui/2.3.0/github/captured.json"
     assert response.status_code == 200
     expected = json.loads(golden.read_text())
-    assert set(response.json()) == set(expected)
-    assert response.json() == expected
+    # BootUI 2.6.0 (GitHubDashboardService.java:198-204, GitHubRepositoryDetector.java:28-30) adds
+    # repositoryContext as the last key on every report, including UNAVAILABLE outside a git repository.
+    expected_with_context = expected | {
+        "repositoryContext": {
+            "selectedRemote": "origin",
+            "origin": None,
+            "upstream": None,
+            "upstreamUnavailableReason": "No local git repository was detected",
+        }
+    }
+    body = response.json()
+    assert set(body) == set(expected_with_context)
+    assert list(body)[-1] == "repositoryContext"
+    assert body == expected_with_context
 
 
 def test_github_refresh_is_not_a_tool() -> None:
