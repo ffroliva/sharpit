@@ -4,7 +4,7 @@ The only ``urllib.request`` / ``http.client`` importer for GitHub (AGENTS.md rul
 ``POST {api}/github/refresh``, never by a read. Safety, beyond BootUI's own:
 - the opener never follows a redirect, so the ``Authorization`` header never reaches another host (BootUI's JDK
   client has redirects ``NEVER``); a 3xx is reported as ``GitHub returned HTTP 3xx for <label>.``;
-- the last-page request is rebuilt from the configured API base and a parsed page number, never from the ``Link`` URL;
+- the next-page request is rebuilt from the configured API base and a validated selector, never from the ``Link`` URL;
 - a transport failure raises nothing out of ``refresh``: it reports ``ERROR`` with a fixed text, never the request.
 The opener is injectable for tests and built lazily, like ``vulns/osv.py``.
 """
@@ -13,18 +13,17 @@ from __future__ import annotations
 
 import http.client
 import json
-import math
-import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from sharpit.engine.collectors.github import mapping as m
 from sharpit.engine.collectors.github.detector import Repository
+from sharpit.engine.collectors.github.pagination import AlertPagination, PaginationError
 from sharpit.engine.collectors.github.token import Token, safe_timeout
 from sharpit.settings import SharpitSettings
 
@@ -40,14 +39,13 @@ QUOTA_WARNING = "Optional GitHub calls were skipped because the core API quota i
 QUOTA_MESSAGE = "GitHub rate limits loaded; live repository calls were skipped to preserve remaining quota."
 _QUOTA_COPILOT = "Live repository calls were skipped to preserve remaining quota."
 _ORGANIZATION = "Organization"
-_MAX_INT_DIGITS = 4000  # below sys.get_int_max_str_digits() (4300)
-_PAGE_SIZE = 100
-_INT_MAX = 2**31 - 1  # Java Integer.parseInt bound on the Link page number
-_PAGE_NUMBER = re.compile(r"[+-]?\d+")
+_MAX_NUMBER_CHARS = 1000
+_LONG_MAX = 2**63 - 1
+_MAX_NESTING_DEPTH = 500  # Jackson 3 StreamReadConstraints default
 _SIGNALS = (
-    ("Dependabot alerts", "dependabot/alerts?state=open&per_page=100", True),
-    ("Code scanning alerts", "code-scanning/alerts?state=open&per_page=100", False),
-    ("Secret scanning alerts", "secret-scanning/alerts?state=open&per_page=100", False),
+    ("Dependabot alerts", "dependabot/alerts?state=open&per_page=100", True, 2),
+    ("Code scanning alerts", "code-scanning/alerts?state=open&per_page=100", False, 1),
+    ("Secret scanning alerts", "secret-scanning/alerts?state=open&per_page=100", False, 0),
 )
 
 
@@ -66,7 +64,7 @@ def no_redirect_opener(*handlers: urllib.request.BaseHandler) -> urllib.request.
 
 
 class _Failed(Exception):
-    """Transport failure, oversized or malformed body: the refresh reports ERROR (BootUI's ``IOException``)."""
+    """Transport failure or oversized body: the refresh reports ERROR (BootUI's ``IOException``)."""
 
 
 @dataclass(frozen=True)
@@ -78,11 +76,14 @@ class _Response:
 
     @property
     def success(self) -> bool:
-        return 200 <= self.status < 300
+        return 200 <= self.status < 300 and self.message is None
 
     def header(self, name: str) -> str | None:
         value = None if self.headers is None else self.headers.get(name)
         return value if isinstance(value, str) else None
+
+    def header_values(self, name: str) -> list[str]:
+        return [] if self.headers is None else list(self.headers.get_all(name) or [])
 
 
 def _now_ms() -> int:
@@ -134,30 +135,10 @@ def _report(head: dict[str, Any], sections: dict[str, Any], metrics: list[Any], 
     }
 
 
-def _last_page(link: str | None) -> int | None:
-    """The ``page`` number of the ``rel="last"`` link; only the number is kept, never the link's host or path."""
-    for part in (link or "").split(","):
-        if 'rel="last"' not in part:
-            continue
-        start, end = part.find("<"), part.find(">")
-        if start < 0 or end <= start:
-            return None
-        try:
-            query = urllib.parse.urlsplit(part[start + 1 : end]).query
-        except ValueError:
-            return None
-        return _query_int(query, "page")
-    return None
-
-
-def _query_int(query: str, name: str) -> int | None:
-    for parameter in query.split("&"):
-        key, sep, value = parameter.partition("=")
-        if not sep or key != name:
-            continue
-        if not _PAGE_NUMBER.fullmatch(value) or abs(int(value)) > _INT_MAX:
-            return None
-        return int(value)
+def _repository_id(node: Any) -> int | None:
+    value = m.field(node, "id")
+    if isinstance(value, int) and not isinstance(value, bool) and 0 < value <= _LONG_MAX:
+        return value
     return None
 
 
@@ -202,7 +183,7 @@ class GitHubApiClient:
             return _Refresh(self, repo, token, deadline).run(refreshed_at)
         except _Failed:
             return self.error(repo, refreshed_at, token, NETWORK_FAILED)
-        except Exception:  # noqa: BLE001  # safety net: never a 500, never the exception text (it may hold data)
+        except Exception:  # safety net: never a 500, never the exception text (it may hold data)
             return self.error(repo, refreshed_at, token, UNEXPECTED_FAILURE)
 
     def error(self, repo: Repository, refreshed_at: int, token: Token | None, message: str) -> dict[str, Any]:
@@ -247,7 +228,10 @@ class GitHubApiClient:
             raise _Failed
         if not 200 <= status < 300:
             return _Response(status, None, response_headers, f"GitHub returned HTTP {status} for {label}.")
-        return _Response(status, _parse(body), response_headers, None)
+        parsed = _parse(body)
+        if parsed is None:
+            return _Response(status, None, response_headers, f"GitHub returned invalid JSON for {label}.")
+        return _Response(status, parsed, response_headers, None)
 
 
 def _reject_constant(name: str) -> Any:
@@ -255,19 +239,56 @@ def _reject_constant(name: str) -> Any:
     raise ValueError(name)
 
 
-def _parse_int(digits: str) -> int | float:
-    """A JSON integer; one too long for Python's int-digit limit is out of any Jackson range anyway (infinity makes
-    ``as_long`` give its default, as Jackson's ``BigIntegerNode.asLong(default)`` does)."""
-    return int(digits) if len(digits) <= _MAX_INT_DIGITS else math.inf
+def _parse_number(literal: str) -> int | float:
+    """Reject numeric literals with more digits than Jackson's read limit."""
+    if sum(character.isdigit() and character.isascii() for character in literal) > _MAX_NUMBER_CHARS:
+        raise ValueError("JSON number exceeds the read limit")
+    return float(literal) if any(character in literal for character in ".eE") else int(literal)
 
 
-def _parse(body: bytes) -> Any:
+def _parse_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Reject property names beyond Jackson's read limit, keeping last-value wins."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if len(key) > 50_000:
+            raise ValueError("JSON property name exceeds the read limit")
+        result[key] = value
+    return result
+
+
+def _parse(body: bytes) -> dict[str, Any] | list[Any] | None:
     if not body.strip():
-        return {}
+        return None
     try:
-        return json.loads(body, parse_constant=_reject_constant, parse_int=_parse_int)
-    except (ValueError, RecursionError):  # sharpit: BootUI's Jackson 3 throws unchecked here; report ERROR instead
-        raise _Failed from None
+        parsed: dict[str, Any] | list[Any] | bool | int | float | str | None = json.loads(
+            body.decode("utf-8", "replace"),
+            parse_constant=_reject_constant,
+            parse_int=_parse_number,
+            parse_float=_parse_number,
+            object_pairs_hook=_parse_object,
+        )
+    except (ValueError, RecursionError):
+        return None
+    stack: list[tuple[Any, int]] = []
+    if isinstance(parsed, dict | list):
+        stack.append((parsed, 1))
+    while stack:
+        value, depth = stack.pop()
+        if depth > _MAX_NESTING_DEPTH:
+            return None
+        if isinstance(value, dict):
+            stack.extend(
+                [
+                    (cast(Any, child), depth + 1)
+                    for child in cast(dict[str, Any], value).values()
+                    if isinstance(child, dict | list)
+                ]
+            )
+        else:
+            stack.extend(
+                [(cast(Any, child), depth + 1) for child in cast(list[Any], value) if isinstance(child, dict | list)]
+            )
+    return parsed if isinstance(parsed, dict | list) else None
 
 
 class _Refresh:
@@ -284,6 +305,9 @@ class _Refresh:
         self.warnings: list[str] = []
         self.sections = _empty_sections(m.unavailable_copilot(_QUOTA_COPILOT))
         self.repo_path = f"repos/{m.path_segment(repo.owner)}/{m.path_segment(repo.name)}"
+
+    def can_continue(self, reserved_calls: int) -> bool:
+        return self.remaining > reserved_calls
 
     def get(self, path: str, label: str, api_version: str = GITHUB_API_VERSION) -> _Response:
         if self.remaining <= 0:
@@ -342,8 +366,21 @@ class _Refresh:
         flows = self._json(f"{rp}/actions/workflows?per_page=100", "workflows")
         if flows is not _MISSING:
             s["workflows"] = m.workflows(flows, self.repo.html_url, s["workflowRuns"], scrub)
-        for label, relative, with_alerts in _SIGNALS:
-            self._signal(label, relative, with_alerts)
+        repository_id = _repository_id(node)
+        # Cache, artifacts and billing always attempt a call; Copilot does so only for organizations.
+        later_section_calls = 3 + (1 if self._owner_is_organization(node) else 0)
+        for label, relative, with_alerts, signal_offset in _SIGNALS:
+            signal, warning = _AlertSection(
+                self,
+                label,
+                relative,
+                with_alerts=with_alerts,
+                reserved_calls=later_section_calls + signal_offset,
+                repository_id=repository_id,
+            ).collect()
+            s["securitySignals"].append(signal)
+            if warning is not None:
+                self.warnings.append(warning)
         self._repo_quota(
             "actions-cache", "Actions cache", "actions/cache/usage", ("Storage", "active_caches_size_in_bytes")
         )
@@ -361,29 +398,6 @@ class _Refresh:
             return response.json
         self.warnings.append(response.message or "")
         return _MISSING
-
-    def _signal(self, label: str, relative: str, with_alerts: bool) -> None:
-        response = self.get(f"{self.repo_path}/{relative}", label)
-        if not response.success:
-            self.sections["securitySignals"].append(m.signal(label, None, response.message, []))
-            return
-        array = isinstance(response.json, list)
-        count = self._alert_count(relative, label, response) if array else 0
-        limit = _positive(self.settings.github_max_security_alerts, 50)
-        alerts = m.dependabot_alerts(response.json, limit, self.scrub) if with_alerts and array else []
-        self.sections["securitySignals"].append(m.signal(label, count, None, alerts))
-
-    def _alert_count(self, relative: str, label: str, first: _Response) -> int:
-        first_count = len(first.json)
-        last = _last_page(first.header("Link"))
-        if last is None or last <= 1:
-            return first_count
-        # sharpit: BootUI resolves this page without the repos/<owner>/<name> prefix (always a 404); fixed here
-        final = self.get(f"{self.repo_path}/{relative}&page={last}", f"{label} final page")
-        page = final.json if final.success else None
-        if not isinstance(page, list):
-            return first_count
-        return (last - 1) * _PAGE_SIZE + len(m.items(page))
 
     def _repo_quota(self, key: str, label: str, relative: str, shape: tuple[str, str]) -> None:
         response = self.get(f"{self.repo_path}/{relative}", label)
@@ -435,6 +449,81 @@ class _Refresh:
             end=self.scrub(m.text(response.json, "report_end_day")),
             links=len(m.items(links)),
         )
+
+
+class _AlertSection:
+    """Paginated alert traversal for one security signal, bounded by baseline call reservation."""
+
+    def __init__(
+        self,
+        refresh: _Refresh,
+        label: str,
+        relative: str,
+        *,
+        with_alerts: bool,
+        reserved_calls: int,
+        repository_id: int | None,
+    ) -> None:
+        self._refresh = refresh
+        self._label = label
+        self._with_alerts = with_alerts
+        self._reserved_calls = reserved_calls
+        self._start_path = f"{refresh.repo_path}/{relative}"
+        self._pagination = AlertPagination(refresh.repo.api_base_uri, self._start_path, repository_id)
+        self._alert_cap = _positive(refresh.settings.github_max_security_alerts, 50)
+
+    def collect(self) -> tuple[dict[str, Any], str | None]:
+        alerts: list[dict[str, Any]] = []
+        observed_page = False
+        reason: str | None = None
+        next_path: str | None = self._start_path
+        while next_path is not None:
+            if observed_page and not self._refresh.can_continue(self._reserved_calls):
+                reason = (
+                    f"The GitHub alert traversal budget cannot cover another {self._label} "
+                    "page while preserving pending baseline requests."
+                )
+                break
+            response, reason = self._fetch_page(next_path)
+            if response is None:
+                break
+            observed_page, next_path, reason = self._accept_and_advance(response, alerts, observed_page)
+            if reason is not None:
+                break
+        if reason is None:
+            return m.signal(self._label, self._pagination.count, None, alerts), None
+        if observed_page:
+            reason += f" At least {self._pagination.count} alerts were observed; the total is unknown."
+        return m.signal(self._label, None, reason, alerts), reason
+
+    def _fetch_page(self, path: str) -> tuple[_Response | None, str | None]:
+        try:
+            response = self._refresh.get(path, self._label)
+        except _Failed:
+            return None, f"GitHub request failed, timed out, or exceeded the response-size limit for {self._label}."
+        if not response.success:
+            return None, response.message or ""
+        if not isinstance(response.json, list):
+            return None, f"GitHub returned an invalid alert response for {self._label}."
+        return response, None
+
+    def _accept_and_advance(
+        self, response: _Response, alerts: list[dict[str, Any]], observed_page: bool
+    ) -> tuple[bool, str | None, str | None]:
+        page = cast(list[Any], response.json)
+        try:
+            page_text = json.dumps(page, separators=(",", ":"), ensure_ascii=False)
+            self._pagination.accept_page(len(page), page_text)
+        except PaginationError as error:
+            return observed_page, None, f"{error} Section: {self._label}."
+        if self._with_alerts:
+            remaining = max(0, self._alert_cap - len(alerts))
+            if remaining > 0:
+                alerts.extend(m.dependabot_alerts(page, remaining, self._refresh.scrub))
+        try:
+            return True, self._pagination.next_path(response.header_values("Link")), None
+        except PaginationError as error:
+            return True, None, f"{error} Section: {self._label}."
 
 
 _MISSING = object()

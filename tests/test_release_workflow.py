@@ -38,7 +38,7 @@ def test_never_restores_a_shared_cache_into_a_release() -> None:
     assert "enable-cache: false" in WORKFLOW
 
 
-def test_release_uploads_only_wheel_and_sdist() -> None:
+def test_release_uploads_the_wheel_sdist_and_sbom_only() -> None:
     lines = WORKFLOW.splitlines()
     release_idx = next(i for i, line in enumerate(lines) if "softprops/action-gh-release@" in line)
     step_lines = lines[release_idx:]
@@ -57,7 +57,11 @@ def test_release_uploads_only_wheel_and_sdist() -> None:
             if line_indent <= indent:
                 break
             file_entries.append(line.strip())
-    assert file_entries == ["dist/*.whl", "dist/*.tar.gz"]
+    assert file_entries == [
+        "dist/*.whl",
+        "dist/*.tar.gz",
+        "${{ runner.temp }}/sbom/*.cdx.json",
+    ]
     assert "dist/*" not in file_entries
 
 
