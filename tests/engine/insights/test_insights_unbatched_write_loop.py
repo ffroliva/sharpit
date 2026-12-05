@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.exchanges import http_event
 from sharpit.engine.capture.journal import RuntimeJournal
@@ -124,17 +126,36 @@ def test_unbatched_zero_durations_use_bootui_unmeasured_text() -> None:
 
 
 # ported: UnbatchedWriteLoopTests.commentedWritesAndReplaceShareTheWriteClassifierButCommentedReadsDoNot
-def test_replace_is_a_write_but_function_and_comment_prefixed_reads_are_not() -> None:
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "/* Hibernate */ insert into audit (order_id) values (?)",
+        "-- Hibernate\nupdate audit set seen = ?",
+        "replace into audit (order_id) values (?)",
+    ],
+    ids=["comment-prefixed-insert", "comment-prefixed-update", "replace"],
+)
+def test_commented_writes_and_replace_share_the_write_classifier_but_commented_reads_do_not(
+    statement: str,
+) -> None:
     run = Run()
     for _ in range(2):
-        run.request(*(sql("replace into orders (id) values (?)", 1) for _ in range(10)))
-    for _ in range(2):
-        run.request(*(sql("select replace(x, 'a', 'b') from orders", 1) for _ in range(10)))
-        run.request(*(sql("/* insert into a */ select 1", 1) for _ in range(10)))
+        run.request(*(sql(statement, 1) for _ in range(10)))
 
     findings = [row for row in run.report()["observations"] if row["kind"] == KIND]
     assert len(findings) == 1
-    assert "(REPLACE)" in findings[0]["sentence"]
+    finding = findings[0]
+    assert finding["subject"] == ROUTE
+    assert "in 2 of 2 requests, up to 10 times in one" in finding["sentence"]
+    assert finding["status"] == "OBSERVED"
+    assert "(REPLACE)" not in finding["sentence"]
+
+    reads = Run()
+    for _ in range(2):
+        reads.request(*(sql("select replace(x, 'a', 'b') from orders", 1) for _ in range(10)))
+        reads.request(*(sql("/* insert into a */ select 1", 1) for _ in range(10)))
+        reads.request(*(sql("-- update audit set seen = ?\nselect * from audit", 1) for _ in range(10)))
+    assert not any(row["kind"] == KIND for row in reads.report()["observations"])
 
 
 # ported: UnbatchedWriteLoopTests.aSingleQualifyingRequestIsInsufficient
