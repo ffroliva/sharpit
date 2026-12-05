@@ -978,12 +978,46 @@ def test_github_numbers_out_of_long_range_give_the_jackson_default(
     assert _one(report["quotas"], "key", key)[field] == value
 
 
+@pytest.mark.parametrize(
+    ("number", "accepted"),
+    [
+        ("-" + "1" * 1000, True),
+        ("1." + "0" * 999, True),
+        ("1" * 997 + "e+10", True),
+        ("1" * 999 + "e+10", False),
+        ("1" * 1001, False),
+    ],
+    ids=[
+        "negative-1000-digits",
+        "fraction-1000-digits",
+        "exponent-999-digits",
+        "exponent-1001-digits",
+        "integer-1001-digits",
+    ],
+)
+def test_github_number_digit_limit_matches_jackson(number: str, accepted: bool, no_side_effects) -> None:
+    parsed = client_module._parse(('{"total_count": ' + number + "}").encode())
+    if accepted:
+        assert parsed is not None
+    else:
+        assert parsed is None
+
+
 @pytest.mark.parametrize("digits", [1000, 1001])
 @pytest.mark.parametrize("literal", ["integer", "float"])
 def test_github_number_literal_length_matches_jackson(digits: int, literal: str, no_side_effects) -> None:
     number = "1" * digits if literal == "integer" else "1." + "0" * (digits - 2)
     parsed = client_module._parse(('{"total_count": ' + number + "}").encode())
-    if digits == 1000:
+    if literal == "float" and digits == 1001 or digits == 1000:
+        assert parsed is not None
+    else:
+        assert parsed is None
+
+
+@pytest.mark.parametrize("name_length", [50000, 50001], ids=["accepted", "rejected"])
+def test_github_property_name_length_matches_jackson(name_length: int, no_side_effects) -> None:
+    parsed = client_module._parse(('{"' + "a" * name_length + '":1}').encode())
+    if name_length == 50000:
         assert parsed is not None
     else:
         assert parsed is None
