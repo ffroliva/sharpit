@@ -452,12 +452,12 @@ green run, a matrix row, a commit. The lane note gives file, line and signature;
 | 2.13 | matrix | `n-a` rows for A1, A2, A4, A11, A16, `SEC-AUTHZ-006`, `RAPI-VALID-001`; property rows C7 from the Task 0.1 capture; C6 deviation rows | parity ratchet | S |
 | 2.14 | R3 | retained evidence through capture gaps and concurrent changes, parts a to c (lane note §3) | per lane note | M |
 
-Order: 2.1, 2.2, 2.3, 2.4, 2.7 to 2.9 first (no decision pending), then 2.5, 2.6, 2.10 to 2.14. Wave 2 tasks touch
+Order: 2.1, 2.2, 2.3, 2.4, 2.7 to 2.9 first (the smallest, self-contained changes), then 2.5, 2.6, 2.10 to 2.14. Wave 2 tasks touch
 disjoint modules, so they can run in parallel worktrees, except 2.8 and 2.14, which both change
 `kinds/connections_per_request.py`: 2.14 starts after 2.8 is merged. Tasks keep their numbers and commits; to bound
-CI runs they ship in five pull requests by subsystem: 2.7 + 2.8 + 2.14 (insights), 2.1 + 2.2 (source index and
-headers), 2.3 + 2.4 + 2.5 + 2.6 (database and security advisors), 2.10 + 2.11 + 2.13 (contract and matrix),
-2.9 + 2.12 (overrides and pinned behaviour).
+CI runs they ship in pull requests by subsystem: 2.7 + 2.8 (insights), 2.1 + 2.2 (source index and headers),
+2.3 + 2.4 + 2.5 (database and security advisors), 2.10 + 2.11 + 2.13 (contract and matrix), 2.9 + 2.12 (overrides
+and pinned behaviour), then 2.6 and 2.14 on their own.
 
 ## Wave 3: open issues and deferred features
 
