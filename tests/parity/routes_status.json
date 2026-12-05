@@ -1,5 +1,5 @@
 {
-  "fixture": "tests/fixtures/bootui/2.5.0",
+  "fixture": "tests/fixtures/bootui/2.6.0",
   "counts": {
     "matched": 5,
     "partial": 36,

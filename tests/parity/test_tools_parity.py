@@ -12,7 +12,7 @@ from sharpit import install
 from sharpit.engine.tools import COMMANDS, TOOLS
 
 ROOT = Path(__file__).parents[1]
-FIXTURE_CURRENT = ROOT / "fixtures" / "bootui" / "2.5.0" / "tools.json"
+FIXTURE_CURRENT = ROOT / "fixtures" / "bootui" / "2.6.0" / "tools.json"
 FIXTURE_PREVIOUS = ROOT / "fixtures" / "bootui" / "2.4.0" / "tools.json"
 FIXTURE_OLD = ROOT / "fixtures" / "bootui" / "2.3.0" / "tools.json"
 BOOTUI_TOOLS = json.loads(FIXTURE_CURRENT.read_text("utf-8"))["tools"]
@@ -369,8 +369,8 @@ DESCRIPTION_MATCHED = (
     "get_profile_diff",
     "get_request_profile",
 )
-# BootUI 2.5.0 description changes are adopted by A2.
-DESCRIPTION_GAPS_25: dict[str, str] = {}
+_TOOL_STATUS = json.loads(Path(__file__).with_name("tools_status.json").read_text(encoding="utf-8"))
+DESCRIPTION_GAPS_26 = {row["name"] for row in _TOOL_STATUS["tools"] if row["status"] != "matched"}
 # Tools whose 2.4.0 description changes sharpit adopted.
 DESCRIPTION_ADOPTED_24: tuple[str, ...] = (
     "get_exceptions",
@@ -392,7 +392,7 @@ def test_description_matched_is_complete() -> None:
     assert set(DESCRIPTION_MATCHED) == byte_equal
 
 
-def test_description_gaps_are_the_bootui_2_5_0_changes() -> None:
+def test_description_gaps_are_recorded_for_bootui_2_6_0() -> None:
     previous = {tool["name"]: tool for tool in BOOTUI_TOOLS_PREVIOUS}
     changed = {
         name
@@ -400,8 +400,8 @@ def test_description_gaps_are_the_bootui_2_5_0_changes() -> None:
         if name not in previous
         or (tool["description"], tool.get("summary")) != (previous[name]["description"], previous[name].get("summary"))
     }
-    assert set(DESCRIPTION_GAPS_25) == changed - set(DESCRIPTION_MATCHED)
-    assert not (set(DESCRIPTION_GAPS_25) & set(DESCRIPTION_MATCHED))
+    assert set(DESCRIPTION_GAPS_26) == changed - set(DESCRIPTION_MATCHED)
+    assert all(row["status"] in {"matched", "partial", "missing"} for row in _TOOL_STATUS["tools"])
 
 
 def test_matched_tools_ratchet() -> None:

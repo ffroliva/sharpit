@@ -28,7 +28,7 @@ from sharpit.engine.collectors.vulns.osv import OsvClient
 
 _API = "/sharpit/api"
 _FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "bootui" / "2.3.0"
-_BOOTUI_25 = _FIXTURES_DIR.with_name("2.5.0")
+_BOOTUI_26 = _FIXTURES_DIR.with_name("2.6.0")
 _STATUS_FILE = Path(__file__).with_name("routes_status.json")
 _TRACE_ID = 1
 
@@ -236,7 +236,7 @@ def _route_template(path: str) -> str:
 
 @pytest.fixture(scope="module")
 def bootui_route_catalog() -> dict[str, Any]:
-    return json.loads((_BOOTUI_25 / "routes.json").read_text(encoding="utf-8"))
+    return json.loads((_BOOTUI_26 / "routes.json").read_text(encoding="utf-8"))
 
 
 def test_inventory_uses_canonical_paths(bootui_route_catalog: dict[str, Any]) -> None:

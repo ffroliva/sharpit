@@ -1,0 +1,20 @@
+{
+  "fixture": "tests/fixtures/bootui/2.6.0/tools.json",
+  "tools": [
+    {
+      "name": "get_live_activity",
+      "status": "partial",
+      "reason": "Task 3.13 adds durable history needed for BootUI scope qualifiers; sharpit retains its current text until then."
+    },
+    {
+      "name": "memory_scan",
+      "status": "missing",
+      "reason": "Task 0.1 records BootUI JVM histogram behavior as n-a because sharpit has no JVM memory scan."
+    },
+    {
+      "name": "get_spring_data_repositories",
+      "status": "missing",
+      "reason": "Task 0.1 records Spring Data repository metadata as n-a because sharpit has no Spring Data runtime."
+    }
+  ]
+}
