@@ -41,6 +41,7 @@ _QUOTA_COPILOT = "Live repository calls were skipped to preserve remaining quota
 _ORGANIZATION = "Organization"
 _MAX_NUMBER_CHARS = 1000
 _LONG_MAX = 2**63 - 1
+_MAX_NESTING_DEPTH = 500  # Jackson 3 StreamReadConstraints default
 _SIGNALS = (
     ("Dependabot alerts", "dependabot/alerts?state=open&per_page=100", True, 2),
     ("Code scanning alerts", "code-scanning/alerts?state=open&per_page=100", False, 1),
@@ -268,6 +269,25 @@ def _parse(body: bytes) -> dict[str, Any] | list[Any] | None:
         )
     except (ValueError, RecursionError):
         return None
+    stack: list[tuple[Any, int]] = []
+    if isinstance(parsed, dict | list):
+        stack.append((parsed, 1))
+    while stack:
+        value, depth = stack.pop()
+        if depth > _MAX_NESTING_DEPTH:
+            return None
+        if isinstance(value, dict):
+            stack.extend(
+                [
+                    (cast(Any, child), depth + 1)
+                    for child in cast(dict[str, Any], value).values()
+                    if isinstance(child, dict | list)
+                ]
+            )
+        else:
+            stack.extend(
+                [(cast(Any, child), depth + 1) for child in cast(list[Any], value) if isinstance(child, dict | list)]
+            )
     return parsed if isinstance(parsed, dict | list) else None
 
 
