@@ -989,12 +989,15 @@ def test_github_number_literal_length_matches_jackson(digits: int, literal: str,
         assert parsed is None
 
 
-def test_github_oversized_artifact_number_warns_as_invalid_json(no_side_effects) -> None:
+def test_github_oversized_artifact_number_is_unavailable_without_warning(no_side_effects) -> None:
     body = '{"total_count": ' + "1" * 5000 + "}"
     github, _ = client(full_routes() | {f"{REPO}/actions/artifacts": (200, body, SCOPES)})
     report = _refresh(github)
-    assert report["status"] == "PARTIAL"
-    assert "GitHub returned invalid JSON for Actions artifacts." in report["warnings"]
+    quota = _one(report["quotas"], "key", "actions-artifacts")
+    assert quota["status"] == "UNAVAILABLE"
+    assert quota["unavailableReason"] == "GitHub returned invalid JSON for Actions artifacts."
+    assert "GitHub returned invalid JSON for Actions artifacts." not in report["warnings"]
+    assert report["status"] == "CONNECTED"
 
 
 def test_github_pull_request_body_decodes_utf8_with_replacement(no_side_effects) -> None:

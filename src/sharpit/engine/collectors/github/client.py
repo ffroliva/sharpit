@@ -407,7 +407,6 @@ class _Refresh:
     def _repo_quota(self, key: str, label: str, relative: str, shape: tuple[str, str]) -> None:
         response = self.get(f"{self.repo_path}/{relative}", label)
         if not response.success:
-            self.warnings.append(response.message or "")
             self.sections["quotas"].append(m.unavailable_quota(key, label, "repository", response.message))
             return
         category, field = shape
