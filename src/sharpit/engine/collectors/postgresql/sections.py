@@ -194,7 +194,7 @@ def read_list(ctx: ReadContext, label: str, sql: str, max_rows: int, mapper: Cal
                     break
             kept, truncated = read_one_past(read, max_rows)
             rows = [mapped for row in kept if (mapped := mapper(row)) is not None]
-    except Exception as exc:  # noqa: BLE001 - every driver error becomes the section's reason
+    except Exception as exc:
         return Rows.failed(_describe(ctx, label, exc), _sqlstate(exc))
     return Rows.of(rows, truncated) if reason is None else Rows.partial(rows, reason)
 
@@ -211,7 +211,7 @@ def read_one(ctx: ReadContext, label: str, sql: str, mapper: Callable[[Row], Any
         with ctx.conn.begin_nested():
             row = next(iter(ctx.conn.exec_driver_sql(sql).mappings()), None)
             mapped = None if row is None else mapper(row)
-    except Exception as exc:  # noqa: BLE001 - every driver error becomes the section's reason
+    except Exception as exc:
         return Rows.failed(_describe(ctx, label, exc), _sqlstate(exc))
     return Rows.of([] if mapped is None else [mapped])
 

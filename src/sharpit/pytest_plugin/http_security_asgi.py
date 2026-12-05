@@ -73,7 +73,7 @@ class ObservedASGI:
                 self._sharpit_mounts = (len(routes), paths)
             path = str(scope.get("path", ""))
             return any(path == mount or path.startswith(f"{mount}/") for mount in self._sharpit_mounts[1])
-        except Exception:  # noqa: BLE001 - introspection is defensive
+        except Exception:
             return False
 
     def _observe(self, scope: MutableMapping[str, Any], status: int, names: list[str]) -> None:
@@ -92,7 +92,7 @@ class ObservedASGI:
         if cached is None or cached[0] is not route:
             try:
                 found = _find_template(list(getattr(self.__wrapped__, "routes", ())), route)
-            except Exception:  # noqa: BLE001 - introspection is defensive
+            except Exception:
                 found = None
             cached = self._sharpit_templates[id(route)] = (route, found)
         return cached[1]

@@ -42,7 +42,7 @@ def _store(groups: int = 100, occurrences: int = 25, frames: int = 50, masker: M
 def _raised(factory: Callable[[], BaseException]) -> BaseException:
     try:
         raise factory()
-    except BaseException as exc:  # noqa: BLE001
+    except BaseException as exc:
         return exc
 
 
@@ -382,7 +382,7 @@ def test_no_locals_in_frames():
     store = _store()
 
     def leaky() -> None:
-        password = "hunter2-local"  # noqa: S105
+        password = "hunter2-local"
         raise RuntimeError(len(password))
 
     _record(store, _raised(lambda: leaky() or RuntimeError()))  # type: ignore[func-returns-value]
@@ -420,7 +420,7 @@ def test_the_message_keeps_a_falsy_application_family(monkeypatch: pytest.Monkey
         return text
 
     monkeypatch.setattr(exceptions, "error_text", spy)
-    ExceptionStore(10, 5, 5, MASKED, application=lambda: Dialect.SQLITE)._message("failed")  # noqa: SLF001
+    ExceptionStore(10, 5, 5, MASKED, application=lambda: Dialect.SQLITE)._message("failed")
     assert seen == [Dialect.SQLITE]
 
 

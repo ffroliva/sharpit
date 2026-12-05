@@ -688,8 +688,8 @@ def test_uninstall_leaves_no_recorder_when_smtplib_cannot_be_wrapped(monkeypatch
     # code-review finding 1: a patched sendmail made arm() answer False and the teardown was never registered
     monkeypatch.setattr(smtplib.SMTP, "sendmail", unittest.mock.MagicMock(name="host_sendmail"))
     with harness(email_dev_trap=True):
-        assert mail._live()  # noqa: SLF001
-    assert mail._live() == []  # noqa: SLF001
+        assert mail._live()
+    assert mail._live() == []
 
 
 class _SeesTheImport(importlib.abc.MetaPathFinder):
@@ -705,9 +705,9 @@ class _SeesTheImport(importlib.abc.MetaPathFinder):
 def _behind_the_hook(monkeypatch: pytest.MonkeyPatch, finder: importlib.abc.MetaPathFinder) -> None:
     """Put ``finder`` right behind the trap hook, wherever an earlier test left the hook (it stays on ``meta_path``)."""
     monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
-    if mail._FINDER not in sys.meta_path:  # noqa: SLF001
-        sys.meta_path.insert(0, mail._FINDER)  # noqa: SLF001
-    sys.meta_path.insert(sys.meta_path.index(mail._FINDER) + 1, finder)  # noqa: SLF001
+    if mail._FINDER not in sys.meta_path:
+        sys.meta_path.insert(0, mail._FINDER)
+    sys.meta_path.insert(sys.meta_path.index(mail._FINDER) + 1, finder)
 
 
 def test_a_late_import_still_reaches_the_finders_behind_the_trap_hook(
@@ -868,7 +868,7 @@ class _SharedLoader(importlib.abc.Loader):
         return None
 
     def exec_module(self, module: types.ModuleType) -> None:
-        exec(self.sources[module.__name__], module.__dict__)  # noqa: S102 - a test stand-in's own source
+        exec(self.sources[module.__name__], module.__dict__)
 
 
 class _SharedLoaderFinder(importlib.abc.MetaPathFinder):
@@ -1094,14 +1094,14 @@ def test_an_aiosmtplib_imported_while_arm_is_between_its_wrap_and_its_watch_is_w
         modules.append(late_aiosmtplib())
         imported.set()
 
-    real_watch = mail._watch_import  # noqa: SLF001
+    real_watch = mail._watch_import
 
     def watch_after_the_import() -> None:
         reached.set()
         assert imported.wait(5)
         real_watch()
 
-    monkeypatch.setattr(sys, "meta_path", [f for f in sys.meta_path if f is not mail._FINDER])  # noqa: SLF001
+    monkeypatch.setattr(sys, "meta_path", [f for f in sys.meta_path if f is not mail._FINDER])
     monkeypatch.setattr(mail, "_watch_import", watch_after_the_import)
     worker = threading.Thread(target=other_thread)
     worker.start()
@@ -1165,10 +1165,10 @@ def test_a_request_start_never_waits_for_the_mail_registry_lock(
         still_held: list[bool] = []
 
         def holder() -> None:
-            with mail._LOCK:  # noqa: SLF001 - another thread is inside arm()
+            with mail._LOCK:
                 holding.set()
                 release.wait(10)
-                still_held.append(mail._LOCK.locked())  # noqa: SLF001
+                still_held.append(mail._LOCK.locked())
 
         holder_thread = threading.Thread(target=holder)
         holder_thread.start()
@@ -1196,7 +1196,7 @@ def test_a_reload_that_replaces_the_smtp_class_is_wrapped_again(
         mail.ensure_wrapped()
         assert _wrapped_after_late_import(module)
         namespace: dict[str, Any] = {}
-        exec(_LATE_AIOSMTPLIB, namespace)  # noqa: S102 - what importlib.reload does to the same module object
+        exec(_LATE_AIOSMTPLIB, namespace)
         module.SMTP = namespace["SMTP"]  # type: ignore[attr-defined]
         assert not _wrapped_after_late_import(module)
         mail.ensure_wrapped()
@@ -1209,7 +1209,7 @@ def test_the_module_that_just_loaded_is_the_one_wrapped(
     # PR #182 r4 review: _wrap_senders looked "aiosmtplib" up again in sys.modules, not the module it was given
     with harness(email_dev_trap=True) as h:
         module = _loaded_past_the_hook(h, late_aiosmtplib, monkeypatch)
-        real_unwrap = mail._unwrap  # noqa: SLF001
+        real_unwrap = mail._unwrap
 
         def swap_then_unwrap(families: Any) -> None:
             sys.modules["aiosmtplib"] = types.ModuleType("aiosmtplib")  # another thread replaced the entry
@@ -1232,7 +1232,7 @@ def test_an_import_error_from_a_finder_behind_the_hook_is_not_replaced_by_the_re
 ):
     # PR #182 r4 review: a finder's own ImportError means nothing loads, so the host must see that error
     with harness(email_dev_trap=True):
-        behind = sys.meta_path.index(mail._FINDER) + 1  # noqa: SLF001
+        behind = sys.meta_path.index(mail._FINDER) + 1
         monkeypatch.setattr(sys, "meta_path", [*sys.meta_path[:behind], _FailingFinder(), *sys.meta_path[behind:]])
         with pytest.raises(ImportError, match="behind failed"):
             late_aiosmtplib()
@@ -1251,7 +1251,7 @@ def test_a_hostile_aiosmtplib_module_never_raises_into_the_request_start(monkeyp
         raised: Exception | None = None
         try:
             mail.ensure_wrapped()
-        except Exception as exc:  # noqa: BLE001 - the assertion below names it
+        except Exception as exc:
             raised = exc
         assert raised is None
 

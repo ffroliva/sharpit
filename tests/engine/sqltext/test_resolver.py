@@ -269,7 +269,7 @@ def test_a_link_that_cannot_be_read_hides_the_application_family() -> None:
 def _moduleless_error() -> type[Exception]:
     """A class whose dictionary has no ``__module__``: ``type`` raises when asked for it."""
     namespace: dict[str, object] = {}
-    exec("E = type('Error', (Exception,), {})", namespace)  # noqa: S102 - globals without __name__
+    exec("E = type('Error', (Exception,), {})", namespace)
     return namespace["E"]  # pyright: ignore[reportReturnType]
 
 
@@ -277,7 +277,7 @@ def _moduleless_error() -> type[Exception]:
 def test_a_class_with_no_module_stops_the_walk() -> None:
     try:
         stopped = read_chain(_moduleless_error()("failed")).stopped
-    except Exception:  # noqa: BLE001 - the defect; pytest cannot render a traceback holding this class
+    except Exception:
         stopped = None
     assert stopped is True
 
@@ -357,7 +357,7 @@ def test_a_metaclass_property_cannot_hide_an_unlisted_driver(name: str) -> None:
 def test_a_class_with_no_module_hides_the_application_family() -> None:
     # a class built where globals have no ``__name__`` gets no ``__module__``; ``del`` refuses, this does not
     builtins = {"type": type, "Exception": Exception}
-    no_module = eval('type("NoModule", (Exception,), {})', {"__builtins__": builtins})  # noqa: S307
+    no_module = eval('type("NoModule", (Exception,), {})', {"__builtins__": builtins})
     assert resolve(no_module("failed"), [ExceptionDialectSource()], context(Dialect.POSTGRESQL)) is Dialect.UNSUPPORTED
 
 
@@ -570,7 +570,7 @@ def test_a_name_string_subclass_runs_no_code_and_hides() -> None:
 
 def test_the_name_table_cannot_be_changed() -> None:
     with pytest.raises(TypeError):
-        dialect_module._NAMES["oracle"] = Dialect.POSTGRESQL  # noqa: SLF001  # pyright: ignore[reportIndexIssue]
+        dialect_module._NAMES["oracle"] = Dialect.POSTGRESQL  # pyright: ignore[reportIndexIssue]
 
 
 def test_exception_leaves_are_bounded() -> None:

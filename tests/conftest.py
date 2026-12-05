@@ -31,7 +31,7 @@ os.environ["SHARPIT_CLAUDE_CODE_SESSION_STATE_DIR"] = str(
     Path(tempfile.gettempdir()) / f"sharpit-claude-code-{os.getpid()}"
 )
 
-from hypothesis import settings  # noqa: E402
+from hypothesis import settings
 
 import sharpit.settings as sharpit_settings
 from sharpit.engine import sqla
@@ -301,7 +301,7 @@ _OPENERS: tuple[tuple[Any, str], ...] = ((builtins, "open"), (io, "open"), (os, 
 
 
 def _exempt_caller() -> bool:
-    frame = sys._getframe(2)  # noqa: SLF001 - the spy's caller and up
+    frame = sys._getframe(2)
     while frame is not None:
         name = str(frame.f_globals.get("__name__", ""))
         if any(name == e or name.startswith(e + ".") for e in SOURCE_READ_EXEMPT):

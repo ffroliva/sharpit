@@ -274,7 +274,7 @@ class RuntimeJournal:
         self._accepting = True
         self._lock = threading.RLock()
         self._clearing = threading.Lock()  # a clear walks what it dropped under this, never under the ring lock
-        self._owned = cast("Any", self._lock)._is_owned  # noqa: SLF001  # whether THIS thread holds the lock
+        self._owned = cast("Any", self._lock)._is_owned  # whether THIS thread holds the lock
         self._copying = _Copying()  # set while this thread runs the host copy, which runs outside the lock
 
     def offer(self, event: Event) -> bool:
@@ -295,7 +295,7 @@ class RuntimeJournal:
             return False
         try:
             source = event["source"]
-        except Exception:  # noqa: BLE001 - publishing never raises into the host
+        except Exception:
             self.count_dropped(FAILED)
             return False
         if type(source) is not str:
@@ -304,7 +304,7 @@ class RuntimeJournal:
         with self._lock:
             try:
                 return self._append((event, size, started), source)
-            except Exception:  # noqa: BLE001 - publishing never raises into the host
+            except Exception:
                 self._dropped[FAILED] += 1
                 return False
 
@@ -316,7 +316,7 @@ class RuntimeJournal:
         try:
             source = event.get("source")  # the host's own value, as on release: a copy turns bytes into a string
             prepared = store(event)  # host ``__str__``/``__repr__`` run here, before the lock: no one waits on them
-        except Exception:  # noqa: BLE001 - publishing never raises into the host; the event is dropped and counted
+        except Exception:
             self.count_dropped(FAILED)
             return False
         finally:
@@ -327,7 +327,7 @@ class RuntimeJournal:
         with self._lock:
             try:
                 return self._append(prepared, source)
-            except Exception:  # noqa: BLE001 - as above
+            except Exception:
                 self._dropped[FAILED] += 1
                 return False
 

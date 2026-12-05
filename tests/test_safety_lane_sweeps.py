@@ -104,7 +104,7 @@ def test_lane_file_that_skips_or_fails_is_reported_not_raised(lane_pkg: tuple[st
     try:
         lanes = safety.load(name)
         raised: str | None = None
-    except BaseException as exc:  # noqa: BLE001 - a Skipped here would skip the shared route-table tests
+    except BaseException as exc:
         lanes, raised = safety.Lanes((), (), (), {}), repr(exc)
 
     assert raised is None
@@ -207,7 +207,7 @@ def test_lane_tool_args_reach_the_matrix_tool_sweep(
     monkeypatch.setattr(matrix, "LANES", safety.load(name))
     handle: Any = object()
 
-    assert matrix._tool_arguments("get_overview", handle) == {"handle": handle}  # noqa: SLF001
+    assert matrix._tool_arguments("get_overview", handle) == {"handle": handle}
 
 
 def test_malformed_tool_args_are_refused(lane_pkg: tuple[str, Path]) -> None:

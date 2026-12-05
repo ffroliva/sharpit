@@ -141,7 +141,7 @@ def _first_classified(values: Iterable[object]) -> BaseException | None:
 def _format_classified(msg: object, substituted: object, fallback: BaseException) -> str:
     try:
         return msg % substituted if type(msg) is str else type(fallback).__name__
-    except Exception:  # noqa: BLE001 - a bad format string falls back to the classified exception's class name
+    except Exception:
         return type(fallback).__name__
 
 
@@ -174,7 +174,7 @@ def _record_message(record: logging.LogRecord, masker: Masker, dialect: Dialect)
         return formatted
     try:
         return record.getMessage()
-    except Exception:  # noqa: BLE001 - a bad format string
+    except Exception:
         return record.msg if type(record.msg) is str else type(record.msg).__name__
 
 
@@ -220,7 +220,7 @@ class SharpitLogHandler(LockFreeHandler):
                 line = self.line(record)
                 if line is not None:
                     self.log_tail.append(line)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self._fail(exc)
         finally:
             local.busy = False

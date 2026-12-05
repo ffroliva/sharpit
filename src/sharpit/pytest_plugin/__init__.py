@@ -46,7 +46,7 @@ from sharpit.pytest_plugin.marker import budget_for
 from sharpit.pytest_plugin.options import PluginOptions
 from sharpit.pytest_plugin.options import pytest_addoption as pytest_addoption
 from sharpit.pytest_plugin.options import resolve as resolve
-from sharpit.pytest_plugin.report_io import write_report as _write_report  # noqa: F401 - compatibility re-export
+from sharpit.pytest_plugin.report_io import write_report as _write_report
 from sharpit.pytest_plugin.report_io import write_report_files
 from sharpit.pytest_plugin.session import MARKER_USAGE_ERROR
 from sharpit.pytest_plugin.session import pytest_collection_finish as pytest_collection_finish
@@ -113,7 +113,7 @@ class _ExceptionHandler(LockFreeHandler):
             validation_error = isinstance(validation_error_type, type) and isinstance(exc, validation_error_type)
             if not validation_error:
                 self.sink.on_exception(exc, "log", TEST.get())
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             _record_hook_failure(self.sink, exc)
 
 
@@ -173,7 +173,7 @@ def pytest_configure(config: Any) -> None:
             _attach(config)  # also covers pytester.runpytest_inprocess, where initial conftests already ran
         except pytest.UsageError:
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             _record_config_hook_failure(config, exc)
 
 
@@ -258,7 +258,7 @@ def _record_sqlalchemy_source(state: _State) -> None:
 
 
 def _attach(config: Any) -> None:
-    global _active_state  # noqa: PLW0603
+    global _active_state
     options = resolve(config)
     if not options.enabled or _state(config) is not None:
         return
@@ -327,7 +327,7 @@ def _attach(config: Any) -> None:
 
 
 def _detach(config: Any) -> None:
-    global _active_state  # noqa: PLW0603
+    global _active_state
     state = _state(config)
     if state is None:
         return
@@ -339,7 +339,7 @@ def _detach(config: Any) -> None:
     ):
         try:
             cleanup()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             _record_hook_failure(state.sink, exc)
     if hasattr(config, _STATE_ATTR):
         delattr(config, _STATE_ATTR)
@@ -358,7 +358,7 @@ def pytest_load_initial_conftests(early_config: Any, parser: Any, args: list[str
     except pytest.UsageError:
         _detach(early_config)
         raise
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         _record_config_hook_failure(early_config, exc)
     try:
         hook_result = cast(Result[Any], (yield))
@@ -397,7 +397,7 @@ def pytest_sessionstart(session: Any) -> None:
             state.sqlalchemy_attached = True
             _record_sqlalchemy_source(state)
         sqla.set_unbounded_read_factor(state.settings.activity_unbounded_read_factor)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         _record_hook_failure(state.sink, exc)
 
 
@@ -409,7 +409,7 @@ def pytest_runtest_protocol(item: Any, nextitem: Any) -> Any:
         try:
             state.partial_run_count += 1
             state.sink.begin_test(item.nodeid)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             _record_hook_failure(state.sink, exc)
     try:
         yield
@@ -417,7 +417,7 @@ def pytest_runtest_protocol(item: Any, nextitem: Any) -> Any:
         if state:
             try:
                 state.sink.end_test()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 _record_hook_failure(state.sink, exc)
 
 
@@ -453,7 +453,7 @@ def _phase(item: Any, name: str) -> Any:
         if state.sink.facts.exceptions_source_ok:
             exception_source.update(attached=True, reason=None)
         return state, token
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         _record_hook_failure(state.sink, exc)
         return None
 
@@ -473,12 +473,12 @@ def _phase_done(phase: Any) -> None:
             state.sink.facts.exceptions_source_ok = False
             exception_source = next(s for s in state.sink.facts.sources if s["name"] == "exceptions")
             exception_source.update(attached=False, reason="application reconfigured logging during a test phase")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         _record_hook_failure(state.sink, exc)
     finally:
         try:
             TEST.reset(token)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             _record_hook_failure(state.sink, exc)
 
 
@@ -496,7 +496,7 @@ def pytest_runtest_setup(item: Any) -> Any:
         ):
             state.sink.begin_test(item.nodeid)
         phase = _phase(item, "setup")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         phase = None
         if state is not None:
             _record_hook_failure(state.sink, exc)
@@ -527,7 +527,7 @@ def pytest_runtest_call(item: Any) -> Any:
                     TEST.reset(token)
 
             item.obj = run_in_context
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         if state is not None:
             _record_hook_failure(state.sink, exc)
     try:
@@ -543,7 +543,7 @@ def pytest_runtest_teardown(item: Any, nextitem: Any) -> Any:
     state = _state(item.config)
     try:
         phase = _phase(item, "teardown")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         phase = None
         if state is not None:
             _record_hook_failure(state.sink, exc)
@@ -553,7 +553,7 @@ def pytest_runtest_teardown(item: Any, nextitem: Any) -> Any:
         if phase is not None:
             try:
                 phase[0].sink.snapshot_apps(_model_of)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 _record_hook_failure(phase[0].sink, exc)
         _phase_done(phase)
 
@@ -561,7 +561,7 @@ def pytest_runtest_teardown(item: Any, nextitem: Any) -> Any:
 def _advisors(state: _State) -> None:
     try:
         _run_advisors(state)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         _record_hook_failure(state.sink, exc)
 
 
@@ -587,7 +587,7 @@ def _refresh_report_after_hook_failure(state: _State, config: Any, warning: str)
         data["warnings"].append(warning)
     try:
         write_report_files(state, data)
-    except Exception as write_exc:  # noqa: BLE001
+    except Exception as write_exc:
         _record_hook_failure(state.sink, write_exc)
 
 
@@ -595,7 +595,7 @@ def _final_facts(state: _State) -> SessionFacts:
     sink = state.sink
     try:
         sink.snapshot_apps(_model_of, force=True)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         _record_hook_failure(sink, exc)
     facts = sink.facts
     facts.untraced_drivers.update(module for module in outcome.DRIVER_DIALECTS if module in sys.modules)
@@ -615,12 +615,12 @@ def pytest_testnodedown(node: Any, error: Any) -> None:
         if state is None:
             return
         _collect_worker_data(state, node, error)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         if state is not None:
             _record_hook_failure(state.sink, exc)
             try:
                 state.missing_workers.append(getattr(getattr(node, "gateway", None), "id", "unknown"))
-            except Exception as append_exc:  # noqa: BLE001
+            except Exception as append_exc:
                 _record_hook_failure(state.sink, append_exc)
 
 
@@ -642,7 +642,7 @@ def _collect_worker_data(state: _State, node: Any, error: Any) -> None:
 def pytest_unconfigure(config: Any) -> None:
     try:
         _detach(config)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         state = _state(config)
         if state is not None:
             _record_hook_failure(state.sink, exc)

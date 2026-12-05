@@ -68,8 +68,8 @@ def otel_provider() -> object | None:
     The example installs it as the global provider (sharpit itself never does); without the SDK it returns None.
     """
     try:
-        from opentelemetry import trace  # noqa: PLC0415 - optional, not a dependency of the sample
-        from opentelemetry.sdk.trace import TracerProvider  # noqa: PLC0415
+        from opentelemetry import trace
+        from opentelemetry.sdk.trace import TracerProvider
     except ImportError:
         return None
     current = trace.get_tracer_provider()

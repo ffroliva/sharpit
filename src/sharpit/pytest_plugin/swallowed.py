@@ -97,7 +97,7 @@ class MonitoringCapture:
             fact = _fact(code, offset, type(exc), self._root, self._cwd)
             if fact is not None and self._sink is not None:
                 self._sink(test, replace(fact, test_double=True) if self._is_double(test, fact, exc) else fact)
-        except Exception as error:  # noqa: BLE001 - a raising callback would surface in the host's code
+        except Exception as error:
             if not self._failed and self._on_error is not None:
                 self._failed = True
                 self._on_error(error)
@@ -147,7 +147,7 @@ def attach_session(config: Any, state: Any) -> None:
             "limitations": [],
         }
         state.sink.facts.sources.append(source)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         plugin._record_hook_failure(state.sink, exc)
 
 
@@ -157,7 +157,7 @@ def detach_session(state: Any) -> None:
         return
     try:
         capture.detach()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         from sharpit import pytest_plugin
 
         cast(Any, pytest_plugin)._record_hook_failure(state.sink, exc)

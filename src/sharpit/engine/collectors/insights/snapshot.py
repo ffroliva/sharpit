@@ -71,7 +71,7 @@ class Snapshot:
     @cached_property
     def request_index(self) -> RequestIndex:
         """The http requests, projected once per snapshot however many kinds read them."""
-        from sharpit.engine.collectors.insights.requests import RequestIndex  # noqa: PLC0415 - requests imports this
+        from sharpit.engine.collectors.insights.requests import RequestIndex
 
         return RequestIndex(self.records.get("http", ()), self.loss_horizon)
 
@@ -100,7 +100,7 @@ class Snapshot:
             return None
         try:
             size = self.pool_sizes(data_source)
-        except Exception:  # noqa: BLE001 - BootUI swallows a RuntimeException: the size is then unknown
+        except Exception:
             return None
         return size if size is not None and size > 0 else None
 
@@ -110,7 +110,7 @@ class Snapshot:
             return None
         try:
             return self.shared_pools(data_source)
-        except Exception:  # noqa: BLE001 - as ``pool_size``: unknown is not shared
+        except Exception:
             return None
 
     def dropped(self, source: str) -> int:

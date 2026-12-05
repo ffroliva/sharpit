@@ -100,7 +100,7 @@ def checkout(dbapi_connection: Any, record: Any, proxy: Any) -> None:
         targets = dispatch.connection_targets(pool, SOURCE)
         if targets:  # a source the journal does not record follows nothing and counts nothing, as BootUI's
             record.info[CHECKOUT_KEY] = Checkout(targets, pool, REQUEST.get())
-    except Exception as exc:  # noqa: BLE001 - a listener never changes the host's checkout
+    except Exception as exc:
         dispatch.routing_failed(exc)
 
 
@@ -118,7 +118,7 @@ def checkin(dbapi_connection: Any, record: Any) -> None:
             ctx = ref()
             if ctx is not None:
                 _offer(ctx, state, held, connection_id)
-    except Exception as exc:  # noqa: BLE001 - a listener never changes the host's release
+    except Exception as exc:
         dispatch.routing_failed(exc)
 
 
@@ -146,5 +146,5 @@ def _offer(ctx: SharpitContext, state: Checkout, held: int, connection_id: str) 
             },
             started=state.epoch_ms if state.request_id is not None or state.trace_id is not None else 0,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         dispatch._context_failed(ctx, exc, "connection journal")

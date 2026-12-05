@@ -116,7 +116,7 @@ class TestSessionSink:
                 running = self.current_test if self._window is not None else None
                 facts = self.facts.http_unassociated if running is None else running.http
                 facts.record(method, state, route, status, present)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self.record_failure(exc)
 
     @property
@@ -149,7 +149,7 @@ class TestSessionSink:
         try:
             reason = self._mask(reason)
         # a failing masker must not reach the host, and the unmasked reason is never kept
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             reason = HOOK_FAILURE_WARNING.format(type(exc).__name__)
         with self._lock:
             if reason not in self.facts.warnings:
@@ -220,7 +220,7 @@ class TestSessionSink:
                 if category_of(sql) == "SELECT":
                     phase.selects[key] += 1
                     phase.sql_of.setdefault(key, shape.text)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self.record_failure(exc)
 
     def _count_unattributed(self, key: str, sql: str) -> None:
@@ -264,7 +264,7 @@ class TestSessionSink:
                 phase.exceptions += 1
                 self._seen[identity] = (exc, test[2], group)
                 self._group_refs[test[2], group] += 1
-        except Exception as error:  # noqa: BLE001
+        except Exception as error:
             self.record_failure(error)
 
     def on_escaped(self, exc: BaseException) -> None:
@@ -281,14 +281,14 @@ class TestSessionSink:
                 self._group_refs[phase_name, group] -= 1
                 if self._group_refs[phase_name, group] <= 0:
                     phase.exception_groups.pop(group, None)
-        except Exception as error:  # noqa: BLE001
+        except Exception as error:
             self.record_failure(error)
 
     def register_app(self, app: object) -> None:
         try:
             with self._lock:
                 self._registrations.append(_Registration(weakref.ref(app)))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self.record_failure(exc)
 
     def _live_registrations(self) -> list[_Registration]:
@@ -335,7 +335,7 @@ class TestSessionSink:
                     self._models_by_signature[signature] = model
                 registration.snapshot = (signature[0], model)
                 registration.route_token = signature
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 self.record_failure(exc)
 
     def app_snapshots(self) -> list[tuple[str, ApiModel]]:

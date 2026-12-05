@@ -168,7 +168,7 @@ def bounded[T](conn: Any, fn: Callable[[Any], T], timeout: float) -> T:
             variable, convert, value = "max_execution_time", int, max(1, int(timeout * 1000))
         try:
             previous = convert(conn.exec_driver_sql(f"SELECT @@SESSION.{variable}").scalar() or 0)
-        except Exception:  # noqa: BLE001 - MySQL before 5.7.8 has no such variable
+        except Exception:
             return fn(conn)
         conn.exec_driver_sql(f"SET SESSION {variable} = {value}")
         try:
@@ -213,7 +213,7 @@ async def run_db_read[T](
                 raise ReadOnlyUnavailable(SHARED_CONNECTION_REFUSED)
             async with asyncio.timeout(wall):
                 if sync.dialect.is_async:
-                    from sqlalchemy.ext.asyncio import AsyncEngine  # noqa: PLC0415 - only once the app imported it
+                    from sqlalchemy.ext.asyncio import AsyncEngine
 
                     # shortcut: on timeout `done` fires once the await is cancelled, while the driver's own thread
                     # (aiosqlite) may still run the call, so one extra read can overlap; track the driver if it matters

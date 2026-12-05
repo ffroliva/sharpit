@@ -122,7 +122,7 @@ def pytest_runtest_makereport(item: Any, call: Any) -> Any:
             report_obj.longrepr = f"{report_obj.longrepr}{'\n'.join(messages)}"
             report_obj.outcome = "failed"
             test.outcome = "failed"
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         plugin._record_hook_failure(state.sink, exc)
 
 
@@ -175,7 +175,7 @@ def _partial_facts(state: Any, session: Any) -> dict[str, Any]:
 def _finish_worker(plugin: Any, state: Any, session: Any, local_partial: dict[str, Any]) -> None:
     try:
         plugin._final_facts(state)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         plugin._record_hook_failure(state.sink, exc)
     plugin._advisors(state)
     try:
@@ -186,7 +186,7 @@ def _finish_worker(plugin: Any, state: Any, session: Any, local_partial: dict[st
         names = getattr(state, "autodetected", None)
         snapshot = names is None and state.options.advisors and not state.options.app
         session.config.workeroutput[APPS_KEY] = {"names": names, "snapshot": snapshot}
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         plugin._record_hook_failure(state.sink, exc)
 
 
@@ -197,7 +197,7 @@ def _finish_controller(plugin: Any, state: Any, session: Any, exitstatus: int, l
         snapshot = getattr(state, "autodetect_snapshot", False)
         try:
             reconcile_workers(state.parts, names, state.options.require_app, snapshot)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             plugin._record_hook_failure(state.sink, exc)
         if snapshot:  # an installed app was assessed: autodetect did not decide anything
             state.autodetected = None
@@ -211,7 +211,7 @@ def pytest_sessionfinish(session: Any, exitstatus: int) -> None:
     state = None
     try:
         state = plugin._state(session.config)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         fallback = plugin._active_state
         if fallback is not None:
             plugin._record_hook_failure(fallback.sink, exc)

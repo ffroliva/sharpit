@@ -63,7 +63,7 @@ class HookRegistry:
                 method = getattr(hook, action, None)
                 if method is not None:
                     method()
-            except Exception as exc:  # noqa: BLE001 - a failing hook never strands the others
+            except Exception as exc:
                 self.failures.append(f"{hook.name}: {type(exc).__name__}: {exc}")
 
 

@@ -76,7 +76,7 @@ class _Ticker:
                 self._loop.call_later(delay, self._tick)
             else:
                 self._tick()
-        except Exception:  # noqa: BLE001 - never log here (§10); the next signal tries again
+        except Exception:
             self._dirty = False
 
     def _tick(self) -> None:

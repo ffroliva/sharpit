@@ -54,7 +54,7 @@ def test_read_only_wrapper_rejects_write(url: str, monkeypatch: pytest.MonkeyPat
         try:
             with self.bind.begin_nested():
                 self.bind.exec_driver_sql("INSERT INTO sharpit_dbadv_probe VALUES (1)")
-        except Exception as exc:  # noqa: BLE001 - the test asserts on the refusal
+        except Exception as exc:
             refused.append(type(exc).__name__)
         return original(self, *args, **kwargs)
 
@@ -108,7 +108,7 @@ MYSQL_VENDOR = ("DB-SCHEMA-010", "DB-MYSQL-001", "DB-MYSQL-002", "DB-MYSQL-003",
 
 def _vendor_scan(url: str, dialect: str) -> tuple[list[str], dict[str, str], int, set[str], set[str]]:
     """Evaluated rule ids, skip reasons, probe rows after, and the table names before/after the scan's read."""
-    from sharpit.engine.collectors.database_advisor import catalog, report  # noqa: PLC0415 - after importorskip
+    from sharpit.engine.collectors.database_advisor import catalog, report
 
     engine = _engine(url)
     try:
@@ -118,7 +118,7 @@ def _vendor_scan(url: str, dialect: str) -> tuple[list[str], dict[str, str], int
         found = asyncio.run(
             sqla.run_db_read(
                 engine,
-                lambda c: catalog._catalog_and_vendor(c, sqla_inspect.CatalogBounds(), Masker("MASKED", True, None)),  # noqa: SLF001
+                lambda c: catalog._catalog_and_vendor(c, sqla_inspect.CatalogBounds(), Masker("MASKED", True, None)),
                 5.0,
                 read_only=True,
             )

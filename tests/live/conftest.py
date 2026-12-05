@@ -21,7 +21,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 HERE = Path(__file__).parent
-PASSWORD = "sharpit"  # noqa: S105 - a throwaway container
+PASSWORD = "sharpit"
 DATABASE = "sharpit"
 BOOT_SECONDS = 120.0
 
@@ -119,7 +119,7 @@ def _wait_until_it_answers(url: str) -> None:
                 with engine.connect() as connection:
                     connection.execute(text("SELECT 1"))
                 return
-            except Exception:  # noqa: BLE001 - the server is still starting; the last error is raised at the deadline
+            except Exception:
                 if time.monotonic() > deadline:
                     raise
                 time.sleep(1)
@@ -132,7 +132,7 @@ def _docker_answers() -> bool:
         import docker  # a testcontainers dependency, imported late so a default run never loads it
 
         docker.from_env(timeout=5).ping()
-    except Exception:  # noqa: BLE001 - any failure to reach the daemon means no Docker here
+    except Exception:
         return False
     return True
 

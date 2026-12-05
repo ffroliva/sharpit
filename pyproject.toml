@@ -140,7 +140,7 @@ src = ["src", "tests"]
 extend-exclude = ["scripts/pytest_speed"]  # vendored verbatim; its VERSION hash catches local edits
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "S", "SIM", "PERF", "C4", "FURB", "PT018"]  # PERF/C4/FURB: performance; PT018: one condition per assert
+select = ["E", "F", "I", "UP", "B", "S", "SIM", "PERF", "C4", "FURB", "PT018", "PGH", "RUF100"]  # PERF/C4/FURB: performance; PT018: one condition per assert
 
 [tool.ruff.lint.per-file-ignores]
 # S (security) guards what ships. Tests assert and use fake secrets by design; scripts and examples are not shipped.

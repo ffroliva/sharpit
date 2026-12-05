@@ -181,7 +181,7 @@ class _TracedConnectionMixin:
 
     def cursor(self, factory: Any = None) -> Any:
         # a limitation flag, set once
-        global _passed_through  # noqa: PLW0603
+        global _passed_through
         if factory is None or factory is sqlite3.Cursor:
             cls: Any = TracedCursor
         elif isinstance(factory, type) and issubclass(factory, sqlite3.Cursor):
@@ -208,7 +208,7 @@ class TracedConnection(_TracedConnectionMixin, sqlite3.Connection):
 def _caller_untraced(depth: int) -> bool:
     """Whether ``sqlite3.connect`` was called by one of ``UNTRACED_CALLERS``, or from inside SQLAlchemy's pool or engine
     (a ``creator`` callable): decided once per connection, over at most ``_CALLER_FRAMES`` frames."""
-    frame = sys._getframe(depth)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    frame = sys._getframe(depth)  # pyright: ignore[reportPrivateUsage]
     direct = True
     for _ in range(_CALLER_FRAMES):
         name = frame.f_globals.get("__name__", "")
@@ -225,7 +225,7 @@ def _caller_untraced(depth: int) -> bool:
 
 def _make_connect(real: Callable[..., sqlite3.Connection]) -> Callable[..., sqlite3.Connection]:
     def connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
-        global _passed_through  # noqa: PLW0603
+        global _passed_through
         if not _holders or _caller_untraced(2):
             return real(*args, **kwargs)
         positional = (
@@ -281,7 +281,7 @@ def _owner_holds(obj: object, ids: Container[int]) -> set[int]:
     try:
         module = getattr(type(obj), "__module__", "") or ""
         return _referenced(obj, ids) if module.partition(".")[0] in _OWNERS_NOT_EARLY else set()
-    except Exception:  # noqa: BLE001 - counting is best effort; one odd holder never fails the count
+    except Exception:
         return set()
 
 
@@ -293,11 +293,11 @@ def _scan() -> tuple[int, bool, list[str]]:
     """``(pre-existing connections, count failed, early aliases)``; both walks are best effort."""
     try:
         count, failed = _count_preexisting(), False
-    except Exception:  # noqa: BLE001 - counting is best effort; attach never raises into the host
+    except Exception:
         count, failed = 0, True
     try:
         aliases = early_aliases()
-    except Exception:  # noqa: BLE001
+    except Exception:
         aliases = []
     return count, failed, aliases
 

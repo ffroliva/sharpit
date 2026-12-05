@@ -11,7 +11,7 @@ log = logging.getLogger("twinlib")
 def count_rows(table: str) -> int:
     connection = sqlite3.connect(":memory:")
     try:
-        return connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]  # noqa: S608 - a fixed fixture name
+        return connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
     except sqlite3.OperationalError:
         log.warning("no such table: %s", table)
         raise

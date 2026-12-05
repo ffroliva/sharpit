@@ -257,7 +257,7 @@ class MailRecorder:
                     "codePathStamp": 0,
                 }
             )
-        except Exception:  # noqa: BLE001 - publishing never disturbs the application's mail
+        except Exception:
             return
 
     # --- reads --------------------------------------------------------------------------------------------------------
@@ -291,7 +291,7 @@ class MailRecorder:
         """Wrap what can be wrapped now and watch for a later ``aiosmtplib``; ``True`` once ``smtplib`` and
         ``aiosmtplib`` are both wrapped (``False`` without it: retried by the attacher, torn down at uninstall)."""
         # _refs is swapped whole under the lock and read lock-free by the wrappers
-        global _refs  # noqa: PLW0603
+        global _refs
         with _LOCK:
             _prune()  # also drops what a skipped ``_forget`` left
             me = cast("MailRecorder", self)
@@ -336,7 +336,7 @@ def _unwrap(families: Sequence[str]) -> None:
 def _prune(*, dead: weakref.ref[MailRecorder] | None = None, drop: MailRecorder | None = None) -> None:
     """Under ``_LOCK``: forget the collected, ``dead`` and ``drop``; restore every wrap once no recorder is left, and
     the trap's once none has the trap on."""
-    global _refs  # noqa: PLW0603
+    global _refs
     _refs = tuple(ref for ref in _refs if ref is not dead and (r := ref()) is not None and r is not drop)
     live = _live()
     if not live:
@@ -375,7 +375,7 @@ def _trapping() -> bool:
     """Whether a session opened now is trapped."""
     try:
         return _traps(_targets())
-    except Exception:  # noqa: BLE001 - never an error into the host's connect
+    except Exception:
         return False
 
 
@@ -387,14 +387,14 @@ def _dispatch(sender: str, recipients: object, message: object, trapped: bool) -
     try:
         targets = _targets()
         want = _traps(targets)
-    except Exception:  # noqa: BLE001 - the host's mail is never lost to the capture
+    except Exception:
         return trapped
     captured: list[tuple[MailRecorder, MailMessage]] = []
     complete = True
     for recorder in targets:
         try:
             parsed = recorder.capture(sender, recipients, message)
-        except Exception:  # noqa: BLE001 - the host's mail is never lost to the capture
+        except Exception:
             complete = False
             continue
         if parsed is not None:
@@ -403,7 +403,7 @@ def _dispatch(sender: str, recipients: object, message: object, trapped: bool) -
     for recorder, parsed in captured:
         try:
             recorder.store(parsed, not held)
-        except Exception:  # noqa: BLE001, S112 - storing never disturbs the application's mail
+        except Exception:  # noqa: S112 - storing never disturbs the application's mail
             continue
     return held
 
@@ -575,7 +575,7 @@ class _LateImport(importlib.abc.MetaPathFinder):
                 spec.loader.exec_module = wrapped  # type: ignore[union-attr]
         except ImportError:  # a finder's own failure: nothing loads, so the host sees that error, not ours
             raise
-        except Exception as exc:  # noqa: BLE001 - never a bare error into the host's import
+        except Exception as exc:
             return _refuse_or_pass(exc)
         return spec
 
@@ -600,7 +600,7 @@ def _wrap_loaded_or_refuse(module: Any) -> None:
     try:
         _wrap_loaded(module)
     # the capture never fails a host's import, unless a trap must hold
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         if _trap_on():  # none of the package may stay loaded: ``from aiosmtplib.smtp import ...`` would skip the hook
             loaded = list(sys.modules)  # a snapshot: another thread may import while this walks it
             for name in [n for n in loaded if n == "aiosmtplib" or n.startswith("aiosmtplib.")]:
@@ -665,7 +665,7 @@ def ensure_wrapped() -> None:
         try:
             _wrap_loaded(module, blocking=False)
         # reported below, never raised into the request
-        except Exception:  # noqa: BLE001
+        except Exception:
             if _trap_on():
                 _report_untrapped(module)
 
@@ -698,7 +698,7 @@ def _wrap_senders(module: Any, *, trap: bool) -> None:
     if not isinstance(owner, type):
         return
     _wrap_one("aiosmtplib", owner, "sendmail", _async_sendmail)
-    global _seen  # noqa: PLW0603
+    global _seen
     _seen = weakref.ref(owner)
     response = getattr(module, "SMTPResponse", None)
     if trap and callable(response):  # without it the trap stays sendmail-only for this aiosmtplib

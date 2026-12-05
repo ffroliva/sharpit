@@ -76,7 +76,7 @@ def _loaded_location(module: ModuleType) -> Path | None:
     if paths is not None:
         try:
             first = next((p for p in paths if isinstance(p, str)), None)
-        except Exception:  # noqa: BLE001 - a custom __path__ object: degrade; never crash the host
+        except Exception:
             return None
         return Path(first) if first else None
     file = namespace.get("__file__")
@@ -384,7 +384,7 @@ def _fill(index: SourceIndex, root: Path, max_files: int, max_file_bytes: int, d
 def _guarded_fill(index: SourceIndex, root: Path, max_files: int, max_file_bytes: int, deadline: float) -> None:
     try:
         _fill(index, root, max_files, max_file_bytes, deadline)
-    except Exception as exc:  # noqa: BLE001 - defensive: a scan failure is a limitation; never a crash
+    except Exception as exc:
         index.limitations.append(f"source scan failed: {type(exc).__name__}")
 
 

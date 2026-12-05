@@ -167,10 +167,10 @@ def _batched_query(context: Any) -> str:
         compiled = context.compiled
         where = compiled.statement.whereclause
         if where.operator is operator.eq:
-            mapper = compiled.compile_state._primary_entity.mapper  # noqa: SLF001
+            mapper = compiled.compile_state._primary_entity.mapper
             name = mapper.class_.__name__
             return f"select({name}).where({name}.{mapper.get_property_by_column(where.left).key}.in_(ids))"
-    except Exception:  # noqa: BLE001, S110 - introspection is defensive: a text or Core statement has no entity
+    except Exception:  # noqa: S110 - introspection is defensive: a text or Core statement has no entity
         pass
     return GENERIC_BATCH
 
@@ -369,7 +369,7 @@ def _record_unbounded_read_load(target: Any, context: Any, info: Any, tag: tuple
 
 
 def _mapper_load(target: Any, context: Any) -> None:  # pyright: ignore[reportUnusedFunction] - listeners calls it
-    global _unbounded_read_capture_missing  # noqa: PLW0603
+    global _unbounded_read_capture_missing
     try:
         info = REQUEST.get()
         tag = TEST.get()
@@ -384,7 +384,7 @@ def _mapper_load(target: Any, context: Any) -> None:  # pyright: ignore[reportUn
                         _unbounded_read_capture_missing = True
             return
         _record_unbounded_read_load(target, context, info, tag)
-    except Exception as exc:  # noqa: BLE001 - a diagnostic listener never changes a query result
+    except Exception as exc:
         dispatch.routing_failed(exc)
 
 
@@ -412,6 +412,6 @@ def set_identity_key(key: bytes | None) -> None:
 
 
 def set_unbounded_read_factor(factor: int) -> None:
-    global _unbounded_read_factor  # noqa: PLW0603
+    global _unbounded_read_factor
     with _lock:
         _unbounded_read_factor = factor

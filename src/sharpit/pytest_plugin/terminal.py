@@ -30,7 +30,7 @@ def pytest_terminal_summary(terminalreporter: Any, exitstatus: int, config: Any)
         if (notice := app_notice(getattr(state, "autodetected", None), state.options.require_app, data)) is not None:
             terminalreporter.write_line(notice)
         _write_summary(terminalreporter, config, state, plugin, data)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         plugin._refresh_report_after_hook_failure(state, config, plugin._record_hook_failure(state.sink, exc))
 
 
@@ -150,7 +150,7 @@ def _write_coverage(terminalreporter: Any, state: Any, data: dict[str, Any], *, 
         checked.extend(f"{_advisor_name(advisor)} advisor" for advisor in sorted(ran))
         unchecked = [_advisor_name(spec.id) for spec in ADVISORS if spec.id not in ran | {TEST_RUNTIME_GATES}]
         terminalreporter.write_line(f"sharpit checked: {', '.join(checked)}{capture_note}")
-    except Exception:  # noqa: BLE001
+    except Exception:
         terminalreporter.write_line("sharpit could not list what it checked")
         unchecked = [_advisor_name(spec.id) for spec in ADVISORS if spec.id != TEST_RUNTIME_GATES]
     terminalreporter.write_line(

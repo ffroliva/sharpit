@@ -54,7 +54,7 @@ def handler_name(handler: object) -> tuple[str, bool]:
     try:
         module = getter(handler, "__module__")
         qualname = getter(handler, "__qualname__")
-    except Exception:  # noqa: BLE001
+    except Exception:
         return "UNRESOLVED", is_partial
     return f"{module if type(module) is str else '?'}.{qualname if type(qualname) is str else '?'}", is_partial
 
@@ -123,10 +123,10 @@ def _handlers(app: object, scope: str, target: str | None) -> tuple[list[ErrorHa
         for key, handler in handler_map.items():
             try:
                 rows.append(_handler_row(key, handler, scope, target, limitations))
-            except Exception:  # noqa: BLE001 - one opaque host handler must not hide its siblings
+            except Exception:
                 limitations.append(f"An exception handler at {target or '/'} could not be inspected.")
         return rows, limitations
-    except Exception:  # noqa: BLE001 - framework drift must not break the host app
+    except Exception:
         return [], [f"Exception handlers at {target or '/'} could not be inspected."]
 
 

@@ -151,8 +151,8 @@ def test_sql_journal_executemany_records_its_batch_size():
 
 def test_sql_journal_event_content_is_this_exact_dict(monkeypatch: pytest.MonkeyPatch):
     """W5a P-sql r2: the hot-path rewrite changes no field; the clocks are frozen, so every value is known."""
-    from sharpit.engine.sources import dispatch  # noqa: PLC0415
-    from sharpit.engine.sqltext import Dialect  # noqa: PLC0415
+    from sharpit.engine.sources import dispatch
+    from sharpit.engine.sqltext import Dialect
 
     handle, _ = _install(sql_trace_capture_call_site=False)
     monkeypatch.setattr("time.time_ns", lambda: 1_700_000_000_123_456_789)
@@ -197,10 +197,10 @@ def test_sql_journal_event_size_is_what_the_flat_walk_charges(
     monkeypatch: pytest.MonkeyPatch, info: str | None, phase: str | None, site: str | None, trace_id: str | None
 ):
     """The producer charges the event's size itself (no walk per statement): it must equal the journal's own walk."""
-    from sharpit.engine import otel  # noqa: PLC0415
-    from sharpit.engine.capture.journal import _flat  # noqa: PLC0415  # pyright: ignore[reportPrivateUsage]
-    from sharpit.engine.sources import dispatch  # noqa: PLC0415
-    from sharpit.engine.sqltext import Dialect  # noqa: PLC0415
+    from sharpit.engine import otel
+    from sharpit.engine.capture.journal import _flat  # pyright: ignore[reportPrivateUsage]
+    from sharpit.engine.sources import dispatch
+    from sharpit.engine.sqltext import Dialect
 
     monkeypatch.setattr(otel, "current_trace_id", lambda: trace_id)
     handle, _ = _install()
@@ -222,8 +222,8 @@ def test_sql_journal_event_size_is_what_the_flat_walk_charges(
 
 
 def _event(**fields: Any) -> Any:
-    from sharpit.engine.sources import dispatch  # noqa: PLC0415
-    from sharpit.engine.sqltext import Dialect  # noqa: PLC0415
+    from sharpit.engine.sources import dispatch
+    from sharpit.engine.sqltext import Dialect
 
     values = {
         "source": "sqlalchemy", "sql": "select 1", "parameters": None, "executemany": False, "batch_size": None,
@@ -254,7 +254,7 @@ def test_sql_journal_paused_panel_and_sql_not_a_journal_source_records_nothing()
 
 def test_sql_journal_phase_is_null_outside_a_request_even_in_the_lifespan():
     """W5a P-sql r3: BootUI's RequestPhase is FILTERS/HANDLER/RESPONSE in a request, null outside (SqlPayload.java)."""
-    from sharpit.engine.sources import dispatch  # noqa: PLC0415
+    from sharpit.engine.sources import dispatch
 
     handle, _ = _install()
     handle.context.capture.sql_trace.lifespan_phase = "STARTUP"
@@ -264,9 +264,9 @@ def test_sql_journal_phase_is_null_outside_a_request_even_in_the_lifespan():
 
 def test_sql_journal_batch_size_of_a_sqlite3_executemany_fed_a_generator_is_unknown_zero():
     """W5a P-sql r3: a batch whose size is not known is 0, never read as unbatched (SqlTraceRecorder.java:650-652)."""
-    import sqlite3  # noqa: PLC0415
+    import sqlite3
 
-    from sharpit.engine.sources import sqlite  # noqa: PLC0415
+    from sharpit.engine.sources import sqlite
 
     handle, _ = _install()
     try:
@@ -300,7 +300,7 @@ def test_sql_journal_a_raising_offer_still_records_the_trace_row_and_is_not_an_s
 
 def test_sql_journal_event_request_id_only_for_a_request_of_its_own_context():
     """The context check in ``_journal_event`` itself: routing already guarantees it, the event does not rely on it."""
-    from sharpit.engine.sources import dispatch  # noqa: PLC0415
+    from sharpit.engine.sources import dispatch
 
     handle, _ = _install()
     recorder = handle.context.capture.sql_trace
@@ -315,7 +315,7 @@ def test_sql_journal_event_request_id_only_for_a_request_of_its_own_context():
 @pytest.mark.parametrize("in_request", [True, False])
 def test_the_loss_start_the_sql_producer_hands_the_ring_is_the_one_the_ring_would_read(in_request: bool):
     """``dispatch`` passes ``started`` so an eviction reads an int: it must equal what ``_started`` finds."""
-    from sharpit.engine.capture.journal import _started  # noqa: PLC0415  # pyright: ignore[reportPrivateUsage]
+    from sharpit.engine.capture.journal import _started  # pyright: ignore[reportPrivateUsage]
 
     handle, engine = _install()
     journal = handle.context.capture.journal

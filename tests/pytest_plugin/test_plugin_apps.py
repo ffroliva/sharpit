@@ -540,7 +540,7 @@ def test_load_app_never_calls_an_object_with_a_router_attribute(monkeypatch: pyt
 
 def test_inspectable_is_false_for_a_class_that_holds_a_route_list() -> None:
     class Holder:
-        routes: list[object] = []  # noqa: RUF012 - the class attribute is the point
+        routes: list[object] = []
 
     assert inspectable(Holder) is False
 
@@ -597,7 +597,7 @@ def test_load_app_calls_a_factory_annotated_with_a_type_checking_only_name(monke
     namespace: dict[str, object] = {"made": app}
     source = "def create_app(settings: Settings | None = None):\n    return made\n"
     # dont_inherit: this file's `from __future__ import annotations` would turn the annotation into a string
-    exec(compile(source, "hostmod.py", "exec", dont_inherit=True), namespace)  # noqa: S102 - a host module on 3.14
+    exec(compile(source, "hostmod.py", "exec", dont_inherit=True), namespace)
     _fake_module(monkeypatch, target=namespace["create_app"])
 
     try:

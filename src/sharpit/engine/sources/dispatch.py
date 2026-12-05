@@ -60,7 +60,7 @@ _warned = False
 
 
 def routing_failed(exc: BaseException) -> None:
-    global _warned  # noqa: PLW0603 - one warning per process for a failure before any context is known
+    global _warned
     if not _warned:
         _warned = True
         logger.warning("sharpit SQL listener failed (%s); queries are unaffected", type(exc).__name__)
@@ -268,7 +268,7 @@ def _record(event: SqlEvent, targets: list[SharpitContext]) -> None:
             continue
         try:
             text = _trace_text(ctx, recorder, event, info, thread, site)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             _context_failed(ctx, exc)
             continue
         journal = ctx.capture.journal
@@ -276,7 +276,7 @@ def _record(event: SqlEvent, targets: list[SharpitContext]) -> None:
             try:  # its own guard: a journal failure is never reported as the SQL hook's
                 record, size, started = _journal_event(ctx, recorder, event, text, info, thread, site)
                 journal.offer_flat(record, size, started)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 _context_failed(ctx, exc, "sql journal")
 
 
@@ -286,7 +286,7 @@ def emit(event: SqlEvent) -> None:
         if INTERNAL.get():
             return
         deliver(event, recording(event.engine, event.source))
-    except Exception as exc:  # noqa: BLE001 - a source never changes the host's query
+    except Exception as exc:
         routing_failed(exc)
 
 
@@ -301,13 +301,13 @@ def deliver(event: SqlEvent, targets: list[SharpitContext]) -> None:
             if isinstance(driver, str):
                 _drivers.add(driver)
             sink.on_sql(event, TEST.get())
-    except Exception as exc:  # noqa: BLE001 - a source never changes the host's query
+    except Exception as exc:
         routing_failed(exc)
 
 
 def set_session_sink(sink: SessionSink | None) -> None:
     # one sink per process, read lock-free by emit
-    global _sink  # noqa: PLW0603
+    global _sink
     _sink = sink
     if sink is None:
         _drivers.clear()
@@ -319,7 +319,7 @@ def session_sink() -> SessionSink | None:
 
 def _refresh() -> None:
     # swapped whole under the lock, read lock-free
-    global _refs  # noqa: PLW0603
+    global _refs
     _refs = tuple(weakref.ref(c) for c in _contexts.values())
 
 

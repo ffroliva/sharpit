@@ -58,7 +58,7 @@ def _field(ctx: SharpitContext, warnings: list[str], label: str, read: Callable[
     """One field of a row; a failure nulls that field with a masked warning and keeps the row."""
     try:
         return read()
-    except Exception as error:  # noqa: BLE001 - user mapping code must not fail the GET
+    except Exception as error:
         warnings.append(_warning(ctx, f"Could not read {label}", error))
         return None
 
@@ -124,7 +124,7 @@ def _scan(ctx: SharpitContext) -> _Scan:
     for registry in found:
         try:
             mappers = list(cast(Any, registry).mappers)
-        except Exception as error:  # noqa: BLE001
+        except Exception as error:
             warnings.append(_warning(ctx, "Skipping a registry that could not be read", error))
             continue
         configured = mappers_configured(registry, mappers)
@@ -132,7 +132,7 @@ def _scan(ctx: SharpitContext) -> _Scan:
         for mapper in mappers:
             try:
                 rows.append(_row(ctx, warnings, mapper, configured))
-            except Exception as error:  # noqa: BLE001 - one bad mapper drops only its own row
+            except Exception as error:
                 warnings.append(_warning(ctx, "Skipping a mapper that could not be read", error))
     rows.sort(key=lambda row: row["repositoryInterface"])
     if pending:

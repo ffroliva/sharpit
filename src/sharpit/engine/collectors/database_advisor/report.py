@@ -101,7 +101,7 @@ def _run_rules(readable: Sequence[Source]) -> tuple[list[str], list[Finding], in
         rule_id = rule.definition.id
         try:
             outcomes = [rule.check(s) for s in readable]
-        except Exception as exc:  # noqa: BLE001 - one failing rule is an analysis error; never a failed scan
+        except Exception as exc:
             errored += 1
             diagnostics.append(_diagnostic(rule_id, "ERROR", f"The rule failed to evaluate ({type(exc).__name__})."))
             continue
@@ -246,7 +246,7 @@ def _with_app_facts(ctx: SharpitContext, sources: list[Source]) -> list[Source]:
         return sources
     try:
         declared = rules_orm.facts(ctx.models)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         reason = f"Entity discovery failed ({type(exc).__name__})."
         declared = {"skipped": reason, "known_absent": False, "errors": [reason]}
     trace = ctx.capture.sql_trace

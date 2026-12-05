@@ -317,7 +317,7 @@ def run_component_timings(statements: int) -> list[tuple[str, float]]:
             assert isinstance(journal, RuntimeJournal)
 
             targets = dispatch.recording(c_conn.engine)
-            named_params, rows = listeners._named(params, exec_ctx, False)  # noqa: SLF001
+            named_params, rows = listeners._named(params, exec_ctx, False)
             conn_id = hex(id(c_conn.connection.dbapi_connection))
             dialect = dialect_source.engine_dialect(c_conn) or Dialect.UNSUPPORTED
             sql_event = dispatch.SqlEvent(
@@ -325,9 +325,9 @@ def run_component_timings(statements: int) -> list[tuple[str, float]]:
             )
             site = call_site(None)
             thread_name = threading.current_thread().name
-            shape = recorder._shape(sql_str, dialect)  # noqa: SLF001
-            text = _truncate(shape.text, recorder._max_sql_length)  # noqa: SLF001
-            j_record, j_size, j_started = dispatch._journal_event(  # noqa: SLF001
+            shape = recorder._shape(sql_str, dialect)
+            text = _truncate(shape.text, recorder._max_sql_length)
+            j_record, j_size, j_started = dispatch._journal_event(
                 ctx, recorder, sql_event, text, None, thread_name, site
             )
 
@@ -343,7 +343,7 @@ def run_component_timings(statements: int) -> list[tuple[str, float]]:
                 ("  INTERNAL.get()", _time_call(statements, INTERNAL.get)),
                 (
                     "  orm._record_relationship(context)",
-                    _time_call(statements, lambda: orm._record_relationship(exec_ctx)),  # noqa: SLF001
+                    _time_call(statements, lambda: orm._record_relationship(exec_ctx)),
                 ),
                 (
                     "  dispatch.recording(conn.engine)",
@@ -351,7 +351,7 @@ def run_component_timings(statements: int) -> list[tuple[str, float]]:
                 ),
                 (
                     "    dispatch._targets(conn.engine)",
-                    _time_call(statements, lambda: dispatch._targets(c_conn.engine)),  # noqa: SLF001
+                    _time_call(statements, lambda: dispatch._targets(c_conn.engine)),
                 ),
                 (
                     "    EngineRegistry.holds(conn.engine)",
@@ -376,13 +376,13 @@ def run_component_timings(statements: int) -> list[tuple[str, float]]:
                         statements,
                         lambda: (
                             setattr(exec_ctx, "_sharpit_start", (1000, targets)),
-                            listeners._pop_start(c_conn, exec_ctx),  # noqa: SLF001
+                            listeners._pop_start(c_conn, exec_ctx),
                         ),
                     ),
                 ),
                 (
                     "  listeners._named(parameters, context, False)",
-                    _time_call(statements, lambda: listeners._named(params, exec_ctx, False)),  # noqa: SLF001
+                    _time_call(statements, lambda: listeners._named(params, exec_ctx, False)),
                 ),
                 (
                     "  hex(id(conn.connection.dbapi_connection))",
@@ -448,11 +448,11 @@ def run_component_timings(statements: int) -> list[tuple[str, float]]:
                 ),
                 (
                     "    recorder._shape(sql, dialect) [lru_cache hit]",
-                    _time_call(statements, lambda: recorder._shape(sql_str, dialect)),  # noqa: SLF001
+                    _time_call(statements, lambda: recorder._shape(sql_str, dialect)),
                 ),
                 (
                     "    _truncate(shape.text, max_sql_length)",
-                    _time_call(statements, lambda: _truncate(shape.text, recorder._max_sql_length)),  # noqa: SLF001
+                    _time_call(statements, lambda: _truncate(shape.text, recorder._max_sql_length)),
                 ),
                 ("    category_of(sql) [lru_cache hit]", _time_call(statements, lambda: category_of(sql_str))),
                 ("    time.time_ns()", _time_call(statements, time.time_ns)),
@@ -460,9 +460,7 @@ def run_component_timings(statements: int) -> list[tuple[str, float]]:
                     "  dispatch._journal_event(...)",
                     _time_call(
                         statements,
-                        lambda: dispatch._journal_event(  # noqa: SLF001
-                            ctx, recorder, sql_event, text, None, thread_name, site
-                        ),
+                        lambda: dispatch._journal_event(ctx, recorder, sql_event, text, None, thread_name, site),
                     ),
                 ),
                 ("    otel.current_trace_id()", _time_call(statements, otel.current_trace_id)),

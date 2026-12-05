@@ -119,7 +119,7 @@ def _pool(pool: Any) -> Pool | None:
         if isinstance(overflow, int) and callable(size):
             unbounded = overflow < 0
             max_size = None if unbounded else int(cast("int", size())) + overflow
-    except Exception:  # noqa: BLE001 - an unreadable number stays unknown
+    except Exception:
         max_size = None
     raw_timeout = getattr(pool, "_timeout", _MISSING)
     if not isinstance(raw_timeout, bool) and isinstance(raw_timeout, (int, float)) and raw_timeout >= 0:
@@ -173,7 +173,7 @@ async def read_sources(ctx: SharpitContext, flight: Flight) -> list[Source]:
 
 def _catalog_and_vendor(conn: Any, bounds: CatalogBounds, masker: Masker) -> dict[str, Any]:
     """The catalog plus the vendor facts, in one read-only read."""
-    from sharpit.engine.collectors.database_advisor.rules_vendor import read_vendor  # noqa: PLC0415 - imports this module
+    from sharpit.engine.collectors.database_advisor.rules_vendor import read_vendor
 
     return {**catalog(conn, bounds, masker), "vendor": read_vendor(conn, bounds, masker)}
 
@@ -196,7 +196,7 @@ async def _read(
         return "FAILED", exc.reason, {}
     except TimeoutError:
         return "FAILED", BUDGET_RAN_OUT, {}
-    except Exception as exc:  # noqa: BLE001 - a failed engine is reported for that engine; never raised
+    except Exception as exc:
         return "FAILED", error_text(exc, ctx.masker, engine_dialect(engine)), {}
     partial = found["truncated"] or not found["complete"]
     return ("PARTIAL" if partial else "AVAILABLE"), None, found

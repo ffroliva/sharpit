@@ -380,7 +380,7 @@ def _inspect_workflow_entry(repository_root: Path, entry: os.DirEntry[str]) -> t
     try:
         cleaned = strip_yaml_comments(read_text(repository_root, Path(entry.path)))
         return (True, False) if _has_known_workflow_declaration(cleaned) else (False, False)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False, True
 
 
@@ -437,7 +437,7 @@ def _inspect_bounded_file(
             return None
         result = check(read_bounded(trusted_root, path))
         return result if isinstance(result, tuple) else (result, False)
-    except Exception:  # noqa: BLE001 - malformed or unsafe local config is indeterminate
+    except Exception:
         return False, True
 
 
@@ -805,7 +805,7 @@ class StaticSecurityAnalysisDetector:
                 indeterminate |= ind
 
             return Inspection(State.INDETERMINATE if indeterminate else State.NOT_CONFIGURED)
-        except Exception:  # noqa: BLE001 - defensive: any unhandled failure is indeterminate
+        except Exception:
             return Inspection(State.INDETERMINATE)
 
     def _build_files(self, root: Path) -> list[Path]:

@@ -134,10 +134,10 @@ def catalogue_with_lanes(
 
     # from the base, not the current TOOLS: a lane implemented at import already has its tools there
     return tools.merge_lane_tools(
-        tools._BASE_TOOLS,  # noqa: SLF001
-        tools._BASE_COMMANDS,  # noqa: SLF001
-        (*lane_tools, *tools._LOW_FOOTPRINT_TOOLS),  # noqa: SLF001 - the import appends these after the lanes
-        {**lane_commands, **tools._LOW_FOOTPRINT_COMMANDS},  # noqa: SLF001
+        tools._BASE_TOOLS,
+        tools._BASE_COMMANDS,
+        (*lane_tools, *tools._LOW_FOOTPRINT_TOOLS),
+        {**lane_commands, **tools._LOW_FOOTPRINT_COMMANDS},
     )
 
 

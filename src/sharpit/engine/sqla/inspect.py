@@ -66,7 +66,7 @@ def _pkg_version(packages: list[str]) -> str | None:
             ver = importlib.metadata.version(pkg)
             if ver and str(ver).strip():
                 return str(ver).strip()
-        except Exception:  # noqa: BLE001, S110
+        except Exception:  # noqa: S110
             pass
     return None
 
@@ -139,7 +139,7 @@ def catalog(conn: Any, bounds: CatalogBounds, masker: Masker) -> dict[str, Any]:
         engine = getattr(conn, "engine", None)
         sync = getattr(engine, "sync_engine", engine)
         url_val = getattr(sync, "url", None)
-    except Exception:  # noqa: BLE001
+    except Exception:
         complete = False
         diagnostics.append(
             _warning("The database URL could not be read; driver settings configured in it are not evaluated.")
@@ -159,7 +159,7 @@ def catalog(conn: Any, bounds: CatalogBounds, masker: Masker) -> dict[str, Any]:
             break
         try:
             table, cut = _table(conn, inspector, name, bounds)
-        except Exception as exc:  # noqa: BLE001 - one unreadable table is a diagnostic; never a failed scan
+        except Exception as exc:
             complete = False
             diagnostics.append(_warning(f"Table {name} could not be read: {error_text(exc, masker, dialect_enum)}"))
             continue
@@ -184,7 +184,7 @@ def _warning(message: str) -> dict[str, str]:
 def _type_text(conn: Any, column_type: Any) -> str:
     try:
         return str(column_type.compile(dialect=conn.dialect)).upper()
-    except Exception:  # noqa: BLE001 - a type the dialect cannot render is still named
+    except Exception:
         return type(column_type).__name__.upper()
 
 
@@ -249,7 +249,7 @@ def _server(
                 rows = conn.exec_driver_sql(sql).fetchmany(bounds.vendor_rows)
         else:
             rows = conn.exec_driver_sql(sql).fetchmany(bounds.vendor_rows)
-    except Exception as exc:  # noqa: BLE001 - the pool rules then skip with the reason
+    except Exception as exc:
         dialect_enum = dialect_of_name(dialect) or Dialect.UNSUPPORTED
         diagnostics.append(_warning(f"Server settings could not be read: {error_text(exc, masker, dialect_enum)}"))
         return {}
@@ -272,7 +272,7 @@ def live_engine_drivers() -> set[str]:
         for obj in gc.get_objects():
             if type(obj) is engine_class:
                 drivers.add(obj.dialect.driver)
-    except Exception:  # noqa: BLE001 - best-effort evidence must not affect the host
+    except Exception:
         return drivers
     return drivers
 
@@ -281,9 +281,9 @@ def maximum_pool_size(pool: Any) -> int | None:
     """A queue pool's maximum size (its size plus its overflow), else ``None``: other pools and an unbounded overflow
     have none. Counters only: nothing borrows a connection."""
     sa = _sqla.sqlalchemy_module()
-    if sa is None or not isinstance(pool, sa.pool.QueuePool) or pool._max_overflow < 0:  # noqa: SLF001
+    if sa is None or not isinstance(pool, sa.pool.QueuePool) or pool._max_overflow < 0:
         return None
-    return pool.size() + pool._max_overflow  # noqa: SLF001
+    return pool.size() + pool._max_overflow
 
 
 def shared_connection_pool(pool: Any) -> str | None:

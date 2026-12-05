@@ -76,7 +76,7 @@ def write_report(state: Any, session: Any, exitstatus: int) -> None:
         session.config._sharpit_report = data
     except pytest.UsageError:
         raise
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         plugin._record_hook_failure(sink, exc)
         if exitstatus == 0:
             session.exitstatus = 1

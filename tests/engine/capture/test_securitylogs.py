@@ -209,7 +209,7 @@ def test_add_signals_the_change_stream() -> None:
 
 
 class _HostileUser:
-    calls: list[str] = []  # noqa: RUF012 - a class-level probe the properties append to
+    calls: list[str] = []
 
     @property
     def identity(self) -> str:

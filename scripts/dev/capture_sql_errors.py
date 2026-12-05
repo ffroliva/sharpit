@@ -339,7 +339,7 @@ def fail_sqlalchemy(d: Driver, ctx: Ctx, c: Case) -> tuple[BaseException, list[s
 
         try:
             run_conn(d, ctx, work, hide_parameters=c.hide)
-        except Exception as exc:  # noqa: BLE001 - the error text is the product
+        except Exception as exc:
             return exc, handler.messages
         raise SystemExit(f"{d.name}/{c.name}: the statement did not fail")
     finally:
@@ -397,7 +397,7 @@ def raw_run(d: Driver, ctx: Ctx, sql: str, params: tuple[str, ...]) -> BaseExcep
             asyncio.run(_RAW_ASYNC[d.name](ctx, mod, sql, params))
         else:
             _raw_sync(d, ctx, mod, sql, params)
-    except Exception as exc:  # noqa: BLE001 - the error text is the product
+    except Exception as exc:
         return exc
     raise SystemExit(f"{d.name} raw: the statement did not fail")
 
@@ -515,7 +515,7 @@ def main() -> None:
 
 def create_database(flavor: str, port: int, sql: str) -> None:
     if flavor == "postgresql":
-        import psycopg2  # noqa: PLC0415 - test-only driver
+        import psycopg2
 
         conn = psycopg2.connect(host="127.0.0.1", port=port, user="postgres", dbname="postgres")
         conn.autocommit = True
@@ -525,7 +525,7 @@ def create_database(flavor: str, port: int, sql: str) -> None:
         finally:
             conn.close()
     else:
-        import pymysql  # noqa: PLC0415 - test-only driver
+        import pymysql
 
         conn = pymysql.connect(host="127.0.0.1", port=port, user="root")
         try:

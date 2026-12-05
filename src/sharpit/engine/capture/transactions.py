@@ -323,7 +323,7 @@ def _targets(conn: Any) -> list[SharpitContext]:
     fallback: list[SharpitContext] = []
     try:
         fallback = dispatch._targets(engine)  # pyright: ignore[reportPrivateUsage]  # SQL Trace fallback for unregistered engines
-    except Exception as exc:  # noqa: BLE001 - transaction listeners must not affect the host
+    except Exception as exc:
         dispatch.routing_failed(exc)
     # a context whose transactions hook is suspended (low-footprint) is out of every fallback
     fallback = [ctx for ctx in fallback if SOURCE not in getattr(ctx.capture, "suspended_sources", ())]
@@ -333,7 +333,7 @@ def _targets(conn: Any) -> list[SharpitContext]:
 def _connection_id(conn: Any) -> str | None:
     try:
         return hex(id(conn.connection.dbapi_connection))
-    except Exception:  # noqa: BLE001 - invalidated connection
+    except Exception:
         return None
 
 
@@ -357,7 +357,7 @@ def _close(items: list[Tracked], status: str) -> None:
         if recorder is not None:
             try:
                 recorder.end(entry_id, status, settle=status == "COMMITTED")
-            except Exception as exc:  # noqa: BLE001 - never alter the application's transaction
+            except Exception as exc:
                 dispatch.routing_failed(exc)
 
 
@@ -395,7 +395,7 @@ def _begin(conn: Any, parent_ids: dict[int, int] | None = None) -> None:
             )
             if entry_id >= 0:
                 stack.append((weakref.ref(recorder), entry_id))
-        except Exception as exc:  # noqa: BLE001 - never alter the application's transaction
+        except Exception as exc:
             dispatch._context_failed(ctx, exc)  # pyright: ignore[reportPrivateUsage]
 
 
@@ -426,7 +426,7 @@ def tx_begin(conn: Any) -> None:
     try:
         _settle(conn.info)
         _begin(conn)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         dispatch.routing_failed(exc)
 
 
@@ -435,7 +435,7 @@ def tx_commit(conn: Any) -> None:
         info = conn.info  # a property chain: one read per listener
         info[PENDING_COMMIT] = list(_stack(info))
         _end(info, "COMMITTED")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         dispatch.routing_failed(exc)
 
 
@@ -443,7 +443,7 @@ def tx_rollback(conn: Any) -> None:
     try:
         _settle(conn.info)
         _end(conn.info, "ROLLED_BACK")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         dispatch.routing_failed(exc)
 
 
@@ -455,7 +455,7 @@ def tx_handle_error(exception_context: Any) -> None:
         error = exception_context.sqlalchemy_exception or exception_context.original_exception
         # Only an error raised while the committing transaction is still active is the DBAPI commit failing.
         _settle(conn.info, error if conn.in_transaction() else None)
-    except Exception as exc:  # noqa: BLE001 - never affect the application's transaction
+    except Exception as exc:
         dispatch.routing_failed(exc)
 
 
@@ -464,7 +464,7 @@ def tx_checkin(_dbapi_connection: Any, connection_record: Any) -> None:
     try:
         if connection_record is not None:
             _settle(connection_record.info)
-    except Exception as exc:  # noqa: BLE001 - never affect the pool
+    except Exception as exc:
         dispatch.routing_failed(exc)
 
 
@@ -475,21 +475,21 @@ def tx_savepoint(conn: Any, name: str | None) -> None:
         before = len(stack)
         _begin(conn, parents)
         _savepoints(conn.info).append((name, stack[before:]))
-    except Exception as exc:  # noqa: BLE001 - never affect the application's transaction
+    except Exception as exc:
         dispatch.routing_failed(exc)
 
 
 def tx_rollback_savepoint(conn: Any, name: str, context: object) -> None:
     try:
         _end_savepoint(conn, name, "ROLLED_BACK")
-    except Exception as exc:  # noqa: BLE001 - never affect the application's transaction
+    except Exception as exc:
         dispatch.routing_failed(exc)
 
 
 def tx_release_savepoint(conn: Any, name: str, context: object) -> None:
     try:
         _end_savepoint(conn, name, "COMMITTED")
-    except Exception as exc:  # noqa: BLE001 - never affect the application's transaction
+    except Exception as exc:
         dispatch.routing_failed(exc)
 
 
@@ -512,7 +512,7 @@ _context_attachments: dict[str, int] = {}  # live attachments per context id: on
 
 
 def _release_attachment() -> None:
-    global _attach_count  # noqa: PLW0603
+    global _attach_count
     with _attach_lock:
         _attach_count -= 1
         if _attach_count == 0:
@@ -536,7 +536,7 @@ def _listen() -> list[Callable[[], None]] | None:
 
 def attach(ctx: SharpitContext | None = None) -> Callable[[], None] | None:
     """Attach the shared class listeners once and return a per-context reference-counted remover."""
-    global _attach_count, _attach_removers  # noqa: PLW0603
+    global _attach_count, _attach_removers
     with _attach_lock:
         if _attach_count == 0:
             removers = _listen()

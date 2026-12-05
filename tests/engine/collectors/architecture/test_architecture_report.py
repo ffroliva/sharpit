@@ -46,10 +46,10 @@ def test_post_scan_golden_parity(tmp_path: Path) -> None:
 
 def test_post_scan_golden_parity_on_fixture_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # ported: ArchitectureScannerTests.scanRefreshesCachedReportAndAppliesDismissals (review fix 8: a real scan)
-    import sys  # noqa: PLC0415
-    import types  # noqa: PLC0415
+    import sys
+    import types
 
-    from sharpit.engine.collectors.architecture.report import scan_application  # noqa: PLC0415
+    from sharpit.engine.collectors.architecture.report import scan_application
 
     pkg = tmp_path / "arch_golden_app"
     pkg.mkdir()

@@ -82,7 +82,7 @@ def wrap(
                 if owner.__dict__.get(name) is not entry:
                     setattr(owner, name, entry)
                 return None
-        except Exception:  # noqa: BLE001 - a failed wrap never reaches the host
+        except Exception:
             return None
 
     def remove() -> bool:
@@ -91,7 +91,7 @@ def wrap(
                 if owner.__dict__.get(name) is not new:
                     return False
                 setattr(owner, name, entry)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 return False
             return True
 

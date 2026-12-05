@@ -18,7 +18,7 @@ def attrs(obj: object) -> dict[str, object]:
     try:
         values = object.__getattribute__(obj, "__dict__")
     # __slots__ (a SQLAlchemy AsyncEngine passed as the app), a built-in, or framework drift: no attributes
-    except Exception:  # noqa: BLE001
+    except Exception:
         return {}
     return cast(dict[str, object], values) if isinstance(values, dict | types.MappingProxyType) else {}
 

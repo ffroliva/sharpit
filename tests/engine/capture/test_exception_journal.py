@@ -67,7 +67,7 @@ def _records(handle: Any) -> tuple[dict[str, object], ...]:
 def _raised(exc: Exception) -> Exception:
     try:
         raise exc
-    except Exception as caught:  # noqa: BLE001
+    except Exception as caught:
         return caught
 
 
@@ -106,7 +106,7 @@ def test_exception_journal_signature_ignores_line_numbers_and_the_log_source_is_
             if n:
                 raise Brewing("a")
             raise Brewing("b")
-        except Exception as caught:  # noqa: BLE001
+        except Exception as caught:
             return caught
 
     store.record(fail(1), "log", None, "t")
@@ -232,7 +232,7 @@ def test_exception_journal_a_failing_event_build_keeps_the_stores_record(monkeyp
     escaped: list[Exception] = []
     try:
         store.record(_raised(Brewing("x")), "handler", None, "t")
-    except Exception as error:  # noqa: BLE001 - the defect: a broken build reaches the host
+    except Exception as error:
         escaped.append(error)
     assert escaped == []
     assert store.report()["totalExceptions"] == 1

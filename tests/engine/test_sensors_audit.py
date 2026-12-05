@@ -378,7 +378,7 @@ def test_the_processes_sensor_survives_odd_arguments() -> None:
 
 
 def _files(**options: Any) -> FilesSensor:
-    base = {"cwd": "/work/app", "home": "/home/ann", "tmp": "/tmp"}  # noqa: S108 - a pattern under test, never opened
+    base = {"cwd": "/work/app", "home": "/home/ann", "tmp": "/tmp"}
     return FilesSensor(**{**base, **options})
 
 
@@ -497,7 +497,7 @@ def test_a_dispatcher_whose_thread_state_is_gone_still_never_raises() -> None:
     raised: BaseException | None = None
     try:
         recorder.fire("os.system", "prog")  # interpreter shutdown can leave the thread-local unusable
-    except BaseException as error:  # noqa: BLE001 - the test asserts the hook let nothing out
+    except BaseException as error:
         raised = error
     assert raised is None
 
@@ -705,7 +705,7 @@ def test_no_argument_or_value_fragment_reaches_the_journal(
 )
 def test_another_users_home_never_keeps_their_name(path: str, pattern: str) -> None:
     # ported: SideEffectPathsTests.anotherUsersHomeNeverKeepsTheirName
-    rows = _files(cwd="/srv/app", home="/home/ann", tmp="/tmp").record("open", (path, "r", 0))  # noqa: S108
+    rows = _files(cwd="/srv/app", home="/home/ann", tmp="/tmp").record("open", (path, "r", 0))
     assert [row["target"] for row in rows] == [pattern]
 
 

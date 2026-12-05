@@ -171,7 +171,7 @@ def _families(ctx: Any) -> list[dict[str, Any]]:
     # prometheus_client internals; any other registry is read as one collector. target_info is not shown.
     try:
         collectors: Any = getattr(source, "_collector_to_names", None)
-    except Exception:  # noqa: BLE001 - a host registry's property; degrade to one collector
+    except Exception:
         collectors = None
     candidates: list[Any] = list(collectors) if isinstance(collectors, dict) else [source]  # pyright: ignore[reportUnknownArgumentType]
     families: list[dict[str, Any]] = []
@@ -179,7 +179,7 @@ def _families(ctx: Any) -> list[dict[str, Any]]:
     for collector in candidates:
         try:
             found = [meter for meter in (_family(ctx, family) for family in collector.collect()) if meter is not None]
-        except Exception:  # noqa: BLE001 - host code; its message is never shown (it may carry a DSN)
+        except Exception:
             meter = _unavailable(ctx, collector)
             found = [] if meter["name"] in failed else [meter]  # one entry per failing collector class
             failed.add(meter["name"])

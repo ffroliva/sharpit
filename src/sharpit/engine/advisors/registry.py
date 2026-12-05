@@ -92,7 +92,7 @@ ADVISORS: tuple[AdvisorSpec, ...] = (
 )
 
 
-def advisor_for(id: str) -> AdvisorSpec | None:  # noqa: A002 - the spec names this parameter `id`
+def advisor_for(id: str) -> AdvisorSpec | None:
     """The advisor that owns a rule id or finding fingerprint, else None.
 
     A fingerprint prefix decides first and is then validated whole, so ``test-runtime:...::pypi:...`` is never read as

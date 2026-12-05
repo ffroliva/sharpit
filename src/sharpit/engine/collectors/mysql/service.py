@@ -212,7 +212,7 @@ async def _read_engine(
             return _error_datasource(name, BUDGET_RAN_OUT, diagnostics)
         data, timed_out = _timed_out_data(partial), True
         diagnostics.append(_diagnostic(name, "WARNING", BUDGET_RAN_OUT))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _error_datasource(
             name,
             error_text(ctx.masker, exc, Dialect.MYSQL_FAMILY, known=True) or type(exc).__name__,

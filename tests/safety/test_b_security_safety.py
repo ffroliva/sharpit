@@ -32,18 +32,18 @@ def _args(scanned: dict[str, Any]) -> dict[str, Any]:
 
 
 def _tool_args(handle: Any) -> dict[str, Any]:
-    from sharpit.engine.tools04.security import security_service  # noqa: PLC0415 - only while the flag is on
+    from sharpit.engine.tools04.security import security_service
 
     return _args(security_service(handle.context).scan())
 
 
 def _tool_seed(ctx: Any) -> dict[str, Any]:
     """A bare context has no app: seed the service with one violating app's inputs, then scan it."""
-    from sharpit.engine.advisors.dismissals import DismissalStore  # noqa: PLC0415
-    from sharpit.engine.collectors.security import Inputs  # noqa: PLC0415
-    from sharpit.engine.collectors.security.report import SecurityService  # noqa: PLC0415
-    from sharpit.engine.singleflight import SingleFlight  # noqa: PLC0415
-    from sharpit.fastapi.introspector import FastApiIntrospector  # noqa: PLC0415
+    from sharpit.engine.advisors.dismissals import DismissalStore
+    from sharpit.engine.collectors.security import Inputs
+    from sharpit.engine.collectors.security.report import SecurityService
+    from sharpit.engine.singleflight import SingleFlight
+    from sharpit.fastapi.introspector import FastApiIntrospector
 
     introspector = FastApiIntrospector(_violating_app())
     inputs = Inputs(introspector.security_model(), introspector.security_facts(), None)

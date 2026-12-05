@@ -39,7 +39,7 @@ _JUDGED = (
 _BARE = re.compile(r"<[A-Za-z]+>|[A-Za-z0-9._/:-]+")
 
 
-class UnknownObservation(Exception):  # noqa: N818 - BootUI's tool error (404) for an id this run does not have
+class UnknownObservation(Exception):
     pass
 
 

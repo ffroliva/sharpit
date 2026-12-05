@@ -451,7 +451,7 @@ async def _read(
         return DatabaseRead(name, None, f"Reading the database version timed out after {timeout:g}s", checked)
     except sqla.ReadOnlyUnavailable as exc:
         return DatabaseRead(name, None, exc.reason, checked)
-    except Exception as exc:  # noqa: BLE001  # a failed read is reported for that database, never raised
+    except Exception as exc:  # a failed read is reported for that database, never raised
         dialect = dialect_of_name(getattr(getattr(engine, "dialect", None), "name", None)) or Dialect.UNSUPPORTED
         reason = error_text(ctx.masker, exc, dialect) or type(exc).__name__
         return DatabaseRead(name, None, reason, checked)
@@ -563,7 +563,7 @@ def _child(ctx: SharpitContext, ini: Path, target: str, run: Runner, *command: s
     """Run ``python -m alembic <command>``; a failed run is the (status, DTO) answer, a good one the result."""
     try:
         result = run([sys.executable, "-m", "alembic", "-c", str(ini), *command], str(ini.parent))
-    except Exception as exc:  # noqa: BLE001 - the action answers 500; SingleFlight.run releases the lock
+    except Exception as exc:
         return _answer(500, "failed", _capped(ctx, f"{type(exc).__name__}: {exc}") or "Alembic did not run.", target)
     if result.failure is not None or result.returncode != 0:
         return _answer(500, "failed", _failure(ctx, result), target)

@@ -143,7 +143,7 @@ def test_family_reader_does_not_wait_for_registry_writer_lock() -> None:
     finished = threading.Event()
 
     def writer() -> None:
-        with registry._lock:  # noqa: SLF001 - hold the writer lock while a separate reader runs
+        with registry._lock:
             held.set()
             release.wait(1)
 
@@ -354,7 +354,7 @@ def test_a_statement_reads_its_own_connection_over_the_application(monkeypatch: 
         _engine("mysql+pymysql://db/app"),
         Dialect.MYSQL_FAMILY,
     )
-    dispatch._record(event, [handle.context])  # noqa: SLF001
+    dispatch._record(event, [handle.context])
     assert seen == [Dialect.MYSQL_FAMILY]
 
 
@@ -441,7 +441,7 @@ def test_install_wires_the_application_family_to_capture_stores() -> None:
     assert wiring.log_handler.application() is Dialect.POSTGRESQL
     transactions = handle.context.capture.transactions
     assert transactions is not None
-    assert transactions._application() is Dialect.POSTGRESQL  # noqa: SLF001
+    assert transactions._application() is Dialect.POSTGRESQL
 
 
 def test_span_buffer_requires_an_application_family() -> None:

@@ -328,7 +328,7 @@ def _dep() -> str:
 def _outcome(read: Any) -> Any:
     try:
         return read()
-    except Exception as exc:  # noqa: BLE001 - the defect: a user hook's exception escapes the introspector
+    except Exception as exc:
         return f"raised {type(exc).__name__}: {exc}"
 
 

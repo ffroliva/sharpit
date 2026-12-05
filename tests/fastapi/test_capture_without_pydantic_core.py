@@ -16,7 +16,7 @@ from sharpit.fastapi import capture_exceptions
 def _raised(call: Any) -> BaseException | None:
     try:
         call()
-    except BaseException as exc:  # noqa: BLE001 - the test asserts on what the hook let escape
+    except BaseException as exc:
         return exc
     return None
 

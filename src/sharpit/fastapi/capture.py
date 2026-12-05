@@ -133,7 +133,7 @@ def _request_end_guard(wiring: CaptureWiring, lost: SharpitContext | None = None
     """``lost``: the context whose http completion a failure here loses (counted as an http drop)."""
     try:
         yield
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         wiring.hook_failed("request end", exc)
         if lost is not None:
             _lose_http(lost)
@@ -343,7 +343,7 @@ class CaptureWiring:
         while teardowns:  # lanes' listener/processor removers (R17): newest first, once each, a failure stops none
             try:
                 teardowns.pop()()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 self.hook_failed("teardown", exc)
         if ctx.capture.sensors is not None:
             ctx.capture.sensors.detach()  # the audit hook stays installed, inert: it cannot be removed
@@ -416,7 +416,7 @@ class CaptureWiring:
             ctx.capture.teardowns.remove(remover)
         try:
             remover()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self.hook_failed("teardown", exc)
 
     def _run_attachers(self, ctx: SharpitContext, lane: str | None = None) -> None:
@@ -428,7 +428,7 @@ class CaptureWiring:
                 continue
             try:
                 remover = attacher()
-            except Exception as exc:  # noqa: BLE001 - the host's startup never fails on sharpit
+            except Exception as exc:
                 self.hook_failed("attacher", exc)
                 continue
             if remover is not None:
@@ -448,7 +448,7 @@ class CaptureWiring:
         try:
             discovery = any(_panel_enabled(ctx, p) for p in sqla.DISCOVERY_PANELS)
             sqla.add(ctx, statements=ctx.capture.sql_trace is not None, discovery=discovery)
-        except Exception as exc:  # noqa: BLE001 - the host's startup never fails on sharpit
+        except Exception as exc:
             self.hook_failed("sql listeners", exc)
 
     def _attach_sqlite(self, ctx: SharpitContext) -> None:
@@ -458,7 +458,7 @@ class CaptureWiring:
         try:
             dispatch.add_context(ctx)  # raw sqlite3 needs no SQLAlchemy: route its statements here too
             sqlite.attach(sqlite_holder(ctx))
-        except Exception as exc:  # noqa: BLE001 - the host's startup never fails on sharpit
+        except Exception as exc:
             self.hook_failed("sql listeners", exc)
 
     def log_handler_on_root(self) -> bool:
@@ -541,7 +541,7 @@ class CaptureMiddleware:
                     **scope,
                     "headers": [h for h in scope.get("headers", ()) if not _is_probe_header_entry(h)],
                 }
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             if wiring is not None:
                 wiring.hook_failed(REQUEST_START, exc)
             _lose_http(self.ctx)
@@ -552,7 +552,7 @@ class CaptureMiddleware:
                         **scope,
                         "headers": [h for h in headers if not _is_probe_header_entry(h)],
                     }
-            except Exception:  # noqa: BLE001, S110 - best-effort defensive probe strip
+            except Exception:  # noqa: S110 - best-effort defensive probe strip
                 pass
             strip_failed = True
         if strip_failed:
@@ -572,7 +572,7 @@ class CaptureMiddleware:
                     wiring.on_first_request(self.ctx)
                 if buffer is not None:
                     buffer.count_hidden_self()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 wiring.hook_failed(REQUEST_START, exc)
             await self.app(scope, receive, send)
             return
@@ -593,7 +593,7 @@ class CaptureMiddleware:
                 None,
                 scope=scope,
             )
-        except Exception as exc:  # noqa: BLE001 - a capture failure never changes the host's response
+        except Exception as exc:
             wiring.hook_failed(REQUEST_START, exc)
             _lose_http(self.ctx)
         else:
@@ -625,7 +625,7 @@ class CaptureMiddleware:
                         if self._request_id_header_enabled:
                             try:
                                 message = with_request_id_header(self.ctx, scope, message, info, response_headers)
-                            except Exception as exc:  # noqa: BLE001 - optional response decoration cannot alter host output
+                            except Exception as exc:
                                 wiring.hook_failed("request id response header", exc)
                         status = message["status"]
                         if message is not original_message:
@@ -634,7 +634,7 @@ class CaptureMiddleware:
                         size += len(message.get("body", b""))
                         if not message.get("more_body", False):
                             end_ns = time.perf_counter_ns()
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     wiring.hook_failed("response", exc)
                 await send(message)  # every chunk goes out as it comes: nothing is buffered
 
@@ -657,7 +657,7 @@ class CaptureMiddleware:
                 if sent in (401, 403) and security is not None:  # before reset: REQUEST names it (R12)
                     try:
                         security(scope, sent)
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         wiring.hook_failed("security event", exc)
                 REQUEST.reset(token)
                 try:
@@ -715,7 +715,7 @@ class CaptureMiddleware:
                         with _request_end_guard(wiring, self.ctx):
                             journal.offer_flat(http_event(info, scope["headers"], started_epoch_ns, recorded, template))
                 # a failure here comes before the journal offer, the last step: that completion is lost
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     wiring.hook_failed("request end", exc)
                     _lose_http(self.ctx)
             return

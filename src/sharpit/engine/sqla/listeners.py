@@ -73,7 +73,7 @@ def engine_connect(conn: Any) -> None:
         for ctx in contexts:
             if ctx.capture.engine_registry is not None:
                 ctx.capture.engine_registry.add(conn.engine)
-    except Exception as exc:  # noqa: BLE001 - a listener never changes the host's query
+    except Exception as exc:
         dispatch.routing_failed(exc)
 
 
@@ -90,10 +90,10 @@ def before_cursor_execute(
             return
         start = (time.perf_counter_ns(), targets)
         if context is not None:
-            context._sharpit_start = start  # noqa: SLF001
+            context._sharpit_start = start
         else:
             conn.info[START_KEY] = start
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         dispatch.routing_failed(exc)
 
 
@@ -135,7 +135,7 @@ def _emit(
     duration = time.perf_counter_ns() - started
     try:
         connection_id: str | None = hex(id(conn.connection.dbapi_connection))
-    except Exception:  # noqa: BLE001 - an invalidated connection has no DBAPI connection
+    except Exception:
         connection_id = None
     engine = conn.engine
     dialect = connection_dialect(conn, engine)
@@ -166,7 +166,7 @@ def after_cursor_execute(
         if start is not None:
             parameters, rows = _named(parameters, context, executemany)
             _emit(start, conn, statement, parameters, executemany, getattr(cursor, "rowcount", -1), None, rows)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         dispatch.routing_failed(exc)
 
 
@@ -180,7 +180,7 @@ def handle_error(exception_context: Any) -> None:
             executemany = bool(getattr(context, "executemany", False))
             parameters, rows = _named(exception_context.parameters, context, executemany)
             _emit(start, conn, exception_context.statement or "", parameters, executemany, -1, error, rows)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         dispatch.routing_failed(exc)
 
 
@@ -208,7 +208,7 @@ def _target(sa: Any, name: str) -> Any:
 def _sync_listeners() -> None:
     """Listen while a context needs the event, remove once none does (callers hold ``_lock``)."""
     # swapped whole under the lock, read lock-free
-    global _discovery_refs  # noqa: PLW0603
+    global _discovery_refs
     _discovery_refs = tuple(weakref.ref(c) for c in _discovery_contexts.values())
     sa = _sqla.sqlalchemy_module()
     if sa is None:
@@ -297,7 +297,7 @@ def routes_statements(ctx: SharpitContext) -> bool:
 
 def detach_all() -> None:
     """Forget every context and remove every listener (tests start from a clean slate with it)."""
-    global _session  # noqa: PLW0603
+    global _session
     with _lock:
         dispatch.clear_contexts()
         _statement_contexts.clear()
@@ -314,7 +314,7 @@ def detach_all() -> None:
 
 def attach_session() -> bool:
     """Keep the statement listeners on for the test-session sink; False while SQLAlchemy is not imported (retry)."""
-    global _session  # noqa: PLW0603 - read by _sync_listeners under the lock
+    global _session
     if _sqla.sqlalchemy_module() is None:
         return False
     with _lock:
@@ -330,7 +330,7 @@ def attach_session() -> bool:
 
 
 def detach_session() -> None:
-    global _session  # noqa: PLW0603
+    global _session
     with _lock:
         _session = False
         sa = _sqla.sqlalchemy_module()

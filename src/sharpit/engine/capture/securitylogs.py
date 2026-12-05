@@ -291,5 +291,5 @@ def record_security_event(type: str, principal: str | None = None, data: Mapping
             logger.warning("sharpit record_security_event dropped an event: data must be a mapping")
             return
         buffer.add(type.strip(), principal, data or {}, info.id)
-    except Exception as exc:  # noqa: BLE001 - the host's request never fails on sharpit
+    except Exception as exc:
         logger.warning("sharpit record_security_event dropped an event (%s)", exc.__class__.__name__)

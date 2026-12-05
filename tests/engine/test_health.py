@@ -343,7 +343,7 @@ def test_health_failure_uses_the_application_family(monkeypatch: pytest.MonkeyPa
         return Dialect.POSTGRESQL
 
     monkeypatch.setattr(health_module, "exception_dialect", observe)
-    service._failure(RuntimeError("failed"))  # noqa: SLF001
+    service._failure(RuntimeError("failed"))
     assert families == [Dialect.POSTGRESQL]
 
 
@@ -387,14 +387,14 @@ def test_engines_only_guidance(tmp_path: Any):
 # derived: Task 27 Opus review r2 #1: a check raising a class with no __module__ is DOWN; the check never raises
 def test_a_check_raising_a_class_with_no_module_is_down() -> None:
     namespace: dict[str, Any] = {}
-    exec("E = type('Error', (Exception,), {})", namespace)  # noqa: S102 - globals without __name__
+    exec("E = type('Error', (Exception,), {})", namespace)
 
     def broken() -> bool:
         raise namespace["E"]("failed")
 
     try:
         report = _check(_service(health_checks={"odd": broken}))
-    except Exception:  # noqa: BLE001 - the defect; pytest cannot render a traceback holding this class
+    except Exception:
         report = None
     assert report is not None
     assert _components(report)["odd"]["status"] == "DOWN"

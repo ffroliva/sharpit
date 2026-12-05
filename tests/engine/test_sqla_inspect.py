@@ -78,7 +78,7 @@ def test_catalog_inside_read_only_wrapper(monkeypatch: pytest.MonkeyPatch) -> No
     def get_columns(self: Any, *args: Any, **kwargs: Any) -> Any:
         try:
             self.bind.exec_driver_sql("INSERT INTO probe VALUES (1)")
-        except Exception as exc:  # noqa: BLE001 - the test asserts on the refusal
+        except Exception as exc:
             refused.append(str(exc))
         return original(self, *args, **kwargs)
 

@@ -478,7 +478,7 @@ def error_text(
         if not args or sum(len(value) for value in args if type(value) is str) > 100_000:
             return None
         text = " ".join(value for value in args if type(value) is str)
-    except Exception:  # noqa: BLE001 - unreadable exception objects fail closed
+    except Exception:
         return None
     if not text:
         return None

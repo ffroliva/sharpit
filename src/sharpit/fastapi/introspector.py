@@ -77,8 +77,8 @@ class _FastAPIClasses(NamedTuple):
 def _fastapi_classes() -> _FastAPIClasses:
     """FastAPI's app, route and websocket route classes; the extra is optional, and an empty tuple matches no class."""
     try:
-        from fastapi.applications import FastAPI  # noqa: PLC0415
-        from fastapi.routing import APIRoute, APIWebSocketRoute  # noqa: PLC0415
+        from fastapi.applications import FastAPI
+        from fastapi.routing import APIRoute, APIWebSocketRoute
     except ImportError:
         return _FastAPIClasses((), (), ())
     return _FastAPIClasses((FastAPI,), (APIRoute,), (APIWebSocketRoute,))
@@ -156,7 +156,7 @@ def _resource(obj: object) -> str | None:
             return None
         line = _first_line(target)
         return f"{source}:{line}" if line is not None else source
-    except Exception:  # noqa: BLE001  # no source (built-in, C extension, exec'd): the bean stays, without a resource
+    except Exception:  # no source (built-in, C extension, exec'd): the bean stays, without a resource
         return None
 
 
@@ -197,13 +197,13 @@ def _host_lifespan(lifespan: object) -> object:
                 return current
             current = cells["original_context"].cell_contents
         return current
-    except Exception:  # noqa: BLE001 - private layout drifted: show what the router holds
+    except Exception:
         return lifespan
 
 
 def _dependant_of(call: object) -> object | None:
     """The sub-dependency tree FastAPI would build for an override (signature only; nothing is called)."""
-    from fastapi.dependencies.utils import get_dependant  # noqa: PLC0415 - FastAPI is optional for sharpit
+    from fastapi.dependencies.utils import get_dependant
 
     return get_dependant(path="", call=call)  # pyright: ignore[reportArgumentType]
 
@@ -224,7 +224,7 @@ def _return_annotation(endpoint: object) -> object | None:
     """The resolved return annotation: None when there is none, ``type(None)`` for ``-> None``."""
     try:
         return typing.get_type_hints(endpoint, include_extras=True).get("return")
-    except Exception:  # noqa: BLE001 - an unresolvable forward reference: fall back to the raw annotation
+    except Exception:
         try:
             raw = inspect.signature(endpoint).return_annotation  # pyright: ignore[reportArgumentType]
         except (TypeError, ValueError):
@@ -365,7 +365,7 @@ def _path_regex(path: str, prefix_only: bool) -> str | None:
             return compile_path(path)[0].pattern
         pattern = compile_path(path.removesuffix(_MOUNT_SUFFIX) or "/")[0].pattern
         return pattern.removesuffix("$").removesuffix("/") + "(?:/.*)?$"
-    except Exception:  # noqa: BLE001 - an unknown convertor: the route cannot be matched statically
+    except Exception:
         return None
 
 
@@ -422,7 +422,7 @@ def _secured_route(
                     unchecked = True
             elif _optional_nested(sub, 0, base):
                 unchecked = True
-    except Exception as exc:  # noqa: BLE001 - FastAPI internals drifted: list the route as unknown; never crash
+    except Exception as exc:
         limitations.append(f"Route {info.path} could not be inspected ({type(exc).__name__}).")
         return SecuredRoute(info.methods, info.path, info.handler, opaque=True, path_regex=regex, chain=chain)
     return SecuredRoute(
@@ -685,7 +685,7 @@ class FastApiIntrospector:
     def security_model(self) -> SecurityModel:
         """Middleware stacks and each route's security schemes, read from objects FastAPI built; nothing is called."""
         try:
-            from fastapi.security.base import SecurityBase  # noqa: PLC0415
+            from fastapi.security.base import SecurityBase
         except ImportError:
             return SecurityModel(False, (), (), (), (NOT_FASTAPI,))
         if not issubclass(type(self.app), _fastapi_classes().apps):  # type(): a user ``__class__`` is never run
@@ -815,7 +815,7 @@ class FastApiIntrospector:
                         key, new = graph.add(call, "request")
                         if new:
                             graph.visit(_dependant_of(call), key, 1)
-            except Exception:  # noqa: BLE001,S112 - one odd route must not empty the panel
+            except Exception:  # noqa: S112 - one odd route must not empty the panel
                 continue
 
     def _collect_override_providers(self, graph: _ProviderGraph) -> dict[int, int]:
@@ -828,7 +828,7 @@ class FastApiIntrospector:
                 overridden_by[id(original)] = key
                 if new:
                     graph.visit(_dependant_of(override), key, 1)
-            except Exception:  # noqa: BLE001,S112
+            except Exception:  # noqa: S112
                 continue
         return overridden_by
 
@@ -874,7 +874,7 @@ class FastApiIntrospector:
     def security_facts(self) -> SecurityFacts:
         """The security advisor's option facts (``vars()``-style reads only; no option value leaves as a value)."""
         try:
-            from fastapi.security.base import SecurityBase  # noqa: PLC0415
+            from fastapi.security.base import SecurityBase
         except ImportError:
             return SecurityFacts(False, None, (), (), (NOT_FASTAPI,))
         if not issubclass(type(self.app), _fastapi_classes().apps):  # type(): a user ``__class__`` is never run

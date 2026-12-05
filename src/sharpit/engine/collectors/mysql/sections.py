@@ -93,7 +93,7 @@ def _read_section(
     """Run one section's query; a failure is ``FAILED`` with the masked driver error, never an empty success."""
     try:
         retained, truncated = read_one_past(build(_rows(conn, sql)), limit)
-    except Exception as exc:  # noqa: BLE001 - every driver error becomes the section's reason
+    except Exception as exc:
         return section_dto(section_id, "FAILED", _reason(masker, exc))
     setattr(data, section_id.replace("-", "_"), retained)
     data.truncated = data.truncated or truncated
@@ -335,7 +335,7 @@ def collect_metrics(conn: Any, data: DataSourceData, masker: Masker = _STRICT) -
     """SHOW GLOBAL STATUS counters; a failure is an ERROR diagnostic, never a silent empty list."""
     try:
         rows = _rows(conn, STATUS_SQL)
-    except Exception as exc:  # noqa: BLE001 - the driver error becomes the diagnostic
+    except Exception as exc:
         data.diagnostics.append(_diagnostic(f"{data.name}/metrics", "ERROR", _reason(masker, exc)))
         return []
     status = {str(r["Variable_name"]): str(r["Value"]) for r in rows if "Variable_name" in r and "Value" in r}

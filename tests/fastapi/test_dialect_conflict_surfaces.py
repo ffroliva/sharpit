@@ -62,7 +62,7 @@ class Conflict:
                     except sa.exc.OperationalError as error:
                         self.failure = error
                         conn.rollback()
-                        logging.getLogger("host.db").error("query failed: %s", error)  # noqa: TRY400 - a host's own line
+                        logging.getLogger("host.db").error("query failed: %s", error)
             return {"ok": True}
 
         self.handle = install(

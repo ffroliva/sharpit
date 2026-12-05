@@ -152,7 +152,7 @@ def _run_child(script: str, tmp_path: Path) -> str:
     never a ``TimeoutExpired`` crash."""
     out, err = tmp_path / "child.out", tmp_path / "child.err"
     with out.open("w") as stdout, err.open("w") as stderr:
-        child = subprocess.Popen(  # noqa: S603 - our own interpreter and a literal script
+        child = subprocess.Popen(
             [sys.executable, "-c", textwrap.dedent(script)],
             stdout=stdout,
             stderr=stderr,
