@@ -7,10 +7,14 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 _SCP_REMOTE = re.compile(r"(?:[^@]+@)?([^:]+):(.+)")
 _PATH_SEGMENT = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
+_HOSTNAME_GRAMMAR = re.compile(
+    r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)*[A-Za-z](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.?\Z",
+    re.ASCII,
+)
 _JAVA_LINE_BREAK = re.compile(r"\r\n|[\n\x0b\x0c\r\x85\u2028\u2029]")
 _NO_REPOSITORY = "No local git repository was detected"
 _NO_ORIGIN = "No GitHub origin remote was detected"
@@ -125,7 +129,7 @@ def _find_git_layout(start: Path) -> _GitLayout | None:
             return None
         if git_dir is not None:
             paths = [git_dir / "config"]
-            common = _read_pointer(git_dir / "commondir", "")
+            common = _read_pointer(git_dir / "commondir")
             if common is not None and common / "config" not in paths:
                 paths.append(common / "config")
             return _GitLayout(git_dir, tuple(paths))
@@ -134,7 +138,7 @@ def _find_git_layout(start: Path) -> _GitLayout | None:
 
 
 def _git_dir(dot_git: Path) -> Path | Literal[False] | None:
-    """A git directory, ``False`` to stop the walk, or ``None`` when this is not a Git folder."""
+    """Path = found, False = stop the walk, None = not a git folder."""
     if dot_git.is_dir():
         return dot_git
     raw = _read_bounded(dot_git, _MAX_METADATA_BYTES)
@@ -176,13 +180,13 @@ def _is_unsafe_pointer_target(raw_target: str) -> bool:
     return raw_target.startswith(("\\", "//", "/\\"))
 
 
-def _read_pointer(path: Path, prefix: str) -> Path | None:
+def _read_pointer(path: Path) -> Path | None:
     """A ``.git`` file's ``gitdir:`` or a ``commondir`` file's path, resolved against the file's own directory."""
     raw = _read_bounded(path, _MAX_METADATA_BYTES)
     line = _java_trim(raw) if raw is not None else ""
-    if not line or not line.startswith(prefix):
+    if not line:
         return None
-    raw_target = _java_trim(line[len(prefix) :])
+    raw_target = _java_trim(line)
     if not raw_target or _is_unsafe_pointer_target(raw_target):
         return None
     target = Path(raw_target)
@@ -246,17 +250,38 @@ def _parse_uri_remote(trimmed: str) -> tuple[str, str, str] | None:
         return None
     try:
         parsed = urlsplit(trimmed)
-        # Accessing the port validates it; BootUI then observes a null host for an invalid URI.
-        _ = parsed.port
     except ValueError:
         return None
-    if (
-        parsed.hostname is not None
-        and ":" not in parsed.hostname
-        and re.fullmatch(r"[A-Za-z0-9.-]+", parsed.hostname) is None
-    ):
+    authority = parsed.netloc.rsplit("@", 1)[-1]
+    if not _valid_uri_port(authority):
         return None
-    return _parse_remote_path(parsed.hostname, parsed.path)
+    hostname = parsed.hostname
+    if hostname is not None and ":" not in hostname and not _valid_uri_hostname(hostname):
+        return None
+    try:
+        path = unquote(parsed.path, errors="strict")
+    except UnicodeDecodeError:
+        return None
+    return _parse_remote_path(hostname, path)
+
+
+def _valid_uri_port(authority: str) -> bool:
+    if authority.startswith("["):
+        closing_bracket = authority.find("]")
+        suffix = authority[closing_bracket + 1 :] if closing_bracket >= 0 else "!"
+        port = suffix[1:] if suffix.startswith(":") else ""
+        return not suffix or (bool(port) and port.isascii() and port.isdigit())
+    if ":" not in authority:
+        return True
+    port = authority.rsplit(":", 1)[1]
+    return authority.count(":") == 1 and port.isascii() and port.isdigit()
+
+
+def _valid_uri_hostname(hostname: str) -> bool:
+    if _HOSTNAME_GRAMMAR.fullmatch(hostname) is not None:
+        return True
+    octets = hostname.split(".")
+    return len(octets) == 4 and all(octet.isascii() and octet.isdigit() and int(octet) <= 255 for octet in octets)
 
 
 def _has_invalid_uri_chars(value: str) -> bool:
