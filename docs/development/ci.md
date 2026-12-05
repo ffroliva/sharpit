@@ -88,7 +88,7 @@ the Dependabot branch, push it, wait for CI, then merge the pull request.
 
 Complete per-bump fixes before merging:
 
-- A SonarSource scan-action bump also updates the scanner cache key
+- A code-scan action bump also updates the scanner cache key
   `sonar-${{ runner.os }}-vX.Y.Z` in `.github/workflows/ci.yml`. The key is pinned by
   `test_the_sonar_scanner_cache_is_keyed_and_pinned`.
 - An npm bump rebuilds `src/sharpit/ui/static` with `cd ui && npm ci --ignore-scripts && npm run build`, then commits the
