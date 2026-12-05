@@ -63,7 +63,7 @@ def test_a_finalizer_that_runs_sql_during_a_record_does_not_deadlock():
                 self.collecting = False
                 _collect(lambda: _record(recorder, "select 2"))
 
-    recorder._entries = Collected(maxlen=recorder.max_entries)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    recorder._entries = Collected(maxlen=recorder.max_entries)  # pyright: ignore[reportPrivateUsage]
 
     assert _finishes(lambda: _record(recorder))
 
@@ -80,7 +80,7 @@ def test_both_statements_of_a_reentered_record_are_counted():
                 self.collecting = False
                 _collect(lambda: _record(recorder, "select 2"))
 
-    recorder._entries = Collected(maxlen=recorder.max_entries)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    recorder._entries = Collected(maxlen=recorder.max_entries)  # pyright: ignore[reportPrivateUsage]
 
     assert _finishes(lambda: _record(recorder))
     assert recorder.totals().statements == 2
@@ -101,7 +101,7 @@ def test_a_finalizer_that_clears_mid_record_loses_no_aggregate():
                 _collect(self.clear)
             return found
 
-    recorder._aggregates = Collected(recorder._aggregates)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    recorder._aggregates = Collected(recorder._aggregates)  # pyright: ignore[reportPrivateUsage]
 
     assert _finishes(lambda: _record(recorder))
     assert recorder.aggregate_count == 1
@@ -112,7 +112,7 @@ def test_a_read_waits_for_no_writer(read: Callable[[SqlTraceRecorder], object]):
     recorder = _recorder()
     _record(recorder)
 
-    with recorder._lock:  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    with recorder._lock:  # pyright: ignore[reportPrivateUsage]
         assert _finishes(lambda: read(recorder))
 
 
@@ -132,7 +132,7 @@ def test_a_finalizer_that_runs_sql_during_a_report_does_not_stop_it():
                 _collect(lambda: _record(recorder, "select 1 from c"))
             return getattr(self.aggregate, name)
 
-    groups = recorder._aggregates  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    groups = recorder._aggregates  # pyright: ignore[reportPrivateUsage]
     first = next(iter(groups))
     groups[first] = Collecting(groups[first])  # pyright: ignore[reportArgumentType]
     errors: list[RuntimeError] = []
@@ -153,7 +153,7 @@ def test_a_report_waits_for_a_writer_so_it_reads_one_view():
     _record(recorder)
     finished = threading.Event()
 
-    with recorder._lock:  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    with recorder._lock:  # pyright: ignore[reportPrivateUsage]
         threading.Thread(target=lambda: (recorder.report([]), finished.set()), daemon=True).start()
         assert not finished.wait(0.5), "report read the recorder while a writer held it"
 

@@ -156,7 +156,7 @@ def _resource(obj: object) -> str | None:
             return None
         line = _first_line(target)
         return f"{source}:{line}" if line is not None else source
-    except Exception:  # noqa: BLE001  # no source (built-in, C extension, exec'd): the bean stays, without a resource
+    except Exception:  # no source (built-in, C extension, exec'd): the bean stays, without a resource
         return None
 
 
@@ -815,7 +815,7 @@ class FastApiIntrospector:
                         key, new = graph.add(call, "request")
                         if new:
                             graph.visit(_dependant_of(call), key, 1)
-            except Exception:  # noqa: BLE001,S112 - one odd route must not empty the panel
+            except Exception:  # noqa: S112 - one odd route must not empty the panel
                 continue
 
     def _collect_override_providers(self, graph: _ProviderGraph) -> dict[int, int]:
@@ -828,7 +828,7 @@ class FastApiIntrospector:
                 overridden_by[id(original)] = key
                 if new:
                     graph.visit(_dependant_of(override), key, 1)
-            except Exception:  # noqa: BLE001,S112
+            except Exception:  # noqa: S112
                 continue
         return overridden_by
 
