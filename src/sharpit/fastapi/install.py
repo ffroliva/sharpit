@@ -19,7 +19,7 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 
 from sharpit.engine import guard, sqla
-from sharpit.engine.activation import ActivationStatus, active_profiles, decide
+from sharpit.engine.activation import ActivationStatus, active_profiles, decide, inactivity_message
 from sharpit.engine.capture import route_path
 from sharpit.engine.capture.exceptions import ExceptionStore
 from sharpit.engine.capture.exchanges import HttpExchangeBuffer
@@ -40,7 +40,7 @@ from sharpit.fastapi.capture import HOOK_TRANSACTIONS, CaptureWiring
 from sharpit.fastapi.handle import SharpitHandle  # not from adapter: it imports this module at its end
 from sharpit.fastapi.introspector import FastApiIntrospector
 from sharpit.fastapi.signals import dev_server_signal
-from sharpit.settings import SharpitSettings, load_settings, parse_mode
+from sharpit.settings import SharpitSettings, load_settings
 
 __all__ = ["install", "_configure_capture"]
 
@@ -185,20 +185,11 @@ def _models(models: object) -> tuple[object, ...]:  # NOSONAR - one element per 
     return tuple(cast("Iterable[object]", models))
 
 
-def _requested(settings: SharpitSettings, profiles: tuple[str, ...]) -> bool:
-    """sharpit was asked for (an unusable SHARPIT_ENABLED, or an enabled profile is active) yet ended up inactive."""
-    return parse_mode(settings.enabled) is None or any(p in profiles for p in settings.enabled_profiles)
-
-
 def _existing_handle(router: Any, mount_type: type) -> Any:
     """An earlier install's handle on this router, with its warning logged; ``None`` on a first install."""
     existing = next((r.sharpit_handle for r in router.routes if isinstance(r, mount_type) and r.sharpit_handle), None)
     if existing is not None:
-        first = (
-            ""
-            if existing.activation.enabled
-            else f" (that install left sharpit inactive: {existing.activation.reason})"
-        )
+        first = "" if existing.activation.enabled else " (that install left sharpit inactive)"
         logger.warning("sharpit.install() was already called on this app; ignoring this call%s", first)
     return existing
 
@@ -319,17 +310,23 @@ def install(
     )
     handle = sharpit_handle_type(sharpit_settings, activation, ctx, original)
     idle_tracker: IdleTracker | None = None
-    for warning in activation.warnings:  # the overview panel shows them too, but not while sharpit is inactive
-        logger.warning("%s", warning)
 
     if not activation.enabled:
         mount = sharpit_mount_type(sharpit_settings.path, app=_not_found, name="sharpit")
         mount.sharpit_handle = handle
         router.routes.insert(0, mount)
-        # asked for but still off is a WARNING (uvicorn drops INFO from unconfigured loggers); an explicit OFF is INFO
-        level = logging.WARNING if _requested(sharpit_settings, profiles) else logging.INFO
-        logger.log(level, "sharpit inactive: %s", activation.reason)
+        # BootUI's levels and fixed texts: neither the reason nor a settings warning (both may hold a configured value)
+        if (inactive := inactivity_message(activation)) is not None:
+            logger.log(*inactive)
+        if activation.warnings:
+            logger.warning(
+                "sharpit is inactive; %d configuration warning(s) are not shown while it is inactive.",
+                len(activation.warnings),
+            )
         return handle
+
+    for warning in activation.warnings:  # the overview panel shows them too
+        logger.warning("%s", warning)
 
     ctx.masker.identity_key = _identity_key(sharpit_settings)
     if ctx.masker.identity_key is None:
