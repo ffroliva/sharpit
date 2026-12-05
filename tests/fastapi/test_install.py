@@ -628,7 +628,9 @@ def test_repeated_install_log_carries_no_configured_value(
     caplog.set_level(logging.DEBUG)
     install(app)
     again = [r.getMessage() for r in caplog.records if "already called" in r.getMessage()]
-    assert again == ["sharpit.install() was already called on this app; ignoring this call (that install left sharpit inactive)"]
+    assert again == [
+        "sharpit.install() was already called on this app; ignoring this call (that install left sharpit inactive)"
+    ]
     assert [r for r in caplog.records if SECRET in _everything(r)] == []
 
 

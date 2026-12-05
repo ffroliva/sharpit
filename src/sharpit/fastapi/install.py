@@ -267,6 +267,17 @@ def _apply_runtime_overrides(
     )
 
 
+def _log_inactivity(activation: ActivationStatus) -> None:
+    """BootUI's levels and fixed texts: neither the reason nor a settings warning (both may hold a configured value)."""
+    if (inactive := inactivity_message(activation)) is not None:
+        logger.log(*inactive)
+    if activation.warnings:
+        logger.warning(
+            "sharpit is inactive; %d configuration warning(s) are not shown while it is inactive.",
+            len(activation.warnings),
+        )
+
+
 def install(
     app: Any,
     *,
@@ -315,14 +326,7 @@ def install(
         mount = sharpit_mount_type(sharpit_settings.path, app=_not_found, name="sharpit")
         mount.sharpit_handle = handle
         router.routes.insert(0, mount)
-        # BootUI's levels and fixed texts: neither the reason nor a settings warning (both may hold a configured value)
-        if (inactive := inactivity_message(activation)) is not None:
-            logger.log(*inactive)
-        if activation.warnings:
-            logger.warning(
-                "sharpit is inactive; %d configuration warning(s) are not shown while it is inactive.",
-                len(activation.warnings),
-            )
+        _log_inactivity(activation)
         return handle
 
     for warning in activation.warnings:  # the overview panel shows them too
