@@ -99,8 +99,6 @@ def _sentence(
     sufficient: bool,
 ) -> str:
     shown_statement = f"`{statement}`" if MASK not in statement else "one write statement shape"
-    if read_statement(statement).dml_verb == "replace":
-        shown_statement += " (REPLACE)"
     if sufficient:
         return (
             f"`{route}` ran {shown_statement} {MIN_STATEMENTS} or more times, each without a JDBC batch, "
