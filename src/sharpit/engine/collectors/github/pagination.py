@@ -9,8 +9,9 @@ from collections.abc import Sequence
 from enum import Enum
 
 _LINK = re.compile(r'\s*<([^<>\s]+)>\s*;\s*rel="(next|prev|first|last)"\s*', re.ASCII)
-_PAGE_NUMBER = re.compile(r"[1-9][0-9]{0,9}", re.ASCII)
-_BAD_PERCENT = re.compile(r"%(?![0-9A-Fa-f]{2})", re.ASCII)
+_INITIAL = "page=1"
+_PAGE_NUMBER = re.compile(r"[1-9]\d{0,9}", re.ASCII)
+_BAD_PERCENT = re.compile(r"%(?![\dA-Fa-f]{2})", re.ASCII)
 _INT_MAX = 2**31 - 1
 _MAX_PAGE_SIZE = 100
 _ALLOWED_PARAMS = frozenset({"state", "per_page", "page", "after", "before"})
@@ -112,7 +113,7 @@ def _extract_selector(parameters: dict[str, str], allow_initial_page: bool) -> s
     if selector is None:
         if not allow_initial_page:
             raise _invalid()
-        return "page=1"
+        return _INITIAL
     return selector
 
 
@@ -131,9 +132,9 @@ class AlertPagination:
                     api_base_uri, f"repositories/{repository_id}/{parts[1]}/{parts[2]}"
                 )
                 self._canonical_path = urllib.parse.urlsplit(canonical_url).path
-        self._visited: set[str] = {"page=1"}
+        self._visited: set[str] = {_INITIAL}
         self._page_digests: set[str] = set()
-        self._current = "page=1"
+        self._current = _INITIAL
         self._mode: _Mode | None = None
         self._page = 1
         self._last_page: int | None = None
@@ -148,7 +149,7 @@ class AlertPagination:
         """Record one validated page digest and accumulate its alert count."""
         if size < 0 or size > _MAX_PAGE_SIZE:
             raise _invalid()
-        fingerprint = hashlib.sha256(contents.encode("utf-8")).hexdigest()
+        fingerprint = hashlib.sha256(contents.encode("utf-8", "replace")).hexdigest()
         if fingerprint in self._page_digests:
             raise PaginationError(_REPEATED_PAGE_MESSAGE)
         self._page_digests.add(fingerprint)

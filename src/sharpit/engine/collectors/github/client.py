@@ -513,6 +513,9 @@ class _AlertSection:
         page = cast(list[Any], response.json)
         try:
             page_text = json.dumps(page, separators=(",", ":"), ensure_ascii=False)
+        except (ValueError, RecursionError):
+            return observed_page, None, f"GitHub returned an invalid alert response for {self._label}."
+        try:
             self._pagination.accept_page(len(page), page_text)
         except PaginationError as error:
             return observed_page, None, f"{error} Section: {self._label}."
