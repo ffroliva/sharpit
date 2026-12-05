@@ -778,20 +778,38 @@ def test_github_client_never_follows_redirects(code: int, no_side_effects) -> No
 
 
 def test_github_last_page_uses_known_host(no_side_effects) -> None:
-    link = (
+    unsafe_link = (
         '<https://evil.example/steal?page=1>; rel="next", <https://evil.example/steal?per_page=100&page=3>; rel="last"'
     )
-    routes = full_routes() | {f"{REPO}/dependabot/alerts": ok([{}] * 100, {"Link": link})}
-
-    def final_or_first(request: urllib.request.Request) -> tuple[int, str, dict[str, str]]:
-        return ok([{}] * 7) if "page=3" in request.full_url else ok([{}] * 100, {"Link": link})
-
-    routes[f"{REPO}/dependabot/alerts"] = final_or_first
+    routes = full_routes() | {
+        f"{REPO}/dependabot/alerts": ok([{"number": i} for i in range(1, 101)], {"Link": unsafe_link})
+    }
     github, transport = client(routes)
     report = github.refresh(repository())
-    assert _one(report["securitySignals"], "label", "Dependabot alerts")["count"] == 207
-    finals = [r.full_url for r in transport.requests if "page=3" in r.full_url]
-    assert finals == ["https://api.github.com/repos/jdubois/boot-ui/dependabot/alerts?state=open&per_page=100&page=3"]
+    signal = _one(report["securitySignals"], "label", "Dependabot alerts")
+    assert signal.get("status", _MISSING) == "UNAVAILABLE"
+    assert signal.get("count", _MISSING) is None
+    assert "At least 100" in (signal.get("unavailableReason") or "")
+    assert report.get("status", _MISSING) == "PARTIAL"
+    assert transport.paths().count(f"{REPO}/dependabot/alerts") == 1
+    assert {urllib.parse.urlsplit(r.full_url).hostname for r in transport.requests} == {"api.github.com"}
+
+    safe_link = (
+        f'<https://api.github.com{REPO}/dependabot/alerts?page=2>; rel="next", '
+        f'<https://api.github.com{REPO}/dependabot/alerts?page=2>; rel="last"'
+    )
+
+    def page_reply(request: urllib.request.Request) -> tuple[int, str, dict[str, str]]:
+        if "page=2" in request.full_url:
+            return ok([{"number": i} for i in range(101, 108)])
+        return ok([{"number": i} for i in range(1, 101)], {"Link": safe_link})
+
+    github, transport = client(full_routes() | {f"{REPO}/dependabot/alerts": page_reply})
+    report = github.refresh(repository())
+    signal = _one(report["securitySignals"], "label", "Dependabot alerts")
+    assert signal.get("count", _MISSING) == 107
+    pages = [r.full_url for r in transport.requests if "&page=2" in r.full_url]
+    assert pages == ["https://api.github.com/repos/jdubois/boot-ui/dependabot/alerts?state=open&per_page=100&page=2"]
     assert {urllib.parse.urlsplit(r.full_url).hostname for r in transport.requests} == {"api.github.com"}
 
 
@@ -807,10 +825,14 @@ def test_github_last_page_uses_known_host(no_side_effects) -> None:
     ids=["overflow", "underscore", "empty", "no-page", "no-brackets"],
 )
 def test_github_odd_last_page_links_keep_the_first_page_count(link: str, no_side_effects) -> None:
-    routes = full_routes() | {f"{REPO}/dependabot/alerts": ok([{}] * 100, {"Link": link})}
+    routes = full_routes() | {f"{REPO}/dependabot/alerts": ok([{"number": i} for i in range(1, 101)], {"Link": link})}
     github, transport = client(routes)
     report = github.refresh(repository())
-    assert _one(report["securitySignals"], "label", "Dependabot alerts")["count"] == 100
+    signal = _one(report["securitySignals"], "label", "Dependabot alerts")
+    assert signal.get("status", _MISSING) == "UNAVAILABLE"
+    assert signal.get("count", _MISSING) is None
+    assert "At least 100 alerts were observed; the total is unknown." in (signal.get("unavailableReason") or "")
+    assert report.get("status", _MISSING) == "PARTIAL"
     assert transport.paths().count(f"{REPO}/dependabot/alerts") == 1
 
 
