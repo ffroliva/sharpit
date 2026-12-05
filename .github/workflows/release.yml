@@ -64,6 +64,19 @@ jobs:
             exit 1
           fi
 
+      - name: Generate the runtime dependency SBOM
+        id: sbom
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          uv export --frozen --no-dev --no-default-groups --no-emit-project --format requirements.txt \
+            -o "$RUNNER_TEMP/sharpit-${version}-requirements.txt"
+          uvx --from cyclonedx-bom==9.0.2 cyclonedx-py requirements \
+            "$RUNNER_TEMP/sharpit-${version}-requirements.txt" --spec-version 1.5 \
+            --output-file "$RUNNER_TEMP/sharpit-${version}.cdx.json"
+
       - name: Smoke-test the wheel
         run: |
           uv venv "$RUNNER_TEMP/smoke" --python 3.12
@@ -77,5 +90,6 @@ jobs:
           files: |
             dist/*.whl
             dist/*.tar.gz
+            ${{ runner.temp }}/sharpit-${{ steps.sbom.outputs.version }}.cdx.json
           generate_release_notes: true
           prerelease: ${{ steps.kind.outputs.prerelease == 'true' }}

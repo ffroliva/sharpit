@@ -1034,3 +1034,28 @@ def test_the_nightly_passes_its_matrix_legs_to_the_check() -> None:
 def test_the_nightly_pins_the_oracle_legs_ci_pins() -> None:
     ci = {key: legs for key, _, legs in _live_rows(CI)}
     assert _live_rows(NIGHTLY_LIVE) == [(key, image, ci[key]) for key, image in NIGHTLY_IMAGES]
+
+
+RELEASE = (Path(__file__).parent.parent / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+
+
+def test_release_publishes_an_sbom_and_keeps_attestations_on() -> None:
+    publish = RELEASE.split("  publish:\n", 1)[1]
+    workflow_permissions = RELEASE.split("permissions:\n", 1)[1].split("jobs:\n", 1)[0]
+    job_permissions = publish.split("    permissions:\n", 1)[1].split("    environment:\n", 1)[0]
+    assert "id-token: write" not in workflow_permissions
+    assert "id-token: write" in job_permissions
+    assert "uv export --frozen --no-dev --no-default-groups --no-emit-project" in publish
+    assert "--format requirements.txt" in publish
+    assert "--no-default-groups" in publish
+    assert "cyclonedx-bom==9.0.2" in publish
+    assert "cyclonedx-py requirements" in publish
+    assert "--output-file" in publish
+    assert "--spec-version 1.5" in publish
+    sbom_step = publish.split("      - name: Generate the runtime dependency SBOM\n", 1)[1].split("      - name:", 1)[0]
+    assert "dist/" not in sbom_step
+    assert "files:" in publish
+    release_files = publish.split("files:", 1)[1].split("generate_release_notes:", 1)[0]
+    assert "${{ steps.sbom.outputs.version }}" in release_files
+    assert ".cdx.json" in release_files
+    assert "attestations: false" not in publish
