@@ -19,7 +19,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Protocol, cast
+from typing import Any, Protocol
 
 from sharpit.engine.collectors.github import mapping as m
 from sharpit.engine.collectors.github.detector import Repository
@@ -246,32 +246,33 @@ def _reject_constant(name: str) -> Any:
     raise ValueError(name)
 
 
-def _parse_int(digits: str) -> int:
-    """Reject numeric literals beyond Jackson's read limit."""
-    if len(digits) > _MAX_NUMBER_CHARS:
-        raise ValueError("JSON integer exceeds the read limit")
-    return int(digits)
+def _parse_number(literal: str) -> int | float:
+    """Reject numeric literals with more digits than Jackson's read limit."""
+    if sum(character.isdigit() and character.isascii() for character in literal) > _MAX_NUMBER_CHARS:
+        raise ValueError("JSON number exceeds the read limit")
+    return float(literal) if any(character in literal for character in ".eE") else int(literal)
 
 
-def _parse_float(literal: str) -> float:
-    """Reject numeric literals beyond Jackson's read limit."""
-    if len(literal) > _MAX_NUMBER_CHARS:
-        raise ValueError("JSON float exceeds the read limit")
-    return float(literal)
+def _parse_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Reject property names beyond Jackson's read limit, keeping last-value wins."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if len(key) > 50_000:
+            raise ValueError("JSON property name exceeds the read limit")
+        result[key] = value
+    return result
 
 
 def _parse(body: bytes) -> dict[str, Any] | list[Any] | None:
     if not body.strip():
         return None
     try:
-        parsed = cast(
-            dict[str, Any] | list[Any] | bool | int | float | str | None,
-            json.loads(
-                body.decode("utf-8", "replace"),
-                parse_constant=_reject_constant,
-                parse_int=_parse_int,
-                parse_float=_parse_float,
-            ),
+        parsed: dict[str, Any] | list[Any] | bool | int | float | str | None = json.loads(
+            body.decode("utf-8", "replace"),
+            parse_constant=_reject_constant,
+            parse_int=_parse_number,
+            parse_float=_parse_number,
+            object_pairs_hook=_parse_object,
         )
     except (ValueError, RecursionError):
         return None
