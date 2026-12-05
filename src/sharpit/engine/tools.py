@@ -391,16 +391,16 @@ def _advisories_summary(
         None
         if omitted == 0 and details_omitted == 0 and unassessed_candidates == 0
         else (
-            f"Each dependency lists at most {ADVISORIES_PER_DEPENDENCY} advisories, active and most "
-            f"severe first, without details and with at most {ADVISORY_LIST_ITEMS} "
-            "references and symbols; listed and omitted include dismissed advisories, which "
-            "vulnerabilityCount leaves out. Query a dependency's "
-            "exact group:artifact to list all its advisories, or an exact advisory id or alias "
-            "to read it whole. unassessedCandidates counts candidate associations across the full "
-            "report, before filtering or paging, not findings. candidateIdsListed and "
-            "candidateIdsOmitted describe the listed dependencies; each normally keeps at most "
-            f"{ADVISORY_LIST_ITEMS} candidate IDs, query matches first, even for an exact "
-            "dependency query. Query a candidate ID to bring it into the preview."
+            f"Each listed dependency keeps at most {ADVISORIES_PER_DEPENDENCY} advisories with masked details "
+            f"(detailsOmitted is 0) and at most {ADVISORY_LIST_ITEMS} aliases, references, and fixedVersions; "
+            "listed and omitted include dismissed advisories. Without query, clean dependencies are omitted; "
+            "a query matches packageName, version, advisory IDs, aliases, and unassessedAdvisoryIds "
+            "(case-insensitive substring) across all dependencies without lifting the "
+            f"{ADVISORIES_PER_DEPENDENCY}-advisory cap. unassessedCandidates counts candidate associations across "
+            "the full report before filtering or paging, not findings. candidateIdsListed and "
+            "candidateIdsOmitted describe the listed dependencies; each keeps at most "
+            f"{ADVISORY_LIST_ITEMS} candidate IDs, query matches first (dropped under METADATA_ONLY exposure). "
+            "Query a candidate ID to bring it into the preview."
         )
     )
     return {

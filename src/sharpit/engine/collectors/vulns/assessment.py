@@ -22,29 +22,28 @@ def _valid_candidate_id(vuln_id: object) -> bool:
     )
 
 
-def assessment_dto(
+_UNSET: Any = object()
+
+
+def assessment(
     query_complete: bool,
-    detail_assessment_complete: bool,
-    unassessed_advisory_ids: Iterable[str] = (),
-    unassessed_advisory_count: int | None = 0,
+    detail_complete: bool,
+    unassessed_ids: Iterable[str] = (),
+    unassessed_count: int = _UNSET,
 ) -> dict[str, Any]:
-    """Build a ``DependencyAssessmentDto`` dict and enforce BootUI's invariants."""
-    ids = list(unassessed_advisory_ids)
-    count = 0 if unassessed_advisory_count is None else unassessed_advisory_count
+    """Build a ``DependencyAssessmentDto`` dict, bounding candidates and enforcing BootUI's invariants."""
+    distinct = list(dict.fromkeys(unassessed_ids))
+    preview = [vuln_id for vuln_id in distinct if _valid_candidate_id(vuln_id)][:MAX_UNASSESSED_ADVISORY_IDS]
+    explicit_count = unassessed_count is not _UNSET
+    count = unassessed_count if explicit_count else len(distinct)
+    detail_assessment_complete = detail_complete if explicit_count else (detail_complete and not distinct)
     if detail_assessment_complete and not query_complete:
         raise ValueError("Detail assessment requires a complete query")
-    if count < len(ids) or (detail_assessment_complete and (count > 0 or bool(ids))):
+    if count < len(preview) or (detail_assessment_complete and (count > 0 or bool(preview))):
         raise ValueError("Unassessed advisory candidates require incomplete detail assessment")
     return {
         "queryComplete": query_complete,
         "detailAssessmentComplete": detail_assessment_complete,
-        "unassessedAdvisoryIds": ids,
+        "unassessedAdvisoryIds": preview,
         "unassessedAdvisoryCount": count,
     }
-
-
-def assessment(query_complete: bool, detail_complete: bool, unassessed_ids: Iterable[str]) -> dict[str, Any]:
-    """Retain query-only candidates independently of parsed findings and of the advisory-fetch cap."""
-    distinct = list(dict.fromkeys(unassessed_ids))
-    preview = [vuln_id for vuln_id in distinct if _valid_candidate_id(vuln_id)][:MAX_UNASSESSED_ADVISORY_IDS]
-    return assessment_dto(query_complete, detail_complete and not distinct, preview, len(distinct))

@@ -248,11 +248,10 @@ def _record_document(
 
 
 def _store_document(vuln_id: str, doc: dict[str, Any], docs: dict[str, dict[str, Any]], withdrawn: set[str]) -> None:
-    if not _is_withdrawn(doc):
-        docs[vuln_id] = doc
-        return
-    if _valid_withdrawal(doc):
+    if _is_withdrawn(doc) and _valid_withdrawal(doc):
         withdrawn.add(vuln_id)
+        return
+    docs[vuln_id] = doc
 
 
 def _is_withdrawn(doc: dict[str, Any]) -> bool:
@@ -295,10 +294,11 @@ def _enrich(
         unassessed_ids: list[str] = []
         for vuln_id in dict.fromkeys(query.ids.get(pkg, [])):
             doc = docs.get(vuln_id)
-            finding = interpret(doc, pkg, vuln_id) if doc is not None else None
+            finding = interpret({**doc, "withdrawn": None}, pkg, vuln_id) if doc is not None else None
             if doc is not None and finding is not None:
-                unresolved += bool(finding.unresolved)
-                detail_complete &= not finding.unresolved and _valid_withdrawal(doc)
+                valid_withdrawal = _valid_withdrawal(doc)
+                unresolved += int(finding.unresolved or not valid_withdrawal)
+                detail_complete &= not finding.unresolved and valid_withdrawal
                 findings.append(finding)
             elif vuln_id not in withdrawn:
                 detail_complete = False

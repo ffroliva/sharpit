@@ -1015,7 +1015,7 @@ def test_scan_deadline_cutting_detail_fetches_lists_unfetched_candidates(
 
     def answer(request: urllib.request.Request) -> Reply:
         reply = original(request)
-        if urllib.parse.urlsplit(request.full_url).path == "/v1/vulns/V-FAST":
+        if urllib.parse.urlsplit(request.full_url).path == "/v1/vulns/V-SLOW":
             clock.now = 2.1
         return reply
 

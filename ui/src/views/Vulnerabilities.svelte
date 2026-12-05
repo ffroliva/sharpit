@@ -90,10 +90,10 @@
     {:else if phase === 'results' && report}
       <section class="block summary">
         <p>
-          {#if active === 0 && report.scan.status === 'SCANNED' && totalUnassessedCandidates === 0}
+          {#if active === 0 && totalUnassessedCandidates === 0}
             <span class="ok">No known vulnerabilities</span> in {report.scan.packagesScanned} packages.
           {:else if active === 0}
-            <span class="warn">Not assessed</span> in {report.scan.packagesScanned} packages.
+            <span class="warn">Assessment incomplete</span> in {report.scan.packagesScanned} packages.
           {:else}
             <strong>{report.vulnerable}</strong> of {report.total} packages have {active} known
             {active === 1 ? 'vulnerability' : 'vulnerabilities'}.

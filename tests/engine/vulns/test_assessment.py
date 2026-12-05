@@ -4,21 +4,21 @@ from __future__ import annotations
 
 import pytest
 
-from sharpit.engine.collectors.vulns.assessment import assessment, assessment_dto
+from sharpit.engine.collectors.vulns.assessment import assessment
 
 
 # ported: DependencyReportsTests.candidateAssessmentCannotUnderstateItsPreviewOrClaimCompleteDetails
 def test_candidate_assessment_cannot_understate_its_preview_or_claim_complete_details() -> None:
     with pytest.raises(ValueError, match="Detail assessment requires a complete query"):
-        assessment_dto(False, True, [], 0)
+        assessment(False, True, [], 0)
     with pytest.raises(ValueError, match="Unassessed advisory candidates require incomplete detail assessment"):
-        assessment_dto(True, False, [], -1)
+        assessment(True, False, [], -1)
     with pytest.raises(ValueError, match="Unassessed advisory candidates require incomplete detail assessment"):
-        assessment_dto(True, False, ["UNFETCHED"], 0)
+        assessment(True, False, ["UNFETCHED"], 0)
     with pytest.raises(ValueError, match="Unassessed advisory candidates require incomplete detail assessment"):
-        assessment_dto(True, True, ["UNFETCHED"], 1)
+        assessment(True, True, ["UNFETCHED"], 1)
     with pytest.raises(ValueError, match="Unassessed advisory candidates require incomplete detail assessment"):
-        assessment_dto(True, True, [], 1)
+        assessment(True, True, [], 1)
     with pytest.raises(ValueError, match="Detail assessment requires a complete query"):
         assessment(False, True, ())
 
