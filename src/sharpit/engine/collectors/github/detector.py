@@ -6,6 +6,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
 _SCP_REMOTE = re.compile(r"(?:[^@]+@)?([^:]+):(.+)")
@@ -120,6 +121,8 @@ def _find_git_layout(start: Path) -> _GitLayout | None:
         if current is None:
             break
         git_dir = _git_dir(current / ".git")
+        if git_dir is False:
+            return None
         if git_dir is not None:
             paths = [git_dir / "config"]
             common = _read_pointer(git_dir / "commondir", "")
@@ -130,9 +133,21 @@ def _find_git_layout(start: Path) -> _GitLayout | None:
     return None
 
 
-def _git_dir(dot_git: Path) -> Path | None:
-    """A ``.git`` directory, or the directory a ``.git`` file's ``gitdir:`` line points to."""
-    return dot_git if dot_git.is_dir() else _read_pointer(dot_git, "gitdir:")
+def _git_dir(dot_git: Path) -> Path | Literal[False] | None:
+    """A git directory, ``False`` to stop the walk, or ``None`` when this is not a Git folder."""
+    if dot_git.is_dir():
+        return dot_git
+    raw = _read_bounded(dot_git, _MAX_METADATA_BYTES)
+    line = _java_trim(raw) if raw is not None else ""
+    if not line.startswith("gitdir:"):
+        return None
+    target = _java_trim(line[len("gitdir:") :])
+    if not target:
+        return dot_git.parent
+    if _is_unsafe_pointer_target(target):
+        return False
+    path = Path(target)
+    return _resolve(path if path.is_absolute() else dot_git.parent / path)
 
 
 def _resolve(path: Path) -> Path | None:
@@ -155,8 +170,8 @@ def _read_bounded(path: Path, limit: int) -> str | None:
 
 
 def _is_unsafe_pointer_target(raw_target: str) -> bool:
-    """Reject empty, NUL-bearing, UNC, backslash-rooted, or Windows device targets before filesystem calls."""
-    if not raw_target or "\x00" in raw_target:
+    """Reject NUL-bearing, UNC, backslash-rooted, or Windows device targets before filesystem calls."""
+    if "\x00" in raw_target:
         return True
     return raw_target.startswith(("\\", "//", "/\\"))
 
@@ -168,7 +183,7 @@ def _read_pointer(path: Path, prefix: str) -> Path | None:
     if not line or not line.startswith(prefix):
         return None
     raw_target = _java_trim(line[len(prefix) :])
-    if _is_unsafe_pointer_target(raw_target):
+    if not raw_target or _is_unsafe_pointer_target(raw_target):
         return None
     target = Path(raw_target)
     return _resolve(target if target.is_absolute() else path.parent / target)
@@ -224,9 +239,7 @@ def _parse_remote(value: str | None) -> tuple[str, str, str] | None:
 def _parse_uri_remote(trimmed: str) -> tuple[str, str, str] | None:
     if "?" in trimmed or "#" in trimmed:
         return None
-    if any(ch.isspace() or unicodedata.category(ch) == "Cc" for ch in trimmed):
-        return None
-    if any(ch in _INVALID_URI_CHARS for ch in trimmed):
+    if _has_invalid_uri_chars(trimmed):
         return None
     authority = trimmed.partition("://")[2].partition("/")[0]
     if authority.count("@") > 1:
@@ -237,7 +250,21 @@ def _parse_uri_remote(trimmed: str) -> tuple[str, str, str] | None:
         _ = parsed.port
     except ValueError:
         return None
+    if (
+        parsed.hostname is not None
+        and ":" not in parsed.hostname
+        and re.fullmatch(r"[A-Za-z0-9.-]+", parsed.hostname) is None
+    ):
+        return None
     return _parse_remote_path(parsed.hostname, parsed.path)
+
+
+def _has_invalid_uri_chars(value: str) -> bool:
+    return (
+        any(ch.isspace() or unicodedata.category(ch) == "Cc" for ch in value)
+        or any(ch in _INVALID_URI_CHARS for ch in value)
+        or re.search(r"%(?![0-9A-Fa-f]{2})", value) is not None
+    )
 
 
 def _parse_remote_path(host: str | None, path: str | None) -> tuple[str, str, str] | None:

@@ -381,9 +381,7 @@ def test_detector_rejects_host_outside_uri_hostname_grammar(tmp_path: Path) -> N
 
 
 @pytest.mark.parametrize("pointer", ["", "//server/share/x.git", r"\\?\C:\x"])
-def test_unsafe_gitdir_pointer_does_not_fall_through_to_enclosing_repository(
-    tmp_path: Path, pointer: str
-) -> None:
+def test_unsafe_gitdir_pointer_does_not_fall_through_to_enclosing_repository(tmp_path: Path, pointer: str) -> None:
     outer = _repo(tmp_path / "outer", "https://github.com/outer/repo")
     inner = outer / "inner"
     inner.mkdir()
