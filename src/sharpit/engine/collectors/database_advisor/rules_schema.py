@@ -8,7 +8,7 @@ absence from that inventory.
 from __future__ import annotations
 
 import itertools
-from typing import Any
+from typing import Any, cast
 
 from sharpit.engine.advisors.rules import RuleDefinition
 from sharpit.engine.collectors.database_advisor.catalog import Hit, Outcome, Rule, Source, unreadable
@@ -44,6 +44,11 @@ def _plain(index: dict[str, Any]) -> bool:
     """An ordinary B-tree index: no partial predicate, no other access method."""
     options = index["options"]
     return options.get("postgresql_where", "None") == "None" and options.get("postgresql_using", "btree") == "btree"
+
+
+def _sorting(index: dict[str, Any]) -> tuple[tuple[str, str], ...]:
+    raw = cast("dict[object, object]", index.get("column_sorting") or {})
+    return tuple((str(k), str(v)) for k, v in sorted(raw.items()) if str(v) != "('asc',)")
 
 
 def _fk_label(fk: dict[str, Any], position: int) -> str:
@@ -111,7 +116,7 @@ def _duplicate_index(source: Source) -> Outcome:
         groups: dict[Any, list[str]] = {}
         for ix in t["indexes"]:
             if None not in ix["columns"]:  # an expression's definition is unknown, so it proves no equality
-                key = (tuple(ix["columns"]), ix["unique"], tuple(sorted(ix["options"].items())))
+                key = (tuple(ix["columns"]), ix["unique"], _sorting(ix), tuple(sorted(ix["options"].items())))
                 groups.setdefault(key, []).append(ix["name"])
         hits += _pairs(source, t, groups, "indexes", "index")
     return hits
@@ -191,6 +196,7 @@ def _unique_index_duplicating_primary_key(source: Source) -> Outcome:
         if index["name"] != table.get("primaryKeyName")
         and index["unique"]
         and _plain(index)
+        and not _sorting(index)
         and index["columns"] == table["primaryKey"]
     ]
 
