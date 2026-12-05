@@ -1008,9 +1008,7 @@ def test_github_number_digit_limit_matches_jackson(number: str, accepted: bool, 
 def test_github_number_literal_length_matches_jackson(digits: int, literal: str, no_side_effects) -> None:
     number = "1" * digits if literal == "integer" else "1." + "0" * (digits - 2)
     parsed = client_module._parse(('{"total_count": ' + number + "}").encode())
-    if literal == "float" and digits == 1001:
-        assert parsed is not None
-    elif digits == 1000:
+    if literal == "float" and digits == 1001 or digits == 1000:
         assert parsed is not None
     else:
         assert parsed is None
