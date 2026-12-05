@@ -381,7 +381,10 @@ DependencyCoverageDto { status: "UNAVAILABLE"|"COMPLETE"|"INCOMPLETE", archivesF
   archivesUnidentified: int, unidentifiedArchives: str[], unidentifiedArchivesTruncated: bool }
 DependencyDto { groupId: str, artifactId: str, version: str, packageName: str /* "groupId:artifactId" */, source: str,
   vulnerabilityCount: int /* active only */, highestSeverity: str /* active only; "NONE" if none */,
-  vulnerabilities: DependencyVulnerabilityDto[], assessment: {queryComplete: bool, detailAssessmentComplete: bool} }
+  vulnerabilities: DependencyVulnerabilityDto[], assessment: DependencyAssessmentDto }
+DependencyAssessmentDto { queryComplete: bool, detailAssessmentComplete: bool,
+  unassessedAdvisoryIds: str[] /* <=100, <=240 chars, no ISO control chars */,
+  unassessedAdvisoryCount: int /* all distinct unassessed candidates, including omitted IDs */ }
 DependencyVulnerabilityDto { id: str, summary: str|null, details: str|null, severity: str, score: float|null,
   aliases: str[] /* <=20 */, references: str[] /* <=20, ADVISORY then FIX types first */,
   fixedVersions: str[] /* <=10 */, fixAvailable: bool, epssScore: float|null /* 0..1 */, epssPercentile: float|null /* 0..1 */,
@@ -392,7 +395,7 @@ AdvisorEvidenceDto { usable: bool, coverageComplete: bool, limitations: str[] }
 - Conformance requires `scanningEnabled`, `total`, `vulnerable`, `severityCounts`, `scan` and `dependencies`.
 - `AdvisorEvidenceDto` is defined in `DTO/AdvisorEvidenceDto.java`. `unknown()` is used when status is not SCANNED or PARTIAL.
 - [AMBIG] `DependenciesReport.status()` is a derived accessor, not a record component, so Jackson probably does **not** emit a top-level `status`. Use `scan.status`.
-- `assessment.detailAssessmentComplete` implies `queryComplete`. The default is `(false,false)`.
+- `assessment.detailAssessmentComplete` implies `queryComplete`, and unassessed candidates require `detailAssessmentComplete=false` (`unassessedAdvisoryCount >= len(unassessedAdvisoryIds)`). The default is `(false, false, [], 0)`.
 - Python mapping:
   - [JVM] `groupId`/`artifactId`/`packageName "g:a"` and `ecosystem: "Maven"` become PyPI. Set `groupId` = `""` or `"pypi"`, `artifactId` = the normalized dist name, and `packageName` = the dist name. Keep the field names so the UI does not change.
   - `coverage.archives*` (jar identification) becomes "installed distributions with/without metadata". [JVM]
@@ -580,7 +583,7 @@ Argument normalization:
 | get_beans | QUERY_LIMIT | beans | no | `BeanList` = `beans(query, classification=null, offset=null, limit)` |
 | get_mappings | QUERY_LIMIT | mappings | no | `MappingsReport` (flat) |
 | get_loggers | QUERY_LIMIT | loggers | no | `LoggersReport` |
-| get_vulnerabilities_report | NONE | vulnerabilities | no | `DependenciesReport` (cached or inventory; no network) |
+| get_vulnerabilities_report | QUERY_LIMIT | vulnerabilities | no | compacted `DependenciesReport` + `advisories` summary + `page` (cached or inventory; no network) |
 | vulnerabilities_scan | NONE | vulnerabilities | **yes** | runs the OSV scan (same as REST POST), returns `DependenciesReport` |
 
 Upstream has 89 tools in `ENG/McpToolCatalog.java`; 15 are Spring-only (graalvm, crac, transactions, conditions, startup, data, spring-security, jms, devtools, http-sessions).
