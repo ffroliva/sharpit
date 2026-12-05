@@ -759,6 +759,66 @@ def test_alert_page_digest_handles_non_finite_json_number(no_side_effects) -> No
     assert dependabot.get("count", _MISSING) == 2
 
 
+def test_alert_page_digest_accepts_lone_surrogates(no_side_effects) -> None:
+    routes = _successful_routes() | {
+        f"{_REPO}/code-scanning/alerts": ok('[{"number":1,"d":"x\\ud800y"}]')
+    }
+    github, _ = client(routes)
+
+    report = _refresh(github)
+
+    assert report.get("status", _MISSING) == "CONNECTED"
+    code_scan = _signal(report, "Code scanning alerts")
+    assert code_scan.get("status", _MISSING) == "AVAILABLE"
+    assert code_scan.get("count", _MISSING) == 1
+
+
+def test_alert_page_digest_replaces_lone_surrogate_before_repeat_check(no_side_effects) -> None:
+    page = 0
+
+    def handle(_req: urllib.request.Request) -> Reply:
+        nonlocal page
+        page += 1
+        if page == 1:
+            return ok('[{"number":1,"d":"x\\ud800y"}]', {"Link": '<?page=2>; rel="next"'})
+        return ok('[{"number":2,"d":"x?y"}]')
+
+    routes = _successful_routes() | {f"{_REPO}/code-scanning/alerts": handle}
+    github, _ = client(routes)
+
+    report = _refresh(github)
+
+    assert report.get("status", _MISSING) == "PARTIAL"
+    code_scan = _signal(report, "Code scanning alerts")
+    assert code_scan.get("status", _MISSING) == "UNAVAILABLE"
+    assert "repeated" in (code_scan.get("unavailableReason") or "")
+    assert _signal(report, "Dependabot alerts").get("status", _MISSING) == "AVAILABLE"
+    assert _signal(report, "Secret scanning alerts").get("status", _MISSING) == "AVAILABLE"
+
+
+@pytest.mark.parametrize("error", [ValueError, RecursionError])
+def test_alert_page_digest_failure_keeps_only_its_section_unavailable(error: type[Exception], monkeypatch, no_side_effects):
+    original_dumps = json.dumps
+
+    def fail_digest(value: Any, *args: Any, **kwargs: Any) -> str:
+        if value == [{"number": 1, "d": "digest-error"}]:
+            raise error("digest failed")
+        return original_dumps(value, *args, **kwargs)
+
+    monkeypatch.setattr(client_module.json, "dumps", fail_digest)
+    routes = _successful_routes() | {f"{_REPO}/code-scanning/alerts": ok('[{"number":1,"d":"digest-error"}]')}
+    github, _ = client(routes)
+
+    report = _refresh(github)
+
+    assert report.get("status", _MISSING) == "PARTIAL"
+    code_scan = _signal(report, "Code scanning alerts")
+    assert code_scan.get("status", _MISSING) == "UNAVAILABLE"
+    assert code_scan.get("unavailableReason", _MISSING) == "GitHub returned an invalid alert response for Code scanning alerts."
+    assert _signal(report, "Dependabot alerts").get("status", _MISSING) == "AVAILABLE"
+    assert _signal(report, "Secret scanning alerts").get("status", _MISSING) == "AVAILABLE"
+
+
 @pytest.mark.parametrize("failure", ["timeout", "oversized"])
 def test_later_alert_page_transport_or_size_failure_keeps_section_only_unavailable(
     failure: str, no_side_effects
