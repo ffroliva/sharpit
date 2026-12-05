@@ -55,3 +55,9 @@ def test_java_non_whitespace_space_separators_remain_candidate_ids() -> None:
     result = assessment(True, False, ["\u00a0", "\u2007"])
 
     assert len(result["unassessedAdvisoryIds"]) == 2
+
+
+def test_java_line_and_paragraph_separators_are_blank_candidate_ids() -> None:
+    result = assessment(True, False, ["\u2028", "\u2029", "GHSA-x"])
+
+    assert result["unassessedAdvisoryIds"] == ["GHSA-x"]
