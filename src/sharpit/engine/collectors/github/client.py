@@ -20,7 +20,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from sharpit.engine.collectors.github import mapping as m
 from sharpit.engine.collectors.github.detector import Repository
@@ -40,6 +40,7 @@ QUOTA_MESSAGE = "GitHub rate limits loaded; live repository calls were skipped t
 _QUOTA_COPILOT = "Live repository calls were skipped to preserve remaining quota."
 _ORGANIZATION = "Organization"
 _MAX_NUMBER_CHARS = 1000
+_MAX_NESTING_DEPTH = 500  # Jackson 3 StreamReadConstraints default
 _PAGE_SIZE = 100
 _INT_MAX = 2**31 - 1  # Java Integer.parseInt bound on the Link page number
 _PAGE_NUMBER = re.compile(r"[+-]?\d+")
@@ -287,6 +288,25 @@ def _parse(body: bytes) -> dict[str, Any] | list[Any] | None:
         )
     except (ValueError, RecursionError):
         return None
+    stack: list[tuple[Any, int]] = []
+    if isinstance(parsed, dict | list):
+        stack.append((parsed, 1))
+    while stack:
+        value, depth = stack.pop()
+        if depth > _MAX_NESTING_DEPTH:
+            return None
+        if isinstance(value, dict):
+            stack.extend(
+                [
+                    (cast(Any, child), depth + 1)
+                    for child in cast(dict[str, Any], value).values()
+                    if isinstance(child, dict | list)
+                ]
+            )
+        else:
+            stack.extend(
+                [(cast(Any, child), depth + 1) for child in cast(list[Any], value) if isinstance(child, dict | list)]
+            )
     return parsed if isinstance(parsed, dict | list) else None
 
 
