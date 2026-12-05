@@ -30,6 +30,7 @@ from sharpit.engine.collectors.github.token import Token, resolve_token
 
 ORG = "jdubois"
 REPO = f"/repos/{ORG}/boot-ui"
+_MISSING = object()
 BUDGET_TEXT = "because the configured GitHub API call budget was reached."
 
 
@@ -1029,7 +1030,6 @@ def test_github_non_json_number_constants_report_error(constant: str, no_side_ef
     assert CANARY not in json.dumps(report)
 
 
-_MISSING = object()
 _INVALID_JSON_BODIES = (
     "",
     " \n\t",
@@ -1041,7 +1041,7 @@ _INVALID_JSON_BODIES = (
     "[] {}",
     "[NaN]",
     '{"a": Infinity}',
-    "[" * 100000,
+    "[" * 100000 + "]" * 100000,
 )
 _INVALID_JSON_IDS = (
     "empty",

@@ -21,7 +21,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Protocol, cast
+from typing import Any, Protocol
 
 from sharpit.engine.collectors.github import mapping as m
 from sharpit.engine.collectors.github.detector import Repository
@@ -268,10 +268,12 @@ def _parse(body: bytes) -> Any:
     if not body.strip():
         return None
     try:
-        parsed = json.loads(body, parse_constant=_reject_constant, parse_int=_parse_int)
+        parsed: dict[Any, Any] | list[Any] | bool | int | float | str | None = json.loads(
+            body, parse_constant=_reject_constant, parse_int=_parse_int
+        )
     except (ValueError, RecursionError):
         return None
-    return cast("dict[str, Any] | list[Any]", parsed) if isinstance(parsed, dict | list) else None
+    return parsed if isinstance(parsed, dict | list) else None
 
 
 class _Refresh:
