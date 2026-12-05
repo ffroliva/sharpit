@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from sharpit.engine.appsource import ModuleInfo, SourceIndex
+from sharpit.engine.appsource import ModuleInfo, SourceIndex, is_test_module
 
 
 @dataclass(frozen=True)
@@ -139,31 +139,27 @@ def _tarjan_cycles(nodes: set[str], edges: dict[str, list[ImportEdge]]) -> list[
     return sorted(tarjan.cycles, key=lambda c: (len(c.members), c.members[0]))
 
 
-def _find_module_target(candidate: str, known_modules: dict[str, ModuleInfo]) -> str | None:
-    if candidate in known_modules:
-        return candidate
-    parts = candidate.split(".")
-    for i in range(len(parts) - 1, 0, -1):
-        prefix = ".".join(parts[:i])
-        if prefix in known_modules:
-            return prefix
-    return None
+def _is_test_alias(name: str) -> bool:
+    return name != "*" and (is_test_module((name,), "") or is_test_module((), f"{name}.py"))
 
 
 def _import_targets(
     node: ast.Import | ast.ImportFrom, package: str, known: dict[str, ModuleInfo]
 ) -> Iterator[str | None]:
-    """The known module each name of an import statement resolves to."""
+    """The module target each name of an import statement resolves to (known or unresolved)."""
     if isinstance(node, ast.Import):
         for alias in node.names:
-            yield _find_module_target(alias.name, known)
+            yield alias.name
         return
     base_target = _resolve_relative(package, node.level, node.module)
     if not base_target:
         return
     for alias in node.names:
-        combined = f"{base_target}.{alias.name}" if base_target else alias.name
-        yield _find_module_target(combined, known) or _find_module_target(base_target, known)
+        combined = f"{base_target}.{alias.name}"
+        if combined in known or _is_test_alias(alias.name):
+            yield combined
+        else:
+            yield base_target
 
 
 def _module_edges(
