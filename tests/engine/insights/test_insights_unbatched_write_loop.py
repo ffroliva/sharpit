@@ -77,6 +77,10 @@ def test_unbatched_write_loop_requires_ten_single_executions_in_two_requests() -
         "Transactions are not recorded, so executions are counted per request, not per transaction."
         in finding["limitations"]
     )
+    assert (
+        "CTE-headed writes and procedure calls are not classified as writes, so no finding does not prove read-only behavior."
+        in finding["limitations"]
+    )
     assert "secret-value-12345" not in str(finding)
     assert "secret-value-98765" not in str(finding)
     detail = InsightsService(run.journal).insight(str(finding["id"]))
@@ -117,6 +121,22 @@ def test_unbatched_zero_durations_use_bootui_unmeasured_text() -> None:
         run.request(*events)
     finding = next(row for row in run.report()["observations"] if row["kind"] == KIND)
     assert "Total time is unmeasured: every execution was recorded as 0." in finding["limitations"]
+
+
+# ported: UnbatchedWriteLoopTests.commentedWritesAndReplaceShareTheWriteClassifierButCommentedReadsDoNot
+# ported: SqlExecutionEvidenceTests.zeroDurationExecutedDmlIsNotAnOrmPreparationOnAnyStack
+# ported: SqlExecutionEvidenceTests.aCommentedWriteKeepsPreparationSeparateAndUnknownProvenanceUnreported
+def test_replace_is_a_write_but_function_and_comment_prefixed_reads_are_not() -> None:
+    run = Run()
+    for _ in range(2):
+        run.request(*(sql("replace into orders (id) values (?)", 1) for _ in range(10)))
+    for _ in range(2):
+        run.request(*(sql("select replace(x, 'a', 'b') from orders", 1) for _ in range(10)))
+        run.request(*(sql("/* insert into a */ select 1", 1) for _ in range(10)))
+
+    findings = [row for row in run.report()["observations"] if row["kind"] == KIND]
+    assert len(findings) == 1
+    assert "(REPLACE)" in findings[0]["sentence"]
 
 
 # ported: UnbatchedWriteLoopTests.aSingleQualifyingRequestIsInsufficient
