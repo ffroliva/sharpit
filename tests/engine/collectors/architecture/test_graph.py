@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 from sharpit.engine import appsource
+from sharpit.engine.appsource import ModuleInfo, SourceIndex
 from sharpit.engine.collectors.architecture.graph import build_graph
 
 
@@ -112,3 +114,65 @@ def test_deep_import_chain_does_not_crash() -> None:
         cycles = []
 
     assert [len(c.members) for c in cycles] == [3000]
+
+
+def test_production_import_of_test_module_keeps_unresolved_edge(tmp_path: Path) -> None:
+    pkg = tmp_path / "app"
+    _write(pkg / "__init__.py")
+    _write(pkg / "core.py", "from app.tests import helper\nimport app.two.internal.test_fixture\n")
+    _write(pkg / "tests" / "helper.py", "X = 1\n")
+    _write(pkg / "two" / "internal" / "test_fixture.py", "Y = 2\n")
+
+    index = appsource.build_index(pkg, thread=False)
+    graph = build_graph(index, "app")
+    targets = [e.target for e in graph.edges.get("app.core", [])]
+
+    assert "app.tests.helper" not in index.modules
+    assert "app.two.internal.test_fixture" not in index.modules
+    assert "app.two.internal.test_fixture" in targets
+    assert any(t == "app.tests" or t.startswith("app.tests.") for t in targets)
+
+
+def test_unresolved_test_module_import_is_not_collapsed_to_parent_package() -> None:
+    core_src = "from app.tests import helper\nfrom app import test_helper\nimport app.two.internal.test_fixture\n"
+    index = SourceIndex(
+        modules={
+            "app": ModuleInfo("app", Path("app/__init__.py"), ast.parse(""), (), ()),
+            "app.core": ModuleInfo(
+                "app.core",
+                Path("app/core.py"),
+                ast.parse(core_src),
+                ("app.tests", "app", "app.two.internal.test_fixture"),
+                (),
+            ),
+        },
+        excluded_tests=frozenset({"app.tests", "app.test_helper", "app.two.internal.test_fixture"}),
+    )
+
+    graph = build_graph(index, "app")
+    targets = [e.target for e in graph.edges.get("app.core", [])]
+
+    assert "app.two.internal.test_fixture" in targets
+    assert "app.test_helper" in targets
+    assert any(t == "app.tests" or t.startswith("app.tests.") for t in targets)
+
+
+def test_from_imported_function_resolves_to_longest_known_module(tmp_path: Path) -> None:
+    pkg = tmp_path / "app"
+    _write(pkg / "a.py", "from app.b import test_connection\n")
+    _write(pkg / "b.py", "from app.a import x\ndef test_connection(): ...\n")
+
+    graph = build_graph(appsource.build_index(pkg, thread=False), "app")
+
+    assert [edge.target for edge in graph.edges["app.a"]] == ["app.b"]
+    assert [cycle.members for cycle in graph.find_cycles()] == [("app.a", "app.b")]
+
+
+def test_cycle_is_kept_when_import_target_is_missing(tmp_path: Path) -> None:
+    pkg = tmp_path / "app"
+    _write(pkg / "__init__.py", "from app.a import x\n")
+    _write(pkg / "a.py", "from app.gone import y\n")
+
+    graph = build_graph(appsource.build_index(pkg, thread=False), "app")
+
+    assert [cycle.members for cycle in graph.find_cycles()] == [("app", "app.a")]
