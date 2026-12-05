@@ -1,18 +1,24 @@
-"""Read a local Git origin without invoking git or contacting the remote."""
+"""Read local Git remotes without invoking git or contacting the remote."""
 
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from urllib.parse import urlsplit
 
 _SCP_REMOTE = re.compile(r"(?:[^@]+@)?([^:]+):(.+)")
+_PATH_SEGMENT = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
+_JAVA_LINE_BREAK = re.compile(r"\r\n|[\n\x0b\x0c\r\x85\u2028\u2029]")
 _NO_REPOSITORY = "No local git repository was detected"
 _NO_ORIGIN = "No GitHub origin remote was detected"
 _NOT_GITHUB = "Origin remote host is not github.com or an allowed GitHub Enterprise host"
-# shortcut: BootUI reads these files unbounded; 1 MiB is far above any real HEAD, config or pointer file
-_MAX_FILE_BYTES = 1024 * 1024
+_NO_UPSTREAM = "No valid, allowed GitHub upstream remote was detected; upstream context is unknown."
+_MAX_CONFIG_BYTES = 256 * 1024
+_MAX_METADATA_BYTES = 8192
+_MAX_WALK_DEPTH = 64
+_MAX_SEGMENT_LENGTH = 100
 _GITHUB_HOST = "github.com"
 _GITHUB_SSH_HOST = "ssh.github.com"
 _GITHUB_HOSTS = frozenset({_GITHUB_HOST, _GITHUB_SSH_HOST})
@@ -43,17 +49,34 @@ class _GitLayout:
     config_paths: tuple[Path, ...]
 
 
-def detect_remotes(start: Path, allowed_hosts: frozenset[str]) -> Remotes:
-    del start, allowed_hosts
-    return Remotes(None, None, "stub")
-
-
 def detect_repository(start: Path, allowed_hosts: frozenset[str]) -> Repository | str:
     layout = _find_git_layout(start)
     if layout is None:
         return _NO_REPOSITORY
     config = _read_config(layout.config_paths)
-    remote = _parse_remote(config.get(('remote "origin"', "url")))
+    return _build_repository(layout, config, allowed_hosts, "origin")
+
+
+def detect_remotes(start: Path, allowed_hosts: frozenset[str]) -> Remotes:
+    layout = _find_git_layout(start)
+    if layout is None:
+        return Remotes(None, None, _NO_REPOSITORY)
+    config = _read_config(layout.config_paths)
+    origin_result = _build_repository(layout, config, allowed_hosts, "origin")
+    upstream_result = _build_repository(layout, config, allowed_hosts, "upstream")
+    origin = origin_result if isinstance(origin_result, Repository) else None
+    upstream = upstream_result if isinstance(upstream_result, Repository) else None
+    reason = None if upstream is not None else _NO_UPSTREAM
+    return Remotes(origin, upstream, reason)
+
+
+def _build_repository(
+    layout: _GitLayout,
+    config: dict[tuple[str, str], str],
+    allowed_hosts: frozenset[str],
+    remote_name: str,
+) -> Repository | str:
+    remote = _parse_remote(config.get((f'remote "{remote_name}"', "url")))
     if remote is None:
         return _NO_ORIGIN
     host, owner, name = remote
@@ -80,13 +103,26 @@ def detect_repository(start: Path, allowed_hosts: frozenset[str]) -> Repository 
 
 def credential_host(host: str | None) -> str:
     """BootUI ``credentialHost``: trimmed, lower-cased, ``ssh.github.com`` as ``github.com``; ``""`` for none."""
-    normalized = "" if host is None else host.strip().lower()
+    normalized = "" if host is None else host.strip(" \t\r\n\x0b\x0c").lower()
     return _GITHUB_HOST if normalized == _GITHUB_SSH_HOST else normalized
+
+
+def _java_trim(value: str) -> str:
+    """Trim leading and trailing characters <= U+0020, matching Java ``String.trim``."""
+    start = 0
+    end = len(value)
+    while start < end and ord(value[start]) <= 0x20:
+        start += 1
+    while end > start and ord(value[end - 1]) <= 0x20:
+        end -= 1
+    return value[start:end]
 
 
 def _find_git_layout(start: Path) -> _GitLayout | None:
     current = _resolve(start)
-    while current is not None:
+    for _ in range(_MAX_WALK_DEPTH):
+        if current is None:
+            break
         git_dir = _git_dir(current / ".git")
         if git_dir is not None:
             paths = [git_dir / "config"]
@@ -106,28 +142,41 @@ def _git_dir(dot_git: Path) -> Path | None:
 def _resolve(path: Path) -> Path | None:
     try:
         return path.resolve()
-    except (OSError, RuntimeError):  # a symlink loop degrades to "not found", never an error
+    except (OSError, RuntimeError, ValueError):  # a symlink loop or bad path degrades to "not found", never an error
         return None
 
 
-def _read_small(path: Path) -> str | None:
-    """A regular file of at most ``_MAX_FILE_BYTES`` as text, else ``None`` (missing, special, too big, unreadable)."""
+def _read_bounded(path: Path, limit: int) -> str | None:
+    """A regular file of at most ``limit`` UTF-8 bytes as text, else ``None``."""
     try:
         if not path.is_file():
             return None
         with path.open("rb") as handle:
-            data = handle.read(_MAX_FILE_BYTES + 1)
-        return data.decode("utf-8") if len(data) <= _MAX_FILE_BYTES else None
+            data = handle.read(limit + 1)
+        return data.decode("utf-8") if len(data) <= limit else None
     except (OSError, UnicodeError):
         return None
 
 
+def _is_unsafe_pointer_target(raw_target: str) -> bool:
+    """Reject empty, NUL-bearing, UNC, backslash-rooted, or Windows device targets before filesystem calls."""
+    if not raw_target or "\x00" in raw_target:
+        return True
+    if raw_target.startswith(("\\", "//", "/\\")):
+        return True
+    return PureWindowsPath(raw_target).drive.startswith("\\\\")
+
+
 def _read_pointer(path: Path, prefix: str) -> Path | None:
     """A ``.git`` file's ``gitdir:`` or a ``commondir`` file's path, resolved against the file's own directory."""
-    line = (_read_small(path) or "").strip()
+    raw = _read_bounded(path, _MAX_METADATA_BYTES)
+    line = _java_trim(raw) if raw is not None else ""
     if not line or not line.startswith(prefix):
         return None
-    target = Path(line[len(prefix) :].strip())
+    raw_target = _java_trim(line[len(prefix) :])
+    if _is_unsafe_pointer_target(raw_target):
+        return None
+    target = Path(raw_target)
     return _resolve(target if target.is_absolute() else path.parent / target)
 
 
@@ -136,7 +185,7 @@ def _read_config(paths: tuple[Path, ...]) -> dict[tuple[str, str], str]:
     for path in paths:
         if not path.is_file():
             continue
-        text = _read_small(path)
+        text = _read_bounded(path, _MAX_CONFIG_BYTES)
         if text is None:
             return {}
         values.update(_parse_config(text))
@@ -146,40 +195,60 @@ def _read_config(paths: tuple[Path, ...]) -> dict[tuple[str, str], str]:
 def _parse_config(text: str) -> dict[tuple[str, str], str]:
     values: dict[tuple[str, str], str] = {}
     section: str | None = None
-    for raw in text.splitlines():
-        line = raw.strip()
+    for raw in _JAVA_LINE_BREAK.split(text):
+        line = _java_trim(raw)
         if not line or line.startswith(("#", ";")):
             continue
         if line.startswith("[") and line.endswith("]"):
             section = line[1:-1]
         elif section is not None and (equals := line.find("=")) > 0:
-            values[(section, line[:equals].strip())] = line[equals + 1 :].strip()
+            values[(section, _java_trim(line[:equals]))] = _java_trim(line[equals + 1 :])
     return values
 
 
 def _read_branch(git_dir: Path) -> str | None:
-    value = (_read_small(git_dir / "HEAD") or "").strip()
+    raw = _read_bounded(git_dir / "HEAD", _MAX_METADATA_BYTES)
+    value = _java_trim(raw) if raw is not None else ""
     prefix = "ref: refs/heads/"
     return value.removeprefix(prefix) if value.startswith(prefix) else None
 
 
 def _parse_remote(value: str | None) -> tuple[str, str, str] | None:
-    if not value:
+    if value is None:
         return None
-    host: str
-    path: str
-    if value.startswith(("http://", "https://", "ssh://")):
-        try:
-            parsed = urlsplit(value)
-            host, path = parsed.hostname or "", parsed.path
-        except ValueError:
-            return None
-    else:
-        match = _SCP_REMOTE.fullmatch(value)
-        if match is None:
-            return None
-        host, path = match.groups()
-    segments = path.lstrip("/").removesuffix(".git").split("/")
-    if not host or len(segments) < 2 or not segments[0] or not segments[1]:
+    trimmed = _java_trim(value)
+    if not trimmed:
+        return None
+    if trimmed.startswith(("http://", "https://", "ssh://")):
+        return _parse_uri_remote(trimmed)
+    match = _SCP_REMOTE.fullmatch(trimmed)
+    if match is None:
+        return None
+    return _parse_remote_path(match.group(1), match.group(2))
+
+
+def _parse_uri_remote(trimmed: str) -> tuple[str, str, str] | None:
+    if "?" in trimmed or "#" in trimmed:
+        return None
+    if any(ch.isspace() or unicodedata.category(ch) == "Cc" for ch in trimmed):
+        return None
+    try:
+        parsed = urlsplit(trimmed)
+        _ = parsed.port
+    except ValueError:
+        return None
+    return _parse_remote_path(parsed.hostname, parsed.path)
+
+
+def _parse_remote_path(host: str | None, path: str | None) -> tuple[str, str, str] | None:
+    if not host or path is None:
+        return None
+    normalized = path.strip("/").removesuffix(".git")
+    segments = normalized.split("/")
+    if len(segments) != 2 or not _valid_segment(segments[0]) or not _valid_segment(segments[1]):
         return None
     return host, segments[0], segments[1]
+
+
+def _valid_segment(value: str) -> bool:
+    return len(value) <= _MAX_SEGMENT_LENGTH and _PATH_SEGMENT.fullmatch(value) is not None and value not in (".", "..")
