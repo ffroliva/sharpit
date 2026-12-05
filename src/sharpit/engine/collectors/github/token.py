@@ -59,7 +59,7 @@ def resolve_token(
     ``GITHUB_ENTERPRISE_TOKEN`` only when the host is ``GH_HOST``; then ``gh auth token --hostname <host>``.
     Values trimmed, blanks skipped."""
     if host is not None and any(
-        ord(character) <= 0x20 or unicodedata.category(character) == "Cc" for character in host
+        unicodedata.category(character) == "Cc" and character not in "\t\n\x0b\x0c\r" for character in host
     ):
         return None
     host = credential_host(host)
