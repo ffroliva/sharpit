@@ -18,6 +18,7 @@ import logging
 
 import pytest
 
+from inactivity_texts import AUTO_TEXT, DISABLED_PROFILE_TEXT, INVALID_TEXT, OFF_TEXT
 from sharpit.engine.activation import ActivationStatus, active_profiles, decide, inactivity_message
 from sharpit.settings import SharpitSettings, load_settings
 
@@ -305,14 +306,6 @@ def test_decide_accepts_unnormalised_profiles():
 
 # ---- inactivity category and fixed log texts (BootUI 2.6.0) ---------------------------------------------------------
 
-AUTO_TEXT = (
-    "sharpit is inactive in AUTO mode: no enabled profile is active and no reloading development server was detected."
-    " For local development, activate a SHARPIT_ENABLED_PROFILES profile or set SHARPIT_ENABLED=ON."
-)
-OFF_TEXT = "sharpit is inactive: SHARPIT_ENABLED=OFF."
-DISABLED_PROFILE_TEXT = "sharpit is inactive: an active profile matches SHARPIT_DISABLED_PROFILES."
-INVALID_TEXT = "sharpit is inactive: invalid SHARPIT_ENABLED configuration (fail-closed). Use AUTO, ON, or OFF."
-
 
 @pytest.mark.parametrize(
     ("environ", "expected"),
@@ -351,6 +344,7 @@ def test_inactivity_category_per_branch(environ: dict[str, str], expected: str):
     ],
 )
 def test_inactivity_is_none_when_enabled(environ: dict[str, str], dev_signal: str | None):
+    # ported: BootUiInactiveStartupDiagnosticTests.enabledInstallationDoesNotRegisterAnInactiveDiagnostic
     status = run(environ, dev_signal=dev_signal)
     assert status.enabled is True
     assert status.inactivity is None
@@ -358,7 +352,6 @@ def test_inactivity_is_none_when_enabled(environ: dict[str, str], dev_signal: st
 
 def test_activation_dto_has_no_inactivity_key():
     status = run({"APP_ENV": "dev", "SHARPIT_ENABLED": "OFF"})
-    assert status.inactivity == "off"
     assert "inactivity" not in status.to_dto()
 
 
@@ -372,6 +365,7 @@ def test_activation_dto_has_no_inactivity_key():
     ],
 )
 def test_inactivity_message_levels_and_texts(environ: dict[str, str], level: int, text: str):
+    # ported: BootUiInactiveStartupDiagnosticTests.assertSingleDiagnostic (and the level tests)
     assert inactivity_message(run(environ)) == (level, text)
 
 

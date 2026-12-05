@@ -16,6 +16,7 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from conftest import golden
 from fastapi import FastAPI, Request
+from inactivity_texts import AUTO_TEXT, DISABLED_PROFILE_TEXT, INVALID_TEXT, OFF_TEXT
 from sharpit import install
 from sharpit.engine.guard import (
     MESSAGE_CROSS_SITE,
@@ -62,6 +63,7 @@ def test_inactive_404_every_path_and_method():
 
 
 def test_inactive_logs_a_fixed_text(caplog: pytest.LogCaptureFixture):
+    # ported: BootUiInactiveStartupDiagnosticTests.explicitOffOnlyLogsAtDebug
     with caplog.at_level(logging.DEBUG, logger="sharpit"):
         install(FastAPI(), enabled="OFF")
     assert [r.getMessage() for r in caplog.records] == [OFF_TEXT]
@@ -480,11 +482,8 @@ def test_settings_warnings_are_logged(caplog: pytest.LogCaptureFixture, monkeypa
     ]
 
 
-def test_inactive_reason_is_info_when_nothing_was_configured(
-    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
-):
-    for name in [n for n in os.environ if n.upper().startswith("SHARPIT_")]:
-        monkeypatch.delenv(name)
+def test_auto_inactivity_is_one_info_record(caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch):
+    _clear_activation_env(monkeypatch)
     with caplog.at_level(logging.INFO, logger="sharpit"):
         install(FastAPI())
     assert [r.levelno for r in caplog.records] == [logging.INFO]
@@ -492,13 +491,6 @@ def test_inactive_reason_is_info_when_nothing_was_configured(
 
 # --- inactivity log: fixed texts, no configured value (BootUI 2.6.0) ----------------------------------------------
 
-AUTO_TEXT = (
-    "sharpit is inactive in AUTO mode: no enabled profile is active and no reloading development server was detected."
-    " For local development, activate a SHARPIT_ENABLED_PROFILES profile or set SHARPIT_ENABLED=ON."
-)
-OFF_TEXT = "sharpit is inactive: SHARPIT_ENABLED=OFF."
-DISABLED_PROFILE_TEXT = "sharpit is inactive: an active profile matches SHARPIT_DISABLED_PROFILES."
-INVALID_TEXT = "sharpit is inactive: invalid SHARPIT_ENABLED configuration (fail-closed). Use AUTO, ON, or OFF."
 SECRET = "secret-token-xyz"
 
 
@@ -569,6 +561,7 @@ def test_auto_inactivity_does_not_echo_custom_profiles_or_path(
 ):
     # ported: BootUiInactiveStartupDiagnosticTests.ordinaryAutoDiagnosticDoesNotEchoCustomProfilesOrPaths
     _clear_activation_env(monkeypatch)
+    monkeypatch.setenv("SHARPIT_PROFILES", "private-active-profile")
     monkeypatch.setenv("SHARPIT_ENABLED_PROFILES", "private-enabled")
     monkeypatch.setenv("SHARPIT_DISABLED_PROFILES", "private-disabled")
     monkeypatch.setenv("SHARPIT_PATH", "/private-console")
@@ -577,6 +570,26 @@ def test_auto_inactivity_does_not_echo_custom_profiles_or_path(
     install(FastAPI())
     assert _sharpit_records(caplog) == [(logging.INFO, AUTO_TEXT)]
     assert [r for r in caplog.records if "private-" in _everything(r)] == []
+
+
+@pytest.mark.parametrize(
+    ("mode", "profile"),
+    [
+        pytest.param("OFF", "dev", id="OFF-with-dev-active"),
+        pytest.param("AUTO", "prod", id="AUTO-with-prod-active"),
+        pytest.param("AUTO", "production", id="AUTO-with-production-active"),
+    ],
+)
+def test_deliberate_disablement_is_silent_at_info(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, mode: str, profile: str
+):
+    # ported: BootUiInactiveStartupDiagnosticTests.deliberateDisablementIsSilentAtInfo
+    _clear_activation_env(monkeypatch)
+    monkeypatch.setenv("SHARPIT_ENABLED", mode)
+    monkeypatch.setenv("SHARPIT_PROFILES", profile)
+    caplog.set_level(logging.INFO)
+    install(FastAPI())
+    assert _sharpit_records(caplog) == []
 
 
 @pytest.mark.parametrize(

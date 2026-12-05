@@ -10,6 +10,8 @@ from typing import Any, Literal
 from sharpit.engine.guard import remote_access_configured
 from sharpit.settings import SharpitSettings, parse_mode
 
+Inactivity = Literal["auto", "off", "disabled-profile", "invalid"]
+
 
 @dataclass(frozen=True)
 class ActivationStatus:
@@ -17,7 +19,7 @@ class ActivationStatus:
     localhost_only: bool
     reason: str
     warnings: tuple[str, ...]
-    inactivity: Literal["auto", "off", "disabled-profile", "invalid"] | None = None
+    inactivity: Inactivity | None = None
 
     def to_dto(self) -> dict[str, Any]:
         return {
@@ -30,7 +32,7 @@ class ActivationStatus:
 
 # Fixed texts and levels (port of BootUI 2.6.0 ``BootUiShellGuardAutoConfiguration.bootUiInactiveStartupDiagnostic``).
 # They never carry the decision's reason or warnings: those can hold configured values, which stay out of the log.
-_INACTIVITY_MESSAGES: dict[str, tuple[int, str]] = {
+_INACTIVITY_MESSAGES: dict[Inactivity, tuple[int, str]] = {
     "auto": (
         logging.INFO,
         "sharpit is inactive in AUTO mode: no enabled profile is active and no reloading development server was"
@@ -64,9 +66,7 @@ def decide(settings: SharpitSettings, profiles: Sequence[str], dev_signal: str |
     warnings = list(settings.warnings)
     localhost_only = not remote_access_configured(settings)  # sharpit: trusted proxies and gateway trust count too
 
-    def result(
-        enabled: bool, reason: str, inactivity: Literal["auto", "off", "disabled-profile", "invalid"] | None = None
-    ) -> ActivationStatus:
+    def result(enabled: bool, reason: str, inactivity: Inactivity | None = None) -> ActivationStatus:
         return ActivationStatus(enabled, localhost_only, reason, tuple(warnings), inactivity)
 
     mode = parse_mode(settings.enabled)
