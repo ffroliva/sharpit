@@ -88,6 +88,30 @@ def test_put_registers_property_source_and_persists_to_disk(tmp_path: Path, monk
     assert service.has_override("server.port") is True
 
 
+def test_first_save_ignores_the_overrides_file_and_its_temp_files(tmp_path: Path) -> None:
+    # ported: ConfigOverridesFileStoreTests.writesOwnerOnlyFilesAndIgnoreRulesWithoutHidingTeamDismissals
+    file = tmp_path / "overrides.env"
+    ConfigOverridesFileStore(file).save({"server.port": "9090"})
+    ignore = tmp_path / ".gitignore"
+    assert ignore.exists()
+    lines = ignore.read_text().splitlines()
+    assert "/overrides.env" in lines
+    assert "/.overrides.env.tmp.*" in lines
+
+
+def test_first_save_never_overwrites_local_rules(tmp_path: Path) -> None:
+    # ported: ConfigOverridesFileStoreTests.writesOwnerOnlyFilesAndIgnoreRulesWithoutHidingTeamDismissals
+    file = tmp_path / "overrides.env"
+    ignore = tmp_path / ".gitignore"
+    ignore.write_text("local-rule\n")
+    ConfigOverridesFileStore(file).save({"server.port": "9090"})
+    assert ignore.exists()
+    lines = ignore.read_text().splitlines()
+    assert "local-rule" in lines
+    assert "/overrides.env" in lines
+    assert "/.overrides.env.tmp.*" in lines
+
+
 def test_put_returns_previous_displayed_value(tmp_path: Path) -> None:
     # ported: ConfigOverrideServiceTests.putReturnsPreviousDisplayedValue
     overrides_file = tmp_path / "overrides.env"
