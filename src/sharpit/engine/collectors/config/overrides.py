@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from sharpit.engine.ignore_rules import ensure_ignored
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.settings import SharpitSettings
 
@@ -207,6 +208,7 @@ class ConfigOverridesFileStore:
         created = False
         try:
             parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            ensure_ignored(parent, [f"/{file.name}", f"/.{file.name}.tmp.*"])
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
             fd = os.open(temp_path, flags, 0o600)
             created = True

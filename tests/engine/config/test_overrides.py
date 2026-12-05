@@ -446,7 +446,8 @@ def test_override_write_failure_rolls_back(tmp_path: Path, monkeypatch: pytest.M
     assert os.environ["TEST_VAR"] == "original"
     assert service.overrides() == {"keep.me": "1"}
     assert file.read_bytes() == before
-    assert [p.name for p in tmp_path.iterdir()] == ["overrides.env"]
+    assert {p.name for p in tmp_path.iterdir()} == {".gitignore", "overrides.env"}
+    assert (tmp_path / ".gitignore").read_text().splitlines() == ["/overrides.env", "/.overrides.env.tmp.*"]
 
 
 def test_failed_put_leaves_no_stale_original(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
