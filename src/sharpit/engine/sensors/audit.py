@@ -144,7 +144,7 @@ class AuditHub:
                     self._deliver(sub, event, args)
             finally:
                 busy.active = False
-        except Exception:  # noqa: BLE001, S110 - an audit hook must never raise into the host's call
+        except Exception:  # noqa: S110 - an audit hook must never raise into the host's call
             pass
 
     @staticmethod
@@ -159,7 +159,7 @@ class AuditHub:
             else:
                 for row in sub.record(event, args):
                     sink.offer(row)
-        except Exception:  # noqa: BLE001, S110 - an audit hook must never raise into the host's call
+        except Exception:  # noqa: S110 - an audit hook must never raise into the host's call
             pass
 
 

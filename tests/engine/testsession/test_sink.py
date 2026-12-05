@@ -372,7 +372,7 @@ def _raised_here(error: BaseException) -> BaseException:
     """``error`` with the traceback a C driver leaves: one frame, the caller's, and nothing below it."""
     try:
         raise error
-    except BaseException as exc:  # noqa: BLE001
+    except BaseException as exc:
         return exc
 
 
@@ -384,7 +384,7 @@ def _raised_below(error: BaseException) -> BaseException:
     """``error`` raised by Python code below the catching frame (a host cursor class, a driver written in Python)."""
     try:
         _raise(error)
-    except BaseException as exc:  # noqa: BLE001
+    except BaseException as exc:
         return exc
     raise AssertionError("unreachable")
 
