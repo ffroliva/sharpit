@@ -18,7 +18,7 @@ _JAVA_NON_WHITESPACE_SPACE_SEPARATORS = frozenset("\u00a0\u2007\u202f")
 def _is_java_blank(value: str) -> bool:
     return all(
         char in _JAVA_WHITESPACE_CONTROLS
-        or (unicodedata.category(char) == "Zs" and char not in _JAVA_NON_WHITESPACE_SPACE_SEPARATORS)
+        or (unicodedata.category(char) in {"Zs", "Zl", "Zp"} and char not in _JAVA_NON_WHITESPACE_SPACE_SEPARATORS)
         for char in value
     )
 
