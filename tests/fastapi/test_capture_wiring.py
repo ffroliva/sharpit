@@ -813,7 +813,7 @@ def test_streams_the_full_pdf_despite_malformed_metadata_and_repository_failures
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ):
     # ported: SpringHttpExchangeStreamingTest.streamsTheFullPdfDespiteMalformedMetadataAndRepositoryFailures
-    # ported: WebFluxHttpExchangeStreamingTest.streamsTheFullPdfDespiteARepositoryFailureDuringCommit  # noqa: E501
+    # ported: WebFluxHttpExchangeStreamingTest.streamsTheFullPdfDespiteARepositoryFailureDuringCommit
     app = FastAPI()
     body = b"%PDF-1.4\n" + b"x" * 200_000
 

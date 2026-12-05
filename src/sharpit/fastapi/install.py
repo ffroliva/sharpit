@@ -292,7 +292,7 @@ def install(
     _bad_request = adapter._bad_request
     _json_http_error = adapter._json_http_error
     _not_found = adapter._not_found
-    caller_module: str | None = sys._getframe(1).f_globals.get("__name__")  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    caller_module: str | None = sys._getframe(1).f_globals.get("__name__")  # pyright: ignore[reportPrivateUsage]
     router = app.router
     if (existing := _existing_handle(router, sharpit_mount_type)) is not None:
         return existing

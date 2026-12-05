@@ -15,8 +15,7 @@ Security updates are provided only for the latest release on PyPI:
 
 Please report suspected security vulnerabilities privately. **Do not post vulnerability details in public issues or discussions.**
 
-- Once enabled on the repository, report privately via GitHub's "Report a vulnerability" button under the **Security** tab.
-- Until private vulnerability reporting is enabled, please open a GitHub issue titled `"Security contact request"` containing **NO details**, and the maintainer will reply with a private channel to share details securely.
+- Report privately using GitHub's "Report a vulnerability" button under the **Security** tab. The maintainer acknowledges reports within 7 days.
 
 ## Network Egress and Trust Boundaries
 
