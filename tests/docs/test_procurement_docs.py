@@ -127,15 +127,14 @@ def test_security_policy_has_private_reporting_route() -> None:
     assert end != -1, "SECURITY.md must contain '## Network Egress and Trust Boundaries' after reporting"
     reporting_section = security_text[start:end]
 
-    assert "Report a vulnerability" in reporting_section, (
-        "SECURITY.md must mention GitHub's 'Report a vulnerability' feature on the Security tab once enabled"
+    assert '"Report a vulnerability" button' in reporting_section, (
+        "SECURITY.md must direct private reports to GitHub's 'Report a vulnerability' button"
     )
-    assert "Security contact request" in reporting_section, (
-        "SECURITY.md must instruct opening an issue titled 'Security contact request' until private reporting is"
-        " enabled"
-    )
-    assert "no details" in reporting_section.lower(), (
-        "SECURITY.md must instruct that the contact request issue contain no vulnerability details"
+    assert "Security" in reporting_section, "SECURITY.md must identify the Security tab"
+    assert "7 days" in reporting_section, "SECURITY.md must state the 7-day acknowledgement window"
+    assert "once enabled" not in reporting_section.lower(), "SECURITY.md must not describe private reporting as pending"
+    assert "Security contact request" not in reporting_section, (
+        "SECURITY.md must not direct reporters to a public issue"
     )
     assert "48 hours" not in reporting_section, "SECURITY.md must remove unsupported 48-hour response promise"
     assert "48-hour" not in reporting_section, "SECURITY.md must remove unsupported 48-hour response promise"
