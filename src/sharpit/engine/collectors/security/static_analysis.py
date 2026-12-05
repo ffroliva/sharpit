@@ -437,7 +437,7 @@ def _inspect_bounded_file(
             return None
         result = check(read_bounded(trusted_root, path))
         return result if isinstance(result, tuple) else (result, False)
-    except Exception:
+    except Exception:  # noqa: BLE001 - malformed or unsafe local config is indeterminate
         return False, True
 
 
@@ -805,7 +805,7 @@ class StaticSecurityAnalysisDetector:
                 indeterminate |= ind
 
             return Inspection(State.INDETERMINATE if indeterminate else State.NOT_CONFIGURED)
-        except Exception:
+        except Exception:  # noqa: BLE001 - defensive: any unhandled failure is indeterminate
             return Inspection(State.INDETERMINATE)
 
     def _build_files(self, root: Path) -> list[Path]:

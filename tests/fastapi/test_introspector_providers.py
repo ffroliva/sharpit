@@ -28,7 +28,7 @@ def get_db() -> Iterator[str]:
 
 
 _other = types.ModuleType("beans_other_mod")
-exec("def get_db():\n    yield 'b'\n", _other.__dict__)
+exec("def get_db():\n    yield 'b'\n", _other.__dict__)  # a second module defining the same name
 other_get_db: Any = _other.__dict__["get_db"]
 
 

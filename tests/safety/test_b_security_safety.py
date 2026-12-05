@@ -32,7 +32,7 @@ def _args(scanned: dict[str, Any]) -> dict[str, Any]:
 
 
 def _tool_args(handle: Any) -> dict[str, Any]:
-    from sharpit.engine.tools04.security import security_service
+    from sharpit.engine.tools04.security import security_service  # noqa: PLC0415 - only while the flag is on
 
     return _args(security_service(handle.context).scan())
 

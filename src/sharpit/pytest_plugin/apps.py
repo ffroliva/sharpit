@@ -107,7 +107,7 @@ def _mounted(app: object, mounts: frozenset[type]) -> list[int]:
     """Apps reachable through the candidate's Mount/Host routes (subclasses, middleware wrappers included)."""
     try:
         routes = list(cast("Any", app).routes)
-    except Exception:
+    except Exception:  # noqa: BLE001 - introspection is defensive
         return []
     # shortcut: one route level; a mount nested inside a mounted app is not followed
     return [i for r in routes if not mounts.isdisjoint(type(r).__mro__) for i in _unwrap(getattr(r, "app", None))]
@@ -198,7 +198,7 @@ def _name_detecting_workers(parts: Sequence[Any]) -> None:
 def _signature(target: Callable[..., object]) -> inspect.Signature:
     """The call signature, annotations left unevaluated: only the parameters are read."""
     if sys.version_info >= (3, 14):  # deferred annotations (PEP 649): evaluating one may name a TYPE_CHECKING import
-        from annotationlib import Format
+        from annotationlib import Format  # noqa: PLC0415 - Python 3.14+ only
 
         return inspect.signature(target, annotation_format=Format.FORWARDREF)
     return inspect.signature(target)
@@ -225,7 +225,7 @@ def _type_name(target: object) -> str:
     kind = type(target)
     try:
         parts = (type.__getattribute__(kind, "__module__"), type.__getattribute__(kind, "__qualname__"))
-    except Exception:
+    except Exception:  # noqa: BLE001 - a host metaclass never breaks the report
         return "?"
     return ".".join(part if type(part) is str else "?" for part in parts)
 

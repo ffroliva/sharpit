@@ -113,7 +113,7 @@ def read_vendor(conn: Any, bounds: CatalogBounds, masker: Masker) -> dict[str, A
                     keys, rows = _fetch(conn, sql, bounds.vendor_rows)
             else:
                 keys, rows = _fetch(conn, sql, bounds.vendor_rows)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - one denied view skips its rules; never the scan
             facts[name] = {"error": error_text(exc, masker, dialect)}
             continue
         kept = [dict(zip(keys, row, strict=True)) for row in rows[: bounds.vendor_rows]]

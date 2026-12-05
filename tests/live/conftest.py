@@ -119,7 +119,7 @@ def _wait_until_it_answers(url: str) -> None:
                 with engine.connect() as connection:
                     connection.execute(text("SELECT 1"))
                 return
-            except Exception:
+            except Exception:  # noqa: BLE001 - the server is still starting; the last error is raised at the deadline
                 if time.monotonic() > deadline:
                     raise
                 time.sleep(1)
@@ -132,7 +132,7 @@ def _docker_answers() -> bool:
         import docker  # a testcontainers dependency, imported late so a default run never loads it
 
         docker.from_env(timeout=5).ping()
-    except Exception:
+    except Exception:  # noqa: BLE001 - any failure to reach the daemon means no Docker here
         return False
     return True
 

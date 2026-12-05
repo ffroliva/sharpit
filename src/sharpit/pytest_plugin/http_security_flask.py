@@ -35,7 +35,7 @@ def route_of(app: Any, environ: dict[str, Any]) -> tuple[str, str]:
         except NotFound:
             return "not_found", ""
         return "matched", normalize_route(str(rule.rule))
-    except Exception:
+    except Exception:  # noqa: BLE001 - introspection is defensive
         return "unobservable", ""
 
 

@@ -202,7 +202,7 @@ class HealthService:
             status, details = self._interpret(result)
         except TimeoutError:
             status, details = "DOWN", {"error": self._timed_out()}
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - a raising check is DOWN with its masked class and message
             status, details = "DOWN", {"error": self._failure(exc)}
         finally:
             if work is None:  # never submitted: no thread will call it

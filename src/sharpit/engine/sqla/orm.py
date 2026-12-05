@@ -384,7 +384,7 @@ def _mapper_load(target: Any, context: Any) -> None:  # pyright: ignore[reportUn
                         _unbounded_read_capture_missing = True
             return
         _record_unbounded_read_load(target, context, info, tag)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - a diagnostic listener never changes a query result
         dispatch.routing_failed(exc)
 
 

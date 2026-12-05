@@ -323,7 +323,7 @@ def _targets(conn: Any) -> list[SharpitContext]:
     fallback: list[SharpitContext] = []
     try:
         fallback = dispatch._targets(engine)  # pyright: ignore[reportPrivateUsage]  # SQL Trace fallback for unregistered engines
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - transaction listeners must not affect the host
         dispatch.routing_failed(exc)
     # a context whose transactions hook is suspended (low-footprint) is out of every fallback
     fallback = [ctx for ctx in fallback if SOURCE not in getattr(ctx.capture, "suspended_sources", ())]
@@ -333,7 +333,7 @@ def _targets(conn: Any) -> list[SharpitContext]:
 def _connection_id(conn: Any) -> str | None:
     try:
         return hex(id(conn.connection.dbapi_connection))
-    except Exception:
+    except Exception:  # noqa: BLE001 - invalidated connection
         return None
 
 
@@ -357,7 +357,7 @@ def _close(items: list[Tracked], status: str) -> None:
         if recorder is not None:
             try:
                 recorder.end(entry_id, status, settle=status == "COMMITTED")
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - never alter the application's transaction
                 dispatch.routing_failed(exc)
 
 
@@ -395,7 +395,7 @@ def _begin(conn: Any, parent_ids: dict[int, int] | None = None) -> None:
             )
             if entry_id >= 0:
                 stack.append((weakref.ref(recorder), entry_id))
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - never alter the application's transaction
             dispatch._context_failed(ctx, exc)  # pyright: ignore[reportPrivateUsage]
 
 
@@ -455,7 +455,7 @@ def tx_handle_error(exception_context: Any) -> None:
         error = exception_context.sqlalchemy_exception or exception_context.original_exception
         # Only an error raised while the committing transaction is still active is the DBAPI commit failing.
         _settle(conn.info, error if conn.in_transaction() else None)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - never affect the application's transaction
         dispatch.routing_failed(exc)
 
 
@@ -464,7 +464,7 @@ def tx_checkin(_dbapi_connection: Any, connection_record: Any) -> None:
     try:
         if connection_record is not None:
             _settle(connection_record.info)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - never affect the pool
         dispatch.routing_failed(exc)
 
 
@@ -475,21 +475,21 @@ def tx_savepoint(conn: Any, name: str | None) -> None:
         before = len(stack)
         _begin(conn, parents)
         _savepoints(conn.info).append((name, stack[before:]))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - never affect the application's transaction
         dispatch.routing_failed(exc)
 
 
 def tx_rollback_savepoint(conn: Any, name: str, context: object) -> None:
     try:
         _end_savepoint(conn, name, "ROLLED_BACK")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - never affect the application's transaction
         dispatch.routing_failed(exc)
 
 
 def tx_release_savepoint(conn: Any, name: str, context: object) -> None:
     try:
         _end_savepoint(conn, name, "COMMITTED")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - never affect the application's transaction
         dispatch.routing_failed(exc)
 
 

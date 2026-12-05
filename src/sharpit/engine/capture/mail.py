@@ -257,7 +257,7 @@ class MailRecorder:
                     "codePathStamp": 0,
                 }
             )
-        except Exception:
+        except Exception:  # noqa: BLE001 - publishing never disturbs the application's mail
             return
 
     # --- reads --------------------------------------------------------------------------------------------------------
@@ -375,7 +375,7 @@ def _trapping() -> bool:
     """Whether a session opened now is trapped."""
     try:
         return _traps(_targets())
-    except Exception:
+    except Exception:  # noqa: BLE001 - never an error into the host's connect
         return False
 
 
@@ -387,14 +387,14 @@ def _dispatch(sender: str, recipients: object, message: object, trapped: bool) -
     try:
         targets = _targets()
         want = _traps(targets)
-    except Exception:
+    except Exception:  # noqa: BLE001 - the host's mail is never lost to the capture
         return trapped
     captured: list[tuple[MailRecorder, MailMessage]] = []
     complete = True
     for recorder in targets:
         try:
             parsed = recorder.capture(sender, recipients, message)
-        except Exception:
+        except Exception:  # noqa: BLE001 - the host's mail is never lost to the capture
             complete = False
             continue
         if parsed is not None:
@@ -575,7 +575,7 @@ class _LateImport(importlib.abc.MetaPathFinder):
                 spec.loader.exec_module = wrapped  # type: ignore[union-attr]
         except ImportError:  # a finder's own failure: nothing loads, so the host sees that error, not ours
             raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - never a bare error into the host's import
             return _refuse_or_pass(exc)
         return spec
 

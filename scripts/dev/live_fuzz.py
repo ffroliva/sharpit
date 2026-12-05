@@ -129,7 +129,7 @@ def server_runner(key: str, session: str) -> Iterator[tuple[str, Run]]:
         yield "sqlite", lambda text: repr(db.execute(text, _Null()).fetchall())
         db.close()
         return
-    import sqlalchemy as sa
+    import sqlalchemy as sa  # noqa: PLC0415 - the live profile's stack, not needed for sqlite
     from tests.live.conftest import _boot  # pyright: ignore[reportPrivateUsage]
 
     with _boot(key) as server:
@@ -152,7 +152,7 @@ def server_runner(key: str, session: str) -> Iterator[tuple[str, Run]]:
                 setup = raw.cursor()
                 try:  # as the oracle: a binary log refuses CREATE FUNCTION without it
                     setup.execute("SET GLOBAL log_bin_trust_function_creators = 1")
-                except Exception as refused:
+                except Exception as refused:  # noqa: BLE001 - those rows only stop counting
                     print(f"live_fuzz: {key}: {refused}", file=sys.stderr)
                 if session:
                     setup.execute(f"SET SESSION sql_mode = '{session}'")

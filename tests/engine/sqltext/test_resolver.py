@@ -277,7 +277,7 @@ def _moduleless_error() -> type[Exception]:
 def test_a_class_with_no_module_stops_the_walk() -> None:
     try:
         stopped = read_chain(_moduleless_error()("failed")).stopped
-    except Exception:
+    except Exception:  # noqa: BLE001 - the defect; pytest cannot render a traceback holding this class
         stopped = None
     assert stopped is True
 

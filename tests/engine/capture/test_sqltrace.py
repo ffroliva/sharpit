@@ -452,7 +452,7 @@ def test_concurrent_record_and_report():
         while not stop.is_set():
             try:
                 recorder.report([])
-            except BaseException as exc:
+            except BaseException as exc:  # noqa: BLE001 - surfaced by the assertion below
                 errors.append(exc)
 
     def writer(n: int) -> None:

@@ -232,7 +232,7 @@ def test_exception_journal_a_failing_event_build_keeps_the_stores_record(monkeyp
     escaped: list[Exception] = []
     try:
         store.record(_raised(Brewing("x")), "handler", None, "t")
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - the defect: a broken build reaches the host
         escaped.append(error)
     assert escaped == []
     assert store.report()["totalExceptions"] == 1

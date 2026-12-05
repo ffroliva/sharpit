@@ -301,7 +301,7 @@ _OPENERS: tuple[tuple[Any, str], ...] = ((builtins, "open"), (io, "open"), (os, 
 
 
 def _exempt_caller() -> bool:
-    frame = sys._getframe(2)
+    frame = sys._getframe(2)  # noqa: SLF001 - the spy's caller and up
     while frame is not None:
         name = str(frame.f_globals.get("__name__", ""))
         if any(name == e or name.startswith(e + ".") for e in SOURCE_READ_EXEMPT):

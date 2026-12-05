@@ -174,7 +174,7 @@ def test_tool_survives_a_raising_collector(private: tuple[CollectorRegistry, Tes
     ctx = install(FastAPI(), enabled="ON", show_banner=False, config_scan=False).context
     try:
         result = call_tool(CallContext(ctx, {}), "get_metrics", {}, via=via)  # type: ignore[arg-type]
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - the unfixed tool lets the host error escape as an RPC error
         result = {"meters": [], "escaped": repr(exc)}
     assert [m["description"] for m in result["meters"]] == [UNAVAILABLE]
     assert "S3cretPw" not in str(result)

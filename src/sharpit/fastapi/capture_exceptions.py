@@ -136,7 +136,7 @@ def route_template(scope: Scope, root_path: str, app: object) -> str | None:
             getattr(app, "routes", ()), route_path({"path": scope["path"], "root_path": root_path}), below
         )
         return None if prefix is None or _template_regex(template).match(below) is None else prefix + template
-    except Exception:
+    except Exception:  # noqa: BLE001 - a drifted router or a custom route degrades to the masked path; the row stays
         return None
 
 
@@ -172,7 +172,7 @@ def _wrap_handler(original: Callable[..., Any], wiring: CaptureWiring, store: Ex
                 wiring._context,  # pyright: ignore[reportPrivateUsage]
                 wiring.app,  # pyright: ignore[reportPrivateUsage]
             )
-        except Exception as failure:
+        except Exception as failure:  # noqa: BLE001 - the host's handler always runs
             wiring.hook_failed("exception handler", failure)
 
     if is_async_callable(original):

@@ -65,7 +65,7 @@ def _session_flags(options: dict[str, object]) -> set[str]:
     if type(same_site) is str and same_site.lower() == "none":
         flags.add("same_site_none")
     secret = _secret_text(options.get("secret_key"))
-    if type(secret) is str and len(secret) < 32:
+    if type(secret) is str and len(secret) < 32:  # noqa: PLR2004 - the length is the fact; never the value
         flags.add("short_secret")
     return flags
 

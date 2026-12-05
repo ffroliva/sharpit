@@ -55,7 +55,7 @@ def test_appsource_never_imports_or_follows_symlinks(tmp_path: Path) -> None:
     _write(outside / "o.py", "def leaked():\n    pass\n")
     linked: list[str] = []
     if sys.platform == "win32":
-        import _winapi
+        import _winapi  # noqa: PLC0415 - Windows only
 
         _winapi.CreateJunction(str(outside), str(pkg / "jlink"))
         linked.append("trap_pkg_appsource.jlink.o")

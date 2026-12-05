@@ -61,7 +61,7 @@ def current_trace_id() -> str | None:
             return None
         context = trace.get_current_span().get_span_context()
         return f"{context.trace_id:032x}" if context.is_valid else None
-    except Exception:
+    except Exception:  # noqa: BLE001 - a host's tracing never changes a query
         return None
 
 

@@ -37,7 +37,7 @@ def list_for(
         return []
     try:
         routes = declared()
-    except Exception:
+    except Exception:  # noqa: BLE001 - an inventory failure must never crash the host
         routes = None
     if routes is None:
         limitations.append(INVENTORY_UNAVAILABLE)

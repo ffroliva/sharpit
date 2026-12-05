@@ -97,7 +97,7 @@ class MonitoringCapture:
             fact = _fact(code, offset, type(exc), self._root, self._cwd)
             if fact is not None and self._sink is not None:
                 self._sink(test, replace(fact, test_double=True) if self._is_double(test, fact, exc) else fact)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - a raising callback would surface in the host's code
             if not self._failed and self._on_error is not None:
                 self._failed = True
                 self._on_error(error)

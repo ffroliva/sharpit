@@ -408,7 +408,7 @@ async def run_probe(
                 task.add_done_callback(lambda completed: _task_done(completed, on_complete))
                 transferred_slot = True
             raise
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - app exceptions become a stable masked probe response
         message = _exception_message(masker, exc, application)
         return _probe_result(500, {}, _body(bytes(channel.sent_body), None, masker), started, message, False)
     finally:

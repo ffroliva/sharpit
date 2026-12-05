@@ -387,14 +387,14 @@ def test_engines_only_guidance(tmp_path: Any):
 # derived: Task 27 Opus review r2 #1: a check raising a class with no __module__ is DOWN; the check never raises
 def test_a_check_raising_a_class_with_no_module_is_down() -> None:
     namespace: dict[str, Any] = {}
-    exec("E = type('Error', (Exception,), {})", namespace)
+    exec("E = type('Error', (Exception,), {})", namespace)  # globals without __name__
 
     def broken() -> bool:
         raise namespace["E"]("failed")
 
     try:
         report = _check(_service(health_checks={"odd": broken}))
-    except Exception:
+    except Exception:  # noqa: BLE001 - the defect; pytest cannot render a traceback holding this class
         report = None
     assert report is not None
     assert _components(report)["odd"]["status"] == "DOWN"

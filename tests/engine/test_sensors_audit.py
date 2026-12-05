@@ -497,7 +497,7 @@ def test_a_dispatcher_whose_thread_state_is_gone_still_never_raises() -> None:
     raised: BaseException | None = None
     try:
         recorder.fire("os.system", "prog")  # interpreter shutdown can leave the thread-local unusable
-    except BaseException as error:
+    except BaseException as error:  # noqa: BLE001 - the test asserts the hook let nothing out
         raised = error
     assert raised is None
 

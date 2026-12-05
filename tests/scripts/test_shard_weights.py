@@ -21,7 +21,7 @@ def test_a_gates_artifact_beside_the_shard_artifacts_is_not_a_shard_leg(tmp_path
     _report(tmp_path, "junit-gates-windows-latest", 900.0)
     try:
         table = shard_weights.weights(tmp_path)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - the crash is the defect; the assertion below must name it
         table = {"crashed": {type(exc).__name__: 0.0}}
     assert table == {"linux": {"tests/engine/test_guard.py": 4.0}}
 

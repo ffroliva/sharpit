@@ -36,7 +36,7 @@ def _read(readers: list[Reader], label: str, value: object) -> Discovery | None:
     for read in readers:
         try:
             part = read(label, value)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - an odd scheduler state: degrade; never crash the host
             return Discovery(False, [], [f"{label}: not read ({type(exc).__name__})"])
         if part is not None:
             return part

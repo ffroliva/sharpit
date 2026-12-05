@@ -104,7 +104,7 @@ def test_lane_file_that_skips_or_fails_is_reported_not_raised(lane_pkg: tuple[st
     try:
         lanes = safety.load(name)
         raised: str | None = None
-    except BaseException as exc:
+    except BaseException as exc:  # noqa: BLE001 - a Skipped here would skip the shared route-table tests
         lanes, raised = safety.Lanes((), (), (), {}), repr(exc)
 
     assert raised is None

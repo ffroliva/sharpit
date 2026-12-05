@@ -295,7 +295,7 @@ class RuntimeJournal:
             return False
         try:
             source = event["source"]
-        except Exception:
+        except Exception:  # noqa: BLE001 - publishing never raises into the host
             self.count_dropped(FAILED)
             return False
         if type(source) is not str:
@@ -304,7 +304,7 @@ class RuntimeJournal:
         with self._lock:
             try:
                 return self._append((event, size, started), source)
-            except Exception:
+            except Exception:  # noqa: BLE001 - publishing never raises into the host
                 self._dropped[FAILED] += 1
                 return False
 
@@ -316,7 +316,7 @@ class RuntimeJournal:
         try:
             source = event.get("source")  # the host's own value, as on release: a copy turns bytes into a string
             prepared = store(event)  # host ``__str__``/``__repr__`` run here, before the lock: no one waits on them
-        except Exception:
+        except Exception:  # noqa: BLE001 - publishing never raises into the host; the event is dropped and counted
             self.count_dropped(FAILED)
             return False
         finally:
@@ -327,7 +327,7 @@ class RuntimeJournal:
         with self._lock:
             try:
                 return self._append(prepared, source)
-            except Exception:
+            except Exception:  # noqa: BLE001 - as above
                 self._dropped[FAILED] += 1
                 return False
 

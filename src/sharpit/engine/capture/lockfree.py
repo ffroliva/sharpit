@@ -13,7 +13,7 @@ from typing import cast
 
 
 class LockFreeHandler(logging.Handler):
-    def createLock(self) -> None:
+    def createLock(self) -> None:  # noqa: N802 - the stdlib hook name
         self.lock = None  # ``acquire``/``release`` (used by ``logging.shutdown``) are no-ops without a lock
 
     def handle(self, record: logging.LogRecord) -> bool:

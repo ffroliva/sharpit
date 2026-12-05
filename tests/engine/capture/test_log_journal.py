@@ -300,7 +300,7 @@ def test_log_journal_a_failing_build_never_reaches_the_host(
     escaped: list[Exception] = []
     try:
         _emit(handle, "host log call")
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - the defect: a broken build reaches the host
         escaped.append(error)
     assert escaped == []
     assert _records(handle) == ()

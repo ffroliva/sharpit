@@ -143,7 +143,7 @@ def test_family_reader_does_not_wait_for_registry_writer_lock() -> None:
     finished = threading.Event()
 
     def writer() -> None:
-        with registry._lock:
+        with registry._lock:  # noqa: SLF001 - hold the writer lock while a separate reader runs
             held.set()
             release.wait(1)
 

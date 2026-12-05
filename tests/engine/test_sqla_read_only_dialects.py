@@ -33,7 +33,7 @@ def _outcome(engine: Any, fn: Callable[[Any], Any]) -> Any:
     """The read's result, or the exception it raised (so a refusal fails on the test's assertion, not as a crash)."""
     try:
         return asyncio.run(sqla.run_db_read(engine, fn, 5.0, read_only=True))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - the tests assert on what came back
         return exc
 
 
@@ -156,7 +156,7 @@ def test_a_sharing_pool_is_refused_on_every_dialect(dialect: str) -> None:
 
     try:
         outcome: Any = sqla.bounded_read_only(conn, lambda _c: None, 5.0)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - the assertion below names what came back
         outcome = exc
 
     assert isinstance(outcome, sqla.ReadOnlyUnavailable)
@@ -225,7 +225,7 @@ def _read(conn: _RecordingConn, fn: Callable[[Any], Any] | None = None) -> tuple
 
     try:
         return sqla.bounded_read_only(conn, fn or default, 5.0, 2.0), ran
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - the tests assert on what came back
         return exc, ran
 
 

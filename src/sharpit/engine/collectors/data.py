@@ -58,7 +58,7 @@ def _field(ctx: SharpitContext, warnings: list[str], label: str, read: Callable[
     """One field of a row; a failure nulls that field with a masked warning and keeps the row."""
     try:
         return read()
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - user mapping code must not fail the GET
         warnings.append(_warning(ctx, f"Could not read {label}", error))
         return None
 
@@ -132,7 +132,7 @@ def _scan(ctx: SharpitContext) -> _Scan:
         for mapper in mappers:
             try:
                 rows.append(_row(ctx, warnings, mapper, configured))
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 - one bad mapper drops only its own row
                 warnings.append(_warning(ctx, "Skipping a mapper that could not be read", error))
     rows.sort(key=lambda row: row["repositoryInterface"])
     if pending:

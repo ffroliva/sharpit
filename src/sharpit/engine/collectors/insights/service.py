@@ -357,7 +357,7 @@ class InsightsService:
         """RuntimeInsightsService.sqlCapture: asked once per report; null is capturing, a failure is not recorded."""
         try:
             return self.sql_capture() or SqlCapture.capturing()
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - the report never fails over this question
             return SqlCapture.not_recorded(SQL_CAPTURE_UNREADABLE.format(type(error).__name__))
 
     def _evaluate(
@@ -377,7 +377,7 @@ class InsightsService:
             unseen.append(caveat)
         try:
             evaluation: Evaluation = evaluate(snapshot)
-        except Exception:
+        except Exception:  # noqa: BLE001 - a kind never crashes the host or the other kinds
             logger.debug("insights kind %s could not be evaluated", observation.kind)  # the id only, never the error
             return _check(observation, "UNAVAILABLE", 0, 0, NOT_EVALUATED), []
         reasons = _lead_reasons(partial, unseen, caveat)

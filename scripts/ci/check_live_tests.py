@@ -12,7 +12,7 @@ its cases and report no failure, error or skip, and no case failed, errored or w
 import argparse
 import re
 import sys
-import xml.etree.ElementTree as ET
+import xml.etree.ElementTree as ET  # the report is pytest's own output, written in this job
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -20,7 +20,7 @@ STATES = ("failure", "error", "skipped")
 ORACLE_LEG = re.compile(r"test_oracle_row\[(\w+)-(\w+)-\d+\]$")
 
 
-def _suite_failures(suites: Sequence[ET.Element]) -> list[str]:
+def _suite_failures(suites: Sequence[ET.Element]) -> list[str]:  # one linear sequence of report checks
     failures: list[str] = []
     for suite in suites:
         try:
@@ -72,7 +72,7 @@ def _oracle_leg_failures(cases: Sequence[ET.Element], legs: Sequence[str]) -> li
 
 def check(report: Path, required: Sequence[str], legs: Sequence[str] = ()) -> list[str]:
     try:
-        root = ET.parse(report).getroot()
+        root = ET.parse(report).getroot()  # as above
     except (ET.ParseError, OSError) as error:
         return [f"Cannot read test report {report.name}: {type(error).__name__}"]
     suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))

@@ -31,7 +31,7 @@ def _app_values(app: object) -> dict[str, object]:
         return {}
     try:
         values = object.__getattribute__(app, "__dict__")
-    except Exception:
+    except Exception:  # noqa: BLE001 - a slotted or unusual Flask subclass has no readable instance data
         return {}
     return cast(dict[str, object], values) if isinstance(values, dict) else {}
 

@@ -1165,7 +1165,7 @@ def test_a_request_start_never_waits_for_the_mail_registry_lock(
         still_held: list[bool] = []
 
         def holder() -> None:
-            with mail._LOCK:
+            with mail._LOCK:  # noqa: SLF001 - another thread is inside arm()
                 holding.set()
                 release.wait(10)
                 still_held.append(mail._LOCK.locked())  # noqa: SLF001
@@ -1251,7 +1251,7 @@ def test_a_hostile_aiosmtplib_module_never_raises_into_the_request_start(monkeyp
         raised: Exception | None = None
         try:
             mail.ensure_wrapped()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - the assertion below names it
             raised = exc
         assert raised is None
 

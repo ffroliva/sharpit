@@ -26,7 +26,7 @@ def _overrides_snapshot(scope: Mapping[str, Any]) -> tuple[int, ...]:
         if not isinstance(overrides, Mapping) or not overrides:
             return ()
         return tuple(id(part) for pair in tuple(cast("Mapping[Any, Any]", overrides).items()) for part in pair)
-    except Exception:
+    except Exception:  # noqa: BLE001 - this module never raises; an odd app gives the uncached-overrides answer
         return ()
 
 

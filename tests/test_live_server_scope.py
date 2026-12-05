@@ -37,7 +37,7 @@ class _FakeServers:
             starts.append(key)
             yield conftest.LiveServer("sqlite://", key, "fake", key)
 
-        conftest._boot = fake_boot
+        conftest._boot = fake_boot  # noqa: SLF001 - the one seam that starts a container
         oracle = session.items[0].module.oracle  # type: ignore[attr-defined]
         oracle.drive = lambda *_: oracle.Observed([], False, {})  # no server: only the starts are counted
 

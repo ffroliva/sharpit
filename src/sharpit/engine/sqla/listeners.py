@@ -73,7 +73,7 @@ def engine_connect(conn: Any) -> None:
         for ctx in contexts:
             if ctx.capture.engine_registry is not None:
                 ctx.capture.engine_registry.add(conn.engine)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - a listener never changes the host's query
         dispatch.routing_failed(exc)
 
 
@@ -135,7 +135,7 @@ def _emit(
     duration = time.perf_counter_ns() - started
     try:
         connection_id: str | None = hex(id(conn.connection.dbapi_connection))
-    except Exception:
+    except Exception:  # noqa: BLE001 - an invalidated connection has no DBAPI connection
         connection_id = None
     engine = conn.engine
     dialect = connection_dialect(conn, engine)
@@ -314,7 +314,7 @@ def detach_all() -> None:
 
 def attach_session() -> bool:
     """Keep the statement listeners on for the test-session sink; False while SQLAlchemy is not imported (retry)."""
-    global _session
+    global _session  # noqa: PLW0603 - read by _sync_listeners under the lock
     if _sqla.sqlalchemy_module() is None:
         return False
     with _lock:

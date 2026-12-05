@@ -428,7 +428,7 @@ class CaptureWiring:
                 continue
             try:
                 remover = attacher()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - the host's startup never fails on sharpit
                 self.hook_failed("attacher", exc)
                 continue
             if remover is not None:
@@ -448,7 +448,7 @@ class CaptureWiring:
         try:
             discovery = any(_panel_enabled(ctx, p) for p in sqla.DISCOVERY_PANELS)
             sqla.add(ctx, statements=ctx.capture.sql_trace is not None, discovery=discovery)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - the host's startup never fails on sharpit
             self.hook_failed("sql listeners", exc)
 
     def _attach_sqlite(self, ctx: SharpitContext) -> None:
@@ -458,7 +458,7 @@ class CaptureWiring:
         try:
             dispatch.add_context(ctx)  # raw sqlite3 needs no SQLAlchemy: route its statements here too
             sqlite.attach(sqlite_holder(ctx))
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - the host's startup never fails on sharpit
             self.hook_failed("sql listeners", exc)
 
     def log_handler_on_root(self) -> bool:
@@ -593,7 +593,7 @@ class CaptureMiddleware:
                 None,
                 scope=scope,
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - a capture failure never changes the host's response
             wiring.hook_failed(REQUEST_START, exc)
             _lose_http(self.ctx)
         else:
@@ -625,7 +625,7 @@ class CaptureMiddleware:
                         if self._request_id_header_enabled:
                             try:
                                 message = with_request_id_header(self.ctx, scope, message, info, response_headers)
-                            except Exception as exc:
+                            except Exception as exc:  # noqa: BLE001 - optional response decoration cannot alter host output
                                 wiring.hook_failed("request id response header", exc)
                         status = message["status"]
                         if message is not original_message:

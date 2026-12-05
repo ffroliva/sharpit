@@ -197,13 +197,13 @@ def _host_lifespan(lifespan: object) -> object:
                 return current
             current = cells["original_context"].cell_contents
         return current
-    except Exception:
+    except Exception:  # noqa: BLE001 - private layout drifted: show what the router holds
         return lifespan
 
 
 def _dependant_of(call: object) -> object | None:
     """The sub-dependency tree FastAPI would build for an override (signature only; nothing is called)."""
-    from fastapi.dependencies.utils import get_dependant
+    from fastapi.dependencies.utils import get_dependant  # noqa: PLC0415 - FastAPI is optional for sharpit
 
     return get_dependant(path="", call=call)  # pyright: ignore[reportArgumentType]
 
@@ -224,7 +224,7 @@ def _return_annotation(endpoint: object) -> object | None:
     """The resolved return annotation: None when there is none, ``type(None)`` for ``-> None``."""
     try:
         return typing.get_type_hints(endpoint, include_extras=True).get("return")
-    except Exception:
+    except Exception:  # noqa: BLE001 - an unresolvable forward reference: fall back to the raw annotation
         try:
             raw = inspect.signature(endpoint).return_annotation  # pyright: ignore[reportArgumentType]
         except (TypeError, ValueError):
@@ -365,7 +365,7 @@ def _path_regex(path: str, prefix_only: bool) -> str | None:
             return compile_path(path)[0].pattern
         pattern = compile_path(path.removesuffix(_MOUNT_SUFFIX) or "/")[0].pattern
         return pattern.removesuffix("$").removesuffix("/") + "(?:/.*)?$"
-    except Exception:
+    except Exception:  # noqa: BLE001 - an unknown convertor: the route cannot be matched statically
         return None
 
 
@@ -422,7 +422,7 @@ def _secured_route(
                     unchecked = True
             elif _optional_nested(sub, 0, base):
                 unchecked = True
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - FastAPI internals drifted: list the route as unknown; never crash
         limitations.append(f"Route {info.path} could not be inspected ({type(exc).__name__}).")
         return SecuredRoute(info.methods, info.path, info.handler, opaque=True, path_regex=regex, chain=chain)
     return SecuredRoute(

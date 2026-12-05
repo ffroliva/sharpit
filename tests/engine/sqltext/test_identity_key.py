@@ -43,7 +43,7 @@ _start_line: Any = None
 
 
 def _share_start_line(barrier: Any) -> None:
-    global _start_line
+    global _start_line  # noqa: PLW0603 - a pool initializer has no other way to hand a worker its barrier
     _start_line = barrier
 
 

@@ -136,7 +136,7 @@ def catalogue_with_lanes(
     return tools.merge_lane_tools(
         tools._BASE_TOOLS,
         tools._BASE_COMMANDS,
-        (*lane_tools, *tools._LOW_FOOTPRINT_TOOLS),
+        (*lane_tools, *tools._LOW_FOOTPRINT_TOOLS),  # noqa: SLF001 - the import appends these after the lanes
         {**lane_commands, **tools._LOW_FOOTPRINT_COMMANDS},
     )
 

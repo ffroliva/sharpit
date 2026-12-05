@@ -563,7 +563,7 @@ def _child(ctx: SharpitContext, ini: Path, target: str, run: Runner, *command: s
     """Run ``python -m alembic <command>``; a failed run is the (status, DTO) answer, a good one the result."""
     try:
         result = run([sys.executable, "-m", "alembic", "-c", str(ini), *command], str(ini.parent))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - the action answers 500; SingleFlight.run releases the lock
         return _answer(500, "failed", _capped(ctx, f"{type(exc).__name__}: {exc}") or "Alembic did not run.", target)
     if result.failure is not None or result.returncode != 0:
         return _answer(500, "failed", _failure(ctx, result), target)

@@ -60,7 +60,7 @@ _warned = False
 
 
 def routing_failed(exc: BaseException) -> None:
-    global _warned
+    global _warned  # noqa: PLW0603 - one warning per process for a failure before any context is known
     if not _warned:
         _warned = True
         logger.warning("sharpit SQL listener failed (%s); queries are unaffected", type(exc).__name__)
@@ -286,7 +286,7 @@ def emit(event: SqlEvent) -> None:
         if INTERNAL.get():
             return
         deliver(event, recording(event.engine, event.source))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - a source never changes the host's query
         routing_failed(exc)
 
 
@@ -301,7 +301,7 @@ def deliver(event: SqlEvent, targets: list[SharpitContext]) -> None:
             if isinstance(driver, str):
                 _drivers.add(driver)
             sink.on_sql(event, TEST.get())
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - a source never changes the host's query
         routing_failed(exc)
 
 

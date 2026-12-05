@@ -540,7 +540,7 @@ def test_load_app_never_calls_an_object_with_a_router_attribute(monkeypatch: pyt
 
 def test_inspectable_is_false_for_a_class_that_holds_a_route_list() -> None:
     class Holder:
-        routes: list[object] = []
+        routes: list[object] = []  # noqa: RUF012 - the class attribute is the point
 
     assert inspectable(Holder) is False
 

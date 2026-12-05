@@ -33,7 +33,7 @@ def registries(models: tuple[object, ...]) -> tuple[list[object], list[str]]:
     for entry in models:
         try:
             registry = _registry_of(entry)
-        except Exception:
+        except Exception:  # noqa: BLE001 - a hostile attribute must not fail the GET
             registry = None
         if registry is None:
             kind = type(entry).__name__

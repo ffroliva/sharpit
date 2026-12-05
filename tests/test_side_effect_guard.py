@@ -69,7 +69,7 @@ def _use_monitoring_tool(_root: Path) -> Callable[[], None]:
 
 
 def _open_source(root: Path) -> Callable[[], None]:
-    with open(root / "main.py", encoding="utf-8") as handle:
+    with open(root / "main.py", encoding="utf-8") as handle:  # noqa: PTH123 - the builtin is what is spied on
         handle.read()
     return lambda: None
 

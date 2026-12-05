@@ -204,7 +204,7 @@ def test_http_security_flask_matcher_outcomes_map_to_route_states() -> None:
 
 def test_http_security_flask_matcher_failure_never_reaches_the_host() -> None:
     class Broken:
-        class url_map:
+        class url_map:  # noqa: N801 - a stand-in whose matcher fails
             @staticmethod
             def bind_to_environ(*_args: Any, **_kwargs: Any) -> Any:
                 raise ValueError("no matcher")

@@ -133,9 +133,9 @@ def _routines(engine: sa.Engine) -> list[Any]:
     try:
         cursor = raw.cursor()
         where = "FROM information_schema.routines WHERE routine_schema = DATABASE()"
-        cursor.execute(f"SELECT routine_definition {where}")
+        cursor.execute(f"SELECT routine_definition {where}")  # two constants
         bodies = list(cursor.fetchall())
-        cursor.execute(f"SELECT routine_name, routine_type {where}")
+        cursor.execute(f"SELECT routine_name, routine_type {where}")  # two constants
         for name, kind in cursor.fetchall():
             quoted = name.replace("`", "``")
             cursor.execute(f"DROP {kind} `{quoted}`")

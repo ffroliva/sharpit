@@ -100,7 +100,7 @@ def checkout(dbapi_connection: Any, record: Any, proxy: Any) -> None:
         targets = dispatch.connection_targets(pool, SOURCE)
         if targets:  # a source the journal does not record follows nothing and counts nothing, as BootUI's
             record.info[CHECKOUT_KEY] = Checkout(targets, pool, REQUEST.get())
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - a listener never changes the host's checkout
         dispatch.routing_failed(exc)
 
 
@@ -118,7 +118,7 @@ def checkin(dbapi_connection: Any, record: Any) -> None:
             ctx = ref()
             if ctx is not None:
                 _offer(ctx, state, held, connection_id)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - a listener never changes the host's release
         dispatch.routing_failed(exc)
 
 

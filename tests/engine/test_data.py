@@ -682,7 +682,7 @@ def test_an_unprintable_exception_keeps_the_get(site: str) -> None:
     warnings: list[str] | None = None
     try:
         warnings = data.repositories_report(make_ctx(registry))["warnings"]
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - the defect is an exception escaping the GET
         escaped = error
 
     assert escaped is None
