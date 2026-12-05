@@ -359,6 +359,12 @@ def test_detector_missing_upstream_and_oversized_metadata_remain_unknown(tmp_pat
         "https://github.com:abc/team/service",
         "https://github.com/team/service\u00a0",
         "\u00a0https://github.com/team/service",
+        "https://evil.com\\@github.com/team/service",
+        "https://a@b@github.com/team/service",
+        "https://github.com/team/serv{ice",
+        "https://github.com/team/serv|ice",
+        "https://git\u00a0hub.com/team/service",
+        "https://github.com\x01/team/service",
         "https://github.com/team/" + ("a" * 101),
         "https://github.com/" + ("a" * 101) + "/service",
     ],
@@ -552,12 +558,15 @@ def test_detector_accepts_metadata_at_exact_limits(tmp_path: Path) -> None:
     assert result.local_branch == "main"
 
 
-def test_detector_rejects_percent_encoded_segments_and_non_utf8_config(tmp_path: Path) -> None:
+def test_detector_rejects_percent_encoded_segments(tmp_path: Path) -> None:
     assert (
         detect_repository(_repo(tmp_path / "pct", "https://github.com/te%41m/service"), ALLOWED)
         == "No GitHub origin remote was detected"
     )
-    bad_utf8 = tmp_path / "bad_utf8"
-    (bad_utf8 / ".git").mkdir(parents=True)
-    (bad_utf8 / ".git" / "config").write_bytes(b'[remote "origin"]\n url = https://github.com/team/service\n# \xff\n')
-    assert detect_repository(bad_utf8, ALLOWED) == "No GitHub origin remote was detected"
+
+
+def test_detector_decodes_non_utf8_config_comments_with_replacement(tmp_path: Path) -> None:
+    root = _repo(tmp_path, "https://github.com/team/service")
+    (root / ".git" / "config").write_bytes(b'# \xff\n[remote "origin"]\n url = https://github.com/team/service\n')
+    result = detect_repository(root, ALLOWED)
+    assert isinstance(result, Repository)
