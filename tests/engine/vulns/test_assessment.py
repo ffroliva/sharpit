@@ -49,3 +49,9 @@ def test_candidate_preview_is_bounded_without_inventing_findings_or_losing_the_a
     assert unsafe["unassessedAdvisoryIds"] == []
     assert unsafe["unassessedAdvisoryCount"] == 5
     assert unsafe["detailAssessmentComplete"] is False
+
+
+def test_java_non_whitespace_space_separators_remain_candidate_ids() -> None:
+    result = assessment(True, False, ["\u00a0", "\u2007"])
+
+    assert len(result["unassessedAdvisoryIds"]) == 2

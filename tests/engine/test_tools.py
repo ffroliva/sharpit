@@ -257,6 +257,8 @@ def test_descriptions_ported_with_names_substituted():
     )
     assert by_name["get_loggers"].startswith("Search configured loggers by case-insensitive name")
     assert by_name["get_vulnerabilities_report"].startswith("Return the cached vulnerability report")
+    assert "findings or unassessed candidates" in by_name["get_vulnerabilities_report"]
+    assert "Lists vulnerable dependencies only" not in by_name["get_vulnerabilities_report"]
     assert by_name["vulnerabilities_scan"].startswith("Actively query OSV.dev for known vulnerabilities")
     assert by_name["get_rest_api_report"].startswith("Return the last completed REST API advisor report")
     assert by_name["get_rest_api_rule_violations"].startswith("Read one page of retained violations")
@@ -763,6 +765,15 @@ def test_mcp_vulnerabilities_query_includes_clean_dependencies(monkeypatch: pyte
     monkeypatch.setattr(tools, "vulnerability_service", lambda _ctx: _FakeVulnService(_vuln_report()))
     out = _call_or_error(_ctx(), "get_vulnerabilities_report", {"query": "clean-1", "limit": 3})
     assert [d["packageName"] for d in out.get("dependencies", [])] == ["clean-1"]
+
+
+def test_mcp_vulnerabilities_whitespace_query_behaves_as_no_query(monkeypatch: pytest.MonkeyPatch):
+    from sharpit.engine import tools
+
+    monkeypatch.setattr(tools, "vulnerability_service", lambda _ctx: _FakeVulnService(_vuln_report()))
+    out = _call_or_error(_ctx(), "get_vulnerabilities_report", {"query": "  "})
+    names = [d["packageName"] for d in out.get("dependencies", [])]
+    assert all(not name.startswith("clean-") for name in names)
 
 
 def test_get_threads_default_limit_is_25(monkeypatch: pytest.MonkeyPatch):
