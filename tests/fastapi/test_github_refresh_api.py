@@ -220,12 +220,20 @@ def test_raw_query_rejection_precedes_io_and_cache_changes(
     # ported: BootUiQuarkusGitHubResourceTest.rawQueryRejectsEmptyBareAndDuplicateRemoteBeforeChangingCachedData
     # ported: GitHubResourceTest.arbitraryAndEmptyTargetsAreRejected
     _repo(tmp_path)
+    token_calls = 0
+
+    def spy_token(*_args: Any, **_kwargs: Any) -> Any:
+        nonlocal token_calls
+        token_calls += 1
+        return None
+
+    monkeypatch.setattr(tools_github, "resolve_token", spy_token)
     client, transport, _ = _app(monkeypatch, tmp_path, full_routes(), state_dir=str(tmp_state_dir))
     cached = client.post(REFRESH).json()
     before_requests = len(transport.requests)
+    token_calls = 0
 
     detect_calls = 0
-    token_calls = 0
     real_detect = dashboard_module.detect_remotes if hasattr(dashboard_module, "detect_remotes") else None
 
     def spy_detect(*args: Any, **kwargs: Any) -> Any:
@@ -234,13 +242,7 @@ def test_raw_query_rejection_precedes_io_and_cache_changes(
         assert real_detect is not None
         return real_detect(*args, **kwargs)
 
-    def spy_token(*_args: Any, **_kwargs: Any) -> Any:
-        nonlocal token_calls
-        token_calls += 1
-        return None
-
     monkeypatch.setattr(dashboard_module, "detect_remotes", spy_detect, raising=False)
-    monkeypatch.setattr(tools_github, "resolve_token", spy_token)
 
     get_resp = client.get(f"/sharpit/api/github{query}")
     post_resp = client.post(f"{REFRESH}{query}")
@@ -250,8 +252,8 @@ def test_raw_query_rejection_precedes_io_and_cache_changes(
         assert resp.headers["content-type"].startswith("application/json")
         assert resp.json() == {"error": "GitHub remote must be origin or upstream"}
 
-    assert detect_calls == 0
     assert token_calls == 0
+    assert detect_calls == 0
     assert len(transport.requests) == before_requests
     assert client.get("/sharpit/api/github").json() == cached
 

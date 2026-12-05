@@ -242,17 +242,38 @@ def test_refresh_rejects_a_changed_repository_identity_before_calling_the_client
     assert opener_calls == 0
 
 
-@pytest.mark.parametrize("use_client", [False, True], ids=["client-none", "api-disabled"])
-def test_identity_mismatch_precedes_api_disabled_and_missing_client(tmp_path: Path, use_client: bool) -> None:
+@pytest.mark.parametrize(
+    ("api_enabled", "use_client"),
+    [(False, True), (True, False), (False, False)],
+    ids=["api-disabled-client-present", "api-enabled-client-none", "api-disabled-client-none"],
+)
+def test_identity_mismatch_precedes_api_disabled_and_missing_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, api_enabled: bool, use_client: bool
+) -> None:
     root = _project(tmp_path, "https://github.com/other/service.git")
-    client = CountingClient() if use_client else None
-    settings = SharpitSettings(github_api_enabled=use_client)
+    token_calls = 0
+
+    class CountingTokenClient:
+        calls = 0
+
+        def refresh(self, _repo: Repository) -> dict[str, Any]:
+            nonlocal token_calls
+            self.calls += 1
+            token_calls += 1
+            return {}
+
+    client = CountingTokenClient() if use_client else None
+    settings = SharpitSettings(github_api_enabled=api_enabled)
     service = GitHubDashboard(lambda: root, settings, client)
+    service._reports["origin"] = {"status": "CONNECTED", "repository": {"fullName": "cached/origin"}}
+    service._reports["upstream"] = {"status": "CONNECTED", "repository": {"fullName": "cached/upstream"}}
+    before = copy.deepcopy(service._reports)
     report = service.refresh("origin", "github.com", "team/service")
     assert report["status"] == "ERROR"
     assert report["message"] == "The configured GitHub repository changed after page permission was granted."
-    if client is not None:
-        assert client.calls == 0
+    assert (client.calls if client is not None else 0) == 0
+    assert token_calls == 0
+    assert service._reports == before
 
 
 def test_client_none_refresh_passes_selected_remote(tmp_path: Path) -> None:
