@@ -844,7 +844,7 @@ def test_cli_action_tools_gated_is_parametrised_from_the_lanes(tmp_path: Path, m
     monkeypatch.setattr(safety, "load", lambda _package="safety": planted)
     fresh: dict[str, Any] = {"__name__": "safety_matrix_replica", "__file__": __file__}
 
-    exec(compile(Path(__file__).read_text(encoding="utf-8"), __file__, "exec"), fresh)  # noqa: S102
+    exec(compile(Path(__file__).read_text(encoding="utf-8"), __file__, "exec"), fresh)
 
     marks = fresh["test_cli_action_tools_gated"].pytestmark
     cases = next(m.args[1] for m in marks if m.name == "parametrize" and m.args[0] == ("tool", "panel", "seed"))

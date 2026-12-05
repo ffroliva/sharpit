@@ -130,7 +130,7 @@ def test_hidden_spans_may_overlap_and_run_off_the_text() -> None:
 
 
 def test_shown_scans_the_raw_text_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    real, seen = sqlscan._scan, []  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    real, seen = sqlscan._scan, []  # pyright: ignore[reportPrivateUsage]
 
     def spy(sql: str, dialect: Dialect) -> object:
         seen.append(sql)

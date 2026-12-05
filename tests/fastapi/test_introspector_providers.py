@@ -28,7 +28,7 @@ def get_db() -> Iterator[str]:
 
 
 _other = types.ModuleType("beans_other_mod")
-exec("def get_db():\n    yield 'b'\n", _other.__dict__)  # noqa: S102 - a second module defining the same name
+exec("def get_db():\n    yield 'b'\n", _other.__dict__)  # a second module defining the same name
 other_get_db: Any = _other.__dict__["get_db"]
 
 
@@ -215,7 +215,7 @@ def test_classification_application_vs_framework():
 
 def test_real_session_middleware_never_leaks_secret():
     pytest.importorskip("itsdangerous")
-    from starlette.middleware.sessions import SessionMiddleware as RealSession  # noqa: PLC0415
+    from starlette.middleware.sessions import SessionMiddleware as RealSession
 
     app = FastAPI()
     app.add_middleware(RealSession, secret_key="s3cr3t")

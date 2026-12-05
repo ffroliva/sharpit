@@ -66,7 +66,7 @@ def _pkg_version(packages: list[str]) -> str | None:
             ver = importlib.metadata.version(pkg)
             if ver and str(ver).strip():
                 return str(ver).strip()
-        except Exception:  # noqa: BLE001, S110
+        except Exception:  # noqa: S110
             pass
     return None
 
