@@ -42,7 +42,7 @@ def _store(groups: int = 100, occurrences: int = 25, frames: int = 50, masker: M
 def _raised(factory: Callable[[], BaseException]) -> BaseException:
     try:
         raise factory()
-    except BaseException as exc:
+    except BaseException as exc:  # noqa: BLE001
         return exc
 
 
@@ -420,7 +420,7 @@ def test_the_message_keeps_a_falsy_application_family(monkeypatch: pytest.Monkey
         return text
 
     monkeypatch.setattr(exceptions, "error_text", spy)
-    ExceptionStore(10, 5, 5, MASKED, application=lambda: Dialect.SQLITE)._message("failed")
+    ExceptionStore(10, 5, 5, MASKED, application=lambda: Dialect.SQLITE)._message("failed")  # noqa: SLF001
     assert seen == [Dialect.SQLITE]
 
 

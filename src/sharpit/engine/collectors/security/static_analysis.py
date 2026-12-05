@@ -380,7 +380,7 @@ def _inspect_workflow_entry(repository_root: Path, entry: os.DirEntry[str]) -> t
     try:
         cleaned = strip_yaml_comments(read_text(repository_root, Path(entry.path)))
         return (True, False) if _has_known_workflow_declaration(cleaned) else (False, False)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return False, True
 
 

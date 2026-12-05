@@ -661,7 +661,7 @@ def test_a_shape_without_a_fingerprint_is_not_aggregated(monkeypatch: pytest.Mon
 
 
 def _app_function() -> str | None:
-    return sqltrace.call_site(sys._getframe())
+    return sqltrace.call_site(sys._getframe())  # noqa: SLF001
 
 
 def test_call_site_is_first_application_frame():
@@ -691,7 +691,7 @@ def test_call_site_without_greenlet(monkeypatch: pytest.MonkeyPatch):
 
 def test_call_site_walk_is_bounded():
     # derived: spec §7.3, at most 64 frames are walked
-    here = sys._getframe()
+    here = sys._getframe()  # noqa: SLF001
     assert sqltrace.call_site(_library_frames(63, here)) is not None  # the app frame is the 64th
     assert sqltrace.call_site(_library_frames(64, here)) is None
 

@@ -46,7 +46,7 @@ def registries(models: tuple[object, ...]) -> tuple[list[object], list[str]]:
 def _is_configured(mapper: Any) -> bool:
     try:
         return bool(mapper.configured)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -65,7 +65,7 @@ def _registry_is_clear(registry: Any) -> bool:
             if getattr_static(current, "_new_mappers", True):  # absent or True: fail closed
                 return False
             pending.extend(getattr_static(current, "_dependencies", ()))
-    except Exception:
+    except Exception:  # noqa: BLE001
         return False
     return True
 

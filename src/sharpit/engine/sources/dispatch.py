@@ -268,7 +268,7 @@ def _record(event: SqlEvent, targets: list[SharpitContext]) -> None:
             continue
         try:
             text = _trace_text(ctx, recorder, event, info, thread, site)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             _context_failed(ctx, exc)
             continue
         journal = ctx.capture.journal
@@ -276,7 +276,7 @@ def _record(event: SqlEvent, targets: list[SharpitContext]) -> None:
             try:  # its own guard: a journal failure is never reported as the SQL hook's
                 record, size, started = _journal_event(ctx, recorder, event, text, info, thread, site)
                 journal.offer_flat(record, size, started)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 _context_failed(ctx, exc, "sql journal")
 
 
@@ -307,7 +307,7 @@ def deliver(event: SqlEvent, targets: list[SharpitContext]) -> None:
 
 def set_session_sink(sink: SessionSink | None) -> None:
     # one sink per process, read lock-free by emit
-    global _sink
+    global _sink  # noqa: PLW0603
     _sink = sink
     if sink is None:
         _drivers.clear()
@@ -319,7 +319,7 @@ def session_sink() -> SessionSink | None:
 
 def _refresh() -> None:
     # swapped whole under the lock, read lock-free
-    global _refs
+    global _refs  # noqa: PLW0603
     _refs = tuple(weakref.ref(c) for c in _contexts.values())
 
 

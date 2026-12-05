@@ -271,7 +271,7 @@ def test_a_statement_straddling_the_request_end_is_clipped_to_it(run: Run) -> No
 
 
 def test_ai_calls_are_not_placed_and_the_breakdown_says_their_time_is_unattributed(run: Run) -> None:
-    from sharpit.engine.collectors.ai.recognizer import ai_journal_event
+    from sharpit.engine.collectors.ai.recognizer import ai_journal_event  # noqa: PLC0415
 
     for _ in range(6):
         request_id = run.request(ORDERS, 40, (10, 10))

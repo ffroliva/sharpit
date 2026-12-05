@@ -426,7 +426,7 @@ def tx_begin(conn: Any) -> None:
     try:
         _settle(conn.info)
         _begin(conn)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         dispatch.routing_failed(exc)
 
 
@@ -435,7 +435,7 @@ def tx_commit(conn: Any) -> None:
         info = conn.info  # a property chain: one read per listener
         info[PENDING_COMMIT] = list(_stack(info))
         _end(info, "COMMITTED")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         dispatch.routing_failed(exc)
 
 
@@ -443,7 +443,7 @@ def tx_rollback(conn: Any) -> None:
     try:
         _settle(conn.info)
         _end(conn.info, "ROLLED_BACK")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         dispatch.routing_failed(exc)
 
 
@@ -512,7 +512,7 @@ _context_attachments: dict[str, int] = {}  # live attachments per context id: on
 
 
 def _release_attachment() -> None:
-    global _attach_count
+    global _attach_count  # noqa: PLW0603
     with _attach_lock:
         _attach_count -= 1
         if _attach_count == 0:
@@ -536,7 +536,7 @@ def _listen() -> list[Callable[[], None]] | None:
 
 def attach(ctx: SharpitContext | None = None) -> Callable[[], None] | None:
     """Attach the shared class listeners once and return a per-context reference-counted remover."""
-    global _attach_count, _attach_removers
+    global _attach_count, _attach_removers  # noqa: PLW0603
     with _attach_lock:
         if _attach_count == 0:
             removers = _listen()

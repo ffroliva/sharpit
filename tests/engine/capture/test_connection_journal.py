@@ -184,7 +184,7 @@ def test_connection_journal_data_source_never_carries_the_url_or_password(exposu
 def test_connection_journal_second_checkin_is_ignored():
     handle = _install()
     with handle.engine.connect() as conn:
-        record = conn.connection._connection_record
+        record = conn.connection._connection_record  # noqa: SLF001
     assert len(_records(handle)) == 1
 
     connections.checkin(record.dbapi_connection, record)  # a live release: None is skipped
@@ -196,7 +196,7 @@ def test_connection_journal_a_stale_checkout_is_not_offered_at_a_later_release()
 
     handle = _install()
     with handle.engine.connect() as conn:
-        record = conn.connection._connection_record
+        record = conn.connection._connection_record  # noqa: SLF001
     baseline = len(_records(handle))
     record.info[connections.CHECKOUT_KEY] = connections.Checkout(
         [handle.context], handle.engine.pool, None
@@ -490,7 +490,7 @@ def test_connection_journal_count_is_unknown_when_the_rows_left_the_trace_ring()
 
 # review finding (0.9.0): a raw sqlite3 statement on the same thread was counted as the held connection's
 def test_connection_journal_never_counts_a_raw_sqlite3_statement_as_the_connections():
-    import sqlite3
+    import sqlite3  # noqa: PLC0415
 
     handle = _install()
     raw = sqlite3.connect(":memory:")

@@ -354,7 +354,7 @@ def test_all_cited_cli_commands_parse(file_path: Path) -> None:
             parser.parse_args(tokens)
         except SystemExit as exc:
             failed_commands.append((raw_cmd, str(exc)))
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             failed_commands.append((raw_cmd, str(exc)))
 
     assert not failed_commands, f"Failed to parse CLI commands in {file_path.name}: {failed_commands}"

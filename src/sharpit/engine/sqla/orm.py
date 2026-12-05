@@ -167,7 +167,7 @@ def _batched_query(context: Any) -> str:
         compiled = context.compiled
         where = compiled.statement.whereclause
         if where.operator is operator.eq:
-            mapper = compiled.compile_state._primary_entity.mapper
+            mapper = compiled.compile_state._primary_entity.mapper  # noqa: SLF001
             name = mapper.class_.__name__
             return f"select({name}).where({name}.{mapper.get_property_by_column(where.left).key}.in_(ids))"
     except Exception:  # noqa: S110 - introspection is defensive: a text or Core statement has no entity
@@ -369,7 +369,7 @@ def _record_unbounded_read_load(target: Any, context: Any, info: Any, tag: tuple
 
 
 def _mapper_load(target: Any, context: Any) -> None:  # pyright: ignore[reportUnusedFunction] - listeners calls it
-    global _unbounded_read_capture_missing
+    global _unbounded_read_capture_missing  # noqa: PLW0603
     try:
         info = REQUEST.get()
         tag = TEST.get()
@@ -412,6 +412,6 @@ def set_identity_key(key: bytes | None) -> None:
 
 
 def set_unbounded_read_factor(factor: int) -> None:
-    global _unbounded_read_factor
+    global _unbounded_read_factor  # noqa: PLW0603
     with _lock:
         _unbounded_read_factor = factor

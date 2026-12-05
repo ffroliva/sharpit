@@ -54,7 +54,7 @@ def handler_name(handler: object) -> tuple[str, bool]:
     try:
         module = getter(handler, "__module__")
         qualname = getter(handler, "__qualname__")
-    except Exception:
+    except Exception:  # noqa: BLE001
         return "UNRESOLVED", is_partial
     return f"{module if type(module) is str else '?'}.{qualname if type(qualname) is str else '?'}", is_partial
 

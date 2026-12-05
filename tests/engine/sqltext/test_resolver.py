@@ -269,7 +269,7 @@ def test_a_link_that_cannot_be_read_hides_the_application_family() -> None:
 def _moduleless_error() -> type[Exception]:
     """A class whose dictionary has no ``__module__``: ``type`` raises when asked for it."""
     namespace: dict[str, object] = {}
-    exec("E = type('Error', (Exception,), {})", namespace)
+    exec("E = type('Error', (Exception,), {})", namespace)  # globals without __name__
     return namespace["E"]  # pyright: ignore[reportReturnType]
 
 

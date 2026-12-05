@@ -720,7 +720,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 os.dup2(devnull, sys.stdout.fileno())
             finally:
                 os.close(devnull)
-        except OSError:
+        except OSError:  # preserve the non-success result if stdout cannot be redirected.
             pass
         return ExitCodes.ERROR
     except KeyboardInterrupt:

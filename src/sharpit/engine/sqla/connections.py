@@ -146,5 +146,5 @@ def _offer(ctx: SharpitContext, state: Checkout, held: int, connection_id: str) 
             },
             started=state.epoch_ms if state.request_id is not None or state.trace_id is not None else 0,
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         dispatch._context_failed(ctx, exc, "connection journal")

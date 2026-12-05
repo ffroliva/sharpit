@@ -54,7 +54,7 @@ def _pool_dto(ctx: SharpitContext, name: str, engine: Any) -> dict[str, Any]:
         "driverClassName": f"{engine.url.get_backend_name()}+{engine.dialect.driver} ({kind})",
         "minimumIdle": None,
         "maximumPoolSize": sqla.maximum_pool_size(pool),
-        "connectionTimeoutMs": _ms(pool._timeout) if counted else None,
+        "connectionTimeoutMs": _ms(pool._timeout) if counted else None,  # noqa: SLF001
         "idleTimeoutMs": None,
         "maxLifetimeMs": _ms(pool._recycle),
         "validationTimeoutMs": None,

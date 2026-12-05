@@ -90,6 +90,7 @@ def test_registry_is_static():
         "from sharpit.engine.advisors.dismissals import owning_panel as o;"
         "print(o('RAPI-MAP-001'), o('V-1::pypi:w'), o('test-runtime:sharpit.x:0123456789abcdef'))"
     )
+    # fixed interpreter and code
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.split() == ["rest-api", "vulnerabilities", "None"]
 

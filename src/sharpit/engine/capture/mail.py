@@ -291,7 +291,7 @@ class MailRecorder:
         """Wrap what can be wrapped now and watch for a later ``aiosmtplib``; ``True`` once ``smtplib`` and
         ``aiosmtplib`` are both wrapped (``False`` without it: retried by the attacher, torn down at uninstall)."""
         # _refs is swapped whole under the lock and read lock-free by the wrappers
-        global _refs
+        global _refs  # noqa: PLW0603
         with _LOCK:
             _prune()  # also drops what a skipped ``_forget`` left
             me = cast("MailRecorder", self)
@@ -336,7 +336,7 @@ def _unwrap(families: Sequence[str]) -> None:
 def _prune(*, dead: weakref.ref[MailRecorder] | None = None, drop: MailRecorder | None = None) -> None:
     """Under ``_LOCK``: forget the collected, ``dead`` and ``drop``; restore every wrap once no recorder is left, and
     the trap's once none has the trap on."""
-    global _refs
+    global _refs  # noqa: PLW0603
     _refs = tuple(ref for ref in _refs if ref is not dead and (r := ref()) is not None and r is not drop)
     live = _live()
     if not live:
@@ -600,7 +600,7 @@ def _wrap_loaded_or_refuse(module: Any) -> None:
     try:
         _wrap_loaded(module)
     # the capture never fails a host's import, unless a trap must hold
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         if _trap_on():  # none of the package may stay loaded: ``from aiosmtplib.smtp import ...`` would skip the hook
             loaded = list(sys.modules)  # a snapshot: another thread may import while this walks it
             for name in [n for n in loaded if n == "aiosmtplib" or n.startswith("aiosmtplib.")]:
@@ -665,7 +665,7 @@ def ensure_wrapped() -> None:
         try:
             _wrap_loaded(module, blocking=False)
         # reported below, never raised into the request
-        except Exception:
+        except Exception:  # noqa: BLE001
             if _trap_on():
                 _report_untrapped(module)
 
@@ -698,7 +698,7 @@ def _wrap_senders(module: Any, *, trap: bool) -> None:
     if not isinstance(owner, type):
         return
     _wrap_one("aiosmtplib", owner, "sendmail", _async_sendmail)
-    global _seen
+    global _seen  # noqa: PLW0603
     _seen = weakref.ref(owner)
     response = getattr(module, "SMTPResponse", None)
     if trap and callable(response):  # without it the trap stays sendmail-only for this aiosmtplib

@@ -332,7 +332,7 @@ def load_ledger() -> object | None:
         print(f"fleet: no spend ledger at {folder}; spend is not recorded", flush=True)
         return None
     sys.path.insert(0, str(folder))
-    import sbx_ledger  # type: ignore[import-not-found]
+    import sbx_ledger  # type: ignore[import-not-found]  # noqa: PLC0415
 
     return sbx_ledger
 

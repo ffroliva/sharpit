@@ -584,7 +584,7 @@ def test_mysql_span_status_message_reads_as_the_span_dialect():
 def test_span_surface_resolves_its_application_family() -> None:
     buf = SpanBuffer(MASKED, application=lambda: Dialect.POSTGRESQL, capacity=10, self_path="/sharpit")
     raw = span(kind="CLIENT", attributes={"db.system": "mysql", "db.statement": "select 1"})
-    shown = attribute(buf._span(raw), "db.statement")
+    shown = attribute(buf._span(raw), "db.statement")  # noqa: SLF001
     assert shown == "[statement hidden: unsupported database]"
 
 

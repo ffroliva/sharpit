@@ -29,7 +29,7 @@ class Color(enum.Enum):
 def _raised(factory: Callable[[], object]) -> BaseException:
     try:
         factory()
-    except BaseException as exc:
+    except BaseException as exc:  # noqa: BLE001
         return exc
     raise AssertionError("the call did not raise")
 

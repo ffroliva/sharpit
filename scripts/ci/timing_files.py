@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-from _shard import timing_files
+from _shard import timing_files  # tests/ is no package; the planner is the single source
 
 
 def main(out: Path) -> None:

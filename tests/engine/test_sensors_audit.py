@@ -378,7 +378,7 @@ def test_the_processes_sensor_survives_odd_arguments() -> None:
 
 
 def _files(**options: Any) -> FilesSensor:
-    base = {"cwd": "/work/app", "home": "/home/ann", "tmp": "/tmp"}
+    base = {"cwd": "/work/app", "home": "/home/ann", "tmp": "/tmp"}  # a pattern under test, never opened
     return FilesSensor(**{**base, **options})
 
 

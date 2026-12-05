@@ -17,13 +17,13 @@ if not TYPE_CHECKING:  # runtime only: a module ``__getattr__`` pyright could se
     def __getattr__(name: str) -> object:
         """Load a public name on first use (PEP 562), so ``import sharpit`` does not import FastAPI or the adapter."""
         if name == "install":
-            from sharpit.fastapi.adapter import install as value
+            from sharpit.fastapi.adapter import install as value  # noqa: PLC0415
         elif name == "attach_sql_sources":
-            from sharpit.fastapi.sources import attach_sql_sources as value
+            from sharpit.fastapi.sources import attach_sql_sources as value  # noqa: PLC0415
         elif name == "detach_sql_sources":
-            from sharpit.fastapi.sources import detach_sql_sources as value
+            from sharpit.fastapi.sources import detach_sql_sources as value  # noqa: PLC0415
         elif name == "record_security_event":
-            from sharpit.engine.capture.securitylogs import record_security_event as value
+            from sharpit.engine.capture.securitylogs import record_security_event as value  # noqa: PLC0415
         else:
             raise AttributeError(f"module 'sharpit' has no attribute {name!r}")
         globals()[name] = value

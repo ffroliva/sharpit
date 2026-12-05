@@ -246,7 +246,7 @@ def _with_app_facts(ctx: SharpitContext, sources: list[Source]) -> list[Source]:
         return sources
     try:
         declared = rules_orm.facts(ctx.models)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         reason = f"Entity discovery failed ({type(exc).__name__})."
         declared = {"skipped": reason, "known_absent": False, "errors": [reason]}
     trace = ctx.capture.sql_trace

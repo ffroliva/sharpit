@@ -281,7 +281,7 @@ def _configured_models(
             )
             return None
         return [(name, model)]
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         state.sink.facts.advisor_runs.append(
             AdvisorRun(
                 "rest-api",

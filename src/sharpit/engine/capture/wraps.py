@@ -91,7 +91,7 @@ def wrap(
                 if owner.__dict__.get(name) is not new:
                     return False
                 setattr(owner, name, entry)
-            except Exception:
+            except Exception:  # noqa: BLE001
                 return False
             return True
 

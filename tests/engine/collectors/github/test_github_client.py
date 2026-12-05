@@ -816,7 +816,7 @@ def _refresh(github: Any) -> dict[str, Any]:
     """``refresh``, with an escaped exception turned into a report the assertions can name (a crash is not a red)."""
     try:
         return github.refresh(repository())
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         return {"status": f"raised {type(error).__name__}", "message": None, "connected": None}
 
 

@@ -111,7 +111,7 @@ def _mysql_runner(raw: Any) -> Run:
         try:
             if text.startswith((ROUTINE, "CREATE FUNCTION")):  # a JavaScript body is a string: its definition
                 where = "FROM information_schema.routines WHERE routine_schema = DATABASE() AND routine_name = %s"
-                cursor.execute(f"SELECT routine_definition {where}", (name,))
+                cursor.execute(f"SELECT routine_definition {where}", (name,))  # a constant
             else:  # a SQL body's definition is its source, names included: what it returns is the value
                 cursor.execute(f"CALL {name}()")
             return repr(cursor.fetchall())
@@ -163,10 +163,10 @@ def server_runner(key: str, session: str) -> Iterator[tuple[str, Run]]:
 
 
 def _builds(family: str) -> dict[str, Callable[[str], str]]:
-    from sharpit.engine.capture.sqlscan import normalize_sql
-    from sharpit.engine.capture.statement import statement_text
-    from sharpit.engine.masking import Exposure, Masker
-    from sharpit.engine.sqltext import Dialect, dialect_of_name
+    from sharpit.engine.capture.sqlscan import normalize_sql  # noqa: PLC0415
+    from sharpit.engine.capture.statement import statement_text  # noqa: PLC0415
+    from sharpit.engine.masking import Exposure, Masker  # noqa: PLC0415
+    from sharpit.engine.sqltext import Dialect, dialect_of_name  # noqa: PLC0415
 
     dialect = dialect_of_name(family) or Dialect.UNSUPPORTED
     masker = Masker(Exposure.MASKED, True)
@@ -194,7 +194,7 @@ def _twin_holds(
             swapped = text[: found.start()] + twin + text[found.end() :]
             try:
                 rows = run(swapped)
-            except Exception:
+            except Exception:  # a refused twin proves nothing either way
                 continue
             out = read(swapped)
             in_name = names_quoted and re.search(rf'"[^"]*{twin}[^"]*"', out)
@@ -215,7 +215,7 @@ def fuzz(key: str, session: str, seed: int, count: int, out: Path) -> dict[str, 
             for index, text in enumerate(strings(family, seed, count)):
                 try:
                     rows = run(text)
-                except Exception:
+                except Exception:  # the server refused it: no value came back
                     continue
                 parsed += 1
                 for name, read in builds.items():

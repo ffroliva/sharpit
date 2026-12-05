@@ -67,7 +67,7 @@ def _records(handle: Any) -> tuple[dict[str, object], ...]:
 def _raised(exc: Exception) -> Exception:
     try:
         raise exc
-    except Exception as caught:
+    except Exception as caught:  # noqa: BLE001
         return caught
 
 
@@ -106,7 +106,7 @@ def test_exception_journal_signature_ignores_line_numbers_and_the_log_source_is_
             if n:
                 raise Brewing("a")
             raise Brewing("b")
-        except Exception as caught:
+        except Exception as caught:  # noqa: BLE001
             return caught
 
     store.record(fail(1), "log", None, "t")

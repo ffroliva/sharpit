@@ -69,7 +69,7 @@ def otel_provider() -> object | None:
     """
     try:
         from opentelemetry import trace
-        from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace import TracerProvider  # noqa: PLC0415
     except ImportError:
         return None
     current = trace.get_tracer_provider()

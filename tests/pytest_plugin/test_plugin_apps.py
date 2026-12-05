@@ -597,7 +597,7 @@ def test_load_app_calls_a_factory_annotated_with_a_type_checking_only_name(monke
     namespace: dict[str, object] = {"made": app}
     source = "def create_app(settings: Settings | None = None):\n    return made\n"
     # dont_inherit: this file's `from __future__ import annotations` would turn the annotation into a string
-    exec(compile(source, "hostmod.py", "exec", dont_inherit=True), namespace)
+    exec(compile(source, "hostmod.py", "exec", dont_inherit=True), namespace)  # a host module on 3.14
     _fake_module(monkeypatch, target=namespace["create_app"])
 
     try:

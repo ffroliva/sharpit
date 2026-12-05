@@ -133,7 +133,7 @@ def _request_end_guard(wiring: CaptureWiring, lost: SharpitContext | None = None
     """``lost``: the context whose http completion a failure here loses (counted as an http drop)."""
     try:
         yield
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         wiring.hook_failed("request end", exc)
         if lost is not None:
             _lose_http(lost)
@@ -343,7 +343,7 @@ class CaptureWiring:
         while teardowns:  # lanes' listener/processor removers (R17): newest first, once each, a failure stops none
             try:
                 teardowns.pop()()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 self.hook_failed("teardown", exc)
         if ctx.capture.sensors is not None:
             ctx.capture.sensors.detach()  # the audit hook stays installed, inert: it cannot be removed
@@ -416,7 +416,7 @@ class CaptureWiring:
             ctx.capture.teardowns.remove(remover)
         try:
             remover()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             self.hook_failed("teardown", exc)
 
     def _run_attachers(self, ctx: SharpitContext, lane: str | None = None) -> None:
@@ -541,7 +541,7 @@ class CaptureMiddleware:
                     **scope,
                     "headers": [h for h in scope.get("headers", ()) if not _is_probe_header_entry(h)],
                 }
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             if wiring is not None:
                 wiring.hook_failed(REQUEST_START, exc)
             _lose_http(self.ctx)
@@ -572,7 +572,7 @@ class CaptureMiddleware:
                     wiring.on_first_request(self.ctx)
                 if buffer is not None:
                     buffer.count_hidden_self()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 wiring.hook_failed(REQUEST_START, exc)
             await self.app(scope, receive, send)
             return
@@ -634,7 +634,7 @@ class CaptureMiddleware:
                         size += len(message.get("body", b""))
                         if not message.get("more_body", False):
                             end_ns = time.perf_counter_ns()
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     wiring.hook_failed("response", exc)
                 await send(message)  # every chunk goes out as it comes: nothing is buffered
 
@@ -657,7 +657,7 @@ class CaptureMiddleware:
                 if sent in (401, 403) and security is not None:  # before reset: REQUEST names it (R12)
                     try:
                         security(scope, sent)
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001
                         wiring.hook_failed("security event", exc)
                 REQUEST.reset(token)
                 try:
@@ -715,7 +715,7 @@ class CaptureMiddleware:
                         with _request_end_guard(wiring, self.ctx):
                             journal.offer_flat(http_event(info, scope["headers"], started_epoch_ns, recorded, template))
                 # a failure here comes before the journal offer, the last step: that completion is lost
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     wiring.hook_failed("request end", exc)
                     _lose_http(self.ctx)
             return

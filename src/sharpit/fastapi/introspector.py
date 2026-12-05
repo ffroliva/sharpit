@@ -77,8 +77,8 @@ class _FastAPIClasses(NamedTuple):
 def _fastapi_classes() -> _FastAPIClasses:
     """FastAPI's app, route and websocket route classes; the extra is optional, and an empty tuple matches no class."""
     try:
-        from fastapi.applications import FastAPI
-        from fastapi.routing import APIRoute, APIWebSocketRoute
+        from fastapi.applications import FastAPI  # noqa: PLC0415
+        from fastapi.routing import APIRoute, APIWebSocketRoute  # noqa: PLC0415
     except ImportError:
         return _FastAPIClasses((), (), ())
     return _FastAPIClasses((FastAPI,), (APIRoute,), (APIWebSocketRoute,))
@@ -685,7 +685,7 @@ class FastApiIntrospector:
     def security_model(self) -> SecurityModel:
         """Middleware stacks and each route's security schemes, read from objects FastAPI built; nothing is called."""
         try:
-            from fastapi.security.base import SecurityBase
+            from fastapi.security.base import SecurityBase  # noqa: PLC0415
         except ImportError:
             return SecurityModel(False, (), (), (), (NOT_FASTAPI,))
         if not issubclass(type(self.app), _fastapi_classes().apps):  # type(): a user ``__class__`` is never run
@@ -874,7 +874,7 @@ class FastApiIntrospector:
     def security_facts(self) -> SecurityFacts:
         """The security advisor's option facts (``vars()``-style reads only; no option value leaves as a value)."""
         try:
-            from fastapi.security.base import SecurityBase
+            from fastapi.security.base import SecurityBase  # noqa: PLC0415
         except ImportError:
             return SecurityFacts(False, None, (), (), (NOT_FASTAPI,))
         if not issubclass(type(self.app), _fastapi_classes().apps):  # type(): a user ``__class__`` is never run

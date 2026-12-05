@@ -162,7 +162,7 @@ def corpus(seed: int, rows: int) -> list[dict[str, Any]]:
 
 def with_statements(data: list[dict[str, Any]], seed: int) -> list[dict[str, Any]]:
     """Each row also carries a real statement (``st``), its markers (``ss``) and its dialect (``sd``), in turn."""
-    import importlib.util
+    import importlib.util  # noqa: PLC0415
 
     spec = importlib.util.spec_from_file_location("_gate_sql_corpus", ROOT / "tests/masking/sql_corpus.py")
     assert spec is not None
@@ -291,11 +291,11 @@ def work(role: str, src: str, corpus_path: str, out_path: str, fields: list[str]
     """In the tree: every field through the tree's own production function. ``sharpit`` must be the tree's."""
     sys.dont_write_bytecode = True
     sys.path.insert(0, src)
-    import inspect
+    import inspect  # noqa: PLC0415
 
-    import sharpit
-    from sharpit.engine.capture import sqltrace, traces
-    from sharpit.engine.masking import Exposure, Masker
+    import sharpit  # noqa: PLC0415
+    from sharpit.engine.capture import sqltrace, traces  # noqa: PLC0415
+    from sharpit.engine.masking import Exposure, Masker  # noqa: PLC0415
 
     assert Path(sharpit.__file__).resolve().is_relative_to(Path(src).resolve()), sharpit.__file__
     off, on = Masker(Exposure.MASKED, True), Masker(Exposure.MASKED, True, capture_parameters=True)
@@ -310,13 +310,13 @@ def work(role: str, src: str, corpus_path: str, out_path: str, fields: list[str]
         if names["trace"] == "none"
         else getattr(owners[names["trace"].split(".")[0]], names["trace"].split(".")[1])
     )
-    parameters = len(inspect.signature(traces._sql_attribute).parameters)
+    parameters = len(inspect.signature(traces._sql_attribute).parameters)  # noqa: SLF001
     # a tree before Task 12 takes the flag, a tree after it a Dialect; 0.4.0 takes neither here
     generic: object = False
     family: object = True
     extra: dict[str, object] = {}
     if "dialect" in inspect.signature(sqltrace.normalize).parameters:
-        from sharpit.engine.sqltext import Dialect
+        from sharpit.engine.sqltext import Dialect  # noqa: PLC0415
 
         generic, family = Dialect.UNSUPPORTED, Dialect.MYSQL_FAMILY
         extra = {"dialect": generic}
@@ -325,7 +325,7 @@ def work(role: str, src: str, corpus_path: str, out_path: str, fields: list[str]
 
     def statement(row: dict[str, Any], masker: Masker) -> str | None:
         dialect = (Dialect(row["sd"]),) if parameters > 3 else ()
-        return traces._sql_attribute(masker, "db.statement", row["st"], *dialect)
+        return traces._sql_attribute(masker, "db.statement", row["st"], *dialect)  # noqa: SLF001
 
     def recorded(masker: Masker, text: str, sql: str | None) -> str | None:
         recorder = sqltrace.SqlTraceRecorder(masker, max_sql_length=10**6)

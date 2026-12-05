@@ -147,7 +147,7 @@ def attach_session(config: Any, state: Any) -> None:
             "limitations": [],
         }
         state.sink.facts.sources.append(source)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         plugin._record_hook_failure(state.sink, exc)
 
 
@@ -157,7 +157,7 @@ def detach_session(state: Any) -> None:
         return
     try:
         capture.detach()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         from sharpit import pytest_plugin
 
         cast(Any, pytest_plugin)._record_hook_failure(state.sink, exc)

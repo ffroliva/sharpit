@@ -220,7 +220,7 @@ class SharpitLogHandler(LockFreeHandler):
                 line = self.line(record)
                 if line is not None:
                     self.log_tail.append(line)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             self._fail(exc)
         finally:
             local.busy = False

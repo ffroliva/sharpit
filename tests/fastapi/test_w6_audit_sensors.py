@@ -199,7 +199,7 @@ def test_a_copy_records_one_row_per_side_not_the_files_copyfile_opens(
 
     def opener(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
         hook.fire("open", file, mode, 0)  # the event the real hook delivers from inside shutil's own open
-        return open(file, mode, *args, **kwargs)
+        return open(file, mode, *args, **kwargs)  # shutil closes what it opened
 
     with _client(app), monkeypatch.context() as patched:
         patched.setattr(sys, "audit", hook.fire)

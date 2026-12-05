@@ -124,7 +124,7 @@ def _scan(ctx: SharpitContext) -> _Scan:
     for registry in found:
         try:
             mappers = list(cast(Any, registry).mappers)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             warnings.append(_warning(ctx, "Skipping a registry that could not be read", error))
             continue
         configured = mappers_configured(registry, mappers)

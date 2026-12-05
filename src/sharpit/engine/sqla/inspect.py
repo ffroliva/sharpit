@@ -139,7 +139,7 @@ def catalog(conn: Any, bounds: CatalogBounds, masker: Masker) -> dict[str, Any]:
         engine = getattr(conn, "engine", None)
         sync = getattr(engine, "sync_engine", engine)
         url_val = getattr(sync, "url", None)
-    except Exception:
+    except Exception:  # noqa: BLE001
         complete = False
         diagnostics.append(
             _warning("The database URL could not be read; driver settings configured in it are not evaluated.")
@@ -281,9 +281,9 @@ def maximum_pool_size(pool: Any) -> int | None:
     """A queue pool's maximum size (its size plus its overflow), else ``None``: other pools and an unbounded overflow
     have none. Counters only: nothing borrows a connection."""
     sa = _sqla.sqlalchemy_module()
-    if sa is None or not isinstance(pool, sa.pool.QueuePool) or pool._max_overflow < 0:
+    if sa is None or not isinstance(pool, sa.pool.QueuePool) or pool._max_overflow < 0:  # noqa: SLF001
         return None
-    return pool.size() + pool._max_overflow
+    return pool.size() + pool._max_overflow  # noqa: SLF001
 
 
 def shared_connection_pool(pool: Any) -> str | None:

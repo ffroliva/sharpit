@@ -299,7 +299,7 @@ def test_library_handler_is_ignored(
     library.parent.mkdir()
     library.write_text(LIBRARY, "utf-8")
     namespace: dict[str, Any] = {}
-    exec(compile(LIBRARY, str(library), "exec"), namespace)
+    exec(compile(LIBRARY, str(library), "exec"), namespace)  # a planted library module
 
     namespace["library_swallow"]()
 

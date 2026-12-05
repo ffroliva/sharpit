@@ -181,7 +181,7 @@ class _TracedConnectionMixin:
 
     def cursor(self, factory: Any = None) -> Any:
         # a limitation flag, set once
-        global _passed_through
+        global _passed_through  # noqa: PLW0603
         if factory is None or factory is sqlite3.Cursor:
             cls: Any = TracedCursor
         elif isinstance(factory, type) and issubclass(factory, sqlite3.Cursor):
@@ -225,7 +225,7 @@ def _caller_untraced(depth: int) -> bool:
 
 def _make_connect(real: Callable[..., sqlite3.Connection]) -> Callable[..., sqlite3.Connection]:
     def connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
-        global _passed_through
+        global _passed_through  # noqa: PLW0603
         if not _holders or _caller_untraced(2):
             return real(*args, **kwargs)
         positional = (
@@ -297,7 +297,7 @@ def _scan() -> tuple[int, bool, list[str]]:
         count, failed = 0, True
     try:
         aliases = early_aliases()
-    except Exception:
+    except Exception:  # noqa: BLE001
         aliases = []
     return count, failed, aliases
 
