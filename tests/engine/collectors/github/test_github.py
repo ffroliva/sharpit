@@ -375,9 +375,27 @@ def test_detector_rejects_malformed_origin_remotes(tmp_path: Path, remote: str) 
     assert detect_repository(_repo(tmp_path, remote), ALLOWED) == "No GitHub origin remote was detected"
 
 
-def test_detector_rejects_host_outside_uri_hostname_grammar(tmp_path: Path) -> None:
-    result = detect_repository(_repo(tmp_path, "https://git_hub.com/team/service"), ALLOWED)
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "https://git_hub.com/team/service",
+        "https://github..com/team/service",
+        "https://-github.com/team/service",
+        "https://github-.com/team/service",
+        "https://a.123/team/service",
+        "https://999.2.3.4/team/service",
+        "ssh://git@.ithub.com:22/team/service",
+    ],
+)
+def test_detector_rejects_host_outside_uri_hostname_grammar(tmp_path: Path, remote: str) -> None:
+    result = detect_repository(_repo(tmp_path, remote), ALLOWED)
     assert result == "No GitHub origin remote was detected"
+
+
+def test_detector_accepts_uri_port_above_tcp_range(tmp_path: Path) -> None:
+    result = detect_repository(_repo(tmp_path, "https://github.com:99999/team/service"), ALLOWED)
+    assert isinstance(result, Repository)
+    assert result.full_name == "team/service"
 
 
 @pytest.mark.parametrize("pointer", ["", "//server/share/x.git", r"\\?\C:\x"])
@@ -577,11 +595,16 @@ def test_detector_accepts_metadata_at_exact_limits(tmp_path: Path) -> None:
     assert result.local_branch == "main"
 
 
-def test_detector_rejects_percent_encoded_segments(tmp_path: Path) -> None:
-    assert (
-        detect_repository(_repo(tmp_path / "pct", "https://github.com/te%41m/service"), ALLOWED)
-        == "No GitHub origin remote was detected"
-    )
+def test_detector_decodes_percent_encoded_segments_before_validation(tmp_path: Path) -> None:
+    decoded = detect_repository(_repo(tmp_path / "decoded", "https://github.com/te%61m/service"), ALLOWED)
+    assert isinstance(decoded, Repository)
+    assert decoded.full_name == "team/service"
+
+    extra_segment = detect_repository(_repo(tmp_path / "extra", "https://github.com/team%2Fx/service"), ALLOWED)
+    assert extra_segment == "No GitHub origin remote was detected"
+
+    malformed = detect_repository(_repo(tmp_path / "malformed", "https://github.com/te%zzam/service"), ALLOWED)
+    assert malformed == "No GitHub origin remote was detected"
 
 
 def test_detector_decodes_non_utf8_config_comments_with_replacement(tmp_path: Path) -> None:
