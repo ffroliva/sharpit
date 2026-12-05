@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 from typing import Any
 
 import pytest
 
+from sharpit.engine import sqla
 from sharpit.engine.collectors.database_advisor import rules_schema
 from sharpit.engine.collectors.database_advisor.catalog import Outcome, Source
 from sharpit.engine.masking import Masker
@@ -18,8 +20,17 @@ def _column(
     return {"name": name, "type": type_, "nullable": nullable, "autoincrement": autoincrement}
 
 
-def _index(name: str, *columns: str | None, unique: bool = False, **options: str) -> dict[str, Any]:
-    return {"name": name, "columns": list(columns), "unique": unique, "options": options}
+def _index(
+    name: str,
+    *columns: str | None,
+    unique: bool = False,
+    column_sorting: dict[str, Any] | None = None,
+    **options: str,
+) -> dict[str, Any]:
+    index: dict[str, Any] = {"name": name, "columns": list(columns), "unique": unique, "options": options}
+    if column_sorting is not None:
+        index["column_sorting"] = column_sorting
+    return index
 
 
 def _fk(name: str | None, columns: list[str], table: str, referred: list[str], **options: str) -> dict[str, Any]:
@@ -284,3 +295,99 @@ def test_set_null_reports_unknown_referencing_column_nullability_as_a_gap() -> N
     outcome = _check("DB-SCHEMA-011", _source(unknown_column))
     assert isinstance(outcome, str)
     assert outcome == "orders: referencing column nullability is unknown."
+
+
+def test_index_direction_prevents_false_duplicate_and_preserves_exact_duplicate() -> None:
+    # ported: DatabaseAdvisorSchemaRulesTests.onlyExactKnownIndexDefinitionsAreDuplicateCandidates
+    table = _table(
+        "orders",
+        _column("id"),
+        _column("code"),
+        indexes=(
+            _index("ix_asc", "code"),
+            _index("ix_desc", "code", column_sorting={"code": ("desc", "nulls_last")}),
+            _index("ix_desc_same", "code", column_sorting={"code": ("desc", "nulls_last")}),
+            _index("uq_desc", "id", unique=True, column_sorting={"id": ("desc", "nulls_last")}),
+            _index("uq_exact", "id", unique=True),
+        ),
+    )
+    source = _source(table, dialect="postgresql")
+
+    assert _targets(_check("DB-SCHEMA-003", source)) == ["db/orders: ix_desc, ix_desc_same"]
+    assert _targets(_check("DB-SCHEMA-005", source)) == ["db/orders.uq_exact"]
+
+
+def test_catalog_carries_column_sorting_into_duplicate_index_comparison(monkeypatch: pytest.MonkeyPatch) -> None:
+    # ported: DatabaseAdvisorSchemaRulesTests.onlyExactKnownIndexDefinitionsAreDuplicateCandidates
+    int_type = type("FakeType", (), {"compile": lambda self, dialect=None: "INTEGER"})()
+
+    class FakeInspector:
+        @staticmethod
+        def get_table_names() -> list[str]:
+            return ["orders"]
+
+        @staticmethod
+        def get_columns(_name: str) -> list[dict[str, Any]]:
+            return [
+                {"name": "id", "type": int_type, "nullable": False},
+                {"name": "a", "type": int_type, "nullable": True},
+            ]
+
+        @staticmethod
+        def get_pk_constraint(_name: str) -> dict[str, Any]:
+            return {"constrained_columns": ["id"], "name": "pk_orders"}
+
+        @staticmethod
+        def get_foreign_keys(_name: str) -> list[dict[str, Any]]:
+            return []
+
+        @staticmethod
+        def get_indexes(_name: str) -> list[dict[str, Any]]:
+            return [
+                {"name": "ix_asc", "column_names": ["a"], "unique": False, "dialect_options": {}},
+                {
+                    "name": "ix_desc",
+                    "column_names": ["a"],
+                    "unique": False,
+                    "column_sorting": {"a": ("desc", "nulls_last")},
+                    "dialect_options": {},
+                },
+                {
+                    "name": "ix_desc_same",
+                    "column_names": ["a"],
+                    "unique": False,
+                    "column_sorting": {"a": ("desc", "nulls_last")},
+                    "dialect_options": {},
+                },
+                {
+                    "name": "uq_desc",
+                    "column_names": ["id"],
+                    "unique": True,
+                    "column_sorting": {"id": ("desc", "nulls_last")},
+                    "dialect_options": {},
+                },
+                {"name": "uq_exact", "column_names": ["id"], "unique": True, "dialect_options": {}},
+            ]
+
+    monkeypatch.setattr(
+        sqla,
+        "sqlalchemy_module",
+        lambda: type("SA", (), {"inspect": staticmethod(lambda _c: FakeInspector())})(),
+    )
+    dialect = type("FakeDialect", (), {"name": "postgresql", "driver": "psycopg", "server_version_info": (16, 0)})()
+    engine = type("FakeEngine", (), {"url": "postgresql://localhost/app"})()
+    conn = type(
+        "FakeConn",
+        (),
+        {
+            "dialect": dialect,
+            "engine": engine,
+            "begin_nested": lambda self: contextlib.nullcontext(),
+            "exec_driver_sql": lambda self, _sql: type("Res", (), {"fetchmany": lambda self, _n: []})(),
+        },
+    )()
+    catalog = sqla_inspect.catalog(conn, sqla_inspect.CatalogBounds(), Masker("MASKED", True, None))
+    source = Source("db", "postgresql", "psycopg", "AVAILABLE", None, catalog)
+
+    assert _targets(_check("DB-SCHEMA-003", source)) == ["db/orders: ix_desc, ix_desc_same"]
+    assert _targets(_check("DB-SCHEMA-005", source)) == ["db/orders.uq_exact"]
