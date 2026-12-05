@@ -506,9 +506,10 @@ def test_reports_malformed_host_headers_as_unusable(value: str | None):
     ("value", "expected"),
     [
         ("http://localhost:8080", "localhost"),
-        ("https://localhost:8080/", "localhost"),
-        ("http://[::1]:8080/api", "::1"),
         ("http://localhost:5173", "localhost"),
+        ("http://localhost:65535", "localhost"),
+        ("HTTPS://LocalHost", "localhost"),
+        ("http://[::1]:80", "::1"),
         (None, None),
         ("   ", None),
         ("null", None),
@@ -519,10 +520,50 @@ def test_reports_malformed_host_headers_as_unusable(value: str | None):
     ],
 )
 def test_parses_origin_headers(value: str | None, expected: str | None):
+    # a pin: every row passed before the strict serialized-origin parser and must keep passing
     assert extract_origin_host(value) == expected
 
 
-# --- Cross-site (every method in sharpit) ---------------------------------------------------------------------------
+# ported: LocalhostGuardTests.parsesOriginHeadersThroughTheSameAuthorityParser (the rows 2.6.0 changed to null)
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("https://localhost:8080/", id="trailing-slash"),
+        pytest.param("http://[::1]:8080/api", id="ipv6-with-path"),
+        pytest.param("localhost:8080", id="no-scheme"),
+        pytest.param("ftp://localhost:8080", id="scheme-ftp"),
+        pytest.param("http://localhost:999999", id="port-six-digits"),
+        pytest.param("http://localhost:65536", id="port-above-65535"),
+        pytest.param("http://localhost:" + "9" * 5000, id="port-5000-digits"),
+        pytest.param("http://localhost:", id="trailing-colon"),
+        pytest.param("http://[::1]:", id="ipv6-trailing-colon"),
+        pytest.param(" http://localhost:8080", id="leading-space"),
+        pytest.param("http://localhost:8080 ", id="trailing-space"),
+    ],
+)
+def test_serialized_origin_rejects_what_2_6_0_rejects(value: str):
+    assert extract_origin_host(value) is None
+
+
+# ported: LocalhostGuardTests.parsesOriginHeadersThroughTheSameAuthorityParser
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("", id="empty"),
+        pytest.param(" ", id="blank"),
+        pytest.param("null", id="opaque"),
+        pytest.param("http://localhost:8080?x", id="query"),
+        pytest.param("http://localhost:8080#f", id="fragment"),
+        pytest.param("http://user@localhost:8080", id="userinfo"),
+        pytest.param("http://local\thost:8080", id="tab"),
+    ],
+)
+def test_serialized_origin_rejection_pins(value: str):
+    # a pin: these rows returned None before the strict parser and must keep doing so
+    assert extract_origin_host(value) is None
+
+
+# --- Cross-site (every method in sharpit; the origin must be a serialized http(s) origin) ---------------------------
 
 
 # ported: LocalhostGuardTests.rejectsCrossSiteOriginOnStateChangingRequest
@@ -535,9 +576,9 @@ def test_allows_same_origin_state_changing_request():
     assert decide(post("127.0.0.1", "localhost:8080", "http://localhost:8080", None)) is None
 
 
-# ported: LocalhostGuardTests.allowsSameOriginStateChangingRequestWithTrailingSlashOrigin
-def test_allows_same_origin_with_trailing_slash_origin():
-    assert decide(post("127.0.0.1", "localhost:8080", "http://localhost:8080/", None)) is None
+# ported: LocalhostGuardTests.rejectsNonSerializedOriginWithTrailingSlash
+def test_rejects_non_serialized_origin_with_trailing_slash():
+    assert decide(post("127.0.0.1", "localhost:8080", "http://localhost:8080/", None)) == CROSS
 
 
 # ported: LocalhostGuardTests.allowsStateChangingRequestWithoutOrigin

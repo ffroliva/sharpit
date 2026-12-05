@@ -109,7 +109,7 @@ class Denial:
     headers: tuple[tuple[str, str], ...] = ()
 
 
-# --- Authority parsing (exact port of LocalhostGuard.extractRequestHost / extractOriginHost) -------------------------
+# --- Authority and origin parsing (port of LocalhostGuard.extractRequestHost / extractOriginHost) --------------------
 
 
 def extract_request_host(value: str | None) -> str | None:
@@ -121,19 +121,9 @@ def extract_request_host(value: str | None) -> str | None:
 
 
 def extract_origin_host(value: str | None) -> str | None:
-    """Lower-cased host of an ``Origin`` value; None for the opaque ``null`` origin or anything unparseable."""
-    if value is None:
-        return None
-    candidate = value.strip(_JAVA_TRIM)
-    if candidate.lower() == "null":
-        return None
-    scheme = candidate.find("://")
-    if scheme >= 0:
-        candidate = candidate[scheme + 3 :]
-    slash = candidate.find("/")
-    if slash >= 0:
-        candidate = candidate[:slash]
-    return _parse_authority(candidate) if candidate else None
+    """Lower-cased host of a serialized http(s) origin; None for the opaque ``null`` origin or anything else."""
+    origin = _parse_origin(value)
+    return None if origin is None else origin[1]
 
 
 def _parse_authority(candidate: str) -> str | None:
@@ -161,16 +151,29 @@ def _split_authority(candidate: str) -> tuple[str, str] | None:
 
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+_MAX_PORT = 65535
+_MAX_PORT_DIGITS = len(str(_MAX_PORT))
+_ORIGIN_DELIMITERS = frozenset("/?#@")
+
+
+def _parse_port(digits: str) -> int | None:
+    """The port of a non-empty run of ASCII digits; None above 65535. A run longer than five digits is refused before
+    ``int()`` sees it, which raises past 4300 digits."""
+    if len(digits) > _MAX_PORT_DIGITS:
+        return None
+    port = int(digits)
+    return port if port <= _MAX_PORT else None
 
 
 def _origin_tuple(scheme: str, authority: str) -> tuple[str, str, int] | None:
     """``(scheme, host, port)`` with the scheme's default port filled in; None when anything is unparseable."""
     parts = _split_authority(authority) if authority else None
     scheme = scheme.lower()
-    if parts is None or (not parts[1] and scheme not in _DEFAULT_PORTS):
+    if parts is None:
         return None
-    host, port = parts
-    return scheme, host, int(port) if port else _DEFAULT_PORTS[scheme]
+    host, digits = parts
+    port = _parse_port(digits) if digits else _DEFAULT_PORTS.get(scheme)
+    return None if port is None else (scheme, host, port)
 
 
 def _request_origin(facts: RequestFacts) -> tuple[str, str, int] | None:
@@ -178,9 +181,22 @@ def _request_origin(facts: RequestFacts) -> tuple[str, str, int] | None:
     return None if host is None else _origin_tuple(facts.scheme, host.strip(_JAVA_TRIM))
 
 
-def _parse_origin(value: str) -> tuple[str, str, int] | None:
-    scheme, sep, rest = value.strip(_JAVA_TRIM).partition("://")
-    return _origin_tuple(scheme, rest.partition("/")[0]) if sep else None
+def _parse_origin(value: str | None) -> tuple[str, str, int] | None:
+    """``(scheme, host, effective port)`` of a serialized http(s) origin, ``scheme://host[:port]``; else None.
+
+    Strict as BootUI 2.6.0's ``extractOriginHost``: the value is not trimmed, and a path (a trailing slash included), a
+    query, a fragment, userinfo, a control character, a trailing colon, a port above 65535 or any other scheme than
+    ``http`` and ``https`` (case-insensitive) is refused, as is the opaque ``null`` origin. It does not use
+    ``urllib.parse.urlsplit``, which silently removes tab and newline characters.
+    """
+    if value is None:
+        return None
+    scheme, sep, authority = value.partition("://")
+    if not sep or scheme.lower() not in _DEFAULT_PORTS or not authority or authority.endswith(":"):
+        return None
+    if any(c in _ORIGIN_DELIMITERS or c < " " or c == "\x7f" for c in authority):
+        return None
+    return _origin_tuple(scheme, authority)
 
 
 def _is_registered_name(host: str) -> bool:
