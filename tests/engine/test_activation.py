@@ -365,7 +365,10 @@ def test_activation_dto_has_no_inactivity_key():
     ],
 )
 def test_inactivity_message_levels_and_texts(environ: dict[str, str], level: int, text: str):
-    # ported: BootUiInactiveStartupDiagnosticTests.assertSingleDiagnostic (and the level tests)
+    # ported: BootUiInactiveStartupDiagnosticTests.ordinaryAutoInactivityLogsOnceWithALocalDevelopmentAction,
+    # BootUiInactiveStartupDiagnosticTests.explicitOffOnlyLogsAtDebug,
+    # BootUiInactiveStartupDiagnosticTests.disabledProfileOnlyLogsAtDebugWithoutEchoingTheProfile,
+    # BootUiInactiveStartupDiagnosticTests.invalidConfigurationStaysClosedAndLogsOnlyAFixedSafeWarning
     assert inactivity_message(run(environ)) == (level, text)
 
 

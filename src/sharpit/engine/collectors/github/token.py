@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -57,6 +58,10 @@ def resolve_token(
     ``GITHUB_TOKEN`` then ``GH_TOKEN`` for github.com (and ``ssh.github.com``); ``GH_ENTERPRISE_TOKEN`` then
     ``GITHUB_ENTERPRISE_TOKEN`` only when the host is ``GH_HOST``; then ``gh auth token --hostname <host>``.
     Values trimmed, blanks skipped."""
+    if host is not None and any(
+        ord(character) <= 0x20 or unicodedata.category(character) == "Cc" for character in host
+    ):
+        return None
     host = credential_host(host)
     if not _HOST.fullmatch(host):
         return None

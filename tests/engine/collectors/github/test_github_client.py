@@ -232,9 +232,7 @@ def _gh_env(runner: Runner) -> dict[str, str]:
     return dict(env)
 
 
-@pytest.mark.parametrize(
-    "host", ["GITHUB.COM", "ssh.github.com", "SSH.GITHUB.COM", " GITHUB.COM \n", " \tssh.github.com "]
-)
+@pytest.mark.parametrize("host", ["GITHUB.COM", "ssh.github.com", "SSH.GITHUB.COM"])
 def test_public_github_aliases_use_the_public_credential(host: str) -> None:
     # ported: DefaultGitHubTokenProviderTests.publicGithubAliasesUseThePublicCredential
     token = resolve_token(host, 1.0, {"GITHUB_TOKEN": "public-token"}, Runner())
@@ -251,7 +249,7 @@ def test_enterprise_environment_tokens_require_a_matching_explicit_host(host: st
         "GH_ENTERPRISE_TOKEN": "enterprise-token",
         "GITHUB_ENTERPRISE_TOKEN": "other-enterprise-token",
     }
-    token = resolve_token(" \t" + host + " \n", 1.0, environ, Runner())
+    token = resolve_token(host, 1.0, environ, Runner())
     assert token == Token("enterprise-token", "GH_ENTERPRISE_TOKEN")
 
 
@@ -338,9 +336,6 @@ def test_matching_enterprise_host_does_not_reuse_public_tokens_when_enterprise_t
         "GITHUB.COM",
         "SSH.GITHUB.COM",
         "GHE-ONE.EXAMPLE",
-        " GITHUB.COM \n",
-        " \tSSH.GITHUB.COM ",
-        " \tGHE-ONE.EXAMPLE\n ",
     ],
 )
 def test_cli_receives_the_canonical_host(host: str, gh_env: dict[str, str]) -> None:
@@ -1115,7 +1110,19 @@ def test_an_api_github_com_remote_gets_no_generic_token(gh_env: dict[str, str]) 
     assert resolve_token("api.github.com", 1.0, {**gh_env, "GITHUB_TOKEN": "public-token"}, runner) is None
 
 
-@pytest.mark.parametrize("host", ["ghe one.example", "ghe.example/x", "--version", "ghe\x00.example", "ghé.example"])
+@pytest.mark.parametrize(
+    "host",
+    [
+        "ghe one.example",
+        "ghe.example/x",
+        "--version",
+        "ghe.example\x00",
+        "ghé.example",
+        "ghe\x00.example",
+        "\x01ghe.example",
+        "ghe.example ",
+    ],
+)
 def test_a_host_gh_could_misread_resolves_nothing(host: str, gh_env: dict[str, str]) -> None:
     runner = Runner()
     environ = {**gh_env, "GH_HOST": host, "GH_ENTERPRISE_TOKEN": "enterprise-token"}
