@@ -352,14 +352,16 @@ VULNERABILITIES_DEFAULT_LIMIT: Final[int] = 10  # McpAgentViews constants
 ADVISORIES_PER_DEPENDENCY: Final[int] = 5
 ADVISORY_LIST_ITEMS: Final[int] = 3
 INVENTORY_DEFAULT_LIMIT: Final[int] = 25
+_EMPTY_ASSESSMENT: Mapping[str, Any] = {}
 
 
 def _unassessed_count(dep: dict[str, Any]) -> int:
+    return int(_assessment(dep).get("unassessedAdvisoryCount", 0))
+
+
+def _assessment(dep: dict[str, Any]) -> Mapping[str, Any]:
     raw = dep.get("assessment")
-    if not isinstance(raw, Mapping):
-        return 0
-    assessment = cast("Mapping[str, Any]", raw)
-    return int(assessment.get("unassessedAdvisoryCount", 0))
+    return cast("Mapping[str, Any]", raw) if isinstance(raw, Mapping) else _EMPTY_ASSESSMENT
 
 
 def _vulnerability_sort_key(dep: dict[str, Any]) -> int:
@@ -449,11 +451,8 @@ def _vulnerabilities_view(ctx: SharpitContext, query: str | None, limit: int) ->
 def _dependency_text(dep: dict[str, Any]) -> list[str | None]:
     vulns = dep["vulnerabilities"]
     aliases = (a for v in vulns for a in v["aliases"])
-    raw = dep.get("assessment")
-    unassessed: Sequence[str] = ()
-    if isinstance(raw, Mapping):
-        assessment = cast("Mapping[str, Any]", raw)
-        unassessed = cast("Sequence[str]", assessment.get("unassessedAdvisoryIds") or ())
+    assessment = _assessment(dep)
+    unassessed = cast("Sequence[str]", assessment.get("unassessedAdvisoryIds") or ())
     return [dep["packageName"], dep.get("version"), *(v["id"] for v in vulns), *aliases, *unassessed]
 
 
@@ -473,10 +472,9 @@ def _compact_dependency(
     ]
     summary = {"total": len(vulns), "returned": len(kept), "truncated": len(kept) < len(vulns)}
     result: dict[str, Any] = {**dep, "vulnerabilities": advisories, "advisories": summary}
-    raw_assessment = dep.get("assessment")
+    assessment = _assessment(dep)
     c_listed = c_omitted = 0
-    if isinstance(raw_assessment, Mapping):
-        assessment = cast("Mapping[str, Any]", raw_assessment)
+    if assessment is not _EMPTY_ASSESSMENT:
         ids = [str(item) for item in cast("Iterable[Any]", assessment.get("unassessedAdvisoryIds") or ())]
         count = int(assessment.get("unassessedAdvisoryCount", 0))
         kept_ids, c_listed, c_omitted = _compact_candidates(ids, count, needle, mask)
@@ -686,8 +684,8 @@ _BASE_TOOLS: tuple[Tool, ...] = (
         "without contacting OSV.dev or any other network service. Inspect `scan.status`, `scan.message`, "
         "`coverage` and `scan.packagesSkipped` before interpreting absent findings. Partial results "
         "retain available evidence; UNKNOWN severity is not zero risk. Coverage describes the "
-        "inventory provider's accounting, not shaded-library discovery or exploitability. Lists vulnerable "
-        "dependencies only unless `query` is given (default limit 10), at most 5 advisories each.",
+        "inventory provider's accounting, not shaded-library discovery or exploitability. Lists dependencies "
+        "with findings or unassessed candidates unless `query` is given (default limit 10), at most 5 advisories each.",
         _QUERY_LIMIT,
         "vulnerabilities",
         False,

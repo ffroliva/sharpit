@@ -11,12 +11,22 @@ from typing import Any
 
 MAX_UNASSESSED_ADVISORY_IDS = 100
 MAX_ADVISORY_ID_LENGTH = 240
+_JAVA_WHITESPACE_CONTROLS = frozenset("\t\n\v\f\r\x1c\x1d\x1e\x1f")
+_JAVA_NON_WHITESPACE_SPACE_SEPARATORS = frozenset("\u00a0\u2007\u202f")
+
+
+def _is_java_blank(value: str) -> bool:
+    return all(
+        char in _JAVA_WHITESPACE_CONTROLS
+        or (unicodedata.category(char) == "Zs" and char not in _JAVA_NON_WHITESPACE_SPACE_SEPARATORS)
+        for char in value
+    )
 
 
 def _valid_candidate_id(vuln_id: object) -> bool:
     return (
         isinstance(vuln_id, str)
-        and bool(vuln_id.strip())
+        and not _is_java_blank(vuln_id)
         and len(vuln_id) <= MAX_ADVISORY_ID_LENGTH
         and not any(unicodedata.category(ch) == "Cc" for ch in vuln_id)
     )
