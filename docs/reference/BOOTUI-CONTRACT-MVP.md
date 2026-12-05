@@ -757,6 +757,30 @@ Sources: `bootui-cli/src/main/java/io/github/jdubois/bootui/cli/*`, `ENG/cli/*`,
 
 ---
 
+## 12. GitHub (2.6.0 remote selection and target identity)
+Sources: `ENG/github/GitHubDashboardService.java`, `AC/web/GitHubController.java`, `DTO/GitHubDashboardReport.java`, `DTO/GitHubRepositoryContextDto.java`, `DTO/GitHubRemoteDto.java`.
+
+- `GET /bootui/api/github?remote=origin|upstream`:
+  - `remote` is optional and defaults to `"origin"`. Unknown query keys are ignored; case aliases (`Remote`), duplicate `remote` values, blank values, or any value other than `"origin"` / `"upstream"` return 400 `{"error": "GitHub remote must be origin or upstream"}`.
+- `POST /bootui/api/github/refresh?remote=origin|upstream&expectedHost=&expectedRepository=`:
+  - Reads query string parameters only.
+  - Validates `remote` first (same 400 message), then rejects any query key outside `{remote, expectedHost, expectedRepository}` with 400 `{"error": "GitHub refresh query is invalid"}`.
+  - `expectedHost` (`[A-Za-z0-9.-]{1,253}`) and `expectedRepository` (`[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+`) must be present together or both omitted, single and non-blank, otherwise 400 `{"error": "GitHub refresh target identity is invalid"}`.
+  - When the detected `Repository` differs (case-sensitively) from `expectedHost` or `expectedRepository`, returns an uncached `ERROR` report (`connected=false`, `message="The configured GitHub repository changed after page permission was granted."`, `refreshedAt=now`) without calling the GitHub client or reading credentials.
+- `GitHubDashboardReport` emits `repositoryContext` as its last key on every response:
+  ```
+  GitHubRepositoryContextDto {
+    selectedRemote: "origin" | "upstream",
+    origin: GitHubRemoteDto|null,
+    upstream: GitHubRemoteDto|null,
+    upstreamUnavailableReason: str|null
+  }
+  GitHubRemoteDto { name: str, fullName: str, host: str, htmlUrl: str }
+  ```
+- MCP (`get_github_dashboard`), CLI (`sharpit github`), and the Scorecard stay on `"origin"` with `selectedRemote: "origin"` and an unchanged empty input schema (`additionalProperties: false`).
+
+---
+
 ## Spring/JVM-only items the porter can drop
 - `/mappings` raw actuator descriptor; `api/conditions`; Spring `@ConfigurationProperties` metadata (`propertySuggestions` can be `[]`); config overrides (optional for MVP).
 - DevTools-classpath activation (replace with a dev-server signal); Quarkus launch-mode activation.
