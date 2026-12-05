@@ -99,8 +99,8 @@ def test_first_save_ignores_the_overrides_file_and_its_temp_files(tmp_path: Path
     assert "/.overrides.env.tmp.*" in lines
 
 
-def test_first_save_never_overwrites_local_rules(tmp_path: Path) -> None:
-    # ported: ConfigOverridesFileStoreTests.writesOwnerOnlyFilesAndIgnoreRulesWithoutHidingTeamDismissals
+def test_first_save_keeps_local_rules_and_appends_missing_rules(tmp_path: Path) -> None:
+    # adapted from: ConfigOverridesFileStoreTests.writesOwnerOnlyFilesAndIgnoreRulesWithoutHidingTeamDismissals (sharpit appends; BootUI creates the file only when absent)  # noqa: E501
     file = tmp_path / "overrides.env"
     ignore = tmp_path / ".gitignore"
     ignore.write_text("local-rule\n")
@@ -110,6 +110,43 @@ def test_first_save_never_overwrites_local_rules(tmp_path: Path) -> None:
     assert "local-rule" in lines
     assert "/overrides.env" in lines
     assert "/.overrides.env.tmp.*" in lines
+
+
+def test_save_succeeds_when_gitignore_is_a_symlink(tmp_path: Path) -> None:
+    file = tmp_path / "overrides.env"
+    ignore = tmp_path / ".gitignore"
+    target = tmp_path / "shared.gitignore"
+    target.write_text("local-rule\n", encoding="utf-8")
+    try:
+        ignore.symlink_to(target)
+    except OSError as exc:
+        pytest.skip(f"symlinks not supported or permitted on this platform: {exc}")
+
+    error = _raised(lambda: ConfigOverridesFileStore(file).save({"server.port": "9090"}))
+
+    assert error is None
+    assert file.exists()
+    assert ignore.is_symlink()
+    assert target.read_text(encoding="utf-8") == "local-rule\n"
+
+
+def test_save_succeeds_when_gitignore_cannot_be_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    file = tmp_path / "overrides.env"
+    ignore = tmp_path / ".gitignore"
+    ignore.write_text("local-rule\n", encoding="utf-8")
+    real_read_bytes = Path.read_bytes
+
+    def fail_ignore_read(path: Path) -> bytes:
+        if path == ignore:
+            raise PermissionError("read denied")
+        return real_read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", fail_ignore_read)
+
+    error = _raised(lambda: ConfigOverridesFileStore(file).save({"server.port": "9090"}))
+
+    assert error is None
+    assert file.exists()
 
 
 def test_put_returns_previous_displayed_value(tmp_path: Path) -> None:
