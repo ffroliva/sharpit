@@ -28,6 +28,43 @@ MIGRATION_TABLES = frozenset(
     }
 )
 _NARROW = frozenset({"TINYINT", "SMALLINT", "INT2", "SMALLSERIAL", "SERIAL2"})
+_MYSQL_FAMILY = ("mysql", "mariadb")
+_NON_TEMPORAL_BASES = frozenset(
+    {
+        "BIT",
+        "BOOL",
+        "BOOLEAN",
+        "TINYINT",
+        "SMALLINT",
+        "MEDIUMINT",
+        "INT",
+        "INTEGER",
+        "BIGINT",
+        "REAL",
+        "FLOAT",
+        "DOUBLE",
+        "NUMERIC",
+        "DECIMAL",
+        "DEC",
+        "CHAR",
+        "VARCHAR",
+        "CHARACTER",
+        "TEXT",
+        "TINYTEXT",
+        "MEDIUMTEXT",
+        "LONGTEXT",
+        "BINARY",
+        "VARBINARY",
+        "BLOB",
+        "TINYBLOB",
+        "MEDIUMBLOB",
+        "LONGBLOB",
+        "ENUM",
+        "SET",
+        "JSON",
+    }
+)
+_GENERATED_EXTRA = ("STORED GENERATED", "VIRTUAL GENERATED", "PERSISTENT GENERATED")
 
 Table = dict[str, Any]
 
@@ -108,9 +145,207 @@ def _foreign_key_access_path(source: Source) -> Outcome:
     return hits
 
 
+def _mysql_engines(source: Source) -> dict[str, str] | None:
+    vendor = cast("dict[str, Any]", source.catalog.get("vendor") or {})
+    engines = vendor.get("engines")
+    if not isinstance(engines, dict):
+        return None
+    engines_dict = cast("dict[str, Any]", engines)
+    if "error" in engines_dict or engines_dict.get("truncated"):
+        return None
+    found: dict[str, str] = {}
+    for raw in cast("list[dict[str, Any]]", engines_dict.get("rows") or []):
+        row = {str(k).lower(): v for k, v in raw.items()}
+        tbl = row.get("tbl") if "tbl" in row else row.get("table_name")
+        if tbl is not None:
+            found[str(tbl)] = str(row.get("engine") or "").upper()
+    return found
+
+
+def _mysql_index_details(source: Source) -> dict[tuple[str, str], list[dict[str, Any]]] | str:
+    vendor = cast("dict[str, Any]", source.catalog.get("vendor") or {})
+    found = vendor.get("indexDetails")
+    if not isinstance(found, dict):
+        return "The indexDetails catalog was not read for this scan."
+    found_dict = cast("dict[str, Any]", found)
+    if "error" in found_dict:
+        return f"The indexDetails catalog read failed: {found_dict['error']}"
+    if found_dict.get("truncated"):
+        return "The indexDetails catalog was truncated at the configured row bound."
+    grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for raw in cast("list[dict[str, Any]]", found_dict.get("rows") or []):
+        row = {str(k).lower(): v for k, v in raw.items()}
+        tbl = row.get("table_name") if "table_name" in row else row.get("tbl")
+        idx = row.get("index_name") if "index_name" in row else row.get("idx")
+        if tbl is not None and idx is not None:
+            grouped.setdefault((str(tbl), str(idx)), []).append(row)
+    return grouped
+
+
+def _mysql_visibility(row: dict[str, Any], dialect: str) -> bool | None:
+    raw = row.get("ignored" if dialect == "mariadb" else "is_visible")
+    text = str(raw).strip().upper() if raw is not None else ""
+    if dialect == "mariadb":
+        return False if text == "YES" else (True if text == "NO" else None)
+    return True if text == "YES" else (False if text == "NO" else None)
+
+
+def _mysql_non_temporal_ruled_out(table: Table, columns: list[str | None]) -> bool:
+    if len(columns) < 2:
+        return True
+    cols_by_name = {str(c["name"]): str(c.get("type", "")) for c in table.get("columns", [])}
+    for col_name in columns[-2:]:
+        if col_name is None:
+            continue
+        raw_type = cols_by_name.get(col_name, "").strip().upper()
+        base = raw_type.split("(", 1)[0].split(None, 1)[0] if raw_type else ""
+        if base in _NON_TEMPORAL_BASES:
+            return True
+    return False
+
+
+def _mysql_part_direction(
+    row: dict[str, Any], expected_col: str | None, expected_seq: int, sorting: dict[object, object]
+) -> str | None:
+    seq = row.get("seq_in_index")
+    if isinstance(seq, bool) or not isinstance(seq, int) or seq != expected_seq:
+        return None
+    col = row.get("column_name") if "column_name" in row else row.get("col")
+    if not isinstance(col, str) or not col.strip() or col != expected_col:
+        return None
+    expr = row.get("expression")
+    if (expr is not None and str(expr).strip()) or row.get("sub_part") is not None:
+        return None
+    if "column_extra" in row:
+        extra = row["column_extra"]
+        if extra is None or any(tag in str(extra).upper() for tag in _GENERATED_EXTRA):
+            return None
+    collation = str(row.get("collation") or "").strip().upper()
+    if collation not in ("A", "D"):
+        return None
+    if expected_col in sorting:
+        sort_text = str(sorting[expected_col]).lower()
+        if ("desc" in sort_text and collation != "D") or ("asc" in sort_text and collation != "A"):
+            return None
+    return collation
+
+
+def _mysql_sorted_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    for row in rows:
+        seq = row.get("seq_in_index")
+        if isinstance(seq, bool) or not isinstance(seq, int) or seq < 1:
+            return None
+    return sorted(rows, key=lambda r: int(r["seq_in_index"]))
+
+
+def _mysql_index_excluded(rows: list[dict[str, Any]] | None, columns: list[str | None]) -> bool:
+    if None in columns:
+        return True
+    if not rows:
+        return False
+    for row in rows:
+        expr = row.get("expression")
+        if (expr is not None and str(expr).strip()) or row.get("sub_part") is not None:
+            return True
+        idx_type = str(row.get("index_type") or "").strip().upper()
+        if idx_type and idx_type != "BTREE":
+            return True
+        extra = row.get("column_extra")
+        if extra is not None and any(tag in str(extra).upper() for tag in _GENERATED_EXTRA):
+            return True
+    return False
+
+
+def _mysql_index_key(
+    table: Table, ix: dict[str, Any], dialect: str, innodb: bool, rows: list[dict[str, Any]] | None
+) -> tuple[str, Any]:
+    columns = cast("list[str | None]", ix["columns"])
+    if not innodb or not rows or len(rows) != len(columns) or not columns or None in columns:
+        return "unknown", None
+    ordered = _mysql_sorted_rows(rows)
+    if ordered is None:
+        return "unknown", None
+    non_unique_vals = [r.get("non_unique") for r in ordered]
+    if any(isinstance(v, bool) or not isinstance(v, int) or v not in (0, 1) for v in non_unique_vals):
+        return "unknown", None
+    if len(set(non_unique_vals)) != 1 or (non_unique_vals[0] == 0) != bool(ix["unique"]):
+        return "unknown", None
+    types = {str(r.get("index_type") or "").strip().upper() for r in ordered}
+    if types != {"BTREE"}:
+        return "unknown", None
+    vis = [_mysql_visibility(r, dialect) for r in ordered]
+    if vis[0] is None or len(set(vis)) != 1:
+        return "unknown", None
+    sorting = cast("dict[object, object]", ix.get("column_sorting") or {})
+    dirs = [
+        _mysql_part_direction(r, col, pos, sorting)
+        for pos, (r, col) in enumerate(zip(ordered, columns, strict=True), start=1)
+    ]
+    if any(d is None for d in dirs):
+        return "unknown", None
+    if dialect == "mariadb" and bool(ix["unique"]) and not _mysql_non_temporal_ruled_out(table, columns):
+        return "unknown", None
+    return "comparable", (
+        tuple(columns),
+        bool(ix["unique"]),
+        tuple(dirs),
+        vis[0],
+        "btree",
+        tuple(sorted(ix["options"].items())),
+    )
+
+
+def _shares_key_shape(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    return sorted(str(c or "") for c in left["columns"]) == sorted(str(c or "") for c in right["columns"])
+
+
+def _duplicate_index_mysql(source: Source) -> Outcome:
+    engines = _mysql_engines(source)
+    details = _mysql_index_details(source)
+    if isinstance(details, str):
+        has_candidates = any(
+            sum(1 for ix in t["indexes"] if ix["name"] not in ("PRIMARY", t.get("primaryKeyName"))) >= 2
+            for t in source.tables
+        )
+        return details if has_candidates else "No comparable index pairs were observed."
+    hits: list[Hit] = []
+    eligible = 0
+    unknown: str | None = None
+    for t in source.tables:
+        innodb = engines is not None and engines.get(t["name"]) == "INNODB"
+        candidates = [ix for ix in t["indexes"] if ix["name"] not in ("PRIMARY", t.get("primaryKeyName"))]
+        groups: dict[Any, list[str]] = {}
+        statuses = [
+            _mysql_index_key(t, ix, source.dialect, innodb, details.get((t["name"], ix["name"]))) for ix in candidates
+        ]
+        for ix, (status, key) in zip(candidates, statuses, strict=True):
+            if status == "comparable":
+                groups.setdefault(key, []).append(ix["name"])
+        comparable_count = sum(len(names) for names in groups.values())
+        eligible += comparable_count * (comparable_count - 1) // 2
+        if any(
+            st != "comparable"
+            and (
+                not innodb
+                and len(candidates) >= 2
+                or any(i != j and _shares_key_shape(ix, candidates[j]) for j in range(len(candidates)))
+            )
+            for i, (ix, (st, _)) in enumerate(zip(candidates, statuses, strict=True))
+        ):
+            unknown = unknown or f"{t['name']}: index comparison semantics are incomplete or unsupported."
+        hits += _pairs(source, t, groups, "indexes", "index")
+    if hits:
+        return hits
+    if unknown is not None:
+        return unknown
+    return "No comparable index pairs were observed." if eligible == 0 else []
+
+
 def _duplicate_index(source: Source) -> Outcome:
     if (reason := unreadable(source)) is not None:
         return reason
+    if source.dialect in _MYSQL_FAMILY:
+        return _duplicate_index_mysql(source)
     hits: list[Hit] = []
     for t in source.tables:
         groups: dict[Any, list[str]] = {}
@@ -179,9 +414,83 @@ def _foreign_key_type_mismatch(source: Source) -> Outcome:
     return hits
 
 
+def _pk_overlap_table(
+    source: Source,
+    table: Table,
+    innodb: bool,
+    details: dict[tuple[str, str], list[dict[str, Any]]],
+) -> tuple[list[Hit], int, str | None]:
+    if table["truncated"] or not table["primaryKey"]:
+        return [], 0, None
+    pk_name = table.get("primaryKeyName") or "PRIMARY"
+    candidates = [
+        ix
+        for ix in table["indexes"]
+        if ix["name"] not in (pk_name, "PRIMARY") and ix["unique"] and ix["columns"] == table["primaryKey"]
+    ]
+    if not candidates:
+        return [], 0, None
+    pk_rows = details.get((table["name"], pk_name)) or details.get((table["name"], "PRIMARY"))
+    pk_ix: dict[str, Any] = {"name": pk_name, "columns": table["primaryKey"], "unique": True, "options": {}}
+    pk_status, pk_key = _mysql_index_key(table, pk_ix, source.dialect, innodb, pk_rows)
+    if pk_status != "comparable":
+        return [], 0, f"{table['name']}: primary-key backing identity or full index semantics are unknown."
+    hits: list[Hit] = []
+    eligible = 0
+    unknown: str | None = None
+    for ix in candidates:
+        ix_rows = details.get((table["name"], ix["name"]))
+        if _mysql_index_excluded(ix_rows, ix["columns"]):
+            continue
+        ix_status, ix_key = _mysql_index_key(table, ix, source.dialect, innodb, ix_rows)
+        if ix_status != "comparable":
+            unknown = unknown or f"{table['name']} unique index {ix['name']} has unknown comparison semantics."
+            continue
+        eligible += 1
+        if ix_key == pk_key:
+            hits.append(
+                (
+                    _where(source, table, f".{ix['name']}"),
+                    f"Datasource `{source.name}`: unique index `{ix['name']}` on `{table['name']}` has the same "
+                    f"observed definition as primary-key backing index `{pk_name}`.",
+                    _identity(source, table, f"index={ix['name']}"),
+                )
+            )
+    return hits, eligible, unknown
+
+
+def _pk_overlap_mysql(source: Source) -> Outcome:
+    engines = _mysql_engines(source)
+    details = _mysql_index_details(source)
+    if isinstance(details, str):
+        has_candidates = any(
+            not t["truncated"]
+            and t["primaryKey"]
+            and any(ix["unique"] and ix["columns"] == t["primaryKey"] for ix in t["indexes"])
+            for t in source.tables
+        )
+        return details if has_candidates else "No comparable primary-key overlap candidates were observed."
+    hits: list[Hit] = []
+    eligible = 0
+    unknown: str | None = None
+    for table in source.tables:
+        innodb = engines is not None and engines.get(table["name"]) == "INNODB"
+        t_hits, t_eligible, t_unknown = _pk_overlap_table(source, table, innodb, details)
+        hits.extend(t_hits)
+        eligible += t_eligible
+        unknown = unknown or t_unknown
+    if hits:
+        return hits
+    if unknown is not None:
+        return unknown
+    return "No comparable primary-key overlap candidates were observed." if eligible == 0 else []
+
+
 def _unique_index_duplicating_primary_key(source: Source) -> Outcome:
     if (reason := unreadable(source)) is not None:
         return reason
+    if source.dialect in _MYSQL_FAMILY:
+        return _pk_overlap_mysql(source)
     # SQLAlchemy never lists the primary key's own index, so the constraint itself is the backing index
     return [
         (
@@ -342,8 +651,8 @@ RULES = (
             "Exact duplicate index candidates",
             SCHEMA,
             "LOW",
-            "Compares fully known ordinary index keys, uniqueness and reported dialect options. Prefixes, expressions, "
-            "predicates and unknown definitions are not compared.",
+            "Compares fully known ordinary index keys, direction, visibility (on MySQL/MariaDB InnoDB), uniqueness and "
+            "reported dialect options. Prefixes, expressions, predicates and unknown definitions are not compared.",
             "Review both definitions, constraint dependencies, index hints and workload before considering removal. "
             "Even an exact structural duplicate does not prove workload-neutral removal.",
             "https://use-the-index-luke.com/sql/dml",
@@ -371,8 +680,8 @@ RULES = (
             "Unique index duplicating a proven primary-key backing index",
             SCHEMA,
             "LOW",
-            "Detects an ordinary unique index whose key columns are exactly the primary key's, in order; the "
-            "primary key's own index is never listed by the inspector.",
+            "Detects an ordinary unique index whose key columns, direction and visibility match the primary key's; "
+            "on MySQL/MariaDB it compares against the catalog's PRIMARY InnoDB index.",
             "Review definitions, payload, constraint ownership and dependencies before considering removal. Matching "
             "primary-key columns alone is not evidence that an index is redundant.",
             "https://use-the-index-luke.com/sql/dml",
