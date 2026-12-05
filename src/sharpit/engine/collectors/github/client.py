@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import http.client
 import json
-import math
 import re
 import time
 import urllib.error
@@ -21,7 +20,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from sharpit.engine.collectors.github import mapping as m
 from sharpit.engine.collectors.github.detector import Repository
@@ -40,7 +39,7 @@ QUOTA_WARNING = "Optional GitHub calls were skipped because the core API quota i
 QUOTA_MESSAGE = "GitHub rate limits loaded; live repository calls were skipped to preserve remaining quota."
 _QUOTA_COPILOT = "Live repository calls were skipped to preserve remaining quota."
 _ORGANIZATION = "Organization"
-_MAX_INT_DIGITS = 4000  # below sys.get_int_max_str_digits() (4300)
+_MAX_NUMBER_CHARS = 1000
 _PAGE_SIZE = 100
 _INT_MAX = 2**31 - 1  # Java Integer.parseInt bound on the Link page number
 _PAGE_NUMBER = re.compile(r"[+-]?\d+")
@@ -258,18 +257,32 @@ def _reject_constant(name: str) -> Any:
     raise ValueError(name)
 
 
-def _parse_int(digits: str) -> int | float:
-    """A JSON integer; one too long for Python's int-digit limit is out of any Jackson range anyway (infinity makes
-    ``as_long`` give its default, as Jackson's ``BigIntegerNode.asLong(default)`` does)."""
-    return int(digits) if len(digits) <= _MAX_INT_DIGITS else math.inf
+def _parse_int(digits: str) -> int:
+    """Reject numeric literals beyond Jackson's read limit."""
+    if len(digits) > _MAX_NUMBER_CHARS:
+        raise ValueError("JSON integer exceeds the read limit")
+    return int(digits)
 
 
-def _parse(body: bytes) -> Any:
+def _parse_float(literal: str) -> float:
+    """Reject numeric literals beyond Jackson's read limit."""
+    if len(literal) > _MAX_NUMBER_CHARS:
+        raise ValueError("JSON float exceeds the read limit")
+    return float(literal)
+
+
+def _parse(body: bytes) -> dict[str, Any] | list[Any] | None:
     if not body.strip():
         return None
     try:
-        parsed: dict[Any, Any] | list[Any] | bool | int | float | str | None = json.loads(
-            body, parse_constant=_reject_constant, parse_int=_parse_int
+        parsed = cast(
+            dict[str, Any] | list[Any] | bool | int | float | str | None,
+            json.loads(
+                body.decode("utf-8", "replace"),
+                parse_constant=_reject_constant,
+                parse_int=_parse_int,
+                parse_float=_parse_float,
+            ),
         )
     except (ValueError, RecursionError):
         return None
@@ -394,6 +407,7 @@ class _Refresh:
     def _repo_quota(self, key: str, label: str, relative: str, shape: tuple[str, str]) -> None:
         response = self.get(f"{self.repo_path}/{relative}", label)
         if not response.success:
+            self.warnings.append(response.message or "")
             self.sections["quotas"].append(m.unavailable_quota(key, label, "repository", response.message))
             return
         category, field = shape
