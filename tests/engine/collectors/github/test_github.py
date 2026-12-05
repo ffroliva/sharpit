@@ -129,6 +129,41 @@ def test_dashboard_reports_unavailable_outside_github_repository(tmp_path: Path)
     assert report["unavailableReason"] == "No local git repository was detected"
 
 
+def test_detect_remotes_reports_required_origin_reasons(tmp_path: Path) -> None:
+    no_repository = detect_remotes(tmp_path, ALLOWED)
+    assert no_repository == Remotes(
+        None,
+        None,
+        "No local git repository was detected",
+        "No local git repository was detected",
+    )
+
+    repository = tmp_path / "repository"
+    git = repository / ".git"
+    git.mkdir(parents=True)
+    (git / "config").write_text('[remote "upstream"]\n url = https://github.com/team/service.git\n')
+    (git / "HEAD").write_text("ref: refs/heads/main\n")
+    without_origin = detect_remotes(repository, ALLOWED)
+    assert without_origin == Remotes(
+        None,
+        Repository(
+            "team",
+            "service",
+            "team/service",
+            "github.com",
+            "https://api.github.com/",
+            "https://github.com/team/service",
+            "main",
+            None,
+        ),
+        None,
+        "No GitHub origin remote was detected",
+    )
+    assert Remotes(None, None, "same upstream reason", "origin unavailable") != Remotes(
+        None, None, "same upstream reason", "origin rejected"
+    )
+
+
 def test_github_golden_shape_23(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from examples.fastapi_sample.app import create_app
     from fastapi.testclient import TestClient
@@ -140,8 +175,20 @@ def test_github_golden_shape_23(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
     golden = Path(__file__).parents[3] / "fixtures/bootui/2.3.0/github/captured.json"
     assert response.status_code == 200
     expected = json.loads(golden.read_text())
-    assert set(response.json()) == set(expected)
-    assert response.json() == expected
+    # BootUI 2.6.0 (GitHubDashboardService.java:198-204, GitHubRepositoryDetector.java:28-30) adds
+    # repositoryContext as the last key on every report, including UNAVAILABLE outside a git repository.
+    expected_with_context = expected | {
+        "repositoryContext": {
+            "selectedRemote": "origin",
+            "origin": None,
+            "upstream": None,
+            "upstreamUnavailableReason": "No local git repository was detected",
+        }
+    }
+    body = response.json()
+    assert set(body) == set(expected_with_context)
+    assert list(body)[-1] == "repositoryContext"
+    assert body == expected_with_context
 
 
 def test_github_refresh_is_not_a_tool() -> None:
@@ -459,7 +506,12 @@ def test_detector_walk_stops_at_64_levels(tmp_path: Path) -> None:
     assert isinstance(at_63, Repository)
     assert at_63.full_name == "team/service"
     assert detect_repository(depth_64, ALLOWED) == "No local git repository was detected"
-    assert detect_remotes(depth_64, ALLOWED) == Remotes(None, None, "No local git repository was detected")
+    assert detect_remotes(depth_64, ALLOWED) == Remotes(
+        None,
+        None,
+        "No local git repository was detected",
+        "No local git repository was detected",
+    )
 
 
 @pytest.mark.parametrize(
