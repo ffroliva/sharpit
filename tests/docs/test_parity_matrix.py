@@ -9,14 +9,14 @@ import pytest
 
 pytest.importorskip("fastapi")
 
-from fastapi.testclient import TestClient  # noqa: E402
+from fastapi.testclient import TestClient
 
-from fastapi import FastAPI  # noqa: E402
-from sharpit import install  # noqa: E402
-from sharpit.engine.collectors.insights.registry import KINDS  # noqa: E402
-from sharpit.engine.collectors.insights.snapshot import PRODUCED_SOURCES  # noqa: E402
-from sharpit.engine.panels import PANELS  # noqa: E402
-from sharpit.engine.tools import TOOLS  # noqa: E402
+from fastapi import FastAPI
+from sharpit import install
+from sharpit.engine.collectors.insights.registry import KINDS
+from sharpit.engine.collectors.insights.snapshot import PRODUCED_SOURCES
+from sharpit.engine.panels import PANELS
+from sharpit.engine.tools import TOOLS
 
 ROOT = Path(__file__).resolve().parents[2]
 BOOTUI = ROOT / "tests" / "fixtures" / "bootui" / "2.5.0"

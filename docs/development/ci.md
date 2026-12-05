@@ -80,6 +80,23 @@ full matrix runs on every merge before anything ships.
   of that branch, which refreshes the base analysis the PR scans compare against (a stale one made each PR's Python sensor
   re-parse ~848 files). Every push is its own concurrency group (`run_id`), so none cancels another.
 
+## Dependency updates
+
+At the start of each release wave, list open Dependabot pull requests with `gh pr list --author "app/dependabot"`.
+Land them one at a time. Main protection requires an up-to-date branch and auto-merge is off: merge `origin/main` into
+the Dependabot branch, push it, wait for CI, then merge the pull request.
+
+Complete per-bump fixes before merging:
+
+- A SonarSource scan-action bump also updates the scanner cache key
+  `sonar-${{ runner.os }}-vX.Y.Z` in `.github/workflows/ci.yml`. The key is pinned by
+  `test_the_sonar_scanner_cache_is_keyed_and_pinned`.
+- An npm bump rebuilds `src/sharpit/ui/static` with `cd ui && npm ci --ignore-scripts && npm run build`, then commits the
+  built assets.
+
+A maintainer commit on a Dependabot branch is signed off. A failed DCO check is fixed with a signed remediation commit,
+never a force-push. When every Dependabot pull request fails the same shards, check `main` first.
+
 ## CodeQL on release pull requests
 
 The classic branch protection rule for `release/*` enables CodeQL default setup on pull requests into version

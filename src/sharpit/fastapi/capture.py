@@ -552,7 +552,7 @@ class CaptureMiddleware:
                         **scope,
                         "headers": [h for h in headers if not _is_probe_header_entry(h)],
                     }
-            except Exception:  # noqa: BLE001, S110 - best-effort defensive probe strip
+            except Exception:  # noqa: S110 - best-effort defensive probe strip
                 pass
             strip_failed = True
         if strip_failed:

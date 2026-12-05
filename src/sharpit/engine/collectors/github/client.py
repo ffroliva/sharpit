@@ -202,7 +202,7 @@ class GitHubApiClient:
             return _Refresh(self, repo, token, deadline).run(refreshed_at)
         except _Failed:
             return self.error(repo, refreshed_at, token, NETWORK_FAILED)
-        except Exception:  # noqa: BLE001  # safety net: never a 500, never the exception text (it may hold data)
+        except Exception:  # safety net: never a 500, never the exception text (it may hold data)
             return self.error(repo, refreshed_at, token, UNEXPECTED_FAILURE)
 
     def error(self, repo: Repository, refreshed_at: int, token: Token | None, message: str) -> dict[str, Any]:
