@@ -1052,6 +1052,11 @@ def test_release_publishes_an_sbom_and_keeps_attestations_on() -> None:
     assert "attestations: false" not in publish
 
 
+def test_release_smoke_test_installs_with_a_valid_uv_command() -> None:
+    publish = RELEASE.split("  publish:\n", 1)[1]
+    assert 'uv pip install --python "$RUNNER_TEMP/smoke/bin/python"' in publish
+
+
 def test_release_sbom_is_built_outside_the_publishing_job() -> None:
     sbom_match = re.search(r"(?ms)^  sbom:\n(.*?)(?=^  [\w-]+:\n|\Z)", RELEASE)
     sbom = sbom_match.group(1) if sbom_match else ""
@@ -1066,6 +1071,5 @@ def test_release_sbom_is_built_outside_the_publishing_job() -> None:
     assert "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333" in publish
     assert "uvx" not in publish
     assert "cyclonedx" not in publish
-    assert "pip install" not in publish
     release_files = publish.split("files:", 1)[1].split("generate_release_notes:", 1)[0]
     assert ".cdx.json" in release_files

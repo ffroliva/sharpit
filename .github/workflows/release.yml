@@ -105,7 +105,7 @@ jobs:
       - name: Smoke-test the wheel
         run: |
           uv venv "$RUNNER_TEMP/smoke" --python 3.12
-          uv pip --python "$RUNNER_TEMP/smoke/bin/python" install dist/sharpit-*.whl fastapi pydantic-settings uvicorn httpx
+          uv pip install --python "$RUNNER_TEMP/smoke/bin/python" dist/sharpit-*.whl fastapi pydantic-settings uvicorn httpx
           PYTHONPATH=. "$RUNNER_TEMP/smoke/bin/python" scripts/ci/wheel_smoke.py
 
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
