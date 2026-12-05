@@ -148,7 +148,6 @@ def test_commented_writes_and_replace_share_the_write_classifier_but_commented_r
     assert finding["subject"] == ROUTE
     assert "in 2 of 2 requests, up to 10 times in one" in finding["sentence"]
     assert finding["status"] == "OBSERVED"
-    assert "(REPLACE)" not in finding["sentence"]
 
     reads = Run()
     for _ in range(2):

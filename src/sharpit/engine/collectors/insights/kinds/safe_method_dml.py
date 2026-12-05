@@ -1,5 +1,5 @@
 """``safe-method-dml``: BootUI ``E/insights/SafeMethodDml.java:26-43``. A GET or HEAD request that executed an INSERT,
-UPDATE, DELETE or MERGE, per route; worded as a question, since an audit write is often intended.
+UPDATE, DELETE, MERGE or REPLACE, per route; worded as a question, since an audit write is often intended.
 
 Deviations (proposed, by field):
 - ``sql``: the journal holds the masked statement shape, never the statement (quoted names become ``?`` and text is cut

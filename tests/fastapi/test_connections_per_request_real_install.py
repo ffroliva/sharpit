@@ -86,7 +86,7 @@ def test_connections_per_request_real_install_nested_connections_are_found_with_
     assert "hands the same connection" not in str(_check(ctx)["reason"])  # a queue pool gives each checkout its own
 
 
-def test_connections_per_request_real_install_a_pool_with_no_maximum_uses_p(tmp_path: pathlib.Path) -> None:
+def test_connections_per_request_real_install_a_pool_with_unbounded_overflow(tmp_path: pathlib.Path) -> None:
     client, ctx = _file_app(tmp_path, pool_size=2, max_overflow=-1)  # an unbounded overflow: no maximum
     assert client.get("/nested").status_code == 200
     rows = _rows(ctx)

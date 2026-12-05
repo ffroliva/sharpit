@@ -425,7 +425,7 @@ the 0.10.0 lane fragments in `docs/reference/matrix-updates/` (57 entries):
 ## 0.11.0 against BootUI 2.6.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (21 entries):
+the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (23 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -448,5 +448,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (21 entries):
 | vulns | mcp:vulnerabilities_scan.summary | adapted | BootUI returns McpScanSummaries.vulnerabilities with unassessedAdvisoryCandidates; sharpit keeps returning the full DependenciesReport from vulnerabilities_scan so existing MCP clients keep reading the full report keys until the scan summary is ported. |
 | rules | PT-A05-060 | adapted | BootUI 2.6.0 severity, order, folding and advice; evidence and advice use sharpit's static wording without quoted CSP source tokens (pinned by test_csp_weakness_output_does_not_echo_policy_values); a wording difference, not a value echo |
 | rules | PT-A05-067 | adapted | BootUI 2.6.0 MissingCspHardeningDirectivesCheck emits nothing when PT-A05-060 fires (either weak script sources or unrestricted scripts) so missing object-src and base-uri are not penalized twice, and reports missing directive names using directive presence rather than truthiness. sharpit matches this gating, severity (LOW), evidence, recommendation, and learnMoreUrl; directive names remain the only header details mentioned. |
-| insights | after-commit-writes | n-a | Spring transactional event phases have no FastAPI counterpart. |
-| insights | split-transaction-writes | partial | Blocked on a journaled transaction source. |
+| insights | R1 | adapted | REPLACE joins the write classifier as BootUI SqlTables (same regex); BootUI states in its runtime-insights documentation and SqlShapes javadoc that CTE-headed writes and procedure calls are not classified as writes, so no finding does not prove read-only behavior. sharpit also shows this limitation for safe-method-dml and unbatched-write-loop. |
+| insights | kind:after-commit-writes | n-a | BootUI observes Spring transactional event phases; the SQLAlchemy after_commit hook is the Python analogue and needs its own design, so the kind stays unimplemented. |
+| insights | kind:split-transaction-writes | partial | Blocked on a journaled transaction source. |
+| insights | kind:connections-per-request:wording | adapted | BootUI 2.6.0 ConnectionsPerRequest check text and limitations are retained verbatim, including both pool-maximum variants and no hold-and-wait estimate; the limitation names execution ids, which sharpit connection events do not record (they carry the thread only). |

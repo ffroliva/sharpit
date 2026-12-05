@@ -117,7 +117,7 @@ def test_higher_connection_overlap_and_small_pool_limits_remain_facts_rather_tha
     assert "held 3 connections" in str(sized["sentence"])
 
     small_check = str(check_for(1)["whatToCheck"][1])  # type: ignore[index]
-    assert "maximum of 1 connection" in small_check
+    assert "maximum of 1 connection against" in small_check
     assert "concurrent request" not in small_check
 
 
