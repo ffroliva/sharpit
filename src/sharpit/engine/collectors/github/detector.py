@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from urllib.parse import urlsplit
 
 _SCP_REMOTE = re.compile(r"(?:[^@]+@)?([^:]+):(.+)")
@@ -19,6 +19,8 @@ _MAX_CONFIG_BYTES = 256 * 1024
 _MAX_METADATA_BYTES = 8192
 _MAX_WALK_DEPTH = 64
 _MAX_SEGMENT_LENGTH = 100
+_JAVA_TRIM_CHARS = "".join(map(chr, range(0x21)))
+_INVALID_URI_CHARS = frozenset('\\"<>^`{|}')
 _GITHUB_HOST = "github.com"
 _GITHUB_SSH_HOST = "ssh.github.com"
 _GITHUB_HOSTS = frozenset({_GITHUB_HOST, _GITHUB_SSH_HOST})
@@ -109,13 +111,7 @@ def credential_host(host: str | None) -> str:
 
 def _java_trim(value: str) -> str:
     """Trim leading and trailing characters <= U+0020, matching Java ``String.trim``."""
-    start = 0
-    end = len(value)
-    while start < end and ord(value[start]) <= 0x20:
-        start += 1
-    while end > start and ord(value[end - 1]) <= 0x20:
-        end -= 1
-    return value[start:end]
+    return value.strip(_JAVA_TRIM_CHARS)
 
 
 def _find_git_layout(start: Path) -> _GitLayout | None:
@@ -153,8 +149,8 @@ def _read_bounded(path: Path, limit: int) -> str | None:
             return None
         with path.open("rb") as handle:
             data = handle.read(limit + 1)
-        return data.decode("utf-8") if len(data) <= limit else None
-    except (OSError, UnicodeError):
+        return data.decode("utf-8", errors="replace") if len(data) <= limit else None
+    except OSError:
         return None
 
 
@@ -162,9 +158,7 @@ def _is_unsafe_pointer_target(raw_target: str) -> bool:
     """Reject empty, NUL-bearing, UNC, backslash-rooted, or Windows device targets before filesystem calls."""
     if not raw_target or "\x00" in raw_target:
         return True
-    if raw_target.startswith(("\\", "//", "/\\")):
-        return True
-    return PureWindowsPath(raw_target).drive.startswith("\\\\")
+    return raw_target.startswith(("\\", "//", "/\\"))
 
 
 def _read_pointer(path: Path, prefix: str) -> Path | None:
@@ -232,8 +226,14 @@ def _parse_uri_remote(trimmed: str) -> tuple[str, str, str] | None:
         return None
     if any(ch.isspace() or unicodedata.category(ch) == "Cc" for ch in trimmed):
         return None
+    if any(ch in _INVALID_URI_CHARS for ch in trimmed):
+        return None
+    authority = trimmed.partition("://")[2].partition("/")[0]
+    if authority.count("@") > 1:
+        return None
     try:
         parsed = urlsplit(trimmed)
+        # Accessing the port validates it; BootUI then observes a null host for an invalid URI.
         _ = parsed.port
     except ValueError:
         return None
