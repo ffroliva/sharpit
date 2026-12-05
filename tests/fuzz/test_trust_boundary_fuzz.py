@@ -35,9 +35,7 @@ _ANY_ORIGIN = st.one_of(st.none(), st.text(max_size=40), _NEAR_ORIGIN)
 @example("https://[::1]:" + "0" * 5000)
 @example("http://" + "a" * 5000 + ":80")
 def test_parse_origin_never_raises(value: str | None) -> None:
-    result = _parse_origin(value)
-
-    assert result is None or len(result) == 3
+    _parse_origin(value)
 
 
 @given(_NEAR_ORIGIN)

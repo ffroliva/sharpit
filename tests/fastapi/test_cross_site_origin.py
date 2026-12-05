@@ -36,7 +36,8 @@ def test_oversized_origin_port_is_cross_site_without_error() -> None:
     with _client() as client:
         response = client.post(API_ACTION, headers={"Origin": f"http://localhost:{OVERSIZED_PORT}"})
 
-    assert _outcome(response) == (403, {"error": MESSAGE_CROSS_SITE})
+    assert response.status_code == 403
+    assert response.json() == {"error": MESSAGE_CROSS_SITE}
 
 
 def test_oversized_host_port_is_cross_site_without_error() -> None:
@@ -45,7 +46,8 @@ def test_oversized_host_port_is_cross_site_without_error() -> None:
             API_ACTION, headers={"Host": f"localhost:{OVERSIZED_PORT}", "Origin": "http://localhost"}
         )
 
-    assert _outcome(response) == (403, {"error": MESSAGE_CROSS_SITE})
+    assert response.status_code == 403
+    assert response.json() == {"error": MESSAGE_CROSS_SITE}
 
 
 def test_empty_origin_header_is_refused_by_the_fastapi_adapter() -> None:
@@ -54,4 +56,7 @@ def test_empty_origin_header_is_refused_by_the_fastapi_adapter() -> None:
         write = client.post(API_ACTION, headers={"Origin": ""})
         read = client.get("/sharpit/api/overview", headers={"Origin": ""})
 
-    assert [_outcome(write), _outcome(read)] == [(403, {"error": MESSAGE_CROSS_SITE})] * 2
+    assert write.status_code == 403
+    assert write.json() == {"error": MESSAGE_CROSS_SITE}
+    assert read.status_code == 403
+    assert read.json() == {"error": MESSAGE_CROSS_SITE}

@@ -87,7 +87,8 @@ def test_empty_origin_header_is_refused_by_the_console(no_side_effects) -> None:
 
     response = asyncio.run(Console(ctx).handle(_request(headers=((b"host", b"localhost"), (b"origin", b"")))))
 
-    assert (response.status, _json(response)) == (403, {"error": MESSAGE_CROSS_SITE})
+    assert response.status == 403
+    assert _json(response) == {"error": MESSAGE_CROSS_SITE}
 
 
 @pytest.mark.parametrize(
