@@ -74,6 +74,7 @@ FRAGMENTS_0_11_0 = [
     ("activation", "0.11.0-activation.tsv"),
     ("github", "0.11.0-github.tsv"),
     ("vulns", "0.11.0-vulns.tsv"),
+    ("rules", "0.11.0-rules.tsv"),
 ]
 
 SECTION_HEADING_0_7_0 = "## 0.7.0 against BootUI 2.4.0: deviations"
