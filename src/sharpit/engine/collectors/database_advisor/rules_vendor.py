@@ -92,14 +92,14 @@ _UNENFORCED_CHECKS_SQL = (
 def _dialect_at_least(dialect: Any, *minimum: int) -> bool:
     raw = getattr(dialect, "server_version_info", None)
     if not isinstance(raw, tuple):
-        return True
+        return True  # unknown version: attempt gated read so unsupported columns fail to SKIPPED
     parts: list[int] = []
     for item in cast("tuple[object, ...]", raw):
         if isinstance(item, bool) or not isinstance(item, int):
             break
         parts.append(item)
     if not parts:
-        return True
+        return True  # empty version info: attempt gated read so unsupported columns fail to SKIPPED
     padded = (*parts, *(0,) * len(minimum))[: len(minimum)]
     return padded >= minimum
 
