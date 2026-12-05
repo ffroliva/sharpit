@@ -1131,6 +1131,8 @@ _INVALID_JSON_BODIES = (
     "[] {}",
     "[NaN]",
     '{"a": Infinity}',
+    "[" * 501 + "1" + "]" * 501,
+    '{"a":' * 501 + "1" + "}" * 501,
     "[" * 100000 + "]" * 100000,
     b"\xef\xbb\xbf[]",
     "[]".encode("utf-16-le"),
@@ -1146,10 +1148,21 @@ _INVALID_JSON_IDS = (
     "trailing-array",
     "nan",
     "infinity",
+    "arrays-depth-501",
+    "objects-depth-501",
     "deep-nesting",
     "utf-8-bom",
     "utf-16-le",
 )
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["[" * 500 + "1" + "]" * 500, '{"a":' * 500 + "1" + "}" * 500],
+    ids=["arrays-depth-500", "objects-depth-500"],
+)
+def test_github_json_at_maximum_nesting_depth_parses(body: str) -> None:
+    assert client_module._parse(body.encode()) is not None
 
 
 @pytest.mark.parametrize(
