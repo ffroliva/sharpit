@@ -252,10 +252,12 @@ def test_inventory_uses_canonical_paths(bootui_route_catalog: dict[str, Any]) ->
     assert not unknown, f"GET routes absent from the BootUI catalogue: {unknown}"
 
 
-def test_github_route_status_records_the_repository_context_gap() -> None:
+def test_github_route_status_records_repository_context_parity() -> None:
     status = json.loads(_STATUS_FILE.read_text(encoding="utf-8"))
     row = next(route for route in status["routes"] if route["route"] == f"{_API}/github")
+    assert row["status"] == "partial"
     assert "repositoryContext" in row["reason"]
+    assert "2.6.0" in row["reason"]
 
 
 def test_bootui_25_starter_declares_143_api_get_routes(bootui_route_catalog: dict[str, Any]) -> None:
