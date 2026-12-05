@@ -1134,3 +1134,10 @@ def test_a_host_gh_could_misread_resolves_nothing(host: str, gh_env: dict[str, s
     environ = {**gh_env, "GH_HOST": host, "GH_ENTERPRISE_TOKEN": "enterprise-token"}
     assert resolve_token(host, 1.0, environ, runner) is None
     assert runner.calls == []
+
+
+def test_control_character_in_gh_host_does_not_match_remote_host(gh_env: dict[str, str]) -> None:
+    runner = Runner()
+    environ = {**gh_env, "GH_HOST": "\x01ghe.example", "GH_ENTERPRISE_TOKEN": "enterprise-token"}
+    assert resolve_token("ghe.example", 1.0, environ, runner) is None
+    assert runner.calls == []

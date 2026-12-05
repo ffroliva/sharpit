@@ -357,6 +357,8 @@ def test_detector_missing_upstream_and_oversized_metadata_remain_unknown(tmp_pat
         "https://github.com/team/secret@repository",
         "https://git\thub.com/team/service",
         "https://github.com:abc/team/service",
+        "https://x%zz@github.com/team/service",
+        "https://github.com/te%zzam/service",
         "https://github.com/team/service\u00a0",
         "\u00a0https://github.com/team/service",
         "https://evil.com\\@github.com/team/service",
@@ -371,6 +373,27 @@ def test_detector_missing_upstream_and_oversized_metadata_remain_unknown(tmp_pat
 )
 def test_detector_rejects_malformed_origin_remotes(tmp_path: Path, remote: str) -> None:
     assert detect_repository(_repo(tmp_path, remote), ALLOWED) == "No GitHub origin remote was detected"
+
+
+def test_detector_rejects_host_outside_uri_hostname_grammar(tmp_path: Path) -> None:
+    result = detect_repository(_repo(tmp_path, "https://git_hub.com/team/service"), ALLOWED)
+    assert result == "No GitHub origin remote was detected"
+
+
+@pytest.mark.parametrize("pointer", ["", "//server/share/x.git", r"\\?\C:\x"])
+def test_unsafe_gitdir_pointer_does_not_fall_through_to_enclosing_repository(
+    tmp_path: Path, pointer: str
+) -> None:
+    outer = _repo(tmp_path / "outer", "https://github.com/outer/repo")
+    inner = outer / "inner"
+    inner.mkdir()
+    (inner / ".git").write_text(f"gitdir: {pointer}\n", encoding="utf-8")
+    result = detect_repository(inner, ALLOWED)
+    assert not isinstance(result, Repository)
+    if pointer:
+        assert result == "No local git repository was detected"
+    else:
+        assert result == "No GitHub origin remote was detected"
 
 
 @pytest.mark.parametrize(
@@ -426,9 +449,7 @@ def test_gitdir_unc_pointer_is_not_resolved(tmp_path: Path, monkeypatch: pytest.
 
     def _is_unc_or_device(path: Path) -> bool:
         text = str(path)
-        return any(
-            token in text for token in ("server", "pipe", "\\\\?\\", "\\\\.\\", "\\?\\", "\\.\\")
-        ) or text.startswith(("//", "\\\\", "/\\"))
+        return text.startswith(("//", "\\\\", "/\\"))
 
     def guarded_resolve(self: Path, strict: bool = False) -> Path:
         if _is_unc_or_device(self):
