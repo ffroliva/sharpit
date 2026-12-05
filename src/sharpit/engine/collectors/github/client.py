@@ -82,15 +82,7 @@ class _Response:
         return value if isinstance(value, str) else None
 
     def header_values(self, name: str) -> list[str]:
-        if self.headers is None:
-            return []
-        get_all = getattr(self.headers, "get_all", None)
-        raw: Any = get_all(name) if callable(get_all) else self.headers.get(name)
-        if isinstance(raw, str):
-            return [raw]
-        if not isinstance(raw, list | tuple):
-            return []
-        return [item for item in cast(list[object] | tuple[object, ...], raw) if isinstance(item, str)]
+        return [] if self.headers is None else list(self.headers.get_all(name) or [])
 
 
 def _now_ms() -> int:

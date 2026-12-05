@@ -146,7 +146,7 @@ class AlertPagination:
 
     def accept_page(self, size: int, contents: str) -> None:
         """Record one validated page digest and accumulate its alert count."""
-        if isinstance(size, bool) or size < 0 or size > _MAX_PAGE_SIZE:
+        if size < 0 or size > _MAX_PAGE_SIZE:
             raise _invalid()
         fingerprint = hashlib.sha256(contents.encode("utf-8")).hexdigest()
         if fingerprint in self._page_digests:
