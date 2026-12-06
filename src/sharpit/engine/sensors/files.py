@@ -24,7 +24,7 @@ from typing import Any
 
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo
 from sharpit.engine.capture.journal import SCALAR_BYTES
-from sharpit.engine.sensors.audit import _FILE_BASE, row_size, row_started  # pyright: ignore[reportPrivateUsage]
+from sharpit.engine.sensors.audit import FILE_BASE, row_size, row_started
 from sharpit.engine.sensors.sinks import (
     FROM_REQUEST_INPUT,
     NOT_CHECKED,
@@ -157,9 +157,7 @@ def _other_home(path: str) -> int:
     return -1
 
 
-def _file_row(
-    kind: str, target: str, location: str, context_id: str | None, req: RequestInfo | None
-) -> dict[str, Any]:
+def _file_row(kind: str, target: str, location: str, context_id: str | None, req: RequestInfo | None) -> dict[str, Any]:
     req_id = req.id if req is not None and (context_id is None or req.context_id == context_id) else None
     return {
         "source": SOURCE,
@@ -214,7 +212,7 @@ class FilesSensor:
         self._system = tuple(_fold(prefix + "/") for prefix in _SYSTEM)
         self._seen: dict[
             str, tuple[str, str, int] | None
-        ] = {}  # raw path -> (pattern, location, base_size); None: left out
+        ] = {}  # raw path -> (pattern [0], location [1], base_size [2]); None: left out
         self._pending: set[int] = set()  # announced copy paths remembered as hashes, cleared when full
         self.ignored = 0
 
@@ -309,9 +307,7 @@ class FilesSensor:
             flat: dict[str, Any] = row if isinstance(row, dict) else dict(row)
             offer_flat(flat, row_size(flat), row_started(flat))
 
-    def _unmatched_row(
-        self, kind: str, target: str, location: str, req: RequestInfo | None
-    ) -> dict[str, Any]:
+    def _unmatched_row(self, kind: str, target: str, location: str, req: RequestInfo | None) -> dict[str, Any]:
         return _file_row(kind, target, location, self._context_id, req)
 
     def _row(self, kind: str, path: object) -> Sequence[Mapping[str, object]]:
@@ -376,7 +372,7 @@ class FilesSensor:
             found = seen[text] = (
                 None
                 if resolved is None
-                else (resolved[0], resolved[1], _FILE_BASE + len(resolved[0]) + len(resolved[1]) + SCALAR_BYTES)
+                else (resolved[0], resolved[1], FILE_BASE + len(resolved[0]) + len(resolved[1]) + SCALAR_BYTES)
             )
         if found is None:
             self.ignored += 1

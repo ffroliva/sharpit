@@ -541,9 +541,7 @@ def test_cached_file_matcher_failures_hide_targets_on_both_paths() -> None:
         assert direct_rows[0]["target"] == NOT_CHECKED
 
         flat_matcher = SinkMatcher("ctx")
-        flat_sensor = FilesSensor(
-            cwd="/work/app", home="/nohome", tmp="/notmp", matcher=flat_matcher, context_id="ctx"
-        )
+        flat_sensor = FilesSensor(cwd="/work/app", home="/nohome", tmp="/notmp", matcher=flat_matcher, context_id="ctx")
         flat_sensor.record("open", event)
         sink, recorder = FlatSink(), Recorder()
         AuditHub(add_hook=recorder).enable(flat_sensor, sink)

@@ -19,7 +19,7 @@ from sharpit.engine.capture.journal import SCALAR_BYTES, JournalSink
 _PROCESS_KEYS = ("source", "kind", "target", "requestId", "at", "callSite", "threadName")
 _PROCESS_BASE = sum(map(len, _PROCESS_KEYS)) + len("processes") + len("start") + 2 * SCALAR_BYTES
 _FILE_KEYS = ("source", "kind", "target", "origin", "location", "requestId", "at", "callSite", "threadName")
-_FILE_BASE = sum(map(len, _FILE_KEYS)) + len("files") + len("unknown") + 2 * SCALAR_BYTES
+FILE_BASE = sum(map(len, _FILE_KEYS)) + len("files") + len("unknown") + 2 * SCALAR_BYTES
 _SINK_KEYS = (
     "source", "kind", "target", "parameter", "location",
     "numeric", "bareLiteral", "crossesLiteral", "positionUnknown",
@@ -45,7 +45,7 @@ def row_size(row: Mapping[str, Any]) -> int:
     source = row.get("source")
     if source == "files":
         return (
-            _FILE_BASE
+            FILE_BASE
             + len(row["kind"])
             + len(row["target"])
             + len(row["location"])
@@ -89,6 +89,7 @@ class _Subscription:
         self.record_flat: Any = (
             record_flat
             if callable(record_flat)
+            # Instance-patched record methods use the generic path above.
             and getattr(sensor.record, "__func__", None) is getattr(type(sensor), "record", None)
             else None
         )
