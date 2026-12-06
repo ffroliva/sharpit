@@ -333,12 +333,13 @@ def _secret_masks(
     raw_secrets = secret_spans(intake, sql[: length + MASK_MARGIN])
     if raw_secrets is None:
         return None
+    source = sql[:length]
     secret_flags = hidden_flags(raw_secrets, length)
     if raw_secrets:
         prev_end = 0
         for r_start, r_end, is_lit, _ in ranges:
             if is_lit and r_start < length:
-                release_name(sql, secret_flags, prev_end, r_start, r_end)
+                release_name(source, secret_flags, prev_end, r_start, r_end)
             prev_end = r_end
     masked_outside = _masked_outside_runs(outside, secret_flags, length)
     intervals = sorted((max(0, s), min(length, e)) for s, e in raw_secrets if s < length and e > 0)
@@ -472,12 +473,57 @@ def _finalize_positions(
             positions[idx] = POSITION_OUTSIDE_LITERAL | FLAG_CROSSES_LITERAL | bare_flag
 
 
+def _mark_value_position(
+    source: str,
+    reg_bounds: tuple[int, int, bool, bool],
+    val_idx: int,
+    positions: list[int],
+    decided: list[bool],
+) -> bool:
+    r_start, r_end, is_lit, is_opaque = reg_bounds
+    if not is_lit:
+        positions[val_idx] = POSITION_OUTSIDE_LITERAL
+        decided[val_idx] = True
+        return True
+    if is_opaque:
+        return False
+    positions[val_idx] = POSITION_IN_LITERAL | (0 if _quoted(source, r_start, r_end) else FLAG_BARE_LITERAL)
+    decided[val_idx] = True
+    return True
+
+
+def _positions_only(
+    source: str,
+    length: int,
+    spans: Sequence[Span],
+    region: list[int],
+    ranges: list[tuple[int, int, bool, bool]],
+    value: list[int],
+    outside: list[int],
+    positions: list[int],
+    decided: list[bool],
+) -> None:
+    """Classify each matched value's position without running the secret-span pass or rendering text."""
+    for val_idx, span_from, span_to in sorted(spans[:MAX_SPANS], key=lambda s: s[1]):
+        if not (0 <= val_idx < len(positions)) or decided[val_idx]:
+            continue
+        for pos in range(max(0, span_from), min(length, span_to)):
+            if outside[pos] == val_idx:
+                positions[val_idx] = POSITION_OUTSIDE_LITERAL
+                decided[val_idx] = True
+                break
+            if value[pos] == val_idx and _mark_value_position(source, ranges[region[pos]], val_idx, positions, decided):
+                break
+
+
 def mask_sql(
     sql: str,
     dialect: Dialect,
     spans: Sequence[Span],
     names: Sequence[str | None],
     masker: Masker | None = None,
+    *,
+    keep_target: bool = True,
 ) -> tuple[str | None, list[int]]:
     """Mask an SQL statement for a security-sinks row and classify each matched value's position."""
     positions = [0] * len(names)
@@ -491,12 +537,16 @@ def mask_sql(
     value, outside, outside_starts, crosses, signed, other, reported = _classify_spans(
         source, length, spans, region, ranges, len(names)
     )
+    decided = [False] * len(names)
+    if not keep_target:
+        _positions_only(source, length, spans, region, ranges, value, outside, positions, decided)
+        _finalize_positions(positions, decided, reported, crosses, signed, other)
+        return None, positions
     masks = _secret_masks(sql, length, intake, ranges, outside)
     if masks is None:
         return None, [POSITION_UNKNOWN] * len(names)
     secret_flags, masked_outside, secret_intervals = masks
     formatted_names = [display_name(n, intake) for n in names]
-    decided = [False] * len(names)
     emitter = _SqlEmitter(intake)
     pos = 0
     cursors = [0, 0, 0]

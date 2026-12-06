@@ -109,6 +109,7 @@ class _Entry:
         "path_pending",
         "pattern",
         "prefix",
+        "render_chars",
         "seen",
         "stopped",
         "value_chars",
@@ -128,6 +129,7 @@ class _Entry:
         self.misses: set[object] = set()
         self.misses_order: deque[object] = deque(_EMPTY_MISSES, maxlen=HASHES)
         self.seen: dict[int, None] = {}
+        self.render_chars = 0
         self.checks = 0
         self.comparisons = 0
         self.stopped = False
@@ -503,6 +505,22 @@ class RequestValues:
         try:
             if entry.generation == self._generation:
                 _remember(entry.seen, MATCHED_HASHES, match.text_hash)
+        finally:
+            entry.lock.release()
+
+    def charge_render_budget(self, request_id: str, chars: int, budget: int) -> bool:
+        """Charge ``chars`` against this request's target-render budget; return False once spent (fail closed)."""
+        entry = self._entries.get(request_id)
+        if entry is None or entry.generation != self._generation:
+            return False
+        if not entry.lock.acquire(False):
+            return False
+        try:
+            if entry.generation != self._generation or entry.render_chars + chars > budget:
+                entry.render_chars = budget + 1
+                return False
+            entry.render_chars += chars
+            return True
         finally:
             entry.lock.release()
 

@@ -33,7 +33,8 @@ UNIQUE_MISS_BUDGET_NS = 400_000
 LARGE_16K_BUDGET_NS = 20_000_000
 # Measured base 2026-12-06 (-n 0, ~60% CPU load): matcher added 5.2-10.0 us (~2x margin -> 20 us),
 # matched short mask_sql 167-208.5 us (~2x margin -> 400 us),
-# matched 16 KiB code-heavy mask_sql 23.1-33.1 ms (~1.5-2x margin -> 50 ms; slow due to secret_spans + LEXER.scan).
+# matched 16 KiB code-heavy mask_sql 23.1-33.1 ms (~1.5-2x margin -> 50 ms; slow due to secret_spans + LEXER.scan),
+# per-request 24x16 KiB matched SQL 153.2 ms with 64 KiB render budget (~1.7x margin -> 260 ms; 402.1 ms uncapped).
 MATCHER_ADDED_BUDGET_NS = 20_000
 MATCHED_SHORT_BUDGET_NS = 400_000
 MATCHED_16K_BUDGET_NS = 50_000_000

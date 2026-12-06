@@ -20,6 +20,7 @@ from sharpit.engine.sensors.sinks.sql import (
 from sharpit.engine.sensors.sinks.values import (
     F_BUSY,
     F_SEEN,
+    MAX_SCAN,
     MIN_LENGTH,
     Kind,
     Match,
@@ -37,6 +38,7 @@ _BUSY = Match((), (), F_BUSY, None, frozenset())
 _INTERNAL_GET = INTERNAL.get
 _REQUEST_GET = REQUEST.get
 _UNSET: Any = object()
+MAX_REQUEST_RENDER_CHARS = 64 * 1024
 _KIND_LABELS: dict[Kind, str] = {
     "file": "file-path",
     "command": "command",
@@ -156,8 +158,10 @@ class SinkMatcher:
             return ()
         req, call_site = resolved
         self._values.mark_seen(req.id, match)
-        masked, positions = mask_sql(sql, dialect, match.spans, match.names, self._masker)
-        keep_target = _keep(match)
+        keep_target = _keep(match) and self._values.charge_render_budget(
+            req.id, min(len(sql), MAX_SCAN), MAX_REQUEST_RENDER_CHARS
+        )
+        masked, positions = mask_sql(sql, dialect, match.spans, match.names, self._masker, keep_target=keep_target)
         target = cut_target(masked) if keep_target and masked is not None else None
         at = time.time_ns() // 1_000_000
         raw_hash = keyed_hash(sql)

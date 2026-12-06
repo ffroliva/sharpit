@@ -736,7 +736,10 @@ def test_masked_twin_enforces_masked_with_secrets_and_keeps_token_and_key() -> N
     token = "tok_console_" + "twin123"
     key = b"identity-key-bytes"
     already = Masker(M, True, token=token, identity_key=key)
-    assert already.masked_twin() is already
+    already_twin = already.masked_twin()
+    assert already_twin is not already
+    assert already_twin.holds_never_shown(token) is True
+    assert already_twin.identity_key == key
 
     for source in (
         Masker(FULL, False, token=token, identity_key=key),

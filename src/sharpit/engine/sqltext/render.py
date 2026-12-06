@@ -131,9 +131,10 @@ _release_name = release_name
 def _touches(source: str, flags: bytearray, at: int, step: int) -> bool:
     """Whether a hidden character sits at ``at``, past any whitespace in the direction ``step``: a hit is the hidden
     runs joined across whitespace, so ``Bearer <name>="v"`` and ``<name>='v'=<url>`` are one hit, not a name."""
-    while 0 <= at < len(source) and source[at] in _SPACE:
+    limit = min(len(source), len(flags))
+    while 0 <= at < limit and source[at] in _SPACE:
         at += step
-    return 0 <= at < len(source) and bool(flags[at])
+    return 0 <= at < limit and bool(flags[at])
 
 
 def _copy(source: str, span: tuple[int, int], flags: bytearray, pieces: list[str], collapse: bool, mask: str) -> None:

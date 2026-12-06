@@ -222,9 +222,10 @@ class SideEffectsService:
             "live: work that runs after the response completes, or after 60 seconds, is not checked and its rows "
             "keep the raw text. Hand-off work publishes no security-sinks row: only the request's own endpoint and its "
             "dependencies do. A row's target is the redacted text, the value replaced by the parameter's name, and "
-            "SQL literals masked; when a text was scanned only in part or held more matches than could be redacted, "
-            "no text is kept. A value outside an SQL literal, made of digits only, or one whose place in the text "
-            "is not known, is shown once a second request confirms the text varies with it."
+            "SQL literals masked; when a text was scanned only in part, held more matches than could be redacted, "
+            "or exceeded a request's 64 KiB SQL-target masking budget, no text is kept. A value outside an SQL "
+            "literal, made of digits only, or one whose place in the text is not known, is shown once a second "
+            "request confirms the text varies with it."
         )
         attribution = (
             "A row is attributed to its request's route as HTTP Exchanges names it, else to startup, or to its "

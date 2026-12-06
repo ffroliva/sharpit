@@ -557,9 +557,7 @@ class Masker:
         return any(secret in text for secret in self._never_shown)
 
     def masked_twin(self) -> Masker:
-        """Return a ``MASKED`` twin with secret masking on, keeping this masker's token and identity key."""
-        if self._exposure is Exposure.MASKED and self._mask_secrets:
-            return self
+        """Return a fresh ``MASKED`` twin with secret masking on, keeping this masker's token and identity key."""
         return Masker(Exposure.MASKED, True, self._token, identity_key=self.identity_key)
 
     def mask(self, name: str, value: object) -> tuple[object | None, bool]:

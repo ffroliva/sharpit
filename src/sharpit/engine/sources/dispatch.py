@@ -259,9 +259,12 @@ def _trace_text(
 def _captures_call_site(targets: list[SharpitContext], source: str) -> bool:
     for ctx in targets:
         recorder = ctx.capture.sql_trace
-        if recorder is None or not recorder.capture_call_site:
-            continue
-        if ctx.capture.sink_matcher is None or (_records(ctx) and source not in ctx.capture.suspended_sources):
+        if (
+            recorder is not None
+            and recorder.capture_call_site
+            and _records(ctx)
+            and source not in ctx.capture.suspended_sources
+        ):
             return True
     return False
 
@@ -285,11 +288,10 @@ def _record(event: SqlEvent, targets: list[SharpitContext]) -> None:
             continue
         try:
             dialect = event_dialect(event, lambda ctx=ctx: application_family(ctx))
-            if (matcher := ctx.capture.sink_matcher) is not None:
-                if info is not None:
-                    _check_sql_sinks(matcher, ctx, event, dialect, info)
-                if not (_records(ctx) and event.source not in ctx.capture.suspended_sources):
-                    continue
+            if (matcher := ctx.capture.sink_matcher) is not None and info is not None:
+                _check_sql_sinks(matcher, ctx, event, dialect, info)
+            if not (_records(ctx) and event.source not in ctx.capture.suspended_sources):
+                continue
             text = _trace_text(recorder, event, dialect, info, thread, site)
         except Exception as exc:  # noqa: BLE001
             _context_failed(ctx, exc)
