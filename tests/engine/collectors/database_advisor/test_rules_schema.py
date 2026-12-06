@@ -324,7 +324,18 @@ def test_postgres_set_null_uses_each_parent_action_rather_than_aggregate_enforce
                 if update is False:
                     assert "parent update" not in text
             else:
-                assert isinstance(outcome, str)
+                expected = (
+                    "child foreign key fk: ON DELETE SET NULL trigger activation is unknown. "
+                    "child foreign key fk: ON UPDATE SET NULL trigger activation is unknown."
+                    if delete is None and update is None
+                    else
+                    "child foreign key fk: ON UPDATE SET NULL trigger activation is unknown."
+                    if update is None
+                    else "child foreign key fk: ON DELETE SET NULL trigger activation is unknown."
+                    if delete is None
+                    else "child foreign key fk: SET NULL trigger is inactive."
+                )
+                assert outcome == expected
 
 
 def test_postgres_set_null_missing_or_ambiguous_action_evidence_skips() -> None:

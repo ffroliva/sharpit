@@ -252,8 +252,10 @@ def test_hib_007_postgres_requires_observed_enforcement_rather_than_absence_from
         outcome = _check("DB-HIB-007", source)
         if enforced is True:
             assert outcome == []
+        elif enforced is False:
+            assert outcome == "A matching physical foreign-key definition is reported disabled/not enforced."
         else:
-            assert isinstance(outcome, str)
+            assert outcome == "A matching physical foreign-key definition is observed, but enforcement is unknown."
 
     # NOT VALID alone (validated=False) does not make a known-enforced FK fail or pass by itself
     not_valid_enforced = {
@@ -291,7 +293,7 @@ def test_hib_007_postgres_missing_unread_or_ambiguous_fk_detail_skips() -> None:
     for vendor in vendors:
         source = _source((reg,), _table("users", ID, _column("org_id"), fks=(fk,)), _table("orgs", ID), vendor=vendor)
         outcome = _check("DB-HIB-007", source)
-        assert isinstance(outcome, str)
+        assert outcome == "A matching physical foreign-key definition is observed, but enforcement is unknown."
 
 
 def test_hib_007_mysql_mariadb_sqlite_stay_known_enforced() -> None:

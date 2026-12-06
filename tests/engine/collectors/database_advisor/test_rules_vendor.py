@@ -539,6 +539,7 @@ def test_fk_details_reader_records_failure_and_normalizes_trigger_shapes() -> No
 
     raw_rows = [
         base_row("not_enforced", declared_enforced=False, triggers_enabled=None, trigger_count=0, is_validated=False),
+        base_row("extra_trigger", trigger_count=5),
         *(
             base_row(
                 f"fk_{delete}_{update}",
@@ -591,8 +592,11 @@ def test_fk_details_reader_records_failure_and_normalizes_trigger_shapes() -> No
     assert details[0]["deleteActionEnabled"] is False
     assert details[0]["updateActionEnabled"] is False
     assert details[0]["validated"] is False
+    assert details[1]["enforced"] is None
+    assert details[1]["deleteActionEnabled"] is None
+    assert details[1]["updateActionEnabled"] is None
 
-    idx = 1
+    idx = 2
     for delete in (True, False, None):
         for update in (True, False, None):
             assert details[idx]["enforced"] is False
