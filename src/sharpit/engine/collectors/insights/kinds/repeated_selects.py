@@ -84,20 +84,45 @@ def _request_repeats(request: Request) -> tuple[dict[str, list[tuple[str, int, s
     return counts, unread
 
 
+def _unverified(event: dict[str, object]) -> bool:
+    return event.get("provenance") != "EXECUTION"
+
+
+def _sql_execution_eligible(request: Request, snapshot: Snapshot) -> bool:
+    """Observed executions remain usable even when a zero-statement check cannot be established."""
+    sql = request.children["sql"]
+    if any(event.get("provenance") == "EXECUTION" for event in sql):
+        return True
+    if sql or not snapshot.available("connection"):
+        return False
+    connections = request.children["connection"]
+    return bool(connections) and all(
+        isinstance(conn.get("statements"), int)
+        and not isinstance(conn.get("statements"), bool)
+        and conn.get("statements") == 0
+        and isinstance(conn.get("dataSource"), str)
+        and bool(conn.get("dataSource"))
+        for conn in connections
+    )
+
+
 def _group_repeats(
     requests: Sequence[Request],
-) -> tuple[dict[tuple[str, str], list[tuple[str, int, str, str]]], dict[str, int], int]:
+) -> tuple[dict[tuple[str, str], list[tuple[str, int, str, str]]], dict[str, int], set[str], int]:
     groups: dict[tuple[str, str], list[tuple[str, int, str, str]]] = {}
     route_counts: dict[str, int] = {}
+    unverified_requests: set[str] = set()
     unread = 0
     for request in requests:
         route_counts[request.route] = route_counts.get(request.route, 0) + 1
+        if any(_unverified(event) for event in request.children["sql"]):
+            unverified_requests.add(request.request_id)
         counts, skipped = _request_repeats(request)
         unread += skipped
         for fingerprint, rows in counts.items():
             if len(rows) >= MIN_REPEATS:
                 groups.setdefault((request.route, fingerprint), []).extend(rows)
-    return groups, route_counts, unread
+    return groups, route_counts, unverified_requests, unread
 
 
 def _sentence(
@@ -131,19 +156,24 @@ def _limitations(
     rows: list[tuple[str, int, str, str]],
     runs: list[list[tuple[str, int, str, str]]],
     sufficient: bool,
+    has_unverified: bool,
 ) -> list[str]:
     known = all(row[1] >= 0 for row in rows)
     total = sum(max(0, row[1]) for row in rows)
     under_floor = not sufficient and 0 < total < 50_000_000 and max(map(len, runs)) < HIGH_REPEAT_KEEP and known
-    limitations = [
-        "Counts statements the request ran; a statement Hibernate batches counts once.",
-        "JDBC row counts, when known, do not establish how many entities or response items a query produced.",
-        (
-            "SQL text in findings is named as a statement shape because secret-looking names can mask "
-            "the rest of a sentence."
-        ),
-        _total_time_text(total, known),
-    ]
+    limitations = ["Counts statements the request ran; a statement Hibernate batches counts once."]
+    if has_unverified:
+        limitations.append("Preparation-only or unknown SQL in these requests is not counted as executions.")
+    limitations.extend(
+        [
+            "JDBC row counts, when known, do not establish how many entities or response items a query produced.",
+            (
+                "SQL text in findings is named as a statement shape because secret-looking names can mask "
+                "the rest of a sentence."
+            ),
+            _total_time_text(total, known),
+        ]
+    )
     if under_floor:
         limitations.append(UNDER_DEFAULT_FLOOR)
     return limitations
@@ -167,6 +197,7 @@ def _finding(
     fingerprint: str,
     rows: list[tuple[str, int, str, str]],
     eligible: int,
+    unverified_requests: set[str],
 ) -> Finding:
     by_request: dict[str, list[tuple[str, int, str, str]]] = {}
     for row in rows:
@@ -174,6 +205,7 @@ def _finding(
     runs = sorted(by_request.values(), key=len, reverse=True)
     sufficient = len(runs) >= MIN_REQUESTS
     shape = rows[0][3]
+    has_unverified = any(run[0][0] in unverified_requests for run in runs)
     return Finding(
         key=f"{route}:{fingerprint}",
         subject=route,
@@ -185,20 +217,31 @@ def _finding(
         exemplar_request_ids=[run[0][0] for run in runs[:3]],
         columns=COLUMNS,
         rows=[_finding_row(run) for run in runs],
-        limitations=_limitations(rows, runs, sufficient),
+        limitations=_limitations(rows, runs, sufficient, has_unverified),
     )
 
 
 def evaluate(snapshot: Snapshot) -> Evaluation:
-    requests = project_requests(snapshot, "sql")
-    groups, route_counts, unread = _group_repeats(requests)
+    all_requests = project_requests(snapshot, "sql", "connection")
+    unverified = sum(1 for request in all_requests for event in request.children["sql"] if _unverified(event))
+    eligible_requests = [request for request in all_requests if _sql_execution_eligible(request, snapshot)]
+    uncounted = len(all_requests) - len(eligible_requests)
+    groups, route_counts, unverified_requests, unread = _group_repeats(eligible_requests)
     findings = [
-        _finding(route, fingerprint, rows, route_counts[route]) for (route, fingerprint), rows in groups.items()
+        _finding(route, fingerprint, rows, route_counts[route], unverified_requests)
+        for (route, fingerprint), rows in groups.items()
     ]
-    uncounted = (
-        f"{counted(unread, 'statement')} contained a mask marker or unsupported-database placeholder, used a set "
-        "operation, or was truncated, so it is not counted."
-        if unread
-        else None
-    )
-    return Evaluation(len(requests), findings, uncounted)
+    limitations: list[str] = []
+    if uncounted > 0:
+        limitations.append(
+            f"{uncounted} requests or executions had no observed SQL execution or zero-statement connection in a "
+            "qualified execution-only feeder scope; preparation and unknown SQL do not prove execution absence."
+        )
+    if unverified > 0:
+        limitations.append(f"{unverified} preparation or unknown SQL events are not execution evidence.")
+    if unread > 0:
+        limitations.append(
+            f"{counted(unread, 'statement')} contained a mask marker or unsupported-database placeholder, used a set "
+            "operation, or was truncated, so it is not counted."
+        )
+    return Evaluation(len(eligible_requests), findings, " ".join(limitations) or None)

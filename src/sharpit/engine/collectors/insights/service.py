@@ -14,6 +14,7 @@ from sharpit.engine import sqla
 from sharpit.engine.collectors.insights import listing, not_exercised
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
 from sharpit.engine.collectors.insights.registry import KINDS
+from sharpit.engine.collectors.insights.requests import project_requests
 from sharpit.engine.collectors.insights.snapshot import (
     DEFAULT_AI_TOKEN_THRESHOLD,
     LEFT_OUT_BEFORE_LOSS,
@@ -369,7 +370,7 @@ class InsightsService:
         if evaluate is None:
             return _check(observation, "NOT_APPLICABLE", 0, 0, NOT_IMPLEMENTED), []
         reads_sql = bool(observation.reads & SQL_SOURCES)
-        if not capture.recorded and reads_sql:
+        if not capture.recorded and reads_sql and not _has_retained_sql(observation, snapshot):
             return _check(observation, "UNAVAILABLE", 0, 0, capture.reason), []
         partial, unseen = _partial(observation, snapshot), _unseen(observation, snapshot)
         caveat = _sql_capture_caveat(observation, snapshot, capture)
@@ -380,7 +381,7 @@ class InsightsService:
         except Exception:  # noqa: BLE001 - a kind never crashes the host or the other kinds
             logger.debug("insights kind %s could not be evaluated", observation.kind)  # the id only, never the error
             return _check(observation, "UNAVAILABLE", 0, 0, NOT_EVALUATED), []
-        reasons = _lead_reasons(partial, unseen, caveat)
+        reasons = _lead_reasons(partial, unseen)
         if evaluation.uncounted:
             reasons.append(
                 self._mask(evaluation.uncounted) or UNCOUNTED_WITHHELD
@@ -394,11 +395,17 @@ class InsightsService:
         return check, [_row(observation, f, partial, unseen, self._mask) for f in evaluation.findings]
 
 
-def _lead_reasons(partial: str | None, unseen: list[str], caveat: str | None) -> list[str]:
-    """BootUI drops the unseen caveats on a PARTIAL check; the SQL-capture caveat stays (a deviation row)."""
-    if not partial:
-        return list(unseen)
-    return [partial, caveat] if caveat else [partial]
+def _has_retained_sql(observation: Observation, snapshot: Snapshot) -> bool:
+    """Whether any retained request has a child of a SQL/connection source this observation reads."""
+    sources = tuple(sorted(observation.reads & SQL_SOURCES))
+    if not sources:
+        return False
+    return any(any(request.children[s] for s in sources) for request in project_requests(snapshot, *sources))
+
+
+def _lead_reasons(partial: str | None, unseen: list[str]) -> list[str]:
+    """What the check could not judge: ``partial`` first when events were dropped, followed by ``unseen``."""
+    return [partial, *unseen] if partial else list(unseen)
 
 
 def _sql_capture_caveat(observation: Observation, snapshot: Snapshot, capture: SqlCapture) -> str | None:
