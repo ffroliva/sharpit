@@ -435,3 +435,58 @@ def test_check_sql_drops_target_and_keeps_positions_after_per_request_render_bud
     assert len(other_rows) == 1
     assert other_rows[0]["target"] is not None
     assert other_rows[0]["redactedHash"] != 0
+
+
+def test_url_sink_row_size_matches_flat_walk() -> None:
+    from sharpit.engine.capture.journal import _flat  # pyright: ignore[reportPrivateUsage]
+    from sharpit.engine.sensors.audit import row_size
+
+    for target in ("https://api.example.com/items/{q}?k", None):
+        row: dict[str, str | int | bool | None] = {
+            "source": "security-sinks",
+            "kind": "outbound URL",
+            "target": target,
+            "parameter": "q",
+            "location": None,
+            "numeric": False,
+            "bareLiteral": False,
+            "crossesLiteral": False,
+            "positionUnknown": False,
+            "callSite": "app:fn",
+            "at": 1_000_000,
+            "requestId": "a" * 16,
+            "rawHash": 11,
+            "redactedHash": 22 if target is not None else 0,
+        }
+        assert row_size(row) == _flat(row)[1]
+
+
+def test_security_sinks_sensor_subscribes_to_url_events_and_dedupes_across_many_urls() -> None:
+    class FakeConn:
+        def __init__(self, host: str, port: int) -> None:
+            self.host = host
+            self.port = port
+
+    REQUEST.set(info("q=alice"))
+    matcher = SinkMatcher("ctx", on=True, owner=lambda _scope: "app:fn")
+    sensor = SecuritySinksSensor(matcher)
+    assert sensor.events == ("urllib.Request", "http.client.send")
+
+    # Exceed MATCHED_HASHES (8) so dedupe relies on the sensor's bounded seen-set too
+    for idx in range(12):
+        url = f"HTTP://API.Example.COM:80/items/{idx}/alice?k=v#frag"
+        first = tuple(sensor.record("urllib.Request", (url, None, {}, "GET")))
+        second = tuple(
+            sensor.record(
+                "http.client.send",
+                (FakeConn("api.example.com", 80), f"GET /items/{idx}/alice?k=v HTTP/1.1\r\nHost: x\r\n\r\n".encode()),
+            )
+        )
+        assert len(first) == 1
+        assert first[0]["kind"] == "outbound URL"
+        assert first[0]["target"] == "http://api.example.com/items/{id}/{q}?k"
+        assert second == ()
+
+    # After wipe(), the same request/URL can be recorded again if not already in RequestValues.seen
+    sensor.wipe()
+    assert matcher.holder_status()["requests"] == 1

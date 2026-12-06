@@ -405,3 +405,21 @@ def test_intake_turns_none_target_into_text_not_kept_for_security_sinks() -> Non
         "at": 1_000_000,
     }
     assert intake(masker)(row)["target"] == "(text not kept)"
+
+
+@pytest.mark.parametrize("exposure", [Exposure.MASKED, Exposure.METADATA_ONLY, Exposure.FULL])
+def test_outbound_url_intake_masks_secret_segments_matrix_and_console_token(exposure: Exposure) -> None:
+    aws_key = "".join(("AKIA", "IOSFODNN7EXAMPLE"))
+    token = "console-url-token-999"
+    masker = Masker(exposure=exposure, mask_secrets=False, token=token)
+    row = {
+        "sensor": "security-sinks",
+        "kind": "outbound URL",
+        "target": f"https://api.example.com/keys/{aws_key}/{token}/item;jsessionid=XYZ?{aws_key}&q",
+        "parameter": aws_key,
+        "location": None,
+        "at": 1_000_000,
+    }
+    intake_row = intake(masker)(row)
+    assert intake_row["target"] == "https://api.example.com/keys/******/******/item;jsessionid=******?******&q"
+    assert intake_row["parameter"] == "******"

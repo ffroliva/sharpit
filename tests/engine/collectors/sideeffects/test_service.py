@@ -515,3 +515,19 @@ def test_a_service_built_without_ready_at_records_an_unowned_row() -> None:
 def test_the_sinks_limitation_names_the_per_request_sql_target_budget() -> None:
     line = next(line for line in SideEffectsService(None).limitations() if line.startswith("Security sinks:"))
     assert "64 KiB" in line
+
+
+def test_b9_limitations_report_unobserved_httpx_or_aiohttp_only_when_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    monkeypatch.delitem(sys.modules, "httpx", raising=False)
+    monkeypatch.delitem(sys.modules, "aiohttp", raising=False)
+    assert not any("not observed" in line for line in SideEffectsService(None).limitations())
+
+    monkeypatch.setitem(sys.modules, "httpx", object())
+    only_httpx = SideEffectsService(None).limitations()
+    assert any("httpx" in line and "aiohttp" not in line and "not observed" in line for line in only_httpx)
+
+    monkeypatch.setitem(sys.modules, "aiohttp", object())
+    both = SideEffectsService(None).limitations()
+    assert any("httpx" in line and "aiohttp" in line and "not observed" in line for line in both)
