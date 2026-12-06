@@ -3,6 +3,8 @@
 import functools
 import inspect
 import json
+import sys
+import types
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -339,15 +341,36 @@ def test_error_contract_still_reports_application_handler_for_framework_exceptio
 
 
 def test_error_contract_route_derives_body_from_source_index_without_inspect(tmp_path, monkeypatch) -> None:
+    pkg = tmp_path / "sample_error_pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "handlers.py").write_text(
+        "from starlette.responses import JSONResponse\n\n"
+        "async def handler(_request: object, _exc: ValueError) -> JSONResponse:\n"
+        '    return JSONResponse({"detail": "x"}, status_code=400)\n',
+        encoding="utf-8",
+    )
+    module = types.ModuleType("sample_error_pkg")
+    module.__path__ = [str(pkg)]
+    module.__file__ = str(pkg / "__init__.py")
+    monkeypatch.setitem(sys.modules, "sample_error_pkg", module)
+
+    async def handler(_request: object, _exc: ValueError) -> JSONResponse:
+        return JSONResponse({"detail": "x"}, status_code=400)
+
+    handler.__module__ = "sample_error_pkg.handlers"
+    handler.__qualname__ = "handler"
+    handler.__name__ = "handler"
+
     app = FastAPI()
-    app.exception_handlers[ValueError] = _source_index_handler
+    app.exception_handlers[ValueError] = handler
     monkeypatch.setattr(inspect, "getsource", lambda *_args: (_ for _ in ()).throw(AssertionError("inspect source")))
     handle = install(
         app,
         enabled="ON",
         show_banner=False,
         config_scan=False,
-        app_package=__name__,
+        app_package="sample_error_pkg",
         state_dir=str(tmp_path / "state"),
     )
     try:

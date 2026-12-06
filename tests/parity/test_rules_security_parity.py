@@ -24,6 +24,7 @@ from sharpit.engine.collectors.security import Inputs, View
 from sharpit.engine.collectors.security.report import SecurityService, scan_evaluation
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.singleflight import SingleFlight
+from sharpit.engine.spi import SecuredRoute, SecurityChain, SecurityFacts, SecurityModel, SecurityScheme
 from sharpit.fastapi.introspector import FastApiIntrospector
 
 PLANTED_SECRET = "sk_live_" + "4eC39HqLyjWDarjtT1zdp7dc"
@@ -650,3 +651,95 @@ def test_planted_secret_never_leaks_in_security_findings(tmp_path: Path):
     output = json.dumps(service.scan())
     assert "SEC-AUTH-007" in output
     assert PLANTED_SECRET not in output
+
+
+# ============================================================================
+# Group 9: Unreadable inputs stay unknown (BootUI 2.6.0 A9)
+# ============================================================================
+
+
+@pytest.mark.bootui("rule:SEC-AUTHZ-002")
+def test_sec_authz_002_opaque_route_is_skipped():
+    # adapted from: SecurityScannerTests.missingRequiredOperationInventoryMakesScanStatusAndEvidencePartial
+    model = SecurityModel(
+        True,
+        (SecurityChain(None, ()),),
+        (),
+        (
+            SecuredRoute(("GET",), "/items", "app:items"),
+            SecuredRoute((), "/legacy/{path}", "app:legacy", opaque=True),
+        ),
+        ("Mounted application at /legacy has no inspectable routes.",),
+    )
+    evaluation = scan_evaluation(Inputs(model, SecurityFacts(False, None, (), (), ()), None))
+    skip_reasons = getattr(evaluation.detail, "skip_reasons", {})
+    assert "SEC-AUTHZ-002" in evaluation.skipped
+    assert "SEC-AUTHZ-002" not in evaluation.evaluated
+    assert skip_reasons.get("SEC-AUTHZ-002") == "Complete structural authorization coverage is unavailable."
+    assert "Mounted application at /legacy has no inspectable routes." in evaluation.evidence["limitations"]
+    assert not any(item.startswith("SEC-AUTHZ-002 -") for item in evaluation.evidence["limitations"])
+
+
+@pytest.mark.bootui("rule:SEC-AUTHZ-001")
+def test_sec_authz_001_unreadable_custom_dependency_is_skipped():
+    # adapted from: ReactiveSecurityScannerTests.unknownWebFiltersProduceExplicitSkippedRuleResults
+    def custom_guard() -> None:
+        _never()
+
+    app = FastAPI()
+    app.add_api_route("/me", _never, methods=["GET"], dependencies=[Depends(HTTPBasic())])
+    app.add_api_route("/custom", _never, methods=["POST"], dependencies=[Depends(custom_guard)])
+    evaluation = _evaluate(app)
+    skip_reasons = getattr(evaluation.detail, "skip_reasons", {})
+    assert "SEC-AUTHZ-001" in evaluation.skipped
+    assert "SEC-AUTHZ-001" not in evaluation.evaluated
+    assert skip_reasons.get("SEC-AUTHZ-001")
+    assert skip_reasons["SEC-AUTHZ-001"] in evaluation.evidence["limitations"]
+
+
+@pytest.mark.bootui("rule:SEC-CORS-001")
+def test_sec_cors_positional_options_bind_constructor_defaults():
+    # adapted from: SecurityRulesTests.corsWildcardOriginRuleIsSkippedWhenOnlyACustomCorsSourceIsPresent
+    app = FastAPI()
+    app.add_middleware(CORSMiddleware, ["*"])
+    app.add_api_route("/items", _never, methods=["GET"])
+    evaluation = _evaluate(app)
+    for rule_id in ("SEC-CORS-001", "SEC-CORS-002", "SEC-CORS-006"):
+        assert rule_id in evaluation.evaluated
+        assert rule_id not in evaluation.skipped
+    assert any(item.rule_id == "SEC-CORS-001" for item in evaluation.findings)
+    assert "CORSMiddleware options passed positionally were not read." not in evaluation.evidence["limitations"]
+    assert not any(item.startswith("SEC-CORS-") for item in evaluation.evidence["limitations"])
+
+
+@pytest.mark.bootui("rule:SEC-CONFIG-006")
+def test_sec_config_006_unread_stack_is_skipped():
+    # adapted from: SecurityRulesTests.strictHttpFirewallUnknownDoesNotEstablishAPassOrUsableEvidence
+    model = SecurityModel(True, (), (), (SecuredRoute(("GET",), "/items", "app:items"),), ())
+    evaluation = scan_evaluation(Inputs(model, SecurityFacts(False, None, (), (), ()), None, View(production=True)))
+    skip_reasons = getattr(evaluation.detail, "skip_reasons", {})
+    assert "SEC-CONFIG-006" in evaluation.skipped
+    assert "SEC-CONFIG-006" not in evaluation.evaluated
+    assert skip_reasons.get("SEC-CONFIG-006")
+    assert skip_reasons["SEC-CONFIG-006"] in evaluation.evidence["limitations"]
+
+
+@pytest.mark.bootui("rule:SEC-CSRF-001")
+def test_sec_csrf_unread_stack_is_skipped_not_finding():
+    # adapted from: ReactiveSecurityScannerTests.unknownWebFiltersDoNotCreateMissingAuthorizationOrCsrfFindings
+    routes = (
+        SecuredRoute(
+            ("POST",),
+            "/items",
+            "app:items",
+            schemes=(SecurityScheme("fastapi.security.api_key.APIKeyCookie", True, ()),),
+        ),
+    )
+    model = SecurityModel(True, (), (), routes, ())
+    evaluation = scan_evaluation(Inputs(model, SecurityFacts(False, None, (), (), ()), None))
+    skip_reasons = getattr(evaluation.detail, "skip_reasons", {})
+    assert not any(f.rule_id == "SEC-CSRF-001" for f in evaluation.findings)
+    assert "SEC-CSRF-001" in evaluation.skipped
+    assert "SEC-CSRF-001" not in evaluation.evaluated
+    assert skip_reasons.get("SEC-CSRF-001")
+    assert skip_reasons["SEC-CSRF-001"] in evaluation.evidence["limitations"]

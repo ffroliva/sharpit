@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from sharpit.engine import sqla
-from sharpit.engine.collectors.database_advisor import rules_vendor
+from sharpit.engine.collectors.database_advisor import rules_orm, rules_schema, rules_vendor
 from sharpit.engine.collectors.database_advisor.catalog import Outcome, Source
 from sharpit.engine.masking import Masker
 from sharpit.engine.sqla import inspect as sqla_inspect
@@ -122,6 +122,53 @@ def test_pg_003_reports_not_null_constraints_as_not_null() -> None:
     outcome = _check("DB-PG-003", source)
 
     assert "not-null constraint" in outcome[0][1]
+
+
+def test_pg_003_declaration_wording_does_not_claim_new_writes_are_checked() -> None:
+    # ported: DatabaseAdvisorVendorRulesTests.postgresValidationDescriptionDoesNotTurnADeclarationIntoProofThatNewWritesAreChecked  # noqa: E501
+    rule = next(r for r in rules_vendor.RULES if r.definition.id == "DB-PG-003")
+    assert rule.definition.severity == "MEDIUM"
+    assert "declaration flags alone do not establish that native enforcement triggers are enabled" in (
+        rule.definition.description.lower()
+    )
+    assert "new rows are checked" not in rule.definition.description.lower()
+
+    expected = (
+        (True, "Declaration is ENFORCED. "),
+        (False, "Declaration is NOT ENFORCED. "),
+        (None, "Declaration enforcement state is unknown. "),
+    )
+    for enforced, phrase in expected:
+        source = _source(
+            "postgresql",
+            notValid=_fact({"tbl": "t", "name": "fk_parent", "type": "f", "is_enforced": enforced}),
+        )
+        outcome = _check("DB-PG-003", source)
+        assert isinstance(outcome, list)
+        assert len(outcome) == 1
+        assert phrase in outcome[0][1]
+        for forbidden in ("New writes are checked", "new writes are not checked", "new rows are checked", "never been"):
+            assert forbidden not in outcome[0][1]
+        assert outcome[0][2] == "ds=db|table=t|object=t.fk_parent"
+
+
+def test_pg_003_not_valid_sql_selects_conenforced_by_version() -> None:
+    # ported: DatabaseAdvisorVendorRulesTests.postgresValidationDescriptionDoesNotTurnADeclarationIntoProofThatNewWritesAreChecked  # noqa: E501
+    pg17 = type("Dialect", (), {"name": "postgresql", "server_version_info": (17, 0)})()
+    pg18 = type("Dialect", (), {"name": "postgresql", "server_version_info": (18, 0)})()
+    pg_unknown = type("Dialect", (), {"name": "postgresql", "server_version_info": None})()
+
+    sql17 = rules_vendor._statements(pg17)["notValid"]
+    sql18 = rules_vendor._statements(pg18)["notValid"]
+    sql_unknown = rules_vendor._statements(pg_unknown)["notValid"]
+
+    assert "true AS is_enforced" in sql17
+    assert "conenforced" not in sql17
+    assert "con.conenforced AS is_enforced" in sql18
+    assert "d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e'" in sql17
+    assert "d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e'" in sql18
+    assert "NULL::boolean AS is_enforced" in sql_unknown
+    assert "conenforced" not in sql_unknown
 
 
 def test_pg_004_published_table_without_usable_replica_identity() -> None:
@@ -433,3 +480,424 @@ def test_vendor_version_gates_read_dialect_server_version_info_from_inspect_cata
 
     assert _check("DB-PG-006", pg96) == "Not applicable: declarative partitioning requires PostgreSQL 10 or later."
     assert _check("DB-MYSQL-004", old_server) == "Not applicable: check constraints require MySQL 8.0.16 or later."
+
+
+def test_fk_details_sql_selects_conenforced_by_version_and_reads_ri_triggers() -> None:
+    # ported: VendorCatalogReaderTests.postgresForeignKeyReadKeepsAnUnknownVersionUnknownAndReportsCatalogFailure
+    pg18 = type("Dialect", (), {"name": "postgresql", "server_version_info": (18, 0)})()
+    pg13 = type("Dialect", (), {"name": "postgresql", "server_version_info": (13, 0)})()
+    pg_unknown = type("Dialect", (), {"name": "postgresql", "server_version_info": None})()
+
+    sql18 = rules_vendor._statements(pg18).get("fkDetails", "")
+    sql13 = rules_vendor._statements(pg13).get("fkDetails", "")
+    sql_unknown = rules_vendor._statements(pg_unknown).get("fkDetails", "")
+
+    for token in (
+        "c.conenforced",
+        "g.tgconstraint = c.oid",
+        "g.tgtype = 5",
+        "g.tgtype = 9",
+        "g.tgtype = 17",
+        "RI_FKey_check_ins",
+        "RI_FKey_check_upd",
+        "RI_FKey_noaction_del",
+        "RI_FKey_noaction_upd",
+        "current_setting('session_replication_role')",
+        "('O', 'D', 'R', 'A')",
+        "d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e'",
+    ):
+        assert token in sql18
+    assert "true AS declared_enforced" in sql13
+    assert "conenforced" not in sql13
+    assert "NULL::boolean AS declared_enforced" in sql_unknown
+    assert "conenforced" not in sql_unknown
+    for sql in (sql18, sql13, sql_unknown):
+        assert "%" not in sql
+
+
+def test_fk_details_reader_records_failure_and_normalizes_trigger_shapes() -> None:
+    # ported: VendorCatalogReaderTests.postgresParentActionsKeepTheirOwnActivationWithoutPromotingIncompleteTriggerShapes  # noqa: E501
+    dialect = type("Dialect", (), {"name": "postgresql", "driver": "psycopg", "server_version_info": (18, 0)})()
+
+    def base_row(name: str, **overrides: Any) -> dict[str, Any]:
+        row: dict[str, Any] = {
+            "table_name": "child",
+            "constraint_name": name,
+            "is_validated": True,
+            "declared_enforced": True,
+            "ordinary_relations": True,
+            "trigger_count": 4,
+            "child_insert_count": 1,
+            "child_update_count": 1,
+            "parent_delete_count": 1,
+            "parent_update_count": 1,
+            "native_trigger_shape": True,
+            "trigger_modes_known": True,
+            "triggers_enabled": True,
+            "parent_delete_enabled": True,
+            "parent_update_enabled": True,
+        }
+        row.update(overrides)
+        return row
+
+    raw_rows = [
+        base_row("not_enforced", declared_enforced=False, triggers_enabled=None, trigger_count=0, is_validated=False),
+        base_row("extra_trigger", trigger_count=5),
+        *(
+            base_row(
+                f"fk_{delete}_{update}",
+                triggers_enabled=False,
+                parent_delete_enabled=delete,
+                parent_update_enabled=update,
+            )
+            for delete in (True, False, None)
+            for update in (True, False, None)
+        ),
+        *(
+            base_row(col, **{col: None})
+            for col in (
+                "declared_enforced",
+                "ordinary_relations",
+                "native_trigger_shape",
+                "trigger_modes_known",
+                "child_insert_count",
+                "child_update_count",
+                "parent_delete_count",
+                "parent_update_count",
+            )
+        ),
+    ]
+
+    class FakeResult:
+        def __init__(self, items: list[dict[str, Any]]) -> None:
+            self._items = items
+
+        def keys(self) -> list[str]:
+            return list(self._items[0]) if self._items else []
+
+        def fetchmany(self, _n: int) -> list[tuple[Any, ...]]:
+            return [tuple(item.values()) for item in self._items]
+
+    conn = type(
+        "FakeConn",
+        (),
+        {
+            "dialect": dialect,
+            "begin_nested": lambda self: contextlib.nullcontext(),
+            "exec_driver_sql": lambda self, sql: FakeResult(raw_rows if "trigger_count" in sql else []),
+        },
+    )()
+    facts = rules_vendor.read_vendor(conn, CatalogBounds(), Masker("MASKED", True, None))
+    assert "fkDetails" in facts
+    details = facts["fkDetails"]["rows"]
+    assert len(details) == len(raw_rows)
+    assert details[0]["enforced"] is False
+    assert details[0]["deleteActionEnabled"] is False
+    assert details[0]["updateActionEnabled"] is False
+    assert details[0]["validated"] is False
+    assert details[1]["enforced"] is None
+    assert details[1]["deleteActionEnabled"] is None
+    assert details[1]["updateActionEnabled"] is None
+
+    idx = 2
+    for delete in (True, False, None):
+        for update in (True, False, None):
+            assert details[idx]["enforced"] is False
+            assert details[idx]["deleteActionEnabled"] is delete
+            assert details[idx]["updateActionEnabled"] is update
+            idx += 1
+
+    for detail in details[idx:]:
+        assert detail["enforced"] is None
+        assert detail["deleteActionEnabled"] is None
+        assert detail["updateActionEnabled"] is None
+
+    denied_conn = type(
+        "DeniedConn",
+        (),
+        {
+            "dialect": dialect,
+            "begin_nested": lambda self: contextlib.nullcontext(),
+            "exec_driver_sql": lambda self, _sql: (_ for _ in ()).throw(RuntimeError("permission denied")),
+        },
+    )()
+    denied = rules_vendor.read_vendor(denied_conn, CatalogBounds(), Masker("MASKED", True, None))
+    assert "fkDetails" in denied
+    assert "permission denied" in denied["fkDetails"]["error"]
+
+
+def test_postgres_fk_enforcement_requires_its_own_observed_trigger_state() -> None:
+    # ported: VendorSchemaMergeTests.postgresForeignKeyEnforcementRequiresItsOwnObservedTriggerState
+    sa = pytest.importorskip("sqlalchemy")
+    orm = pytest.importorskip("sqlalchemy.orm")
+    hib_007 = next(r for r in rules_orm.RULES if r.definition.id == "DB-HIB-007")
+
+    reg = orm.registry()
+    sa.Table("parents", reg.metadata, sa.Column("id", sa.Integer, primary_key=True))
+    child = sa.Table(
+        "t",
+        reg.metadata,
+        sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column("a_id", sa.ForeignKey("parents.id")),
+    )
+    reg.map_imperatively(type("Child", (), {}), child)
+    reg.configure()
+    orm_facts = rules_orm.facts((reg,))
+
+    fk_named = {
+        "name": "fk_item",
+        "columns": ["a_id"],
+        "referredSchema": None,
+        "referredTable": "parents",
+        "referredColumns": ["id"],
+        "options": {},
+    }
+    fk_unnamed = {**fk_named, "name": None}
+    parents = {
+        "schema": None,
+        "name": "parents",
+        "truncated": False,
+        "columns": [{"name": "id", "type": "INTEGER", "nullable": False, "autoincrement": True}],
+        "primaryKey": ["id"],
+        "foreignKeys": [],
+        "indexes": [],
+    }
+
+    def run_hib(table_schema: str | None, fk: dict[str, Any], vendor: dict[str, Any]) -> Outcome:
+        t = {
+            "schema": table_schema,
+            "name": "t",
+            "truncated": False,
+            "columns": [
+                {"name": "id", "type": "INTEGER", "nullable": False, "autoincrement": True},
+                {"name": "a_id", "type": "INTEGER", "nullable": True, "autoincrement": False},
+            ],
+            "primaryKey": ["id"],
+            "foreignKeys": [fk],
+            "indexes": [],
+        }
+        cat = {
+            "dialect": "postgresql",
+            "tables": [t, parents],
+            "tableCount": 2,
+            "truncated": False,
+            "complete": True,
+            "diagnostics": [],
+            "server": {},
+            "orm": orm_facts,
+            "vendor": vendor,
+        }
+        return hib_007.check(Source("db", "postgresql", "driver", "AVAILABLE", None, cat))
+
+    # enforced=False with validated=True -> unknown/SKIPPED; enforced=True with validated=False -> PASS
+    assert isinstance(
+        run_hib(
+            None,
+            fk_named,
+            {
+                "fkDetails": _fact(
+                    {"schema": None, "table": "t", "constraint": "fk_item", "enforced": False, "validated": True}
+                )
+            },
+        ),
+        str,
+    )
+    assert (
+        run_hib(
+            None,
+            fk_named,
+            {
+                "fkDetails": _fact(
+                    {"schema": None, "table": "t", "constraint": "fk_item", "enforced": True, "validated": False}
+                )
+            },
+        )
+        == []
+    )
+    assert isinstance(
+        run_hib(
+            None,
+            fk_named,
+            {
+                "fkDetails": _fact(
+                    {"schema": None, "table": "t", "constraint": "fk_item", "enforced": None, "validated": False}
+                )
+            },
+        ),
+        str,
+    )
+    assert isinstance(
+        run_hib(
+            None,
+            fk_unnamed,
+            {
+                "fkDetails": _fact(
+                    {"schema": None, "table": "t", "constraint": "fk_item", "enforced": True, "validated": True}
+                )
+            },
+        ),
+        str,
+    )
+    # unproven fkDetails (truncated empty, failed, notValid only, empty vendor) -> SKIPPED
+    for unproven in (
+        {"fkDetails": {"rows": [], "truncated": True}},
+        {"fkDetails": {"error": "permission denied"}},
+        {"notValid": _fact()},
+        {},
+    ):
+        assert isinstance(run_hib(None, fk_named, unproven), str)
+    # unqualified table schema (None) does not match a schema-qualified detail row ("public")
+    assert isinstance(
+        run_hib(
+            None,
+            fk_named,
+            {
+                "fkDetails": _fact(
+                    {"schema": "public", "table": "t", "constraint": "fk_item", "enforced": True, "validated": True}
+                )
+            },
+        ),
+        str,
+    )
+
+
+def test_postgres_fk_state_uses_exact_unique_rows_and_never_infers_absent_row() -> None:
+    # ported: VendorSchemaMergeTests.postgresForeignKeyStateUsesExactUniqueRowsAndNeverInfersAnAbsentRow
+    schema_011 = next(r for r in rules_schema.RULES if r.definition.id == "DB-SCHEMA-011")
+    fk = {
+        "name": "FK",
+        "columns": ["id"],
+        "referredSchema": None,
+        "referredTable": "parent",
+        "referredColumns": ["id"],
+        "options": {"ondelete": "SET NULL"},
+    }
+    table = {
+        "schema": "a.b",
+        "name": "c",
+        "truncated": False,
+        "columns": [{"name": "id", "type": "INTEGER", "nullable": False, "autoincrement": False}],
+        "primaryKey": [],
+        "foreignKeys": [fk],
+        "indexes": [],
+    }
+    match = {
+        "schema": "a.b",
+        "table": "c",
+        "constraint": "FK",
+        "enforced": True,
+        "validated": False,
+        "deleteActionEnabled": True,
+        "updateActionEnabled": True,
+    }
+    for rows in (
+        [],
+        [{**match, "schema": "a", "table": "b.c"}],
+        [{**match, "constraint": "fk"}],
+        [match, match],
+    ):
+        source = Source(
+            "db",
+            "postgresql",
+            "driver",
+            "AVAILABLE",
+            None,
+            {"dialect": "postgresql", "tables": [table], "vendor": {"fkDetails": _fact(*rows)}},
+        )
+        assert isinstance(schema_011.check(source), str)
+
+    truncated_source = Source(
+        "db",
+        "postgresql",
+        "driver",
+        "AVAILABLE",
+        None,
+        {
+            "dialect": "postgresql",
+            "tables": [table],
+            "vendor": {"fkDetails": {"rows": [match], "truncated": True}},
+        },
+    )
+    assert _targets(schema_011.check(truncated_source)) == ["db/c: FK"]
+
+
+def _fake_mysql_conn(dialect_name: str, is_mariadb: bool, version: tuple[int, ...], executed: list[str]) -> Any:
+    class _Res:
+        def __init__(self, sql: str) -> None:
+            self._sql = sql
+
+        def keys(self) -> list[str]:
+            if "SEQ_IN_INDEX" in self._sql:
+                return [
+                    "TABLE_NAME",
+                    "INDEX_NAME",
+                    "SEQ_IN_INDEX",
+                    "COLUMN_NAME",
+                    "SUB_PART",
+                    "COLLATION",
+                    "INDEX_TYPE",
+                    "NON_UNIQUE",
+                    "IGNORED" if is_mariadb else "IS_VISIBLE",
+                    "EXPRESSION",
+                    "COLUMN_EXTRA",
+                ]
+            return ["tbl", "engine"]
+
+        def fetchmany(self, _n: int) -> list[tuple[Any, ...]]:
+            if "SEQ_IN_INDEX" in self._sql:
+                return [
+                    ("t", "ix_a", 1, "a", None, "A", "BTREE", 1, "NO" if is_mariadb else "YES", None, ""),
+                ]
+            return []
+
+    def exec_sql(_self: Any, sql: str) -> _Res:
+        executed.append(sql)
+        return _Res(sql)
+
+    dialect = type(
+        "FakeDialect",
+        (),
+        {"name": dialect_name, "is_mariadb": is_mariadb, "server_version_info": version},
+    )()
+    return type("FakeConn", (), {"dialect": dialect, "exec_driver_sql": exec_sql})()
+
+
+def test_mysql_and_mariadb_read_vendor_collects_index_details() -> None:
+    # ported: MySqlCatalogReader.indexDetailsSql (MySQL IS_VISIBLE+EXPRESSION; MariaDB IGNORED without EXPRESSION)
+    for dialect_name, is_mariadb, version in (
+        ("mysql", False, (8, 4, 0)),
+        ("mariadb", True, (10, 11, 0)),
+        ("mysql", False, (5, 7, 44)),
+    ):
+        executed: list[str] = []
+        conn = _fake_mysql_conn(dialect_name, is_mariadb, version, executed)
+
+        found = rules_vendor.read_vendor(conn, CatalogBounds(), Masker("MASKED", True, None))
+
+        index_sql = [s for s in executed if "information_schema.STATISTICS" in s and "SEQ_IN_INDEX" in s]
+        assert len(index_sql) == 1
+        assert "indexDetails" in found
+        assert "error" not in found["indexDetails"]
+        assert len(found["indexDetails"]["rows"]) == 1
+        sql_text = index_sql[0]
+        for col in (
+            "TABLE_NAME",
+            "INDEX_NAME",
+            "SEQ_IN_INDEX",
+            "COLUMN_NAME",
+            "SUB_PART",
+            "COLLATION",
+            "INDEX_TYPE",
+            "NON_UNIQUE",
+        ):
+            assert col in sql_text
+        if is_mariadb:
+            assert "s.IGNORED" in sql_text
+            assert "IS_VISIBLE" not in sql_text
+            assert "s.EXPRESSION" not in sql_text
+        elif version >= (8, 0, 13):
+            assert "s.IS_VISIBLE" in sql_text
+            assert "s.EXPRESSION" in sql_text
+        else:
+            assert "s.IS_VISIBLE" not in sql_text
+            assert "s.EXPRESSION" not in sql_text

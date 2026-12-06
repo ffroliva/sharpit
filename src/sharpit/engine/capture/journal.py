@@ -22,17 +22,18 @@ source, such as a W6 sensor's (``processes``, ``files``, ``network``, ``code-pat
 from __future__ import annotations
 
 import re
+import secrets
 import sys
 import threading
 import time
-import uuid
 from collections import Counter, deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from types import MappingProxyType
 from typing import Any, Protocol, cast
 
 from sharpit.engine import sqltext
-from sharpit.engine.masking import MASK, Exposure, Masker
+from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.sqltext import Dialect
 
 DEFAULT_MAX_BYTES = 32 * 1024 * 1024
@@ -40,6 +41,19 @@ REENTRANT, FAILED = "reentrant", "failed"  # the dropped keys of offers without 
 _MAX_DEPTH = 32  # deeper than any event a sensor builds: a cycle
 SCALAR_BYTES = 8  # estimate for a number, bool or None: the event's own field lengths, never sys.getsizeof
 _COUNTS = {"ai": frozenset({"inputTokens", "outputTokens"})}  # AiPayload's Long token counts: numbers, not secrets
+DURABLE_STATUS_DEFAULTS: Mapping[str, int | bool] = MappingProxyType(
+    {
+        "offloadedEvents": 0,
+        "durableOffloadedThrough": 0,
+        "durableCaptureActive": False,
+        "durableCaptureAccepted": 0,
+        "durableCapturePending": 0,
+        "durableCapturePendingBytes": 0,
+        "durableCaptureDropped": 0,
+        "durableCaptureQuarantined": 0,
+        "durableCaptureWatermark": 0,
+    }
+)
 
 Event = Mapping[str, object]
 
@@ -184,19 +198,21 @@ def _sql(sql: str, masker: Masker) -> str:
     return _literal_free(sql, masker) if cut < 0 else _literal_free(sql[:cut], masker) + " ?"
 
 
-def _path(path: str, masker: Masker) -> str:
-    """Secret-like segments masked, and every ``;name=value`` matrix parameter masked whole (session ids live there)."""
-    segments: list[str] = []
-    for segment in masker.mask_path(path).split("/"):
-        head, *params = segment.split(";")
-        segments.append(";".join([head, *(f"{p.partition('=')[0]}={MASK}" if "=" in p else MASK for p in params)]))
-    return "/".join(segments)
-
-
 def _verbatim(masker: Masker) -> bool:
     """FULL exposure or secret masking off: text is shown as recorded (sharpit's own token still hidden)."""
     shown, hidden = masker.mask("password", "x")
     return shown is not None and not hidden
+
+
+def _mask_string(shown: str, name: str, masker: Masker) -> str | None:
+    if _verbatim(masker):
+        return masker.mask_text(shown)
+    lowered = name.lower()
+    if lowered == "sql":
+        return _sql(shown, masker)
+    if lowered == "path":
+        return masker.mask_path_every_matrix(shown)
+    return masker.mask_text(shown)
 
 
 def _mask(value: object, name: str, masker: Masker) -> object:
@@ -204,10 +220,7 @@ def _mask(value: object, name: str, masker: Masker) -> object:
     if hidden or shown is None:
         return shown
     if isinstance(shown, str):
-        if _verbatim(masker):
-            return masker.mask_text(shown)
-        rule = {"sql": _sql, "path": _path}.get(name.lower())
-        return rule(shown, masker) if rule else masker.mask_text(shown)
+        return _mask_string(shown, name, masker)
     if isinstance(shown, Mapping):
         return {str(key): _mask(item, str(key), masker) for key, item in cast("Mapping[object, object]", shown).items()}
     if isinstance(shown, list | tuple):
@@ -260,7 +273,7 @@ class RuntimeJournal:
         self.queue_capacity = max(1, queue_capacity)
         self.sources = None if sources is None else frozenset(sources)  # None: no filter (the wiring always passes one)
         self.masker = masker or Masker(Exposure.MASKED, True)
-        self.run_id = uuid.uuid4().hex[:8]
+        self.run_id = secrets.token_hex(16)
         self._events: deque[tuple[dict[str, object], int, int, int]] = deque()  # event, size, offered at, loss start
         self._bytes = 0
         self._accepted: dict[str, int] = {}
@@ -274,7 +287,7 @@ class RuntimeJournal:
         self._accepting = True
         self._lock = threading.RLock()
         self._clearing = threading.Lock()  # a clear walks what it dropped under this, never under the ring lock
-        self._owned = cast("Any", self._lock)._is_owned  # noqa: SLF001  # whether THIS thread holds the lock
+        self._owned = cast("Any", self._lock)._is_owned  # whether THIS thread holds the lock
         self._copying = _Copying()  # set while this thread runs the host copy, which runs outside the lock
 
     def offer(self, event: Event) -> bool:
@@ -502,6 +515,7 @@ class RuntimeJournal:
             "previousRuns": [],
             "previousRunsUnavailable": None,
             "agentEvidence": None,
+            **DURABLE_STATUS_DEFAULTS,
         }
 
     def request_routes(self, ids: AbstractSet[str]) -> dict[str, str]:

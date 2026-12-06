@@ -1,5 +1,5 @@
 {
-  "fixture": "tests/fixtures/bootui/2.5.0",
+  "fixture": "tests/fixtures/bootui/2.6.0",
   "counts": {
     "matched": 5,
     "partial": 36,
@@ -326,7 +326,8 @@
       "panel": "github",
       "route": "/sharpit/api/github",
       "status": "partial",
-      "difference": "github/captured.json parity: unavailableReason: null in payload, golden has string; not listed in nullable.json"
+      "difference": "github/captured.json parity: unavailableReason: null in payload, golden has string; not listed in nullable.json",
+      "reason": "BootUI 2.6.0 repositoryContext is emitted on every GitHub report; status remains partial against the 2.3.0 golden because the test workspace is a git checkout (unavailableReason is null) and the 2.3.0 golden predates repositoryContext."
     },
     {
       "golden": "graalvm/captured.json",

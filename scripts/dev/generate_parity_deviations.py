@@ -69,16 +69,29 @@ FRAGMENTS_0_10_0 = [
     ("anonymous-access", "0.10.0-anonymous-access.tsv"),
     ("baseline-owner", "0.10.0-baseline-owner.tsv"),
 ]
+FRAGMENTS_0_11_0 = [
+    ("guard", "0.11.0-guard.tsv"),
+    ("activation", "0.11.0-activation.tsv"),
+    ("github", "0.11.0-github.tsv"),
+    ("vulns", "0.11.0-vulns.tsv"),
+    ("rules", "0.11.0-rules.tsv"),
+    ("insights", "0.11.0-insights.tsv"),
+    ("config", "0.11.0-config.tsv"),
+    ("contract", "0.11.0-contract.tsv"),
+    ("masking", "0.11.0-masking.tsv"),
+]
 
 SECTION_HEADING_0_7_0 = "## 0.7.0 against BootUI 2.4.0: deviations"
 SECTION_HEADING_0_8_0 = "## 0.8.0 against BootUI 2.5.0: deviations"
 SECTION_HEADING_0_9_0 = "## 0.9.0 against BootUI 2.5.0: deviations"
 SECTION_HEADING_0_10_0 = "## 0.10.0 against BootUI 2.5.0: deviations"
+SECTION_HEADING_0_11_0 = "## 0.11.0 against BootUI 2.6.0: deviations"
 _RELEASES = {
     "0.7.0": (SECTION_HEADING_0_7_0, FRAGMENTS_0_7_0),
     "0.8.0": (SECTION_HEADING_0_8_0, FRAGMENTS_0_8_0),
     "0.9.0": (SECTION_HEADING_0_9_0, FRAGMENTS_0_9_0),
     "0.10.0": (SECTION_HEADING_0_10_0, FRAGMENTS_0_10_0),
+    "0.11.0": (SECTION_HEADING_0_11_0, FRAGMENTS_0_11_0),
 }
 
 
@@ -148,8 +161,15 @@ def update_parity_md(
     rows_0_8_0: list[DeviationRow] | None = None,
     rows_0_9_0: list[DeviationRow] | None = None,
     rows_0_10_0: list[DeviationRow] | None = None,
+    rows_0_11_0: list[DeviationRow] | None = None,
 ) -> str:
-    rows = {"0.7.0": rows_0_7_0, "0.8.0": rows_0_8_0, "0.9.0": rows_0_9_0, "0.10.0": rows_0_10_0}
+    rows = {
+        "0.7.0": rows_0_7_0,
+        "0.8.0": rows_0_8_0,
+        "0.9.0": rows_0_9_0,
+        "0.10.0": rows_0_10_0,
+        "0.11.0": rows_0_11_0,
+    }
     sections = "\n".join(generate_section(rows.get(release), release=release) for release in _RELEASES)
     content = parity_path.read_text(encoding="utf-8")
     prefix = content.partition(SECTION_HEADING_0_7_0)[0].rstrip()
