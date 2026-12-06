@@ -61,10 +61,6 @@ class ActivityFilter:
     instance: str | None = None
     route: str | None = None
 
-    @property
-    def instance_id(self) -> str | None:
-        return self.instance
-
     @classmethod
     def of(cls, query: str | None) -> ActivityFilter:
         """Read type, severity, scope qualifiers, and free text from one query."""

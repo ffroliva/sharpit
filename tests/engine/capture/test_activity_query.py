@@ -25,7 +25,7 @@ def test_live_activity_queries_retain_type_severity_text_and_durable_scope_quali
     )
 
     assert flt == ActivityFilter("SQL", "SLOW", "/orders", "prod", "shop", "run-7", "host-a", "/api/orders")
-    assert flt.instance_id == "host-a"
+    assert flt.instance == "host-a"
 
 
 def test_activity_filter_first_wins_case_empty_affixes_last_qualifier_and_frozen():
