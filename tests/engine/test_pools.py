@@ -70,7 +70,7 @@ def test_unlimited_overflow_and_no_recycle_null(tmp_path: Path):
 
 
 def test_async_adapted_queue_pool(tmp_path: Path):
-    from sqlalchemy.ext.asyncio import create_async_engine  # noqa: PLC0415
+    from sqlalchemy.ext.asyncio import create_async_engine
 
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'a.db'}")
     (pool,) = pools_report(_ctx(engine))["pools"]

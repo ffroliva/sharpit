@@ -16,9 +16,9 @@ MCP tool). `GET
   columns and 100 indexes per table, 500 rows per vendor query, inside a cooperative 20-second budget with a 5-second
   statement timeout. A bound that is reached sets `truncated`; a rule never claims an absence from a cut inventory.
   The bounds are the `SHARPIT_DATABASE_ADVISOR_MAX_*` settings.
-- The driver and pool rules read the engine object (`echo`, the pool class, `pool_size`, `max_overflow`,
-  `pool_recycle`, `pool_pre_ping`) and the *presence* of the URL query keys `connect_timeout`, `charset` and
-  `sslmode`. A URL value is never read, and neither is the password.
+- The driver and pool rules read the engine object (`echo`, `hide_parameters`, the pool class, `pool_size`,
+  `max_overflow`, `pool_recycle`, `pool_pre_ping`), the `sqlalchemy.engine` logger level, and the *presence* of the
+  URL query keys `connect_timeout`, `charset` and `sslmode`. A URL value is never read, and neither is the password.
 - PostgreSQL and MySQL/MariaDB server limits (`max_connections`, the reserved connections, `idle_session_timeout`,
   `wait_timeout`) are read by name in the same read-only read.
 
@@ -66,7 +66,7 @@ BootUI registers 46 checks. `P` marks a check sharpit ports (31); the others are
 | DB-DRIVER-004 | MySQL Connector/J prepared-statement cache is off or small | Driver | dropped | dropped | Connector/J property with no Python driver analogue |
 | DB-DRIVER-005 | PostgreSQL driver prepared-statement cache is disabled | Driver | dropped | dropped | pgjdbc property; Python drivers do not configure it in the URL |
 | DB-DRIVER-006 | PostgreSQL driver sets a savepoint before every query | Driver | dropped | dropped | pgjdbc `autosave` has no Python driver analogue |
-| DB-DRIVER-007 | Engine statement logging is enabled | Driver | P | implemented | |
+| DB-DRIVER-007 | Engine statement and value logging is enabled | Driver | P | implemented | |
 | DB-DRIVER-008 | PostgreSQL driver has no connect timeout | Driver | P | implemented | |
 | DB-DRIVER-009 | PostgreSQL connections do not carry an application name | Driver | dropped | dropped | `application_name` is outside the URL key allow-list (spec §5.8) and is usually set through connect_args, which sharpit does not read |
 | DB-POOL-001 | Connection pool can keep a connection idle longer than the server allows | Connection pool | P | implemented | |
