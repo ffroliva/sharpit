@@ -425,7 +425,7 @@ the 0.10.0 lane fragments in `docs/reference/matrix-updates/` (57 entries):
 ## 0.11.0 against BootUI 2.6.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (27 entries):
+the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (28 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -451,6 +451,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (27 entries):
 | rules | PT-A05-067 | adapted | BootUI 2.6.0 MissingCspHardeningDirectivesCheck emits nothing when PT-A05-060 fires (either weak script sources or unrestricted scripts) so missing object-src and base-uri are not penalized twice, and reports missing directive names using directive presence rather than truthiness. sharpit matches this gating, severity (LOW), evidence, recommendation, and learnMoreUrl; directive names remain the only header details mentioned. |
 | rules | DB-SCHEMA-003 | adapted | BootUI 2.6.0 MySQL/MariaDB completeness and shape matching (consistentIndexRows last-group-only truncation, SEQ_IN_INDEX contiguity, consistent NON_UNIQUE/IS_VISIBLE/IGNORED/INDEX_TYPE, ordinaryComparisonCandidate exclusion of prefix/expression/generated indexes, comparableMethodWith shape check, InnoDB, and MariaDB temporal unique exclusion); remaining differences: SQLAlchemy does not expose automatic index ownership or PostgreSQL pg_index operator-class/indisvalid/INCLUDE/partition metadata (PostgreSQL compares column_sorting and options directly), Oracle has no verified read-only path, and H2 is n-a (SQLAlchemy has no H2 dialect). |
 | rules | DB-SCHEMA-005 | adapted | BootUI 2.6.0 MySQL/MariaDB primary-key overlap candidates via couldDuplicatePrimaryKey (leading PK prefixes, blank/unreadable columns, and unknown uniqueness) excluding prefix/expression/generated/non-ordinary indexes against the catalog PRIMARY InnoDB index; remaining differences: SQLAlchemy omits PRIMARY from table indexes so backing comes from indexDetails PRIMARY rows and even one unverified candidate raises unknown (BootUI uses >=2 when backing is null), PostgreSQL uses primaryKey columns and column_sorting without constraint linkage, Oracle is unsupported, and H2 is n-a. |
+| rules | A9 | adapted | BootUI skips a rule whose input is unsupported or unreadable; sharpit applies the same rule to FastAPI/Starlette introspection (opaque routes, unreadable dependencies, positional or untyped middleware options, an unread middleware stack). |
 | insights | R1 | adapted | REPLACE joins the write classifier as BootUI SqlTables (same regex); BootUI states in its runtime-insights documentation and SqlShapes javadoc that CTE-headed writes and procedure calls are not classified as writes, so no finding does not prove read-only behavior. sharpit also shows this limitation for safe-method-dml and unbatched-write-loop. |
 | insights | kind:after-commit-writes | n-a | BootUI observes Spring transactional event phases; the SQLAlchemy after_commit hook is the Python analogue and needs its own design, so the kind stays unimplemented. |
 | insights | kind:split-transaction-writes | partial | Blocked on a journaled transaction source. |
