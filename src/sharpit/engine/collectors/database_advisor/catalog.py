@@ -8,6 +8,7 @@ is never read, and neither is ``url.password``.
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -60,7 +61,9 @@ class Source:
     catalog: dict[str, Any] = field(default_factory=dict[str, Any])
     pool: Pool | None = None
     url_keys: frozenset[str] = frozenset()
-    echo: bool = False
+    echo: str | None = None
+    hide_parameters: bool | None = None
+    logger_level: int | None = None
 
     @property
     def tables(self) -> list[dict[str, Any]]:
@@ -78,6 +81,32 @@ class Source:
 
 Hit = tuple[str, str, str]  # (target, message, identity); the identity never holds a value
 Outcome = list[Hit] | str  # the findings on one source, or why that source was not evaluated
+Table = dict[str, Any]
+
+
+def where(source: Source, table: Table, suffix: str = "") -> str:
+    return f"{source.name}/{table['name']}{suffix}"
+
+
+def identity(source: Source, table: Table, *parts: str) -> str:
+    return "|".join((f"ds={source.name}", f"table={table['name']}", *parts))
+
+
+def pairs(source: Source, table: Table, groups: dict[Any, list[str]], noun: str, part: str) -> list[Hit]:
+    import itertools
+
+    hits: list[Hit] = []
+    for names in groups.values():
+        for a, b in itertools.combinations(sorted(names), 2):
+            hits.append(
+                (
+                    where(source, table, f": {a}, {b}"),
+                    f"Datasource `{source.name}`: table `{table['name']}` has {noun} `{a}` and `{b}` with the same "
+                    "definition.",
+                    identity(source, table, f"{part}={a}", f"{part}={b}"),
+                )
+            )
+    return hits
 
 
 @dataclass(frozen=True)
@@ -91,19 +120,51 @@ def unreadable(source: Source) -> str | None:
     return None if source.status != "FAILED" else f"Datasource {source.name} could not be read."
 
 
-def engine_facts(engine: Any) -> tuple[str, str, Pool | None, frozenset[str], bool]:
-    """``(dialect, driver, pool, url keys, echo)`` from the engine object alone; defensive, never connects."""
+def _echo_mode(raw: Any) -> str | None:
+    if isinstance(raw, str) and raw.lower() == "debug":
+        return "debug"
+    if raw is True or (isinstance(raw, str) and raw.lower() == "info"):
+        return "info"
+    return None
+
+
+def _effective_int(logger: Any) -> int | None:
+    level: Any = logger.getEffectiveLevel()
+    return level if isinstance(level, int) and not isinstance(level, bool) else None
+
+
+def _logger_effective_level(name: str = "sqlalchemy.engine") -> int | None:
+    """Effective level of ``name`` from registered loggers and ancestors; never calls ``getLogger``."""
+    try:
+        loggers = logging.Logger.manager.loggerDict
+        parts = name.split(".")
+        for end in range(len(parts), 0, -1):
+            entry = loggers.get(".".join(parts[:end]))
+            if isinstance(entry, logging.Logger):
+                return _effective_int(entry)
+        root: Any = logging.Logger.manager.root
+        return _effective_int(root) if root is not None else None
+    except Exception:  # noqa: BLE001 - unreadable logger state stays unknown
+        return None
+
+
+def engine_facts(engine: Any) -> tuple[str, str, Pool | None, frozenset[str], str | None, bool | None, int | None]:
+    """``(dialect, driver, pool, url keys, echo, hide_parameters, logger_level)`` from the engine; never connects."""
     sync = getattr(engine, "sync_engine", engine)
     dialect = getattr(sync, "dialect", None)
     url = getattr(sync, "url", None)
     query: Any = getattr(url, "query", None) or {}
     keys = frozenset(key for key in query if key in URL_KEYS)  # iterates the names only
+    raw_hide = getattr(sync, "hide_parameters", None)
+    hide_parameters = raw_hide if isinstance(raw_hide, bool) else None
     return (
         str(getattr(dialect, "name", "") or ""),
         str(getattr(dialect, "driver", "") or ""),
         _pool(getattr(sync, "pool", None)),
         keys,
-        bool(getattr(sync, "echo", False)),
+        _echo_mode(getattr(sync, "echo", None)),
+        hide_parameters,
+        _logger_effective_level("sqlalchemy.engine"),
     )
 
 
@@ -161,13 +222,29 @@ async def read_sources(ctx: SharpitContext, flight: Flight) -> list[Source]:
     start = _clock()
     sources: list[Source] = []
     for name, engine in engines:
-        dialect, driver, pool, keys, echo = engine_facts(engine)
+        dialect, driver, pool, keys, echo, hide_parameters, logger_level = engine_facts(engine)
         remaining = SCAN_BUDGET - (_clock() - start)
         if remaining <= 0:
-            sources.append(Source(name, dialect, driver, "FAILED", BUDGET_RAN_OUT, {}, pool, keys, echo))
+            sources.append(
+                Source(
+                    name,
+                    dialect,
+                    driver,
+                    "FAILED",
+                    BUDGET_RAN_OUT,
+                    {},
+                    pool,
+                    keys,
+                    echo,
+                    hide_parameters,
+                    logger_level,
+                )
+            )
             continue
         status, message, found = await _read(ctx, flight, engine, _with_budget(bounds, remaining))
-        sources.append(Source(name, dialect, driver, status, message, found, pool, keys, echo))
+        sources.append(
+            Source(name, dialect, driver, status, message, found, pool, keys, echo, hide_parameters, logger_level)
+        )
     return sources
 
 

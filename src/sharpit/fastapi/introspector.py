@@ -54,10 +54,10 @@ from sharpit.fastapi.introspection_common import (
 )
 from sharpit.fastapi.introspection_errors import error_handler_infos, handler_name
 from sharpit.fastapi.introspection_security import (
-    FLAG_READERS as _FLAG_READERS,
+    middleware_facts as _middleware_facts,
 )
 from sharpit.fastapi.introspection_security import (
-    middleware_facts as _middleware_facts,
+    middleware_instance_fact as _middleware_instance_fact,
 )
 from sharpit.fastapi.introspection_security import (
     scheme_objects as _scheme_objects,
@@ -156,7 +156,7 @@ def _resource(obj: object) -> str | None:
             return None
         line = _first_line(target)
         return f"{source}:{line}" if line is not None else source
-    except Exception:  # noqa: BLE001  # no source (built-in, C extension, exec'd): the bean stays, without a resource
+    except Exception:  # no source (built-in, C extension, exec'd): the bean stays, without a resource
         return None
 
 
@@ -301,9 +301,9 @@ def _middleware(app: object) -> tuple[tuple[str, ...], tuple[str, ...]]:
     return tuple(names), tuple(backends)
 
 
-def _wrapped_middleware(app: object) -> tuple[tuple[str, ...], object]:
+def _wrapped_middleware(app: object) -> tuple[tuple[object, ...], object]:
     """(types in a mounted middleware wrapper chain, the innermost app); only instance dictionaries are read."""
-    names: list[str] = []
+    names: list[object] = []
     current = app
     seen: set[int] = set()
     while id(current) not in seen:
@@ -311,7 +311,7 @@ def _wrapped_middleware(app: object) -> tuple[tuple[str, ...], object]:
         inner = _attrs(current).get("app")
         if inner is None:
             break
-        names.append(_dotted(type(current)))
+        names.append(current)
         current = inner
     return tuple(names), current
 
@@ -772,7 +772,7 @@ class FastApiIntrospector:
                     backends,
                     seen | {id(child)},
                     depth + 1,
-                    (*stack, *mount_names),
+                    (*stack, *(_dotted(type(w)) for w in mount_names)),
                     id(route),
                     own_chain,
                 )
@@ -815,7 +815,7 @@ class FastApiIntrospector:
                         key, new = graph.add(call, "request")
                         if new:
                             graph.visit(_dependant_of(call), key, 1)
-            except Exception:  # noqa: BLE001,S112 - one odd route must not empty the panel
+            except Exception:  # noqa: S112 - one odd route must not empty the panel
                 continue
 
     def _collect_override_providers(self, graph: _ProviderGraph) -> dict[int, int]:
@@ -828,7 +828,7 @@ class FastApiIntrospector:
                 overridden_by[id(original)] = key
                 if new:
                     graph.visit(_dependant_of(override), key, 1)
-            except Exception:  # noqa: BLE001,S112
+            except Exception:  # noqa: S112
                 continue
         return overridden_by
 
@@ -908,10 +908,10 @@ class FastApiIntrospector:
                 here = prefix + path
                 label = here or "/"
                 wrappers, inner = _wrapped_middleware(child)
-                limitations.extend(
-                    f"{simple} options on the app mounted at {label} were not read."
-                    for simple in (w.rpartition(".")[2] for w in wrappers)
-                    if simple in _FLAG_READERS
+                found.extend(
+                    fact
+                    for wrapper in wrappers
+                    if (fact := _middleware_instance_fact(wrapper, limitations, label)) is not None
                 )
                 if issubclass(type(inner), Starlette):
                     found.extend(_middleware_facts(inner, limitations, label))
