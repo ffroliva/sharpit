@@ -26,8 +26,9 @@ _UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]
 _METHOD_RE = re.compile(rb"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 _COMMON_METHODS = frozenset((b"GET", b"POST", b"PUT", b"DELETE", b"PATCH", b"HEAD", b"OPTIONS"))
 _MATRIX_SEP = re.compile(r"([&;])")
+_BAD_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
 _C0_AND_SPACE = "".join(chr(code) for code in range(33))
-_CONN_META_CACHE: dict[type[object], tuple[bool, Any]] = {}
+_CONN_META_CACHE: dict[type[object], tuple[str, int, Any]] = {}
 _CONN_META_CACHE_MAX = 256
 
 
@@ -171,9 +172,9 @@ def _build_origin(scheme: str, host: str, port: int | None, *, drop_default_port
     return f"{scheme}://{clean_host}"
 
 
-def _cache_conn_meta(cls: type[object]) -> tuple[bool, Any]:
+def _read_conn_meta(cls: type[object]) -> tuple[str, int, Any]:
     mro = type.__getattribute__(cls, "__mro__")
-    is_https = any("HTTPS" in base.__name__ for base in mro)
+    is_https = any("HTTPS" in type.__getattribute__(base, "__name__") for base in mro)
     dict_descr: Any = None
     for base in mro:
         ns = type.__getattribute__(base, "__dict__")
@@ -182,19 +183,26 @@ def _cache_conn_meta(cls: type[object]) -> tuple[bool, Any]:
             if type(candidate) is types.GetSetDescriptorType:
                 dict_descr = candidate
             break
+    return ("https://" if is_https else "http://"), (443 if is_https else 80), dict_descr
+
+
+def _cache_conn_meta(cls: type[object]) -> tuple[str, int, Any]:
+    meta = _read_conn_meta(cls)
     if len(_CONN_META_CACHE) >= _CONN_META_CACHE_MAX:
         _CONN_META_CACHE.clear()
-    meta = (is_https, dict_descr)
     _CONN_META_CACHE[cls] = meta
     return meta
 
 
 def _conn_origin(conn: object) -> str | None:
     cls = type(conn)
-    meta = _CONN_META_CACHE.get(cls)
-    if meta is None:
-        meta = _cache_conn_meta(cls)
-    https, dict_descr = meta
+    if type(cls) is type:
+        meta = _CONN_META_CACHE.get(cls)
+        if meta is None:
+            meta = _cache_conn_meta(cls)
+    else:
+        meta = _read_conn_meta(cls)
+    prefix, default_port, dict_descr = meta
     if dict_descr is None:
         return None
     try:
@@ -217,22 +225,20 @@ def _conn_origin(conn: object) -> str | None:
         port_val = raw_fields.get("port")
     if SEPARATOR in host:
         return None
-    port = port_val if type(port_val) is int and port_val > 0 else None
     if "@" in host or ":" in host:
-        return _build_origin("https" if https else "http", host, port, drop_default_port=True)
-    prefix = "https://" if https else "http://"
-    if port is not None and port != (443 if https else 80):
-        return f"{prefix}{host}:{port}"
+        port = port_val if type(port_val) is int and port_val > 0 else None
+        return _build_origin("https" if default_port == 443 else "http", host, port, drop_default_port=True)
+    if type(port_val) is int and port_val > 0 and port_val != default_port:
+        return f"{prefix}{host}:{port_val}"
     return f"{prefix}{host}"
 
 
 def _decode_component(raw: str, *, query: bool = False) -> str:
     if "%" in raw or (query and "+" in raw):
+        if query and "%" in raw and _BAD_ESCAPE.search(raw) is not None:
+            return raw.replace(SEPARATOR, "\ufffd") if SEPARATOR in raw else raw
         decoded = unquote_plus(raw, errors="replace") if query else unquote(raw, errors="replace")
-        if SEPARATOR not in decoded:
-            return decoded
-        # A decoded NUL cannot share the component separator: fall back to raw (RequestInputSinks.java:320-326).
-        return raw.replace(SEPARATOR, "\ufffd") if SEPARATOR in raw else raw
+        return decoded.replace(SEPARATOR, "\ufffd") if SEPARATOR in decoded else decoded
     return raw.replace(SEPARATOR, "\ufffd") if SEPARATOR in raw else raw
 
 
@@ -369,14 +375,21 @@ def _parse_send_line(data: object) -> str | None:
     crlf = data.find(b"\r\n", 0, MAX_FIRST_LINE)
     if crlf < 12 or not (48 <= data[crlf - 1] <= 57) or not data.endswith(b" HTTP/1.", 0, crlf - 1):
         return None
-    sp1 = data.find(b" ", 0, crlf)
     sp2 = crlf - 9
-    if sp1 <= 0 or sp1 >= sp2 - 1 or data.find(b" ", sp1 + 1, sp2) != -1:
-        return None
-    method_bytes = data[:sp1] if type(data) is bytes else bytes(data[:sp1])
-    if method_bytes not in _COMMON_METHODS and (
-        method_bytes == b"CONNECT" or _METHOD_RE.fullmatch(method_bytes) is None
-    ):
+    if data.startswith(b"GET "):
+        sp1 = 3
+    elif data.startswith(b"POST "):
+        sp1 = 4
+    else:
+        sp1 = data.find(b" ", 0, sp2)
+        if sp1 <= 0 or sp1 >= sp2 - 1:
+            return None
+        method_bytes = data[:sp1] if type(data) is bytes else bytes(data[:sp1])
+        if method_bytes not in _COMMON_METHODS and (
+            method_bytes == b"CONNECT" or _METHOD_RE.fullmatch(method_bytes) is None
+        ):
+            return None
+    if sp1 >= sp2 - 1 or data.find(b" ", sp1 + 1, sp2) != -1:
         return None
     target_str = data[sp1 + 1 : sp2].decode("utf-8", "replace")
     return None if target_str == "*" else target_str
@@ -419,19 +432,95 @@ def send_match_text(conn: object, data: object) -> str | None:
         and "&" not in target_str
         and SEPARATOR not in target_str
     ):
-        if "?" not in target_str:
+        q = target_str.find("?")
+        if q < 0:
             return f"{origin}{SEPARATOR}{target_str}"
-        raw_path, _, raw_query = target_str.partition("?")
-        if not raw_query:
-            return f"{origin}{SEPARATOR}{raw_path}"
-        suffix = raw_query if "=" in raw_query else f"{raw_query}="
-        return f"{origin}{SEPARATOR}{raw_path}{SEPARATOR}{suffix}"
+        if q == len(target_str) - 1:
+            return f"{origin}{SEPARATOR}{target_str[:-1]}"
+        replaced = target_str.replace("?", SEPARATOR, 1)
+        if target_str.find("=", q + 1) >= 0:
+            return f"{origin}{SEPARATOR}{replaced}"
+        return f"{origin}{SEPARATOR}{replaced}="
     if "#" in target_str:
         target_str = target_str.partition("#")[0]
     if "?" in target_str:
         raw_path, _, raw_query = target_str.partition("?")
         return _match_text_from_parts(origin, raw_path, raw_query)
     return _match_text_from_parts(origin, target_str, "")
+
+
+def _render_matrix_part_raw(
+    text: str,
+    m_pos: int,
+    raw_part: str,
+    spans: Sequence[Span],
+    formatted: Sequence[str | None],
+) -> tuple[str, int] | None:
+    dec_part = _decode_component(raw_part)
+    part_end = m_pos + len(dec_part)
+    if redact_span(text, m_pos, part_end, spans, formatted) is None:
+        return None
+    name_raw, eq, _val_raw = raw_part.partition("=")
+    if not eq:
+        return MASK, part_end
+    dec_name = _decode_component(name_raw)
+    name = redact_span(text, m_pos, m_pos + len(dec_name), spans, formatted)
+    if name is None:
+        return None
+    return f"{name}={MASK}", part_end
+
+
+def _render_matrix_segment(
+    text: str,
+    seg_start: int,
+    seg_end: int,
+    raw_seg: str,
+    spans: Sequence[Span],
+    formatted: Sequence[str | None],
+    intake: Masker,
+) -> str | None:
+    whole = redact_span(text, seg_start, seg_end, spans, formatted)
+    if whole is None:
+        return None
+    if intake.holds_never_shown(whole) or is_secret_value(whole):
+        return MASK
+    raw_head, sep, raw_rest = raw_seg.partition(";")
+    dec_head = _decode_component(raw_head)
+    head_end = seg_start + len(dec_head)
+    head = redact_span(text, seg_start, head_end, spans, formatted)
+    if head is None:
+        return None
+    if head and (intake.holds_never_shown(head) or is_secret_value(head)):
+        head = MASK
+    m_pos = head_end + 1
+    masked_parts: list[str] = []
+    for part in _MATRIX_SEP.split(raw_rest):
+        if part in ("", "&", ";"):
+            masked_parts.append(part)
+            m_pos += len(part)
+            continue
+        rendered = _render_matrix_part_raw(text, m_pos, part, spans, formatted)
+        if rendered is None:
+            return None
+        masked_part, m_pos = rendered
+        masked_parts.append(masked_part)
+    return head + sep + "".join(masked_parts)
+
+
+def _render_plain_path(
+    text: str,
+    path_start: int,
+    path_end: int,
+    spans: Sequence[Span],
+    formatted: Sequence[str | None],
+    intake: Masker,
+) -> str | None:
+    path = redact_span(text, path_start, path_end, spans, formatted)
+    if path is None:
+        return None
+    normalized = normalize_path(path)
+    masked_path = "/".join(_mask_segment(seg, intake) if seg else "" for seg in normalized.split("/"))
+    return masked_path or "/"
 
 
 @dataclass(frozen=True, slots=True)
@@ -444,6 +533,7 @@ class Url:
     path_end: int
     key_spans: tuple[tuple[int, int], ...]
     truncated: bool = False
+    raw_path: str = ""
 
     @classmethod
     def _from_parts(cls, origin: str, raw_path: str, raw_query: str, *, truncated: bool = False) -> Url:
@@ -452,7 +542,15 @@ class Url:
         path_end = path_start + len(decoded_path)
         pairs = _iter_query_pairs(raw_query)
         if not pairs:
-            return cls(f"{origin}{SEPARATOR}{decoded_path}", origin, path_start, path_end, (), truncated)
+            return cls(
+                f"{origin}{SEPARATOR}{decoded_path}",
+                origin,
+                path_start,
+                path_end,
+                (),
+                truncated,
+                raw_path,
+            )
         parts = [origin, decoded_path]
         key_spans: list[tuple[int, int]] = []
         pos = path_end
@@ -462,7 +560,7 @@ class Url:
             key_spans.append((key_start, key_end))
             parts.append(f"{key}={val}")
             pos = key_end + 1 + len(val)
-        return cls(SEPARATOR.join(parts), origin, path_start, path_end, tuple(key_spans), truncated)
+        return cls(SEPARATOR.join(parts), origin, path_start, path_end, tuple(key_spans), truncated, raw_path)
 
     @classmethod
     def of(cls, raw_url: str) -> Url | None:
@@ -476,6 +574,39 @@ class Url:
         parts = _split_send(conn, data)
         return None if parts is None else cls._from_parts(*parts)
 
+    def _render_path(self, spans: Sequence[Span], formatted: Sequence[str | None], intake: Masker) -> str | None:
+        if ";" not in self.raw_path and "%" not in self.raw_path:
+            return _render_plain_path(self.text, self.path_start, self.path_end, spans, formatted, intake)
+        if self.path_end <= self.path_start or not self.text[self.path_start : self.path_end].strip():
+            return "/"
+        pos = self.path_start
+        rendered_segments: list[str] = []
+        for idx, raw_seg in enumerate(self.raw_path.split("/")):
+            if idx > 0:
+                pos += 1
+            if not raw_seg:
+                continue
+            dec_seg = _decode_component(raw_seg)
+            seg_end = pos + len(dec_seg)
+            if ";" in raw_seg:
+                seg = _render_matrix_segment(self.text, pos, seg_end, raw_seg, spans, formatted, intake)
+                if seg is None:
+                    return None
+                rendered_segments.append(seg)
+            else:
+                seg = redact_span(self.text, pos, seg_end, spans, formatted)
+                if seg is None:
+                    if ";" in self.raw_path or "%2f" in self.raw_path.lower():
+                        return None
+                    return _render_plain_path(self.text, self.path_start, self.path_end, spans, formatted, intake)
+                if _looks_like_id(seg):
+                    seg = "{id}"
+                elif intake.holds_never_shown(seg) or is_secret_value(seg):
+                    seg = MASK
+                rendered_segments.append(seg)
+            pos = seg_end
+        return "".join(f"/{seg}" for seg in rendered_segments) if rendered_segments else "/"
+
     def target(
         self,
         spans: Sequence[Span],
@@ -483,20 +614,18 @@ class Url:
         masker: Masker | None = None,
     ) -> str | None:
         """Render the redacted and masked target, or None if truncated, matched in origin, or crossing a bound."""
-        if self.truncated:
+        if self.truncated or "%" in self.origin:
             return None
         intake = intake_masker(masker)
         if intake.holds_never_shown(self.origin):
             return None
         formatted = [display_name(name, intake) for name in names]
         host = redact_span(self.text, 0, len(self.origin), spans, formatted)
-        path = redact_span(self.text, self.path_start, self.path_end, spans, formatted)
-        if host is None or path is None or host != self.origin:
+        if host is None or host != self.origin:
             return None
-        normalized = normalize_path(path)
-        masked_path = "/".join(_mask_segment(seg, intake) if seg else "" for seg in normalized.split("/"))
-        if not masked_path:
-            masked_path = "/"
+        masked_path = self._render_path(spans, formatted, intake)
+        if masked_path is None:
+            return None
         out: list[str] = [self.origin, masked_path]
         for idx, (key_start, key_end) in enumerate(self.key_spans):
             key = redact_span(self.text, key_start, key_end, spans, formatted)

@@ -261,7 +261,12 @@ class SinkMatcher:
         if resolved is None:
             return ()
         req, call_site = resolved
-        keep_target = not parsed.truncated and (matched_text is None or parsed.text == matched_text) and _keep(match)
+        keep_target = (
+            not parsed.truncated
+            and "%" not in parsed.origin
+            and (matched_text is None or parsed.text == matched_text)
+            and _keep(match)
+        )
         raw_target = parsed.target(match.spans, match.names, self._masker) if keep_target else None
         target = cut_target(raw_target)
         return self._build_rows(

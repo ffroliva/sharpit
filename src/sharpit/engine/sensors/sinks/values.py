@@ -79,6 +79,12 @@ _BUSY = Match((), (), F_BUSY, None, frozenset())
 _STOPPED = Match((), (), F_STOPPED, None, frozenset())
 _REPEATED = Match((), (), F_REPEATED, None, frozenset())
 _EMPTY_MISSES: tuple[None, ...] = (None,) * HASHES
+_KIND_SALTS: dict[Kind, int] = {
+    "sql": 0x51A1,
+    "command": 0x62B2,
+    "file": 0x73C3,
+    "url": 0x84D4,
+}
 
 
 class _Entry:
@@ -206,14 +212,9 @@ def _read_values(scope: object) -> tuple[list[_Pair], bool]:
     return path + _query_pairs(_scope_value(scope, "query_string"), MAX_PAIRS - len(path)), False
 
 
-def _scan(scanned: str, values: list[str]) -> tuple[list[tuple[int, int, int]], list[int], bool] | None:
-    """Every value's non-overlapping occurrences, in value order, at most MAX_SPANS; or None when none appear."""
+def _scan(scanned: str, values: list[str]) -> tuple[list[tuple[int, int, int]], list[int], bool]:
+    """Every value's non-overlapping occurrences, in value order, at most MAX_SPANS."""
     # ported: RequestValues.compare (:998-1017)
-    for value in values:
-        if value in scanned:
-            break
-    else:
-        return None
     spans: list[tuple[int, int, int]] = []
     matched: list[int] = []
     overflow = False
@@ -228,6 +229,10 @@ def _scan(scanned: str, values: list[str]) -> tuple[list[tuple[int, int, int]], 
             spans.append((index, at, at + len(value)))
             at = scanned.find(value, at + len(value))
     return spans, matched, overflow
+
+
+def _has_value(scanned: str, prefix: str, values: list[str]) -> bool:
+    return prefix in scanned and any(value in scanned for value in values)
 
 
 def _redact(text: str, spans: list[tuple[int, int, int]], names: list[str], flags: int) -> str | None:
@@ -279,14 +284,6 @@ class RequestValues:
         self._stopped = 0
         self._busy = 0
 
-    def _live_values(self, info: RequestInfo, entry: _Entry) -> bool:
-        """Whether the entry is live and holds values; path values are pulled only for a live entry (BootUI order)."""
-        if entry.generation != self._generation or info.finished_ns is not None:
-            return False
-        if entry.path_pending:
-            self._pull_path(entry, info.scope)
-        return bool(entry.values)
-
     def match(self, info: RequestInfo, text: str, kind: Kind) -> Match:
         """Which of ``info``'s values appear verbatim in ``text``, within the request's budgets. Never waits."""
         # ported: RequestValues.compare (:912-1060), same order of checks
@@ -299,11 +296,15 @@ class RequestValues:
             self._busy += 1
             return _BUSY
         try:
-            if not self._live_values(info, entry):
+            if entry.generation != self._generation or info.finished_ns is not None:
+                return _EMPTY
+            if entry.path_pending:
+                self._pull_path(entry, info.scope)
+            if not entry.values:
                 return _EMPTY
             if entry.stopped:
                 return _STOPPED
-            key = hash((kind, text))
+            key = hash(text) ^ _KIND_SALTS[kind]
             misses = entry.misses
             if key in misses:
                 return _REPEATED
@@ -315,13 +316,19 @@ class RequestValues:
                 self._stopped += 1
                 return _STOPPED
             self._checks += 1
-            if entry.prefix not in text or (scan := _scan(text, entry.values)) is None:
+            found = False
+            if entry.prefix in text:
+                for value in entry.values:
+                    if value in text:
+                        found = True
+                        break
+            if not found:
                 order = entry.misses_order
                 misses.discard(order[0])
                 order.append(key)
                 misses.add(key)
                 return _EMPTY
-            spans, matched, overflow = scan
+            spans, matched, overflow = _scan(text, entry.values)
             names = list(entry.names)
         finally:
             entry.lock.release()
@@ -351,9 +358,9 @@ class RequestValues:
                 return _STOPPED
             self._checks += 1
             self._partial += 1
-            if entry.prefix not in scanned or (scan := _scan(scanned, entry.values)) is None:
+            if not _has_value(scanned, entry.prefix, entry.values):
                 return _PARTIAL if self._live(info, entry) else _EMPTY
-            spans, matched, overflow = scan
+            spans, matched, overflow = _scan(scanned, entry.values)
             names = list(entry.names)
         finally:
             entry.lock.release()
