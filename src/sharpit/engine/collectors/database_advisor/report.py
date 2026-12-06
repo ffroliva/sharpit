@@ -113,7 +113,12 @@ def _run_rules(readable: Sequence[Source]) -> tuple[list[str], list[Finding], in
         evaluated.append(rule_id)
         severity = rule.definition.severity
         hits = (hit for o in outcomes if not isinstance(o, str) for hit in o)
-        findings += [Finding(rule_id, ADVISOR, severity, target, text, identity=key) for target, text, key in hits]
+        seen: set[tuple[str, str]] = set()
+        for target, text, key in hits:
+            identity = (rule_id, key)
+            if identity not in seen:
+                seen.add(identity)
+                findings.append(Finding(rule_id, ADVISOR, severity, target, text, identity=key))
     return evaluated, findings, skipped, errored, diagnostics
 
 

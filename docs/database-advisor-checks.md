@@ -24,7 +24,8 @@ MCP tool). `GET
 
 ## Rules
 
-BootUI registers 46 checks. `P` marks a check sharpit ports (31); the others are dropped with the reason shown.
+BootUI registers 46 checks. `P` marks one of 31 BootUI checks sharpit ports or a sharpit original rule; the others
+are dropped with the reason shown.
 `Status` says which lane implements a ported check.
 
 | Rule | Title | Family | Port | Status | Reason |
@@ -59,6 +60,7 @@ BootUI registers 46 checks. `P` marks a check sharpit ports (31); the others are
 | DB-HIB-007 | Declared association has no matching observed foreign key | ORM mapping | P | implemented | PostgreSQL catalog evidence is limited to the connection's current schema; BootUI reads every non-system schema. If one matching FK is enforced and another is unknown with no finding, sharpit skips where BootUI passes with a diagnostic (stricter, fails closed). The no-eligible-FK skip reason differs while retaining the same status. |
 | DB-HIB-009 | IDENTITY identifier column without database-side generation | ORM mapping | P | implemented | |
 | DB-HIB-010 | Declared numeric precision or scale exceeds the observed column | ORM mapping | P | implemented | |
+| DB-SQLA-001 | Joined eager loading of a collection should stay bounded | ORM mapping | P | implemented | |
 | DB-RUNTIME-001 | SQL text variations with predicate literals | Runtime SQL | P | implemented | |
 | DB-DRIVER-001 | PostgreSQL driver does not rewrite batched inserts | Driver | dropped | dropped | pgjdbc property; SQLAlchemy 2.0 batches inserts itself (insertmanyvalues) |
 | DB-DRIVER-002 | MySQL Connector/J does not rewrite batched statements | Driver | dropped | dropped | Connector/J property; SQLAlchemy 2.0 batches inserts itself (insertmanyvalues) |
@@ -84,6 +86,9 @@ BootUI registers 46 checks. `P` marks a check sharpit ports (31); the others are
 ## How sharpit differs from BootUI
 
 `DB-POOL-004` and `DB-SERVER-002` are retired and reserved. Existing dismissals for these IDs apply to no check.
+
+`DB-SQLA-001` is a sharpit original SQLAlchemy mapping rule; it flags collection relationships configured with
+`lazy="joined"` (or `lazy=False`) and does not estimate query counts.
 
 - Driver and pool evidence is SQLAlchemy's, not JDBC's or HikariCP's: `pool_recycle` is the maximum lifetime and
   `pool_pre_ping` the check that replaces a connection the server closed (it settles DB-POOL-001 as covered).

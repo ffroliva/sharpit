@@ -1,17 +1,16 @@
-"""ORM mapping rules DB-HIB-002..010 (port of BootUI's ``Hibernate*Rule`` cross-references, 2.2.0) on SQLAlchemy models.
+"""ORM mapping rules DB-HIB-002..010 and DB-SQLA-001 on SQLAlchemy models.
 
 ``facts(models)`` reads the tables behind ``install(models=...)`` once, through ``engine/models.py``'s configured-gate:
 an unconfigured registry yields a skip reason and no mapper attribute that would configure it is touched (sharpit
-never calls ``configure_mappers()``). Only ``mapper.local_table`` and its ``Table`` are read: a declared foreign key is
-the column's ``ForeignKey`` target string, never ``mapper.relationships``. Each check compares those declared tables
-with one source's catalog (the connection's default schema); a table declared in another schema is not compared.
+never calls ``configure_mappers()``). Relationship metadata is read separately for DB-SQLA-001 and each mapper is
+isolated from relationship read errors. Schema checks compare declared tables with one source's catalog.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterator
-from typing import Any, cast
+from typing import Any
 
 from sharpit.engine.advisors.rules import RuleDefinition, Severity
 from sharpit.engine.collectors.database_advisor.catalog import Hit, Outcome, Rule, Source, unreadable
@@ -46,19 +45,60 @@ def facts(models: tuple[object, ...]) -> dict[str, Any]:
         reason = f"{NO_REGISTRY} ({'; '.join(warnings)})" if warnings else NO_REGISTRY
         return {"skipped": reason, "known_absent": False, "errors": [reason]}
     tables: dict[int, Table] = {}
-    try:
-        for registry in found:
-            mappers = list(cast("Any", registry).mappers)
-            if not mappers_configured(registry, mappers):
-                return {"skipped": UNCONFIGURED, "known_absent": True, "errors": [UNCONFIGURED]}
-            for mapper in mappers:
-                table = mapper.local_table  # a configured mapper: reading it configures nothing
-                if type(table).__name__ == "Table" and id(table) not in tables:
-                    tables[id(table)] = _declared(table)
-    except Exception as exc:  # noqa: BLE001 - unreadable models skip the ORM rules; never fail the scan
-        reason = f"The models could not be read ({type(exc).__name__})."
-        return {"skipped": reason, "known_absent": False, "errors": [reason]}
-    return {"tables": list(tables.values()), "known_absent": False, "errors": []}
+    relationships: list[dict[str, Any]] = []
+    relationship_keys: set[tuple[str, str]] = set()
+    errors: list[str] = []
+    for registry in found:
+        try:
+            registry_facts = _registry_facts(registry)
+        except Exception as exc:  # noqa: BLE001 - unreadable models skip the ORM rules; never fail the scan
+            reason = f"The models could not be read ({type(exc).__name__})."
+            return {"skipped": reason, "known_absent": False, "errors": [reason]}
+        if registry_facts is None:
+            return {"skipped": UNCONFIGURED, "known_absent": True, "errors": [UNCONFIGURED]}
+        registry_tables, registry_relationships, registry_errors = registry_facts
+        tables.update(registry_tables)
+        errors.extend(registry_errors)
+        for relationship in registry_relationships:
+            key = (relationship["class"], relationship["key"])
+            if key not in relationship_keys:
+                relationship_keys.add(key)
+                relationships.append(relationship)
+    return {"tables": list(tables.values()), "relationships": relationships, "known_absent": False, "errors": errors}
+
+
+def _registry_facts(registry: Any) -> tuple[dict[int, Table], list[dict[str, Any]], list[str]] | None:
+    mappers = list(registry.mappers)
+    if not mappers_configured(registry, mappers):
+        return None
+    tables: dict[int, Table] = {}
+    relationships: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for mapper in mappers:
+        table = mapper.local_table
+        if type(table).__name__ == "Table":
+            tables[id(table)] = _declared(table)
+        try:
+            relationships.extend(_relationship_items(mapper))
+        except Exception as exc:  # noqa: BLE001 - one unreadable mapper does not hide other ORM facts
+            errors.append(f"A mapper's relationships could not be read ({type(exc).__name__}).")
+    return tables, relationships, errors
+
+
+def _relationship_items(mapper: Any) -> list[dict[str, Any]]:
+    cls = mapper.class_
+    module = cls.__module__
+    qualname = cls.__qualname__
+    return [
+        {
+            "class": f"{module}.{qualname}",
+            "display": qualname,
+            "key": relationship.key,
+            "lazy": "joined" if relationship.lazy is False else str(relationship.lazy),
+            "uselist": relationship.uselist,
+        }
+        for relationship in mapper.relationships
+    ]
 
 
 def _is_numeric(column_type: Any) -> bool:
@@ -315,12 +355,38 @@ def _generated_identity(source: Source) -> Outcome:
     return _per_column(source, _identity)
 
 
-def _rule(rule_id: str, title: str, severity: Severity, description: str, check: Callable[[Source], Outcome]) -> Rule:
-    recommendation = (
+def _joined_collections(source: Source) -> Outcome:
+    if (reason := unreadable(source)) is not None:
+        return reason
+    orm = source.catalog.get("orm")
+    if orm is None:
+        return NOT_READ
+    if "skipped" in orm:
+        return orm["skipped"]
+    return [
+        (
+            f"{item['class']}.{item['key']}",
+            f'Relationship `{item["display"]}.{item["key"]}` is a collection mapped with lazy="joined".',
+            f"model={item['class']}|relationship={item['key']}",
+        )
+        for item in orm.get("relationships", [])
+        if item["uselist"] is True and item["lazy"] == "joined"
+    ]
+
+
+def _rule(
+    rule_id: str,
+    title: str,
+    severity: Severity,
+    description: str,
+    check: Callable[[Source], Outcome],
+    recommendation: str | None = None,
+) -> Rule:
+    advice = recommendation or (
         "Review the model declaration and the live table together before changing either: a migration, a naming "
         "convention or another datasource can explain the difference."
     )
-    return Rule(RuleDefinition(rule_id, title, ORM, severity, description, recommendation, _URL), check)
+    return Rule(RuleDefinition(rule_id, title, ORM, severity, description, advice, _URL), check)
 
 
 _URL = "https://docs.sqlalchemy.org/en/20/orm/declarative_tables.html"
@@ -352,4 +418,11 @@ RULES = (
           "Compares a declared Numeric(precision, scale) with a bounded NUMERIC/DECIMAL column: a narrower scale "
           "rounds, fewer integer digits reject. Unconstrained columns are not compared.",
           lambda s: _per_column(s, _precision)),
+    _rule("DB-SQLA-001", "Joined eager loading of a collection should stay bounded", "MEDIUM",
+          'Detects SQLAlchemy relationship() collections mapped with lazy="joined" (or lazy=False). Default queries '
+          "of the parent join the collection and can load all of its members, multiplying result rows. This is a "
+          "mapping-risk prompt, not a measured query count.",
+          _joined_collections,
+          'Prefer lazy="selectin" or "select" for collections and load members with selectinload() where the use '
+          'case needs them; keep joined loading for many-to-one.'),
 )  # fmt: skip

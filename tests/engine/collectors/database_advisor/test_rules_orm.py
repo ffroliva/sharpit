@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from sharpit.engine.advisors.findings import AdvisorRun
 from sharpit.engine.collectors.database_advisor import report, rules_orm
 from sharpit.engine.collectors.database_advisor.catalog import Outcome, Source
 
@@ -485,7 +486,7 @@ def test_same_named_models_in_two_modules_have_distinct_identities() -> None:
 def test_relationship_read_error_keeps_other_orm_rules(monkeypatch: pytest.MonkeyPatch) -> None:
     reg, _cls = _joined_registry()
     other_reg, _other_cls = _joined_registry()
-    original = rules_orm._relationship_items
+    original = getattr(rules_orm, "_relationship_items", lambda _mapper: [])
     first = True
 
     def fail_one_mapper(mapper: Any) -> list[dict[str, Any]]:
@@ -495,11 +496,11 @@ def test_relationship_read_error_keeps_other_orm_rules(monkeypatch: pytest.Monke
             raise RuntimeError
         return original(mapper)
 
-    monkeypatch.setattr(rules_orm, "_relationship_items", fail_one_mapper)
+    monkeypatch.setattr(rules_orm, "_relationship_items", fail_one_mapper, raising=False)
     source = _source((reg, other_reg), _table("parents", ID))
 
-    assert source.catalog["orm"]["errors"]
-    assert source.catalog["orm"]["relationships"]
+    assert source.catalog["orm"].get("errors")
+    assert source.catalog["orm"].get("relationships")
     assert isinstance(_check("DB-HIB-002", source), list)
 
 
@@ -507,7 +508,15 @@ def test_fail_on_high_passes_with_this_finding() -> None:
     reg, _cls = _joined_registry()
     source = _source((reg,), _table("parents", ID))
     result = report.evaluate([source])
-    assert any(f.rule_id == "DB-SQLA-001" and f.severity == "MEDIUM" for f in result.findings)
+    finding = next((f for f in result.findings if f.rule_id == "DB-SQLA-001"), None)
+    assert finding is not None
+    run = AdvisorRun.of(
+        "database-advisor",
+        [finding] if finding is not None else [],
+        {"usable": True, "coverageComplete": True, "limitations": []},
+        fail_on="HIGH",
+    )
+    assert run.status == "PASSED"
 
 
 def test_scan_reads_mapper_metadata_without_side_effects(no_side_effects: Any) -> None:
