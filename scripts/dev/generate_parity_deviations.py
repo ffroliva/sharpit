@@ -78,6 +78,7 @@ FRAGMENTS_0_11_0 = [
     ("insights", "0.11.0-insights.tsv"),
     ("config", "0.11.0-config.tsv"),
     ("contract", "0.11.0-contract.tsv"),
+    ("routes", "0.11.0-routes.tsv"),
 ]
 
 SECTION_HEADING_0_7_0 = "## 0.7.0 against BootUI 2.4.0: deviations"

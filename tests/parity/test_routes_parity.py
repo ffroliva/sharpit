@@ -62,9 +62,14 @@ _ADVISOR_CONTROLLERS = {
 _STATUS_DATA = json.loads(_STATUS_FILE.read_text(encoding="utf-8"))
 _ROUTES = _STATUS_DATA["routes"]
 _ROUTES_BY_GOLDEN = {r["golden"]: r for r in _ROUTES}
-_PASSING_SCENARIOS = ("database-advisor/scanned.captured.json", "postgresql/scanned.captured.json")
+_PASSING_SCENARIOS = (
+    "activity/request-journal.captured.json",
+    "database-advisor/scanned.captured.json",
+    "postgresql/scanned.captured.json",
+)
 _EMPTY_GOLDEN_DIFFERENCE = "Strict comparison passes. Empty golden lists provide no item shape."
 _SCENARIOS = {
+    "activity/request-journal.captured.json": "probe",
     "architecture/scanned.captured.json": "post-scan",
     "database-advisor/scanned.captured.json": "post-scan",
     "fastapi/scanned.captured.json": "post-scan",
@@ -185,6 +190,8 @@ def scenario_get(
 
         if scenario == "seeded-trace":
             route = route.format(id=_seed_trace(app, attributes))
+        elif scenario == "probe":
+            route = route.format(id="conformance-unknown-request")
         else:
             assert scenario is None, f"Unknown scenario {scenario!r}"
         return asgi_request(app, "GET", route)
@@ -217,7 +224,7 @@ def test_every_golden_file_is_classified() -> None:
             continue
         golden_files.append(p.relative_to(_FIXTURES_DIR).as_posix())
 
-    assert len(golden_files) == 96
+    assert len(golden_files) == 97
     classified_goldens = [r["golden"] for r in _ROUTES]
     assert set(golden_files).issubset(set(classified_goldens))
     assert [g for g in classified_goldens if g in set(golden_files)] == golden_files
@@ -353,6 +360,44 @@ def test_seeded_trace_renders_attributes(scenario_get: Callable[..., httpx.Respo
         {"key": "parity.flag", "type": "BOOLEAN", "value": "true"},
         {"key": "parity.label", "type": "STRING", "value": "sample"},
     ]
+
+
+@pytest.mark.usefixtures("no_side_effects")
+def test_seeded_request_journal_profile_26_contract(
+    asgi_request: Callable[[FastAPI, str, str], httpx.Response],
+    make_app: Callable[..., FastAPI],
+) -> None:
+    from sharpit.engine.capture.request_journal import DTO_KEYS
+
+    app = make_app()
+    assert asgi_request(app, "GET", "/owners").status_code == 200
+    entries = asgi_request(app, "GET", f"{_API}/activity").json()["entries"]
+    rid = next(entry["id"] for entry in entries if entry["type"] == "REQUEST")
+    response = asgi_request(app, "GET", f"{_API}/activity/request/{rid}/journal")
+    assert response.status_code == 200
+    payload = response.json()
+    assert tuple(payload) == DTO_KEYS
+    assert payload["available"] is True
+    assert payload["unavailableReason"] is None
+    assert payload["requestId"] == rid
+    assert payload["route"] == "GET /owners"
+    assert isinstance(payload["startedAt"], int)
+    assert isinstance(payload["durationMicros"], int)
+    assert payload["status"] == 200
+    assert payload["routeComparison"] is not None
+    assert payload["routeComparison"]["route"] == "GET /owners"
+    assert tuple(payload["touched"]) == (
+        "tables",
+        "dataSources",
+        "transactions",
+        "caches",
+        "messages",
+        "restCalls",
+        "logTemplates",
+        "models",
+    )
+    assert payload["authorizations"] == []
+    assert payload["baselineComparison"] is None
 
 
 @pytest.mark.usefixtures("no_side_effects")

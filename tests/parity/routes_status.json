@@ -2,8 +2,8 @@
   "fixture": "tests/fixtures/bootui/2.6.0",
   "counts": {
     "matched": 5,
-    "partial": 36,
-    "missing": 15,
+    "partial": 37,
+    "missing": 14,
     "n-a": 41,
     "total": 97
   },
@@ -26,8 +26,23 @@
       "golden": "activity/request-journal.captured.json",
       "panel": "activity",
       "route": "/sharpit/api/activity/request/{id}/journal",
-      "status": "missing",
-      "difference": "sharpit has no route at /sharpit/api/activity/request/{id}/journal (HTTP 404)"
+      "status": "partial",
+      "difference": "Strict comparison passes. Empty golden lists provide no item shape.",
+      "scenario": "probe",
+      "emptyGoldenLists": [
+        "gcPauses",
+        "handoffs",
+        "notes",
+        "timeline",
+        "touched.caches",
+        "touched.dataSources",
+        "touched.logTemplates",
+        "touched.messages",
+        "touched.models",
+        "touched.restCalls",
+        "touched.tables",
+        "touched.transactions"
+      ]
     },
     {
       "golden": "activity/resources.captured.json",
