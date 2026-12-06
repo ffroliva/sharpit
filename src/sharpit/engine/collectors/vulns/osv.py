@@ -192,13 +192,12 @@ class OsvClient:
             if token is not None:
                 query["page_token"] = token
             queries.append(query)
-        with internal():
-            request = urllib.request.Request(
-                urllib.parse.urljoin(self._base_uri, "v1/querybatch"),
-                data=json.dumps({"queries": queries}, separators=(",", ":")).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
+        request = urllib.request.Request(
+            urllib.parse.urljoin(self._base_uri, "v1/querybatch"),
+            data=json.dumps({"queries": queries}, separators=(",", ":")).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
         try:
             budget = deadline.request_budget(self._timeout) if deadline is not None else None
         except TimeoutError as error:
@@ -233,15 +232,14 @@ class OsvClient:
         except TimeoutError as error:
             raise OsvError(SCAN_DEADLINE_EXCEEDED) from error
         try:
-            with internal():
-                doc = request_json(
-                    self._open(),
-                    urllib.request.Request(url, method="GET"),
-                    budget.timeout if budget else self._timeout,
-                    ADVISORY_MAX_BYTES,
-                    f"OSV advisory {id}",
-                    deadline,
-                )
+            doc = request_json(
+                self._open(),
+                urllib.request.Request(url, method="GET"),
+                budget.timeout if budget else self._timeout,
+                ADVISORY_MAX_BYTES,
+                f"OSV advisory {id}",
+                deadline,
+            )
         except OsvError as error:
             if deadline is not None and (
                 deadline.check_expired()

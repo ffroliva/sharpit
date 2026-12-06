@@ -222,7 +222,8 @@ class SideEffectsService:
             "in case is not seen. The values are compared, never stored, and forgotten when the response completes. "
             "SQL text is checked where SQL Trace captures a statement; a command where the processes sensor sees it "
             "start; a file path only with the files sensor; an outbound URL through audit events (urllib, http.client, "
-            "urllib3, requests; not httpx or aiohttp). Work the request hands "
+            "urllib3, requests; not httpx or aiohttp; a body chunk shaped like an HTTP/1.x request line is also "
+            "read as one). Work the request hands "
             "off, to a thread, a task, a background task, or a streamed body, is checked only while the request is "
             "live: work that runs after the response completes, or after 60 seconds, is not checked and its rows "
             "keep the raw text. Hand-off work publishes no security-sinks row: only the request's own endpoint and its "
@@ -272,8 +273,9 @@ class SideEffectsService:
         unobserved = tuple(client for client in ("httpx", "aiohttp") if client in sys.modules)
         if unobserved:
             clients = " and ".join(unobserved)
+            verb = "use" if len(unobserved) > 1 else "uses"
             lines.append(
-                f"Outbound URLs from {clients} are not observed: {clients} uses socket events without request "
+                f"Outbound URLs from {clients} are not observed: {clients} {verb} socket events without request "
                 "paths or queries."
             )
         return lines
