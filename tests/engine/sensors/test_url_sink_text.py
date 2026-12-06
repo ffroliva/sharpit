@@ -712,3 +712,28 @@ def test_conn_origin_rejects_str_subclass_name_without_running_contains() -> Non
         assert rows == ()
     finally:
         REQUEST.reset(token)
+
+
+def test_8kib_bound_behavior_for_urllib_and_http_client_send() -> None:
+    query = b"a=bobby-x"
+    under_path = f"/bobby-x/{'y' * 8000}"
+    over_path = f"/bobby-x/{'y' * 8200}"
+    past_path = f"/{'y' * 8200}/bobby-x"
+
+    u_under = _record_url("urllib.Request", f"http://h.example{under_path}", query)
+    s_under = _record_url("http.client.send", under_path, query)
+    assert len(u_under) == 1
+    assert str(u_under[0]["target"]).startswith("http://h.example/{a}/")
+    assert len(s_under) == 1
+    assert str(s_under[0]["target"]).startswith("http://h.example/{a}/")
+
+    u_over = _record_url("urllib.Request", f"http://h.example{over_path}", query)
+    s_over = _record_url("http.client.send", over_path, query)
+    assert len(u_over) == 1
+    assert u_over[0]["parameter"] == "a"
+    assert u_over[0]["target"] is None
+    assert u_over[0]["redactedHash"] == 0
+    assert s_over == ()
+
+    assert _record_url("urllib.Request", f"http://h.example{past_path}", query) == ()
+    assert _record_url("http.client.send", past_path, query) == ()
