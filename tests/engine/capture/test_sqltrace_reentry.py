@@ -28,7 +28,7 @@ def _record(recorder: SqlTraceRecorder, sql: str = "select 1") -> None:
     recorder.record(sql, duration_ns=1_000_000, thread="main", connection_id=None, dialect=Dialect.SQLITE)
 
 
-def _collect(action: Callable[[], None]) -> None:
+def _collect(action: Callable[[], object]) -> None:
     """A real collection whose finalizer runs ``action``, as one between two bytecodes does."""
 
     class Finalized:
@@ -85,6 +85,46 @@ def test_both_statements_of_a_reentered_record_are_counted():
 
     assert _finishes(lambda: _record(recorder))
     assert recorder.totals().statements == 2
+
+
+def test_a_failed_record_leaves_no_queued_clear_for_the_next_statement():
+    """A store that raises after a same-thread ``clear`` was queued must not clear the next, unrelated statement."""
+    recorder = _recorder()
+
+    class Failing(deque[Any]):
+        failing = True
+
+        def append(self, item: Any) -> None:
+            if self.failing:
+                self.failing = False
+                _collect(recorder.clear)  # queued: the store is in progress
+                raise RuntimeError("store failed")
+            super().append(item)
+
+    recorder._entries = Failing(maxlen=recorder.max_entries)  # pyright: ignore[reportPrivateUsage]
+    with pytest.raises(RuntimeError, match="store failed"):
+        _record(recorder, "select 1")
+
+    _record(recorder, "select 2")
+    assert len(recorder.rows()) == 1
+
+
+def test_a_finalizer_that_clears_while_rows_are_counted_does_not_break_the_count():
+    """A same-thread ``clear`` replaces the ring, so an iteration already under way keeps reading the old one."""
+    recorder = _recorder()
+    for _ in range(3):
+        recorder.record("select 1", duration_ns=1_000_000, thread="main", connection_id="c1", dialect=Dialect.SQLITE)
+
+    class Collected(deque[Any]):
+        def __reversed__(self) -> Any:
+            for index, item in enumerate(super().__reversed__()):
+                if index == 1:
+                    _collect(recorder.clear)
+                yield item
+
+    recorder._entries = Collected(recorder._entries, maxlen=recorder.max_entries)  # pyright: ignore[reportPrivateUsage]
+
+    assert recorder.count_for_connection("c1", 0) == 3
 
 
 def test_a_finalizer_that_clears_mid_record_loses_no_aggregate():
