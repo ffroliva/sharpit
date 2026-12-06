@@ -6,12 +6,12 @@ import errno
 from collections.abc import Sequence
 from pathlib import Path
 
-_REFUSING_A_SYMLINK = "refusing a symlink"
+REFUSING_A_SYMLINK = "refusing a symlink"
 
 
 def missing_patterns(directory: Path, patterns: Sequence[str]) -> list[str]:
     """Return patterns not currently effective, treating CRLF as LF and later negations as overrides."""
-    ignore = _ignore_file(directory)
+    ignore = ignore_file(directory)
     content = ignore.read_bytes() if ignore.exists() else b""
     return _missing_patterns(content, patterns)
 
@@ -30,7 +30,7 @@ def _missing_patterns(content: bytes, patterns: Sequence[str]) -> list[str]:
 
 def ensure_ignored(directory: Path, patterns: Sequence[str]) -> None:
     """Append missing ignore patterns, preserving existing lines and refusing a symlinked ignore file."""
-    ignore = _ignore_file(directory)
+    ignore = ignore_file(directory)
     content = ignore.read_bytes() if ignore.exists() else b""
     missing = _missing_patterns(content, patterns)
     if missing:
@@ -39,8 +39,8 @@ def ensure_ignored(directory: Path, patterns: Sequence[str]) -> None:
             stream.write(prefix + b"".join(pattern.encode() + b"\n" for pattern in missing))
 
 
-def _ignore_file(directory: Path) -> Path:
+def ignore_file(directory: Path) -> Path:
     ignore = directory / ".gitignore"
     if ignore.is_symlink():
-        raise OSError(errno.ELOOP, _REFUSING_A_SYMLINK, str(ignore))
+        raise OSError(errno.ELOOP, REFUSING_A_SYMLINK, str(ignore))
     return ignore

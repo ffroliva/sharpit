@@ -18,9 +18,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from sharpit.engine.ignore_rules import (
-    _REFUSING_A_SYMLINK,  # pyright: ignore[reportPrivateUsage]
-    _ignore_file,  # pyright: ignore[reportPrivateUsage]
+    REFUSING_A_SYMLINK,
     ensure_ignored,
+    ignore_file,
     missing_patterns,
 )
 
@@ -83,7 +83,7 @@ def _read_or_create(state_dir: Path, path: Path) -> bytes | None:
 def _read(path: Path) -> bytes | None:
     """``O_NOFOLLOW`` where the platform has it. Windows has none: the lstat alone refuses there, a check then a use."""
     if path.is_symlink():
-        raise OSError(errno.ELOOP, _REFUSING_A_SYMLINK, str(path))
+        raise OSError(errno.ELOOP, REFUSING_A_SYMLINK, str(path))
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     except FileNotFoundError:
@@ -106,7 +106,7 @@ def _create(state_dir: Path, path: Path) -> bytes | None:
 
 
 def _preflight_ignore(state_dir: Path) -> None:
-    ignore = _ignore_file(state_dir)
+    ignore = ignore_file(state_dir)
     if ignore.exists():
         ignore.open("ab").close()  # opened only to prove it can be appended to
 
