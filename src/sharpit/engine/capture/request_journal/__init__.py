@@ -17,6 +17,7 @@ from sharpit.engine.capture.request_journal.dto import (
 )
 from sharpit.engine.capture.request_journal.profiles import (
     RequestJournalProfiles,
+    has_text,
     profile_from_events,
     request_journal_profile,
 )
@@ -30,6 +31,7 @@ __all__ = [
     "MAX_TOUCHED",
     "MINIMUM_ROUTE_REQUESTS",
     "RequestJournalProfiles",
+    "has_text",
     "not_retained",
     "not_retained_reason",
     "profile_from_events",

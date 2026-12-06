@@ -7,8 +7,9 @@ import unicodedata
 from collections.abc import Iterable, Mapping
 from typing import Any, cast
 
+from sharpit.engine.capture.journal_events import http_route, text_or_none
+from sharpit.engine.capture.journal_events import opens_execution as opens_execution
 from sharpit.engine.capture.request_journal.sql_tables import sql_tables
-from sharpit.engine.capture.routes import route_of
 from sharpit.engine.masking import Masker
 
 MINIMUM_ROUTE_REQUESTS = 5
@@ -55,11 +56,6 @@ def int_or_none(value: object) -> int | None:
 def int_or(value: object, default: int = 0) -> int:
     """Return ``value`` if it is a non-bool ``int``, else ``default``."""
     return value if isinstance(value, int) and not isinstance(value, bool) else default
-
-
-def text_or_none(value: object) -> str | None:
-    """Return ``value`` if it is a non-empty ``str``, else ``None``."""
-    return value if isinstance(value, str) and value else None
 
 
 def truncate_summary(text: str, cap: int = MAX_SUMMARY) -> str:
@@ -132,34 +128,6 @@ def event_epoch_ms(event: Mapping[str, object]) -> int | None:
     """Return the event start timestamp in epoch milliseconds."""
     ms = int_or_none(event.get("epochMillis"))
     return ms if ms is not None else int_or_none(event.get("startedAt"))
-
-
-def http_route(event: Mapping[str, object]) -> str | None:
-    """Return the normalized ``METHOD /route`` label for an HTTP event."""
-    route = text_or_none(event.get("route"))
-    if route is not None and route.strip():
-        return route.strip()
-    if any(isinstance(event.get(k), str) for k in ("method", "path", "routeTemplate")):
-        method = str(event.get("method") or "UNKNOWN").strip().upper()
-        raw_tpl = event.get("routeTemplate")
-        template = raw_tpl if isinstance(raw_tpl, str) else None
-        raw_path = event.get("path")
-        path = raw_path if isinstance(raw_path, str) else "/"
-        label, _ = route_of(template, path)
-        return f"{method} {label}"
-    return None
-
-
-def opens_execution(event: Mapping[str, object]) -> bool:
-    """Whether ``event`` opens a non-HTTP execution (scheduled, inbound message, or inbound WebSocket message)."""
-    source = event.get("source")
-    if source == "scheduled":
-        return True
-    if source == "messaging":
-        return not event.get("sent")
-    if source == "websocket":
-        return bool(event.get("inbound")) and event.get("kind") == "MESSAGE"
-    return False
 
 
 def is_sql_executed(event: Mapping[str, object]) -> bool:

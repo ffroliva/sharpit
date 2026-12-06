@@ -26,14 +26,14 @@ import secrets
 import sys
 import threading
 import time
-from collections import Counter, deque
+from collections import Counter, OrderedDict, deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from types import MappingProxyType
 from typing import Any, Protocol, cast
 
 from sharpit.engine import sqltext
-from sharpit.engine.capture.request_journal.dto import http_route, opens_execution
+from sharpit.engine.capture.journal_events import http_route, opens_execution
 from sharpit.engine.masking import MASK, Exposure, Masker
 from sharpit.engine.sqltext import Dialect
 
@@ -290,13 +290,13 @@ def _profile_wants(
 
 def _select_profile_events(
     events: Iterable[tuple[dict[str, object], int, int, int]], request_id: str
-) -> tuple[dict[str, list[dict[str, object]]], dict[str, list[int]]]:
+) -> tuple[dict[str, list[dict[str, object]]], dict[str, list[int]], str | None]:
     anchor: dict[str, object] | None = None
     for event, _, _, _ in events:
         if _is_profile_anchor(event, request_id):
             anchor = event
     if anchor is None:
-        return {}, {}
+        return {}, {}, None
     anchor_route = http_route(anchor) if anchor.get("source") == "http" else None
     raw_trace = anchor.get("traceId")
     anchor_trace = raw_trace if isinstance(raw_trace, str) and raw_trace else None
@@ -307,7 +307,7 @@ def _select_profile_events(
             source = cast("str", event.get("source"))
             held.setdefault(source, []).append(event)
             held_seqs.setdefault(source, []).append(seq)
-    return held, held_seqs
+    return held, held_seqs, anchor_trace
 
 
 class _Copying(threading.local):
@@ -345,7 +345,7 @@ class RuntimeJournal:
         self._reentrant = 0  # a plain int, never a Counter key: a refusal during a read must not resize what it walks
         self._binding_bound: str | None = None
         self._accepting = True
-        self._evicted_traces: dict[str, None] = {}
+        self._evicted_traces: OrderedDict[str, None] = OrderedDict()
         self._lock = threading.RLock()
         self._clearing = threading.Lock()  # a clear walks what it dropped under this, never under the ring lock
         self._owned = cast("Any", self._lock)._is_owned  # whether THIS thread holds the lock
@@ -446,10 +446,13 @@ class RuntimeJournal:
                 self._loss_horizon = lost
 
     def _remember_evicted_trace(self, trace_id: str) -> None:
-        self._evicted_traces.pop(trace_id, None)
-        self._evicted_traces[trace_id] = None
-        if len(self._evicted_traces) > _MAX_EVICTED_TRACES:
-            self._evicted_traces.pop(next(iter(self._evicted_traces)))
+        traces = self._evicted_traces
+        if trace_id in traces:
+            traces.move_to_end(trace_id)
+            return
+        traces[trace_id] = None
+        if len(traces) > _MAX_EVICTED_TRACES:
+            traces.popitem(last=False)
 
     def _lose(self, event: Mapping[str, object], at: int, now: int) -> None:
         """``EvidenceRing.lost`` for the oversize event, a cold path (the eviction loop does the same inline)."""
@@ -547,11 +550,15 @@ class RuntimeJournal:
         with self._clearing, self._lock:
             status = self._status()
             horizon = self._loss_horizon
-            evicted_traces = frozenset(self._evicted_traces)
             if request_id and request_id.strip():
-                held, held_seqs = _select_profile_events(self._events, request_id)
+                held, held_seqs, anchor_trace = _select_profile_events(self._events, request_id)
+                evicted_traces = (
+                    frozenset((anchor_trace,))
+                    if anchor_trace is not None and anchor_trace in self._evicted_traces
+                    else frozenset[str]()
+                )
             else:
-                held, held_seqs = {}, {}
+                held, held_seqs, evicted_traces = {}, {}, frozenset[str]()
         memo: dict[tuple[str, str | None], object] = {}
         masked = {s: self._masked(s, events, memo) for s, events in held.items()}
         sequences = {s: tuple(seqs) for s, seqs in held_seqs.items()}

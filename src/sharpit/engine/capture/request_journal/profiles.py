@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
@@ -181,24 +182,16 @@ def _select_children(
 
 def _ordered_entries(
     records: Mapping[str, tuple[dict[str, object], ...]],
-    sequences: Mapping[str, Sequence[int]] | None,
+    sequences: Mapping[str, Sequence[int]],
 ) -> list[tuple[int, dict[str, object]]]:
-    if sequences is not None:
-        return sorted(
-            (
-                (seq, ev)
-                for source, group in records.items()
-                for seq, ev in zip(sequences.get(source, ()), group, strict=True)
-            ),
-            key=lambda pair: pair[0],
-        )
-    entries: list[tuple[int, dict[str, object]]] = []
-    seq = 0
-    for group in records.values():
-        for ev in group:
-            entries.append((seq, ev))
-            seq += 1
-    return entries
+    return sorted(
+        (
+            (seq, ev)
+            for source, group in records.items()
+            for seq, ev in zip(sequences.get(source, ()), group, strict=True)
+        ),
+        key=lambda pair: pair[0],
+    )
 
 
 def _index_entries(
@@ -206,7 +199,7 @@ def _index_entries(
     request_id: str,
     panel_enabled: Callable[[str], bool] | None,
     evicted_request_of: Callable[[str], bool] | None,
-    sequences: Mapping[str, Sequence[int]] | None = None,
+    sequences: Mapping[str, Sequence[int]],
 ) -> tuple[
     list[tuple[int, dict[str, object]]],
     dict[str, object] | None,
@@ -273,7 +266,7 @@ def profile_from_events(
     masker: Masker | None = None,
     panel_enabled: Callable[[str], bool] | None = None,
     evicted_request_of: Callable[[str], bool] | None = None,
-    sequences: Mapping[str, Sequence[int]] | None = None,
+    sequences: Mapping[str, Sequence[int]],
     enabled: bool = True,
 ) -> dict[str, Any]:
     """Build ``RequestJournalProfileDto`` from already-masked journal events."""
@@ -362,6 +355,20 @@ class RequestJournalProfiles:
         )
 
 
+_JAVA_NON_BREAKING_SPACES = frozenset("\u00a0\u2007\u202f")
+
+
+def _is_java_whitespace(ch: str) -> bool:
+    if ch in _JAVA_NON_BREAKING_SPACES:
+        return False
+    return ch in "\t\n\x0b\f\r\x1c\x1d\x1e\x1f" or unicodedata.category(ch) in ("Zs", "Zl", "Zp")
+
+
+def has_text(value: str | None) -> bool:
+    """Match Java ``value != null && !value.isBlank()`` (``Character.isWhitespace``)."""
+    return value is not None and any(not _is_java_whitespace(ch) for ch in value)
+
+
 def request_journal_profile(
     ctx: SharpitContext,
     request_id: str,
@@ -372,7 +379,7 @@ def request_journal_profile(
     instance: str | None = None,
 ) -> dict[str, Any]:
     """Serve ``GET /activity/request/{id}/journal`` from ``ctx.capture.journal``."""
-    if any(value is not None and bool(value.strip()) for value in (namespace, application, run, instance)):
+    if any(has_text(value) for value in (namespace, application, run, instance)):
         return unavailable(safe_request_id(request_id, ctx.masker), DURABLE_ARCHIVE_UNAVAILABLE)
 
     panels = ctx.settings.panels
