@@ -22,24 +22,40 @@ source, such as a W6 sensor's (``processes``, ``files``, ``network``, ``code-pat
 from __future__ import annotations
 
 import re
+import secrets
 import sys
 import threading
 import time
-import uuid
-from collections import Counter, deque
+from collections import Counter, OrderedDict, deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from types import MappingProxyType
 from typing import Any, Protocol, cast
 
 from sharpit.engine import sqltext
-from sharpit.engine.masking import MASK, Exposure, Masker
+from sharpit.engine.capture.journal_events import http_route, opens_execution
+from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.sqltext import Dialect
 
 DEFAULT_MAX_BYTES = 32 * 1024 * 1024
+_MAX_EVICTED_TRACES = 16_384
 REENTRANT, FAILED = "reentrant", "failed"  # the dropped keys of offers without a readable source
 _MAX_DEPTH = 32  # deeper than any event a sensor builds: a cycle
 SCALAR_BYTES = 8  # estimate for a number, bool or None: the event's own field lengths, never sys.getsizeof
 _COUNTS = {"ai": frozenset({"inputTokens", "outputTokens"})}  # AiPayload's Long token counts: numbers, not secrets
+DURABLE_STATUS_DEFAULTS: Mapping[str, int | bool] = MappingProxyType(
+    {
+        "offloadedEvents": 0,
+        "durableOffloadedThrough": 0,
+        "durableCaptureActive": False,
+        "durableCaptureAccepted": 0,
+        "durableCapturePending": 0,
+        "durableCapturePendingBytes": 0,
+        "durableCaptureDropped": 0,
+        "durableCaptureQuarantined": 0,
+        "durableCaptureWatermark": 0,
+    }
+)
 
 Event = Mapping[str, object]
 
@@ -184,19 +200,21 @@ def _sql(sql: str, masker: Masker) -> str:
     return _literal_free(sql, masker) if cut < 0 else _literal_free(sql[:cut], masker) + " ?"
 
 
-def _path(path: str, masker: Masker) -> str:
-    """Secret-like segments masked, and every ``;name=value`` matrix parameter masked whole (session ids live there)."""
-    segments: list[str] = []
-    for segment in masker.mask_path(path).split("/"):
-        head, *params = segment.split(";")
-        segments.append(";".join([head, *(f"{p.partition('=')[0]}={MASK}" if "=" in p else MASK for p in params)]))
-    return "/".join(segments)
-
-
 def _verbatim(masker: Masker) -> bool:
     """FULL exposure or secret masking off: text is shown as recorded (sharpit's own token still hidden)."""
     shown, hidden = masker.mask("password", "x")
     return shown is not None and not hidden
+
+
+def _mask_string(shown: str, name: str, masker: Masker) -> str | None:
+    if _verbatim(masker):
+        return masker.mask_text(shown)
+    lowered = name.lower()
+    if lowered == "sql":
+        return _sql(shown, masker)
+    if lowered == "path":
+        return masker.mask_path_every_matrix(shown)
+    return masker.mask_text(shown)
 
 
 def _mask(value: object, name: str, masker: Masker) -> object:
@@ -204,10 +222,7 @@ def _mask(value: object, name: str, masker: Masker) -> object:
     if hidden or shown is None:
         return shown
     if isinstance(shown, str):
-        if _verbatim(masker):
-            return masker.mask_text(shown)
-        rule = {"sql": _sql, "path": _path}.get(name.lower())
-        return rule(shown, masker) if rule else masker.mask_text(shown)
+        return _mask_string(shown, name, masker)
     if isinstance(shown, Mapping):
         return {str(key): _mask(item, str(key), masker) for key, item in cast("Mapping[object, object]", shown).items()}
     if isinstance(shown, list | tuple):
@@ -237,6 +252,63 @@ def _lost_start(event: Mapping[str, object], at: int, now: int) -> int | None:
     return min(now, started) if started else None
 
 
+def _is_profile_anchor(event: Mapping[str, object], request_id: str) -> bool:
+    req = event.get("requestId")
+    if req == request_id:
+        return event.get("source") == "http"
+    return req is None and event.get("executionId") == request_id and opens_execution(event)
+
+
+def _profile_wants(
+    event: Mapping[str, object],
+    request_id: str,
+    anchor_route: str | None,
+    anchor_trace: str | None,
+) -> bool:
+    req = event.get("requestId")
+    if req == request_id:
+        return True
+    exe = event.get("executionId")
+    if req is None and isinstance(exe, str) and exe == request_id:
+        return True
+    source = event.get("source")
+    if source == "gc":
+        return True
+    if source == "http":
+        return (anchor_route is not None and http_route(event) == anchor_route) or (
+            anchor_trace is not None and event.get("traceId") == anchor_trace
+        )
+    return (
+        source == "ai"
+        and req is None
+        and exe is None
+        and anchor_trace is not None
+        and event.get("traceId") == anchor_trace
+    )
+
+
+def _select_profile_events(
+    events: Iterable[tuple[dict[str, object], int, int, int]], request_id: str
+) -> tuple[dict[str, list[dict[str, object]]], dict[str, list[int]], str | None]:
+    anchor: dict[str, object] | None = None
+    for event, _, _, _ in events:
+        if _is_profile_anchor(event, request_id):
+            anchor = event
+    if anchor is None:
+        return {}, {}, None
+    anchor_route = http_route(anchor) if anchor.get("source") == "http" else None
+    raw_trace = anchor.get("traceId")
+    anchor_trace = raw_trace if isinstance(raw_trace, str) and raw_trace else None
+    held: dict[str, list[dict[str, object]]] = {}
+    held_seqs: dict[str, list[int]] = {}
+    for seq, (event, _, _, _) in enumerate(events):
+        if _profile_wants(event, request_id, anchor_route, anchor_trace):
+            source = cast("str", event.get("source"))
+            held.setdefault(source, []).append(event)
+            held_seqs.setdefault(source, []).append(seq)
+    return held, held_seqs, anchor_trace
+
+
 class _Copying(threading.local):
     active = False
 
@@ -260,7 +332,7 @@ class RuntimeJournal:
         self.queue_capacity = max(1, queue_capacity)
         self.sources = None if sources is None else frozenset(sources)  # None: no filter (the wiring always passes one)
         self.masker = masker or Masker(Exposure.MASKED, True)
-        self.run_id = uuid.uuid4().hex[:8]
+        self.run_id = secrets.token_hex(16)
         self._events: deque[tuple[dict[str, object], int, int, int]] = deque()  # event, size, offered at, loss start
         self._bytes = 0
         self._accepted: dict[str, int] = {}
@@ -272,9 +344,10 @@ class RuntimeJournal:
         self._reentrant = 0  # a plain int, never a Counter key: a refusal during a read must not resize what it walks
         self._binding_bound: str | None = None
         self._accepting = True
+        self._evicted_traces: OrderedDict[str, None] = OrderedDict()
         self._lock = threading.RLock()
         self._clearing = threading.Lock()  # a clear walks what it dropped under this, never under the ring lock
-        self._owned = cast("Any", self._lock)._is_owned  # noqa: SLF001  # whether THIS thread holds the lock
+        self._owned = cast("Any", self._lock)._is_owned  # whether THIS thread holds the lock
         self._copying = _Copying()  # set while this thread runs the host copy, which runs outside the lock
 
     def offer(self, event: Event) -> bool:
@@ -362,12 +435,23 @@ class RuntimeJournal:
         max_events, max_bytes = self.max_events, self.max_bytes
         while events and (len(events) >= max_events or self._bytes + size > max_bytes):
             self._binding_bound = "COUNT" if len(events) >= max_events else "BYTES"
-            _, removed, _, lost = events.popleft()  # a ring: the oldest event makes room, counted as evicted
+            evicted_event, removed, _, lost = events.popleft()  # a ring: oldest makes room, counted as evicted
+            if evicted_event.get("source") == "http" and isinstance((trace_id := evicted_event.get("traceId")), str):
+                self._remember_evicted_trace(trace_id)
             self._bytes -= removed
             self._evicted += 1
             lost = min(lost, stamp)  # EvidenceRing.lost (v2.3.0): the start the event recorded, never past now
             if lost > (self._loss_horizon or 0):
                 self._loss_horizon = lost
+
+    def _remember_evicted_trace(self, trace_id: str) -> None:
+        traces = self._evicted_traces
+        if trace_id in traces:
+            traces.move_to_end(trace_id)
+            return
+        traces[trace_id] = None
+        if len(traces) > _MAX_EVICTED_TRACES:
+            traces.popitem(last=False)
 
     def _lose(self, event: Mapping[str, object], at: int, now: int) -> None:
         """``EvidenceRing.lost`` for the oversize event, a cold path (the eviction loop does the same inline)."""
@@ -445,6 +529,40 @@ class RuntimeJournal:
         memo: dict[tuple[str, str | None], object] = {}
         return status, {s: self._masked(s, events, memo) for s, events in held.items()}, newest, horizon
 
+    def evicted_request_of(self, trace_id: str | None) -> bool:
+        """Whether an HTTP request with ``trace_id`` was evicted from the ring."""
+        if not trace_id:
+            return False
+        with self._lock:
+            return trace_id in self._evicted_traces
+
+    def request_profile_view(
+        self, request_id: str
+    ) -> tuple[
+        dict[str, Any],
+        dict[str, tuple[dict[str, object], ...]],
+        int | None,
+        frozenset[str],
+        dict[str, tuple[int, ...]],
+    ]:
+        """Targeted profile read under ``_clearing`` and ``_lock``; masks outside both locks."""
+        with self._clearing, self._lock:
+            status = self._status()
+            horizon = self._loss_horizon
+            if request_id and request_id.strip():
+                held, held_seqs, anchor_trace = _select_profile_events(self._events, request_id)
+                evicted_traces = (
+                    frozenset((anchor_trace,))
+                    if anchor_trace is not None and anchor_trace in self._evicted_traces
+                    else frozenset[str]()
+                )
+            else:
+                held, held_seqs, evicted_traces = {}, {}, frozenset[str]()
+        memo: dict[tuple[str, str | None], object] = {}
+        masked = {s: self._masked(s, events, memo) for s, events in held.items()}
+        sequences = {s: tuple(seqs) for s, seqs in held_seqs.items()}
+        return status, masked, horizon, evicted_traces, sequences
+
     def suspend(self) -> None:
         with self._lock:
             self._http_suspended = True
@@ -464,6 +582,7 @@ class RuntimeJournal:
             with self._lock:
                 cleared, self._events, self._bytes = self._events, deque(), 0
                 self._clears += 1
+                self._evicted_traces.clear()
             now = time.time_ns() // 1_000_000
             latest = 0  # a running max: no list of up to ``max_events`` starts is built
             for event, _, at, _ in cleared:
@@ -502,6 +621,7 @@ class RuntimeJournal:
             "previousRuns": [],
             "previousRunsUnavailable": None,
             "agentEvidence": None,
+            **DURABLE_STATUS_DEFAULTS,
         }
 
     def request_routes(self, ids: AbstractSet[str]) -> dict[str, str]:

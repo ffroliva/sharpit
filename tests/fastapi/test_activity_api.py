@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Iterator
 from typing import Any
 
@@ -249,6 +250,93 @@ def test_get_request_profile_mcp_tool():
     assert (profile["available"], profile["request"]["path"]) == (True, "/pets")
 
 
+def test_activity_report_emits_origins_in_bootui_order():
+    # ported: ReadableActivityPagesTests.durableFallbackFiltersOnlyVisibleRowsInMemoryWithoutChangingTheOverview
+    app, _ = _app(mcp_enabled="ON")
+    client = _client(app)
+    client.get("/pets")
+    expected_keys = [
+        "available",
+        "entries",
+        "typeCounts",
+        "kpis",
+        "sources",
+        "warnings",
+        "pageInfo",
+        "persistenceOption",
+        "origins",
+    ]
+    http_report = client.get(API).json()
+    mcp_report = _rpc(client, "get_live_activity", {})["structuredContent"]
+    for report in (http_report, mcp_report):
+        assert list(report) == expected_keys
+        assert report.get("origins") == []
+
+
+def test_activity_journal_endpoint_emits_2_6_0_keys_and_32_hex_run_id():
+    # ported: AbstractBootUiApiConformanceTest.runtimeJournalReportsOneShapeAndClearingItNeedsConfirmation
+    expected_keys = [
+        "enabled",
+        "runId",
+        "retainedEvents",
+        "retainedBytes",
+        "maxEvents",
+        "maxBytes",
+        "reservedEvents",
+        "reservedCapacity",
+        "evictedEvents",
+        "bindingBound",
+        "oldestRetainedAt",
+        "queueDepth",
+        "queueCapacity",
+        "recorded",
+        "dropped",
+        "droppedEvents",
+        "previousRuns",
+        "previousRunsUnavailable",
+        "agentEvidence",
+        "offloadedEvents",
+        "durableOffloadedThrough",
+        "durableCaptureActive",
+        "durableCaptureAccepted",
+        "durableCapturePending",
+        "durableCapturePendingBytes",
+        "durableCaptureDropped",
+        "durableCaptureQuarantined",
+        "durableCaptureWatermark",
+    ]
+    added_values: dict[str, int | bool] = {
+        "offloadedEvents": 0,
+        "durableOffloadedThrough": 0,
+        "durableCaptureActive": False,
+        "durableCaptureAccepted": 0,
+        "durableCapturePending": 0,
+        "durableCapturePendingBytes": 0,
+        "durableCaptureDropped": 0,
+        "durableCaptureQuarantined": 0,
+        "durableCaptureWatermark": 0,
+    }
+
+    app_on, _ = _app()
+    status_on = _client(app_on).get(f"{API}/journal").json()
+    assert list(status_on) == expected_keys
+    assert status_on["enabled"] is True
+    assert isinstance(status_on["runId"], str)
+    assert re.fullmatch(r"[0-9a-f]{32}", status_on["runId"])
+    for key, expected in added_values.items():
+        assert status_on.get(key) == expected
+        assert type(status_on.get(key)) is type(expected)
+
+    app_off, _ = _app(runtime_journal_enabled=False)
+    status_off = _client(app_off).get(f"{API}/journal").json()
+    assert list(status_off) == expected_keys
+    assert status_off["enabled"] is False
+    assert status_off["runId"] is None
+    for key, expected in added_values.items():
+        assert status_off.get(key) == expected
+        assert type(status_off.get(key)) is type(expected)
+
+
 def test_a_disabled_runtime_journal_allocates_nothing_and_reports_disabled():
     app, handle = _app(runtime_journal_enabled=False)
     with _client(app) as client:
@@ -258,3 +346,280 @@ def test_a_disabled_runtime_journal_allocates_nothing_and_reports_disabled():
     assert "runtime-journal" not in names
     assert body["enabled"] is False
     assert body["recorded"] == {}
+
+
+def test_get_live_activity_mcp_qualifiers_no_side_effects(no_side_effects: SideEffectGuard):
+    app = FastAPI()
+
+    @app.get("/orders/{order_id}")
+    def get_order(order_id: str) -> dict[str, str]:  # pyright: ignore[reportUnusedFunction]
+        return {"orderId": order_id}
+
+    @app.get("/pets")
+    def get_pets() -> list[str]:  # pyright: ignore[reportUnusedFunction]
+        return ["rex"]
+
+    handle = install(
+        app,
+        enabled="ON",
+        show_banner=False,
+        mcp_enabled="ON",
+        stream_max_seconds=0.05,
+        state_dir=str(no_side_effects.state_dir),
+    )
+    _HANDLES.append(handle)
+    no_side_effects.unblock_network()
+    with _client(app) as client:
+        client.get("/orders/7")
+        client.get("/pets")
+        no_side_effects.block_network()
+        by_route = _rpc(client, "get_live_activity", {"query": "route:/orders/{order_id}"})
+        durable = _rpc(client, "get_live_activity", {"query": "namespace:prod"})
+    assert by_route["isError"] is False
+    assert [e["path"] for e in by_route["structuredContent"]["entries"]] == ["/orders/7"]
+    assert durable["isError"] is False
+    assert durable["structuredContent"]["entries"] == []
+    assert any(
+        "durable" in w.lower() and "not available" in w.lower() for w in durable["structuredContent"]["warnings"]
+    )
+    assert no_side_effects.violations == []
+
+
+def test_request_journal_disabled_panel_returns_403_and_enabled_serves_200(
+    no_side_effects: SideEffectGuard,
+) -> None:
+    from sharpit.engine.guard import PANEL_ACCESS_DENIED
+
+    app_off, _ = _app(panels={"activity": {"enabled": False}}, state_dir=str(no_side_effects.state_dir))
+    app_on, _ = _app(panels={"activity": {"read_only": True}}, state_dir=str(no_side_effects.state_dir))
+    no_side_effects.unblock_network()
+    with _client(app_off) as client_off, _client(app_on) as client_on:
+        no_side_effects.block_network()
+        denied = client_off.get(f"{API}/request/r1/journal")
+        allowed = client_on.get(f"{API}/request/r1/journal")
+    assert denied.status_code == 403
+    assert denied.json()["error"] == PANEL_ACCESS_DENIED
+    assert denied.json()["panel"] == "activity"
+    assert allowed.status_code == 200
+    assert no_side_effects.violations == []
+
+
+# ported: AbstractBootUiApiConformanceTest.requestJournalProfileKeepsOneShapeForAnUnknownAndARecordedRequest
+def test_request_journal_profile_keeps_one_shape_for_unknown_and_recorded_request(
+    no_side_effects: SideEffectGuard,
+) -> None:
+    from sharpit.engine.capture.request_journal import DTO_KEYS
+
+    app, _ = _app(state_dir=str(no_side_effects.state_dir))
+    no_side_effects.unblock_network()
+    with _client(app) as client:
+        no_side_effects.block_network()
+        unknown = client.get(f"{API}/request/conformance-unknown-request/journal")
+        assert unknown.status_code == 200
+        unknown_body = unknown.json()
+        assert tuple(unknown_body) == DTO_KEYS
+        assert unknown_body["available"] is False
+        assert unknown_body["requestId"] == "conformance-unknown-request"
+        assert unknown_body["baselineComparison"] is None
+
+        no_side_effects.unblock_network()
+        client.get("/pets")
+        no_side_effects.block_network()
+        entries = client.get(API).json()["entries"]
+        rid = next(e["id"] for e in entries if e["type"] == "REQUEST")
+        recorded = client.get(f"{API}/request/{rid}/journal")
+    assert recorded.status_code == 200
+    body = recorded.json()
+    assert tuple(body) == DTO_KEYS
+    assert body["available"] is True
+    assert body["requestId"] == rid
+    assert body["route"] == "GET /pets"
+    assert isinstance(body["startedAt"], int)
+    assert isinstance(body["durationMicros"], int)
+    assert body["status"] == 200
+    assert body["routeComparison"] is not None
+    assert body["routeComparison"]["route"] == "GET /pets"
+    assert body["authorizations"] == []
+    assert body["baselineComparison"] is None
+    assert no_side_effects.violations == []
+
+
+@pytest.mark.parametrize("exposure", ["MASKED", "METADATA_ONLY", "FULL"])
+def test_request_journal_echoed_request_id_sanitization(
+    exposure: str,
+    no_side_effects: SideEffectGuard,
+) -> None:
+    from urllib.parse import quote
+
+    secret = "_".join(("sk", "live", "0123456789abcdef0123456789"))
+    token = "never-echo-auth-token"
+    app, _ = _app(
+        expose_values=exposure,
+        authentication_token=token,
+        state_dir=str(no_side_effects.state_dir),
+    )
+    raw_id = f"req\x01\x7f:{secret}:{token}:" + ("x" * 70)
+    no_side_effects.unblock_network()
+    with _client(app) as client:
+        no_side_effects.block_network()
+        resp = client.get(f"{API}/request/{quote(raw_id, safe='')}/journal")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["available"] is False
+    if exposure != "FULL":
+        assert secret not in json.dumps(body)
+    assert token not in json.dumps(body)
+    assert "\x01" not in json.dumps(body)
+    assert "\x7f" not in json.dumps(body)
+    if exposure == "METADATA_ONLY":
+        assert body["requestId"] is None
+    else:
+        assert isinstance(body["requestId"], str)
+        assert len(body["requestId"]) == 65
+        assert body["requestId"].endswith("…")
+    assert no_side_effects.violations == []
+
+
+def _panel_enabled(panels: dict[str, Any], panel_id: str) -> bool:
+    panel = panels.get(panel_id)
+    return True if panel is None else bool(panel.enabled)
+
+
+@pytest.mark.parametrize("exposure", ["MASKED", "METADATA_ONLY", "FULL"])
+def test_request_journal_route_matches_full_view_byte_for_byte(
+    exposure: str,
+    no_side_effects: SideEffectGuard,
+) -> None:
+    from sharpit.engine.capture.request_journal import profile_from_events
+
+    secret = "_".join(("sk", "live", "0123456789abcdef0123456789"))
+    app = FastAPI()
+
+    @app.get("/reset/{item}")
+    def reset_item(item: str) -> dict[str, str]:  # pyright: ignore[reportUnusedFunction]
+        return {"item": item}
+
+    handle = install(
+        app,
+        enabled="ON",
+        show_banner=False,
+        stream_max_seconds=0.05,
+        expose_values=exposure,
+        panels={"sql-trace": {"enabled": False}},
+        state_dir=str(no_side_effects.state_dir),
+    )
+    _HANDLES.append(handle)
+    no_side_effects.unblock_network()
+    with _client(app) as client:
+        client.get(f"/reset/{secret};sid=abc")
+        entries = client.get(API).json()["entries"]
+        rid = next(e["id"] for e in entries if e["type"] == "REQUEST")
+        no_side_effects.block_network()
+        resp = client.get(f"{API}/request/{rid}/journal")
+    assert resp.status_code == 200
+    journal = handle.context.capture.journal
+    assert journal is not None
+    status, records, horizon, evicted_traces, sequences = journal.request_profile_view(rid)
+    panels = handle.context.settings.panels
+    expected = profile_from_events(
+        status,
+        records,
+        horizon,
+        rid,
+        masker=handle.context.masker,
+        panel_enabled=lambda p: _panel_enabled(panels, p),
+        evicted_request_of=evicted_traces.__contains__,
+        sequences=sequences,
+    )
+    assert json.dumps(resp.json(), sort_keys=True) == json.dumps(expected, sort_keys=True)
+    assert no_side_effects.violations == []
+
+
+@pytest.mark.parametrize("param", ["namespace", "application", "run", "instance"])
+def test_request_journal_refuses_durable_archive_params(
+    param: str,
+    no_side_effects: SideEffectGuard,
+) -> None:
+    from sharpit.engine.capture.request_journal import DTO_KEYS
+
+    app, _ = _app(state_dir=str(no_side_effects.state_dir))
+    no_side_effects.unblock_network()
+    with _client(app) as client:
+        client.get("/pets")
+        entries = client.get(API).json()["entries"]
+        rid = next(e["id"] for e in entries if e["type"] == "REQUEST")
+        no_side_effects.block_network()
+        refused = client.get(f"{API}/request/{rid}/journal", params={param: "prod"})
+        blank = client.get(f"{API}/request/{rid}/journal", params={param: "   "})
+    assert refused.status_code == 200
+    body = refused.json()
+    assert tuple(body) == DTO_KEYS
+    assert body["available"] is False
+    assert body["unavailableReason"] == "Durable journal archive settings are unavailable"
+    assert body["requestId"] == rid
+    assert blank.status_code == 200
+    assert blank.json()["available"] is True
+    assert no_side_effects.violations == []
+
+
+def test_request_journal_durable_archive_refusal_sanitizes_echoed_id(
+    no_side_effects: SideEffectGuard,
+) -> None:
+    app, _ = _app(expose_values="METADATA_ONLY", state_dir=str(no_side_effects.state_dir))
+    no_side_effects.unblock_network()
+    with _client(app) as client:
+        no_side_effects.block_network()
+        resp = client.get(f"{API}/request/secret-id/journal", params={"namespace": "prod"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["available"] is False
+    assert body["unavailableReason"] == "Durable journal archive settings are unavailable"
+    assert body["requestId"] is None
+    assert no_side_effects.violations == []
+
+
+@pytest.mark.parametrize("param", ["namespace", "application", "run", "instance"])
+def test_request_journal_refuses_repeated_durable_archive_params(
+    param: str,
+    no_side_effects: SideEffectGuard,
+) -> None:
+    app, _ = _app(state_dir=str(no_side_effects.state_dir))
+    no_side_effects.unblock_network()
+    with _client(app) as client:
+        client.get("/pets")
+        entries = client.get(API).json()["entries"]
+        rid = next(e["id"] for e in entries if e["type"] == "REQUEST")
+        no_side_effects.block_network()
+        trailing_blank = client.get(f"{API}/request/{rid}/journal?{param}=prod&{param}=")
+        leading_blank = client.get(f"{API}/request/{rid}/journal?{param}=&{param}=prod")
+        all_blank = client.get(f"{API}/request/{rid}/journal?{param}=&{param}=%20%09")
+    assert trailing_blank.status_code == 200
+    assert trailing_blank.json()["available"] is False
+    assert trailing_blank.json()["unavailableReason"] == "Durable journal archive settings are unavailable"
+    assert leading_blank.status_code == 200
+    assert leading_blank.json()["available"] is False
+    assert leading_blank.json()["unavailableReason"] == "Durable journal archive settings are unavailable"
+    assert all_blank.status_code == 200
+    assert all_blank.json()["available"] is True
+    assert no_side_effects.violations == []
+
+
+@pytest.mark.parametrize("non_java_ws", ["\u00a0", "\u2007", "\u202f", "\u0085"])
+def test_request_journal_refuses_non_java_whitespace_durable_params(
+    non_java_ws: str,
+    no_side_effects: SideEffectGuard,
+) -> None:
+    app, _ = _app(state_dir=str(no_side_effects.state_dir))
+    no_side_effects.unblock_network()
+    with _client(app) as client:
+        client.get("/pets")
+        entries = client.get(API).json()["entries"]
+        rid = next(e["id"] for e in entries if e["type"] == "REQUEST")
+        no_side_effects.block_network()
+        refused = client.get(f"{API}/request/{rid}/journal", params={"namespace": non_java_ws})
+    assert refused.status_code == 200
+    body = refused.json()
+    assert body["available"] is False
+    assert body["unavailableReason"] == "Durable journal archive settings are unavailable"
+    assert body["requestId"] == rid
+    assert no_side_effects.violations == []

@@ -248,7 +248,11 @@ class AdvisorScan:
         result = self._build(done.status, done.message, scanned_at, done, results, done.evidence)
         scan = _Scan(result, occurrences)
         with self._swap:  # build first: a failed build must leave retention and cache as they were
-            self._retention.store(found, {rule: [fp for fp, _, _ in pairs] for rule, pairs in occurrences.items()})
+            self._retention.store(
+                found,
+                {rule: [fp for fp, _, _ in pairs] for rule, pairs in occurrences.items()},
+                skipped=done.skipped,
+            )
             result["violationDetails"] = self._details()
             self._cached = scan
         return scan

@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from sharpit.engine.advisors.findings import AdvisorRun
 from sharpit.engine.collectors.database_advisor import report, rules_orm
 from sharpit.engine.collectors.database_advisor.catalog import Outcome, Source
 
@@ -37,19 +38,25 @@ def _column(name: str, type_: str = "INTEGER", *, nullable: bool = True, autoinc
 
 
 def _table(name: str, *columns: dict[str, Any], pk: tuple[str, ...] = ("id",), fks: tuple[dict[str, Any], ...] = (),
-           indexes: tuple[dict[str, Any], ...] = ()) -> dict[str, Any]:  # fmt: skip
-    return {"schema": None, "name": name, "truncated": False, "columns": list(columns), "primaryKey": list(pk),
+           indexes: tuple[dict[str, Any], ...] = (), schema: str | None = None) -> dict[str, Any]:  # fmt: skip
+    return {"schema": schema, "name": name, "truncated": False, "columns": list(columns), "primaryKey": list(pk),
             "foreignKeys": list(fks), "indexes": list(indexes)}  # fmt: skip
 
 
-def _source(models: tuple[object, ...], *tables: dict[str, Any], dialect: str = "postgresql") -> Source:
-    catalog = {"dialect": dialect, "tables": list(tables), "tableCount": len(tables), "truncated": False,
-               "complete": True, "diagnostics": [], "server": {}, "orm": rules_orm.facts(models)}  # fmt: skip
+def _source(models: tuple[object, ...], *tables: dict[str, Any], dialect: str = "postgresql",
+            vendor: dict[str, Any] | None = None) -> Source:  # fmt: skip
+    catalog: dict[str, Any] = {
+        "dialect": dialect, "tables": list(tables), "tableCount": len(tables), "truncated": False,
+        "complete": True, "diagnostics": [], "server": {}, "orm": rules_orm.facts(models),
+    }  # fmt: skip
+    if vendor is not None:
+        catalog["vendor"] = vendor
     return Source("db", dialect, "driver", "AVAILABLE", None, catalog)
 
 
 def _check(rule_id: str, source: Source) -> Outcome:
-    return next(r for r in rules_orm.RULES if r.definition.id == rule_id).check(source)
+    rule = next(r for r in rules_orm.RULES if r.definition.id == rule_id)
+    return rule.check(source)
 
 
 def _targets(outcome: Outcome) -> list[str] | str:
@@ -92,7 +99,7 @@ def test_unconfigured_registry_skips_orm_rules() -> None:
     outcomes = {rule.definition.id: rule.check(source) for rule in rules_orm.RULES}
 
     assert set(outcomes) == {"DB-HIB-002", "DB-HIB-003", "DB-HIB-004", "DB-HIB-005", "DB-HIB-006", "DB-HIB-007",
-                             "DB-HIB-009", "DB-HIB-010"}  # fmt: skip
+                             "DB-HIB-009", "DB-HIB-010", "DB-SQLA-001"}  # fmt: skip
     assert all(isinstance(o, str) and "not configured" in o for o in outcomes.values())
 
 
@@ -199,9 +206,110 @@ def test_hib_007_matching_foreign_key_passes() -> None:
     reg.configure()
     fk = {"name": "fk", "columns": ["org_id"], "referredSchema": None, "referredTable": "orgs",
           "referredColumns": ["id"], "options": {}}  # fmt: skip
-    source = _source((reg,), _table("users", ID, _column("org_id"), fks=(fk,)), _table("orgs", ID))
+    detail = {"schema": None, "table": "users", "constraint": "fk", "enforced": True, "validated": True}
+    source = _source(
+        (reg,),
+        _table("users", ID, _column("org_id"), fks=(fk,)),
+        _table("orgs", ID),
+        vendor={"fkDetails": {"rows": [detail], "truncated": False}},
+    )
 
     assert _check("DB-HIB-007", source) == []
+
+
+def test_hib_007_postgres_requires_observed_enforcement_rather_than_absence_from_not_valid() -> None:
+    # ported: DatabaseAdvisorHibernateRulesTests.postgresAssociationRequiresObservedEnforcementRatherThanAbsenceFromNotValidResults  # noqa: E501
+    rule = next(r for r in rules_orm.RULES if r.definition.id == "DB-HIB-007")
+    assert (
+        "Observed definitions with unknown enforcement remain unknown; historical row validation is not inferred."
+        in (rule.definition.description)
+    )
+
+    reg = orm.registry()
+    sa.Table("orgs", reg.metadata, sa.Column("id", sa.Integer, primary_key=True))
+    users = sa.Table("users", reg.metadata, sa.Column("id", sa.Integer, primary_key=True),
+                     sa.Column("org_id", sa.ForeignKey("orgs.id")))  # fmt: skip
+    reg.map_imperatively(type("User", (), {}), users)
+    reg.configure()
+    fk = {"name": "fk_customer", "columns": ["org_id"], "referredSchema": None, "referredTable": "orgs",
+          "referredColumns": ["id"], "options": {}}  # fmt: skip
+
+    for enforced in (None, False, True):
+        vendor = {
+            "notValid": {"rows": [], "truncated": False},
+            "fkDetails": {
+                "rows": [
+                    {
+                        "schema": None,
+                        "table": "users",
+                        "constraint": "fk_customer",
+                        "enforced": enforced,
+                        "validated": True,
+                    }
+                ],
+                "truncated": False,
+            },
+        }
+        source = _source((reg,), _table("users", ID, _column("org_id"), fks=(fk,)), _table("orgs", ID), vendor=vendor)
+        outcome = _check("DB-HIB-007", source)
+        if enforced is True:
+            assert outcome == []
+        elif enforced is False:
+            assert outcome == "A matching physical foreign-key definition is reported disabled/not enforced."
+        else:
+            assert outcome == "A matching physical foreign-key definition is observed, but enforcement is unknown."
+
+    # NOT VALID alone (validated=False) does not make a known-enforced FK fail or pass by itself
+    not_valid_enforced = {
+        "notValid": {"rows": [{"tbl": "users", "name": "fk_customer", "type": "f"}], "truncated": False},
+        "fkDetails": {
+            "rows": [
+                {"schema": None, "table": "users", "constraint": "fk_customer", "enforced": True, "validated": False}
+            ],
+            "truncated": False,
+        },
+    }
+    source_not_valid = _source(
+        (reg,), _table("users", ID, _column("org_id"), fks=(fk,)), _table("orgs", ID), vendor=not_valid_enforced
+    )
+    assert _check("DB-HIB-007", source_not_valid) == []
+
+
+def test_hib_007_postgres_missing_unread_or_ambiguous_fk_detail_skips() -> None:
+    reg = orm.registry()
+    sa.Table("orgs", reg.metadata, sa.Column("id", sa.Integer, primary_key=True))
+    users = sa.Table("users", reg.metadata, sa.Column("id", sa.Integer, primary_key=True),
+                     sa.Column("org_id", sa.ForeignKey("orgs.id")))  # fmt: skip
+    reg.map_imperatively(type("User", (), {}), users)
+    reg.configure()
+    fk = {"name": "fk_customer", "columns": ["org_id"], "referredSchema": None, "referredTable": "orgs",
+          "referredColumns": ["id"], "options": {}}  # fmt: skip
+    row = {"schema": None, "table": "users", "constraint": "fk_customer", "enforced": True, "validated": True}
+    vendors: tuple[dict[str, Any] | None, ...] = (
+        None,
+        {},
+        {"fkDetails": {"error": "permission denied"}},
+        {"fkDetails": {"rows": [], "truncated": False}},
+        {"fkDetails": {"rows": [row, row], "truncated": False}},
+    )
+    for vendor in vendors:
+        source = _source((reg,), _table("users", ID, _column("org_id"), fks=(fk,)), _table("orgs", ID), vendor=vendor)
+        outcome = _check("DB-HIB-007", source)
+        assert outcome == "A matching physical foreign-key definition is observed, but enforcement is unknown."
+
+
+def test_hib_007_mysql_mariadb_sqlite_stay_known_enforced() -> None:
+    reg = orm.registry()
+    sa.Table("orgs", reg.metadata, sa.Column("id", sa.Integer, primary_key=True))
+    users = sa.Table("users", reg.metadata, sa.Column("id", sa.Integer, primary_key=True),
+                     sa.Column("org_id", sa.ForeignKey("orgs.id")))  # fmt: skip
+    reg.map_imperatively(type("User", (), {}), users)
+    reg.configure()
+    fk = {"name": "fk_customer", "columns": ["org_id"], "referredSchema": None, "referredTable": "orgs",
+          "referredColumns": ["id"], "options": {}}  # fmt: skip
+    for dialect in ("mysql", "mariadb", "sqlite"):
+        source = _source((reg,), _table("users", ID, _column("org_id"), fks=(fk,)), _table("orgs", ID), dialect=dialect)
+        assert _check("DB-HIB-007", source) == []
 
 
 def test_hib_009_identity_key_without_database_generation() -> None:
@@ -261,3 +369,221 @@ def test_scan_leaves_a_configurable_registry_unconfigured() -> None:
 
     assert mapper.configured is False
     assert all(isinstance(outcome, str) for outcome in outcomes)
+
+
+# DB-SQLA-001 regression coverage
+
+
+def _joined_registry(*, lazy: Any = "joined", uselist: bool = True, secondary: bool = False) -> tuple[Any, Any]:
+    reg = orm.registry()
+    parent = sa.Table("parents", reg.metadata, sa.Column("id", sa.Integer, primary_key=True))
+    child = sa.Table(
+        "children",
+        reg.metadata,
+        sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column("parent_id", sa.ForeignKey("parents.id")),
+    )
+    cls = type("Parent", (), {})
+    props = {"children": orm.relationship("Child", lazy=lazy, uselist=uselist)}
+    if secondary:
+        link = sa.Table(
+            "parent_child",
+            reg.metadata,
+            sa.Column("parent_id", sa.ForeignKey("parents.id"), primary_key=True),
+            sa.Column("child_id", sa.ForeignKey("children.id"), primary_key=True),
+        )
+        props["children"] = orm.relationship("Child", secondary=link, lazy=lazy)
+    reg.map_imperatively(cls, parent, properties=props)
+    reg.map_imperatively(type("Child", (), {}), child)
+    reg.configure()
+    return reg, cls
+
+
+def test_joined_collection_relationship_is_flagged() -> None:
+    reg, cls = _joined_registry()
+    outcome = _check("DB-SQLA-001", _source((reg,), _table("parents", ID)))
+    assert outcome == [
+        (
+            f"{cls.__module__}.{cls.__qualname__}.children",
+            f'Relationship `{cls.__qualname__}.children` is a collection mapped with lazy="joined".',
+            f"model={cls.__module__}.{cls.__qualname__}|relationship=children",
+        )
+    ]
+
+
+def test_lazy_false_collection_is_flagged() -> None:
+    reg, cls = _joined_registry(lazy=False)
+    outcome = _check("DB-SQLA-001", _source((reg,), _table("parents", ID)))
+    assert outcome == [
+        (
+            f"{cls.__module__}.{cls.__qualname__}.children",
+            f"Relationship `{cls.__qualname__}.children` is a collection mapped with lazy=False.",
+            f"model={cls.__module__}.{cls.__qualname__}|relationship=children",
+        )
+    ]
+
+
+def test_joined_many_to_many_is_flagged() -> None:
+    reg, cls = _joined_registry(secondary=True)
+    outcome = _check("DB-SQLA-001", _source((reg,), _table("parents", ID)))
+    assert outcome == [
+        (
+            f"{cls.__module__}.{cls.__qualname__}.children",
+            f'Relationship `{cls.__qualname__}.children` is a collection mapped with lazy="joined".',
+            f"model={cls.__module__}.{cls.__qualname__}|relationship=children",
+        )
+    ]
+
+
+def test_joined_many_to_one_not_flagged() -> None:
+    reg, _cls = _joined_registry(uselist=False)
+    assert _check("DB-SQLA-001", _source((reg,), _table("parents", ID))) == []
+
+
+def test_non_joined_collections_not_flagged() -> None:
+    for lazy in ("selectin", "select", "subquery", "immediate", "dynamic", "write_only", "raise"):
+        reg, _cls = _joined_registry(lazy=lazy)
+        assert _check("DB-SQLA-001", _source((reg,), _table("parents", ID))) == []
+
+
+def test_unconfigured_registry_skips_without_configuring() -> None:
+    reg = orm.registry()
+    table = sa.Table("parents", reg.metadata, sa.Column("id", sa.Integer, primary_key=True))
+    mapper = reg.map_imperatively(
+        type("Parent", (), {}), table, properties={"children": orm.relationship("Missing", lazy="joined")}
+    )
+    outcome = _check("DB-SQLA-001", _source((reg,), _table("parents", ID)))
+    assert outcome == rules_orm.UNCONFIGURED
+    assert mapper.configured is False
+
+
+def test_two_datasources_report_one_finding() -> None:
+    reg, _cls = _joined_registry()
+    first = _source((reg,), _table("parents", ID))
+    second = Source("other", "postgresql", "driver", "AVAILABLE", None, first.catalog)
+    result = report.evaluate([first, second])
+    assert sum(f.rule_id == "DB-SQLA-001" for f in result.findings) == 1
+
+
+def test_same_named_models_in_two_modules_have_distinct_identities() -> None:
+    identities = []
+    for module in ("package.first", "package.second"):
+        reg, cls = _joined_registry()
+        cls.__module__ = module
+        outcome = _check("DB-SQLA-001", _source((reg,), _table("parents", ID)))
+        identities.append(outcome[0][2] if isinstance(outcome, list) else "")
+    assert identities[0] != identities[1]
+
+
+def test_relationship_read_error_keeps_other_orm_rules(monkeypatch: pytest.MonkeyPatch) -> None:
+    reg, _cls = _joined_registry()
+    other_reg, _other_cls = _joined_registry()
+    original = rules_orm._relationship_items
+    first = True
+
+    def fail_one_mapper(mapper: Any) -> list[dict[str, Any]]:
+        nonlocal first
+        if first:
+            first = False
+            raise RuntimeError
+        return original(mapper)
+
+    monkeypatch.setattr(rules_orm, "_relationship_items", fail_one_mapper)
+    source = _source((reg, other_reg), _table("parents", ID))
+
+    assert source.catalog["orm"].get("errors")
+    assert source.catalog["orm"].get("relationships")
+    assert isinstance(_check("DB-HIB-002", source), list)
+
+
+def test_relationship_read_error_skips_sqlalchemy_rule_when_no_finding(monkeypatch: pytest.MonkeyPatch) -> None:
+    reg, _cls = _joined_registry(lazy="selectin")
+    monkeypatch.setattr(rules_orm, "_relationship_items", lambda _mapper: (_ for _ in ()).throw(RuntimeError()))
+    source = _source((reg,), _table("parents", ID))
+    outcome = _check("DB-SQLA-001", source)
+    assert isinstance(outcome, str)
+
+
+def test_relationship_read_error_keeps_sqlalchemy_finding(monkeypatch: pytest.MonkeyPatch) -> None:
+    reg, cls = _joined_registry()
+    other = type("Other", (), {})
+    table = sa.Table("other", reg.metadata, sa.Column("id", sa.Integer, primary_key=True))
+    reg.map_imperatively(other, table)
+    reg.configure()
+    original = rules_orm._relationship_items
+
+    def fail_selectin(mapper: Any) -> list[dict[str, Any]]:
+        if mapper.class_ is other:
+            raise RuntimeError
+        return original(mapper)
+
+    monkeypatch.setattr(rules_orm, "_relationship_items", fail_selectin)
+    source = _source((reg,), _table("parents", ID))
+    outcome = _check("DB-SQLA-001", source)
+    assert isinstance(outcome, list)
+    assert len(outcome) == 1
+
+
+def test_inherited_joined_relationship_reports_concrete_mapper_identities() -> None:
+    reg = orm.registry()
+    metadata = reg.metadata
+    parent_table = sa.Table(
+        "parents", metadata, sa.Column("id", sa.Integer, primary_key=True), sa.Column("kind", sa.String)
+    )
+    child_table = sa.Table(
+        "children",
+        metadata,
+        sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column("parent_id", sa.Integer, sa.ForeignKey("parents.id")),
+    )
+    parent = type("Parent", (), {})
+    child = type("Child", (parent,), {})
+    other = type("Other", (), {})
+    reg.map_imperatively(other, child_table)
+    reg.map_imperatively(parent, parent_table, properties={"children": orm.relationship(other, lazy=False)})
+    reg.map_imperatively(child, parent_table, inherits=parent, polymorphic_identity="child")
+    reg.configure()
+    outcome = _check("DB-SQLA-001", _source((reg,), _table("parents", ID), _table("children", ID)))
+    assert isinstance(outcome, list)
+    assert len(outcome) == 2
+    assert outcome[0][2] != outcome[1][2]
+    assert any("declared on" in item[1] for item in outcome)
+    assert "declared on <test_rules_orm.Parent>" in " ".join(item[1] for item in outcome)
+    assert all("lazy=False" in item[1] for item in outcome)
+
+
+def test_fail_on_high_passes_with_this_finding() -> None:
+    reg, _cls = _joined_registry()
+    source = _source((reg,), _table("parents", ID))
+    result = report.evaluate([source])
+    finding = next((f for f in result.findings if f.rule_id == "DB-SQLA-001"), None)
+    assert finding is not None
+    run = AdvisorRun.of(
+        "database-advisor",
+        [finding],
+        {"usable": True, "coverageComplete": True, "limitations": []},
+        fail_on="HIGH",
+    )
+    assert run.status == "PASSED"
+
+
+def test_scan_reads_mapper_metadata_without_side_effects(no_side_effects: Any) -> None:
+    reg, _cls = _joined_registry()
+    source = _source((reg,), _table("parents", ID))
+
+    result = report.evaluate([source])
+
+    assert any(f.rule_id == "DB-SQLA-001" for f in result.findings)
+
+
+def test_source_scoped_rules_keep_repeated_identities(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only model-scoped rules collapse repeats; every other rule keeps each hit, as BootUI keeps multiplicity."""
+    from sharpit.engine.collectors.database_advisor.catalog import Rule
+
+    source_scoped = next(rule for rule in report.RULES if rule.definition.id != "DB-SQLA-001")
+    definition = source_scoped.definition
+    repeated = Rule(definition, lambda _s: [("t", "m", "same"), ("t", "m", "same")])
+    monkeypatch.setattr(report, "RULES", (repeated,))
+    first = _source((), _table("parents", ID))
+    result = report.evaluate([first])
+    assert sum(f.rule_id == definition.id for f in result.findings) == 2

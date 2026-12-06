@@ -8,11 +8,15 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import BaseRoute, Route
 
-from sharpit.engine.capture import activity
+from sharpit.engine.capture import activity, request_journal
 from sharpit.engine.paging import parse_int_param
 from sharpit.fastapi.http import json_response
 
 _JOURNAL_FILTERS = ("route", "run", "requestId")
+
+
+def _first_durable_param(values: list[str]) -> str | None:
+    return next((value for value in values if request_journal.has_text(value)), None)
 
 
 def build_routes(ctx: Any, _host_app: Any = None) -> list[BaseRoute]:
@@ -39,8 +43,22 @@ def build_routes(ctx: Any, _host_app: Any = None) -> list[BaseRoute]:
     def resources(_request: Request) -> Response:
         return json_response(activity.resources_dto())
 
+    def request_journal_profile(request: Request) -> Response:
+        params = request.query_params
+        return json_response(
+            request_journal.request_journal_profile(
+                ctx,
+                request.path_params["id"],
+                namespace=_first_durable_param(params.getlist("namespace")),
+                application=_first_durable_param(params.getlist("application")),
+                run=_first_durable_param(params.getlist("run")),
+                instance=_first_durable_param(params.getlist("instance")),
+            )
+        )
+
     return [
         Route(f"{api}/activity", activity_feed, methods=["GET"]),
         Route(f"{api}/activity/journal", journal, methods=["GET"]),
         Route(f"{api}/activity/resources", resources, methods=["GET"]),
+        Route(f"{api}/activity/request/{{id}}/journal", request_journal_profile, methods=["GET"]),
     ]

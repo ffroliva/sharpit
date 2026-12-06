@@ -87,7 +87,7 @@ class SharpitSpanProcessor:
                 on_start = getattr(sink, "on_start", None)
                 if callable(on_start):
                     on_start(span)
-            except Exception:  # noqa: BLE001, S112 - never break the host's span pipeline
+            except Exception:  # noqa: S112 - never break the host's span pipeline
                 continue
 
     def _on_ending(self, span: Any) -> None:  # newer SDKs call it on every processor
@@ -98,7 +98,7 @@ class SharpitSpanProcessor:
         for sink in self.sinks:
             try:
                 sink.add(span)
-            except Exception:  # noqa: BLE001, S112 - never break the host's span pipeline
+            except Exception:  # noqa: S112 - never break the host's span pipeline
                 continue
 
     def shutdown(self) -> None:
