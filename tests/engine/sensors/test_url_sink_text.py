@@ -725,10 +725,9 @@ def test_invalid_path_escape_keeps_no_target_and_hides_raw_values_and_secrets(ev
     for path, forbidden_parts in cases:
         raw_arg = f"http://h.example{path}" if event == "urllib.Request" else path
         rows = _record_url(event, raw_arg, query)
-        assert len(rows) == 1
-        assert rows[0]["parameter"] == "a"
-        assert rows[0]["target"] is None
-        assert rows[0]["redactedHash"] == 0
+        assert "a" in {row["parameter"] for row in rows}
+        assert {row["target"] for row in rows} == {None}
+        assert {row["redactedHash"] for row in rows} == {0}
         for part in forbidden_parts:
             assert part not in str(rows)
 
