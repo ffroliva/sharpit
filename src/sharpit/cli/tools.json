@@ -983,7 +983,7 @@
       "panel": "vulnerabilities",
       "action": false,
       "summary": "Return the cached vulnerability report, or the local dependency inventory before the first scan, without contacting OSV.dev or any other network service.",
-      "description": "Return the cached vulnerability report, or the local dependency inventory before the first scan, without contacting OSV.dev or any other network service. Inspect `scan.status`, `scan.message`, `coverage` and `scan.packagesSkipped` before interpreting absent findings. Partial results retain available evidence; UNKNOWN severity is not zero risk. Coverage describes the inventory provider's accounting, not shaded-library discovery or exploitability. Lists vulnerable dependencies only unless `query` is given (default limit 10), at most 5 advisories each.",
+      "description": "Return the cached vulnerability report, or the local dependency inventory before the first scan, without contacting OSV.dev or any other network service. Inspect `scan.status`, `scan.message`, `coverage` and `scan.packagesSkipped` before interpreting absent findings. Partial results retain available evidence; UNKNOWN severity is not zero risk. Coverage describes the inventory provider's accounting, not shaded-library discovery or exploitability. Lists dependencies with findings or unassessed candidates unless `query` is given (default limit 10), at most 5 advisories each.",
       "example": "sharpit vulnerabilities report",
       "arguments": [
         "query",

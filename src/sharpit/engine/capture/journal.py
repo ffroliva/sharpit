@@ -22,13 +22,14 @@ source, such as a W6 sensor's (``processes``, ``files``, ``network``, ``code-pat
 from __future__ import annotations
 
 import re
+import secrets
 import sys
 import threading
 import time
-import uuid
 from collections import Counter, deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from types import MappingProxyType
 from typing import Any, Protocol, cast
 
 from sharpit.engine import sqltext
@@ -40,6 +41,19 @@ REENTRANT, FAILED = "reentrant", "failed"  # the dropped keys of offers without 
 _MAX_DEPTH = 32  # deeper than any event a sensor builds: a cycle
 SCALAR_BYTES = 8  # estimate for a number, bool or None: the event's own field lengths, never sys.getsizeof
 _COUNTS = {"ai": frozenset({"inputTokens", "outputTokens"})}  # AiPayload's Long token counts: numbers, not secrets
+DURABLE_STATUS_DEFAULTS: Mapping[str, int | bool] = MappingProxyType(
+    {
+        "offloadedEvents": 0,
+        "durableOffloadedThrough": 0,
+        "durableCaptureActive": False,
+        "durableCaptureAccepted": 0,
+        "durableCapturePending": 0,
+        "durableCapturePendingBytes": 0,
+        "durableCaptureDropped": 0,
+        "durableCaptureQuarantined": 0,
+        "durableCaptureWatermark": 0,
+    }
+)
 
 Event = Mapping[str, object]
 
@@ -260,7 +274,7 @@ class RuntimeJournal:
         self.queue_capacity = max(1, queue_capacity)
         self.sources = None if sources is None else frozenset(sources)  # None: no filter (the wiring always passes one)
         self.masker = masker or Masker(Exposure.MASKED, True)
-        self.run_id = uuid.uuid4().hex[:8]
+        self.run_id = secrets.token_hex(16)
         self._events: deque[tuple[dict[str, object], int, int, int]] = deque()  # event, size, offered at, loss start
         self._bytes = 0
         self._accepted: dict[str, int] = {}
@@ -274,7 +288,7 @@ class RuntimeJournal:
         self._accepting = True
         self._lock = threading.RLock()
         self._clearing = threading.Lock()  # a clear walks what it dropped under this, never under the ring lock
-        self._owned = cast("Any", self._lock)._is_owned  # noqa: SLF001  # whether THIS thread holds the lock
+        self._owned = cast("Any", self._lock)._is_owned  # whether THIS thread holds the lock
         self._copying = _Copying()  # set while this thread runs the host copy, which runs outside the lock
 
     def offer(self, event: Event) -> bool:
@@ -502,6 +516,7 @@ class RuntimeJournal:
             "previousRuns": [],
             "previousRunsUnavailable": None,
             "agentEvidence": None,
+            **DURABLE_STATUS_DEFAULTS,
         }
 
     def request_routes(self, ids: AbstractSet[str]) -> dict[str, str]:

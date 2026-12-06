@@ -118,7 +118,7 @@ def _vendor_scan(url: str, dialect: str) -> tuple[list[str], dict[str, str], int
         found = asyncio.run(
             sqla.run_db_read(
                 engine,
-                lambda c: catalog._catalog_and_vendor(c, sqla_inspect.CatalogBounds(), Masker("MASKED", True, None)),  # noqa: SLF001
+                lambda c: catalog._catalog_and_vendor(c, sqla_inspect.CatalogBounds(), Masker("MASKED", True, None)),
                 5.0,
                 read_only=True,
             )

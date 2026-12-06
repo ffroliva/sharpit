@@ -1,5 +1,5 @@
 {
-  "fixture": "tests/fixtures/bootui/2.5.0/properties.json",
+  "fixture": "tests/fixtures/bootui/2.6.0/properties.json",
   "panel_map_rule": "bootui.panels is the sole fixture entry for panel configuration; bootui.panels.* keys are map members, not property rows, and are not synthesized from the settings registry.",
   "properties": [
     {
@@ -21,6 +21,12 @@
       "name": "bootui.activity.n-plus-one-threshold",
       "status": "matched",
       "difference": null
+    },
+    {
+      "name": "bootui.activity.persistence.application-id",
+      "status": "missing",
+      "difference": "No sharpit setting field/parser for activity_persistence_application_id",
+      "reason": "Task 3.13 adds journal-fed Live Activity and durable history."
     },
     {
       "name": "bootui.activity.persistence.buffer-max-entries",
@@ -63,9 +69,39 @@
       "difference": "No sharpit setting field/parser for activity_persistence_flush_interval"
     },
     {
+      "name": "bootui.activity.persistence.hot-max-entries",
+      "status": "missing",
+      "difference": "No sharpit setting field/parser for activity_persistence_hot_max_entries",
+      "reason": "Task 3.13 adds journal-fed Live Activity and durable history."
+    },
+    {
       "name": "bootui.activity.persistence.instance-id",
       "status": "missing",
       "difference": "No sharpit setting field/parser for activity_persistence_instance_id"
+    },
+    {
+      "name": "bootui.activity.persistence.max-pending-bytes",
+      "status": "missing",
+      "difference": "No sharpit setting field/parser for activity_persistence_max_pending_bytes",
+      "reason": "Task 3.13 adds journal-fed Live Activity and durable history."
+    },
+    {
+      "name": "bootui.activity.persistence.max-pending-entries",
+      "status": "missing",
+      "difference": "No sharpit setting field/parser for activity_persistence_max_pending_entries",
+      "reason": "Task 3.13 adds journal-fed Live Activity and durable history."
+    },
+    {
+      "name": "bootui.activity.persistence.namespace-id",
+      "status": "missing",
+      "difference": "No sharpit setting field/parser for activity_persistence_namespace_id",
+      "reason": "Task 3.13 adds journal-fed Live Activity and durable history."
+    },
+    {
+      "name": "bootui.activity.persistence.reader-archive-cross-namespace",
+      "status": "missing",
+      "difference": "No sharpit setting field/parser for activity_persistence_reader_archive_cross_namespace",
+      "reason": "Task 3.13 adds journal-fed Live Activity and durable history."
     },
     {
       "name": "bootui.activity.persistence.retention",
@@ -575,6 +611,12 @@
       "name": "bootui.mcp.max-results",
       "status": "matched",
       "difference": null
+    },
+    {
+      "name": "bootui.memory.include-histogram",
+      "status": "missing",
+      "difference": "No sharpit setting field/parser for memory_include_histogram",
+      "reason": "Task 2.13 records JVM-only memory histogram configuration as n-a."
     },
     {
       "name": "bootui.monitoring.exclude-self",

@@ -1,0 +1,47 @@
+S12	n-a	BootUI guards raw Spring Actuator routes and configures Actuator exposure, and sharpit has no Actuator routes.
+S14	n-a	BootUI discovers WebFlux WebSocket panels through WebSocket subprotocol metadata, while sharpit discovers routes through static ASGI introspection.
+C5	n-a	BootUI's memory scan uses a JVM full-GC class histogram, and sharpit has no JVM memory scan tool.
+A5	n-a	BootUI recognizes Hibernate schema defaults in Hibernate-generated DDL, which has no SQLAlchemy counterpart.
+A8	n-a	BootUI checks Spring Security web.ignoring() chains, which have no FastAPI counterpart.
+A12	n-a	BootUI's rule covers java.util.logging usage in Spring applications, and Java logging has no Python counterpart.
+A13	n-a	BootUI's rule covers stateful JDK formatters and XML processors, which have no JDK mechanism in Python.
+A15	n-a	BootUI detects self-invocation through Spring proxy receivers, and FastAPI has no Spring proxy mechanism.
+A17	n-a	BootUI detects test-only dependencies through Gradle cache coordinates, which have no Gradle cache counterpart in sharpit.
+A19	n-a	BootUI's CLI strict CI assessment rejects per-rule suppressed findings, while sharpit has no equivalent CI assessment mode.
+R4	n-a	BootUI's proxy-bypass and cache findings depend on Spring proxies and Spring cache-manager semantics, which FastAPI does not provide.
+P1	n-a	BootUI removed offline CLI archive commands that sharpit's CLI never provided.
+P2	n-a	BootUI's shell and PowerShell installers verify BootUI CLI artifacts with checksums and OpenPGP, while sharpit is installed through pip or uv.
+P3	n-a	BootUI's baseline is Spring Boot, Spring AI and Spring Modulith versions, all Java platform dependencies.
+P4	n-a	BootUI tunes JVM heap, Metaspace and garbage-collection behavior, which have no JVM counterpart in Python.
+P5	n-a	BootUI reviews CRaC checkpoint and restore cleanup, a JVM mechanism with no Python counterpart.
+P6	n-a	BootUI inspects GraalVM native-image hints and Spring AOT markers, which have no equivalent JVM tooling in sharpit.
+P7	n-a	BootUI's Quarkus checks inspect Java Kafka clients and native SQL attribution, and sharpit has no Quarkus runtime.
+P9	n-a	BootUI compresses a Java agent's Byte Buddy payload, and sharpit has no Java agent.
+P11	n-a	BootUI resolves inherited Spring MVC request mappings and native dispatch, which have no Spring MVC counterpart in FastAPI.
+property:bootui.memory.include-histogram	n-a	This property controls the JVM full-GC memory histogram, which has no sharpit memory scan counterpart.
+property:bootui.actuator.expose-defaults	n-a	This property controls Spring Actuator endpoint exposure, and sharpit has no Actuator endpoints.
+property:bootui.activity.persistence.namespace-id	missing	BootUI configures durable Live Activity namespace identity; sharpit has no durable history, which is planned with the journal-fed Live Activity lane.
+property:bootui.activity.persistence.application-id	missing	BootUI configures durable Live Activity application identity; sharpit has no durable history, which is planned with the journal-fed Live Activity lane.
+property:bootui.activity.persistence.max-pending-entries	missing	BootUI bounds pending durable Live Activity entries; sharpit has no durable history, which is planned with the journal-fed Live Activity lane.
+property:bootui.activity.persistence.max-pending-bytes	missing	BootUI bounds pending durable Live Activity bytes; sharpit has no durable history, which is planned with the journal-fed Live Activity lane.
+property:bootui.activity.persistence.hot-max-entries	missing	BootUI bounds the hot durable Live Activity history; sharpit has no durable history, which is planned with the journal-fed Live Activity lane.
+property:bootui.activity.persistence.reader-archive-cross-namespace	missing	BootUI configures cross-namespace durable Live Activity archive reads; sharpit has no durable history, which is planned with the journal-fed Live Activity lane.
+tool:get_live_activity:description	deviation	sharpit keeps its own description until durable history is ported, because BootUI's 2.6.0 text describes durable scope and multi-run origins; type, severity, route:, and current-run run: qualifiers already filter the live feed while namespace:, application:, and instance: answer empty with a durable-history-unavailable warning.
+tool:memory_scan	n-a	BootUI provides a JVM memory-scan tool, which sharpit does not provide.
+tool:get_spring_data_repositories	n-a	BootUI provides a Spring Data repository inventory tool, which sharpit does not provide.
+S4	matched	The trusted-source test test_xff_spoof_through_uvicorn_proxy_headers in tests/fastapi/test_install.py proves a proxy-rewritten client scope stays untrusted when X-Forwarded-For is present.
+dto:LiveActivityReport.origins	partial	Emits an empty list after persistenceOption because sharpit serves Live Activity from in-memory buffers and does not track durable journal origins.
+dto:RuntimeJournalStatusDto:offloadedEvents	partial	Emits 0 because sharpit does not offload runtime journal events to a durable backend.
+dto:RuntimeJournalStatusDto:durableOffloadedThrough	partial	Emits 0 because sharpit does not compact or offload runtime journal events to a durable backend.
+dto:RuntimeJournalStatusDto:durableCaptureActive	partial	Emits false because sharpit does not run asynchronous durable journal capture.
+dto:RuntimeJournalStatusDto:durableCaptureAccepted	partial	Emits 0 because sharpit does not run asynchronous durable journal capture.
+dto:RuntimeJournalStatusDto:durableCapturePending	partial	Emits 0 because sharpit does not run asynchronous durable journal capture.
+dto:RuntimeJournalStatusDto:durableCapturePendingBytes	partial	Emits 0 because sharpit does not run asynchronous durable journal capture.
+dto:RuntimeJournalStatusDto:durableCaptureDropped	partial	Emits 0 because sharpit does not run asynchronous durable journal capture.
+dto:RuntimeJournalStatusDto:durableCaptureQuarantined	partial	Emits 0 because sharpit does not run asynchronous durable journal capture.
+dto:RuntimeJournalStatusDto:durableCaptureWatermark	partial	Emits 0 because sharpit does not run asynchronous durable journal capture.
+run-id:format	matched	SharpitContext.run_id and RuntimeJournal.run_id generate 32 lowercase hexadecimal characters via secrets.token_hex(16), while instanceId stays 8 lowercase hex characters.
+S5	adapted	ConfigOverrideService serializes put and remove under one module lock and writes through an atomic temporary file (pinned by test_concurrent_put_and_remove_keep_every_acknowledged_change_on_disk in tests/engine/config/test_overrides.py); POSIX creates 0o700 directories and 0o600 files, whereas Windows creates no owner-only ACL because the standard library cannot set one, so the owner-only guarantee holds on POSIX only.
+P8	matched	ChangeStream tracks per-subscriber dirty flags and single-event tick readiness without replaying unwatched ticks (pinned by test_stalled_subscriber_does_not_delay_others_or_accumulate_refreshes and test_reconnecting_after_all_subscribers_leave_receives_only_future_refreshes in tests/engine/capture/test_streams.py).
+P10	n-a	BootUI's change bounds suppressed-exception walks in its Java agent; sharpit has no Java agent and its exception cause walk is already bounded and cycle-safe in sharpit/engine/capture/exceptions.py (pinned by test_causes_cycle_safe_max_eight in tests/engine/capture/test_exceptions.py).
+L1	partial	ActivityFilter.of parses type, severity, route:, run:, namespace:, application:, instance:, and free text as BootUI 2.6.0 does; get_live_activity filters by type, severity, text, route: (label id or template, keeping requests and their SQL/exception children), and run: against SharpitContext.run_id in memory, while namespace:, application:, and instance: apply only to durable history in BootUI 2.6.0 (LiveActivityController.readActivity) and answer with no entries and an explicit durable-history-unavailable warning because durable history is not ported yet.

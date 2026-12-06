@@ -101,8 +101,8 @@ GENERATORS: dict[str, Callable[[int], str]] = {
 
 def _pair_substitution(text: str) -> str:
     tracked = masking.Tracked(text)
-    masking._mask_pairs(masking._TEXT_QUOTED_PAIR, masking._QUOTED_PAIR_MASKED, tracked)  # noqa: SLF001
-    masking._mask_pairs(masking._TEXT_PAIR, masking._PAIR_MASKED, tracked)  # noqa: SLF001
+    masking._mask_pairs(masking._TEXT_QUOTED_PAIR, masking._QUOTED_PAIR_MASKED, tracked)
+    masking._mask_pairs(masking._TEXT_PAIR, masking._PAIR_MASKED, tracked)
     return tracked.text
 
 
@@ -134,7 +134,7 @@ def _shown_at(size: int) -> Entry:
 
 def _flags_at(size: int) -> Entry:
     spans = _overlapping(size)
-    return lambda text: render._hidden_flags(spans, len(text))  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    return lambda text: render._hidden_flags(spans, len(text))  # pyright: ignore[reportPrivateUsage]
 
 
 _NORMALIZE = partial(normalize, dialect=Dialect.POSTGRESQL)
