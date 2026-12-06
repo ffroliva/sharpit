@@ -21,12 +21,17 @@ def _source(
     pool: Pool | None = QUEUE,
     server: dict[str, str] | None = None,
     url_keys: frozenset[str] = frozenset(),
-    echo: bool = False,
+    echo: bool | str | None = False,
+    hide_parameters: bool | None = None,
+    logger_level: int | None = logging.WARNING,
 ) -> Source:
     catalog: dict[str, Any] = {"dialect": dialect, "tables": [], "tableCount": 0, "truncated": False,
                                "complete": True, "diagnostics": [], "server": dict(PG_SERVER if server is None
                                                                                    else server)}  # fmt: skip
-    return Source("db", dialect, driver, "AVAILABLE", None, catalog, pool, url_keys, echo)
+    echo_mode = "debug" if echo == "debug" else ("info" if echo else None)
+    return Source(
+        "db", dialect, driver, "AVAILABLE", None, catalog, pool, url_keys, echo_mode, hide_parameters, logger_level
+    )
 
 
 def _pin_logger(monkeypatch: pytest.MonkeyPatch, level: int = logging.WARNING) -> None:
@@ -281,7 +286,7 @@ def test_pool_without_a_timeout_is_a_gap_not_a_finding() -> None:
         _pre_ping = False
 
     engine = type("Engine", (), {"dialect": None, "url": None, "pool": NullPool(), "echo": False})()
-    _, _, pool, _, _ = engine_facts(engine)
+    _, _, pool, _, _, _, _ = engine_facts(engine)
     source = _source("mysql", pool=pool, server={"wait_timeout": "600", "max_connections": "151"})
 
     outcome = _check("DB-POOL-005", source)
@@ -294,7 +299,7 @@ def test_pool_without_a_timeout_is_a_gap_not_a_finding() -> None:
 def test_an_infinite_timeout_is_an_unbounded_wait_and_fires() -> None:
     sa = pytest.importorskip("sqlalchemy")
     engine = sa.create_engine("sqlite://", poolclass=sa.pool.QueuePool, pool_timeout=float("inf"))
-    _, _, pool, _, _ = engine_facts(engine)
+    _, _, pool, _, _, _, _ = engine_facts(engine)
     source = _source("mysql", pool=pool, server={"wait_timeout": "600", "max_connections": "151"})
 
     try:
