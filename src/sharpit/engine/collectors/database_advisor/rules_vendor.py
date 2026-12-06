@@ -149,6 +149,15 @@ _MYSQL_SQL = {
 }
 _INVISIBLE_SQL = "SELECT DISTINCT TABLE_NAME AS tbl, INDEX_NAME AS idx FROM information_schema.STATISTICS " \
     "WHERE TABLE_SCHEMA = DATABASE() AND {} ORDER BY 1, 2"  # fmt: skip
+_INDEX_DETAILS_SQL = (
+    "SELECT s.TABLE_NAME AS TABLE_NAME, s.INDEX_NAME AS INDEX_NAME, s.SEQ_IN_INDEX AS SEQ_IN_INDEX, "
+    "s.COLUMN_NAME AS COLUMN_NAME, s.SUB_PART AS SUB_PART, s.COLLATION AS COLLATION, "
+    "s.INDEX_TYPE AS INDEX_TYPE, s.NON_UNIQUE AS NON_UNIQUE, {vis}, {expr}, c.EXTRA AS COLUMN_EXTRA "
+    "FROM information_schema.STATISTICS s "
+    "LEFT JOIN information_schema.COLUMNS c ON c.TABLE_SCHEMA = s.TABLE_SCHEMA "
+    "AND c.TABLE_NAME = s.TABLE_NAME AND c.COLUMN_NAME = s.COLUMN_NAME "
+    "WHERE s.TABLE_SCHEMA = DATABASE() ORDER BY s.TABLE_NAME, s.INDEX_NAME, s.SEQ_IN_INDEX"
+)
 _UNENFORCED_CHECKS_SQL = (
     "SELECT tc.TABLE_NAME AS tbl, tc.CONSTRAINT_NAME AS name FROM information_schema.TABLE_CONSTRAINTS tc "
     "JOIN information_schema.TABLES t ON t.TABLE_SCHEMA = tc.TABLE_SCHEMA AND t.TABLE_NAME = tc.TABLE_NAME "
@@ -169,6 +178,14 @@ def _dialect_version(dialect: Any) -> tuple[int, ...] | None:
     return tuple(parts) if parts else None
 
 
+def _dialect_at_least(dialect: Any, *minimum: int) -> bool:
+    parts = _dialect_version(dialect)
+    if parts is None:
+        return True  # unknown version: attempt gated read so unsupported columns fail to SKIPPED
+    padded = (*parts, *(0,) * len(minimum))[: len(minimum)]
+    return padded >= minimum
+
+
 def _statements(dialect: Any) -> dict[str, str]:
     name = str(getattr(dialect, "name", ""))
     if name in PG:
@@ -187,9 +204,16 @@ def _statements(dialect: Any) -> dict[str, str]:
     if name not in MYSQL:
         return {}
     mariadb = name == "mariadb" or getattr(dialect, "is_mariadb", False) is True
+    vis = (
+        ("s.IGNORED AS IGNORED" if _dialect_at_least(dialect, 10, 6) else "NULL AS IGNORED")
+        if mariadb
+        else ("s.IS_VISIBLE AS IS_VISIBLE" if _dialect_at_least(dialect, 8, 0) else "NULL AS IS_VISIBLE")
+    )
+    expr = "NULL AS EXPRESSION" if mariadb or not _dialect_at_least(dialect, 8, 0, 13) else "s.EXPRESSION AS EXPRESSION"
     statements = {
         **_MYSQL_SQL,
         "invisible": _INVISIBLE_SQL.format("IGNORED = 'YES'" if mariadb else "IS_VISIBLE = 'NO'"),
+        "indexDetails": _INDEX_DETAILS_SQL.format(vis=vis, expr=expr),
     }
     if not mariadb:
         statements["unenforcedChecks"] = _UNENFORCED_CHECKS_SQL

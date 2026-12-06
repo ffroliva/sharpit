@@ -819,3 +819,85 @@ def test_postgres_fk_state_uses_exact_unique_rows_and_never_infers_absent_row() 
         },
     )
     assert _targets(schema_011.check(truncated_source)) == ["db/c: FK"]
+
+
+def _fake_mysql_conn(dialect_name: str, is_mariadb: bool, version: tuple[int, ...], executed: list[str]) -> Any:
+    class _Res:
+        def __init__(self, sql: str) -> None:
+            self._sql = sql
+
+        def keys(self) -> list[str]:
+            if "SEQ_IN_INDEX" in self._sql:
+                return [
+                    "TABLE_NAME",
+                    "INDEX_NAME",
+                    "SEQ_IN_INDEX",
+                    "COLUMN_NAME",
+                    "SUB_PART",
+                    "COLLATION",
+                    "INDEX_TYPE",
+                    "NON_UNIQUE",
+                    "IGNORED" if is_mariadb else "IS_VISIBLE",
+                    "EXPRESSION",
+                    "COLUMN_EXTRA",
+                ]
+            return ["tbl", "engine"]
+
+        def fetchmany(self, _n: int) -> list[tuple[Any, ...]]:
+            if "SEQ_IN_INDEX" in self._sql:
+                return [
+                    ("t", "ix_a", 1, "a", None, "A", "BTREE", 1, "NO" if is_mariadb else "YES", None, ""),
+                ]
+            return []
+
+    def exec_sql(_self: Any, sql: str) -> _Res:
+        executed.append(sql)
+        return _Res(sql)
+
+    dialect = type(
+        "FakeDialect",
+        (),
+        {"name": dialect_name, "is_mariadb": is_mariadb, "server_version_info": version},
+    )()
+    return type("FakeConn", (), {"dialect": dialect, "exec_driver_sql": exec_sql})()
+
+
+def test_mysql_and_mariadb_read_vendor_collects_index_details() -> None:
+    # ported: MySqlCatalogReader.indexDetailsSql (MySQL IS_VISIBLE+EXPRESSION; MariaDB IGNORED without EXPRESSION)
+    for dialect_name, is_mariadb, version in (
+        ("mysql", False, (8, 4, 0)),
+        ("mariadb", True, (10, 11, 0)),
+        ("mysql", False, (5, 7, 44)),
+    ):
+        executed: list[str] = []
+        conn = _fake_mysql_conn(dialect_name, is_mariadb, version, executed)
+
+        found = rules_vendor.read_vendor(conn, CatalogBounds(), Masker("MASKED", True, None))
+
+        index_sql = [s for s in executed if "information_schema.STATISTICS" in s and "SEQ_IN_INDEX" in s]
+        assert len(index_sql) == 1
+        assert "indexDetails" in found
+        assert "error" not in found["indexDetails"]
+        assert len(found["indexDetails"]["rows"]) == 1
+        sql_text = index_sql[0]
+        for col in (
+            "TABLE_NAME",
+            "INDEX_NAME",
+            "SEQ_IN_INDEX",
+            "COLUMN_NAME",
+            "SUB_PART",
+            "COLLATION",
+            "INDEX_TYPE",
+            "NON_UNIQUE",
+        ):
+            assert col in sql_text
+        if is_mariadb:
+            assert "s.IGNORED" in sql_text
+            assert "IS_VISIBLE" not in sql_text
+            assert "s.EXPRESSION" not in sql_text
+        elif version >= (8, 0, 13):
+            assert "s.IS_VISIBLE" in sql_text
+            assert "s.EXPRESSION" in sql_text
+        else:
+            assert "s.IS_VISIBLE" not in sql_text
+            assert "s.EXPRESSION" not in sql_text

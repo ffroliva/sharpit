@@ -425,7 +425,7 @@ the 0.10.0 lane fragments in `docs/reference/matrix-updates/` (57 entries):
 ## 0.11.0 against BootUI 2.6.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (23 entries):
+the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (72 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -452,3 +452,52 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (23 entries):
 | rules | DB-SCHEMA-011 | adapted | PostgreSQL catalog reads cover only the connection's current schema (sharpit's reflection scans the default schema), while BootUI reads every non-system schema. The no-eligible-foreign-key outcome reason differs while retaining the same status. SQL is fixed and selected by server_version_info. |
 | rules | PT-A05-060 | adapted | BootUI 2.6.0 severity, order, folding and advice; evidence and advice use sharpit's static wording without quoted CSP source tokens (pinned by test_csp_weakness_output_does_not_echo_policy_values); a wording difference, not a value echo |
 | rules | PT-A05-067 | adapted | BootUI 2.6.0 MissingCspHardeningDirectivesCheck emits nothing when PT-A05-060 fires (either weak script sources or unrestricted scripts) so missing object-src and base-uri are not penalized twice, and reports missing directive names using directive presence rather than truthiness. sharpit matches this gating, severity (LOW), evidence, recommendation, and learnMoreUrl; directive names remain the only header details mentioned. |
+| rules | DB-SCHEMA-003 | adapted | BootUI 2.6.0 MySQL/MariaDB completeness and shape matching (consistentIndexRows last-group-only truncation, SEQ_IN_INDEX contiguity, consistent NON_UNIQUE/IS_VISIBLE/IGNORED/INDEX_TYPE, ordinaryComparisonCandidate exclusion of prefix/expression/generated indexes, comparableMethodWith shape check, InnoDB, and MariaDB temporal unique exclusion); remaining differences: SQLAlchemy does not expose automatic index ownership or PostgreSQL pg_index operator-class/indisvalid/INCLUDE/partition metadata (PostgreSQL compares column_sorting and options directly), Oracle has no verified read-only path, and H2 is n-a (SQLAlchemy has no H2 dialect). |
+| rules | DB-SCHEMA-005 | adapted | BootUI 2.6.0 MySQL/MariaDB primary-key overlap candidates via couldDuplicatePrimaryKey (leading PK prefixes, blank/unreadable columns, and unknown uniqueness) excluding prefix/expression/generated/non-ordinary indexes against the catalog PRIMARY InnoDB index; remaining differences: SQLAlchemy omits PRIMARY from table indexes so backing comes from indexDetails PRIMARY rows and even one unverified candidate raises unknown (BootUI uses >=2 when backing is null), PostgreSQL uses primaryKey columns and column_sorting without constraint linkage, Oracle is unsupported, and H2 is n-a. |
+| rules | DB-DRIVER-007 | adapted | BootUI's HIB-CONFIG-018 reads Hibernate bind and extract logger categories; sharpit reports the SQLAlchemy equivalents (echo, hide_parameters, the sqlalchemy.engine logger level) under DB-DRIVER-007 with an echo-values identity, and an unreadable logger level is missing evidence as in BootUI. |
+| rules | HIB-FETCH-001 | n-a | BootUI reviews JPA eager to-one mappings, including JPA's default-eager behavior, which SQLAlchemy has no counterpart for because its relationships default to lazy loading. |
+| rules | HIB-FETCH-010 | n-a | BootUI reviews JPA eager collection mappings, but SQLAlchemy has no JPA collection-fetch mechanism. |
+| rules | HIB-QUERY-010 | n-a | BootUI reviews Hibernate filtered collection fetch joins that can initialize incomplete managed collections, and SQLAlchemy has no corresponding Hibernate query-shape model. |
+| rules | HIB-CONFIG-004 | n-a | BootUI checks effective JDBC batching configuration, while sharpit has no Hibernate or JDBC batching setting because SQLAlchemy handles insert batching itself. |
+| rules | SPRING-WIRING-011 | n-a | BootUI checks Spring @Async, @Cacheable and @Transactional infrastructure, which has no Spring bean or proxy mechanism in FastAPI. |
+| rules | SPRING-WIRING-012 | n-a | BootUI checks Spring @Scheduled methods against Spring scheduling infrastructure, which has no Spring bean-post-processor counterpart in FastAPI. |
+| rules | RAPI-VALID-001 | n-a | BootUI checks Jakarta Bean Validation constraints and Spring web-boundary cascade triggers, while FastAPI validates Pydantic request models at the boundary. |
+| rules | RAPI-VALID-002 | n-a | BootUI checks Jakarta Bean Validation request constraints, while FastAPI uses Pydantic validation rather than Bean Validation. |
+| rules | RAPI-VALID-007 | n-a | BootUI checks Bean Validation constraints reachable through Spring request-model cascades, while FastAPI uses Pydantic model validation. |
+| rules | SEC-AUTHZ-006 | n-a | BootUI reports Spring Security filterless chains and web.ignoring() patterns; FastAPI has no security filter chain that requests can bypass, so the rule has no counterpart. |
+| insights | R1 | adapted | REPLACE joins the write classifier as BootUI SqlTables (same regex); BootUI states in its runtime-insights documentation and SqlShapes javadoc that CTE-headed writes and procedure calls are not classified as writes, so no finding does not prove read-only behavior. sharpit also shows this limitation for safe-method-dml and unbatched-write-loop. |
+| insights | kind:after-commit-writes | n-a | BootUI observes Spring transactional event phases; the SQLAlchemy after_commit hook is the Python analogue and needs its own design, so the kind stays unimplemented. |
+| insights | kind:split-transaction-writes | partial | Blocked on a journaled transaction source. |
+| insights | kind:connections-per-request:wording | adapted | BootUI 2.6.0 ConnectionsPerRequest check text and limitations are retained verbatim, including both pool-maximum variants and no hold-and-wait estimate; the limitation names execution ids, which sharpit connection events do not record (they carry the thread only). |
+| config | S6 | adapted | missing rules for the overrides file and its temp files are appended before every save where they are missing or negated; BootUI creates the file only when absent and never touches an existing one; the default .sharpit/.gitignore is tracked, so a save may change it; a symlinked or unreadable .gitignore is left alone and the save proceeds; no heap-dump rule (sharpit writes none) |
+| contract | S12 | n-a | BootUI guards raw Spring Actuator routes and configures Actuator exposure, and sharpit has no Actuator routes. |
+| contract | S14 | n-a | BootUI discovers WebFlux WebSocket panels through WebSocket subprotocol metadata, while sharpit discovers routes through static ASGI introspection. |
+| contract | C5 | n-a | BootUI's memory scan uses a JVM full-GC class histogram, and sharpit has no JVM memory scan tool. |
+| contract | A5 | n-a | BootUI recognizes Hibernate schema defaults in Hibernate-generated DDL, which has no SQLAlchemy counterpart. |
+| contract | A8 | n-a | BootUI checks Spring Security web.ignoring() chains, which have no FastAPI counterpart. |
+| contract | A12 | n-a | BootUI's rule covers java.util.logging usage in Spring applications, and Java logging has no Python counterpart. |
+| contract | A13 | n-a | BootUI's rule covers stateful JDK formatters and XML processors, which have no JDK mechanism in Python. |
+| contract | A15 | n-a | BootUI detects self-invocation through Spring proxy receivers, and FastAPI has no Spring proxy mechanism. |
+| contract | A17 | n-a | BootUI detects test-only dependencies through Gradle cache coordinates, which have no Gradle cache counterpart in sharpit. |
+| contract | A19 | n-a | BootUI's CLI strict CI assessment rejects per-rule suppressed findings, while sharpit has no equivalent CI assessment mode. |
+| contract | R4 | n-a | BootUI's proxy-bypass and cache findings depend on Spring proxies and Spring cache-manager semantics, which FastAPI does not provide. |
+| contract | P1 | n-a | BootUI removed offline CLI archive commands that sharpit's CLI never provided. |
+| contract | P2 | n-a | BootUI's shell and PowerShell installers verify BootUI CLI artifacts with checksums and OpenPGP, while sharpit is installed through pip or uv. |
+| contract | P3 | n-a | BootUI's baseline is Spring Boot, Spring AI and Spring Modulith versions, all Java platform dependencies. |
+| contract | P4 | n-a | BootUI tunes JVM heap, Metaspace and garbage-collection behavior, which have no JVM counterpart in Python. |
+| contract | P5 | n-a | BootUI reviews CRaC checkpoint and restore cleanup, a JVM mechanism with no Python counterpart. |
+| contract | P6 | n-a | BootUI inspects GraalVM native-image hints and Spring AOT markers, which have no equivalent JVM tooling in sharpit. |
+| contract | P7 | n-a | BootUI's Quarkus checks inspect Java Kafka clients and native SQL attribution, and sharpit has no Quarkus runtime. |
+| contract | P9 | n-a | BootUI compresses a Java agent's Byte Buddy payload, and sharpit has no Java agent. |
+| contract | P11 | n-a | BootUI resolves inherited Spring MVC request mappings and native dispatch, which have no Spring MVC counterpart in FastAPI. |
+| contract | property:bootui.memory.include-histogram | n-a | This property controls the JVM full-GC memory histogram, which has no sharpit memory scan counterpart. |
+| contract | property:bootui.actuator.expose-defaults | n-a | This property controls Spring Actuator endpoint exposure, and sharpit has no Actuator endpoints. |
+| contract | property:bootui.activity.persistence.namespace-id | missing | BootUI configures durable Live Activity namespace identity; sharpit has no durable history, which is planned with the journal-fed Live Activity lane. |
+| contract | property:bootui.activity.persistence.application-id | missing | BootUI configures durable Live Activity application identity; sharpit has no durable history, which is planned with the journal-fed Live Activity lane. |
+| contract | property:bootui.activity.persistence.max-pending-entries | missing | BootUI bounds pending durable Live Activity entries; sharpit has no durable history, which is planned with the journal-fed Live Activity lane. |
+| contract | property:bootui.activity.persistence.max-pending-bytes | missing | BootUI bounds pending durable Live Activity bytes; sharpit has no durable history, which is planned with the journal-fed Live Activity lane. |
+| contract | property:bootui.activity.persistence.hot-max-entries | missing | BootUI bounds the hot durable Live Activity history; sharpit has no durable history, which is planned with the journal-fed Live Activity lane. |
+| contract | property:bootui.activity.persistence.reader-archive-cross-namespace | missing | BootUI configures cross-namespace durable Live Activity archive reads; sharpit has no durable history, which is planned with the journal-fed Live Activity lane. |
+| contract | tool:get_live_activity:description | deviation | sharpit keeps its own description because BootUI's 2.6.0 text describes durable qualifiers sharpit does not have yet. |
+| contract | tool:memory_scan | n-a | BootUI provides a JVM memory-scan tool, which sharpit does not provide. |
+| contract | tool:get_spring_data_repositories | n-a | BootUI provides a Spring Data repository inventory tool, which sharpit does not provide. |
