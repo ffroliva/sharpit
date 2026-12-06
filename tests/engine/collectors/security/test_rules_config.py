@@ -9,7 +9,9 @@ from starlette.middleware.httpsredirect import HTTPSRedirectMiddleware
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from fastapi import FastAPI
-from sharpit.engine.collectors.security import View
+from sharpit.engine.collectors.security import Inputs, View
+from sharpit.engine.collectors.security.report import scan_evaluation
+from sharpit.engine.spi import SecuredRoute, SecurityFacts, SecurityModel
 
 RuleRun = Callable[..., list[tuple[str, str]]]
 DEV_SECRET = "dev-only-signing-secret-9f8e7d"
@@ -87,3 +89,20 @@ def test_literal_secret_default_message_has_no_value(run_rule: RuleRun, tmp_path
     found = run_rule("SEC-CONFIG-007", _app(), source=_package(tmp_path))
     assert found != []
     assert DEV_SECRET not in repr(found)
+
+
+def test_https_in_production_skips_with_unread_middleware_stack():
+    # adapted from: SecurityRulesTests.strictHttpFirewallUnknownDoesNotEstablishAPassOrUsableEvidence
+    model = SecurityModel(
+        True,
+        (),
+        (),
+        (SecuredRoute(("GET",), "/items", "app:items"),),
+        ("Middleware stack could not be read.",),
+    )
+    inputs = Inputs(model, SecurityFacts(False, None, (), (), ()), None, view=PRODUCTION)
+    evaluation = scan_evaluation(inputs)
+    assert "SEC-CONFIG-006" in evaluation.skipped
+    assert "SEC-CONFIG-006" not in evaluation.evaluated
+    assert any("SEC-CONFIG-006" in item for item in evaluation.evidence["limitations"])
+    assert not any(f.rule_id == "SEC-CONFIG-006" for f in evaluation.findings)

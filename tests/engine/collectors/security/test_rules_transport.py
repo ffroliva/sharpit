@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections import UserList
 from collections.abc import Callable
 from typing import Any
 
+import pytest
 from fastapi.security import OAuth2AuthorizationCodeBearer, OpenIdConnect
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -12,7 +14,8 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from fastapi import Depends, FastAPI
-from sharpit.engine.collectors.security import View
+from sharpit.engine.collectors.security import Inputs, View
+from sharpit.engine.collectors.security.report import scan_evaluation
 
 RuleRun = Callable[..., list[tuple[str, str]]]
 LONG_SECRET = "x" * 40
@@ -144,3 +147,59 @@ def test_proxy_rule_keeps_its_own_trigger_where_the_pentesting_forwarded_header_
     present = _app((ProxyHeadersMiddleware, {}))
     assert run_rule("SEC-FAPI-003", listed) == []
     assert run_rule("SEC-FAPI-003", present) == []
+
+
+class _TupleOrigins(tuple[str, ...]):
+    pass
+
+
+class _SettingsOrigins(UserList[str]):
+    pass
+
+
+@pytest.mark.parametrize(
+    ("args", "kwargs"),
+    [
+        ((["*"],), {}),
+        ((), {"allow_origins": _SettingsOrigins(["*"])}),
+        ((), {"allow_origins": _TupleOrigins(["*"])}),
+        ((), {"allow_origins": ["*"], "allow_credentials": 1}),
+        ((), {"allow_origin_regex": "[unclosed"}),
+    ],
+    ids=["positional", "settings-list", "tuple-subclass", "truthy-non-bool", "invalid-regex"],
+)
+def test_cors_rules_skip_on_positional_and_untyped_options(
+    inputs_of: Callable[..., Inputs], args: tuple[Any, ...], kwargs: dict[str, Any]
+):
+    # adapted from: SecurityRulesTests.corsWildcardOriginRuleIsSkippedWhenOnlyACustomCorsSourceIsPresent
+    app = FastAPI()
+    app.add_middleware(CORSMiddleware, *args, **kwargs)
+    app.get("/items")(lambda: "items")
+    evaluation = scan_evaluation(inputs_of(app))
+    for rule_id in ("SEC-CORS-001", "SEC-CORS-002", "SEC-CORS-006"):
+        assert rule_id in evaluation.skipped
+        assert rule_id not in evaluation.evaluated
+        assert any(rule_id in item for item in evaluation.evidence["limitations"])
+
+
+@pytest.mark.parametrize(
+    ("args", "kwargs"),
+    [
+        ((SHORT_SECRET,), {}),
+        ((), {"secret_key": LONG_SECRET, "https_only": 1}),
+        ((), {"secret_key": object(), "same_site": 123}),
+    ],
+    ids=["positional", "truthy-non-bool", "untyped-options"],
+)
+def test_session_rules_skip_on_positional_and_untyped_options(
+    inputs_of: Callable[..., Inputs], args: tuple[Any, ...], kwargs: dict[str, Any]
+):
+    # adapted from: SecurityRulesTests.corsWildcardOriginRuleIsSkippedWhenOnlyACustomCorsSourceIsPresent
+    app = FastAPI()
+    app.add_middleware(SessionMiddleware, *args, **kwargs)
+    app.get("/items")(lambda: "items")
+    evaluation = scan_evaluation(inputs_of(app, view=View(production=True)))
+    for rule_id in ("SEC-SESSION-002", "SEC-SESSION-004", "SEC-SESSION-008"):
+        assert rule_id in evaluation.skipped
+        assert rule_id not in evaluation.evaluated
+        assert any(rule_id in item for item in evaluation.evidence["limitations"])

@@ -148,3 +148,80 @@ def test_view_reads_profiles_and_levels_without_creating_loggers():
     assert (production.production, development.production) == (True, False)
     assert "uvicorn" in production.debug_loggers
     assert [name for name in absent if name in loggers] == []
+
+
+def test_view_of_reads_effective_level_without_creating_loggers(monkeypatch: pytest.MonkeyPatch):
+    # adapted from: SecurityRulesTests.securityDebugLoggingFiresForDebugLevelInProduction
+    settings = load_settings({}, {})
+    loggers = logging.Logger.manager.loggerDict
+    parent = logging.getLogger("sqlalchemy")
+    child_absent = "sqlalchemy.engine" not in loggers
+    child = logging.getLogger("sqlalchemy.engine")
+    parent_level = parent.level
+    child_level = child.level
+    absent = [name for name in FRAMEWORK_LOGGERS if name not in loggers]
+    parent.setLevel(logging.DEBUG)
+    child.setLevel(logging.NOTSET)
+    try:
+
+        def forbid_get_logger(*_args: Any, **_kwargs: Any) -> Any:
+            raise AssertionError("view_of must not call logging.getLogger")
+
+        def forbid_set_level(*_args: Any, **_kwargs: Any) -> Any:
+            raise AssertionError("view_of must not call setLevel")
+
+        monkeypatch.setattr(logging, "getLogger", forbid_get_logger)
+        monkeypatch.setattr(logging.Logger, "setLevel", forbid_set_level)
+        production = view_of(settings, {"APP_ENV": "prod"})
+        assert "sqlalchemy.engine" in production.debug_loggers
+        assert [name for name in absent if name in loggers] == []
+    finally:
+        monkeypatch.undo()
+        child.setLevel(child_level)
+        parent.setLevel(parent_level)
+        if child_absent:
+            loggers.pop("sqlalchemy.engine", None)
+
+
+def test_view_of_reads_inherited_debug_when_child_logger_not_registered(monkeypatch: pytest.MonkeyPatch):
+    settings = load_settings({}, {})
+    loggers = logging.Logger.manager.loggerDict
+    parent = logging.getLogger("sqlalchemy")
+    saved_child = loggers.pop("sqlalchemy.engine", None)
+    parent_level = parent.level
+    parent.setLevel(logging.DEBUG)
+    try:
+        monkeypatch.setattr(
+            logging, "getLogger", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("must not call getLogger"))
+        )
+        production = view_of(settings, {"APP_ENV": "prod"})
+        assert "sqlalchemy.engine" in production.debug_loggers
+        assert "sqlalchemy.engine" not in loggers
+    finally:
+        monkeypatch.undo()
+        parent.setLevel(parent_level)
+        if saved_child is not None:
+            loggers["sqlalchemy.engine"] = saved_child
+
+
+def test_unreadable_rule_is_skipped_and_recorded_as_limitation(
+    service_for: ServiceFor, inputs_of: InputsOf, tmp_path: Path
+):
+    # adapted from: SecurityScannerTests.skippedRuleSurfacesSkippedStatusAndReason
+    from sharpit.engine.collectors.security.report import scan_evaluation
+
+    (tmp_path / "app.py").write_text("", encoding="utf-8")
+    app = FastAPI()
+    app.add_middleware(CORSMiddleware, ["*"])
+    app.get("/items")(lambda: "items")
+    inputs = inputs_of(app, tmp_path / "app.py")
+    evaluation = scan_evaluation(inputs)
+    assert "SEC-CORS-001" in evaluation.skipped
+    assert "SEC-CORS-001" not in evaluation.evaluated
+    assert any("SEC-CORS-001" in item for item in evaluation.evidence["limitations"])
+    assert evaluation.status == "PARTIAL"
+    assert evaluation.evidence["coverageComplete"] is False
+
+    scanned = service_for(lambda: inputs).scan()
+    assert scanned["scan"]["status"] == "PARTIAL"
+    assert scanned["rulesEvaluated"] == len(report.RULES)
