@@ -376,6 +376,7 @@ class SqlTraceRecorder:
                         self._apply(*item)
             finally:
                 self._storing = False
+                self._pending.clear()  # a failed store drops its queued work: a stale clear must not wipe the next row
 
     def _apply(
         self, row: dict[str, Any], dialect: Dialect, shape: Shape, category: str, millis: int, site: str | None
