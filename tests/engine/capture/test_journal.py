@@ -327,6 +327,63 @@ def test_journal_accepted_offer_overhead_budget() -> None:
     check_budget("runtime journal offer", result, 20_000, "µs", 1000)
 
 
+def test_journal_evicted_offer_overhead_budget() -> None:
+    """Evicting offer on a full ring with the evicted-trace structure pre-filled to cap 16384.
+
+    Budget (25 us) is chosen from the 20 us accepted-offer budget above with room for ring eviction and
+    evicted-trace cap maintenance.
+    """
+    module = _journal_module()
+    per_round = 500
+    rounds = 60
+    journal = module.RuntimeJournal(max_events=1000, max_bytes=10_000_000, queue_capacity=1000, sources=("http",))
+    for idx in range(1000 + 16_384):
+        journal.offer({"source": "http", "message": "GET /pets 200", "durationMs": 3, "traceId": f"pre-{idx}"})
+
+    batches = [
+        [
+            {"source": "http", "message": "GET /pets 200", "durationMs": 3, "traceId": f"t-{r}-{i}"}
+            for i in range(per_round)
+        ]
+        for r in range(rounds)
+    ]
+    off_idx = iter(range(rounds))
+    on_idx = iter(range(rounds))
+
+    def round_of(sink: Any, batch: list[dict[str, object]]) -> float:
+        start = time.perf_counter_ns()
+        for ev in batch:
+            sink.offer(ev)
+        return (time.perf_counter_ns() - start) / per_round
+
+    result = paired(
+        lambda: round_of(module.NULL_SINK, batches[next(off_idx)]),
+        lambda: round_of(journal, batches[next(on_idx)]),
+        rounds,
+    )
+    assert journal.status()["evictedEvents"] == 16_384 + rounds * per_round
+    assert len(journal._evicted_traces) == 16_384
+    check_budget("runtime journal offer with eviction", result, 25_000, "µs", 1000)
+
+
+def test_journal_does_not_import_request_journal() -> None:
+    from pathlib import Path
+
+    from tests.engine.test_import_boundary import imports
+
+    src = Path(__file__).resolve().parents[3] / "src" / "sharpit" / "engine" / "capture"
+    bad = [
+        name
+        for name in imports(src / "journal.py")
+        if name == "sharpit.engine.capture.request_journal"
+        or name.startswith("sharpit.engine.capture.request_journal.")
+    ]
+    assert bad == []
+    dto = importlib.import_module("sharpit.engine.capture.request_journal.dto")
+    assert dto.http_route.__module__ == dto.opens_execution.__module__
+    assert dto.http_route.__module__ != "sharpit.engine.capture.request_journal.dto"
+
+
 def test_an_unconfigured_source_is_dropped_and_counted() -> None:
     journal = _journal_module().RuntimeJournal(max_events=10, max_bytes=4096, queue_capacity=10, sources=("sql",))
     assert journal.offer({"source": "processes", "pid": 1}) is False

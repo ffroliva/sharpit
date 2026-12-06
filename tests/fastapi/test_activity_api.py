@@ -491,7 +491,6 @@ def test_request_journal_route_matches_full_view_byte_for_byte(
     no_side_effects: SideEffectGuard,
 ) -> None:
     from sharpit.engine.capture.request_journal import profile_from_events
-    from sharpit.settings_registry import JOURNAL_SOURCES
 
     secret = "_".join(("sk", "live", "0123456789abcdef0123456789"))
     app = FastAPI()
@@ -520,7 +519,7 @@ def test_request_journal_route_matches_full_view_byte_for_byte(
     assert resp.status_code == 200
     journal = handle.context.capture.journal
     assert journal is not None
-    status, records, _, horizon = journal.view(JOURNAL_SOURCES)
+    status, records, horizon, evicted_traces, sequences = journal.request_profile_view(rid)
     panels = handle.context.settings.panels
     expected = profile_from_events(
         status,
@@ -529,7 +528,8 @@ def test_request_journal_route_matches_full_view_byte_for_byte(
         rid,
         masker=handle.context.masker,
         panel_enabled=lambda p: _panel_enabled(panels, p),
-        evicted_request_of=getattr(journal, "evicted_request_of", None),
+        evicted_request_of=evicted_traces.__contains__,
+        sequences=sequences,
     )
     assert json.dumps(resp.json(), sort_keys=True) == json.dumps(expected, sort_keys=True)
     assert no_side_effects.violations == []
@@ -575,4 +575,51 @@ def test_request_journal_durable_archive_refusal_sanitizes_echoed_id(
     assert body["available"] is False
     assert body["unavailableReason"] == "Durable journal archive settings are unavailable"
     assert body["requestId"] is None
+    assert no_side_effects.violations == []
+
+
+@pytest.mark.parametrize("param", ["namespace", "application", "run", "instance"])
+def test_request_journal_refuses_repeated_durable_archive_params(
+    param: str,
+    no_side_effects: SideEffectGuard,
+) -> None:
+    app, _ = _app(state_dir=str(no_side_effects.state_dir))
+    no_side_effects.unblock_network()
+    with _client(app) as client:
+        client.get("/pets")
+        entries = client.get(API).json()["entries"]
+        rid = next(e["id"] for e in entries if e["type"] == "REQUEST")
+        no_side_effects.block_network()
+        trailing_blank = client.get(f"{API}/request/{rid}/journal?{param}=prod&{param}=")
+        leading_blank = client.get(f"{API}/request/{rid}/journal?{param}=&{param}=prod")
+        all_blank = client.get(f"{API}/request/{rid}/journal?{param}=&{param}=%20%09")
+    assert trailing_blank.status_code == 200
+    assert trailing_blank.json()["available"] is False
+    assert trailing_blank.json()["unavailableReason"] == "Durable journal archive settings are unavailable"
+    assert leading_blank.status_code == 200
+    assert leading_blank.json()["available"] is False
+    assert leading_blank.json()["unavailableReason"] == "Durable journal archive settings are unavailable"
+    assert all_blank.status_code == 200
+    assert all_blank.json()["available"] is True
+    assert no_side_effects.violations == []
+
+
+@pytest.mark.parametrize("non_java_ws", ["\u00a0", "\u2007", "\u202f", "\u0085"])
+def test_request_journal_refuses_non_java_whitespace_durable_params(
+    non_java_ws: str,
+    no_side_effects: SideEffectGuard,
+) -> None:
+    app, _ = _app(state_dir=str(no_side_effects.state_dir))
+    no_side_effects.unblock_network()
+    with _client(app) as client:
+        client.get("/pets")
+        entries = client.get(API).json()["entries"]
+        rid = next(e["id"] for e in entries if e["type"] == "REQUEST")
+        no_side_effects.block_network()
+        refused = client.get(f"{API}/request/{rid}/journal", params={"namespace": non_java_ws})
+    assert refused.status_code == 200
+    body = refused.json()
+    assert body["available"] is False
+    assert body["unavailableReason"] == "Durable journal archive settings are unavailable"
+    assert body["requestId"] == rid
     assert no_side_effects.violations == []

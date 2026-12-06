@@ -939,6 +939,7 @@ def test_targeted_selector_matches_full_view_byte_for_byte(exposure: Exposure, d
     secret = "_".join(("sk", "live", "0123456789abcdef0123456789"))
     journal.offer(_sql("r1", 1_001, 2_000_000, f"select * from users where token = '{secret}'", data_source="primary"))
     journal.offer(_child("r1", "log", 1_002, -1, logger="app.auth", level="WARN", template=f"password={secret}"))
+    journal.offer(_child("r1", "exception", 1_002, -1, groupId="auth-err", exceptionClass="ValueError"))
     journal.offer(_ai("trace-shared", 1_003, model="gpt-4o"))
     journal.offer(_http("r1", 1_000, 10_000_000, trace_id="trace-shared", path=f"/reset/{secret};sid=xyz"))
     journal.offer(_http("r2", 1_002, 20_000_000, trace_id="trace-shared", route_template="/other", route="GET /other"))
@@ -952,6 +953,9 @@ def test_targeted_selector_matches_full_view_byte_for_byte(exposure: Exposure, d
         assert targeted["requestId"] is None
 
     status, records, _, horizon = journal.view(JOURNAL_SOURCES)
+    full_seqs: dict[str, list[int]] = {}
+    for seq, (ev, _, _, _) in enumerate(journal._events):  # pyright: ignore[reportPrivateUsage]
+        full_seqs.setdefault(str(ev.get("source")), []).append(seq)
     evicted_fn = getattr(journal, "evicted_request_of", None)
     full_view = profile_from_events(
         status,
@@ -961,8 +965,12 @@ def test_targeted_selector_matches_full_view_byte_for_byte(exposure: Exposure, d
         masker=masker,
         panel_enabled=panel_enabled,
         evicted_request_of=evicted_fn,
+        sequences=full_seqs,
     )
     assert json.dumps(targeted, sort_keys=True) == json.dumps(full_view, sort_keys=True)
+    if exposure != Exposure.METADATA_ONLY:
+        expected_sources = ["log", "exception"] if disable_sql else ["sql", "log", "exception"]
+        assert [item["source"] for item in targeted["timeline"]] == expected_sources
 
 
 def test_mail_event_renders_on_timeline_with_sharpit_fields() -> None:
@@ -1044,12 +1052,66 @@ def test_shared_id_anchor_picks_newest_entry_in_journal_order() -> None:
 
 def test_evicted_trace_cap_matches_bootui_16384() -> None:
     journal = _journal(max_events=1)
-    for idx in range(1_026):
+    for idx in range(16_385):
         journal.offer(_http(f"r-{idx}", 1_000 + idx, 1_000_000, trace_id=f"trace-{idx}"))
 
+    assert journal.status()["evictedEvents"] == 16_384
     assert journal.evicted_request_of("trace-0") is True
 
+    journal.offer(_http("r-16385", 20_000, 1_000_000, trace_id="trace-16385"))
+    assert journal.status()["evictedEvents"] == 16_385
+    assert journal.evicted_request_of("trace-0") is False
+    assert journal.evicted_request_of("trace-1") is True
 
+
+def test_evicted_traces_uses_ordered_dict_and_refreshes_on_re_eviction() -> None:
+    from collections import OrderedDict
+
+    journal = _journal(max_events=1)
+    assert isinstance(journal._evicted_traces, OrderedDict)  # pyright: ignore[reportPrivateUsage]
+    for idx in range(16_385):
+        journal.offer(_http(f"r-{idx}", 1_000 + idx, 1_000_000, trace_id=f"trace-{idx}"))
+    # Re-evicting trace-0 moves it to the back so trace-1 is evicted next.
+    journal.offer(_http("r-refresh", 20_000, 1_000_000, trace_id="trace-0"))
+    journal.offer(_http("r-next", 20_001, 1_000_000, trace_id="trace-new"))
+
+    assert journal.evicted_request_of("trace-0") is True
+    assert journal.evicted_request_of("trace-1") is False
+
+
+def test_request_profile_view_only_reports_evicted_traces_for_selected_events() -> None:
+    journal = _journal(max_events=10)
+    for idx in range(50):
+        journal.offer(_http(f"r-{idx}", 1_000 + idx, 1_000_000, trace_id=f"trace-{idx}"))
+    journal.offer(_http("r-kept-evicted", 2_000, 1_000_000, trace_id="trace-0"))
+    journal.offer(_http("r-kept-clean", 2_001, 1_000_000, trace_id="trace-clean"))
+
+    _, _, _, missing_traces, _ = journal.request_profile_view("missing")
+    _, _, _, clean_traces, _ = journal.request_profile_view("r-kept-clean")
+    _, _, _, evicted_traces, _ = journal.request_profile_view("r-kept-evicted")
+
+    assert missing_traces == frozenset()
+    assert clean_traces == frozenset()
+    assert evicted_traces == frozenset({"trace-0"})
+
+
+def test_profile_from_events_requires_sequences() -> None:
+    import inspect
+
+    from sharpit.engine.capture.request_journal import profiles as profiles_mod
+
+    assert inspect.signature(profile_from_events).parameters["sequences"].default is inspect.Parameter.empty
+    assert (
+        inspect.signature(profiles_mod._index_entries).parameters["sequences"].default  # pyright: ignore[reportPrivateUsage]
+        is inspect.Parameter.empty
+    )
+    assert (
+        inspect.signature(profiles_mod._ordered_entries).parameters["sequences"].default  # pyright: ignore[reportPrivateUsage]
+        is inspect.Parameter.empty
+    )
+
+
+# ported: RequestJournalProfilesTests.anUnknownRequestOrADisabledJournalSaysWhy
 def test_disabled_journal_checked_before_blank_request_id() -> None:
     class _DisabledJournal(RuntimeJournal):
         def _status(self) -> dict[str, Any]:
