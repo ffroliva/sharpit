@@ -151,7 +151,7 @@ def test_view_reads_profiles_and_levels_without_creating_loggers():
     assert [name for name in absent if name in loggers] == []
 
 
-def test_view_of_reads_effective_level_without_creating_loggers(monkeypatch: pytest.MonkeyPatch):
+def test_view_of_ignores_inherited_debug_level_without_creating_loggers(monkeypatch: pytest.MonkeyPatch):
     # adapted from: SecurityRulesTests.securityDebugLoggingFiresForDebugLevelInProduction
     settings = load_settings({}, {})
     loggers = logging.Logger.manager.loggerDict
@@ -174,7 +174,7 @@ def test_view_of_reads_effective_level_without_creating_loggers(monkeypatch: pyt
         monkeypatch.setattr(logging, "getLogger", forbid_get_logger)
         monkeypatch.setattr(logging.Logger, "setLevel", forbid_set_level)
         production = view_of(settings, {"APP_ENV": "prod"})
-        assert "sqlalchemy.engine" in production.debug_loggers
+        assert "sqlalchemy.engine" not in production.debug_loggers
         assert [name for name in absent if name in loggers] == []
     finally:
         monkeypatch.undo()
@@ -184,7 +184,7 @@ def test_view_of_reads_effective_level_without_creating_loggers(monkeypatch: pyt
             loggers.pop("sqlalchemy.engine", None)
 
 
-def test_view_of_reads_inherited_debug_when_child_logger_not_registered(monkeypatch: pytest.MonkeyPatch):
+def test_view_of_ignores_inherited_debug_when_child_logger_not_registered(monkeypatch: pytest.MonkeyPatch):
     settings = load_settings({}, {})
     loggers = logging.Logger.manager.loggerDict
     parent = logging.getLogger("sqlalchemy")
@@ -196,7 +196,7 @@ def test_view_of_reads_inherited_debug_when_child_logger_not_registered(monkeypa
             logging, "getLogger", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("must not call getLogger"))
         )
         production = view_of(settings, {"APP_ENV": "prod"})
-        assert "sqlalchemy.engine" in production.debug_loggers
+        assert "sqlalchemy.engine" not in production.debug_loggers
         assert "sqlalchemy.engine" not in loggers
     finally:
         monkeypatch.undo()
@@ -205,10 +205,10 @@ def test_view_of_reads_inherited_debug_when_child_logger_not_registered(monkeypa
             loggers["sqlalchemy.engine"] = saved_child
 
 
-def test_unreadable_rule_is_skipped_and_recorded_as_limitation(
+def test_positional_cors_options_bind_defaults_and_report_readable_findings(
     service_for: ServiceFor, inputs_of: InputsOf, tmp_path: Path
 ):
-    # adapted from: SecurityScannerTests.skippedRuleSurfacesSkippedStatusAndReason
+    # adapted from: SecurityRulesTests.corsWildcardOriginRuleIsSkippedWhenOnlyACustomCorsSourceIsPresent
     from sharpit.engine.collectors.security.report import scan_evaluation
 
     (tmp_path / "app.py").write_text("", encoding="utf-8")
@@ -217,17 +217,15 @@ def test_unreadable_rule_is_skipped_and_recorded_as_limitation(
     app.get("/items")(lambda: "items")
     inputs = inputs_of(app, tmp_path / "app.py")
     evaluation = scan_evaluation(inputs)
-    skip_reasons = getattr(evaluation.detail, "skip_reasons", {})
-    assert "SEC-CORS-001" in evaluation.skipped
-    assert "SEC-CORS-001" not in evaluation.evaluated
-    assert skip_reasons.get("SEC-CORS-001")
-    assert "CORSMiddleware options passed positionally were not read." in evaluation.evidence["limitations"]
-    assert not any(item.startswith("SEC-CORS-") for item in evaluation.evidence["limitations"])
-    assert evaluation.status == "PARTIAL"
-    assert evaluation.evidence["coverageComplete"] is False
+    assert "SEC-CORS-001" in evaluation.evaluated
+    assert "SEC-CORS-001" not in evaluation.skipped
+    assert any(item.rule_id == "SEC-CORS-001" for item in evaluation.findings)
+    assert "CORSMiddleware options passed positionally were not read." not in evaluation.evidence["limitations"]
+    assert evaluation.status == "SCANNED"
+    assert evaluation.evidence["coverageComplete"] is True
 
     scanned = service_for(lambda: inputs).scan()
-    assert scanned["scan"]["status"] == "PARTIAL"
+    assert scanned["scan"]["status"] == "SCANNED"
     assert scanned["rulesEvaluated"] == len(report.RULES)
 
 
@@ -251,11 +249,11 @@ def test_skipped_rule_in_later_scan_does_not_close_earlier_retained_finding(
     page1 = service.violations("SEC-CORS-001", scan1_id, None, None)
     assert page1["violationCount"] == 1
 
-    # Later scan: positional args make SEC-CORS-001 skipped; unknown is missing evidence, not a fix.
+    # The positional wildcard and its constructor defaults are readable, so the finding remains current.
     current[0] = make_app(["*"])
     scan2 = service.scan()
     scan2_id = scan2["violationDetails"]["scanId"]
-    assert "SEC-CORS-001" not in [r["id"] for r in scan2["results"]]
+    assert "SEC-CORS-001" in [r["id"] for r in scan2["results"]]
     try:
         page2 = service.violations("SEC-CORS-001", scan2_id, None, None)
     except AdvisorViolationError:

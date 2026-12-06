@@ -698,18 +698,17 @@ def test_sec_authz_001_unreadable_custom_dependency_is_skipped():
 
 
 @pytest.mark.bootui("rule:SEC-CORS-001")
-def test_sec_cors_positional_options_are_skipped():
+def test_sec_cors_positional_options_bind_constructor_defaults():
     # adapted from: SecurityRulesTests.corsWildcardOriginRuleIsSkippedWhenOnlyACustomCorsSourceIsPresent
     app = FastAPI()
     app.add_middleware(CORSMiddleware, ["*"])
     app.add_api_route("/items", _never, methods=["GET"])
     evaluation = _evaluate(app)
-    skip_reasons = getattr(evaluation.detail, "skip_reasons", {})
     for rule_id in ("SEC-CORS-001", "SEC-CORS-002", "SEC-CORS-006"):
-        assert rule_id in evaluation.skipped
-        assert rule_id not in evaluation.evaluated
-        assert skip_reasons.get(rule_id)
-    assert "CORSMiddleware options passed positionally were not read." in evaluation.evidence["limitations"]
+        assert rule_id in evaluation.evaluated
+        assert rule_id not in evaluation.skipped
+    assert any(item.rule_id == "SEC-CORS-001" for item in evaluation.findings)
+    assert "CORSMiddleware options passed positionally were not read." not in evaluation.evidence["limitations"]
     assert not any(item.startswith("SEC-CORS-") for item in evaluation.evidence["limitations"])
 
 

@@ -6,7 +6,7 @@ import tempfile
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from fastapi.security import APIKeyCookie, HTTPBasic, OAuth2PasswordBearer
+from fastapi.security import APIKeyCookie, HTTPBasic, HTTPBearer, OAuth2PasswordBearer
 from starlette.middleware.httpsredirect import HTTPSRedirectMiddleware
 from starlette.routing import Host, Mount
 from starlette.staticfiles import StaticFiles
@@ -247,6 +247,18 @@ def test_sec_authz_001_custom_guard_on_get_gates_unguarded_write(check_rule: Rul
     assert outcome.evaluated is True
     assert outcome.skipped is False
     assert outcome.targets == ["POST /items"]
+
+
+def test_findings_first_authz_reports_open_post_with_custom_guard_unknown(check_rule: RuleEval):
+    def custom_guard() -> None:
+        _never()
+
+    app = FastAPI()
+    app.add_api_route("/secure", _never, methods=["GET"], dependencies=[Depends(HTTPBearer())])
+    app.add_api_route("/open", _never, methods=["POST"])
+    app.add_api_route("/custom", _never, methods=["POST"], dependencies=[Depends(custom_guard)])
+    outcome = check_rule("SEC-AUTHZ-001", app)
+    assert outcome.targets == ["POST /open"]
 
 
 def test_sec_authz_001_only_get_custom_guard_passes_not_skipped(check_rule: RuleEval):

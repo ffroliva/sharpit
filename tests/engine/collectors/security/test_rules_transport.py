@@ -166,15 +166,15 @@ class _SettingsOrigins(UserList[str]):
 @pytest.mark.parametrize(
     ("args", "kwargs", "expected_skipped", "expected_evaluated", "expected_findings"),
     [
-        ((["*"],), {}, ("SEC-CORS-001", "SEC-CORS-002", "SEC-CORS-006"), (), ()),
+        ((["*"],), {}, (), ("SEC-CORS-001", "SEC-CORS-002", "SEC-CORS-006"), ("SEC-CORS-001",)),
         ((), {"allow_origins": _SettingsOrigins(["*"])}, ("SEC-CORS-001", "SEC-CORS-002"), ("SEC-CORS-006",), ()),
         ((), {"allow_origins": _TupleOrigins(["*"])}, ("SEC-CORS-001", "SEC-CORS-002"), ("SEC-CORS-006",), ()),
         (
             (),
             {"allow_origins": ["*"], "allow_credentials": 1},
-            ("SEC-CORS-002",),
-            ("SEC-CORS-001", "SEC-CORS-006"),
-            ("SEC-CORS-001",),
+            ("SEC-CORS-001", "SEC-CORS-002"),
+            ("SEC-CORS-006",),
+            (),
         ),
         ((), {"allow_origin_regex": "[unclosed"}, ("SEC-CORS-006",), ("SEC-CORS-001", "SEC-CORS-002"), ()),
     ],
@@ -203,14 +203,20 @@ def test_cors_rules_skip_on_positional_and_untyped_options(
         assert rule_id not in evaluation.skipped
     assert tuple(f.rule_id for f in evaluation.findings if f.rule_id.startswith("SEC-CORS-")) == expected_findings
     cors_lims = [item for item in evaluation.evidence["limitations"] if "CORSMiddleware" in item]
-    assert len(cors_lims) == 1
+    assert len(cors_lims) == (0 if args else 1)
     assert not any(item.startswith("SEC-CORS-") for item in evaluation.evidence["limitations"])
 
 
 @pytest.mark.parametrize(
     ("args", "kwargs", "expected_skipped", "expected_evaluated", "expected_findings"),
     [
-        ((SHORT_SECRET,), {}, ("SEC-SESSION-002", "SEC-SESSION-004", "SEC-SESSION-008"), (), ()),
+        (
+            (SHORT_SECRET,),
+            {},
+            (),
+            ("SEC-SESSION-002", "SEC-SESSION-004", "SEC-SESSION-008"),
+            ("SEC-SESSION-002", "SEC-SESSION-008"),
+        ),
         (
             (),
             {"secret_key": LONG_SECRET, "https_only": 1},
@@ -251,18 +257,29 @@ def test_session_rules_skip_on_positional_and_untyped_options(
         assert rule_id not in evaluation.skipped
     assert tuple(f.rule_id for f in evaluation.findings if f.rule_id.startswith("SEC-SESSION-")) == expected_findings
     session_lims = [item for item in evaluation.evidence["limitations"] if "SessionMiddleware" in item]
-    assert len(session_lims) == 1
+    assert len(session_lims) == (0 if args else 1)
     assert not any(item.startswith("SEC-SESSION-") for item in evaluation.evidence["limitations"])
 
 
-def test_cors_wildcard_with_non_bool_credentials_reports_sec_cors_001(check_rule: RuleEval):
+def test_cors_wildcard_with_non_bool_credentials_skips_both_credentials_rules(check_rule: RuleEval):
     app = _app((CORSMiddleware, {"allow_origins": ["*"], "allow_credentials": 1}))
     outcome = check_rule("SEC-CORS-001", app)
-    assert outcome.evaluated is True
-    assert outcome.skipped is False
-    assert outcome.targets == ["CORSMiddleware"]
+    assert outcome.evaluated is False
+    assert outcome.skipped is True
+    assert outcome.targets == []
+    assert outcome.reason
+    assert "SEC-CORS-002" in outcome.evaluation.skipped
+    assert getattr(outcome.evaluation.detail, "skip_reasons", {}).get("SEC-CORS-002")
     assert "SEC-CORS-002" in outcome.evaluation.skipped
     assert "SEC-CORS-006" in outcome.evaluation.evaluated
+
+
+def test_findings_first_cors_reports_readable_wildcard_with_unreadable_middleware(check_rule: RuleEval):
+    app = FastAPI()
+    app.add_middleware(CORSMiddleware, allow_origins=[object()])
+    app.add_middleware(CORSMiddleware, allow_origins=["*"])
+    outcome = check_rule("SEC-CORS-001", app)
+    assert outcome.targets == ["CORSMiddleware"]
 
 
 def test_cors_wildcard_with_compiled_regex_reports_sec_cors_001(check_rule: RuleEval):
@@ -276,15 +293,19 @@ def test_cors_wildcard_with_compiled_regex_reports_sec_cors_001(check_rule: Rule
 
 
 @pytest.mark.parametrize(
-    ("args", "kwargs", "same_site_skipped"),
+    ("args", "kwargs", "same_site_skipped", "secret_skipped"),
     [
-        ((SHORT_SECRET,), {"https_only": False}, True),
-        ((), {"secret_key": object(), "https_only": False}, False),
+        ((SHORT_SECRET,), {"https_only": False}, False, False),
+        ((), {"secret_key": object(), "https_only": False}, False, True),
     ],
     ids=["positional-secret", "custom-secret-object"],
 )
 def test_session_https_only_false_reports_sec_session_002_with_positional_or_custom_secret(
-    check_rule: RuleEval, args: tuple[Any, ...], kwargs: dict[str, Any], same_site_skipped: bool
+    check_rule: RuleEval,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    same_site_skipped: bool,
+    secret_skipped: bool,
 ):
     app = FastAPI()
     app.add_middleware(SessionMiddleware, *args, **kwargs)
@@ -293,7 +314,8 @@ def test_session_https_only_false_reports_sec_session_002_with_positional_or_cus
     assert outcome.evaluated is True
     assert outcome.skipped is False
     assert outcome.targets == ["SessionMiddleware"]
-    assert "SEC-SESSION-008" in outcome.evaluation.skipped
+    assert ("SEC-SESSION-008" in outcome.evaluation.skipped) is secret_skipped
+    assert ("SEC-SESSION-008" in [item.rule_id for item in outcome.evaluation.findings]) is not secret_skipped
     assert ("SEC-SESSION-004" in outcome.evaluation.skipped) is same_site_skipped
 
 
