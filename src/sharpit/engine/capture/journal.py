@@ -384,7 +384,7 @@ class RuntimeJournal:
                     return False
                 events = self._events
                 if (
-                    isinstance(started, int)
+                    type(started) is int
                     and started >= 0
                     and len(events) < self.max_events
                     and self._bytes + size <= self.max_bytes
