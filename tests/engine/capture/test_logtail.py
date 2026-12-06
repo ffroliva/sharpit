@@ -323,7 +323,7 @@ def test_a_finalizer_that_logs_during_a_read_does_not_deadlock(read: Callable[[L
             gc.collect()
             return super().__iter__()
 
-    buffer._lines = Collected(buffer._lines)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    buffer._lines = Collected(buffer._lines)  # pyright: ignore[reportPrivateUsage]
     finished = threading.Event()
 
     def run() -> None:
