@@ -760,3 +760,91 @@ def test_classified_driver_exception_in_transaction_falls_back_to_class_name(cas
     recorder.end(entry_id, "ROLLED_BACK", exc)
     message = recorder.report([])["entries"][0]["errorMessage"]
     assert message == wanted
+
+
+def test_begin_stamps_a_perf_counter_start_and_the_request_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+    from types import SimpleNamespace
+
+    from sharpit.engine import otel
+    from sharpit.engine.capture import transactions
+    from sharpit.engine.capture.correlation import REQUEST, RequestInfo
+    from sharpit.engine.capture.transactions import tx_begin
+
+    recorder = _recorder()
+    context = _WeakContext(recorder, context_id="req-context")
+    connection = SimpleNamespace(info={}, engine=object(), connection=SimpleNamespace(dbapi_connection=object()))
+    monkeypatch.setitem(transactions._contexts, context.context_id, context)  # type: ignore[arg-type]  # noqa: SLF001
+    monkeypatch.setattr(otel, "current_trace_id", lambda: "0" * 31 + "1")
+    token = REQUEST.set(RequestInfo("req-1", "req-context", "GET", "/orders", None, 0, None))
+    try:
+        before = time.perf_counter_ns()
+        tx_begin(connection)
+        after = time.perf_counter_ns()
+    finally:
+        REQUEST.reset(token)
+
+    entry_id = connection.info["sharpit_tx"][0][1]
+    row = recorder._open[entry_id]  # noqa: SLF001
+    start_ns = row.get("_startNanos")
+    assert isinstance(start_ns, int)
+    assert before <= start_ns <= after
+    assert row.get("_requestId") == "req-1"
+    assert row.get("_otelTraceId") == "0" * 31 + "1"
+
+
+# ported: TransactionRecorderTests.beginTransactionReturnsSentinelWhenPaused
+def test_paused_recorder_with_a_journal_accepting_transaction_creates_a_journal_only_row() -> None:
+    from types import SimpleNamespace
+
+    from sharpit.engine.capture.journal import RuntimeJournal
+    from sharpit.engine.capture.transactions import _enabled
+
+    journal = RuntimeJournal(sources=("transaction",))
+    recorder = _recorder(recording=False)
+    recorder.journal = journal
+    ctx = SimpleNamespace(
+        capture=SimpleNamespace(transactions=recorder),
+        settings=SimpleNamespace(transactions_enabled=True, panels={"transactions": SimpleNamespace(enabled=True)}),
+    )
+    assert _enabled(ctx) is recorder  # type: ignore[arg-type]
+    entry_id = _begin(recorder)
+    assert entry_id > 0
+    recorder.end(entry_id, "COMMITTED")
+    report = recorder.report([])
+    assert report["totalCaptured"] == 0
+    assert report["entries"] == []
+
+
+def test_paused_recorder_without_an_accepting_journal_returns_the_sentinel() -> None:
+    from types import SimpleNamespace
+
+    from sharpit.engine.capture.journal import RuntimeJournal
+    from sharpit.engine.capture.transactions import _enabled
+
+    journal = RuntimeJournal(sources=("http",))
+    recorder = _recorder(recording=False)
+    recorder.journal = journal
+    ctx = SimpleNamespace(
+        capture=SimpleNamespace(transactions=recorder),
+        settings=SimpleNamespace(transactions_enabled=True, panels={"transactions": SimpleNamespace(enabled=True)}),
+    )
+    assert _enabled(ctx) is None  # type: ignore[arg-type]
+    assert _begin(recorder) == -1
+
+
+def test_panel_disabled_installs_no_recorder() -> None:
+    from fastapi import FastAPI
+    from sharpit import install
+
+    handle = install(
+        FastAPI(),
+        enabled="ON",
+        show_banner=False,
+        config_scan=False,
+        panels={"transactions": {"enabled": False}},
+    )
+    try:
+        assert handle.context.capture.transactions is None
+    finally:
+        handle.uninstall_capture()

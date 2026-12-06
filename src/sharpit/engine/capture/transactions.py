@@ -10,8 +10,9 @@ from collections import deque
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 
-from sharpit.engine import sqla
+from sharpit.engine import otel, sqla
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST
+from sharpit.engine.capture.journal import NULL_SINK, JournalSink
 from sharpit.engine.capture.sqltrace import call_site
 from sharpit.engine.capture.streams import ChangeStream
 from sharpit.engine.masking import Masker
@@ -118,6 +119,7 @@ class TransactionRecorder:
         slow_threshold_ms: int = 200,
         hold_threshold_ms: int = 500,
         recording: bool = True,
+        journal: JournalSink | None = None,
     ) -> None:
         self._masker = masker
         self._application = application
@@ -125,6 +127,7 @@ class TransactionRecorder:
         self.slow_threshold_ms = slow_threshold_ms
         self.hold_threshold_ms = hold_threshold_ms
         self.recording = recording
+        self.journal: JournalSink = NULL_SINK if journal is None else journal
         self._entries: deque[dict[str, Any]] = deque()
         self._open: dict[int, dict[str, Any]] = {}
         self._unsettled: dict[int, dict[str, Any]] = {}
@@ -144,22 +147,28 @@ class TransactionRecorder:
         thread: str,
         trace_id: str | None,
         connection_id: str | None,
+        request_id: str | None = None,
+        otel_trace_id: str | None = None,
+        savepoint: bool = False,
     ) -> int:
-        if not self.recording:
+        panel = self.recording
+        if not panel and not self.journal.accepts(JOURNAL_SOURCE):
             return -1
         now = time.time_ns()
+        start_ns = time.perf_counter_ns()
         with self._lock:
             entry_id = next(self._ids)
-            while len(self._entries) >= self.max_entries:
-                if not self._evict_completed_locked():
-                    break
-            if len(self._entries) >= 2 * self.max_entries:
-                # Open rows may outlive capacity (a long transaction) but never twice it: a connection dropped
-                # without an end event would otherwise grow the ring forever.
-                stale = self._entries.popleft()
-                self._open.pop(stale["id"], None)
-                self._evicted += 1
-                self._evicted_open += 1
+            if panel:
+                while len(self._entries) >= self.max_entries:
+                    if not self._evict_completed_locked():
+                        break
+                if len(self._entries) >= 2 * self.max_entries:
+                    # Open rows may outlive capacity (a long transaction) but never twice it: a connection dropped
+                    # without an end event would otherwise grow the ring forever.
+                    stale = self._entries.popleft()
+                    self._open.pop(stale["id"], None)
+                    self._evicted += 1
+                    self._evicted_open += 1
             row = {
                 "id": entry_id,
                 "methodName": method or "unknown",
@@ -179,12 +188,18 @@ class TransactionRecorder:
                 "connectionHeld": False,
                 "errorMessage": None,
                 "_startedNs": now,
+                "_startNanos": start_ns,
                 "_connectionId": connection_id,
                 "_key": key,
+                "_requestId": request_id,
+                "_otelTraceId": otel_trace_id,
+                "_panel": panel,
+                "_savepoint": savepoint,
             }
-            self._entries.append(row)
+            if panel:
+                self._entries.append(row)
+                self._total += 1
             self._open[entry_id] = row
-            self._total += 1
         return entry_id
 
     def end(self, entry_id: int, status: str, error: BaseException | None = None, *, settle: bool = False) -> None:
@@ -195,13 +210,16 @@ class TransactionRecorder:
             row = self._open.pop(entry_id, None)
             if row is None:
                 return
+            panel = bool(row["_panel"])
             self._close_locked(row, status, error)
-            if settle:
+            if settle and panel:
                 self._unsettled[entry_id] = row
-            while len(self._entries) > self.max_entries:
-                if not self._evict_completed_locked():
-                    break
-        self.changes.signal()
+            if panel:
+                while len(self._entries) > self.max_entries:
+                    if not self._evict_completed_locked():
+                        break
+        if panel:
+            self.changes.signal()
 
     def settle(self, entry_id: int, error: BaseException | None = None) -> None:
         """The DBAPI commit returned (``error`` None) or failed: re-close the row so its duration includes it."""
@@ -262,7 +280,16 @@ class TransactionRecorder:
                     if row["_connectionId"] is not None
                     else 0
                 )
-            for key in ("_startedNs", "_connectionId", "_key"):
+            for key in (
+                "_startedNs",
+                "_startNanos",
+                "_connectionId",
+                "_key",
+                "_requestId",
+                "_otelTraceId",
+                "_panel",
+                "_savepoint",
+            ):
                 row.pop(key, None)
         stats = _empty_stats()
         durations = [row["durationMillis"] for row in rows if row["endTimestamp"] is not None]
@@ -300,7 +327,8 @@ def _enabled(ctx: SharpitContext) -> TransactionRecorder | None:
         isinstance(recorder, TransactionRecorder)
         and ctx.settings.transactions_enabled
         and ctx.settings.panels["transactions"].enabled
-        and recorder.recording
+        and SOURCE not in getattr(ctx.capture, "suspended_sources", ())
+        and (recorder.recording or recorder.journal.accepts(JOURNAL_SOURCE))
     ):
         return recorder
     return None
@@ -377,6 +405,7 @@ def _begin(conn: Any, parent_ids: dict[int, int] | None = None) -> None:
         _savepoints(conn_info).clear()
     parents = parent_ids or {}
     info = REQUEST.get()
+    otel_trace_id = otel.current_trace_id()
     connection_id = _connection_id(conn)
     for ctx in _targets(conn):
         recorder = _enabled(ctx)
@@ -385,13 +414,16 @@ def _begin(conn: Any, parent_ids: dict[int, int] | None = None) -> None:
         try:
             parent = parents.get(id(recorder))
             method = call_site(None) if ctx.settings.sql_trace_capture_call_site else "unknown"
+            request_id = info.id if info is not None and info.context_id == ctx.context_id else None
             entry_id = recorder.begin(
                 id(conn),
                 parent=parent,
                 method=method or "unknown",
                 thread=threading.current_thread().name,
-                trace_id=info.id if info is not None and info.context_id == ctx.context_id else None,
+                trace_id=request_id,
                 connection_id=connection_id,
+                request_id=request_id,
+                otel_trace_id=otel_trace_id,
             )
             if entry_id >= 0:
                 stack.append((weakref.ref(recorder), entry_id))
@@ -506,6 +538,7 @@ _attach_lock = threading.Lock()
 _attach_count = 0
 _attach_removers: list[Callable[[], None]] = []
 SOURCE = "transactions"  # the capture registry entry's name, and its mark in ``CaptureState.suspended_sources``
+JOURNAL_SOURCE = "transaction"  # the runtime journal source name (distinct from ``SOURCE``)
 _contexts_lock = threading.Lock()
 _contexts: weakref.WeakValueDictionary[str, SharpitContext] = weakref.WeakValueDictionary()
 _context_attachments: dict[str, int] = {}  # live attachments per context id: one remove() must not unroute the rest
