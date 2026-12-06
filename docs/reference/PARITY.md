@@ -425,7 +425,7 @@ the 0.10.0 lane fragments in `docs/reference/matrix-updates/` (57 entries):
 ## 0.11.0 against BootUI 2.6.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (89 entries):
+the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (90 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -518,3 +518,4 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (89 entries):
 | contract | S5 | adapted | ConfigOverrideService serializes put and remove under one module lock and writes through an atomic temporary file (pinned by test_concurrent_put_and_remove_keep_every_acknowledged_change_on_disk in tests/engine/config/test_overrides.py); POSIX creates 0o700 directories and 0o600 files, whereas Windows creates no owner-only ACL because the standard library cannot set one, so the owner-only guarantee holds on POSIX only. |
 | contract | P10 | n-a | BootUI's change bounds suppressed-exception walks in its Java agent; sharpit has no Java agent and its exception cause walk is already bounded and cycle-safe in sharpit/engine/capture/exceptions.py (pinned by test_causes_cycle_safe_max_eight in tests/engine/capture/test_exceptions.py). |
 | contract | L1 | partial | ActivityFilter.of parses type, severity, route:, run:, namespace:, application:, instance:, and free text as BootUI 2.6.0 does; get_live_activity filters by type, severity, text, route: (label id or template, keeping requests and their SQL/exception children), and run: against SharpitContext.run_id in memory, while namespace:, application:, and instance: apply only to durable history in BootUI 2.6.0 (LiveActivityController.readActivity) and answer with no entries and an explicit durable-history-unavailable warning because durable history is not ported yet. |
+| masking | masking:matrix-every-parameter-split | adapted | sharpit splits matrix parameters on `;` only and masks the whole remainder, BootUI's `UriMasking.maskPathMatrixParameters` also splits on `&`; sharpit's form hides more and never shows a later parameter's name. |

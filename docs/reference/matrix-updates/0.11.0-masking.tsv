@@ -1,0 +1,1 @@
+masking:matrix-every-parameter-split	adapted	sharpit splits matrix parameters on `;` only and masks the whole remainder, BootUI's `UriMasking.maskPathMatrixParameters` also splits on `&`; sharpit's form hides more and never shows a later parameter's name.
