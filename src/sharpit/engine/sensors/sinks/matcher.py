@@ -263,7 +263,7 @@ class SinkMatcher:
         req, call_site = resolved
         keep_target = (
             not parsed.truncated
-            and not parsed.raw_query_fallback
+            and not parsed.bad_escape
             and (matched_text is None or parsed.text == matched_text)
             and _keep(match)
         )

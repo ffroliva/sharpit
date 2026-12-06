@@ -27,6 +27,7 @@ _METHOD_RE = re.compile(rb"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 _COMMON_METHODS = frozenset((b"GET", b"POST", b"PUT", b"DELETE", b"PATCH", b"HEAD", b"OPTIONS"))
 _MATRIX_SEP = re.compile(r"([&;])")
 _BAD_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
+_STR_ONLY: frozenset[type[object]] = frozenset((str,))
 _C0_AND_SPACE = "".join(chr(code) for code in range(33))
 _CONN_META_CACHE: dict[type[object], tuple[str, int, Any]] = {}
 _CONN_META_CACHE_MAX = 256
@@ -188,6 +189,9 @@ def _find_dict_descriptor(mro: tuple[type[object], ...]) -> Any:
         if type(raw_ns) not in (types.MappingProxyType, dict):
             return None
         ns = cast("types.MappingProxyType[str, object]", raw_ns)
+        # A non-str key with a colliding hash would run its __eq__ during the lookup; only exact str keys are safe.
+        if not set(map(type, ns)) <= _STR_ONLY:
+            return None
         if "__dict__" in ns:
             candidate: object = ns["__dict__"]
             return candidate if type(candidate) is types.GetSetDescriptorType else None
@@ -573,13 +577,15 @@ class Url:
     key_spans: tuple[tuple[int, int], ...]
     truncated: bool = False
     raw_path: str = ""
-    raw_query_fallback: bool = False
+    bad_escape: bool = False
 
     @classmethod
     def _from_parts(cls, origin: str, raw_path: str, raw_query: str, *, truncated: bool = False) -> Url:
         decoded_path = _decode_component(raw_path)
         path_start = len(origin) + 1
         path_end = path_start + len(decoded_path)
+        # An invalid escape leaves the text undecoded, so the secret check and the value match can miss it: no target.
+        bad_path = "%" in raw_path and _BAD_ESCAPE.search(raw_path) is not None
         pairs = _iter_query_pairs(raw_query)
         if not pairs:
             return cls(
@@ -590,8 +596,9 @@ class Url:
                 (),
                 truncated,
                 raw_path,
+                bad_path,
             )
-        raw_query_fallback = "%" in raw_query and _BAD_ESCAPE.search(raw_query.rstrip("&")) is not None
+        bad_escape = bad_path or ("%" in raw_query and _BAD_ESCAPE.search(raw_query.rstrip("&")) is not None)
         parts = [origin, decoded_path]
         key_spans: list[tuple[int, int]] = []
         pos = path_end
@@ -609,7 +616,7 @@ class Url:
             tuple(key_spans),
             truncated,
             raw_path,
-            raw_query_fallback,
+            bad_escape,
         )
 
     @classmethod
