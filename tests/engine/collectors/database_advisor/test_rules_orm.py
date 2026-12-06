@@ -37,14 +37,19 @@ def _column(name: str, type_: str = "INTEGER", *, nullable: bool = True, autoinc
 
 
 def _table(name: str, *columns: dict[str, Any], pk: tuple[str, ...] = ("id",), fks: tuple[dict[str, Any], ...] = (),
-           indexes: tuple[dict[str, Any], ...] = ()) -> dict[str, Any]:  # fmt: skip
-    return {"schema": None, "name": name, "truncated": False, "columns": list(columns), "primaryKey": list(pk),
+           indexes: tuple[dict[str, Any], ...] = (), schema: str | None = None) -> dict[str, Any]:  # fmt: skip
+    return {"schema": schema, "name": name, "truncated": False, "columns": list(columns), "primaryKey": list(pk),
             "foreignKeys": list(fks), "indexes": list(indexes)}  # fmt: skip
 
 
-def _source(models: tuple[object, ...], *tables: dict[str, Any], dialect: str = "postgresql") -> Source:
-    catalog = {"dialect": dialect, "tables": list(tables), "tableCount": len(tables), "truncated": False,
-               "complete": True, "diagnostics": [], "server": {}, "orm": rules_orm.facts(models)}  # fmt: skip
+def _source(models: tuple[object, ...], *tables: dict[str, Any], dialect: str = "postgresql",
+            vendor: dict[str, Any] | None = None) -> Source:  # fmt: skip
+    catalog: dict[str, Any] = {
+        "dialect": dialect, "tables": list(tables), "tableCount": len(tables), "truncated": False,
+        "complete": True, "diagnostics": [], "server": {}, "orm": rules_orm.facts(models),
+    }  # fmt: skip
+    if vendor is not None:
+        catalog["vendor"] = vendor
     return Source("db", dialect, "driver", "AVAILABLE", None, catalog)
 
 
@@ -199,9 +204,108 @@ def test_hib_007_matching_foreign_key_passes() -> None:
     reg.configure()
     fk = {"name": "fk", "columns": ["org_id"], "referredSchema": None, "referredTable": "orgs",
           "referredColumns": ["id"], "options": {}}  # fmt: skip
-    source = _source((reg,), _table("users", ID, _column("org_id"), fks=(fk,)), _table("orgs", ID))
+    detail = {"schema": None, "table": "users", "constraint": "fk", "enforced": True, "validated": True}
+    source = _source(
+        (reg,),
+        _table("users", ID, _column("org_id"), fks=(fk,)),
+        _table("orgs", ID),
+        vendor={"fkDetails": {"rows": [detail], "truncated": False}},
+    )
 
     assert _check("DB-HIB-007", source) == []
+
+
+def test_hib_007_postgres_requires_observed_enforcement_rather_than_absence_from_not_valid() -> None:
+    # ported: DatabaseAdvisorHibernateRulesTests.postgresAssociationRequiresObservedEnforcementRatherThanAbsenceFromNotValidResults  # noqa: E501
+    rule = next(r for r in rules_orm.RULES if r.definition.id == "DB-HIB-007")
+    assert (
+        "Observed definitions with unknown enforcement remain unknown; historical row validation is not inferred."
+        in (rule.definition.description)
+    )
+
+    reg = orm.registry()
+    sa.Table("orgs", reg.metadata, sa.Column("id", sa.Integer, primary_key=True))
+    users = sa.Table("users", reg.metadata, sa.Column("id", sa.Integer, primary_key=True),
+                     sa.Column("org_id", sa.ForeignKey("orgs.id")))  # fmt: skip
+    reg.map_imperatively(type("User", (), {}), users)
+    reg.configure()
+    fk = {"name": "fk_customer", "columns": ["org_id"], "referredSchema": None, "referredTable": "orgs",
+          "referredColumns": ["id"], "options": {}}  # fmt: skip
+
+    for enforced in (None, False, True):
+        vendor = {
+            "notValid": {"rows": [], "truncated": False},
+            "fkDetails": {
+                "rows": [
+                    {
+                        "schema": None,
+                        "table": "users",
+                        "constraint": "fk_customer",
+                        "enforced": enforced,
+                        "validated": True,
+                    }
+                ],
+                "truncated": False,
+            },
+        }
+        source = _source((reg,), _table("users", ID, _column("org_id"), fks=(fk,)), _table("orgs", ID), vendor=vendor)
+        outcome = _check("DB-HIB-007", source)
+        if enforced is True:
+            assert outcome == []
+        else:
+            assert isinstance(outcome, str)
+
+    # NOT VALID alone (validated=False) does not make a known-enforced FK fail or pass by itself
+    not_valid_enforced = {
+        "notValid": {"rows": [{"tbl": "users", "name": "fk_customer", "type": "f"}], "truncated": False},
+        "fkDetails": {
+            "rows": [
+                {"schema": None, "table": "users", "constraint": "fk_customer", "enforced": True, "validated": False}
+            ],
+            "truncated": False,
+        },
+    }
+    source_not_valid = _source(
+        (reg,), _table("users", ID, _column("org_id"), fks=(fk,)), _table("orgs", ID), vendor=not_valid_enforced
+    )
+    assert _check("DB-HIB-007", source_not_valid) == []
+
+
+def test_hib_007_postgres_missing_unread_or_ambiguous_fk_detail_skips() -> None:
+    reg = orm.registry()
+    sa.Table("orgs", reg.metadata, sa.Column("id", sa.Integer, primary_key=True))
+    users = sa.Table("users", reg.metadata, sa.Column("id", sa.Integer, primary_key=True),
+                     sa.Column("org_id", sa.ForeignKey("orgs.id")))  # fmt: skip
+    reg.map_imperatively(type("User", (), {}), users)
+    reg.configure()
+    fk = {"name": "fk_customer", "columns": ["org_id"], "referredSchema": None, "referredTable": "orgs",
+          "referredColumns": ["id"], "options": {}}  # fmt: skip
+    row = {"schema": None, "table": "users", "constraint": "fk_customer", "enforced": True, "validated": True}
+    vendors: tuple[dict[str, Any] | None, ...] = (
+        None,
+        {},
+        {"fkDetails": {"error": "permission denied"}},
+        {"fkDetails": {"rows": [], "truncated": False}},
+        {"fkDetails": {"rows": [row, row], "truncated": False}},
+    )
+    for vendor in vendors:
+        source = _source((reg,), _table("users", ID, _column("org_id"), fks=(fk,)), _table("orgs", ID), vendor=vendor)
+        outcome = _check("DB-HIB-007", source)
+        assert isinstance(outcome, str)
+
+
+def test_hib_007_mysql_mariadb_sqlite_stay_known_enforced() -> None:
+    reg = orm.registry()
+    sa.Table("orgs", reg.metadata, sa.Column("id", sa.Integer, primary_key=True))
+    users = sa.Table("users", reg.metadata, sa.Column("id", sa.Integer, primary_key=True),
+                     sa.Column("org_id", sa.ForeignKey("orgs.id")))  # fmt: skip
+    reg.map_imperatively(type("User", (), {}), users)
+    reg.configure()
+    fk = {"name": "fk_customer", "columns": ["org_id"], "referredSchema": None, "referredTable": "orgs",
+          "referredColumns": ["id"], "options": {}}  # fmt: skip
+    for dialect in ("mysql", "mariadb", "sqlite"):
+        source = _source((reg,), _table("users", ID, _column("org_id"), fks=(fk,)), _table("orgs", ID), dialect=dialect)
+        assert _check("DB-HIB-007", source) == []
 
 
 def test_hib_009_identity_key_without_database_generation() -> None:
