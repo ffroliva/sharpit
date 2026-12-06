@@ -328,8 +328,7 @@ def test_postgres_set_null_uses_each_parent_action_rather_than_aggregate_enforce
                     "child foreign key fk: ON DELETE SET NULL trigger activation is unknown. "
                     "child foreign key fk: ON UPDATE SET NULL trigger activation is unknown."
                     if delete is None and update is None
-                    else
-                    "child foreign key fk: ON UPDATE SET NULL trigger activation is unknown."
+                    else "child foreign key fk: ON UPDATE SET NULL trigger activation is unknown."
                     if update is None
                     else "child foreign key fk: ON DELETE SET NULL trigger activation is unknown."
                     if delete is None
