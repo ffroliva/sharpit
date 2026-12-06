@@ -108,16 +108,21 @@ class TestSessionSink:
 
     def on_http(self, method: str, state: str, route: str, status: int, header_names: Iterable[str]) -> None:
         """One finished HTTP exchange of the host's own tests: the running attempt's, else unassociated."""
+        # The body lives in its own method: a ``try`` whose body holds a ``with`` block after a failing call stalls
+        # CPython 3.12-3.14 while a ``sys.monitoring`` EXCEPTION_HANDLED callback is active (#343).
         try:
-            if state == "matched" and (method, route) not in self._http_keys:
-                return
-            present = tuple(self._http_headers.intersection(name.lower() for name in header_names))
-            with self._lock:
-                running = self.current_test if self._window is not None else None
-                facts = self.facts.http_unassociated if running is None else running.http
-                facts.record(method, state, route, status, present)
+            self._record_http(method, state, route, status, header_names)
         except Exception as exc:  # noqa: BLE001
             self.record_failure(exc)
+
+    def _record_http(self, method: str, state: str, route: str, status: int, header_names: Iterable[str]) -> None:
+        if state == "matched" and (method, route) not in self._http_keys:
+            return
+        present = tuple(self._http_headers.intersection(name.lower() for name in header_names))
+        with self._lock:
+            running = self.current_test if self._window is not None else None
+            facts = self.facts.http_unassociated if running is None else running.http
+            facts.record(method, state, route, status, present)
 
     @property
     def masker(self) -> Masker:
@@ -190,38 +195,42 @@ class TestSessionSink:
         return current.phases.setdefault(test[2], PhaseFacts())
 
     def on_sql(self, event: SqlEvent, test: TestTag | None) -> None:
+        # the body is a method of its own (#343, see on_http)
         try:
-            # a statement without text is one statement with empty text, as the SQLAlchemy error path records it
-            sql = event.sql if isinstance(cast("object", event.sql), str) else ""
-            rule = filtered_rule(sql)
-            # The test-session sink resolves with no application fallback (`lambda: None`),
-            # so it does not share the recorder's fallback behavior (owner ruling, 2026-11-06).
-            dialect = event_dialect(event, lambda: None)
-            shape = None if rule else self._shape(sql, dialect)
-            with self._lock:
-                self.facts.sqlite_seen |= dialect is Dialect.SQLITE
-                phase = self._phase_of(test)
-                if shape is None:
-                    self.facts.filtered += 1
-                    if phase is not None:
-                        phase.filtered += 1
-                    return
-                key = shape.fingerprint
-                if key is None:
-                    if phase is not None:
-                        phase.queries += 1
-                    else:
-                        self.facts.unattributed += 1
-                    return
-                if phase is None:
-                    self._count_unattributed(key, shape.text)
-                    return
-                phase.queries += 1
-                if category_of(sql) == "SELECT":
-                    phase.selects[key] += 1
-                    phase.sql_of.setdefault(key, shape.text)
+            self._record_sql(event, test)
         except Exception as exc:  # noqa: BLE001
             self.record_failure(exc)
+
+    def _record_sql(self, event: SqlEvent, test: TestTag | None) -> None:
+        # a statement without text is one statement with empty text, as the SQLAlchemy error path records it
+        sql = event.sql if isinstance(cast("object", event.sql), str) else ""
+        rule = filtered_rule(sql)
+        # The test-session sink resolves with no application fallback (`lambda: None`),
+        # so it does not share the recorder's fallback behavior (owner ruling, 2026-11-06).
+        dialect = event_dialect(event, lambda: None)
+        shape = None if rule else self._shape(sql, dialect)
+        with self._lock:
+            self.facts.sqlite_seen |= dialect is Dialect.SQLITE
+            phase = self._phase_of(test)
+            if shape is None:
+                self.facts.filtered += 1
+                if phase is not None:
+                    phase.filtered += 1
+                return
+            key = shape.fingerprint
+            if key is None:
+                if phase is not None:
+                    phase.queries += 1
+                else:
+                    self.facts.unattributed += 1
+                return
+            if phase is None:
+                self._count_unattributed(key, shape.text)
+                return
+            phase.queries += 1
+            if category_of(sql) == "SELECT":
+                phase.selects[key] += 1
+                phase.sql_of.setdefault(key, shape.text)
 
     def _count_unattributed(self, key: str, sql: str) -> None:
         self.facts.unattributed += 1
@@ -234,38 +243,42 @@ class TestSessionSink:
         top[masked] = top.get(masked, 0) + 1
 
     def on_exception(self, exc: BaseException, source: str, test: TestTag | None) -> None:
+        # the body is a method of its own (#343, see on_http)
         try:
-            if source == "log" and _finalizer_on_stack():
-                test = None
-            with self._lock:
-                identity = id(exc)
-                if identity in self._exception_ids:
-                    return
-                self._exception_ids[identity] = exc
-                phase = self._phase_of(test)
-                if phase is None or test is None:
-                    self.facts.unattributed_exceptions += 1
-                    return
-                if identity in self._seen or identity in self._escaped:
-                    return
-                group = fingerprint(exc)
-                try:
-                    dialect = resolve(exc, (ExceptionDialectSource(),), DialectContext(lambda: None))
-                    message = sqltext.error_text(self._masker, exc, dialect) or ""
-                    message = self._masker.scrub_literals(message) or ""  # every report writer reads this text back
-                    if message in ("", sqltext.MASK):  # nothing shown: say whether the text could be read at all
-                        try:
-                            str(exc)
-                        except Exception:
-                            message = f"<unprintable {type(exc).__name__}>"
-                except Exception:
-                    message = f"<unprintable {type(exc).__name__}>"
-                phase.exception_groups.setdefault(group, (type(exc).__name__, message))
-                phase.exceptions += 1
-                self._seen[identity] = (exc, test[2], group)
-                self._group_refs[test[2], group] += 1
+            self._record_exception(exc, source, test)
         except Exception as error:  # noqa: BLE001
             self.record_failure(error)
+
+    def _record_exception(self, exc: BaseException, source: str, test: TestTag | None) -> None:
+        if source == "log" and _finalizer_on_stack():
+            test = None
+        with self._lock:
+            identity = id(exc)
+            if identity in self._exception_ids:
+                return
+            self._exception_ids[identity] = exc
+            phase = self._phase_of(test)
+            if phase is None or test is None:
+                self.facts.unattributed_exceptions += 1
+                return
+            if identity in self._seen or identity in self._escaped:
+                return
+            group = fingerprint(exc)
+            try:
+                dialect = resolve(exc, (ExceptionDialectSource(),), DialectContext(lambda: None))
+                message = sqltext.error_text(self._masker, exc, dialect) or ""
+                message = self._masker.scrub_literals(message) or ""  # every report writer reads this text back
+                if message in ("", sqltext.MASK):  # nothing shown: say whether the text could be read at all
+                    try:
+                        str(exc)
+                    except Exception:
+                        message = f"<unprintable {type(exc).__name__}>"
+            except Exception:
+                message = f"<unprintable {type(exc).__name__}>"
+            phase.exception_groups.setdefault(group, (type(exc).__name__, message))
+            phase.exceptions += 1
+            self._seen[identity] = (exc, test[2], group)
+            self._group_refs[test[2], group] += 1
 
     def on_escaped(self, exc: BaseException) -> None:
         try:
