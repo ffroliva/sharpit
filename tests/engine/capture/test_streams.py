@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from sharpit.engine.capture import streams as streams_mod
 from sharpit.engine.capture.exchanges import HttpExchangeBuffer
 from sharpit.engine.capture.streams import LINE_QUEUE, ChangeStream, LineStream, StreamSlots
 
@@ -236,5 +237,58 @@ def test_exchange_add_signals_changes():
         buffer.add({"id": "r1"})
         assert await asyncio.wait_for(anext(sub), 1) is None
         sub.close()
+
+    asyncio.run(main())
+
+
+def test_stalled_subscriber_does_not_delay_others_or_accumulate_refreshes(monkeypatch: pytest.MonkeyPatch) -> None:
+    # ported: ReactiveBootUiChangeStreamTests.aStalledSubscriberDoesNotDelayOtherSubscribersOrAccumulateRefreshes
+    monkeypatch.setattr(streams_mod, "TICK_SECONDS", 0.01)
+
+    async def main() -> None:
+        loop = asyncio.get_running_loop()
+        stream = ChangeStream()
+        stalled = stream.subscribe(loop)
+        active = stream.subscribe(loop)
+        try:
+            for _ in range(3):
+                stream.signal()
+                assert await asyncio.wait_for(anext(active), 1) is None
+                await asyncio.sleep(0.02)
+            assert await asyncio.wait_for(anext(stalled), 1) is None
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(anext(stalled), 0.05)
+        finally:
+            stalled.close()
+            active.close()
+        assert stream.subscriber_count == 0
+
+    asyncio.run(main())
+
+
+def test_reconnecting_after_all_subscribers_leave_receives_only_future_refreshes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ported: ReactiveBootUiChangeStreamTests.reconnectingAfterAllSubscribersLeaveReceivesOnlyFutureRefreshes
+    monkeypatch.setattr(streams_mod, "TICK_SECONDS", 0.01)
+
+    async def main() -> None:
+        loop = asyncio.get_running_loop()
+        stream = ChangeStream()
+        original = stream.subscribe(loop)
+        stream.signal()
+        original.close()
+        assert stream.subscriber_count == 0
+        await asyncio.sleep(0.03)
+        stream.signal()
+        reconnected = stream.subscribe(loop)
+        try:
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(anext(reconnected), 0.05)
+            stream.signal()
+            assert await asyncio.wait_for(anext(reconnected), 1) is None
+        finally:
+            reconnected.close()
+        assert stream.subscriber_count == 0
 
     asyncio.run(main())
