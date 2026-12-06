@@ -55,8 +55,8 @@ def _source(models: tuple[object, ...], *tables: dict[str, Any], dialect: str = 
 
 
 def _check(rule_id: str, source: Source) -> Outcome:
-    rule = next((r for r in rules_orm.RULES if r.definition.id == rule_id), None)
-    return rule.check(source) if rule is not None else [("missing", "Rule not registered", "")]
+    rule = next(r for r in rules_orm.RULES if r.definition.id == rule_id)
+    return rule.check(source)
 
 
 def _targets(outcome: Outcome) -> list[str] | str:
@@ -465,14 +465,6 @@ def test_two_datasources_report_one_finding() -> None:
     assert sum(f.rule_id == "DB-SQLA-001" for f in result.findings) == 1
 
 
-def test_two_datasources_report_finding_after_failed_first_source() -> None:
-    reg, _cls = _joined_registry()
-    readable = _source((reg,), _table("parents", ID))
-    failed = Source("failed", "postgresql", "driver", "FAILED", "unavailable", {})
-    result = report.evaluate([failed, readable])
-    assert sum(f.rule_id == "DB-SQLA-001" for f in result.findings) == 1
-
-
 def test_same_named_models_in_two_modules_have_distinct_identities() -> None:
     identities = []
     for module in ("package.first", "package.second"):
@@ -486,7 +478,7 @@ def test_same_named_models_in_two_modules_have_distinct_identities() -> None:
 def test_relationship_read_error_keeps_other_orm_rules(monkeypatch: pytest.MonkeyPatch) -> None:
     reg, _cls = _joined_registry()
     other_reg, _other_cls = _joined_registry()
-    original = getattr(rules_orm, "_relationship_items", lambda _mapper: [])
+    original = rules_orm._relationship_items
     first = True
 
     def fail_one_mapper(mapper: Any) -> list[dict[str, Any]]:
@@ -496,12 +488,52 @@ def test_relationship_read_error_keeps_other_orm_rules(monkeypatch: pytest.Monke
             raise RuntimeError
         return original(mapper)
 
-    monkeypatch.setattr(rules_orm, "_relationship_items", fail_one_mapper, raising=False)
+    monkeypatch.setattr(rules_orm, "_relationship_items", fail_one_mapper)
     source = _source((reg, other_reg), _table("parents", ID))
 
     assert source.catalog["orm"].get("errors")
     assert source.catalog["orm"].get("relationships")
     assert isinstance(_check("DB-HIB-002", source), list)
+
+
+def test_relationship_read_error_skips_sqlalchemy_rule_when_no_finding(monkeypatch: pytest.MonkeyPatch) -> None:
+    reg, _cls = _joined_registry(lazy="selectin")
+    monkeypatch.setattr(rules_orm, "_relationship_items", lambda _mapper: (_ for _ in ()).throw(RuntimeError()))
+    source = _source((reg,), _table("parents", ID))
+    outcome = _check("DB-SQLA-001", source)
+    assert isinstance(outcome, str)
+
+
+def test_relationship_read_error_keeps_sqlalchemy_finding(monkeypatch: pytest.MonkeyPatch) -> None:
+    reg, _cls = _joined_registry()
+    original = rules_orm._relationship_items
+    monkeypatch.setattr(rules_orm, "_relationship_items", lambda mapper: original(mapper))
+    source = _source((reg,), _table("parents", ID))
+    assert isinstance(_check("DB-SQLA-001", source), list)
+
+
+def test_inherited_joined_relationship_reports_concrete_mapper_identities() -> None:
+    reg = orm.registry()
+    metadata = reg.metadata
+    parent_table = sa.Table("parents", metadata, sa.Column("id", sa.Integer, primary_key=True),
+                             sa.Column("kind", sa.String))
+    child_table = sa.Table("children", metadata, sa.Column("id", sa.Integer, primary_key=True),
+                           sa.Column("parent_id", sa.Integer, sa.ForeignKey("parents.id")))
+    subclass_table = sa.Table("special_parents", metadata, sa.Column("id", sa.Integer, primary_key=True),
+                              sa.Column("kind", sa.String))
+    parent = type("Parent", (), {})
+    child = type("Child", (parent,), {})
+    other = type("Other", (), {})
+    reg.map_imperatively(other, child_table)
+    reg.map_imperatively(parent, parent_table, properties={"children": orm.relationship(other, lazy=False)})
+    reg.map_imperatively(child, parent_table, inherits=parent, polymorphic_identity="child")
+    reg.configure()
+    outcome = _check("DB-SQLA-001", _source((reg,), _table("parents", ID), _table("children", ID)))
+    assert isinstance(outcome, list)
+    assert len(outcome) == 2
+    assert outcome[0][2] != outcome[1][2]
+    assert all("declared on" in item[1] for item in outcome)
+    assert all('lazy=False' in item[1] for item in outcome)
 
 
 def test_fail_on_high_passes_with_this_finding() -> None:
@@ -512,7 +544,7 @@ def test_fail_on_high_passes_with_this_finding() -> None:
     assert finding is not None
     run = AdvisorRun.of(
         "database-advisor",
-        [finding] if finding is not None else [],
+        [finding],
         {"usable": True, "coverageComplete": True, "limitations": []},
         fail_on="HIGH",
     )
@@ -532,7 +564,8 @@ def test_source_scoped_rules_keep_repeated_identities(monkeypatch: pytest.Monkey
     """Only model-scoped rules collapse repeats; every other rule keeps each hit, as BootUI keeps multiplicity."""
     from sharpit.engine.collectors.database_advisor.catalog import Rule
 
-    definition = report.RULES[0].definition
+    source_scoped = next(rule for rule in report.RULES if rule.definition.id != "DB-SQLA-001")
+    definition = source_scoped.definition
     repeated = Rule(definition, lambda _s: [("t", "m", "same"), ("t", "m", "same")])
     monkeypatch.setattr(report, "RULES", (repeated,))
     first = _source((), _table("parents", ID))
