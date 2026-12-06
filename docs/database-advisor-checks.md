@@ -24,7 +24,7 @@ MCP tool). `GET
 
 ## Rules
 
-BootUI registers 46 checks. `P` marks one of 31 BootUI checks sharpit ports or a sharpit original rule; the others
+BootUI registers 46 checks. `P` marks one of 37 BootUI checks sharpit ports or a sharpit original rule; the others
 are dropped with the reason shown.
 `Status` says which lane implements a ported check.
 

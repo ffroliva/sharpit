@@ -344,6 +344,7 @@ Internal module structure, caching details, UI component structure and visuals w
 | DevTools on classpath | argv-based dev-server signal; programmatic reload not detected | no DevTools; safe default |
 | cross-site check on writes only | on every method | host-wide CORS middleware in Python |
 | forwarded headers ignored (raw socket peer) | forwarded headers present → untrusted | ASGI servers rewrite the peer |
+| JPA eager collection mappings reviewed at HIGH | DB-SQLA-001 reports SQLAlchemy collections using joined loading (`lazy="joined"` or `lazy=False`) at MEDIUM | `selectin`, `subquery` and `immediate` load in separate statements without multiplying rows; MEDIUM findings do not fail a default `fail_on="HIGH"` assessment |
 | XSRF cookie priming | dropped | Spring Security only |
 | `defaultValue` unmasked | masked | Python defaults come from code |
 | `platform` spring-boot/quarkus | `fastapi` | framework |

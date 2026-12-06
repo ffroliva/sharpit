@@ -15,7 +15,7 @@ from typing import Any
 from sharpit.engine.advisors.rules import RuleDefinition, Severity
 from sharpit.engine.collectors.database_advisor.catalog import Hit, Outcome, Rule, Source, unreadable
 from sharpit.engine.collectors.database_advisor.enforcement import fk_enforcement
-from sharpit.engine.models import mappers_configured, registries
+from sharpit.engine.models import lazy_strategy, mappers_configured, qualified, registries
 
 ORM = "ORM mapping"
 NO_MODELS = "No models were passed to sharpit.install(models=...), so the ORM rules have nothing to compare."
@@ -76,7 +76,7 @@ def _registry_facts(registry: Any) -> tuple[dict[int, Table], list[dict[str, Any
     errors: list[str] = []
     for mapper in mappers:
         table = mapper.local_table
-        if type(table).__name__ == "Table":
+        if type(table).__name__ == "Table" and id(table) not in tables:
             tables[id(table)] = _declared(table)
         try:
             relationships.extend(_relationship_items(mapper))
@@ -87,18 +87,33 @@ def _registry_facts(registry: Any) -> tuple[dict[int, Table], list[dict[str, Any
 
 def _relationship_items(mapper: Any) -> list[dict[str, Any]]:
     cls = mapper.class_
-    module = cls.__module__
-    qualname = cls.__qualname__
     return [
         {
-            "class": f"{module}.{qualname}",
-            "display": qualname,
+            "class": qualified(cls),
+            "display": cls.__qualname__,
+            "declared_on": qualified(_relationship_declarer(mapper, relationship)),
             "key": relationship.key,
-            "lazy": "joined" if relationship.lazy is False else str(relationship.lazy),
+            "lazy": relationship.lazy,
+            "strategy": lazy_strategy(relationship.lazy),
             "uselist": relationship.uselist,
         }
         for relationship in mapper.relationships
     ]
+
+
+def _relationship_declarer(mapper: Any, relationship: Any) -> Any:
+    owner = mapper
+    while (
+        owner.inherits is not None
+        and relationship.key in owner.inherits.relationships
+        and owner.relationships[relationship.key] is owner.inherits.relationships[relationship.key]
+    ):
+        owner = owner.inherits
+    return owner.class_
+
+
+def _lazy_declaration(value: object) -> str:
+    return f'"{value}"' if isinstance(value, str) else repr(value)
 
 
 def _is_numeric(column_type: Any) -> bool:
@@ -363,15 +378,21 @@ def _joined_collections(source: Source) -> Outcome:
         return NOT_READ
     if "skipped" in orm:
         return orm["skipped"]
-    return [
+    findings = [
         (
             f"{item['class']}.{item['key']}",
-            f'Relationship `{item["display"]}.{item["key"]}` is a collection mapped with lazy="joined".',
+            f"Relationship `{item['display']}.{item['key']}` is a collection mapped with "
+            f"lazy={_lazy_declaration(item['lazy'])}."
+            + (f" (declared on <{item['declared_on']}>)" if item["declared_on"] != item["class"] else ""),
             f"model={item['class']}|relationship={item['key']}",
         )
         for item in orm.get("relationships", [])
-        if item["uselist"] is True and item["lazy"] == "joined"
+        if item["uselist"] is True and item["strategy"] == "joined"
     ]
+    if findings:
+        return findings
+    errors = orm.get("errors", [])
+    return "; ".join(errors) if errors else findings
 
 
 def _rule(
