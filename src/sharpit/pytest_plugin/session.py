@@ -142,7 +142,7 @@ def pytest_deselected(items: list[Any]) -> None:
         return
     from sharpit import pytest_plugin
 
-    state = cast(Any, pytest_plugin)._active_state
+    state = cast(Any, pytest_plugin)._state(items[0].config)
     if state is not None:
         state.partial_deselected += len(items)
 
