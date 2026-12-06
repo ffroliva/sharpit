@@ -152,6 +152,7 @@ TIMING_MODULES = (
     "test_mask_error_overhead.py",  # masking redesign, Task 5
     "test_n_plus_one_overhead.py",
     "test_sql_trace_overhead.py",
+    "test_sql_sink_overhead.py",  # lane L3.10a: SQL listener with security-sinks matching on
     "test_sqlite_overhead.py",
     "test_swallowed_overhead.py",
     "test_traces_overhead.py",

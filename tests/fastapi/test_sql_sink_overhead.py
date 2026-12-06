@@ -1,0 +1,221 @@
+"""SQL-sink overhead budgets (L3.10 A7): SQL listener with security-sinks matching on and 32 non-matching values.
+
+Rounds alternate and the first side swaps every round, through tests/overhead.py; how to read a failure:
+docs/development/overhead-budgets.md.
+"""
+
+from __future__ import annotations
+
+import itertools
+import time
+from collections.abc import Iterator
+
+import pytest
+
+sa = pytest.importorskip("sqlalchemy")
+
+from tests.overhead import check_budget, paired  # noqa: E402
+
+from fastapi import FastAPI  # noqa: E402
+from sharpit import install  # noqa: E402
+from sharpit.engine import sqla  # noqa: E402
+from sharpit.engine.capture.correlation import REQUEST, RequestInfo  # noqa: E402
+from sharpit.fastapi.adapter import SharpitHandle  # noqa: E402
+
+pytestmark = pytest.mark.needs_sqlalchemy
+
+# Measured base 2026-12-06 (-n 0): 34.6 us repeated (50 us SQL Trace + 20 us margin),
+# 179.8 us unique miss (300 us SQL Trace + 100 us margin), 9.50 ms ~16 KiB (~2x margin).
+REPEATED_BUDGET_NS = 70_000
+UNIQUE_MISS_BUDGET_NS = 400_000
+LARGE_16K_BUDGET_NS = 20_000_000
+
+ROUNDS, PER_ROUND = 45, 200
+MISS_ROUNDS, MISS_PER_ROUND = 20, 50
+LARGE_ROUNDS, LARGE_PER_ROUND = 15, 4
+
+QUERY_32_12 = "&".join(f"q{i}=unmatched{i:03d}" for i in range(32)).encode()
+QUERY_32_4 = "&".join(f"q{i}=u{i:03d}" for i in range(32)).encode()
+LARGE_VALUES_16K = ",".join(f"'k{i}=v{i}'" for i in range(1310))
+
+
+@pytest.fixture
+def handle(recorded_audit_hook: object) -> Iterator[SharpitHandle]:
+    del recorded_audit_hook
+    sqla.detach_all()
+    engine = sa.create_engine("sqlite://")
+    installed = install(
+        FastAPI(),
+        enabled="ON",
+        show_banner=False,
+        config_scan=False,
+        engines=[engine],
+        agent_sensors=("processes", "files", "security-sinks"),
+        agent_security_sinks_request_values=True,
+    )
+    yield installed
+    installed.uninstall_capture()
+
+
+def _matcher(handle: SharpitHandle):
+    lane = handle.context.capture.sensors
+    assert lane is not None
+    matcher = lane._matcher  # pyright: ignore[reportPrivateUsage]
+    assert matcher is not None
+    return matcher
+
+
+def test_sql_sink_repeated_statement_within_budget(handle: SharpitHandle) -> None:
+    engine = handle.context.engines[0]
+    matcher = _matcher(handle)
+    statement = sa.text("select * from (select 1 as n) where n = :n")
+    scope = {"query_string": QUERY_32_12, "path_params": {}}
+
+    def run_round(conn: object) -> int:
+        started = time.perf_counter_ns()
+        for i in range(PER_ROUND):
+            conn.execute(statement, {"n": i})  # type: ignore[attr-defined]
+        return (time.perf_counter_ns() - started) // PER_ROUND
+
+    with engine.connect() as conn:  # type: ignore[attr-defined]
+        run_round(conn)
+        sqla.remove(handle.context)
+        matcher.clear()
+        round_idx = itertools.count()
+
+        def on() -> int:
+            matcher.clear()
+            req = RequestInfo(
+                f"rep{next(round_idx):013x}",
+                handle.context.context_id,
+                "GET",
+                "/",
+                None,
+                0,
+                None,
+                scope=scope,
+            )
+            token = REQUEST.set(req)
+            sqla.add(handle.context, statements=True, discovery=True)
+            try:
+                return run_round(conn)
+            finally:
+                sqla.remove(handle.context)
+                REQUEST.reset(token)
+
+        def off() -> int:
+            return run_round(conn)
+
+        result = paired(off, on, ROUNDS)
+    status = matcher.holder_status()
+    assert status["checks"] == ROUNDS
+    assert status["stopped"] == 0
+    check_budget("SQL sink repeated statement (32 values)", result, REPEATED_BUDGET_NS, "µs", 1000)
+
+
+def test_sql_sink_unique_literals_within_budget(handle: SharpitHandle) -> None:
+    engine = handle.context.engines[0]
+    matcher = _matcher(handle)
+    serial = itertools.count()
+    scope = {"query_string": QUERY_32_12, "path_params": {}}
+
+    with engine.connect() as conn:  # type: ignore[attr-defined]
+        sqla.remove(handle.context)
+        round_idx = itertools.count()
+
+        def on() -> int:
+            matcher.clear()
+            req = RequestInfo(
+                f"unq{next(round_idx):013x}",
+                handle.context.context_id,
+                "GET",
+                "/",
+                None,
+                0,
+                None,
+                scope=scope,
+            )
+            statements = [f"select * from (select 1 as n) where n = {next(serial)}" for _ in range(MISS_PER_ROUND)]
+            token = REQUEST.set(req)
+            sqla.add(handle.context, statements=True, discovery=True)
+            try:
+                started = time.perf_counter_ns()
+                for stmt in statements:
+                    conn.exec_driver_sql(stmt)  # type: ignore[attr-defined]
+                return (time.perf_counter_ns() - started) // MISS_PER_ROUND
+            finally:
+                sqla.remove(handle.context)
+                REQUEST.reset(token)
+
+        def off() -> int:
+            statements = [f"select * from (select 1 as n) where n = {next(serial)}" for _ in range(MISS_PER_ROUND)]
+            started = time.perf_counter_ns()
+            for stmt in statements:
+                conn.exec_driver_sql(stmt)  # type: ignore[attr-defined]
+            return (time.perf_counter_ns() - started) // MISS_PER_ROUND
+
+        result = paired(off, on, MISS_ROUNDS)
+    status = matcher.holder_status()
+    assert status["checks"] == MISS_ROUNDS * MISS_PER_ROUND
+    assert status["stopped"] == 0
+    check_budget("SQL sink unique literals (32 values)", result, UNIQUE_MISS_BUDGET_NS, "µs", 1000)
+
+
+def test_sql_sink_large_statement_within_budget(handle: SharpitHandle) -> None:
+    engine = handle.context.engines[0]
+    matcher = _matcher(handle)
+    serial = itertools.count()
+    scope = {"query_string": QUERY_32_4, "path_params": {}}
+
+    with engine.connect() as conn:  # type: ignore[attr-defined]
+        sqla.remove(handle.context)
+        round_idx = itertools.count()
+
+        def on() -> int:
+            matcher.clear()
+            r = next(round_idx)
+            reqs = [
+                RequestInfo(
+                    f"lrg{r:09x}{k:04x}",
+                    handle.context.context_id,
+                    "GET",
+                    "/",
+                    None,
+                    0,
+                    None,
+                    scope=scope,
+                )
+                for k in range(2)
+            ]
+            statements = [
+                f"select /*{next(serial):06d}*/ 1 where 0 and 'k' in ({LARGE_VALUES_16K})"
+                for _ in range(LARGE_PER_ROUND)
+            ]
+            sqla.add(handle.context, statements=True, discovery=True)
+            try:
+                started = time.perf_counter_ns()
+                for idx, stmt in enumerate(statements):
+                    token = REQUEST.set(reqs[idx // 2])
+                    try:
+                        conn.exec_driver_sql(stmt)  # type: ignore[attr-defined]
+                    finally:
+                        REQUEST.reset(token)
+                return (time.perf_counter_ns() - started) // LARGE_PER_ROUND
+            finally:
+                sqla.remove(handle.context)
+
+        def off() -> int:
+            statements = [
+                f"select /*{next(serial):06d}*/ 1 where 0 and 'k' in ({LARGE_VALUES_16K})"
+                for _ in range(LARGE_PER_ROUND)
+            ]
+            started = time.perf_counter_ns()
+            for stmt in statements:
+                conn.exec_driver_sql(stmt)  # type: ignore[attr-defined]
+            return (time.perf_counter_ns() - started) // LARGE_PER_ROUND
+
+        result = paired(off, on, LARGE_ROUNDS)
+    status = matcher.holder_status()
+    assert status["checks"] == LARGE_ROUNDS * LARGE_PER_ROUND
+    assert status["stopped"] == 0
+    check_budget("SQL sink 16 KiB statement (32 values)", result, LARGE_16K_BUDGET_NS, "ms", 1_000_000)
