@@ -369,45 +369,34 @@ class RuntimeJournal:
             return False
         try:
             source = event["source"]
-            if type(source) is not str:
-                raise TypeError  # noqa: TRY301 - handled alongside missing/unreadable source
         except Exception:  # noqa: BLE001 - publishing never raises into the host
+            self.count_dropped(FAILED)
+            return False
+        if type(source) is not str:
             self.count_dropped(FAILED)
             return False
         stored: dict[str, Any] = event
         with self._lock:
-            active = self._active_sources
-            if active is not None and source not in active:
-                self._dropped[source] += 1  # suspended, or a source not configured: counted, never silently lost
+            try:
+                active = self._active_sources
+                if active is not None and source not in active:
+                    self._dropped[source] += 1  # suspended, or a source not configured: counted, never silently lost
+                    return False
+                events = self._events
+                if (
+                    isinstance(started, int)
+                    and started >= 0
+                    and len(events) < self.max_events
+                    and self._bytes + size <= self.max_bytes
+                ):
+                    events.append((stored, size, time.time_ns() // 1_000_000, started))
+                    self._bytes += size
+                    self._accepted[source] = self._accepted.get(source, 0) + 1
+                    return True
+                return self._append((stored, size, started), source)
+            except Exception:  # noqa: BLE001 - publishing never raises into the host
+                self._dropped[FAILED] += 1
                 return False
-            stamp = time.time_ns() // 1_000_000
-            events = self._events
-            if len(events) >= self.max_events or self._bytes + size > self.max_bytes or started < 0:
-                return self._append_flat_slow(stored, size, stamp, started, source)
-            events.append((stored, size, stamp, started))
-            self._bytes += size
-            self._accepted[source] = self._accepted.get(source, 0) + 1
-            return True
-
-    def _append_flat_slow(self, stored: dict[str, Any], size: int, stamp: int, started: int, source: str) -> bool:
-        try:
-            max_bytes = self.max_bytes
-            if size > max_bytes:
-                self._dropped[source] += 1
-                self._lose(stored, stamp, stamp)
-                return False
-            events = self._events
-            if len(events) >= self.max_events or self._bytes + size > max_bytes:
-                self._evict(size, stamp)
-            if started < 0:
-                started = _lost_start(stored, stamp, sys.maxsize) or 0
-            events.append((stored, size, stamp, started))
-            self._bytes += size
-            self._accepted[source] = self._accepted.get(source, 0) + 1
-            return True
-        except Exception:  # noqa: BLE001 - publishing never raises into the host
-            self._dropped[FAILED] += 1
-            return False
 
     def _offer(self, event: Event, store: Callable[[Event], tuple[object, int, int]]) -> bool:
         if self._owned() or self._copying.active:  # in an append, read or copy: never recurse

@@ -709,3 +709,13 @@ def test_offer_flat_preserves_suspend_resume_source_filter_eviction_and_oversize
     assert status["dropped"]["files"] == 2
     assert status["dropped"]["other"] == 1
     assert [row["target"] for row in journal.records("files")] == ["c", "d"]
+
+
+def test_offer_flat_counts_invalid_started_as_failed() -> None:
+    journal = _journal_module().RuntimeJournal(sources=("files",))
+    try:
+        result = journal.offer_flat({"source": "files", "target": "x"}, 10, None)
+    except Exception as exc:
+        result = exc
+    assert result is False
+    assert journal.status()["dropped"]["failed"] == 1
