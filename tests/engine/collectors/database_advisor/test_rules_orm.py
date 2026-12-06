@@ -417,7 +417,7 @@ def test_lazy_false_collection_is_flagged() -> None:
     assert outcome == [
         (
             f"{cls.__module__}.{cls.__qualname__}.children",
-            f'Relationship `{cls.__qualname__}.children` is a collection mapped with lazy="joined".',
+            f"Relationship `{cls.__qualname__}.children` is a collection mapped with lazy=False.",
             f"model={cls.__module__}.{cls.__qualname__}|relationship=children",
         )
     ]
@@ -505,22 +505,37 @@ def test_relationship_read_error_skips_sqlalchemy_rule_when_no_finding(monkeypat
 
 
 def test_relationship_read_error_keeps_sqlalchemy_finding(monkeypatch: pytest.MonkeyPatch) -> None:
-    reg, _cls = _joined_registry()
+    reg, cls = _joined_registry()
+    other = type("Other", (), {})
+    table = sa.Table("other", reg.metadata, sa.Column("id", sa.Integer, primary_key=True))
+    reg.map_imperatively(other, table)
+    reg.configure()
     original = rules_orm._relationship_items
-    monkeypatch.setattr(rules_orm, "_relationship_items", lambda mapper: original(mapper))
+
+    def fail_selectin(mapper: Any) -> list[dict[str, Any]]:
+        if mapper.class_ is other:
+            raise RuntimeError
+        return original(mapper)
+
+    monkeypatch.setattr(rules_orm, "_relationship_items", fail_selectin)
     source = _source((reg,), _table("parents", ID))
-    assert isinstance(_check("DB-SQLA-001", source), list)
+    outcome = _check("DB-SQLA-001", source)
+    assert isinstance(outcome, list)
+    assert len(outcome) == 1
 
 
 def test_inherited_joined_relationship_reports_concrete_mapper_identities() -> None:
     reg = orm.registry()
     metadata = reg.metadata
-    parent_table = sa.Table("parents", metadata, sa.Column("id", sa.Integer, primary_key=True),
-                             sa.Column("kind", sa.String))
-    child_table = sa.Table("children", metadata, sa.Column("id", sa.Integer, primary_key=True),
-                           sa.Column("parent_id", sa.Integer, sa.ForeignKey("parents.id")))
-    subclass_table = sa.Table("special_parents", metadata, sa.Column("id", sa.Integer, primary_key=True),
-                              sa.Column("kind", sa.String))
+    parent_table = sa.Table(
+        "parents", metadata, sa.Column("id", sa.Integer, primary_key=True), sa.Column("kind", sa.String)
+    )
+    child_table = sa.Table(
+        "children",
+        metadata,
+        sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column("parent_id", sa.Integer, sa.ForeignKey("parents.id")),
+    )
     parent = type("Parent", (), {})
     child = type("Child", (parent,), {})
     other = type("Other", (), {})
@@ -533,7 +548,7 @@ def test_inherited_joined_relationship_reports_concrete_mapper_identities() -> N
     assert len(outcome) == 2
     assert outcome[0][2] != outcome[1][2]
     assert all("declared on" in item[1] for item in outcome)
-    assert all('lazy=False' in item[1] for item in outcome)
+    assert all("lazy=False" in item[1] for item in outcome)
 
 
 def test_fail_on_high_passes_with_this_finding() -> None:
