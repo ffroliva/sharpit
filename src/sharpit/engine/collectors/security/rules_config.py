@@ -5,7 +5,9 @@ from __future__ import annotations
 from sharpit.engine.appsource import getenv_findings
 from sharpit.engine.collectors.security import (
     Inputs,
+    RuleOutcome,
     SecurityRule,
+    Unknown,
     Violation,
     chain_has,
     is_plain,
@@ -28,9 +30,16 @@ def _debug(inputs: Inputs) -> list[Violation]:
     return [Violation("application", "FastAPI(debug=True): unhandled errors return their traceback to the client.")]
 
 
-def _https_in_production(inputs: Inputs) -> list[Violation]:
+def _https_in_production(inputs: Inputs) -> RuleOutcome:
+    if not inputs.view.production:
+        return []
     model = inputs.model
-    if not inputs.view.production or not model.chains or chain_has(model, 0, "HTTPSRedirectMiddleware"):
+    if not model.chains:
+        return Unknown(
+            "Middleware stack could not be read to check HTTPS enforcement.",
+            noted=any("middleware" in item.lower() for item in model.limitations),
+        )
+    if chain_has(model, 0, "HTTPSRedirectMiddleware"):
         return []
     message = "A production-like profile is active and the application's stack has no HTTPSRedirectMiddleware."
     return [Violation(_STACK, message)]

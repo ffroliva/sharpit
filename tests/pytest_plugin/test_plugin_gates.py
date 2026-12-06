@@ -852,8 +852,8 @@ def test_a_statement_sqlite3_refused_counts_once_with_empty_text(
     assert result.ret == 0
 
 
-def test_a_nested_in_process_pytest_run_makes_the_outer_run_unknown(pytester: pytest.Pytester) -> None:
-    """An inner ``pytest.main`` detaches the outer session's capture; the N+1 after it is lost, so it is `unknown`."""
+def test_a_nested_in_process_pytest_run_keeps_the_outer_capture(pytester: pytest.Pytester) -> None:
+    """An inner ``pytest.main`` leaves the outer session's capture attached: the N+1 after it still fails (#342)."""
     (pytester.path / "inner_check.py").write_text("def test_inner():\n    pass\n")
     nested = (
         "import pathlib\nimport pytest\n\n"
@@ -865,7 +865,9 @@ def test_a_nested_in_process_pytest_run_makes_the_outer_run_unknown(pytester: py
     result = pytester.runpytest_inprocess(*_REPORT_ARGS)
 
     data = json.loads((pytester.path / "report.json").read_text())
-    assert "source 'pytest-plugin' not attached in worker master" in data["unknownReasons"]
+    assert "source 'pytest-plugin' not attached in worker master" not in data["unknownReasons"]
+    assert any(item["ruleId"] == "sharpit.n-plus-one" for item in data["findings"])
+    assert data["status"] == "fail"
     assert result.ret == 1
 
 
