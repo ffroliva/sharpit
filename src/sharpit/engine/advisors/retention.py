@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 import secrets
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -52,12 +52,17 @@ class ViolationRetention:
         self._scan: _Scan | None = None  # replaced whole, so a reader always sees one consistent scan
 
     def store(
-        self, results: Mapping[str, Sequence[str]], fingerprints: Mapping[str, Sequence[str]] | None = None
+        self,
+        results: Mapping[str, Sequence[str]],
+        fingerprints: Mapping[str, Sequence[str]] | None = None,
+        *,
+        skipped: Collection[str] = (),
     ) -> str:
         """Index every rule's violation strings (in order, up to ``max_retained`` across rules) as the new scan.
 
         ``fingerprints`` (sharpit-only, 0.3.0 spec §14) maps a rule id to one fingerprint per violation, in the same
-        order; pages of a scan stored with it carry a parallel ``fingerprints`` list."""
+        order; pages of a scan stored with it carry a parallel ``fingerprints`` list. Rules in ``skipped`` that were
+        not evaluated in this scan keep their retained findings from the previous scan (unknown is not a fix)."""
         rules: dict[str, tuple[int, tuple[str, ...], tuple[str, ...] | None]] = {}
         total = retained = 0
         for rule_id, violations in results.items():
@@ -68,6 +73,14 @@ class ViolationRetention:
             rules[rule_id] = (len(violations), kept, kept_fingerprints)
             total += len(violations)
             retained += len(kept)
+        if self._scan is not None and skipped:
+            for rule_id, (prev_count, prev_kept, prev_fps) in self._scan.rules.items():
+                if rule_id in skipped and rule_id not in results:
+                    kept = prev_kept[: self.max_retained - retained]
+                    kept_fps = None if prev_fps is None else prev_fps[: len(kept)]
+                    rules[rule_id] = (prev_count, kept, kept_fps)
+                    total += prev_count
+                    retained += len(kept)
         scan = _Scan(secrets.token_hex(8), total, retained, rules)
         self._scan = scan
         return scan.scan_id

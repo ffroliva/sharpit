@@ -50,9 +50,17 @@ class Unknown:
     """Outcome of a security rule whose required inputs were unsupported or unreadable (never a pass)."""
 
     reason: str
+    noted: bool = False  # True when the adapter already recorded a limitation for this gap
 
 
 RuleOutcome = list[Violation] | Unknown
+
+
+def outcome(found: list[Violation], unknown: bool, reason: str, *, noted: bool = False) -> RuleOutcome:
+    """Findings proven from readable input come first; unknown skips only when nothing was found."""
+    if found:
+        return found
+    return Unknown(reason, noted=noted) if unknown else []
 
 
 @dataclass(frozen=True)

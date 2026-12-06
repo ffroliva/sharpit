@@ -179,6 +179,11 @@ def _non_present_model_evaluation(model: SecurityModel, inspection: Inspection) 
     )
 
 
+def _note_unknown(limitations: list[str], found: Unknown) -> None:
+    if not found.noted and found.reason not in limitations:
+        limitations.append(found.reason)
+
+
 def scan_evaluation(inputs: Inputs) -> Evaluation:
     """Every rule over one scan's inputs (BootUI ``SecurityScanner.scan``): a rule that raises is an analysis error."""
     detector = StaticSecurityAnalysisDetector()
@@ -205,7 +210,7 @@ def scan_evaluation(inputs: Inputs) -> Evaluation:
         if isinstance(found, Unknown):
             skipped.append(definition.id)
             skip_reasons[definition.id] = found.reason
-            limitations.append(f"{definition.id} - {found.reason}")
+            _note_unknown(limitations, found)
             continue
         evaluated.append(definition.id)
         findings.extend(

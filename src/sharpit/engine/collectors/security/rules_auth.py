@@ -9,15 +9,15 @@ from sharpit.engine.collectors.security import (
     Inputs,
     RuleOutcome,
     SecurityRule,
-    Unknown,
     Violation,
     chain_has,
+    outcome,
     route_label,
     rule,
     simple,
 )
 from sharpit.engine.collectors.security.rules_common import _production_only
-from sharpit.engine.spi import SecuredRoute
+from sharpit.engine.spi import SecuredRoute, is_opaque_mount_limitation
 
 _SECURITY = "https://fastapi.tiangolo.com/tutorial/security/"
 _CSRF = "https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html"
@@ -38,6 +38,17 @@ def _api_routes(inputs: Inputs) -> list[SecuredRoute]:
 
 def _unsafe(route: SecuredRoute) -> bool:
     return bool(UNSAFE_METHODS.intersection(route.methods))
+
+
+def _has_middleware_limitation(inputs: Inputs) -> bool:
+    return any("middleware" in item.lower() for item in inputs.model.limitations)
+
+
+def _has_route_limitation(inputs: Inputs) -> bool:
+    return any(
+        is_opaque_mount_limitation(item) or item.startswith(("Route ", "Included router "))
+        for item in inputs.model.limitations
+    )
 
 
 def _csrf_protected(inputs: Inputs, route: SecuredRoute) -> bool | None:
@@ -63,47 +74,62 @@ def _without_https(scheme: str) -> Callable[[Inputs], RuleOutcome]:
                         f"{route_label(r)} requires {scheme} and its middleware stack has no HTTPSRedirectMiddleware.",
                     )
                 )
-        if found:
-            return found
-        if unknown:
-            return Unknown("Middleware stack could not be read to check HTTPS enforcement.")
-        return []
+        return outcome(
+            found,
+            unknown,
+            "Middleware stack could not be read to check HTTPS enforcement.",
+            noted=_has_middleware_limitation(inputs),
+        )
 
     return _production_only(check)
 
 
 def _unsecured_writes(inputs: Inputs) -> RuleOutcome:
     routes = _api_routes(inputs)
+    any_secured = any(_secured(r) or r.unknown_dependency for r in routes)
     found = (
         [
             Violation(route_label(r), f"{route_label(r)} changes state with no security dependency.")
             for r in routes
-            if _unsafe(r) and not r.schemes and not _secured(r) and not r.unknown_dependency
+            if _unsafe(r) and not r.schemes and not r.unknown_dependency
         ]
-        if any(_secured(r) for r in routes)
+        if any_secured
         else []
     )
-    if found:
-        return found
-    if any(r.opaque for r in inputs.model.routes) or any(r.unknown_dependency and not _secured(r) for r in routes):
-        return Unknown("Route security could not be fully determined from custom dependencies or opaque routes.")
-    return []
+    unknown_write = any(_unsafe(r) and r.unknown_dependency and not _secured(r) for r in routes)
+    has_opaque = any(r.opaque for r in inputs.model.routes)
+    return outcome(
+        found,
+        has_opaque or unknown_write,
+        "Route security could not be fully determined from custom dependencies or opaque routes.",
+        noted=not unknown_write and has_opaque and _has_route_limitation(inputs),
+    )
 
 
 def _blanket_permit_all(inputs: Inputs) -> RuleOutcome:
     model = inputs.model
     routes = _api_routes(inputs)
-    if model.auth_backends or any(r.schemes or _secured(r) for r in routes):
+    if model.auth_backends or any(r.schemes for r in routes):
         return []
-    if any(r.opaque for r in model.routes) or any(r.unknown_dependency for r in routes) or not model.chains:
-        return Unknown("Opaque routes, custom dependencies, or unread middleware prevent confirming authorization.")
-    if not routes:
-        return []
-    message = (
-        f"None of the {len(routes)} routes requires a security scheme or a custom dependency, and no"
-        " AuthenticationMiddleware is installed."
+    has_opaque = any(r.opaque for r in model.routes)
+    has_custom = any(r.unknown_dependency for r in routes)
+    unread_chains = not model.chains
+    unknown = has_opaque or has_custom or unread_chains
+    found = (
+        [
+            Violation(
+                "application",
+                f"None of the {len(routes)} routes requires a security scheme or a custom dependency, and no"
+                " AuthenticationMiddleware is installed.",
+            )
+        ]
+        if routes and not unknown
+        else []
     )
-    return [Violation("application", message)]
+    noted = not has_custom and (
+        (has_opaque and _has_route_limitation(inputs)) or (unread_chains and _has_middleware_limitation(inputs))
+    )
+    return outcome(found, unknown, "Complete structural authorization coverage is unavailable.", noted=noted)
 
 
 def _csrf_route_outcome(
@@ -132,16 +158,17 @@ def _csrf(test: Callable[[Inputs, SecuredRoute], bool | None], why: str) -> Call
         for r in _api_routes(inputs):
             if not _unsafe(r):
                 continue
-            outcome = _csrf_route_outcome(inputs, r, test, why)
-            if isinstance(outcome, Violation):
-                found.append(outcome)
-            elif outcome:
+            item = _csrf_route_outcome(inputs, r, test, why)
+            if isinstance(item, Violation):
+                found.append(item)
+            elif item:
                 unknown = True
-        if found:
-            return found
-        if unknown:
-            return Unknown("Middleware stack could not be read to check for CSRF protection.")
-        return []
+        return outcome(
+            found,
+            unknown,
+            "Middleware stack could not be read to check for CSRF protection.",
+            noted=_has_middleware_limitation(inputs),
+        )
 
     return check
 

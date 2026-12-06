@@ -35,7 +35,10 @@ def _https_in_production(inputs: Inputs) -> RuleOutcome:
         return []
     model = inputs.model
     if not model.chains:
-        return Unknown("Middleware stack could not be read to check HTTPS enforcement.")
+        return Unknown(
+            "Middleware stack could not be read to check HTTPS enforcement.",
+            noted=any("middleware" in item.lower() for item in model.limitations),
+        )
     if chain_has(model, 0, "HTTPSRedirectMiddleware"):
         return []
     message = "A production-like profile is active and the application's stack has no HTTPSRedirectMiddleware."

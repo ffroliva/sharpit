@@ -4,7 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from sharpit.engine.collectors.security import Inputs, RuleOutcome, SecurityRule, Unknown, Violation, rule, simple
+from sharpit.engine.collectors.security import (
+    Inputs,
+    RuleOutcome,
+    SecurityRule,
+    Unknown,
+    Violation,
+    outcome,
+    rule,
+    simple,
+)
 from sharpit.engine.collectors.security.rules_common import _production_only
 from sharpit.engine.spi import MiddlewareFacts
 
@@ -26,17 +35,27 @@ def _at(m: MiddlewareFacts, kind: str, message: str) -> Violation:
     return Violation(f"{kind} at {m.mount}", message.replace(kind, f"{kind} on the app mounted at {m.mount}", 1))
 
 
-def _flagged(kind: str, test: Callable[[tuple[str, ...]], bool], message: str) -> Callable[[Inputs], RuleOutcome]:
-    """One violation per ``kind`` middleware whose option facts pass ``test``; unreadable options stay unknown."""
+def _middleware_noted(inputs: Inputs, kind: str) -> bool:
+    return any(item.startswith(f"{kind} options") for item in inputs.facts.limitations)
+
+
+def _flagged(
+    kind: str,
+    test: Callable[[MiddlewareFacts], bool],
+    unknown: Callable[[MiddlewareFacts], bool],
+    message: str,
+) -> Callable[[Inputs], RuleOutcome]:
+    """One violation per ``kind`` middleware passing ``test``; unreadable options stay unknown when nothing matched."""
 
     def check(inputs: Inputs) -> RuleOutcome:
         entries = _of(inputs, kind)
-        found = [_at(m, kind, message) for m in entries if m.flags is not None and test(m.flags)]
-        if found:
-            return found
-        if any(m.flags is None for m in entries):
-            return Unknown(f"{kind} options could not be read.")
-        return []
+        found = [_at(m, kind, message) for m in entries if test(m)]
+        return outcome(
+            found,
+            any(unknown(m) for m in entries),
+            f"{kind} options could not be read.",
+            noted=_middleware_noted(inputs, kind),
+        )
 
     return check
 
@@ -44,7 +63,8 @@ def _flagged(kind: str, test: Callable[[tuple[str, ...]], bool], message: str) -
 _session_insecure = _production_only(
     _flagged(
         "SessionMiddleware",
-        lambda f: "https_only" not in f,
+        lambda m: "https_only" not in m.unreadable and "https_only" not in m.flags,
+        lambda m: "https_only" in m.unreadable,
         "SessionMiddleware sends the session cookie without the Secure flag (https_only is off).",
     )
 )
@@ -52,38 +72,48 @@ _session_insecure = _production_only(
 
 _session_same_site = _flagged(
     "SessionMiddleware",
-    lambda f: "same_site_none" in f,
+    lambda m: "same_site_none" in m.flags,
+    lambda m: "same_site" in m.unreadable,
     'SessionMiddleware sets SameSite=None on the session cookie (same_site="none").',
 )
 _session_short_secret = _flagged(
     "SessionMiddleware",
-    lambda f: "short_secret" in f,
+    lambda m: "short_secret" in m.flags,
+    lambda m: "secret_key" in m.unreadable,
     "SessionMiddleware signs sessions with a secret_key shorter than 32 characters.",
 )
 _cors_wildcard = _flagged(
     "CORSMiddleware",
-    lambda f: "any_origin" in f and "credentials" not in f,
+    lambda m: "any_origin" in m.flags and "credentials" not in m.flags,
+    lambda m: "allow_origins" in m.unreadable,
     'CORSMiddleware allows any origin ("*").',
 )
 _cors_credentials = _flagged(
     "CORSMiddleware",
-    lambda f: "any_origin" in f and "credentials" in f,
+    lambda m: "any_origin" in m.flags and "credentials" in m.flags,
+    lambda m: "allow_origins" in m.unreadable or "allow_credentials" in m.unreadable,
     'CORSMiddleware allows any origin ("*") with allow_credentials=True; the request Origin is reflected.',
 )
 
 
 def _cors_broad(inputs: Inputs) -> RuleOutcome:
     entries = _of(inputs, "CORSMiddleware")
-    found: list[Violation] = []
-    for m in entries:
-        if m.flags is not None and "broad_origin_regex" in m.flags:
-            extra = " with allow_credentials=True" if "credentials" in m.flags else ""
-            found.append(_at(m, "CORSMiddleware", f"CORSMiddleware allow_origin_regex matches any host{extra}."))
-    if found:
-        return found
-    if any(m.flags is None for m in entries):
-        return Unknown("CORSMiddleware options could not be read.")
-    return []
+    found = [
+        _at(
+            m,
+            "CORSMiddleware",
+            "CORSMiddleware allow_origin_regex matches any host"
+            f"{' with allow_credentials=True' if 'credentials' in m.flags else ''}.",
+        )
+        for m in entries
+        if "broad_origin_regex" in m.flags
+    ]
+    return outcome(
+        found,
+        any("allow_origin_regex" in m.unreadable for m in entries),
+        "CORSMiddleware options could not be read.",
+        noted=_middleware_noted(inputs, "CORSMiddleware"),
+    )
 
 
 def _insecure_urls(fields: tuple[str, ...], kind: str | None) -> Callable[[Inputs], RuleOutcome]:
@@ -101,22 +131,27 @@ def _insecure_urls(fields: tuple[str, ...], kind: str | None) -> Callable[[Input
 
 def _host_header(inputs: Inputs) -> RuleOutcome:
     if not inputs.model.chains:
-        return Unknown("Middleware stack could not be read.")
+        return Unknown(
+            "Middleware stack could not be read.",
+            noted=any("middleware" in item.lower() for item in inputs.model.limitations),
+        )
     trusted = _of(inputs, "TrustedHostMiddleware")
     if not any(m.mount is None for m in trusted):  # a mounted app's TrustedHostMiddleware does not cover the root
         return [Violation("ASGI middleware stack", "No TrustedHostMiddleware: any Host header is accepted.")]
     message = 'TrustedHostMiddleware allows any host (allowed_hosts includes "*").'
-    found = [_at(m, "TrustedHostMiddleware", message) for m in trusted if m.flags is not None and "any_host" in m.flags]
-    if found:
-        return found
-    if any(m.flags is None for m in trusted):
-        return Unknown("TrustedHostMiddleware options could not be read.")
-    return []
+    found = [_at(m, "TrustedHostMiddleware", message) for m in trusted if "any_host" in m.flags]
+    return outcome(
+        found,
+        any("allowed_hosts" in m.unreadable for m in trusted),
+        "TrustedHostMiddleware options could not be read.",
+        noted=_middleware_noted(inputs, "TrustedHostMiddleware"),
+    )
 
 
 _proxy_any = _flagged(
     "ProxyHeadersMiddleware",
-    lambda f: "trust_any_proxy" in f,
+    lambda m: "trust_any_proxy" in m.flags,
+    lambda m: "trusted_hosts" in m.unreadable,
     'ProxyHeadersMiddleware trusts forwarded headers from any client (trusted_hosts="*").',
 )
 
