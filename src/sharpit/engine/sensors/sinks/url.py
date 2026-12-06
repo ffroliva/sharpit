@@ -172,6 +172,13 @@ def _build_origin(scheme: str, host: str, port: int | None, *, drop_default_port
     return f"{scheme}://{clean_host}"
 
 
+def _special_conn_origin(default_port: int, host: str, port_val: object) -> str | None:
+    if SEPARATOR in host:
+        return None
+    port = port_val if type(port_val) is int and port_val > 0 else None
+    return _build_origin("https" if default_port == 443 else "http", host, port, drop_default_port=True)
+
+
 def _read_conn_meta(cls: type[object]) -> tuple[str, int, Any]:
     mro = type.__getattribute__(cls, "__mro__")
     is_https = any("HTTPS" in type.__getattribute__(base, "__name__") for base in mro)
@@ -223,11 +230,8 @@ def _conn_origin(conn: object) -> str | None:
             return None
         host = raw_host
         port_val = raw_fields.get("port")
-    if SEPARATOR in host:
-        return None
-    if "@" in host or ":" in host:
-        port = port_val if type(port_val) is int and port_val > 0 else None
-        return _build_origin("https" if default_port == 443 else "http", host, port, drop_default_port=True)
+    if SEPARATOR in host or "@" in host or ":" in host:
+        return _special_conn_origin(default_port, host, port_val)
     if type(port_val) is int and port_val > 0 and port_val != default_port:
         return f"{prefix}{host}:{port_val}"
     return f"{prefix}{host}"
@@ -507,6 +511,24 @@ def _render_matrix_segment(
     return head + sep + "".join(masked_parts)
 
 
+def _render_plain_segment(
+    text: str,
+    pos: int,
+    seg_end: int,
+    spans: Sequence[Span],
+    formatted: Sequence[str | None],
+    intake: Masker,
+) -> str | None:
+    seg = redact_span(text, pos, seg_end, spans, formatted)
+    if seg is None:
+        return None
+    if _looks_like_id(seg):
+        return "{id}"
+    if intake.holds_never_shown(seg) or is_secret_value(seg):
+        return MASK
+    return seg
+
+
 def _render_plain_path(
     text: str,
     path_start: int,
@@ -594,15 +616,11 @@ class Url:
                     return None
                 rendered_segments.append(seg)
             else:
-                seg = redact_span(self.text, pos, seg_end, spans, formatted)
+                seg = _render_plain_segment(self.text, pos, seg_end, spans, formatted, intake)
                 if seg is None:
                     if ";" in self.raw_path or "%2f" in self.raw_path.lower():
                         return None
                     return _render_plain_path(self.text, self.path_start, self.path_end, spans, formatted, intake)
-                if _looks_like_id(seg):
-                    seg = "{id}"
-                elif intake.holds_never_shown(seg) or is_secret_value(seg):
-                    seg = MASK
                 rendered_segments.append(seg)
             pos = seg_end
         return "".join(f"/{seg}" for seg in rendered_segments) if rendered_segments else "/"
