@@ -40,19 +40,16 @@ _HOLDER_SKIPS = (
 
 SINKS_OFF_REASON = (
     "Request-value matching is off: set SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true and restart the application "
-    "to check whether request input reaches a command or a file path."
+    "to check whether request input reaches SQL text, a command, or a file path."
 )
 
 
 def _sinks_reason(processes: bool, files: bool) -> str:
-    """JavaAgentService.securitySinksCoverage (JavaAgentService.java:289-336), adapted to the two sinks (F1, F2)."""
-    if not processes and not files:
-        return "Checks no sink: the processes and files sensors are off."
-    if not processes:
-        return "Checks file paths through the files sensor; not commands: the processes sensor is off."
-    if not files:
-        return "Checks commands through the processes sensor; not file paths: the files sensor is off."
-    return "Checks commands through the processes sensor; file paths through the files sensor."
+    """JavaAgentService.securitySinksCoverage (JavaAgentService.java:289-336), adapted to Part A sinks."""
+    base = "Checks SQL text where SQL Trace captures it"
+    proc = "; commands through the processes sensor" if processes else "; not commands: the processes sensor is off"
+    fil = "; file paths through the files sensor." if files else "; not file paths: the files sensor is off."
+    return base + proc + fil
 
 
 def holder_line(holder: Mapping[str, int]) -> str:
@@ -219,14 +216,15 @@ class SideEffectsService:
             "against the current request's query and path parameter values of 4 to 256 characters, at most 32 of "
             "them, never form values, headers, or bodies, and only verbatim: a value encoded, trimmed, or changed "
             "in case is not seen. The values are compared, never stored, and forgotten when the response completes. "
-            "A command is checked where the processes sensor sees it start; a file path only with the files sensor; "
-            "SQL text and outbound URLs are not checked. Work the request hands off, to a thread, a task, a "
-            "background task, or a streamed body, is checked only while the request is live: work that runs after "
-            "the response completes, or after 60 seconds, is not checked and its rows keep the raw text. Hand-off "
-            "work publishes no security-sinks row: only the request's own endpoint and its dependencies do. A row's "
-            "target is the redacted text, the value replaced by the parameter's name; when a text was scanned only in "
-            "part or held more matches than could be redacted, no text is kept. A value made of digits only, or one "
-            "whose place in the text is not known, is shown once a second request confirms the text varies with it."
+            "SQL text is checked where SQL Trace captures a statement; a command where the processes sensor sees it "
+            "start; a file path only with the files sensor; outbound URLs are not checked. Work the request hands "
+            "off, to a thread, a task, a background task, or a streamed body, is checked only while the request is "
+            "live: work that runs after the response completes, or after 60 seconds, is not checked and its rows "
+            "keep the raw text. Hand-off work publishes no security-sinks row: only the request's own endpoint and its "
+            "dependencies do. A row's target is the redacted text, the value replaced by the parameter's name, and "
+            "SQL literals masked; when a text was scanned only in part or held more matches than could be redacted, "
+            "no text is kept. A value outside an SQL literal, made of digits only, or one whose place in the text "
+            "is not known, is shown once a second request confirms the text varies with it."
         )
         attribution = (
             "A row is attributed to its request's route as HTTP Exchanges names it, else to startup, or to its "

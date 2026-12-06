@@ -384,7 +384,7 @@ def test_get_side_effects_tool_and_mcp_prompts_name_sql_text_not_outbound_urls()
     assert "outbound URLs are not checked." in desc
     assert "SQL statements and outbound URLs are not checked" not in desc
     assert "SQL text, commands, and file paths" in mcp._ASSESSMENT  # pyright: ignore[reportPrivateUsage]
-    diagnose = next(p.template for p in mcp.PROMPTS if p.name == "diagnose_runtime_issue")
+    diagnose = next(p.text for p in mcp.PROMPTS if p.name == "diagnose_runtime_issue")
     assert "SQL text, commands, and file paths" in diagnose
     assert "Outbound URLs are not checked" in diagnose
 
