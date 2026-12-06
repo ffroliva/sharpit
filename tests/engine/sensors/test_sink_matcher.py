@@ -487,9 +487,29 @@ def test_security_sinks_sensor_subscribes_to_url_events_and_dedupes_across_many_
         assert first[0]["target"] == "HTTP://API.Example.COM:80/items/{id}/{q}?k"
         assert second == ()
 
-    # After wipe(), the same request/URL can be recorded again if not already in RequestValues.seen
+    # Replay URL 0 past RequestValues' 8-entry seen ring: sensor._seen must suppress it without checking matcher
+    checks_before = matcher.holder_status()["checks"]
+    replayed_url = "HTTP://API.Example.COM:80/items/0/alice?k=v#frag"
+    assert sensor.record("urllib.Request", (replayed_url, None, {}, "GET")) == ()
+    assert matcher.holder_status()["checks"] == checks_before
+
+    # After wipe(), both matcher and sensor._seen are cleared, so replaying URL 0 records again
     sensor.wipe()
+    assert not sensor._seen  # pyright: ignore[reportPrivateUsage]
+    replayed_after_wipe = tuple(sensor.record("urllib.Request", (replayed_url, None, {}, "GET")))
+    assert len(replayed_after_wipe) == 1
     assert matcher.holder_status()["requests"] == 1
+
+
+def test_more_than_eight_spans_keeps_no_target() -> None:
+    REQUEST.set(info("q=alice"))
+    sensor = SecuritySinksSensor(SinkMatcher("ctx", on=True, owner=lambda _s: "app:fn"))
+    repeated = "/".join(["alice"] * 9)
+    rows = sensor.record("urllib.Request", (f"https://api.example.com/{repeated}?k=1", None, {}, "GET"))
+    assert len(rows) == 1
+    assert rows[0]["target"] is None
+    assert rows[0]["redactedHash"] == 0
+    assert rows[0]["positionUnknown"] is False
 
 
 def test_publish_url_fails_closed_when_parsed_text_differs_from_matched_text(monkeypatch: pytest.MonkeyPatch) -> None:

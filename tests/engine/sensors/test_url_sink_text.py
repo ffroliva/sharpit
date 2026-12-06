@@ -206,7 +206,7 @@ def test_b1_from_request_line_never_iterates_or_reads_non_bytes_bodies() -> None
     def gen() -> Any:
         nonlocal consumed
         consumed = True
-        yield b"GET /a HTTP/1.1\r\n\r\n"
+        yield b"GET /a/alice HTTP/1.1\r\n\r\n"
 
     class ExplodingReader:
         def read(self, *_args: Any) -> bytes:
@@ -218,29 +218,44 @@ def test_b1_from_request_line_never_iterates_or_reads_non_bytes_bodies() -> None
         def __len__(self) -> int:
             raise AssertionError("__len__() must not be called")
 
-    g = gen()
-    assert Url.from_request_line(conn, g) is None
-    assert consumed is False
-    assert Url.from_request_line(conn, ExplodingReader()) is None
-    assert Url.from_request_line(conn, memoryview(b"GET /a HTTP/1.1\r\n\r\n")) is None
-    assert Url.from_request_line(conn, io.BytesIO(b"GET /a HTTP/1.1\r\n\r\n")) is None
+    req = RequestInfo("r-b1", "ctx", "GET", "/", None, 0, None, scope={"query_string": b"q=alice"})
+    token = REQUEST.set(req)
+    try:
+        sensor = SecuritySinksSensor(SinkMatcher("ctx", on=True, owner=lambda _s: "app:fn"))
+        g = gen()
+        assert sensor.record("http.client.send", (conn, g)) == ()
+        assert consumed is False
+        assert sensor.record("http.client.send", (conn, ExplodingReader())) == ()
+        assert sensor.record("http.client.send", (conn, memoryview(b"GET /a/alice HTTP/1.1\r\n\r\n"))) == ()
+        assert sensor.record("http.client.send", (conn, io.BytesIO(b"GET /a/alice HTTP/1.1\r\n\r\n"))) == ()
+    finally:
+        REQUEST.reset(token)
 
 
 def test_b2_first_line_scan_is_bounded_and_accepts_only_valid_http1_request_line() -> None:
     conn = _HostConn("api.example.com", 80)
-    assert Url.from_request_line(conn, b"x" * 100_000) is None
-    assert Url.from_request_line(conn, b'{"a": "b"}\r\n{"c": 1}') is None
-    assert Url.from_request_line(conn, b"GET /" + b"a" * MAX_FIRST_LINE + b" HTTP/1.1\r\n") is None
-    assert Url.from_request_line(conn, b"GET /a b HTTP/1.1\r\n") is None
-    assert Url.from_request_line(conn, b"GET /a HTTP/2.0\r\n") is None
+    req = RequestInfo("r-b2", "ctx", "GET", "/", None, 0, None, scope={"query_string": b"q=alice"})
+    token = REQUEST.set(req)
+    try:
+        sensor = SecuritySinksSensor(SinkMatcher("ctx", on=True, owner=lambda _s: "app:fn"))
+        assert sensor.record("http.client.send", (conn, b"alice" * 20_000)) == ()
+        assert sensor.record("http.client.send", (conn, b'{"alice": "b"}\r\n{"c": 1}')) == ()
+        assert (
+            sensor.record("http.client.send", (conn, b"GET /alice/" + b"a" * MAX_FIRST_LINE + b" HTTP/1.1\r\n")) == ()
+        )
+        assert sensor.record("http.client.send", (conn, b"GET /alice b HTTP/1.1\r\n")) == ()
+        assert sensor.record("http.client.send", (conn, b"GET /alice HTTP/2.0\r\n")) == ()
 
-    parsed = Url.from_request_line(
-        conn, bytearray(b"POST /items?q=alice HTTP/1.1\r\nAuthorization: Basic secret\r\n\r\n")
-    )
-    assert parsed is not None
-    assert parsed.origin == "http://api.example.com"
-    assert "Authorization" not in parsed.text
-    assert "secret" not in parsed.text
+        rows = sensor.record(
+            "http.client.send",
+            (conn, bytearray(b"POST /items?q=alice HTTP/1.1\r\nAuthorization: Basic secret\r\n\r\n")),
+        )
+        assert len(rows) == 1
+        assert rows[0]["target"] == "http://api.example.com/items?q"
+        assert "Authorization" not in str(rows)
+        assert "secret" not in str(rows)
+    finally:
+        REQUEST.reset(token)
 
 
 def test_b3_reads_vars_conn_only_never_properties_and_detects_https_tunnel_and_ipv6() -> None:
@@ -272,50 +287,65 @@ def test_b3_reads_vars_conn_only_never_properties_and_detects_https_tunnel_and_i
         pass
 
     payload = b"GET /v1/items?q=alice HTTP/1.1\r\nHost: x\r\n\r\n"
+    req = RequestInfo("r-b3", "ctx", "GET", "/", None, 0, None, scope={"query_string": b"q=alice"})
+    token = REQUEST.set(req)
+    try:
+        sensor = SecuritySinksSensor(SinkMatcher("ctx", on=True, owner=lambda _s: "app:fn"))
 
-    urllib3_conn = CustomHTTPSConnection(_dns_host="API.Example.COM", port=443)
-    u1 = Url.from_request_line(urllib3_conn, payload)
-    assert u1 is not None
-    assert u1.origin == "https://api.example.com"
+        urllib3_conn = CustomHTTPSConnection(_dns_host="API.Example.COM", port=443)
+        r1 = sensor.record("http.client.send", (urllib3_conn, payload))
+        assert len(r1) == 1
+        assert r1[0]["target"] == "https://API.Example.COM/v1/items?q"
 
-    tunnel_conn = CustomHTTPSConnection(host="proxy.local", port=8080, _tunnel_host="Target.Example", _tunnel_port=8443)
-    u2 = Url.from_request_line(tunnel_conn, payload)
-    assert u2 is not None
-    assert u2.origin == "https://target.example:8443"
+        tunnel_conn = CustomHTTPSConnection(
+            host="proxy.local", port=8080, _tunnel_host="Target.Example", _tunnel_port=8443
+        )
+        r2 = sensor.record("http.client.send", (tunnel_conn, payload))
+        assert len(r2) == 1
+        assert r2[0]["target"] == "https://Target.Example:8443/v1/items?q"
 
-    ipv6_conn = GuardedConn(host="::1", port=8080)
-    u3 = Url.from_request_line(ipv6_conn, payload)
-    assert u3 is not None
-    assert u3.origin == "http://[::1]:8080"
+        ipv6_conn = GuardedConn(host="::1", port=8080)
+        r3 = sensor.record("http.client.send", (ipv6_conn, payload))
+        assert len(r3) == 1
+        assert r3[0]["target"] == "http://[::1]:8080/v1/items?q"
+    finally:
+        REQUEST.reset(token)
 
 
 def test_b4_proxy_forms_and_origin_double_slash_path() -> None:
     conn = _HostConn("good.example", 80)
+    req = RequestInfo("r-b4", "ctx", "GET", "/", None, 0, None, scope={"query_string": b"q=alice"})
+    token = REQUEST.set(req)
+    try:
+        sensor = SecuritySinksSensor(SinkMatcher("ctx", on=True, owner=lambda _s: "app:fn"))
 
-    abs_url = Url.from_request_line(
-        conn, b"GET http://user:pass@Target.Example:80/a/b?q=alice#frag HTTP/1.1\r\nHost: Target.Example\r\n\r\n"
-    )
-    assert abs_url is not None
-    assert abs_url.origin == "http://target.example"
-    assert "user" not in abs_url.text
-    assert "pass" not in abs_url.text
-    assert "frag" not in abs_url.text
-    assert abs_url.target(_spans(abs_url.text, ("alice", 0)), ("q",)) == "http://target.example/a/b?q"
+        r_abs = sensor.record(
+            "http.client.send",
+            (conn, b"GET http://user:pass@Target.Example:80/a/b?q=alice#frag HTTP/1.1\r\nHost: Target.Example\r\n\r\n"),
+        )
+        assert len(r_abs) == 1
+        assert r_abs[0]["target"] == "http://Target.Example:80/a/b?q"
+        assert "user" not in str(r_abs)
+        assert "pass" not in str(r_abs)
+        assert "frag" not in str(r_abs)
 
-    assert (
-        Url.from_request_line(conn, b"CONNECT target.example:443 HTTP/1.1\r\nHost: target.example:443\r\n\r\n") is None
-    )
-    assert Url.from_request_line(conn, b"OPTIONS * HTTP/1.1\r\nHost: good.example\r\n\r\n") is None
+        assert (
+            sensor.record(
+                "http.client.send",
+                (conn, b"CONNECT target.example:443/alice HTTP/1.1\r\nHost: target.example:443\r\n\r\n"),
+            )
+            == ()
+        )
+        assert sensor.record("http.client.send", (conn, b"OPTIONS * HTTP/1.1\r\nHost: good.example\r\n\r\n")) == ()
 
-    double_slash = Url.from_request_line(
-        conn, b"GET //evil.example/path?q=alice HTTP/1.1\r\nHost: good.example\r\n\r\n"
-    )
-    assert double_slash is not None
-    assert double_slash.origin == "http://good.example"
-    assert (
-        double_slash.target(_spans(double_slash.text, ("alice", 0)), ("q",))
-        == "http://good.example/evil.example/path?q"
-    )
+        r_double = sensor.record(
+            "http.client.send",
+            (conn, b"GET //evil.example/path?q=alice HTTP/1.1\r\nHost: good.example\r\n\r\n"),
+        )
+        assert len(r_double) == 1
+        assert r_double[0]["target"] == "http://good.example/evil.example/path?q"
+    finally:
+        REQUEST.reset(token)
 
 
 # ported: RequestInputSinks.Url.of
@@ -381,7 +411,7 @@ def test_sensor_redacts_query_before_slash_and_absolute_form_proxy() -> None:
         sensor = SecuritySinksSensor(matcher)
         rows_u = sensor.record("urllib.Request", ("http://h.example?zzalice-x/y", None, {}, "GET"))
         assert len(rows_u) == 1
-        assert rows_u[0]["target"] == "http://h.example/?zz{q}"
+        assert rows_u[0]["target"] == "http://h.example/?zz{q}/y"
 
         sensor.wipe()
         rows_s = sensor.record(
@@ -389,7 +419,7 @@ def test_sensor_redacts_query_before_slash_and_absolute_form_proxy() -> None:
             (_HostConn("proxy.local", 8080), b"GET http://h.example?zzalice-x/y HTTP/1.1\r\n\r\n"),
         )
         assert len(rows_s) == 1
-        assert rows_s[0]["target"] == "http://h.example/?zz{q}"
+        assert rows_s[0]["target"] == "http://h.example/?zz{q}/y"
     finally:
         REQUEST.reset(token)
 

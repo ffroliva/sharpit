@@ -17,9 +17,17 @@ from tests.overhead import check_budget, paired
 
 EVENTS = 2_000
 ROUNDS = 15
+MATCHED_EVENTS = 20
+MATCHED_ROUNDS = 40
+LONG_EVENTS = 20
 URL_SENSOR_BUDGET = 6.0e-6  # at most the processes-sensor budget (6 us/event)
+# Measured base 2026-12-06 (-n 0): 57.905 us/event (noise 1.010 us), ~2x margin -> 120 us/event.
+MATCHED_URL_BUDGET = 120.0e-6
+# Measured base 2026-12-06 (-n 0): 40.480 us/event for 1 MB URL cut to 8 KiB (stopped=0), ~2.5x margin -> 100 us/event.
+LONG_URL_BUDGET = 100.0e-6
 
-CHILD = """
+CHILD = (
+    """
 import json, random, string, sys, time
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo
 from sharpit.engine.capture.journal import RuntimeJournal
@@ -29,9 +37,11 @@ from sharpit.engine.sensors.rows import SensorRows, TeeSink
 from sharpit.engine.sensors.sinks import SecuritySinksSensor, SinkMatcher
 
 EVENTS, ROUNDS = @EVENTS@, @ROUNDS@
-journal = RuntimeJournal(sources=["processes", "security-sinks"], max_events=EVENTS * ROUNDS * 2)
+MATCHED_EVENTS, MATCHED_ROUNDS = @MATCHED_EVENTS@, @MATCHED_ROUNDS@
+LONG_EVENTS = @LONG_EVENTS@
+journal = RuntimeJournal(sources=["processes", "security-sinks"], max_events=EVENTS * ROUNDS * 3)
 sink = TeeSink(journal, SensorRows())
-matcher = SinkMatcher("ctx", True)
+matcher = SinkMatcher("ctx", True, owner=lambda _scope: "app:fn")
 sensor = SecuritySinksSensor(matcher)
 dummy = ProcessesSensor(context_id="ctx")
 hub = AuditHub()
@@ -50,6 +60,12 @@ FIRST_SENDS = [
 ]
 URLS = [f"https://api.example.com/items/item-{i}/view?q=other" for i in range(64)]
 BODY_CHUNK = b"x" * 4096
+MATCHED_SENDS = [
+    f"GET /items/{i}/alice-smith/42?token=secret&q=alice-smith HTTP/1.1\\r\\nHost: api.example.com\\r\\n\\r\\n".encode()
+    for i in range(MATCHED_EVENTS)
+]
+_long_pad = "ab12cd34ef" * 100_000
+LONG_URLS = [f"https://api.example.com/items/item-{i}/view?pad={_long_pad}" for i in range(LONG_EVENTS)]
 
 def requests_for(query):
     scope = {"query_string": query, "path_params": {}}
@@ -132,10 +148,63 @@ one_off, one_on = measure_rounds(send_with(requests_one), matcher.clear)
 prefixed_off, prefixed_on = measure_rounds(send_with(requests_prefixed), matcher.clear)
 many_off, many_on = measure_rounds(send_with(requests_many), matcher.clear)
 urllib_off, urllib_on = measure_rounds(urllib_with(requests_many), matcher.clear)
+long_checks_delta = 0
+long_scope = {"query_string": "&".join(f"q{i}={v}" for i, v in enumerate(_no_prefix_vals)).encode(), "path_params": {}}
+long_off, long_on = [], []
+for r in range(ROUNDS):
+    for side in (("off", "on") if r % 2 == 0 else ("on", "off")):
+        reqs = [
+            RequestInfo(f"l{r:04x}{k:011x}", "ctx", "GET", "/", None, 0, None, scope=long_scope)
+            for k in range(LONG_EVENTS)
+        ]
+        if side == "on":
+            sensor.wipe()
+            for k, rq in enumerate(reqs):
+                matcher.match_trusted(rq, f"warm-{k}", "url")
+            hub.enable(sensor, sink)
+        before_round_checks = matcher.holder_status()["checks"]
+        audit = sys.audit
+        start = time.perf_counter()
+        for k, rq in enumerate(reqs):
+            token = REQUEST.set(rq)
+            try:
+                audit("urllib.Request", LONG_URLS[k], None, {}, "GET")
+            finally:
+                REQUEST.reset(token)
+        dt = (time.perf_counter() - start) / LONG_EVENTS
+        hub.disable(sensor)
+        if side == "on":
+            long_checks_delta += matcher.holder_status()["checks"] - before_round_checks
+        (long_on if side == "on" else long_off).append(dt)
+long_stopped = matcher.holder_status()["stopped"]
+
+matched_scope = {"query_string": b"q=alice-smith", "path_params": {}}
+matched_off, matched_on = [], []
+for r in range(MATCHED_ROUNDS):
+    for side in (("off", "on") if r % 2 == 0 else ("on", "off")):
+        sensor.wipe()
+        req = RequestInfo(f"m{r:015x}", "ctx", "GET", "/", None, 0, None, scope=matched_scope)
+        if side == "on":
+            matcher.match_trusted(req, "warm-entry-miss", "url")
+            hub.enable(sensor, sink)
+        token = REQUEST.set(req)
+        try:
+            audit = sys.audit
+            start = time.perf_counter()
+            for s in MATCHED_SENDS:
+                audit("http.client.send", conn, s)
+            dt = (time.perf_counter() - start) / MATCHED_EVENTS
+        finally:
+            REQUEST.reset(token)
+            hub.disable(sensor)
+        (matched_on if side == "on" else matched_off).append(dt)
+
 status = matcher.holder_status()
 print(json.dumps({
     "events": list(sensor.events),
     "checks_delta": status["checks"] - checks_before_matched,
+    "long_checks_delta": long_checks_delta,
+    "long_stopped": long_stopped,
     "stopped": status["stopped"],
     "recorded": journal.status()["recorded"],
     "no_req_off": no_req_off, "no_req_on": no_req_on,
@@ -144,8 +213,15 @@ print(json.dumps({
     "prefixed_off": prefixed_off, "prefixed_on": prefixed_on,
     "many_off": many_off, "many_on": many_on,
     "urllib_off": urllib_off, "urllib_on": urllib_on,
+    "long_off": long_off, "long_on": long_on,
+    "matched_off": matched_off, "matched_on": matched_on,
 }))
-""".replace("@EVENTS@", str(EVENTS)).replace("@ROUNDS@", str(ROUNDS))
+""".replace("@EVENTS@", str(EVENTS))
+    .replace("@ROUNDS@", str(ROUNDS))
+    .replace("@MATCHED_EVENTS@", str(MATCHED_EVENTS))
+    .replace("@MATCHED_ROUNDS@", str(MATCHED_ROUNDS))
+    .replace("@LONG_EVENTS@", str(LONG_EVENTS))
+)
 
 
 def _measure() -> dict[str, Any]:
@@ -160,17 +236,19 @@ def _measure() -> dict[str, Any]:
     return json.loads(done.stdout.strip().splitlines()[-1])
 
 
-def _result(off: list[float], on: list[float]) -> Any:
+def _result(off: list[float], on: list[float], rounds: int = ROUNDS) -> Any:
     rounds_off, rounds_on = iter(off), iter(on)
-    return paired(lambda: next(rounds_off), lambda: next(rounds_on), ROUNDS)
+    return paired(lambda: next(rounds_off), lambda: next(rounds_on), rounds)
 
 
 def test_url_sink_subscribed_event_overhead_within_budget() -> None:
     measured = _measure()
     assert tuple(measured["events"]) == ("urllib.Request", "http.client.send")
     assert measured["checks_delta"] > 0
+    assert measured["long_checks_delta"] == ROUNDS * LONG_EVENTS
+    assert measured["long_stopped"] == 0
     assert measured["stopped"] == 0
-    assert measured["recorded"] == {}
+    assert measured["recorded"] == {"security-sinks": MATCHED_ROUNDS * MATCHED_EVENTS}
     check_budget(
         "security-sinks url (no request)",
         _result(measured["no_req_off"], measured["no_req_on"]),
@@ -210,6 +288,20 @@ def test_url_sink_subscribed_event_overhead_within_budget() -> None:
         "security-sinks urllib.Request (matcher on, 32 values)",
         _result(measured["urllib_off"], measured["urllib_on"]),
         URL_SENSOR_BUDGET,
+        "us/event",
+        1e-6,
+    )
+    check_budget(
+        "security-sinks urllib.Request (1 MB URL cut to 8 KiB, 32 values)",
+        _result(measured["long_off"], measured["long_on"]),
+        LONG_URL_BUDGET,
+        "us/event",
+        1e-6,
+    )
+    check_budget(
+        "security-sinks url (matched path, row built)",
+        _result(measured["matched_off"], measured["matched_on"], MATCHED_ROUNDS),
+        MATCHED_URL_BUDGET,
         "us/event",
         1e-6,
     )

@@ -20,7 +20,7 @@ import pytest
 from fastapi.testclient import TestClient
 from tests.conftest import SideEffectGuard
 
-from fastapi import FastAPI
+from fastapi import BackgroundTasks, FastAPI
 from sharpit import install
 
 LOCAL = ("127.0.0.1", 50000)
@@ -360,7 +360,24 @@ def test_b9_httpx_and_aiohttp_in_sys_modules_report_unobserved_status(
         sensor["limitations"],
         mcp["result"]["structuredContent"]["limitations"],
     ):
-        assert any("httpx" in line and "aiohttp" in line and "not observed" in line for line in limitations)
+        assert any("httpx and aiohttp use socket events" in line and "not observed" in line for line in limitations)
+        assert any("body chunk shaped like an HTTP/1.x request line" in line for line in limitations)
+
+
+def test_b9_neither_httpx_nor_aiohttp_in_sys_modules_omits_unobserved_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sharpit.engine.collectors.sideeffects.service import SideEffectsService
+
+    app, handle = _setup(tmp_path)
+    try:
+        monkeypatch.delitem(sys.modules, "httpx", raising=False)
+        monkeypatch.delitem(sys.modules, "aiohttp", raising=False)
+        lines = SideEffectsService(handle.context.capture, handle.context.masker).limitations()
+    finally:
+        handle.uninstall_capture()
+
+    assert not any("not observed" in line for line in lines)
 
 
 def test_url_sink_reads_have_no_side_effects(live_audit: list[Any], no_side_effects: SideEffectGuard) -> None:
@@ -406,7 +423,7 @@ def test_real_addaudithook_in_child_process_records_one_row_per_urlopen(tmp_path
     code = textwrap.dedent(
         """
         import http.server, json, threading, urllib.request
-        from fastapi import FastAPI
+        from fastapi import BackgroundTasks, FastAPI
         from fastapi.testclient import TestClient
         from sharpit import install
 
@@ -628,3 +645,78 @@ def test_b6_osv_epss_and_github_with_redirect_and_error_produce_no_rows(tmp_path
         thread.join(timeout=5)
 
     assert rows == []
+
+
+def test_handed_off_url_checked_while_open_not_after_finish(tmp_path: Path, live_audit: list[Any]) -> None:
+    del live_audit
+    import asyncio
+
+    app, handle = _setup(tmp_path)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    release = threading.Event()
+    done = threading.Event()
+    workers: list[threading.Thread] = []
+
+    with _local_server() as (base, _bodies, _paths):
+
+        @app.get("/open-task")
+        async def open_task(q: str) -> str:
+            async def child() -> None:
+                with opener.open(f"{base}/task/{q}", timeout=5) as resp:
+                    resp.read()
+
+            await asyncio.create_task(child())
+            return "ok"
+
+        @app.get("/live-bg")
+        def live_bg(q: str, background_tasks: BackgroundTasks) -> str:
+            def bg_call() -> None:
+                with opener.open(f"{base}/bg/{q}", timeout=5) as resp:
+                    resp.read()
+
+            background_tasks.add_task(bg_call)
+            return "ok"
+
+        @app.get("/post-response")
+        def post_response(q: str) -> str:
+            def later() -> None:
+                release.wait(timeout=5)
+                with opener.open(f"{base}/later/{q}", timeout=5) as resp:
+                    resp.read()
+                done.set()
+
+            worker = threading.Thread(target=later, daemon=True)
+            workers.append(worker)
+            worker.start()
+            return "ok"
+
+        try:
+            with _client(app) as client:
+                assert client.get("/open-task?q=alice-task").status_code == 200
+                status_after_open = handle.context.capture.sensors.holder_status()
+                rows_after_open = _sensor(client, handle)["rows"]
+
+                assert client.get("/live-bg?q=bob-bg").status_code == 200
+                status_after_bg = handle.context.capture.sensors.holder_status()
+                rows_after_bg = _sensor(client, handle)["rows"]
+
+                assert client.get("/post-response?q=carol-post").status_code == 200
+                release.set()
+                assert done.wait(timeout=5)
+                status_after_post = handle.context.capture.sensors.holder_status()
+                rows_after_post = _sensor(client, handle)["rows"]
+        finally:
+            release.set()
+            for worker in workers:
+                worker.join(timeout=5)
+            handle.uninstall_capture()
+
+    assert status_after_open is not None
+    assert status_after_open["checks"] == 1
+    assert rows_after_open == []
+    assert status_after_bg is not None
+    assert status_after_bg["checks"] == 2
+    assert rows_after_bg == []
+    assert status_after_post is not None
+    assert status_after_post["checks"] == 2
+    assert rows_after_post == []
