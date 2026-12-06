@@ -672,9 +672,12 @@ def test_sec_authz_002_opaque_route_is_skipped():
         ("Mounted application at /legacy has no inspectable routes.",),
     )
     evaluation = scan_evaluation(Inputs(model, SecurityFacts(False, None, (), (), ()), None))
+    skip_reasons = getattr(evaluation.detail, "skip_reasons", {})
     assert "SEC-AUTHZ-002" in evaluation.skipped
     assert "SEC-AUTHZ-002" not in evaluation.evaluated
-    assert any("SEC-AUTHZ-002" in item for item in evaluation.evidence["limitations"])
+    assert skip_reasons.get("SEC-AUTHZ-002") == "Complete structural authorization coverage is unavailable."
+    assert "Mounted application at /legacy has no inspectable routes." in evaluation.evidence["limitations"]
+    assert not any(item.startswith("SEC-AUTHZ-002 -") for item in evaluation.evidence["limitations"])
 
 
 @pytest.mark.bootui("rule:SEC-AUTHZ-001")
@@ -687,9 +690,11 @@ def test_sec_authz_001_unreadable_custom_dependency_is_skipped():
     app.add_api_route("/me", _never, methods=["GET"], dependencies=[Depends(HTTPBasic())])
     app.add_api_route("/custom", _never, methods=["POST"], dependencies=[Depends(custom_guard)])
     evaluation = _evaluate(app)
+    skip_reasons = getattr(evaluation.detail, "skip_reasons", {})
     assert "SEC-AUTHZ-001" in evaluation.skipped
     assert "SEC-AUTHZ-001" not in evaluation.evaluated
-    assert any("SEC-AUTHZ-001" in item for item in evaluation.evidence["limitations"])
+    assert skip_reasons.get("SEC-AUTHZ-001")
+    assert skip_reasons["SEC-AUTHZ-001"] in evaluation.evidence["limitations"]
 
 
 @pytest.mark.bootui("rule:SEC-CORS-001")
@@ -699,10 +704,13 @@ def test_sec_cors_positional_options_are_skipped():
     app.add_middleware(CORSMiddleware, ["*"])
     app.add_api_route("/items", _never, methods=["GET"])
     evaluation = _evaluate(app)
+    skip_reasons = getattr(evaluation.detail, "skip_reasons", {})
     for rule_id in ("SEC-CORS-001", "SEC-CORS-002", "SEC-CORS-006"):
         assert rule_id in evaluation.skipped
         assert rule_id not in evaluation.evaluated
-        assert any(rule_id in item for item in evaluation.evidence["limitations"])
+        assert skip_reasons.get(rule_id)
+    assert "CORSMiddleware options passed positionally were not read." in evaluation.evidence["limitations"]
+    assert not any(item.startswith("SEC-CORS-") for item in evaluation.evidence["limitations"])
 
 
 @pytest.mark.bootui("rule:SEC-CONFIG-006")
@@ -710,9 +718,11 @@ def test_sec_config_006_unread_stack_is_skipped():
     # adapted from: SecurityRulesTests.strictHttpFirewallUnknownDoesNotEstablishAPassOrUsableEvidence
     model = SecurityModel(True, (), (), (SecuredRoute(("GET",), "/items", "app:items"),), ())
     evaluation = scan_evaluation(Inputs(model, SecurityFacts(False, None, (), (), ()), None, View(production=True)))
+    skip_reasons = getattr(evaluation.detail, "skip_reasons", {})
     assert "SEC-CONFIG-006" in evaluation.skipped
     assert "SEC-CONFIG-006" not in evaluation.evaluated
-    assert any("SEC-CONFIG-006" in item for item in evaluation.evidence["limitations"])
+    assert skip_reasons.get("SEC-CONFIG-006")
+    assert skip_reasons["SEC-CONFIG-006"] in evaluation.evidence["limitations"]
 
 
 @pytest.mark.bootui("rule:SEC-CSRF-001")
@@ -728,7 +738,9 @@ def test_sec_csrf_unread_stack_is_skipped_not_finding():
     )
     model = SecurityModel(True, (), (), routes, ())
     evaluation = scan_evaluation(Inputs(model, SecurityFacts(False, None, (), (), ()), None))
+    skip_reasons = getattr(evaluation.detail, "skip_reasons", {})
     assert not any(f.rule_id == "SEC-CSRF-001" for f in evaluation.findings)
     assert "SEC-CSRF-001" in evaluation.skipped
     assert "SEC-CSRF-001" not in evaluation.evaluated
-    assert any("SEC-CSRF-001" in item for item in evaluation.evidence["limitations"])
+    assert skip_reasons.get("SEC-CSRF-001")
+    assert skip_reasons["SEC-CSRF-001"] in evaluation.evidence["limitations"]

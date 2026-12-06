@@ -16,6 +16,7 @@ from starlette.applications import Starlette
 
 from fastapi import FastAPI
 from sharpit.engine import appsource
+from sharpit.engine.advisors.retention import AdvisorViolationError
 from sharpit.engine.collectors.security import Inputs, Violation, report
 from sharpit.engine.collectors.security.report import SecurityService, build_inputs, view_of
 from sharpit.fastapi.introspector import FastApiIntrospector
@@ -216,12 +217,58 @@ def test_unreadable_rule_is_skipped_and_recorded_as_limitation(
     app.get("/items")(lambda: "items")
     inputs = inputs_of(app, tmp_path / "app.py")
     evaluation = scan_evaluation(inputs)
+    skip_reasons = getattr(evaluation.detail, "skip_reasons", {})
     assert "SEC-CORS-001" in evaluation.skipped
     assert "SEC-CORS-001" not in evaluation.evaluated
-    assert any("SEC-CORS-001" in item for item in evaluation.evidence["limitations"])
+    assert skip_reasons.get("SEC-CORS-001")
+    assert "CORSMiddleware options passed positionally were not read." in evaluation.evidence["limitations"]
+    assert not any(item.startswith("SEC-CORS-") for item in evaluation.evidence["limitations"])
     assert evaluation.status == "PARTIAL"
     assert evaluation.evidence["coverageComplete"] is False
 
     scanned = service_for(lambda: inputs).scan()
     assert scanned["scan"]["status"] == "PARTIAL"
     assert scanned["rulesEvaluated"] == len(report.RULES)
+
+
+def test_skipped_rule_in_later_scan_does_not_close_earlier_retained_finding(
+    service_for: ServiceFor, inputs_of: InputsOf, tmp_path: Path
+):
+    (tmp_path / "app.py").write_text("", encoding="utf-8")
+
+    def make_app(*args: Any, **kwargs: Any) -> FastAPI:
+        app = FastAPI()
+        app.add_middleware(CORSMiddleware, *args, **kwargs)
+        app.get("/items")(lambda: "items")
+        return app
+
+    current = [make_app(allow_origins=["*"])]
+    service = service_for(lambda: inputs_of(current[0], tmp_path / "app.py"))
+
+    scan1 = service.scan()
+    scan1_id = scan1["violationDetails"]["scanId"]
+    assert "SEC-CORS-001" in [r["id"] for r in scan1["results"]]
+    page1 = service.violations("SEC-CORS-001", scan1_id, None, None)
+    assert page1["violationCount"] == 1
+
+    # Later scan: positional args make SEC-CORS-001 skipped; unknown is missing evidence, not a fix.
+    current[0] = make_app(["*"])
+    scan2 = service.scan()
+    scan2_id = scan2["violationDetails"]["scanId"]
+    assert "SEC-CORS-001" not in [r["id"] for r in scan2["results"]]
+    try:
+        page2 = service.violations("SEC-CORS-001", scan2_id, None, None)
+    except AdvisorViolationError:
+        page2 = None
+    assert page2 is not None
+    assert page2["violationCount"] == 1
+    assert page2["violations"] == page1["violations"]
+    assert scan2["violationDetails"]["total"] >= 1
+
+    # Third scan: explicit safe origins evaluate clean and close the retained finding.
+    current[0] = make_app(allow_origins=["https://app.example"])
+    scan3 = service.scan()
+    scan3_id = scan3["violationDetails"]["scanId"]
+    with pytest.raises(AdvisorViolationError) as closed:
+        service.violations("SEC-CORS-001", scan3_id, None, None)
+    assert closed.value.status == 404

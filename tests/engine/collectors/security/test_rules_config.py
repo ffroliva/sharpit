@@ -102,7 +102,11 @@ def test_https_in_production_skips_with_unread_middleware_stack():
     )
     inputs = Inputs(model, SecurityFacts(False, None, (), (), ()), None, view=PRODUCTION)
     evaluation = scan_evaluation(inputs)
+    skip_reasons = getattr(evaluation.detail, "skip_reasons", {})
     assert "SEC-CONFIG-006" in evaluation.skipped
     assert "SEC-CONFIG-006" not in evaluation.evaluated
-    assert any("SEC-CONFIG-006" in item for item in evaluation.evidence["limitations"])
+    assert skip_reasons.get("SEC-CONFIG-006") == "Middleware stack could not be read to check HTTPS enforcement."
+    assert [item for item in evaluation.evidence["limitations"] if "Middleware stack" in item] == [
+        "Middleware stack could not be read."
+    ]
     assert not any(f.rule_id == "SEC-CONFIG-006" for f in evaluation.findings)
