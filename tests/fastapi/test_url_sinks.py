@@ -462,3 +462,82 @@ def test_real_addaudithook_in_child_process_records_one_row_per_urlopen(tmp_path
     out = json.loads(done.stdout.strip().splitlines()[-1])
     assert out["count"] == 1
     assert out["target"] == f"{out['base']}/p/{{q}}?t"
+
+
+def test_b6_internal_osv_epss_and_github_sends_are_never_checked(tmp_path: Path, live_audit: list[Any]) -> None:
+    del live_audit
+    from sharpit.engine.collectors.github.client import GitHubApiClient
+    from sharpit.engine.collectors.vulns.epss import EpssClient
+    from sharpit.engine.collectors.vulns.osv import OsvClient
+
+    class _LocalHttpsHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+            return self.do_open(http.client.HTTPConnection, req)
+
+    app, handle = _setup(tmp_path)
+    plain_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    https_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _LocalHttpsHandler())
+
+    with _local_server() as (base, _bodies, paths):
+        port = int(base.rsplit(":", 1)[1])
+
+        @app.get("/internal-calls")
+        def run_internal_calls(q: str) -> str:
+            OsvClient(base_uri=f"{base}/osv/", timeout=5.0, opener=plain_opener).vuln(q)
+            EpssClient(base_uri=f"{base}/epss/", timeout=5.0, opener=plain_opener).scores([q])
+            GitHubApiClient(
+                handle.context.settings,
+                lambda _host, _timeout: None,
+                opener=https_opener,
+                scrub=lambda text: text,
+            ).send(f"https://127.0.0.1:{port}/repos/{q}", "repository", "2022-11-28", None, 5.0)
+            return "ok"
+
+        try:
+            with _client(app) as client:
+                assert client.get("/internal-calls?q=alice-internal-probe").status_code == 200
+                rows = _sensor(client, handle)["rows"]
+        finally:
+            handle.uninstall_capture()
+
+    assert len(paths) == 3
+    assert rows == []
+
+
+def test_b11_refused_connection_checks_urllib_but_not_requests(tmp_path: Path, live_audit: list[Any]) -> None:
+    del live_audit
+    requests = pytest.importorskip("requests")
+    app, handle = _setup(tmp_path)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    with _local_server() as (closed_base, _bodies, _paths):
+        pass
+
+    @app.get("/refused-urllib")
+    def refused_urllib(q: str) -> str:
+        with contextlib.suppress(Exception):
+            opener.open(f"{closed_base}/u/{q}", timeout=2)
+        return "ok"
+
+    @app.get("/refused-requests")
+    def refused_requests(q: str) -> str:
+        session = requests.Session()
+        session.trust_env = False
+        try:
+            with contextlib.suppress(Exception):
+                session.get(f"{closed_base}/r/{q}", timeout=2)
+        finally:
+            session.close()
+        return "ok"
+
+    try:
+        with _client(app) as client:
+            assert client.get("/refused-urllib?q=alice-refused").status_code == 200
+            assert client.get("/refused-requests?q=alice-refused").status_code == 200
+            rows = _sensor(client, handle)["rows"]
+    finally:
+        handle.uninstall_capture()
+
+    attributions = [r["attribution"] for r in rows]
+    assert attributions == ["GET /refused-urllib"]
+    assert rows[0]["target"] == f"{closed_base}/u/{{q}}"
