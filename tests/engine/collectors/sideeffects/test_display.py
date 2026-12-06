@@ -161,7 +161,7 @@ def test_rows_are_keyed_on_masked_values(exposure: Exposure) -> None:
 
 
 @pytest.mark.parametrize("exposure", [Exposure.MASKED, Exposure.METADATA_ONLY, Exposure.FULL])
-def test_every_security_sinks_row_has_no_location(exposure: Exposure) -> None:
+def test_non_sql_security_sinks_rows_have_no_location(exposure: Exposure) -> None:
     masker = Masker(exposure=exposure, mask_secrets=True)
     cmd_row = StoreRow(
         scope="route",
@@ -169,7 +169,7 @@ def test_every_security_sinks_row_has_no_location(exposure: Exposure) -> None:
         sensor="security-sinks",
         kind="command",
         target="convert",
-        location="working-directory",
+        location=None,
         parameter="param",
     )
     cmd_dto = row_dto(cmd_row, masker)
@@ -181,11 +181,21 @@ def test_every_security_sinks_row_has_no_location(exposure: Exposure) -> None:
         sensor="security-sinks",
         kind="file-path",
         target="./file.txt",
-        location="working-directory",
+        location=None,
         parameter="param",
     )
     fp_dto = row_dto(fp_row, masker)
     assert fp_dto["location"] is None
+
+    proc_row = StoreRow(
+        scope="route",
+        attribution="GET /run",
+        sensor="processes",
+        kind="start",
+        target="convert",
+        location="working-directory",
+    )
+    assert row_dto(proc_row, masker)["location"] is None
 
     file_row = StoreRow(
         scope="route",

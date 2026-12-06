@@ -53,7 +53,7 @@ F_SEEN = 32
 FROM_REQUEST_INPUT = "(not kept: it held request input)"
 NOT_CHECKED = "(not kept: not checked for request input)"
 
-Kind = Literal["command", "file"]
+Kind = Literal["sql", "command", "file", "url"]
 
 _HASH_KEY = os.urandom(32)
 _BAD_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
@@ -336,7 +336,7 @@ class RequestValues:
                 return _EMPTY
             if entry.stopped:
                 return _STOPPED
-            key = hash(text) if kind == "file" else ~hash(text)
+            key = hash((kind, text))
             misses = entry.misses
             if key in misses:
                 return _REPEATED
@@ -468,9 +468,11 @@ class RequestValues:
     ) -> Match:
         flags = (F_PARTIAL if partial else 0) | (F_OVERFLOW if overflow else 0) | (F_SEEN if seen else 0)
         redacted = _redact(text, spans, names, flags)
+        remap = {orig: pos for pos, orig in enumerate(matched)}
+        mapped_spans = tuple((remap[index], start, end) for index, start, end in spans)
         result = Match(
             tuple(names[i] for i in matched),
-            tuple(spans),
+            mapped_spans,
             flags,
             redacted,
             _numeric(text, spans, names, matched),

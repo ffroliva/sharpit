@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from sharpit.engine.masking import Masker
 
 NAME_NOT_KEPT = "(name not kept)"
+TEXT_NOT_KEPT = "(text not kept)"
 FILE_PATH = "file path"
 
 
@@ -57,7 +58,7 @@ def _sink_fields(row: StoreRow, mapped_kind: str, target: str, masker: Masker) -
     param = display_parameter(row.parameter, masker) if row.parameter is not None else None
     if row.scope.lower() == "other":
         return param, wording.OTHER
-    return param, wording.detail(mapped_kind, param, target, confirmed=row.confirmed)
+    return param, wording.detail(mapped_kind, param, target, confirmed=row.confirmed, location=row.location)
 
 
 def intake(masker: Masker) -> Callable[[Mapping[str, object]], dict[str, object]]:
@@ -72,6 +73,8 @@ def intake(masker: Masker) -> Callable[[Mapping[str, object]], dict[str, object]
         if target is not None:
             is_path = sensor == "files" or kind in ("file-path", FILE_PATH, "file")
             out["target"] = _display_target(str(target), is_path=is_path, masker=masker)
+        elif sensor == "security-sinks":
+            out["target"] = TEXT_NOT_KEPT
 
         if sensor == "security-sinks" or "parameter" in out:
             param = cast("str | None", out.get("parameter"))
@@ -90,7 +93,7 @@ def row_dto(row: StoreRow, masker: Masker) -> dict[str, object]:
     target = _display_target(row.target, is_path=(is_files or mapped_kind == FILE_PATH), masker=masker)
     param_val, detail_val = _sink_fields(row, mapped_kind, target, masker)
     origin_val = row.origin if is_files else None
-    location_val = row.location if is_files else None
+    location_val = row.location if is_files or row.sensor == "security-sinks" else None
 
     return {
         "scope": row.scope,

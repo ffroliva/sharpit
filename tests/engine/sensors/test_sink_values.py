@@ -614,7 +614,7 @@ def test_concurrent_match_and_end_during_sweep_raise_nothing_and_leave_no_ended_
 
 def test_non_leading_matched_values_index_into_match_names() -> None:
     held, request = RequestValues(), info("a=unused0&b=alice&c=unused2&d=bravo")
-    match = held.match(request, "select * from t where x = 'alice' and y = 'bravo'", "sql")  # type: ignore[arg-type]
+    match = held.match(request, "select * from t where x = 'alice' and y = 'bravo'", "sql")
     assert match.names == ("b", "d")
     assert [index for index, _, _ in match.spans] == [0, 1]
 
@@ -631,5 +631,5 @@ def test_miss_cache_and_seen_ring_separate_all_four_sink_kinds() -> None:
     assert first.names == ("v",)
     held.mark_seen(request.id, first)
     assert held.match(request, hit_text, "command").flags & F_SEEN
-    assert not (held.match(request, hit_text, "sql").flags & F_SEEN)  # type: ignore[arg-type]
-    assert not (held.match(request, hit_text, "url").flags & F_SEEN)  # type: ignore[arg-type]
+    assert not (held.match(request, hit_text, "sql").flags & F_SEEN)
+    assert not (held.match(request, hit_text, "url").flags & F_SEEN)
