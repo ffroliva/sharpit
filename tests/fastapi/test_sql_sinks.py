@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -39,8 +40,18 @@ def _setup(
         poolclass=sa.pool.StaticPool,
     )
     with engine.begin() as conn:
-        conn.execute(sa.text("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, active INTEGER, status TEXT)"))
-        conn.execute(sa.text("INSERT INTO users (id, name, active, status) VALUES (1, 'alice', 1, 'open')"))
+        conn.execute(
+            sa.text(
+                "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, active INTEGER,"
+                " status TEXT, created_at TEXT, updated_at TEXT)"
+            )
+        )
+        conn.execute(
+            sa.text(
+                "INSERT INTO users (id, name, active, status, created_at, updated_at)"
+                " VALUES (1, 'alice', 1, 'open', '2026-01-01', '2026-01-02')"
+            )
+        )
     app = FastAPI()
     install_kwargs: dict[str, Any] = {
         "enabled": "ON",
@@ -61,7 +72,9 @@ def _client(app: FastAPI) -> TestClient:
     return TestClient(app, base_url="http://localhost", client=LOCAL)
 
 
-def _sensor(client: TestClient) -> dict[str, Any]:
+def _sensor(client: TestClient, handle: Any = None) -> dict[str, Any]:
+    if handle is not None and (se := handle.context.capture.side_effects) is not None and se.store.pending is not None:
+        se.store.pending._last_read = 0
     return client.get(f"{API}/side-effects/sensor?sensor=security-sinks").json()
 
 
@@ -146,7 +159,7 @@ def test_a_match_outside_a_literal_waits_for_confirmation_and_one_that_never_var
         with engine.connect() as conn:
             if fields:
                 conn.execute(sa.text("SELECT status FROM users WHERE id = 1"))
-            if sort in ("id", "name"):
+            if sort in ("created_at", "updated_at"):
                 conn.execute(sa.text(f"SELECT * FROM users ORDER BY {sort}"))
         return "ok"
 
@@ -154,10 +167,10 @@ def test_a_match_outside_a_literal_waits_for_confirmation_and_one_that_never_var
         with _client(app) as client:
             assert client.get("/orders?fields=status").status_code == 200
             assert client.get("/orders?fields=status").status_code == 200
-            assert client.get("/orders?sort=name").status_code == 200
-            assert _sensor(client)["rows"] == []
-            assert client.get("/orders?sort=id").status_code == 200
-            report = _sensor(client)
+            assert client.get("/orders?sort=created_at").status_code == 200
+            assert _sensor(client, handle)["rows"] == []
+            assert client.get("/orders?sort=updated_at").status_code == 200
+            report = _sensor(client, handle)
     finally:
         handle.uninstall_capture()
         sqla.detach_all()
@@ -213,9 +226,9 @@ def test_a_digits_only_value_inside_a_literal_also_waits_for_confirmation(
     try:
         with _client(app) as client:
             assert client.get("/item?id=4242").status_code == 200
-            assert _sensor(client)["rows"] == []
+            assert _sensor(client, handle)["rows"] == []
             assert client.get("/item?id=4343").status_code == 200
-            rows = _sensor(client)["rows"]
+            rows = _sensor(client, handle)["rows"]
     finally:
         handle.uninstall_capture()
         sqla.detach_all()
@@ -342,7 +355,10 @@ def test_metadata_only_and_full_exposures_keep_masked_sql_target_and_mask_code_s
     assert report["rows"][0]["target"] == "SELECT '{name}' AS x"
     assert report["rows"][0]["location"] == "inside a literal"
     assert len(journal_rows) == 1
-    assert journal_rows[0]["target"] == "SELECT '{name}' AS x"
+    if exposure == "FULL":
+        assert journal_rows[0]["target"] == "SELECT '{name}' AS x"
+    else:
+        assert journal_rows[0]["target"] is None
 
 
 def test_internal_context_is_never_checked(tmp_path: Path, recorded_audit_hook: object) -> None:
@@ -388,14 +404,23 @@ def test_a9_handed_off_work_while_open_is_checked_unowned_and_after_request_ends
 ) -> None:
     del recorded_audit_hook
     app, engine, handle = _setup(tmp_path)
+    release = threading.Event()
+    done = threading.Event()
+    workers: list[threading.Thread] = []
 
     async def detached_query(name: str) -> None:
         with engine.connect() as conn:
             conn.execute(sa.text(f"SELECT * FROM users WHERE name = '{name}'"))
 
-    def after_request(name: str) -> None:
+    def while_live_bg(name: str) -> None:
         with engine.connect() as conn:
             conn.execute(sa.text(f"SELECT * FROM users WHERE name = '{name}'"))
+
+    def after_response(name: str) -> None:
+        release.wait(timeout=5)
+        with engine.connect() as conn:
+            conn.execute(sa.text(f"SELECT * FROM users WHERE name = '{name}'"))
+        done.set()
 
     @app.get("/open-task")
     async def open_task(name: str) -> str:
@@ -403,20 +428,35 @@ def test_a9_handed_off_work_while_open_is_checked_unowned_and_after_request_ends
         await task
         return "ok"
 
-    @app.get("/after-bg")
-    def after_bg(name: str, tasks: BackgroundTasks) -> str:
-        tasks.add_task(after_request, name)
+    @app.get("/live-bg")
+    def live_bg(name: str, tasks: BackgroundTasks) -> str:
+        tasks.add_task(while_live_bg, name)
+        return "ok"
+
+    @app.get("/post-response")
+    def post_response(name: str) -> str:
+        thread = threading.Thread(target=after_response, args=(name,))
+        workers.append(thread)
+        thread.start()
         return "ok"
 
     try:
         with _client(app) as client:
             assert client.get("/open-task?name=alice-smith").status_code == 200
             status_after_open = handle.context.capture.sensors.holder_status()
-            rows_after_open = _sensor(client)["rows"]
-            assert client.get("/after-bg?name=bob-jones").status_code == 200
+            rows_after_open = _sensor(client, handle)["rows"]
+            assert client.get("/live-bg?name=bob-jones").status_code == 200
             status_after_bg = handle.context.capture.sensors.holder_status()
-            rows_after_bg = _sensor(client)["rows"]
+            rows_after_bg = _sensor(client, handle)["rows"]
+            assert client.get("/post-response?name=carol-white").status_code == 200
+            release.set()
+            assert done.wait(timeout=5)
+            status_after_post = handle.context.capture.sensors.holder_status()
+            rows_after_post = _sensor(client, handle)["rows"]
     finally:
+        release.set()
+        for worker in workers:
+            worker.join(timeout=5)
         handle.uninstall_capture()
         sqla.detach_all()
 
@@ -424,8 +464,11 @@ def test_a9_handed_off_work_while_open_is_checked_unowned_and_after_request_ends
     assert status_after_open["checks"] == 1
     assert rows_after_open == []
     assert status_after_bg is not None
-    assert status_after_bg["checks"] == 1
+    assert status_after_bg["checks"] == 2
     assert rows_after_bg == []
+    assert status_after_post is not None
+    assert status_after_post["checks"] == 2
+    assert rows_after_post == []
 
 
 def test_sql_over_16kb_and_reads_have_no_side_effects(

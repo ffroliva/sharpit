@@ -259,8 +259,9 @@ class SideEffectsService:
         if holder is not None:
             lines.append(holder_line(holder))
         if unconfirmed:
+            noun = "match is" if unconfirmed == 1 else "matches are"
             lines.append(
-                f"{unconfirmed} security-sinks match is not shown yet: a number, or one whose place in the text "
+                f"{unconfirmed} security-sinks {noun} not shown yet: a number, or one whose place in the text "
                 "is not known may be a word the text always holds, until a second request confirms the text varies "
                 "with it."
             )

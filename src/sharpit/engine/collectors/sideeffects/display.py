@@ -7,13 +7,14 @@ from typing import TYPE_CHECKING, cast
 
 from sharpit.engine.collectors.sideeffects import wording
 from sharpit.engine.masking import is_secret_value
+from sharpit.engine.sensors.sinks.sql import NAME_NOT_KEPT as NAME_NOT_KEPT
+from sharpit.engine.sensors.sinks.sql import display_name
 from sharpit.engine.sqltext import MASK
 
 if TYPE_CHECKING:
     from sharpit.engine.collectors.sideeffects.store import StoreRow
     from sharpit.engine.masking import Masker
 
-NAME_NOT_KEPT = "(name not kept)"
 TEXT_NOT_KEPT = "(text not kept)"
 FILE_PATH = "file path"
 
@@ -35,13 +36,7 @@ def mask_segments(path: str, masker: Masker) -> str:
 
 def display_parameter(name: str | None, masker: Masker) -> str:
     """Format and mask parameter name."""
-    if name is None:
-        return NAME_NOT_KEPT
-    if masker.holds_never_shown(name):
-        return MASK
-    if is_secret_value(name):
-        return MASK
-    return name
+    return display_name(name, masker)
 
 
 def _display_target(target: str, *, is_path: bool, masker: Masker) -> str:
