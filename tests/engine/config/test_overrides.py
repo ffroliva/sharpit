@@ -45,6 +45,9 @@ _TOUCHED = (
     "good1",
     "E1",
     "E2",
+    "existing",
+    "first",
+    "second",
 )
 
 
@@ -533,6 +536,85 @@ def test_put_and_remove_are_serialised(tmp_path: Path, monkeypatch: pytest.Monke
     for t in threads:
         t.join()
     assert state["peak"] == 1
+
+
+@pytest.mark.parametrize("remove", [False, True], ids=["put", "remove"])
+def test_concurrent_put_and_remove_keep_every_acknowledged_change_on_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, remove: bool
+) -> None:
+    # ported: ConfigOverrideServiceTests.concurrentUpdatesPreserveEveryAcknowledgedChangeOnDisk
+    file = tmp_path / "overrides.env"
+    ConfigOverridesFileStore(file).save({"existing": "original"})
+    service = ConfigOverrideService(overrides_file=file)
+    real_save = service.store.save
+
+    first_save_entered = threading.Event()
+    release_first = threading.Event()
+    second_started = threading.Event()
+    second_done = threading.Event()
+    hold_first = True
+    save_guard = threading.Lock()
+    save_count = 0
+
+    def held_save(data: Any) -> None:
+        nonlocal hold_first, save_count
+        should_hold = False
+        with save_guard:
+            save_count += 1
+            if hold_first:
+                hold_first = False
+                should_hold = True
+        if should_hold:
+            first_save_entered.set()
+            assert release_first.wait(timeout=5)
+        real_save(data)
+
+    monkeypatch.setattr(service.store, "save", held_save)
+    results: dict[str, Any] = {}
+    errors: list[BaseException] = []
+
+    def run_first() -> None:
+        try:
+            results["first"] = service.put("first", "one")
+        except BaseException as exc:
+            errors.append(exc)
+
+    def run_second() -> None:
+        try:
+            second_started.set()
+            results["second"] = service.remove("existing") if remove else service.put("second", "two")
+        except BaseException as exc:
+            errors.append(exc)
+        finally:
+            second_done.set()
+
+    t1 = threading.Thread(target=run_first)
+    t2 = threading.Thread(target=run_second)
+    try:
+        t1.start()
+        assert first_save_entered.wait(timeout=5)
+        t2.start()
+        assert second_started.wait(timeout=5)
+        assert not second_done.wait(timeout=0.1)
+        assert t2.is_alive()
+        with save_guard:
+            assert save_count == 1
+        release_first.set()
+        t1.join(timeout=5)
+        t2.join(timeout=5)
+        assert not t1.is_alive()
+        assert not t2.is_alive()
+    finally:
+        release_first.set()
+        t1.join(timeout=5)
+        t2.join(timeout=5)
+
+    assert errors == []
+    assert results["first"].persisted is True
+    assert results["second"].persisted is True
+    expected = {"first": "one"} if remove else {"existing": "original", "first": "one", "second": "two"}
+    assert service.store.load() == expected
+    assert service.overrides() == expected
 
 
 # --- hostile files and values: one validator, all or nothing, never raises ---

@@ -107,22 +107,32 @@ def _finding(
     )  # fmt: skip
 
 
-def _route_findings(snapshot: Snapshot, route: str, requests: list[Request]) -> tuple[list[Finding], int]:
+def _route_findings(snapshot: Snapshot, route: str, requests: list[Request]) -> tuple[list[Finding], int, int]:
     by_data_source: dict[str, list[tuple[str, int]]] = {}
+    eligible_by_data_source: dict[str, int] = {}
+    eligible = 0
     unplaced = 0
     for request in requests:
         most, skipped = max_held_together(request)
         unplaced += skipped
+        if most:
+            eligible += 1
         for data_source, held in most.items():
+            eligible_by_data_source[data_source] = eligible_by_data_source.get(data_source, 0) + 1
             if held >= 2:
                 by_data_source.setdefault(data_source, []).append((request.request_id, held))
     findings = [
         _finding(
-            route, data_source, rows, len(requests), max(held for _, held in rows), snapshot.pool_size(data_source)
+            route,
+            data_source,
+            rows,
+            eligible_by_data_source[data_source],
+            max(held for _, held in rows),
+            snapshot.pool_size(data_source),
         )
         for data_source, rows in by_data_source.items()
     ]
-    return findings, unplaced
+    return findings, eligible, unplaced
 
 
 def evaluate(snapshot: Snapshot) -> Evaluation:
@@ -130,13 +140,25 @@ def evaluate(snapshot: Snapshot) -> Evaluation:
     for request in project_requests(snapshot, "connection"):
         by_route.setdefault(request.route, []).append(request)
     findings: list[Finding] = []
+    eligible = 0
     unplaced = 0
     for route, requests in by_route.items():
-        route_findings, skipped = _route_findings(snapshot, route, requests)
+        route_findings, route_eligible, skipped = _route_findings(snapshot, route, requests)
         findings += route_findings
+        eligible += route_eligible
         unplaced += skipped
-    notes = [*_unplaced_note(unplaced), *_shared_pool_notes(snapshot)]
-    return Evaluation(len(snapshot.requests), findings, " ".join(notes) or None)
+    uncounted = len(snapshot.requests) - eligible
+    notes = [*_uncounted_note(uncounted), *_unplaced_note(unplaced), *_shared_pool_notes(snapshot)]
+    return Evaluation(eligible, findings, " ".join(notes) or None)
+
+
+def _uncounted_note(uncounted: int) -> list[str]:
+    if not uncounted:
+        return []
+    return [
+        f"{uncounted} requests or executions had no observed logical connection; SQL execution capture alone does "
+        "not establish connection absence."
+    ]
 
 
 def _unplaced_note(unplaced: int) -> list[str]:
