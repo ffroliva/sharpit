@@ -24,7 +24,7 @@ PANEL_OFF = "SQL capture is disabled (the sql-trace panel is disabled), so no st
 NOT_RECORDED = sqla.NOT_RECORDED
 # RuntimeInsightsService.sqlCapture: a supplier that throws
 UNREADABLE = "Whether this application's SQL is recorded could not be read ({}), so no statement is counted."
-# RuntimeInsightsService.java:1187-1188
+# RuntimeInsightsService.java:1206-1207 (v2.6.0)
 NOT_RECORDED_SUFFIX = " Retained SQL and connection evidence is still counted; missing work is not assessed."
 SQL_SOURCES = frozenset({"sql", "connection"})  # RuntimeInsightsService.readsSql
 

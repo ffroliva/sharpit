@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from sharpit.engine import sqla
@@ -338,6 +339,11 @@ class InsightsService:
             self.shared_pools,
         )
         capture = self._capture()
+        snapshot = replace(
+            snapshot,
+            sql_capture_recorded=capture.recorded,
+            sql_capture_complete=capture.recorded and capture.reason is None,
+        )
         checks: list[Row] = []
         found: list[tuple[Row, Finding]] = []
         for observation in self.observations:
@@ -397,7 +403,7 @@ class InsightsService:
 
 def _has_retained_sql(observation: Observation, snapshot: Snapshot) -> bool:
     """Whether any retained request has a child of a SQL/connection source this observation reads."""
-    sources = tuple(sorted(observation.reads & SQL_SOURCES))
+    sources = tuple(source for source in ("sql", "connection") if source in observation.reads & SQL_SOURCES)
     if not sources:
         return False
     return any(any(request.children[s] for s in sources) for request in project_requests(snapshot, *sources))

@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
-from sharpit.engine.collectors.insights.requests import Request, ids_withheld, project_requests
+from sharpit.engine.collectors.insights.requests import Request, count, ids_withheld, project_requests
 from sharpit.engine.collectors.insights.snapshot import Snapshot
 from sharpit.engine.collectors.insights.sql_readability import (
     event_call_site,
@@ -95,13 +95,11 @@ def _sql_execution_eligible(request: Request, snapshot: Snapshot) -> bool:
         return True
     if sql or not snapshot.available("connection"):
         return False
+    if not snapshot.sql_capture_recorded or not snapshot.sql_capture_complete:
+        return False
     connections = request.children["connection"]
     return bool(connections) and all(
-        isinstance(conn.get("statements"), int)
-        and not isinstance(conn.get("statements"), bool)
-        and conn.get("statements") == 0
-        and isinstance(conn.get("dataSource"), str)
-        and bool(conn.get("dataSource"))
+        count(conn.get("statements")) == 0 and isinstance(conn.get("dataSource"), str) and bool(conn.get("dataSource"))
         for conn in connections
     )
 
