@@ -68,7 +68,7 @@ class TeeSink:
     def offer(self, event: Event) -> bool:
         try:  # noqa: SIM105 - publishing never raises into the host
             self._rows.append(dict(event))
-        except Exception:  # noqa: BLE001, S110
+        except Exception:  # noqa: S110
             pass
         return self._journal.offer(event)
 
@@ -78,7 +78,7 @@ class TeeSink:
                 if len(ring) == RING_CAPACITY:
                     self._dropped[source] += 1
                 ring.append(event)  # type: ignore[arg-type]
-        except Exception:  # noqa: BLE001, S110
+        except Exception:  # noqa: S110
             pass
         if self._flat:
             return self._journal.offer_flat(event, size, started)  # type: ignore[attr-defined, no-any-return]

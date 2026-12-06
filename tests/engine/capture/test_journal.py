@@ -4,6 +4,7 @@ import enum
 import importlib
 import importlib.util
 import json
+import re
 import threading
 import time
 from collections import Counter, deque
@@ -570,6 +571,47 @@ def test_registering_the_same_aggregate_again_neither_counts_twice_nor_repairs_m
     registry.register(journal)
     registry.register(journal)
     assert registry.hooks() == (journal,)
+
+
+def test_runtime_journal_status_emits_2_6_0_keys_in_bootui_order() -> None:
+    # ported: RuntimeJournalServiceTests.aMissingOrDisabledJournalReportsItselfDisabledAndCannotBeCleared
+    from pathlib import Path
+
+    golden_path = (
+        Path(__file__).resolve().parents[2] / "fixtures" / "bootui" / "2.3.0" / "activity" / "journal.captured.json"
+    )
+    golden_keys = list(json.loads(golden_path.read_text(encoding="utf-8")))
+    added_values: dict[str, int | bool] = {
+        "offloadedEvents": 0,
+        "durableOffloadedThrough": 0,
+        "durableCaptureActive": False,
+        "durableCaptureAccepted": 0,
+        "durableCapturePending": 0,
+        "durableCapturePendingBytes": 0,
+        "durableCaptureDropped": 0,
+        "durableCaptureQuarantined": 0,
+        "durableCaptureWatermark": 0,
+    }
+    expected_keys = [*golden_keys, *added_values]
+
+    activity_mod = importlib.import_module("sharpit.engine.capture.activity")
+    journal = _journal_module().RuntimeJournal(max_events=10, max_bytes=4096, queue_capacity=8)
+    for dto in (journal.status(), activity_mod.journal_status_dto(journal), activity_mod.journal_status_dto(None)):
+        assert list(dto) == expected_keys
+        for key, expected in added_values.items():
+            assert dto.get(key) == expected
+            assert type(dto.get(key)) is type(expected)
+
+
+def test_runtime_journal_run_id_is_32_lowercase_hex() -> None:
+    # ported: AbstractBootUiApiConformanceTest.runtimeJournalReportsOneShapeAndClearingItNeedsConfirmation
+    journal_cls = _journal_module().RuntimeJournal
+    first = journal_cls()
+    second = journal_cls()
+    assert re.fullmatch(r"[0-9a-f]{32}", first.run_id)
+    assert re.fullmatch(r"[0-9a-f]{32}", second.run_id)
+    assert first.status()["runId"] == first.run_id
+    assert first.run_id != second.run_id
 
 
 def test_request_routes_copies_only_http_events_under_the_lock() -> None:

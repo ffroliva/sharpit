@@ -414,7 +414,7 @@ def test_shape_keys_match_bootui():
         "slowestEndpointRouteId", "slowestEndpointRouteSource",
     )  # fmt: skip
     assert REPORT_KEYS == (
-        "available", "entries", "typeCounts", "kpis", "sources", "warnings", "pageInfo", "persistenceOption",
+        "available", "entries", "typeCounts", "kpis", "sources", "warnings", "pageInfo", "persistenceOption", "origins",
     )  # fmt: skip
     # BootUI v2.5.0 RequestProfileDto.java:35-51
     assert PROFILE_KEYS == (
@@ -477,3 +477,19 @@ def test_activity_buffer_source_emits_warning_on_journal_only_filters():
         "The route, run, request id, and no-request filters apply to the feed rendered from the runtime journal "
         "(source=journal); this feed comes from the panel buffers."
     )
+
+
+def test_live_activity_report_emits_origins_after_persistence_option():
+    # ported: ReadableActivityPagesTests.durableFallbackFiltersOnlyVisibleRowsInMemoryWithoutChangingTheOverview
+    import json
+    from pathlib import Path
+
+    golden_path = Path(__file__).resolve().parents[2] / "fixtures" / "bootui" / "2.3.0" / "activity" / "captured.json"
+    golden_keys = list(json.loads(golden_path.read_text(encoding="utf-8")))
+    expected_keys = [*golden_keys, "origins"]
+
+    ctx = _ctx()
+    _request(ctx, "r1")
+    report = _report(ctx)
+    assert list(report) == expected_keys
+    assert report.get("origins") == []
