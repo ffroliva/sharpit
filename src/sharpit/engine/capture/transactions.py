@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 
 from sharpit.engine import otel, sqla
+from sharpit.engine.capture import transaction_journal
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST
 from sharpit.engine.capture.journal import NULL_SINK, JournalSink
 from sharpit.engine.capture.sqltrace import call_site
@@ -128,6 +129,7 @@ class TransactionRecorder:
         self.hold_threshold_ms = hold_threshold_ms
         self.recording = recording
         self.journal: JournalSink = NULL_SINK if journal is None else journal
+        self._context: weakref.ref[SharpitContext] | None = None
         self._entries: deque[dict[str, Any]] = deque()
         self._open: dict[int, dict[str, Any]] = {}
         self._unsettled: dict[int, dict[str, Any]] = {}
@@ -202,22 +204,103 @@ class TransactionRecorder:
             self._open[entry_id] = row
         return entry_id
 
+    def attach_journal(self, journal: JournalSink, ctx: SharpitContext) -> None:
+        """Bind the runtime journal and owning context weakly so offers run outside locks."""
+        self.journal = journal
+        self._context = weakref.ref(ctx)
+
+    def _offer_journal(
+        self,
+        journal: JournalSink,
+        snapshot: tuple[int, int, str | None, str | None, str, bool, str, bool, bool, bool, int, bool, bool],
+        error: BaseException | None,
+    ) -> None:
+        (
+            epoch_millis,
+            duration_nanos,
+            trace_id,
+            request_id,
+            thread,
+            failed_or_slow,
+            method,
+            rolled_back,
+            nested,
+            savepoint,
+            start_nanos,
+            begun,
+            boundary_known,
+        ) = snapshot
+        try:
+            event, size, started = transaction_journal.build_event(
+                epoch_millis=epoch_millis,
+                duration_nanos=duration_nanos,
+                trace_id=trace_id,
+                request_id=request_id,
+                thread=thread,
+                failed_or_slow=failed_or_slow,
+                method=method,
+                rolled_back=rolled_back,
+                nested=nested,
+                savepoint=savepoint,
+                start_nanos=start_nanos,
+                error=error,
+                begun=begun,
+                boundary_known=boundary_known,
+            )
+            offer_flat = getattr(journal, "offer_flat", None)
+            if callable(offer_flat):
+                offer_flat(event, size, started)
+            else:
+                journal.offer(event)
+        except Exception as exc:  # noqa: BLE001 - publishing never alters the host's transaction
+            ctx = self._context() if self._context is not None else None
+            if ctx is not None:
+                dispatch._context_failed(ctx, exc, "transaction journal")  # pyright: ignore[reportPrivateUsage]
+            else:
+                dispatch.routing_failed(exc)
+
     def end(self, entry_id: int, status: str, error: BaseException | None = None, *, settle: bool = False) -> None:
         """Close an open row; ``settle=True`` lets ``settle`` re-close it once the DBAPI commit has returned."""
         if entry_id < 0:
             return
+        offer_snapshot: (
+            tuple[int, int, str | None, str | None, str, bool, str, bool, bool, bool, int, bool, bool] | None
+        ) = None
+        journal = self.journal
         with self._lock:
             row = self._open.pop(entry_id, None)
             if row is None:
                 return
+            end_ns = time.perf_counter_ns()
             panel = bool(row["_panel"])
             self._close_locked(row, status, error)
+            sources = getattr(journal, "sources", None)
+            if journal is not NULL_SINK and (sources is None or JOURNAL_SOURCE in sources):
+                duration_nanos = max(0, end_ns - int(row["_startNanos"]))
+                failed_or_slow = bool(row["slow"])
+                offer_snapshot = (
+                    int(row["startTimestamp"]),
+                    duration_nanos,
+                    row["_otelTraceId"],
+                    row["_requestId"],
+                    str(row["thread"]),
+                    failed_or_slow,
+                    str(row["methodName"]),
+                    False,
+                    row["parentId"] is not None,
+                    bool(row["_savepoint"]),
+                    int(row["_startNanos"]),
+                    True,
+                    True,
+                )
             if settle and panel:
                 self._unsettled[entry_id] = row
             if panel:
                 while len(self._entries) > self.max_entries:
                     if not self._evict_completed_locked():
                         break
+        if offer_snapshot is not None:
+            self._offer_journal(journal, offer_snapshot, error)
         if panel:
             self.changes.signal()
 

@@ -30,6 +30,7 @@ from sharpit.engine.capture.mail import HOOK as MAIL_HOOK
 from sharpit.engine.capture.mail import ensure_wrapped as ensure_mail_wrapped
 from sharpit.engine.capture.securitylogs import attach as attach_security_logs
 from sharpit.engine.capture.transactions import SOURCE as TRANSACTIONS_SOURCE
+from sharpit.engine.capture.transactions import TransactionRecorder
 from sharpit.engine.collectors.sideeffects.arming import arm_sensors
 from sharpit.engine.context import application_family
 from sharpit.engine.panels import panel_is_implemented
@@ -262,6 +263,8 @@ class CaptureWiring:
             ctx.capture.hooks.register(journal)
             if ctx.capture.exceptions is not None:
                 ctx.capture.exceptions.journal, ctx.capture.exceptions.context_id = journal, ctx.context_id
+            if isinstance(ctx.capture.transactions, TransactionRecorder):
+                ctx.capture.transactions.attach_journal(journal, ctx)
             self._arm_sensors(ctx, journal)
         self.on_security_event = attach_security_logs(ctx)  # B-security-logs: buffer, context, 401/403 hook
         store = ctx.capture.exceptions

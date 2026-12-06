@@ -1,0 +1,340 @@
+"""Runtime journal producer for ``transaction`` events (BootUI ``TransactionPayload`` / ``TransactionRecorder``)."""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+
+sa = pytest.importorskip("sqlalchemy")
+
+from fastapi import FastAPI  # noqa: E402
+from sharpit import install  # noqa: E402
+from sharpit.engine import otel, sqla  # noqa: E402
+from sharpit.engine.capture import transactions  # noqa: E402
+from sharpit.engine.capture.correlation import REQUEST, RequestInfo, internal  # noqa: E402
+
+pytestmark = pytest.mark.needs_sqlalchemy
+
+FIELDS = {
+    "source",
+    "epochMillis",
+    "durationNanos",
+    "traceId",
+    "requestId",
+    "thread",
+    "dataSource",
+    "failedOrSlow",
+    "method",
+    "rolledBack",
+    "nested",
+    "savepoint",
+    "startNanos",
+    "readOnly",
+    "isolation",
+    "rollbackOnly",
+    "failureClass",
+    "begun",
+    "boundaryKnown",
+    "propagation",
+}
+
+
+@pytest.fixture(autouse=True)
+def clean_listeners() -> Iterator[None]:
+    sqla.detach_all()
+    yield
+    sqla.detach_all()
+
+
+def _install(
+    sources: tuple[str, ...] = ("transaction", "http", "sql"),
+    engine: Any = None,
+    **options: Any,
+) -> tuple[Any, Any]:
+    engine = engine or sa.create_engine("sqlite://")
+    handle = install(
+        FastAPI(),
+        enabled="ON",
+        show_banner=False,
+        config_scan=False,
+        engines=[engine],
+        runtime_journal_sources=sources,
+        **options,
+    )
+    return handle, engine
+
+
+def _records(handle: Any) -> tuple[dict[str, object], ...]:
+    journal = handle.context.capture.journal
+    assert journal is not None
+    return journal.records("transaction")
+
+
+def _only(handle: Any) -> dict[str, object]:
+    records = _records(handle)
+    assert len(records) == 1
+    return records[0]
+
+
+# ported: TransactionRecorderTests.recordsACommittedRootTransaction
+def test_transaction_journal_event_offered_once_per_transaction_with_bootui_fields() -> None:
+    import inspect
+
+    handle, engine = _install(transactions_slow_transaction_threshold_millis=60_000)
+    try:
+        frame = inspect.currentframe()
+        assert frame is not None
+        before_ns = time.perf_counter_ns()
+        begin_line = frame.f_lineno + 1
+        with engine.begin():
+            pass
+        after_ns = time.perf_counter_ns()
+        record = _only(handle)
+        assert set(record) == FIELDS
+        assert record["source"] == "transaction"
+        assert isinstance(record["epochMillis"], int)
+        assert record["epochMillis"] > 0
+        assert isinstance(record["durationNanos"], int)
+        assert record["durationNanos"] >= 0
+        assert isinstance(record["startNanos"], int)
+        assert before_ns <= record["startNanos"] <= after_ns
+        assert record["thread"] == threading.current_thread().name
+        assert record["dataSource"] is None
+        assert record["failedOrSlow"] is False
+        assert record["method"] == (
+            f"{__name__}:{test_transaction_journal_event_offered_once_per_transaction_with_bootui_fields.__name__}"
+            f":{begin_line}"
+        )
+        assert record["rolledBack"] is False
+        assert record["nested"] is False
+        assert record["savepoint"] is False
+        assert record["readOnly"] is False
+        assert record["isolation"] is None
+        assert record["rollbackOnly"] is False
+        assert record["failureClass"] is None
+        assert record["begun"] is True
+        assert record["boundaryKnown"] is True
+        assert record["propagation"] == "REQUIRED"
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
+def test_commit_is_offered_at_the_commit_event_with_the_window_complete() -> None:
+    class SlowCommitConnection:
+        def __init__(self, connection: Any) -> None:
+            self.connection = connection
+            self.offered_before_dbapi_commit = False
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self.connection, name)
+
+        def commit(self) -> None:
+            self.offered_before_dbapi_commit = len(_records(handle)) == 1
+            time.sleep(0.03)
+            self.connection.commit()
+
+    base = sa.create_engine("sqlite://")
+    engine = sa.create_engine("sqlite://", creator=lambda: SlowCommitConnection(base.pool._creator()))  # noqa: SLF001
+    handle, engine = _install(engine=engine)
+    try:
+        with engine.connect() as conn:
+            raw = conn.connection.dbapi_connection
+            tx = conn.begin()
+            conn.execute(sa.text("SELECT 1"))
+            tx.commit()
+            assert raw.offered_before_dbapi_commit is True
+            record = _only(handle)
+            assert isinstance(record["durationNanos"], int)
+            assert record["durationNanos"] < 25_000_000
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+        base.dispose()
+
+
+def test_failed_dbapi_commit_offers_no_second_event() -> None:
+    class FailingCommitConnection:
+        def __init__(self, connection: Any) -> None:
+            self.connection = connection
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self.connection, name)
+
+        def commit(self) -> None:
+            raise RuntimeError("commit failure secret-token-value")
+
+    base = sa.create_engine("sqlite://")
+    engine = sa.create_engine("sqlite://", creator=lambda: FailingCommitConnection(base.pool._creator()))  # noqa: SLF001
+    handle, engine = _install(engine=engine)
+    try:
+        with engine.connect() as conn:
+            tx = conn.begin()
+            with pytest.raises(RuntimeError):
+                tx.commit()
+        record = _only(handle)
+        assert record["propagation"] == "REQUIRED"
+        assert record["rolledBack"] is False
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+        base.dispose()
+
+
+def test_journal_trace_id_is_the_otel_id_and_request_id_is_the_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    otel_id = "1" * 32
+    handle, engine = _install()
+    monkeypatch.setattr(otel, "current_trace_id", lambda: otel_id)
+    token = REQUEST.set(RequestInfo("req-abc", handle.context.context_id, "GET", "/orders", None, 0, None))
+    try:
+        with engine.begin():
+            pass
+        record = _only(handle)
+        assert record["requestId"] == "req-abc"
+        assert record["traceId"] == otel_id
+    finally:
+        REQUEST.reset(token)
+        handle.uninstall_capture()
+        engine.dispose()
+
+
+def test_offer_happens_outside_the_recorder_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    handle, engine = _install()
+    recorder = handle.context.capture.transactions
+    journal = handle.context.capture.journal
+    assert recorder is not None
+    assert journal is not None
+    original = journal.offer_flat
+    lock_free: list[bool] = []
+
+    def probe_lock(*args: Any, **kwargs: Any) -> bool:
+        acquired: list[bool] = []
+
+        def check() -> None:
+            got = recorder._lock.acquire(blocking=False)  # noqa: SLF001
+            acquired.append(got)
+            if got:
+                recorder._lock.release()  # noqa: SLF001
+
+        thread = threading.Thread(target=check)
+        thread.start()
+        thread.join(timeout=2)
+        lock_free.extend(acquired)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(journal, "offer_flat", probe_lock)
+    try:
+        with engine.begin():
+            pass
+        assert len(_records(handle)) == 1
+        assert lock_free == [True]
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
+def test_transaction_event_carries_failure_class_never_error_text() -> None:
+    class SampleTxFailure(RuntimeError):
+        pass
+
+    handle, engine = _install()
+    try:
+        recorder = handle.context.capture.transactions
+        assert isinstance(recorder, transactions.TransactionRecorder)
+        entry_id = recorder.begin(
+            1,
+            parent=None,
+            method="orders:save",
+            thread="MainThread",
+            trace_id=None,
+            connection_id="db-1",
+            request_id="req-1",
+            otel_trace_id=None,
+        )
+        recorder.end(entry_id, "UNKNOWN", SampleTxFailure("postgresql://admin:sensitive-text-99@db.local/app"))
+        record = _only(handle)
+        assert record["failureClass"] == f"{__name__}.{SampleTxFailure.__qualname__}"
+        assert "sensitive-text-99" not in json.dumps(record)
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
+def test_listener_never_executes_sql_with_the_journal_producer() -> None:
+    engine = sa.create_engine("sqlite://")
+    statements: list[str] = []
+    sa.event.listen(engine, "before_cursor_execute", lambda *_args: statements.append("sql"))
+    handle, engine = _install(engine=engine)
+    try:
+        with engine.begin():
+            pass
+        assert statements == []
+        assert len(_records(handle)) == 1
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
+def test_internal_transactions_are_not_journaled() -> None:
+    handle, engine = _install()
+    try:
+        with internal(), engine.begin():
+            pass
+        assert _records(handle) == ()
+        with engine.begin():
+            pass
+        assert len(_records(handle)) == 1
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
+def test_two_contexts_offer_to_their_own_journals() -> None:
+    engine_one = sa.create_engine("sqlite://")
+    engine_two = sa.create_engine("sqlite://")
+    handle_one, engine_one = _install(engine=engine_one)
+    handle_two, engine_two = _install(engine=engine_two)
+    try:
+        with engine_one.begin():
+            pass
+        assert len(_records(handle_one)) == 1
+        assert _records(handle_two) == ()
+        with engine_two.begin():
+            pass
+        assert len(_records(handle_one)) == 1
+        assert len(_records(handle_two)) == 1
+    finally:
+        handle_two.uninstall_capture()
+        handle_one.uninstall_capture()
+        engine_two.dispose()
+        engine_one.dispose()
+
+
+def test_offer_failure_never_reaches_the_host(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    handle, engine = _install()
+    journal = handle.context.capture.journal
+    assert journal is not None
+
+    def boom(*_args: Any, **_kwargs: Any) -> bool:
+        raise RuntimeError("journal failure")
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(journal, "offer_flat", boom)
+            with caplog.at_level("WARNING", logger="sharpit"), engine.begin():
+                pass
+        assert "transaction journal" in caplog.text
+        assert _records(handle) == ()
+        with engine.begin():
+            pass
+        assert len(_records(handle)) == 1
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
