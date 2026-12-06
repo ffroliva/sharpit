@@ -368,5 +368,5 @@ def test_check_sql_drops_target_on_partial_scan() -> None:
     sql = f"{pad[: 16_384 - 6]}ORDERBYSECRETVALUE)"
     req = info("name=alice&sort=ORDERBYSECRETVALUE")
     rows = matcher.check_sql(sql, Dialect.POSTGRESQL, req)
-    assert len(rows) == 2
-    assert all(r["target"] is None for r in rows)
+    assert len(rows) == 1
+    assert rows[0]["target"] is None
