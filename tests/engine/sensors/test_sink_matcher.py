@@ -332,3 +332,28 @@ def test_not_owned_work_publishes_no_row_and_takes_no_call_site(monkeypatch: pyt
     match = matcher.check(text, "file")
     assert match is not None
     assert matcher.rows("file", match, text, target="/srv/out") == ()
+
+
+def test_sql_sink_row_size_matches_flat_walk() -> None:
+    from sharpit.engine.capture.journal import _flat  # pyright: ignore[reportPrivateUsage]
+    from sharpit.engine.sensors.audit import row_size
+
+    for location in ("inside a literal", "outside a literal", None):
+        for target in ("SELECT * FROM t WHERE x = '{x}'", None):
+            row: dict[str, str | int | bool | None] = {
+                "source": "security-sinks",
+                "kind": "SQL text",
+                "target": target,
+                "parameter": "x",
+                "location": location,
+                "numeric": False,
+                "bareLiteral": False,
+                "crossesLiteral": False,
+                "positionUnknown": location is None,
+                "callSite": "app:fn",
+                "at": 1_000_000,
+                "requestId": "a" * 16,
+                "rawHash": 11,
+                "redactedHash": 22 if target is not None else 0,
+            }
+            assert row_size(row) == _flat(row)[1]

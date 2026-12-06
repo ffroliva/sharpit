@@ -349,8 +349,49 @@ def test_display_asks_the_masker_through_its_public_method(monkeypatch: pytest.M
     assert display_parameter("harmless", masker) == "******"
 
 
-@pytest.mark.parametrize("exposure", [Exposure.MASKED, Exposure.FULL])
+@pytest.mark.parametrize("exposure", [Exposure.MASKED, Exposure.METADATA_ONLY, Exposure.FULL])
 def test_a_parameter_name_holding_the_console_token_is_masked(exposure: Exposure) -> None:
     token = "console-token-secret-999"
     masker = Masker(exposure=exposure, mask_secrets=False, token=token)
     assert display_parameter(f"x{token}y", masker) == "******"
+
+
+@pytest.mark.parametrize("exposure", [Exposure.MASKED, Exposure.METADATA_ONLY, Exposure.FULL])
+@pytest.mark.parametrize(
+    ("location", "phrase"),
+    [
+        ("inside a literal", "appeared inside a literal."),
+        ("outside a literal", "appeared outside a literal, where a column, a keyword, or an operator stands."),
+        (None, "appeared in it. Check that it is bound as a parameter, escaped, or chosen from a fixed list."),
+    ],
+)
+def test_sql_text_security_sinks_row_keeps_location_and_uses_it_in_detail(
+    exposure: Exposure, location: str | None, phrase: str
+) -> None:
+    masker = Masker(exposure=exposure, mask_secrets=True)
+    sql_row = StoreRow(
+        scope="route",
+        attribution="GET /users",
+        sensor="security-sinks",
+        kind="SQL text",
+        target="SELECT * FROM users WHERE q = '{q}'",
+        location=location,
+        parameter="q",
+        confirmed=True,
+    )
+    dto = row_dto(sql_row, masker)
+    assert dto["location"] == location
+    assert phrase in str(dto["detail"])
+
+
+def test_intake_turns_none_target_into_text_not_kept_for_security_sinks() -> None:
+    masker = Masker(exposure=Exposure.MASKED, mask_secrets=True)
+    row = {
+        "sensor": "security-sinks",
+        "kind": "SQL text",
+        "target": None,
+        "parameter": "q",
+        "location": None,
+        "at": 1_000_000,
+    }
+    assert intake(masker)(row)["target"] == "(text not kept)"
