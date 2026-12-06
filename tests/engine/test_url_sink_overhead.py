@@ -1,0 +1,203 @@
+"""L3.10 Part B budgets (B10): what the security-sinks sensor adds per outbound-URL audit event.
+
+Subscribed-event cases: REQUEST unset, a body chunk, one value, and 32 non-matching values over more than
+32 distinct URLs. Each case must stay within the processes-sensor budget (6.0 us/event).
+See docs/development/overhead-budgets.md.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import textwrap
+from typing import Any
+
+from tests.overhead import check_budget, paired
+
+EVENTS = 2_000
+ROUNDS = 15
+URL_SENSOR_BUDGET = 6.0e-6  # at most the processes-sensor budget (6 us/event)
+
+CHILD = """
+import json, sys, time
+from sharpit.engine.capture.correlation import REQUEST, RequestInfo
+from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.engine.sensors.audit import AuditHub
+from sharpit.engine.sensors.processes import ProcessesSensor
+from sharpit.engine.sensors.rows import SensorRows, TeeSink
+from sharpit.engine.sensors.sinks import SecuritySinksSensor, SinkMatcher
+
+EVENTS, ROUNDS = @EVENTS@, @ROUNDS@
+journal = RuntimeJournal(sources=["processes", "security-sinks"], max_events=EVENTS * ROUNDS * 2)
+sink = TeeSink(journal, SensorRows())
+matcher = SinkMatcher("ctx", True)
+sensor = SecuritySinksSensor(matcher)
+dummy = ProcessesSensor(context_id="ctx")
+hub = AuditHub()
+hub.enable(dummy, sink)  # installs the real hook once; both sides pay the resident dispatcher alike
+hub.disable(dummy)
+
+class FakeConn:
+    def __init__(self, host, port):
+        self.host = host
+        self.port = port
+
+conn = FakeConn("api.example.com", 443)
+FIRST_SENDS = [
+    f"GET /items/item-{i}/view?q=other HTTP/1.1\\r\\nHost: api.example.com\\r\\n\\r\\n".encode()
+    for i in range(64)
+]
+URLS = [f"https://api.example.com/items/item-{i}/view?q=other" for i in range(64)]
+BODY_CHUNK = b"x" * 4096
+
+def requests_for(query):
+    scope = {"query_string": query, "path_params": {}}
+    return [RequestInfo(f"{r:016x}", "ctx", "GET", "/", None, 0, None, scope=scope) for r in range(10)]
+
+requests_one = requests_for(b"q=unmatchedval")
+requests_many = requests_for("&".join(f"q{i}=unmatched{i:03d}" for i in range(32)).encode())
+
+def send_no_req():
+    audit, sends = sys.audit, FIRST_SENDS
+    start = time.perf_counter()
+    for i in range(EVENTS):
+        audit("http.client.send", conn, sends[i & 63])
+    return (time.perf_counter() - start) / EVENTS
+
+def send_body_chunk():
+    audit, chunk = sys.audit, BODY_CHUNK
+    start = time.perf_counter()
+    for req in requests_many:
+        token = REQUEST.set(req)
+        try:
+            for _ in range(200):
+                audit("http.client.send", conn, chunk)
+        finally:
+            REQUEST.reset(token)
+    return (time.perf_counter() - start) / EVENTS
+
+def send_with(requests):
+    def run():
+        audit, sends = sys.audit, FIRST_SENDS
+        i = 0
+        start = time.perf_counter()
+        for req in requests:
+            token = REQUEST.set(req)
+            try:
+                for _ in range(200):
+                    audit("http.client.send", conn, sends[i & 63])
+                    i += 1
+            finally:
+                REQUEST.reset(token)
+        return (time.perf_counter() - start) / EVENTS
+    return run
+
+def urllib_with(requests):
+    def run():
+        audit, urls = sys.audit, URLS
+        i = 0
+        start = time.perf_counter()
+        for req in requests:
+            token = REQUEST.set(req)
+            try:
+                for _ in range(200):
+                    audit("urllib.Request", urls[i & 63], None, {}, "GET")
+                    i += 1
+            finally:
+                REQUEST.reset(token)
+        return (time.perf_counter() - start) / EVENTS
+    return run
+
+def measure_rounds(round_, before_on=None):
+    off, on = [], []
+    for i in range(ROUNDS):
+        for side in (("off", "on") if i % 2 == 0 else ("on", "off")):
+            if side == "on":
+                if before_on is not None:
+                    before_on()
+                hub.enable(sensor, sink)
+            out = round_()
+            hub.disable(sensor)
+            (on if side == "on" else off).append(out)
+    return off, on
+
+no_req_off, no_req_on = measure_rounds(send_no_req)
+chunk_off, chunk_on = measure_rounds(send_body_chunk, matcher.clear)
+checks_before_matched = matcher.holder_status()["checks"]
+one_off, one_on = measure_rounds(send_with(requests_one), matcher.clear)
+many_off, many_on = measure_rounds(send_with(requests_many), matcher.clear)
+urllib_off, urllib_on = measure_rounds(urllib_with(requests_many), matcher.clear)
+status = matcher.holder_status()
+print(json.dumps({
+    "events": list(sensor.events),
+    "checks_delta": status["checks"] - checks_before_matched,
+    "stopped": status["stopped"],
+    "recorded": journal.status()["recorded"],
+    "no_req_off": no_req_off, "no_req_on": no_req_on,
+    "chunk_off": chunk_off, "chunk_on": chunk_on,
+    "one_off": one_off, "one_on": one_on,
+    "many_off": many_off, "many_on": many_on,
+    "urllib_off": urllib_off, "urllib_on": urllib_on,
+}))
+""".replace("@EVENTS@", str(EVENTS)).replace("@ROUNDS@", str(ROUNDS))
+
+
+def _measure() -> dict[str, Any]:
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", textwrap.dedent(CHILD)],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def _result(off: list[float], on: list[float]) -> Any:
+    rounds_off, rounds_on = iter(off), iter(on)
+    return paired(lambda: next(rounds_off), lambda: next(rounds_on), ROUNDS)
+
+
+def test_url_sink_subscribed_event_overhead_within_budget() -> None:
+    measured = _measure()
+    assert tuple(measured["events"]) == ("urllib.Request", "http.client.send")
+    assert measured["checks_delta"] > 0
+    assert measured["stopped"] == 0
+    assert measured["recorded"] == {}
+    check_budget(
+        "security-sinks url (no request)",
+        _result(measured["no_req_off"], measured["no_req_on"]),
+        URL_SENSOR_BUDGET,
+        "us/event",
+        1e-6,
+    )
+    check_budget(
+        "security-sinks url (body chunk)",
+        _result(measured["chunk_off"], measured["chunk_on"]),
+        URL_SENSOR_BUDGET,
+        "us/event",
+        1e-6,
+    )
+    check_budget(
+        "security-sinks url (matcher on, 1 value)",
+        _result(measured["one_off"], measured["one_on"]),
+        URL_SENSOR_BUDGET,
+        "us/event",
+        1e-6,
+    )
+    check_budget(
+        "security-sinks url (matcher on, 32 values)",
+        _result(measured["many_off"], measured["many_on"]),
+        URL_SENSOR_BUDGET,
+        "us/event",
+        1e-6,
+    )
+    check_budget(
+        "security-sinks urllib.Request (matcher on, 32 values)",
+        _result(measured["urllib_off"], measured["urllib_on"]),
+        URL_SENSOR_BUDGET,
+        "us/event",
+        1e-6,
+    )
