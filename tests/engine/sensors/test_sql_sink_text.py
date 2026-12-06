@@ -372,3 +372,52 @@ def test_secret_straddling_max_scan_cut_is_masked(secret: str) -> None:
     masked, positions = mask_sql(sql, Dialect.POSTGRESQL, _spans(sql, ("alice", 0)), ("name",), masker)
     assert masked == f"SELECT '{{name}}' WHERE ? = ? AND k = {MASK} …"
     assert positions == [POSITION_IN_LITERAL]
+
+
+@pytest.mark.parametrize("dialect", [Dialect.MYSQL_FAMILY, Dialect.POSTGRESQL])
+def test_name_secret_literal_ending_at_max_scan_does_not_raise_or_leak(dialect: Dialect) -> None:
+    secret = "_".join(("sk", "live", "1234567890abcdef12"))
+    masker = Masker(Exposure.FULL, mask_secrets=False)
+    literal = f'bio="{secret}"'
+    prefix = "SELECT " + ("x," * ((MAX_SCAN - 7 - len(literal)) // 2))
+    pad = " " * (MAX_SCAN - len(prefix) - len(literal))
+    sql = f"{prefix}{pad}{literal} FROM t"
+    assert len(sql) > MAX_SCAN
+    assert sql[:MAX_SCAN].endswith(literal)
+
+    exc_text: str | None = None
+    try:
+        masked, _positions = mask_sql(sql, dialect, [], (), masker)
+    except IndexError as exc:
+        exc_text = f"{type(exc).__name__}: {exc}"
+        masked = None
+    assert exc_text is None
+    assert masked is not None
+    assert secret not in masked
+    assert secret[:8] not in masked
+    assert masked.endswith("…")
+
+
+@pytest.mark.parametrize("dialect", [Dialect.MYSQL_FAMILY, Dialect.POSTGRESQL])
+def test_name_secret_literal_straddling_max_scan_does_not_raise_or_leak(dialect: Dialect) -> None:
+    secret = "_".join(("sk", "live", "1234567890abcdef12"))
+    masker = Masker(Exposure.FULL, mask_secrets=False)
+    literal = f'bio="{secret}123456"'
+    prefix = "SELECT " + ("x," * ((MAX_SCAN - 7 - len(literal)) // 2))
+    pad = " " * (MAX_SCAN - len(prefix) - len(literal) + 4)
+    sql = f"{prefix}{pad}{literal} FROM t"
+    assert len(sql) > MAX_SCAN
+    assert sql.index(literal) < MAX_SCAN
+    assert sql.index(literal) + len(literal) > MAX_SCAN
+
+    exc_text: str | None = None
+    try:
+        masked, _positions = mask_sql(sql, dialect, [], (), masker)
+    except IndexError as exc:
+        exc_text = f"{type(exc).__name__}: {exc}"
+        masked = None
+    assert exc_text is None
+    assert masked is not None
+    assert secret not in masked
+    assert secret[:8] not in masked
+    assert masked.endswith("…")

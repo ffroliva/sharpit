@@ -37,6 +37,7 @@ LARGE_16K_BUDGET_NS = 20_000_000
 MATCHER_ADDED_BUDGET_NS = 20_000
 MATCHED_SHORT_BUDGET_NS = 400_000
 MATCHED_16K_BUDGET_NS = 50_000_000
+PER_REQUEST_BUDGET_NS = 260_000_000
 
 ROUNDS, PER_ROUND = 45, 200
 MISS_ROUNDS, MISS_PER_ROUND = 20, 50
@@ -44,6 +45,7 @@ LARGE_ROUNDS, LARGE_PER_ROUND = 15, 4
 MATCHER_ROUNDS, MATCHER_PER_ROUND = 120, 50
 MASK_SHORT_ROUNDS, MASK_SHORT_PER_ROUND = 100, 20
 MASK_16K_ROUNDS, MASK_16K_PER_ROUND = 20, 2
+PER_REQUEST_ROUNDS, PER_REQUEST_STATEMENTS = 8, 24
 
 QUERY_32_12 = "&".join(f"q{i}=unmatched{i:03d}" for i in range(32)).encode()
 QUERY_32_4 = "&".join(f"q{i}=u{i:03d}" for i in range(32)).encode()
@@ -320,3 +322,43 @@ def test_sql_sink_matched_16k_code_heavy_within_budget() -> None:
 
     result = paired(off, on, MASK_16K_ROUNDS)
     check_budget("mask_sql matched 16 KiB code-heavy statement", result, MATCHED_16K_BUDGET_NS, "ms", 1_000_000)
+
+
+def test_sql_sink_per_request_budget_within_budget() -> None:
+    """Matched-path per-request budget: 24 distinct 16 KiB code-heavy matched statements in one request."""
+    from sharpit.engine.sensors.sinks.matcher import SinkMatcher
+
+    matcher = SinkMatcher("ctx", on=True, owner=lambda _scope: "app:fn")
+    scope = {"query_string": b"name=alice", "path_params": {}}
+    stmts = [(f"SELECT /*{k:04d}*/ {MATCHED_16K_CODE_SQL[7:]}")[:16_384] for k in range(PER_REQUEST_STATEMENTS)]
+    warm = RequestInfo("warm000000000000", "ctx", "GET", "/", None, 0, None, scope=scope)
+    matcher.check_sql(stmts[0], Dialect.POSTGRESQL, warm)
+    matcher.clear()
+    base_checks = matcher.holder_status()["checks"]
+    round_idx = itertools.count()
+
+    def off() -> int:
+        started = time.perf_counter_ns()
+        for _ in range(PER_REQUEST_STATEMENTS):
+            pass
+        return time.perf_counter_ns() - started
+
+    def on() -> int:
+        matcher.clear()
+        req = RequestInfo(f"req{next(round_idx):013x}", "ctx", "GET", "/", None, 0, None, scope=scope)
+        started = time.perf_counter_ns()
+        for stmt in stmts:
+            matcher.check_sql(stmt, Dialect.POSTGRESQL, req)
+        return time.perf_counter_ns() - started
+
+    result = paired(off, on, PER_REQUEST_ROUNDS)
+    status = matcher.holder_status()
+    assert status["checks"] - base_checks == PER_REQUEST_ROUNDS * PER_REQUEST_STATEMENTS
+    assert status["stopped"] == 0
+    check_budget(
+        "security-sinks per-request 24x16 KiB matched SQL",
+        result,
+        PER_REQUEST_BUDGET_NS,
+        "ms",
+        1_000_000,
+    )

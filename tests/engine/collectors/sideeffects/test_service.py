@@ -510,3 +510,8 @@ def test_a_service_built_without_ready_at_records_an_unowned_row() -> None:
         report = {"rows": []}
     assert failures == []
     assert len(report["rows"]) == 1
+
+
+def test_the_sinks_limitation_names_the_per_request_sql_target_budget() -> None:
+    line = next(line for line in SideEffectsService(None).limitations() if line.startswith("Security sinks:"))
+    assert "64 KiB" in line

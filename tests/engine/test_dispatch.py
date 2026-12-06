@@ -225,3 +225,32 @@ def test_dialect_failure_in_one_context_still_delivers_to_others(monkeypatch: py
     dispatch.deliver(_event("select 'ok'"), [first.context, second.context])
     assert _sql(first) == []
     assert _sql(second) == ["select ?"]
+
+
+def test_context_paused_or_suspended_between_routing_and_recording_records_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    handle = _install()
+    recorder = handle.context.capture.sql_trace
+    assert recorder is not None
+    recorder.capture_call_site = True
+    handle.context.capture.journal = None
+    assert handle.context.capture.sink_matcher is None
+
+    sites: list[object] = []
+    monkeypatch.setattr(dispatch, "call_site", lambda arg: sites.append(arg) or "app:fn")
+
+    targets = dispatch.recording(None, "sqlite3")
+    assert targets == [handle.context]
+    recorder.recording = False
+    dispatch.deliver(_event("select 'paused'"), targets)
+    assert _sql(handle) == []
+    assert sites == []
+
+    recorder.recording = True
+    targets = dispatch.recording(None, "sqlite3")
+    assert targets == [handle.context]
+    handle.context.capture.suspended_sources.add("sqlite3")
+    dispatch.deliver(_event("select 'suspended'"), targets)
+    assert _sql(handle) == []
+    assert sites == []

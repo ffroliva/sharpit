@@ -748,3 +748,15 @@ def test_masked_twin_enforces_masked_with_secrets_and_keeps_token_and_key() -> N
         assert twin.mask("password", "hunter2") == (MASK, True)
         assert twin.holds_never_shown(token) is True
         assert twin.identity_key == key
+
+
+def test_masked_twin_returns_fresh_twin_without_capture_parameters() -> None:
+    token = "tok_console_" + "twin456"
+    key = b"identity-key-bytes"
+    app_masker = Masker(M, True, token=token, capture_parameters=True, identity_key=key)
+    twin = app_masker.masked_twin()
+    assert twin is not app_masker
+    assert twin.capture_parameters is False
+    assert twin.holds_never_shown(token) is True
+    assert twin.identity_key == key
+    assert twin.mask_text("[parameters: secret]") == f"[parameters: {MASK}]"

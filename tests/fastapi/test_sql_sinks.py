@@ -562,3 +562,31 @@ def test_no_seeded_value_reaches_any_report_or_row_even_a_four_character_one(
     dumped = json.dumps([side_effects, sensor_report, status, journal_rows])
     assert four not in dumped
     assert name not in dumped
+
+
+def test_per_request_render_budget_drops_target_to_text_not_kept(tmp_path: Path, recorded_audit_hook: object) -> None:
+    del recorded_audit_hook
+    app, engine, handle = _setup(tmp_path)
+    pad = "z" * 16_200
+
+    @app.get("/many")
+    def many(name: str) -> str:
+        with engine.connect() as conn:
+            for idx in range(5):
+                stmt = f"SELECT id AS r{idx} FROM users WHERE name = '{name}' AND '{pad}' = 'z'"
+                conn.execute(sa.text(stmt))
+        return "ok"
+
+    try:
+        with _client(app) as client:
+            assert client.get("/many?name=alice-smith").status_code == 200
+            report = _sensor(client, handle)
+    finally:
+        handle.uninstall_capture()
+        sqla.detach_all()
+
+    rows = report["rows"]
+    assert len(rows) == 5
+    not_kept = [row for row in rows if row["target"] == "(text not kept)"]
+    assert len(not_kept) == 1
+    assert not_kept[0]["location"] == "inside a literal"
