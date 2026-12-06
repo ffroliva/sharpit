@@ -261,6 +261,13 @@ class TransactionRecorder:
 
     def end(self, entry_id: int, status: str, error: BaseException | None = None, *, settle: bool = False) -> None:
         """Close an open row; ``settle=True`` lets ``settle`` re-close it once the DBAPI commit has returned."""
+        self._finish(entry_id, status, error, settle=settle, begun=True)
+
+    def fail_begin(self, entry_id: int, error: BaseException | None = None) -> None:
+        """Close an open row whose DBAPI begin failed, offering it once with ``begun=False``."""
+        self._finish(entry_id, "UNKNOWN", error, settle=False, begun=False)
+
+    def _finish(self, entry_id: int, status: str, error: BaseException | None, *, settle: bool, begun: bool) -> None:
         if entry_id < 0:
             return
         offer_snapshot: (
@@ -291,8 +298,8 @@ class TransactionRecorder:
                     row["parentId"] is not None,
                     bool(row["_savepoint"]),
                     int(row["_startNanos"]),
-                    True,
-                    final_status != "UNKNOWN",
+                    begun,
+                    begun and final_status != "UNKNOWN",
                 )
             if settle and panel:
                 self._unsettled[entry_id] = row
@@ -564,14 +571,35 @@ def tx_rollback(conn: Any) -> None:
         dispatch.routing_failed(exc)
 
 
+def _fail_begin_stack(info: dict[str, Any], error: BaseException | None) -> None:
+    stack = _stack(info)
+    if not stack:
+        return
+    closing, stack[:] = stack[:], []
+    _savepoints(info).clear()
+    for ref, entry_id in closing:
+        recorder = ref()
+        if recorder is not None:
+            try:
+                recorder.fail_begin(entry_id, error)
+            except Exception as exc:  # noqa: BLE001 - never alter the application's transaction
+                dispatch.routing_failed(exc)
+
+
 def tx_handle_error(exception_context: Any) -> None:
     try:
         conn = exception_context.connection
-        if exception_context.statement is not None or conn is None or PENDING_COMMIT not in conn.info:
+        if exception_context.statement is not None or conn is None:
             return
         error = exception_context.sqlalchemy_exception or exception_context.original_exception
-        # Only an error raised while the committing transaction is still active is the DBAPI commit failing.
-        _settle(conn.info, error if conn.in_transaction() else None)
+        info = conn.info
+        if PENDING_COMMIT in info:
+            # Only an error raised while the committing transaction is still active is the DBAPI commit failing.
+            _settle(info, error if conn.in_transaction() else None)
+            return
+        in_tx = getattr(conn, "in_transaction", None)
+        if not (callable(in_tx) and in_tx()):
+            _fail_begin_stack(info, error)
     except Exception as exc:  # noqa: BLE001 - never affect the application's transaction
         dispatch.routing_failed(exc)
 

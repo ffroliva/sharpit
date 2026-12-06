@@ -848,3 +848,135 @@ def test_panel_disabled_installs_no_recorder() -> None:
         assert handle.context.capture.transactions is None
     finally:
         handle.uninstall_capture()
+
+
+# ported: TransactionPlacementObservationsTests.aFailedBeginDoesNotEstablishATransactionWindow
+def test_failed_dbapi_begin_is_offered_once_as_not_begun() -> None:
+    import json
+
+    from fastapi import FastAPI
+    from sharpit import install
+
+    sa = pytest.importorskip("sqlalchemy")
+    engine = sa.create_engine("sqlite://")
+
+    def failing_begin(_dbapi_conn: object) -> None:
+        raise RuntimeError("begin failed postgresql://user:secret@db.local/app")
+
+    engine.dialect.do_begin = failing_begin  # type: ignore[method-assign]
+    handle = install(
+        FastAPI(),
+        enabled="ON",
+        show_banner=False,
+        config_scan=False,
+        engines=[engine],
+        runtime_journal_sources=("transaction",),
+    )
+    try:
+        with engine.connect() as conn, pytest.raises(RuntimeError):
+            conn.begin()
+        journal = handle.context.capture.journal
+        assert journal is not None
+        records = journal.records("transaction")
+        assert len(records) == 1
+        record = records[0]
+        assert record["begun"] is False
+        assert record["boundaryKnown"] is False
+        assert record["propagation"] == "UNKNOWN"
+        assert record["failureClass"] == "RuntimeError"
+        assert record["rolledBack"] is False
+        assert record["failedOrSlow"] is True
+        assert "secret" not in json.dumps(record)
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
+def test_failed_begin_never_becomes_a_window_of_a_later_transaction() -> None:
+    import time
+
+    from fastapi import FastAPI
+    from sharpit import install
+
+    sa = pytest.importorskip("sqlalchemy")
+    engine = sa.create_engine("sqlite://")
+    original_begin = engine.dialect.do_begin
+
+    def failing_begin(_dbapi_conn: object) -> None:
+        raise RuntimeError("begin failed")
+
+    engine.dialect.do_begin = failing_begin  # type: ignore[method-assign]
+    handle = install(
+        FastAPI(),
+        enabled="ON",
+        show_banner=False,
+        config_scan=False,
+        engines=[engine],
+        runtime_journal_sources=("transaction",),
+    )
+    try:
+        conn = engine.connect()
+        try:
+            with pytest.raises(RuntimeError):
+                conn.begin()
+            time.sleep(0.02)
+            engine.dialect.do_begin = original_begin  # type: ignore[method-assign]
+            tx = conn.begin()
+            conn.execute(sa.text("SELECT 1"))
+            tx.commit()
+        finally:
+            conn.close()
+        journal = handle.context.capture.journal
+        assert journal is not None
+        records = journal.records("transaction")
+        assert len(records) == 2
+        failed, second = records
+        assert failed["begun"] is False
+        assert failed["propagation"] == "UNKNOWN"
+        assert isinstance(failed["durationNanos"], int)
+        assert failed["durationNanos"] < 15_000_000
+        assert second["begun"] is True
+        assert second["propagation"] == "REQUIRED"
+        assert second["rolledBack"] is False
+        assert second["failureClass"] is None
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
+def test_failed_begin_closes_the_panel_row_unknown_with_a_masked_message() -> None:
+    from fastapi import FastAPI
+    from sharpit import install
+
+    sa = pytest.importorskip("sqlalchemy")
+    engine = sa.create_engine("sqlite://")
+
+    def failing_begin(_dbapi_conn: object) -> None:
+        raise RuntimeError("begin failed postgresql://user:secret@db.local/app")
+
+    engine.dialect.do_begin = failing_begin  # type: ignore[method-assign]
+    handle = install(
+        FastAPI(),
+        enabled="ON",
+        show_banner=False,
+        config_scan=False,
+        engines=[engine],
+    )
+    try:
+        conn = engine.connect()
+        try:
+            with pytest.raises(RuntimeError):
+                conn.begin()
+        finally:
+            conn.close()
+        recorder = handle.context.capture.transactions
+        assert recorder is not None
+        entries = recorder.report([])["entries"]  # type: ignore[attr-defined]
+        assert len(entries) == 1
+        row = entries[0]
+        assert row["status"] == "UNKNOWN"
+        assert "secret" not in row["errorMessage"]
+        assert "******" in row["errorMessage"]
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
