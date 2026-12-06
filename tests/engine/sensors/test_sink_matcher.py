@@ -364,7 +364,7 @@ def test_check_sql_drops_target_on_partial_scan() -> None:
     from sharpit.engine.sqltext import Dialect
 
     matcher = SinkMatcher("ctx", on=True, owner=lambda _scope: "app:fn")
-    pad = "SELECT * FROM t WHERE n = 'alice' AND c IN (" + "1," * 8000
+    pad = "SELECT * FROM t WHERE n = 'alice' AND c IN (" + "1," * 8200
     sql = f"{pad[: 16_384 - 6]}ORDERBYSECRETVALUE)"
     req = info("name=alice&sort=ORDERBYSECRETVALUE")
     rows = matcher.check_sql(sql, Dialect.POSTGRESQL, req)

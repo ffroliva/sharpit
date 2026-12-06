@@ -310,7 +310,7 @@ def test_double_quoted_identifier_index_matching_secret_start_is_not_a_literal()
         ("sort",),
         masker,
     )
-    assert masked == "SELECT ?, ?, ?, ?, ?, ?, ?, {sort} FROM t"
+    assert masked == 'SELECT ?, ?, ?, ?, ?, ?, ?, "{sort}" FROM t'
     assert positions == [POSITION_OUTSIDE_LITERAL]
 
 
