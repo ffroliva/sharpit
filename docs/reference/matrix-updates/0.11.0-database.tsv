@@ -1,1 +1,0 @@
-A3	adapted	BootUI's HIB-CONFIG-018 reads Hibernate bind and extract logger categories; sharpit reports the SQLAlchemy equivalents (`echo`, `hide_parameters`, the `sqlalchemy.engine` logger level) under DB-DRIVER-007 with an `echo-values` identity; an unreadable logger level is missing evidence as in BootUI.

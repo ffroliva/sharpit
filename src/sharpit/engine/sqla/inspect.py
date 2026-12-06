@@ -229,6 +229,7 @@ def _table(conn: Any, inspector: Any, name: str, bounds: CatalogBounds) -> tuple
                 "name": ix.get("name"),
                 "columns": list(ix.get("column_names") or []),  # None marks an expression key part
                 "unique": bool(ix.get("unique")),
+                "column_sorting": _texts(ix.get("column_sorting")),
                 "options": _texts(ix.get("dialect_options")),
             }
             for ix in indexes[: bounds.indexes]
