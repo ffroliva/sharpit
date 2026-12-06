@@ -233,6 +233,8 @@ class SqlTraceRecorder:
         # shortcut: ``list(deque)`` is atomic only under the GIL, where GC runs between bytecodes; a free-threaded build
         # needs a retry on the deque's RuntimeError.
         self._lock = threading.RLock()
+        self._storing = False
+        self._pending: deque[tuple[dict[str, Any], Dialect, Shape, str, int, str | None] | None] = deque()
         self.changes = ChangeStream()
 
     def totals(self) -> SqlTotals:
@@ -360,16 +362,35 @@ class SqlTraceRecorder:
         self, row: dict[str, Any], dialect: Dialect, shape: Shape, category: str, millis: int, site: str | None
     ) -> None:
         with self._lock:
-            row["id"] = next(self._ids)
-            self._sqlite_seen |= dialect is Dialect.SQLITE
-            if len(self._entries) == self.max_entries:
-                self._evicted += 1
-            self._entries.append(row)
-            self._total += 1
-            self._selects += category == "SELECT"
-            if category == "SELECT" and millis > self._slowest[0]:  # rare: only a new slowest SELECT pays to mask
-                self._new_max(millis, shape.text)
-            self._update_aggregate(shape.fingerprint, shape.text, category, millis, site)
+            if self._storing:
+                self._pending.append((row, dialect, shape, category, millis, site))
+                return
+            self._storing = True
+            try:
+                self._apply(row, dialect, shape, category, millis, site)
+                while self._pending:
+                    item = self._pending.popleft()
+                    if item is None:
+                        self._clear_now()
+                    else:
+                        self._apply(*item)
+            finally:
+                self._storing = False
+                self._pending.clear()  # a failed store drops its queued work: a stale clear must not wipe the next row
+
+    def _apply(
+        self, row: dict[str, Any], dialect: Dialect, shape: Shape, category: str, millis: int, site: str | None
+    ) -> None:
+        row["id"] = next(self._ids)
+        self._sqlite_seen |= dialect is Dialect.SQLITE
+        if len(self._entries) == self.max_entries:
+            self._evicted += 1
+        self._entries.append(row)
+        self._total += 1
+        self._selects += category == "SELECT"
+        if category == "SELECT" and millis > self._slowest[0]:  # rare: only a new slowest SELECT pays to mask
+            self._new_max(millis, shape.text)
+        self._update_aggregate(shape.fingerprint, shape.text, category, millis, site)
 
     def _update_aggregate(self, key: str | None, sql: str, category: str, millis: int, site: str | None) -> None:
         if key is None:
@@ -379,13 +400,11 @@ class SqlTraceRecorder:
             aggregate = self._aggregates[key] = _Aggregate(sql, category)
             if len(self._aggregates) > MAX_AGGREGATES:
                 self._aggregates.popitem(last=False)
-        elif len(self._aggregates) > 1:
+        else:
             try:
                 self._aggregates.move_to_end(key)
-            except KeyError:  # a finalizer on this thread evicted it since the ``get``
-                self._aggregates[key] = aggregate
-        elif not self._aggregates:
-            self._aggregates[key] = aggregate
+            except KeyError:  # e.g. direct dict mutation in a test hook
+                aggregate = self._aggregates[key] = _Aggregate(sql, category)
         aggregate.executions += 1
         aggregate.total_duration += millis
         aggregate.max_duration = max(aggregate.max_duration, millis)
@@ -401,12 +420,18 @@ class SqlTraceRecorder:
         shown = self._masker.mask_text(sql)
         self._slowest = (millis, _truncate(shown, self._max_sql_length) if shown is not None else None)
 
+    def _clear_now(self) -> None:
+        self._entries = deque(maxlen=self.max_entries)
+        self._aggregates = OrderedDict()
+        self._slowest = (-1, None)
+        self._sqlite_seen = False
+
     def clear(self) -> None:
         with self._lock:
-            self._entries.clear()
-            self._aggregates.clear()
-            self._slowest = (-1, None)
-            self._sqlite_seen = False
+            if self._storing:
+                self._pending.append(None)
+            else:
+                self._clear_now()
         self.changes.signal()
 
     def set_recording(self, enabled: bool) -> None:
