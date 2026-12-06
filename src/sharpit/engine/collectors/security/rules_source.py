@@ -10,10 +10,10 @@ from sharpit.engine.collectors.security import (
     SecurityRule,
     Violation,
     is_plain,
-    located,
     rule,
     source_file,
     source_modules,
+    source_violation,
 )
 from sharpit.engine.masking import is_secret_value, is_sensitive_key
 
@@ -65,7 +65,7 @@ def _calls(inputs: Inputs) -> Iterator[tuple[str, ast.Call]]:
 def _contexts(test: Callable[[ast.Call], bool], message: str) -> Callable[[Inputs], list[Violation]]:
     def check(inputs: Inputs) -> list[Violation]:
         found = [(where, node) for where, node in _calls(inputs) if _called(node, "CryptContext") and test(node)]
-        return [Violation(f"{where}:{node.lineno}", located(where, node.lineno, message)) for where, node in found]
+        return [source_violation(where, node.lineno, message) for where, node in found]
 
     return check
 
@@ -94,7 +94,7 @@ def _cheap_bcrypt(inputs: Inputs) -> list[Violation]:
             continue
         if rounds is not None and rounds < _MIN_BCRYPT_ROUNDS:
             message = f"bcrypt runs with fewer than {_MIN_BCRYPT_ROUNDS} rounds."
-            found.append(Violation(f"{where}:{node.lineno}", located(where, node.lineno, message)))
+            found.append(source_violation(where, node.lineno, message))
     return found
 
 
@@ -140,11 +140,9 @@ def _node_secrets(node: ast.AST, where: str) -> Iterator[Violation]:
         if len(value.value) >= _MIN_NAMED_SECRET and is_sensitive_key(name):
             shown = f"the secret-like name {name}" if is_plain(name) else "a secret-like name"
             message = f"assigns a literal to {shown}."
-            yield Violation(f"{where}:{value.lineno}", located(where, value.lineno, message))
+            yield source_violation(where, value.lineno, message)
     if isinstance(node, ast.Constant) and isinstance(node.value, str) and is_secret_value(node.value):
-        yield Violation(
-            f"{where}:{node.lineno}", located(where, node.lineno, "holds a literal the secret detectors flag.")
-        )
+        yield source_violation(where, node.lineno, "holds a literal the secret detectors flag.")
 
 
 def _literal_secrets(inputs: Inputs) -> list[Violation]:
@@ -225,7 +223,7 @@ def _jwt_audience(inputs: Inputs) -> list[Violation]:
                 continue
             message = _audience_message(node)
             if message is not None:
-                found.append(Violation(f"{where}:{node.lineno}", located(where, node.lineno, message)))
+                found.append(source_violation(where, node.lineno, message))
     return found
 
 

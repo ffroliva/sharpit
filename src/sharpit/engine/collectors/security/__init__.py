@@ -100,6 +100,12 @@ def located(where: str, line: int, message: str) -> str:
     return f"{where} line {line}: {message}"
 
 
+def source_violation(where: str, line: int, message: str) -> Violation:
+    """A source-located violation whose identity is ``<path>:<line>``, never derived from masked display text."""
+    location = f"{where}:{line}"
+    return Violation(location, located(where, line, message), identity=location)
+
+
 _PLAIN_NAME = re.compile(r"[\w.-]+", re.ASCII)
 
 
