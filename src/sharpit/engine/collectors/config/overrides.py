@@ -208,7 +208,9 @@ class ConfigOverridesFileStore:
         created = False
         try:
             parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            ensure_ignored(parent, [f"/{file.name}", f"/.{file.name}.tmp.*"])
+            # Ignore rules are a convenience; the save must not depend on them.
+            with contextlib.suppress(OSError):
+                ensure_ignored(parent, [f"/{file.name}", f"/.{file.name}.tmp.*"])
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
             fd = os.open(temp_path, flags, 0o600)
             created = True

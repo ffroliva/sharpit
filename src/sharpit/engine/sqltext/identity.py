@@ -17,7 +17,12 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
 
-from sharpit.engine.ignore_rules import ensure_ignored, missing_patterns
+from sharpit.engine.ignore_rules import (
+    _REFUSING_A_SYMLINK,  # pyright: ignore[reportPrivateUsage]
+    _ignore_file,  # pyright: ignore[reportPrivateUsage]
+    ensure_ignored,
+    missing_patterns,
+)
 
 if sys.platform == "win32":
     import msvcrt
@@ -28,7 +33,6 @@ KEY_NAME = "identity.key"
 KEY_BYTES = 32
 IGNORED = ("identity.key", "identity.key.lock", "identity.key.*")  # a temporary file holds a whole key until rename
 WAIT_SECONDS = 10.0  # for the lock, and on Windows for a reader holding a bad file open
-_REFUSING_A_SYMLINK = "refusing a symlink"
 
 
 def fingerprint(shape_text: str, key: bytes | None) -> str | None:
@@ -99,13 +103,6 @@ def _create(state_dir: Path, path: Path) -> bytes | None:
             return key
         _publish(path)
         return _read(path)
-
-
-def _ignore_file(state_dir: Path) -> Path:
-    ignore = state_dir / ".gitignore"
-    if ignore.is_symlink():
-        raise OSError(errno.ELOOP, _REFUSING_A_SYMLINK, str(ignore))
-    return ignore
 
 
 def _preflight_ignore(state_dir: Path) -> None:
