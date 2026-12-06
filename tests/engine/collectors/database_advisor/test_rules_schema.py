@@ -40,15 +40,20 @@ def _fk(name: str | None, columns: list[str], table: str, referred: list[str], *
 
 def _table(name: str, *columns: dict[str, Any], pk: tuple[str, ...] = ("id",), fks: tuple[dict[str, Any], ...] = (),
            indexes: tuple[dict[str, Any], ...] = (), truncated: bool = False,
-           pk_name: str | None = None) -> dict[str, Any]:  # fmt: skip
-    return {"schema": None, "name": name, "truncated": truncated, "primaryKeyName": pk_name,
+           pk_name: str | None = None, schema: str | None = None) -> dict[str, Any]:  # fmt: skip
+    return {"schema": schema, "name": name, "truncated": truncated, "primaryKeyName": pk_name,
             "columns": list(columns) or [_column("id")],
             "primaryKey": list(pk), "foreignKeys": list(fks), "indexes": list(indexes)}  # fmt: skip
 
 
-def _source(*tables: dict[str, Any], status: str = "AVAILABLE", dialect: str = "sqlite") -> Source:
-    catalog = {"dialect": dialect, "tables": list(tables), "tableCount": len(tables), "truncated": False,
-               "complete": True, "diagnostics": [], "server": {}}  # fmt: skip
+def _source(*tables: dict[str, Any], status: str = "AVAILABLE", dialect: str = "sqlite",
+            vendor: dict[str, Any] | None = None) -> Source:  # fmt: skip
+    catalog: dict[str, Any] = {
+        "dialect": dialect, "tables": list(tables), "tableCount": len(tables), "truncated": False,
+        "complete": True, "diagnostics": [], "server": {},
+    }  # fmt: skip
+    if vendor is not None:
+        catalog["vendor"] = vendor
     return Source("db", dialect, "driver", status, None, catalog if status != "FAILED" else {})
 
 
@@ -295,6 +300,97 @@ def test_set_null_reports_unknown_referencing_column_nullability_as_a_gap() -> N
     outcome = _check("DB-SCHEMA-011", _source(unknown_column))
     assert isinstance(outcome, str)
     assert outcome == "orders: referencing column nullability is unknown."
+
+
+def test_postgres_set_null_uses_each_parent_action_rather_than_aggregate_enforcement() -> None:
+    # ported: DatabaseAdvisorSchemaRulesTests.postgresSetNullUsesEachParentActionRatherThanAggregateForeignKeyEnforcement  # noqa: E501
+    rule = next(r for r in rules_schema.RULES if r.definition.id == "DB-SCHEMA-011")
+    assert rule.definition.severity == "HIGH"
+
+    fk = _fk("fk", ["parent_id"], "parent", ["id"], ondelete="SET NULL", onupdate="SET NULL")
+    child = _table("child", _column("parent_id", "INT4", nullable=False), fks=(fk,), schema="public")
+
+    for delete in (True, False, None):
+        for update in (True, False, None):
+            detail = {
+                "schema": "public",
+                "table": "child",
+                "constraint": "fk",
+                "enforced": False,
+                "validated": True,
+                "deleteActionEnabled": delete,
+                "updateActionEnabled": update,
+            }
+            source = _source(child, dialect="postgresql", vendor={"fkDetails": {"rows": [detail], "truncated": False}})
+            outcome = _check("DB-SCHEMA-011", source)
+            active = delete is True or update is True
+            if active:
+                assert isinstance(outcome, list)
+                assert len(outcome) == 1
+                text = outcome[0][1]
+                assert ("ON DELETE SET NULL" in text) is (delete is True)
+                assert ("ON UPDATE SET NULL" in text) is (update is True)
+                if delete is False:
+                    assert "parent delete" not in text
+                if update is False:
+                    assert "parent update" not in text
+            else:
+                expected = (
+                    "child foreign key fk: ON DELETE SET NULL trigger activation is unknown. "
+                    "child foreign key fk: ON UPDATE SET NULL trigger activation is unknown."
+                    if delete is None and update is None
+                    else "child foreign key fk: ON UPDATE SET NULL trigger activation is unknown."
+                    if update is None
+                    else "child foreign key fk: ON DELETE SET NULL trigger activation is unknown."
+                    if delete is None
+                    else "child foreign key fk: SET NULL trigger is inactive."
+                )
+                assert outcome == expected
+
+
+def test_postgres_set_null_missing_or_ambiguous_action_evidence_skips() -> None:
+    # ported: DatabaseAdvisorSchemaRulesTests.postgresSetNullMissingOrAmbiguousActionEvidenceCannotBecomeHealthyCoverageOrAnActiveFinding  # noqa: E501
+    fk = _fk("FK", ["parent_id"], "parent", ["id"], ondelete="SET NULL", onupdate="SET NULL")
+    child = _table("child", _column("parent_id", "INT4", nullable=False), fks=(fk,), schema="public")
+    match = {
+        "schema": "public",
+        "table": "child",
+        "constraint": "FK",
+        "enforced": True,
+        "validated": True,
+        "deleteActionEnabled": True,
+        "updateActionEnabled": True,
+    }
+    cases: tuple[list[dict[str, Any]], ...] = (
+        [],
+        [{**match, "schema": "other"}],
+        [{**match, "constraint": "fk"}],
+        [match, match],
+    )
+    for rows in cases:
+        source = _source(child, dialect="postgresql", vendor={"fkDetails": {"rows": rows, "truncated": False}})
+        outcome = _check("DB-SCHEMA-011", source)
+        assert isinstance(outcome, str)
+        assert "trigger activation is unknown" in outcome
+
+    for vendor in (None, {}, {"fkDetails": {"error": "permission denied"}}):
+        source = _source(child, dialect="postgresql", vendor=vendor)
+        outcome = _check("DB-SCHEMA-011", source)
+        assert isinstance(outcome, str)
+        assert "trigger activation is unknown" in outcome
+
+
+def test_set_null_mysql_mariadb_sqlite_stay_known_enforced() -> None:
+    fk = _fk("fk_orders_customer", ["customer_id"], "customers", ["id"], ondelete="SET NULL")
+    orders = _table("orders", _column("customer_id", "BIGINT", nullable=False), fks=(fk,))
+    cascade = _table(
+        "orders",
+        _column("customer_id", "BIGINT", nullable=False),
+        fks=(_fk("fk_cascade", ["customer_id"], "customers", ["id"], ondelete="CASCADE"),),
+    )
+    for dialect in ("mysql", "mariadb", "sqlite"):
+        assert _targets(_check("DB-SCHEMA-011", _source(orders, dialect=dialect))) == ["db/orders: fk_orders_customer"]
+        assert _check("DB-SCHEMA-011", _source(cascade, dialect=dialect)) == []
 
 
 def test_index_direction_prevents_false_duplicate_and_preserves_exact_duplicate() -> None:
