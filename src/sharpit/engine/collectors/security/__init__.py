@@ -46,9 +46,19 @@ class Violation:
 
 
 @dataclass(frozen=True)
+class Unknown:
+    """Outcome of a security rule whose required inputs were unsupported or unreadable (never a pass)."""
+
+    reason: str
+
+
+RuleOutcome = list[Violation] | Unknown
+
+
+@dataclass(frozen=True)
 class SecurityRule:
     definition: RuleDefinition
-    check: Callable[[Inputs], list[Violation]]
+    check: Callable[[Inputs], RuleOutcome]
     needs_source: bool = False  # not evaluated when the source is unavailable
 
 

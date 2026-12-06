@@ -10,7 +10,7 @@ import logging
 import os
 import sys
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from typing import Any
 
 from sharpit.engine import appsource
@@ -24,6 +24,7 @@ from sharpit.engine.collectors.security import (
     ADVISOR,
     Inputs,
     SecurityRule,
+    Unknown,
     View,
     Violation,
     rules_auth,
@@ -68,9 +69,12 @@ RULES: tuple[SecurityRule, ...] = (*rules_source.RULES, *rules_auth.RULES, *rule
 
 
 def check(rule_id: str, inputs: Inputs) -> list[Violation]:
-    """One rule over ``inputs`` (tests and callers that need a single rule); an unknown id finds nothing."""
+    """One rule over ``inputs`` (tests and callers that need a single rule); an unknown id or outcome finds nothing."""
     found = next((r for r in RULES if r.definition.id == rule_id), None)
-    return found.check(inputs) if found is not None else []
+    if found is None:
+        return []
+    outcome = found.check(inputs)
+    return outcome if isinstance(outcome, list) else []
 
 
 @dataclass(frozen=True)
@@ -79,6 +83,7 @@ class _Done:
 
     chains: tuple[str, ...]  # each middleware stack's matcher description
     errors: tuple[RuleDefinition, ...] = ()  # rules whose evaluation raised
+    skip_reasons: Mapping[str, str] = field(default_factory=dict[str, str])
 
 
 def _matcher(chain: SecurityChain) -> str:
@@ -184,6 +189,8 @@ def scan_evaluation(inputs: Inputs) -> Evaluation:
 
     limitations = _limitations(inputs)
     evaluated: list[str] = []
+    skipped: list[str] = []
+    skip_reasons: dict[str, str] = {}
     findings: list[Finding] = []
     errors: list[RuleDefinition] = []
     for rule in RULES:
@@ -194,6 +201,11 @@ def scan_evaluation(inputs: Inputs) -> Evaluation:
             found = rule.check(inputs)
         except Exception:  # noqa: BLE001 - one rule's failure is an analysis error; never a failed scan
             errors.append(definition)
+            continue
+        if isinstance(found, Unknown):
+            skipped.append(definition.id)
+            skip_reasons[definition.id] = found.reason
+            limitations.append(f"{definition.id} - {found.reason}")
             continue
         evaluated.append(definition.id)
         findings.extend(
@@ -214,7 +226,24 @@ def scan_evaluation(inputs: Inputs) -> Evaluation:
     chains = tuple(_matcher(c) for c in model.chains)
     report_evidence = evidence(True, not limitations, limitations)
     message = _message(len(chains), limitations)
-    return Evaluation(status, message, tuple(evaluated), tuple(findings), report_evidence, _Done(chains, tuple(errors)))
+    return Evaluation(
+        status,
+        message,
+        tuple(evaluated),
+        tuple(findings),
+        report_evidence,
+        _Done(chains, tuple(errors), skip_reasons),
+        skipped=tuple(skipped),
+    )
+
+
+def _effective_level(loggers: Mapping[str, object], name: str) -> int:
+    head = name
+    while head:
+        if isinstance(logger := loggers.get(head), logging.Logger):
+            return logger.getEffectiveLevel()
+        head = head.rpartition(".")[0]
+    return logging.Logger.manager.root.getEffectiveLevel()
 
 
 def view_of(settings: SharpitSettings, environ: Mapping[str, str]) -> View:
@@ -222,9 +251,7 @@ def view_of(settings: SharpitSettings, environ: Mapping[str, str]) -> View:
     production = any(p in settings.disabled_profiles for p in active_profiles(settings, environ))
     loggers = logging.Logger.manager.loggerDict  # read: getLogger() would create a missing logger
     debug = tuple(
-        name
-        for name in FRAMEWORK_LOGGERS
-        if isinstance(logger := loggers.get(name), logging.Logger) and logging.NOTSET < logger.level <= logging.DEBUG
+        name for name in FRAMEWORK_LOGGERS if logging.NOTSET < _effective_level(loggers, name) <= logging.DEBUG
     )
     return View(production, debug)
 
