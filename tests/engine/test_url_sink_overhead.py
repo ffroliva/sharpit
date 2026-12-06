@@ -21,9 +21,11 @@ MATCHED_EVENTS = 20
 MATCHED_ROUNDS = 40
 LONG_EVENTS = 20
 URL_SENSOR_BUDGET = 6.0e-6  # at most the processes-sensor budget (6 us/event)
-# Measured base 2026-12-06 (-n 0): 57.905 us/event (noise 1.010 us), ~2x margin -> 120 us/event.
+# Measured base 2026-12-06 (5 runs, -n 0, ~21.5% CPU): 64.565 us/event median
+# (57.495 to 67.745, noise 1.920 us), ~1.9x margin -> 120 us/event.
 MATCHED_URL_BUDGET = 120.0e-6
-# Measured base 2026-12-06 (-n 0): 40.480 us/event for 1 MB URL cut to 8 KiB (stopped=0), ~2.5x margin -> 100 us/event.
+# Measured base 2026-12-06 (5 runs, -n 0, ~21.5% CPU): 44.055 us/event median
+# (40.820 to 46.405, noise 2.120 us) for 1 MB URL cut to 8 KiB (stopped=0), ~2.3x margin -> 100 us/event.
 LONG_URL_BUDGET = 100.0e-6
 
 CHILD = (
