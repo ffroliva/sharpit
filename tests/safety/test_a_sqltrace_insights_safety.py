@@ -9,10 +9,10 @@ try:  # no module-level skip: the shared safety matrix imports this file for its
 except ImportError:
     sa = None
 
-from examples.fastapi_sample.app import create_app  # noqa: E402
-from fastapi.testclient import TestClient  # noqa: E402
+from examples.fastapi_sample.app import create_app
+from fastapi.testclient import TestClient
 
-from conftest import SideEffectGuard  # noqa: E402
+from conftest import SideEffectGuard
 
 PANEL = "sql-trace"
 GET_ROWS = ["/sharpit/api/sql-trace/insights"]

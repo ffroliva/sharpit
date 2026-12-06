@@ -197,7 +197,7 @@ def _thread_rows(
 ) -> list[dict[str, Any]]:
     """One ``ThreadInfo`` per live thread, by id; CPU and user time are known only for the calling thread."""
     # the state is metadata, so frames are read under METADATA_ONLY too; max_frames 0 hides only the stack text
-    current: dict[int, Any] = {} if names_only else sys._current_frames()  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    current: dict[int, Any] = {} if names_only else sys._current_frames()  # pyright: ignore[reportPrivateUsage]
     current_thread_id = threading.get_ident()
     user_time_ms = _thread_user_time_ms()
     rows: list[dict[str, Any]] = []

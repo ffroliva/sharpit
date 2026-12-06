@@ -28,7 +28,7 @@ from sharpit.engine.collectors.vulns.osv import OsvClient
 
 _API = "/sharpit/api"
 _FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "bootui" / "2.3.0"
-_BOOTUI_25 = _FIXTURES_DIR.with_name("2.5.0")
+_BOOTUI_26 = _FIXTURES_DIR.with_name("2.6.0")
 _STATUS_FILE = Path(__file__).with_name("routes_status.json")
 _TRACE_ID = 1
 
@@ -236,7 +236,7 @@ def _route_template(path: str) -> str:
 
 @pytest.fixture(scope="module")
 def bootui_route_catalog() -> dict[str, Any]:
-    return json.loads((_BOOTUI_25 / "routes.json").read_text(encoding="utf-8"))
+    return json.loads((_BOOTUI_26 / "routes.json").read_text(encoding="utf-8"))
 
 
 def test_inventory_uses_canonical_paths(bootui_route_catalog: dict[str, Any]) -> None:
@@ -250,6 +250,14 @@ def test_inventory_uses_canonical_paths(bootui_route_catalog: dict[str, Any]) ->
         if route == full_route or _route_template(_ROUTE_ADAPTATIONS.get(route, route)) not in paths:
             unknown[item["golden"]] = item["route"]
     assert not unknown, f"GET routes absent from the BootUI catalogue: {unknown}"
+
+
+def test_github_route_status_records_repository_context_parity() -> None:
+    status = json.loads(_STATUS_FILE.read_text(encoding="utf-8"))
+    row = next(route for route in status["routes"] if route["route"] == f"{_API}/github")
+    assert row["status"] == "partial"
+    assert "repositoryContext" in row["reason"]
+    assert "2.6.0" in row["reason"]
 
 
 def test_bootui_25_starter_declares_143_api_get_routes(bootui_route_catalog: dict[str, Any]) -> None:
