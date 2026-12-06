@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 from sharpit.engine.advisors.rules import RuleDefinition, Severity
 from sharpit.engine.collectors.database_advisor.catalog import Hit, Outcome, Rule, Source, unreadable
@@ -35,10 +35,6 @@ _PG_SQL = {
     "AND NOT EXISTS (SELECT 1 FROM pg_stat_progress_create_index p WHERE p.index_relid = i.indexrelid) ORDER BY 1, 2",
     "sequences": "SELECT sequencename AS seq, last_value, min_value, max_value, increment_by FROM pg_sequences "
     "WHERE schemaname = current_schema() ORDER BY 1",
-    "notValid": "SELECT t.relname AS tbl, con.conname AS name, con.contype AS type, "
-    "pg_get_constraintdef(con.oid) AS definition FROM pg_constraint con "
-    "JOIN pg_class t ON t.oid = con.conrelid JOIN pg_namespace n ON n.oid = t.relnamespace "
-    "WHERE n.nspname = current_schema() AND NOT con.convalidated AND con.contype IN ('f', 'c', 'n') ORDER BY 1, 2",
     "replicaIdentity": "SELECT DISTINCT c.relname AS tbl, c.relreplident::text AS identity, "
     "EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisprimary) AS has_pk, "
     "EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisreplident AND i.indisvalid) AS has_index "
@@ -58,6 +54,15 @@ _PG_SQL = {
     # Read the server value, not the transaction-local timeout on the advisor's read.
     "settings": "SELECT name, reset_val AS setting FROM pg_settings WHERE name = 'idle_in_transaction_session_timeout'",
 }
+_PG_NOT_VALID_SQL = (
+    "SELECT t.relname AS tbl, con.conname AS name, con.contype AS type, "
+    "pg_get_constraintdef(con.oid) AS definition, {} AS is_enforced FROM pg_constraint con "
+    "JOIN pg_class t ON t.oid = con.conrelid JOIN pg_namespace n ON n.oid = t.relnamespace "
+    "WHERE n.nspname = current_schema() AND NOT con.convalidated AND con.contype IN ('f', 'c', 'n') ORDER BY 1, 2"
+)
+_PG_NOT_VALID_18_SQL = _PG_NOT_VALID_SQL.format("con.conenforced")
+_PG_NOT_VALID_PRE18_SQL = _PG_NOT_VALID_SQL.format("true")
+_PG_NOT_VALID_UNKNOWN_SQL = _PG_NOT_VALID_SQL.format("NULL::boolean")
 _MYSQL_SQL = {
     "engines": "SELECT TABLE_NAME AS tbl, ENGINE AS engine FROM information_schema.TABLES "
     "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' ORDER BY 1",
@@ -80,10 +85,28 @@ _UNENFORCED_CHECKS_SQL = (
 )
 
 
+def _dialect_version(dialect: Any) -> tuple[int, ...] | None:
+    raw = getattr(dialect, "server_version_info", None)
+    if not isinstance(raw, tuple):
+        return None
+    parts: list[int] = []
+    for item in cast("tuple[object, ...]", raw):
+        if isinstance(item, bool) or not isinstance(item, int):
+            break
+        parts.append(item)
+    return tuple(parts) if parts else None
+
+
 def _statements(dialect: Any) -> dict[str, str]:
     name = str(getattr(dialect, "name", ""))
     if name in PG:
-        return _PG_SQL
+        version = _dialect_version(dialect)
+        not_valid = (
+            _PG_NOT_VALID_UNKNOWN_SQL
+            if version is None
+            else (_PG_NOT_VALID_18_SQL if version >= (18,) else _PG_NOT_VALID_PRE18_SQL)
+        )
+        return {**_PG_SQL, "notValid": not_valid}
     if name not in MYSQL:
         return {}
     mariadb = name == "mariadb" or getattr(dialect, "is_mariadb", False) is True
@@ -160,6 +183,14 @@ def _listed(dialects: tuple[str, ...], fact: str, text: str) -> Callable[[Source
     return check
 
 
+def _declaration_wording(enforced: Any) -> str:
+    if enforced is True:
+        return "Declaration is ENFORCED. "
+    if enforced is False:
+        return "Declaration is NOT ENFORCED. "
+    return "Declaration enforcement state is unknown. "
+
+
 def _unvalidated_constraints(source: Source) -> Outcome:
     rows = _rows(source, PG, "notValid")
     if isinstance(rows, str):
@@ -169,11 +200,16 @@ def _unvalidated_constraints(source: Source) -> Outcome:
     for row in rows:
         kind = row.get("type")
         label = kinds[kind] if isinstance(kind, str) and kind in kinds else "check"
+        text = (
+            f"{label} constraint `{row['name']}` on `{row['tbl']}` is currently not validated. "
+            f"{_declaration_wording(row.get('is_enforced'))}"
+            "The snapshot does not establish when this state began or whether any row violates it."
+        )
         hits.append(
             _hit(
                 source,
                 f"{row['tbl']}.{row['name']}",
-                f"{label} constraint `{row['name']}` on `{row['tbl']}` is NOT VALID.",
+                text,
                 f"table={row['tbl']}",
                 f"object={row['tbl']}.{row['name']}",
             )
@@ -385,8 +421,11 @@ RULES = (
           "Review the sequence and column bounds together; the threshold is a snapshot, not time left. " + _REVIEW,
           "https://www.postgresql.org/docs/current/view-pg-sequences.html", _sequences),
     _rule("DB-PG-003", "PostgreSQL NOT VALID constraint never validated", "PostgreSQL", "MEDIUM",
-          "Reports a constraint currently not validated: new rows are checked, existing rows are not.",
-          "Review the intended migration stage, then VALIDATE CONSTRAINT. " + _REVIEW,
+          "Reports foreign key, check and not-null constraints currently not validated (pg_constraint.convalidated = "
+          "false). Declaration flags alone do not establish that native enforcement triggers are enabled.",
+          "Review whether validation is intentionally pending. For an enforced constraint, plan VALIDATE CONSTRAINT "
+          "after checking data and operational impact; PostgreSQL 18 NOT ENFORCED constraints require a separate "
+          "enforcement decision first. " + _REVIEW,
           "https://www.postgresql.org/docs/current/sql-altertable.html",
           _unvalidated_constraints),
     _rule("DB-PG-004", "PostgreSQL table lacking usable replica identity", "PostgreSQL", "MEDIUM",
