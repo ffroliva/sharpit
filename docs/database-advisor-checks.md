@@ -37,10 +37,10 @@ BootUI registers 46 checks. `P` marks a check sharpit ports (31); the others are
 | DB-SCHEMA-006 | Potential duplicate foreign-key definitions | Schema | P | implemented | |
 | DB-SCHEMA-007 | Narrow auto-generated primary key | Schema | P | implemented | |
 | DB-SCHEMA-010 | Invisible or ignored indexes | Schema | P | implemented | |
-| DB-SCHEMA-011 | Foreign key specifies SET NULL on a NOT NULL column | Schema | P | implemented | |
+| DB-SCHEMA-011 | Foreign key specifies SET NULL on a NOT NULL column | Schema | P | implemented | On PostgreSQL, judges each SET NULL parent action by native RI trigger activation (`fkDetails`); without the read (e.g. missing privileges), DB-SCHEMA-011 is skipped. |
 | DB-PG-001 | Invalid PostgreSQL indexes | PostgreSQL | P | implemented | |
 | DB-PG-002 | PostgreSQL sequence nearing exhaustion | PostgreSQL | P | implemented | |
-| DB-PG-003 | PostgreSQL NOT VALID constraint never validated | PostgreSQL | P | implemented | |
+| DB-PG-003 | PostgreSQL NOT VALID constraint never validated | PostgreSQL | P | implemented | Reports `convalidated = false` and declaration enforcement (`conenforced` on PG 18+); declaration flags alone do not establish that native enforcement triggers are enabled. |
 | DB-PG-004 | PostgreSQL table lacking usable replica identity | PostgreSQL | P | implemented | |
 | DB-PG-005 | PostgreSQL unlogged tables | PostgreSQL | P | implemented | |
 | DB-PG-006 | PostgreSQL partitioned table has no attached partitions | PostgreSQL | P | implemented | |
@@ -56,7 +56,7 @@ BootUI registers 46 checks. `P` marks a check sharpit ports (31); the others are
 | DB-HIB-004 | Declared column length exceeds observed column size | ORM mapping | P | implemented | |
 | DB-HIB-005 | Declared uniqueness has no observed enforcing key | ORM mapping | P | implemented | |
 | DB-HIB-006 | Declared column name not found in the observed relation | ORM mapping | P | implemented | |
-| DB-HIB-007 | Declared association has no matching observed foreign key | ORM mapping | P | implemented | |
+| DB-HIB-007 | Declared association has no matching observed foreign key | ORM mapping | P | implemented | On PostgreSQL, requires observed native RI trigger enforcement (`fkDetails`); without the read (e.g. missing privileges) or when enforcement is disabled or unknown, DB-HIB-007 is not a pass (skipped). |
 | DB-HIB-009 | IDENTITY identifier column without database-side generation | ORM mapping | P | implemented | |
 | DB-HIB-010 | Declared numeric precision or scale exceeds the observed column | ORM mapping | P | implemented | |
 | DB-RUNTIME-001 | SQL text variations with predicate literals | Runtime SQL | P | implemented | |
