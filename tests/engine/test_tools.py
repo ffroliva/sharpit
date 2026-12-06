@@ -1075,3 +1075,139 @@ def test_mcp_vulnerabilities_metadata_only_drops_candidate_ids_keeping_count(mon
     assert advisories.get("unassessedCandidates", _MISSING_FIELD) == 107
     assert advisories.get("candidateIdsListed", _MISSING_FIELD) == 0
     assert advisories.get("candidateIdsOmitted", _MISSING_FIELD) == 105
+
+
+def _activity_ctx(monkeypatch: pytest.MonkeyPatch) -> SharpitContext:
+    import time
+
+    from sharpit.engine import sqla
+    from sharpit.engine.capture.correlation import RequestInfo
+    from sharpit.engine.capture.exchanges import HttpExchangeBuffer, exchange_row
+    from sharpit.engine.capture.sqltrace import SqlTraceRecorder
+
+    monkeypatch.setattr(sqla, "unavailable_reason", lambda: None)
+    ctx = _ctx(activity_request_slow_threshold_ms=500)
+    ctx.capture.exchanges = HttpExchangeBuffer(200)
+    ctx.capture.exceptions = ExceptionStore(100, 25, 50, ctx.masker, application=lambda: None)
+    ctx.capture.sql_trace = SqlTraceRecorder(ctx.masker, slow_query_threshold_millis=100)
+
+    now = time.time_ns()
+
+    def add_req(rid: str, method: str, path: str, route: str, duration_ms: int, status: int = 200) -> None:
+        assert ctx.capture.exchanges is not None
+        ctx.capture.exchanges.add(
+            exchange_row(
+                ctx.masker,
+                request_id=rid,
+                started_epoch_ns=now,
+                method=method,
+                path=path,
+                query_string=b"",
+                status=status,
+                duration_ms=duration_ms,
+                size=0,
+                client=None,
+                user=None,
+                request_headers=[],
+                response_headers=[],
+                finished_epoch_ns=now + duration_ms * 1_000_000,
+                route=route,
+            )
+        )
+
+    def add_sql(rid: str | None, sql: str, duration_ms: int) -> None:
+        assert ctx.capture.sql_trace is not None
+        ctx.capture.sql_trace.record(
+            sql,
+            request_id=rid,
+            duration_ns=duration_ms * 1_000_000,
+            thread="t",
+            connection_id=None,
+            dialect=Dialect.POSTGRESQL,
+        )
+
+    def add_exc(rid: str | None, path: str, exc_cls: type[Exception] = ValueError) -> None:
+        assert ctx.capture.exceptions is not None
+        info = RequestInfo(rid, "c", "GET", path, "app:x", 0, None) if rid else None
+        try:
+            raise exc_cls(f"boom-{path}")
+        except exc_cls as exc:
+            ctx.capture.exceptions.record(exc, "request", info, "t")
+
+    add_req("r-x", "GET", "/x/7", "/x/{id}", duration_ms=10)
+    add_sql("r-x", "select * from orders where id = 1", duration_ms=150)
+    add_sql("r-x", "select * from orders where id = 2", duration_ms=5)
+    add_exc("r-x", "/x/7", ValueError)
+
+    add_req("r-y", "GET", "/y", "/y", duration_ms=750)
+    add_sql("r-y", "select * from pets where id = 1", duration_ms=200)
+    add_exc("r-y", "/y", RuntimeError)
+
+    add_sql(None, "select * from orphan_orders", duration_ms=10)
+    add_exc(None, "/orphan", KeyError)
+    return ctx
+
+
+def test_get_live_activity_selects_type_severity_and_text_qualifiers(monkeypatch: pytest.MonkeyPatch):
+    ctx = _activity_ctx(monkeypatch)
+
+    sql_only = _call_or_error(ctx, "get_live_activity", {"query": "SQL"})
+    assert {e["type"] for e in sql_only["entries"]} == {"SQL"}
+    assert len(sql_only["entries"]) == 4
+
+    slow_only = _call_or_error(ctx, "get_live_activity", {"query": "slow"})
+    assert {e["severity"] for e in slow_only["entries"]} == {"SLOW"}
+    assert {(e["type"], e["parentId"] or e["id"]) for e in slow_only["entries"]} == {
+        ("REQUEST", "r-y"),
+        ("SQL", "r-x"),
+        ("SQL", "r-y"),
+    }
+
+    combined = _call_or_error(ctx, "get_live_activity", {"query": "SQL slow orders"})
+    assert len(combined["entries"]) == 1
+    entry = combined["entries"][0]
+    assert (entry["type"], entry["severity"]) == ("SQL", "SLOW")
+    assert "orders" in entry["summary"].lower()
+
+
+def test_get_live_activity_route_qualifier_keeps_route_requests_and_children(monkeypatch: pytest.MonkeyPatch):
+    ctx = _activity_ctx(monkeypatch)
+
+    out = _call_or_error(ctx, "get_live_activity", {"query": "route:/x/{id}"})
+    assert {(e["type"], e["parentId"] or e["id"]) for e in out["entries"]} == {
+        ("REQUEST", "r-x"),
+        ("SQL", "r-x"),
+        ("EXCEPTION", "r-x"),
+    }
+    assert len(out["entries"]) == 4
+
+
+def test_get_live_activity_run_and_durable_scope_qualifiers(monkeypatch: pytest.MonkeyPatch):
+    ctx = _activity_ctx(monkeypatch)
+
+    current_run = _call_or_error(ctx, "get_live_activity", {"query": f"run:{ctx.run_id}"})
+    assert len(current_run["entries"]) == 9
+
+    other_run = _call_or_error(ctx, "get_live_activity", {"query": "run:other-run"})
+    assert other_run["entries"] == []
+
+    for qualifier in ("namespace:prod", "application:shop", f"instance:{ctx.instance_id}", "instance:host-a"):
+        scoped = _call_or_error(ctx, "get_live_activity", {"query": qualifier})
+        assert scoped["entries"] == []
+        assert any("durable" in w.lower() and "not available" in w.lower() for w in scoped["warnings"])
+
+
+def test_get_live_activity_with_qualifiers_has_no_side_effects(
+    monkeypatch: pytest.MonkeyPatch, no_side_effects: SideEffectGuard
+):
+    ctx = _activity_ctx(monkeypatch)
+    no_side_effects.block_network()
+    sql_slow = _call_or_error(ctx, "get_live_activity", {"query": "SQL slow orders"})
+    by_route = _call_or_error(ctx, "get_live_activity", {"query": "route:/x/{id}"})
+    by_run = _call_or_error(ctx, "get_live_activity", {"query": f"run:{ctx.run_id}"})
+    durable = _call_or_error(ctx, "get_live_activity", {"query": "namespace:prod"})
+    assert len(sql_slow["entries"]) == 1
+    assert len(by_route["entries"]) == 4
+    assert len(by_run["entries"]) == 9
+    assert durable["entries"] == []
+    assert no_side_effects.violations == []

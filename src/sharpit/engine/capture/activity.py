@@ -331,8 +331,11 @@ def activity_report(
     q: str | None,
     *,
     journal_filters: bool = False,
+    route: str | None = None,
+    run: str | None = None,
 ) -> dict[str, Any]:
     """``LiveActivityReport``, newest first; ``typeCounts`` and KPIs count every entry, before the filters."""
+    del route, run
     settings = ctx.settings
     found, warnings = _sources(ctx)
     exchanges: list[dict[str, Any]] = found["requests"].rows() if "requests" in found else []
