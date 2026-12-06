@@ -425,7 +425,7 @@ the 0.10.0 lane fragments in `docs/reference/matrix-updates/` (57 entries):
 ## 0.11.0 against BootUI 2.6.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (60 entries):
+the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (61 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -458,6 +458,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (60 entries):
 | rules | RAPI-VALID-001 | n-a | BootUI checks Jakarta Bean Validation constraints and Spring web-boundary cascade triggers, while FastAPI validates Pydantic request models at the boundary. |
 | rules | RAPI-VALID-002 | n-a | BootUI checks Jakarta Bean Validation request constraints, while FastAPI uses Pydantic validation rather than Bean Validation. |
 | rules | RAPI-VALID-007 | n-a | BootUI checks Bean Validation constraints reachable through Spring request-model cascades, while FastAPI uses Pydantic model validation. |
+| rules | SEC-AUTHZ-006 | n-a | BootUI reports Spring Security filterless chains and web.ignoring() patterns; FastAPI has no security filter chain that requests can bypass, so the rule has no counterpart. |
 | contract | S12 | n-a | BootUI guards raw Spring Actuator routes and configures Actuator exposure, and sharpit has no Actuator routes. |
 | contract | S14 | n-a | BootUI discovers WebFlux WebSocket panels through WebSocket subprotocol metadata, while sharpit discovers routes through static ASGI introspection. |
 | contract | C5 | n-a | BootUI's memory scan uses a JVM full-GC class histogram, and sharpit has no JVM memory scan tool. |

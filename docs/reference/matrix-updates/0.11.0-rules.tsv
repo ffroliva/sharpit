@@ -11,3 +11,4 @@ SPRING-WIRING-012	n-a	BootUI checks Spring @Scheduled methods against Spring sch
 RAPI-VALID-001	n-a	BootUI checks Jakarta Bean Validation constraints and Spring web-boundary cascade triggers, while FastAPI validates Pydantic request models at the boundary.
 RAPI-VALID-002	n-a	BootUI checks Jakarta Bean Validation request constraints, while FastAPI uses Pydantic validation rather than Bean Validation.
 RAPI-VALID-007	n-a	BootUI checks Bean Validation constraints reachable through Spring request-model cascades, while FastAPI uses Pydantic model validation.
+SEC-AUTHZ-006	n-a	BootUI reports Spring Security filterless chains and web.ignoring() patterns; FastAPI has no security filter chain that requests can bypass, so the rule has no counterpart.
