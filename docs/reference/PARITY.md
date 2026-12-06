@@ -425,7 +425,7 @@ the 0.10.0 lane fragments in `docs/reference/matrix-updates/` (57 entries):
 ## 0.11.0 against BootUI 2.6.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (69 entries):
+the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (70 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -463,6 +463,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (69 entries):
 | rules | RAPI-VALID-007 | n-a | BootUI checks Bean Validation constraints reachable through Spring request-model cascades, while FastAPI uses Pydantic model validation. |
 | rules | SEC-AUTHZ-006 | n-a | BootUI reports Spring Security filterless chains and web.ignoring() patterns; FastAPI has no security filter chain that requests can bypass, so the rule has no counterpart. |
 | insights | R1 | adapted | REPLACE joins the write classifier as BootUI SqlTables (same regex); BootUI states in its runtime-insights documentation and SqlShapes javadoc that CTE-headed writes and procedure calls are not classified as writes, so no finding does not prove read-only behavior. sharpit also shows this limitation for safe-method-dml and unbatched-write-loop. |
+| insights | R3 | partial | Parts a to c follow BootUI 2.6.0 (retained SQL and connection evidence stays counted through SQL capture gaps, partial checks keep unseen caveats, and repeated-selects and connections-per-request count only eligible requests, with per-data-source connection denominators); log-capture gaps for framework warnings (part d) are not tracked yet. |
 | insights | kind:after-commit-writes | n-a | BootUI observes Spring transactional event phases; the SQLAlchemy after_commit hook is the Python analogue and needs its own design, so the kind stays unimplemented. |
 | insights | kind:split-transaction-writes | partial | Blocked on a journaled transaction source. |
 | insights | kind:connections-per-request:wording | adapted | BootUI 2.6.0 ConnectionsPerRequest check text and limitations are retained verbatim, including both pool-maximum variants and no hold-and-wait estimate; the limitation names execution ids, which sharpit connection events do not record (they carry the thread only). |
