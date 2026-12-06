@@ -671,9 +671,10 @@ class Masker:
     def mask_path_every_matrix(self, path: str) -> str:
         """``mask_path`` with every ``;name=value`` matrix parameter masked whole (traces and journal)."""
         path = self.mask_path(path)
-        if ";" not in path or self._exposure is Exposure.FULL:
+        if ";" not in path:
             return path
-        if self._exposure is Exposure.MASKED and not self._mask_secrets:
+        shown, masked = self.mask("password", "x")
+        if shown is not None and not masked:  # the callers' former reveal probe: a console secret "x" keeps masking
             return path
         segments: list[str] = []
         for segment in path.split("/"):
