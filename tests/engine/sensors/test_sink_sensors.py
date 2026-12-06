@@ -812,3 +812,30 @@ def test_files_sensor_seen_hit_masks_after_matcher_enabled_and_honors_patched_re
     hub.enable(sensor, tee)
     dispatch("open", ("/work/app/reports/other.csv", "r", 0))
     assert patched_calls == ["open"]
+
+
+def test_files_record_flat_size_and_started_match_its_row() -> None:
+    from sharpit.engine.sensors.audit import row_size
+
+    sensor = FilesSensor(cwd="/work/app", home="/nohome", tmp="/notmp", context_id="ctx")
+    event = ("/work/app/cached.txt", "r", 0)
+    sensor.record("open", event)
+    offered: list[tuple[dict[str, Any], int, int]] = []
+
+    def offer(row: dict[str, Any], size: int, started: int) -> bool:
+        offered.append((row, size, started))
+        return True
+
+    sensor.record_flat("open", event, offer)
+    row, size, started = offered.pop()
+    assert size == row_size(row)
+    assert started == 0
+
+    token = REQUEST.set(info(context_id="ctx"))
+    try:
+        sensor.record_flat("open", event, offer)
+    finally:
+        REQUEST.reset(token)
+    row, size, started = offered.pop()
+    assert size == row_size(row)
+    assert started == row["at"]

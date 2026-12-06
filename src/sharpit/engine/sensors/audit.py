@@ -62,6 +62,10 @@ def row_size(row: Mapping[str, Any]) -> int:
     return _sink_row_size(row) if source == "security-sinks" else 0
 
 
+def row_started(row: Mapping[str, Any]) -> int:
+    return 0 if row.get("requestId") is None else row["at"]
+
+
 class Sensor(Protocol):
     name: str
     events: tuple[str, ...]
@@ -172,7 +176,7 @@ class AuditHub:
         try:
             if sub.flat:  # a sensor's row is flat scalars it never touches again
                 for row in sub.record(event, args):
-                    sink.offer_flat(row, row_size(row), 0 if row.get("requestId") is None else row["at"])
+                    sink.offer_flat(row, row_size(row), row_started(row))
             else:
                 for row in sub.record(event, args):
                     sink.offer(row)
