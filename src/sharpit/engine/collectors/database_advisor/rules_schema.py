@@ -286,7 +286,8 @@ def _pg_set_null_actions(
     if update_set_null:
         enabled = fk_action_enabled(source, t, fk, "update")
         if enabled is None:
-            unknown = f"{t['name']} foreign key {fk_name}: ON UPDATE SET NULL trigger activation is unknown."
+            update_unknown = f"{t['name']} foreign key {fk_name}: ON UPDATE SET NULL trigger activation is unknown."
+            unknown = f"{unknown} {update_unknown}" if unknown is not None else update_unknown
         update_set_null = enabled is True
     return delete_set_null, update_set_null, unknown
 

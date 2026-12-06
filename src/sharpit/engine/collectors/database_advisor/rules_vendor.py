@@ -58,7 +58,9 @@ _PG_NOT_VALID_SQL = (
     "SELECT t.relname AS tbl, con.conname AS name, con.contype AS type, "
     "pg_get_constraintdef(con.oid) AS definition, {} AS is_enforced FROM pg_constraint con "
     "JOIN pg_class t ON t.oid = con.conrelid JOIN pg_namespace n ON n.oid = t.relnamespace "
-    "WHERE n.nspname = current_schema() AND NOT con.convalidated AND con.contype IN ('f', 'c', 'n') ORDER BY 1, 2"
+    "WHERE n.nspname = current_schema() AND NOT con.convalidated AND con.contype IN ('f', 'c', 'n') "
+    "AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_constraint'::regclass "
+    "AND d.objid = con.oid AND d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e') ORDER BY 1, 2"
 )
 _PG_NOT_VALID_18_SQL = _PG_NOT_VALID_SQL.format("con.conenforced")
 _PG_NOT_VALID_PRE18_SQL = _PG_NOT_VALID_SQL.format("true")
@@ -125,6 +127,8 @@ _PG_FK_DETAILS_SQL = (
     "JOIN pg_class referenced ON referenced.oid = c.confrelid "
     "LEFT JOIN pg_trigger g ON g.tgconstraint = c.oid "
     "WHERE c.contype = 'f' AND n.nspname = current_schema() "
+    "AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_constraint'::regclass "
+    "AND d.objid = c.oid AND d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e') "
     "GROUP BY t.relname, c.oid, c.conname, c.convalidated, c.conrelid, c.confrelid, t.relkind, referenced.relkind "
     "ORDER BY 1, 2"
 )
@@ -534,10 +538,12 @@ RULES = (
           "Review the sequence and column bounds together; the threshold is a snapshot, not time left. " + _REVIEW,
           "https://www.postgresql.org/docs/current/view-pg-sequences.html", _sequences),
     _rule("DB-PG-003", "PostgreSQL NOT VALID constraint never validated", "PostgreSQL", "MEDIUM",
-          "Reports foreign key, check and not-null constraints currently not validated (pg_constraint.convalidated = "
-          "false). Declaration flags alone do not establish that native enforcement triggers are enabled.",
+          "Detects foreign key, check and not-null constraints with pg_constraint.convalidated = false, excluding "
+          "system and extension-owned objects. Declaration flags alone do not establish that native enforcement "
+          "triggers are enabled.",
           "Review whether validation is intentionally pending. For an enforced constraint, plan VALIDATE CONSTRAINT "
-          "after checking data and operational impact; PostgreSQL 18 NOT ENFORCED constraints require a separate "
+          "after checking data and operational impact; validation scans existing rows and takes locks, including "
+          "locks on a referenced table for foreign keys. PostgreSQL 18 NOT ENFORCED constraints require a separate "
           "enforcement decision first. " + _REVIEW,
           "https://www.postgresql.org/docs/current/sql-altertable.html",
           _unvalidated_constraints),

@@ -165,6 +165,8 @@ def test_pg_003_not_valid_sql_selects_conenforced_by_version() -> None:
     assert "true AS is_enforced" in sql17
     assert "conenforced" not in sql17
     assert "con.conenforced AS is_enforced" in sql18
+    assert "d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e'" in sql17
+    assert "d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e'" in sql18
     assert "NULL::boolean AS is_enforced" in sql_unknown
     assert "conenforced" not in sql_unknown
 
@@ -502,6 +504,7 @@ def test_fk_details_sql_selects_conenforced_by_version_and_reads_ri_triggers() -
         "RI_FKey_noaction_upd",
         "current_setting('session_replication_role')",
         "('O', 'D', 'R', 'A')",
+        "d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e'",
     ):
         assert token in sql18
     assert "true AS declared_enforced" in sql13
