@@ -7,7 +7,7 @@ from collections.abc import Sequence
 
 from sharpit.engine.advisors.findings import Finding
 from sharpit.engine.advisors.rules import RuleDefinition
-from sharpit.engine.appsource import ModuleInfo, SourceIndex
+from sharpit.engine.appsource import ModuleInfo, SourceIndex, is_test_module
 from sharpit.engine.collectors.architecture.common import ADVISOR
 from sharpit.engine.collectors.architecture.contracts import Contract
 from sharpit.engine.collectors.architecture.deprecated_settings import eval_deprecated, eval_settings
@@ -285,7 +285,7 @@ def _eval_module_ast(
         _check_legacy_datetime(mod_name, node, out.setdefault("ARCH-CODE-008", []))
         _check_exception_naming(mod_name, node, out.setdefault("ARCH-CODE-010", []))
         _check_loggers_private(mod_name, node, out.setdefault("ARCH-CODE-012", []))
-        if not (parts & {"tests", "test"}):
+        if not is_test_module(mod_name.split("."), mod_name.rpartition(".")[2] + ".py"):
             _check_test_frameworks(mod_name, node, out.setdefault("ARCH-CODE-013", []))
         _check_mutable_globals(mod_name, node, out.setdefault("ARCH-CODE-014", []))
         _check_instantiate_thread(mod_name, node, out.setdefault("ARCH-CODE-017", []))
