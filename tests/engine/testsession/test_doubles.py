@@ -14,7 +14,7 @@ from sharpit.engine.testsession.doubles import raised_by_test_double
 def _caught(call: Callable[[], object]) -> BaseException:
     try:
         call()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return exc
     raise AssertionError("nothing was raised")
 

@@ -1,9 +1,17 @@
 version: 2
 updates:
+  # Cooldowns do not delay Dependabot security updates.
   - package-ecosystem: "uv"
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      uv-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+    cooldown:
+      default-days: 3
     commit-message:
       prefix: "chore(deps)"
 
@@ -11,6 +19,8 @@ updates:
     directory: "/website"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 3
     commit-message:
       prefix: "chore(deps)"
 
@@ -18,14 +28,23 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      github-actions-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+    cooldown:
+      default-days: 3
     commit-message:
       prefix: "chore(deps)"
 
-  # npm updates require running `npm --prefix ui run build` and committing built assets (checked by CI drift job)
+  # npm updates require rebuilding the committed UI with `npm --prefix ui run build` as described in docs/development/ci.md (Dependency updates); CI checks for drift
   - package-ecosystem: "npm"
     directory: "/ui"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 3
     open-pull-requests-limit: 2
     groups:
       ui-dependencies:

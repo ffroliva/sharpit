@@ -78,6 +78,32 @@ class Source:
 
 Hit = tuple[str, str, str]  # (target, message, identity); the identity never holds a value
 Outcome = list[Hit] | str  # the findings on one source, or why that source was not evaluated
+Table = dict[str, Any]
+
+
+def where(source: Source, table: Table, suffix: str = "") -> str:
+    return f"{source.name}/{table['name']}{suffix}"
+
+
+def identity(source: Source, table: Table, *parts: str) -> str:
+    return "|".join((f"ds={source.name}", f"table={table['name']}", *parts))
+
+
+def pairs(source: Source, table: Table, groups: dict[Any, list[str]], noun: str, part: str) -> list[Hit]:
+    import itertools
+
+    hits: list[Hit] = []
+    for names in groups.values():
+        for a, b in itertools.combinations(sorted(names), 2):
+            hits.append(
+                (
+                    where(source, table, f": {a}, {b}"),
+                    f"Datasource `{source.name}`: table `{table['name']}` has {noun} `{a}` and `{b}` with the same "
+                    "definition.",
+                    identity(source, table, f"{part}={a}", f"{part}={b}"),
+                )
+            )
+    return hits
 
 
 @dataclass(frozen=True)
