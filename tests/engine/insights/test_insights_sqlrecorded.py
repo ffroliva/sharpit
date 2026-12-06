@@ -19,7 +19,7 @@ from fastapi import FastAPI
 from sharpit import install
 from sharpit.engine import sqla
 from sharpit.engine.collectors.insights import sqlcapture
-from sharpit.engine.collectors.insights.service import insights_service
+from sharpit.engine.collectors.insights.service import InsightsService, insights_service
 from sharpit.engine.sources import dispatch
 from sharpit.fastapi.capture import HOOK_SQLA_LISTENERS, HOOK_SQLITE_LISTENERS
 
@@ -325,3 +325,143 @@ def test_a_failed_sqlalchemy_listener_attach_preserves_prior_sqlite_routing(
         sqla.add(ctx, statements=True, discovery=False)
 
     assert dispatch.routes_context(ctx)
+
+
+def _offer_request(ctx: Any, request_id: str, route: str, *children: dict[str, Any]) -> None:
+    journal = ctx.capture.journal
+    for child in children:
+        assert journal.offer({**child, "requestId": request_id})
+    assert journal.offer(
+        {
+            "source": "http",
+            "requestId": request_id,
+            "status": 200,
+            "method": "GET",
+            "route": f"GET {route}",
+            "routeTemplate": route,
+        }
+    )
+
+
+def _sql_event(sql: str, provenance: str, completed_ns: int = 100) -> dict[str, Any]:
+    return {
+        "source": "sql",
+        "sql": sql,
+        "provenance": provenance,
+        "completedNanos": completed_ns,
+        "durationNanos": 0,
+        "batchSize": 1 if provenance == "EXECUTION" else 0,
+        "failed": False,
+    }
+
+
+def _connection_event(data_source: str | None, statements: int, checkout_ns: int = 0) -> dict[str, Any]:
+    return {
+        "source": "connection",
+        "dataSource": data_source,
+        "statements": statements,
+        "checkoutNanos": checkout_ns,
+        "durationNanos": 1_000,
+    }
+
+
+def _report_checks(ctx: Any, sql_capture: Any = None) -> dict[str, dict[str, Any]]:
+    service = (
+        insights_service(ctx) if sql_capture is None else InsightsService(ctx.capture.journal, sql_capture=sql_capture)
+    )
+    return {check["kind"]: check for check in service.report()["checks"]}
+
+
+# ported: RuntimeInsightsCaptureCounterTests.nonExecutionSqlDoesNotMakeExecutionOrConnectionAbsenceEligible
+@pytest.mark.parametrize("provenance", ["PREPARATION", "UNKNOWN"])
+def test_non_execution_sql_does_not_make_execution_or_connection_absence_eligible(
+    handles: list[Any], provenance: str
+) -> None:
+    ctx = _install(handles, engines=[_engine()], sql_trace_sqlite3_enabled=False)
+    children = [
+        _sql_event("select * from orders" if i == 0 else "select * from lines where order_id = ?", provenance, 100 + i)
+        for i in range(7)
+    ]
+    _offer_request(ctx, "r1", "/orders", *children)
+
+    checks = _report_checks(ctx)
+    repeated = checks["repeated-selects"]
+    connections = checks["connections-per-request"]
+    assert repeated["eligibleRequests"] == 0
+    assert connections["eligibleRequests"] == 0
+    assert repeated["status"] != "EVALUATED"
+    assert connections["status"] != "EVALUATED"
+    assert (
+        "1 requests or executions had no observed SQL execution or zero-statement connection in a qualified "
+        "execution-only feeder scope; preparation and unknown SQL do not prove execution absence."
+    ) in str(repeated["reason"])
+    assert "7 preparation or unknown SQL events are not execution evidence." in str(repeated["reason"])
+    assert (
+        "1 requests or executions had no observed logical connection; SQL execution capture alone does not "
+        "establish connection absence."
+    ) in str(connections["reason"])
+
+
+# ported: RuntimeInsightsCaptureCounterTests.unknownStatementsQualifyButNeverEraseKnownRepeatedExecutions
+def test_unknown_statements_qualify_but_never_erase_known_repeated_executions(handles: list[Any]) -> None:
+    ctx = _install(handles, engines=[_engine()], sql_trace_sqlite3_enabled=False)
+    for index in range(3):
+        children = [
+            _sql_event(
+                "select * from orders" if i == 0 else "select * from lines where order_id = ?",
+                "EXECUTION",
+                100 + i,
+            )
+            for i in range(7)
+        ] + [_sql_event("select * from orders", "UNKNOWN", 200 + i) for i in range(7)]
+        _offer_request(ctx, f"r{index + 1}", "/mixed", *children)
+
+    report = insights_service(ctx).report()
+    repeated_check = next(c for c in report["checks"] if c["kind"] == "repeated-selects")
+    assert "21 preparation or unknown SQL events are not execution evidence." in str(repeated_check["reason"])
+    rows = [row for row in report["observations"] if row["kind"] == "repeated-selects"]
+    assert len(rows) == 1
+    assert rows[0]["affected"] == 3
+    assert rows[0]["eligible"] == 3
+    assert "Preparation-only or unknown SQL in these requests is not counted as executions." in rows[0]["limitations"]
+
+
+# ported: RuntimeInsightsCaptureCounterTests.zeroStatementConnectionsQualifyOnlyTheirDeclaredScopeAndChangesRefreshWithoutNewEvents  # noqa: E501
+def test_zero_statement_connections_qualify_only_named_sources_and_unknown_counts_stay_unqualified(
+    handles: list[Any],
+) -> None:
+    ctx = _install(handles, engines=[_engine()], sql_trace_sqlite3_enabled=False)
+    _offer_request(ctx, "r1", "/zero", _connection_event("db", 0))
+    _offer_request(ctx, "r2", "/unobserved")
+    _offer_request(ctx, "r3", "/unknown-source", _connection_event(None, 0))
+    _offer_request(ctx, "r4", "/unknown-statements", _connection_event("db", -1))
+
+    recorded = True
+    checks = _report_checks(
+        ctx,
+        lambda: sqlcapture.for_context(ctx) if recorded else sqlcapture.SqlCapture.not_recorded(NOT_RECORDED),
+    )
+    assert checks["repeated-selects"]["eligibleRequests"] == 1
+    assert checks["connections-per-request"]["eligibleRequests"] == 2
+    assert (
+        "3 requests or executions had no observed SQL execution or zero-statement connection in a qualified "
+        "execution-only feeder scope; preparation and unknown SQL do not prove execution absence."
+    ) in str(checks["repeated-selects"]["reason"])
+    assert (
+        "2 requests or executions had no observed logical connection; SQL execution capture alone does not "
+        "establish connection absence."
+    ) in str(checks["connections-per-request"]["reason"])
+
+    retained = ctx.capture.journal.status()["retainedEvents"]
+    recorded = False
+    assert ctx.capture.journal.status()["retainedEvents"] == retained
+    after = _report_checks(
+        ctx,
+        lambda: sqlcapture.for_context(ctx) if recorded else sqlcapture.SqlCapture.not_recorded(NOT_RECORDED),
+    )
+    assert after["repeated-selects"]["status"] == "UNAVAILABLE"
+    assert after["repeated-selects"]["eligibleRequests"] == 0
+    assert after["connections-per-request"]["eligibleRequests"] == 2
+    assert "Retained SQL and connection evidence is still counted; missing work is not assessed." in str(
+        after["connections-per-request"]["reason"]
+    )
