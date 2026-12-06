@@ -34,7 +34,7 @@ from typing import Any, Protocol, cast
 
 from sharpit.engine import sqltext
 from sharpit.engine.capture.journal_events import http_route, opens_execution
-from sharpit.engine.masking import MASK, Exposure, Masker
+from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.sqltext import Dialect
 
 DEFAULT_MAX_BYTES = 32 * 1024 * 1024
@@ -200,19 +200,21 @@ def _sql(sql: str, masker: Masker) -> str:
     return _literal_free(sql, masker) if cut < 0 else _literal_free(sql[:cut], masker) + " ?"
 
 
-def _path(path: str, masker: Masker) -> str:
-    """Secret-like segments masked, and every ``;name=value`` matrix parameter masked whole (session ids live there)."""
-    segments: list[str] = []
-    for segment in masker.mask_path(path).split("/"):
-        head, *params = segment.split(";")
-        segments.append(";".join([head, *(f"{p.partition('=')[0]}={MASK}" if "=" in p else MASK for p in params)]))
-    return "/".join(segments)
-
-
 def _verbatim(masker: Masker) -> bool:
     """FULL exposure or secret masking off: text is shown as recorded (sharpit's own token still hidden)."""
     shown, hidden = masker.mask("password", "x")
     return shown is not None and not hidden
+
+
+def _mask_string(shown: str, name: str, masker: Masker) -> str | None:
+    if _verbatim(masker):
+        return masker.mask_text(shown)
+    lowered = name.lower()
+    if lowered == "sql":
+        return _sql(shown, masker)
+    if lowered == "path":
+        return masker.mask_path_every_matrix(shown)
+    return masker.mask_text(shown)
 
 
 def _mask(value: object, name: str, masker: Masker) -> object:
@@ -220,10 +222,7 @@ def _mask(value: object, name: str, masker: Masker) -> object:
     if hidden or shown is None:
         return shown
     if isinstance(shown, str):
-        if _verbatim(masker):
-            return masker.mask_text(shown)
-        rule = {"sql": _sql, "path": _path}.get(name.lower())
-        return rule(shown, masker) if rule else masker.mask_text(shown)
+        return _mask_string(shown, name, masker)
     if isinstance(shown, Mapping):
         return {str(key): _mask(item, str(key), masker) for key, item in cast("Mapping[object, object]", shown).items()}
     if isinstance(shown, list | tuple):

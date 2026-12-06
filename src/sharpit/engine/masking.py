@@ -668,6 +668,21 @@ class Masker:
         every = self._exposure is Exposure.METADATA_ONLY
         return "/".join(_mask_segment_matrix(segment, every) for segment in path.split("/"))
 
+    def mask_path_every_matrix(self, path: str) -> str:
+        """``mask_path`` with every ``;name=value`` matrix parameter masked whole (traces and journal)."""
+        path = self.mask_path(path)
+        if ";" not in path:
+            return path
+        shown, masked = self.mask("password", "x")
+        if shown is not None and not masked:  # the callers' former reveal probe: a console secret "x" keeps masking
+            return path
+        segments: list[str] = []
+        for segment in path.split("/"):
+            head, *params = segment.split(";")
+            shown = [f"{p.partition('=')[0]}={MASK}" if "=" in p else MASK for p in params]
+            segments.append(";".join([head, *shown]))
+        return "/".join(segments)
+
     def mask_query(self, query: str) -> str | None:
         """Mask each ``name=value`` pair of a raw query string by name and by value; the raw name is kept.
 
