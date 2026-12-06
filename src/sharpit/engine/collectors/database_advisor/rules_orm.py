@@ -15,6 +15,7 @@ from typing import Any, cast
 
 from sharpit.engine.advisors.rules import RuleDefinition, Severity
 from sharpit.engine.collectors.database_advisor.catalog import Hit, Outcome, Rule, Source, unreadable
+from sharpit.engine.collectors.database_advisor.enforcement import fk_enforcement
 from sharpit.engine.models import mappers_configured, registries
 
 ORM = "ORM mapping"
@@ -260,31 +261,52 @@ def _missing_unique(source: Source) -> Outcome:
     ]
 
 
-def _has_fk(observed: Table, fk: dict[str, Any]) -> bool:
-    return any(
+def _fk_matches(found: dict[str, Any], fk: dict[str, Any]) -> bool:
+    return (
         [c.lower() for c in found["columns"]] == [c.lower() for c in fk["columns"]]
         and found["referredTable"].lower() == fk["referredTable"].lower()
         and [c.lower() for c in found["referredColumns"]] == [c.lower() for c in fk["referredColumns"]]
-        for found in observed["foreignKeys"]
     )
+
+
+def _has_fk(source: Source, observed: Table, fk: dict[str, Any]) -> bool | str:
+    reason: str | None = None
+    for found in observed["foreignKeys"]:
+        if not _fk_matches(found, fk):
+            continue
+        enforced = fk_enforcement(source, observed, found)
+        if enforced is True:
+            return True
+        reason = (
+            "A matching physical foreign-key definition is reported disabled/not enforced."
+            if enforced is False
+            else "A matching physical foreign-key definition is observed, but enforcement is unknown."
+        )
+    return False if reason is None else reason
 
 
 def _missing_foreign_key(source: Source) -> Outcome:
     pairs = _pairs(source)
     if isinstance(pairs, str):
         return pairs
-    return [
-        _key_hit(
-            source,
-            declared,
-            fk["columns"],
-            f"declares a foreign key to `{fk['referredTable']}` that the database does not have.",
-            "fk",
-        )  # fmt: skip
-        for declared, observed in pairs
-        for fk in declared["foreignKeys"]
-        if not _has_fk(observed, fk)
-    ]
+    hits: list[Hit] = []
+    unknown: str | None = None
+    for declared, observed in pairs:
+        for fk in declared["foreignKeys"]:
+            status = _has_fk(source, observed, fk)
+            if isinstance(status, str):
+                unknown = unknown or status
+            elif not status:
+                hits.append(
+                    _key_hit(
+                        source,
+                        declared,
+                        fk["columns"],
+                        f"declares a foreign key to `{fk['referredTable']}` that the database does not have.",
+                        "fk",
+                    )
+                )
+    return hits if hits or unknown is None else unknown
 
 
 def _generated_identity(source: Source) -> Outcome:
@@ -321,6 +343,7 @@ RULES = (
           _missing_column),
     _rule("DB-HIB-007", "Declared association has no matching observed foreign key", "MEDIUM",
           "Reviews a declared ForeignKey/ForeignKeyConstraint against the observed child-to-parent column pairs. "
+          "Observed definitions with unknown enforcement remain unknown; historical row validation is not inferred. "
           "A relationship() without a ForeignKey is not compared.", _missing_foreign_key),
     _rule("DB-HIB-009", "IDENTITY identifier column without database-side generation", "MEDIUM",
           "Reviews a column declared with Identity() or autoincrement=True that the PostgreSQL, MySQL or MariaDB "

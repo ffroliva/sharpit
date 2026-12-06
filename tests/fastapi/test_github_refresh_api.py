@@ -17,7 +17,9 @@ from tests.engine.collectors.github.test_github_client import CANARY, FakeProc, 
 from fastapi import FastAPI
 from sharpit import install
 from sharpit.engine.collectors.github import client as client_module
+from sharpit.engine.collectors.github import dashboard as dashboard_module
 from sharpit.engine.tools import CallContext, call_tool
+from sharpit.engine.tools04 import github as tools_github
 
 LOCAL = ("127.0.0.1", 50000)
 REFRESH = "/sharpit/api/github/refresh"
@@ -190,3 +192,248 @@ def test_github_refresh_odd_numbers_never_answer_500(tmp_path: Path, monkeypatch
     assert response.status_code == 200
     assert response.json()["status"] in {"CONNECTED", "ERROR"}
     assert CANARY not in response.text
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "?remote=",
+        "?remote",
+        "?remote=%20",
+        "?remote=Origin",
+        "?Remote=origin",
+        "?remote=origin&REMOTE=upstream",
+        "?remote=origin&remote=upstream",
+        "?remote=upstream&remote=upstream",
+        "?remote=other",
+        "?remote=https://github.com/other/repo",
+        "?remote=file:///tmp/o/r",
+        "?%72emote=bad",
+        "?remote=origin+",
+        "?remote=origin;remote=upstream",
+    ],
+)
+def test_raw_query_rejection_precedes_io_and_cache_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tmp_state_dir: Path, env_token: None, query: str
+) -> None:
+    # ported: GitHubControllerTests.rawQueryRejectionPrecedesIoAndCacheChangesOnBothSpringTransports
+    # ported: BootUiQuarkusGitHubResourceTest.rawQueryRejectsEmptyBareAndDuplicateRemoteBeforeChangingCachedData
+    # ported: GitHubResourceTest.arbitraryAndEmptyTargetsAreRejected
+    _repo(tmp_path)
+    token_calls = 0
+
+    def spy_token(*_args: Any, **_kwargs: Any) -> Any:
+        nonlocal token_calls
+        token_calls += 1
+        return None
+
+    monkeypatch.setattr(tools_github, "resolve_token", spy_token)
+    client, transport, _ = _app(monkeypatch, tmp_path, full_routes(), state_dir=str(tmp_state_dir))
+    cached = client.post(REFRESH).json()
+    before_requests = len(transport.requests)
+    token_calls = 0
+
+    detect_calls = 0
+    real_detect = dashboard_module.detect_remotes if hasattr(dashboard_module, "detect_remotes") else None
+
+    def spy_detect(*args: Any, **kwargs: Any) -> Any:
+        nonlocal detect_calls
+        detect_calls += 1
+        assert real_detect is not None
+        return real_detect(*args, **kwargs)
+
+    monkeypatch.setattr(dashboard_module, "detect_remotes", spy_detect, raising=False)
+
+    get_resp = client.get(f"/sharpit/api/github{query}")
+    post_resp = client.post(f"{REFRESH}{query}")
+
+    for resp in (get_resp, post_resp):
+        assert resp.status_code == 400
+        assert resp.headers["content-type"].startswith("application/json")
+        assert resp.json() == {"error": "GitHub remote must be origin or upstream"}
+
+    assert token_calls == 0
+    assert detect_calls == 0
+    assert len(transport.requests) == before_requests
+    assert client.get("/sharpit/api/github").json() == cached
+
+
+def test_percent_encoded_remote_key_is_accepted_on_get(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tmp_state_dir: Path
+) -> None:
+    git = tmp_path / ".git"
+    git.mkdir()
+    (git / "config").write_text(
+        '[remote "origin"]\n url = https://github.com/fork/service.git\n'
+        '[remote "upstream"]\n url = https://ghe.example.com/team/service.git\n',
+        encoding="utf-8",
+    )
+    (git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    client, _, _ = _app(
+        monkeypatch,
+        tmp_path,
+        full_routes(),
+        state_dir=str(tmp_state_dir),
+        github_allowed_api_hosts=("api.github.com", "ghe.example.com"),
+    )
+    response = client.get("/sharpit/api/github?%72emote=upstream")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["repository"]["host"] == "ghe.example.com"
+    assert "repositoryContext" in body
+    assert body["repositoryContext"]["selectedRemote"] == "upstream"
+
+
+@pytest.mark.parametrize(
+    ("query", "expected_message"),
+    [
+        ("?Remote=origin&foo=1", "GitHub remote must be origin or upstream"),
+        ("?remote=bad&foo=1", "GitHub remote must be origin or upstream"),
+        ("?remote=ghp_CANARY_VALUE&foo=1", "GitHub remote must be origin or upstream"),
+        ("?foo=ghp_CANARY_VALUE", "GitHub refresh query is invalid"),
+        ("?ExpectedHost=github.com&expectedRepository=team/service", "GitHub refresh query is invalid"),
+        (
+            "?expectedHost=github.com&expectedRepository=team/service&extra=ghp_CANARY_VALUE",
+            "GitHub refresh query is invalid",
+        ),
+        ("?expectedHost=github.com", "GitHub refresh target identity is invalid"),
+        ("?expectedRepository=team/service", "GitHub refresh target identity is invalid"),
+        ("?expectedHost=&expectedRepository=team/service", "GitHub refresh target identity is invalid"),
+        (
+            "?expectedHost=github.com&expectedHost=github.com&expectedRepository=team/service",
+            "GitHub refresh target identity is invalid",
+        ),
+        ("?expectedHost=github.com&expectedRepository=service", "GitHub refresh target identity is invalid"),
+        ("?expectedHost=github.com&expectedRepository=a/b/c", "GitHub refresh target identity is invalid"),
+        (f"?expectedHost={'a' * 254}&expectedRepository=team/service", "GitHub refresh target identity is invalid"),
+        ("?expectedHost=github.com%0A&expectedRepository=team/service", "GitHub refresh target identity is invalid"),
+        ("?expectedHost=github.com&expectedRepository=team/service%0A", "GitHub refresh target identity is invalid"),
+        ("?expectedHost=ghp_CANARY_VALUE&expectedRepository=team/service", "GitHub refresh target identity is invalid"),
+    ],
+)
+def test_refresh_400_precedence_and_canary_never_echoed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tmp_state_dir: Path, query: str, expected_message: str
+) -> None:
+    _repo(tmp_path)
+    detect_calls = 0
+    token_calls = 0
+
+    def spy_detect(*_args: Any, **_kwargs: Any) -> Any:
+        nonlocal detect_calls
+        detect_calls += 1
+        raise AssertionError("detection called on 400")
+
+    def spy_token(*_args: Any, **_kwargs: Any) -> Any:
+        nonlocal token_calls
+        token_calls += 1
+        raise AssertionError("token called on 400")
+
+    monkeypatch.setattr(dashboard_module, "detect_remotes", spy_detect, raising=False)
+    monkeypatch.setattr(tools_github, "resolve_token", spy_token)
+    client, transport, _ = _app(monkeypatch, tmp_path, full_routes(), state_dir=str(tmp_state_dir))
+
+    response = client.post(f"{REFRESH}{query}")
+    assert response.status_code == 400
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.json() == {"error": expected_message}
+    assert "ghp_CANARY_VALUE" not in response.text
+    assert detect_calls == 0
+    assert token_calls == 0
+    assert transport.requests == []
+
+
+def test_github_unexpected_value_error_is_not_echoed_as_400(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tmp_state_dir: Path
+) -> None:
+    _repo(tmp_path)
+    monkeypatch.setattr(
+        dashboard_module,
+        "detect_remotes",
+        lambda *_a, **_kw: (_ for _ in ()).throw(ValueError("CANARY_INTERNAL_VALUE")),
+        raising=False,
+    )
+    client, _, _ = _app(monkeypatch, tmp_path, full_routes(), state_dir=str(tmp_state_dir))
+
+    response = client.get("/sharpit/api/github")
+    assert response.status_code == 500
+    assert "CANARY_INTERNAL_VALUE" not in response.text
+
+
+def test_github_refresh_reads_only_the_query_string(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tmp_state_dir: Path, env_token: None
+) -> None:
+    git = tmp_path / ".git"
+    git.mkdir()
+    (git / "config").write_text(
+        '[remote "origin"]\n url = https://github.com/fork/service.git\n'
+        '[remote "upstream"]\n url = https://ghe.example.com/team/service.git\n',
+        encoding="utf-8",
+    )
+    (git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    client, _, _ = _app(
+        monkeypatch,
+        tmp_path,
+        full_routes(),
+        state_dir=str(tmp_state_dir),
+        github_allowed_api_hosts=("api.github.com", "ghe.example.com"),
+    )
+
+    response = client.post(REFRESH, data={"remote": "upstream"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["repository"]["fullName"] == "fork/service"
+    assert "repositoryContext" in body
+    assert body["repositoryContext"]["selectedRemote"] == "origin"
+
+
+def test_guard_precedes_query_validation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tmp_state_dir: Path) -> None:
+    _repo(tmp_path)
+    detect_calls = 0
+
+    def spy_detect(*_args: Any, **_kwargs: Any) -> Any:
+        nonlocal detect_calls
+        detect_calls += 1
+        raise AssertionError("detection called despite guard")
+
+    monkeypatch.setattr(dashboard_module, "detect_remotes", spy_detect, raising=False)
+
+    # Read-only panel -> 403 PANEL_ACCESS_DENIED before 400 parse
+    ro_panel_client, _, _ = _app(
+        monkeypatch, tmp_path, full_routes(), state_dir=str(tmp_state_dir), panels={"github": {"read_only": True}}
+    )
+    ro_panel = ro_panel_client.post(f"{REFRESH}?remote=bogus")
+    assert ro_panel.status_code == 403
+    assert ro_panel.json()["error"] == "sharpit panel access denied"
+    assert ro_panel.json()["reason"] == "Panel is read-only via SHARPIT_PANELS_GITHUB_READ_ONLY=true"
+
+    # Global read-only -> 403 PANEL_ACCESS_DENIED before 400 parse
+    ro_global_client, _, _ = _app(monkeypatch, tmp_path, full_routes(), state_dir=str(tmp_state_dir), read_only=True)
+    ro_global = ro_global_client.post(f"{REFRESH}?remote=bogus")
+    assert ro_global.status_code == 403
+    assert ro_global.json()["error"] == "sharpit panel access denied"
+    assert ro_global.json()["reason"] == "sharpit is read-only via SHARPIT_READ_ONLY=true"
+
+    # Disabled panel -> 403 on GET before 400 parse
+    disabled_client, _, _ = _app(
+        monkeypatch, tmp_path, full_routes(), state_dir=str(tmp_state_dir), panels={"github": {"enabled": False}}
+    )
+    assert disabled_client.get("/sharpit/api/github?remote=bogus").status_code == 403
+
+    # Cross-site header -> 403 before 400 parse
+    normal_client, _, _ = _app(monkeypatch, tmp_path, full_routes(), state_dir=str(tmp_state_dir))
+    assert normal_client.post(f"{REFRESH}?remote=bogus", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+
+    # Missing token for non-localhost caller -> 401 before 400 parse
+    remote_client, _, _ = _app(
+        monkeypatch, tmp_path, full_routes(), state_dir=str(tmp_state_dir), allow_non_localhost=True
+    )
+    remote_client_nonlocal = TestClient(
+        remote_client.app, base_url="http://localhost", client=("198.51.100.10", 50000), raise_server_exceptions=False
+    )
+    assert remote_client_nonlocal.post(f"{REFRESH}?remote=bogus").status_code == 401
+
+    # Inactive console -> 404 before 400 parse
+    inactive_client, _, _ = _app(monkeypatch, tmp_path, full_routes(), state_dir=str(tmp_state_dir), enabled="OFF")
+    assert inactive_client.get("/sharpit/api/github?remote=bogus").status_code == 404
+    assert inactive_client.post(f"{REFRESH}?Remote=x").status_code == 404
+    assert detect_calls == 0

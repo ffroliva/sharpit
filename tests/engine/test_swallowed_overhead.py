@@ -45,7 +45,7 @@ def _library(tmp_path: Path) -> Callable[[], int]:
     path.parent.mkdir()
     path.write_text(LIBRARY, "utf-8")
     namespace: dict[str, Callable[[], int]] = {}
-    exec(compile(LIBRARY, str(path), "exec"), namespace)  # noqa: S102 - a planted library module
+    exec(compile(LIBRARY, str(path), "exec"), namespace)  # a planted library module
     return namespace["library_handles"]
 
 
