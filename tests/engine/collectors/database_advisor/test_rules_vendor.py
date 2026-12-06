@@ -124,6 +124,51 @@ def test_pg_003_reports_not_null_constraints_as_not_null() -> None:
     assert "not-null constraint" in outcome[0][1]
 
 
+def test_pg_003_declaration_wording_does_not_claim_new_writes_are_checked() -> None:
+    # ported: DatabaseAdvisorVendorRulesTests.postgresValidationDescriptionDoesNotTurnADeclarationIntoProofThatNewWritesAreChecked  # noqa: E501
+    rule = next(r for r in rules_vendor.RULES if r.definition.id == "DB-PG-003")
+    assert rule.definition.severity == "MEDIUM"
+    assert "declaration flags alone do not establish that native enforcement triggers are enabled" in (
+        rule.definition.description.lower()
+    )
+    assert "new rows are checked" not in rule.definition.description.lower()
+
+    expected = (
+        (True, "Declaration is ENFORCED. "),
+        (False, "Declaration is NOT ENFORCED. "),
+        (None, "Declaration enforcement state is unknown. "),
+    )
+    for enforced, phrase in expected:
+        source = _source(
+            "postgresql",
+            notValid=_fact({"tbl": "t", "name": "fk_parent", "type": "f", "is_enforced": enforced}),
+        )
+        outcome = _check("DB-PG-003", source)
+        assert isinstance(outcome, list)
+        assert len(outcome) == 1
+        assert phrase in outcome[0][1]
+        for forbidden in ("New writes are checked", "new writes are not checked", "new rows are checked", "never been"):
+            assert forbidden not in outcome[0][1]
+        assert outcome[0][2] == "ds=db|table=t|object=t.fk_parent"
+
+
+def test_pg_003_not_valid_sql_selects_conenforced_by_version() -> None:
+    # ported: DatabaseAdvisorVendorRulesTests.postgresValidationDescriptionDoesNotTurnADeclarationIntoProofThatNewWritesAreChecked  # noqa: E501
+    pg17 = type("Dialect", (), {"name": "postgresql", "server_version_info": (17, 0)})()
+    pg18 = type("Dialect", (), {"name": "postgresql", "server_version_info": (18, 0)})()
+    pg_unknown = type("Dialect", (), {"name": "postgresql", "server_version_info": None})()
+
+    sql17 = rules_vendor._statements(pg17)["notValid"]
+    sql18 = rules_vendor._statements(pg18)["notValid"]
+    sql_unknown = rules_vendor._statements(pg_unknown)["notValid"]
+
+    assert "true AS is_enforced" in sql17
+    assert "conenforced" not in sql17
+    assert "con.conenforced AS is_enforced" in sql18
+    assert "NULL::boolean AS is_enforced" in sql_unknown
+    assert "conenforced" not in sql_unknown
+
+
 def test_pg_004_published_table_without_usable_replica_identity() -> None:
     rows = (
         {"tbl": "a", "identity": "d", "has_pk": False, "has_index": False},
