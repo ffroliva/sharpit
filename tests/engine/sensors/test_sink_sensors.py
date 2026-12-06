@@ -71,7 +71,7 @@ def files(
     owns: bool = True,
     cwd: str = "/work/app",
     home: str = "/home/ann",
-    tmp: str = "/tmp",  # noqa: S108
+    tmp: str = "/tmp",
 ) -> FilesSensor:
     req = info(query, path)
     values = RequestValues()
@@ -237,7 +237,7 @@ def test_without_a_matcher_every_row_is_unchanged() -> None:
     p_rows = p_sensor.record("subprocess.Popen", ("/usr/bin/convert", ["/usr/bin/convert", "file.pdf"], None, None))
     assert [r["target"] for r in p_rows] == ["convert"]
 
-    f_sensor = FilesSensor(cwd="/work/app", home="/home/ann", tmp="/tmp")  # noqa: S108
+    f_sensor = FilesSensor(cwd="/work/app", home="/home/ann", tmp="/tmp")
     f_rows = f_sensor.record("open", ("/work/app/reports/report-42.csv", "w", 0))
     assert [r["target"] for r in f_rows] == ["./reports/report-{n}.csv"]
 
@@ -487,7 +487,7 @@ def test_a_row_of_another_install_has_no_request_id() -> None:
 
 def test_two_call_sites_of_one_pattern_share_the_first_ones() -> None:
     # adapted from: SideEffectsService.LIMITATION_FILES
-    sensor = FilesSensor(cwd="/work/app", home="/home/ann", tmp="/tmp")  # noqa: S108
+    sensor = FilesSensor(cwd="/work/app", home="/home/ann", tmp="/tmp")
 
     def first_helper() -> list[dict[str, Any]]:
         return [dict(r) for r in sensor.record("open", ("/work/app/reports/report-1.csv", "r", 0))]
@@ -509,7 +509,7 @@ def test_two_call_sites_of_one_pattern_share_the_first_ones() -> None:
 
 def test_a_file_rows_origin_follows_its_frames() -> None:
     # adapted from: SideEffectOrigins.origin
-    sensor = FilesSensor(cwd="/work/app", home="/home/ann", tmp="/tmp")  # noqa: S108
+    sensor = FilesSensor(cwd="/work/app", home="/home/ann", tmp="/tmp")
     app_rows = [dict(r) for r in sensor.record("open", ("/work/app/from_app.csv", "r", 0))]
     assert len(app_rows) == 1
     assert app_rows[0].get("origin") == "unknown"
@@ -518,7 +518,7 @@ def test_a_file_rows_origin_follows_its_frames() -> None:
     lib_rows: list[dict[str, Any]] = []
     lib_file = os.path.join(sys.prefix, "Lib", "site-packages", "_sharpit_test_lib_origin.py")
     lib_ns: dict[str, Any] = {"__name__": "_sharpit_test_lib_origin", "sensor": sensor, "lib_rows": lib_rows}
-    exec(  # noqa: S102
+    exec(
         compile(
             "def lib_open():\n"
             "    lib_rows.extend(dict(r) for r in sensor.record('open', ('/work/app/from_lib.csv', 'r', 0)))\n",
@@ -537,7 +537,7 @@ def test_a_file_rows_origin_follows_its_frames() -> None:
     stdlib_rows: list[dict[str, Any]] = []
     # Compile the target with a stdlib filename so no application or library frame is on the thread's stack
     stdlib_ns: dict[str, Any] = {"__name__": "os", "sensor": sensor, "stdlib_rows": stdlib_rows}
-    exec(  # noqa: S102
+    exec(
         compile(
             "def stdlib_open():\n"
             "    stdlib_rows.extend(dict(r) for r in sensor.record('open', ('/work/app/from_stdlib.csv', 'r', 0)))\n",

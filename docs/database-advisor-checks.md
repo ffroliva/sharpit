@@ -16,9 +16,9 @@ MCP tool). `GET
   columns and 100 indexes per table, 500 rows per vendor query, inside a cooperative 20-second budget with a 5-second
   statement timeout. A bound that is reached sets `truncated`; a rule never claims an absence from a cut inventory.
   The bounds are the `SHARPIT_DATABASE_ADVISOR_MAX_*` settings.
-- The driver and pool rules read the engine object (`echo`, the pool class, `pool_size`, `max_overflow`,
-  `pool_recycle`, `pool_pre_ping`) and the *presence* of the URL query keys `connect_timeout`, `charset` and
-  `sslmode`. A URL value is never read, and neither is the password.
+- The driver and pool rules read the engine object (`echo`, `hide_parameters`, the pool class, `pool_size`,
+  `max_overflow`, `pool_recycle`, `pool_pre_ping`), the `sqlalchemy.engine` logger level, and the *presence* of the
+  URL query keys `connect_timeout`, `charset` and `sslmode`. A URL value is never read, and neither is the password.
 - PostgreSQL and MySQL/MariaDB server limits (`max_connections`, the reserved connections, `idle_session_timeout`,
   `wait_timeout`) are read by name in the same read-only read.
 
@@ -37,10 +37,10 @@ BootUI registers 46 checks. `P` marks a check sharpit ports (31); the others are
 | DB-SCHEMA-006 | Potential duplicate foreign-key definitions | Schema | P | implemented | |
 | DB-SCHEMA-007 | Narrow auto-generated primary key | Schema | P | implemented | |
 | DB-SCHEMA-010 | Invisible or ignored indexes | Schema | P | implemented | |
-| DB-SCHEMA-011 | Foreign key specifies SET NULL on a NOT NULL column | Schema | P | implemented | |
+| DB-SCHEMA-011 | Foreign key specifies SET NULL on a NOT NULL column | Schema | P | implemented | PostgreSQL catalog evidence is limited to the connection's current schema; BootUI reads every non-system schema. Missing or ambiguous trigger evidence skips the rule, with a different no-eligible-foreign-key reason. |
 | DB-PG-001 | Invalid PostgreSQL indexes | PostgreSQL | P | implemented | |
 | DB-PG-002 | PostgreSQL sequence nearing exhaustion | PostgreSQL | P | implemented | |
-| DB-PG-003 | PostgreSQL NOT VALID constraint never validated | PostgreSQL | P | implemented | |
+| DB-PG-003 | PostgreSQL NOT VALID constraint never validated | PostgreSQL | P | implemented | Catalog evidence is limited to the connection's current schema; BootUI reads every non-system schema. The no-eligible-foreign-key skip reason differs while retaining the same status. |
 | DB-PG-004 | PostgreSQL table lacking usable replica identity | PostgreSQL | P | implemented | |
 | DB-PG-005 | PostgreSQL unlogged tables | PostgreSQL | P | implemented | |
 | DB-PG-006 | PostgreSQL partitioned table has no attached partitions | PostgreSQL | P | implemented | |
@@ -56,7 +56,7 @@ BootUI registers 46 checks. `P` marks a check sharpit ports (31); the others are
 | DB-HIB-004 | Declared column length exceeds observed column size | ORM mapping | P | implemented | |
 | DB-HIB-005 | Declared uniqueness has no observed enforcing key | ORM mapping | P | implemented | |
 | DB-HIB-006 | Declared column name not found in the observed relation | ORM mapping | P | implemented | |
-| DB-HIB-007 | Declared association has no matching observed foreign key | ORM mapping | P | implemented | |
+| DB-HIB-007 | Declared association has no matching observed foreign key | ORM mapping | P | implemented | PostgreSQL catalog evidence is limited to the connection's current schema; BootUI reads every non-system schema. If one matching FK is enforced and another is unknown with no finding, sharpit skips where BootUI passes with a diagnostic (stricter, fails closed). The no-eligible-FK skip reason differs while retaining the same status. |
 | DB-HIB-009 | IDENTITY identifier column without database-side generation | ORM mapping | P | implemented | |
 | DB-HIB-010 | Declared numeric precision or scale exceeds the observed column | ORM mapping | P | implemented | |
 | DB-RUNTIME-001 | SQL text variations with predicate literals | Runtime SQL | P | implemented | |
@@ -66,7 +66,7 @@ BootUI registers 46 checks. `P` marks a check sharpit ports (31); the others are
 | DB-DRIVER-004 | MySQL Connector/J prepared-statement cache is off or small | Driver | dropped | dropped | Connector/J property with no Python driver analogue |
 | DB-DRIVER-005 | PostgreSQL driver prepared-statement cache is disabled | Driver | dropped | dropped | pgjdbc property; Python drivers do not configure it in the URL |
 | DB-DRIVER-006 | PostgreSQL driver sets a savepoint before every query | Driver | dropped | dropped | pgjdbc `autosave` has no Python driver analogue |
-| DB-DRIVER-007 | Engine statement logging is enabled | Driver | P | implemented | |
+| DB-DRIVER-007 | Engine statement and value logging is enabled | Driver | P | implemented | |
 | DB-DRIVER-008 | PostgreSQL driver has no connect timeout | Driver | P | implemented | |
 | DB-DRIVER-009 | PostgreSQL connections do not carry an application name | Driver | dropped | dropped | `application_name` is outside the URL key allow-list (spec §5.8) and is usually set through connect_args, which sharpit does not read |
 | DB-POOL-001 | Connection pool can keep a connection idle longer than the server allows | Connection pool | P | implemented | |

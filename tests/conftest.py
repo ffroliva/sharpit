@@ -31,7 +31,7 @@ os.environ["SHARPIT_CLAUDE_CODE_SESSION_STATE_DIR"] = str(
     Path(tempfile.gettempdir()) / f"sharpit-claude-code-{os.getpid()}"
 )
 
-from hypothesis import settings  # noqa: E402
+from hypothesis import settings
 
 import sharpit.settings as sharpit_settings
 from sharpit.engine import sqla

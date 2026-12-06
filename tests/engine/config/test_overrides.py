@@ -88,6 +88,67 @@ def test_put_registers_property_source_and_persists_to_disk(tmp_path: Path, monk
     assert service.has_override("server.port") is True
 
 
+def test_first_save_ignores_the_overrides_file_and_its_temp_files(tmp_path: Path) -> None:
+    # ported: ConfigOverridesFileStoreTests.writesOwnerOnlyFilesAndIgnoreRulesWithoutHidingTeamDismissals
+    file = tmp_path / "overrides.env"
+    ConfigOverridesFileStore(file).save({"server.port": "9090"})
+    ignore = tmp_path / ".gitignore"
+    assert ignore.exists()
+    lines = ignore.read_text().splitlines()
+    assert "/overrides.env" in lines
+    assert "/.overrides.env.tmp.*" in lines
+
+
+def test_first_save_keeps_local_rules_and_appends_missing_rules(tmp_path: Path) -> None:
+    # adapted from: ConfigOverridesFileStoreTests.writesOwnerOnlyFilesAndIgnoreRulesWithoutHidingTeamDismissals (sharpit appends; BootUI creates the file only when absent)  # noqa: E501
+    file = tmp_path / "overrides.env"
+    ignore = tmp_path / ".gitignore"
+    ignore.write_text("local-rule\n")
+    ConfigOverridesFileStore(file).save({"server.port": "9090"})
+    assert ignore.exists()
+    lines = ignore.read_text().splitlines()
+    assert "local-rule" in lines
+    assert "/overrides.env" in lines
+    assert "/.overrides.env.tmp.*" in lines
+
+
+def test_save_succeeds_when_gitignore_is_a_symlink(tmp_path: Path) -> None:
+    file = tmp_path / "overrides.env"
+    ignore = tmp_path / ".gitignore"
+    target = tmp_path / "shared.gitignore"
+    target.write_text("local-rule\n", encoding="utf-8")
+    try:
+        ignore.symlink_to(target)
+    except OSError as exc:
+        pytest.skip(f"symlinks not supported or permitted on this platform: {exc}")
+
+    error = _raised(lambda: ConfigOverridesFileStore(file).save({"server.port": "9090"}))
+
+    assert error is None
+    assert file.exists()
+    assert ignore.is_symlink()
+    assert target.read_text(encoding="utf-8") == "local-rule\n"
+
+
+def test_save_succeeds_when_gitignore_cannot_be_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    file = tmp_path / "overrides.env"
+    ignore = tmp_path / ".gitignore"
+    ignore.write_text("local-rule\n", encoding="utf-8")
+    real_read_bytes = Path.read_bytes
+
+    def fail_ignore_read(path: Path) -> bytes:
+        if path == ignore:
+            raise PermissionError("read denied")
+        return real_read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", fail_ignore_read)
+
+    error = _raised(lambda: ConfigOverridesFileStore(file).save({"server.port": "9090"}))
+
+    assert error is None
+    assert file.exists()
+
+
 def test_put_returns_previous_displayed_value(tmp_path: Path) -> None:
     # ported: ConfigOverrideServiceTests.putReturnsPreviousDisplayedValue
     overrides_file = tmp_path / "overrides.env"
@@ -422,7 +483,8 @@ def test_override_write_failure_rolls_back(tmp_path: Path, monkeypatch: pytest.M
     assert os.environ["TEST_VAR"] == "original"
     assert service.overrides() == {"keep.me": "1"}
     assert file.read_bytes() == before
-    assert [p.name for p in tmp_path.iterdir()] == ["overrides.env"]
+    assert {p.name for p in tmp_path.iterdir()} == {".gitignore", "overrides.env"}
+    assert (tmp_path / ".gitignore").read_text().splitlines() == ["/overrides.env", "/.overrides.env.tmp.*"]
 
 
 def test_failed_put_leaves_no_stale_original(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -162,3 +162,17 @@ export function advisorAssessment(report: any, { vulnerabilities = false } = {})
     invalid: false,
   };
 }
+
+export function hasCompletedDependency(dependency: {
+  assessment?: { queryComplete?: boolean; detailAssessmentComplete?: boolean };
+}): boolean {
+  return dependency.assessment?.queryComplete === true && dependency.assessment?.detailAssessmentComplete === true;
+}
+
+export function dependencyRisk(
+  dependency: { highestSeverity: string; assessment?: { queryComplete?: boolean; detailAssessmentComplete?: boolean } },
+  scanStatus: string | undefined,
+): string {
+  const assessed = (scanStatus === 'SCANNED' || scanStatus === 'PARTIAL') && hasCompletedDependency(dependency);
+  return dependency.highestSeverity === 'NONE' && !assessed ? 'Not assessed' : dependency.highestSeverity;
+}
