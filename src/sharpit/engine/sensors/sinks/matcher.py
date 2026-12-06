@@ -138,6 +138,10 @@ class SinkMatcher:
         self._masker = masker
         self._publish = publish
 
+    @property
+    def context_id(self) -> str:
+        return self._context_id
+
     def _resolve_request_and_owner(self, request: RequestInfo | None) -> tuple[RequestInfo, str] | None:
         if request is _UNSET:
             request = _REQUEST_GET()

@@ -23,6 +23,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo
+from sharpit.engine.capture.journal import SCALAR_BYTES
+from sharpit.engine.sensors.audit import FILE_BASE, row_size, row_started
 from sharpit.engine.sensors.sinks import (
     FROM_REQUEST_INPUT,
     NOT_CHECKED,
@@ -30,7 +32,10 @@ from sharpit.engine.sensors.sinks import (
     SinkMatcher,
     unchecked,
 )
-from sharpit.engine.sensors.sinks.values import _EMPTY, _REPEATED  # pyright: ignore[reportPrivateUsage]
+from sharpit.engine.sensors.sinks.values import (
+    _EMPTY,  # pyright: ignore[reportPrivateUsage]
+    _REPEATED,  # pyright: ignore[reportPrivateUsage]
+)
 
 SOURCE = "files"
 _RENAME = "os.rename"
@@ -152,9 +157,7 @@ def _other_home(path: str) -> int:
     return -1
 
 
-def _file_row(
-    kind: str, target: str, location: str, context_id: str | None, req: RequestInfo | None
-) -> dict[str, object]:
+def _file_row(kind: str, target: str, location: str, context_id: str | None, req: RequestInfo | None) -> dict[str, Any]:
     req_id = req.id if req is not None and (context_id is None or req.context_id == context_id) else None
     return {
         "source": SOURCE,
@@ -187,10 +190,7 @@ class FilesSensor:
         context_id: str | None = None,
     ) -> None:
         self._matcher = matcher
-        if context_id is not None:
-            self._context_id: str | None = context_id
-        else:
-            self._context_id = matcher._context_id if matcher is not None else None  # pyright: ignore[reportPrivateUsage]
+        self._context_id = context_id if context_id is not None else matcher.context_id if matcher is not None else None
         self._mask = mask_path
         self._cwd = _slashes(
             cwd if cwd is not None else os.getcwd()
@@ -210,7 +210,9 @@ class FilesSensor:
         skipped = {sys.prefix, sys.base_prefix, sys.exec_prefix, *own}
         self._skip = tuple(_fold(_slashes(os.path.abspath(path)).rstrip("/") + "/") for path in skipped if path)
         self._system = tuple(_fold(prefix + "/") for prefix in _SYSTEM)
-        self._seen: dict[str, tuple[str, str] | None] = {}  # raw path -> (pattern, location); None: left out
+        self._seen: dict[
+            str, tuple[str, str, int] | None
+        ] = {}  # raw path -> (pattern [0], location [1], base_size [2]); None: left out
         self._pending: set[int] = set()  # announced copy paths remembered as hashes, cleared when full
         self.ignored = 0
 
@@ -264,6 +266,50 @@ class FilesSensor:
             frame = frame.f_back
         return False
 
+    def record_flat(
+        self,
+        event: str,
+        args: tuple[Any, ...],
+        offer_flat: Callable[[dict[str, Any], int, int], bool],
+    ) -> None:
+        if event != "open" or len(args) < 3 or self._pending:
+            self._offer_rows(self.record(event, args), offer_flat)
+            return
+        path, mode, flags = args[0], args[1], args[2]
+        text = path if type(path) is str else _text(path)
+        if not text:
+            return
+        kind = _OPEN_KINDS.get(mode) or _open_kind(mode, flags)
+        found = self._seen.get(text, _MISS)
+        if not found:
+            self._offer_rows(self._row_miss(kind, text, found), offer_flat)
+            return
+        req = _REQUEST_GET()
+        matcher = self._matcher
+        if matcher is not None and matcher.enabled and req is not None:
+            try:
+                match = matcher.check(text, "file", req)
+            except Exception:
+                self._offer_rows((self._unmatched_row(kind, NOT_CHECKED, "elsewhere", req),), offer_flat)
+                return
+            if match is not _EMPTY and match is not _REPEATED and match is not None:
+                self._offer_rows(self._row_matched(kind, text, match, req), offer_flat)
+                return
+        row = self._unmatched_row(kind, found[0], found[1], req)
+        suffix = row["requestId"] if row["requestId"] is not None else row["threadName"]
+        offer_flat(row, found[2] + len(kind) + len(suffix), row_started(row))
+
+    @staticmethod
+    def _offer_rows(
+        rows: Sequence[Mapping[str, object]], offer_flat: Callable[[dict[str, Any], int, int], bool]
+    ) -> None:
+        for row in rows:
+            flat: dict[str, Any] = row if isinstance(row, dict) else dict(row)
+            offer_flat(flat, row_size(flat), row_started(flat))
+
+    def _unmatched_row(self, kind: str, target: str, location: str, req: RequestInfo | None) -> dict[str, Any]:
+        return _file_row(kind, target, location, self._context_id, req)
+
     def _row(self, kind: str, path: object) -> Sequence[Mapping[str, object]]:
         text = path if type(path) is str else _text(path)
         if not text:
@@ -277,27 +323,12 @@ class FilesSensor:
             try:
                 match = matcher.check(text, "file", req)
             except Exception:
-                return [_file_row(kind, NOT_CHECKED, "elsewhere", self._context_id, req)]
+                return [self._unmatched_row(kind, NOT_CHECKED, "elsewhere", req)]
             if match is not _EMPTY and match is not _REPEATED and match is not None:
                 return self._row_matched(kind, text, match, req)
-        ctx = self._context_id
-        req_id = req.id if req is not None and (ctx is None or req.context_id == ctx) else None
-        # inlined _file_row: one call per event over budget
-        return [
-            {
-                "source": SOURCE,
-                "kind": kind,
-                "target": found[0],
-                "origin": "unknown",
-                "location": found[1],
-                "requestId": req_id,
-                "at": time.time_ns() // 1_000_000,
-                "callSite": None,
-                "threadName": threading.current_thread().name if req_id is None else None,
-            }
-        ]
+        return [self._unmatched_row(kind, found[0], found[1], req)]
 
-    def _row_miss(self, kind: str, text: str, found: tuple[str, str] | None) -> Sequence[Mapping[str, object]]:
+    def _row_miss(self, kind: str, text: str, found: tuple[str, str, int] | None) -> Sequence[Mapping[str, object]]:
         if found is None:
             self.ignored += 1
             return ()
@@ -310,7 +341,7 @@ class FilesSensor:
             try:
                 match = matcher.check(text, "file", req)
             except Exception:
-                return [_file_row(kind, NOT_CHECKED, "elsewhere", self._context_id, req)]
+                return [self._unmatched_row(kind, NOT_CHECKED, "elsewhere", req)]
             if match is not _EMPTY and match is not _REPEATED and match is not None:
                 return self._row_matched(kind, text, match, req)
         return self._row_unmatched(kind, text, req)
@@ -337,11 +368,16 @@ class FilesSensor:
         if found is _MISS:
             if len(seen) >= _SEEN:
                 seen.clear()
-            found = seen[text] = self._resolve(_slashes(text))
+            resolved = self._resolve(_slashes(text))
+            found = seen[text] = (
+                None
+                if resolved is None
+                else (resolved[0], resolved[1], FILE_BASE + len(resolved[0]) + len(resolved[1]) + SCALAR_BYTES)
+            )
         if found is None:
             self.ignored += 1
             return ()
-        return [_file_row(kind, found[0], found[1], self._context_id, req)]
+        return [self._unmatched_row(kind, found[0], found[1], req)]
 
     def _full_path(self, text: str) -> str:
         full = text if _is_absolute(text) else f"{self._cwd.rstrip('/')}/{text}"

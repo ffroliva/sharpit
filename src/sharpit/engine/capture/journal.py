@@ -344,6 +344,7 @@ class RuntimeJournal:
         self._reentrant = 0  # a plain int, never a Counter key: a refusal during a read must not resize what it walks
         self._binding_bound: str | None = None
         self._accepting = True
+        self._active_sources: frozenset[str] | None = self.sources
         self._evicted_traces: OrderedDict[str, None] = OrderedDict()
         self._lock = threading.RLock()
         self._clearing = threading.Lock()  # a clear walks what it dropped under this, never under the ring lock
@@ -374,9 +375,25 @@ class RuntimeJournal:
         if type(source) is not str:
             self.count_dropped(FAILED)
             return False
+        stored: dict[str, Any] = event
         with self._lock:
             try:
-                return self._append((event, size, started), source)
+                active = self._active_sources
+                if active is not None and source not in active:
+                    self._dropped[source] += 1  # suspended, or a source not configured: counted, never silently lost
+                    return False
+                events = self._events
+                if (
+                    type(started) is int
+                    and started >= 0
+                    and len(events) < self.max_events
+                    and self._bytes + size <= self.max_bytes
+                ):
+                    events.append((stored, size, time.time_ns() // 1_000_000, started))
+                    self._bytes += size
+                    self._accepted[source] = self._accepted.get(source, 0) + 1
+                    return True
+                return self._append((stored, size, started), source)
             except Exception:  # noqa: BLE001 - publishing never raises into the host
                 self._dropped[FAILED] += 1
                 return False
@@ -567,6 +584,7 @@ class RuntimeJournal:
         with self._lock:
             self._http_suspended = True
             self._accepting = False
+            self._active_sources = frozenset()
 
     def mark_http_suspended(self) -> None:
         """Record a capture-hook transition, never work on the per-request path."""
@@ -576,6 +594,7 @@ class RuntimeJournal:
     def resume(self) -> None:
         with self._lock:
             self._accepting = True
+            self._active_sources = self.sources
 
     def discard(self) -> None:
         with self._clearing:  # a producer never takes it; a read waits on it
