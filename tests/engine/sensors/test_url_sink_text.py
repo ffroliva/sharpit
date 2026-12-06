@@ -617,3 +617,98 @@ def test_matrix_value_with_encoded_slash_and_semicolon_masks_entire_value(exposu
         assert rows[0]["target"] == expected_target
         assert "def-ghi" not in str(rows[0]["target"])
         assert "abc" not in str(rows[0]["target"])
+
+
+@pytest.mark.parametrize("event", ["urllib.Request", "http.client.send"])
+def test_invalid_query_escape_keeps_no_target_and_hides_raw_values_and_secrets(event: str) -> None:
+    query = b"a=bobby-x&b=jos%C3%A9-luis"
+    secret = "_".join(("sk", "live", "4eC39HqLyjWDarjtT1zdp7dc"))
+    secret_escaped = secret.replace("_", "%5F")
+    cases = (
+        ("/x/bobby-x?jos%C3%A9-luis%=1", ("jos",)),
+        (f"/x/bobby-x?{secret_escaped}%=1", ("sk",)),
+        ("/x/bobby-x?k=jos%C3%A9-luis%", ("jos",)),
+    )
+    for path, forbidden_parts in cases:
+        raw_arg = f"http://h.example{path}" if event == "urllib.Request" else path
+        rows = _record_url(event, raw_arg, query)
+        assert len(rows) == 1
+        assert rows[0]["parameter"] == "a"
+        assert rows[0]["target"] is None
+        assert rows[0]["redactedHash"] == 0
+        for part in forbidden_parts:
+            assert part not in str(rows)
+
+
+@pytest.mark.parametrize("attr", ["__mro__", "__name__", "__dict__"])
+def test_conn_origin_bypasses_metaclass_property_descriptors(attr: str) -> None:
+    calls: list[str] = []
+    armed = False
+    real_descr = type.__dict__[attr]
+
+    def getter(cls: type[object]) -> object:
+        if armed:
+            calls.append(f"property:{attr}")
+            raise KeyboardInterrupt(attr)
+        return real_descr.__get__(cls, type(cls))
+
+    meta = type(f"PropMeta_{attr.strip('_')}", (type,), {attr: property(getter)})
+
+    class PropConn(metaclass=meta):
+        def __init__(self) -> None:
+            self.host = "h.example"
+            self.port = 80
+
+    conn = PropConn()
+    armed = True
+    req = RequestInfo("r-meta-prop", "ctx", "GET", "/", None, 0, None, scope={"query_string": b"q=alice-x"})
+    token = REQUEST.set(req)
+    try:
+        sensor = SecuritySinksSensor(SinkMatcher("ctx", on=True, owner=lambda _s: "app:fn"))
+        raised: BaseException | None = None
+        rows: tuple[Any, ...] = ()
+        try:
+            rows = sensor.record("http.client.send", (conn, b"GET /p/alice-x HTTP/1.1\r\n\r\n"))
+        except BaseException as exc:  # noqa: BLE001
+            raised = exc
+        assert raised is None
+        assert calls == []
+        assert len(rows) == 1
+        assert rows[0]["target"] == "http://h.example/p/{q}"
+    finally:
+        armed = False
+        REQUEST.reset(token)
+
+
+def test_conn_origin_rejects_str_subclass_name_without_running_contains() -> None:
+    calls: list[str] = []
+
+    class EvilStr(str):
+        __slots__ = ()
+
+        def __contains__(self, item: object) -> bool:
+            calls.append("name.__contains__")
+            raise KeyboardInterrupt("name.__contains__")
+
+    class NamedConn:
+        def __init__(self) -> None:
+            self.host = "h.example"
+            self.port = 80
+
+    NamedConn.__name__ = EvilStr("NamedConn")
+    conn = NamedConn()
+    req = RequestInfo("r-evil-name", "ctx", "GET", "/", None, 0, None, scope={"query_string": b"q=alice-x"})
+    token = REQUEST.set(req)
+    try:
+        sensor = SecuritySinksSensor(SinkMatcher("ctx", on=True, owner=lambda _s: "app:fn"))
+        raised: BaseException | None = None
+        rows: tuple[Any, ...] = ()
+        try:
+            rows = sensor.record("http.client.send", (conn, b"GET /p/alice-x HTTP/1.1\r\n\r\n"))
+        except BaseException as exc:  # noqa: BLE001
+            raised = exc
+        assert raised is None
+        assert calls == []
+        assert rows == ()
+    finally:
+        REQUEST.reset(token)
