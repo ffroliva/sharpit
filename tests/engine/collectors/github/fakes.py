@@ -11,7 +11,7 @@ import io
 import json
 import urllib.request
 import urllib.response
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from email.message import Message
 from typing import Any
 from urllib.parse import urlsplit
@@ -22,19 +22,21 @@ from sharpit.engine.collectors.github.token import Token
 from sharpit.engine.masking import Masker
 from sharpit.settings import SharpitSettings
 
-Reply = tuple[int, bytes | str, dict[str, str]]
-SCOPES = {"X-OAuth-Scopes": "repo, workflow"}
+HeaderValue = str | Sequence[str]
+Reply = tuple[int, bytes | str, Mapping[str, HeaderValue]]
+SCOPES: dict[str, str] = {"X-OAuth-Scopes": "repo, workflow"}
 
 
-def ok(body: Any, headers: dict[str, str] | None = None) -> Reply:
-    return 200, body if isinstance(body, str) else json.dumps(body), {**SCOPES, **(headers or {})}
+def ok(body: Any, headers: Mapping[str, HeaderValue] | None = None) -> Reply:
+    combined: dict[str, HeaderValue] = {**SCOPES, **(headers or {})}
+    return 200, body if isinstance(body, str) else json.dumps(body), combined
 
 
 class FakeTransport(urllib.request.BaseHandler):
     handler_order = 100  # before urllib's HTTPHandler/HTTPSHandler (500): nothing reaches a socket
 
-    def __init__(self, routes: dict[str, Reply | Callable[[urllib.request.Request], Reply]]) -> None:
-        self.routes = routes
+    def __init__(self, routes: Mapping[str, Reply | Callable[[urllib.request.Request], Reply]]) -> None:
+        self.routes = dict(routes)
         self.requests: list[urllib.request.Request] = []
 
     def https_open(self, req: urllib.request.Request) -> urllib.response.addinfourl:
@@ -43,7 +45,9 @@ class FakeTransport(urllib.request.BaseHandler):
         status, body, headers = reply(req) if callable(reply) else reply
         message = Message()
         for name, value in headers.items():
-            message[name] = value
+            items = [value] if isinstance(value, str) else value
+            for item in items:
+                message[name] = item
         raw = body.encode() if isinstance(body, str) else body
         response = urllib.response.addinfourl(io.BytesIO(raw), message, req.full_url, status)
         response.msg = "fake"  # type: ignore[attr-defined]  # urllib's error processor reads it
@@ -71,7 +75,7 @@ def masker(base: SharpitSettings | None = None) -> Masker:
 
 
 def client(
-    routes: dict[str, Any], token: str | None = "local-token", **overrides: Any
+    routes: Mapping[str, Any], token: str | None = "local-token", **overrides: Any
 ) -> tuple[GitHubApiClient, FakeTransport]:
     transport = FakeTransport(routes)
     s = settings(**overrides)

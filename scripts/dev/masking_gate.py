@@ -260,7 +260,7 @@ def start(label: str, src: Path, path: Path, out: Path, fields: tuple[str, ...])
         str(out),
         ",".join(fields),
     ]
-    return subprocess.Popen(command, cwd=out.parent)  # noqa: S603  # cwd: the temporary directory, never the repo
+    return subprocess.Popen(command, cwd=out.parent)  # cwd: the temporary directory, never the repo
 
 
 def resolve(role: str, available: Iterable[str]) -> dict[str, str]:

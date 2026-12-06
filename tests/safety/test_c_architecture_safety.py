@@ -30,17 +30,17 @@ def _seeded_violations(ctx: Any) -> dict[str, Any]:
     The sample app is built by a factory no module holds, so its own scan has no source to read; the service is
     seeded (before first use) with one evaluated finding, then scanned through its normal path.
     """
-    from sharpit.engine.advisors.findings import Finding  # noqa: PLC0415
-    from sharpit.engine.advisors.report import evidence  # noqa: PLC0415
-    from sharpit.engine.advisors.scan import Evaluation  # noqa: PLC0415
-    from sharpit.engine.collectors.architecture.report import (  # noqa: PLC0415
+    from sharpit.engine.advisors.findings import Finding
+    from sharpit.engine.advisors.report import evidence
+    from sharpit.engine.advisors.scan import Evaluation
+    from sharpit.engine.collectors.architecture.report import (
         RULES,
         ArchitectureScanDetail,
         ArchitectureService,
         architecture_service,
     )
-    from sharpit.engine.singleflight import SingleFlight  # noqa: PLC0415
-    from sharpit.engine.tools import dismissal_store  # noqa: PLC0415
+    from sharpit.engine.singleflight import SingleFlight
+    from sharpit.engine.tools import dismissal_store
 
     rule = RULES[0]  # ARCH-PKG-001
     finding = Finding(rule.id, "architecture", rule.severity, "app.a cycle", "Circular package dependency: a -> b -> a")
@@ -95,8 +95,8 @@ def test_inactive_install_answers_404(path: str) -> None:
 
 def test_architecture_violations_tool_uses_rule_violations_schema() -> None:
     # derived: BootUiMcpService.schema RULE_VIOLATIONS, as get_rest_api_rule_violations (review fix 1: GET /cli 500)
-    from sharpit.engine.tools import TOOLS  # noqa: PLC0415
-    from sharpit.engine.tools04.architecture import TOOLS as ARCHITECTURE_TOOLS  # noqa: PLC0415
+    from sharpit.engine.tools import TOOLS
+    from sharpit.engine.tools04.architecture import TOOLS as ARCHITECTURE_TOOLS
 
     rest_api = next(t for t in TOOLS if t.name == "get_rest_api_rule_violations")
     architecture = next(t for t in ARCHITECTURE_TOOLS if t.name == "get_architecture_rule_violations")

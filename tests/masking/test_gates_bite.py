@@ -98,7 +98,7 @@ def test_the_regions_gate_passes_an_ideal_error_and_fails_a_blank_one() -> None:
     ideal = gates.failures_regions(_ideal_error(carrier), BASE_ROWS, carrier)
     planted = gates.failures_regions(_blank, BASE_ROWS, carrier)
     assert not ideal, f"{len(ideal)} rows fail an ideal error: the oracle is wrong"
-    assert len(planted) == sum(gates._closes(row) for row in BASE_ROWS)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    assert len(planted) == sum(gates._closes(row) for row in BASE_ROWS)  # pyright: ignore[reportPrivateUsage]
 
 
 # --- mutants ---------------------------------------------------------------------------------------------------------

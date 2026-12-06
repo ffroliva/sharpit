@@ -711,9 +711,22 @@ def test_mask_request_path_masks_a_session_id_matrix_parameter_like_traces_and_j
     expected = f"/orders;{name}={MASK}/42"
     masker = Masker(M, True)
     assert masker.mask_request_path(path) == expected
+    assert masker.mask_path_every_matrix(path) == expected
     assert traces._path(masker, "http.target", path) == expected
-    assert journal._path(path, masker) == expected
+    assert journal._mask(path, "path", masker) == expected
 
 
 def test_mask_request_path_keeps_an_ordinary_matrix_parameter_visible() -> None:
     assert Masker(M, True).mask_request_path("/orders;page=2/42") == "/orders;page=2/42"
+
+
+def test_matrix_every_keeps_ampersand_tail_hidden() -> None:
+    masker = Masker(M, True)
+    assert masker.mask_path_every_matrix("/a;x=1&y=2/b") == f"/a;x={MASK}/b"
+    assert masker.mask_path_every_matrix("/a;x=1&") == f"/a;x={MASK}"
+
+
+def test_matrix_every_masks_empty_parameter() -> None:
+    masker = Masker(M, True)
+    assert masker.mask_path_every_matrix("/a;;b/") == f"/a;{MASK};{MASK}/"
+    assert masker.mask_path_every_matrix("/a;x=1;") == f"/a;x={MASK};{MASK}"

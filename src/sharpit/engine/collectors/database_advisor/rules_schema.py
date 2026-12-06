@@ -7,11 +7,25 @@ absence from that inventory.
 
 from __future__ import annotations
 
-import itertools
-from typing import Any
+from typing import Any, cast
 
 from sharpit.engine.advisors.rules import RuleDefinition
-from sharpit.engine.collectors.database_advisor.catalog import Hit, Outcome, Rule, Source, unreadable
+from sharpit.engine.collectors.database_advisor.catalog import (
+    Hit,
+    Outcome,
+    Rule,
+    Source,
+    Table,
+    identity,
+    pairs,
+    unreadable,
+    where,
+)
+from sharpit.engine.collectors.database_advisor.enforcement import fk_action_enabled
+from sharpit.engine.collectors.database_advisor.index_compare_mysql import (
+    duplicate_index_mysql,
+    pk_overlap_mysql,
+)
 
 SCHEMA = "Schema"
 
@@ -28,16 +42,7 @@ MIGRATION_TABLES = frozenset(
     }
 )
 _NARROW = frozenset({"TINYINT", "SMALLINT", "INT2", "SMALLSERIAL", "SERIAL2"})
-
-Table = dict[str, Any]
-
-
-def _where(source: Source, table: Table, suffix: str = "") -> str:
-    return f"{source.name}/{table['name']}{suffix}"
-
-
-def _identity(source: Source, table: Table, *parts: str) -> str:
-    return "|".join((f"ds={source.name}", f"table={table['name']}", *parts))
+_MYSQL_FAMILY = ("mysql", "mariadb")
 
 
 def _plain(index: dict[str, Any]) -> bool:
@@ -46,23 +51,13 @@ def _plain(index: dict[str, Any]) -> bool:
     return options.get("postgresql_where", "None") == "None" and options.get("postgresql_using", "btree") == "btree"
 
 
+def _sorting(index: dict[str, Any]) -> tuple[tuple[str, str], ...]:
+    raw = cast("dict[object, object]", index.get("column_sorting") or {})
+    return tuple((str(k), str(v)) for k, v in sorted(raw.items()) if str(v) != "('asc',)")
+
+
 def _fk_label(fk: dict[str, Any], position: int) -> str:
     return fk["name"] or f"fk#{position + 1}"
-
-
-def _pairs(source: Source, table: Table, groups: dict[Any, list[str]], noun: str, part: str) -> list[Hit]:
-    hits: list[Hit] = []
-    for names in groups.values():
-        for a, b in itertools.combinations(sorted(names), 2):
-            hits.append(
-                (
-                    _where(source, table, f": {a}, {b}"),
-                    f"Datasource `{source.name}`: table `{table['name']}` has {noun} `{a}` and `{b}` with the same "
-                    "definition.",
-                    _identity(source, table, f"{part}={a}", f"{part}={b}"),
-                )
-            )
-    return hits
 
 
 def _missing_primary_key(source: Source) -> Outcome:
@@ -70,9 +65,9 @@ def _missing_primary_key(source: Source) -> Outcome:
         return reason
     return [
         (
-            _where(source, t),
+            where(source, t),
             f"Datasource `{source.name}`: table `{t['name']}` has no primary key.",
-            _identity(source, t),
+            identity(source, t),
         )
         for t in source.tables
         if not t["primaryKey"] and t["name"].lower() not in MIGRATION_TABLES
@@ -94,10 +89,10 @@ def _foreign_key_access_path(source: Source) -> Outcome:
             listed = ", ".join(columns)
             hits.append(
                 (
-                    _where(source, t, f"({listed})"),
+                    where(source, t, f"({listed})"),
                     f"Datasource `{source.name}`: foreign key `{_fk_label(fk, position)}` on `{t['name']}"
                     f"({listed})` has no index leading on its columns.",
-                    _identity(source, t, f"fk={_fk_label(fk, position)}"),
+                    identity(source, t, f"fk={_fk_label(fk, position)}"),
                 )
             )
     return hits
@@ -106,14 +101,16 @@ def _foreign_key_access_path(source: Source) -> Outcome:
 def _duplicate_index(source: Source) -> Outcome:
     if (reason := unreadable(source)) is not None:
         return reason
+    if source.dialect in _MYSQL_FAMILY:
+        return duplicate_index_mysql(source)
     hits: list[Hit] = []
     for t in source.tables:
         groups: dict[Any, list[str]] = {}
         for ix in t["indexes"]:
             if None not in ix["columns"]:  # an expression's definition is unknown, so it proves no equality
-                key = (tuple(ix["columns"]), ix["unique"], tuple(sorted(ix["options"].items())))
+                key = (tuple(ix["columns"]), ix["unique"], _sorting(ix), tuple(sorted(ix["options"].items())))
                 groups.setdefault(key, []).append(ix["name"])
-        hits += _pairs(source, t, groups, "indexes", "index")
+        hits += pairs(source, t, groups, "indexes", "index")
     return hits
 
 
@@ -129,10 +126,10 @@ def _fk_mismatches(
         if child_type != target_type:
             hits.append(
                 (
-                    _where(source, t, f".{child}"),
+                    where(source, t, f".{child}"),
                     f"Datasource `{source.name}`: `{t['name']}.{child}` is {child_type} but references "
                     f"`{fk['referredTable']}.{target}`, which is {target_type}.",
-                    _identity(source, t, f"fk={_fk_label(fk, position)}", f"column={child}"),
+                    identity(source, t, f"fk={_fk_label(fk, position)}", f"column={child}"),
                 )
             )
     return hits
@@ -177,13 +174,15 @@ def _foreign_key_type_mismatch(source: Source) -> Outcome:
 def _unique_index_duplicating_primary_key(source: Source) -> Outcome:
     if (reason := unreadable(source)) is not None:
         return reason
+    if source.dialect in _MYSQL_FAMILY:
+        return pk_overlap_mysql(source)
     # SQLAlchemy never lists the primary key's own index, so the constraint itself is the backing index
     return [
         (
-            _where(source, table, f".{index['name']}"),
+            where(source, table, f".{index['name']}"),
             f"Datasource `{source.name}`: unique index `{index['name']}` on `{table['name']}` repeats the primary "
             "key's columns.",
-            _identity(source, table, f"index={index['name']}"),
+            identity(source, table, f"index={index['name']}"),
         )
         for table in source.tables
         if not table["truncated"] and table["primaryKey"]
@@ -191,6 +190,7 @@ def _unique_index_duplicating_primary_key(source: Source) -> Outcome:
         if index["name"] != table.get("primaryKeyName")
         and index["unique"]
         and _plain(index)
+        and not _sorting(index)
         and index["columns"] == table["primaryKey"]
     ]
 
@@ -202,10 +202,10 @@ def _duplicate_foreign_key(source: Source) -> Outcome:
     for t in source.tables:
         groups: dict[Any, list[str]] = {}
         for position, fk in enumerate(t["foreignKeys"]):
-            pairs = frozenset(zip(fk["columns"], fk["referredColumns"], strict=False))
-            key = (fk["referredSchema"], fk["referredTable"], pairs, tuple(sorted(fk["options"].items())))
+            fk_pairs = frozenset(zip(fk["columns"], fk["referredColumns"], strict=False))
+            key = (fk["referredSchema"], fk["referredTable"], fk_pairs, tuple(sorted(fk["options"].items())))
             groups.setdefault(key, []).append(_fk_label(fk, position))
-        hits += _pairs(source, t, groups, "foreign keys", "fk")
+        hits += pairs(source, t, groups, "foreign keys", "fk")
     return hits
 
 
@@ -219,10 +219,10 @@ def _narrow_generated_primary_key(source: Source) -> Outcome:
         if key and key["autoincrement"] and key["type"].split("(")[0].upper() in _NARROW:
             hits.append(
                 (
-                    _where(source, t, f".{key['name']}"),
+                    where(source, t, f".{key['name']}"),
                     f"Datasource `{source.name}`: generated primary key `{t['name']}.{key['name']}` is "
                     f"{key['type']}, a narrow domain.",
-                    _identity(source, t, f"column={key['name']}"),
+                    identity(source, t, f"column={key['name']}"),
                 )
             )
     return hits
@@ -269,35 +269,81 @@ def _fk_set_null_hit(
         f"{source.name}: {t['name']} foreign key {fk_name} {cols_repr} specifies {action}, but {columns_text}; "
         f"a parent {trigger} will fail the NOT NULL constraint."
     )
-    return _where(source, t, f": {fk_name}"), text, _identity(source, t, f"fk={fk_name}")
+    return where(source, t, f": {fk_name}"), text, identity(source, t, f"fk={fk_name}")
+
+
+def _pg_set_null_actions(
+    source: Source, t: Table, fk: dict[str, Any], position: int, delete_set_null: bool, update_set_null: bool
+) -> tuple[bool, bool, str | None]:
+    unknown: str | None = None
+    fk_name = _fk_label(fk, position)
+    if delete_set_null:
+        enabled = fk_action_enabled(source, t, fk, "delete")
+        if enabled is None:
+            unknown = f"{t['name']} foreign key {fk_name}: ON DELETE SET NULL trigger activation is unknown."
+        delete_set_null = enabled is True
+    if update_set_null:
+        enabled = fk_action_enabled(source, t, fk, "update")
+        if enabled is None:
+            update_unknown = f"{t['name']} foreign key {fk_name}: ON UPDATE SET NULL trigger activation is unknown."
+            unknown = f"{unknown} {update_unknown}" if unknown is not None else update_unknown
+        update_set_null = enabled is True
+    return delete_set_null, update_set_null, unknown
 
 
 def _foreign_key_set_null_on_not_null_column(source: Source) -> Outcome:
     if (reason := unreadable(source)) is not None:
         return reason
     hits: list[Hit] = []
+    eligible = 0
     unknown: str | None = None
+    inactive: str | None = None
     for t in source.tables:
-        table_unknown = _fk_set_null_table(source, t, hits)
+        table_eligible, table_unknown, table_inactive = _fk_set_null_table(source, t, hits)
+        eligible += table_eligible
         unknown = unknown or table_unknown
-    return hits if hits or unknown is None else unknown
+        inactive = inactive or table_inactive
+    if hits:
+        return hits
+    if unknown is not None:
+        return unknown
+    if eligible == 0 and inactive is not None:
+        return inactive
+    return []
 
 
-def _fk_set_null_table(source: Source, t: Table, hits: list[Hit]) -> str | None:
-    """Appends the table's SET NULL hits to ``hits``; the unknown-nullability reason when one of its keys has one."""
+def _fk_set_null_table(source: Source, t: Table, hits: list[Hit]) -> tuple[int, str | None, str | None]:
+    """Returns ``(eligible, unknown_reason, inactive_pg_reason)`` while appending SET NULL hits to ``hits``."""
+    eligible = 0
     unknown: str | None = None
+    inactive: str | None = None
     cols_by_name = {c["name"]: c for c in t["columns"]}
     for position, fk in enumerate(t["foreignKeys"]):
         delete_set_null, update_set_null = _fk_set_null_rules(fk)
         fk_cols = fk["columns"]
         if not fk_cols or (not delete_set_null and not update_set_null):
+            eligible += 1
             continue
         state = _fk_nullability(cols_by_name, fk_cols)
+        if state == "nullable":
+            eligible += 1
+            continue
         if state == "unknown":
-            unknown = f"{t['name']}: referencing column nullability is unknown."
-        elif state == "not_null":
-            hits.append(_fk_set_null_hit(source, t, fk, position, delete_set_null, update_set_null))
-    return unknown
+            unknown = unknown or f"{t['name']}: referencing column nullability is unknown."
+            continue
+        if source.dialect == "postgresql":
+            delete_set_null, update_set_null, pg_unknown = _pg_set_null_actions(
+                source, t, fk, position, delete_set_null, update_set_null
+            )
+            unknown = unknown or pg_unknown
+            if not delete_set_null and not update_set_null:
+                inactive = (
+                    inactive or f"{t['name']} foreign key {_fk_label(fk, position)}: SET NULL trigger is inactive."
+                )
+                continue
+        eligible += 1
+        hits.append(_fk_set_null_hit(source, t, fk, position, delete_set_null, update_set_null))
+    return eligible, unknown, inactive
 
 
 RULES = (
@@ -336,8 +382,8 @@ RULES = (
             "Exact duplicate index candidates",
             SCHEMA,
             "LOW",
-            "Compares fully known ordinary index keys, uniqueness and reported dialect options. Prefixes, expressions, "
-            "predicates and unknown definitions are not compared.",
+            "Compares fully known ordinary index keys, direction, visibility (on MySQL/MariaDB InnoDB), uniqueness and "
+            "reported dialect options. Prefixes, expressions, predicates and unknown definitions are not compared.",
             "Review both definitions, constraint dependencies, index hints and workload before considering removal. "
             "Even an exact structural duplicate does not prove workload-neutral removal.",
             "https://use-the-index-luke.com/sql/dml",
@@ -365,8 +411,8 @@ RULES = (
             "Unique index duplicating a proven primary-key backing index",
             SCHEMA,
             "LOW",
-            "Detects an ordinary unique index whose key columns are exactly the primary key's, in order; the "
-            "primary key's own index is never listed by the inspector.",
+            "Detects an ordinary unique index whose key columns, direction and visibility match the primary key's; "
+            "on MySQL/MariaDB it compares against the catalog's PRIMARY InnoDB index.",
             "Review definitions, payload, constraint ownership and dependencies before considering removal. Matching "
             "primary-key columns alone is not evidence that an index is redundant.",
             "https://use-the-index-luke.com/sql/dml",
