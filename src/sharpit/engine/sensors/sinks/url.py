@@ -30,6 +30,9 @@ _BAD_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
 _C0_AND_SPACE = "".join(chr(code) for code in range(33))
 _CONN_META_CACHE: dict[type[object], tuple[str, int, Any]] = {}
 _CONN_META_CACHE_MAX = 256
+_TYPE_MRO = type.__dict__["__mro__"]
+_TYPE_NAME = type.__dict__["__name__"]
+_TYPE_DICT = type.__dict__["__dict__"]
 
 
 def _looks_like_id(segment: str) -> bool:
@@ -179,17 +182,31 @@ def _special_conn_origin(default_port: int, host: str, port_val: object) -> str 
     return _build_origin("https" if default_port == 443 else "http", host, port, drop_default_port=True)
 
 
-def _read_conn_meta(cls: type[object]) -> tuple[str, int, Any]:
-    mro = type.__getattribute__(cls, "__mro__")
-    is_https = any("HTTPS" in type.__getattribute__(base, "__name__") for base in mro)
-    dict_descr: Any = None
+def _find_dict_descriptor(mro: tuple[type[object], ...]) -> Any:
     for base in mro:
-        ns = type.__getattribute__(base, "__dict__")
+        raw_ns: object = _TYPE_DICT.__get__(base)
+        if type(raw_ns) not in (types.MappingProxyType, dict):
+            return None
+        ns = cast("types.MappingProxyType[str, object]", raw_ns)
         if "__dict__" in ns:
-            candidate = ns["__dict__"]
-            if type(candidate) is types.GetSetDescriptorType:
-                dict_descr = candidate
-            break
+            candidate: object = ns["__dict__"]
+            return candidate if type(candidate) is types.GetSetDescriptorType else None
+    return None
+
+
+def _read_conn_meta(cls: type[object]) -> tuple[str, int, Any]:
+    raw_mro: object = _TYPE_MRO.__get__(cls)
+    if type(raw_mro) is not tuple:
+        return "http://", 80, None
+    mro = cast("tuple[type[object], ...]", raw_mro)
+    is_https = False
+    for base in mro:
+        name: object = _TYPE_NAME.__get__(base)
+        if type(name) is not str:
+            return "http://", 80, None
+        if "HTTPS" in name:
+            is_https = True
+    dict_descr = _find_dict_descriptor(mro)
     return ("https://" if is_https else "http://"), (443 if is_https else 80), dict_descr
 
 
@@ -556,6 +573,7 @@ class Url:
     key_spans: tuple[tuple[int, int], ...]
     truncated: bool = False
     raw_path: str = ""
+    raw_query_fallback: bool = False
 
     @classmethod
     def _from_parts(cls, origin: str, raw_path: str, raw_query: str, *, truncated: bool = False) -> Url:
@@ -573,6 +591,7 @@ class Url:
                 truncated,
                 raw_path,
             )
+        raw_query_fallback = "%" in raw_query and _BAD_ESCAPE.search(raw_query.rstrip("&")) is not None
         parts = [origin, decoded_path]
         key_spans: list[tuple[int, int]] = []
         pos = path_end
@@ -582,7 +601,16 @@ class Url:
             key_spans.append((key_start, key_end))
             parts.append(f"{key}={val}")
             pos = key_end + 1 + len(val)
-        return cls(SEPARATOR.join(parts), origin, path_start, path_end, tuple(key_spans), truncated, raw_path)
+        return cls(
+            SEPARATOR.join(parts),
+            origin,
+            path_start,
+            path_end,
+            tuple(key_spans),
+            truncated,
+            raw_path,
+            raw_query_fallback,
+        )
 
     @classmethod
     def of(cls, raw_url: str) -> Url | None:
