@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import pytest
@@ -28,6 +29,19 @@ def _source(
     return Source("db", dialect, driver, "AVAILABLE", None, catalog, pool, url_keys, echo)
 
 
+def _pin_logger(monkeypatch: pytest.MonkeyPatch, level: int = logging.WARNING) -> None:
+    monkeypatch.setitem(
+        logging.Logger.manager.loggerDict, "sqlalchemy.engine", logging.Logger("sqlalchemy.engine", level=level)
+    )
+
+
+def _source_from_engine(engine: Any) -> Source:
+    dialect, driver, pool, url_keys, *rest = engine_facts(engine)
+    catalog: dict[str, Any] = {"dialect": dialect, "tables": [], "tableCount": 0, "truncated": False,
+                               "complete": True, "diagnostics": [], "server": dict(PG_SERVER)}  # fmt: skip
+    return Source("db", dialect, driver, "AVAILABLE", None, catalog, pool, url_keys, *rest)
+
+
 def _pool(**changes: Any) -> Pool:
     return Pool(**{**vars(QUEUE), **changes})
 
@@ -48,6 +62,87 @@ def test_engine_echo_is_reported() -> None:
 
 def test_engine_without_echo_passes() -> None:
     assert _identities(_check("DB-DRIVER-007", _source())) == []
+
+
+def test_echo_with_exposed_parameters_reports_values_finding(monkeypatch: pytest.MonkeyPatch) -> None:
+    # adapted from: HibernateAdvisorObservationTests
+    #   .jdbcValueLoggingKeepsIndependentFindingsAndCoverageForKnownAndUnknownLoggerStates
+    sa = pytest.importorskip("sqlalchemy")
+    _pin_logger(monkeypatch)
+    engine = sa.create_engine("sqlite://", echo=True, hide_parameters=False)
+
+    outcome = _check("DB-DRIVER-007", _source_from_engine(engine))
+
+    assert isinstance(outcome, list)
+    assert _identities(outcome) == ["ds=db|setting=echo", "ds=db|setting=echo-values"]
+
+
+def test_echo_with_hidden_parameters_omits_values_finding(monkeypatch: pytest.MonkeyPatch) -> None:
+    # adapted from: HibernateAdvisorObservationTests
+    #   .jdbcValueLoggingKeepsIndependentFindingsAndCoverageForKnownAndUnknownLoggerStates
+    sa = pytest.importorskip("sqlalchemy")
+    _pin_logger(monkeypatch)
+    engine = sa.create_engine("sqlite://", echo=True, hide_parameters=True)
+
+    outcome = _check("DB-DRIVER-007", _source_from_engine(engine))
+
+    assert isinstance(outcome, list)
+    assert _identities(outcome) == ["ds=db|setting=echo"]
+
+
+def test_echo_debug_values_finding_names_result_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    # adapted from: HibernateAdvisorObservationTests
+    #   .jdbcValueLoggingKeepsIndependentFindingsAndCoverageForKnownAndUnknownLoggerStates
+    sa = pytest.importorskip("sqlalchemy")
+    _pin_logger(monkeypatch)
+    engine = sa.create_engine("sqlite://", echo="debug")
+
+    outcome = _check("DB-DRIVER-007", _source_from_engine(engine))
+
+    assert isinstance(outcome, list)
+    values = [msg for _target, msg, identity in outcome if identity == "ds=db|setting=echo-values"]
+    assert len(values) == 1
+    assert "result rows" in values[0].lower()
+
+
+def test_registered_sqlalchemy_engine_debug_logger_reports_values_finding(monkeypatch: pytest.MonkeyPatch) -> None:
+    # adapted from: HibernateAdvisorObservationTests
+    #   .jdbcValueLoggingKeepsIndependentFindingsAndCoverageForKnownAndUnknownLoggerStates
+    parent = logging.Logger("sqlalchemy", level=logging.DEBUG)
+    logger = logging.Logger("sqlalchemy.engine", level=logging.NOTSET)
+    logger.parent = parent
+    monkeypatch.setitem(logging.Logger.manager.loggerDict, "sqlalchemy.engine", logger)
+    engine = type("Engine", (), {"dialect": None, "url": None, "pool": None, "echo": False, "hide_parameters": False})()
+
+    outcome = _check("DB-DRIVER-007", _source_from_engine(engine))
+
+    assert isinstance(outcome, list)
+    assert _identities(outcome) == ["ds=db|setting=echo-values"]
+
+
+def test_unreadable_logger_level_skips_values_check_rather_than_passing(monkeypatch: pytest.MonkeyPatch) -> None:
+    # adapted from: HibernateRulesTests.jdbcValueLoggingCannotConcludeFromMissingBindDeclarationsAlone
+    class _UnreadableLogger(logging.Logger):
+        def getEffectiveLevel(self) -> int:
+            raise RuntimeError("logger level unreadable")
+
+    monkeypatch.setitem(logging.Logger.manager.loggerDict, "sqlalchemy.engine", _UnreadableLogger("sqlalchemy.engine"))
+    engine = type("Engine", (), {"dialect": None, "url": None, "pool": None, "echo": False, "hide_parameters": False})()
+
+    outcome = _check("DB-DRIVER-007", _source_from_engine(engine))
+
+    assert isinstance(outcome, str)
+    assert "logger" in outcome.lower()
+
+
+def test_reading_echo_evidence_does_not_register_sqlalchemy_engine_logger(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delitem(logging.Logger.manager.loggerDict, "sqlalchemy.engine", raising=False)
+    engine = type("Engine", (), {"dialect": None, "url": None, "pool": None, "echo": False, "hide_parameters": False})()
+
+    source = _source_from_engine(engine)
+    _check("DB-DRIVER-007", source)
+
+    assert "sqlalchemy.engine" not in logging.Logger.manager.loggerDict
 
 
 def test_missing_connect_timeout_is_reported_for_libpq_style_drivers() -> None:
