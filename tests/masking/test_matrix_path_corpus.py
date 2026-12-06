@@ -9,6 +9,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from sharpit.engine.capture import journal, traces
 from sharpit.engine.masking import Exposure, Masker
 
@@ -81,3 +83,17 @@ def test_trace_and_journal_paths_match_the_pinned_corpus() -> None:
             break
 
     assert mismatches == [], "Matrix path corpus drift:\n" + "\n".join(mismatches)
+
+
+@pytest.mark.parametrize("secret", ["token", "identity_key"])
+@pytest.mark.parametrize("exposure", list(Exposure))
+@pytest.mark.parametrize("mask_secrets", [True, False])
+def test_a_one_character_console_secret_keeps_matrix_parameters_masked(
+    secret: str, exposure: Exposure, mask_secrets: bool
+) -> None:
+    """A never-shown secret equal to the reveal probe value keeps every matrix parameter masked, as before the move."""
+    kwargs: dict[str, Any] = {"token": "x"} if secret == "token" else {"identity_key": b"x"}
+    masker = Masker(exposure, mask_secrets, **kwargs)
+    assert traces._path(masker, "http.target", "/a;k=v") == "/a;k=******"
+    withheld = exposure is Exposure.METADATA_ONLY  # the journal withholds a path whole under METADATA_ONLY
+    assert journal._mask("/a;k=v", "path", masker) == (None if withheld else "/a;k=******")
