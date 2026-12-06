@@ -86,7 +86,16 @@ def _stands_alone(row: Mapping[str, object]) -> bool:
     sensor = row.get("sensor") or row.get("source")
     if sensor != "security-sinks":
         return True
-    return not (bool(row.get("numeric", False)) or bool(row.get("positionUnknown", False)))
+    if bool(row.get("numeric", False)) or bool(row.get("bareLiteral", False)):
+        return False
+    kind = row.get("kind")
+    if kind not in ("SQL text", "sql"):
+        return not bool(row.get("positionUnknown", False))
+    if bool(row.get("crossesLiteral", False)):
+        return True
+    if bool(row.get("positionUnknown", False)):
+        return False
+    return row.get("location") != "outside a literal"
 
 
 def _attribution_and_scope(row: Mapping[str, object], request_id: str | None) -> tuple[str, str]:
@@ -223,7 +232,9 @@ class Row:
         if self.key.scope == "other":
             return wording.OTHER
         mapped_kind = "file path" if self.key.kind in ("file-path", "file path") else self.key.kind
-        return wording.detail(mapped_kind, self.key.parameter, self.key.target, confirmed=self.confirmed())
+        return wording.detail(
+            mapped_kind, self.key.parameter, self.key.target, confirmed=self.confirmed(), location=self.key.location
+        )
 
     def to_store_row(self) -> StoreRow:
         return StoreRow(
@@ -349,12 +360,15 @@ class SideEffectsStore:
         req_id_str = str(request_id) if request_id is not None else None
         scope, attribution = _attribution_and_scope(row, req_id_str)
 
+        raw_target = row.get("target")
+        target_str = "(text not kept)" if raw_target is None and sensor == "security-sinks" else str(raw_target or "")
+
         key = RowKey(
             scope=scope,
             attribution=attribution,
             sensor=sensor,
             kind=kind,
-            target=str(row.get("target") or ""),
+            target=target_str,
             call_site=_opt_str(row.get("callSite") or row.get("call_site")),
             location=_opt_str(row.get("location")),
             parameter=_opt_str(row.get("parameter")),

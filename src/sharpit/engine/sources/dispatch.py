@@ -20,6 +20,7 @@ from sharpit.engine.sqltext import Dialect
 if TYPE_CHECKING:
     from sharpit.engine.capture.sqltrace import SqlTraceRecorder
     from sharpit.engine.context import SharpitContext
+    from sharpit.engine.sensors.sinks.matcher import SinkMatcher
 
 
 class SqlEvent(NamedTuple):
@@ -153,7 +154,9 @@ def recording(engine: object | None, source: str = "sqlalchemy") -> list[Sharpit
             continue
         if source not in c.capture.sql_delivered:
             c.capture.sql_delivered.add(source)
-        if _records(c) and source not in c.capture.suspended_sources:
+        if c.capture.sql_trace is None:
+            continue
+        if (_records(c) and source not in c.capture.suspended_sources) or c.capture.sink_matcher is not None:
             recording_contexts.append(c)
     return recording_contexts
 
@@ -226,11 +229,14 @@ def _journal_event(
 
 
 def _trace_text(
-    ctx: SharpitContext, recorder: SqlTraceRecorder, event: SqlEvent, info: RequestInfo | None, thread: str,
+    recorder: SqlTraceRecorder,
+    event: SqlEvent,
+    dialect: Dialect,
+    info: RequestInfo | None,
+    thread: str,
     site: str | None,
-) -> str | None:  # fmt: skip
+) -> str | None:
     """The statement's literal-free text: recorded as a trace row, or only shaped for the journal while paused."""
-    dialect = event_dialect(event, lambda ctx=ctx: application_family(ctx))
     if not recorder.recording:
         return recorder.journal_text(event.sql, dialect)
     return recorder.record(
@@ -250,24 +256,43 @@ def _trace_text(
     )
 
 
-def _captures_call_site(targets: list[SharpitContext]) -> bool:
+def _captures_call_site(targets: list[SharpitContext], source: str) -> bool:
     for ctx in targets:
         recorder = ctx.capture.sql_trace
-        if recorder is not None and recorder.capture_call_site:
+        if (
+            recorder is not None
+            and recorder.capture_call_site
+            and _records(ctx)
+            and source not in ctx.capture.suspended_sources
+        ):
             return True
     return False
 
 
+def _check_sql_sinks(
+    matcher: SinkMatcher, ctx: SharpitContext, event: SqlEvent, dialect: Dialect, info: RequestInfo
+) -> None:
+    try:
+        matcher.check_sql(event.sql, dialect, info)
+    except Exception as exc:  # noqa: BLE001
+        _context_failed(ctx, exc, "security-sinks")
+
+
 def _record(event: SqlEvent, targets: list[SharpitContext]) -> None:
     info = REQUEST.get()
-    site = call_site(None) if _captures_call_site(targets) else None
+    site = call_site(None) if _captures_call_site(targets, event.source) else None
     thread = threading.current_thread().name
     for ctx in targets:
         recorder = ctx.capture.sql_trace
         if recorder is None:
             continue
         try:
-            text = _trace_text(ctx, recorder, event, info, thread, site)
+            dialect = event_dialect(event, lambda ctx=ctx: application_family(ctx))
+            if (matcher := ctx.capture.sink_matcher) is not None and info is not None:
+                _check_sql_sinks(matcher, ctx, event, dialect, info)
+            if not (_records(ctx) and event.source not in ctx.capture.suspended_sources):
+                continue
+            text = _trace_text(recorder, event, dialect, info, thread, site)
         except Exception as exc:  # noqa: BLE001
             _context_failed(ctx, exc)
             continue

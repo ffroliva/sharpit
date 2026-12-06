@@ -195,6 +195,7 @@ def test_the_default_owns_publishes_nothing() -> None:
     REQUEST.set(info("file=report-q3"))
     matcher = SinkMatcher("ctx", on=True)
     sensor = SecuritySinksSensor(matcher)
+    assert repr(sensor) == "SecuritySinksSensor()"
     assert sensor.name == "security-sinks"
     assert sensor.events == ()
     assert sensor.record("any", ()) == ()
@@ -332,3 +333,105 @@ def test_not_owned_work_publishes_no_row_and_takes_no_call_site(monkeypatch: pyt
     match = matcher.check(text, "file")
     assert match is not None
     assert matcher.rows("file", match, text, target="/srv/out") == ()
+
+
+def test_sql_sink_row_size_matches_flat_walk() -> None:
+    from sharpit.engine.capture.journal import _flat  # pyright: ignore[reportPrivateUsage]
+    from sharpit.engine.sensors.audit import row_size
+
+    for location in ("inside a literal", "outside a literal", None):
+        for target in ("SELECT * FROM t WHERE x = '{x}'", None):
+            row: dict[str, str | int | bool | None] = {
+                "source": "security-sinks",
+                "kind": "SQL text",
+                "target": target,
+                "parameter": "x",
+                "location": location,
+                "numeric": False,
+                "bareLiteral": False,
+                "crossesLiteral": False,
+                "positionUnknown": location is None,
+                "callSite": "app:fn",
+                "at": 1_000_000,
+                "requestId": "a" * 16,
+                "rawHash": 11,
+                "redactedHash": 22 if target is not None else 0,
+            }
+            assert row_size(row) == _flat(row)[1]
+
+
+def test_check_sql_drops_target_on_partial_scan() -> None:
+    from sharpit.engine.sqltext import Dialect
+
+    matcher = SinkMatcher("ctx", on=True, owner=lambda _scope: "app:fn")
+    pad = "SELECT * FROM t WHERE n = 'alice' AND c IN (" + "1," * 8200
+    sql = f"{pad[: 16_384 - 6]}ORDERBYSECRETVALUE)"
+    req = info("name=alice&sort=ORDERBYSECRETVALUE")
+    rows = matcher.check_sql(sql, Dialect.POSTGRESQL, req)
+    assert len(rows) == 1
+    assert rows[0]["target"] is None
+
+
+@pytest.mark.parametrize("case", ["partial", "overflow"])
+def test_check_sql_skips_secret_pass_and_drops_target_when_not_kept(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    from sharpit.engine.sensors.sinks import sql as sql_module
+    from sharpit.engine.sqltext import Dialect
+
+    calls: list[str] = []
+    real_secret_spans = sql_module.secret_spans
+
+    def spy_secret_spans(intake: Any, text: str) -> Any:
+        calls.append(text)
+        return real_secret_spans(intake, text)
+
+    monkeypatch.setattr(sql_module, "secret_spans", spy_secret_spans)
+    matcher = SinkMatcher("ctx", on=True, owner=lambda _scope: "app:fn")
+    if case == "partial":
+        sql = f"SELECT * FROM t WHERE n = 'alice' AND pad = '{'z' * 16_500}'"
+    else:
+        sql = "SELECT * FROM t WHERE " + " AND ".join(["n = 'alice'"] * 9)
+    req = info("name=alice")
+    rows = matcher.check_sql(sql, Dialect.POSTGRESQL, req)
+    assert calls == []
+    assert len(rows) == 1
+    assert rows[0]["target"] is None
+    assert rows[0]["redactedHash"] == 0
+    assert rows[0]["location"] == "inside a literal"
+    assert rows[0]["positionUnknown"] is False
+
+
+def test_check_sql_drops_target_and_keeps_positions_after_per_request_render_budget() -> None:
+    from sharpit.engine.sqltext import Dialect
+
+    matcher = SinkMatcher("ctx", on=True, owner=lambda _scope: "app:fn")
+    req = info("name=alice&sort=created_at", request_id="b" * 16)
+    base = " AND ".join(f"c{i} = c{i + 1}" for i in range(1200))
+    for idx in range(4):
+        stmt = (f"SELECT /*{idx:04d}*/ * FROM t WHERE n = 'alice' AND {base}")[:16_384]
+        rows = matcher.check_sql(stmt, Dialect.POSTGRESQL, req)
+        assert len(rows) == 1
+        assert rows[0]["target"] is not None
+        assert rows[0]["redactedHash"] != 0
+
+    over_prefix = "SELECT /*0004*/ * FROM t WHERE n = 'alice' AND "
+    over_suffix = " ORDER BY created_at"
+    over_stmt = f"{over_prefix}{base[: 16_384 - len(over_prefix) - len(over_suffix)]}{over_suffix}"
+    assert len(over_stmt) == 16_384
+    over_rows = matcher.check_sql(over_stmt, Dialect.POSTGRESQL, req)
+    assert len(over_rows) == 2
+    assert over_rows[0]["target"] is None
+    assert over_rows[0]["redactedHash"] == 0
+    assert over_rows[0]["location"] == "inside a literal"
+    assert over_rows[1]["location"] == "outside a literal"
+
+    short_rows = matcher.check_sql("SELECT * FROM t WHERE n = 'alice'", Dialect.POSTGRESQL, req)
+    assert len(short_rows) == 1
+    assert short_rows[0]["target"] is None
+    assert short_rows[0]["redactedHash"] == 0
+    assert short_rows[0]["location"] == "inside a literal"
+
+    other_req = info("name=alice", request_id="c" * 16)
+    other_rows = matcher.check_sql("SELECT * FROM t WHERE n = 'alice'", Dialect.POSTGRESQL, other_req)
+    assert len(other_rows) == 1
+    assert other_rows[0]["target"] is not None
+    assert other_rows[0]["redactedHash"] != 0

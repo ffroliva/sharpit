@@ -21,10 +21,11 @@ _PROCESS_BASE = sum(map(len, _PROCESS_KEYS)) + len("processes") + len("start") +
 _FILE_KEYS = ("source", "kind", "target", "origin", "location", "requestId", "at", "callSite", "threadName")
 _FILE_BASE = sum(map(len, _FILE_KEYS)) + len("files") + len("unknown") + 2 * SCALAR_BYTES
 _SINK_KEYS = (
-    "source", "kind", "target", "parameter", "numeric", "positionUnknown",
+    "source", "kind", "target", "parameter", "location",
+    "numeric", "bareLiteral", "crossesLiteral", "positionUnknown",
     "callSite", "at", "requestId", "rawHash", "redactedHash",
 )  # fmt: skip
-_SINK_BASE = sum(map(len, _SINK_KEYS)) + len("security-sinks") + 5 * SCALAR_BYTES
+_SINK_BASE = sum(map(len, _SINK_KEYS)) + len("security-sinks") + 7 * SCALAR_BYTES
 
 
 def _sink_row_size(row: Mapping[str, Any]) -> int:
@@ -33,6 +34,7 @@ def _sink_row_size(row: Mapping[str, Any]) -> int:
         + len(row["kind"])
         + (SCALAR_BYTES if (target := row["target"]) is None else len(target))
         + len(row["parameter"])
+        + (SCALAR_BYTES if (loc := row.get("location")) is None else len(str(loc)))
         + (SCALAR_BYTES if (site := row["callSite"]) is None else len(site))
         + (SCALAR_BYTES if (req := row["requestId"]) is None else len(req))
     )

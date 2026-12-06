@@ -321,7 +321,7 @@ it('names only what the security sinks tab checks when it has no rows', async ()
   tab('Security sinks')?.click();
 
   await until(() =>
-    expect(h.text()).toContain('No request input has reached a command or a file path in this run.'),
+    expect(h.text()).toContain('No request input has reached SQL text, a command, or a file path in this run.'),
   );
-  expect(h.text()).not.toContain('SQL text');
+  expect(h.text()).not.toContain('outbound URL');
 });

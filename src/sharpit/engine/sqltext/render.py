@@ -13,7 +13,8 @@ from sharpit.engine.sqltext.lexer import SPACE_CHARS, Kind, Out, Scan, quoted_bo
 _SPACE = frozenset(SPACE_CHARS)
 _PLACEHOLDER_RUN = re.compile(r"\? *, *\?")  # what a folded list needs
 # never hidden in code: the statement keeps its shape, and the last masker pass still sees ``password=`` in the render
-_STRUCTURAL = frozenset('"`[],;()=<>')
+STRUCTURAL_CHARS = frozenset('"`[],;()=<>')
+_STRUCTURAL = STRUCTURAL_CHARS
 _NAME_BOUNDARIES = frozenset(" \t\r\n,([{")
 
 
@@ -86,7 +87,7 @@ def _last_placeholder(normalized: str, index: int) -> int:
         cursor = following
 
 
-def _hidden_flags(hidden: Sequence[tuple[int, int]], length: int) -> bytearray:
+def hidden_flags(hidden: Sequence[tuple[int, int]], length: int) -> bytearray:
     """One flag per character. Sorted first, so each character is written once however many spans overlap it."""
     flags, reach = bytearray(length), 0
     for start, end in sorted(hidden):
@@ -97,12 +98,15 @@ def _hidden_flags(hidden: Sequence[tuple[int, int]], length: int) -> bytearray:
     return flags
 
 
+_hidden_flags = hidden_flags
+
+
 def _space(pieces: list[str]) -> None:
     if pieces and pieces[-1] != " ":
         pieces.append(" ")
 
 
-def _release_name(source: str, flags: bytearray, start: int, literal: int, end: int) -> None:
+def release_name(source: str, flags: bytearray, start: int, literal: int, end: int) -> None:
     """A hit running from ``name=`` into the literal at ``literal`` was one token to the masker, ``bio="sk_live_..."``:
     the literal hides the value, so the name stays. Only a hit that is exactly ``name=`` and the literal ending at
     ``end`` releases its name: one that starts before the name, a url's ``?token=abc="v"``, or that joins another hidden
@@ -121,12 +125,16 @@ def _release_name(source: str, flags: bytearray, start: int, literal: int, end: 
             flags[name_start : literal - 1] = bytes(literal - cursor - 2)
 
 
+_release_name = release_name
+
+
 def _touches(source: str, flags: bytearray, at: int, step: int) -> bool:
     """Whether a hidden character sits at ``at``, past any whitespace in the direction ``step``: a hit is the hidden
     runs joined across whitespace, so ``Bearer <name>="v"`` and ``<name>='v'=<url>`` are one hit, not a name."""
-    while 0 <= at < len(source) and source[at] in _SPACE:
+    limit = min(len(source), len(flags))
+    while 0 <= at < limit and source[at] in _SPACE:
         at += step
-    return 0 <= at < len(source) and bool(flags[at])
+    return 0 <= at < limit and bool(flags[at])
 
 
 def _copy(source: str, span: tuple[int, int], flags: bytearray, pieces: list[str], collapse: bool, mask: str) -> None:

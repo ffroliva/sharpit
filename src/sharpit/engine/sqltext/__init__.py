@@ -28,7 +28,15 @@ from sharpit.engine.sqltext.lexer import (
     SqlLexer,
     quoted_body,
 )
-from sharpit.engine.sqltext.render import collapse_placeholder_lists, secrets, shape, shown
+from sharpit.engine.sqltext.render import (
+    STRUCTURAL_CHARS,
+    collapse_placeholder_lists,
+    hidden_flags,
+    release_name,
+    secrets,
+    shape,
+    shown,
+)
 
 if TYPE_CHECKING:
     from sharpit.engine.masking import Masker
@@ -49,7 +57,8 @@ type ErrorSource = str | BaseException
 
 
 _TAIL_WORD = re.compile(r"\w")
-_MASK_MARGIN = 4_096  # past the longest shape the masker reads whole: a JWT, a vendor token, a key and its value
+MASK_MARGIN = 4_096  # past the longest shape the masker reads whole: a JWT, a vendor token, a key and its value
+_MASK_MARGIN = MASK_MARGIN
 
 
 def _hide_joined_tails(sql: str, spans: list[tuple[int, int]]) -> None:
@@ -74,15 +83,6 @@ def secret_spans(masker: Masker, sql: str) -> list[tuple[int, int]] | None:
     if spans is not None:
         _hide_joined_tails(sql, spans)
     return spans
-
-
-def _masked_twin(masker: Masker) -> Masker:
-    """``MASKED`` with ``masker``'s own token and key: what a ``METADATA_ONLY`` shape shows is never more (council)."""
-    from sharpit.engine.masking import Exposure
-    from sharpit.engine.masking import Masker as MaskerType
-
-    token = masker._token  # pyright: ignore[reportPrivateUsage]
-    return MaskerType(Exposure.MASKED, True, token, identity_key=masker.identity_key)
 
 
 def _statement_text(
@@ -146,7 +146,7 @@ def _shape(masker: Masker, sql: str, dialect: Dialect) -> Shape:
     try:
         text = _statement_text(masker, sql, scan, secret, normalized, cuts)
         if text is None:  # METADATA_ONLY: a shape shows what MASKED shows, never the scan's text with no masker pass
-            text = _statement_text(_masked_twin(masker), sql, scan, secret, normalized, cuts)
+            text = _statement_text(masker.masked_twin(), sql, scan, secret, normalized, cuts)
     except Exception:
         text = MASK
     shown_text = MASK if text is None else text
@@ -195,7 +195,9 @@ def log_statement(masker: Masker, text: str, dialect: Dialect) -> str | None:
 __all__ = [
     "LEXER",
     "MASK",
+    "MASK_MARGIN",
     "SPACE_CHARS",
+    "STRUCTURAL_CHARS",
     "Candidate",
     "ChainReading",
     "Dialect",
@@ -213,10 +215,12 @@ __all__ = [
     "dialect_of_name",
     "exception_leaves",
     "fingerprint",
+    "hidden_flags",
     "is_database_exception",
     "load_key",
     "quoted_body",
     "read_chain",
+    "release_name",
     "resolve",
     "secret_spans",
     "secrets",

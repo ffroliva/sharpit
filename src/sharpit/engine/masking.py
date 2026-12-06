@@ -556,6 +556,10 @@ class Masker:
         """Whether ``text`` contains sharpit's own token or identity key."""
         return any(secret in text for secret in self._never_shown)
 
+    def masked_twin(self) -> Masker:
+        """Return a fresh ``MASKED`` twin with secret masking on, keeping this masker's token and identity key."""
+        return Masker(Exposure.MASKED, True, self._token, identity_key=self.identity_key)
+
     def mask(self, name: str, value: object) -> tuple[object | None, bool]:
         """Return ``(display_value, masked)``."""
         # sharpit's own token and identity key are never shown, whatever the mask setting or exposure: one grants the

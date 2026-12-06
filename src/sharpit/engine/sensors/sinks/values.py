@@ -53,7 +53,7 @@ F_SEEN = 32
 FROM_REQUEST_INPUT = "(not kept: it held request input)"
 NOT_CHECKED = "(not kept: not checked for request input)"
 
-Kind = Literal["command", "file"]
+Kind = Literal["sql", "command", "file", "url"]
 
 _HASH_KEY = os.urandom(32)
 _BAD_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
@@ -109,6 +109,7 @@ class _Entry:
         "path_pending",
         "pattern",
         "prefix",
+        "render_chars",
         "seen",
         "stopped",
         "value_chars",
@@ -128,6 +129,7 @@ class _Entry:
         self.misses: set[object] = set()
         self.misses_order: deque[object] = deque(_EMPTY_MISSES, maxlen=HASHES)
         self.seen: dict[int, None] = {}
+        self.render_chars = 0
         self.checks = 0
         self.comparisons = 0
         self.stopped = False
@@ -336,7 +338,7 @@ class RequestValues:
                 return _EMPTY
             if entry.stopped:
                 return _STOPPED
-            key = hash(text) if kind == "file" else ~hash(text)
+            key = hash((kind, text))
             misses = entry.misses
             if key in misses:
                 return _REPEATED
@@ -468,9 +470,11 @@ class RequestValues:
     ) -> Match:
         flags = (F_PARTIAL if partial else 0) | (F_OVERFLOW if overflow else 0) | (F_SEEN if seen else 0)
         redacted = _redact(text, spans, names, flags)
+        remap = {orig: pos for pos, orig in enumerate(matched)}
+        mapped_spans = tuple((remap[index], start, end) for index, start, end in spans)
         result = Match(
             tuple(names[i] for i in matched),
-            tuple(spans),
+            mapped_spans,
             flags,
             redacted,
             _numeric(text, spans, names, matched),
@@ -501,6 +505,22 @@ class RequestValues:
         try:
             if entry.generation == self._generation:
                 _remember(entry.seen, MATCHED_HASHES, match.text_hash)
+        finally:
+            entry.lock.release()
+
+    def charge_render_budget(self, request_id: str, chars: int, budget: int) -> bool:
+        """Charge ``chars`` against this request's target-render budget; return False once spent (fail closed)."""
+        entry = self._entries.get(request_id)
+        if entry is None or entry.generation != self._generation:
+            return False
+        if not entry.lock.acquire(False):
+            return False
+        try:
+            if entry.generation != self._generation or entry.render_chars + chars > budget:
+                entry.render_chars = budget + 1
+                return False
+            entry.render_chars += chars
+            return True
         finally:
             entry.lock.release()
 

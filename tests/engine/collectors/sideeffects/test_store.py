@@ -495,3 +495,111 @@ def test_unowned_rows_never_wait_or_drop() -> None:
     assert store.counts("security-sinks") == (1, 1)
     assert store.counts("processes") == (1, 1)
     assert [store.dropped(sensor) for sensor in ("files", "processes", "security-sinks")] == [0, 0, 0]
+
+
+# ported: SecuritySinksStoreTests.aValueInsideTrueFalseOrANumberWaitsAndOneCrossingALiteralStandsAlone
+def test_a_value_outside_a_literal_or_in_a_bare_literal_waits_and_crossing_stands_alone() -> None:
+    rings = FakeSensorRows()
+    store = SideEffectsStore(rings)
+    rings.append(
+        {
+            **sink_row(
+                1,
+                "select * from orders order by {sort}",
+                kind="SQL text",
+                parameter="sort",
+                raw_hash=1,
+                redacted_hash=10,
+            ),
+            "location": "outside a literal",
+            "bareLiteral": False,
+            "crossesLiteral": False,
+        }
+    )
+    rings.append(
+        {
+            **sink_row(
+                1, "select * from t where active = {on}", kind="SQL text", parameter="on", raw_hash=2, redacted_hash=20
+            ),
+            "location": "inside a literal",
+            "bareLiteral": True,
+            "crossesLiteral": False,
+        }
+    )
+    rings.append(
+        {
+            **sink_row(
+                1,
+                "select * from places where lat = {lat}",
+                kind="SQL text",
+                parameter="lat",
+                raw_hash=3,
+                redacted_hash=30,
+                numeric=True,
+            ),
+            "location": "outside a literal",
+            "bareLiteral": True,
+            "crossesLiteral": True,
+        }
+    )
+    store.drain()
+    assert store.rows_of("security-sinks") == []
+    assert store.unconfirmed() == 3
+
+    rings.append(
+        {
+            **sink_row(
+                2,
+                "select * from users where name = {name}",
+                kind="SQL text",
+                parameter="name",
+                raw_hash=4,
+                redacted_hash=40,
+            ),
+            "location": "outside a literal",
+            "bareLiteral": False,
+            "crossesLiteral": True,
+        }
+    )
+    store.drain()
+    rows = store.rows_of("security-sinks")
+    assert len(rows) == 1
+    assert rows[0].parameter == "name"
+    assert rows[0].detail is not None
+    assert rows[0].detail.endswith(SEEN_ONCE)
+
+    rings.append(
+        {
+            **sink_row(
+                2,
+                "select * from orders order by {sort}",
+                kind="SQL text",
+                parameter="sort",
+                raw_hash=5,
+                redacted_hash=10,
+            ),
+            "location": "outside a literal",
+            "bareLiteral": False,
+            "crossesLiteral": False,
+        }
+    )
+    store.drain()
+    rows = store.rows_of("security-sinks")
+    assert len(rows) == 2
+    confirmed = next(r for r in rows if r.parameter == "sort")
+    assert confirmed.detail is not None
+    assert "appeared outside a literal" in confirmed.detail
+    assert SEEN_ONCE not in confirmed.detail
+
+
+def test_a_security_sinks_row_with_none_target_keeps_text_not_kept() -> None:
+    rings = FakeSensorRows()
+    store = SideEffectsStore(rings)
+    row = sink_row(1, "(text not kept)", kind="SQL text", parameter="name", raw_hash=1, redacted_hash=0)
+    row["target"] = None
+    row["location"] = "inside a literal"
+    rings.append(row)
+    store.drain()
+    rows = store.rows_of("security-sinks")
+    assert len(rows) == 1
+    assert rows[0].target == "(text not kept)"
