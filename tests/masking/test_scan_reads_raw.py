@@ -45,7 +45,7 @@ def _grouping_surfaces() -> dict[str, gates.Surface]:
             for capture, flag in (("on", True), ("off", False)):
                 masker = Masker(Exposure.MASKED, flag)
                 surfaces[f"{name}_capture_{capture}-{mode}"] = (
-                    lambda _masker, statement, g=grouping, m=masker, d=dialect: g(d, m, statement)  # noqa: B008
+                    lambda _masker, statement, g=grouping, m=masker, d=dialect: g(d, m, statement)
                 )
     return surfaces
 
