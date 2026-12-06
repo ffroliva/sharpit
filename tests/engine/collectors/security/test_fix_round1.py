@@ -125,6 +125,16 @@ def test_middleware_wrapping_mount_produces_flags_or_skips_with_reason(
         assert flag in next(item for item in facts.middleware if item.name.endswith("Middleware")).flags
 
 
+def test_wrapping_session_middleware_without_its_options_is_skipped_not_defaulted(inputs_of: InputsOf):
+    # Starlette's instance keeps a signer, not https_only: reading defaults would flag a Secure cookie
+    from starlette.middleware.sessions import SessionMiddleware as StarletteSession
+
+    app = _root_mounting(StarletteSession(FastAPI(), secret_key="x" * 40, https_only=True), "/sub")
+    evaluation = scan_evaluation(inputs_of(app, view=View(production=True)))
+    assert [item for item in evaluation.findings if item.rule_id == "SEC-SESSION-002"] == []
+    assert "SEC-SESSION-002" in evaluation.skipped
+
+
 def test_positional_session_secret_still_reports_default_http_cookie(check_rule: Callable[..., Any]):
     app = FastAPI()
     app.add_middleware(SessionMiddleware, "x" * 40)
