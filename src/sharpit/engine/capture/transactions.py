@@ -277,7 +277,8 @@ class TransactionRecorder:
             sources = getattr(journal, "sources", None)
             if journal is not NULL_SINK and (sources is None or JOURNAL_SOURCE in sources):
                 duration_nanos = max(0, end_ns - int(row["_startNanos"]))
-                failed_or_slow = bool(row["slow"])
+                final_status = str(row["status"])
+                failed_or_slow = final_status != "COMMITTED" or bool(row["slow"])
                 offer_snapshot = (
                     int(row["startTimestamp"]),
                     duration_nanos,
@@ -286,12 +287,12 @@ class TransactionRecorder:
                     str(row["thread"]),
                     failed_or_slow,
                     str(row["methodName"]),
-                    False,
+                    final_status == "ROLLED_BACK",
                     row["parentId"] is not None,
                     bool(row["_savepoint"]),
                     int(row["_startNanos"]),
                     True,
-                    True,
+                    final_status != "UNKNOWN",
                 )
             if settle and panel:
                 self._unsettled[entry_id] = row
@@ -479,7 +480,7 @@ def _settle(info: dict[str, Any], error: BaseException | None = None) -> None:
             recorder.settle(entry_id, error)
 
 
-def _begin(conn: Any, parent_ids: dict[int, int] | None = None) -> None:
+def _begin(conn: Any, parent_ids: dict[int, int] | None = None, *, savepoint: bool = False) -> None:
     conn_info = conn.info  # a property chain: one read per listener
     stack = _stack(conn_info)
     if parent_ids is None:
@@ -507,6 +508,7 @@ def _begin(conn: Any, parent_ids: dict[int, int] | None = None) -> None:
                 connection_id=connection_id,
                 request_id=request_id,
                 otel_trace_id=otel_trace_id,
+                savepoint=savepoint,
             )
             if entry_id >= 0:
                 stack.append((weakref.ref(recorder), entry_id))
@@ -588,7 +590,7 @@ def tx_savepoint(conn: Any, name: str | None) -> None:
         stack = _stack(conn.info)
         parents = {id(recorder): entry_id for ref, entry_id in stack if (recorder := ref()) is not None}
         before = len(stack)
-        _begin(conn, parents)
+        _begin(conn, parents, savepoint=True)
         _savepoints(conn.info).append((name, stack[before:]))
     except Exception as exc:  # noqa: BLE001 - never affect the application's transaction
         dispatch.routing_failed(exc)

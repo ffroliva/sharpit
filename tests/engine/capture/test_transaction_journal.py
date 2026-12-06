@@ -338,3 +338,117 @@ def test_offer_failure_never_reaches_the_host(
     finally:
         handle.uninstall_capture()
         engine.dispose()
+
+
+# ported: TransactionRecorderTests.distinguishesPhysicalChildrenSavepointsAndFailedBeginsInBothReports
+def test_savepoint_without_a_recorded_root_is_not_independent() -> None:
+    engine = sa.create_engine("sqlite://")
+    handle = None
+    try:
+        with engine.connect() as conn:
+            outer = conn.begin()
+            handle, engine = _install(engine=engine)
+            sp = conn.begin_nested()
+            sp.commit()
+            record = _only(handle)
+            assert record["savepoint"] is True
+            assert record["nested"] is False
+            assert record["propagation"] == "NESTED"
+            assert record["begun"] is True
+            assert record["boundaryKnown"] is True
+            assert record["rolledBack"] is False
+            outer.rollback()
+    finally:
+        if handle is not None:
+            handle.uninstall_capture()
+        engine.dispose()
+
+
+# ported: TransactionRecorderTests.tracksParentChildNestingOnTheSameThread
+def test_savepoint_inside_a_root_is_nested_and_commits_with_it() -> None:
+    handle, engine = _install()
+    try:
+        with engine.connect() as conn:
+            outer = conn.begin()
+            sp = conn.begin_nested()
+            sp.commit()
+            outer.commit()
+        records = _records(handle)
+        assert len(records) == 2
+        sp_event, root_event = records
+        assert sp_event["savepoint"] is True
+        assert sp_event["nested"] is True
+        assert sp_event["propagation"] == "NESTED"
+        assert sp_event["rolledBack"] is False
+        assert root_event["savepoint"] is False
+        assert root_event["nested"] is False
+        assert root_event["propagation"] == "REQUIRED"
+        assert root_event["rolledBack"] is False
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
+def test_rollback_is_offered_with_rolled_back_true() -> None:
+    handle, engine = _install(transactions_slow_transaction_threshold_millis=60_000)
+    try:
+        with engine.connect() as conn:
+            tx = conn.begin()
+            tx.rollback()
+        record = _only(handle)
+        assert record["rolledBack"] is True
+        assert record["failedOrSlow"] is True
+        assert record["boundaryKnown"] is True
+        assert record["begun"] is True
+        assert record["propagation"] == "REQUIRED"
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
+def test_unknown_outcome_is_offered_with_an_unknown_boundary() -> None:
+    handle, engine = _install()
+    try:
+        recorder = handle.context.capture.transactions
+        assert isinstance(recorder, transactions.TransactionRecorder)
+        entry_id = recorder.begin(
+            1,
+            parent=None,
+            method="orders:orphan",
+            thread="MainThread",
+            trace_id=None,
+            connection_id="db-1",
+            request_id="req-1",
+            otel_trace_id=None,
+        )
+        recorder.end(entry_id, "UNKNOWN")
+        record = _only(handle)
+        assert record["rolledBack"] is False
+        assert record["boundaryKnown"] is False
+        assert record["failedOrSlow"] is True
+        assert record["begun"] is True
+        assert record["propagation"] == "UNKNOWN"
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
+def test_evicted_open_row_offers_nothing() -> None:
+    from sharpit.engine.capture.journal import RuntimeJournal
+    from sharpit.engine.masking import Masker
+
+    journal = RuntimeJournal(sources=("transaction",))
+    recorder = transactions.TransactionRecorder(
+        Masker("MASKED", True, None),
+        application=lambda: None,
+        max_entries=1,
+        journal=journal,
+    )
+    first_id = recorder.begin(1, parent=None, method="m1", thread="MainThread", trace_id=None, connection_id="c1")
+    second_id = recorder.begin(1, parent=None, method="m2", thread="MainThread", trace_id=None, connection_id="c1")
+    _ = recorder.begin(1, parent=None, method="m3", thread="MainThread", trace_id=None, connection_id="c1")
+    assert journal.records("transaction") == ()
+    recorder.end(first_id, "COMMITTED")
+    assert journal.records("transaction") == ()
+    recorder.end(second_id, "COMMITTED")
+    assert len(journal.records("transaction")) == 1
