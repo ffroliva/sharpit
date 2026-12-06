@@ -272,7 +272,7 @@ def test_two_source_findings_in_a_sensitive_named_file_have_distinct_fingerprint
     assert len(set(fingerprints)) == 2
 
 
-# ported: AdvisorViolationCollectorTests.evaluationGradesSurviveIdentitySanitizationAndLocationCompletionWithoutChangingPublicDetails  # noqa: E501
+# adapted from: AdvisorViolationCollectorTests.evaluationGradesSurviveIdentitySanitizationAndLocationCompletionWithoutChangingPublicDetails  # noqa: E501
 def test_dismissing_one_finding_in_a_sensitive_named_file_keeps_the_other(inputs_of, service_for, tmp_path: Path):
     package = _shopapp(
         tmp_path,

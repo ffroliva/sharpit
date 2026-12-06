@@ -89,7 +89,7 @@ def test_violation_never_contains_literal_secret(tmp_path: Path, monkeypatch: py
     assert [STRIPE_KEY in text for text in outputs] == [False] * len(outputs)
 
 
-# ported: AdvisorViolationCollectorTests.sanitizerCollisionsKeepMultiplicityAndOnlySanitizedValuesAreStored
+# adapted from: AdvisorViolationCollectorTests.sanitizerCollisionsKeepMultiplicityAndOnlySanitizedValuesAreStored
 def test_source_identity_never_reaches_any_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     package = tmp_path / "shopapp"
     package.mkdir()
