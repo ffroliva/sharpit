@@ -425,7 +425,7 @@ the 0.10.0 lane fragments in `docs/reference/matrix-updates/` (57 entries):
 ## 0.11.0 against BootUI 2.6.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (26 entries):
+the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (27 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -455,3 +455,4 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (26 entries):
 | insights | kind:after-commit-writes | n-a | BootUI observes Spring transactional event phases; the SQLAlchemy after_commit hook is the Python analogue and needs its own design, so the kind stays unimplemented. |
 | insights | kind:split-transaction-writes | partial | Blocked on a journaled transaction source. |
 | insights | kind:connections-per-request:wording | adapted | BootUI 2.6.0 ConnectionsPerRequest check text and limitations are retained verbatim, including both pool-maximum variants and no hold-and-wait estimate; the limitation names execution ids, which sharpit connection events do not record (they carry the thread only). |
+| config | S6 | adapted | missing rules for the overrides file and its temp files are appended before every save where they are missing or negated; BootUI creates the file only when absent and never touches an existing one; the default .sharpit/.gitignore is tracked, so a save may change it; a symlinked or unreadable .gitignore is left alone and the save proceeds; no heap-dump rule (sharpit writes none) |
