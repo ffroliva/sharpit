@@ -152,9 +152,10 @@ class TransactionRecorder:
         request_id: str | None = None,
         otel_trace_id: str | None = None,
         savepoint: bool = False,
+        journal_offer: bool = True,
     ) -> int:
         panel = self.recording
-        if not panel and not self.journal.accepts(JOURNAL_SOURCE):
+        if not panel and not (journal_offer and self.journal.accepts(JOURNAL_SOURCE)):
             return -1
         now = time.time_ns()
         start_ns = time.perf_counter_ns()
@@ -197,6 +198,7 @@ class TransactionRecorder:
                 "_otelTraceId": otel_trace_id,
                 "_panel": panel,
                 "_savepoint": savepoint,
+                "_journal": journal_offer,
             }
             if panel:
                 self._entries.append(row)
@@ -282,7 +284,11 @@ class TransactionRecorder:
             panel = bool(row["_panel"])
             self._close_locked(row, status, error)
             sources = getattr(journal, "sources", None)
-            if journal is not NULL_SINK and (sources is None or JOURNAL_SOURCE in sources):
+            if (
+                bool(row.get("_journal", True))
+                and journal is not NULL_SINK
+                and (sources is None or JOURNAL_SOURCE in sources)
+            ):
                 duration_nanos = max(0, end_ns - int(row["_startNanos"]))
                 final_status = str(row["status"])
                 failed_or_slow = final_status != "COMMITTED" or bool(row["slow"])
@@ -380,6 +386,7 @@ class TransactionRecorder:
                 "_otelTraceId",
                 "_panel",
                 "_savepoint",
+                "_journal",
             ):
                 row.pop(key, None)
         stats = _empty_stats()
@@ -487,6 +494,20 @@ def _settle(info: dict[str, Any], error: BaseException | None = None) -> None:
             recorder.settle(entry_id, error)
 
 
+def _is_autocommit(conn: Any) -> bool:
+    """Detect SQLAlchemy AUTOCOMMIT mode defensively (D-auto); never crash on dialect drift."""
+    try:
+        get_options = getattr(conn, "get_execution_options", None)
+        options: Any = get_options() if callable(get_options) else None
+        opt: object = options.get("isolation_level") if options is not None else None
+        if opt is not None:
+            return opt == "AUTOCOMMIT"
+        dialect = getattr(conn, "dialect", None) or getattr(getattr(conn, "engine", None), "dialect", None)
+        return getattr(dialect, "_on_connect_isolation_level", None) == "AUTOCOMMIT"
+    except Exception:  # noqa: BLE001 - never affect the application's transaction
+        return False
+
+
 def _begin(conn: Any, parent_ids: dict[int, int] | None = None, *, savepoint: bool = False) -> None:
     conn_info = conn.info  # a property chain: one read per listener
     stack = _stack(conn_info)
@@ -498,6 +519,7 @@ def _begin(conn: Any, parent_ids: dict[int, int] | None = None, *, savepoint: bo
     info = REQUEST.get()
     otel_trace_id = otel.current_trace_id()
     connection_id = _connection_id(conn)
+    journal_offer = not _is_autocommit(conn)
     for ctx in _targets(conn):
         recorder = _enabled(ctx)
         if recorder is None:
@@ -516,6 +538,7 @@ def _begin(conn: Any, parent_ids: dict[int, int] | None = None, *, savepoint: bo
                 request_id=request_id,
                 otel_trace_id=otel_trace_id,
                 savepoint=savepoint,
+                journal_offer=journal_offer,
             )
             if entry_id >= 0:
                 stack.append((weakref.ref(recorder), entry_id))

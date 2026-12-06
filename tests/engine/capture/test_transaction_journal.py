@@ -340,6 +340,60 @@ def test_offer_failure_never_reaches_the_host(
         engine.dispose()
 
 
+def test_autocommit_connection_offers_no_transaction_event() -> None:
+    engine_level = sa.create_engine("sqlite://", isolation_level="AUTOCOMMIT")
+    handle_engine, engine_level = _install(engine=engine_level)
+    try:
+        with engine_level.connect() as conn:
+            conn.execute(sa.text("SELECT 1"))
+        assert _records(handle_engine) == ()
+    finally:
+        handle_engine.uninstall_capture()
+        engine_level.dispose()
+
+    plain_engine = sa.create_engine("sqlite://")
+    handle_opt, plain_engine = _install(engine=plain_engine)
+    try:
+        with plain_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            conn.execute(sa.text("SELECT 1"))
+        assert _records(handle_opt) == ()
+    finally:
+        handle_opt.uninstall_capture()
+        plain_engine.dispose()
+
+
+def test_autocommit_connection_keeps_its_panel_row() -> None:
+    engine = sa.create_engine("sqlite://", isolation_level="AUTOCOMMIT")
+    handle, engine = _install(engine=engine)
+    try:
+        with engine.connect() as conn:
+            conn.execute(sa.text("SELECT 1"))
+        recorder = handle.context.capture.transactions
+        assert isinstance(recorder, transactions.TransactionRecorder)
+        assert recorder.report([])["totalCaptured"] == 1
+        assert _records(handle) == ()
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
+def test_undetectable_autocommit_degrades_to_no_claim(monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = sa.create_engine("sqlite://")
+    handle, engine = _install(engine=engine)
+    try:
+        monkeypatch.delattr(engine.dialect, "_on_connect_isolation_level", raising=False)
+        with engine.connect() as conn:
+            monkeypatch.setattr(conn, "get_execution_options", lambda: (_ for _ in ()).throw(RuntimeError("drift")))
+            with conn.begin():
+                conn.execute(sa.text("SELECT 1"))
+        record = _only(handle)
+        assert record["boundaryKnown"] is True
+        assert record["propagation"] == "REQUIRED"
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
 # ported: TransactionRecorderTests.distinguishesPhysicalChildrenSavepointsAndFailedBeginsInBothReports
 def test_savepoint_without_a_recorded_root_is_not_independent() -> None:
     engine = sa.create_engine("sqlite://")
