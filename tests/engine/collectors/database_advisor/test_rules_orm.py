@@ -526,3 +526,15 @@ def test_scan_reads_mapper_metadata_without_side_effects(no_side_effects: Any) -
     result = report.evaluate([source])
 
     assert any(f.rule_id == "DB-SQLA-001" for f in result.findings)
+
+
+def test_source_scoped_rules_keep_repeated_identities(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only model-scoped rules collapse repeats; every other rule keeps each hit, as BootUI keeps multiplicity."""
+    from sharpit.engine.collectors.database_advisor.catalog import Rule
+
+    definition = report.RULES[0].definition
+    repeated = Rule(definition, lambda _s: [("t", "m", "same"), ("t", "m", "same")])
+    monkeypatch.setattr(report, "RULES", (repeated,))
+    first = _source((), _table("parents", ID))
+    result = report.evaluate([first])
+    assert sum(f.rule_id == definition.id for f in result.findings) == 2
