@@ -41,13 +41,16 @@ _HOLDER_SKIPS = (
 
 SINKS_OFF_REASON = (
     "Request-value matching is off: set SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true and restart the application "
-    "to check whether request input reaches SQL text, a command, or a file path."
+    "to check whether request input reaches SQL text, a command, a file path, or an outbound URL."
 )
 
 
 def _sinks_reason(processes: bool, files: bool) -> str:
-    """JavaAgentService.securitySinksCoverage (JavaAgentService.java:289-336), adapted to Part A sinks."""
-    base = "Checks SQL text where SQL Trace captures it"
+    """JavaAgentService.securitySinksCoverage (JavaAgentService.java:289-336), adapted to audit events."""
+    base = (
+        "Checks SQL text where SQL Trace captures it and outbound URLs through audit events"
+        " (urllib, http.client, urllib3, requests)"
+    )
     proc = "; commands through the processes sensor" if processes else "; not commands: the processes sensor is off"
     fil = "; file paths through the files sensor." if files else "; not file paths: the files sensor is off."
     return base + proc + fil
@@ -218,7 +221,8 @@ class SideEffectsService:
             "them, never form values, headers, or bodies, and only verbatim: a value encoded, trimmed, or changed "
             "in case is not seen. The values are compared, never stored, and forgotten when the response completes. "
             "SQL text is checked where SQL Trace captures a statement; a command where the processes sensor sees it "
-            "start; a file path only with the files sensor; outbound URLs are not checked. Work the request hands "
+            "start; a file path only with the files sensor; an outbound URL through audit events (urllib, http.client, "
+            "urllib3, requests; not httpx or aiohttp). Work the request hands "
             "off, to a thread, a task, a background task, or a streamed body, is checked only while the request is "
             "live: work that runs after the response completes, or after 60 seconds, is not checked and its rows "
             "keep the raw text. Hand-off work publishes no security-sinks row: only the request's own endpoint and its "
