@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ast
+from collections.abc import Iterable, Iterator
 from pathlib import Path
+from typing import Self
 
 from sharpit.engine import appsource
 from sharpit.engine.appsource import ModuleInfo, SourceIndex
@@ -176,3 +178,61 @@ def test_cycle_is_kept_when_import_target_is_missing(tmp_path: Path) -> None:
     graph = build_graph(appsource.build_index(pkg, thread=False), "app")
 
     assert [cycle.members for cycle in graph.find_cycles()] == [("app", "app.a")]
+
+
+def test_star_import_of_test_or_production_module_does_not_end_with_wildcard(tmp_path: Path) -> None:
+    pkg = tmp_path / "app"
+    _write(pkg / "__init__.py")
+    _write(pkg / "prod.py", "VAL = 1\n")
+    _write(pkg / "tests" / "__init__.py")
+    _write(pkg / "tests" / "helper.py", "X = 1\n")
+    _write(pkg / "core.py", "from app.tests import *\nfrom app.prod import *\n")
+
+    graph = build_graph(appsource.build_index(pkg, thread=False), "app")
+    targets = [edge.target for edge in graph.edges.get("app.core", [])]
+
+    assert not any(target.endswith(".*") for target in targets)
+    assert "app.tests" in targets
+    assert "app.prod" in targets
+
+
+class _CountingFrozenSet(frozenset[str]):
+    lookups: int
+    iterations: int
+
+    def __new__(cls, items: Iterable[str]) -> Self:
+        obj = super().__new__(cls, items)
+        obj.lookups = 0
+        obj.iterations = 0
+        return obj
+
+    def __contains__(self, item: object) -> bool:
+        self.lookups += 1
+        return super().__contains__(item)
+
+    def __iter__(self) -> Iterator[str]:
+        self.iterations += 1
+        return super().__iter__()
+
+
+def test_build_graph_resolves_excluded_tests_by_prefix_not_full_scan() -> None:
+    module_count = 1000
+    modules = {
+        f"app.m{i:04d}": ModuleInfo(
+            f"app.m{i:04d}",
+            Path(f"app/m{i:04d}.py"),
+            ast.parse(f"import app.m{(i + 1) % module_count:04d}.sub\n"),
+            (f"app.m{(i + 1) % module_count:04d}.sub",),
+            (),
+        )
+        for i in range(module_count)
+    }
+    excluded = _CountingFrozenSet(f"app.tests.t{i:04d}" for i in range(1000))
+    index = SourceIndex(modules=modules, excluded_tests=excluded)
+
+    graph = build_graph(index, "app")
+
+    assert len(graph.edges) == module_count
+    assert excluded.iterations == 0
+    assert excluded.lookups > 0
+    assert excluded.lookups <= module_count * 3
