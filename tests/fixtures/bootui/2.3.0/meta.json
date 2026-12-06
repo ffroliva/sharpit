@@ -640,6 +640,20 @@
     "activity/journal.captured.json": [
       "previousRuns"
     ],
+    "activity/request-journal.captured.json": [
+      "timeline",
+      "gcPauses",
+      "touched.tables",
+      "touched.dataSources",
+      "touched.transactions",
+      "touched.caches",
+      "touched.messages",
+      "touched.restCalls",
+      "touched.logTemplates",
+      "touched.models",
+      "notes",
+      "handoffs"
+    ],
     "activity/resources.captured.json": [
       "points[].familyCpuNanos"
     ],
