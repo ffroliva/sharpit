@@ -74,13 +74,20 @@ class _Busy(threading.local):
 
 
 class _Subscription:
-    __slots__ = ("flat", "on", "record", "sensor", "sink")
+    __slots__ = ("flat", "on", "record", "record_flat", "sensor", "sink")
 
     def __init__(self, sensor: Sensor, sink: JournalSink) -> None:
         self.sensor = sensor
         self.record = sensor.record
         self.sink: weakref.ReferenceType[Any] = weakref.ref(sink)
         self.flat = hasattr(sink, "offer_flat")
+        record_flat: Any = getattr(sensor, "record_flat", None)
+        self.record_flat: Any = (
+            record_flat
+            if callable(record_flat)
+            and getattr(sensor.record, "__func__", None) is getattr(type(sensor), "record", None)
+            else None
+        )
         self.on = True
 
 
@@ -143,7 +150,15 @@ class AuditHub:
             busy.active = True
             try:
                 for sub in subs:
-                    self._deliver(sub, event, args)
+                    if sub.flat and sub.record_flat is not None:
+                        sink = sub.sink()
+                        if sink is not None:
+                            try:  # noqa: SIM105 - hot path: avoid contextlib.suppress allocation per event
+                                sub.record_flat(event, args, sink.offer_flat)
+                            except Exception:  # noqa: S110 - an audit hook must never raise into the host's call
+                                pass
+                    else:
+                        self._deliver(sub, event, args)
             finally:
                 busy.active = False
         except Exception:  # noqa: S110 - an audit hook must never raise into the host's call

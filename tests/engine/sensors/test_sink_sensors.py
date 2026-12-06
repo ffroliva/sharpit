@@ -757,3 +757,58 @@ def test_a_value_in_the_program_path_hides_it_even_when_an_earlier_folder_shares
     rows = run(sensor, sink, command) if sink == "os.system" else run(sensor, sink, None, command, None, None)
     assert rows[0]["target"] == FROM_REQUEST_INPUT
     assert "tool" not in repr(rows[0])
+
+
+def test_files_sensor_seen_hit_masks_after_matcher_enabled_and_honors_patched_record() -> None:
+    from sharpit.engine.capture.journal import RuntimeJournal, _flat  # pyright: ignore[reportPrivateUsage]
+    from sharpit.engine.sensors.audit import AuditHub
+    from sharpit.engine.sensors.rows import SensorRows, TeeSink
+
+    matcher = SinkMatcher("ctx", on=False, owner=lambda _scope: "app.py:1")
+    sensor = FilesSensor(cwd="/work/app", home="/nohome", tmp="/notmp", matcher=matcher)
+    journal = RuntimeJournal(sources=["files", "security-sinks"])
+    offered: list[tuple[dict[str, str | int | bool | None], int | None]] = []
+    real_offer = journal.offer_flat
+
+    def spy_offer(event: dict[str, str | int | bool | None], size: int | None = None, started: int = -1) -> bool:
+        offered.append((event, size))
+        return real_offer(event, size, started)
+
+    journal.offer_flat = spy_offer  # type: ignore[method-assign]
+    tee = TeeSink(journal, SensorRows())
+    hooks: list[Any] = []
+    hub = AuditHub(add_hook=hooks.append)
+    hub.enable(sensor, tee)
+    dispatch = hooks[0]
+
+    # Populate _seen while matcher is off, then enable matcher and replay the cached path with matching request input.
+    dispatch("open", ("/work/app/reports/secret-token-123.csv", "r", 0))
+    matcher.enabled = True
+    token = REQUEST.set(info("tok=secret-token-123", request_id="b" * 16))
+    try:
+        dispatch("open", ("/work/app/reports/secret-token-123.csv", "r", 0))
+    finally:
+        REQUEST.reset(token)
+
+    file_rows = [row for row, _ in offered if row["source"] == "files"]
+    sink_rows = [row for row, _ in offered if row["source"] == "security-sinks"]
+    assert file_rows[0]["target"] == "./reports/secret-token-{n}.csv"
+    assert file_rows[1]["target"] == "./reports/{tok}.csv"
+    assert "secret-token-123" not in str(file_rows[1]["target"])
+    assert len(sink_rows) == 1
+    assert sink_rows[0]["parameter"] == "tok"
+    for row, size in offered:
+        assert size == _flat(row)[1]
+
+    # Monkeypatching sensor.record before enable must fall back to the patched record() method.
+    patched_calls: list[str] = []
+    orig_record = sensor.record
+
+    def patched_record(event: str, args: tuple[Any, ...]) -> Any:
+        patched_calls.append(event)
+        return orig_record(event, args)
+
+    sensor.record = patched_record  # type: ignore[method-assign]
+    hub.enable(sensor, tee)
+    dispatch("open", ("/work/app/reports/other.csv", "r", 0))
+    assert patched_calls == ["open"]
