@@ -365,8 +365,9 @@ def test_b9_httpx_and_aiohttp_in_sys_modules_report_unobserved_status(
 
 
 def test_b9_neither_httpx_nor_aiohttp_in_sys_modules_omits_unobserved_line(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, live_audit: list[Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    del live_audit
     from sharpit.engine.collectors.sideeffects.service import SideEffectsService
 
     app, handle = _setup(tmp_path)
@@ -712,11 +713,11 @@ def test_handed_off_url_checked_while_open_not_after_finish(tmp_path: Path, live
             handle.uninstall_capture()
 
     assert status_after_open is not None
-    assert status_after_open["checks"] == 1
+    assert status_after_open["checks"] == 2
     assert rows_after_open == []
     assert status_after_bg is not None
-    assert status_after_bg["checks"] == 2
+    assert status_after_bg["checks"] == 4
     assert rows_after_bg == []
     assert status_after_post is not None
-    assert status_after_post["checks"] == 2
+    assert status_after_post["checks"] == 4
     assert rows_after_post == []

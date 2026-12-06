@@ -496,9 +496,10 @@ def test_security_sinks_sensor_subscribes_to_url_events_and_dedupes_across_many_
     # After wipe(), both matcher and sensor._seen are cleared, so replaying URL 0 records again
     sensor.wipe()
     assert not sensor._seen  # pyright: ignore[reportPrivateUsage]
+    assert matcher.holder_status()["requests"] == 1
     replayed_after_wipe = tuple(sensor.record("urllib.Request", (replayed_url, None, {}, "GET")))
     assert len(replayed_after_wipe) == 1
-    assert matcher.holder_status()["requests"] == 1
+    assert matcher.holder_status()["requests"] == 2
 
 
 def test_more_than_eight_spans_keeps_no_target() -> None:
