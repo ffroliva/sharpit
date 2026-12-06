@@ -250,7 +250,8 @@ def test_sql_monotonic_tie_break_does_not_move_ahead_of_non_sql() -> None:
 
 # ported: RequestJournalProfilesTests.aRequestsWorkIsPlacedAtItsStartOnOneTimelineWithItsResourcesPausesAndTouchedResources  # noqa: E501
 def test_requests_work_on_timeline_with_resources_pauses_and_touched_resources() -> None:
-    journal = _journal()
+    # MASKED masks ``authority`` by key; FULL matches BootUI's unmasked rest-client labels
+    journal = _journal(masker=Masker(Exposure.FULL, True))
     journal.offer(_gc("G1 Young Generation", 8, 1_010, 3))
     journal.offer(_child("r1", "connection", 1_002, 20_000_000, dataSource="orders", waitNanos=500_000, statements=2))
     journal.offer(
@@ -438,8 +439,8 @@ def test_ai_call_joins_only_running_request_with_matching_trace() -> None:
 # ported: RequestJournalProfilesTests.anAiCallWhoseTraceLostARequestToEvictionJoinsNoRetainedRequest
 def test_ai_call_whose_trace_lost_a_request_to_eviction_joins_no_retained_request() -> None:
     small = _journal(max_events=4, max_bytes=10_000_000)
-    small.offer(_ai("trace-1", 1_010, model="gpt-4o", failed=True))
     small.offer(_http("r1", 1_000, 50_000_000, trace_id="trace-1"))
+    small.offer(_ai("trace-1", 1_010, model="gpt-4o", failed=True))
     small.offer(_http("r2", 1_005, 100_000_000, trace_id="trace-1"))
     small.offer(_http("r3", 2_000, 1_000_000))
     small.offer(_http("r4", 3_000, 1_000_000))
@@ -537,7 +538,8 @@ def test_request_without_orm_has_null_orm_block() -> None:
 
 # ported: RequestJournalProfilesTests.authorizationDecisionsJoinTheRequestTimelineAndProfileAndFollowTheSecurityLogsPanelAndCap  # noqa: E501
 def test_authorizations_join_timeline_and_profile_with_cap_and_panel_gate() -> None:
-    journal = _journal()
+    # MASKED masks ``authentication`` / ``authorities`` by key; FULL checks BootUI's unmasked strings
+    journal = _journal(masker=Masker(Exposure.FULL, True))
     journal.offer(
         _child(
             "r1",

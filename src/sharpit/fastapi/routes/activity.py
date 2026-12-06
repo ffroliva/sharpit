@@ -8,7 +8,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import BaseRoute, Route
 
-from sharpit.engine.capture import activity
+from sharpit.engine.capture import activity, request_journal
 from sharpit.engine.paging import parse_int_param
 from sharpit.fastapi.http import json_response
 
@@ -39,8 +39,12 @@ def build_routes(ctx: Any, _host_app: Any = None) -> list[BaseRoute]:
     def resources(_request: Request) -> Response:
         return json_response(activity.resources_dto())
 
+    def request_journal_profile(request: Request) -> Response:
+        return json_response(request_journal.request_journal_profile(ctx, request.path_params["id"]))
+
     return [
         Route(f"{api}/activity", activity_feed, methods=["GET"]),
         Route(f"{api}/activity/journal", journal, methods=["GET"]),
         Route(f"{api}/activity/resources", resources, methods=["GET"]),
+        Route(f"{api}/activity/request/{{id}}/journal", request_journal_profile, methods=["GET"]),
     ]

@@ -33,10 +33,12 @@ from types import MappingProxyType
 from typing import Any, Protocol, cast
 
 from sharpit.engine import sqltext
+from sharpit.engine.capture.routes import route_of
 from sharpit.engine.masking import MASK, Exposure, Masker
 from sharpit.engine.sqltext import Dialect
 
 DEFAULT_MAX_BYTES = 32 * 1024 * 1024
+_MAX_EVICTED_TRACES = 1024
 REENTRANT, FAILED = "reentrant", "failed"  # the dropped keys of offers without a readable source
 _MAX_DEPTH = 32  # deeper than any event a sensor builds: a cycle
 SCALAR_BYTES = 8  # estimate for a number, bool or None: the event's own field lengths, never sys.getsizeof
@@ -251,6 +253,96 @@ def _lost_start(event: Mapping[str, object], at: int, now: int) -> int | None:
     return min(now, started) if started else None
 
 
+def _opens_execution(event: Mapping[str, object]) -> bool:
+    source = event.get("source")
+    if source == "scheduled":
+        return True
+    if source == "messaging":
+        return not event.get("sent")
+    if source == "websocket":
+        return bool(event.get("inbound")) and event.get("kind") == "MESSAGE"
+    return False
+
+
+def _event_http_route(event: Mapping[str, object]) -> str | None:
+    route = event.get("route")
+    if isinstance(route, str) and route.strip():
+        return route.strip()
+    if any(isinstance(event.get(k), str) for k in ("method", "path", "routeTemplate")):
+        method = str(event.get("method") or "UNKNOWN").strip().upper()
+        raw_tpl = event.get("routeTemplate")
+        template = raw_tpl if isinstance(raw_tpl, str) else None
+        raw_path = event.get("path")
+        path = raw_path if isinstance(raw_path, str) else "/"
+        label, _ = route_of(template, path)
+        return f"{method} {label}"
+    return None
+
+
+def _is_profile_anchor(event: Mapping[str, object], request_id: str) -> bool:
+    req = event.get("requestId")
+    if req == request_id:
+        return event.get("source") == "http"
+    return req is None and event.get("executionId") == request_id and _opens_execution(event)
+
+
+def _profile_wants(
+    event: Mapping[str, object],
+    request_id: str,
+    handoff_ids: set[str],
+    anchor_route: str | None,
+    anchor_trace: str | None,
+) -> bool:
+    req = event.get("requestId")
+    if req == request_id:
+        return True
+    exe = event.get("executionId")
+    if req is None and isinstance(exe, str) and (exe == request_id or exe in handoff_ids):
+        return True
+    source = event.get("source")
+    if source == "gc":
+        return True
+    if source == "http":
+        return (anchor_route is not None and _event_http_route(event) == anchor_route) or (
+            anchor_trace is not None and event.get("traceId") == anchor_trace
+        )
+    return (
+        source == "ai"
+        and req is None
+        and exe is None
+        and anchor_trace is not None
+        and event.get("traceId") == anchor_trace
+    )
+
+
+def _select_profile_events(
+    events: Iterable[tuple[dict[str, object], int, int, int]], request_id: str
+) -> dict[str, list[dict[str, object]]]:
+    anchor: dict[str, object] | None = None
+    handoff_ids: set[str] = set()
+    for event, _, _, _ in events:
+        if _is_profile_anchor(event, request_id):
+            anchor = event
+        elif (
+            event.get("source") == "agent.executors"
+            and event.get("requestId") is None
+            and event.get("parentExecutionId") == request_id
+            and isinstance((exe := event.get("executionId")), str)
+        ):
+            handoff_ids.add(exe)
+    if anchor is None:
+        return {}
+    anchor_route = _event_http_route(anchor) if anchor.get("source") == "http" else None
+    raw_trace = anchor.get("traceId")
+    anchor_trace = raw_trace if isinstance(raw_trace, str) and raw_trace else None
+    held: dict[str, list[dict[str, object]]] = {}
+    for event, _, _, _ in events:
+        if _profile_wants(event, request_id, handoff_ids, anchor_route, anchor_trace):
+            source = cast("str", event.get("source"))
+            held.setdefault(source, []).append(event)
+    return held
+
+
 class _Copying(threading.local):
     active = False
 
@@ -286,6 +378,7 @@ class RuntimeJournal:
         self._reentrant = 0  # a plain int, never a Counter key: a refusal during a read must not resize what it walks
         self._binding_bound: str | None = None
         self._accepting = True
+        self._evicted_traces: dict[str, None] = {}
         self._lock = threading.RLock()
         self._clearing = threading.Lock()  # a clear walks what it dropped under this, never under the ring lock
         self._owned = cast("Any", self._lock)._is_owned  # whether THIS thread holds the lock
@@ -376,12 +469,20 @@ class RuntimeJournal:
         max_events, max_bytes = self.max_events, self.max_bytes
         while events and (len(events) >= max_events or self._bytes + size > max_bytes):
             self._binding_bound = "COUNT" if len(events) >= max_events else "BYTES"
-            _, removed, _, lost = events.popleft()  # a ring: the oldest event makes room, counted as evicted
+            evicted_event, removed, _, lost = events.popleft()  # a ring: oldest makes room, counted as evicted
+            if evicted_event.get("source") == "http" and isinstance((trace_id := evicted_event.get("traceId")), str):
+                self._remember_evicted_trace(trace_id)
             self._bytes -= removed
             self._evicted += 1
             lost = min(lost, stamp)  # EvidenceRing.lost (v2.3.0): the start the event recorded, never past now
             if lost > (self._loss_horizon or 0):
                 self._loss_horizon = lost
+
+    def _remember_evicted_trace(self, trace_id: str) -> None:
+        self._evicted_traces.pop(trace_id, None)
+        self._evicted_traces[trace_id] = None
+        if len(self._evicted_traces) > _MAX_EVICTED_TRACES:
+            self._evicted_traces.pop(next(iter(self._evicted_traces)))
 
     def _lose(self, event: Mapping[str, object], at: int, now: int) -> None:
         """``EvidenceRing.lost`` for the oversize event, a cold path (the eviction loop does the same inline)."""
@@ -459,6 +560,25 @@ class RuntimeJournal:
         memo: dict[tuple[str, str | None], object] = {}
         return status, {s: self._masked(s, events, memo) for s, events in held.items()}, newest, horizon
 
+    def evicted_request_of(self, trace_id: str | None) -> bool:
+        """Whether an HTTP request with ``trace_id`` was evicted from the ring."""
+        if not trace_id:
+            return False
+        with self._lock:
+            return trace_id in self._evicted_traces
+
+    def request_profile_view(
+        self, request_id: str
+    ) -> tuple[dict[str, Any], dict[str, tuple[dict[str, object], ...]], int | None, frozenset[str]]:
+        """Targeted profile read under ``_clearing`` and ``_lock``; masks outside both locks."""
+        with self._clearing, self._lock:
+            status = self._status()
+            horizon = self._loss_horizon
+            evicted_traces = frozenset(self._evicted_traces)
+            held = _select_profile_events(self._events, request_id) if request_id and request_id.strip() else {}
+        memo: dict[tuple[str, str | None], object] = {}
+        return status, {s: self._masked(s, events, memo) for s, events in held.items()}, horizon, evicted_traces
+
     def suspend(self) -> None:
         with self._lock:
             self._http_suspended = True
@@ -478,6 +598,7 @@ class RuntimeJournal:
             with self._lock:
                 cleared, self._events, self._bytes = self._events, deque(), 0
                 self._clears += 1
+                self._evicted_traces.clear()
             now = time.time_ns() // 1_000_000
             latest = 0  # a running max: no list of up to ``max_events`` starts is built
             for event, _, at, _ in cleared:

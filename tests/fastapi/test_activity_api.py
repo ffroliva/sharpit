@@ -388,6 +388,8 @@ def test_get_live_activity_mcp_qualifiers_no_side_effects(no_side_effects: SideE
 def test_request_journal_disabled_panel_returns_403_and_enabled_serves_200(
     no_side_effects: SideEffectGuard,
 ) -> None:
+    from sharpit.engine.guard import PANEL_ACCESS_DENIED
+
     app_off, _ = _app(panels={"activity": {"enabled": False}}, state_dir=str(no_side_effects.state_dir))
     app_on, _ = _app(panels={"activity": {"read_only": True}}, state_dir=str(no_side_effects.state_dir))
     no_side_effects.unblock_network()
@@ -396,7 +398,7 @@ def test_request_journal_disabled_panel_returns_403_and_enabled_serves_200(
         denied = client_off.get(f"{API}/request/r1/journal")
         allowed = client_on.get(f"{API}/request/r1/journal")
     assert denied.status_code == 403
-    assert denied.json()["error"] == "PANEL_ACCESS_DENIED"
+    assert denied.json()["error"] == PANEL_ACCESS_DENIED
     assert denied.json()["panel"] == "activity"
     assert allowed.status_code == 200
     assert no_side_effects.violations == []
@@ -456,7 +458,7 @@ def test_request_journal_echoed_request_id_sanitization(
         authentication_token=token,
         state_dir=str(no_side_effects.state_dir),
     )
-    raw_id = f"req\x01\x7f-{secret}-{token}-" + ("x" * 70)
+    raw_id = f"req\x01\x7f:{secret}:{token}:" + ("x" * 70)
     no_side_effects.unblock_network()
     with _client(app) as client:
         no_side_effects.block_network()
