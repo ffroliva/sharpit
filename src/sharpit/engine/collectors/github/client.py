@@ -21,6 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol, cast
 
+from sharpit.engine.capture.correlation import internal
 from sharpit.engine.collectors.github import mapping as m
 from sharpit.engine.collectors.github.detector import Repository
 from sharpit.engine.collectors.github.pagination import AlertPagination, PaginationError
@@ -213,12 +214,13 @@ class GitHubApiClient:
             headers["Authorization"] = f"Bearer {token.value}"
         if not url.startswith("https://"):  # the detector only builds https API bases; never send a token otherwise
             raise _Failed
-        request = urllib.request.Request(url, headers=headers, method="GET")  # noqa: S310 (https checked above)
         try:
-            with self._open().open(request, timeout=timeout) as response:
-                status = int(getattr(response, "status", 200))
-                response_headers = getattr(response, "headers", None)
-                body = bytes(response.read(MAX_BODY_BYTES + 1))
+            with internal():
+                request = urllib.request.Request(url, headers=headers, method="GET")  # noqa: S310 (https checked above)
+                with self._open().open(request, timeout=timeout) as response:
+                    status = int(getattr(response, "status", 200))
+                    response_headers = getattr(response, "headers", None)
+                    body = bytes(response.read(MAX_BODY_BYTES + 1))
         except urllib.error.HTTPError as error:  # non-2xx, 3xx included (no redirect handler follows it)
             error.close()
             return _Response(error.code, None, error.headers, f"GitHub returned HTTP {error.code} for {label}.")

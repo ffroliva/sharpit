@@ -22,6 +22,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol, cast
 
+from sharpit.engine.capture.correlation import internal
 from sharpit.engine.collectors.vulns.deadline import SCAN_DEADLINE_EXCEEDED, ScanDeadline
 from sharpit.engine.collectors.vulns.inventory import Package
 
@@ -58,7 +59,7 @@ def request_json(
 ) -> Any:
     """Send ``request`` and parse its JSON body; any failure raises ``OsvError``."""
     try:
-        with opener.open(request, timeout=timeout) as response:
+        with internal(), opener.open(request, timeout=timeout) as response:
             status = int(getattr(response, "status", 200))
             body = _read_bounded_body(response, timeout, max_bytes, deadline)
     except OsvError:
@@ -191,12 +192,13 @@ class OsvClient:
             if token is not None:
                 query["page_token"] = token
             queries.append(query)
-        request = urllib.request.Request(
-            urllib.parse.urljoin(self._base_uri, "v1/querybatch"),
-            data=json.dumps({"queries": queries}, separators=(",", ":")).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
+        with internal():
+            request = urllib.request.Request(
+                urllib.parse.urljoin(self._base_uri, "v1/querybatch"),
+                data=json.dumps({"queries": queries}, separators=(",", ":")).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
         try:
             budget = deadline.request_budget(self._timeout) if deadline is not None else None
         except TimeoutError as error:
@@ -231,14 +233,15 @@ class OsvClient:
         except TimeoutError as error:
             raise OsvError(SCAN_DEADLINE_EXCEEDED) from error
         try:
-            doc = request_json(
-                self._open(),
-                urllib.request.Request(url, method="GET"),
-                budget.timeout if budget else self._timeout,
-                ADVISORY_MAX_BYTES,
-                f"OSV advisory {id}",
-                deadline,
-            )
+            with internal():
+                doc = request_json(
+                    self._open(),
+                    urllib.request.Request(url, method="GET"),
+                    budget.timeout if budget else self._timeout,
+                    ADVISORY_MAX_BYTES,
+                    f"OSV advisory {id}",
+                    deadline,
+                )
         except OsvError as error:
             if deadline is not None and (
                 deadline.check_expired()

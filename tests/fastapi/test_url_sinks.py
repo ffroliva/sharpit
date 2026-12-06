@@ -495,7 +495,7 @@ def test_b6_internal_osv_epss_and_github_sends_are_never_checked(tmp_path: Path,
 
         try:
             with _client(app) as client:
-                assert client.get("/internal-calls?q=alice-internal-probe").status_code == 200
+                assert client.get("/internal-calls?q=CVE-2025-99999").status_code == 200
                 rows = _sensor(client, handle)["rows"]
         finally:
             handle.uninstall_capture()

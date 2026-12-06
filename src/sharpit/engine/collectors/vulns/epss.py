@@ -16,6 +16,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
+from sharpit.engine.capture.correlation import internal
 from sharpit.engine.collectors.vulns.deadline import SCAN_DEADLINE_EXCEEDED, ScanDeadline
 from sharpit.engine.collectors.vulns.osv import (
     MAX_QUERY_BATCH_PAGES,
@@ -118,7 +119,10 @@ class EpssClient:
 
     def _fetch_page(self, cve_ids: list[str], offset: int, deadline: ScanDeadline | None = None) -> dict[str, Any]:
         query = f"cve={','.join(cve_ids)}&limit={len(cve_ids)}&offset={offset}"
-        request = urllib.request.Request(urllib.parse.urljoin(self._base_uri, "data/v1/epss?" + query), method="GET")
+        with internal():
+            request = urllib.request.Request(
+                urllib.parse.urljoin(self._base_uri, "data/v1/epss?" + query), method="GET"
+            )
         try:
             budget = deadline.request_budget(self._timeout) if deadline is not None else None
         except TimeoutError as error:
