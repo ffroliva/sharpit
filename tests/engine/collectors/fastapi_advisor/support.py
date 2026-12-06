@@ -22,7 +22,7 @@ def load_app(tmp_path: Path, source: str, name: str = "main") -> tuple[dict[str,
     text = textwrap.dedent(source)
     path.write_text(text, encoding="utf-8")
     namespace: dict[str, Any] = {"__name__": f"app_pkg.{name}"}
-    exec(compile(text, os.path.realpath(path), "exec"), namespace)  # noqa: S102 - the test's own fixture source
+    exec(compile(text, os.path.realpath(path), "exec"), namespace)  # the test's own fixture source
     return namespace, root, build_index(root, thread=False)
 
 

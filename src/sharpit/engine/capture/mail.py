@@ -403,7 +403,7 @@ def _dispatch(sender: str, recipients: object, message: object, trapped: bool) -
     for recorder, parsed in captured:
         try:
             recorder.store(parsed, not held)
-        except Exception:  # noqa: BLE001, S112 - storing never disturbs the application's mail
+        except Exception:  # noqa: S112 - storing never disturbs the application's mail
             continue
     return held
 
