@@ -16,7 +16,7 @@ from tests.conftest import SideEffectGuard
 from fastapi import BackgroundTasks, FastAPI
 from sharpit import install
 from sharpit.engine import sqla
-from sharpit.engine.capture.correlation import INTERNAL, REQUEST, RequestInfo
+from sharpit.engine.capture.correlation import INTERNAL
 
 sa = pytest.importorskip("sqlalchemy")
 
@@ -181,7 +181,10 @@ def test_a_match_outside_a_literal_waits_for_confirmation_and_one_that_never_var
     assert rows[0]["location"] == "outside a literal"
     assert "outside a literal" in rows[0]["detail"]
     assert SEEN_ONCE not in rows[0]["detail"]
-    assert any(line.startswith("1 security-sinks match is not shown yet") for line in report["limitations"])
+    assert any(
+        line.startswith("1 security-sinks match is not shown yet: a value outside an SQL literal")
+        for line in report["limitations"]
+    )
 
 
 # ported: SecuritySinksServiceTests.aValueInsideAnotherValuesSpanIsNeverShownFromOneRequestNorSaidToBeInsideALiteral
@@ -207,7 +210,10 @@ def test_a_value_inside_another_values_span_is_never_shown_from_one_request_nor_
         sqla.detach_all()
 
     assert report["rows"] == []
-    assert any(line.startswith("2 security-sinks matches are not shown yet") for line in report["limitations"])
+    assert any(
+        line.startswith("2 security-sinks matches are not shown yet: a value outside an SQL literal")
+        for line in report["limitations"]
+    )
 
 
 # ported: SecuritySinksServiceTests.aDigitsOnlyValueInsideALiteralAlsoWaitsForConfirmation
@@ -522,7 +528,7 @@ def test_sql_over_16kb_and_reads_have_no_side_effects(
 
     no_side_effects.verify()
     assert len(report["rows"]) == 1
-    assert report["rows"][0]["target"] == "SELECT '{name}' WHERE ? …"
+    assert report["rows"][0]["target"] == "(text not kept)"
     assert overview["available"] is True
 
 
@@ -556,5 +562,3 @@ def test_no_seeded_value_reaches_any_report_or_row_even_a_four_character_one(
     dumped = json.dumps([side_effects, sensor_report, status, journal_rows])
     assert four not in dumped
     assert name not in dumped
-    # unused import guard for RequestInfo/REQUEST if needed
-    assert isinstance(REQUEST.get(), RequestInfo) or REQUEST.get() is None

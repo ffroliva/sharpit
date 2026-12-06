@@ -268,3 +268,107 @@ def test_a8_dialect_corpus_never_copies_literals_or_comments(dialect: Dialect) -
         if dialect == Dialect.POSTGRESQL:
             assert "dollar_body" not in cleaned
             assert "tagged_body" not in cleaned
+
+
+def test_secret_double_quoted_identifier_renders_as_literal() -> None:
+    token = "tok_console_" + "secret987654"
+    stripe = "_".join(("sk", "live", "1234567890abcdef12"))
+    ghp = "gh" + "p_" + "abcdefghijklmnopqrstuvwxyz0123456789"
+    masker = Masker(Exposure.FULL, mask_secrets=False, token=token)
+
+    sql_no_inner = f"SELECT \"{stripe}\".col FROM t WHERE name = 'alice'"
+    masked_no_inner, pos_no_inner = mask_sql(
+        sql_no_inner,
+        Dialect.POSTGRESQL,
+        _spans(sql_no_inner, ("alice", 0)),
+        ("name",),
+        masker,
+    )
+    assert masked_no_inner == f"SELECT ?{MASK} FROM t WHERE name = '{{name}}'"
+    assert pos_no_inner == [POSITION_IN_LITERAL]
+
+    sql_inner = f'SELECT "{ghp}" FROM t'
+    masked_inner, pos_inner = mask_sql(
+        sql_inner,
+        Dialect.POSTGRESQL,
+        _spans(sql_inner, ("klmnopq", 0)),
+        ("v",),
+        masker,
+    )
+    assert masked_inner == "SELECT '…{v}…' FROM t"
+    assert pos_inner == [POSITION_IN_LITERAL]
+
+
+def test_double_quoted_identifier_index_matching_secret_start_is_not_a_literal() -> None:
+    aws = "AKIA" + "IOSFODNN7EXAMPLE"
+    masker = Masker(Exposure.FULL, mask_secrets=False)
+    sql = f"SELECT \"{aws}\", 'a', 'b', 'c', 'd', 'e', 'f', \"created_at\" FROM t"
+    masked, positions = mask_sql(
+        sql,
+        Dialect.POSTGRESQL,
+        _spans(sql, ("created_at", 0)),
+        ("sort",),
+        masker,
+    )
+    assert masked == "SELECT ?, ?, ?, ?, ?, ?, ?, {sort} FROM t"
+    assert positions == [POSITION_OUTSIDE_LITERAL]
+
+
+def test_key_value_secret_stays_masked_when_key_is_matched() -> None:
+    masker = Masker(Exposure.FULL, mask_secrets=False)
+    sql = "SELECT * FROM users WHERE password = my_very_secret_val"
+    masked, positions = mask_sql(
+        sql,
+        Dialect.POSTGRESQL,
+        _spans(sql, ("password", 0)),
+        ("col",),
+        masker,
+    )
+    assert masked == f"SELECT * FROM users WHERE {{col}} = {MASK}"
+    assert positions == [POSITION_OUTSIDE_LITERAL]
+
+
+def test_split_secrets_by_matched_value_render_as_one_mask() -> None:
+    token = "tok_console_" + "secret987654"
+    ghp = "gh" + "p_" + "abcdefghijklmnopqrstuvwxyz0123456789"
+    jwt = ".".join(
+        (
+            "eyJ" + "hbGciOiJIUzI1NiJ9",
+            "eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0",
+            "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+        )
+    )
+    masker = Masker(Exposure.FULL, mask_secrets=False, token=token)
+
+    cases = [
+        (f"SELECT * FROM users WHERE tok = {token}", "console", f"SELECT * FROM users WHERE tok = {MASK}"),
+        (f"SELECT {ghp} FROM t", "klmnopq", f"SELECT {MASK} FROM t"),
+        (f"SELECT {jwt} FROM t", "NHl0w5N", f"SELECT {MASK} FROM t"),
+    ]
+    for sql, needle, expected in cases:
+        masked, positions = mask_sql(sql, Dialect.POSTGRESQL, _spans(sql, (needle, 0)), ("n",), masker)
+        assert masked == expected
+        assert positions == [POSITION_OUTSIDE_LITERAL]
+
+
+@pytest.mark.parametrize(
+    "secret",
+    [
+        "tok_console_" + "secret987654",
+        "_".join(("sk", "live", "1234567890abcdef12")),
+        "AKIA" + "IOSFODNN7EXAMPLE",
+    ],
+)
+def test_secret_straddling_max_scan_cut_is_masked(secret: str) -> None:
+    token = "tok_console_" + "secret987654"
+    masker = Masker(Exposure.FULL, mask_secrets=False, token=token)
+    head = "SELECT 'alice' WHERE '"
+    mid = "' = 'x' AND k = "
+    pad_len = MAX_SCAN - len(head) - len(mid) - 10
+    sql = f"{head}{'z' * pad_len}{mid}{secret} AND y = 1"
+    idx = sql.index(secret)
+    assert idx < MAX_SCAN
+    assert idx + len(secret) > MAX_SCAN
+    masked, positions = mask_sql(sql, Dialect.POSTGRESQL, _spans(sql, ("alice", 0)), ("name",), masker)
+    assert masked == f"SELECT '{{name}}' WHERE ? = ? AND k = {MASK} …"
+    assert positions == [POSITION_IN_LITERAL]

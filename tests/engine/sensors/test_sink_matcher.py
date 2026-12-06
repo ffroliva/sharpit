@@ -195,6 +195,7 @@ def test_the_default_owns_publishes_nothing() -> None:
     REQUEST.set(info("file=report-q3"))
     matcher = SinkMatcher("ctx", on=True)
     sensor = SecuritySinksSensor(matcher)
+    assert repr(sensor) == "SecuritySinksSensor()"
     assert sensor.name == "security-sinks"
     assert sensor.events == ()
     assert sensor.record("any", ()) == ()
@@ -357,3 +358,15 @@ def test_sql_sink_row_size_matches_flat_walk() -> None:
                 "redactedHash": 22 if target is not None else 0,
             }
             assert row_size(row) == _flat(row)[1]
+
+
+def test_check_sql_drops_target_on_partial_scan() -> None:
+    from sharpit.engine.sqltext import Dialect
+
+    matcher = SinkMatcher("ctx", on=True, owner=lambda _scope: "app:fn")
+    pad = "SELECT * FROM t WHERE n = 'alice' AND c IN (" + "1," * 8000
+    sql = f"{pad[: 16_384 - 6]}ORDERBYSECRETVALUE)"
+    req = info("name=alice&sort=ORDERBYSECRETVALUE")
+    rows = matcher.check_sql(sql, Dialect.POSTGRESQL, req)
+    assert len(rows) == 2
+    assert all(r["target"] is None for r in rows)

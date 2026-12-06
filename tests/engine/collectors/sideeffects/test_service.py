@@ -71,7 +71,7 @@ def test_limitation_lines_follow_bootuis_order() -> None:
     assert lines[7] == "1 operation is counted in an Other row: a sensor keeps at most 500 rows and the run 2000."
     assert lines[8].startswith("The recording was cleared: rows recorded before then were dropped")
     assert lines[9] == "Request-value matching: 0 requests held values, 0 sink checks ran."
-    assert lines[10].startswith("1 security-sinks match is not shown yet: a number")
+    assert lines[10].startswith("1 security-sinks match is not shown yet: a value outside an SQL literal, a number")
 
 
 def test_the_files_and_attribution_lines_are_the_adapted_texts() -> None:

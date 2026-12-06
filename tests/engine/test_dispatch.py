@@ -208,3 +208,20 @@ def test_before_returns_early_without_targets_or_sink(monkeypatch: pytest.Monkey
     with engine.connect() as conn:
         conn.exec_driver_sql("select 1")
     assert named == []
+
+
+def test_dialect_failure_in_one_context_still_delivers_to_others(monkeypatch: pytest.MonkeyPatch) -> None:
+    first, second = _install(), _install()
+    real_dialect = dispatch.event_dialect
+
+    def flaky_dialect(event: SqlEvent, family: Any) -> Dialect:
+        fam = family()
+        if fam is not None and fam.context_id == first.context.context_id:
+            raise RuntimeError("dialect boom")
+        return real_dialect(event, lambda: fam)
+
+    monkeypatch.setattr(dispatch, "application_family", lambda ctx: ctx)
+    monkeypatch.setattr(dispatch, "event_dialect", flaky_dialect)
+    dispatch.deliver(_event("select 'ok'"), [first.context, second.context])
+    assert _sql(first) == []
+    assert _sql(second) == ["select ?"]
