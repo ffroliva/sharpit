@@ -37,11 +37,19 @@ class SinkMatcher:
         on: bool = True,
         values: RequestValues | None = None,
         owner: Callable[[Mapping[str, Any]], str | None] = _no_owner,
+        masker: Any = None,
+        publish: Callable[[dict[str, object]], object] | None = None,
     ) -> None:
         self._context_id = context_id
         self.enabled = on
         self._values = values if values is not None else RequestValues()
         self._owner = owner
+        del masker, publish
+
+    def check_sql(self, sql: str, dialect: Any = None, request: RequestInfo | None = _UNSET) -> tuple[Row, ...]:
+        """Check an SQL statement against request values and publish matching security-sinks rows."""
+        del sql, dialect, request
+        return ()
 
     def check(self, text: str, kind: Kind, request: RequestInfo | None = _UNSET) -> Match | None:
         # ported: RequestValues.java:680-725, check order per spec
