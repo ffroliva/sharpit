@@ -3,3 +3,5 @@ R3	partial	Parts a to c follow BootUI 2.6.0 (retained SQL and connection evidenc
 kind:after-commit-writes	n-a	BootUI observes Spring transactional event phases; the SQLAlchemy after_commit hook is the Python analogue and needs its own design, so the kind stays unimplemented.
 kind:split-transaction-writes	partial	Blocked on a journaled transaction source.
 kind:connections-per-request:wording	adapted	BootUI 2.6.0 ConnectionsPerRequest check text and limitations are retained verbatim, including both pool-maximum variants and no hold-and-wait estimate; the limitation names execution ids, which sharpit connection events do not record (they carry the thread only).
+xc:insights-sqlcapture-partial-caveat	matched	BootUI 2.6.0 keeps every unseen caveat on a PARTIAL check, and sharpit does the same; the 0.6.0 row records the earlier behavior.
+kind:repeated-selects:eligibility	adapted	sharpit has one SQL execution feeder, so BootUI's execution-source and preparation filters reduce to requiring recorded, complete SQL capture before zero-statement connections establish eligibility.
