@@ -595,7 +595,7 @@ def test_concurrent_match_and_end_during_sweep_raise_nothing_and_leave_no_ended_
             try:
                 held.match(info("name=alice", request_id=rid), "x/alice", "file")
                 held.end(rid)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 errors.append(exc)
 
     old_interval = sys.getswitchinterval()

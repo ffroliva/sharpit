@@ -87,12 +87,20 @@ export interface Vulnerability {
   dismissed: boolean;
 }
 
+export interface DependencyAssessment {
+  queryComplete: boolean;
+  detailAssessmentComplete: boolean;
+  unassessedAdvisoryIds: string[];
+  unassessedAdvisoryCount: number;
+}
+
 export interface Dependency {
   packageName: string;
   version: string;
   vulnerabilityCount: number;
   highestSeverity: string;
   vulnerabilities: Vulnerability[];
+  assessment?: DependencyAssessment;
 }
 
 export interface VulnReport {

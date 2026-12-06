@@ -11,7 +11,40 @@ permissions:
   contents: read
 
 jobs:
+  sbom:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+
+      - name: Generate the runtime dependency SBOM
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          mkdir -p "$RUNNER_TEMP/sbom"
+          uv export --frozen --no-dev --no-default-groups --no-emit-project --format requirements.txt \
+            -o "$RUNNER_TEMP/sharpit-${version}-requirements.txt"
+          uvx --from cyclonedx-bom==9.0.2 cyclonedx-py requirements \
+            "$RUNNER_TEMP/sharpit-${version}-requirements.txt" --spec-version 1.5 \
+            --output-file "$RUNNER_TEMP/sbom/sharpit-${version}.cdx.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-sbom
+          path: ${{ runner.temp }}/sbom/sharpit-*.cdx.json
+          if-no-files-found: error
+          retention-days: 1
+
   publish:
+    needs: sbom
     runs-on: ubuntu-latest
     permissions:
       contents: write # the GitHub Release
@@ -64,6 +97,11 @@ jobs:
             exit 1
           fi
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-sbom
+          path: ${{ runner.temp }}/sbom
+
       - name: Smoke-test the wheel
         run: |
           uv venv "$RUNNER_TEMP/smoke" --python 3.12
@@ -77,5 +115,6 @@ jobs:
           files: |
             dist/*.whl
             dist/*.tar.gz
+            ${{ runner.temp }}/sbom/*.cdx.json
           generate_release_notes: true
           prerelease: ${{ steps.kind.outputs.prerelease == 'true' }}

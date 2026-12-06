@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 from sharpit.engine.advisors.rules import RuleDefinition, Severity
 from sharpit.engine.collectors.database_advisor.catalog import Hit, Outcome, Rule, Source, unreadable
@@ -35,10 +35,6 @@ _PG_SQL = {
     "AND NOT EXISTS (SELECT 1 FROM pg_stat_progress_create_index p WHERE p.index_relid = i.indexrelid) ORDER BY 1, 2",
     "sequences": "SELECT sequencename AS seq, last_value, min_value, max_value, increment_by FROM pg_sequences "
     "WHERE schemaname = current_schema() ORDER BY 1",
-    "notValid": "SELECT t.relname AS tbl, con.conname AS name, con.contype AS type, "
-    "pg_get_constraintdef(con.oid) AS definition FROM pg_constraint con "
-    "JOIN pg_class t ON t.oid = con.conrelid JOIN pg_namespace n ON n.oid = t.relnamespace "
-    "WHERE n.nspname = current_schema() AND NOT con.convalidated AND con.contype IN ('f', 'c', 'n') ORDER BY 1, 2",
     "replicaIdentity": "SELECT DISTINCT c.relname AS tbl, c.relreplident::text AS identity, "
     "EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisprimary) AS has_pk, "
     "EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisreplident AND i.indisvalid) AS has_index "
@@ -58,6 +54,87 @@ _PG_SQL = {
     # Read the server value, not the transaction-local timeout on the advisor's read.
     "settings": "SELECT name, reset_val AS setting FROM pg_settings WHERE name = 'idle_in_transaction_session_timeout'",
 }
+_PG_NOT_VALID_SQL = (
+    "SELECT t.relname AS tbl, con.conname AS name, con.contype AS type, "
+    "pg_get_constraintdef(con.oid) AS definition, {} AS is_enforced FROM pg_constraint con "
+    "JOIN pg_class t ON t.oid = con.conrelid JOIN pg_namespace n ON n.oid = t.relnamespace "
+    "WHERE n.nspname = current_schema() AND NOT con.convalidated AND con.contype IN ('f', 'c', 'n') "
+    "AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_constraint'::regclass "
+    "AND d.objid = con.oid AND d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e') ORDER BY 1, 2"
+)
+_PG_NOT_VALID_18_SQL = _PG_NOT_VALID_SQL.format("con.conenforced")
+_PG_NOT_VALID_PRE18_SQL = _PG_NOT_VALID_SQL.format("true")
+_PG_NOT_VALID_UNKNOWN_SQL = _PG_NOT_VALID_SQL.format("NULL::boolean")
+_PG_FK_DETAILS_SQL = (
+    "SELECT t.relname AS table_name, c.conname AS constraint_name, "
+    "c.convalidated AS is_validated, {} AS declared_enforced, "
+    "(t.relkind = 'r' AND referenced.relkind = 'r' "
+    "AND NOT EXISTS (SELECT 1 FROM pg_inherits inh "
+    "WHERE inh.inhrelid IN (c.conrelid, c.confrelid) OR inh.inhparent IN (c.conrelid, c.confrelid))) "
+    "AS ordinary_relations, "
+    "count(g.oid) AS trigger_count, "
+    "count(g.oid) FILTER (WHERE g.tgrelid = c.conrelid AND g.tgconstrrelid = c.confrelid "
+    "AND g.tgtype = 5 AND g.tgfoid = 'pg_catalog.\"RI_FKey_check_ins\"()'::regprocedure) AS child_insert_count, "
+    "count(g.oid) FILTER (WHERE g.tgrelid = c.conrelid AND g.tgconstrrelid = c.confrelid "
+    "AND g.tgtype = 17 AND g.tgfoid = 'pg_catalog.\"RI_FKey_check_upd\"()'::regprocedure) AS child_update_count, "
+    "count(g.oid) FILTER (WHERE g.tgrelid = c.confrelid AND g.tgconstrrelid = c.conrelid "
+    "AND g.tgtype = 9 AND g.tgfoid = CASE c.confdeltype "
+    "WHEN 'a' THEN 'pg_catalog.\"RI_FKey_noaction_del\"()'::regprocedure "
+    "WHEN 'r' THEN 'pg_catalog.\"RI_FKey_restrict_del\"()'::regprocedure "
+    "WHEN 'c' THEN 'pg_catalog.\"RI_FKey_cascade_del\"()'::regprocedure "
+    "WHEN 'n' THEN 'pg_catalog.\"RI_FKey_setnull_del\"()'::regprocedure "
+    "WHEN 'd' THEN 'pg_catalog.\"RI_FKey_setdefault_del\"()'::regprocedure END) AS parent_delete_count, "
+    "count(g.oid) FILTER (WHERE g.tgrelid = c.confrelid AND g.tgconstrrelid = c.conrelid "
+    "AND g.tgtype = 17 AND g.tgfoid = CASE c.confupdtype "
+    "WHEN 'a' THEN 'pg_catalog.\"RI_FKey_noaction_upd\"()'::regprocedure "
+    "WHEN 'r' THEN 'pg_catalog.\"RI_FKey_restrict_upd\"()'::regprocedure "
+    "WHEN 'c' THEN 'pg_catalog.\"RI_FKey_cascade_upd\"()'::regprocedure "
+    "WHEN 'n' THEN 'pg_catalog.\"RI_FKey_setnull_upd\"()'::regprocedure "
+    "WHEN 'd' THEN 'pg_catalog.\"RI_FKey_setdefault_upd\"()'::regprocedure END) AS parent_update_count, "
+    "bool_and(g.tgisinternal AND g.tgqual IS NULL AND g.tgnargs = 0 "
+    "AND g.tgattr::text = '') AS native_trigger_shape, "
+    "bool_and(g.tgenabled IN ('O', 'D', 'R', 'A')) AS trigger_modes_known, "
+    "bool_and(CASE current_setting('session_replication_role') "
+    "WHEN 'origin' THEN g.tgenabled IN ('O', 'A') "
+    "WHEN 'local' THEN g.tgenabled IN ('O', 'A') "
+    "WHEN 'replica' THEN g.tgenabled IN ('R', 'A') "
+    "ELSE NULL::boolean END) AS triggers_enabled, "
+    "bool_and(CASE current_setting('session_replication_role') "
+    "WHEN 'origin' THEN g.tgenabled IN ('O', 'A') "
+    "WHEN 'local' THEN g.tgenabled IN ('O', 'A') "
+    "WHEN 'replica' THEN g.tgenabled IN ('R', 'A') "
+    "ELSE NULL::boolean END) FILTER (WHERE g.tgrelid = c.confrelid AND g.tgconstrrelid = c.conrelid "
+    "AND g.tgtype = 9 AND g.tgfoid = CASE c.confdeltype "
+    "WHEN 'a' THEN 'pg_catalog.\"RI_FKey_noaction_del\"()'::regprocedure "
+    "WHEN 'r' THEN 'pg_catalog.\"RI_FKey_restrict_del\"()'::regprocedure "
+    "WHEN 'c' THEN 'pg_catalog.\"RI_FKey_cascade_del\"()'::regprocedure "
+    "WHEN 'n' THEN 'pg_catalog.\"RI_FKey_setnull_del\"()'::regprocedure "
+    "WHEN 'd' THEN 'pg_catalog.\"RI_FKey_setdefault_del\"()'::regprocedure END) AS parent_delete_enabled, "
+    "bool_and(CASE current_setting('session_replication_role') "
+    "WHEN 'origin' THEN g.tgenabled IN ('O', 'A') "
+    "WHEN 'local' THEN g.tgenabled IN ('O', 'A') "
+    "WHEN 'replica' THEN g.tgenabled IN ('R', 'A') "
+    "ELSE NULL::boolean END) FILTER (WHERE g.tgrelid = c.confrelid AND g.tgconstrrelid = c.conrelid "
+    "AND g.tgtype = 17 AND g.tgfoid = CASE c.confupdtype "
+    "WHEN 'a' THEN 'pg_catalog.\"RI_FKey_noaction_upd\"()'::regprocedure "
+    "WHEN 'r' THEN 'pg_catalog.\"RI_FKey_restrict_upd\"()'::regprocedure "
+    "WHEN 'c' THEN 'pg_catalog.\"RI_FKey_cascade_upd\"()'::regprocedure "
+    "WHEN 'n' THEN 'pg_catalog.\"RI_FKey_setnull_upd\"()'::regprocedure "
+    "WHEN 'd' THEN 'pg_catalog.\"RI_FKey_setdefault_upd\"()'::regprocedure END) AS parent_update_enabled "
+    "FROM pg_constraint c "
+    "JOIN pg_class t ON t.oid = c.conrelid "
+    "JOIN pg_namespace n ON n.oid = t.relnamespace "
+    "JOIN pg_class referenced ON referenced.oid = c.confrelid "
+    "LEFT JOIN pg_trigger g ON g.tgconstraint = c.oid "
+    "WHERE c.contype = 'f' AND n.nspname = current_schema() "
+    "AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_constraint'::regclass "
+    "AND d.objid = c.oid AND d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e') "
+    "GROUP BY t.relname, c.oid, c.conname, c.convalidated, c.conrelid, c.confrelid, t.relkind, referenced.relkind "
+    "ORDER BY 1, 2"
+)
+_PG_FK_DETAILS_18_SQL = _PG_FK_DETAILS_SQL.format("bool_and(c.conenforced)")
+_PG_FK_DETAILS_PRE18_SQL = _PG_FK_DETAILS_SQL.format("true")
+_PG_FK_DETAILS_UNKNOWN_SQL = _PG_FK_DETAILS_SQL.format("NULL::boolean")
 _MYSQL_SQL = {
     "engines": "SELECT TABLE_NAME AS tbl, ENGINE AS engine FROM information_schema.TABLES "
     "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' ORDER BY 1",
@@ -72,6 +149,15 @@ _MYSQL_SQL = {
 }
 _INVISIBLE_SQL = "SELECT DISTINCT TABLE_NAME AS tbl, INDEX_NAME AS idx FROM information_schema.STATISTICS " \
     "WHERE TABLE_SCHEMA = DATABASE() AND {} ORDER BY 1, 2"  # fmt: skip
+_INDEX_DETAILS_SQL = (
+    "SELECT s.TABLE_NAME AS TABLE_NAME, s.INDEX_NAME AS INDEX_NAME, s.SEQ_IN_INDEX AS SEQ_IN_INDEX, "
+    "s.COLUMN_NAME AS COLUMN_NAME, s.SUB_PART AS SUB_PART, s.COLLATION AS COLLATION, "
+    "s.INDEX_TYPE AS INDEX_TYPE, s.NON_UNIQUE AS NON_UNIQUE, {vis}, {expr}, c.EXTRA AS COLUMN_EXTRA "
+    "FROM information_schema.STATISTICS s "
+    "LEFT JOIN information_schema.COLUMNS c ON c.TABLE_SCHEMA = s.TABLE_SCHEMA "
+    "AND c.TABLE_NAME = s.TABLE_NAME AND c.COLUMN_NAME = s.COLUMN_NAME "
+    "WHERE s.TABLE_SCHEMA = DATABASE() ORDER BY s.TABLE_NAME, s.INDEX_NAME, s.SEQ_IN_INDEX"
+)
 _UNENFORCED_CHECKS_SQL = (
     "SELECT tc.TABLE_NAME AS tbl, tc.CONSTRAINT_NAME AS name FROM information_schema.TABLE_CONSTRAINTS tc "
     "JOIN information_schema.TABLES t ON t.TABLE_SCHEMA = tc.TABLE_SCHEMA AND t.TABLE_NAME = tc.TABLE_NAME "
@@ -80,20 +166,97 @@ _UNENFORCED_CHECKS_SQL = (
 )
 
 
+def _dialect_version(dialect: Any) -> tuple[int, ...] | None:
+    raw = getattr(dialect, "server_version_info", None)
+    if not isinstance(raw, tuple):
+        return None
+    parts: list[int] = []
+    for item in cast("tuple[object, ...]", raw):
+        if isinstance(item, bool) or not isinstance(item, int):
+            break
+        parts.append(item)
+    return tuple(parts) if parts else None
+
+
+def _dialect_at_least(dialect: Any, *minimum: int) -> bool:
+    parts = _dialect_version(dialect)
+    if parts is None:
+        return True  # unknown version: attempt gated read so unsupported columns fail to SKIPPED
+    padded = (*parts, *(0,) * len(minimum))[: len(minimum)]
+    return padded >= minimum
+
+
 def _statements(dialect: Any) -> dict[str, str]:
     name = str(getattr(dialect, "name", ""))
     if name in PG:
-        return _PG_SQL
+        version = _dialect_version(dialect)
+        not_valid = (
+            _PG_NOT_VALID_UNKNOWN_SQL
+            if version is None
+            else (_PG_NOT_VALID_18_SQL if version >= (18,) else _PG_NOT_VALID_PRE18_SQL)
+        )
+        fk_details = (
+            _PG_FK_DETAILS_UNKNOWN_SQL
+            if version is None
+            else (_PG_FK_DETAILS_18_SQL if version >= (18,) else _PG_FK_DETAILS_PRE18_SQL)
+        )
+        return {**_PG_SQL, "notValid": not_valid, "fkDetails": fk_details}
     if name not in MYSQL:
         return {}
     mariadb = name == "mariadb" or getattr(dialect, "is_mariadb", False) is True
+    vis = (
+        ("s.IGNORED AS IGNORED" if _dialect_at_least(dialect, 10, 6) else "NULL AS IGNORED")
+        if mariadb
+        else ("s.IS_VISIBLE AS IS_VISIBLE" if _dialect_at_least(dialect, 8, 0) else "NULL AS IS_VISIBLE")
+    )
+    expr = "NULL AS EXPRESSION" if mariadb or not _dialect_at_least(dialect, 8, 0, 13) else "s.EXPRESSION AS EXPRESSION"
     statements = {
         **_MYSQL_SQL,
         "invisible": _INVISIBLE_SQL.format("IGNORED = 'YES'" if mariadb else "IS_VISIBLE = 'NO'"),
+        "indexDetails": _INDEX_DETAILS_SQL.format(vis=vis, expr=expr),
     }
     if not mariadb:
         statements["unenforcedChecks"] = _UNENFORCED_CHECKS_SQL
     return statements
+
+
+def _opt_bool(value: Any) -> bool | None:
+    return value if isinstance(value, bool) else None
+
+
+def _exact_int(value: Any, expected: int) -> bool:
+    return not isinstance(value, bool) and isinstance(value, int) and value == expected
+
+
+def _fk_detail(row: dict[str, Any]) -> dict[str, Any]:
+    declared = _opt_bool(row.get("declared_enforced"))
+    enforced: bool | None = declared
+    delete_enabled: bool | None = declared
+    update_enabled: bool | None = declared
+    if declared is not False:
+        supported = (
+            declared is True
+            and _opt_bool(row.get("ordinary_relations")) is True
+            and _exact_int(row.get("trigger_count"), 4)
+            and _exact_int(row.get("child_insert_count"), 1)
+            and _exact_int(row.get("child_update_count"), 1)
+            and _exact_int(row.get("parent_delete_count"), 1)
+            and _exact_int(row.get("parent_update_count"), 1)
+            and _opt_bool(row.get("native_trigger_shape")) is True
+            and _opt_bool(row.get("trigger_modes_known")) is True
+        )
+        enforced = _opt_bool(row.get("triggers_enabled")) if supported else None
+        delete_enabled = _opt_bool(row.get("parent_delete_enabled")) if supported else None
+        update_enabled = _opt_bool(row.get("parent_update_enabled")) if supported else None
+    return {
+        "schema": row.get("schema"),
+        "table": row["table_name"],
+        "constraint": row["constraint_name"],
+        "enforced": enforced,
+        "validated": _opt_bool(row.get("is_validated")),
+        "deleteActionEnabled": delete_enabled,
+        "updateActionEnabled": update_enabled,
+    }
 
 
 def _fetch(conn: Any, sql: str, limit: int) -> tuple[list[str], list[Any]]:
@@ -116,7 +279,8 @@ def read_vendor(conn: Any, bounds: CatalogBounds, masker: Masker) -> dict[str, A
         except Exception as exc:  # noqa: BLE001 - one denied view skips its rules; never the scan
             facts[name] = {"error": error_text(exc, masker, dialect)}
             continue
-        kept = [dict(zip(keys, row, strict=True)) for row in rows[: bounds.vendor_rows]]
+        raw_rows = [dict(zip(keys, row, strict=True)) for row in rows[: bounds.vendor_rows]]
+        kept = [_fk_detail(row) for row in raw_rows] if name == "fkDetails" else raw_rows
         facts[name] = {"rows": kept, "truncated": len(rows) > bounds.vendor_rows}
     return facts
 
@@ -160,6 +324,14 @@ def _listed(dialects: tuple[str, ...], fact: str, text: str) -> Callable[[Source
     return check
 
 
+def _declaration_wording(enforced: Any) -> str:
+    if enforced is True:
+        return "Declaration is ENFORCED. "
+    if enforced is False:
+        return "Declaration is NOT ENFORCED. "
+    return "Declaration enforcement state is unknown. "
+
+
 def _unvalidated_constraints(source: Source) -> Outcome:
     rows = _rows(source, PG, "notValid")
     if isinstance(rows, str):
@@ -169,11 +341,16 @@ def _unvalidated_constraints(source: Source) -> Outcome:
     for row in rows:
         kind = row.get("type")
         label = kinds[kind] if isinstance(kind, str) and kind in kinds else "check"
+        text = (
+            f"{label} constraint `{row['name']}` on `{row['tbl']}` is currently not validated. "
+            f"{_declaration_wording(row.get('is_enforced'))}"
+            "The snapshot does not establish when this state began or whether any row violates it."
+        )
         hits.append(
             _hit(
                 source,
                 f"{row['tbl']}.{row['name']}",
-                f"{label} constraint `{row['name']}` on `{row['tbl']}` is NOT VALID.",
+                text,
                 f"table={row['tbl']}",
                 f"object={row['tbl']}.{row['name']}",
             )
@@ -385,8 +562,13 @@ RULES = (
           "Review the sequence and column bounds together; the threshold is a snapshot, not time left. " + _REVIEW,
           "https://www.postgresql.org/docs/current/view-pg-sequences.html", _sequences),
     _rule("DB-PG-003", "PostgreSQL NOT VALID constraint never validated", "PostgreSQL", "MEDIUM",
-          "Reports a constraint currently not validated: new rows are checked, existing rows are not.",
-          "Review the intended migration stage, then VALIDATE CONSTRAINT. " + _REVIEW,
+          "Detects foreign key, check and not-null constraints with pg_constraint.convalidated = false, excluding "
+          "system and extension-owned objects. Declaration flags alone do not establish that native enforcement "
+          "triggers are enabled.",
+          "Review whether validation is intentionally pending. For an enforced constraint, plan VALIDATE CONSTRAINT "
+          "after checking data and operational impact; validation scans existing rows and takes locks, including "
+          "locks on a referenced table for foreign keys. PostgreSQL 18 NOT ENFORCED constraints require a separate "
+          "enforcement decision first. " + _REVIEW,
           "https://www.postgresql.org/docs/current/sql-altertable.html",
           _unvalidated_constraints),
     _rule("DB-PG-004", "PostgreSQL table lacking usable replica identity", "PostgreSQL", "MEDIUM",
