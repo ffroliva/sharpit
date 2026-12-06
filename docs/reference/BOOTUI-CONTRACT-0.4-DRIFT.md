@@ -96,7 +96,7 @@ This document records the exact contract drift for the 20 panels sharpit already
   - Retained keys: `bootUiVersion` (str), `applicationName` (str), `frameworkName` (str), `frameworkVersion` (str|null), `javaVersion` (str), `javaVendor` (str), `activeProfiles` (str[]), `defaultProfiles` (str[]), `webApplicationType` (str: `"SERVLET"|"REACTIVE"`), `serverPort` (int|null), `managementPort` (int|null), `contextPath` (str|null), `startupTimeMillis` (long|null), `activation` (`ActivationStatus`), `openApiUrl` (str|null).
 - `ApplicationRunDto` (`DTO/ApplicationRunDto.java:18`):
   - `instanceId` (str, non-null): 8 lowercase hex characters identifying the JVM instance.
-  - `runId` (str, non-null): 8 lowercase hex characters identifying the application run.
+  - `runId` (str, non-null): 32 lowercase hex characters identifying the application run (updated from 8 hex in BootUI 2.6.0 / sharpit 0.11.0; `instanceId` remains 8 lowercase hex characters).
   - `ordinal` (int, non-null): 1-based index of this run within the instance.
   - `startedAt` (long, non-null): epoch timestamp in milliseconds when the run started.
 
@@ -119,7 +119,7 @@ This document records the exact contract drift for the 20 panels sharpit already
   "openApiUrl": null,
   "run": {
     "instanceId": "a1b2c3d4",
-    "runId": "e5f60718",
+    "runId": "e5f6071890abcdef1234567890abcdef",
     "ordinal": 1,
     "startedAt": 1729700000000
   }
@@ -534,15 +534,15 @@ This document records the exact contract drift for the 20 panels sharpit already
 - `GET /bootui/api/activity/stream`: SSE change stream (`AC/activity/LiveActivityController.java:589`).
 
 ### 2. Response DTOs
-- `LiveActivityReport` (`DTO/LiveActivityReport.java`): top-level fields unchanged (`available`, `entries`, `typeCounts`, `kpis`, `sources`, `warnings`, `pageInfo`, `persistenceOption`).
+- `LiveActivityReport` (`DTO/LiveActivityReport.java`): top-level fields (`available`, `entries`, `typeCounts`, `kpis`, `sources`, `warnings`, `pageInfo`, `persistenceOption`, `origins` added in BootUI 2.6.0).
 - `RequestProfileDto` (`DTO/RequestProfileDto.java:42-59`):
   - Added key: `restCalls` (`List<RestClientTraceEntryDto>`): correlated outbound HTTP calls.
   - Added key: `cacheAccesses` (`List<RequestProfileCacheAccessDto>`): correlated cache operations.
   - Added key: `sections` (`List<RequestProfileSectionDto>`): correlation tier and truncation metadata per section.
   - Added key: `correlationTiers` (`List<RequestProfileTierDto>`): tiers available on this stack.
   - Added key: `approximate` (`boolean`): whether time-window heuristic was used for any section.
-- `RuntimeJournalStatusDto` (`DTO/RuntimeJournalStatusDto.java:26-44`):
-  - `enabled` (bool), `runId` (str), `retainedEvents` (int), `retainedBytes` (long), `maxEvents` (int), `maxBytes` (long), `reservedEvents` (int), `reservedCapacity` (int), `evictedEvents` (long), `bindingBound` (str: `"COUNT"|"BYTES"|null`), `oldestRetainedAt` (long|null), `queueDepth` (int), `queueCapacity` (int), `recorded` (Map<str, long>), `dropped` (Map<str, long>), `droppedEvents` (long), `previousRuns` (List), `previousRunsUnavailable` (str|null), `agentEvidence` (object|null).
+- `RuntimeJournalStatusDto` (`DTO/RuntimeJournalStatusDto.java`):
+  - `enabled` (bool), `runId` (str), `retainedEvents` (int), `retainedBytes` (long), `maxEvents` (int), `maxBytes` (long), `reservedEvents` (int), `reservedCapacity` (int), `evictedEvents` (long), `bindingBound` (str: `"COUNT"|"BYTES"|null`), `oldestRetainedAt` (long|null), `queueDepth` (int), `queueCapacity` (int), `recorded` (Map<str, long>), `dropped` (Map<str, long>), `droppedEvents` (long), `previousRuns` (List), `previousRunsUnavailable` (str|null), `agentEvidence` (object|null), plus BootUI 2.6.0 additions `offloadedEvents` (long), `durableOffloadedThrough` (long), `durableCaptureActive` (bool), `durableCaptureAccepted` (long), `durableCapturePending` (int), `durableCapturePendingBytes` (long), `durableCaptureDropped` (long), `durableCaptureQuarantined` (long), `durableCaptureWatermark` (long).
 - `RuntimeResourcesDto` (`DTO/RuntimeResourcesDto.java:16-21`):
   - `available` (bool), `unavailableReason` (str|null), `families` (str[]), `points` (List), `totals` (object).
 - `RuntimeJournalClearRequest` (`DTO/RuntimeJournalClearRequest.java:4`): `confirm` (bool).

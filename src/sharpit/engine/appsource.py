@@ -23,8 +23,19 @@ from typing import cast
 MAX_FILES = 2000
 MAX_FILE_BYTES = 524_288
 _SKIP_DIRS = frozenset({".venv", "venv", "node_modules", "__pycache__", "site-packages"})
+_TEST_SEGMENTS = frozenset({"tests", "test", "testing"})
 _READ_ERRORS = (OSError, SyntaxError, ValueError, LookupError, RecursionError, MemoryError)
 _PACKAGE_INIT = "__init__.py"
+
+
+def is_test_module(name_parts: Sequence[str], filename: str) -> bool:
+    """Whether ``name_parts``/``filename`` belongs to a local test package or test file."""
+    if any(part in _TEST_SEGMENTS for part in name_parts):
+        return True
+    return filename == "conftest.py" or (
+        filename.endswith(".py")
+        and (Path(filename).stem in _TEST_SEGMENTS or filename.startswith("test_") or filename.endswith("_test.py"))
+    )
 
 
 @dataclass(frozen=True)
@@ -39,6 +50,7 @@ class ModuleInfo:
 @dataclass
 class SourceIndex:
     modules: dict[str, ModuleInfo] = field(default_factory=dict[str, ModuleInfo])
+    excluded_tests: frozenset[str] = frozenset()
     limitations: list[str] = field(default_factory=list[str])
     truncated: bool = False
 
@@ -344,9 +356,15 @@ def _stop(index: SourceIndex, reason: str) -> None:
 
 
 def _python_files(
-    index: SourceIndex, directory: Path, real_root: str, deadline: float, subdirs: list[Path]
+    index: SourceIndex,
+    root: Path,
+    directory: Path,
+    real_root: str,
+    deadline: float,
+    subdirs: list[Path],
 ) -> Iterator[tuple[Path, str] | None]:
     """Each ``.py`` file of ``directory`` with its realpath, its subdirectories into ``subdirs``; None: out of time."""
+    rel_parts = directory.relative_to(root).parts
     for entry in _entries(index, directory):
         if time.monotonic() >= deadline:  # per entry: a deep tree without .py files must stop too
             yield None
@@ -355,22 +373,28 @@ def _python_files(
         if entry.is_symlink() or entry.is_junction() or not _inside(real, real_root):
             continue  # never followed; containment also catches a link the entry flags miss
         if entry.is_dir(follow_symlinks=False):
-            if entry.name not in _SKIP_DIRS:
+            if entry.name not in _SKIP_DIRS and is_test_module((*rel_parts, entry.name), ""):
+                index.excluded_tests = index.excluded_tests | {".".join((root.name, *rel_parts, entry.name))}
+            elif entry.name not in _SKIP_DIRS:
                 subdirs.append(Path(entry.path))
         elif entry.name.endswith(".py"):
-            yield Path(entry.path), real
+            if is_test_module(rel_parts, entry.name):
+                index.excluded_tests = index.excluded_tests | {".".join((root.name, *rel_parts, Path(entry.name).stem))}
+            else:
+                yield Path(entry.path), real
 
 
 def _fill(index: SourceIndex, root: Path, max_files: int, max_file_bytes: int, deadline: float) -> None:
     real_root = os.path.normcase(os.path.realpath(root))
     if not os.path.isdir(real_root):  # a single-module app: that file only
-        _add(index, root, root, os.path.realpath(root), max_file_bytes)
+        if not is_test_module((), root.name):
+            _add(index, root, root, os.path.realpath(root), max_file_bytes)
         return
     attempted = 0  # every .py file opened or refused counts, parsed or not
     stack = [root]
     while stack:
         subdirs: list[Path] = []
-        for found in _python_files(index, stack.pop(), real_root, deadline, subdirs):
+        for found in _python_files(index, root, stack.pop(), real_root, deadline, subdirs):
             if found is None:
                 return _stop(index, f"stopped by the wall budget after {attempted} files")
             if attempted >= max_files:

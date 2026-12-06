@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from sharpit.engine import sqla
 from sharpit.engine.capture.exchanges import DTO_KEYS as EXCHANGE_KEYS
-from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.engine.capture.journal import DURABLE_STATUS_DEFAULTS, RuntimeJournal
 from sharpit.engine.capture.sqltrace import entry_dto
 from sharpit.engine.sqltext import Dialect
 
@@ -32,7 +32,17 @@ KPI_KEYS = (
     "cacheHitRatioPercent", "scheduledTaskFailureCount", "restCallErrorRatePercent", "restCallP95LatencyMs",
     "latencySampleCount", *ROUTE_KPI_KEYS,
 )  # fmt: skip
-REPORT_KEYS = ("available", "entries", "typeCounts", "kpis", "sources", "warnings", "pageInfo", "persistenceOption")
+REPORT_KEYS = (
+    "available",
+    "entries",
+    "typeCounts",
+    "kpis",
+    "sources",
+    "warnings",
+    "pageInfo",
+    "persistenceOption",
+    "origins",
+)
 PROFILE_KEYS = (
     "available", "unavailableReason", "request", "sql", "sqlGroups", "sqlCorrelationApproximate", "exceptions",
     "security", "trace", "timing", "notes", "restCalls", "cacheAccesses", "sections", "correlationTiers",
@@ -354,6 +364,7 @@ def activity_report(
         "warnings": [*warnings, BUFFER_SOURCE_FILTERS] if journal_filters else warnings,
         "pageInfo": None,
         "persistenceOption": None,
+        "origins": [],
     }
 
 
@@ -430,6 +441,7 @@ def journal_status_dto(journal: RuntimeJournal | None = None) -> dict[str, Any]:
         "previousRuns": [],
         "previousRunsUnavailable": None,
         "agentEvidence": None,
+        **DURABLE_STATUS_DEFAULTS,
     }
 
 
