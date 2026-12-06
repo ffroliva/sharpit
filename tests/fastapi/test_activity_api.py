@@ -535,3 +535,46 @@ def test_request_journal_route_matches_full_view_byte_for_byte(
     )
     assert json.dumps(resp.json(), sort_keys=True) == json.dumps(expected, sort_keys=True)
     assert no_side_effects.violations == []
+
+
+@pytest.mark.parametrize("param", ["namespace", "application", "run", "instance"])
+def test_request_journal_refuses_durable_archive_params(
+    param: str,
+    no_side_effects: SideEffectGuard,
+) -> None:
+    from sharpit.engine.capture.request_journal import DTO_KEYS
+
+    app, _ = _app(state_dir=str(no_side_effects.state_dir))
+    no_side_effects.unblock_network()
+    with _client(app) as client:
+        client.get("/pets")
+        entries = client.get(API).json()["entries"]
+        rid = next(e["id"] for e in entries if e["type"] == "REQUEST")
+        no_side_effects.block_network()
+        refused = client.get(f"{API}/request/{rid}/journal", params={param: "prod"})
+        blank = client.get(f"{API}/request/{rid}/journal", params={param: "   "})
+    assert refused.status_code == 200
+    body = refused.json()
+    assert tuple(body) == DTO_KEYS
+    assert body["available"] is False
+    assert body["unavailableReason"] == "Durable journal archive settings are unavailable"
+    assert body["requestId"] == rid
+    assert blank.status_code == 200
+    assert blank.json()["available"] is True
+    assert no_side_effects.violations == []
+
+
+def test_request_journal_durable_archive_refusal_sanitizes_echoed_id(
+    no_side_effects: SideEffectGuard,
+) -> None:
+    app, _ = _app(expose_values="METADATA_ONLY", state_dir=str(no_side_effects.state_dir))
+    no_side_effects.unblock_network()
+    with _client(app) as client:
+        no_side_effects.block_network()
+        resp = client.get(f"{API}/request/secret-id/journal", params={"namespace": "prod"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["available"] is False
+    assert body["unavailableReason"] == "Durable journal archive settings are unavailable"
+    assert body["requestId"] is None
+    assert no_side_effects.violations == []

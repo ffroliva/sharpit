@@ -999,3 +999,65 @@ def test_mail_event_renders_on_timeline_with_sharpit_fields() -> None:
 def test_not_retained_reason_omits_none() -> None:
     assert "execution " not in not_retained_reason(None)
     assert "execution r1" in not_retained_reason("r1")
+
+
+def test_same_millisecond_events_keep_journal_order() -> None:
+    journal = _journal()
+    journal.offer(_child("r1", "log", 1_001, -1, logger="app.Orders", level="WARN", template="Order slow"))
+    journal.offer(_child("r1", "exception", 1_001, -1, groupId="g1", exceptionClass="ValueError"))
+    journal.offer(_http("r1", 1_000, 10_000_000))
+
+    timeline = _profiles(journal).profile("r1")["timeline"]
+    assert [item["source"] for item in timeline] == ["log", "exception"]
+
+
+def test_shared_id_anchor_picks_newest_entry_in_journal_order() -> None:
+    journal = _journal()
+    journal.offer(
+        {
+            "source": "scheduled",
+            "epochMillis": 1_000,
+            "durationNanos": 5_000_000,
+            "requestId": None,
+            "executionId": "shared-http-last",
+            "thread": "scheduler",
+            "threadKind": "WORKER",
+            "task": "app.Cleanup.run",
+        }
+    )
+    journal.offer(_http("shared-http-last", 2_000, 10_000_000))
+    journal.offer(_http("shared-sched-last", 3_000, 10_000_000))
+    journal.offer(
+        {
+            "source": "scheduled",
+            "epochMillis": 4_000,
+            "durationNanos": 5_000_000,
+            "requestId": None,
+            "executionId": "shared-sched-last",
+            "thread": "scheduler",
+            "threadKind": "WORKER",
+            "task": "app.Cleanup.run",
+        }
+    )
+
+    assert _profiles(journal).profile("shared-http-last")["route"] == "GET /api/orders/{id}"
+    assert _profiles(journal).profile("shared-sched-last")["route"] == "Scheduled: app.Cleanup.run"
+
+
+def test_evicted_trace_cap_matches_bootui_16384() -> None:
+    journal = _journal(max_events=1)
+    for idx in range(1_026):
+        journal.offer(_http(f"r-{idx}", 1_000 + idx, 1_000_000, trace_id=f"trace-{idx}"))
+
+    assert journal.evicted_request_of("trace-0") is True
+
+
+def test_disabled_journal_checked_before_blank_request_id() -> None:
+    class _DisabledJournal(RuntimeJournal):
+        def _status(self) -> dict[str, Any]:
+            return {**super()._status(), "enabled": False}
+
+    journal = _DisabledJournal(max_events=10, max_bytes=10_000, sources=JOURNAL_SOURCES)
+    profile = _profiles(journal).profile("   ")
+    assert profile["available"] is False
+    assert profile["unavailableReason"] == DISABLED
