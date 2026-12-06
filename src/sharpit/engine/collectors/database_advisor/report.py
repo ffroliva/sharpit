@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from sharpit.engine.masking import Masker
 
 ADVISOR = "database-advisor"
+_MODEL_SCOPED = frozenset({"DB-SQLA-001"})  # rules on declared models, not on one source's catalog
 OPERATION = f"{ADVISOR}-scan"
 ANALYZER = "sharpit Database Advisor"
 DISCLAIMER = (
@@ -113,12 +114,13 @@ def _run_rules(readable: Sequence[Source]) -> tuple[list[str], list[Finding], in
         evaluated.append(rule_id)
         severity = rule.definition.severity
         hits = (hit for o in outcomes if not isinstance(o, str) for hit in o)
-        seen: set[tuple[str, str]] = set()
+        seen: set[str] = set()
         for target, text, key in hits:
-            identity = (rule_id, key)
-            if identity not in seen:
-                seen.add(identity)
-                findings.append(Finding(rule_id, ADVISOR, severity, target, text, identity=key))
+            if rule_id in _MODEL_SCOPED:  # model facts repeat on every source: report each once
+                if key in seen:
+                    continue
+                seen.add(key)
+            findings.append(Finding(rule_id, ADVISOR, severity, target, text, identity=key))
     return evaluated, findings, skipped, errored, diagnostics
 
 
