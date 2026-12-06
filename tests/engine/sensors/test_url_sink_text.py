@@ -155,12 +155,13 @@ def test_secret_path_segments_query_keys_parameter_names_and_console_token_are_m
         assert secret not in str(target)
 
 
-# ported: RequestInputSinks.Url.decode
-def test_decoded_nul_falls_back_to_raw_text() -> None:
-    url = Url.of("https://api.example.com/a%00b?k%001=v%001&q=alice")
+# ported: RequestInputSinks.Url.decode (:316-322)
+def test_decoded_nul_uses_replacement_while_invalid_query_escape_falls_back_to_raw() -> None:
+    url = Url.of("https://api.example.com/a%00b?k%001=v%001&bad%ZZ=jos%C3%A9%ZZ&q=alice")
     assert url is not None
     assert SEPARATOR not in url.text[url.path_start : url.path_end]
-    assert url.target(_spans(url.text, ("alice", 0)), ("q",)) == "https://api.example.com/a%00b?k%001&q"
+    assert url.target(_spans(url.text, ("alice", 0)), ("q",)) == "https://api.example.com/a\ufffdb?k\ufffd1&bad%ZZ&q"
+    assert "josé" not in url.text
 
 
 @pytest.mark.parametrize("exposure", [Exposure.MASKED, Exposure.METADATA_ONLY, Exposure.FULL])
@@ -494,3 +495,125 @@ def test_long_urllib_url_is_bounded_before_parse_and_drops_target(monkeypatch: p
     assert len(rows) == 1
     assert rows[0]["target"] is None
     assert rows[0]["redactedHash"] == 0
+
+
+def _record_url(
+    event: str,
+    target_path_or_url: str,
+    query: bytes,
+    *,
+    conn: Any = None,
+    masker: Masker | None = None,
+) -> tuple[Any, ...]:
+    req = RequestInfo("r-reg", "ctx", "GET", "/", None, 0, None, scope={"query_string": query, "path_params": {}})
+    token = REQUEST.set(req)
+    try:
+        sensor = SecuritySinksSensor(SinkMatcher("ctx", on=True, owner=lambda _s: "app:fn", masker=masker))
+        if event == "urllib.Request":
+            return sensor.record(event, (target_path_or_url, None, {}, "GET"))
+        host_conn = conn if conn is not None else _HostConn("h.example", 80)
+        line = f"GET {target_path_or_url} HTTP/1.1\r\nHost: h.example\r\n\r\n".encode()
+        return sensor.record(event, (host_conn, line))
+    finally:
+        REQUEST.reset(token)
+
+
+@pytest.mark.parametrize("event", ["urllib.Request", "http.client.send"])
+def test_nul_in_path_or_query_still_decodes_other_percent_encoded_values(event: str) -> None:
+    query = b"a=bobby-x&b=jos%C3%A9-luis"
+    cases = (
+        ("/x/jos%C3%A9-luis/bobby-x%00", "http://h.example/x/{b}/{a}\ufffd"),
+        ("/x?jos%C3%A9-luis-bobby-x%00=1", "http://h.example/x?{b}-{a}\ufffd"),
+        ("/x?k=jos%C3%A9-luis-bobby-x%00", "http://h.example/x?k"),
+    )
+    for path, expected_target in cases:
+        raw_arg = f"http://h.example{path}" if event == "urllib.Request" else path
+        rows = _record_url(event, raw_arg, query)
+        assert {r["parameter"] for r in rows} == {"a", "b"}
+        assert all(r["target"] == expected_target for r in rows)
+
+
+@pytest.mark.parametrize("event", ["urllib.Request", "http.client.send"])
+def test_encoded_userinfo_in_authority_keeps_no_target_for_both_events(event: str) -> None:
+    raw_url = "http://u%3Ap%40host.test/a/alice?q=alice"
+    rows = _record_url(event, raw_url, b"q=alice", conn=_HostConn("proxy.local", 8080))
+    assert len(rows) == 1
+    assert rows[0]["parameter"] == "q"
+    assert rows[0]["target"] is None
+    assert rows[0]["redactedHash"] == 0
+
+
+def test_encoded_host_on_conn_origin_keeps_no_target() -> None:
+    rows = _record_url("http.client.send", "/a/alice?q=alice", b"q=alice", conn=_HostConn("u%3Ap%40host.test", 80))
+    assert len(rows) == 1
+    assert rows[0]["parameter"] == "q"
+    assert rows[0]["target"] is None
+    assert rows[0]["redactedHash"] == 0
+
+
+def test_b3_conn_origin_runs_no_host_metaclass_code_and_blocks_keyboard_interrupt() -> None:
+    calls: list[str] = []
+    armed = False
+
+    class BoomMeta(type):
+        def __getattribute__(cls, name: str) -> Any:
+            if armed:
+                calls.append(f"__getattribute__:{name}")
+                raise KeyboardInterrupt("host metaclass __getattribute__")
+            return super().__getattribute__(name)
+
+        def __hash__(cls) -> int:
+            if armed:
+                calls.append("__hash__")
+                raise KeyboardInterrupt("host metaclass __hash__")
+            return super().__hash__()
+
+        def __eq__(cls, other: object) -> bool:
+            if armed:
+                calls.append("__eq__")
+                raise KeyboardInterrupt("host metaclass __eq__")
+            return super().__eq__(other)
+
+    class BoomHTTPSConn(metaclass=BoomMeta):
+        def __init__(self) -> None:
+            self.host = "h.example"
+            self.port = 443
+
+    conn = BoomHTTPSConn()
+    armed = True
+    req = RequestInfo("r-meta", "ctx", "GET", "/", None, 0, None, scope={"query_string": b"q=alice-x"})
+    token = REQUEST.set(req)
+    try:
+        sensor = SecuritySinksSensor(SinkMatcher("ctx", on=True, owner=lambda _s: "app:fn"))
+        raised: BaseException | None = None
+        rows: tuple[Any, ...] = ()
+        try:
+            rows = sensor.record("http.client.send", (conn, b"GET /p/alice-x HTTP/1.1\r\n\r\n"))
+        except BaseException as exc:  # noqa: BLE001
+            raised = exc
+        assert raised is None
+        assert calls == []
+        assert len(rows) == 1
+        assert rows[0]["target"] == "https://h.example/p/{q}"
+    finally:
+        armed = False
+        REQUEST.reset(token)
+
+
+@pytest.mark.parametrize("exposure", [Exposure.MASKED, Exposure.METADATA_ONLY, Exposure.FULL])
+@pytest.mark.parametrize("event", ["urllib.Request", "http.client.send"])
+def test_matrix_value_with_encoded_slash_and_semicolon_masks_entire_value(exposure: Exposure, event: str) -> None:
+    masker = Masker(exposure, False)
+    cases = (
+        ("/a;token=abc%2Fdef-ghi/b/alice-x?q=alice-x", "http://h.example/a;token=******/b/{q}?q"),
+        ("/a;token=abc%2F42/b/alice-x?q=alice-x", "http://h.example/a;token=******/b/{q}?q"),
+        ("/a;token=abc%3Bdef-ghi/b/alice-x?q=alice-x", "http://h.example/a;token=******/b/{q}?q"),
+        ("/a;token=alice-x%2Fdef-ghi/b?q=alice-x", "http://h.example/a;token=******/b?q"),
+    )
+    for path, expected_target in cases:
+        raw_arg = f"http://h.example{path}" if event == "urllib.Request" else path
+        rows = _record_url(event, raw_arg, b"q=alice-x", masker=masker)
+        assert len(rows) == 1
+        assert rows[0]["target"] == expected_target
+        assert "def-ghi" not in str(rows[0]["target"])
+        assert "abc" not in str(rows[0]["target"])
