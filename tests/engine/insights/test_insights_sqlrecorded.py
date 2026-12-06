@@ -146,7 +146,7 @@ def _both_used(handles: list[Any]) -> Any:
     return ctx
 
 
-# ported: RuntimeInsightsServiceTests.sqlCaptureNamesWhyStatementsAreNotRecorded  # noqa: E501
+# ported: RuntimeInsightsServiceTests.sqlCaptureNamesWhyStatementsAreNotRecorded
 # (SqlCapture.of(wrapped, true, true): recordedExcept)
 # finding 3: one hook detached, the other still recording: recorded, naming what is missed
 def test_the_sqlalchemy_hook_suspended_is_recorded_except_sqlalchemy(handles: list[Any]) -> None:
@@ -157,7 +157,7 @@ def test_the_sqlalchemy_hook_suspended_is_recorded_except_sqlalchemy(handles: li
     assert "SQLAlchemy" in str(capture.reason)
 
 
-# ported: RuntimeInsightsServiceTests.sqlCaptureNamesWhyStatementsAreNotRecorded  # noqa: E501
+# ported: RuntimeInsightsServiceTests.sqlCaptureNamesWhyStatementsAreNotRecorded
 # (SqlCapture.of(wrapped, true, true): recordedExcept)
 # finding 4: only the sqlite3 hook suspended
 def test_the_sqlite_hook_suspended_is_recorded_except_sqlite3(handles: list[Any]) -> None:
@@ -185,7 +185,7 @@ def test_a_partly_suspended_capture_keeps_the_caveat_on_a_check_that_reads_sql(h
     assert SQLA_SUSPENDED in str(check["reason"])
 
 
-# ported: RuntimeInsightsServiceTests.sqlCaptureNamesWhyStatementsAreNotRecorded  # noqa: E501
+# ported: RuntimeInsightsServiceTests.sqlCaptureNamesWhyStatementsAreNotRecorded
 # (SqlCapture.of(wrapped, true, true): recordedExcept R2DBC_NOT_RECORDED)
 # finding 9: SQLAlchemy older than 2.0 beside raw sqlite3: what is missed is said, and it is not "neither is in use"
 def test_an_unsupported_sqlalchemy_beside_sqlite3_names_the_version_it_cannot_record(
@@ -199,7 +199,7 @@ def test_an_unsupported_sqlalchemy_beside_sqlite3_names_the_version_it_cannot_re
     assert UNSUPPORTED in str(capture.reason)
 
 
-# ported: RuntimeInsightsServiceTests.sqlCaptureNamesWhyStatementsAreNotRecorded  # noqa: E501
+# ported: RuntimeInsightsServiceTests.sqlCaptureNamesWhyStatementsAreNotRecorded
 # (SqlCapture.of(unwrapped, true, true): R2DBC_ONLY)
 def test_an_unsupported_sqlalchemy_and_no_sqlite3_is_not_recorded_and_names_the_version(
     handles: list[Any], monkeypatch: pytest.MonkeyPatch

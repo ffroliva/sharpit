@@ -207,7 +207,7 @@ def test_lane_tool_args_reach_the_matrix_tool_sweep(
     monkeypatch.setattr(matrix, "LANES", safety.load(name))
     handle: Any = object()
 
-    assert matrix._tool_arguments("get_overview", handle) == {"handle": handle}  # noqa: SLF001
+    assert matrix._tool_arguments("get_overview", handle) == {"handle": handle}
 
 
 def test_malformed_tool_args_are_refused(lane_pkg: tuple[str, Path]) -> None:

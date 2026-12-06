@@ -126,7 +126,7 @@ def test_the_scan_is_frozen() -> None:
 
 
 def test_the_facade_reads_the_lexer_the_package_names(monkeypatch: pytest.MonkeyPatch) -> None:
-    from sharpit.engine.capture import sqlscan  # noqa: PLC0415
+    from sharpit.engine.capture import sqlscan
 
     real, seen = sqltext.LEXER, []
 
