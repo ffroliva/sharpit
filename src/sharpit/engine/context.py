@@ -40,9 +40,9 @@ class SharpitContext:
     health_checks: Mapping[str, Callable[[], object]] = field(default_factory=dict[str, Callable[[], object]])
     models: tuple[object, ...] = ()  # install(models=...): never inspected here; A-data reads it
     context_id: str = field(default_factory=lambda: secrets.token_hex(8))
-    # BootUI 2.2.0 ApplicationRunDto: the process is the instance, each install() a run within it
+    # BootUI 2.6.0 ApplicationRunDto / RunIdentity: the process is the instance (8 hex), each install() a run (32 hex)
     instance_id: str = field(default_factory=lambda: _INSTANCE_ID)
-    run_id: str = field(default_factory=lambda: secrets.token_hex(4))
+    run_id: str = field(default_factory=lambda: secrets.token_hex(16))
     run_ordinal: int = field(default_factory=lambda: next(_RUN_ORDINAL))
     started_at_ms: int = field(default_factory=lambda: int(time.time() * 1000))
     capture: CaptureState = field(default_factory=CaptureState)

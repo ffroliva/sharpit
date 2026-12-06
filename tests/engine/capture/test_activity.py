@@ -70,7 +70,15 @@ def _ctx(*, sql: bool = True, exceptions: bool = True, **options: Any) -> Sharpi
 
 
 def _request(
-    ctx: SharpitContext, rid: str, *, status: int = 200, duration_ms: int = 5, ago_ms: int = 1000, path: str = "/x"
+    ctx: SharpitContext,
+    rid: str,
+    *,
+    status: int = 200,
+    duration_ms: int = 5,
+    ago_ms: int = 1000,
+    path: str = "/x",
+    method: str = "GET",
+    route: str | None = None,
 ) -> None:
     started = time.time_ns() - ago_ms * 1_000_000
     assert ctx.capture.exchanges is not None
@@ -79,7 +87,7 @@ def _request(
             ctx.masker,
             request_id=rid,
             started_epoch_ns=started,
-            method="GET",
+            method=method,
             path=path,
             query_string=b"",
             status=status,
@@ -90,6 +98,7 @@ def _request(
             request_headers=HEADER,
             response_headers=HEADER,
             finished_epoch_ns=started + duration_ms * 1_000_000,
+            route=route,
         )
     )
 
@@ -106,14 +115,14 @@ def _sql(ctx: SharpitContext, rid: str | None, sql: str = "select * from pets wh
     ctx.capture.sql_trace.record(sql, request_id=rid, **fields)
 
 
-def _raise(ctx: SharpitContext, rid: str | None) -> None:
+def _raise(ctx: SharpitContext, rid: str | None, exc_cls: type[Exception] = ValueError) -> None:
     from sharpit.engine.capture.correlation import RequestInfo
 
     assert ctx.capture.exceptions is not None
     info = RequestInfo(rid, "c", "GET", "/x", "app:x", 0, None) if rid else None
     try:
-        raise ValueError("boom")
-    except ValueError as exc:
+        raise exc_cls("boom")
+    except exc_cls as exc:
         ctx.capture.exceptions.record(exc, "request", info, "t")
 
 
@@ -266,7 +275,7 @@ def test_until_cursor_ignored():
     # BootUI's until/cursor/pageSize belong to persistence; sharpit's signature has no such parameters
     import inspect
 
-    params = {"ctx", "type", "severity", "since", "limit", "q", "journal_filters"}  # 2.2.0: journal-only filter flag
+    params = {"ctx", "type", "severity", "since", "limit", "q", "journal_filters", "route", "run"}
     assert set(inspect.signature(activity_report).parameters) == params
 
 
@@ -414,7 +423,7 @@ def test_shape_keys_match_bootui():
         "slowestEndpointRouteId", "slowestEndpointRouteSource",
     )  # fmt: skip
     assert REPORT_KEYS == (
-        "available", "entries", "typeCounts", "kpis", "sources", "warnings", "pageInfo", "persistenceOption",
+        "available", "entries", "typeCounts", "kpis", "sources", "warnings", "pageInfo", "persistenceOption", "origins",
     )  # fmt: skip
     # BootUI v2.5.0 RequestProfileDto.java:35-51
     assert PROFILE_KEYS == (
@@ -477,3 +486,62 @@ def test_activity_buffer_source_emits_warning_on_journal_only_filters():
         "The route, run, request id, and no-request filters apply to the feed rendered from the runtime journal "
         "(source=journal); this feed comes from the panel buffers."
     )
+
+
+def test_live_activity_report_emits_origins_after_persistence_option():
+    # ported: ReadableActivityPagesTests.durableFallbackFiltersOnlyVisibleRowsInMemoryWithoutChangingTheOverview
+    import json
+    from pathlib import Path
+
+    golden_path = Path(__file__).resolve().parents[2] / "fixtures" / "bootui" / "2.3.0" / "activity" / "captured.json"
+    golden_keys = list(json.loads(golden_path.read_text(encoding="utf-8")))
+    expected_keys = [*golden_keys, "origins"]
+
+    ctx = _ctx()
+    _request(ctx, "r1")
+    report = _report(ctx)
+    assert list(report) == expected_keys
+    assert report.get("origins") == []
+
+
+def test_route_filter_selects_route_id_or_template_with_children():
+    # ported: JournalActivityFeedTests.filtersSelectARouteARequestARunWorkOutsideRequestsTypeSeveritySinceAndLimit
+    ctx = _ctx()
+    _request(ctx, "r1", path="/x/7", method="GET", route="/x/{id}")
+    _sql(ctx, "r1", "select 1")
+    _raise(ctx, "r1", ValueError)
+    _request(ctx, "r2", path="/x/8", method="POST", route="/x/{id}")
+    _sql(ctx, "r2", "select 2")
+    _request(ctx, "r3", path="/y", method="GET", route="/y")
+    _sql(ctx, "r3", "select 3")
+    _raise(ctx, "r3", RuntimeError)
+    _sql(ctx, None, "select 4")
+    _raise(ctx, None, KeyError)
+
+    by_id = _report(ctx, route="GET /x/{id}")
+    assert {(e["type"], e["parentId"] or e["id"]) for e in by_id["entries"]} == {
+        ("REQUEST", "r1"),
+        ("SQL", "r1"),
+        ("EXCEPTION", "r1"),
+    }
+    assert len(by_id["entries"]) == 3
+
+    by_template = _report(ctx, route="/x/{id}")
+    assert {e["parentId"] or e["id"] for e in by_template["entries"]} == {"r1", "r2"}
+    assert len(by_template["entries"]) == 5
+
+    missing = _report(ctx, route="GET /missing")
+    assert missing["entries"] == []
+    assert missing["typeCounts"] == {"REQUEST": 3, "SQL": 4, "EXCEPTION": 3}
+
+
+def test_run_filter_matches_current_run_id_only():
+    # ported: JournalActivityFeedTests.filtersSelectARouteARequestARunWorkOutsideRequestsTypeSeveritySinceAndLimit
+    ctx = _ctx()
+    _request(ctx, "r1", path="/x")
+    _sql(ctx, "r1", "select 1")
+
+    assert len(_report(ctx, run=ctx.run_id)["entries"]) == 2
+    other = _report(ctx, run="other-run")
+    assert other["entries"] == []
+    assert other["typeCounts"] == {"REQUEST": 1, "SQL": 1}
