@@ -40,7 +40,17 @@ def build_routes(ctx: Any, _host_app: Any = None) -> list[BaseRoute]:
         return json_response(activity.resources_dto())
 
     def request_journal_profile(request: Request) -> Response:
-        return json_response(request_journal.request_journal_profile(ctx, request.path_params["id"]))
+        params = request.query_params
+        return json_response(
+            request_journal.request_journal_profile(
+                ctx,
+                request.path_params["id"],
+                namespace=params.get("namespace"),
+                application=params.get("application"),
+                run=params.get("run"),
+                instance=params.get("instance"),
+            )
+        )
 
     return [
         Route(f"{api}/activity", activity_feed, methods=["GET"]),

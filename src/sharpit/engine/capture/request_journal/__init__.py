@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from sharpit.engine.capture.request_journal.dto import (
-    DEFAULT_MAX_HANDOFF_MILLIS,
     DISABLED,
     DTO_KEYS,
+    DURABLE_ARCHIVE_UNAVAILABLE,
     MAX_AUTHORIZATIONS,
     MAX_GC_PAUSES,
     MAX_TOUCHED,
@@ -22,9 +22,9 @@ from sharpit.engine.capture.request_journal.profiles import (
 )
 
 __all__ = [
-    "DEFAULT_MAX_HANDOFF_MILLIS",
     "DISABLED",
     "DTO_KEYS",
+    "DURABLE_ARCHIVE_UNAVAILABLE",
     "MAX_AUTHORIZATIONS",
     "MAX_GC_PAUSES",
     "MAX_TOUCHED",

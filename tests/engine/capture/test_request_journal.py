@@ -41,8 +41,6 @@ def _profiles(
 ) -> RequestJournalProfiles:
     return RequestJournalProfiles(
         journal,
-        slow_threshold_ms=1_000,
-        n_plus_one_threshold=5,
         panel_enabled=panel_enabled,
         masker=masker,
     )

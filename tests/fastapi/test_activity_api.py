@@ -529,8 +529,6 @@ def test_request_journal_route_matches_full_view_byte_for_byte(
         rid,
         masker=handle.context.masker,
         panel_enabled=lambda p: _panel_enabled(panels, p),
-        slow_threshold_ms=handle.context.settings.activity_request_slow_threshold_ms,
-        n_plus_one_threshold=handle.context.settings.activity_n_plus_one_threshold,
         evicted_request_of=getattr(journal, "evicted_request_of", None),
     )
     assert json.dumps(resp.json(), sort_keys=True) == json.dumps(expected, sort_keys=True)

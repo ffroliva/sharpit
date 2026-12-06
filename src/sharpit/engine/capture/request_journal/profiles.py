@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
 from sharpit.engine.capture.request_journal.dto import (
-    DEFAULT_MAX_HANDOFF_MILLIS,
     DISABLED,
+    DURABLE_ARCHIVE_UNAVAILABLE,
     EVICTION_NOTE,
     TOLERANCE_MILLIS,
     event_epoch_ms,
@@ -19,6 +19,7 @@ from sharpit.engine.capture.request_journal.dto import (
     int_or_none,
     is_sql_executed,
     not_retained_reason,
+    opens_execution,
     orm_summary,
     resources_dto,
     route_comparison,
@@ -87,17 +88,6 @@ def _visible(event: Mapping[str, object], panel_enabled: Callable[[str], bool] |
         return bool(panel_enabled(panel))
     except Exception:  # noqa: BLE001 - a failing panel predicate fails closed
         return False
-
-
-def _opens_execution(event: Mapping[str, object]) -> bool:
-    source = event.get("source")
-    if source == "scheduled":
-        return True
-    if source == "messaging":
-        return not event.get("sent")
-    if source == "websocket":
-        return bool(event.get("inbound")) and event.get("kind") == "MESSAGE"
-    return False
 
 
 def _links_by_trace(event: Mapping[str, object]) -> bool:
@@ -169,7 +159,7 @@ def _select_children(
     ai_calls: list[tuple[int, dict[str, object]]],
     ai_owners: _AiCallOwners,
     panel_enabled: Callable[[str], bool] | None,
-) -> tuple[list[tuple[int, dict[str, object]]], int]:
+) -> list[tuple[int, dict[str, object]]]:
     children: list[tuple[int, dict[str, object]]] = []
     seen: set[int] = set()
     for seq, event in entries:
@@ -178,7 +168,7 @@ def _select_children(
         req = event.get("requestId")
         exe = event.get("executionId")
         is_direct = req == unit_id and event.get("source") != "http"
-        is_exec = req is None and exe == unit_id and not _opens_execution(event)
+        is_exec = req is None and exe == unit_id and not opens_execution(event)
         if (is_direct or is_exec) and _visible(event, panel_enabled) and seq not in seen:
             seen.add(seq)
             children.append((seq, event))
@@ -186,7 +176,29 @@ def _select_children(
         if ai_owners.owner_of(event) == unit_id and seq not in seen:
             seen.add(seq)
             children.append((seq, event))
-    return children, 0
+    return children
+
+
+def _ordered_entries(
+    records: Mapping[str, tuple[dict[str, object], ...]],
+    sequences: Mapping[str, Sequence[int]] | None,
+) -> list[tuple[int, dict[str, object]]]:
+    if sequences is not None:
+        return sorted(
+            (
+                (seq, ev)
+                for source, group in records.items()
+                for seq, ev in zip(sequences.get(source, ()), group, strict=True)
+            ),
+            key=lambda pair: pair[0],
+        )
+    entries: list[tuple[int, dict[str, object]]] = []
+    seq = 0
+    for group in records.values():
+        for ev in group:
+            entries.append((seq, ev))
+            seq += 1
+    return entries
 
 
 def _index_entries(
@@ -194,6 +206,7 @@ def _index_entries(
     request_id: str,
     panel_enabled: Callable[[str], bool] | None,
     evicted_request_of: Callable[[str], bool] | None,
+    sequences: Mapping[str, Sequence[int]] | None = None,
 ) -> tuple[
     list[tuple[int, dict[str, object]]],
     dict[str, object] | None,
@@ -201,12 +214,7 @@ def _index_entries(
     dict[tuple[str, int], dict[str, object]],
     _AiCallOwners,
 ]:
-    entries: list[tuple[int, dict[str, object]]] = []
-    seq = 0
-    for source in sorted(records):
-        for ev in records[source]:
-            entries.append((seq, ev))
-            seq += 1
+    entries = _ordered_entries(records, sequences)
     anchor: dict[str, object] | None = None
     ai_calls: list[tuple[int, dict[str, object]]] = []
     collections: dict[tuple[str, int], dict[str, object]] = {}
@@ -221,7 +229,7 @@ def _index_entries(
         ):
             collections[(col, gc_id)] = ev
         elif (ev.get("requestId") == request_id and src == "http") or (
-            ev.get("requestId") is None and ev.get("executionId") == request_id and _opens_execution(ev)
+            ev.get("requestId") is None and ev.get("executionId") == request_id and opens_execution(ev)
         ):
             anchor = ev
         elif _links_by_trace(ev) and _visible(ev, panel_enabled):
@@ -264,14 +272,11 @@ def profile_from_events(
     *,
     masker: Masker | None = None,
     panel_enabled: Callable[[str], bool] | None = None,
-    slow_threshold_ms: int = 1_000,
-    n_plus_one_threshold: int = 5,
     evicted_request_of: Callable[[str], bool] | None = None,
-    max_handoff_millis: int = DEFAULT_MAX_HANDOFF_MILLIS,
+    sequences: Mapping[str, Sequence[int]] | None = None,
     enabled: bool = True,
 ) -> dict[str, Any]:
     """Build ``RequestJournalProfileDto`` from already-masked journal events."""
-    del slow_threshold_ms, n_plus_one_threshold, max_handoff_millis
     active_masker = masker or Masker(Exposure.MASKED, True)
     safe_id = safe_request_id(request_id, active_masker)
     if not enabled or not status.get("enabled", True):
@@ -279,7 +284,7 @@ def profile_from_events(
     if request_id is None or not request_id.strip():
         return unavailable(safe_id, "No request id was given.")
     entries, anchor, ai_calls, collections, ai_owners = _index_entries(
-        records, request_id, panel_enabled, evicted_request_of
+        records, request_id, panel_enabled, evicted_request_of, sequences
     )
     if anchor is None:
         return unavailable(safe_id, not_retained_reason(safe_id))
@@ -289,7 +294,7 @@ def profile_from_events(
         return unavailable(safe_id, f"The {panel} panel is disabled or unavailable, so {who} is not shown.")
     is_http = anchor.get("source") == "http"
     start = event_epoch_ms(anchor) or 0
-    children, late = _select_children(request_id, entries, ai_calls, ai_owners, panel_enabled)
+    children = _select_children(request_id, entries, ai_calls, ai_owners, panel_enabled)
     notes: list[str] = []
     authorizations, auth_seqs = select_authorizations(children, start, active_masker, notes)
     timed: list[tuple[dict[str, Any], int, int | None]] = []
@@ -320,7 +325,7 @@ def profile_from_events(
         "notes": notes,
         "orm": orm_summary(children),
         "handoffs": [],
-        "lateHandoffs": None if late == 0 else late,
+        "lateHandoffs": None,
         "authorizations": authorizations,
         "baselineComparison": None,
     }
@@ -332,27 +337,18 @@ class RequestJournalProfiles:
     def __init__(
         self,
         journal: RuntimeJournal | None,
-        slow_threshold_ms: int = 1_000,
-        n_plus_one_threshold: int = 5,
         panel_enabled: Callable[[str], bool] | None = None,
         masker: Masker | None = None,
-        *,
-        max_handoff_millis: int = DEFAULT_MAX_HANDOFF_MILLIS,
     ) -> None:
         self.journal = journal
-        self.slow_threshold_ms = slow_threshold_ms
-        self.n_plus_one_threshold = n_plus_one_threshold
         self.panel_enabled = panel_enabled
         self.masker = masker or (journal.masker if journal is not None else Masker(Exposure.MASKED, True))
-        self.max_handoff_millis = max_handoff_millis
 
     def profile(self, request_id: str | None) -> dict[str, Any]:
         """Return ``RequestJournalProfileDto`` for ``request_id``, or an unavailable reason."""
         if self.journal is None:
             return unavailable(safe_request_id(request_id, self.masker), DISABLED)
-        if request_id is None or not request_id.strip():
-            return unavailable(safe_request_id(request_id, self.masker), "No request id was given.")
-        status, records, horizon, evicted_traces = self.journal.request_profile_view(request_id)
+        status, records, horizon, evicted_traces, sequences = self.journal.request_profile_view(request_id or "")
         return profile_from_events(
             status,
             records,
@@ -360,16 +356,25 @@ class RequestJournalProfiles:
             request_id,
             masker=self.masker,
             panel_enabled=self.panel_enabled,
-            slow_threshold_ms=self.slow_threshold_ms,
-            n_plus_one_threshold=self.n_plus_one_threshold,
             evicted_request_of=evicted_traces.__contains__,
-            max_handoff_millis=self.max_handoff_millis,
+            sequences=sequences,
             enabled=True,
         )
 
 
-def request_journal_profile(ctx: SharpitContext, request_id: str) -> dict[str, Any]:
+def request_journal_profile(
+    ctx: SharpitContext,
+    request_id: str,
+    *,
+    namespace: str | None = None,
+    application: str | None = None,
+    run: str | None = None,
+    instance: str | None = None,
+) -> dict[str, Any]:
     """Serve ``GET /activity/request/{id}/journal`` from ``ctx.capture.journal``."""
+    if any(value is not None and bool(value.strip()) for value in (namespace, application, run, instance)):
+        return unavailable(safe_request_id(request_id, ctx.masker), DURABLE_ARCHIVE_UNAVAILABLE)
+
     panels = ctx.settings.panels
 
     def _panel_enabled(panel_id: str) -> bool:
@@ -378,8 +383,6 @@ def request_journal_profile(ctx: SharpitContext, request_id: str) -> dict[str, A
 
     return RequestJournalProfiles(
         ctx.capture.journal,
-        slow_threshold_ms=ctx.settings.activity_request_slow_threshold_ms,
-        n_plus_one_threshold=ctx.settings.activity_n_plus_one_threshold,
         panel_enabled=_panel_enabled,
         masker=ctx.masker,
     ).profile(request_id)
