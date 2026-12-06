@@ -484,9 +484,26 @@ def test_security_sinks_sensor_subscribes_to_url_events_and_dedupes_across_many_
         )
         assert len(first) == 1
         assert first[0]["kind"] == "outbound URL"
-        assert first[0]["target"] == "http://api.example.com/items/{id}/{q}?k"
+        assert first[0]["target"] == "HTTP://API.Example.COM:80/items/{id}/{q}?k"
         assert second == ()
 
     # After wipe(), the same request/URL can be recorded again if not already in RequestValues.seen
     sensor.wipe()
     assert matcher.holder_status()["requests"] == 1
+
+
+def test_publish_url_fails_closed_when_parsed_text_differs_from_matched_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sharpit.engine.sensors.sinks import matcher as matcher_module
+
+    monkeypatch.setattr(matcher_module, "url_match_text", lambda _raw: "http://h.example\x00/a/alice\x00k=1")
+    req = RequestInfo("r-mismatch", "ctx", "GET", "/", None, 0, None, scope={"query_string": b"q=alice"})
+    token = REQUEST.set(req)
+    try:
+        sensor = SecuritySinksSensor(SinkMatcher("ctx", on=True, owner=lambda _s: "app:fn"))
+        rows = sensor.record("urllib.Request", ("http://h.example/other/alice?k=1", None, {}, "GET"))
+    finally:
+        REQUEST.reset(token)
+
+    assert len(rows) == 1
+    assert rows[0]["target"] is None
+    assert rows[0]["redactedHash"] == 0

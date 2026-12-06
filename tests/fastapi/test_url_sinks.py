@@ -541,3 +541,90 @@ def test_b11_refused_connection_checks_urllib_but_not_requests(tmp_path: Path, l
     attributions = [r["attribution"] for r in rows]
     assert attributions == ["GET /refused-urllib"]
     assert rows[0]["target"] == f"{closed_base}/u/{{q}}"
+
+
+def test_b6_osv_epss_and_github_with_redirect_and_error_produce_no_rows(tmp_path: Path, live_audit: list[Any]) -> None:
+    del live_audit
+    from sharpit.engine.collectors.github.client import GitHubApiClient
+    from sharpit.engine.collectors.vulns.epss import EpssClient
+    from sharpit.engine.collectors.vulns.osv import OsvClient, OsvError
+
+    class _RedirectAndErrorHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            if "/redirect/" in self.path:
+                self.send_response(302)
+                self.send_header("Location", self.path.replace("/redirect/", "/target/"))
+                self.end_headers()
+                return
+            if "/error/" in self.path:
+                self.send_response(500)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            payload = json.dumps({"results": [{"vulns": []}], "data": []}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            del format, args
+
+    class _LocalHttpsHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+            return self.do_open(http.client.HTTPConnection, req)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _RedirectAndErrorHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    base = f"http://{host}:{port}"
+
+    app, handle = _setup(tmp_path)
+    plain_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    https_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _LocalHttpsHandler())
+
+    try:
+
+        @app.get("/internal-edge")
+        def run_edge(q: str) -> str:
+            osv = OsvClient(base_uri=f"{base}/redirect/", timeout=5.0, opener=plain_opener)
+            osv.vuln(q)
+            with contextlib.suppress(OsvError):
+                OsvClient(base_uri=f"{base}/error/", timeout=5.0, opener=plain_opener).vuln(q)
+            EpssClient(base_uri=f"{base}/redirect/", timeout=5.0, opener=plain_opener).scores([q])
+            EpssClient(base_uri=f"{base}/error/", timeout=5.0, opener=plain_opener).scores([q])
+            gh = GitHubApiClient(
+                handle.context.settings,
+                lambda _host, _timeout: None,
+                opener=https_opener,
+                scrub=lambda text: text,
+            )
+            gh.send(f"https://127.0.0.1:{port}/redirect/{q}", "repository", "2022-11-28", None, 5.0)
+            gh.send(f"https://127.0.0.1:{port}/error/{q}", "repository", "2022-11-28", None, 5.0)
+            return "ok"
+
+        with _client(app) as client:
+            assert client.get("/internal-edge?q=CVE-2025-88888").status_code == 200
+            rows = _sensor(client, handle)["rows"]
+
+        gh_bad = GitHubApiClient(
+            handle.context.settings,
+            lambda _host, _timeout: None,
+            opener=https_opener,
+            scrub=lambda text: text,
+        )
+        caught: type[BaseException] | None = None
+        try:
+            gh_bad.send("https://[bad", "repository", "2022-11-28", None, 5.0)
+        except BaseException as exc:  # noqa: BLE001
+            caught = type(exc)
+        assert caught is ValueError
+    finally:
+        handle.uninstall_capture()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    assert rows == []

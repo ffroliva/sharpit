@@ -20,7 +20,7 @@ ROUNDS = 15
 URL_SENSOR_BUDGET = 6.0e-6  # at most the processes-sensor budget (6 us/event)
 
 CHILD = """
-import json, sys, time
+import json, random, string, sys, time
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.sensors.audit import AuditHub
@@ -55,8 +55,11 @@ def requests_for(query):
     scope = {"query_string": query, "path_params": {}}
     return [RequestInfo(f"{r:016x}", "ctx", "GET", "/", None, 0, None, scope=scope) for r in range(10)]
 
+_rnd = random.Random(3)
+_no_prefix_vals = ["".join(_rnd.choice(string.ascii_lowercase) for _ in range(10)) for _ in range(32)]
 requests_one = requests_for(b"q=unmatchedval")
-requests_many = requests_for("&".join(f"q{i}=unmatched{i:03d}" for i in range(32)).encode())
+requests_prefixed = requests_for("&".join(f"q{i}=unmatched{i:03d}" for i in range(32)).encode())
+requests_many = requests_for("&".join(f"q{i}={v}" for i, v in enumerate(_no_prefix_vals)).encode())
 
 def send_no_req():
     audit, sends = sys.audit, FIRST_SENDS
@@ -126,6 +129,7 @@ no_req_off, no_req_on = measure_rounds(send_no_req)
 chunk_off, chunk_on = measure_rounds(send_body_chunk, matcher.clear)
 checks_before_matched = matcher.holder_status()["checks"]
 one_off, one_on = measure_rounds(send_with(requests_one), matcher.clear)
+prefixed_off, prefixed_on = measure_rounds(send_with(requests_prefixed), matcher.clear)
 many_off, many_on = measure_rounds(send_with(requests_many), matcher.clear)
 urllib_off, urllib_on = measure_rounds(urllib_with(requests_many), matcher.clear)
 status = matcher.holder_status()
@@ -137,6 +141,7 @@ print(json.dumps({
     "no_req_off": no_req_off, "no_req_on": no_req_on,
     "chunk_off": chunk_off, "chunk_on": chunk_on,
     "one_off": one_off, "one_on": one_on,
+    "prefixed_off": prefixed_off, "prefixed_on": prefixed_on,
     "many_off": many_off, "many_on": many_on,
     "urllib_off": urllib_off, "urllib_on": urllib_on,
 }))
@@ -183,6 +188,13 @@ def test_url_sink_subscribed_event_overhead_within_budget() -> None:
     check_budget(
         "security-sinks url (matcher on, 1 value)",
         _result(measured["one_off"], measured["one_on"]),
+        URL_SENSOR_BUDGET,
+        "us/event",
+        1e-6,
+    )
+    check_budget(
+        "security-sinks url (matcher on, 32 prefixed values)",
+        _result(measured["prefixed_off"], measured["prefixed_on"]),
         URL_SENSOR_BUDGET,
         "us/event",
         1e-6,

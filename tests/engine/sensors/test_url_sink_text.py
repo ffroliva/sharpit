@@ -7,7 +7,9 @@ from typing import Any
 
 import pytest
 
+from sharpit.engine.capture.correlation import REQUEST, RequestInfo
 from sharpit.engine.masking import Exposure, Masker
+from sharpit.engine.sensors.sinks.matcher import SecuritySinksSensor, SinkMatcher
 from sharpit.engine.sensors.sinks.sql import cut_target
 from sharpit.engine.sensors.sinks.url import (
     MAX_FIRST_LINE,
@@ -16,6 +18,8 @@ from sharpit.engine.sensors.sinks.url import (
     mask_url_target,
     normalize_path,
     redact_span,
+    send_match_text,
+    url_match_text,
 )
 from sharpit.engine.sensors.sinks.values import MAX_SPANS
 
@@ -60,13 +64,30 @@ def test_redaction_replaces_every_span_by_its_name_and_fails_closed_across_a_bou
     assert redact_span(text, 0, 13, spans, ("user",)) is None
 
 
+# ported: RestClientTraceGrouping.normalizePath / looksLikeIdentifier
 def test_normalize_path_replaces_digits_and_uuids_and_defaults_empty_to_slash() -> None:
     assert normalize_path("") == "/"
     assert normalize_path("/") == "/"
     assert normalize_path("/orders/42/items/550e8400-e29b-41d4-a716-446655440000/raw") == (
         "/orders/{id}/items/{id}/raw"
     )
+    assert normalize_path("/orders/\u0661\u0662\u0663/items") == "/orders/{id}/items"
     assert normalize_path("/orders/v2/items") == "/orders/v2/items"
+    assert normalize_path("/orders/\u00b2/items") == "/orders/\u00b2/items"
+
+
+# ported: RequestInputSinks.redact
+def test_adjacent_matched_values_render_as_one_placeholder() -> None:
+    text = "http://h\x00/a/alicebob/x"
+    start = text.index("alice")
+    spans = [(0, start, start + 5), (1, start + 5, start + 8)]
+    assert redact_span(text, 9, len(text), spans, ("user", "other")) == "/a/{user}/x"
+
+    url = Url.of("https://api.example.com/a/alicebob/x")
+    assert url is not None
+    u_start = url.text.index("alice")
+    u_spans = [(0, u_start, u_start + 5), (1, u_start + 5, u_start + 8)]
+    assert url.target(u_spans, ("user", "other")) == "https://api.example.com/a/{user}/x"
 
 
 def test_matched_numeric_path_segment_keeps_parameter_name_while_unmatched_digits_become_id() -> None:
@@ -76,17 +97,32 @@ def test_matched_numeric_path_segment_keeps_parameter_name_while_unmatched_digit
     assert url.target(spans, ("order_id",)) == "https://api.example.com/orders/{order_id}/items/{id}"
 
 
-def test_origin_lowercases_scheme_and_host_drops_default_ports_and_brackets_ipv6() -> None:
+# ported: RequestInputSinks.Url.of
+def test_origin_kept_as_given_and_brackets_ipv6() -> None:
     u_http = Url.of("HTTP://API.Example.COM:80/items?q=alice")
     u_https = Url.of("HTTPS://[::1]:443/items?q=alice")
     u_custom = Url.of("HTTPS://[::1]:8443?q=alice")
     assert u_http is not None
     assert u_https is not None
     assert u_custom is not None
-    assert u_http.origin == "http://api.example.com"
-    assert u_https.origin == "https://[::1]"
-    assert u_custom.origin == "https://[::1]:8443"
-    assert u_custom.target(_spans(u_custom.text, ("alice", 0)), ("q",)) == "https://[::1]:8443/?q"
+    assert u_http.origin == "HTTP://API.Example.COM:80"
+    assert u_https.origin == "HTTPS://[::1]:443"
+    assert u_custom.origin == "HTTPS://[::1]:8443"
+    assert u_custom.text == "HTTPS://[::1]:8443\x00\x00q=alice"
+    assert u_custom.target(_spans(u_custom.text, ("alice", 0)), ("q",)) == "HTTPS://[::1]:8443/?q"
+
+
+# ported: RequestInputSinks.Url.of
+def test_empty_path_and_trailing_empty_query_key_match_bootui() -> None:
+    url = Url.of("https://example.com?q=alice&")
+    assert url is not None
+    assert url.text == "https://example.com\x00\x00q=alice"
+    assert url.target(_spans(url.text, ("alice", 0)), ("q",)) == "https://example.com/?q"
+
+    empty_q = Url.of("https://example.com/a?&")
+    assert empty_q is not None
+    assert empty_q.key_spans == ()
+    assert empty_q.target((), ()) == "https://example.com/a"
 
 
 @pytest.mark.parametrize("exposure", [Exposure.MASKED, Exposure.METADATA_ONLY, Exposure.FULL])
@@ -119,11 +155,31 @@ def test_secret_path_segments_query_keys_parameter_names_and_console_token_are_m
         assert secret not in str(target)
 
 
-def test_decoded_nul_is_replaced_so_it_cannot_fake_a_component_boundary() -> None:
+# ported: RequestInputSinks.Url.decode
+def test_decoded_nul_falls_back_to_raw_text() -> None:
     url = Url.of("https://api.example.com/a%00b?k%001=v%001&q=alice")
     assert url is not None
     assert SEPARATOR not in url.text[url.path_start : url.path_end]
-    assert url.target(_spans(url.text, ("alice", 0)), ("q",)) == "https://api.example.com/a\ufffdb?k\ufffd1&q"
+    assert url.target(_spans(url.text, ("alice", 0)), ("q",)) == "https://api.example.com/a%00b?k%001&q"
+
+
+@pytest.mark.parametrize("exposure", [Exposure.MASKED, Exposure.METADATA_ONLY, Exposure.FULL])
+def test_mask_url_target_preserves_matrix_masking_with_decoded_qmark(exposure: Exposure) -> None:
+    masker = Masker(exposure, False)
+    u = Url.of("https://api.example.com/a;token=%3Fsecret/b/alice?q=alice")
+    assert u is not None
+    rendered = u.target(_spans(u.text, ("alice", 0)), ("q",), masker)
+    assert rendered == "https://api.example.com/a;token=******/b/{q}?q"
+    assert "secret" not in str(rendered)
+    assert "secret" not in mask_url_target(str(rendered), masker)
+
+    for variant in (
+        "https://api.example.com/a/x;token=?secret",
+        "https://api.example.com/a/x?y;sid=secret",
+        "https://api.example.com/a/x?y;sid=secret?q",
+    ):
+        masked = mask_url_target(variant, masker)
+        assert "secret" not in masked
 
 
 def test_span_crossing_component_boundary_keeps_no_target() -> None:
@@ -262,11 +318,18 @@ def test_b4_proxy_forms_and_origin_double_slash_path() -> None:
     )
 
 
+# ported: RequestInputSinks.Url.of
 def test_b8_and_invalid_urls() -> None:
     assert Url.of("mailto:alice@example.com") is None
-    assert Url.of("file:///etc/passwd") is None
     assert Url.of("http://[::1/bad") is None
     assert Url.of("http://example.com:99999/a") is None
+
+    ftp_url = Url.of("ftp://Files.Example.COM:21/a/alice")
+    file_url = Url.of("file:///etc/alice")
+    assert ftp_url is not None
+    assert ftp_url.origin == "ftp://Files.Example.COM:21"
+    assert file_url is not None
+    assert file_url.origin == "file://"
 
     long_seg = "x" * 1100
     url = Url.of(f"https://api.example.com/{long_seg}/alice")
@@ -275,3 +338,129 @@ def test_b8_and_invalid_urls() -> None:
     assert rendered is not None
     assert len(rendered) == 1001
     assert rendered.endswith("…")
+
+
+def test_url_match_text_and_url_of_parity_over_awkward_urls() -> None:
+    conn = _HostConn("api.example.com", 443)
+    urls = [
+        "http://h.example?zzalice-x/y",
+        "http://h.example?q=alice-x/y",
+        "http://h.example#frag/alice-x",
+        "http://h.example?k=1&alice-x/y",
+        "http://h.example",
+        "http://user:p%2Fss@h.example:8080/a;sid=1?q=alice#frag",
+        "http://u%401:p%3A2@127.0.0.1:8080/a?q=alice",
+        "http://[::1]:8080/a?q=alice",
+        "https://[fe80::1]/a?q=alice",
+        "HTTP://API.Example.COM:80/a;m=1?k1&k2=alice&",
+        "http://h.example/a%00b?k%001=v%001",
+    ]
+    for raw in urls:
+        parsed = Url.of(raw)
+        assert url_match_text(raw) == (parsed.text if parsed is not None else None)
+
+    lines = [
+        b"GET http://h.example?zzalice-x/y HTTP/1.1\r\nHost: h.example\r\n\r\n",
+        b"GET http://user:pw@Target.Example:80/a;m=1?q=alice#frag HTTP/1.1\r\nHost: x\r\n\r\n",
+        b"GET //evil.example/path?q=alice HTTP/1.1\r\nHost: api.example.com\r\n\r\n",
+        b"GET /items? HTTP/1.1\r\nHost: api.example.com\r\n\r\n",
+        b"GET /items#frag HTTP/1.1\r\nHost: api.example.com\r\n\r\n",
+        b"CONNECT target.example:443 HTTP/1.1\r\n\r\n",
+        b"OPTIONS * HTTP/1.1\r\n\r\n",
+    ]
+    for line in lines:
+        parsed = Url.from_request_line(conn, line)
+        assert send_match_text(conn, line) == (parsed.text if parsed is not None else None)
+
+
+def test_sensor_redacts_query_before_slash_and_absolute_form_proxy() -> None:
+    req = RequestInfo("r1", "ctx", "GET", "/", None, 0, None, scope={"query_string": b"q=alice-x"})
+    token = REQUEST.set(req)
+    try:
+        matcher = SinkMatcher("ctx", on=True, owner=lambda _s: "app:fn")
+        sensor = SecuritySinksSensor(matcher)
+        rows_u = sensor.record("urllib.Request", ("http://h.example?zzalice-x/y", None, {}, "GET"))
+        assert len(rows_u) == 1
+        assert rows_u[0]["target"] == "http://h.example/?zz{q}"
+
+        sensor.wipe()
+        rows_s = sensor.record(
+            "http.client.send",
+            (_HostConn("proxy.local", 8080), b"GET http://h.example?zzalice-x/y HTTP/1.1\r\n\r\n"),
+        )
+        assert len(rows_s) == 1
+        assert rows_s[0]["target"] == "http://h.example/?zz{q}"
+    finally:
+        REQUEST.reset(token)
+
+
+def test_b3_conn_origin_runs_no_host_code_on_getattribute_slots_or_dict_property() -> None:
+    calls: list[str] = []
+
+    class GetAttrConn:
+        def __init__(self) -> None:
+            object.__setattr__(self, "unused", 1)
+
+        def __getattribute__(self, name: str) -> Any:
+            calls.append(f"getattribute:{name}")
+            return object.__getattribute__(self, name)
+
+    class SlottedGetattrConn:
+        __slots__ = ("_h",)
+
+        def __init__(self) -> None:
+            self._h = "api.example.com"
+
+        def __getattr__(self, name: str) -> Any:
+            calls.append(f"getattr:{name}")
+            raise RuntimeError(f"unexpected __getattr__({name})")
+
+    class PropDictConn:
+        @property
+        def __dict__(self) -> dict[str, Any]:
+            calls.append("property:__dict__")
+            raise RuntimeError("unexpected __dict__ property")
+
+    req = RequestInfo("r1", "ctx", "GET", "/", None, 0, None, scope={"query_string": b"q=alice-x"})
+    token = REQUEST.set(req)
+    try:
+        sensor = SecuritySinksSensor(SinkMatcher("ctx", on=True, owner=lambda _s: "app:fn"))
+        for conn in (GetAttrConn(), SlottedGetattrConn(), PropDictConn()):
+            calls.clear()
+            raised: BaseException | None = None
+            rows: tuple[Any, ...] = ()
+            try:
+                rows = sensor.record("http.client.send", (conn, b"GET /a/alice-x HTTP/1.1\r\n\r\n"))
+            except BaseException as exc:  # noqa: BLE001
+                raised = exc
+            assert raised is None
+            assert calls == []
+            assert rows == ()
+    finally:
+        REQUEST.reset(token)
+
+
+def test_long_urllib_url_is_bounded_before_parse_and_drops_target(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sharpit.engine.sensors.sinks import url as url_module
+
+    seen_lengths: list[int] = []
+    real_urlsplit = url_module.urlsplit
+
+    def spy_urlsplit(raw: str) -> Any:
+        seen_lengths.append(len(raw))
+        return real_urlsplit(raw)
+
+    monkeypatch.setattr(url_module, "urlsplit", spy_urlsplit)
+    big_url = f"https://api.example.com/items/alice-x/{'z' * 1_000_000}"
+    req = RequestInfo("r1", "ctx", "GET", "/", None, 0, None, scope={"query_string": b"q=alice-x"})
+    token = REQUEST.set(req)
+    try:
+        sensor = SecuritySinksSensor(SinkMatcher("ctx", on=True, owner=lambda _s: "app:fn"))
+        rows = sensor.record("urllib.Request", (big_url, None, {}, "GET"))
+    finally:
+        REQUEST.reset(token)
+
+    assert all(length <= MAX_FIRST_LINE for length in seen_lengths)
+    assert len(rows) == 1
+    assert rows[0]["target"] is None
+    assert rows[0]["redactedHash"] == 0
