@@ -425,7 +425,7 @@ the 0.10.0 lane fragments in `docs/reference/matrix-updates/` (57 entries):
 ## 0.11.0 against BootUI 2.6.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (88 entries):
+the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (89 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -466,6 +466,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (88 entries):
 | rules | RAPI-VALID-002 | n-a | BootUI checks Jakarta Bean Validation request constraints, while FastAPI uses Pydantic validation rather than Bean Validation. |
 | rules | RAPI-VALID-007 | n-a | BootUI checks Bean Validation constraints reachable through Spring request-model cascades, while FastAPI uses Pydantic model validation. |
 | rules | SEC-AUTHZ-006 | n-a | BootUI reports Spring Security filterless chains and web.ignoring() patterns; FastAPI has no security filter chain that requests can bypass, so the rule has no counterpart. |
+| rules | security:source-finding-identity | adapted | BootUI 2.6.0 AdvisorViolation keeps finding identity separate from sanitized display text (AdvisorViolation.java:14-16) and builds structural keys via AdvisorFindingIdentity (v1: prefix, percent-encoded, without line numbers); sharpit's six source-located security rule sites (which have no BootUI Spring Security counterpart) now set Violation.identity to the unmasked <where>:<line>, keeping target and message unchanged while making fingerprints independent of masking and SHARPIT_EXPOSE_VALUES. Remaining differences: AdvisorViolation and AdvisorFindingIdentity are not ported here, plain identities omit the v1: prefix (recorded under E2), and source-located security identities keep the line number. |
 | insights | R1 | adapted | REPLACE joins the write classifier as BootUI SqlTables (same regex); BootUI states in its runtime-insights documentation and SqlShapes javadoc that CTE-headed writes and procedure calls are not classified as writes, so no finding does not prove read-only behavior. sharpit also shows this limitation for safe-method-dml and unbatched-write-loop. |
 | insights | R3 | partial | Parts a to c follow BootUI 2.6.0 (retained SQL and connection evidence stays counted through SQL capture gaps, partial checks keep unseen caveats, and repeated-selects and connections-per-request count only eligible requests, with per-data-source connection denominators); log-capture gaps for framework warnings (part d) are not tracked yet. |
 | insights | kind:after-commit-writes | n-a | BootUI observes Spring transactional event phases; the SQLAlchemy after_commit hook is the Python analogue and needs its own design, so the kind stays unimplemented. |
