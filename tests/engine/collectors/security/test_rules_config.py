@@ -91,6 +91,25 @@ def test_literal_secret_default_message_has_no_value(run_rule: RuleRun, tmp_path
     assert DEV_SECRET not in repr(found)
 
 
+def test_literal_secret_default_in_a_sensitive_named_file_has_distinct_fingerprints(
+    inputs_of, service_for, tmp_path: Path
+):
+    package = tmp_path / "shop"
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "tokens.py").write_text(
+        "import os\n"
+        f'SECRET_ONE = os.getenv("SECRET_ONE", "{DEV_SECRET}")\n'
+        f'SECRET_TWO = os.getenv("SECRET_TWO", "{DEV_SECRET}")\n',
+        encoding="utf-8",
+    )
+    service = service_for(lambda: inputs_of(_app(), source=package))
+    scan_id = service.scan()["violationDetails"]["scanId"]
+    fingerprints = service.violations("SEC-CONFIG-007", scan_id, 0, 100)["fingerprints"]
+    assert len(fingerprints) == 2
+    assert len(set(fingerprints)) == 2
+
+
 def test_https_in_production_skips_with_unread_middleware_stack():
     # adapted from: SecurityRulesTests.strictHttpFirewallUnknownDoesNotEstablishAPassOrUsableEvidence
     model = SecurityModel(

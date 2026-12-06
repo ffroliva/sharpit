@@ -425,7 +425,7 @@ the 0.10.0 lane fragments in `docs/reference/matrix-updates/` (57 entries):
 ## 0.11.0 against BootUI 2.6.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (91 entries):
+the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (92 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -466,6 +466,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (91 entries):
 | rules | RAPI-VALID-002 | n-a | BootUI checks Jakarta Bean Validation request constraints, while FastAPI uses Pydantic validation rather than Bean Validation. |
 | rules | RAPI-VALID-007 | n-a | BootUI checks Bean Validation constraints reachable through Spring request-model cascades, while FastAPI uses Pydantic model validation. |
 | rules | SEC-AUTHZ-006 | n-a | BootUI reports Spring Security filterless chains and web.ignoring() patterns; FastAPI has no security filter chain that requests can bypass, so the rule has no counterpart. |
+| rules | security:source-finding-identity | adapted | BootUI 2.6.0 keeps a finding's identity apart from its sanitized display text (AdvisorViolation.java:14-16), but its security rules set no identity, so their findings are unkeyed and cannot be dismissed one by one; only the database and Hibernate rules key findings (v1: structural keys). sharpit's source-located security findings (SEC-AUTH-001, SEC-AUTH-002, SEC-AUTH-006, SEC-OAUTH-002, SEC-CONFIG-007 and the sharpit-only SEC-SRC-001) carry the identity <path>:<line>, so two findings in a file whose name masks to the same text no longer share a fingerprint, and the fingerprint no longer depends on SHARPIT_EXPOSE_VALUES. The identity is used only for the fingerprint hash and dismissal matching and never appears in output; target and message are unchanged. The identity keeps the line number, so it does not survive reformatting, and the hash covers the raw repository path. |
 | insights | R1 | adapted | REPLACE joins the write classifier as BootUI SqlTables (same regex); BootUI states in its runtime-insights documentation and SqlShapes javadoc that CTE-headed writes and procedure calls are not classified as writes, so no finding does not prove read-only behavior. sharpit also shows this limitation for safe-method-dml and unbatched-write-loop. |
 | insights | R3 | partial | Parts a to c follow BootUI 2.6.0 (retained SQL and connection evidence stays counted through SQL capture gaps, partial checks keep unseen caveats, and repeated-selects and connections-per-request count only eligible requests, with per-data-source connection denominators); log-capture gaps for framework warnings (part d) are not tracked yet. |
 | insights | kind:after-commit-writes | n-a | BootUI observes Spring transactional event phases; the SQLAlchemy after_commit hook is the Python analogue and needs its own design, so the kind stays unimplemented. |
