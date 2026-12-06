@@ -61,6 +61,10 @@ BUFFER_SOURCE_FILTERS = (
 )
 NO_JOURNAL = "sharpit keeps no runtime journal: Live Activity is rendered from the panel buffers."
 NO_RESOURCES = "sharpit records no resource track or CPU ledger; the memory figures stay empty until it samples them."
+DURABLE_HISTORY_UNAVAILABLE = (
+    "Durable Live Activity history is not available; namespace:, application:, and instance: qualifiers apply only "
+    "to durable history."
+)
 MAX_SQL_SUMMARY = 160
 MAX_CALL_SITES = 5
 
@@ -262,6 +266,45 @@ def _exception_entries(groups: list[dict[str, Any]], request_ids: set[str]) -> l
     return entries
 
 
+def _requests_on_route(exchanges: list[dict[str, Any]], route: str | None) -> set[str] | None:
+    """``JournalActivityFeed.requestsOnRoute``: match either ``METHOD /template`` or ``/template``."""
+    wanted = (route or "").strip()
+    if not wanted:
+        return None
+    return {
+        r["id"]
+        for r in exchanges
+        if wanted in (f"{(r['method'] or 'UNKNOWN').strip().upper()} {r['route']}", r["route"])
+    }
+
+
+def _matches_text(entry: dict[str, Any], needle: str) -> bool:
+    return not needle or any(
+        needle in str(entry[k]).lower() for k in ("summary", "detail", "path", "method", "correlationId") if entry[k]
+    )
+
+
+def _matches_entry(
+    entry: dict[str, Any],
+    wanted_type: str,
+    wanted_severity: str,
+    since: int,
+    needle: str,
+    route_requests: set[str] | None,
+) -> bool:
+    if entry["timestamp"] <= since:
+        return False
+    if wanted_type and entry["type"] != wanted_type:
+        return False
+    if wanted_severity and entry["severity"] != wanted_severity:
+        return False
+    if route_requests is not None:
+        owner = entry["id"] if entry["type"] == "REQUEST" else entry["parentId"]
+        if owner is None or owner not in route_requests:
+            return False
+    return _matches_text(entry, needle)
+
+
 def _visible(
     entries: list[dict[str, Any]],
     cap: int,
@@ -269,25 +312,18 @@ def _visible(
     severity: str | None,
     since: int | None,
     q: str | None,
+    route_requests: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     wanted_type = (type or "").strip().upper()
     wanted_severity = (severity or "").strip().upper()
     needle = (q or "").strip().lower()
+    min_ts = since or 0
     visible: list[dict[str, Any]] = []
     for entry in entries:
         if len(visible) >= cap:
             break
-        if (
-            entry["timestamp"] <= (since or 0)
-            or (wanted_type and entry["type"] != wanted_type)
-            or (wanted_severity and entry["severity"] != wanted_severity)
-        ):
-            continue
-        if needle and not any(
-            needle in str(entry[k]).lower() for k in ("summary", "detail", "path", "correlationId") if entry[k]
-        ):
-            continue
-        visible.append(entry)
+        if _matches_entry(entry, wanted_type, wanted_severity, min_ts, needle, route_requests):
+            visible.append(entry)
     return visible
 
 
@@ -331,6 +367,8 @@ def activity_report(
     q: str | None,
     *,
     journal_filters: bool = False,
+    route: str | None = None,
+    run: str | None = None,
 ) -> dict[str, Any]:
     """``LiveActivityReport``, newest first; ``typeCounts`` and KPIs count every entry, before the filters."""
     settings = ctx.settings
@@ -355,9 +393,15 @@ def activity_report(
         type_counts[entry["type"]] = type_counts.get(entry["type"], 0) + 1
 
     cap = settings.activity_max_entries if not limit or limit <= 0 else min(limit, settings.activity_max_entries)
+    wanted_run = (run or "").strip()
+    if wanted_run and wanted_run != ctx.run_id:
+        visible = []
+    else:
+        route_requests = _requests_on_route(exchanges, route)
+        visible = _visible(entries, cap, type, severity, since, q, route_requests)
     return {
         "available": bool(found),
-        "entries": _visible(entries, cap, type, severity, since, q),
+        "entries": visible,
         "typeCounts": type_counts,
         "kpis": _kpis(ctx, exchanges, groups, statements),
         "sources": list(found),

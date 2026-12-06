@@ -346,3 +346,40 @@ def test_a_disabled_runtime_journal_allocates_nothing_and_reports_disabled():
     assert "runtime-journal" not in names
     assert body["enabled"] is False
     assert body["recorded"] == {}
+
+
+def test_get_live_activity_mcp_qualifiers_no_side_effects(no_side_effects: SideEffectGuard):
+    app = FastAPI()
+
+    @app.get("/orders/{order_id}")
+    def get_order(order_id: str) -> dict[str, str]:  # pyright: ignore[reportUnusedFunction]
+        return {"orderId": order_id}
+
+    @app.get("/pets")
+    def get_pets() -> list[str]:  # pyright: ignore[reportUnusedFunction]
+        return ["rex"]
+
+    handle = install(
+        app,
+        enabled="ON",
+        show_banner=False,
+        mcp_enabled="ON",
+        stream_max_seconds=0.05,
+        state_dir=str(no_side_effects.state_dir),
+    )
+    _HANDLES.append(handle)
+    no_side_effects.unblock_network()
+    with _client(app) as client:
+        client.get("/orders/7")
+        client.get("/pets")
+        no_side_effects.block_network()
+        by_route = _rpc(client, "get_live_activity", {"query": "route:/orders/{order_id}"})
+        durable = _rpc(client, "get_live_activity", {"query": "namespace:prod"})
+    assert by_route["isError"] is False
+    assert [e["path"] for e in by_route["structuredContent"]["entries"]] == ["/orders/7"]
+    assert durable["isError"] is False
+    assert durable["structuredContent"]["entries"] == []
+    assert any(
+        "durable" in w.lower() and "not available" in w.lower() for w in durable["structuredContent"]["warnings"]
+    )
+    assert no_side_effects.violations == []

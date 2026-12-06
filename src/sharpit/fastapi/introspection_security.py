@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import re
+from collections.abc import Callable
 from typing import Any, cast
 from urllib.parse import urlsplit
 
@@ -16,34 +17,42 @@ _PROBE_ORIGINS = ("https://attacker.invalid", "http://evil.example.net")
 _FLOW_FIELDS = ("authorizationUrl", "tokenUrl", "refreshUrl")
 
 
-def _strings(value: object) -> tuple[str, ...]:
-    """Exact ``str``/``list``/``tuple``/``set``/``frozenset`` only: a user subclass's ``__iter__`` never runs."""
+def _strings(value: object) -> tuple[str, ...] | None:
+    """Exact ``str``/``list``/``tuple``/``set``/``frozenset`` of exact ``str`` only; unknown shapes return ``None``."""
     if type(value) is str:
         return tuple(part.strip() for part in value.split(","))
     if type(value) in (list, tuple, set, frozenset):
-        return tuple(item for item in cast("tuple[object, ...]", tuple(cast("Any", value))) if type(item) is str)
-    return ()
+        items = tuple(cast("Any", value))
+        if any(type(item) is not str for item in items):
+            return None
+        return cast("tuple[str, ...]", items)
+    return None
 
 
-def _broad_regex(pattern: object) -> bool:
-    if type(pattern) is not str:
+def _broad_regex(pattern: object) -> bool | None:
+    if pattern is None:
         return False
+    if type(pattern) is not str:
+        return None
     try:
         compiled = re.compile(pattern)
     except re.error:
-        return False
+        return None
     return any(compiled.fullmatch(origin) is not None for origin in _PROBE_ORIGINS)
 
 
-def _cors_flags(options: dict[str, object]) -> set[str]:
-    flags: set[str] = set()
-    if "*" in _strings(options.get("allow_origins")):
-        flags.add("any_origin")
-    if options.get("allow_credentials") is True:
-        flags.add("credentials")
-    if _broad_regex(options.get("allow_origin_regex")):
-        flags.add("broad_origin_regex")
-    return flags
+def _cors_origins(value: object) -> str | None:
+    origins = _strings(value)
+    return None if origins is None else ("any_origin" if "*" in origins else "")
+
+
+def _cors_credentials(value: object) -> str | None:
+    return None if type(value) is not bool else ("credentials" if value else "")
+
+
+def _cors_regex(value: object) -> str | None:
+    broad = _broad_regex(value)
+    return None if broad is None else ("broad_origin_regex" if broad else "")
 
 
 _SECRET_FIELDS = {("starlette.datastructures", "Secret"): "_value", ("pydantic.types", "SecretStr"): "_secret_value"}
@@ -55,28 +64,77 @@ def _secret_text(value: object) -> object:
     return attrs(value).get(field) if field is not None else value
 
 
-def _session_flags(options: dict[str, object]) -> set[str]:
+def _session_https(value: object) -> str | None:
+    return None if type(value) is not bool else ("https_only" if value else "https_only_false")
+
+
+def _session_same_site(value: object) -> str | None:
+    return None if type(value) is not str else ("same_site_none" if value.lower() == "none" else "")
+
+
+def _session_secret(value: object) -> str | None:
+    secret = _secret_text(value)
+    return None if type(secret) is not str else ("short_secret" if len(secret) < 32 else "")  # noqa: PLR2004
+
+
+_CORS_SPECS: tuple[tuple[str, Callable[[object], str | None], bool], ...] = (
+    ("allow_origins", _cors_origins, False),
+    ("allow_credentials", _cors_credentials, False),
+    ("allow_origin_regex", _cors_regex, False),
+)
+_SESSION_SPECS: tuple[tuple[str, Callable[[object], str | None], bool], ...] = (
+    ("https_only", _session_https, False),
+    ("same_site", _session_same_site, False),
+    ("secret_key", _session_secret, True),
+)
+
+
+def _collect_options(
+    options: dict[str, object],
+    has_args: bool,
+    specs: tuple[tuple[str, Callable[[object], str | None], bool], ...],
+) -> tuple[set[str], set[str]]:
     flags: set[str] = set()
-    if options.get("https_only") is True:
-        flags.add("https_only")
-    elif options.get("https_only") is False:  # only a keyword passed as False: the default is not an explicit false
-        flags.add("https_only_false")
-    same_site = options.get("same_site")
-    if type(same_site) is str and same_site.lower() == "none":
-        flags.add("same_site_none")
-    secret = _secret_text(options.get("secret_key"))
-    if type(secret) is str and len(secret) < 32:  # noqa: PLR2004 - the length is the fact; never the value
-        flags.add("short_secret")
-    return flags
+    unreadable: set[str] = set()
+    for key, reader, required in specs:
+        if key not in options:
+            if has_args or required:
+                unreadable.add(key)
+            continue
+        flag = reader(options[key])
+        if flag is None:
+            unreadable.add(key)
+        elif flag:
+            flags.add(flag)
+    return flags, unreadable
 
 
-def _host_flags(options: dict[str, object]) -> set[str]:
-    hosts = options.get("allowed_hosts")
-    return {"any_host"} if hosts is None or "*" in _strings(hosts) else set()  # Starlette: None allows every host
+def _cors_flags(options: dict[str, object], has_args: bool) -> tuple[set[str], set[str]]:
+    return _collect_options(options, has_args, _CORS_SPECS)
 
 
-def _proxy_flags(options: dict[str, object]) -> set[str]:
-    return {"trust_any_proxy"} if "*" in _strings(options.get("trusted_hosts", "127.0.0.1")) else set()
+def _session_flags(options: dict[str, object], has_args: bool) -> tuple[set[str], set[str]]:
+    return _collect_options(options, has_args, _SESSION_SPECS)
+
+
+def _host_flags(options: dict[str, object], has_args: bool) -> tuple[set[str], set[str]]:
+    if "allowed_hosts" not in options:
+        return (set(), {"allowed_hosts"}) if has_args else ({"any_host"}, set())  # Starlette: None allows every host
+    if options["allowed_hosts"] is None:
+        return {"any_host"}, set()
+    hosts = _strings(options["allowed_hosts"])
+    if hosts is None:
+        return set(), {"allowed_hosts"}
+    return ({"any_host"} if "*" in hosts else set()), set()
+
+
+def _proxy_flags(options: dict[str, object], has_args: bool) -> tuple[set[str], set[str]]:
+    if "trusted_hosts" not in options:
+        return (set(), {"trusted_hosts"}) if has_args else (set(), set())
+    hosts = _strings(options["trusted_hosts"])
+    if hosts is None:
+        return set(), {"trusted_hosts"}
+    return ({"trust_any_proxy"} if "*" in hosts else set()), set()
 
 
 FLAG_READERS = {
@@ -86,15 +144,67 @@ FLAG_READERS = {
     "ProxyHeadersMiddleware": _proxy_flags,
 }
 
+_MIDDLEWARE_OPTIONS = {
+    "CORSMiddleware": ("allow_credentials", "allow_origin_regex", "allow_origins"),
+    "SessionMiddleware": ("https_only", "same_site", "secret_key"),
+    "TrustedHostMiddleware": ("allowed_hosts",),
+    "ProxyHeadersMiddleware": ("trusted_hosts",),
+}
 
-def _option_flags(name: str, options: dict[str, object]) -> tuple[str, ...]:
-    reader = FLAG_READERS.get(name.rpartition(".")[2])
-    return tuple(sorted(reader(options))) if reader is not None else ()
+
+def _entry_flags(
+    name: str, values: dict[str, object], limitations: list[str], mount: str | None
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    simple_name = name.rpartition(".")[2]
+    reader = FLAG_READERS.get(simple_name)
+    if reader is None:
+        return (), ()
+    args = values.get("args")
+    options = values.get("kwargs")
+    has_args = bool(args)
+    if has_args:
+        try:
+            bound = inspect.signature(cast(Any, values["cls"])).bind_partial(
+                None, *cast(tuple[object, ...], args), **cast(dict[str, object], options)
+            )
+            options = {key: value for key, value in bound.arguments.items() if key != "app"}
+            has_args = False
+        except (KeyError, TypeError, ValueError):
+            options = None
+    flags: set[str]
+    unreadable: set[str]
+    if type(options) is dict:
+        flags, unreadable = reader(cast(dict[str, object], options), has_args)
+    else:
+        flags = set()
+        unreadable = set(_MIDDLEWARE_OPTIONS[simple_name])
+    if has_args:
+        limitations.append(f"{simple_name} options passed positionally were not read.")
+    elif unreadable:
+        where = f" on the app mounted at {mount}" if mount is not None else ""
+        limitations.append(f"{simple_name} options{where} could not be read.")
+    return tuple(sorted(flags)), tuple(sorted(unreadable))
+
+
+def middleware_instance_fact(middleware: object, limitations: list[str], mount: str) -> MiddlewareFacts | None:
+    name = dotted(type(middleware))
+    if name.rpartition(".")[2] not in FLAG_READERS:
+        return None
+    simple = name.rpartition(".")[2]
+    options = attrs(middleware)
+    expected = _MIDDLEWARE_OPTIONS.get(simple, ())
+    if any(key not in options for key in expected):
+        # the instance does not keep every constructor option (SessionMiddleware keeps a signer): skip, never default
+        return MiddlewareFacts(name, (), mount, tuple(sorted(expected)))
+    flags, unreadable = _entry_flags(name, {"kwargs": options}, limitations, mount)
+    return MiddlewareFacts(name, flags, mount, unreadable)
 
 
 def middleware_facts(app: object, limitations: list[str], mount: str | None = None) -> tuple[MiddlewareFacts, ...]:
     entries: Any = inspect.getattr_static(app, "user_middleware", None)
-    listed: list[object] = list(cast(list[object], entries)) if type(entries) is list else []
+    listed: list[object] = (
+        list(cast(list[object] | tuple[object, ...], entries)) if isinstance(entries, list | tuple) else []
+    )
     found: list[MiddlewareFacts] = []
     for entry in listed:
         values = attrs(entry)
@@ -102,14 +212,8 @@ def middleware_facts(app: object, limitations: list[str], mount: str | None = No
         if cls is None or str(attrs(cls).get("__module__", "")).startswith(OWN_MODULE_PREFIX):  # sharpit's own: hidden
             continue
         name = dotted(cls)
-        options = values.get("kwargs")
-        if values.get("args"):
-            limitations.append(f"{name.rpartition('.')[2]} options passed positionally were not read.")
-        found.append(
-            MiddlewareFacts(
-                name, _option_flags(name, cast(dict[str, object], options) if type(options) is dict else {}), mount
-            )
-        )
+        flags, unreadable = _entry_flags(name, values, limitations, mount)
+        found.append(MiddlewareFacts(name, flags, mount, unreadable))
     return tuple(found)
 
 

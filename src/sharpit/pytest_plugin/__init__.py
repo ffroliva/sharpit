@@ -145,7 +145,8 @@ class _State:
 
 
 def _state(config: Any) -> _State | None:
-    return getattr(config, _STATE_ATTR, None) or _active_state
+    # this config's own state only: a nested in-process run must not reach (and detach) the outer session's (#342)
+    return getattr(config, _STATE_ATTR, None)
 
 
 def _run_advisors(state: _State) -> None:

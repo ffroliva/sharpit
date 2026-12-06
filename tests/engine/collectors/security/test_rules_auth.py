@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import tempfile
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from fastapi.security import APIKeyCookie, HTTPBasic, OAuth2PasswordBearer
+from fastapi.security import APIKeyCookie, HTTPBasic, HTTPBearer, OAuth2PasswordBearer
 from starlette.middleware.httpsredirect import HTTPSRedirectMiddleware
 from starlette.routing import Host, Mount
 from starlette.staticfiles import StaticFiles
@@ -14,9 +14,13 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from fastapi import Depends, FastAPI, Security
-from sharpit.engine.collectors.security import View
+from sharpit.engine.collectors.security import Inputs, View
+from sharpit.engine.collectors.security.report import scan_evaluation
+from sharpit.engine.spi import SecuredRoute, SecurityFacts, SecurityModel, SecurityScheme
 
 RuleRun = Callable[..., list[tuple[str, str]]]
+if TYPE_CHECKING:
+    from tests.engine.collectors.security.conftest import RuleEval
 
 
 class Wrapper:
@@ -164,3 +168,106 @@ def test_public_openapi_rule_is_unchanged_where_the_pentesting_documentation_che
     with_proxy.add_middleware(ProxyHeadersMiddleware, trusted_hosts="*")
     assert run_rule("SEC-FAPI-002", with_proxy) == run_rule("SEC-FAPI-002", secured)
     assert _targets(run_rule("SEC-FAPI-002", secured)) == ["/openapi.json"]
+
+
+def test_sec_authz_002_with_opaque_route_is_skipped(inputs_of: Callable[..., Inputs]):
+    # adapted from: SecurityScannerTests.missingRequiredOperationInventoryMakesScanStatusAndEvidencePartial
+    sub = FastAPI()
+    sub.add_api_route("/me", _never, methods=["GET"], dependencies=[Depends(OAuth2PasswordBearer(tokenUrl="t"))])
+    app = FastAPI()
+    app.router.routes.append(Host("api.example", app=Wrapper(sub)))
+    app.add_api_route("/items", _never, methods=["GET"])
+    evaluation = scan_evaluation(inputs_of(app))
+    skip_reasons = getattr(evaluation.detail, "skip_reasons", {})
+    assert "SEC-AUTHZ-002" in evaluation.skipped
+    assert "SEC-AUTHZ-002" not in evaluation.evaluated
+    assert skip_reasons.get("SEC-AUTHZ-002") == "Complete structural authorization coverage is unavailable."
+    assert "Mounted application at / has no inspectable routes." in evaluation.evidence["limitations"]
+    assert not any(item.startswith("SEC-AUTHZ-") for item in evaluation.evidence["limitations"])
+    assert not any(f.rule_id == "SEC-AUTHZ-002" for f in evaluation.findings)
+
+
+def test_sec_authz_001_skips_route_behind_unreadable_custom_dependency(inputs_of: Callable[..., Inputs]):
+    # adapted from: ReactiveSecurityScannerTests.unknownWebFiltersProduceExplicitSkippedRuleResults
+    def custom_guard() -> None:
+        _never()
+
+    app = FastAPI()
+    app.add_api_route("/me", _never, methods=["GET"], dependencies=[Depends(HTTPBasic())])
+    app.add_api_route("/custom", _never, methods=["POST"], dependencies=[Depends(custom_guard)])
+    evaluation = scan_evaluation(inputs_of(app))
+    skip_reasons = getattr(evaluation.detail, "skip_reasons", {})
+    assert "SEC-AUTHZ-001" in evaluation.skipped
+    assert "SEC-AUTHZ-001" not in evaluation.evaluated
+    assert skip_reasons.get("SEC-AUTHZ-001")
+    assert skip_reasons["SEC-AUTHZ-001"] in evaluation.evidence["limitations"]
+    assert not any(item.startswith("SEC-AUTHZ-001 -") for item in evaluation.evidence["limitations"])
+    assert not any(f.rule_id == "SEC-AUTHZ-001" for f in evaluation.findings)
+
+
+def test_csrf_checks_skip_with_unread_middleware_stack():
+    # adapted from: ReactiveSecurityScannerTests.unknownWebFiltersDoNotCreateMissingAuthorizationOrCsrfFindings
+    routes = (
+        SecuredRoute(
+            ("POST",),
+            "/cookie",
+            "app:cookie",
+            schemes=(SecurityScheme("fastapi.security.api_key.APIKeyCookie", True, ()),),
+        ),
+        SecuredRoute(
+            ("POST",),
+            "/basic",
+            "app:basic",
+            schemes=(SecurityScheme("fastapi.security.http.HTTPBasic", True, ()),),
+        ),
+    )
+    model = SecurityModel(True, (), (), routes, ("Middleware stack could not be read.",))
+    evaluation = scan_evaluation(Inputs(model, SecurityFacts(False, None, (), (), ()), None))
+    skip_reasons = getattr(evaluation.detail, "skip_reasons", {})
+    assert not any(f.rule_id in {"SEC-CSRF-001", "SEC-CSRF-002"} for f in evaluation.findings)
+    assert "SEC-CSRF-001" in evaluation.skipped
+    assert "SEC-CSRF-002" in evaluation.skipped
+    assert "SEC-CSRF-001" not in evaluation.evaluated
+    assert "SEC-CSRF-002" not in evaluation.evaluated
+    assert skip_reasons.get("SEC-CSRF-001")
+    assert skip_reasons.get("SEC-CSRF-002")
+    assert [item for item in evaluation.evidence["limitations"] if "Middleware stack" in item] == [
+        "Middleware stack could not be read."
+    ]
+
+
+def test_sec_authz_001_custom_guard_on_get_gates_unguarded_write(check_rule: RuleEval):
+    def custom_guard() -> None:
+        _never()
+
+    app = FastAPI()
+    app.add_api_route("/me", _never, methods=["GET"], dependencies=[Depends(custom_guard)])
+    app.add_api_route("/items", _never, methods=["POST"])
+    outcome = check_rule("SEC-AUTHZ-001", app)
+    assert outcome.evaluated is True
+    assert outcome.skipped is False
+    assert outcome.targets == ["POST /items"]
+
+
+def test_findings_first_authz_reports_open_post_with_custom_guard_unknown(check_rule: RuleEval):
+    def custom_guard() -> None:
+        _never()
+
+    app = FastAPI()
+    app.add_api_route("/secure", _never, methods=["GET"], dependencies=[Depends(HTTPBearer())])
+    app.add_api_route("/open", _never, methods=["POST"])
+    app.add_api_route("/custom", _never, methods=["POST"], dependencies=[Depends(custom_guard)])
+    outcome = check_rule("SEC-AUTHZ-001", app)
+    assert outcome.targets == ["POST /open"]
+
+
+def test_sec_authz_001_only_get_custom_guard_passes_not_skipped(check_rule: RuleEval):
+    def custom_guard() -> None:
+        _never()
+
+    app = FastAPI()
+    app.add_api_route("/me", _never, methods=["GET"], dependencies=[Depends(custom_guard)])
+    outcome = check_rule("SEC-AUTHZ-001", app)
+    assert outcome.evaluated is True
+    assert outcome.skipped is False
+    assert outcome.targets == []
