@@ -126,6 +126,8 @@ about 2.5 % in an alternating A/B against `origin/main` (32 values, minimum 3509
 the slower runner needs, so that change was not kept. 7.0 µs leaves about 12 % over the worst run on either machine. The other sensor
 budgets are unchanged: the processes sensor measured 4.86 µs on the slower runner against 6.0.
 
+**Restored to 6.0 µs per event (2026-12-06):** inlining the `RuntimeJournal.offer_flat` fast path (`0089ff31`, paired A/B `-162.2 ns`, split-noise `116.9 ns`) and delivering pre-sized flat rows directly from `FilesSensor.record_flat` through `AuditHub` and `TeeSink` (`1e6896af`, paired A/B `-349.2 ns`, split-noise `260.7 ns`; full-stack paired A/B `-987.4 ns`, split-noise `183.2 ns`) brought the 32-value row on Windows 11 (22 CPUs, Python 3.13.3, `-n 0`, 6.9 to 14.0 % CPU load) from 5.602-5.631 µs (median 5.620 µs) down to 3.571, 3.737, and 3.991 µs across three quiet runs, restoring `FILES_SENSOR_BUDGET` to 6.0 µs.
+
 ## Removed budgets
 
 ### security-logs hook per request (removed 2026-11-04, owner's decision)
