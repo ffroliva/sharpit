@@ -15,6 +15,8 @@ from fastapi import FastAPI
 from sharpit import install
 from sharpit.engine.collectors.insights import snapshot as snapshot_module
 from sharpit.engine.collectors.insights.finding import Evaluation
+from sharpit.engine.collectors.insights.kinds import repeated_selects
+from sharpit.engine.collectors.insights.requests import project_requests
 from sharpit.engine.collectors.insights.service import InsightsService, insights_service
 from sharpit.engine.collectors.insights.sqlcapture import PANEL_OFF, SqlCapture
 
@@ -230,6 +232,56 @@ def test_sql_capture_gaps_do_not_erase_retained_sql_executions(handles: list[Any
     assert check["status"] == "EVALUATED"
     assert check["eligibleRequests"] == 1
     assert CAVEAT in str(check["reason"])
+
+
+@pytest.mark.parametrize("capture", [SqlCapture.not_recorded(SQL_OFF), SqlCapture.recorded_except("partial capture")])
+def test_zero_statement_connection_needs_complete_recorded_sql_capture(handles: list[Any], capture: SqlCapture) -> None:
+    events = [
+        {
+            "source": "sql",
+            "sql": "select ?",
+            "requestId": "r1",
+            "provenance": "EXECUTION",
+            "completedNanos": index,
+            "failed": False,
+        }
+        for index in range(3)
+    ]
+    events.extend(
+        [
+            {**_HTTP, "requestId": "r1"},
+            {**_HTTP, "requestId": "r2", "route": "GET /x", "routeTemplate": "/x"},
+            {"source": "connection", "requestId": "r2", "dataSource": "db", "statements": 0},
+        ]
+    )
+    handle = install(FastAPI(), enabled="ON", show_banner=False, config_scan=False)
+    handles.append(handle)
+    for event in events:
+        assert handle.context.capture.journal.offer(event)
+    report = InsightsService(handle.context.capture.journal, sql_capture=lambda: capture).report()
+    check = _check(report, "repeated-selects")
+    assert check["eligibleRequests"] == 1
+    assert "1 requests or executions had no observed SQL execution or zero-statement connection" in str(check["reason"])
+
+
+def test_zero_statement_connection_is_not_eligible_when_connection_source_is_unrecorded(
+    handles: list[Any],
+) -> None:
+    handle = install(FastAPI(), enabled="ON", show_banner=False, config_scan=False)
+    handles.append(handle)
+    assert handle.context.capture.journal.offer({**_HTTP, "requestId": "r1"})
+    assert handle.context.capture.journal.offer(
+        {"source": "connection", "requestId": "r1", "dataSource": "db", "statements": 0}
+    )
+    snapshot = snapshot_module.project(handle.context.capture.journal)
+
+    class ConnectionUnavailableSnapshot(snapshot_module.Snapshot):
+        def available(self, source: str) -> bool:
+            return False if source == "connection" else super().available(source)
+
+    unavailable = ConnectionUnavailableSnapshot(**vars(snapshot))
+    request = project_requests(unavailable, "sql", "connection")[0]
+    assert not repeated_selects._sql_execution_eligible(request, unavailable)
 
 
 def test_partial_check_keeps_all_unseen_caveats_after_the_dropped_reason(handles: list[Any]) -> None:

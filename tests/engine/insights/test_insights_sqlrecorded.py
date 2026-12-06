@@ -465,3 +465,16 @@ def test_zero_statement_connections_qualify_only_named_sources_and_unknown_count
     assert "Retained SQL and connection evidence is still counted; missing work is not assessed." in str(
         after["connections-per-request"]["reason"]
     )
+
+
+def test_zero_statement_connection_is_not_eligible_when_recorded_sql_scope_is_incomplete(
+    handles: list[Any],
+) -> None:
+    ctx = _install(handles, engines=[_engine()], sql_trace_sqlite3_enabled=False)
+    _offer_request(ctx, "r1", "/zero", _connection_event("db", 0))
+    checks = _report_checks(ctx, lambda: sqlcapture.SqlCapture.recorded_except("partial SQL capture"))
+    assert checks["repeated-selects"]["status"] != "UNAVAILABLE"
+    assert checks["repeated-selects"]["eligibleRequests"] == 0
+    assert "1 requests or executions had no observed SQL execution or zero-statement connection" in str(
+        checks["repeated-selects"]["reason"]
+    )
