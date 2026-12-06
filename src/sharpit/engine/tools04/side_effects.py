@@ -30,7 +30,8 @@ TOOLS = (
         "get_side_effects",
         "Return Side Effects: what the application does outside the process, from the sharpit agent's side-effect "
         "sensors; this version records the processes it starts, the files it opens, deletes, moves, and copies, and, "
-        "opt-in, request input reaching SQL text, a command, or a file path (security-sinks, request-input-in-sink). "
+        "opt-in, request input reaching SQL text, a command, a file path, or an outbound URL (security-sinks, "
+        "request-input-in-sink). "
         "Advertised only while a side-effects sensor records. Every sensor first, with its coverage (recording, "
         "disabled, not-available in this version), without its hooks or, when none of its rows is listed, its fixed "
         "limitations unless query names that sensor, then at most limit (20) rows, most frequent first, matching "
@@ -38,11 +39,11 @@ TOOLS = (
         "A row is attributed to a request's route, startup, or a thread family, with counts, failures, "
         "times, and up to three request ids. A process row names the command's file name only, never its arguments "
         "or environment; a file row a path pattern with its kind, location, and origin, never contents; a "
-        "security-sinks row the SQL text, command and argument index, or file path pattern that a request "
-        "parameter's value reached unchanged, with that value redacted to {name}, the parameter's name, and a "
+        "security-sinks row the SQL text, command and argument index, file path pattern, or outbound URL that a "
+        "request parameter's value reached unchanged, with that value redacted to {name}, the parameter's name, and a "
         "sentence stating the fact (for SQL, inside or outside a literal), a check to perform in the code and never a "
-        "vulnerability verdict. Request-value matching is off by default and checks SQL text, commands, and file paths "
-        "only; outbound URLs are not checked.",
+        "vulnerability verdict. Request-value matching is off by default and checks SQL text, commands, file paths, "
+        "and outbound URLs (through audit events: urllib, http.client, urllib3, requests; not httpx or aiohttp).",
         _QUERY_LIMIT_20,
         "side-effects",
         False,

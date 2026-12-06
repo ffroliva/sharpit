@@ -21,6 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol, cast
 
+from sharpit.engine.capture.correlation import internal
 from sharpit.engine.collectors.github import mapping as m
 from sharpit.engine.collectors.github.detector import Repository
 from sharpit.engine.collectors.github.pagination import AlertPagination, PaginationError
@@ -215,7 +216,7 @@ class GitHubApiClient:
             raise _Failed
         request = urllib.request.Request(url, headers=headers, method="GET")  # noqa: S310 (https checked above)
         try:
-            with self._open().open(request, timeout=timeout) as response:
+            with internal(), self._open().open(request, timeout=timeout) as response:
                 status = int(getattr(response, "status", 200))
                 response_headers = getattr(response, "headers", None)
                 body = bytes(response.read(MAX_BODY_BYTES + 1))

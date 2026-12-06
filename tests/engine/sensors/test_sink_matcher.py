@@ -197,7 +197,7 @@ def test_the_default_owns_publishes_nothing() -> None:
     sensor = SecuritySinksSensor(matcher)
     assert repr(sensor) == "SecuritySinksSensor()"
     assert sensor.name == "security-sinks"
-    assert sensor.events == ()
+    assert sensor.events == ("urllib.Request", "http.client.send")
     assert sensor.record("any", ()) == ()
     sensor.wipe()
     text = "/srv/report-q3.pdf"
@@ -435,3 +435,96 @@ def test_check_sql_drops_target_and_keeps_positions_after_per_request_render_bud
     assert len(other_rows) == 1
     assert other_rows[0]["target"] is not None
     assert other_rows[0]["redactedHash"] != 0
+
+
+def test_url_sink_row_size_matches_flat_walk() -> None:
+    from sharpit.engine.capture.journal import _flat  # pyright: ignore[reportPrivateUsage]
+    from sharpit.engine.sensors.audit import row_size
+
+    for target in ("https://api.example.com/items/{q}?k", None):
+        row: dict[str, str | int | bool | None] = {
+            "source": "security-sinks",
+            "kind": "outbound URL",
+            "target": target,
+            "parameter": "q",
+            "location": None,
+            "numeric": False,
+            "bareLiteral": False,
+            "crossesLiteral": False,
+            "positionUnknown": False,
+            "callSite": "app:fn",
+            "at": 1_000_000,
+            "requestId": "a" * 16,
+            "rawHash": 11,
+            "redactedHash": 22 if target is not None else 0,
+        }
+        assert row_size(row) == _flat(row)[1]
+
+
+def test_security_sinks_sensor_subscribes_to_url_events_and_dedupes_across_many_urls() -> None:
+    class FakeConn:
+        def __init__(self, host: str, port: int) -> None:
+            self.host = host
+            self.port = port
+
+    REQUEST.set(info("q=alice"))
+    matcher = SinkMatcher("ctx", on=True, owner=lambda _scope: "app:fn")
+    sensor = SecuritySinksSensor(matcher)
+    assert sensor.events == ("urllib.Request", "http.client.send")
+
+    # Exceed MATCHED_HASHES (8) so dedupe relies on the sensor's bounded seen-set too
+    for idx in range(12):
+        url = f"HTTP://API.Example.COM:80/items/{idx}/alice?k=v#frag"
+        first = tuple(sensor.record("urllib.Request", (url, None, {}, "GET")))
+        second = tuple(
+            sensor.record(
+                "http.client.send",
+                (FakeConn("api.example.com", 80), f"GET /items/{idx}/alice?k=v HTTP/1.1\r\nHost: x\r\n\r\n".encode()),
+            )
+        )
+        assert len(first) == 1
+        assert first[0]["kind"] == "outbound URL"
+        assert first[0]["target"] == "HTTP://API.Example.COM:80/items/{id}/{q}?k"
+        assert second == ()
+
+    # Replay URL 0 past RequestValues' 8-entry seen ring: sensor._seen must suppress it without checking matcher
+    checks_before = matcher.holder_status()["checks"]
+    replayed_url = "HTTP://API.Example.COM:80/items/0/alice?k=v#frag"
+    assert sensor.record("urllib.Request", (replayed_url, None, {}, "GET")) == ()
+    assert matcher.holder_status()["checks"] == checks_before
+
+    # After wipe(), both matcher and sensor._seen are cleared, so replaying URL 0 records again
+    sensor.wipe()
+    assert not sensor._seen  # pyright: ignore[reportPrivateUsage]
+    assert matcher.holder_status()["requests"] == 1
+    replayed_after_wipe = tuple(sensor.record("urllib.Request", (replayed_url, None, {}, "GET")))
+    assert len(replayed_after_wipe) == 1
+    assert matcher.holder_status()["requests"] == 2
+
+
+def test_more_than_eight_spans_keeps_no_target() -> None:
+    REQUEST.set(info("q=alice"))
+    sensor = SecuritySinksSensor(SinkMatcher("ctx", on=True, owner=lambda _s: "app:fn"))
+    repeated = "/".join(["alice"] * 9)
+    rows = sensor.record("urllib.Request", (f"https://api.example.com/{repeated}?k=1", None, {}, "GET"))
+    assert len(rows) == 1
+    assert rows[0]["target"] is None
+    assert rows[0]["redactedHash"] == 0
+    assert rows[0]["positionUnknown"] is False
+
+
+def test_publish_url_fails_closed_when_parsed_text_differs_from_matched_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sharpit.engine.sensors.sinks import matcher as matcher_module
+
+    monkeypatch.setattr(matcher_module, "url_match_text", lambda _raw: "http://h.example\x00/a/alice\x00k=1")
+    req = RequestInfo("r-mismatch", "ctx", "GET", "/", None, 0, None, scope={"query_string": b"q=alice"})
+    token = REQUEST.set(req)
+    try:
+        sensor = SecuritySinksSensor(SinkMatcher("ctx", on=True, owner=lambda _s: "app:fn"))
+        rows = sensor.record("urllib.Request", ("http://h.example/other/alice?k=1", None, {}, "GET"))
+    finally:
+        REQUEST.reset(token)
+
+    assert len(rows) == 1
+    assert rows[0]["target"] is None
+    assert rows[0]["redactedHash"] == 0

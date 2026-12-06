@@ -9,6 +9,7 @@ from sharpit.engine.collectors.sideeffects import wording
 from sharpit.engine.masking import is_secret_value
 from sharpit.engine.sensors.sinks.sql import NAME_NOT_KEPT as NAME_NOT_KEPT
 from sharpit.engine.sensors.sinks.sql import display_name
+from sharpit.engine.sensors.sinks.url import mask_url_target
 from sharpit.engine.sqltext import MASK
 
 if TYPE_CHECKING:
@@ -39,11 +40,13 @@ def display_parameter(name: str | None, masker: Masker) -> str:
     return display_name(name, masker)
 
 
-def _display_target(target: str, *, is_path: bool, masker: Masker) -> str:
+def _display_target(target: str, *, is_path: bool, is_url: bool = False, masker: Masker) -> str:
     if not target:
         return target
     if is_path:
         return mask_segments(target, masker)
+    if is_url:
+        return mask_url_target(target, masker)
     return MASK if masker.holds_never_shown(target) else target
 
 
@@ -67,7 +70,8 @@ def intake(masker: Masker) -> Callable[[Mapping[str, object]], dict[str, object]
         target = out.get("target")
         if target is not None:
             is_path = sensor == "files" or kind in ("file-path", FILE_PATH, "file")
-            out["target"] = _display_target(str(target), is_path=is_path, masker=masker)
+            is_url = sensor == "security-sinks" and kind in ("outbound URL", "url")
+            out["target"] = _display_target(str(target), is_path=is_path, is_url=is_url, masker=masker)
         elif sensor == "security-sinks":
             out["target"] = TEXT_NOT_KEPT
 
@@ -85,7 +89,8 @@ def row_dto(row: StoreRow, masker: Masker) -> dict[str, object]:
     is_files = row.sensor == "files"
     mapped_kind = FILE_PATH if row.kind in ("file-path", FILE_PATH) else row.kind
     attribution = mask_segments(row.attribution, masker) if row.attribution else row.attribution
-    target = _display_target(row.target, is_path=(is_files or mapped_kind == FILE_PATH), masker=masker)
+    is_url = row.sensor == "security-sinks" and mapped_kind in ("outbound URL", "url")
+    target = _display_target(row.target, is_path=(is_files or mapped_kind == FILE_PATH), is_url=is_url, masker=masker)
     param_val, detail_val = _sink_fields(row, mapped_kind, target, masker)
     origin_val = row.origin if is_files else None
     location_val = row.location if is_files or row.sensor == "security-sinks" else None

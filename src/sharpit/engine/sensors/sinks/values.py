@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-import importlib
 import os
 import re
 import threading
@@ -19,7 +18,7 @@ import uuid
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Literal, cast
+from typing import Literal, cast
 from urllib.parse import unquote_plus
 
 from sharpit.engine.capture.correlation import RequestInfo
@@ -59,18 +58,6 @@ _HASH_KEY = os.urandom(32)
 _BAD_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
 _NAME = re.compile(rf"[A-Za-z0-9_.\-\[\]]{{1,{MAX_NAME}}}")
 _PATH_TYPES = (str, int, float, uuid.UUID)
-_compile_uncached: Callable[[Any, int], re.Pattern[str]] | None
-_sub_pattern: Any = None
-_parser_state: Any = None
-_literal_op: Any = None
-_branch_op: Any = None
-try:  # shortcut: private to ``re``, used for its cache-free compile; upgrade if a release drops it (no prefilter then)
-    _compiler = importlib.import_module("re._compiler")
-    _compile_uncached = cast("Callable[[Any, int], re.Pattern[str]]", _compiler.compile)
-    _sub_pattern, _parser_state = _compiler._parser.SubPattern, _compiler._parser.State()
-    _literal_op, _branch_op = _compiler.LITERAL, _compiler.BRANCH
-except (ImportError, AttributeError):  # pragma: no cover
-    _compile_uncached = None
 
 type _Pair = tuple[str | None, str]
 
@@ -92,6 +79,12 @@ _BUSY = Match((), (), F_BUSY, None, frozenset())
 _STOPPED = Match((), (), F_STOPPED, None, frozenset())
 _REPEATED = Match((), (), F_REPEATED, None, frozenset())
 _EMPTY_MISSES: tuple[None, ...] = (None,) * HASHES
+_KIND_SALTS: dict[Kind, int] = {
+    "sql": 0x51A1,
+    "command": 0x62B2,
+    "file": 0x73C3,
+    "url": 0x84D4,
+}
 
 
 class _Entry:
@@ -107,7 +100,6 @@ class _Entry:
         "misses_order",
         "names",
         "path_pending",
-        "pattern",
         "prefix",
         "render_chars",
         "seen",
@@ -124,7 +116,6 @@ class _Entry:
         self.values: list[str] = []
         self.names: list[str] = []
         self.prefix = ""
-        self.pattern: re.Pattern[str] | None = None
         self.value_chars = 0
         self.misses: set[object] = set()
         self.misses_order: deque[object] = deque(_EMPTY_MISSES, maxlen=HASHES)
@@ -169,22 +160,6 @@ def _path_pairs(path_params: object, room: int) -> list[_Pair] | None:
         if type(key) is str and type(value) in _PATH_TYPES:  # pyright: ignore[reportUnknownArgumentType]
             pairs.append((key, value if type(value) is str else str(value)))  # pyright: ignore[reportUnknownArgumentType]
     return pairs
-
-
-def _compile_pattern(values: list[str], prefix: str) -> re.Pattern[str] | None:
-    """An alternation prefilter, built outside the ``re`` module cache, which would keep the request's values alive."""
-    if len(values) <= 1 or _compile_uncached is None or len(prefix) >= MIN_LENGTH:
-        return None
-    try:
-        plen = len(prefix)
-        data: list[Any] = [(_literal_op, c) for c in map(ord, prefix)]
-        data.append((_branch_op, (None, [[(_literal_op, c) for c in map(ord, v[plen:])] for v in values])))
-        sub = _sub_pattern(_parser_state, data)
-        lengths = [len(v) for v in values]
-        sub.width = (min(lengths), max(lengths))
-        return _compile_uncached(sub, 0)
-    except Exception:  # private API moved: no prefilter, ``_scan`` then finds each value itself
-        return None
 
 
 def _decode(text: str) -> str | None:
@@ -237,18 +212,14 @@ def _read_values(scope: object) -> tuple[list[_Pair], bool]:
     return path + _query_pairs(_scope_value(scope, "query_string"), MAX_PAIRS - len(path)), False
 
 
-_NO_SPANS: list[tuple[int, int, int]] = []
-_NO_MATCHED: list[int] = []
-_NO_SCAN = (_NO_SPANS, _NO_MATCHED, False)
-
-
-def _scan(
-    scanned: str, values: list[str], pattern: re.Pattern[str] | None = None
-) -> tuple[list[tuple[int, int, int]], list[int], bool]:
-    """Every value's non-overlapping occurrences, in value order, at most MAX_SPANS; and whether more matched."""
+def _scan(scanned: str, values: list[str]) -> tuple[list[tuple[int, int, int]], list[int], bool] | None:
+    """Every value's non-overlapping occurrences, in value order, at most MAX_SPANS; or None when none appear."""
     # ported: RequestValues.compare (:998-1017)
-    if pattern is not None and pattern.search(scanned) is None:
-        return _NO_SCAN
+    for value in values:
+        if value in scanned:
+            break
+    else:
+        return None
     spans: list[tuple[int, int, int]] = []
     matched: list[int] = []
     overflow = False
@@ -338,11 +309,11 @@ class RequestValues:
                 return _EMPTY
             if entry.stopped:
                 return _STOPPED
-            key = hash((kind, text))
+            key = hash(text) ^ _KIND_SALTS[kind]
             misses = entry.misses
             if key in misses:
                 return _REPEATED
-            seen = key in entry.seen
+            seen = bool(entry.seen) and key in entry.seen
             entry.checks += not seen
             entry.comparisons += text_len * entry.value_chars
             if entry.checks > MAX_CHECKS or entry.comparisons > MAX_COMPARISONS:
@@ -350,13 +321,13 @@ class RequestValues:
                 self._stopped += 1
                 return _STOPPED
             self._checks += 1
-            if entry.prefix not in text or not (matched := (scan := _scan(text, entry.values, entry.pattern))[1]):
+            if entry.prefix not in text or (scan := _scan(text, entry.values)) is None:
                 order = entry.misses_order
                 misses.discard(order[0])
                 order.append(key)
                 misses.add(key)
                 return _EMPTY
-            spans, overflow = scan[0], scan[2]
+            spans, matched, overflow = scan
             names = list(entry.names)
         finally:
             entry.lock.release()
@@ -368,12 +339,16 @@ class RequestValues:
             self._busy += 1
             return _BUSY
         try:
-            if not self._live_values(info, entry):
+            if entry.generation != self._generation or info.finished_ns is not None:
+                return _EMPTY
+            if entry.path_pending:
+                self._pull_path(entry, info.scope)
+            if not entry.values:
                 return _EMPTY
             if entry.stopped:
                 return _STOPPED
             key = hash((kind, len(text), scanned))
-            seen = key in entry.seen
+            seen = bool(entry.seen) and key in entry.seen
             entry.checks += not seen
             entry.comparisons += MAX_SCAN * entry.value_chars
             if entry.checks > MAX_CHECKS or entry.comparisons > MAX_COMPARISONS:
@@ -382,9 +357,9 @@ class RequestValues:
                 return _STOPPED
             self._checks += 1
             self._partial += 1
-            if entry.prefix not in scanned or not (matched := (scan := _scan(scanned, entry.values, entry.pattern))[1]):
+            if entry.prefix not in scanned or (scan := _scan(scanned, entry.values)) is None:
                 return _PARTIAL if self._live(info, entry) else _EMPTY
-            spans, overflow = scan[0], scan[2]
+            spans, matched, overflow = scan
             names = list(entry.names)
         finally:
             entry.lock.release()
@@ -425,9 +400,7 @@ class RequestValues:
     def _add_pairs(self, entry: _Entry, pairs: list[_Pair]) -> None:
         for name, value in pairs:
             self._count_add(entry, name, value)
-        prefix = entry.values[0] if len(entry.values) == 1 else os.path.commonprefix(entry.values)
-        entry.prefix = prefix
-        entry.pattern = _compile_pattern(entry.values, prefix)
+        entry.prefix = entry.values[0] if len(entry.values) == 1 else os.path.commonprefix(entry.values)
 
     def _sweep(self) -> None:
         """Pops the entries past the deadline; their requests hold no values again (RequestValues.java:438)."""
