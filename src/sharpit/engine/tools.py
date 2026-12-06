@@ -22,6 +22,7 @@ from sharpit.engine import appsource, sqla
 from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.advisors.retention import AdvisorViolationError
 from sharpit.engine.capture import activity
+from sharpit.engine.capture.activity_query import ActivityFilter
 from sharpit.engine.capture.exceptions import unknown_group
 from sharpit.engine.capture.exchanges import unavailable_report
 from sharpit.engine.capture.routes import NOT_INSTALLED, summarize_http_routes
@@ -488,6 +489,25 @@ def log_tail_lines(ctx: SharpitContext) -> list[dict[str, Any]]:
     return [] if buffer is None else buffer.recent()
 
 
+def _live_activity_view(ctx: SharpitContext, query: str | None, limit: int | None) -> dict[str, Any]:
+    """Parse qualifiers as BootUI ``McpAgentViews.ActivityFilter``; reject durable-only qualifiers explicitly."""
+    flt = ActivityFilter.of(query)
+    report = activity.activity_report(
+        ctx,
+        flt.type,
+        flt.severity,
+        None,
+        limit,
+        flt.text,
+        route=flt.route,
+        run=flt.run,
+    )
+    if flt.namespace is not None or flt.application is not None or flt.instance is not None:
+        report["entries"] = []
+        report["warnings"] = [*report["warnings"], activity.DURABLE_HISTORY_UNAVAILABLE]
+    return report
+
+
 _BASE_TOOLS: tuple[Tool, ...] = (
     Tool(
         "get_overview",
@@ -636,7 +656,7 @@ _BASE_TOOLS: tuple[Tool, ...] = (
         _QUERY_LIMIT,
         "activity",
         False,
-        lambda c, a: activity.activity_report(c.ctx, None, None, None, a["limit"], a["query"]),
+        lambda c, a: _live_activity_view(c.ctx, a["query"], a["limit"]),
     ),
     Tool(
         "get_alembic_migrations",
