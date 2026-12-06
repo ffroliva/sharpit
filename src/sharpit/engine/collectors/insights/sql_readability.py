@@ -10,9 +10,8 @@ from sharpit.engine.collectors.insights.text import stable_hash
 from sharpit.engine.sqltext import MASK, UNSUPPORTED_STATEMENT
 
 UNREADABLE = frozenset({MASK, UNSUPPORTED_STATEMENT})
-DML = ("insert", "update", "delete", "merge")
 SET_OPERATION = re.compile(r"\b(union|intersect|except)\b", re.IGNORECASE)
-WRITE = re.compile(r"\s*(insert|update|delete|merge)\b", re.IGNORECASE)
+WRITE = re.compile(r"\s*(insert|update|delete|merge|replace)\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,7 +39,7 @@ def read_statement(statement: str) -> SqlStatement:
     is_sel = normalized.lower().startswith("select")
     write_match = WRITE.match(statement)
     is_write = write_match is not None and not is_sel
-    verb = write_match.group(1).lower() if write_match and write_match.group(1).lower() in DML else None
+    verb = write_match.group(1).lower() if write_match else None
     return SqlStatement(
         normalized=normalized,
         fingerprint=fp,

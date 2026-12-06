@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Iterator
 from typing import Any
 
@@ -249,6 +250,93 @@ def test_get_request_profile_mcp_tool():
     assert (profile["available"], profile["request"]["path"]) == (True, "/pets")
 
 
+def test_activity_report_emits_origins_in_bootui_order():
+    # ported: ReadableActivityPagesTests.durableFallbackFiltersOnlyVisibleRowsInMemoryWithoutChangingTheOverview
+    app, _ = _app(mcp_enabled="ON")
+    client = _client(app)
+    client.get("/pets")
+    expected_keys = [
+        "available",
+        "entries",
+        "typeCounts",
+        "kpis",
+        "sources",
+        "warnings",
+        "pageInfo",
+        "persistenceOption",
+        "origins",
+    ]
+    http_report = client.get(API).json()
+    mcp_report = _rpc(client, "get_live_activity", {})["structuredContent"]
+    for report in (http_report, mcp_report):
+        assert list(report) == expected_keys
+        assert report.get("origins") == []
+
+
+def test_activity_journal_endpoint_emits_2_6_0_keys_and_32_hex_run_id():
+    # ported: AbstractBootUiApiConformanceTest.runtimeJournalReportsOneShapeAndClearingItNeedsConfirmation
+    expected_keys = [
+        "enabled",
+        "runId",
+        "retainedEvents",
+        "retainedBytes",
+        "maxEvents",
+        "maxBytes",
+        "reservedEvents",
+        "reservedCapacity",
+        "evictedEvents",
+        "bindingBound",
+        "oldestRetainedAt",
+        "queueDepth",
+        "queueCapacity",
+        "recorded",
+        "dropped",
+        "droppedEvents",
+        "previousRuns",
+        "previousRunsUnavailable",
+        "agentEvidence",
+        "offloadedEvents",
+        "durableOffloadedThrough",
+        "durableCaptureActive",
+        "durableCaptureAccepted",
+        "durableCapturePending",
+        "durableCapturePendingBytes",
+        "durableCaptureDropped",
+        "durableCaptureQuarantined",
+        "durableCaptureWatermark",
+    ]
+    added_values: dict[str, int | bool] = {
+        "offloadedEvents": 0,
+        "durableOffloadedThrough": 0,
+        "durableCaptureActive": False,
+        "durableCaptureAccepted": 0,
+        "durableCapturePending": 0,
+        "durableCapturePendingBytes": 0,
+        "durableCaptureDropped": 0,
+        "durableCaptureQuarantined": 0,
+        "durableCaptureWatermark": 0,
+    }
+
+    app_on, _ = _app()
+    status_on = _client(app_on).get(f"{API}/journal").json()
+    assert list(status_on) == expected_keys
+    assert status_on["enabled"] is True
+    assert isinstance(status_on["runId"], str)
+    assert re.fullmatch(r"[0-9a-f]{32}", status_on["runId"])
+    for key, expected in added_values.items():
+        assert status_on.get(key) == expected
+        assert type(status_on.get(key)) is type(expected)
+
+    app_off, _ = _app(runtime_journal_enabled=False)
+    status_off = _client(app_off).get(f"{API}/journal").json()
+    assert list(status_off) == expected_keys
+    assert status_off["enabled"] is False
+    assert status_off["runId"] is None
+    for key, expected in added_values.items():
+        assert status_off.get(key) == expected
+        assert type(status_off.get(key)) is type(expected)
+
+
 def test_a_disabled_runtime_journal_allocates_nothing_and_reports_disabled():
     app, handle = _app(runtime_journal_enabled=False)
     with _client(app) as client:
@@ -258,3 +346,40 @@ def test_a_disabled_runtime_journal_allocates_nothing_and_reports_disabled():
     assert "runtime-journal" not in names
     assert body["enabled"] is False
     assert body["recorded"] == {}
+
+
+def test_get_live_activity_mcp_qualifiers_no_side_effects(no_side_effects: SideEffectGuard):
+    app = FastAPI()
+
+    @app.get("/orders/{order_id}")
+    def get_order(order_id: str) -> dict[str, str]:  # pyright: ignore[reportUnusedFunction]
+        return {"orderId": order_id}
+
+    @app.get("/pets")
+    def get_pets() -> list[str]:  # pyright: ignore[reportUnusedFunction]
+        return ["rex"]
+
+    handle = install(
+        app,
+        enabled="ON",
+        show_banner=False,
+        mcp_enabled="ON",
+        stream_max_seconds=0.05,
+        state_dir=str(no_side_effects.state_dir),
+    )
+    _HANDLES.append(handle)
+    no_side_effects.unblock_network()
+    with _client(app) as client:
+        client.get("/orders/7")
+        client.get("/pets")
+        no_side_effects.block_network()
+        by_route = _rpc(client, "get_live_activity", {"query": "route:/orders/{order_id}"})
+        durable = _rpc(client, "get_live_activity", {"query": "namespace:prod"})
+    assert by_route["isError"] is False
+    assert [e["path"] for e in by_route["structuredContent"]["entries"]] == ["/orders/7"]
+    assert durable["isError"] is False
+    assert durable["structuredContent"]["entries"] == []
+    assert any(
+        "durable" in w.lower() and "not available" in w.lower() for w in durable["structuredContent"]["warnings"]
+    )
+    assert no_side_effects.violations == []
