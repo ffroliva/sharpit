@@ -247,28 +247,32 @@ class CaptureWiring:
             if present:
                 self._register(ctx, name, buffer.clear if buffer is not None else _nothing)
 
+    def _attach_journal(self, ctx: SharpitContext) -> RuntimeJournal | None:
+        if not ctx.settings.runtime_journal_enabled:
+            return None
+        journal = ctx.capture.journal = RuntimeJournal(
+            max_events=ctx.settings.runtime_journal_max_events,
+            max_bytes=ctx.settings.runtime_journal_max_bytes,
+            queue_capacity=ctx.settings.runtime_journal_queue_capacity,
+            sources=ctx.settings.runtime_journal_sources,
+            masker=ctx.masker,
+        )
+        ctx.capture.hooks.register(journal)
+        if ctx.capture.exceptions is not None:
+            ctx.capture.exceptions.journal, ctx.capture.exceptions.context_id = journal, ctx.context_id
+        if isinstance(ctx.capture.transactions, TransactionRecorder):
+            ctx.capture.transactions.attach_journal(journal, ctx)
+        self._arm_sensors(ctx, journal)
+        return journal
+
     def attach_at_install(self, app: Any, ctx: SharpitContext) -> None:
         if self.app is not None:
             return
         self.app = app
         self._context = ctx
-        if ctx.settings.runtime_journal_enabled:
-            journal = ctx.capture.journal = RuntimeJournal(
-                max_events=ctx.settings.runtime_journal_max_events,
-                max_bytes=ctx.settings.runtime_journal_max_bytes,
-                queue_capacity=ctx.settings.runtime_journal_queue_capacity,
-                sources=ctx.settings.runtime_journal_sources,
-                masker=ctx.masker,
-            )
-            ctx.capture.hooks.register(journal)
-            if ctx.capture.exceptions is not None:
-                ctx.capture.exceptions.journal, ctx.capture.exceptions.context_id = journal, ctx.context_id
-            if isinstance(ctx.capture.transactions, TransactionRecorder):
-                ctx.capture.transactions.attach_journal(journal, ctx)
-            self._arm_sensors(ctx, journal)
+        journal = self._attach_journal(ctx)
         self.on_security_event = attach_security_logs(ctx)  # B-security-logs: buffer, context, 401/403 hook
         store = ctx.capture.exceptions
-        journal = ctx.capture.journal
         if _needs_log_handler(ctx, journal):
             self.log_handler = SharpitLogHandler(
                 ctx.masker, ctx.capture.log_tail, application=lambda: application_family(ctx)

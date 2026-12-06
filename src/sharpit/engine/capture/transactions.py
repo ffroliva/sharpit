@@ -680,6 +680,21 @@ _contexts: weakref.WeakValueDictionary[str, SharpitContext] = weakref.WeakValueD
 _context_attachments: dict[str, int] = {}  # live attachments per context id: one remove() must not unroute the rest
 
 
+def following(ctx: SharpitContext) -> bool:
+    """Whether the transaction listeners run for ``ctx``: ``transaction`` journal events can be produced."""
+    if not isinstance(ctx.capture.transactions, TransactionRecorder):
+        return False
+    if SOURCE in getattr(ctx.capture, "suspended_sources", ()):
+        return False
+    sa = sqla.sqlalchemy_module()
+    if sa is None:
+        return False
+    with _contexts_lock:
+        if ctx.context_id not in _contexts:
+            return False
+    return all(sa.event.contains(sa.engine.Engine, ev, fn) for ev, fn in CONNECTION_CALLBACKS.items())
+
+
 def _release_attachment() -> None:
     global _attach_count  # noqa: PLW0603
     with _attach_lock:

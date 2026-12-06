@@ -22,8 +22,10 @@ from sharpit.settings_registry import JOURNAL_SOURCES
 if TYPE_CHECKING:
     from sharpit.engine.collectors.insights.requests import Request, RequestIndex
 
-# W7 A2 (#134), W5a P-http, P-sql, P-exception, W7 E, P-log, P-connection
-PRODUCED_SOURCES: frozenset[str] = frozenset({"ai", "connection", "exception", "http", "log", "mail", "sql"})
+# W7 A2 (#134), W5a P-http, P-sql, P-exception, W7 E, P-log, P-connection, L3.9 P-transaction
+PRODUCED_SOURCES: frozenset[str] = frozenset(
+    {"ai", "connection", "exception", "http", "log", "mail", "sql", "transaction"}
+)
 
 
 # JournalSourcePanels.panelsOf (v2.3.0 :31-48) with sharpit's panel ids. A source whose BootUI panel sharpit lacks maps

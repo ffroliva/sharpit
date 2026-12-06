@@ -216,8 +216,9 @@ def test_unbatched_unknown_count_ignores_unreadable_reads_and_batched_inserts() 
     run.request(*statements)
     report = InsightsService(run.journal).report()
     check = next(row for row in report["checks"] if row["kind"] == "unbatched-write-loop")
-    assert "unreadable SQL" not in check["reason"]
-    assert "no recorded batch size" not in check["reason"]
+    reason = check["reason"] or ""
+    assert "unreadable SQL" not in reason
+    assert "no recorded batch size" not in reason
 
 
 # ported: UnbatchedWriteLoopTests.aSingleQualifyingRequestIsInsufficient

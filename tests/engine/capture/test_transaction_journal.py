@@ -394,6 +394,66 @@ def test_undetectable_autocommit_degrades_to_no_claim(monkeypatch: pytest.Monkey
         engine.dispose()
 
 
+def test_transaction_journal_source_not_produced_when_the_listener_cannot_run() -> None:
+    from sharpit.engine.collectors.insights.service import insights_service
+    from sharpit.engine.collectors.insights.snapshot import PRODUCED_SOURCES
+    from sharpit.fastapi.capture import HOOK_TRANSACTIONS
+
+    not_recorded = "The runtime journal does not record the {} source (SHARPIT_RUNTIME_JOURNAL_SOURCES)."
+    not_armed = (
+        "The {} source is enabled in the runtime journal, but its listener is not armed here "
+        "(SQLAlchemy is not imported or its listeners are suspended): nothing is recorded."
+    )
+    assert "transaction" in PRODUCED_SOURCES
+    handle, engine = _install()
+    try:
+        kind = "transaction-across-remote-call"
+        armed = next(c for c in insights_service(handle.context).report()["checks"] if c["kind"] == kind)
+        assert armed["reason"] != not_recorded.format("transaction")
+        assert armed["reason"] != not_armed.format("transaction")
+
+        handle.context.capture.wiring.suspend_hook(HOOK_TRANSACTIONS)
+        suspended = next(c for c in insights_service(handle.context).report()["checks"] if c["kind"] == kind)
+        assert suspended["status"] == "NOT_APPLICABLE"
+        assert suspended["reason"] == not_armed.format("transaction")
+
+        handle.context.capture.wiring.resume_hook(HOOK_TRANSACTIONS)
+        with engine.begin():
+            pass
+        assert len(_records(handle)) == 1
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+    disabled_capture, engine_two = _install(transactions_enabled=False)
+    try:
+        check = next(
+            c
+            for c in insights_service(disabled_capture.context).report()["checks"]
+            if c["kind"] == "transaction-across-remote-call"
+        )
+        assert check["status"] == "NOT_APPLICABLE"
+        assert check["reason"] == not_armed.format("transaction")
+    finally:
+        disabled_capture.uninstall_capture()
+        engine_two.dispose()
+
+
+def test_panel_disabled_reports_hidden_not_no_eligible_work() -> None:
+    from sharpit.engine.collectors.insights.service import insights_service
+
+    handle, engine = _install(panels={"transactions": {"enabled": False}})
+    try:
+        report = insights_service(handle.context).report()
+        checks = {c["kind"]: c for c in report["checks"]}
+        for kind in ("split-transaction-writes", "transaction-across-remote-call"):
+            assert checks[kind]["status"] == "NOT_APPLICABLE"
+            assert checks[kind]["reason"] == "The transactions panel, whose evidence this reads, is disabled."
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
 # ported: TransactionRecorderTests.distinguishesPhysicalChildrenSavepointsAndFailedBeginsInBothReports
 def test_savepoint_without_a_recorded_root_is_not_independent() -> None:
     engine = sa.create_engine("sqlite://")

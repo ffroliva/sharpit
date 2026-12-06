@@ -12,6 +12,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from sharpit.engine import sqla
+from sharpit.engine.capture import transactions
 from sharpit.engine.collectors.insights import listing, not_exercised
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
 from sharpit.engine.collectors.insights.registry import KINDS
@@ -449,6 +450,8 @@ def insights_service(ctx: SharpitContext) -> InsightsService:
     def producing(source: str) -> bool:  # a source whose listener is not armed here is not recorded, however enabled
         if source == "http":  # a too-late install added no capture middleware: no request is recorded
             return not getattr(ctx.capture.wiring, "capture_too_late", False)
+        if source == "transaction":
+            return not panel_enabled("transactions") or transactions.following(ctx)
         # no recorder (capture or its panel off): the SQL-capture state already says why, as it does for ``sql``
         return source != "connection" or ctx.capture.sql_trace is None or sqla.following_connections(ctx)
 
