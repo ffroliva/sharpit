@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from sharpit.engine.capture.correlation import REQUEST, RequestInfo
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.sensors.audit import AuditHub
 from sharpit.engine.sensors.files import FilesSensor
@@ -515,6 +516,44 @@ def test_a_cache_cleared_by_another_thread_mid_lookup_still_records_the_row() ->
     AuditHub(add_hook=recorder).enable(sensor, sink)
     recorder.fire("open", "/work/app/a.txt", "r", 0)  # the hook swallows whatever the sensor raises: a lost row
     assert [row["target"] for row in sink.records("files")] == ["./a.txt"]
+
+
+def test_cached_file_matcher_failures_hide_targets_on_both_paths() -> None:
+    from unittest.mock import patch
+
+    from sharpit.engine.sensors.sinks import NOT_CHECKED, SinkMatcher
+
+    class FlatSink(Sink):
+        def offer_flat(self, event: dict[str, Any], size: int, started: int) -> bool:
+            self.rows.append(event)
+            return True
+
+    matcher = SinkMatcher("ctx")
+    request = RequestInfo("request-1", "ctx", "GET", "/", None, 0, None)
+    event = ("/work/app/cached-secret.txt", "r", 0)
+    direct = FilesSensor(cwd="/work/app", home="/nohome", tmp="/notmp", matcher=matcher, context_id="ctx")
+    direct.record("open", event)
+    token = REQUEST.set(request)
+    try:
+        with patch.object(matcher, "check", side_effect=RuntimeError("matcher unavailable")):
+            direct_rows = direct.record("open", event)
+        assert len(direct_rows) == 1
+        assert direct_rows[0]["target"] == NOT_CHECKED
+
+        flat_matcher = SinkMatcher("ctx")
+        flat_sensor = FilesSensor(
+            cwd="/work/app", home="/nohome", tmp="/notmp", matcher=flat_matcher, context_id="ctx"
+        )
+        flat_sensor.record("open", event)
+        sink, recorder = FlatSink(), Recorder()
+        AuditHub(add_hook=recorder).enable(flat_sensor, sink)
+        with patch.object(flat_matcher, "check", side_effect=RuntimeError("matcher unavailable")):
+            recorder.fire("open", *event)
+        flat_rows = sink.records("files")
+        assert len(flat_rows) == 1
+        assert flat_rows[0]["target"] == NOT_CHECKED
+    finally:
+        REQUEST.reset(token)
 
 
 def test_a_failed_copy_does_not_hide_the_applications_next_open(tmp_path: Path) -> None:
