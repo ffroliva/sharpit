@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -139,42 +139,33 @@ def _tarjan_cycles(nodes: set[str], edges: dict[str, list[ImportEdge]]) -> list[
     return sorted(tarjan.cycles, key=lambda c: (len(c.members), c.members[0]))
 
 
-def _find_module_target(candidate: str, known_modules: dict[str, ModuleInfo]) -> str | None:
-    if candidate in known_modules:
+def _find_prefix(candidate: str, targets: Collection[str]) -> str | None:
+    if not targets:
+        return None
+    if candidate in targets:
         return candidate
     parts = candidate.split(".")
     for i in range(len(parts) - 1, 0, -1):
         prefix = ".".join(parts[:i])
-        if prefix in known_modules:
+        if prefix in targets:
             return prefix
     return None
-
-
-def _excluded_test_target(candidate: str, excluded_tests: frozenset[str]) -> bool:
-    return any(candidate == excluded or candidate.startswith(f"{excluded}.") for excluded in excluded_tests)
 
 
 def _import_targets(node: ast.Import | ast.ImportFrom, package: str, index: SourceIndex) -> Iterator[str | None]:
     """The module target each name of an import statement resolves to."""
     known = index.modules
+    excluded = index.excluded_tests
     if isinstance(node, ast.Import):
         for alias in node.names:
-            yield (
-                alias.name
-                if _excluded_test_target(alias.name, index.excluded_tests)
-                else _find_module_target(alias.name, known)
-            )
+            yield alias.name if _find_prefix(alias.name, excluded) is not None else _find_prefix(alias.name, known)
         return
     base_target = _resolve_relative(package, node.level, node.module)
     if not base_target:
         return
     for alias in node.names:
-        combined = f"{base_target}.{alias.name}"
-        yield (
-            combined
-            if _excluded_test_target(combined, index.excluded_tests)
-            else _find_module_target(combined, known) or _find_module_target(base_target, known)
-        )
+        candidate = base_target if alias.name == "*" else f"{base_target}.{alias.name}"
+        yield candidate if _find_prefix(candidate, excluded) is not None else _find_prefix(candidate, known)
 
 
 def _module_edges(mod_name: str, mod_info: ModuleInfo, index: SourceIndex, base_pkgs: set[str]) -> list[ImportEdge]:
