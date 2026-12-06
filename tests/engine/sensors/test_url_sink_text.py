@@ -714,6 +714,63 @@ def test_conn_origin_rejects_str_subclass_name_without_running_contains() -> Non
         REQUEST.reset(token)
 
 
+@pytest.mark.parametrize("event", ["urllib.Request", "http.client.send"])
+def test_invalid_path_escape_keeps_no_target_and_hides_raw_values_and_secrets(event: str) -> None:
+    query = b"a=bobby-x&b=jos%C3%A9-luis"
+    secret_escaped = "%5F".join(("sk", "live", "%Z4eC39HqLyjWDarjtT1zdp7dc"))
+    cases = (
+        (f"/x/{secret_escaped}/bobby-x", ("sk", "4eC39")),
+        ("/x/jos%C3%A9-luis%/bobby-x", ("jos",)),
+    )
+    for path, forbidden_parts in cases:
+        raw_arg = f"http://h.example{path}" if event == "urllib.Request" else path
+        rows = _record_url(event, raw_arg, query)
+        assert len(rows) == 1
+        assert rows[0]["parameter"] == "a"
+        assert rows[0]["target"] is None
+        assert rows[0]["redactedHash"] == 0
+        for part in forbidden_parts:
+            assert part not in str(rows)
+
+
+def test_conn_origin_never_compares_a_class_namespace_key_colliding_with_dict() -> None:
+    calls: list[str] = []
+    armed = False
+
+    class Colliding:
+        def __hash__(self) -> int:
+            return hash("__dict__")
+
+        def __eq__(self, other: object) -> bool:
+            if not armed:
+                return NotImplemented
+            calls.append("key.__eq__")
+            raise KeyboardInterrupt("key.__eq__")
+
+    def init(self: object) -> None:
+        vars(self).update(host="h.example", port=80)
+
+    collide_conn = type("CollideConn", (), {Colliding(): 1, "__init__": init})
+    conn = collide_conn()
+    armed = True
+    req = RequestInfo("r-collide", "ctx", "GET", "/", None, 0, None, scope={"query_string": b"q=alice-x"})
+    token = REQUEST.set(req)
+    try:
+        sensor = SecuritySinksSensor(SinkMatcher("ctx", on=True, owner=lambda _s: "app:fn"))
+        raised: BaseException | None = None
+        rows: tuple[Any, ...] = ()
+        try:
+            rows = sensor.record("http.client.send", (conn, b"GET /p/alice-x HTTP/1.1\r\n\r\n"))
+        except BaseException as exc:  # noqa: BLE001
+            raised = exc
+        assert raised is None
+        assert calls == []
+        assert rows == ()
+    finally:
+        armed = False
+        REQUEST.reset(token)
+
+
 def test_8kib_bound_behavior_for_urllib_and_http_client_send() -> None:
     query = b"a=bobby-x"
     under_path = f"/bobby-x/{'y' * 8000}"
