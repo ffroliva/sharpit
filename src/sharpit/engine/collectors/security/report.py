@@ -242,21 +242,14 @@ def scan_evaluation(inputs: Inputs) -> Evaluation:
     )
 
 
-def _effective_level(loggers: Mapping[str, object], name: str) -> int:
-    head = name
-    while head:
-        if isinstance(logger := loggers.get(head), logging.Logger):
-            return logger.getEffectiveLevel()
-        head = head.rpartition(".")[0]
-    return logging.Logger.manager.root.getEffectiveLevel()
-
-
 def view_of(settings: SharpitSettings, environ: Mapping[str, str]) -> View:
     """The settings and process state the rules read (active profiles, framework logger levels); nothing is set."""
     production = any(p in settings.disabled_profiles for p in active_profiles(settings, environ))
     loggers = logging.Logger.manager.loggerDict  # read: getLogger() would create a missing logger
     debug = tuple(
-        name for name in FRAMEWORK_LOGGERS if logging.NOTSET < _effective_level(loggers, name) <= logging.DEBUG
+        name
+        for name in FRAMEWORK_LOGGERS
+        if isinstance(logger := loggers.get(name), logging.Logger) and logging.NOTSET < logger.level <= logging.DEBUG
     )
     return View(production, debug)
 

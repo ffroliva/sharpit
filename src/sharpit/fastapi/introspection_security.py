@@ -159,8 +159,18 @@ def _entry_flags(
     reader = FLAG_READERS.get(simple_name)
     if reader is None:
         return (), ()
-    has_args = bool(values.get("args"))
+    args = values.get("args")
     options = values.get("kwargs")
+    has_args = bool(args)
+    if has_args:
+        try:
+            bound = inspect.signature(cast(Any, values["cls"])).bind_partial(
+                None, *cast(tuple[object, ...], args), **cast(dict[str, object], options)
+            )
+            options = {key: value for key, value in bound.arguments.items() if key != "app"}
+            has_args = False
+        except (KeyError, TypeError, ValueError):
+            options = None
     flags: set[str]
     unreadable: set[str]
     if type(options) is dict:
@@ -176,9 +186,25 @@ def _entry_flags(
     return tuple(sorted(flags)), tuple(sorted(unreadable))
 
 
+def middleware_instance_fact(middleware: object, limitations: list[str], mount: str) -> MiddlewareFacts | None:
+    name = dotted(type(middleware))
+    if name.rpartition(".")[2] not in FLAG_READERS:
+        return None
+    simple = name.rpartition(".")[2]
+    options = attrs(middleware)
+    expected = _MIDDLEWARE_OPTIONS.get(simple, ())
+    if any(key not in options for key in expected):
+        # the instance does not keep every constructor option (SessionMiddleware keeps a signer): skip, never default
+        return MiddlewareFacts(name, (), mount, tuple(sorted(expected)))
+    flags, unreadable = _entry_flags(name, {"kwargs": options}, limitations, mount)
+    return MiddlewareFacts(name, flags, mount, unreadable)
+
+
 def middleware_facts(app: object, limitations: list[str], mount: str | None = None) -> tuple[MiddlewareFacts, ...]:
     entries: Any = inspect.getattr_static(app, "user_middleware", None)
-    listed: list[object] = list(cast(list[object], entries)) if type(entries) is list else []
+    listed: list[object] = (
+        list(cast(list[object] | tuple[object, ...], entries)) if isinstance(entries, list | tuple) else []
+    )
     found: list[MiddlewareFacts] = []
     for entry in listed:
         values = attrs(entry)

@@ -84,8 +84,8 @@ _session_short_secret = _flagged(
 )
 _cors_wildcard = _flagged(
     "CORSMiddleware",
-    lambda m: "any_origin" in m.flags and "credentials" not in m.flags,
-    lambda m: "allow_origins" in m.unreadable,
+    lambda m: "any_origin" in m.flags and "allow_credentials" not in m.unreadable and "credentials" not in m.flags,
+    lambda m: "allow_origins" in m.unreadable or ("any_origin" in m.flags and "allow_credentials" in m.unreadable),
     'CORSMiddleware allows any origin ("*").',
 )
 _cors_credentials = _flagged(
