@@ -63,6 +63,74 @@ _PG_NOT_VALID_SQL = (
 _PG_NOT_VALID_18_SQL = _PG_NOT_VALID_SQL.format("con.conenforced")
 _PG_NOT_VALID_PRE18_SQL = _PG_NOT_VALID_SQL.format("true")
 _PG_NOT_VALID_UNKNOWN_SQL = _PG_NOT_VALID_SQL.format("NULL::boolean")
+_PG_FK_DETAILS_SQL = (
+    "SELECT t.relname AS table_name, c.conname AS constraint_name, "
+    "c.convalidated AS is_validated, {} AS declared_enforced, "
+    "(t.relkind = 'r' AND referenced.relkind = 'r' "
+    "AND NOT EXISTS (SELECT 1 FROM pg_inherits inh "
+    "WHERE inh.inhrelid IN (c.conrelid, c.confrelid) OR inh.inhparent IN (c.conrelid, c.confrelid))) "
+    "AS ordinary_relations, "
+    "count(g.oid) AS trigger_count, "
+    "count(g.oid) FILTER (WHERE g.tgrelid = c.conrelid AND g.tgconstrrelid = c.confrelid "
+    "AND g.tgtype = 5 AND g.tgfoid = 'pg_catalog.\"RI_FKey_check_ins\"()'::regprocedure) AS child_insert_count, "
+    "count(g.oid) FILTER (WHERE g.tgrelid = c.conrelid AND g.tgconstrrelid = c.confrelid "
+    "AND g.tgtype = 17 AND g.tgfoid = 'pg_catalog.\"RI_FKey_check_upd\"()'::regprocedure) AS child_update_count, "
+    "count(g.oid) FILTER (WHERE g.tgrelid = c.confrelid AND g.tgconstrrelid = c.conrelid "
+    "AND g.tgtype = 9 AND g.tgfoid = CASE c.confdeltype "
+    "WHEN 'a' THEN 'pg_catalog.\"RI_FKey_noaction_del\"()'::regprocedure "
+    "WHEN 'r' THEN 'pg_catalog.\"RI_FKey_restrict_del\"()'::regprocedure "
+    "WHEN 'c' THEN 'pg_catalog.\"RI_FKey_cascade_del\"()'::regprocedure "
+    "WHEN 'n' THEN 'pg_catalog.\"RI_FKey_setnull_del\"()'::regprocedure "
+    "WHEN 'd' THEN 'pg_catalog.\"RI_FKey_setdefault_del\"()'::regprocedure END) AS parent_delete_count, "
+    "count(g.oid) FILTER (WHERE g.tgrelid = c.confrelid AND g.tgconstrrelid = c.conrelid "
+    "AND g.tgtype = 17 AND g.tgfoid = CASE c.confupdtype "
+    "WHEN 'a' THEN 'pg_catalog.\"RI_FKey_noaction_upd\"()'::regprocedure "
+    "WHEN 'r' THEN 'pg_catalog.\"RI_FKey_restrict_upd\"()'::regprocedure "
+    "WHEN 'c' THEN 'pg_catalog.\"RI_FKey_cascade_upd\"()'::regprocedure "
+    "WHEN 'n' THEN 'pg_catalog.\"RI_FKey_setnull_upd\"()'::regprocedure "
+    "WHEN 'd' THEN 'pg_catalog.\"RI_FKey_setdefault_upd\"()'::regprocedure END) AS parent_update_count, "
+    "bool_and(g.tgisinternal AND g.tgqual IS NULL AND g.tgnargs = 0 "
+    "AND g.tgattr::text = '') AS native_trigger_shape, "
+    "bool_and(g.tgenabled IN ('O', 'D', 'R', 'A')) AS trigger_modes_known, "
+    "bool_and(CASE current_setting('session_replication_role') "
+    "WHEN 'origin' THEN g.tgenabled IN ('O', 'A') "
+    "WHEN 'local' THEN g.tgenabled IN ('O', 'A') "
+    "WHEN 'replica' THEN g.tgenabled IN ('R', 'A') "
+    "ELSE NULL::boolean END) AS triggers_enabled, "
+    "bool_and(CASE current_setting('session_replication_role') "
+    "WHEN 'origin' THEN g.tgenabled IN ('O', 'A') "
+    "WHEN 'local' THEN g.tgenabled IN ('O', 'A') "
+    "WHEN 'replica' THEN g.tgenabled IN ('R', 'A') "
+    "ELSE NULL::boolean END) FILTER (WHERE g.tgrelid = c.confrelid AND g.tgconstrrelid = c.conrelid "
+    "AND g.tgtype = 9 AND g.tgfoid = CASE c.confdeltype "
+    "WHEN 'a' THEN 'pg_catalog.\"RI_FKey_noaction_del\"()'::regprocedure "
+    "WHEN 'r' THEN 'pg_catalog.\"RI_FKey_restrict_del\"()'::regprocedure "
+    "WHEN 'c' THEN 'pg_catalog.\"RI_FKey_cascade_del\"()'::regprocedure "
+    "WHEN 'n' THEN 'pg_catalog.\"RI_FKey_setnull_del\"()'::regprocedure "
+    "WHEN 'd' THEN 'pg_catalog.\"RI_FKey_setdefault_del\"()'::regprocedure END) AS parent_delete_enabled, "
+    "bool_and(CASE current_setting('session_replication_role') "
+    "WHEN 'origin' THEN g.tgenabled IN ('O', 'A') "
+    "WHEN 'local' THEN g.tgenabled IN ('O', 'A') "
+    "WHEN 'replica' THEN g.tgenabled IN ('R', 'A') "
+    "ELSE NULL::boolean END) FILTER (WHERE g.tgrelid = c.confrelid AND g.tgconstrrelid = c.conrelid "
+    "AND g.tgtype = 17 AND g.tgfoid = CASE c.confupdtype "
+    "WHEN 'a' THEN 'pg_catalog.\"RI_FKey_noaction_upd\"()'::regprocedure "
+    "WHEN 'r' THEN 'pg_catalog.\"RI_FKey_restrict_upd\"()'::regprocedure "
+    "WHEN 'c' THEN 'pg_catalog.\"RI_FKey_cascade_upd\"()'::regprocedure "
+    "WHEN 'n' THEN 'pg_catalog.\"RI_FKey_setnull_upd\"()'::regprocedure "
+    "WHEN 'd' THEN 'pg_catalog.\"RI_FKey_setdefault_upd\"()'::regprocedure END) AS parent_update_enabled "
+    "FROM pg_constraint c "
+    "JOIN pg_class t ON t.oid = c.conrelid "
+    "JOIN pg_namespace n ON n.oid = t.relnamespace "
+    "JOIN pg_class referenced ON referenced.oid = c.confrelid "
+    "LEFT JOIN pg_trigger g ON g.tgconstraint = c.oid "
+    "WHERE c.contype = 'f' AND n.nspname = current_schema() "
+    "GROUP BY t.relname, c.oid, c.conname, c.convalidated, c.conrelid, c.confrelid, t.relkind, referenced.relkind "
+    "ORDER BY 1, 2"
+)
+_PG_FK_DETAILS_18_SQL = _PG_FK_DETAILS_SQL.format("bool_and(c.conenforced)")
+_PG_FK_DETAILS_PRE18_SQL = _PG_FK_DETAILS_SQL.format("true")
+_PG_FK_DETAILS_UNKNOWN_SQL = _PG_FK_DETAILS_SQL.format("NULL::boolean")
 _MYSQL_SQL = {
     "engines": "SELECT TABLE_NAME AS tbl, ENGINE AS engine FROM information_schema.TABLES "
     "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' ORDER BY 1",
@@ -106,7 +174,12 @@ def _statements(dialect: Any) -> dict[str, str]:
             if version is None
             else (_PG_NOT_VALID_18_SQL if version >= (18,) else _PG_NOT_VALID_PRE18_SQL)
         )
-        return {**_PG_SQL, "notValid": not_valid}
+        fk_details = (
+            _PG_FK_DETAILS_UNKNOWN_SQL
+            if version is None
+            else (_PG_FK_DETAILS_18_SQL if version >= (18,) else _PG_FK_DETAILS_PRE18_SQL)
+        )
+        return {**_PG_SQL, "notValid": not_valid, "fkDetails": fk_details}
     if name not in MYSQL:
         return {}
     mariadb = name == "mariadb" or getattr(dialect, "is_mariadb", False) is True
@@ -117,6 +190,45 @@ def _statements(dialect: Any) -> dict[str, str]:
     if not mariadb:
         statements["unenforcedChecks"] = _UNENFORCED_CHECKS_SQL
     return statements
+
+
+def _opt_bool(value: Any) -> bool | None:
+    return value if isinstance(value, bool) else None
+
+
+def _exact_int(value: Any, expected: int) -> bool:
+    return not isinstance(value, bool) and isinstance(value, int) and value == expected
+
+
+def _fk_detail(row: dict[str, Any]) -> dict[str, Any]:
+    declared = _opt_bool(row.get("declared_enforced"))
+    enforced: bool | None = declared
+    delete_enabled: bool | None = declared
+    update_enabled: bool | None = declared
+    if declared is not False:
+        supported = (
+            declared is True
+            and _opt_bool(row.get("ordinary_relations")) is True
+            and _exact_int(row.get("trigger_count"), 4)
+            and _exact_int(row.get("child_insert_count"), 1)
+            and _exact_int(row.get("child_update_count"), 1)
+            and _exact_int(row.get("parent_delete_count"), 1)
+            and _exact_int(row.get("parent_update_count"), 1)
+            and _opt_bool(row.get("native_trigger_shape")) is True
+            and _opt_bool(row.get("trigger_modes_known")) is True
+        )
+        enforced = _opt_bool(row.get("triggers_enabled")) if supported else None
+        delete_enabled = _opt_bool(row.get("parent_delete_enabled")) if supported else None
+        update_enabled = _opt_bool(row.get("parent_update_enabled")) if supported else None
+    return {
+        "schema": row.get("schema"),
+        "table": row["table_name"],
+        "constraint": row["constraint_name"],
+        "enforced": enforced,
+        "validated": _opt_bool(row.get("is_validated")),
+        "deleteActionEnabled": delete_enabled,
+        "updateActionEnabled": update_enabled,
+    }
 
 
 def _fetch(conn: Any, sql: str, limit: int) -> tuple[list[str], list[Any]]:
@@ -139,7 +251,8 @@ def read_vendor(conn: Any, bounds: CatalogBounds, masker: Masker) -> dict[str, A
         except Exception as exc:  # noqa: BLE001 - one denied view skips its rules; never the scan
             facts[name] = {"error": error_text(exc, masker, dialect)}
             continue
-        kept = [dict(zip(keys, row, strict=True)) for row in rows[: bounds.vendor_rows]]
+        raw_rows = [dict(zip(keys, row, strict=True)) for row in rows[: bounds.vendor_rows]]
+        kept = [_fk_detail(row) for row in raw_rows] if name == "fkDetails" else raw_rows
         facts[name] = {"rows": kept, "truncated": len(rows) > bounds.vendor_rows}
     return facts
 

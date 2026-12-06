@@ -12,6 +12,7 @@ from typing import Any
 
 from sharpit.engine.advisors.rules import RuleDefinition
 from sharpit.engine.collectors.database_advisor.catalog import Hit, Outcome, Rule, Source, unreadable
+from sharpit.engine.collectors.database_advisor.enforcement import fk_action_enabled
 
 SCHEMA = "Schema"
 
@@ -272,32 +273,77 @@ def _fk_set_null_hit(
     return _where(source, t, f": {fk_name}"), text, _identity(source, t, f"fk={fk_name}")
 
 
+def _pg_set_null_actions(
+    source: Source, t: Table, fk: dict[str, Any], position: int, delete_set_null: bool, update_set_null: bool
+) -> tuple[bool, bool, str | None]:
+    unknown: str | None = None
+    fk_name = _fk_label(fk, position)
+    if delete_set_null:
+        enabled = fk_action_enabled(source, t, fk, "delete")
+        if enabled is None:
+            unknown = f"{t['name']} foreign key {fk_name}: ON DELETE SET NULL trigger activation is unknown."
+        delete_set_null = enabled is True
+    if update_set_null:
+        enabled = fk_action_enabled(source, t, fk, "update")
+        if enabled is None:
+            unknown = f"{t['name']} foreign key {fk_name}: ON UPDATE SET NULL trigger activation is unknown."
+        update_set_null = enabled is True
+    return delete_set_null, update_set_null, unknown
+
+
 def _foreign_key_set_null_on_not_null_column(source: Source) -> Outcome:
     if (reason := unreadable(source)) is not None:
         return reason
     hits: list[Hit] = []
+    eligible = 0
     unknown: str | None = None
+    inactive: str | None = None
     for t in source.tables:
-        table_unknown = _fk_set_null_table(source, t, hits)
+        table_eligible, table_unknown, table_inactive = _fk_set_null_table(source, t, hits)
+        eligible += table_eligible
         unknown = unknown or table_unknown
-    return hits if hits or unknown is None else unknown
+        inactive = inactive or table_inactive
+    if hits:
+        return hits
+    if unknown is not None:
+        return unknown
+    if eligible == 0 and inactive is not None:
+        return inactive
+    return []
 
 
-def _fk_set_null_table(source: Source, t: Table, hits: list[Hit]) -> str | None:
-    """Appends the table's SET NULL hits to ``hits``; the unknown-nullability reason when one of its keys has one."""
+def _fk_set_null_table(source: Source, t: Table, hits: list[Hit]) -> tuple[int, str | None, str | None]:
+    """Returns ``(eligible, unknown_reason, inactive_pg_reason)`` while appending SET NULL hits to ``hits``."""
+    eligible = 0
     unknown: str | None = None
+    inactive: str | None = None
     cols_by_name = {c["name"]: c for c in t["columns"]}
     for position, fk in enumerate(t["foreignKeys"]):
         delete_set_null, update_set_null = _fk_set_null_rules(fk)
         fk_cols = fk["columns"]
         if not fk_cols or (not delete_set_null and not update_set_null):
+            eligible += 1
             continue
         state = _fk_nullability(cols_by_name, fk_cols)
+        if state == "nullable":
+            eligible += 1
+            continue
         if state == "unknown":
-            unknown = f"{t['name']}: referencing column nullability is unknown."
-        elif state == "not_null":
-            hits.append(_fk_set_null_hit(source, t, fk, position, delete_set_null, update_set_null))
-    return unknown
+            unknown = unknown or f"{t['name']}: referencing column nullability is unknown."
+            continue
+        if source.dialect == "postgresql":
+            delete_set_null, update_set_null, pg_unknown = _pg_set_null_actions(
+                source, t, fk, position, delete_set_null, update_set_null
+            )
+            unknown = unknown or pg_unknown
+            if not delete_set_null and not update_set_null:
+                inactive = (
+                    inactive or f"{t['name']} foreign key {_fk_label(fk, position)}: SET NULL trigger is inactive."
+                )
+                continue
+        eligible += 1
+        hits.append(_fk_set_null_hit(source, t, fk, position, delete_set_null, update_set_null))
+    return eligible, unknown, inactive
 
 
 RULES = (
