@@ -67,6 +67,8 @@ class Snapshot:
     loss_horizon: int | None = None  # the latest start of an evicted or cleared unit-of-work event; None while none
     clears: int = 0
     http_suspended: bool = False
+    sql_capture_recorded: bool = True
+    sql_capture_complete: bool = True
 
     @cached_property
     def request_index(self) -> RequestIndex:

@@ -341,7 +341,31 @@ def test_connections_per_request_a_connection_of_no_request_joins_nothing() -> N
     run.journal.offer({**connection("db", 1_000, 2 * MS), "requestId": "nobody"})
     run.request("GET /a")
     assert run.rows() == []
-    assert run.check()["eligibleRequests"] == 1
+    check = run.check()
+    assert check["eligibleRequests"] == 0
+    assert (
+        "1 requests or executions had no observed logical connection; SQL execution capture alone does not "
+        "establish connection absence."
+    ) in str(check["reason"])
+
+
+# ported: RuntimeInsightsCaptureCounterTests.connectionFindingDenominatorsBelongToTheirObservedDataSource
+def test_connection_finding_denominators_belong_to_their_observed_data_source() -> None:
+    run = Run()
+    run.request("GET /pools", connection("db", 0, 30 * MS), connection("db", 1_000, 5 * MS))
+    run.request("GET /pools", connection("audit", 1_000, 1_000))
+    run.request("GET /pools")
+    check = run.check()
+    assert check["eligibleRequests"] == 2
+    assert (
+        "1 requests or executions had no observed logical connection; SQL execution capture alone does not "
+        "establish connection absence."
+    ) in str(check["reason"])
+    rows = run.rows()
+    assert len(rows) == 1
+    assert rows[0]["eligible"] == 1
+    assert rows[0]["affected"] == 1
+    assert "in 1 of 1 request." in str(rows[0]["sentence"])
 
 
 # ported: RuntimeInsightsService.visibleEntries (the left-out rule, #181), applied to this kind
