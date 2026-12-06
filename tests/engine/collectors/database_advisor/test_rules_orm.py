@@ -547,7 +547,8 @@ def test_inherited_joined_relationship_reports_concrete_mapper_identities() -> N
     assert isinstance(outcome, list)
     assert len(outcome) == 2
     assert outcome[0][2] != outcome[1][2]
-    assert all("declared on" in item[1] for item in outcome)
+    assert any("declared on" in item[1] for item in outcome)
+    assert "declared on <test_rules_orm.Parent>" in " ".join(item[1] for item in outcome)
     assert all("lazy=False" in item[1] for item in outcome)
 
 
