@@ -20,6 +20,8 @@ from fastapi import FastAPI  # noqa: E402
 from sharpit import install  # noqa: E402
 from sharpit.engine import sqla  # noqa: E402
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo  # noqa: E402
+from sharpit.engine.sensors.sinks.sql import mask_sql  # noqa: E402
+from sharpit.engine.sqltext import Dialect  # noqa: E402
 from sharpit.fastapi.adapter import SharpitHandle  # noqa: E402
 
 pytestmark = pytest.mark.needs_sqlalchemy
@@ -29,14 +31,27 @@ pytestmark = pytest.mark.needs_sqlalchemy
 REPEATED_BUDGET_NS = 70_000
 UNIQUE_MISS_BUDGET_NS = 400_000
 LARGE_16K_BUDGET_NS = 20_000_000
+# Measured base 2026-12-06 (-n 0, ~60% CPU load): matcher added 5.2-10.0 us (~2x margin -> 20 us),
+# matched short mask_sql 167-208.5 us (~2x margin -> 400 us),
+# matched 16 KiB code-heavy mask_sql 23.1-33.1 ms (~1.5-2x margin -> 50 ms; slow due to secret_spans + LEXER.scan).
+MATCHER_ADDED_BUDGET_NS = 20_000
+MATCHED_SHORT_BUDGET_NS = 400_000
+MATCHED_16K_BUDGET_NS = 50_000_000
 
 ROUNDS, PER_ROUND = 45, 200
 MISS_ROUNDS, MISS_PER_ROUND = 20, 50
 LARGE_ROUNDS, LARGE_PER_ROUND = 15, 4
+MATCHER_ROUNDS, MATCHER_PER_ROUND = 120, 50
+MASK_SHORT_ROUNDS, MASK_SHORT_PER_ROUND = 100, 20
+MASK_16K_ROUNDS, MASK_16K_PER_ROUND = 20, 2
 
 QUERY_32_12 = "&".join(f"q{i}=unmatched{i:03d}" for i in range(32)).encode()
 QUERY_32_4 = "&".join(f"q{i}=u{i:03d}" for i in range(32)).encode()
 LARGE_VALUES_16K = ",".join(f"'k{i}=v{i}'" for i in range(1310))
+MATCHED_SHORT_SQL = "SELECT * FROM users WHERE name = 'alice' AND active = 1 ORDER BY created_at"
+MATCHED_16K_CODE_SQL = (
+    "SELECT a, b, c FROM t WHERE n = 'alice' AND " + " AND ".join(f"col{i} = col{i + 1}" for i in range(1200))
+)[:16_384]
 
 
 @pytest.fixture
@@ -219,3 +234,89 @@ def test_sql_sink_large_statement_within_budget(handle: SharpitHandle) -> None:
     assert status["checks"] == LARGE_ROUNDS * LARGE_PER_ROUND
     assert status["stopped"] == 0
     check_budget("SQL sink 16 KiB statement (32 values)", result, LARGE_16K_BUDGET_NS, "ms", 1_000_000)
+
+
+def test_sql_sink_matcher_added_cost_within_budget(handle: SharpitHandle) -> None:
+    """Paired budget on the matcher's added cost: SQL Trace on vs SQL Trace plus matcher, same statement."""
+    engine = handle.context.engines[0]
+    matcher = _matcher(handle)
+    statement = sa.text("select * from (select 1 as n) where n = :n")
+    scope = {"query_string": QUERY_32_12, "path_params": {}}
+
+    with engine.connect() as conn:  # type: ignore[attr-defined]
+        for i in range(MATCHER_PER_ROUND):
+            conn.execute(statement, {"n": i})  # type: ignore[attr-defined]
+        matcher.clear()
+        round_idx = itertools.count()
+
+        def run_side(*, with_matcher: bool) -> int:
+            handle.context.capture.sink_matcher = matcher if with_matcher else None
+            if with_matcher:
+                matcher.clear()
+            req = RequestInfo(
+                f"add{next(round_idx):013x}",
+                handle.context.context_id,
+                "GET",
+                "/",
+                None,
+                0,
+                None,
+                scope=scope,
+            )
+            token = REQUEST.set(req)
+            try:
+                started = time.perf_counter_ns()
+                for i in range(MATCHER_PER_ROUND):
+                    conn.execute(statement, {"n": i})  # type: ignore[attr-defined]
+                return (time.perf_counter_ns() - started) // MATCHER_PER_ROUND
+            finally:
+                REQUEST.reset(token)
+
+        try:
+            result = paired(lambda: run_side(with_matcher=False), lambda: run_side(with_matcher=True), MATCHER_ROUNDS)
+        finally:
+            handle.context.capture.sink_matcher = matcher
+    status = matcher.holder_status()
+    assert status["checks"] == MATCHER_ROUNDS
+    assert status["stopped"] == 0
+    check_budget("SQL sink matcher added cost (SQL Trace on vs +matcher)", result, MATCHER_ADDED_BUDGET_NS, "µs", 1000)
+
+
+def test_sql_sink_matched_mask_sql_within_budget() -> None:
+    """Matched-path budget on mask_sql for a short statement holding a matched value."""
+    spans = [(0, MATCHED_SHORT_SQL.index("alice"), MATCHED_SHORT_SQL.index("alice") + 5)]
+
+    def off() -> float:
+        started = time.perf_counter_ns()
+        for _ in range(MASK_SHORT_PER_ROUND):
+            pass
+        return (time.perf_counter_ns() - started) / MASK_SHORT_PER_ROUND
+
+    def on() -> float:
+        started = time.perf_counter_ns()
+        for _ in range(MASK_SHORT_PER_ROUND):
+            mask_sql(MATCHED_SHORT_SQL, Dialect.POSTGRESQL, spans, ("name",))
+        return (time.perf_counter_ns() - started) / MASK_SHORT_PER_ROUND
+
+    result = paired(off, on, MASK_SHORT_ROUNDS)
+    check_budget("mask_sql matched short statement", result, MATCHED_SHORT_BUDGET_NS, "µs", 1000)
+
+
+def test_sql_sink_matched_16k_code_heavy_within_budget() -> None:
+    """Matched-path budget on mask_sql for a 16 KiB code-heavy statement (1,200 column pairs)."""
+    spans = [(0, MATCHED_16K_CODE_SQL.index("alice"), MATCHED_16K_CODE_SQL.index("alice") + 5)]
+
+    def off() -> float:
+        started = time.perf_counter_ns()
+        for _ in range(MASK_16K_PER_ROUND):
+            pass
+        return (time.perf_counter_ns() - started) / MASK_16K_PER_ROUND
+
+    def on() -> float:
+        started = time.perf_counter_ns()
+        for _ in range(MASK_16K_PER_ROUND):
+            mask_sql(MATCHED_16K_CODE_SQL, Dialect.POSTGRESQL, spans, ("name",))
+        return (time.perf_counter_ns() - started) / MASK_16K_PER_ROUND
+
+    result = paired(off, on, MASK_16K_ROUNDS)
+    check_budget("mask_sql matched 16 KiB code-heavy statement", result, MATCHED_16K_BUDGET_NS, "ms", 1_000_000)
