@@ -257,6 +257,8 @@ def test_descriptions_ported_with_names_substituted():
     )
     assert by_name["get_loggers"].startswith("Search configured loggers by case-insensitive name")
     assert by_name["get_vulnerabilities_report"].startswith("Return the cached vulnerability report")
+    assert "findings or unassessed candidates" in by_name["get_vulnerabilities_report"]
+    assert "Lists vulnerable dependencies only" not in by_name["get_vulnerabilities_report"]
     assert by_name["vulnerabilities_scan"].startswith("Actively query OSV.dev for known vulnerabilities")
     assert by_name["get_rest_api_report"].startswith("Return the last completed REST API advisor report")
     assert by_name["get_rest_api_rule_violations"].startswith("Read one page of retained violations")
@@ -765,6 +767,15 @@ def test_mcp_vulnerabilities_query_includes_clean_dependencies(monkeypatch: pyte
     assert [d["packageName"] for d in out.get("dependencies", [])] == ["clean-1"]
 
 
+def test_mcp_vulnerabilities_whitespace_query_behaves_as_no_query(monkeypatch: pytest.MonkeyPatch):
+    from sharpit.engine import tools
+
+    monkeypatch.setattr(tools, "vulnerability_service", lambda _ctx: _FakeVulnService(_vuln_report()))
+    out = _call_or_error(_ctx(), "get_vulnerabilities_report", {"query": "  "})
+    names = [d["packageName"] for d in out.get("dependencies", [])]
+    assert all(not name.startswith("clean-") for name in names)
+
+
 def test_get_threads_default_limit_is_25(monkeypatch: pytest.MonkeyPatch):
     # ported: McpAgentViews.INVENTORY_DEFAULT_LIMIT (get_threads without a limit returns 25 entries)
     from sharpit.engine import tools
@@ -781,3 +792,286 @@ def test_get_threads_default_limit_is_25(monkeypatch: pytest.MonkeyPatch):
     call_tool(_call(ctx), "get_threads", {"limit": 50}, via="mcp")
     call_tool(_call(ctx), "get_threads", {}, via="cli")
     assert seen == [25, 50, 10], "absent limit: 25, capped by the via's max results; an explicit limit is kept"
+
+
+_MISSING_FIELD = object()
+
+
+def _candidate_report() -> tuple[dict[str, Any], list[str]]:
+    ids = [f"CANDIDATE-{i}-" + ("x" * 220) for i in range(100)]
+    risky = [
+        {
+            "groupId": "pypi",
+            "artifactId": f"risky-{i}",
+            "packageName": f"risky-{i}",
+            "version": "1.0",
+            "vulnerabilityCount": 1,
+            "highestSeverity": "HIGH",
+            "vulnerabilities": [_vuln(i)],
+            "assessment": {
+                "queryComplete": True,
+                "detailAssessmentComplete": True,
+                "unassessedAdvisoryIds": [],
+                "unassessedAdvisoryCount": 0,
+            },
+        }
+        for i in range(10)
+    ]
+    candidate = {
+        "groupId": "pypi",
+        "artifactId": "candidate",
+        "packageName": "candidate",
+        "version": "1.0",
+        "vulnerabilityCount": 0,
+        "highestSeverity": "NONE",
+        "vulnerabilities": [],
+        "assessment": {
+            "queryComplete": True,
+            "detailAssessmentComplete": False,
+            "unassessedAdvisoryIds": list(ids),
+            "unassessedAdvisoryCount": 105,
+        },
+    }
+    other = {
+        "groupId": "pypi",
+        "artifactId": "other",
+        "packageName": "other",
+        "version": "1.0",
+        "vulnerabilityCount": 0,
+        "highestSeverity": "NONE",
+        "vulnerabilities": [],
+        "assessment": {
+            "queryComplete": True,
+            "detailAssessmentComplete": False,
+            "unassessedAdvisoryIds": ["OTHER"],
+            "unassessedAdvisoryCount": 2,
+        },
+    }
+    return {
+        "scanningEnabled": True,
+        "total": 12,
+        "vulnerable": 10,
+        "scan": {"status": "PARTIAL", "message": "Scan completed against OSV.dev."},
+        "dependencies": [*risky, candidate, other],
+    }, ids
+
+
+# ported: McpAgentViewsTests.queryOnlyCandidatesRemainSearchableAheadOfDependenciesWithNoFindings
+def test_mcp_query_only_candidates_remain_searchable_ahead_of_clean_dependencies(monkeypatch: pytest.MonkeyPatch):
+    from sharpit.engine import tools
+
+    report = {
+        "scanningEnabled": True,
+        "total": 3,
+        "vulnerable": 1,
+        "scan": {"status": "PARTIAL", "message": "Details unavailable."},
+        "dependencies": [
+            {
+                "packageName": "safe",
+                "version": "1.0",
+                "vulnerabilityCount": 0,
+                "highestSeverity": "NONE",
+                "vulnerabilities": [],
+                "assessment": {
+                    "queryComplete": True,
+                    "detailAssessmentComplete": True,
+                    "unassessedAdvisoryIds": [],
+                    "unassessedAdvisoryCount": 0,
+                },
+            },
+            {
+                "packageName": "candidate",
+                "version": "1.0",
+                "vulnerabilityCount": 0,
+                "highestSeverity": "NONE",
+                "vulnerabilities": [],
+                "assessment": {
+                    "queryComplete": True,
+                    "detailAssessmentComplete": False,
+                    "unassessedAdvisoryIds": ["UNFETCHED-ID"],
+                    "unassessedAdvisoryCount": 1,
+                },
+            },
+            {
+                "packageName": "risky",
+                "version": "1.0",
+                "vulnerabilityCount": 1,
+                "highestSeverity": "HIGH",
+                "vulnerabilities": [_vuln(1)],
+                "assessment": {
+                    "queryComplete": True,
+                    "detailAssessmentComplete": True,
+                    "unassessedAdvisoryIds": [],
+                    "unassessedAdvisoryCount": 0,
+                },
+            },
+        ],
+    }
+    monkeypatch.setattr(tools, "vulnerability_service", lambda _ctx: _FakeVulnService(report))
+
+    top = _call_or_error(_ctx(), "get_vulnerabilities_report", {"limit": 2})
+    assert [d["packageName"] for d in top.get("dependencies", [])] == ["risky", "candidate"]
+
+    searched = _call_or_error(_ctx(), "get_vulnerabilities_report", {"query": "unfetched-id", "limit": 10})
+    assert [d["packageName"] for d in searched.get("dependencies", [])] == ["candidate"]
+    assert searched.get("vulnerable") == 1
+
+    matching_all = _call_or_error(_ctx(), "get_vulnerabilities_report", {"query": "1.0", "limit": 2})
+    assert [d["packageName"] for d in matching_all.get("dependencies", [])] == ["risky", "candidate"]
+
+
+# ported: McpAgentViewsTests.candidateTotalsSurvivePagingAndSearchWhileOnlyTheProjectedIdPreviewIsShortened
+def test_mcp_candidate_totals_survive_paging_and_search_while_preview_is_shortened(monkeypatch: pytest.MonkeyPatch):
+    from sharpit.engine import tools
+
+    cached, ids = _candidate_report()
+    monkeypatch.setattr(tools, "vulnerability_service", lambda _ctx: _FakeVulnService(cached))
+
+    first_page = _call_or_error(_ctx(), "get_vulnerabilities_report", {"limit": 10})
+    advisories = first_page.get("advisories", _MISSING_FIELD)
+    assert isinstance(advisories, dict)
+    assert list(advisories) == [
+        "listed",
+        "omitted",
+        "detailsOmitted",
+        "perDependency",
+        "unassessedCandidates",
+        "candidateIdsListed",
+        "candidateIdsOmitted",
+        "hint",
+    ]
+    assert advisories.get("unassessedCandidates") == 107
+    assert advisories.get("candidateIdsListed") == 0
+    assert advisories.get("candidateIdsOmitted") == 0
+
+    searched = _call_or_error(_ctx(), "get_vulnerabilities_report", {"query": "CANDIDATE-99-", "limit": 1})
+    projected = searched["dependencies"][0]
+    projected_ids = projected["assessment"]["unassessedAdvisoryIds"]
+    assert len(projected_ids) == 3
+    assert projected_ids[0] == ids[99]
+    assert projected["assessment"]["unassessedAdvisoryCount"] == 105
+    assert projected["vulnerabilities"] == []
+    searched_adv = searched.get("advisories", _MISSING_FIELD)
+    assert isinstance(searched_adv, dict)
+    assert searched_adv.get("unassessedCandidates") == 107
+    assert searched_adv.get("candidateIdsListed") == 3
+    assert searched_adv.get("candidateIdsOmitted") == 102
+
+    named = _call_or_error(_ctx(), "get_vulnerabilities_report", {"query": "candidate", "limit": 1})
+    assert len(named["dependencies"][0]["assessment"]["unassessedAdvisoryIds"]) == 3
+    assert named.get("advisories", {}).get("candidateIdsOmitted") == 102
+    assert len(cached["dependencies"][10]["assessment"]["unassessedAdvisoryIds"]) == 100
+
+
+def test_mcp_vulnerabilities_advisories_hint_is_null_when_nothing_is_omitted(monkeypatch: pytest.MonkeyPatch):
+    from sharpit.engine import tools
+
+    report = {
+        "scan": {"status": "SCANNED", "message": "Scan completed against OSV.dev."},
+        "dependencies": [
+            {"packageName": "pkg-1", "version": "1.0", "vulnerabilityCount": 1, "vulnerabilities": [_vuln(1)]},
+            {"packageName": "clean-0", "version": "1.0", "vulnerabilityCount": 0, "vulnerabilities": []},
+        ],
+    }
+    monkeypatch.setattr(tools, "vulnerability_service", lambda _ctx: _FakeVulnService(report))
+    out = _call_or_error(_ctx(), "get_vulnerabilities_report", {})
+    advisories = out.get("advisories", _MISSING_FIELD)
+    assert isinstance(advisories, dict)
+    assert advisories.get("listed") == 1
+    assert advisories.get("omitted") == 0
+    assert advisories.get("unassessedCandidates") == 0
+    assert advisories.get("hint", _MISSING_FIELD) is None
+
+
+def test_mcp_vulnerabilities_masks_candidate_ids(monkeypatch: pytest.MonkeyPatch):
+    from sharpit.engine import tools
+
+    secret = "hunter2candidateSecret"
+    cached = {
+        "scan": {"status": "PARTIAL", "message": "Details unavailable."},
+        "dependencies": [
+            {
+                "packageName": "widget",
+                "version": "1.0",
+                "vulnerabilityCount": 0,
+                "highestSeverity": "NONE",
+                "vulnerabilities": [],
+                "assessment": {
+                    "queryComplete": True,
+                    "detailAssessmentComplete": False,
+                    "unassessedAdvisoryIds": [f"password={secret}"],
+                    "unassessedAdvisoryCount": 1,
+                },
+            }
+        ],
+    }
+    monkeypatch.setattr(tools, "vulnerability_service", lambda _ctx: _FakeVulnService(cached))
+    out = _call_or_error(_ctx(), "get_vulnerabilities_report", {})
+    deps = out.get("dependencies", [])
+    assert len(deps) == 1
+    projected_ids = deps[0]["assessment"]["unassessedAdvisoryIds"]
+    assert projected_ids != [f"password={secret}"]
+    assert secret not in projected_ids[0]
+    assert cached["dependencies"][0]["assessment"]["unassessedAdvisoryIds"] == [f"password={secret}"]
+
+
+_EXPECTED_VULNERABILITIES_HINT = (
+    "Each listed dependency keeps at most 5 advisories with masked details (detailsOmitted is 0) "
+    "and at most 3 aliases, references, and fixedVersions; listed and omitted include dismissed advisories. "
+    "Without query, clean dependencies are omitted; a query matches packageName, version, advisory IDs, "
+    "aliases, and unassessedAdvisoryIds (case-insensitive substring) across all dependencies without lifting "
+    "the 5-advisory cap. unassessedCandidates counts candidate associations across the full report before "
+    "filtering or paging, not findings. candidateIdsListed and candidateIdsOmitted describe the listed "
+    "dependencies; each keeps at most 3 candidate IDs, query matches first (dropped under METADATA_ONLY "
+    "exposure). Query a candidate ID to bring it into the preview."
+)
+
+
+def test_mcp_vulnerabilities_advisories_hint_is_exact(monkeypatch: pytest.MonkeyPatch):
+    from sharpit.engine import tools
+
+    cached, _ids = _candidate_report()
+    monkeypatch.setattr(tools, "vulnerability_service", lambda _ctx: _FakeVulnService(cached))
+    out = _call_or_error(_ctx(), "get_vulnerabilities_report", {"limit": 10})
+    advisories = out.get("advisories", _MISSING_FIELD)
+    assert isinstance(advisories, dict)
+    assert advisories.get("hint", _MISSING_FIELD) == _EXPECTED_VULNERABILITIES_HINT
+
+
+def test_mcp_vulnerabilities_exact_package_query_keeps_five_advisories_with_details(monkeypatch: pytest.MonkeyPatch):
+    from sharpit.engine import tools
+
+    cached = _vuln_report(vulnerable=1, clean=1)
+    monkeypatch.setattr(tools, "vulnerability_service", lambda _ctx: _FakeVulnService(cached))
+    out = _call_or_error(_ctx(), "get_vulnerabilities_report", {"query": "pkg-0", "limit": 10})
+    deps = out.get("dependencies", [])
+    assert len(deps) == 1
+    vulns = deps[0].get("vulnerabilities", [])
+    assert len(vulns) == 5
+    assert vulns[0].get("details", _MISSING_FIELD) == "d"
+    advisories = out.get("advisories", _MISSING_FIELD)
+    assert isinstance(advisories, dict)
+    assert advisories.get("listed", _MISSING_FIELD) == 5
+    assert advisories.get("omitted", _MISSING_FIELD) == 2
+    assert advisories.get("detailsOmitted", _MISSING_FIELD) == 0
+    assert advisories.get("hint", _MISSING_FIELD) == _EXPECTED_VULNERABILITIES_HINT
+
+
+def test_mcp_vulnerabilities_metadata_only_drops_candidate_ids_keeping_count(monkeypatch: pytest.MonkeyPatch):
+    from sharpit.engine import tools
+
+    cached, _ids = _candidate_report()
+    monkeypatch.setattr(tools, "vulnerability_service", lambda _ctx: _FakeVulnService(cached))
+    out = _call_or_error(
+        _ctx(expose_values="METADATA_ONLY"), "get_vulnerabilities_report", {"query": "candidate", "limit": 1}
+    )
+    deps = out.get("dependencies", [])
+    assert len(deps) == 1
+    assessment = deps[0].get("assessment", {})
+    assert assessment.get("unassessedAdvisoryIds", _MISSING_FIELD) == []
+    assert assessment.get("unassessedAdvisoryCount", _MISSING_FIELD) == 105
+    advisories = out.get("advisories", _MISSING_FIELD)
+    assert isinstance(advisories, dict)
+    assert advisories.get("unassessedCandidates", _MISSING_FIELD) == 107
+    assert advisories.get("candidateIdsListed", _MISSING_FIELD) == 0
+    assert advisories.get("candidateIdsOmitted", _MISSING_FIELD) == 105

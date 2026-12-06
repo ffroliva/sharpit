@@ -198,7 +198,7 @@ def test_sql_journal_event_size_is_what_the_flat_walk_charges(
 ):
     """The producer charges the event's size itself (no walk per statement): it must equal the journal's own walk."""
     from sharpit.engine import otel  # noqa: PLC0415
-    from sharpit.engine.capture.journal import _flat  # noqa: PLC0415  # pyright: ignore[reportPrivateUsage]
+    from sharpit.engine.capture.journal import _flat  # pyright: ignore[reportPrivateUsage]
     from sharpit.engine.sources import dispatch  # noqa: PLC0415
     from sharpit.engine.sqltext import Dialect  # noqa: PLC0415
 
@@ -315,7 +315,7 @@ def test_sql_journal_event_request_id_only_for_a_request_of_its_own_context():
 @pytest.mark.parametrize("in_request", [True, False])
 def test_the_loss_start_the_sql_producer_hands_the_ring_is_the_one_the_ring_would_read(in_request: bool):
     """``dispatch`` passes ``started`` so an eviction reads an int: it must equal what ``_started`` finds."""
-    from sharpit.engine.capture.journal import _started  # noqa: PLC0415  # pyright: ignore[reportPrivateUsage]
+    from sharpit.engine.capture.journal import _started  # pyright: ignore[reportPrivateUsage]
 
     handle, engine = _install()
     journal = handle.context.capture.journal

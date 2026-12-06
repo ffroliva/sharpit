@@ -206,7 +206,7 @@ def test_read_only_wrapper_rejects_write() -> None:
                     read_only=True,
                 )
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             failed = "read-only" in str(exc).lower() or "readonly" in str(exc).lower()
         assert failed is True
 

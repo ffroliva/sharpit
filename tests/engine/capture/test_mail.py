@@ -868,7 +868,7 @@ class _SharedLoader(importlib.abc.Loader):
         return None
 
     def exec_module(self, module: types.ModuleType) -> None:
-        exec(self.sources[module.__name__], module.__dict__)  # noqa: S102 - a test stand-in's own source
+        exec(self.sources[module.__name__], module.__dict__)  # a test stand-in's own source
 
 
 class _SharedLoaderFinder(importlib.abc.MetaPathFinder):
@@ -1196,7 +1196,7 @@ def test_a_reload_that_replaces_the_smtp_class_is_wrapped_again(
         mail.ensure_wrapped()
         assert _wrapped_after_late_import(module)
         namespace: dict[str, Any] = {}
-        exec(_LATE_AIOSMTPLIB, namespace)  # noqa: S102 - what importlib.reload does to the same module object
+        exec(_LATE_AIOSMTPLIB, namespace)  # what importlib.reload does to the same module object
         module.SMTP = namespace["SMTP"]  # type: ignore[attr-defined]
         assert not _wrapped_after_late_import(module)
         mail.ensure_wrapped()

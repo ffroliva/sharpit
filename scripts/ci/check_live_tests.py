@@ -12,7 +12,7 @@ its cases and report no failure, error or skip, and no case failed, errored or w
 import argparse
 import re
 import sys
-import xml.etree.ElementTree as ET  # noqa: S405 - the report is pytest's own output, written in this job
+import xml.etree.ElementTree as ET  # the report is pytest's own output, written in this job
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -20,13 +20,8 @@ STATES = ("failure", "error", "skipped")
 ORACLE_LEG = re.compile(r"test_oracle_row\[(\w+)-(\w+)-\d+\]$")
 
 
-def check(report: Path, required: Sequence[str], legs: Sequence[str] = ()) -> list[str]:  # noqa: C901 - one linear sequence of report checks
-    try:
-        root = ET.parse(report).getroot()  # noqa: S314 - as above
-    except (ET.ParseError, OSError) as error:
-        return [f"Cannot read test report {report.name}: {type(error).__name__}"]
+def _suite_failures(suites: Sequence[ET.Element]) -> list[str]:  # one linear sequence of report checks
     failures: list[str] = []
-    suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
     for suite in suites:
         try:
             counts = {key: int(suite.get(key, "0")) for key in ("tests", "failures", "errors", "skipped")}
@@ -37,7 +32,11 @@ def check(report: Path, required: Sequence[str], legs: Sequence[str] = ()) -> li
             failures.append("inconsistent test counters")
         elif any(counts[key] for key in ("failures", "errors", "skipped")):
             failures.append("the suite counters report a failure, error or skip")
-    cases = [case for suite in suites for case in suite.iter("testcase")]
+    return failures
+
+
+def _required_test_failures(cases: Sequence[ET.Element], required: Sequence[str]) -> list[str]:
+    failures: list[str] = []
     for spec in required:
         name, _, wanted = spec.partition("=")
         mine = [case for case in cases if case.get("name", "").split("[", 1)[0] == name]
@@ -47,7 +46,12 @@ def check(report: Path, required: Sequence[str], legs: Sequence[str] = ()) -> li
             failures.append(f"{name}: expected {wanted} cases, found {len(mine)}")
         elif any(case.find(state) is not None for case in mine for state in STATES):
             failures.append(f"{name}: every required live test must pass without skips")
+    return failures
+
+
+def _oracle_leg_failures(cases: Sequence[ET.Element], legs: Sequence[str]) -> list[str]:
     rows = [case for case in cases if ORACLE_LEG.fullmatch(case.get("name", ""))]
+    failures: list[str] = []
     for spec in legs:
         name, _, wanted = spec.partition("=")
         mine = [
@@ -64,6 +68,16 @@ def check(report: Path, required: Sequence[str], legs: Sequence[str] = ()) -> li
         ):
             failures.append(f"{name}: no row returned its marker")
     return failures
+
+
+def check(report: Path, required: Sequence[str], legs: Sequence[str] = ()) -> list[str]:
+    try:
+        root = ET.parse(report).getroot()  # as above
+    except (ET.ParseError, OSError) as error:
+        return [f"Cannot read test report {report.name}: {type(error).__name__}"]
+    suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
+    cases = [case for suite in suites for case in suite.iter("testcase")]
+    return _suite_failures(suites) + _required_test_failures(cases, required) + _oracle_leg_failures(cases, legs)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
