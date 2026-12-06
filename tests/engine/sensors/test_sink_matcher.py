@@ -197,7 +197,7 @@ def test_the_default_owns_publishes_nothing() -> None:
     sensor = SecuritySinksSensor(matcher)
     assert repr(sensor) == "SecuritySinksSensor()"
     assert sensor.name == "security-sinks"
-    assert sensor.events == ()
+    assert sensor.events == ("urllib.Request", "http.client.send")
     assert sensor.record("any", ()) == ()
     sensor.wipe()
     text = "/srv/report-q3.pdf"

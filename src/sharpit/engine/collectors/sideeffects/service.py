@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -263,6 +264,13 @@ class SideEffectsService:
                 f"{unconfirmed} security-sinks {noun} not shown yet: a value outside an SQL literal, a number, or "
                 "one whose place in the text is not known may be a word the text always holds, until a second request "
                 "confirms the text varies with it."
+            )
+        unobserved = tuple(client for client in ("httpx", "aiohttp") if client in sys.modules)
+        if unobserved:
+            clients = " and ".join(unobserved)
+            lines.append(
+                f"Outbound URLs from {clients} are not observed: {clients} uses socket events without request "
+                "paths or queries."
             )
         return lines
 
