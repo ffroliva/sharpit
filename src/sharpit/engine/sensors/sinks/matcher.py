@@ -19,7 +19,6 @@ from sharpit.engine.sensors.sinks.sql import (
 )
 from sharpit.engine.sensors.sinks.values import (
     F_BUSY,
-    F_OVERFLOW,
     F_SEEN,
     MIN_LENGTH,
     Kind,
@@ -53,6 +52,11 @@ _LOCATION_LABELS = {
 def _no_owner(scope: Mapping[str, Any]) -> str | None:
     del scope
     return None
+
+
+def _keep(match: Match) -> bool:
+    """Whether every occurrence was reported, so a redacted target covers them all (RequestInputSinks.java:98-101)."""
+    return (match.flags & ~F_SEEN) == 0 and bool(match.spans)
 
 
 def _position_bits(pos: int, *, unreported: bool) -> tuple[str | None, bool, bool, bool]:
@@ -153,10 +157,11 @@ class SinkMatcher:
         req, call_site = resolved
         self._values.mark_seen(req.id, match)
         masked, positions = mask_sql(sql, dialect, match.spans, match.names, self._masker)
-        target = None if (match.flags & F_OVERFLOW) or masked is None else cut_target(masked)
+        keep_target = _keep(match)
+        target = cut_target(masked) if keep_target and masked is not None else None
         at = time.time_ns() // 1_000_000
         raw_hash = keyed_hash(sql)
-        redacted_hash = keyed_hash(match.redacted) if match.redacted is not None else 0
+        redacted_hash = keyed_hash(match.redacted) if keep_target and match.redacted is not None else 0
         built: list[dict[str, object]] = []
         for idx, name in enumerate(match.names):
             loc, bare, crosses, unknown = _position_bits(positions[idx], unreported=name in match.unreported)
@@ -242,3 +247,6 @@ class SecuritySinksSensor:
 
     def wipe(self) -> None:
         self.matcher.clear()
+
+    def __repr__(self) -> str:
+        return "SecuritySinksSensor()"

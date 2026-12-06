@@ -730,3 +730,21 @@ def test_matrix_every_masks_empty_parameter() -> None:
     masker = Masker(M, True)
     assert masker.mask_path_every_matrix("/a;;b/") == f"/a;{MASK};{MASK}/"
     assert masker.mask_path_every_matrix("/a;x=1;") == f"/a;x={MASK};{MASK}"
+
+
+def test_masked_twin_enforces_masked_with_secrets_and_keeps_token_and_key() -> None:
+    token = "tok_console_" + "twin123"
+    key = b"identity-key-bytes"
+    already = Masker(M, True, token=token, identity_key=key)
+    assert already.masked_twin() is already
+
+    for source in (
+        Masker(FULL, False, token=token, identity_key=key),
+        Masker(META, False, token=token, identity_key=key),
+        Masker(M, False, token=token, identity_key=key),
+    ):
+        twin = source.masked_twin()
+        assert twin is not source
+        assert twin.mask("password", "hunter2") == (MASK, True)
+        assert twin.holds_never_shown(token) is True
+        assert twin.identity_key == key

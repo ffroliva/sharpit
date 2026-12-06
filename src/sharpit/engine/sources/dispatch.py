@@ -20,6 +20,7 @@ from sharpit.engine.sqltext import Dialect
 if TYPE_CHECKING:
     from sharpit.engine.capture.sqltrace import SqlTraceRecorder
     from sharpit.engine.context import SharpitContext
+    from sharpit.engine.sensors.sinks.matcher import SinkMatcher
 
 
 class SqlEvent(NamedTuple):
@@ -257,16 +258,17 @@ def _trace_text(
 
 def _captures_call_site(targets: list[SharpitContext], source: str) -> bool:
     for ctx in targets:
-        if _records(ctx) and source not in ctx.capture.suspended_sources:
-            recorder = ctx.capture.sql_trace
-            if recorder is not None and recorder.capture_call_site:
-                return True
+        recorder = ctx.capture.sql_trace
+        if recorder is None or not recorder.capture_call_site:
+            continue
+        if ctx.capture.sink_matcher is None or (_records(ctx) and source not in ctx.capture.suspended_sources):
+            return True
     return False
 
 
-def _check_sql_sinks(ctx: SharpitContext, event: SqlEvent, dialect: Dialect, info: RequestInfo | None) -> None:
-    if (matcher := ctx.capture.sink_matcher) is None or info is None:
-        return
+def _check_sql_sinks(
+    matcher: SinkMatcher, ctx: SharpitContext, event: SqlEvent, dialect: Dialect, info: RequestInfo
+) -> None:
     try:
         matcher.check_sql(event.sql, dialect, info)
     except Exception as exc:  # noqa: BLE001
@@ -281,11 +283,13 @@ def _record(event: SqlEvent, targets: list[SharpitContext]) -> None:
         recorder = ctx.capture.sql_trace
         if recorder is None:
             continue
-        dialect = event_dialect(event, lambda ctx=ctx: application_family(ctx))
-        _check_sql_sinks(ctx, event, dialect, info)
-        if not (_records(ctx) and event.source not in ctx.capture.suspended_sources):
-            continue
         try:
+            dialect = event_dialect(event, lambda ctx=ctx: application_family(ctx))
+            if (matcher := ctx.capture.sink_matcher) is not None:
+                if info is not None:
+                    _check_sql_sinks(matcher, ctx, event, dialect, info)
+                if not (_records(ctx) and event.source not in ctx.capture.suspended_sources):
+                    continue
             text = _trace_text(recorder, event, dialect, info, thread, site)
         except Exception as exc:  # noqa: BLE001
             _context_failed(ctx, exc)

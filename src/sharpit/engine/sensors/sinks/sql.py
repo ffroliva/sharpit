@@ -2,11 +2,25 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 
 from sharpit.engine.masking import Exposure, Masker, is_secret_value
 from sharpit.engine.sensors.sinks.values import MAX_SCAN, MAX_SPANS
-from sharpit.engine.sqltext import LEXER, MASK, SPACE_CHARS, Dialect, Kind, Scan, secrets
+from sharpit.engine.sqltext import (
+    LEXER,
+    MASK,
+    MASK_MARGIN,
+    SPACE_CHARS,
+    STRUCTURAL_CHARS,
+    Dialect,
+    Kind,
+    Scan,
+    hidden_flags,
+    release_name,
+    secret_spans,
+    secrets,
+)
 
 Span = tuple[int, int, int]
 
@@ -22,6 +36,7 @@ FLAG_BARE_LITERAL = 16
 MAX_TARGET = 1_000
 NAME_NOT_KEPT = "(name not kept)"
 _SPACE = frozenset(SPACE_CHARS)
+_WS_RUN = re.compile(f"[{re.escape(SPACE_CHARS)}]+")
 
 
 def display_name(name: str | None, masker: Masker | None = None) -> str:
@@ -37,12 +52,7 @@ def display_name(name: str | None, masker: Masker | None = None) -> str:
 
 def intake_masker(masker: Masker | None) -> Masker:
     """Return a Masker enforcing Exposure.MASKED + secret masking while keeping the console token check (A3)."""
-    if masker is None:
-        return Masker(Exposure.MASKED, True)
-    if getattr(masker, "_exposure", None) == Exposure.MASKED and getattr(masker, "_mask_secrets", False) is True:
-        return masker
-    token = getattr(masker, "_token", None)
-    return Masker(Exposure.MASKED, True, token, identity_key=masker.identity_key)
+    return Masker(Exposure.MASKED, True) if masker is None else masker.masked_twin()
 
 
 def cut_target(target: str | None) -> str | None:
@@ -66,8 +76,8 @@ def _classify_ranges(
     secret_runs = secrets(scan, lambda inner: is_secret_value(inner) or intake.holds_never_shown(inner))
     region = [-1] * length
     ranges: list[tuple[int, int, bool, bool]] = []
-    for idx, (run_start, run_end, kind) in enumerate(scan.runs):
-        is_dq_lit = kind == Kind.DOUBLE_QUOTED and (scan.hide_double_quoted or idx in secret_runs)
+    for run_start, run_end, kind in scan.runs:
+        is_dq_lit = kind == Kind.DOUBLE_QUOTED and (scan.hide_double_quoted or run_start in secret_runs)
         is_lit = kind == Kind.LITERAL or is_dq_lit
         is_comment = kind == Kind.COMMENT
         if not is_lit and not is_comment:
@@ -142,10 +152,11 @@ def _classify_spans(
     region: list[int],
     ranges: list[tuple[int, int, bool, bool]],
     num_names: int,
-) -> tuple[list[int], list[int], list[bool], list[bool], list[bool], list[bool]]:
+) -> tuple[list[int], list[int], list[int], list[bool], list[bool], list[bool], list[bool]]:
     """Assign each source character to inside-range ``value`` or boundary-crossing ``outside``."""
     value = [-1] * length
     outside = [-1] * length
+    outside_starts: list[int] = []
     crosses = [False] * num_names
     signed = [False] * num_names
     other = [False] * num_names
@@ -166,11 +177,14 @@ def _classify_spans(
                 signed[val_idx] = True
             else:
                 other[val_idx] = True
+        if not contained:
+            outside_starts.append(from_idx)
         target_arr = value if contained else outside
         for pos in range(from_idx, to_idx):
             if value[pos] < 0 and outside[pos] < 0:
                 target_arr[pos] = val_idx
-    return value, outside, crosses, signed, other, reported
+    outside_starts.sort()
+    return value, outside, outside_starts, crosses, signed, other, reported
 
 
 def _mark(value: list[int], start: int, end: int, positions: list[int], decided: list[bool], position: int) -> None:
@@ -241,46 +255,179 @@ def _piece_chunk(
 
 
 class _SqlEmitter:
-    """Buffers code text for A3 statement masking while preserving literal/placeholder segments."""
+    """Buffers emitted SQL segments with whitespace collapsing and a final never-shown safety check."""
 
     def __init__(self, intake: Masker) -> None:
         self._intake = intake
-        self._code: list[str] = []
         self._parts: list[str] = []
         self._last_space = False
 
     def space(self) -> None:
-        if not self._last_space and (self._code or self._parts):
-            self._code.append(" ")
+        if not self._last_space and self._parts:
+            self._parts.append(" ")
             self._last_space = True
 
     def code_char(self, ch: str) -> None:
         if ch in _SPACE:
             self.space()
             return
-        self._code.append(ch)
+        self._parts.append(ch)
         self._last_space = False
-
-    def _flush_code(self) -> None:
-        if self._code:
-            masked = self._intake.mask_statement("".join(self._code))
-            if masked is not None:
-                self._parts.append(masked)
-            self._code.clear()
 
     def emit_token(self, token: str) -> None:
         if not token:
             return
-        self._flush_code()
         self._parts.append(token)
         self._last_space = False
 
+    def emit_code(self, text: str) -> None:
+        if not text:
+            return
+        if text[0] in _SPACE:
+            self.space()
+        stripped = text.strip(SPACE_CHARS)
+        if stripped:
+            self._parts.append(_WS_RUN.sub(" ", stripped))
+            self._last_space = False
+            if text[-1] in _SPACE:
+                self.space()
+
     def finish(self, overflowed: bool) -> str:
-        self._flush_code()
         trimmed = "".join(self._parts).strip(SPACE_CHARS)
         if overflowed:
             trimmed = f"{trimmed} …" if trimmed else "…"
         return MASK if self._intake.holds_never_shown(trimmed) else trimmed
+
+
+def _masked_outside_runs(outside: list[int], secret_flags: bytearray, length: int) -> bytearray:
+    """Mark every ``outside`` matched-value run that overlaps any secret character."""
+    masked_outside = bytearray(length)
+    if not any(secret_flags):
+        return masked_outside
+    pos = 0
+    while pos < length:
+        idx = outside[pos]
+        if idx < 0:
+            pos += 1
+            continue
+        end = pos
+        overlaps = False
+        while end < length and outside[end] == idx:
+            if secret_flags[end]:
+                overlaps = True
+            end += 1
+        if overlaps:
+            masked_outside[pos:end] = b"\x01" * (end - pos)
+        pos = end
+    return masked_outside
+
+
+def _secret_masks(
+    sql: str,
+    length: int,
+    intake: Masker,
+    ranges: list[tuple[int, int, bool, bool]],
+    outside: list[int],
+) -> tuple[bytearray, bytearray, list[tuple[int, int]]] | None:
+    """Compute per-character secret flags over ``sql[:length + MASK_MARGIN]`` and merge overlapping matched spans."""
+    raw_secrets = secret_spans(intake, sql[: length + MASK_MARGIN])
+    if raw_secrets is None:
+        return None
+    secret_flags = hidden_flags(raw_secrets, length)
+    if raw_secrets:
+        prev_end = 0
+        for r_start, r_end, is_lit, _ in ranges:
+            if is_lit and r_start < length:
+                release_name(sql, secret_flags, prev_end, r_start, r_end)
+            prev_end = r_end
+    masked_outside = _masked_outside_runs(outside, secret_flags, length)
+    intervals = sorted((max(0, s), min(length, e)) for s, e in raw_secrets if s < length and e > 0)
+    return secret_flags, masked_outside, intervals
+
+
+def _is_secret_at(source: str, pos: int, region: list[int], secret_flags: bytearray, masked_outside: bytearray) -> bool:
+    if masked_outside[pos]:
+        return True
+    return (
+        region[pos] < 0
+        and bool(secret_flags[pos])
+        and source[pos] not in _SPACE
+        and source[pos] not in STRUCTURAL_CHARS
+    )
+
+
+def _emit_secret(
+    emitter: _SqlEmitter,
+    source: str,
+    pos: int,
+    length: int,
+    region: list[int],
+    secret_flags: bytearray,
+    masked_outside: bytearray,
+    outside: list[int],
+    positions: list[int],
+    decided: list[bool],
+) -> int:
+    end = pos
+    while end < length and _is_secret_at(source, end, region, secret_flags, masked_outside):
+        end += 1
+    _mark(outside, pos, end, positions, decided, POSITION_OUTSIDE_LITERAL)
+    emitter.emit_token(MASK)
+    return end
+
+
+def _emit_outside(
+    emitter: _SqlEmitter,
+    outside: list[int],
+    masked_outside: bytearray,
+    pos: int,
+    length: int,
+    positions: list[int],
+    decided: list[bool],
+    formatted_names: Sequence[str],
+) -> int:
+    idx = outside[pos]
+    end = pos
+    while end < length and outside[end] == idx and not masked_outside[end]:
+        end += 1
+    _mark(outside, pos, end, positions, decided, POSITION_OUTSIDE_LITERAL)
+    label = formatted_names[idx] if 0 <= idx < len(formatted_names) else "param"
+    emitter.emit_token(f"{{{label}}}")
+    return end
+
+
+def _emit_code_chunk(
+    emitter: _SqlEmitter,
+    source: str,
+    pos: int,
+    length: int,
+    ranges: list[tuple[int, int, bool, bool]],
+    outside_starts: list[int],
+    secret_intervals: list[tuple[int, int]],
+    cursors: list[int],
+) -> int:
+    r_idx, o_idx, s_idx = cursors
+    while s_idx < len(secret_intervals) and secret_intervals[s_idx][1] <= pos:
+        s_idx += 1
+    if s_idx < len(secret_intervals) and secret_intervals[s_idx][0] <= pos:
+        cursors[2] = s_idx
+        emitter.code_char(source[pos])
+        return pos + 1
+    while r_idx < len(ranges) and ranges[r_idx][0] <= pos:
+        r_idx += 1
+    while o_idx < len(outside_starts) and outside_starts[o_idx] <= pos:
+        o_idx += 1
+    cursors[0], cursors[1], cursors[2] = r_idx, o_idx, s_idx
+    stop = min(
+        ranges[r_idx][0] if r_idx < len(ranges) else length,
+        outside_starts[o_idx] if o_idx < len(outside_starts) else length,
+        secret_intervals[s_idx][0] if s_idx < len(secret_intervals) else length,
+    )
+    if stop > pos:
+        emitter.emit_code(source[pos:stop])
+        return stop
+    emitter.code_char(source[pos])
+    return pos + 1
 
 
 def _render_range(
@@ -341,23 +488,26 @@ def mask_sql(
     if classified is None:
         return None, [POSITION_UNKNOWN] * len(names)
     ranges, region = classified
-    value, outside, crosses, signed, other, reported = _classify_spans(
+    value, outside, outside_starts, crosses, signed, other, reported = _classify_spans(
         source, length, spans, region, ranges, len(names)
     )
+    masks = _secret_masks(sql, length, intake, ranges, outside)
+    if masks is None:
+        return None, [POSITION_UNKNOWN] * len(names)
+    secret_flags, masked_outside, secret_intervals = masks
     formatted_names = [display_name(n, intake) for n in names]
     decided = [False] * len(names)
     emitter = _SqlEmitter(intake)
     pos = 0
+    cursors = [0, 0, 0]
     while pos < length:
+        if _is_secret_at(source, pos, region, secret_flags, masked_outside):
+            pos = _emit_secret(
+                emitter, source, pos, length, region, secret_flags, masked_outside, outside, positions, decided
+            )
+            continue
         if outside[pos] >= 0:
-            idx = outside[pos]
-            end = pos
-            while end < length and outside[end] == idx:
-                end += 1
-            _mark(outside, pos, end, positions, decided, POSITION_OUTSIDE_LITERAL)
-            label = formatted_names[idx] if 0 <= idx < len(formatted_names) else "param"
-            emitter.emit_token(f"{{{label}}}")
-            pos = end
+            pos = _emit_outside(emitter, outside, masked_outside, pos, length, positions, decided, formatted_names)
             continue
         reg = region[pos]
         if reg >= 0:
@@ -367,7 +517,6 @@ def mask_sql(
             _render_range(emitter, source, pos, end, ranges[reg], value, positions, decided, formatted_names)
             pos = end
             continue
-        emitter.code_char(source[pos])
-        pos += 1
+        pos = _emit_code_chunk(emitter, source, pos, length, ranges, outside_starts, secret_intervals, cursors)
     _finalize_positions(positions, decided, reported, crosses, signed, other)
     return emitter.finish(len(sql) > length), positions
