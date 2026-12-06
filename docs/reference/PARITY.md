@@ -425,7 +425,7 @@ the 0.10.0 lane fragments in `docs/reference/matrix-updates/` (57 entries):
 ## 0.11.0 against BootUI 2.6.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (72 entries):
+the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (82 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -501,3 +501,13 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (72 entries):
 | contract | tool:get_live_activity:description | deviation | sharpit keeps its own description because BootUI's 2.6.0 text describes durable qualifiers sharpit does not have yet. |
 | contract | tool:memory_scan | n-a | BootUI provides a JVM memory-scan tool, which sharpit does not provide. |
 | contract | tool:get_spring_data_repositories | n-a | BootUI provides a Spring Data repository inventory tool, which sharpit does not provide. |
+| contract | dto:LiveActivityReport.origins | partial | Emits an empty list after persistenceOption because sharpit serves Live Activity from in-memory buffers and does not track durable journal origins. |
+| contract | dto:RuntimeJournalStatusDto:offloadedEvents | partial | Emits 0 because sharpit does not offload runtime journal events to a durable backend. |
+| contract | dto:RuntimeJournalStatusDto:durableOffloadedThrough | partial | Emits 0 because sharpit does not compact or offload runtime journal events to a durable backend. |
+| contract | dto:RuntimeJournalStatusDto:durableCaptureActive | partial | Emits false because sharpit does not run asynchronous durable journal capture. |
+| contract | dto:RuntimeJournalStatusDto:durableCaptureAccepted | partial | Emits 0 because sharpit does not run asynchronous durable journal capture. |
+| contract | dto:RuntimeJournalStatusDto:durableCapturePending | partial | Emits 0 because sharpit does not run asynchronous durable journal capture. |
+| contract | dto:RuntimeJournalStatusDto:durableCapturePendingBytes | partial | Emits 0 because sharpit does not run asynchronous durable journal capture. |
+| contract | dto:RuntimeJournalStatusDto:durableCaptureDropped | partial | Emits 0 because sharpit does not run asynchronous durable journal capture. |
+| contract | dto:RuntimeJournalStatusDto:durableCaptureQuarantined | partial | Emits 0 because sharpit does not run asynchronous durable journal capture. |
+| contract | dto:RuntimeJournalStatusDto:durableCaptureWatermark | partial | Emits 0 because sharpit does not run asynchronous durable journal capture. |
