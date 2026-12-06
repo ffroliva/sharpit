@@ -18,6 +18,8 @@ import pytest
 from sharpit.engine import appsource
 from sharpit.engine.activation import ActivationStatus
 from sharpit.engine.collectors.config import config_report
+from sharpit.engine.collectors.fastapi_advisor import report as fastapi_report
+from sharpit.engine.collectors.fastapi_advisor.handlers import Endpoint
 from sharpit.engine.context import SharpitContext
 from sharpit.settings import SharpitSettings
 
@@ -507,3 +509,95 @@ def test_appsource_is_file_oserror_returns_false(tmp_path: Path, monkeypatch: py
 
     monkeypatch.setattr(Path, "is_file", failing_is_file)
     assert not appsource._is_file(target)
+
+
+def test_test_modules_excluded_from_index(tmp_path: Path) -> None:
+    pkg = tmp_path / "app"
+    _write(pkg / "__init__.py")
+    _write(pkg / "core.py", "X = 1\n")
+    _write(pkg / "attestation.py", "X = 2\n")
+    _write(pkg / "contests.py", "X = 3\n")
+    _write(pkg / "backtesting" / "engine.py", "X = 4\n")
+    _write(pkg / "contest" / "runner.py", "X = 5\n")
+    _write(pkg / "tests" / "__init__.py")
+    _write(pkg / "tests" / "test_x.py", "print('x')\n")
+    _write(pkg / "tests" / "helper.py", "print('h')\n")
+    _write(pkg / "test" / "__init__.py")
+    _write(pkg / "test" / "unit.py", "print('u')\n")
+    _write(pkg / "testing" / "__init__.py")
+    _write(pkg / "testing" / "fixtures.py", "print('f')\n")
+    _write(pkg / "sub" / "tests" / "deep.py", "print('d')\n")
+    _write(pkg / "conftest.py", "print('c')\n")
+    _write(pkg / "sub" / "test_inline.py", "print('ti')\n")
+    _write(pkg / "sub" / "inline_test.py", "print('it')\n")
+
+    index = appsource.build_index(pkg, thread=False)
+
+    assert sorted(index.modules) == [
+        "app",
+        "app.attestation",
+        "app.backtesting.engine",
+        "app.contest.runner",
+        "app.contests",
+        "app.core",
+    ]
+    assert index.limitations == []
+    assert index.truncated is False
+
+
+@pytest.mark.parametrize("stem", ["tests", "test", "testing"])
+def test_test_module_files_are_excluded_from_index(tmp_path: Path, stem: str) -> None:
+    pkg = tmp_path / "app"
+    _write(pkg / f"{stem}.py", "VALUE = 1\n")
+
+    index = appsource.build_index(pkg, thread=False)
+
+    assert f"app.{stem}" not in index.modules
+
+
+def test_scan_packages_excludes_test_modules_and_keeps_substring_matches(tmp_path: Path) -> None:
+    pkg = tmp_path / "app"
+    _write(pkg / "__init__.py")
+    _write(pkg / "core.py", 'import os\nA = os.getenv("PROD_KEY")\n')
+    _write(pkg / "attestation.py", 'import os\nB = os.getenv("ATTEST_KEY")\n')
+    _write(pkg / "contests.py", 'import os\nC = os.getenv("CONTEST_KEY")\n')
+    _write(pkg / "tests" / "test_x.py", 'import os\nT1 = os.getenv("TEST_KEY_1")\n')
+    _write(pkg / "conftest.py", 'import os\nT2 = os.getenv("TEST_KEY_2")\n')
+    _write(pkg / "test_a.py", 'import os\nT3 = os.getenv("TEST_KEY_3")\n')
+    _write(pkg / "b_test.py", 'import os\nT4 = os.getenv("TEST_KEY_4")\n')
+    _write(pkg / "testing" / "f.py", 'import os\nT5 = os.getenv("TEST_KEY_5")\n')
+
+    found = appsource.scan_packages([pkg])
+
+    assert [item.key for item in sorted(found, key=lambda f: f.key)] == ["ATTEST_KEY", "CONTEST_KEY", "PROD_KEY"]
+
+
+def test_excluded_test_files_do_not_consume_max_files_budget(tmp_path: Path) -> None:
+    pkg = tmp_path / "app"
+    for n in range(5):
+        _write(pkg / "tests" / f"test_{n}.py", f"T = {n}\n")
+    _write(pkg / "z0.py", "Z = 0\n")
+    _write(pkg / "z1.py", "Z = 1\n")
+
+    index = appsource.build_index(pkg, max_files=2, thread=False)
+
+    assert sorted(index.modules) == ["app.z0", "app.z1"]
+    assert index.truncated is False
+
+
+@pytest.mark.parametrize("stem", ["test_app", "app_test", "testing"])
+def test_single_module_root_matching_test_predicate_is_indexed_and_evaluated(tmp_path: Path, stem: str) -> None:
+    src = "import os\nasync def run():\n    os.system('true')\n"
+    solo = _write(tmp_path / f"{stem}.py", src)
+    ns: dict[str, Any] = {"__name__": stem}
+    exec(compile(src, os.path.realpath(solo), "exec"), ns)
+    app = object()
+
+    root = appsource.resolve_package_root(app, {stem: _module(stem, solo, app=app, **ns)})
+    assert root == solo
+
+    index = appsource.build_index(root, thread=False)
+
+    assert sorted(index.modules) == [stem]
+    evaluation = fastapi_report.evaluate(app, [Endpoint("GET /run", ns["run"])], index)
+    assert any("os.system" in f.message for f in evaluation.findings if f.rule_id == "FASTAPI-ASYNC-002")

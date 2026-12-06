@@ -285,8 +285,7 @@ def _eval_module_ast(
         _check_legacy_datetime(mod_name, node, out.setdefault("ARCH-CODE-008", []))
         _check_exception_naming(mod_name, node, out.setdefault("ARCH-CODE-010", []))
         _check_loggers_private(mod_name, node, out.setdefault("ARCH-CODE-012", []))
-        if not (parts & {"tests", "test"}):
-            _check_test_frameworks(mod_name, node, out.setdefault("ARCH-CODE-013", []))
+        _check_test_frameworks(mod_name, node, out.setdefault("ARCH-CODE-013", []))
         _check_mutable_globals(mod_name, node, out.setdefault("ARCH-CODE-014", []))
         _check_instantiate_thread(mod_name, node, out.setdefault("ARCH-CODE-017", []))
         if parts & (_SERVICE_PKGS | _REPO_PKGS):
