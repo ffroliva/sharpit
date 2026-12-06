@@ -363,15 +363,30 @@ def test_the_security_sinks_label_names_commands_and_file_paths() -> None:
     from sharpit.engine.sensors.floor import SIDE_EFFECT_SENSORS
 
     label = next(item[2] for item in SIDE_EFFECT_SENSORS if item[0] == "security-sinks")
-    assert label == "Request input reaching commands and file paths"
+    assert label == "Request input reaching SQL text, commands, and file paths"
 
 
 def test_the_security_sinks_limitation_names_only_commands_and_file_paths() -> None:
     lines = SideEffectsService(None).limitations()
     limitation = next(line for line in lines if line.startswith("Security sinks:"))
+    assert "SQL text is checked where SQL Trace captures a statement" in limitation
     assert "command" in limitation
     assert "file path" in limitation
-    assert "SQL text and outbound URLs are not checked." in limitation
+    assert "outbound URLs are not checked." in limitation
+
+
+def test_get_side_effects_tool_and_mcp_prompts_name_sql_text_not_outbound_urls() -> None:
+    from sharpit.engine import mcp
+    from sharpit.engine.tools04.side_effects import TOOLS
+
+    desc = TOOLS[0].description
+    assert "SQL text" in desc
+    assert "outbound URLs are not checked." in desc
+    assert "SQL statements and outbound URLs are not checked" not in desc
+    assert "SQL text, commands, and file paths" in mcp._ASSESSMENT  # pyright: ignore[reportPrivateUsage]
+    diagnose = next(p.template for p in mcp.PROMPTS if p.name == "diagnose_runtime_issue")
+    assert "SQL text, commands, and file paths" in diagnose
+    assert "Outbound URLs are not checked" in diagnose
 
 
 def test_while_http_exchanges_is_hidden_route_rows_are_merged_without_request_ids() -> None:
