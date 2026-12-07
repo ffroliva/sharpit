@@ -99,7 +99,7 @@ def test_a_rolled_back_root_transaction_behind_a_2xx_is_reported_with_the_real_p
         engine.dispose()
 
 
-# ported: ErrorsBehind2xx.java:203-208
+# adapted from: ErrorsBehind2xx.java:203-208 (no BootUI test covers a rolled-back savepoint here)
 def test_a_rolled_back_savepoint_is_not_evidence(tmp_path: Path) -> None:
     handle, engine, client = _setup_app(tmp_path)
     try:
