@@ -425,15 +425,22 @@ def test_transaction_journal_source_not_produced_when_the_listener_cannot_run() 
         handle.uninstall_capture()
         engine.dispose()
 
-    disabled_capture, engine_two = _install(transactions_enabled=False)
+    disabled_capture, engine_two = _install(
+        sources=("transaction", "http", "sql", "exception"), transactions_enabled=False
+    )
     try:
-        check = next(
-            c
-            for c in insights_service(disabled_capture.context).report()["checks"]
-            if c["kind"] == "transaction-across-remote-call"
-        )
+        journal_two = disabled_capture.context.capture.journal
+        assert journal_two is not None
+        journal_two.offer({"source": "http", "requestId": "r1", "status": 200, "route": "GET /a"})
+        journal_two.offer({"source": "exception", "exceptionClass": "x.B", "requestId": "r1"})
+        checks = {c["kind"]: c for c in insights_service(disabled_capture.context).report()["checks"]}
+        check = checks["transaction-across-remote-call"]
         assert check["status"] == "NOT_APPLICABLE"
-        assert check["reason"] == not_armed.format("transaction")
+        assert check["reason"] != not_armed.format("transaction")
+        assert "SHARPIT_TRANSACTIONS_ENABLED=false" in str(check["reason"])
+        errors_check = checks["errors-behind-2xx"]
+        assert "SHARPIT_TRANSACTIONS_ENABLED=false" in str(errors_check["reason"])
+        assert "not armed" not in str(errors_check["reason"])
     finally:
         disabled_capture.uninstall_capture()
         engine_two.dispose()
