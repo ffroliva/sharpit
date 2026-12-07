@@ -253,7 +253,6 @@ def test_one_transaction_across_loop_and_worker_threads_produces_no_split_findin
         engine.dispose()
 
 
-@pytest.mark.xfail(strict=True, reason="fix2")
 def test_async_endpoint_with_sync_dependency_and_post_commit_read_produces_no_false_split(tmp_path: Path) -> None:
     engine = _make_engine(tmp_path)
     with engine.begin() as conn:

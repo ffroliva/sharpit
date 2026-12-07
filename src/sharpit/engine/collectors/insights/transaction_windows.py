@@ -90,19 +90,35 @@ def _has_unnested_overlap(windows: Sequence[Window]) -> bool:
     )
 
 
+def _is_executed_write(stmt: Mapping[str, object]) -> bool:
+    return (
+        stmt.get("provenance") == "EXECUTION"
+        and isinstance((sql := stmt.get("sql")), str)
+        and read_statement(sql).is_write
+    )
+
+
 def _has_unwindowed_write(windows: Sequence[Window], sql_events: Iterable[Mapping[str, object]]) -> bool:
-    if not windows or any(window.thread is None for window in windows):
+    if not windows:
         return False
-    window_threads = {window.thread for window in windows}
+    all_threads_known = all(window.thread is not None for window in windows)
+    window_threads = {window.thread for window in windows} if all_threads_known else set()
     for stmt in sql_events:
+        if not _is_executed_write(stmt):
+            continue
+        stmt_thread = _thread_name(stmt)
+        if stmt_thread is None:
+            continue
+        if all_threads_known and stmt_thread not in window_threads:
+            return True
+        completed = _int_value(stmt.get("completedNanos"))
         if (
-            stmt.get("provenance") == "EXECUTION"
-            and isinstance((sql := stmt.get("sql")), str)
-            and read_statement(sql).is_write
+            completed is not None
+            and completed >= 0
+            and any(w.start_nanos <= completed <= w.end_nanos for w in windows)
+            and not any(w.contains(stmt, completed) for w in windows)
         ):
-            stmt_thread = _thread_name(stmt)
-            if stmt_thread is not None and stmt_thread not in window_threads:
-                return True
+            return True
     return False
 
 
