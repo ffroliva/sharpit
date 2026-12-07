@@ -14,12 +14,24 @@
     /** A standing note under the header, e.g. why the panel is read-only. */
     notice?: string | null;
     count?: string | null;
-    onretry?: () => void;
+    onretry?: () => void | Promise<unknown>;
     controls?: Snippet;
     children: Snippet;
   } = $props();
 
+  let retrying = $state(false);
   const derivedNotice = $derived(notice ?? (panel ? panelActionReason(panel) : null));
+
+  async function retry(event: MouseEvent) {
+    if (!onretry || loading || retrying) return;
+    retrying = true;
+    focusRegion(event);
+    try {
+      await onretry();
+    } finally {
+      retrying = false;
+    }
+  }
 </script>
 
 <div class="panel">
@@ -34,7 +46,7 @@
       <div class="empty" role="alert">
         <p class="lead danger">Could not load {title}</p>
         <p>{error}</p>
-        {#if onretry}<button onclick={(event) => { focusRegion(event); onretry(); }}>Retry</button>{/if}
+        {#if onretry}<button disabled={loading || retrying} aria-busy={loading || retrying || undefined} onclick={retry}>Retry</button>{/if}
       </div>
     {:else if loading}
       <div class="empty" role="status"><p class="muted">Loading…</p></div>

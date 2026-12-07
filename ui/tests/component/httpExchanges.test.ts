@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { flushSync } from 'svelte';
 import { expect, it, vi } from 'vitest';
 import HttpExchanges from '../../src/views/HttpExchanges.svelte';
 import { FakeEventSource, harness, json, page, until } from './support';
@@ -164,6 +165,21 @@ it('closes the route exchanges drawer with Escape, Close, and backdrop while res
   backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true }));
   await until(() => expect(h.target.querySelector('dialog[open]')).toBeNull());
   expect(document.activeElement).toBe(opener);
+});
+
+// adapted from: LiveActivity.test.js::restores focus to the drawer opener after close button, Escape, and backdrop closes
+it('keeps the route exchanges drawer open when clicking inside the drawer panel', async () => {
+  mountRankedRoutes();
+  await until(() => expect(h.target.querySelector('[aria-label="Show the retained exchanges of GET /owners"]')).not.toBeNull());
+  h.target.querySelector<HTMLButtonElement>('[aria-label="Show the retained exchanges of GET /owners"]')!.click();
+  await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('GET /owners'));
+
+  const drawer = h.target.querySelector<HTMLDialogElement>('dialog[open]')!;
+  const panel = drawer.querySelector<HTMLElement>('.drawer-body') ?? drawer;
+  panel.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+  panel.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  flushSync();
+  expect(h.target.querySelector('dialog[open]')).not.toBeNull();
 });
 
 it('refreshes route rankings after stream ticks and every 30 seconds', async () => {

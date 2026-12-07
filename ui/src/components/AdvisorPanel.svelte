@@ -5,6 +5,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import { ApiError, errorText, field } from '../lib/api';
+  import { matchesAdvisorRule } from '../lib/advisor';
   import { panelActionReason } from '../lib/panelState';
   import { advisorAssessment, scoreBandTone } from '../lib/score';
   import { focusRegion, scrollable } from '../lib/scrollable';
@@ -35,7 +36,7 @@
     loadDismissed?: () => Promise<string[]>;
     /** Disables Scan only (e.g. scanning switched off by configuration). */
     scanDisabledReason?: string | null;
-    onretry?: () => void;
+    onretry?: () => void | Promise<unknown>;
     vulnerabilities?: boolean;
     scanLabel?: (phase: Phase) => string;
     status?: Snippet<[Phase]>;
@@ -50,6 +51,21 @@
   let actionError = $state<string | null>(null);
   let pending = $state<string | null>(null);
   let showDismissed = $state(false);
+  let retrying = $state(false);
+  let search = $state('');
+  let severity = $state('');
+  const uid = $props.id();
+
+  async function retry(event: MouseEvent) {
+    if (!onretry || retrying) return;
+    retrying = true;
+    focusRegion(event);
+    try {
+      await onretry();
+    } finally {
+      retrying = false;
+    }
+  }
 
   const why = $derived(panel ? panelActionReason(panel) : null);
   const phase: Phase = $derived(
@@ -67,8 +83,12 @@
   );
   const scanBlocked = $derived(why ?? scanDisabledReason);
   const assessment = $derived(report ? advisorAssessment(report, { vulnerabilities }) : null);
-  const rules = $derived((report?.results ?? []).filter((r) => showDismissed || !r.dismissed));
-  const dismissedCount = $derived((report?.results ?? []).filter((r) => r.dismissed).length);
+  const allRules = $derived(report?.results ?? []);
+  const activeRules = $derived(allRules.filter((r) => !r.dismissed));
+  const dismissedRules = $derived(allRules.filter((r) => r.dismissed));
+  const rowEvidence = (r: AdvisorRule) => (openRule === r.id ? violations : undefined);
+  const matchingActive = $derived(activeRules.filter((r) => matchesAdvisorRule(r, search, severity, rowEvidence(r))));
+  const activeFindingsCount = $derived(matchingActive.reduce((sum, r) => sum + r.violationCount, 0));
   const label = $derived(
     scanLabel?.(phase) ?? (phase === 'scanning' ? 'Scanning…' : phase === 'results' || phase === 'failed' ? 'Scan again' : 'Scan'),
   );
@@ -200,7 +220,7 @@
     {#if phase === 'loading'}
       <table aria-hidden="true"><tbody>{#each { length: 6 } as _}<tr class="skeleton"><td></td><td></td></tr>{/each}</tbody></table>
     {:else if phase === 'load-failed'}
-      <div class="empty" role="alert"><p class="lead danger">Could not load {title}</p><p>{loadError}</p>{#if onretry}<button onclick={(event) => { focusRegion(event); onretry(); }}>Retry</button>{/if}</div>
+      <div class="empty" role="alert"><p class="lead danger">Could not load {title}</p><p>{loadError}</p>{#if onretry}<button disabled={retrying} aria-busy={retrying || undefined} onclick={retry}>Retry</button>{/if}</div>
     {:else}
       {#if phase === 'failed'}
         <div class="empty" role="alert">
@@ -238,15 +258,45 @@
           <p class="muted">{report?.scan.message}</p>
         </div>
       {:else if phase === 'results' && report}
-        {#if dismissedCount > 0}
-          <label class="show sm"><input type="checkbox" bind:checked={showDismissed} /> Show dismissed ({dismissedCount})</label>
-        {/if}
-        {#if rules.length === 0}
+        <div class="filters">
+          <div class="filter-row">
+            <div class="filter-search">
+              <label class="sm" for="{uid}-search">Search rules and loaded evidence</label>
+              <input id="{uid}-search" type="search" bind:value={search} autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="filter-severity">
+              <label class="sm" for="{uid}-severity">Severity</label>
+              <select id="{uid}-severity" bind:value={severity}>
+                <option value="">All severities</option>
+                {#each ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'] as level}<option>{level}</option>{/each}
+              </select>
+            </div>
+          </div>
+          <p class="sm muted filter-note">
+            {matchingActive.length} of {activeRules.length} active rules match · {activeFindingsCount} active findings.
+            Search covers rule text and loaded samples/current pages only, not unloaded violations. Filters select rules,
+            not individual occurrences.
+          </p>
+        </div>
+        {#if activeRules.length === 0}
           <div class="empty"><p class="lead ok">No active findings</p><p class="muted">{report.scan.message}</p></div>
+        {:else if matchingActive.length === 0}
+          <p class="empty sm">No rules match these filters.</p>
         {/if}
-        {#each rules as r (r.id)}
+        {#each matchingActive as r (r.id)}
           {@render rule(r)}
         {/each}
+        {#if dismissedRules.length > 0}
+          <label class="show sm"><input type="checkbox" bind:checked={showDismissed} /> Show dismissed ({dismissedRules.length})</label>
+          {#if showDismissed}
+            <section aria-label="Dismissed rules">
+              <p class="sm muted dismissed-head">Dismissed rules ({dismissedRules.length}) — not counted in score</p>
+              {#each dismissedRules as r (r.id)}
+                {@render rule(r)}
+              {/each}
+            </section>
+          {/if}
+        {/if}
       {/if}
     {/if}
     {@render after?.()}
@@ -325,7 +375,14 @@
   .score p { margin: 0 0 var(--s1); }
   .score .value { font-size: 20px; line-height: 24px; color: var(--ink); }
   .counts { display: flex; flex-wrap: wrap; gap: var(--s2); }
+  .filters { padding: var(--s3) var(--s4); border-bottom: 1px solid var(--line); }
+  .filter-row { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: end; }
+  .filter-search { flex: 1 1 16rem; min-width: 12rem; }
+  .filter-search label, .filter-severity label { display: block; margin-bottom: var(--s1); color: var(--muted); }
+  .filter-search input { width: 100%; }
+  .filter-note { margin: var(--s2) 0 0; }
   .show { display: block; padding: var(--s2) var(--s4); }
+  .dismissed-head { margin: 0; padding: var(--s2) var(--s4); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--rail); }
   .rule { padding: var(--s2) var(--s4); border-bottom: 1px solid var(--line); }
   .rule header { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: baseline; }
   .rule p { margin: var(--s1) 0; }

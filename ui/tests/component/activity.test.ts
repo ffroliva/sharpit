@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
+import { flushSync, mount, unmount } from 'svelte';
 import { expect, it } from 'vitest';
+import Palette from '../../src/components/Palette.svelte';
 import Activity from '../../src/views/Activity.svelte';
 import { FakeEventSource, harness, json, until } from './support';
 
@@ -76,9 +78,8 @@ it('steps between profileable requests from the open profile', async () => {
   expect(nextButton().disabled).toBe(false);
   nextButton().click();
   await until(() => expect(h.calls('GET')).toContain('api/activity/request/r2'));
-  await until(() => expect(h.target.querySelector('button[aria-label="Previous profileable entry"]')).not.toBeNull());
+  await until(() => expect(previousButton().disabled).toBe(false));
   expect(h.calls('GET')).not.toContain('api/activity/request/sql1');
-  expect(previousButton().disabled).toBe(false);
   expect(nextButton().disabled).toBe(true);
   previousButton().click();
   expect(h.calls('GET')).toContain('api/activity/request/r1');
@@ -96,4 +97,279 @@ it('reloads on a stream tick, and sends the route filter as q', async () => {
   FakeEventSource.last.emit('update');
   await until(() => expect(h.calls('GET')).toHaveLength(before + 1));
   expect(FakeEventSource.last.url).toBe('api/activity/stream');
+});
+
+it('opens the request profile in a modal dialog and focuses it', async () => {
+  h.route((url) => {
+    if (url.startsWith('api/activity/request/r1')) return json(200, profile);
+    return isFeed(url) ? json(200, report([entry])) : undefined;
+  });
+  h.mount(Activity);
+  await until(() => expect(h.text()).toContain('GET /owners'));
+  [...h.target.querySelectorAll('button')].find((b) => b.textContent?.includes('GET /owners'))!.click();
+  await until(() => expect(h.target.querySelector('dialog[open][aria-modal="true"][aria-label="Request profile"]')).not.toBeNull());
+  const dialog = h.target.querySelector('dialog[open][aria-modal="true"][aria-label="Request profile"]')!;
+  expect(document.activeElement).toBe(dialog);
+});
+
+// ported: LiveActivity.test.js::restores focus to the drawer opener after close button, Escape, and backdrop closes
+it('restores focus to the opener after Close, Escape and backdrop', async () => {
+  h.route((url) => {
+    if (url.startsWith('api/activity/request/r1')) return json(200, profile);
+    return isFeed(url) ? json(200, report([entry])) : undefined;
+  });
+  h.mount(Activity);
+  await until(() => expect(h.text()).toContain('GET /owners'));
+  const opener = [...h.target.querySelectorAll<HTMLButtonElement>('button.link')].find((b) => b.textContent?.includes('GET /owners'))!;
+
+  for (const close of ['button', 'escape', 'backdrop'] as const) {
+    opener.focus();
+    opener.click();
+    await until(() => expect(h.target.querySelector('dialog[open][aria-modal="true"][aria-label="Request profile"]')).not.toBeNull());
+    const dialog = h.target.querySelector<HTMLDialogElement>('dialog[open]')!;
+    expect(document.activeElement).toBe(dialog);
+
+    if (close === 'button') {
+      [...dialog.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Close')!.click();
+    } else if (close === 'escape') {
+      dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    } else {
+      dialog.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      dialog.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    }
+
+    await until(() => expect(h.target.querySelector('dialog[open]')).toBeNull());
+    expect(document.activeElement).toBe(opener);
+  }
+});
+
+// adapted from: LiveActivity.test.js::restores focus to the drawer opener after close button, Escape, and backdrop closes
+it('keeps the request profile open when clicking inside the drawer panel', async () => {
+  h.route((url) => {
+    if (url.startsWith('api/activity/request/r1')) return json(200, profile);
+    return isFeed(url) ? json(200, report([entry])) : undefined;
+  });
+  h.mount(Activity);
+  await until(() => expect(h.text()).toContain('GET /owners'));
+  [...h.target.querySelectorAll<HTMLButtonElement>('button.link')].find((b) => b.textContent?.includes('GET /owners'))!.click();
+  await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('7 executions'));
+
+  const dialog = h.target.querySelector<HTMLDialogElement>('dialog[open]')!;
+  const panel = dialog.querySelector<HTMLElement>('.drawer-body') ?? dialog;
+  panel.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+  panel.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  flushSync();
+  expect(h.target.querySelector('dialog[open]')).not.toBeNull();
+});
+
+it('keeps the dialog and its focus across a stream tick', async () => {
+  h.route((url) => {
+    if (url.startsWith('api/activity/request/r1')) return json(200, profile);
+    return isFeed(url) ? json(200, report([entry])) : undefined;
+  });
+  h.mount(Activity);
+  await until(() => expect(h.text()).toContain('GET /owners'));
+  [...h.target.querySelectorAll('button')].find((b) => b.textContent?.includes('GET /owners'))!.click();
+  await until(() => expect(h.target.querySelector('dialog[open]')).not.toBeNull());
+  const closeBtn = [...h.target.querySelectorAll<HTMLButtonElement>('dialog[open] button')].find((b) => b.textContent?.trim() === 'Close')!;
+  closeBtn.focus();
+  expect(document.activeElement).toBe(closeBtn);
+
+  const before = h.calls('GET').length;
+  FakeEventSource.last.emit('update');
+  await until(() => expect(h.calls('GET')).toHaveLength(before + 1));
+  expect(h.target.querySelector('dialog[open]')).not.toBeNull();
+  expect(document.activeElement).toBe(closeBtn);
+});
+
+it('keeps the dialog open when a reload fails', async () => {
+  let failFeed = false;
+  h.route((url) => {
+    if (url.startsWith('api/activity/request/r1')) return json(200, profile);
+    if (isFeed(url)) return failFeed ? json(500, { error: 'boom' }) : json(200, report([entry]));
+    return undefined;
+  });
+  h.mount(Activity);
+  await until(() => expect(h.text()).toContain('GET /owners'));
+  [...h.target.querySelectorAll('button')].find((b) => b.textContent?.includes('GET /owners'))!.click();
+  await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('7 executions'));
+
+  failFeed = true;
+  FakeEventSource.last.emit('update');
+  await until(() => expect(h.target.querySelector('[role="alert"]')?.textContent).toContain('Could not load'));
+  const dialog = h.target.querySelector('dialog[open]');
+  expect(dialog).not.toBeNull();
+  expect(dialog?.textContent).toContain('7 executions');
+});
+
+it('keeps focus inside the dialog when stepping to the next profile', async () => {
+  const second = { ...entry, id: 'r2', summary: 'GET /pets', path: '/pets' };
+  h.route((url) => {
+    if (url.startsWith('api/activity/request/')) {
+      const id = url.slice('api/activity/request/'.length);
+      return json(200, { ...profile, request: { ...(profile.request ?? entry), id, summary: id === 'r2' ? 'GET /pets' : 'GET /owners' } });
+    }
+    return isFeed(url) ? json(200, report([entry, second])) : undefined;
+  });
+  h.mount(Activity);
+  await until(() => expect(h.text()).toContain('GET /pets'));
+  [...h.target.querySelectorAll<HTMLButtonElement>('button.link')].find((b) => b.textContent?.includes('GET /owners'))!.click();
+  await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('7 executions'));
+
+  const next = h.target.querySelector<HTMLButtonElement>('dialog[open] button[aria-label="Next profileable entry"]')!;
+  next.focus();
+  next.click();
+  await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('GET /pets'));
+  const dialog = h.target.querySelector('dialog[open]')!;
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  expect(document.activeElement).not.toBe(document.body);
+  expect((document.activeElement as HTMLElement | null)?.matches(':disabled')).toBe(false);
+});
+
+// ported: LiveActivity.vue::loadProfile
+it('clears the previous profile and shows loading when stepping fails', async () => {
+  const second = { ...entry, id: 'r2', summary: 'GET /pets', path: '/pets' };
+  let resolveSecond!: (res: Response) => void;
+  h.fetchMock.mockImplementation((input) => {
+    const url = String(input);
+    if (url.startsWith('api/activity/request/r1')) return Promise.resolve(json(200, profile));
+    if (url.startsWith('api/activity/request/r2')) return new Promise<Response>((resolve) => (resolveSecond = resolve));
+    return Promise.resolve(isFeed(url) ? json(200, report([entry, second])) : json(404, { error: 'unrouted' }));
+  });
+  h.mount(Activity);
+  await until(() => expect(h.text()).toContain('GET /pets'));
+  [...h.target.querySelectorAll<HTMLButtonElement>('button.link')].find((b) => b.textContent?.includes('GET /owners'))!.click();
+  await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('7 executions'));
+
+  h.target.querySelector<HTMLButtonElement>('dialog[open] button[aria-label="Next profileable entry"]')!.click();
+  flushSync();
+  const dialog = h.target.querySelector<HTMLDialogElement>('dialog[open]')!;
+  expect(dialog.querySelector('h2')?.textContent).not.toContain('GET /owners');
+  expect(dialog.textContent).toContain('Loading');
+
+  resolveSecond(json(500, { error: 'profile boom' }));
+  await until(() => expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('profile boom'));
+  expect(dialog.querySelector('h2')?.textContent).toContain('Request profile');
+  expect(dialog.querySelector('h2')?.textContent).not.toContain('GET /owners');
+  expect(dialog.textContent).not.toContain('7 executions');
+});
+
+// ported: LiveActivity.vue::currentProfileIndex
+it('two quick Next clicks step from A through B to C by requested id', async () => {
+  const second = { ...entry, id: 'r2', summary: 'GET /pets', path: '/pets' };
+  const third = { ...entry, id: 'r3', summary: 'GET /vets', path: '/vets' };
+  let resolveB!: (res: Response) => void;
+  let resolveC!: (res: Response) => void;
+  h.fetchMock.mockImplementation((input) => {
+    const url = String(input);
+    if (url.startsWith('api/activity/request/r1')) return Promise.resolve(json(200, profile));
+    if (url.startsWith('api/activity/request/r2')) return new Promise<Response>((resolve) => (resolveB = resolve));
+    if (url.startsWith('api/activity/request/r3')) return new Promise<Response>((resolve) => (resolveC = resolve));
+    return Promise.resolve(isFeed(url) ? json(200, report([entry, second, third])) : json(404, { error: 'unrouted' }));
+  });
+  h.mount(Activity);
+  await until(() => expect(h.text()).toContain('GET /vets'));
+  [...h.target.querySelectorAll<HTMLButtonElement>('button.link')].find((b) => b.textContent?.includes('GET /owners'))!.click();
+  await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('7 executions'));
+
+  const next = () => h.target.querySelector<HTMLButtonElement>('dialog[open] button[aria-label="Next profileable entry"]')!;
+  next().click();
+  flushSync();
+  next().click();
+  flushSync();
+
+  expect(h.calls('GET')).toContain('api/activity/request/r2');
+  expect(h.calls('GET')).toContain('api/activity/request/r3');
+
+  resolveC(json(200, { ...profile, request: { ...(profile.request ?? entry), id: 'r3', summary: 'GET /vets' } }));
+  await until(() => expect(h.target.querySelector('dialog[open] h2')?.textContent).toContain('GET /vets'));
+
+  resolveB(json(200, { ...profile, request: { ...(profile.request ?? entry), id: 'r2', summary: 'GET /pets' } }));
+  await new Promise((r) => setTimeout(r, 20));
+  expect(h.target.querySelector('dialog[open] h2')?.textContent).toContain('GET /vets');
+  expect(next().disabled).toBe(true);
+});
+
+// adapted from: AdvisorRuleResults.vue::closePreview
+it('falls back to a stable panel control when the opener is gone on close', async () => {
+  let failFeed = false;
+  h.route((url) => {
+    if (url.startsWith('api/activity/request/r1')) return json(200, profile);
+    if (isFeed(url)) return failFeed ? json(500, { error: 'boom' }) : json(200, report([entry]));
+    return undefined;
+  });
+  h.mount(Activity);
+  await until(() => expect(h.text()).toContain('GET /owners'));
+  const opener = [...h.target.querySelectorAll<HTMLButtonElement>('button.link')].find((b) => b.textContent?.includes('GET /owners'))!;
+  opener.focus();
+  opener.click();
+  await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('7 executions'));
+
+  failFeed = true;
+  FakeEventSource.last.emit('update');
+  await until(() => expect(h.target.querySelector('[role="alert"]')?.textContent).toContain('Could not load'));
+  expect(opener.isConnected).toBe(false);
+
+  const dialog = h.target.querySelector<HTMLDialogElement>('dialog[open]')!;
+  const closeBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Close')!;
+  closeBtn.focus();
+  dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await until(() => expect(h.target.querySelector('dialog[open]')).toBeNull());
+  expect(document.activeElement).not.toBe(document.body);
+  expect(h.target.contains(document.activeElement)).toBe(true);
+});
+
+// adapted from: LiveActivity.vue::onKeydown
+it('leaves the request profile drawer open when Escape closes a palette opened on top', async () => {
+  h.route((url) => {
+    if (url.startsWith('api/activity/request/r1')) return json(200, profile);
+    return isFeed(url) ? json(200, report([entry])) : undefined;
+  });
+  const origShowModal = HTMLDialogElement.prototype.showModal;
+  const origClose = HTMLDialogElement.prototype.close;
+  HTMLDialogElement.prototype.showModal = function () {
+    this.setAttribute('open', '');
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.removeAttribute('open');
+    this.dispatchEvent(new Event('close'));
+  };
+  const paletteTarget = document.createElement('div');
+  document.body.append(paletteTarget);
+  let palette: ReturnType<typeof mount> | null = null;
+  try {
+    h.mount(Activity);
+    await until(() => expect(h.text()).toContain('GET /owners'));
+    [...h.target.querySelectorAll<HTMLButtonElement>('button.link')].find((b) => b.textContent?.includes('GET /owners'))!.click();
+    await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('7 executions'));
+    const activityDialog = h.target.querySelector<HTMLDialogElement>('dialog[open]')!;
+
+    palette = mount(Palette, { target: paletteTarget, props: { open: true, panels: [] } });
+    flushSync();
+    const paletteDialog = paletteTarget.querySelector<HTMLDialogElement>('dialog[open]')!;
+    const paletteInput = paletteDialog.querySelector<HTMLInputElement>('input')!;
+    expect(document.activeElement).toBe(paletteInput);
+
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    paletteInput.dispatchEvent(tab);
+    expect(tab.defaultPrevented).toBe(false);
+
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    paletteInput.dispatchEvent(escape);
+    if (!escape.defaultPrevented) {
+      const cancel = new Event('cancel', { cancelable: true });
+      paletteDialog.dispatchEvent(cancel);
+      if (!cancel.defaultPrevented) paletteDialog.close();
+    }
+    flushSync();
+
+    expect(escape.defaultPrevented).toBe(false);
+    expect(paletteDialog.hasAttribute('open')).toBe(false);
+    expect(activityDialog.hasAttribute('open')).toBe(true);
+  } finally {
+    if (palette) unmount(palette);
+    paletteTarget.remove();
+    HTMLDialogElement.prototype.showModal = origShowModal;
+    HTMLDialogElement.prototype.close = origClose;
+  }
 });

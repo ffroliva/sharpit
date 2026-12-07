@@ -52,9 +52,47 @@ test('SQL Trace flags the N+1 route; Live Activity opens its profile with the N+
 
   await openPanel(page, 'activity');
   await main(page).getByRole('button', { name: 'GET /owners/n-plus-one' }).first().click();
-  const profile = page.getByRole('region', { name: 'Request profile' });
+  const profile = page.getByRole('dialog', { name: 'Request profile' });
   await expect(profile).toContainText('potential N+1');
   await expect(profile).toContainText('pets');
+});
+
+test('the request profile drawer keeps keyboard focus', async ({ page }) => {
+  expect(await hit(page, '/owners')).toBe(200);
+  expect(await hit(page, '/owners/n-plus-one')).toBe(200);
+  await openPanel(page, 'activity');
+
+  const opener = main(page).locator('tbody button.link').first();
+  await opener.focus();
+  await opener.click();
+
+  const dialog = page.getByRole('dialog', { name: 'Request profile' });
+  await expect(dialog).toBeVisible();
+  const tabbable = dialog.locator('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]');
+  const first = tabbable.first();
+  const last = tabbable.last();
+
+  await last.focus();
+  await page.keyboard.press('Tab');
+  await expect(first).toBeFocused();
+
+  await page.keyboard.press('Shift+Tab');
+  await expect(last).toBeFocused();
+
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+  await page.keyboard.press('Tab');
+  await expect(first).toBeFocused();
+
+  const next = dialog.getByRole('button', { name: 'Next profileable entry' });
+  while (await next.isEnabled()) {
+    await next.click();
+  }
+  await expect(next).toBeDisabled();
+  await expect.poll(() => dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(opener).toBeFocused();
 });
 
 test('Log Tail receives a live line within 2 s', async ({ page }) => {
