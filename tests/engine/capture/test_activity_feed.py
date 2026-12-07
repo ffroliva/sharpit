@@ -845,6 +845,8 @@ def test_a_filter_of_only_a_space_java_does_not_call_blank_is_kept_as_bootui_kee
     kept = FeedFilter.of(route=f" {space} ")
     assert kept.route == space
     assert kept.journal_only is True
+    # ported: Spring StringToBooleanConverter - String.trim, so a boolean padded with this space is no boolean
+    assert activity_feed.no_request_flag(f"true{space}") is None
 
 
 def test_a_route_filter_masks_only_the_distinct_route_labels_of_the_window() -> None:
