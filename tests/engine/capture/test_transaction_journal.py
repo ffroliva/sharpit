@@ -941,3 +941,43 @@ def test_outer_rollback_keeps_error_after_inner_savepoint_release_and_clears_las
         engine.dispose()
 
 
+@pytest.mark.xfail(strict=True, reason="fix3")
+def test_rebind_journal_mid_finish_keeps_offer_flat_consistent_with_captured_journal() -> None:
+    from sharpit.engine.masking import Exposure, Masker
+
+    class PlainJournal:
+        def __init__(self, on_accepts: Any = None) -> None:
+            self.offered: list[object] = []
+            self._on_accepts = on_accepts
+
+        def accepts(self, _source: str) -> bool:
+            if self._on_accepts is not None:
+                self._on_accepts()
+            return True
+
+        def offer(self, event: object) -> bool:
+            self.offered.append(event)
+            return True
+
+        def records(self, _source: str) -> tuple[dict[str, object], ...]:
+            return ()
+
+        def count_dropped(self, _key: str) -> None:
+            return None
+
+    class FlatJournal(PlainJournal):
+        def offer_flat(self, event: object, _size: int, _started: int) -> bool:
+            self.offered.append(event)
+            return True
+
+    recorder = transactions.TransactionRecorder(Masker(Exposure.MASKED, True, None), application=lambda: None)
+    j2 = FlatJournal()
+    j1 = PlainJournal(on_accepts=lambda: setattr(recorder, "journal", j2))
+    recorder.journal = j1
+    entry_id = recorder.begin(1, parent=None, method="m1", thread="MainThread", trace_id=None, connection_id="c1")
+    recorder.end(entry_id, "COMMITTED")
+
+    assert len(j1.offered) == 1
+    assert j2.offered == []
+
+
