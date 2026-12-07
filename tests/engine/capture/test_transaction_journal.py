@@ -800,3 +800,28 @@ def test_rollback_after_integrity_error_sets_failed_or_slow_and_failure_class() 
     finally:
         handle.uninstall_capture()
         engine.dispose()
+
+
+@pytest.mark.xfail(strict=True, reason="fix2")
+def test_offer_journal_resolves_offer_flat_once_when_journal_is_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    handle, engine = _install()
+    journal = handle.context.capture.journal
+    assert journal is not None
+    lookups: list[str] = []
+    real_getattr = getattr
+
+    def spy_getattr(obj: object, name: str, *default: object) -> object:
+        if obj is journal and name == "offer_flat":
+            lookups.append(name)
+        return real_getattr(obj, name, *default)
+
+    monkeypatch.setattr(transactions, "getattr", spy_getattr, raising=False)
+    try:
+        for _ in range(5):
+            with engine.begin():
+                pass
+        assert len(_records(handle)) == 5
+        assert lookups == []
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
