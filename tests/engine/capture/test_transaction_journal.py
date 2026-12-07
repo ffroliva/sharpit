@@ -650,7 +650,8 @@ def test_evicted_open_row_exceeding_bound_counts_dropped_and_clear_does_not() ->
     assert [r["method"] for r in journal.records("transaction")] == ["m2"]
 
 
-def test_clear_keeps_journal_eligible_in_flight_rows_open_as_journal_only() -> None:
+@pytest.mark.xfail(strict=True, reason="fix3")
+def test_clear_empties_finished_buffer_and_records_in_flight_rows_in_panel_on_end() -> None:
     from sharpit.engine.capture.journal import RuntimeJournal
     from sharpit.engine.masking import Exposure, Masker
 
@@ -661,6 +662,8 @@ def test_clear_keeps_journal_eligible_in_flight_rows_open_as_journal_only() -> N
         max_entries=2,
         journal=journal,
     )
+    t0 = recorder.begin(0, parent=None, method="m0", thread="MainThread", trace_id=None, connection_id="c0")
+    recorder.end(t0, "COMMITTED")
     t1 = recorder.begin(1, parent=None, method="m1", thread="MainThread", trace_id=None, connection_id="c1")
     t2 = recorder.begin(
         2, parent=None, method="m2", thread="MainThread", trace_id=None, connection_id="c2", journal_offer=False
@@ -672,9 +675,9 @@ def test_clear_keeps_journal_eligible_in_flight_rows_open_as_journal_only() -> N
     recorder.end(t1, "COMMITTED")
     recorder.end(t2, "COMMITTED")
     records = journal.records("transaction")
-    assert len(records) == 1
-    assert records[0]["method"] == "m1"
-    assert recorder.report([])["entries"] == []
+    assert [r["method"] for r in records] == ["m0", "m1"]
+    entries = recorder.report([])["entries"]
+    assert [(e["methodName"], e["status"]) for e in entries] == [("m2", "COMMITTED"), ("m1", "COMMITTED")]
     assert journal.status()["dropped"] == {}
 
 
