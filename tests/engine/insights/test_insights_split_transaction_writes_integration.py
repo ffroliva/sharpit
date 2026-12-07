@@ -393,7 +393,6 @@ def test_panel_clear_during_open_transaction_keeps_prior_and_later_splits_evalua
         engine.dispose()
 
 
-@pytest.mark.xfail(strict=True, reason="fix3")
 def test_evicted_open_transaction_marks_request_unplaced_without_false_split(tmp_path: Path) -> None:
     engine = sa.create_engine(
         f"sqlite:///{tmp_path / 'evict.db'}",
@@ -447,9 +446,10 @@ def test_evicted_open_transaction_marks_request_unplaced_without_false_split(tmp
 
         report = insights_service(handle.context).report()
         check = next(c for c in report["checks"] if c["kind"] == KIND)
-        assert check["status"] == "PARTIAL"
+        assert check["status"] == "INSUFFICIENT"
         assert check["eligibleRequests"] == 0
         assert check["findings"] == 0
+        assert "dropped 1 events" in str(check["reason"])
         assert [o for o in report["observations"] if o["kind"] == KIND] == []
     finally:
         for conn, tx in held:

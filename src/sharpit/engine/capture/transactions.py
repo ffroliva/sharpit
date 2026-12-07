@@ -7,7 +7,7 @@ import threading
 import time
 import weakref
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
 from sharpit.engine import otel, sqla
@@ -193,11 +193,18 @@ class TransactionRecorder:
         self._lock = threading.RLock()
         self.changes = ChangeStream()
 
-    def _count_dropped(self, journal: JournalSink, count: int) -> None:
+    def _count_dropped(
+        self,
+        journal: JournalSink,
+        count: int,
+        stubs: Sequence[tuple[dict[str, str | int | bool | None], int, int]] = (),
+    ) -> None:
         if count <= 0 or not journal.accepts(transaction_journal.SOURCE):
             return
         for _ in range(count):
             journal.count_dropped(transaction_journal.SOURCE)
+        for packet in stubs:
+            self._offer_journal(journal, *packet)
 
     def _evict_panel_for_begin_locked(self) -> None:
         while len(self._entries) >= self.max_entries:
@@ -217,15 +224,40 @@ class TransactionRecorder:
             else:
                 self._open.pop(stale["id"], None)
 
-    def _evict_for_begin_locked(self, panel: bool) -> int:
+    def _build_incomplete_packet_locked(
+        self, row: dict[str, Any]
+    ) -> tuple[dict[str, str | int | bool | None], int, int]:
+        return transaction_journal.build_event(
+            epoch_millis=int(row["startTimestamp"]),
+            duration_nanos=-1,
+            trace_id=row["_otelTraceId"],
+            request_id=row["_requestId"],
+            thread=str(row["thread"]),
+            failed_or_slow=False,
+            method=str(row["methodName"]),
+            rolled_back=False,
+            nested=row["parentId"] is not None,
+            savepoint=bool(row["_savepoint"]),
+            start_nanos=int(row["_startNanos"]),
+            error=None,
+            begun=True,
+            boundary_known=False,
+        )
+
+    def _evict_for_begin_locked(
+        self, panel: bool
+    ) -> tuple[int, list[tuple[dict[str, str | int | bool | None], int, int]]]:
         if panel:
             self._evict_panel_for_begin_locked()
         dropped = 0
+        stubs: list[tuple[dict[str, str | int | bool | None], int, int]] = []
         while len(self._open) >= 2 * self.max_entries:
             evicted = self._open.pop(next(iter(self._open)))
             if bool(evicted.get("_journal", True)):
                 dropped += 1
-        return dropped
+                if evicted["_requestId"] is not None or evicted["_otelTraceId"] is not None:
+                    stubs.append(self._build_incomplete_packet_locked(evicted))
+        return dropped, stubs
 
     def begin(
         self,
@@ -253,7 +285,7 @@ class TransactionRecorder:
         start_ns = time.perf_counter_ns()
         with self._lock:
             entry_id = next(self._ids)
-            dropped = self._evict_for_begin_locked(panel)
+            dropped, stubs = self._evict_for_begin_locked(panel)
             row = _build_row(
                 entry_id,
                 key,
@@ -274,7 +306,7 @@ class TransactionRecorder:
                 self._entries.append(row)
                 self._total += 1
             self._open[entry_id] = row
-        self._count_dropped(journal, dropped)
+        self._count_dropped(journal, dropped, stubs)
         return entry_id
 
     @property

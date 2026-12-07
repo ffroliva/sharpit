@@ -56,14 +56,14 @@ def tx(
     savepoint: bool = False,
     rolled_back: bool = False,
     start: int = 100,
-    end: int = 200,
+    end: int | None = 200,
     begun: bool = True,
     boundary_known: bool = True,
     thread: str = "http-1",
 ) -> Row:
     event, _, _ = build_tx_event(
         epoch_millis=1_000,
-        duration_nanos=-1 if start < 0 else end - start,
+        duration_nanos=-1 if start < 0 or end is None else end - start,
         trace_id=None,
         request_id=None,
         thread=thread,
@@ -394,6 +394,35 @@ def test_dropped_transaction_events_keep_retained_split_findings_with_partial_st
     assert "dropped 1 events" in str(check["reason"])
     observations = run.observations()
     assert len(observations) == 1
+    assert observations[0]["status"] == "PARTIAL"
+
+
+def test_eviction_stub_marks_only_that_request_incomplete_while_retained_splits_stay_partial() -> None:
+    run = Run()
+    run.request(
+        "POST",
+        "/api/hold",
+        tx("OrderService.hold", start=100, end=None, boundary_known=False),
+        sql("insert into orders values (?)", 120),
+        sql("insert into audit values (?)", 140),
+    )
+    run.request(
+        "POST",
+        "/api/orders",
+        tx("OrderService.place", start=300, end=400),
+        sql("insert into orders values (?)", 350),
+        sql("insert into audit values (?)", 450),
+    )
+    run.journal.count_dropped("transaction")
+
+    check = run.check()
+    assert check["status"] == "PARTIAL"
+    assert check["eligibleRequests"] == 1
+    assert check["findings"] == 1
+    assert "1 request had writes whose transaction timing" in str(check["reason"])
+    observations = run.observations()
+    assert len(observations) == 1
+    assert observations[0]["subject"] == "POST /api/orders"
     assert observations[0]["status"] == "PARTIAL"
 
 

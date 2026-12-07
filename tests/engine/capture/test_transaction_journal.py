@@ -826,7 +826,6 @@ def test_offer_journal_resolves_offer_flat_once_when_journal_is_bound(monkeypatc
         engine.dispose()
 
 
-@pytest.mark.xfail(strict=True, reason="fix3")
 def test_evicted_open_row_with_request_id_offers_incomplete_stub_and_counts_drop() -> None:
     from sharpit.engine.capture.journal import RuntimeJournal
     from sharpit.engine.masking import Exposure, Masker
