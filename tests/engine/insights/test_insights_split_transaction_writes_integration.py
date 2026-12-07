@@ -503,7 +503,6 @@ def test_evicted_open_transaction_marks_request_unplaced_without_false_split(tmp
         engine.dispose()
 
 
-@pytest.mark.xfail(strict=True, reason="timeline outcome unknown")
 def test_an_evicted_open_transaction_reads_outcome_unknown_in_the_profile_touched_list_and_timeline(
     tmp_path: Path,
 ) -> None:
