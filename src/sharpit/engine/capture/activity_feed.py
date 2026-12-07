@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 MAX_SELECTS_PER_REQUEST = 16  # JournalActivityFeed.java:83-84
 MAX_SELECT_KEY_LENGTH = 512
-FEED_WINDOW_EVENTS = 200  # D-window: provisional, measured on one workstation (spike 2026-12-07)
+FEED_WINDOW_EVENTS = 200  # D-window: measured on a workstation and a runner (spike 2026-12-07)
 TEXT_WINDOW_EVENTS = 200  # D-q, D-window: a text query scans the newest 200 events (spike 2026-12-07)
 JOURNAL_SOURCE = "Runtime journal"  # JournalActivityReports.SOURCE
 WINDOW_WARNING = (

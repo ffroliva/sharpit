@@ -1,7 +1,7 @@
 # Spike: Live Activity journal window size (D-window)
 
-Status: measured on a workstation and on a runner. The window stays at 200/200, a default taken that needs the
-maintainer's word (D-window). The 50 ms ceiling and the 25 ms target are unchanged.
+Status: measured on a workstation and on a runner. The window is 200/200, decided by the maintainer on 2026-12-07
+(D-window). The 50 ms ceiling and the 25 ms target are unchanged.
 
 ## Question
 
@@ -82,8 +82,8 @@ over the default window. The metadata-only buffer feed costs about 1.7 ms at eve
   window under the target (21.1-21.2 ms) and cannot fill the page, and 200 reads 27.3-28.0 ms. Window 200 stays under
   the 50 ms read budget with a margin of about 22 ms, and so does the text read at a 200-event text window (about 26
   ms).
-- The window stays at `FEED_WINDOW_EVENTS = 200` and `TEXT_WINDOW_EVENTS = 200`: a default taken that needs the
-  maintainer's word (D-window). Meeting the 25 ms target at 200 needs a cheaper read, not a smaller window; that is a
+- The window is `FEED_WINDOW_EVENTS = 200` and `TEXT_WINDOW_EVENTS = 200`, decided by the maintainer on 2026-12-07
+  (D-window): the 25 ms target is headroom, the 50 ms read budget is the enforced limit. Meeting the 25 ms target at 200 needs a cheaper read, not a smaller window; that is a
   separate proposal.
 - A memo of masked values across reads would make a repeated read cheap, but it adds read-path state that BootUI does
   not have, and a cold read stays at the cost above. It is a separate proposal.
