@@ -191,3 +191,91 @@ it('scanning again closes the open rule and drops its in-flight page (final-revi
   expect(text()).not.toContain('OLD scan row');
   expect(button(/^View violations for RAPI-NAME-001/).getAttribute('aria-expanded')).toBe('false');
 });
+
+// ported: AdvisorRuleResults.test.js::searches names, ids, descriptions, recommendations and cached samples, counts rules separately, and preserves ordering
+it('searches names, ids, descriptions, recommendations and cached samples, counts rules separately, and preserves ordering', async () => {
+  const alpha = rule('RULE /? &', 'HIGH', {
+    name: 'Alpha rule',
+    description: 'Inspect the schema',
+    recommendation: 'Review indexes',
+    violationCount: 29,
+    sampleViolations: ['cached untrusted evidence'],
+  });
+  const beta = rule('RULE-B', 'LOW', {
+    name: 'Beta rule',
+    description: 'Different description',
+    recommendation: 'Check pool configuration',
+    violationCount: 3,
+    sampleViolations: ['cached pool text'],
+  });
+  const loadViolations = vi.fn(async () => ({ violations: ['loaded row evidence'], page: { hasMore: false, offset: 0, returned: 1 } }));
+  render({
+    report: {
+      ...scanned(),
+      results: [alpha, beta],
+    },
+    loadViolations,
+  });
+
+  const visibleIds = () => [...target.querySelectorAll('article.rule header .mono')].map((el) => el.textContent);
+  const search = target.querySelector<HTMLInputElement>('input[type="search"]');
+  expect(search).not.toBeNull();
+  const severity = target.querySelector<HTMLSelectElement>('select');
+  expect(severity).not.toBeNull();
+
+  const setSearch = (value: string) => {
+    search!.value = value;
+    search!.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+  };
+  const setSeverity = (value: string) => {
+    severity!.value = value;
+    severity!.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+  };
+
+  for (const term of ['Alpha', 'RULE /?', 'schema', 'indexes', 'untrusted']) {
+    setSearch(term);
+    expect(visibleIds()).toEqual([alpha.id]);
+    expect(text()).toContain('1 of 2 active rules match · 29 active findings');
+  }
+
+  setSearch('');
+  setSeverity('LOW');
+  expect(visibleIds()).toEqual([beta.id]);
+
+  setSeverity('CRITICAL');
+  expect(visibleIds()).toEqual([]);
+  expect(text()).toContain('No rules match these filters.');
+  expect(text()).not.toContain('No active findings');
+
+  setSeverity('');
+  expect(visibleIds()).toEqual([alpha.id, beta.id]);
+  expect(text()).toContain('not unloaded violations');
+  expect(loadViolations).not.toHaveBeenCalled();
+
+  button(/^View violations for RULE \/\? &/).click();
+  await until(() => expect(text()).toContain('loaded row evidence'));
+  setSearch('loaded row');
+  expect(visibleIds()).toEqual([alpha.id]);
+});
+
+it('filters revealed dismissed rules without counting them as active', () => {
+  const activeRule = rule('RULE-ACT', 'HIGH', { violationCount: 5 });
+  const dismissedRule = rule('RULE-DIS', 'LOW', { dismissed: true, violationCount: 9 });
+  render({ report: { ...scanned(), results: [activeRule, dismissedRule] } });
+
+  const search = target.querySelector<HTMLInputElement>('input[type="search"]');
+  expect(search).not.toBeNull();
+  (target.querySelector('input[type="checkbox"]') as HTMLInputElement).click();
+  flushSync();
+
+  expect(text()).toContain('1 of 1 active rules match · 5 active findings');
+  expect([...target.querySelectorAll('article.rule header .mono')].map((el) => el.textContent)).toEqual(['RULE-ACT', 'RULE-DIS']);
+
+  search!.value = 'RULE-DIS';
+  search!.dispatchEvent(new Event('input', { bubbles: true }));
+  flushSync();
+  expect(text()).toContain('0 of 1 active rules match · 0 active findings');
+  expect([...target.querySelectorAll('article.rule header .mono')].map((el) => el.textContent)).toEqual(['RULE-DIS']);
+});

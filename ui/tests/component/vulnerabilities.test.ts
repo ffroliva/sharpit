@@ -95,6 +95,13 @@ describe('Vulnerabilities state machine', () => {
     expect(button(/Dismiss/)).toBeTruthy();
   });
 
+  it('Vulnerabilities renders no rule search', async () => {
+    fetchMock.mockResolvedValueOnce(json(200, scanned()));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    expect(target.querySelector('input[type="search"]')).toBeNull();
+  });
+
   it('busy (409) shows the server text next to the button and keeps the previous state', async () => {
     fetchMock
       .mockResolvedValueOnce(json(200, inventory()))
