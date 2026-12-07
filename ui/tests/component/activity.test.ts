@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { flushSync } from 'svelte';
 import { expect, it } from 'vitest';
 import Activity from '../../src/views/Activity.svelte';
 import { FakeEventSource, harness, json, until } from './support';
@@ -132,12 +133,32 @@ it('restores focus to the opener after Close, Escape and backdrop', async () => 
     } else if (close === 'escape') {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     } else {
-      dialog.click();
+      dialog.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      dialog.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     }
 
     await until(() => expect(h.target.querySelector('dialog[open]')).toBeNull());
     expect(document.activeElement).toBe(opener);
   }
+});
+
+// adapted from: LiveActivity.test.js::restores focus to the drawer opener after close button, Escape, and backdrop closes
+it('keeps the request profile open when clicking inside the drawer panel', async () => {
+  h.route((url) => {
+    if (url.startsWith('api/activity/request/r1')) return json(200, profile);
+    return isFeed(url) ? json(200, report([entry])) : undefined;
+  });
+  h.mount(Activity);
+  await until(() => expect(h.text()).toContain('GET /owners'));
+  [...h.target.querySelectorAll<HTMLButtonElement>('button.link')].find((b) => b.textContent?.includes('GET /owners'))!.click();
+  await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('7 executions'));
+
+  const dialog = h.target.querySelector<HTMLDialogElement>('dialog[open]')!;
+  const panel = dialog.querySelector<HTMLElement>('.drawer-body') ?? dialog;
+  panel.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+  panel.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  flushSync();
+  expect(h.target.querySelector('dialog[open]')).not.toBeNull();
 });
 
 it('keeps the dialog and its focus across a stream tick', async () => {
