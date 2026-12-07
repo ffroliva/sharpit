@@ -13,7 +13,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from sharpit.engine import sqla
-from sharpit.engine.capture.activity_feed import FeedFilter, RowDetails, panel_gate, render_feed
+from sharpit.engine.capture.activity_feed import FeedFilter, RowDetails, no_request_flag, panel_gate, render_feed
 from sharpit.engine.capture.activity_shape import ENTRY_KEYS as ENTRY_KEYS  # re-exported for the tests
 from sharpit.engine.capture.activity_shape import KPI_KEYS as KPI_KEYS
 from sharpit.engine.capture.activity_shape import entry as _entry
@@ -54,6 +54,9 @@ APPROXIMATE = (
 BUFFER_SOURCE_FILTERS = (  # JournalActivityReports.JOURNAL_FILTERS_IGNORED
     "The route, run, request id, and no-request filters apply to the feed rendered from the runtime journal "
     "(source=journal); this feed comes from the panel buffers."
+)
+NO_REQUEST_IGNORED = (  # D-norequest: Spring's 400 body is not in the contract; the value is not echoed
+    "The noRequest filter was ignored: its value is not true, false, on, off, yes, no, 1 or 0."
 )
 FEED_SOURCES = ("buffers", "journal")  # ActivityFeedSource
 UNKNOWN_SOURCE = "Unknown Live Activity feed source '{}'. Valid sources: buffers, journal."  # ActivityFeedSource.parse
@@ -352,11 +355,12 @@ def activity_report(
         type=type, severity=severity, since=since, route=route, run=run, request_id=request_id,
         no_request=no_request, text=q,
     )  # fmt: skip
-    notes: list[str] = []
+    notes = [] if no_request_flag(no_request) is not None else [NO_REQUEST_IGNORED]
     if asked != "buffers":
         journal = ctx.capture.journal
         report = None if journal is None else _journal_report(ctx, journal, query, limit, window_warning)
         if report is not None:
+            report["warnings"] = [*report["warnings"], *notes]
             return report
         if journal is not None:
             notes.append(METADATA_ONLY_BUFFERS)

@@ -65,8 +65,9 @@ class FeedFilter:
         no_request: str | bool | None = None,
         text: str | None = None,
     ) -> FeedFilter:
-        """The filter of a request's parameters; a blank one is absent (``BlankStrings.blankToNullTrimmed``)."""
-        flag = no_request if isinstance(no_request, bool) else (_blank(no_request) or "").lower() == "true"
+        """The filter of a request's parameters; a blank one is absent (``BlankStrings.blankToNullTrimmed``); a
+        ``no_request`` that is no boolean is unset (D-norequest)."""
+        flag = bool(no_request_flag(no_request))
         return cls(
             _blank(type),
             _blank(severity),
@@ -113,6 +114,21 @@ _TEXT_KEYS = ("summary", "detail", "path", "method")
 
 def _blank(value: str | None) -> str | None:
     return None if value is None or not value.strip() else value.strip()
+
+
+_TRUE_VALUES = frozenset(("true", "on", "yes", "1"))  # Spring's StringToBooleanConverter
+_FALSE_VALUES = frozenset(("false", "off", "no", "0"))
+
+
+def no_request_flag(value: str | bool | None) -> bool | None:
+    """``noRequest`` bound as Spring binds BootUI's ``boolean`` parameter (``LiveActivityController.java:609``):
+    blank is the default, false; ``None`` when the value is not a boolean Spring accepts (D-norequest)."""
+    if value is None or isinstance(value, bool):
+        return bool(value)
+    text = value.strip().lower()
+    if text in _TRUE_VALUES:
+        return True
+    return False if not text or text in _FALSE_VALUES else None
 
 
 NO_FILTER = FeedFilter()
