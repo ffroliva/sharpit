@@ -636,3 +636,22 @@ def test_clear_and_panel_eviction_count_dropped_in_flight_journal_rows() -> None
 
     recorder.clear()
     assert journal.status()["dropped"].get("transaction", 0) == 2
+
+
+def test_suspended_journal_with_active_panel_offers_no_transaction_event(monkeypatch: pytest.MonkeyPatch) -> None:
+    handle, engine = _install()
+    journal = handle.context.capture.journal
+    assert journal is not None
+    offered: list[object] = []
+    original = journal.offer_flat
+    monkeypatch.setattr(journal, "offer_flat", lambda *a, **kw: offered.append(a) or original(*a, **kw))
+    try:
+        journal.suspend()
+        with engine.begin():
+            pass
+        assert offered == []
+        assert _records(handle) == ()
+        assert journal.status()["dropped"] == {}
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()

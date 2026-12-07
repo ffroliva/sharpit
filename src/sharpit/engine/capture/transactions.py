@@ -295,6 +295,7 @@ class TransactionRecorder:
             tuple[int, int, str | None, str | None, str, bool, str, bool, bool, bool, int, bool, bool] | None
         ) = None
         journal = self.journal
+        accepts_journal = journal.accepts(JOURNAL_SOURCE)
         with self._lock:
             row = self._open.pop(entry_id, None)
             if row is None:
@@ -302,12 +303,7 @@ class TransactionRecorder:
             end_ns = time.perf_counter_ns()
             panel = bool(row["_panel"])
             self._close_locked(row, status, error)
-            sources = getattr(journal, "sources", None)
-            if (
-                bool(row.get("_journal", True))
-                and journal is not NULL_SINK
-                and (sources is None or JOURNAL_SOURCE in sources)
-            ):
+            if accepts_journal and bool(row.get("_journal", True)):
                 duration_nanos = max(0, end_ns - int(row["_startNanos"]))
                 final_status = str(row["status"])
                 failed_or_slow = final_status == "UNKNOWN" or error is not None or bool(row["slow"])
