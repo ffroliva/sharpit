@@ -68,7 +68,14 @@ class FeedFilter:
         """The filter of a request's parameters; a blank one is absent (``BlankStrings.blankToNullTrimmed``)."""
         flag = no_request if isinstance(no_request, bool) else (_blank(no_request) or "").lower() == "true"
         return cls(
-            _blank(type), _blank(severity), since or 0, _blank(route), _blank(run), _blank(request_id), flag, text
+            _blank(type),
+            _blank(severity),
+            since or 0,
+            _blank(route),
+            _blank(run),
+            _blank(request_id),
+            flag,
+            _blank(text),
         )
 
     @property
@@ -91,6 +98,17 @@ class FeedFilter:
         if on_route is not None and request not in on_route:
             return False
         return not self.no_request or request is None
+
+    def matches(self, row: Mapping[str, Any]) -> bool:
+        """``McpAgentViews.liveActivity``'s text match (``McpAgentViews.java:237-240``) on the masked row: summary,
+        detail, path or method, case-insensitive; never the correlation id (D-q)."""
+        if self.text is None:
+            return True
+        needle = self.text.lower()
+        return any(needle in str(row[key]).lower() for key in _TEXT_KEYS if row[key])
+
+
+_TEXT_KEYS = ("summary", "detail", "path", "method")
 
 
 def _blank(value: str | None) -> str | None:
@@ -164,6 +182,13 @@ class _Masked:
         self._journal = journal
         self._memo = memo
         self._done: dict[int, dict[str, object]] = {}
+
+    def read(self, source: str, events: list[dict[str, object]]) -> tuple[dict[str, object], ...]:
+        """``events`` of ``source`` masked whole in one read, on the read's memo."""
+        return self._journal.masked_events(source, events, self._memo)
+
+    def seed(self, event: dict[str, object], masked: dict[str, object]) -> None:
+        self._done[id(event)] = masked
 
     def __call__(self, source: str, event: dict[str, object]) -> dict[str, object]:
         key = id(event)
@@ -293,12 +318,32 @@ def _cap(limit: int | None, settings: SharpitSettings) -> int:
     return maximum if not limit or limit <= 0 else min(limit, maximum)
 
 
+def _mask_window(window: FeedWindow, shown: ShownValues, masked: _Masked) -> None:
+    """D-q: the text window masked whole, once per source on the read's memo; ``shown`` and ``masked`` are seeded
+    from it, so deciding, the N+1 keys and rendering mask nothing more."""
+    by_source: dict[str, list[dict[str, object]]] = {}
+    for feed in window.events:
+        by_source.setdefault(str(feed.event.get("source")), []).append(feed.event)
+    for source, events in by_source.items():
+        for raw, seen in zip(events, masked.read(source, events), strict=True):
+            masked.seed(raw, seen)
+            shown.seed(source, raw, seen)
+
+
 def _decided(
-    journal: RuntimeJournal, settings: SharpitSettings, panel_enabled: Callable[[str], bool], shown: ShownValues
+    journal: RuntimeJournal,
+    settings: SharpitSettings,
+    panel_enabled: Callable[[str], bool],
+    shown: ShownValues,
+    masked: _Masked,
+    text: bool,
 ) -> tuple[FeedWindow, list[Decided]]:
-    """The window and its decided events, newest first, of the sources whose panel is enabled."""
+    """The window and its decided events, newest first, of the sources whose panel is enabled; with a text query the
+    newest ``TEXT_WINDOW_EVENTS``, masked whole first (D-q)."""
     sources = frozenset(source for source in RENDERERS if _source_enabled(source, panel_enabled, settings.panels))
-    window = journal.feed_window(sources, FEED_WINDOW_EVENTS)
+    window = journal.feed_window(sources, TEXT_WINDOW_EVENTS if text else FEED_WINDOW_EVENTS)
+    if text:
+        _mask_window(window, shown, masked)
     return window, [(feed, d) for feed in window.events if (d := decide(feed.event, shown)) is not None]
 
 
@@ -385,9 +430,10 @@ def render_feed(
         return None
     memo: Memo = {}
     shown = ShownValues(journal.masked_events, memo, masker)
-    window, decided = _decided(journal, settings, panel_enabled or panel_gate(settings), shown)
+    masked = _Masked(journal, memo)
+    enabled = panel_enabled or panel_gate(settings)
+    window, decided = _decided(journal, settings, enabled, shown, masked, query.text is not None)
     ordered = _ordered(decided)
-    masked, cap = _Masked(journal, memo), _cap(limit, settings)
     report = partial(
         Feed,
         type_counts=_type_counts(ordered),
@@ -398,29 +444,63 @@ def render_feed(
     if query.run is not None and query.run != journal.run_id:
         return report([])
     requests = _requests(decided)
-    on_route = None if query.route is None else _on_route(requests, query.route, shown)
-    owners = _owners(journal, requests)
-    selects = _selects(decided, shown)
     context = RowContext(
         stamp=0,
         masker=masker,
         request_slow_ms=settings.activity_request_slow_threshold_ms,
         sql_slow_ms=settings.sql_trace_slow_query_threshold_millis,
     )
+    read = _Read(
+        journal=journal,
+        settings=settings,
+        query=query,
+        context=context,
+        masked=masked,
+        requests=requests,
+        owners=_owners(journal, requests),
+        selects=_selects(decided, shown),
+        details=details,
+        on_route=None if query.route is None else _on_route(requests, query.route, shown),
+    )
     rows: list[dict[str, Any]] = []
+    cap = _cap(limit, settings)
     for feed, decision in ordered:
         if len(rows) >= cap:
             break
-        here = replace(context, stamp=feed.stamp)
-        owner = owners.owner_of(_joined(decision, feed.stamp))
-        time = row_time(decision, feed.stamp) or 0
-        if not query.accepts(decision.type, row_severity(decision, here), time, owner, on_route):
-            continue
-        row = _rendered(feed, decision, here, requests, masked)
-        if row is not None:
-            row = _completed(row, journal, feed, decision, owner, requests, selects, settings)
-            rows.append(_detailed(row, decision, details))
+        if (row := read.row(feed, decision)) is not None:
+            rows.append(row)
     return report(rows)
+
+
+@dataclass(frozen=True, slots=True)
+class _Read:
+    """What one read shares while it renders its rows."""
+
+    journal: RuntimeJournal
+    settings: SharpitSettings
+    query: FeedFilter
+    context: RowContext
+    masked: _Masked
+    requests: Mapping[str | None, Decided]
+    owners: AiCallOwners
+    selects: Mapping[str, Mapping[str, int]]
+    details: RowDetails
+    on_route: AbstractSet[str] | None
+
+    def row(self, feed: FeedEvent, decision: Decision) -> dict[str, Any] | None:
+        """The row of one event, completed and detailed, when the query accepts it and its text matches; the filters
+        read the decision, the text match the masked row (D-q)."""
+        here = replace(self.context, stamp=feed.stamp)
+        owner = self.owners.owner_of(_joined(decision, feed.stamp))
+        time = row_time(decision, feed.stamp) or 0
+        if not self.query.accepts(decision.type, row_severity(decision, here), time, owner, self.on_route):
+            return None
+        row = _rendered(feed, decision, here, self.requests, self.masked)
+        if row is None:
+            return None
+        row = _completed(row, self.journal, feed, decision, owner, self.requests, self.selects, self.settings)
+        row = _detailed(row, decision, self.details)
+        return row if self.query.matches(row) else None
 
 
 def _detailed(row: dict[str, Any], decision: Decision, details: RowDetails) -> dict[str, Any]:

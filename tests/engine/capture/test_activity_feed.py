@@ -1219,23 +1219,3 @@ def test_a_text_query_does_not_search_the_correlation_id() -> None:
     assert [row["correlationId"] for row in rows] == ["abc123trace"]  # positive control: the id is shown
     assert _ids(journal, text="abc123trace") == []
     assert _ids(journal, text="cache") == [f"{RUN}-0"]
-
-
-# Task 16 removes these marks; applied after the definitions so each test's source is unchanged when they go
-_TASK_16 = pytest.mark.xfail(strict=True, reason="Task 16")
-test_free_text_query_matches_masked_text_so_a_secret_finds_nothing = _TASK_16(
-    test_free_text_query_matches_masked_text_so_a_secret_finds_nothing
-)
-test_a_text_query_finds_a_match_older_than_the_default_page_inside_the_text_window = _TASK_16(
-    test_a_text_query_finds_a_match_older_than_the_default_page_inside_the_text_window
-)
-test_a_text_query_names_its_window_when_older_events_were_not_searched = _TASK_16(
-    test_a_text_query_names_its_window_when_older_events_were_not_searched
-)
-test_a_text_query_masks_the_text_window_once_with_one_shared_memo = _TASK_16(
-    test_a_text_query_masks_the_text_window_once_with_one_shared_memo
-)
-test_a_text_query_matches_the_exception_message_and_location_added_by_the_row_details = _TASK_16(
-    test_a_text_query_matches_the_exception_message_and_location_added_by_the_row_details
-)
-test_a_text_query_does_not_search_the_correlation_id = _TASK_16(test_a_text_query_does_not_search_the_correlation_id)

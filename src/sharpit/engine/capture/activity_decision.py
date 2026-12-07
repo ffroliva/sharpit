@@ -143,6 +143,14 @@ class ShownValues:
         self._seen: dict[tuple[str, str, str], str | None] = {}
         self._together: dict[tuple[str, tuple[tuple[str, str], ...]], Mapping[str, object]] = {}
 
+    def seed(self, source: str, raw: Mapping[str, object], shown: Mapping[str, object]) -> None:
+        """Record the shown text of each text field of an event already masked whole (D-q), so ``text`` masks no
+        reduced event for it."""
+        for field, value in raw.items():
+            if isinstance(value, str):
+                seen = shown.get(field)
+                self._seen.setdefault((source, field, value), seen if isinstance(seen, str) else None)
+
     def fields(self, source: str, values: Mapping[str, str]) -> Mapping[str, object]:
         """The shown ``values``, masked together in one reduced event once per read (a route label's parts)."""
         key = (source, tuple(sorted(values.items())))
