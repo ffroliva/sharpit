@@ -30,7 +30,7 @@ from collections import Counter, OrderedDict, deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from types import MappingProxyType
-from typing import Any, Protocol, cast
+from typing import Any, NamedTuple, Protocol, cast
 
 from sharpit.engine import sqltext
 from sharpit.engine.capture.journal_events import http_route, opens_execution
@@ -309,6 +309,22 @@ def _select_profile_events(
     return held, held_seqs, anchor_trace
 
 
+class FeedEvent(NamedTuple):
+    """One raw event of a feed read: its stable sequence (row ids ``<runId>-<sequence>``) and its offered-at stamp."""
+
+    sequence: int
+    event: dict[str, object]
+    stamp: int
+
+
+class FeedWindow(NamedTuple):
+    """A feed read: the kept events newest first, the ring length, and how many events the read walked."""
+
+    events: tuple[FeedEvent, ...]
+    retained: int
+    examined: int
+
+
 class _Copying(threading.local):
     active = False
 
@@ -525,6 +541,18 @@ class RuntimeJournal:
             return memo[entry]
 
         return tuple({key: shown(key, value) for key, value in event.items()} for event in events)
+
+    def feed_window(self, sources: AbstractSet[str], limit: int) -> FeedWindow:
+        """The newest ``limit`` events, newest first, kept when of ``sources``; raw: the caller masks what it shows."""
+        del sources, limit  # stub: Task 4
+        return FeedWindow(events=(), retained=0, examined=0)
+
+    def masked_events(
+        self, source: str, events: Iterable[dict[str, object]], memo: dict[tuple[str, str | None], object] | None = None
+    ) -> tuple[dict[str, object], ...]:
+        """``records``' masking of ``events`` of ``source``, a reduced event of one field included."""
+        del source, events, memo  # stub: Task 4
+        return ()
 
     def view(
         self, sources: Iterable[str], *, completeness: dict[str, int] | None = None
