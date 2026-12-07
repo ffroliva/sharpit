@@ -253,6 +253,62 @@ def test_one_transaction_across_loop_and_worker_threads_produces_no_split_findin
         engine.dispose()
 
 
+@pytest.mark.xfail(strict=True, reason="fix2")
+def test_async_endpoint_with_sync_dependency_and_post_commit_read_produces_no_false_split(tmp_path: Path) -> None:
+    engine = _make_engine(tmp_path)
+    with engine.begin() as conn:
+        conn.execute(sa.text("create table users (id integer)"))
+        conn.execute(sa.text("insert into users (id) values (1)"))
+    app = FastAPI()
+
+    def get_db() -> Iterator[Session]:
+        db = Session(engine)
+        try:
+            yield db
+        finally:
+            db.close()
+
+    def get_user(db: Session = Depends(get_db)) -> int:  # noqa: B008
+        return int(db.execute(sa.text("select id from users")).scalar_one())
+
+    @app.post("/async-refresh")
+    async def async_refresh(_user: int = Depends(get_user), db: Session = Depends(get_db)) -> dict[str, int]:  # noqa: B008
+        db.execute(sa.text("insert into orders (id) values (1)"))
+        db.execute(sa.text("insert into orders (id) values (2)"))
+        db.commit()
+        n = int(db.execute(sa.text("select count(*) from orders")).scalar_one())
+        return {"n": n}
+
+    @app.post("/sync-refresh")
+    def sync_refresh(_user: int = Depends(get_user), db: Session = Depends(get_db)) -> dict[str, int]:  # noqa: B008
+        db.execute(sa.text("insert into orders (id) values (1)"))
+        db.execute(sa.text("insert into orders (id) values (2)"))
+        db.commit()
+        n = int(db.execute(sa.text("select count(*) from orders")).scalar_one())
+        return {"n": n}
+
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False, engines=[engine])
+    client: Any = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000))
+    try:
+        assert client.post("/async-refresh").status_code == 200
+        report = insights_service(handle.context).report()
+        check = next(c for c in report["checks"] if c["kind"] == KIND)
+        assert check["findings"] == 0
+        assert check["eligibleRequests"] == 0
+        assert [o for o in report["observations"] if o["kind"] == KIND] == []
+
+        assert client.post("/sync-refresh").status_code == 200
+        report_after_sync = insights_service(handle.context).report()
+        check_after_sync = next(c for c in report_after_sync["checks"] if c["kind"] == KIND)
+        assert check_after_sync["status"] == "EVALUATED"
+        assert check_after_sync["eligibleRequests"] == 1
+        assert check_after_sync["findings"] == 0
+        assert [o for o in report_after_sync["observations"] if o["kind"] == KIND] == []
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
 def test_panel_clear_mid_transaction_counts_drop_and_reports_partial_without_finding(tmp_path: Path) -> None:
     engine = _make_engine(tmp_path)
     with engine.begin() as conn:

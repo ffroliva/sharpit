@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from sharpit.engine.collectors.insights.transaction_windows import TransactionWindows
 
 
@@ -181,3 +183,16 @@ def test_a_write_on_a_thread_without_any_transaction_window_marks_placement_inco
     no_tx = TransactionWindows([], [write_worker])
     assert no_tx.complete is True
     assert no_tx.can_place(write_worker) is True
+
+
+@pytest.mark.xfail(strict=True, reason="fix2")
+def test_a_write_inside_another_threads_window_and_outside_its_own_marks_placement_incomplete() -> None:
+    worker_tx = _tx(start_nanos=100, duration_nanos=100, thread="AnyIO worker thread")
+    loop_tx = _tx(start_nanos=300, duration_nanos=100, thread="asyncio-loop")
+    loop_write_in_worker_tx = _sql(completed_nanos=150, thread="asyncio-loop")
+    loop_read_in_loop_tx = _sql(completed_nanos=350, thread="asyncio-loop")
+    loop_read_in_loop_tx["sql"] = "select count(*) from orders"
+
+    windows = TransactionWindows([worker_tx, loop_tx], [loop_write_in_worker_tx, loop_read_in_loop_tx])
+    assert windows.complete is False
+    assert windows.can_place(loop_write_in_worker_tx) is False
