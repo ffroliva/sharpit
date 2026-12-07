@@ -498,3 +498,33 @@ def test_contained_unnested_same_thread_windows_are_unplaced_with_no_split_findi
     assert check["eligibleRequests"] == 0
     assert check["findings"] == 0
     assert "boundary ownership" in str(check["reason"])
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "/* Hibernate insert */ insert into orders values (1)",
+        "-- Hibernate update\nupdate orders set shipped = 1",
+    ],
+)
+def test_commented_writes_are_recognized_under_full_exposure(statement: str) -> None:
+    run = Run(Exposure.FULL)
+    run.request(
+        "POST",
+        "/api/orders",
+        tx("OrderService.place", start=100, end=200),
+        sql(statement, 150),
+        sql("insert into audit values (2)", 250),
+        sql("/* delete from orders */ select * from orders", 260),
+    )
+    run.request(
+        "GET",
+        "/api/read-only",
+        sql("/* insert into orders values (1) */ select * from orders", 150),
+    )
+
+    observations = run.observations()
+    assert len(observations) == 1
+    assert observations[0]["subject"] == "POST /api/orders"
+    rows = run.service().insight(str(observations[0]["id"]))["rows"]
+    assert rows[0]["cells"][:2] == ["r1", "2"]

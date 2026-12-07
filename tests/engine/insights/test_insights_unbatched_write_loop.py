@@ -67,8 +67,8 @@ def tx(
 
 
 class Run:
-    def __init__(self, sources: tuple[str, ...] | None = None) -> None:
-        self.journal = RuntimeJournal(sources=sources, masker=Masker(Exposure.MASKED, True))
+    def __init__(self, sources: tuple[str, ...] | None = None, exposure: Exposure = Exposure.MASKED) -> None:
+        self.journal = RuntimeJournal(sources=sources, masker=Masker(exposure, True))
         self.requests = 0
 
     def request(self, *children: Row, method: str = "POST") -> None:
@@ -341,3 +341,20 @@ def test_write_on_unwindowed_thread_groups_loop_as_unplaced() -> None:
     limitations = observations[0]["limitations"]
     assert "Executions are counted within one transaction." not in limitations
     assert any("no monotonic time" in limit for limit in limitations)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "/* Hibernate */ insert into audit (order_id) values (1)",
+        "-- Hibernate\nupdate audit set seen = 1",
+    ],
+)
+def test_commented_writes_are_recognized_under_full_exposure(statement: str) -> None:
+    run = Run(exposure=Exposure.FULL)
+    for _ in range(2):
+        run.request(*(sql(statement, 1) for _ in range(10)))
+
+    observations = run.observations()
+    assert len(observations) == 1
+    assert observations[0]["status"] == "OBSERVED"

@@ -29,6 +29,22 @@ def readable(text: object) -> bool:
     return isinstance(text, str) and bool(text.strip()) and text not in UNREADABLE
 
 
+def _strip_leading_comments(statement: str) -> str:
+    i, length = 0, len(statement)
+    while i < length:
+        if statement[i].isspace():
+            i += 1
+        elif statement.startswith("--", i):
+            newline = statement.find("\n", i + 2)
+            i = length if newline < 0 else newline + 1
+        elif statement.startswith("/*", i):
+            end = statement.find("*/", i + 2)
+            i = length if end < 0 else end + 2
+        else:
+            break
+    return statement[i:]
+
+
 @functools.lru_cache(maxsize=1024)
 def read_statement(statement: str) -> SqlStatement:
     """Parse and classify a SQL statement string once, cached across kinds."""
@@ -36,8 +52,9 @@ def read_statement(statement: str) -> SqlStatement:
     is_unreadable = not is_read or statement.endswith("…") or SET_OPERATION.search(statement) is not None
     normalized = " ".join(statement.split())
     fp = stable_hash(normalized)
-    is_sel = normalized.lower().startswith("select")
-    write_match = WRITE.match(statement)
+    stripped = _strip_leading_comments(statement)
+    is_sel = stripped.lower().startswith("select")
+    write_match = WRITE.match(stripped)
     is_write = write_match is not None and not is_sel
     verb = write_match.group(1).lower() if write_match else None
     return SqlStatement(
