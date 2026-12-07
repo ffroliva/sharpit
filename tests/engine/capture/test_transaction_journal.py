@@ -978,5 +978,3 @@ def test_rebind_journal_mid_finish_keeps_offer_flat_consistent_with_captured_jou
 
     assert len(j1.offered) == 1
     assert j2.offered == []
-
-

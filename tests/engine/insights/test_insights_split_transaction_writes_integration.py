@@ -594,5 +594,3 @@ def test_open_never_ended_transaction_is_unplaced_and_placed_once_committed(tmp_
             conn.close()
         handle.uninstall_capture()
         engine.dispose()
-
-

@@ -222,4 +222,3 @@ def test_window_covers_begin_and_end_threads() -> None:
 
     write_on_third = _sql(completed_nanos=150, thread="other-worker")
     assert TransactionWindows([tx], [write_on_third]).complete is False
-
