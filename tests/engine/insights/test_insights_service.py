@@ -411,8 +411,9 @@ def test_stubs_that_read_transaction_stay_not_implemented() -> None:
     journal.offer({"source": "sql", "sql": "insert into t values (?)", "requestId": "r1"})
     journal.offer({"source": "transaction", "requestId": "r1", "begun": True, "boundaryKnown": True})
     checks = _checks(journal)
-    for kind in ("split-transaction-writes", "transaction-across-remote-call", "proxy-bypass"):
+    for kind in ("transaction-across-remote-call", "proxy-bypass"):
         assert checks[kind]["status"] == "NOT_APPLICABLE"
         assert checks[kind]["reason"] == "sharpit has not implemented this observation yet."
+    assert checks["split-transaction-writes"]["reason"] != "sharpit has not implemented this observation yet."
     for kind in ("after-commit-writes", "readonly-candidate-transaction", "connection-reacquisition"):
         assert checks[kind]["status"] == "NOT_APPLICABLE"

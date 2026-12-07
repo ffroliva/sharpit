@@ -28,7 +28,7 @@ BOOTUI_KINDS = (
     ("anonymous-data-reach", "Anonymous writes", REQ, {"http", "sql", "authorization"}, set()),
     ("anonymous-success-on-restricted-route", "Anonymous success on a restricted route", REQ,
      {"http", "authorization"}, set()),
-    ("split-transaction-writes", "Writes split across transactions", REQ, {"sql", "transaction"}, set()),
+    ("split-transaction-writes", "Write atomicity to verify", REQ, {"sql", "transaction"}, set()),
     ("unbatched-write-loop", "Unbatched write loops", REQ, {"sql"}, {"transaction"}),
     ("transactional-listener-skipped", "Transactional listeners skipped", REQ, {"app-event"}, set()),
     ("after-commit-writes", "Writes after commit", REQ, {"app-event", "sql", "transaction"}, set()),
