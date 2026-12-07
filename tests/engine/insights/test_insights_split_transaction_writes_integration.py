@@ -503,3 +503,54 @@ def test_async_endpoint_with_sync_dependency_reports_real_split(tmp_path: Path) 
         engine.dispose()
 
 
+@pytest.mark.xfail(strict=True, reason="fix3")
+def test_open_never_ended_transaction_is_unplaced_and_placed_once_committed(tmp_path: Path) -> None:
+    engine = _make_engine(tmp_path)
+    with engine.begin() as conn:
+        conn.execute(sa.text("create table audit (id integer)"))
+    app = FastAPI()
+    held: list[tuple[Any, Any]] = []
+
+    @app.post("/hold")
+    def hold() -> dict[str, bool]:
+        conn = engine.connect()
+        tx = conn.begin()
+        conn.execute(sa.text("insert into orders (id) values (1)"))
+        conn.execute(sa.text("insert into audit (id) values (1)"))
+        held.append((conn, tx))
+        return {"ok": True}
+
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False, engines=[engine])
+    client: Any = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000))
+    try:
+        assert client.post("/hold").status_code == 200
+        journal = handle.context.capture.journal
+        assert journal is not None
+        assert journal.status()["dropped"] == {}
+
+        report = insights_service(handle.context).report()
+        check = next(c for c in report["checks"] if c["kind"] == KIND)
+        assert check["status"] == "INSUFFICIENT"
+        assert check["eligibleRequests"] == 0
+        assert check["findings"] == 0
+        assert [o for o in report["observations"] if o["kind"] == KIND] == []
+
+        for conn, tx in held:
+            tx.commit()
+            conn.close()
+        held.clear()
+
+        after_commit = insights_service(handle.context).report()
+        check_after = next(c for c in after_commit["checks"] if c["kind"] == KIND)
+        assert check_after["status"] == "EVALUATED"
+        assert check_after["eligibleRequests"] == 1
+        assert check_after["findings"] == 0
+        assert [o for o in after_commit["observations"] if o["kind"] == KIND] == []
+    finally:
+        for conn, tx in held:
+            tx.close()
+            conn.close()
+        handle.uninstall_capture()
+        engine.dispose()
+
+
