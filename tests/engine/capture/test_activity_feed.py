@@ -868,38 +868,3 @@ def test_type_severity_and_since_are_decided_from_decisions_and_never_from_raw_t
     stamp = next(feed.stamp for feed in journal.feed_window({"mail"}, 10).events)
     assert _ids(journal, type="mail", since=stamp - 1) == [f"{RUN}-1"]  # the mail row's time is the ring stamp
     assert _ids(journal, type="mail", since=stamp) == []
-
-
-# Task 13 removes these marks; applied after the definitions so each test's source is unchanged when they go
-_TASK_13 = pytest.mark.xfail(strict=True, reason="Task 13")
-test_filters_select_a_route_a_request_a_run_work_outside_requests_type_severity_since_and_limit = _TASK_13(
-    test_filters_select_a_route_a_request_a_run_work_outside_requests_type_severity_since_and_limit
-)
-test_the_request_id_filter_matches_the_id_the_row_shows = _TASK_13(
-    test_the_request_id_filter_matches_the_id_the_row_shows
-)
-test_rows_are_ordered_by_time_then_sequence_newest_first = _TASK_13(
-    test_rows_are_ordered_by_time_then_sequence_newest_first
-)
-test_the_limit_is_capped_at_activity_max_entries = _TASK_13(test_the_limit_is_capped_at_activity_max_entries)
-test_a_run_filter_of_another_run_returns_no_entries_and_the_type_counts = _TASK_13(
-    test_a_run_filter_of_another_run_returns_no_entries_and_the_type_counts
-)
-test_route_filter_matches_the_masked_label_for_templated_and_fallback_events = _TASK_13(
-    test_route_filter_matches_the_masked_label_for_templated_and_fallback_events
-)
-test_the_route_label_is_derived_from_the_shown_method_path_and_template = _TASK_13(
-    test_the_route_label_is_derived_from_the_shown_method_path_and_template
-)
-test_blank_filters_are_normalized_to_none_before_the_journal_only_check = _TASK_13(
-    test_blank_filters_are_normalized_to_none_before_the_journal_only_check
-)
-test_a_route_filter_masks_only_the_distinct_route_labels_of_the_window = _TASK_13(
-    test_a_route_filter_masks_only_the_distinct_route_labels_of_the_window
-)
-test_the_masked_set_adds_only_the_route_labels_the_filter_needs = _TASK_13(
-    test_the_masked_set_adds_only_the_route_labels_the_filter_needs
-)
-test_type_severity_and_since_are_decided_from_decisions_and_never_from_raw_text = _TASK_13(
-    test_type_severity_and_since_are_decided_from_decisions_and_never_from_raw_text
-)

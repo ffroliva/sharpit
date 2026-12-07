@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable, Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from sharpit.engine.capture.activity_decision import Decision, Memo, ShownValues, decide
-from sharpit.engine.capture.activity_rows import RENDERERS, RowContext, readable, render, row_time
+from sharpit.engine.capture.activity_rows import RENDERERS, RowContext, readable, render, row_severity, row_time
 from sharpit.engine.capture.request_journal import AiCallOwners, panel_of
+from sharpit.engine.capture.routes import route_of
 
 if TYPE_CHECKING:
     from sharpit.engine.capture.journal import FeedEvent, RuntimeJournal
@@ -52,12 +54,34 @@ class FeedFilter:
         request_id: str | None = None,
         no_request: str | bool | None = None,
     ) -> FeedFilter:
-        return cls(type, severity, since or 0, route, run, request_id, bool(no_request))
+        """The filter of a request's parameters; a blank one is absent (``BlankStrings.blankToNullTrimmed``)."""
+        flag = no_request if isinstance(no_request, bool) else (_blank(no_request) or "").lower() == "true"
+        return cls(_blank(type), _blank(severity), since or 0, _blank(route), _blank(run), _blank(request_id), flag)
 
     @property
     def journal_only(self) -> bool:
         """``JournalActivityReports.hasJournalOnlyFilter``: a filter the buffer feed cannot honour is set."""
         return self.route is not None or self.run is not None or self.request_id is not None or self.no_request
+
+    def accepts(
+        self, row_type: str, severity: str, time: int, request: str | None, on_route: AbstractSet[str] | None
+    ) -> bool:
+        """``Filter.accepts``, over the decision's type, severity and time and the shown request that owns the row."""
+        if time <= self.since:
+            return False
+        if self.type is not None and row_type != self.type.upper():
+            return False
+        if self.severity is not None and severity != self.severity.upper():
+            return False
+        if self.request_id is not None and self.request_id != request:
+            return False
+        if on_route is not None and request not in on_route:
+            return False
+        return not self.no_request or request is None
+
+
+def _blank(value: str | None) -> str | None:
+    return None if value is None or not value.strip() else value.strip()
 
 
 NO_FILTER = FeedFilter()
@@ -173,51 +197,88 @@ def _owners(journal: RuntimeJournal, requests: Mapping[str | None, Decided]) -> 
     return owners
 
 
-def _parent(decision: Decision, stamp: int, owners: AiCallOwners, requests: Mapping[str | None, Decided]) -> str | None:
-    """``JournalActivityFeed.parentOf``: the shown request id, else, for an AI call, the request ``AiCallOwners``
-    attributes it to; only a request the feed shows. sharpit renders no execution rows, so an event of an execution
-    has no parent."""
-    if decision.source == "http":
+def _parent(decision: Decision, owner: str | None, requests: Mapping[str | None, Decided]) -> str | None:
+    """``JournalActivityFeed.parentOf``: the request that owns the row (its shown request id, else, for an AI call,
+    the request ``AiCallOwners`` attributes it to), only when the feed shows it. sharpit renders no execution rows, so
+    an event of an execution has no parent."""
+    return None if decision.source == "http" or owner not in requests else owner
+
+
+def _label_route(shown: Mapping[str, object], templated: bool) -> str | None:
+    """The route of a label: the shown template, else ``route_of`` over the shown path; withheld gives none."""
+    if templated:
+        template = shown.get("routeTemplate")
+        return template if isinstance(template, str) and template.strip() else None
+    path = shown.get("path")
+    return route_of(None, path)[0] if isinstance(path, str) else None
+
+
+def _route_label(event: Mapping[str, object], shown: ShownValues) -> tuple[str, str] | None:
+    """``RouteLabel.of`` (``JournalActivityFeed.java:1220-1222``) from shown values only: the method, and the template
+    or, for a request without one, the path masked as ``path``, in one reduced event per distinct raw pair. The stored
+    ``route`` string is never read; a withheld template or path gives no label (fail closed)."""
+    method, template, path = event.get("method"), event.get("routeTemplate"), event.get("path")
+    values = {"method": method} if isinstance(method, str) else {}
+    if isinstance(template, str) and template.strip():
+        values["routeTemplate"] = template
+    elif isinstance(path, str):
+        values["path"] = path
+    else:
         return None
-    owner = owners.owner_of(_joined(decision, stamp))
-    return owner if owner in requests else None
+    seen = shown.fields("http", values)
+    route = _label_route(seen, "routeTemplate" in values)
+    if route is None:
+        return None
+    verb = seen.get("method")
+    return (verb.strip().upper() if isinstance(verb, str) and verb.strip() else "UNKNOWN"), route
+
+
+def _on_route(requests: Mapping[str | None, Decided], route: str, shown: ShownValues) -> set[str]:
+    """``JournalActivityFeed.requestsOnRoute``: the shown requests whose label is ``route`` as ``METHOD /template``
+    or ``/template``."""
+    matching: set[str] = set()
+    for request_id, (feed, _) in requests.items():
+        label = _route_label(feed.event, shown)
+        if request_id is not None and label is not None and route in (f"{label[0]} {label[1]}", label[1]):
+            matching.add(request_id)
+    return matching
+
+
+def _cap(limit: int | None, settings: SharpitSettings) -> int:
+    """The rows a read returns: ``activity_max_entries`` by default and at most (D-limit)."""
+    maximum = settings.activity_max_entries
+    return maximum if not limit or limit <= 0 else min(limit, maximum)
+
+
+def _decided(
+    journal: RuntimeJournal, settings: SharpitSettings, panel_enabled: Callable[[str], bool], shown: ShownValues
+) -> list[Decided]:
+    """The decided events of the window, newest first, of the sources whose panel is enabled."""
+    sources = frozenset(source for source in RENDERERS if _source_enabled(source, panel_enabled, settings.panels))
+    window = journal.feed_window(sources, FEED_WINDOW_EVENTS)
+    return [(feed, d) for feed in window.events if (d := decide(feed.event, shown)) is not None]
+
+
+def _ordered(decided: list[Decided]) -> list[Decided]:
+    """The events that render, by time then sequence, newest first (``JournalActivityFeed.java:294-296``)."""
+    readable_ = [(feed, d) for feed, d in decided if readable(d, feed.stamp)]
+    return sorted(readable_, key=lambda item: (row_time(item[1], item[0].stamp) or 0, item[0].sequence), reverse=True)
+
+
+def _type_counts(ordered: list[Decided]) -> dict[str, int]:
+    """The rows per type, before the filters (``JournalActivityFeed.java:298-301``)."""
+    counts: dict[str, int] = {}
+    for _, decision in ordered:
+        counts[decision.type] = counts.get(decision.type, 0) + 1
+    return counts
 
 
 def feed_rows(
     journal: RuntimeJournal, settings: SharpitSettings, panel_enabled: Callable[[str], bool] | None = None
 ) -> list[dict[str, Any]] | None:
-    """The rows of the journal window, newest first, of the sources whose panel is enabled; ``None`` under
-    ``METADATA_ONLY`` (the caller serves the buffer feed, D-metadata)."""
-    masker = journal.masker
-    if masker.mask_text("") is None:  # METADATA_ONLY withholds every text: read nothing
-        return None
-    enabled = panel_enabled or panel_gate(settings)
-    sources = frozenset(source for source in RENDERERS if _source_enabled(source, enabled, settings.panels))
-    window = journal.feed_window(sources, FEED_WINDOW_EVENTS)
-    memo: Memo = {}
-    shown = ShownValues(journal.masked_events, memo, masker)
-    decided: list[Decided] = [(feed, d) for feed in window.events if (d := decide(feed.event, shown)) is not None]
-    requests = _requests(decided)
-    owners = _owners(journal, requests)
-    selects = _selects(decided, shown)
-    threshold = settings.activity_n_plus_one_threshold
-    context = RowContext(
-        stamp=0,
-        masker=masker,
-        request_slow_ms=settings.activity_request_slow_threshold_ms,
-        sql_slow_ms=settings.sql_trace_slow_query_threshold_millis,
-    )
-    masked = _Masked(journal, memo)
-    rows: list[dict[str, Any]] = []
-    for feed, decision in decided:
-        row = _rendered(feed, decision, replace(context, stamp=feed.stamp), requests, masked)
-        if row is not None:
-            row["id"] = _row_id(journal, feed, decision)
-            row["parentId"] = _parent(decision, feed.stamp, owners, requests)
-            counts = selects.get(decision.request_id or "", {}) if decision.source == "http" else {}
-            row["sqlNPlusOneSuspected"] = any(count >= threshold for count in counts.values())
-            rows.append(row)
-    return rows
+    """The unfiltered rows of ``render_feed``; ``None`` under ``METADATA_ONLY`` (D-metadata)."""
+    feed = render_feed(journal, settings, panel_enabled=panel_enabled)
+    return None if feed is None else feed.entries
 
 
 def render_feed(
@@ -227,9 +288,61 @@ def render_feed(
     limit: int | None = None,
     panel_enabled: Callable[[str], bool] | None = None,
 ) -> Feed | None:
-    """The feed of the journal window under ``query``, at most ``limit`` rows; ``None`` under ``METADATA_ONLY``."""
-    rows = feed_rows(journal, settings, panel_enabled)
-    return None if rows is None else Feed(rows, {})
+    """``JournalActivityFeed.render`` over the journal window: the rows ``query`` accepts, newest first, at most
+    ``limit``, and the per-type counts of every row; ``None`` under ``METADATA_ONLY`` (the caller serves the buffer
+    feed, D-metadata). Filters read decisions and shown labels only; only the rows returned are masked whole."""
+    masker = journal.masker
+    if masker.mask_text("") is None:  # METADATA_ONLY withholds every text: read nothing
+        return None
+    memo: Memo = {}
+    shown = ShownValues(journal.masked_events, memo, masker)
+    decided = _decided(journal, settings, panel_enabled or panel_gate(settings), shown)
+    ordered = _ordered(decided)
+    type_counts = _type_counts(ordered)
+    if query.run is not None and query.run != journal.run_id:
+        return Feed([], type_counts)
+    requests = _requests(decided)
+    on_route = None if query.route is None else _on_route(requests, query.route, shown)
+    owners = _owners(journal, requests)
+    selects = _selects(decided, shown)
+    context = RowContext(
+        stamp=0,
+        masker=masker,
+        request_slow_ms=settings.activity_request_slow_threshold_ms,
+        sql_slow_ms=settings.sql_trace_slow_query_threshold_millis,
+    )
+    masked, cap = _Masked(journal, memo), _cap(limit, settings)
+    rows: list[dict[str, Any]] = []
+    for feed, decision in ordered:
+        if len(rows) >= cap:
+            break
+        here = replace(context, stamp=feed.stamp)
+        owner = owners.owner_of(_joined(decision, feed.stamp))
+        time = row_time(decision, feed.stamp) or 0
+        if not query.accepts(decision.type, row_severity(decision, here), time, owner, on_route):
+            continue
+        row = _rendered(feed, decision, here, requests, masked)
+        if row is not None:
+            rows.append(_completed(row, journal, feed, decision, owner, requests, selects, settings))
+    return Feed(rows, type_counts)
+
+
+def _completed(
+    row: dict[str, Any],
+    journal: RuntimeJournal,
+    feed: FeedEvent,
+    decision: Decision,
+    owner: str | None,
+    requests: Mapping[str | None, Decided],
+    selects: Mapping[str, Mapping[str, int]],
+    settings: SharpitSettings,
+) -> dict[str, Any]:
+    """The row with its id, its parent and, on a REQUEST row, the N+1 flag."""
+    row["id"] = _row_id(journal, feed, decision)
+    row["parentId"] = _parent(decision, owner, requests)
+    counts: Mapping[str, int] = selects.get(decision.request_id or "", {}) if decision.source == "http" else {}
+    row["sqlNPlusOneSuspected"] = any(count >= settings.activity_n_plus_one_threshold for count in counts.values())
+    return row
 
 
 def _rendered(

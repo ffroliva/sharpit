@@ -141,6 +141,15 @@ class ShownValues:
         self._memo = memo
         self._masker = masker
         self._seen: dict[tuple[str, str, str], str | None] = {}
+        self._together: dict[tuple[str, tuple[tuple[str, str], ...]], Mapping[str, object]] = {}
+
+    def fields(self, source: str, values: Mapping[str, str]) -> Mapping[str, object]:
+        """The shown ``values``, masked together in one reduced event once per read (a route label's parts)."""
+        key = (source, tuple(sorted(values.items())))
+        if key not in self._together:
+            masked = self._mask(source, (dict(values),), memo=self._memo)
+            self._together[key] = masked[0] if masked else {}
+        return self._together[key]
 
     def structural(self, field: str, value: object) -> object:
         """The value through the per-value number path; withheld or masked (another value) reads as absent."""
