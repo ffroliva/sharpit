@@ -25,6 +25,7 @@ pytestmark = pytest.mark.needs_sqlalchemy
 LOCAL = ("127.0.0.1", 50000)
 API = "/sharpit/api"
 SEEN_ONCE = " Seen in one request so far."
+RAW_NAME = "alice-smith"  # the raw sqlite3 routes run this constant, never the query value
 
 
 def _setup(
@@ -308,22 +309,24 @@ def test_raw_sqlite3_checked_only_when_sqlite3_trace_enabled(tmp_path: Path, rec
 
     @app_on.get("/raw")
     def raw_on(name: str) -> str:
+        assert name == RAW_NAME
         with sqlite3.connect(":memory:") as conn:
-            conn.execute(f"SELECT '{name}'")
+            conn.execute(f"SELECT '{RAW_NAME}'")
         return "ok"
 
     @app_off.get("/raw")
     def raw_off(name: str) -> str:
+        assert name == RAW_NAME
         with sqlite3.connect(":memory:") as conn:
-            conn.execute(f"SELECT '{name}'")
+            conn.execute(f"SELECT '{RAW_NAME}'")
         return "ok"
 
     try:
         with _client(app_on) as client_on:
-            assert client_on.get("/raw?name=alice-smith").status_code == 200
+            assert client_on.get(f"/raw?name={RAW_NAME}").status_code == 200
             rows_on = _sensor(client_on)["rows"]
         with _client(app_off) as client_off:
-            assert client_off.get("/raw?name=alice-smith").status_code == 200
+            assert client_off.get(f"/raw?name={RAW_NAME}").status_code == 200
             rows_off = _sensor(client_off)["rows"]
     finally:
         handle_on.uninstall_capture()
