@@ -1121,3 +1121,11 @@ def test_disabled_journal_checked_before_blank_request_id() -> None:
     profile = _profiles(journal).profile("   ")
     assert profile["available"] is False
     assert profile["unavailableReason"] == DISABLED
+
+
+def test_a_transaction_with_no_end_is_touched_as_outcome_unknown_not_committed() -> None:
+    from sharpit.engine.capture.request_journal.dto import touched_resources
+
+    base = {"source": "transaction", "method": "OrderService.place", "begun": True, "rolledBack": False}
+    touched = touched_resources([(0, {**base, "durationNanos": -1}), (1, {**base, "method": "Ledger.post"})])
+    assert touched["transactions"] == ["OrderService.place (outcome unknown)", "Ledger.post (committed)"]

@@ -94,19 +94,21 @@ def test_routing_follows_attach_and_detach_at_once(handle: tuple[SharpitHandle, 
     assert detached == PAIRS, "a detached context must receive nothing more"
 
 
-def test_a_dead_context_in_the_table_is_skipped(handle: tuple[SharpitHandle, Any]) -> None:
+def test_a_dead_context_in_the_table_is_skipped(
+    handle: tuple[SharpitHandle, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
     installed, engine = handle
 
     class Gone:
-        """Dies below while the table still lists it, as between the referent's death and the weak callback."""
+        """Dies below while the snapshot still lists it, as between referent death and detach."""
 
     gone = Gone()
     dead = weakref.ref(gone)
     del gone
-    table: dict[str, Any] = getattr(transactions._contexts, "data")  # noqa: B009  # pyright: ignore[reportPrivateUsage]
-    table["gone"] = dead
-    try:
-        _pairs(engine)
-    finally:
-        del table["gone"]
+    monkeypatch.setattr(
+        transactions,
+        "_context_refs",
+        (dead, *transactions._context_refs),  # pyright: ignore[reportPrivateUsage]
+    )
+    _pairs(engine)
     assert _captured(installed) == PAIRS, "a dead entry must not stop the live context from receiving transactions"

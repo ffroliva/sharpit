@@ -7,11 +7,13 @@ import threading
 import time
 import weakref
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
-from sharpit.engine import sqla
+from sharpit.engine import otel, sqla
+from sharpit.engine.capture import transaction_journal
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST
+from sharpit.engine.capture.journal import NULL_SINK, JournalSink
 from sharpit.engine.capture.sqltrace import call_site
 from sharpit.engine.capture.streams import ChangeStream
 from sharpit.engine.masking import Masker
@@ -72,6 +74,58 @@ ENTRY_KEYS = (
 )
 
 
+def _normalized_status(status: str) -> str:
+    return status if status in {"COMMITTED", "ROLLED_BACK", "UNKNOWN"} else "UNKNOWN"
+
+
+def _build_row(
+    entry_id: int,
+    key: int,
+    *,
+    parent: int | None,
+    method: str,
+    thread: str,
+    trace_id: str | None,
+    connection_id: str | None,
+    request_id: str | None,
+    otel_trace_id: str | None,
+    now: int,
+    start_ns: int,
+    panel: bool,
+    savepoint: bool,
+    journal_offer: bool,
+) -> dict[str, Any]:
+    return {
+        "id": entry_id,
+        "methodName": method or "unknown",
+        "propagation": "PARTICIPATING" if parent is not None else "NEW",
+        "isolation": "UNKNOWN",  # never queried; BootUI reports UNKNOWN when it cannot tell
+        "status": "OPEN",
+        "startTimestamp": now // 1_000_000,
+        "endTimestamp": None,
+        "durationMillis": 0,
+        "parentId": parent,
+        "thread": thread,
+        "traceId": trace_id,
+        "sqlStatementCount": 0,
+        "connectionCount": 1,
+        "readOnly": None,
+        "slow": False,
+        "connectionHeld": False,
+        "errorMessage": None,
+        "_startedNs": now,
+        "_startNanos": start_ns,
+        "_connectionId": connection_id,
+        "_key": key,
+        "_requestId": request_id,
+        "_otelTraceId": otel_trace_id,
+        "_panel": panel,
+        "_inBuffer": panel,
+        "_savepoint": savepoint,
+        "_journal": journal_offer,
+    }
+
+
 def _empty_stats() -> dict[str, int | float]:
     return dict.fromkeys(STATS_KEYS, 0)
 
@@ -118,6 +172,7 @@ class TransactionRecorder:
         slow_threshold_ms: int = 200,
         hold_threshold_ms: int = 500,
         recording: bool = True,
+        journal: JournalSink | None = None,
     ) -> None:
         self._masker = masker
         self._application = application
@@ -125,6 +180,9 @@ class TransactionRecorder:
         self.slow_threshold_ms = slow_threshold_ms
         self.hold_threshold_ms = hold_threshold_ms
         self.recording = recording
+        self._journal_binding: tuple[JournalSink, bool] = (NULL_SINK, False)
+        self.journal = NULL_SINK if journal is None else journal
+        self._context: weakref.ref[SharpitContext] | None = None
         self._entries: deque[dict[str, Any]] = deque()
         self._open: dict[int, dict[str, Any]] = {}
         self._unsettled: dict[int, dict[str, Any]] = {}
@@ -135,6 +193,75 @@ class TransactionRecorder:
         self._lock = threading.RLock()
         self.changes = ChangeStream()
 
+    def _count_dropped(
+        self,
+        journal: JournalSink,
+        count: int,
+        stubs: Sequence[tuple[dict[str, str | int | bool | None], int, int]] = (),
+        *,
+        has_offer_flat: bool = False,
+    ) -> None:
+        if count <= 0 or not journal.accepts(transaction_journal.SOURCE):
+            return
+        for _ in range(count):
+            journal.count_dropped(transaction_journal.SOURCE)
+        for packet in stubs:
+            self._offer_journal(journal, has_offer_flat, *packet)
+
+    def _evict_panel_for_begin_locked(self) -> None:
+        while len(self._entries) >= self.max_entries:
+            if not self._evict_completed_locked():
+                break
+        if len(self._entries) < 2 * self.max_entries:
+            return
+        # Open rows may outlive capacity (a long transaction) but never twice it: a connection dropped
+        # without an end event would otherwise grow the ring forever.
+        stale = self._entries.popleft()
+        self._evicted += 1
+        self._evicted_open += 1
+        row = self._open.get(stale["id"])
+        if row is not None:
+            if bool(row.get("_journal", True)):
+                row["_panel"] = False
+            else:
+                self._open.pop(stale["id"], None)
+
+    def _build_incomplete_packet_locked(
+        self, row: dict[str, Any]
+    ) -> tuple[dict[str, str | int | bool | None], int, int]:
+        return transaction_journal.build_event(
+            epoch_millis=int(row["startTimestamp"]),
+            duration_nanos=-1,
+            trace_id=row["_otelTraceId"],
+            request_id=row["_requestId"],
+            thread=str(row["thread"]),
+            end_thread=None,
+            failed_or_slow=False,
+            method=str(row["methodName"]),
+            rolled_back=False,
+            nested=row["parentId"] is not None,
+            savepoint=bool(row["_savepoint"]),
+            start_nanos=int(row["_startNanos"]),
+            error=None,
+            begun=True,
+            boundary_known=False,
+        )
+
+    def _evict_for_begin_locked(
+        self, panel: bool
+    ) -> tuple[int, list[tuple[dict[str, str | int | bool | None], int, int]]]:
+        if panel:
+            self._evict_panel_for_begin_locked()
+        dropped = 0
+        stubs: list[tuple[dict[str, str | int | bool | None], int, int]] = []
+        while len(self._open) >= 2 * self.max_entries:
+            evicted = self._open.pop(next(iter(self._open)))
+            if bool(evicted.get("_journal", True)):
+                dropped += 1
+                if evicted["_requestId"] is not None or evicted["_otelTraceId"] is not None:
+                    stubs.append(self._build_incomplete_packet_locked(evicted))
+        return dropped, stubs
+
     def begin(
         self,
         key: int,
@@ -144,64 +271,160 @@ class TransactionRecorder:
         thread: str,
         trace_id: str | None,
         connection_id: str | None,
+        request_id: str | None = None,
+        otel_trace_id: str | None = None,
+        savepoint: bool = False,
+        journal_offer: bool = True,
+        journal_accepts: bool | None = None,
     ) -> int:
-        if not self.recording:
+        panel = self.recording
+        journal, has_offer_flat = self._journal_binding
+        if not panel and not (
+            journal_offer
+            and (journal.accepts(transaction_journal.SOURCE) if journal_accepts is None else journal_accepts)
+        ):
             return -1
         now = time.time_ns()
+        start_ns = time.perf_counter_ns()
         with self._lock:
             entry_id = next(self._ids)
-            while len(self._entries) >= self.max_entries:
-                if not self._evict_completed_locked():
-                    break
-            if len(self._entries) >= 2 * self.max_entries:
-                # Open rows may outlive capacity (a long transaction) but never twice it: a connection dropped
-                # without an end event would otherwise grow the ring forever.
-                stale = self._entries.popleft()
-                self._open.pop(stale["id"], None)
-                self._evicted += 1
-                self._evicted_open += 1
-            row = {
-                "id": entry_id,
-                "methodName": method or "unknown",
-                "propagation": "PARTICIPATING" if parent is not None else "NEW",
-                "isolation": "UNKNOWN",  # never queried; BootUI reports UNKNOWN when it cannot tell
-                "status": "OPEN",
-                "startTimestamp": now // 1_000_000,
-                "endTimestamp": None,
-                "durationMillis": 0,
-                "parentId": parent,
-                "thread": thread,
-                "traceId": trace_id,
-                "sqlStatementCount": 0,
-                "connectionCount": 1,
-                "readOnly": None,
-                "slow": False,
-                "connectionHeld": False,
-                "errorMessage": None,
-                "_startedNs": now,
-                "_connectionId": connection_id,
-                "_key": key,
-            }
-            self._entries.append(row)
+            dropped, stubs = self._evict_for_begin_locked(panel)
+            row = _build_row(
+                entry_id,
+                key,
+                parent=parent,
+                method=method,
+                thread=thread,
+                trace_id=trace_id,
+                connection_id=connection_id,
+                request_id=request_id,
+                otel_trace_id=otel_trace_id,
+                now=now,
+                start_ns=start_ns,
+                panel=panel,
+                savepoint=savepoint,
+                journal_offer=journal_offer,
+            )
+            if panel:
+                self._entries.append(row)
+                self._total += 1
             self._open[entry_id] = row
-            self._total += 1
+        self._count_dropped(journal, dropped, stubs, has_offer_flat=has_offer_flat)
         return entry_id
+
+    @property
+    def journal(self) -> JournalSink:
+        return self._journal_binding[0]
+
+    @journal.setter
+    def journal(self, value: JournalSink) -> None:
+        self._journal_binding = (value, callable(getattr(value, "offer_flat", None)))
+
+    def attach_journal(self, journal: JournalSink, ctx: SharpitContext) -> None:
+        """Bind the runtime journal and owning context weakly so offers run outside locks."""
+        self.journal = journal
+        self._context = weakref.ref(ctx)
+
+    def _offer_journal(
+        self,
+        journal: JournalSink,
+        has_offer_flat: bool,
+        event: dict[str, str | int | bool | None],
+        size: int,
+        started: int,
+    ) -> None:
+        try:
+            if has_offer_flat:
+                cast(Any, journal).offer_flat(event, size, started)
+            else:
+                journal.offer(event)
+        except Exception as exc:  # noqa: BLE001 - publishing never alters the host's transaction
+            ctx = self._context() if self._context is not None else None
+            if ctx is not None:
+                dispatch._context_failed(ctx, exc, "transaction journal")  # pyright: ignore[reportPrivateUsage]
+            else:
+                dispatch.routing_failed(exc)
 
     def end(self, entry_id: int, status: str, error: BaseException | None = None, *, settle: bool = False) -> None:
         """Close an open row; ``settle=True`` lets ``settle`` re-close it once the DBAPI commit has returned."""
+        self._finish(entry_id, status, error, settle=settle, begun=True)
+
+    def fail_begin(self, entry_id: int, error: BaseException | None = None) -> None:
+        """Close an open row whose DBAPI begin failed, offering it once with ``begun=False``."""
+        self._finish(entry_id, "UNKNOWN", error, settle=False, begun=False)
+
+    def _build_journal_packet_locked(
+        self,
+        row: dict[str, Any],
+        status: str,
+        end_ns: int,
+        end_thread: str,
+        error: BaseException | None,
+        *,
+        panel: bool,
+        begun: bool,
+    ) -> tuple[dict[str, str | int | bool | None], int, int]:
+        duration_nanos = max(0, end_ns - int(row["_startNanos"]))
+        if panel:
+            final_status = str(row["status"])
+            slow = bool(row["slow"])
+        else:
+            final_status = _normalized_status(status)
+            slow = self.slow_threshold_ms > 0 and duration_nanos >= self.slow_threshold_ms * 1_000_000
+        failed_or_slow = final_status == "UNKNOWN" or error is not None or slow
+        return transaction_journal.build_event(
+            epoch_millis=int(row["startTimestamp"]),
+            duration_nanos=duration_nanos,
+            trace_id=row["_otelTraceId"],
+            request_id=row["_requestId"],
+            thread=str(row["thread"]),
+            end_thread=end_thread,
+            failed_or_slow=failed_or_slow,
+            method=str(row["methodName"]),
+            rolled_back=final_status == "ROLLED_BACK",
+            nested=row["parentId"] is not None,
+            savepoint=bool(row["_savepoint"]),
+            start_nanos=int(row["_startNanos"]),
+            error=error,
+            begun=begun,
+            boundary_known=begun and final_status != "UNKNOWN",
+        )
+
+    def _finish(self, entry_id: int, status: str, error: BaseException | None, *, settle: bool, begun: bool) -> None:
         if entry_id < 0:
             return
+        journal, has_offer_flat = self._journal_binding
+        accepts_journal = journal.accepts(transaction_journal.SOURCE)
+        packet: tuple[dict[str, str | int | bool | None], int, int] | None = None
         with self._lock:
             row = self._open.pop(entry_id, None)
             if row is None:
                 return
-            self._close_locked(row, status, error)
-            if settle:
-                self._unsettled[entry_id] = row
-            while len(self._entries) > self.max_entries:
-                if not self._evict_completed_locked():
-                    break
-        self.changes.signal()
+            end_ns = time.perf_counter_ns()
+            panel = bool(row["_panel"])
+            if panel:
+                self._close_panel_locked(entry_id, row, status, error, settle=settle)
+            if accepts_journal and bool(row.get("_journal", True)):
+                packet = self._build_journal_packet_locked(
+                    row, status, end_ns, threading.current_thread().name, error, panel=panel, begun=begun
+                )
+        if packet is not None:
+            self._offer_journal(journal, has_offer_flat, *packet)
+        if panel:
+            self.changes.signal()
+
+    def _close_panel_locked(
+        self, entry_id: int, row: dict[str, Any], status: str, error: BaseException | None, *, settle: bool
+    ) -> None:
+        self._close_locked(row, status, error)
+        if not row.get("_inBuffer", True):
+            row["_inBuffer"] = True
+            self._entries.append(row)
+        if settle:
+            self._unsettled[entry_id] = row
+        while len(self._entries) > self.max_entries:
+            if not self._evict_completed_locked():
+                break
 
     def settle(self, entry_id: int, error: BaseException | None = None) -> None:
         """The DBAPI commit returned (``error`` None) or failed: re-close the row so its duration includes it."""
@@ -217,7 +440,7 @@ class TransactionRecorder:
         duration = max(0, (now - row["_startedNs"]) // 1_000_000)
         row["endTimestamp"] = now // 1_000_000
         row["durationMillis"] = duration
-        row["status"] = status if status in {"COMMITTED", "ROLLED_BACK", "UNKNOWN"} else "UNKNOWN"
+        row["status"] = _normalized_status(status)
         row["slow"] = self.slow_threshold_ms > 0 and duration >= self.slow_threshold_ms
         row["connectionHeld"] = self.hold_threshold_ms > 0 and duration >= self.hold_threshold_ms
         if error is not None:
@@ -237,9 +460,20 @@ class TransactionRecorder:
     def clear(self) -> None:
         with self._lock:
             self._entries.clear()
-            self._open.clear()
             self._unsettled.clear()
+            for row in self._open.values():
+                row["_inBuffer"] = False
         self.changes.signal()
+
+    def open_journal_events(self) -> tuple[dict[str, object], ...]:
+        """Incomplete stubs for journal-eligible transactions still open at snapshot read time."""
+        with self._lock:
+            return tuple(
+                cast("dict[str, object]", self._build_incomplete_packet_locked(row)[0])
+                for row in self._open.values()
+                if bool(row.get("_journal", True))
+                and (row["_requestId"] is not None or row["_otelTraceId"] is not None)
+            )
 
     def set_recording(self, enabled: bool) -> None:
         if self.recording != enabled:
@@ -262,7 +496,18 @@ class TransactionRecorder:
                     if row["_connectionId"] is not None
                     else 0
                 )
-            for key in ("_startedNs", "_connectionId", "_key"):
+            for key in (
+                "_startedNs",
+                "_startNanos",
+                "_connectionId",
+                "_key",
+                "_requestId",
+                "_otelTraceId",
+                "_panel",
+                "_inBuffer",
+                "_savepoint",
+                "_journal",
+            ):
                 row.pop(key, None)
         stats = _empty_stats()
         durations = [row["durationMillis"] for row in rows if row["endTimestamp"] is not None]
@@ -300,20 +545,23 @@ def _enabled(ctx: SharpitContext) -> TransactionRecorder | None:
         isinstance(recorder, TransactionRecorder)
         and ctx.settings.transactions_enabled
         and ctx.settings.panels["transactions"].enabled
-        and recorder.recording
+        and SOURCE not in getattr(ctx.capture, "suspended_sources", ())
+        and (recorder.recording or recorder.journal.accepts(transaction_journal.SOURCE))
     ):
         return recorder
     return None
 
 
-def _targets(conn: Any) -> list[SharpitContext]:
+_UNSET = object()
+
+
+def _targets(conn: Any, info: Any = _UNSET) -> list[SharpitContext]:
     if INTERNAL.get():
         return []
-    # valuerefs, not values: once per begin, and values is a generator under an iteration guard; read lock-free
-    contexts = [ctx for ref in _contexts.valuerefs() if (ctx := ref()) is not None]
-    info = REQUEST.get()
-    if info is not None:
-        return [ctx for ctx in contexts if ctx.context_id == info.context_id]
+    contexts = [ctx for ref in _context_refs if (ctx := ref()) is not None]
+    req_info = REQUEST.get() if info is _UNSET else info
+    if req_info is not None:
+        return [ctx for ctx in contexts if ctx.context_id == req_info.context_id]
     engine = getattr(conn, "engine", None)
     held = [
         ctx for ctx in contexts if ctx.capture.engine_registry is not None and ctx.capture.engine_registry.holds(engine)
@@ -340,6 +588,7 @@ def _connection_id(conn: Any) -> str | None:
 # conn.info outlives a context on a pooled connection, so it holds recorders weakly, never a context.
 Tracked = tuple["weakref.ref[TransactionRecorder]", int]
 PENDING_COMMIT = "sharpit_tx_pending_commit"
+LAST_ERROR = "sharpit_tx_error"
 
 
 def _stack(info: dict[str, Any]) -> list[Tracked]:
@@ -351,12 +600,19 @@ def _savepoints(info: dict[str, Any]) -> list[tuple[str | None, list[Tracked]]]:
     return info.setdefault("sharpit_tx_savepoints", [])
 
 
-def _close(items: list[Tracked], status: str) -> None:
+def _close(
+    items: list[Tracked],
+    status: str,
+    *,
+    error: BaseException | None = None,
+    settle: bool | None = None,
+) -> None:
+    should_settle = status == "COMMITTED" if settle is None else settle
     for ref, entry_id in items:
         recorder = ref()
         if recorder is not None:
             try:
-                recorder.end(entry_id, status, settle=status == "COMMITTED")
+                recorder.end(entry_id, status, error, settle=should_settle)
             except Exception as exc:  # noqa: BLE001 - never alter the application's transaction
                 dispatch.routing_failed(exc)
 
@@ -368,30 +624,62 @@ def _settle(info: dict[str, Any], error: BaseException | None = None) -> None:
             recorder.settle(entry_id, error)
 
 
-def _begin(conn: Any, parent_ids: dict[int, int] | None = None) -> None:
-    conn_info = conn.info  # a property chain: one read per listener
-    stack = _stack(conn_info)
+def _is_autocommit(conn: Any) -> bool:
+    """Detect SQLAlchemy AUTOCOMMIT mode defensively (D-auto); never crash on dialect drift."""
+    try:
+        get_options = getattr(conn, "get_execution_options", None)
+        options: Any = get_options() if callable(get_options) else None
+        opt: object = options.get("isolation_level") if options is not None else None
+        if opt is not None:
+            return opt == "AUTOCOMMIT"
+        dialect = getattr(conn, "dialect", None) or getattr(getattr(conn, "engine", None), "dialect", None)
+        return getattr(dialect, "_on_connect_isolation_level", None) == "AUTOCOMMIT"
+    except Exception:  # noqa: BLE001 - never affect the application's transaction
+        return False
+
+
+def _begin(
+    conn: Any,
+    parent_ids: dict[int, int] | None = None,
+    *,
+    savepoint: bool = False,
+    conn_info: dict[str, Any] | None = None,
+) -> None:
+    resolved_info = conn.info if conn_info is None else conn_info  # a property chain: one read per listener
+    stack = _stack(resolved_info)
     if parent_ids is None:
         _close(stack, "UNKNOWN")
         stack.clear()
-        _savepoints(conn_info).clear()
+        _savepoints(resolved_info).clear()
+        resolved_info.pop(LAST_ERROR, None)
+    req_info = REQUEST.get()
+    targets = [(ctx, recorder) for ctx in _targets(conn, req_info) if (recorder := _enabled(ctx)) is not None]
+    if not targets:
+        return
     parents = parent_ids or {}
-    info = REQUEST.get()
+    otel_trace_id = otel.current_trace_id()
     connection_id = _connection_id(conn)
-    for ctx in _targets(conn):
-        recorder = _enabled(ctx)
-        if recorder is None:
+    journal_offer = not _is_autocommit(conn)
+    thread_name = threading.current_thread().name
+    for ctx, recorder in targets:
+        if not recorder.recording and not journal_offer:
             continue
         try:
             parent = parents.get(id(recorder))
             method = call_site(None) if ctx.settings.sql_trace_capture_call_site else "unknown"
+            request_id = req_info.id if req_info is not None and req_info.context_id == ctx.context_id else None
             entry_id = recorder.begin(
                 id(conn),
                 parent=parent,
                 method=method or "unknown",
-                thread=threading.current_thread().name,
-                trace_id=info.id if info is not None and info.context_id == ctx.context_id else None,
+                thread=thread_name,
+                trace_id=request_id,
                 connection_id=connection_id,
+                request_id=request_id,
+                otel_trace_id=otel_trace_id,
+                savepoint=savepoint,
+                journal_offer=journal_offer,
+                journal_accepts=None if recorder.recording else True,
             )
             if entry_id >= 0:
                 stack.append((weakref.ref(recorder), entry_id))
@@ -399,16 +687,30 @@ def _begin(conn: Any, parent_ids: dict[int, int] | None = None) -> None:
             dispatch._context_failed(ctx, exc)  # pyright: ignore[reportPrivateUsage]
 
 
+def _record_last_error(info: dict[str, Any], error: BaseException | None) -> None:
+    if error is not None:
+        info[LAST_ERROR] = (len(_savepoints(info)), error)
+
+
+def _pop_last_error(info: dict[str, Any], min_depth: int = 0) -> BaseException | None:
+    entry = cast("tuple[int, BaseException] | None", info.get(LAST_ERROR))  # only _record_last_error writes it
+    if entry is None or entry[0] < min_depth:
+        return None
+    info.pop(LAST_ERROR, None)
+    return entry[1]
+
+
 def _end(info: dict[str, Any], status: str) -> None:
     stack = _stack(info)
     closing, stack[:] = stack[:], []
     _savepoints(info).clear()
-    _close(closing, status)
+    error = _pop_last_error(info)
+    _close(closing, status, error=error if status == "ROLLED_BACK" else None)
 
 
-def _end_savepoint(conn: Any, name: str, status: str) -> None:
-    stack = _stack(conn.info)
-    savepoints = _savepoints(conn.info)
+def _end_savepoint(conn_info: dict[str, Any], name: str, status: str) -> None:
+    stack = _stack(conn_info)
+    savepoints = _savepoints(conn_info)
     names = [frame_name for frame_name, _ in savepoints]
     # SQLAlchemy emits savepoint(name=None) before generating its sa_savepoint_N name: match the innermost unnamed.
     key = name if name in names else None
@@ -419,13 +721,15 @@ def _end_savepoint(conn: Any, name: str, status: str) -> None:
     del savepoints[depth:]
     closing = [item for item in stack if id(item) in tracked]
     stack[:] = [item for item in stack if id(item) not in tracked]
-    _close(closing, status)
+    error = _pop_last_error(conn_info, min_depth=depth + 1)
+    _close(closing, status, error=error if status == "ROLLED_BACK" else None, settle=False)
 
 
 def tx_begin(conn: Any) -> None:
     try:
-        _settle(conn.info)
-        _begin(conn)
+        conn_info = conn.info
+        _settle(conn_info)
+        _begin(conn, conn_info=conn_info)
     except Exception as exc:  # noqa: BLE001
         dispatch.routing_failed(exc)
 
@@ -441,20 +745,69 @@ def tx_commit(conn: Any) -> None:
 
 def tx_rollback(conn: Any) -> None:
     try:
-        _settle(conn.info)
-        _end(conn.info, "ROLLED_BACK")
+        conn_info = conn.info
+        _settle(conn_info)
+        _end(conn_info, "ROLLED_BACK")
     except Exception as exc:  # noqa: BLE001
         dispatch.routing_failed(exc)
+
+
+def _fail_entries(items: list[Tracked], error: BaseException | None) -> None:
+    for ref, entry_id in items:
+        recorder = ref()
+        if recorder is not None:
+            try:
+                recorder.fail_begin(entry_id, error)
+            except Exception as exc:  # noqa: BLE001 - never alter the application's transaction
+                dispatch.routing_failed(exc)
+
+
+def _fail_begin_stack(info: dict[str, Any], error: BaseException | None) -> None:
+    stack = _stack(info)
+    if not stack:
+        return
+    closing, stack[:] = stack[:], []
+    _savepoints(info).clear()
+    info.pop(LAST_ERROR, None)
+    _fail_entries(closing, error)
+
+
+def _fail_savepoint(info: dict[str, Any], error: BaseException | None) -> None:
+    savepoints = _savepoints(info)
+    if not savepoints:
+        return
+    _, frame = savepoints.pop()
+    if not frame:
+        return
+    stack = _stack(info)
+    tracked = {id(item) for item in frame}
+    stack[:] = [item for item in stack if id(item) not in tracked]
+    _fail_entries(frame, error)
 
 
 def tx_handle_error(exception_context: Any) -> None:
     try:
         conn = exception_context.connection
-        if exception_context.statement is not None or conn is None or PENDING_COMMIT not in conn.info:
+        if conn is None:
             return
         error = exception_context.sqlalchemy_exception or exception_context.original_exception
-        # Only an error raised while the committing transaction is still active is the DBAPI commit failing.
-        _settle(conn.info, error if conn.in_transaction() else None)
+        stmt = exception_context.statement
+        info = conn.info
+        if stmt is not None:
+            if isinstance(stmt, str) and stmt.lstrip().upper().startswith("SAVEPOINT"):
+                _fail_savepoint(info, error)
+            elif info.get("sharpit_tx"):
+                _record_last_error(info, error)
+            return
+        if PENDING_COMMIT in info:
+            # Only an error raised while the committing transaction is still active is the DBAPI commit failing.
+            _settle(info, error if conn.in_transaction() else None)
+            return
+        in_tx = getattr(conn, "in_transaction", None)
+        if not (callable(in_tx) and in_tx()):
+            _fail_begin_stack(info, error)
+        elif info.get("sharpit_tx"):
+            _record_last_error(info, error)
     except Exception as exc:  # noqa: BLE001 - never affect the application's transaction
         dispatch.routing_failed(exc)
 
@@ -464,31 +817,33 @@ def tx_checkin(_dbapi_connection: Any, connection_record: Any) -> None:
     try:
         if connection_record is not None:
             _settle(connection_record.info)
+            connection_record.info.pop(LAST_ERROR, None)
     except Exception as exc:  # noqa: BLE001 - never affect the pool
         dispatch.routing_failed(exc)
 
 
 def tx_savepoint(conn: Any, name: str | None) -> None:
     try:
-        stack = _stack(conn.info)
+        conn_info = conn.info
+        stack = _stack(conn_info)
         parents = {id(recorder): entry_id for ref, entry_id in stack if (recorder := ref()) is not None}
         before = len(stack)
-        _begin(conn, parents)
-        _savepoints(conn.info).append((name, stack[before:]))
+        _begin(conn, parents, savepoint=True, conn_info=conn_info)
+        _savepoints(conn_info).append((name, stack[before:]))
     except Exception as exc:  # noqa: BLE001 - never affect the application's transaction
         dispatch.routing_failed(exc)
 
 
 def tx_rollback_savepoint(conn: Any, name: str, context: object) -> None:
     try:
-        _end_savepoint(conn, name, "ROLLED_BACK")
+        _end_savepoint(conn.info, name, "ROLLED_BACK")
     except Exception as exc:  # noqa: BLE001 - never affect the application's transaction
         dispatch.routing_failed(exc)
 
 
 def tx_release_savepoint(conn: Any, name: str, context: object) -> None:
     try:
-        _end_savepoint(conn, name, "COMMITTED")
+        _end_savepoint(conn.info, name, "COMMITTED")
     except Exception as exc:  # noqa: BLE001 - never affect the application's transaction
         dispatch.routing_failed(exc)
 
@@ -509,6 +864,35 @@ SOURCE = "transactions"  # the capture registry entry's name, and its mark in ``
 _contexts_lock = threading.Lock()
 _contexts: weakref.WeakValueDictionary[str, SharpitContext] = weakref.WeakValueDictionary()
 _context_attachments: dict[str, int] = {}  # live attachments per context id: one remove() must not unroute the rest
+_context_refs: tuple[weakref.ref[SharpitContext], ...] = ()
+
+
+def _refresh_context_refs() -> None:
+    """Swap the immutable context-ref snapshot under ``_contexts_lock`` so ``_targets`` reads lock-free."""
+    global _context_refs  # noqa: PLW0603
+    _context_refs = tuple(_contexts.valuerefs())
+
+
+def clear_contexts() -> None:
+    with _contexts_lock:
+        _contexts.clear()
+        _context_attachments.clear()
+        _refresh_context_refs()
+
+
+def following(ctx: SharpitContext) -> bool:
+    """Whether the transaction listeners run for ``ctx``: ``transaction`` journal events can be produced."""
+    if not isinstance(ctx.capture.transactions, TransactionRecorder):
+        return False
+    if SOURCE in getattr(ctx.capture, "suspended_sources", ()):
+        return False
+    sa = sqla.sqlalchemy_module()
+    if sa is None:
+        return False
+    with _contexts_lock:
+        if ctx.context_id not in _contexts:
+            return False
+    return all(sa.event.contains(sa.engine.Engine, ev, fn) for ev, fn in CONNECTION_CALLBACKS.items())
 
 
 def _release_attachment() -> None:
@@ -548,6 +932,7 @@ def attach(ctx: SharpitContext | None = None) -> Callable[[], None] | None:
         with _contexts_lock:
             _contexts[ctx.context_id] = ctx
             _context_attachments[ctx.context_id] = _context_attachments.get(ctx.context_id, 0) + 1
+            _refresh_context_refs()
 
     released = False
 
@@ -565,5 +950,6 @@ def attach(ctx: SharpitContext | None = None) -> Callable[[], None] | None:
                     _context_attachments[ctx.context_id] = left
                 else:
                     _contexts.pop(ctx.context_id, None)
+                    _refresh_context_refs()
 
     return remove

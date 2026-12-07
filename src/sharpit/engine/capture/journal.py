@@ -200,6 +200,11 @@ def _sql(sql: str, masker: Masker) -> str:
     return _literal_free(sql, masker) if cut < 0 else _literal_free(sql[:cut], masker) + " ?"
 
 
+def display_shape(sql: str) -> str:
+    """``JournalTextExposure.displayShape``: literal-free shape of ``sql`` regardless of live exposure."""
+    return _sql(sql, _READ_MASKER)
+
+
 def _verbatim(masker: Masker) -> bool:
     """FULL exposure or secret masking off: text is shown as recorded (sharpit's own token still hidden)."""
     shown, hidden = masker.mask("password", "x")

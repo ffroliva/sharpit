@@ -20,7 +20,7 @@ BOOTUI_KINDS = (
      {"sql", "connection", "cache", "rest-client", "orm"}),
     ("exception-hotspots", "Exception hotspots", REQ, {"exception"}, set()),
     ("errors-behind-2xx", "Errors behind 2xx responses", REQ, {"http"},
-     {"transaction", "exception", "log", "rest-client"}),  # BootUI also lists fault-tolerance: never read here
+     {"transaction", "exception", "log", "rest-client", "sql"}),  # sql per D-rollback; fault-tolerance unread here
     ("repeated-selects", "Repeated SELECTs", REQ, {"sql"}, {"transaction"}),
     ("connections-per-request", "Connections held together", REQ, {"connection"}, set()),
     ("safe-method-dml", "Writes in GET requests", REQ, {"http", "sql"}, set()),
@@ -28,7 +28,7 @@ BOOTUI_KINDS = (
     ("anonymous-data-reach", "Anonymous writes", REQ, {"http", "sql", "authorization"}, set()),
     ("anonymous-success-on-restricted-route", "Anonymous success on a restricted route", REQ,
      {"http", "authorization"}, set()),
-    ("split-transaction-writes", "Writes split across transactions", REQ, {"sql", "transaction"}, set()),
+    ("split-transaction-writes", "Write atomicity to verify", REQ, {"sql", "transaction"}, set()),
     ("unbatched-write-loop", "Unbatched write loops", REQ, {"sql"}, {"transaction"}),
     ("transactional-listener-skipped", "Transactional listeners skipped", REQ, {"app-event"}, set()),
     ("after-commit-writes", "Writes after commit", REQ, {"app-event", "sql", "transaction"}, set()),
