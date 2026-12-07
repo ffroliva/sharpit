@@ -15,7 +15,7 @@ from sharpit.engine.collectors.insights.sql_readability import (
     event_duration,
     read_statement,
 )
-from sharpit.engine.collectors.insights.text import counted, millis, primary_call_site
+from sharpit.engine.collectors.insights.text import counted, millis, primary_call_site, statement_text
 from sharpit.engine.collectors.insights.transaction_windows import TransactionWindows
 from sharpit.engine.sqltext import MASK
 
@@ -35,7 +35,7 @@ WHAT_TO_CHECK = [
     "of issuing one statement per row.",
     "With PostgreSQL or MySQL, check whether the driver rewrites a batch into fewer statements, such as "
     "`reWriteBatchedInserts` or `rewriteBatchedStatements`.",
-    "If writes go through DB-API, send them as one batch, such as `JdbcTemplate.batchUpdate`.",
+    "If writes go through DB-API, send them with `executemany()`.",
 ]
 COLUMNS = ["Request", "Statement", "Executions", "Call site"]
 
@@ -51,7 +51,8 @@ class Grouping(Enum):
         "together per request."
     )
     UNPLACED = (
-        "A transaction or statement had no monotonic time, so executions are counted per request, not per transaction."
+        "A transaction or statement had no monotonic time, or overlapping independent windows or a thread with no "
+        "window prevented placement, so executions are counted per request, not per transaction."
     )
 
 
@@ -69,7 +70,7 @@ class _Loop:
     def add(self, event: dict[str, object]) -> None:
         if not self.statement:
             sql = event.get("sql")
-            self.statement = sql if isinstance(sql, str) else ""
+            self.statement = statement_text(sql if isinstance(sql, str) else "")
         self.executions += 1
         duration = event_duration(event)
         if duration < 0:
@@ -228,18 +229,18 @@ def _limitations(loops: list[_Loop], total: int, unknown_time: bool) -> list[str
     return [
         "Counts executions the database ran with a batch size of one: a statement sent in a JDBC batch is "
         "not counted, and neither is one whose batch size is unknown.",
-        _total_time_text(total, unknown_time),
         *(grouping.value for grouping in groupings),
+        _total_time_text(total, unknown_time),
         "CTE-headed writes and procedure calls are not classified as writes, so no finding does not prove "
         "read-only behavior.",
     ]
 
 
-def _finding_row(loop: _Loop) -> list[str]:
+def _finding_row(loop: _Loop, statement: str) -> list[str]:
     duration_text = "unknown" if loop.unknown_time else millis(loop.nanos)
     return [
         loop.request.request_id,
-        loop.statement,
+        statement,
         str(loop.executions),
         duration_text,
         primary_call_site(loop.call_sites),
@@ -262,7 +263,7 @@ def _finding(route: str, loops: list[_Loop], eligible: int) -> Finding:
         what_to_check=WHAT_TO_CHECK,
         exemplar_request_ids=[loop.request.request_id for loop in ordered[:3]],
         columns=COLUMNS,
-        rows=[_finding_row(loop) for loop in ordered],
+        rows=[_finding_row(loop, statement) for loop in ordered],
         limitations=_limitations(ordered, total, unknown_time),
     )
 

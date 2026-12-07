@@ -10,7 +10,7 @@ from sharpit.engine.collectors.insights.finding import Evaluation, Finding
 from sharpit.engine.collectors.insights.requests import Request, ids_withheld, project_requests
 from sharpit.engine.collectors.insights.snapshot import Snapshot
 from sharpit.engine.collectors.insights.sql_readability import read_statement
-from sharpit.engine.collectors.insights.text import counted, quoted, unit
+from sharpit.engine.collectors.insights.text import counted, statement_text, unit
 from sharpit.engine.collectors.insights.transaction_windows import TransactionWindows, Window
 
 KIND = "split-transaction-writes"
@@ -64,7 +64,7 @@ class _Unit:
 
     def add(self, write: dict[str, object]) -> None:
         sql = write.get("sql")
-        self.statements.append(quoted(sql if isinstance(sql, str) else ""))
+        self.statements.append(statement_text(sql if isinstance(sql, str) else ""))
 
     def describe(self) -> str:
         if not self.placed:

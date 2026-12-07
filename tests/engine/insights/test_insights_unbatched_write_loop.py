@@ -358,3 +358,33 @@ def test_commented_writes_are_recognized_under_full_exposure(statement: str) -> 
     observations = run.observations()
     assert len(observations) == 1
     assert observations[0]["status"] == "OBSERVED"
+
+
+def test_python_advice_unplaced_wording_and_bootui_limitations_order_and_row_shape() -> None:
+    run = Run(exposure=Exposure.FULL)
+    run.request(
+        tx(100, 200),
+        tx(130, 140),
+        *(sql("insert into audit (order_id) values (101)", completed_nanos=135) for _ in range(12)),
+    )
+    run.request(
+        tx(100, 200),
+        tx(130, 140),
+        *(sql("insert into audit (order_id) values (101)", completed_nanos=135) for _ in range(10)),
+    )
+
+    finding = run.observations()[0]
+    assert all("JdbcTemplate" not in check for check in finding["whatToCheck"])
+    assert "If writes go through DB-API, send them with `executemany()`." in finding["whatToCheck"]
+
+    limits = finding["limitations"]
+    assert limits[0].startswith("Counts executions the database ran with a batch size of one:")
+    assert "no monotonic time" in limits[1]
+    assert "overlapping" in limits[1]
+    assert "thread" in limits[1]
+    assert limits[2].startswith("Total time is")
+    assert limits[3].startswith("CTE-headed writes")
+
+    detail = InsightsService(run.journal).insight(str(finding["id"]))
+    assert detail["rows"][0]["cells"][1] == "insert into audit (order_id) values (?)"
+    assert detail["rows"][1]["cells"][1] == "insert into audit (order_id) values (?)"

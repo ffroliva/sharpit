@@ -528,3 +528,21 @@ def test_commented_writes_are_recognized_under_full_exposure(statement: str) -> 
     assert observations[0]["subject"] == "POST /api/orders"
     rows = run.service().insight(str(observations[0]["id"]))["rows"]
     assert rows[0]["cells"][:2] == ["r1", "2"]
+
+
+def test_split_rows_use_display_shape_under_full_exposure() -> None:
+    run = Run(Exposure.FULL)
+    run.request(
+        "POST",
+        "/api/orders",
+        tx("OrderService.place", start=100, end=200),
+        sql("/* Hibernate insert */ insert into orders values (42)", 150),
+        sql("insert into audit values ('secret-token-value')", 250),
+    )
+
+    observation = run.observations()[0]
+    boundaries = str(run.service().insight(str(observation["id"]))["rows"][0]["cells"][2])
+    assert "insert into orders values (?)" in boundaries
+    assert "insert into audit values (?)" in boundaries
+    assert "42" not in boundaries
+    assert "secret-token-value" not in boundaries

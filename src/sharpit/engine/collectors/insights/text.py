@@ -6,6 +6,8 @@ import functools
 from collections import Counter
 from collections.abc import Sequence
 
+from sharpit.engine.capture.journal import display_shape
+
 _FNV_BASIS, _FNV_PRIME, _MASK64 = 0xCBF29CE484222325, 0x100000001B3, (1 << 64) - 1
 
 
@@ -36,6 +38,11 @@ def quoted(text: str | None) -> str:
     """``InsightText.quoted``: whitespace flattened, cut to 80 characters with an ellipsis."""
     flat = " ".join((text or "").split())
     return flat if len(flat) <= MAX_QUOTED else flat[: MAX_QUOTED - 1] + "…"
+
+
+def statement_text(sql: str | None) -> str:
+    """``InsightText.statement``: literal-free display shape, quoted to 80 characters."""
+    return quoted(display_shape(sql or ""))
 
 
 # repeated-selects' default floor (RepeatedSelects.java:44-61); the kind's lane shares these literals, not a copy
