@@ -17,7 +17,8 @@
   let severity = $state('');
   let profile = $state<RequestProfile | null>(null);
   let profileError = $state<string | null>(null);
-  let profileOpen = $state(false);
+  let profileId = $state<string | null>(null);
+  let profileLoading = $state(false);
   let drawer = $state<HTMLDialogElement>();
   let opener: HTMLElement | null = null;
   let pointerStartedOnBackdrop = false;
@@ -32,7 +33,7 @@
     return () => stream.close();
   });
   $effect(() => {
-    if (!profileOpen) return;
+    if (profileId === null) return;
     const onKeydown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -48,34 +49,35 @@
   async function loadProfile(entry: ActivityEntry, openerEl?: HTMLElement | null) {
     const seq = ++profileSeq;
     if (openerEl !== undefined) opener = openerEl;
-    const wasOpen = profileOpen;
-    profileOpen = true;
-    if (!wasOpen) {
-      profile = null;
-      profileError = null;
-      await tick();
-      if (seq !== profileSeq || !profileOpen) return;
-      if (drawer && !drawer.open) {
+    const wasOpen = profileId !== null;
+    profileId = entry.id;
+    profileLoading = true;
+    profile = null;
+    profileError = null;
+    if (!wasOpen && drawer) {
+      if (!drawer.open) {
         if (typeof drawer.showModal === 'function') drawer.showModal();
         else drawer.setAttribute('open', '');
       }
-      drawer?.focus();
-    } else {
-      profileError = null;
+      drawer.focus();
     }
     try {
       const next = await get<RequestProfile>(`activity/request/${encodeURIComponent(entry.id)}`);
-      if (seq !== profileSeq || !profileOpen) return;
+      if (seq !== profileSeq || profileId === null) return;
       profile = next;
-      if (wasOpen) {
-        await tick();
-        if (drawer && (!drawer.contains(document.activeElement) || (document.activeElement as HTMLElement | null)?.matches(':disabled'))) {
-          drawer.focus();
+    } catch (e) {
+      if (seq !== profileSeq || profileId === null) return;
+      profileError = errorText(e);
+    } finally {
+      if (seq === profileSeq && profileId !== null) {
+        profileLoading = false;
+        if (wasOpen) {
+          await tick();
+          if (drawer && (!drawer.contains(document.activeElement) || (document.activeElement as HTMLElement | null)?.matches(':disabled'))) {
+            drawer.focus();
+          }
         }
       }
-    } catch (e) {
-      if (seq !== profileSeq || !profileOpen) return;
-      profileError = errorText(e);
     }
   }
 
@@ -84,9 +86,10 @@
   }
 
   function close() {
-    if (!profileOpen) return;
+    if (profileId === null) return;
     profileSeq++;
-    profileOpen = false;
+    profileId = null;
+    profileLoading = false;
     profile = null;
     profileError = null;
     if (drawer?.open) {
@@ -99,7 +102,7 @@
   }
 
   const profileableEntries = $derived(report.data?.entries.filter((entry) => entry.type === 'REQUEST' && entry.profileable) ?? []);
-  const profileIndex = $derived(profileableEntries.findIndex((entry) => entry.id === profile?.request?.id));
+  const profileIndex = $derived(profileId ? profileableEntries.findIndex((entry) => entry.id === profileId) : -1);
   function stepProfile(direction: -1 | 1) {
     const entry = profileableEntries[profileIndex + direction];
     if (entry) void loadProfile(entry);
@@ -170,10 +173,10 @@
     close();
   }}
   onclose={() => {
-    if (profileOpen) close();
+    if (profileId !== null) close();
   }}
 >
-  {#if profileOpen}
+  {#if profileId !== null}
     <div class="drawer-body">
     <h2>
       {profile?.request?.summary ?? 'Request profile'}
@@ -186,7 +189,7 @@
       <button class="link" onclick={close}>Close</button>
     </h2>
     {#if profileError}<p class="danger" role="alert">{profileError}</p>
-    {:else if !profile}<p class="muted">Loading…</p>
+    {:else if profileLoading || !profile}<p class="muted" role="status">Loading…</p>
     {:else if !profile.available}<p class="muted">{profile.unavailableReason ?? 'No profile available'}</p>
     {:else}
       {#if profile.timing}
