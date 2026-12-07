@@ -171,6 +171,18 @@ candidates per route. SQLAlchemy reports SQL statements, not ORM sessions or ent
 (sessions, flushes, transactions, entity and collection counts) are `null`, each with a reason. It needs SQL Trace, and
 reports `statistics.warnings` when SQL Trace recording is paused.
 
+Live Activity (`GET {api}/activity`; MCP `get_live_activity`; CLI `activity`) renders its rows from the runtime
+journal while the journal records, and from the panel buffers otherwise. `?source=journal` or `?source=buffers` picks
+the feed for one request (REST only; the tool always serves the default); any other value is a 400 that echoes the
+value masked and cut at 64 characters. The journal feed reads the newest 200 journal events: counts, KPIs, parents,
+N+1 flags and filters (`type`, `severity`, `since`, `route`, `run`, `requestId`, `noRequest`, `q`) cover that window,
+and a warning ("Searched the newest n of m retained entries; ...") says when the ring holds more. The buffer feed takes
+`type`, `severity`, `since` and `q` only and warns that it ignores the route, run, request id and no-request filters.
+Under `SHARPIT_EXPOSE_VALUES=METADATA_ONLY` the journal withholds its events, so Live Activity serves the buffers with
+the warning "The runtime journal withholds its events under metadata-only exposure, so Live Activity is showing the
+buffers." With the journal off (`SHARPIT_RUNTIME_JOURNAL_ENABLED=false`), `?source=journal` adds the warning that this
+feed comes from the panel buffers.
+
 Data rows are listed with `relationships: null` and the reason "Mappers are not configured yet: the app has not run a
 query" until the app's first query has configured the mappers. PostgreSQL query text is masked (string, dollar-quoted
 and numeric literals; comments dropped) unless `SHARPIT_EXPOSE_VALUES=FULL`. If `pg_stat_statements` is not preloaded,
