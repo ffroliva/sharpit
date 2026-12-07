@@ -20,10 +20,10 @@ import pytest
 from golden import ROOT as GOLDEN_ROOT
 from golden import assert_parity
 from sharpit.engine.capture import activity_feed
-from sharpit.engine.capture.activity_feed import Feed, FeedFilter, feed_rows, panel_gate, render_feed
+from sharpit.engine.capture.activity_feed import Feed, FeedFilter, RowDetails, feed_rows, panel_gate, render_feed
 from sharpit.engine.capture.activity_shape import ENTRY_KEYS, KPI_KEYS
 from sharpit.engine.capture.correlation import RequestInfo
-from sharpit.engine.capture.exchanges import exchange_row, http_event
+from sharpit.engine.capture.exchanges import HttpExchangeBuffer, exchange_row, http_event
 from sharpit.engine.capture.journal import FeedWindow, RuntimeJournal
 from sharpit.engine.capture.request_journal import AiCallOwners, panel_of
 from sharpit.engine.capture.routes import route_of
@@ -1048,3 +1048,90 @@ def test_journal_feed_report_keys_sources_and_golden_shape() -> None:
         "origins": [],
     }
     assert_parity("activity", "captured", report)
+
+
+# --- Task 15: row details and profileable (S8, S30, S31) ---
+# The BootUI case for the four tests below (exception and principal only, D-details):
+# ported: JournalActivityFeedTests.liveRowsAreCompletedWithTheMaskedDetailTheBuffersStillHoldJoinedByIdentity
+
+
+def _by_type(feed: Feed | None) -> dict[str, list[dict[str, Any]]]:
+    assert feed is not None
+    rows: dict[str, list[dict[str, Any]]] = {}
+    for row in feed.entries:
+        rows.setdefault(row["type"], []).append(row)
+    return rows
+
+
+def test_a_request_row_carries_the_principal_the_exchange_buffer_holds() -> None:
+    journal = _journal()
+    _offer(journal, _http("r1", epochMillis=EPOCH), _http("r2", epochMillis=EPOCH + 1))
+    exchanges = [{"id": "r1", "principal": "admin"}, {"id": "r2", "principal": " "}]
+    detailed = _by_type(render_feed(journal, SETTINGS, details=RowDetails.of(exchanges)))["REQUEST"]
+    assert {row["id"]: row["securedPrincipal"] for row in detailed} == {"r1": "admin", "r2": None}
+    plain = _by_type(render_feed(journal, SETTINGS))["REQUEST"]
+    assert [row["securedPrincipal"] for row in plain] == [None, None]  # without details, metadata only
+
+
+def test_an_exception_row_gets_its_message_and_location_while_the_store_holds_the_group() -> None:
+    journal = _journal()
+    _offer(
+        journal,
+        _child("exception", "r1", groupId="g1", exceptionClass="ValueError", epochMillis=EPOCH + 1),
+        _child("exception", "r1", groupId="g2", exceptionClass="KeyError", epochMillis=EPOCH + 2),
+        _child("exception", "r1", groupId="evicted", exceptionClass="OSError", epochMillis=EPOCH + 3),
+        _http("r1"),
+    )
+    groups = {"g1": {"message": "boom ****", "location": "orders.py:42"}, "g2": {"message": " ", "location": "a.py:7"}}
+    plain = {row["exceptionGroupId"]: row for row in _by_type(render_feed(journal, SETTINGS))["EXCEPTION"]}
+    details = RowDetails.of(None, groups.get)
+    shown = {
+        row["exceptionGroupId"]: row for row in _by_type(render_feed(journal, SETTINGS, details=details))["EXCEPTION"]
+    }
+    assert (shown["g1"]["summary"], shown["g1"]["detail"]) == (f"{plain['g1']['summary']}: boom ****", "orders.py:42")
+    assert (shown["g2"]["summary"], shown["g2"]["detail"]) == (plain["g2"]["summary"], "a.py:7")  # a blank message
+    assert (shown["evicted"]["summary"], shown["evicted"]["detail"]) == (
+        plain["evicted"]["summary"],
+        plain["evicted"]["detail"],
+    )
+
+
+def test_a_row_whose_evidence_the_buffers_no_longer_hold_keeps_its_metadata() -> None:
+    journal = _journal()
+    _family(journal)
+    plain = render_feed(journal, SETTINGS)
+    assert plain is not None
+    assert len(plain.entries) == 6  # positive control: every row is shown
+    empty = render_feed(journal, SETTINGS, details=RowDetails.of([], lambda group_id: None))
+    assert empty is not None
+    # every row keeps its metadata; a request whose exchange is gone is no longer profileable
+    expected = [{**row, "profileable": False} if row["type"] == "REQUEST" else row for row in plain.entries]
+    assert empty.entries == expected
+
+
+def test_a_request_row_is_not_profileable_once_the_exchange_buffer_dropped_it() -> None:
+    journal = _journal()
+    buffer = HttpExchangeBuffer(2)
+    for i in range(3):
+        journal.offer(_http(f"r{i}", epochMillis=EPOCH + i))
+        buffer.add({"id": f"r{i}", "principal": None})
+    rows = _by_type(render_feed(journal, SETTINGS, details=RowDetails.of(buffer.rows())))["REQUEST"]
+    assert {row["id"]: row["profileable"] for row in rows} == {"r0": False, "r1": True, "r2": True}
+    off = _by_type(render_feed(journal, SETTINGS))["REQUEST"]  # the exchange buffer is off
+    assert {row["profileable"] for row in off} == {False}
+
+
+# Task 15 removes these marks; applied after the definitions so each test's source is unchanged when they go
+_TASK_15 = pytest.mark.xfail(strict=True, reason="Task 15")
+test_a_request_row_carries_the_principal_the_exchange_buffer_holds = _TASK_15(
+    test_a_request_row_carries_the_principal_the_exchange_buffer_holds
+)
+test_an_exception_row_gets_its_message_and_location_while_the_store_holds_the_group = _TASK_15(
+    test_an_exception_row_gets_its_message_and_location_while_the_store_holds_the_group
+)
+test_a_row_whose_evidence_the_buffers_no_longer_hold_keeps_its_metadata = _TASK_15(
+    test_a_row_whose_evidence_the_buffers_no_longer_hold_keeps_its_metadata
+)
+test_a_request_row_is_not_profileable_once_the_exchange_buffer_dropped_it = _TASK_15(
+    test_a_request_row_is_not_profileable_once_the_exchange_buffer_dropped_it
+)

@@ -9,7 +9,7 @@ selected events are masked whole. Under ``METADATA_ONLY`` the feed reads nothing
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from functools import partial
@@ -106,6 +106,27 @@ class Feed:
     kpis: dict[str, Any]
     warnings: list[str]
     sources: list[str]
+
+
+@dataclass(frozen=True, slots=True)
+class RowDetails:
+    """``JournalRowDetails`` for D-details: the masked principal of each exchange the buffer holds, by its id (the
+    request id), and the exception store's group by its id; ``None`` for a buffer or store that is off."""
+
+    exchanges: Mapping[str, Mapping[str, Any]] | None = None
+    group_of: Callable[[str], Mapping[str, Any] | None] | None = None
+
+    @classmethod
+    def of(
+        cls,
+        exchanges: Iterable[Mapping[str, Any]] | None,
+        group_of: Callable[[str], Mapping[str, Any] | None] | None = None,
+    ) -> RowDetails:
+        """The details of one read: the exchange rows indexed once by id."""
+        return cls(None if exchanges is None else {str(row["id"]): row for row in exchanges}, group_of)
+
+
+NO_DETAILS = RowDetails()
 
 
 def panel_gate(settings: SharpitSettings) -> Callable[[str], bool]:
@@ -349,6 +370,7 @@ def render_feed(
     limit: int | None = None,
     panel_enabled: Callable[[str], bool] | None = None,
     health: str | None = None,
+    details: RowDetails = NO_DETAILS,
 ) -> Feed | None:
     """``JournalActivityFeed.render`` over the journal window: the rows ``query`` accepts, newest first, at most
     ``limit``, and the per-type counts of every row; ``None`` under ``METADATA_ONLY`` (the caller serves the buffer
