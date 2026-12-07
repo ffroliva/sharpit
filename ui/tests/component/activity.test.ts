@@ -224,3 +224,67 @@ it('keeps focus inside the dialog when stepping to the next profile', async () =
   expect(document.activeElement).not.toBe(document.body);
   expect((document.activeElement as HTMLElement | null)?.matches(':disabled')).toBe(false);
 });
+
+// ported: LiveActivity.vue::loadProfile
+it('clears the previous profile and shows loading when stepping fails', async () => {
+  const second = { ...entry, id: 'r2', summary: 'GET /pets', path: '/pets' };
+  let resolveSecond!: (res: Response) => void;
+  h.fetchMock.mockImplementation((input) => {
+    const url = String(input);
+    if (url.startsWith('api/activity/request/r1')) return Promise.resolve(json(200, profile));
+    if (url.startsWith('api/activity/request/r2')) return new Promise<Response>((resolve) => (resolveSecond = resolve));
+    return Promise.resolve(isFeed(url) ? json(200, report([entry, second])) : json(404, { error: 'unrouted' }));
+  });
+  h.mount(Activity);
+  await until(() => expect(h.text()).toContain('GET /pets'));
+  [...h.target.querySelectorAll<HTMLButtonElement>('button.link')].find((b) => b.textContent?.includes('GET /owners'))!.click();
+  await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('7 executions'));
+
+  h.target.querySelector<HTMLButtonElement>('dialog[open] button[aria-label="Next profileable entry"]')!.click();
+  flushSync();
+  const dialog = h.target.querySelector<HTMLDialogElement>('dialog[open]')!;
+  expect(dialog.querySelector('h2')?.textContent).not.toContain('GET /owners');
+  expect(dialog.textContent).toContain('Loading');
+
+  resolveSecond(json(500, { error: 'profile boom' }));
+  await until(() => expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('profile boom'));
+  expect(dialog.querySelector('h2')?.textContent).toContain('Request profile');
+  expect(dialog.querySelector('h2')?.textContent).not.toContain('GET /owners');
+  expect(dialog.textContent).not.toContain('7 executions');
+});
+
+// ported: LiveActivity.vue::currentProfileIndex
+it('two quick Next clicks step from A through B to C by requested id', async () => {
+  const second = { ...entry, id: 'r2', summary: 'GET /pets', path: '/pets' };
+  const third = { ...entry, id: 'r3', summary: 'GET /vets', path: '/vets' };
+  let resolveB!: (res: Response) => void;
+  let resolveC!: (res: Response) => void;
+  h.fetchMock.mockImplementation((input) => {
+    const url = String(input);
+    if (url.startsWith('api/activity/request/r1')) return Promise.resolve(json(200, profile));
+    if (url.startsWith('api/activity/request/r2')) return new Promise<Response>((resolve) => (resolveB = resolve));
+    if (url.startsWith('api/activity/request/r3')) return new Promise<Response>((resolve) => (resolveC = resolve));
+    return Promise.resolve(isFeed(url) ? json(200, report([entry, second, third])) : json(404, { error: 'unrouted' }));
+  });
+  h.mount(Activity);
+  await until(() => expect(h.text()).toContain('GET /vets'));
+  [...h.target.querySelectorAll<HTMLButtonElement>('button.link')].find((b) => b.textContent?.includes('GET /owners'))!.click();
+  await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('7 executions'));
+
+  const next = () => h.target.querySelector<HTMLButtonElement>('dialog[open] button[aria-label="Next profileable entry"]')!;
+  next().click();
+  flushSync();
+  next().click();
+  flushSync();
+
+  expect(h.calls('GET')).toContain('api/activity/request/r2');
+  expect(h.calls('GET')).toContain('api/activity/request/r3');
+
+  resolveC(json(200, { ...profile, request: { ...(profile.request ?? entry), id: 'r3', summary: 'GET /vets' } }));
+  await until(() => expect(h.target.querySelector('dialog[open] h2')?.textContent).toContain('GET /vets'));
+
+  resolveB(json(200, { ...profile, request: { ...(profile.request ?? entry), id: 'r2', summary: 'GET /pets' } }));
+  await new Promise((r) => setTimeout(r, 20));
+  expect(h.target.querySelector('dialog[open] h2')?.textContent).toContain('GET /vets');
+  expect(next().disabled).toBe(true);
+});
