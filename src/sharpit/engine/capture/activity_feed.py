@@ -413,8 +413,36 @@ def render_feed(
             continue
         row = _rendered(feed, decision, here, requests, masked)
         if row is not None:
-            rows.append(_completed(row, journal, feed, decision, owner, requests, selects, settings))
+            row = _completed(row, journal, feed, decision, owner, requests, selects, settings)
+            rows.append(_detailed(row, decision, details))
     return report(rows)
+
+
+def _detailed(row: dict[str, Any], decision: Decision, details: RowDetails) -> dict[str, Any]:
+    """``JournalRowDetails.apply`` (``JournalRowDetails.java:103-117``) for D-details: a REQUEST row's principal, and
+    profileable only while the exchange buffer holds its exchange (D-profileable); an EXCEPTION row's group message and
+    location while the store holds the group. Joined by the shown ids; the buffers' rows are masked already."""
+    if decision.source == "http":
+        exchanges = details.exchanges or {}
+        held = None if decision.request_id is None else exchanges.get(decision.request_id)
+        row["profileable"] = held is not None
+        principal = None if held is None else held.get("principal")
+        if isinstance(principal, str) and principal.strip():
+            row["securedPrincipal"] = principal
+    elif decision.source == "exception" and decision.group_id is not None and details.group_of is not None:
+        _with_group(row, details.group_of(decision.group_id))
+    return row
+
+
+def _with_group(row: dict[str, Any], group: Mapping[str, Any] | None) -> None:
+    """The group's message after the summary and its location as the detail; a blank message adds the location only."""
+    if group is None:
+        return
+    message, location = group.get("message"), group.get("location")
+    if isinstance(message, str) and message.strip():
+        row["summary"], row["detail"] = f"{row['summary']}: {message}", location
+    elif location is not None:
+        row["detail"] = location
 
 
 def _completed(

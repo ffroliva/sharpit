@@ -135,12 +135,13 @@ def test_a_request_row_id_is_the_request_id_the_exchange_and_the_journal_share()
         request_headers=[],
         response_headers=[],
     )
-    rows = feed_rows(journal, SETTINGS)
-    assert rows is not None
+    feed = render_feed(journal, SETTINGS, details=RowDetails.of([exchange]))
+    assert feed is not None
+    rows = feed.entries
     assert [row["type"] for row in rows] == ["REQUEST"]
     assert rows[0]["id"] == exchange["id"]
     assert rows[0]["id"] == event["requestId"]
-    assert rows[0]["profileable"] is True
+    assert rows[0]["profileable"] is True  # the exchange buffer holds it (D-profileable)
 
 
 def test_other_rows_are_run_id_and_sequence() -> None:
@@ -1119,19 +1120,3 @@ def test_a_request_row_is_not_profileable_once_the_exchange_buffer_dropped_it() 
     assert {row["id"]: row["profileable"] for row in rows} == {"r0": False, "r1": True, "r2": True}
     off = _by_type(render_feed(journal, SETTINGS))["REQUEST"]  # the exchange buffer is off
     assert {row["profileable"] for row in off} == {False}
-
-
-# Task 15 removes these marks; applied after the definitions so each test's source is unchanged when they go
-_TASK_15 = pytest.mark.xfail(strict=True, reason="Task 15")
-test_a_request_row_carries_the_principal_the_exchange_buffer_holds = _TASK_15(
-    test_a_request_row_carries_the_principal_the_exchange_buffer_holds
-)
-test_an_exception_row_gets_its_message_and_location_while_the_store_holds_the_group = _TASK_15(
-    test_an_exception_row_gets_its_message_and_location_while_the_store_holds_the_group
-)
-test_a_row_whose_evidence_the_buffers_no_longer_hold_keeps_its_metadata = _TASK_15(
-    test_a_row_whose_evidence_the_buffers_no_longer_hold_keeps_its_metadata
-)
-test_a_request_row_is_not_profileable_once_the_exchange_buffer_dropped_it = _TASK_15(
-    test_a_request_row_is_not_profileable_once_the_exchange_buffer_dropped_it
-)
