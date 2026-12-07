@@ -733,3 +733,13 @@ _TASK_22 = pytest.mark.xfail(strict=True, reason="Task 22")
 test_metadata_only_serves_the_buffer_feed_with_a_warning_by_default = _TASK_22(
     test_metadata_only_serves_the_buffer_feed_with_a_warning_by_default
 )
+
+
+def test_characterization_the_journal_report_carries_the_cached_health_status():
+    # no BootUI test; covers JournalActivityReports.java:114-118: the KPIs carry the cached health status
+    ctx = _journal_ctx()
+    assert _report(ctx, source="journal")["kpis"]["healthStatus"] is None
+    health_service(ctx)._last = {"status": "DOWN"}  # pyright: ignore[reportPrivateUsage]
+    report = _report(ctx, source="journal")
+    assert report["sources"] == ["Runtime journal"]
+    assert report["kpis"]["healthStatus"] == "DOWN"

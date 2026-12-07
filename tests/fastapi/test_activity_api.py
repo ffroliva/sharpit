@@ -702,3 +702,30 @@ def test_blank_query_parameters_are_not_journal_only_filters():
         assert BUFFER_SOURCE_FILTERS not in warnings, source
     warned = client.get(API, params={"source": "buffers", "noRequest": " TRUE "}).json()["warnings"]
     assert BUFFER_SOURCE_FILTERS in warned
+
+
+def test_characterization_a_journal_exception_row_carries_its_store_group_over_rest():
+    # no BootUI test; covers JournalRowDetails.java:103-121 (D-details): the store's message and location
+    _, handle, client = _journal_app()
+    store = handle.context.capture.exceptions
+    assert store is not None
+    group = store.report()["groups"][0]
+    assert group["message"], "positive control: the store holds the /boom group's message"
+    row = next(e for e in _rows(client) if e["type"] == "EXCEPTION")
+    assert row["summary"].endswith(f": {group['message']}")
+    assert row["detail"] == group["location"]
+
+
+def test_characterization_the_journal_feed_over_rest_has_no_side_effects(no_side_effects: SideEffectGuard):
+    app = create_app(show_banner=False, state_dir=str(no_side_effects.state_dir))
+    no_side_effects.unblock_network()  # TestClient's Windows Proactor loop connects a self-pipe socketpair once
+    with _client(app) as client:
+        client.get("/owners")
+        no_side_effects.block_network()
+        reads = [
+            client.get(API, params={**_JOURNAL, **params}).json()
+            for params in ({}, {"route": "GET /owners"}, {"q": "owners"}, {"noRequest": "true"}, {"run": "x"})
+        ]
+    assert reads[0]["sources"] == ["Runtime journal"]
+    assert [e["path"] for e in reads[0]["entries"] if e["type"] == "REQUEST"] == ["/owners"]
+    assert no_side_effects.violations == []

@@ -1319,3 +1319,15 @@ def test_characterization_durable_qualifiers_empty_the_feed_and_warn_over_mcp_an
     scoped = tool({"query": f"{qualifier}:prod"})
     assert scoped["entries"] == []
     assert DURABLE_HISTORY_UNAVAILABLE in scoped["warnings"]
+
+
+def test_characterization_get_live_activity_on_the_journal_has_no_side_effects(
+    monkeypatch: pytest.MonkeyPatch, no_side_effects: SideEffectGuard
+):
+    ctx = _journal_activity_ctx(monkeypatch)
+    everything = _call_or_error(ctx, "get_live_activity", {})
+    for query in ("route:/x/{id}", f"run:{ctx.run_id}", "orders", "namespace:prod"):
+        _call_or_error(ctx, "get_live_activity", {"query": query})
+    assert everything["sources"] == ["Runtime journal"]
+    assert everything["entries"], "positive control: the journal rows were read"
+    assert no_side_effects.violations == []
