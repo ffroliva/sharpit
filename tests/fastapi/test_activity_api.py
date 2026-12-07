@@ -727,6 +727,57 @@ def test_blank_query_parameters_are_not_journal_only_filters():
     assert BUFFER_SOURCE_FILTERS in warned
 
 
+def test_the_window_sentence_is_on_a_filtered_mcp_read_only(monkeypatch: pytest.MonkeyPatch):
+    # adapted from: McpAgentViews.java:249-256,283-293 (`filtered && searched < retained`) and
+    # JournalActivityReports.java:114-120 (the REST journal report carries no warning); counted in ring events (D-warning)
+    from sharpit.engine.capture import activity_feed
+
+    app, _ = _app(mcp_enabled="ON")
+    client = _client(app)
+    for _ in range(3):
+        client.get("/pets")
+    monkeypatch.setattr(activity_feed, "FEED_WINDOW_EVENTS", 2)  # the ring is longer than either window
+    monkeypatch.setattr(activity_feed, "TEXT_WINDOW_EVENTS", 2)
+
+    def windowed(report: dict[str, Any]) -> list[str]:
+        return [w for w in report["warnings"] if w.startswith("Searched the newest 2 of ")]
+
+    for query in ("REQUEST", "pets", "route:/pets"):
+        assert len(windowed(_rpc(client, "get_live_activity", {"query": query})["structuredContent"])) == 1, query
+    assert windowed(_rpc(client, "get_live_activity", {})["structuredContent"]) == []
+    for params in ({}, {"type": "REQUEST"}, {"q": "pets"}, {"route": "/pets"}):
+        assert windowed(client.get(API, params=params).json()) == [], params
+
+
+def test_no_request_binds_as_spring_binds_a_boolean():
+    # adapted from: LiveActivityController.java:609 (`@RequestParam boolean noRequest`, default false), bound by
+    # Spring's StringToBooleanConverter: true, on, yes, 1 and false, off, no, 0, case-insensitive; blank is unset
+    _, _, client = _journal_app()
+    everything = _rows(client)
+    outside = _rows(client, noRequest="true")
+    assert len(outside) < len(everything), "positive control: the filter drops the request rows"
+    for value in ("on", "YES", "1", " On "):
+        assert _rows(client, noRequest=value) == outside, value
+    for value in ("false", "OFF", "no", "0", ""):
+        assert _rows(client, noRequest=value) == everything, value
+
+
+def test_an_unparsable_no_request_is_ignored_with_a_warning():
+    # adapted from: LiveActivityController.java:609; Spring answers 400 for a value StringToBooleanConverter rejects,
+    # with a body the contract does not record, so the value is ignored and a warning says so (D-norequest)
+    from sharpit.engine.capture.activity import BUFFER_SOURCE_FILTERS
+
+    ignored = "The noRequest filter was ignored: its value is not true, false, on, off, yes, no, 1 or 0."
+    _, _, client = _journal_app()
+    assert _rows(client, noRequest="maybe") == _rows(client)
+    for source in ({}, {"source": "buffers"}):
+        warnings = client.get(API, params={**source, "noRequest": "maybe"}).json()["warnings"]
+        assert ignored in warnings, source
+        assert BUFFER_SOURCE_FILTERS not in warnings, source
+        assert "maybe" not in " ".join(warnings), "the value is not echoed"
+    assert ignored not in client.get(API, params={"noRequest": "true"}).json()["warnings"]
+
+
 def test_characterization_a_journal_exception_row_carries_its_store_group_over_rest():
     # no BootUI test; covers JournalRowDetails.java:103-121 (D-details): the store's message and location
     _, handle, client = _journal_app()

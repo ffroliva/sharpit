@@ -945,7 +945,11 @@ def test_disabled_panel_rows_do_not_count_in_type_counts_or_kpis() -> None:
     assert gated.kpis["slowestEndpoint"] is None
 
 
-def test_type_counts_and_kpis_cover_the_window_and_a_warning_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_type_counts_and_kpis_cover_the_window_and_an_unfiltered_read_carries_no_window_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # adapted from: McpAgentViews.java:249-256,283-293 (the sentence only on a filtered agent read) and
+    # JournalActivityReports.java:114-120 (the report itself carries no warning) (D-warning)
     journal = _journal()
     _offer(journal, *(_http(f"r{i}", epochMillis=EPOCH + i) for i in range(5)))
     monkeypatch.setattr(activity_feed, "FEED_WINDOW_EVENTS", 3)  # the ring is longer than the window
@@ -953,7 +957,7 @@ def test_type_counts_and_kpis_cover_the_window_and_a_warning_says_so(monkeypatch
     assert cut is not None
     assert cut.type_counts == {"REQUEST": 3}
     assert cut.kpis["latencySampleCount"] == 3
-    assert cut.warnings == [_window_warning(3, 5)]
+    assert cut.warnings == []
     monkeypatch.setattr(activity_feed, "FEED_WINDOW_EVENTS", 10)  # the ring is shorter than the window
     whole = render_feed(journal, SETTINGS)
     assert whole is not None
