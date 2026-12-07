@@ -396,7 +396,6 @@ class TransactionRecorder:
         journal, has_offer_flat = self._journal_binding
         accepts_journal = journal.accepts(transaction_journal.SOURCE)
         packet: tuple[dict[str, str | int | bool | None], int, int] | None = None
-        end_thread = threading.current_thread().name
         with self._lock:
             row = self._open.pop(entry_id, None)
             if row is None:
@@ -407,7 +406,7 @@ class TransactionRecorder:
                 self._close_panel_locked(entry_id, row, status, error, settle=settle)
             if accepts_journal and bool(row.get("_journal", True)):
                 packet = self._build_journal_packet_locked(
-                    row, status, end_ns, end_thread, error, panel=panel, begun=begun
+                    row, status, end_ns, threading.current_thread().name, error, panel=panel, begun=begun
                 )
         if packet is not None:
             self._offer_journal(journal, has_offer_flat, *packet)
@@ -694,16 +693,11 @@ def _record_last_error(info: dict[str, Any], error: BaseException | None) -> Non
 
 
 def _pop_last_error(info: dict[str, Any], min_depth: int = 0) -> BaseException | None:
-    entry: object = info.get(LAST_ERROR)
-    if not isinstance(entry, tuple):
-        return cast("BaseException | None", info.pop(LAST_ERROR, None)) if min_depth == 0 else None
-    pair = cast("tuple[object, ...]", entry)
-    if len(pair) != 2 or not isinstance(depth := pair[0], int):
-        return cast("BaseException | None", info.pop(LAST_ERROR, None)) if min_depth == 0 else None
-    if depth < min_depth:
+    entry = cast("tuple[int, BaseException] | None", info.get(LAST_ERROR))  # only _record_last_error writes it
+    if entry is None or entry[0] < min_depth:
         return None
     info.pop(LAST_ERROR, None)
-    return pair[1] if isinstance(pair[1], BaseException) else None
+    return entry[1]
 
 
 def _end(info: dict[str, Any], status: str) -> None:
