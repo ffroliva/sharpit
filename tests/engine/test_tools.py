@@ -1319,11 +1319,3 @@ def test_characterization_durable_qualifiers_empty_the_feed_and_warn_over_mcp_an
     scoped = tool({"query": f"{qualifier}:prod"})
     assert scoped["entries"] == []
     assert DURABLE_HISTORY_UNAVAILABLE in scoped["warnings"]
-
-
-# Task 21 removes these marks; applied after the definitions so each test's source is unchanged when they go
-_TASK_21 = pytest.mark.xfail(strict=True, reason="Task 21")
-test_get_live_activity_reads_the_journal_over_mcp_and_cli = _TASK_21(
-    test_get_live_activity_reads_the_journal_over_mcp_and_cli
-)
-test_get_live_activity_text_query_names_its_window = _TASK_21(test_get_live_activity_text_query_names_its_window)

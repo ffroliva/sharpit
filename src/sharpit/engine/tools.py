@@ -492,8 +492,8 @@ def log_tail_lines(ctx: SharpitContext) -> list[dict[str, Any]]:
 def _live_activity_view(
     ctx: SharpitContext, query: str | None, limit: int | None, source: str | None = None
 ) -> dict[str, Any]:
-    """Parse qualifiers as BootUI ``McpAgentViews.ActivityFilter``; reject durable-only qualifiers explicitly."""
-    del source  # stub (Task 21)
+    """Parse qualifiers as BootUI ``McpAgentViews.ActivityFilter``; reject durable-only qualifiers explicitly. The
+    tool passes no ``source``: it serves the feed's default."""
     flt = ActivityFilter.of(query)
     report = activity.activity_report(
         ctx,
@@ -504,6 +504,7 @@ def _live_activity_view(
         flt.text,
         route=flt.route,
         run=flt.run,
+        source=source,
     )
     if flt.namespace is not None or flt.application is not None or flt.instance is not None:
         report["entries"] = []
