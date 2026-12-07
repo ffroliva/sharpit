@@ -391,3 +391,70 @@ def test_panel_clear_during_open_transaction_keeps_prior_and_later_splits_evalua
     finally:
         handle.uninstall_capture()
         engine.dispose()
+
+
+@pytest.mark.xfail(strict=True, reason="fix3")
+def test_evicted_open_transaction_marks_request_unplaced_without_false_split(tmp_path: Path) -> None:
+    engine = sa.create_engine(
+        f"sqlite:///{tmp_path / 'evict.db'}",
+        connect_args={"check_same_thread": False},
+        poolclass=sa.pool.NullPool,
+    )
+    with engine.begin() as conn:
+        conn.execute(sa.text("create table orders (id integer)"))
+        conn.execute(sa.text("create table audit (id integer)"))
+    app = FastAPI()
+    held: list[tuple[Any, Any]] = []
+
+    @app.post("/hold")
+    def hold() -> dict[str, bool]:
+        conn = engine.connect()
+        tx = conn.begin()
+        conn.execute(sa.text("insert into orders (id) values (1)"))
+        conn.execute(sa.text("insert into audit (id) values (1)"))
+        held.append((conn, tx))
+        return {"ok": True}
+
+    @app.post("/open")
+    def open_tx() -> dict[str, bool]:
+        conn = engine.connect()
+        tx = conn.begin()
+        conn.execute(sa.text("select 1"))
+        held.append((conn, tx))
+        return {"ok": True}
+
+    handle = install(
+        app,
+        enabled="ON",
+        show_banner=False,
+        config_scan=False,
+        engines=[engine],
+        transactions_max_entries=2,
+    )
+    client: Any = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000))
+    try:
+        assert client.post("/hold").status_code == 200
+        for _ in range(4):
+            assert client.post("/open").status_code == 200
+        for conn, tx in held:
+            tx.commit()
+            conn.close()
+        held.clear()
+
+        journal = handle.context.capture.journal
+        assert journal is not None
+        assert journal.status()["dropped"] == {"transaction": 1}
+
+        report = insights_service(handle.context).report()
+        check = next(c for c in report["checks"] if c["kind"] == KIND)
+        assert check["status"] == "PARTIAL"
+        assert check["eligibleRequests"] == 0
+        assert check["findings"] == 0
+        assert [o for o in report["observations"] if o["kind"] == KIND] == []
+    finally:
+        for conn, tx in held:
+            tx.close()
+            conn.close()
+        handle.uninstall_capture()
+        engine.dispose()
+

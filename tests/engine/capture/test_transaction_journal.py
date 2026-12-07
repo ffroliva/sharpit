@@ -824,3 +824,39 @@ def test_offer_journal_resolves_offer_flat_once_when_journal_is_bound(monkeypatc
     finally:
         handle.uninstall_capture()
         engine.dispose()
+
+
+@pytest.mark.xfail(strict=True, reason="fix3")
+def test_evicted_open_row_with_request_id_offers_incomplete_stub_and_counts_drop() -> None:
+    from sharpit.engine.capture.journal import RuntimeJournal
+    from sharpit.engine.masking import Exposure, Masker
+
+    journal = RuntimeJournal(sources=("transaction",))
+    recorder = transactions.TransactionRecorder(
+        Masker(Exposure.MASKED, True, None),
+        application=lambda: None,
+        max_entries=1,
+        journal=journal,
+    )
+    recorder.begin(
+        1,
+        parent=None,
+        method="hold",
+        thread="MainThread",
+        trace_id="req-hold",
+        connection_id="c1",
+        request_id="req-hold",
+    )
+    recorder.begin(2, parent=None, method="open1", thread="MainThread", trace_id=None, connection_id="c2")
+    recorder.begin(3, parent=None, method="open2", thread="MainThread", trace_id=None, connection_id="c3")
+
+    assert journal.status()["dropped"].get("transaction", 0) == 1
+    records = journal.records("transaction")
+    assert len(records) == 1
+    stub = records[0]
+    assert stub["requestId"] == "req-hold"
+    assert stub["durationNanos"] == -1
+    assert stub["begun"] is True
+    assert stub["boundaryKnown"] is False
+    assert int(stub["startNanos"]) >= 0
+
