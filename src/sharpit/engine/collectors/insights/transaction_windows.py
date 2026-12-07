@@ -111,24 +111,20 @@ def _is_executed_write(stmt: Mapping[str, object]) -> bool:
     )
 
 
+def _window_threads(windows: Sequence[Window]) -> set[str] | None:
+    if any(window.thread is None for window in windows):
+        return None
+    return {t for window in windows for t in (window.thread, window.end_thread) if t is not None}
+
+
 def _has_unwindowed_write(windows: Sequence[Window], sql_events: Iterable[Mapping[str, object]]) -> bool:
     if not windows:
         return False
-    all_threads_known = all(window.thread is not None for window in windows)
-    window_threads: set[str] = set()
-    if all_threads_known:
-        for window in windows:
-            if window.thread is not None:
-                window_threads.add(window.thread)
-            if window.end_thread is not None:
-                window_threads.add(window.end_thread)
+    window_threads = _window_threads(windows)
     for stmt in sql_events:
-        if not _is_executed_write(stmt):
+        if not _is_executed_write(stmt) or (stmt_thread := _thread_name(stmt)) is None:
             continue
-        stmt_thread = _thread_name(stmt)
-        if stmt_thread is None:
-            continue
-        if all_threads_known and stmt_thread not in window_threads:
+        if window_threads is not None and stmt_thread not in window_threads:
             return True
         completed = _int_value(stmt.get("completedNanos"))
         if (
