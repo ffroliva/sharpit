@@ -1,7 +1,7 @@
 # Spike: Live Activity journal window size (D-window)
 
-Status: provisional default, workstation only. Plan step 2 (the same harness on a CI or sbx runner) has not run; the
-window is pinned only after that run. The 50 ms ceiling and the 25 ms target are unchanged.
+Status: measured on a workstation and on a runner. The window stays at 200/200, a default taken that needs the
+maintainer's word (D-window). The 50 ms ceiling and the 25 ms target are unchanged.
 
 ## Question
 
@@ -48,6 +48,27 @@ Under load about 39 %, both windows equal: 150 read 24.87 (default) and 20.11 (t
 Default window 150 with a text window of 200, three repeats (load about 24 %): default 22.76, 22.42, 28.94; text read
 29.51, 25.24, 33.78.
 
+## Runner numbers (ms)
+
+The same harness at the commit that set the windows, run twice on a Docker sbx cloud box: 8 vCPU AMD EPYC, Linux,
+CPython 3.14.10, load average below 0.4 before and after each pass. "Text at 200" is a text query over a text window
+of 200 events with the default window set to the row's window.
+
+| Window | MASKED default | MASKED text (equal windows) | MASKED text at 200 | METADATA_ONLY default | METADATA_ONLY text |
+|---|---|---|---|---|---|
+| 100 | 14.32-14.56 | 13.50-13.68 | 26.03-26.59 | 1.69-1.72 | 2.07-2.11 |
+| 150 | 21.07-21.16 | 19.37-20.07 | 25.56-26.35 | 1.71-1.73 | 2.10-2.12 |
+| 200 | 27.33-28.00 | 25.74-26.35 | 26.12-26.24 | 1.71-1.73 | 2.12 |
+| 250 | 32.32-33.51 | 32.19-33.17 | 26.83-27.26 | 1.71 | 2.10-2.11 |
+| 300 | 37.64-38.40 | 38.39-39.37 | 27.21-28.36 | 1.71-1.72 | 2.09-2.11 |
+| 500 | 57.13-58.05 | 63.46-65.20 | 30.84-31.13 | 1.71-1.72 | 2.08-2.12 |
+
+Each cell is the range of the two passes' medians. Against the workstation's smaller-window table (load about 23 %),
+the runner's default read is faster at window 100 (14.3-14.6 against 16.74) and 6-14 % slower at 200 to 300 (27.3-28.0
+against 24.63 at 200). The text read at a 200-event text window costs 25.6-26.6 ms with a default window of 100 to
+200 and rises to 31.1 ms at 500, consistent with the text read also computing the default read's counts and KPIs
+over the default window. The metadata-only buffer feed costs about 1.7 ms at every window.
+
 ## Verdict
 
 - The predicted 2,000-event window is about nine times over the target, and a 500-event text window is over the
@@ -57,8 +78,12 @@ Default window 150 with a text window of 200, three repeats (load about 24 %): d
   the largest window at or under the target on the quietest run (default 24.63, text 23.72).
 - Provisional default: `FEED_WINDOW_EVENTS = 200` and `TEXT_WINDOW_EVENTS = 200`. With equal windows, a text query
   searches no events older than the default read does.
-- These numbers come from one workstation, and 200 sits at the target with no margin: under 39 % load it read 28.08
-  (default) and 27.03 (text). The runner measurement decides the pinned value; if 200 is over the target there, the
-  read itself must get cheaper rather than the window going below the page.
+- On the runner no window both fills the 200-row default page and stays under the 25 ms target: 150 is the largest
+  window under the target (21.1-21.2 ms) and cannot fill the page, and 200 reads 27.3-28.0 ms. Window 200 stays under
+  the 50 ms read budget with a margin of about 22 ms, and so does the text read at a 200-event text window (about 26
+  ms).
+- The window stays at `FEED_WINDOW_EVENTS = 200` and `TEXT_WINDOW_EVENTS = 200`: a default taken that needs the
+  maintainer's word (D-window). Meeting the 25 ms target at 200 needs a cheaper read, not a smaller window; that is a
+  separate proposal.
 - A memo of masked values across reads would make a repeated read cheap, but it adds read-path state that BootUI does
   not have, and a cold read stays at the cost above. It is a separate proposal.
