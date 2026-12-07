@@ -64,7 +64,7 @@ def test_redaction_replaces_every_span_by_its_name_and_fails_closed_across_a_bou
     assert redact_span(text, 0, 13, spans, ("user",)) is None
 
 
-# ported: RestClientTraceGrouping.normalizePath / looksLikeIdentifier
+# ported: RestClientTraceGroupingTests.normalizesUuidPathSegmentsForGrouping
 def test_normalize_path_replaces_digits_and_uuids_and_defaults_empty_to_slash() -> None:
     assert normalize_path("") == "/"
     assert normalize_path("/") == "/"
@@ -76,7 +76,7 @@ def test_normalize_path_replaces_digits_and_uuids_and_defaults_empty_to_slash() 
     assert normalize_path("/orders/\u00b2/items") == "/orders/\u00b2/items"
 
 
-# ported: RequestInputSinks.redact
+# ported: SinkTextTests.redactionReplacesEverySpanByItsNameAndFailsClosedAcrossABound
 def test_adjacent_matched_values_render_as_one_placeholder() -> None:
     text = "http://h\x00/a/alicebob/x"
     start = text.index("alice")
@@ -97,7 +97,7 @@ def test_matched_numeric_path_segment_keeps_parameter_name_while_unmatched_digit
     assert url.target(spans, ("order_id",)) == "https://api.example.com/orders/{order_id}/items/{id}"
 
 
-# ported: RequestInputSinks.Url.of
+# ported: SinkTextTests.urlsAreTheirOriginTheRedactedPathAndTheQueryKeysOnly
 def test_origin_kept_as_given_and_brackets_ipv6() -> None:
     u_http = Url.of("HTTP://API.Example.COM:80/items?q=alice")
     u_https = Url.of("HTTPS://[::1]:443/items?q=alice")
@@ -112,7 +112,7 @@ def test_origin_kept_as_given_and_brackets_ipv6() -> None:
     assert u_custom.target(_spans(u_custom.text, ("alice", 0)), ("q",)) == "HTTPS://[::1]:8443/?q"
 
 
-# ported: RequestInputSinks.Url.of
+# ported: SinkTextTests.urlsAreTheirOriginTheRedactedPathAndTheQueryKeysOnly
 def test_empty_path_and_trailing_empty_query_key_match_bootui() -> None:
     url = Url.of("https://example.com?q=alice&")
     assert url is not None
@@ -155,7 +155,7 @@ def test_secret_path_segments_query_keys_parameter_names_and_console_token_are_m
         assert secret not in str(target)
 
 
-# ported: RequestInputSinks.Url.decode (:316-322)
+# ported: SinkTextTests.urlsAreTheirOriginTheRedactedPathAndTheQueryKeysOnly
 def test_decoded_nul_uses_replacement_while_invalid_query_escape_falls_back_to_raw() -> None:
     url = Url.of("https://api.example.com/a%00b?k%001=v%001&bad%ZZ=jos%C3%A9%ZZ&q=alice")
     assert url is not None
@@ -349,7 +349,7 @@ def test_b4_proxy_forms_and_origin_double_slash_path() -> None:
         REQUEST.reset(token)
 
 
-# ported: RequestInputSinks.Url.of
+# ported: SinkTextTests.urlsAreTheirOriginTheRedactedPathAndTheQueryKeysOnly
 def test_b8_and_invalid_urls() -> None:
     assert Url.of("mailto:alice@example.com") is None
     assert Url.of("http://[::1/bad") is None
