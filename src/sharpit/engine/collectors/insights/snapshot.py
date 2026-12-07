@@ -73,6 +73,7 @@ class Snapshot:
     http_suspended: bool = False
     sql_capture_recorded: bool = True
     sql_capture_complete: bool = True
+    open_transactions: tuple[dict[str, object], ...] = ()
 
     @cached_property
     def request_index(self) -> RequestIndex:

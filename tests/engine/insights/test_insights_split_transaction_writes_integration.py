@@ -503,7 +503,6 @@ def test_async_endpoint_with_sync_dependency_reports_real_split(tmp_path: Path) 
         engine.dispose()
 
 
-@pytest.mark.xfail(strict=True, reason="fix3")
 def test_open_never_ended_transaction_is_unplaced_and_placed_once_committed(tmp_path: Path) -> None:
     engine = _make_engine(tmp_path)
     with engine.begin() as conn:

@@ -291,6 +291,7 @@ class InsightsService:
         shared_pools: SharedPools | None = None,
         declared_routes: Callable[[], Sequence[RouteInfo] | None] | None = None,
         disabled_reason: DisabledReason | None = None,
+        open_transactions: Callable[[], tuple[dict[str, object], ...]] | None = None,
     ) -> None:
         self.journal = journal
         self.declared_routes = declared_routes
@@ -298,6 +299,7 @@ class InsightsService:
         self.pool_sizes = pool_sizes  # None: no pool size is known (``RuntimeInsightsService.setPoolSizes``)
         self.producing = producing  # None: every produced source's producer can run
         self.disabled_reason = disabled_reason
+        self.open_transactions = open_transactions
         self.sql_capture = sql_capture or SqlCapture.capturing  # RuntimeInsightsService.sqlCapture, default capturing
         self.panel_enabled = panel_enabled  # None: every panel counts as enabled
         # BootUI rejects a non-positive threshold at startup; sharpit takes the default (settings fail-safe)
@@ -338,6 +340,7 @@ class InsightsService:
     def _build(self) -> tuple[Row, Details, Snapshot | None]:
         if self.journal is None:
             return _report(False, DISABLED, None, [], [], [], []), {}, None
+        open_tx = self.open_transactions() if self.open_transactions is not None else ()
         snapshot = project(
             self.journal,
             self.ai_token_threshold,
@@ -352,6 +355,7 @@ class InsightsService:
             snapshot,
             sql_capture_recorded=capture.recorded,
             sql_capture_complete=capture.recorded and capture.reason is None,
+            open_transactions=open_tx if "transaction" in snapshot.records else (),
         )
         checks: list[Row] = []
         found: list[tuple[Row, Finding]] = []
@@ -476,6 +480,10 @@ def insights_service(ctx: SharpitContext) -> InsightsService:
             return "Transactions are disabled via SHARPIT_TRANSACTIONS_ENABLED=false."
         return None
 
+    def open_transactions() -> tuple[dict[str, object], ...]:
+        recorder = ctx.capture.transactions
+        return recorder.open_journal_events() if isinstance(recorder, transactions.TransactionRecorder) else ()
+
     return ctx.lazy(
         "runtime-insights",
         lambda: InsightsService(
@@ -489,5 +497,6 @@ def insights_service(ctx: SharpitContext) -> InsightsService:
             shared_pool,
             ctx.introspector.routes,
             disabled_reason,
+            open_transactions,
         ),
     )

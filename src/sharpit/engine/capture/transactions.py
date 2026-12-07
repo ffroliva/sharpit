@@ -463,6 +463,16 @@ class TransactionRecorder:
                 row["_panel"] = False
         self.changes.signal()
 
+    def open_journal_events(self) -> tuple[dict[str, object], ...]:
+        """Incomplete stubs for journal-eligible transactions still open at snapshot read time."""
+        with self._lock:
+            return tuple(
+                cast("dict[str, object]", self._build_incomplete_packet_locked(row)[0])
+                for row in self._open.values()
+                if bool(row.get("_journal", True))
+                and (row["_requestId"] is not None or row["_otelTraceId"] is not None)
+            )
+
     def set_recording(self, enabled: bool) -> None:
         if self.recording != enabled:
             self.recording = enabled
