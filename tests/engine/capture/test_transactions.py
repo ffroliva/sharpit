@@ -980,3 +980,28 @@ def test_failed_begin_closes_the_panel_row_unknown_with_a_masked_message() -> No
     finally:
         handle.uninstall_capture()
         engine.dispose()
+
+
+def test_targets_holds_contexts_lock_while_reading_valuerefs(monkeypatch: pytest.MonkeyPatch) -> None:
+    import weakref
+    from types import SimpleNamespace
+
+    from sharpit.engine.capture import transactions
+
+    recorder = _recorder()
+    ctx = _WeakContext(recorder, context_id="lock-check")
+    ctx.capture.engine_registry = None
+    monkeypatch.setitem(transactions._contexts, ctx.context_id, ctx)  # type: ignore[arg-type]  # noqa: SLF001
+    original_valuerefs = weakref.WeakValueDictionary.valuerefs
+    locked_during_read: list[bool] = []
+
+    def spy_valuerefs(table: weakref.WeakValueDictionary[object, object]) -> object:
+        if table is transactions._contexts:  # noqa: SLF001
+            locked_during_read.append(transactions._contexts_lock.locked())  # noqa: SLF001
+        return original_valuerefs(table)
+
+    monkeypatch.setattr(weakref.WeakValueDictionary, "valuerefs", spy_valuerefs)
+    found = transactions._targets(SimpleNamespace(engine=object()))  # noqa: SLF001
+    assert found == [ctx]
+    assert locked_during_read == [True]
+    assert transactions._contexts_lock.locked() is False  # noqa: SLF001

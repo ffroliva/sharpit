@@ -453,8 +453,10 @@ def _enabled(ctx: SharpitContext) -> TransactionRecorder | None:
 def _targets(conn: Any) -> list[SharpitContext]:
     if INTERNAL.get():
         return []
-    # valuerefs, not values: once per begin, and values is a generator under an iteration guard; read lock-free
-    contexts = [ctx for ref in _contexts.valuerefs() if (ctx := ref()) is not None]
+    # valuerefs, not values: snapshot under _contexts_lock, then resolve outside the lock
+    with _contexts_lock:
+        refs = _contexts.valuerefs()
+    contexts = [ctx for ref in refs if (ctx := ref()) is not None]
     info = REQUEST.get()
     if info is not None:
         return [ctx for ctx in contexts if ctx.context_id == info.context_id]
