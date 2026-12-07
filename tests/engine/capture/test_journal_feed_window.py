@@ -140,28 +140,3 @@ def test_masked_events_accept_a_reduced_event_holding_only_one_field() -> None:
     memo: dict[tuple[str, str | None], object] = {}
     assert journal.masked_events("sql", [{"sql": statement}], memo=memo) == ({"sql": recorded["sql"]},)
     assert memo, "the reduced event was masked through the shared memo"
-
-
-# Task 4 removes these marks; applied after the definitions so each test's source is unchanged when they go
-_TASK_4 = pytest.mark.xfail(strict=True, reason="Task 4")
-test_the_window_returns_the_newest_events_first_up_to_the_bound = _TASK_4(
-    test_the_window_returns_the_newest_events_first_up_to_the_bound
-)
-test_the_window_keeps_only_the_requested_sources_and_counts_what_it_examined = _TASK_4(
-    test_the_window_keeps_only_the_requested_sources_and_counts_what_it_examined
-)
-test_the_feed_window_examines_no_more_than_its_bound = _TASK_4(test_the_feed_window_examines_no_more_than_its_bound)
-test_a_zero_or_negative_bound_gives_an_empty_window = _TASK_4(test_a_zero_or_negative_bound_gives_an_empty_window)
-test_retained_is_the_ring_length = _TASK_4(test_retained_is_the_ring_length)
-test_the_sequence_is_stable_while_the_ring_evicts = _TASK_4(test_the_sequence_is_stable_while_the_ring_evicts)
-test_the_sequence_is_the_same_through_offer_and_offer_flat = _TASK_4(
-    test_the_sequence_is_the_same_through_offer_and_offer_flat
-)
-test_the_sequence_is_not_reused_after_discard = _TASK_4(test_the_sequence_is_not_reused_after_discard)
-test_a_feed_read_leaves_the_journal_counters_and_ring_unchanged = _TASK_4(
-    test_a_feed_read_leaves_the_journal_counters_and_ring_unchanged
-)
-test_masked_events_equal_records_for_the_same_events = _TASK_4(test_masked_events_equal_records_for_the_same_events)
-test_masked_events_accept_a_reduced_event_holding_only_one_field = _TASK_4(
-    test_masked_events_accept_a_reduced_event_holding_only_one_field
-)

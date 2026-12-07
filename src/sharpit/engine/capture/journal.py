@@ -21,6 +21,7 @@ source, such as a W6 sensor's (``processes``, ``files``, ``network``, ``code-pat
 
 from __future__ import annotations
 
+import itertools
 import re
 import secrets
 import sys
@@ -544,15 +545,21 @@ class RuntimeJournal:
 
     def feed_window(self, sources: AbstractSet[str], limit: int) -> FeedWindow:
         """The newest ``limit`` events, newest first, kept when of ``sources``; raw: the caller masks what it shows."""
-        del sources, limit  # stub: Task 4
-        return FeedWindow(events=(), retained=0, examined=0)
+        kept: list[FeedEvent] = []
+        examined = 0
+        with self._lock:  # not ``_clearing``: the feed does not read the loss horizon
+            events = self._events
+            newest = sum(self._accepted.values()) - 1  # never decremented: a sequence is never reused
+            for examined, (event, _, stamp, _) in enumerate(itertools.islice(reversed(events), max(limit, 0)), 1):
+                if event.get("source") in sources:
+                    kept.append(FeedEvent(newest - examined + 1, event, stamp))
+            return FeedWindow(tuple(kept), len(events), examined)
 
     def masked_events(
         self, source: str, events: Iterable[dict[str, object]], memo: dict[tuple[str, str | None], object] | None = None
     ) -> tuple[dict[str, object], ...]:
         """``records``' masking of ``events`` of ``source``, a reduced event of one field included."""
-        del source, events, memo  # stub: Task 4
-        return ()
+        return self._masked(source, events, memo)
 
     def view(
         self, sources: Iterable[str], *, completeness: dict[str, int] | None = None
