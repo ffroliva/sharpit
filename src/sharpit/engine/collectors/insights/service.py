@@ -12,6 +12,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from sharpit.engine import sqla
+from sharpit.engine.capture import transactions
 from sharpit.engine.collectors.insights import listing, not_exercised
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
 from sharpit.engine.collectors.insights.registry import KINDS
@@ -19,6 +20,7 @@ from sharpit.engine.collectors.insights.requests import project_requests
 from sharpit.engine.collectors.insights.snapshot import (
     DEFAULT_AI_TOKEN_THRESHOLD,
     LEFT_OUT_BEFORE_LOSS,
+    DisabledReason,
     PanelEnabled,
     PoolSizes,
     Producing,
@@ -95,7 +97,9 @@ def _verb(panels: Sequence[str]) -> str:
 
 
 def _missing(snapshot: Snapshot, source: str) -> str:
-    """Why a required source is absent (``missingSource``): not journaled, else its disabled panel is named."""
+    """Why a required source is absent (``missingSource``): disabled, unarmed, not journaled, or hidden panel."""
+    if reason := snapshot.disabled.get(source):
+        return reason
     if source in snapshot.unarmed:
         return _not_armed(source)
     if not snapshot.journaled(source):
@@ -149,6 +153,8 @@ def _unseen(observation: Observation, snapshot: Snapshot) -> list[str]:
     for source in sorted(observation.optional_reads):
         if panels := snapshot.hidden.get(source):
             unseen.append(f"{_panels_label(panels)} {_verb(panels)} disabled, so its evidence is not counted.")
+        elif reason := snapshot.disabled.get(source):
+            unseen.append(f"Without the {source} source ({reason.rstrip('.')}), its evidence is not counted.")
         elif source in snapshot.unarmed:
             unseen.append(
                 f"Without the {source} source, whose listener is not armed here, its evidence is not counted."
@@ -284,12 +290,16 @@ class InsightsService:
         pool_sizes: PoolSizes | None = None,
         shared_pools: SharedPools | None = None,
         declared_routes: Callable[[], Sequence[RouteInfo] | None] | None = None,
+        disabled_reason: DisabledReason | None = None,
+        open_transactions: Callable[[], tuple[dict[str, object], ...]] | None = None,
     ) -> None:
         self.journal = journal
         self.declared_routes = declared_routes
         self.shared_pools = shared_pools  # None: no pool is known to share its connection
         self.pool_sizes = pool_sizes  # None: no pool size is known (``RuntimeInsightsService.setPoolSizes``)
         self.producing = producing  # None: every produced source's producer can run
+        self.disabled_reason = disabled_reason
+        self.open_transactions = open_transactions
         self.sql_capture = sql_capture or SqlCapture.capturing  # RuntimeInsightsService.sqlCapture, default capturing
         self.panel_enabled = panel_enabled  # None: every panel counts as enabled
         # BootUI rejects a non-positive threshold at startup; sharpit takes the default (settings fail-safe)
@@ -330,6 +340,7 @@ class InsightsService:
     def _build(self) -> tuple[Row, Details, Snapshot | None]:
         if self.journal is None:
             return _report(False, DISABLED, None, [], [], [], []), {}, None
+        open_tx = self.open_transactions() if self.open_transactions is not None else ()
         snapshot = project(
             self.journal,
             self.ai_token_threshold,
@@ -337,12 +348,14 @@ class InsightsService:
             self.producing,
             self.pool_sizes,
             self.shared_pools,
+            self.disabled_reason,
         )
         capture = self._capture()
         snapshot = replace(
             snapshot,
             sql_capture_recorded=capture.recorded,
             sql_capture_complete=capture.recorded and capture.reason is None,
+            open_transactions=open_tx if "transaction" in snapshot.records else (),
         )
         checks: list[Row] = []
         found: list[tuple[Row, Finding]] = []
@@ -449,6 +462,8 @@ def insights_service(ctx: SharpitContext) -> InsightsService:
     def producing(source: str) -> bool:  # a source whose listener is not armed here is not recorded, however enabled
         if source == "http":  # a too-late install added no capture middleware: no request is recorded
             return not getattr(ctx.capture.wiring, "capture_too_late", False)
+        if source == "transaction":
+            return not panel_enabled("transactions") or transactions.following(ctx)
         # no recorder (capture or its panel off): the SQL-capture state already says why, as it does for ``sql``
         return source != "connection" or ctx.capture.sql_trace is None or sqla.following_connections(ctx)
 
@@ -459,6 +474,15 @@ def insights_service(ctx: SharpitContext) -> InsightsService:
     def shared_pool(name: str) -> str | None:
         registry = ctx.capture.engine_registry
         return None if registry is None else registry.shared_pool_of(name)
+
+    def disabled_reason(source: str) -> str | None:
+        if source == "transaction" and not ctx.settings.transactions_enabled:
+            return "Transactions are disabled via SHARPIT_TRANSACTIONS_ENABLED=false."
+        return None
+
+    def open_transactions() -> tuple[dict[str, object], ...]:
+        recorder = ctx.capture.transactions
+        return recorder.open_journal_events() if isinstance(recorder, transactions.TransactionRecorder) else ()
 
     return ctx.lazy(
         "runtime-insights",
@@ -472,5 +496,7 @@ def insights_service(ctx: SharpitContext) -> InsightsService:
             pool_size,
             shared_pool,
             ctx.introspector.routes,
+            disabled_reason,
+            open_transactions,
         ),
     )

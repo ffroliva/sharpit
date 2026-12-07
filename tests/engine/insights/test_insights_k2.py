@@ -23,6 +23,7 @@ from sharpit.engine.masking import Exposure, Masker
 KIND = "errors-behind-2xx"
 ORDERS = "GET /api/orders/{id}"
 EVIDENCE_SOURCES = frozenset({"http", "transaction", "exception", "log", "rest-client"})
+PRODUCED_WITH_SQL = EVIDENCE_SOURCES | {"sql"}
 ILLEGAL_STATE = "java.lang.IllegalStateException"
 REAL_PRODUCED_SOURCES = snapshot_module.PRODUCED_SOURCES  # before the autouse widening
 Row = dict[str, object]
@@ -30,11 +31,38 @@ Row = dict[str, object]
 
 @pytest.fixture(autouse=True)
 def evidence_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(snapshot_module, "PRODUCED_SOURCES", EVIDENCE_SOURCES)
+    monkeypatch.setattr(snapshot_module, "PRODUCED_SOURCES", PRODUCED_WITH_SQL)
 
 
-def tx(method: str | None, *, nested: bool = False, rolled_back: bool = True) -> Row:
-    return {"source": "transaction", "method": method, "rolledBack": rolled_back, "nested": nested}
+def tx(
+    method: str | None,
+    *,
+    nested: bool = False,
+    savepoint: bool = False,
+    rolled_back: bool = True,
+    start: int = 100,
+    duration: int = 100,
+) -> Row:
+    return {
+        "source": "transaction",
+        "method": method,
+        "rolledBack": rolled_back,
+        "nested": nested,
+        "savepoint": savepoint,
+        "startNanos": start,
+        "durationNanos": duration,
+        "thread": "MainThread",
+    }
+
+
+def write_sql(statement: str = "insert into orders values (?)", completed: int = 150) -> Row:
+    return {
+        "source": "sql",
+        "sql": statement,
+        "provenance": "EXECUTION",
+        "completedNanos": completed,
+        "thread": "MainThread",
+    }
 
 
 def exception(cls: str) -> Row:
@@ -80,7 +108,7 @@ class Run:
 def test_errors_behind_2xx_counts_several_requests_in_plain_words() -> None:
     run = Run()
     for _ in range(2):
-        run.request(200, exception(ILLEGAL_STATE), tx("OrderService.place"))
+        run.request(200, exception(ILLEGAL_STATE), tx("OrderService.place"), write_sql())
     rows = run.rows()
     assert len(rows) == 1
     (row,) = rows
@@ -94,8 +122,10 @@ def test_errors_behind_2xx_counts_several_requests_in_plain_words() -> None:
 # unrecovered half only: sharpit has no recovered group)
 def test_errors_behind_2xx_seeded_case_and_counterexample() -> None:
     run = Run()
-    run.request(200, exception(ILLEGAL_STATE), tx("OrderService.place"))
-    run.request(200, downstream(404, failed=True), tx("StockService.reserve", nested=True))  # status wins over failed
+    run.request(200, exception(ILLEGAL_STATE), tx("OrderService.place"), write_sql())
+    run.request(
+        200, downstream(404, failed=True), tx("StockService.reserve", nested=True), write_sql()
+    )  # status wins over failed
     run.request(500, exception(ILLEGAL_STATE))  # not a 2xx
     run.request(201, downstream(503))
     run.request(200, log("ERROR"), log("WARN"))
@@ -150,7 +180,7 @@ def evidence_cells(run: Run) -> list[str]:
         (downstream(None, failed=False), None),
         (downstream(500), "downstream 5xx or failure: 500 GET stock:8080"),
         (tx("OrderService.place", rolled_back=False), None),  # a committed transaction is no evidence
-        (tx(None), "rolled-back transaction: transaction"),  # BootUI's fallback text for a method-less transaction
+        (tx(None), None),  # read-only rolled-back transaction without a placed write is no evidence
     ],
 )
 # ported: JournalFactObservationsTests.errorsBehind2xxOrderEvidenceByStrengthAndReportRecoveredRequestsApart (the
@@ -162,6 +192,19 @@ def test_errors_behind_2xx_evidence_rules(child: Row, shown: str | None) -> None
         assert run.rows() == []
     else:
         assert evidence_cells(run) == [shown]
+
+
+def test_errors_behind_2xx_rolled_back_transaction_requires_a_placed_write() -> None:
+    run = Run(Exposure.FULL)
+    run.request(200, tx(None), write_sql())
+    assert evidence_cells(run) == ["rolled-back transaction: transaction"]
+
+    no_finding = Run(Exposure.FULL)
+    no_finding.request(200, tx("OrderService.readOnly"), write_sql("select * from orders"))
+    no_finding.request(200, tx("OrderService.unplaced", start=-1), write_sql())
+    no_finding.request(200, tx("OrderService.outside"), write_sql(completed=250))
+    no_finding.request(200, tx("OrderService.savepoint", savepoint=True), write_sql())
+    assert no_finding.rows() == []
 
 
 @pytest.mark.parametrize(("status", "counted"), [(199, False), (200, True), (299, True), (300, False)])
@@ -188,6 +231,7 @@ def test_errors_behind_2xx_secret_in_a_read_field_is_never_shown(exposure: Expos
         {**log("ERROR", logger=secret)},
         {**downstream(503), "authority": secret, "method": secret},
         tx(secret),
+        write_sql(),
     )
     if exposure is Exposure.MASKED:
         rows = run.rows()

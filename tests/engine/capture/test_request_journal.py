@@ -1210,3 +1210,11 @@ def test_characterization_timeline_items_for_sql_ai_log_mail_exception_are_uncha
         assert item is not None
         shown.append((item["label"], item["detail"], item["severity"]))
     assert shown == [expected for _, expected in _TIMELINE_CASES]
+
+
+def test_a_transaction_with_no_end_is_touched_as_outcome_unknown_not_committed() -> None:
+    from sharpit.engine.capture.request_journal.dto import touched_resources
+
+    base = {"source": "transaction", "method": "OrderService.place", "begun": True, "rolledBack": False}
+    touched = touched_resources([(0, {**base, "durationNanos": -1}), (1, {**base, "method": "Ledger.post"})])
+    assert touched["transactions"] == ["OrderService.place (outcome unknown)", "Ledger.post (committed)"]

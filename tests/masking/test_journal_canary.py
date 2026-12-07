@@ -87,6 +87,32 @@ def _feed_events(canary: str) -> list[dict[str, object]]:
     ]
 
 
+def _transaction_event(canary: str) -> dict[str, object]:
+    return {
+        "source": "transaction",
+        "epochMillis": 1_000,
+        "durationNanos": 1_000,
+        "traceId": None,
+        "requestId": "canary-req",
+        "thread": "MainThread",
+        "endThread": f"worker password={canary}",
+        "dataSource": None,
+        "failedOrSlow": True,
+        "method": f"checkout password={canary}",
+        "rolledBack": True,
+        "nested": False,
+        "savepoint": False,
+        "startNanos": 100,
+        "readOnly": False,
+        "isolation": None,
+        "rollbackOnly": False,
+        "failureClass": f"AuthError token={canary}",
+        "begun": True,
+        "boundaryKnown": True,
+        "propagation": "REQUIRED",
+    }
+
+
 @contextlib.contextmanager
 def _world(canary: str, state_dir: str, *, masking_off: bool) -> Iterator[World]:
     app = FastAPI()
@@ -110,6 +136,7 @@ def _world(canary: str, state_dir: str, *, masking_off: bool) -> Iterator[World]
             assert journal.offer(_event(canary)) is True
             for event in _feed_events(canary):
                 assert journal.offer(event) is True
+            assert journal.offer(_transaction_event(canary)) is True
             yield World(client, app, journal)
     finally:
         handle.uninstall_capture()
@@ -157,6 +184,21 @@ def test_journal_records_hide_the_canary_and_show_it_with_masking_off(
     assert canary not in json.dumps(masked.journal.records("http"))
     with _world(canary, str(tmp_path), masking_off=True) as exposed:
         assert canary in json.dumps(exposed.journal.records("http"))
+
+
+def test_transaction_journal_records_hide_the_canary_and_show_it_with_masking_off(
+    canary: str, masked: World, tmp_path: Path
+) -> None:
+    masked_records = masked.journal.records("transaction")
+    assert len(masked_records) == 1
+    assert canary not in str(masked_records[0]["method"])
+    assert canary not in str(masked_records[0]["failureClass"])
+    assert canary not in json.dumps(masked_records)
+    with _world(canary, str(tmp_path), masking_off=True) as exposed:
+        exposed_records = exposed.journal.records("transaction")
+        assert len(exposed_records) == 1
+        assert canary in str(exposed_records[0]["method"])
+        assert canary in str(exposed_records[0]["failureClass"])
 
 
 @pytest.mark.parametrize("surface_name", ["json", "mcp", "cli"])

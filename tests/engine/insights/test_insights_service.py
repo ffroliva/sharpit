@@ -72,7 +72,7 @@ def test_enabled_but_unproduced_source_is_not_applicable() -> None:
 
 def test_produced_sources_are_a_subset_of_the_journal_sources() -> None:
     assert snapshot_module.PRODUCED_SOURCES.issubset(JOURNAL_SOURCES)
-    assert {"ai", "sql", "exception", "log", "connection"} <= snapshot_module.PRODUCED_SOURCES
+    assert {"ai", "sql", "exception", "log", "connection", "transaction"} <= snapshot_module.PRODUCED_SOURCES
 
 
 def test_every_produced_source_has_a_producer_test() -> None:
@@ -99,6 +99,10 @@ def test_every_produced_source_has_a_producer_test() -> None:
         "connection": (
             "tests/engine/capture/test_connection_journal.py",
             "test_connection_journal_event_offered_once_per_release_with_bootui_fields",
+        ),
+        "transaction": (
+            "tests/engine/capture/test_transaction_journal.py",
+            "test_transaction_journal_event_offered_once_per_transaction_with_bootui_fields",
         ),
     }
     assert set(producer_tests) == snapshot_module.PRODUCED_SOURCES
@@ -399,3 +403,17 @@ def test_the_log_source_is_recorded_only_when_enabled() -> None:
     disabled.offer(event)
     assert snapshot_module.project(enabled).journaled("log")
     assert not snapshot_module.project(disabled).journaled("log")
+
+
+def test_stubs_that_read_transaction_stay_not_implemented() -> None:
+    journal = _journal()
+    journal.offer({"source": "http", "requestId": "r1", "status": 200, "route": "GET /x", "routeTemplate": "/x"})
+    journal.offer({"source": "sql", "sql": "insert into t values (?)", "requestId": "r1"})
+    journal.offer({"source": "transaction", "requestId": "r1", "begun": True, "boundaryKnown": True})
+    checks = _checks(journal)
+    for kind in ("transaction-across-remote-call", "proxy-bypass"):
+        assert checks[kind]["status"] == "NOT_APPLICABLE"
+        assert checks[kind]["reason"] == "sharpit has not implemented this observation yet."
+    assert checks["split-transaction-writes"]["reason"] != "sharpit has not implemented this observation yet."
+    for kind in ("after-commit-writes", "readonly-candidate-transaction", "connection-reacquisition"):
+        assert checks[kind]["status"] == "NOT_APPLICABLE"

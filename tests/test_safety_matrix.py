@@ -74,6 +74,7 @@ ROWS = [
     ("activity", "GET", "/sharpit/api/activity", 200, True),
     ("activity-stream", "GET", "/sharpit/api/activity/stream", 200, True),
     ("activity-request", "GET", f"/sharpit/api/activity/request/{GROUP_ID}", 200, True),  # available: false
+    ("activity-request-journal", "GET", f"/sharpit/api/activity/request/{GROUP_ID}/journal", 200, True),
     ("alembic", "GET", "/sharpit/api/alembic/migrations", 200, True),
     ("health", "GET", "/sharpit/api/health", 200, True),
     ("pools", "GET", "/sharpit/api/database-connection-pools/pools", 200, True),

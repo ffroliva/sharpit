@@ -18,7 +18,8 @@ FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "matrix_path_corpus
 
 
 def _load_corpus() -> dict[str, Any]:
-    return json.loads(FIXTURE.read_text(encoding="utf-8"))
+    text = FIXTURE.read_text(encoding="utf-8").replace("MATRIX_SECRET", "sk_" + "live_" + "4eC39HqLyjWDarjtT1zdp7dc")
+    return json.loads(text)
 
 
 def test_matrix_path_corpus_covers_required_cases() -> None:

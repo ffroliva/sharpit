@@ -22,8 +22,10 @@ from sharpit.settings_registry import JOURNAL_SOURCES
 if TYPE_CHECKING:
     from sharpit.engine.collectors.insights.requests import Request, RequestIndex
 
-# W7 A2 (#134), W5a P-http, P-sql, P-exception, W7 E, P-log, P-connection
-PRODUCED_SOURCES: frozenset[str] = frozenset({"ai", "connection", "exception", "http", "log", "mail", "sql"})
+# W7 A2 (#134), W5a P-http, P-sql, P-exception, W7 E, P-log, P-connection, L3.9 P-transaction
+PRODUCED_SOURCES: frozenset[str] = frozenset(
+    {"ai", "connection", "exception", "http", "log", "mail", "sql", "transaction"}
+)
 
 
 # JournalSourcePanels.panelsOf (v2.3.0 :31-48) with sharpit's panel ids. A source whose BootUI panel sharpit lacks maps
@@ -43,6 +45,7 @@ PanelEnabled = Callable[[str], bool]
 PoolSizes = Callable[[str], int | None]  # a data source's maximum pool size by the name its connections carry
 SharedPools = Callable[[str], str | None]  # the pool class of a data source whose checkouts share one connection
 Producing = Callable[[str], bool]  # whether this install's producer of a source can run now (its listener is armed)
+DisabledReason = Callable[[str], str | None]  # why a source is disabled by configuration, distinct from unarmed
 
 # RuntimeInsightsService.LOSS_HORIZON_SLACK_MILLIS: how long after the horizon a request may still have lost an event
 LOSS_HORIZON_SLACK_MILLIS = 16
@@ -64,11 +67,13 @@ class Snapshot:
     shared_pools: SharedPools | None = None  # sharpit only: pools whose checkouts are one connection
     # enabled sources whose producer is not armed here: not recorded, though no setting says so
     unarmed: frozenset[str] = frozenset()
+    disabled: Mapping[str, str] = field(default_factory=dict[str, str])
     loss_horizon: int | None = None  # the latest start of an evicted or cleared unit-of-work event; None while none
     clears: int = 0
     http_suspended: bool = False
     sql_capture_recorded: bool = True
     sql_capture_complete: bool = True
+    open_transactions: tuple[dict[str, object], ...] = ()
 
     @cached_property
     def request_index(self) -> RequestIndex:
@@ -134,12 +139,19 @@ def project(
     producing: Producing | None = None,
     pool_sizes: PoolSizes | None = None,
     shared_pools: SharedPools | None = None,
+    disabled_reason: DisabledReason | None = None,
 ) -> Snapshot:
     """Copy what the journal holds in one lock acquisition (``view``): the window and the coverage never tear.
     ``panel_enabled`` None: every panel is enabled. ``producing`` None: every produced source's producer can run."""
     enabled = JOURNAL_SOURCES if journal.sources is None else journal.sources
     enabled_produced = [s for s in JOURNAL_SOURCES if s in enabled and s in PRODUCED_SOURCES]
     produced = [s for s in enabled_produced if producing is None or producing(s)]
+    disabled = {
+        s: reason
+        for s in enabled_produced
+        if s not in produced and disabled_reason is not None and (reason := disabled_reason(s))
+    }
+    unarmed = frozenset(enabled_produced) - set(produced) - set(disabled)
     hidden = {s: off for s in produced if (off := hidden_panels(s, panel_enabled))}
     completeness: dict[str, int] = {}
     status, records, newest, horizon = journal.view([s for s in produced if s not in hidden], completeness=completeness)
@@ -151,7 +163,8 @@ def project(
         hidden,
         pool_sizes,
         shared_pools,
-        frozenset(enabled_produced) - set(produced),
+        unarmed,
+        disabled,
         horizon,
         completeness["clears"],
         bool(completeness["httpSuspended"]),

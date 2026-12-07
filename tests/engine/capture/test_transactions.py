@@ -760,3 +760,336 @@ def test_classified_driver_exception_in_transaction_falls_back_to_class_name(cas
     recorder.end(entry_id, "ROLLED_BACK", exc)
     message = recorder.report([])["entries"][0]["errorMessage"]
     assert message == wanted
+
+
+def test_begin_stamps_a_perf_counter_start_and_the_request_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+    from types import SimpleNamespace
+
+    from sharpit.engine import otel
+    from sharpit.engine.capture import transactions
+    from sharpit.engine.capture.correlation import REQUEST, RequestInfo
+    from sharpit.engine.capture.transactions import tx_begin
+
+    recorder = _recorder()
+    context = _WeakContext(recorder, context_id="req-context")
+    connection = SimpleNamespace(info={}, engine=object(), connection=SimpleNamespace(dbapi_connection=object()))
+    import weakref
+
+    monkeypatch.setitem(transactions._contexts, context.context_id, context)  # type: ignore[arg-type]  # noqa: SLF001
+    monkeypatch.setattr(transactions, "_context_refs", (weakref.ref(context),))  # noqa: SLF001
+    monkeypatch.setattr(otel, "current_trace_id", lambda: "0" * 31 + "1")
+    token = REQUEST.set(RequestInfo("req-1", "req-context", "GET", "/orders", None, 0, None))
+    try:
+        before = time.perf_counter_ns()
+        tx_begin(connection)
+        after = time.perf_counter_ns()
+    finally:
+        REQUEST.reset(token)
+
+    entry_id = connection.info["sharpit_tx"][0][1]
+    row = recorder._open[entry_id]  # noqa: SLF001
+    start_ns = row.get("_startNanos")
+    assert isinstance(start_ns, int)
+    assert before <= start_ns <= after
+    assert row.get("_requestId") == "req-1"
+    assert row.get("_otelTraceId") == "0" * 31 + "1"
+
+
+# ported: TransactionRecorderTests.beginTransactionReturnsSentinelWhenPaused
+def test_paused_recorder_with_a_journal_accepting_transaction_creates_a_journal_only_row() -> None:
+    from types import SimpleNamespace
+
+    from sharpit.engine.capture.journal import RuntimeJournal
+    from sharpit.engine.capture.transactions import _enabled
+
+    journal = RuntimeJournal(sources=("transaction",))
+    recorder = _recorder(recording=False)
+    recorder.journal = journal
+    ctx = SimpleNamespace(
+        capture=SimpleNamespace(transactions=recorder),
+        settings=SimpleNamespace(transactions_enabled=True, panels={"transactions": SimpleNamespace(enabled=True)}),
+    )
+    assert _enabled(ctx) is recorder  # type: ignore[arg-type]
+    entry_id = _begin(recorder)
+    assert entry_id > 0
+    recorder.end(entry_id, "COMMITTED")
+    report = recorder.report([])
+    assert report["totalCaptured"] == 0
+    assert report["entries"] == []
+
+
+def test_paused_recorder_without_an_accepting_journal_returns_the_sentinel() -> None:
+    from types import SimpleNamespace
+
+    from sharpit.engine.capture.journal import RuntimeJournal
+    from sharpit.engine.capture.transactions import _enabled
+
+    journal = RuntimeJournal(sources=("http",))
+    recorder = _recorder(recording=False)
+    recorder.journal = journal
+    ctx = SimpleNamespace(
+        capture=SimpleNamespace(transactions=recorder),
+        settings=SimpleNamespace(transactions_enabled=True, panels={"transactions": SimpleNamespace(enabled=True)}),
+    )
+    assert _enabled(ctx) is None  # type: ignore[arg-type]
+    assert _begin(recorder) == -1
+
+
+def test_panel_disabled_installs_no_recorder() -> None:
+    from fastapi import FastAPI
+    from sharpit import install
+
+    handle = install(
+        FastAPI(),
+        enabled="ON",
+        show_banner=False,
+        config_scan=False,
+        panels={"transactions": {"enabled": False}},
+    )
+    try:
+        assert handle.context.capture.transactions is None
+    finally:
+        handle.uninstall_capture()
+
+
+# ported: TransactionPlacementObservationsTests.aFailedBeginDoesNotEstablishATransactionWindow
+def test_failed_dbapi_begin_is_offered_once_as_not_begun() -> None:
+    import json
+
+    from fastapi import FastAPI
+    from sharpit import install
+
+    sa = pytest.importorskip("sqlalchemy")
+    engine = sa.create_engine("sqlite://")
+
+    def failing_begin(_dbapi_conn: object) -> None:
+        raise RuntimeError("begin failed postgresql://user:secret@db.local/app")
+
+    engine.dialect.do_begin = failing_begin  # type: ignore[method-assign]
+    handle = install(
+        FastAPI(),
+        enabled="ON",
+        show_banner=False,
+        config_scan=False,
+        engines=[engine],
+        runtime_journal_sources=("transaction",),
+    )
+    try:
+        with engine.connect() as conn, pytest.raises(RuntimeError):
+            conn.begin()
+        journal = handle.context.capture.journal
+        assert journal is not None
+        records = journal.records("transaction")
+        assert len(records) == 1
+        record = records[0]
+        assert record["begun"] is False
+        assert record["boundaryKnown"] is False
+        assert record["propagation"] == "UNKNOWN"
+        assert record["failureClass"] == "RuntimeError"
+        assert record["rolledBack"] is False
+        assert record["failedOrSlow"] is True
+        assert "secret" not in json.dumps(record)
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
+def test_failed_begin_never_becomes_a_window_of_a_later_transaction() -> None:
+    import time
+
+    from fastapi import FastAPI
+    from sharpit import install
+
+    sa = pytest.importorskip("sqlalchemy")
+    engine = sa.create_engine("sqlite://")
+    original_begin = engine.dialect.do_begin
+
+    def failing_begin(_dbapi_conn: object) -> None:
+        raise RuntimeError("begin failed")
+
+    engine.dialect.do_begin = failing_begin  # type: ignore[method-assign]
+    handle = install(
+        FastAPI(),
+        enabled="ON",
+        show_banner=False,
+        config_scan=False,
+        engines=[engine],
+        runtime_journal_sources=("transaction",),
+    )
+    try:
+        conn = engine.connect()
+        try:
+            with pytest.raises(RuntimeError):
+                conn.begin()
+            time.sleep(0.02)
+            engine.dialect.do_begin = original_begin  # type: ignore[method-assign]
+            tx = conn.begin()
+            conn.execute(sa.text("SELECT 1"))
+            tx.commit()
+        finally:
+            conn.close()
+        journal = handle.context.capture.journal
+        assert journal is not None
+        records = journal.records("transaction")
+        assert len(records) == 2
+        failed, second = records
+        assert failed["begun"] is False
+        assert failed["propagation"] == "UNKNOWN"
+        assert isinstance(failed["durationNanos"], int)
+        assert failed["durationNanos"] < 15_000_000
+        assert second["begun"] is True
+        assert second["propagation"] == "REQUIRED"
+        assert second["rolledBack"] is False
+        assert second["failureClass"] is None
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
+def test_failed_begin_closes_the_panel_row_unknown_with_a_masked_message() -> None:
+    from fastapi import FastAPI
+    from sharpit import install
+
+    sa = pytest.importorskip("sqlalchemy")
+    engine = sa.create_engine("sqlite://")
+
+    def failing_begin(_dbapi_conn: object) -> None:
+        raise RuntimeError("begin failed postgresql://user:secret@db.local/app")
+
+    engine.dialect.do_begin = failing_begin  # type: ignore[method-assign]
+    handle = install(
+        FastAPI(),
+        enabled="ON",
+        show_banner=False,
+        config_scan=False,
+        engines=[engine],
+    )
+    try:
+        conn = engine.connect()
+        try:
+            with pytest.raises(RuntimeError):
+                conn.begin()
+        finally:
+            conn.close()
+        recorder = handle.context.capture.transactions
+        assert recorder is not None
+        entries = recorder.report([])["entries"]  # type: ignore[attr-defined]
+        assert len(entries) == 1
+        row = entries[0]
+        assert row["status"] == "UNKNOWN"
+        assert "secret" not in row["errorMessage"]
+        assert "******" in row["errorMessage"]
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
+def test_targets_reads_snapshot_without_taking_contexts_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+    from types import SimpleNamespace
+
+    from sharpit.engine import sqla
+    from sharpit.engine.capture import transactions
+
+    _fresh_attach_state(monkeypatch, transactions)
+    monkeypatch.setattr(sqla, "add_connection_listener", lambda _event, _callback: lambda: None)
+    engine_obj = object()
+    ctx1 = _WeakContext(_recorder(), context_id="lock-free-1")
+    ctx1.capture.engine_registry = SimpleNamespace(holds=lambda e: e is engine_obj)
+    ctx2 = _WeakContext(_recorder(), context_id="lock-free-2")
+    ctx2.capture.engine_registry = SimpleNamespace(holds=lambda e: e is engine_obj)
+
+    remove1 = transactions.attach(ctx1)  # type: ignore[arg-type]
+    assert remove1 is not None
+    snapshot_before = transactions._context_refs  # noqa: SLF001
+    assert isinstance(snapshot_before, tuple)
+    assert len(snapshot_before) == 1
+    remove2 = None
+    try:
+        found: list[object] = []
+        with transactions._contexts_lock:  # noqa: SLF001
+            worker = threading.Thread(
+                target=lambda: found.extend(transactions._targets(SimpleNamespace(engine=engine_obj))),  # noqa: SLF001
+            )
+            worker.start()
+            worker.join(timeout=0.3)
+            still_blocked = worker.is_alive()
+        worker.join(timeout=1.0)
+        assert still_blocked is False
+        assert found == [ctx1]
+
+        remove2 = transactions.attach(ctx2)  # type: ignore[arg-type]
+        assert remove2 is not None
+        snapshot_both = transactions._context_refs  # noqa: SLF001
+        assert snapshot_both is not snapshot_before
+        assert len(snapshot_before) == 1
+        assert set(transactions._targets(SimpleNamespace(engine=engine_obj))) == {ctx1, ctx2}  # noqa: SLF001
+        remove2()
+        remove2 = None
+        assert transactions._targets(SimpleNamespace(engine=engine_obj)) == [ctx1]  # noqa: SLF001
+    finally:
+        if remove2 is not None:
+            remove2()
+        remove1()
+
+
+def test_released_savepoint_does_not_linger_in_unsettled() -> None:
+    from fastapi import FastAPI
+    from sharpit import install
+
+    sa = pytest.importorskip("sqlalchemy")
+    engine = sa.create_engine("sqlite://")
+    handle = install(FastAPI(), enabled="ON", show_banner=False, config_scan=False, engines=[engine])
+    try:
+        recorder = handle.context.capture.transactions
+        assert isinstance(recorder, TransactionRecorder)
+        with engine.connect() as conn:
+            outer = conn.begin()
+            sp = conn.begin_nested()
+            sp.commit()
+            assert recorder._unsettled == {}  # noqa: SLF001
+            outer.commit()
+        assert recorder._unsettled == {}  # noqa: SLF001
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
+def test_failed_savepoint_statement_does_not_stay_on_savepoint_stack() -> None:
+    from fastapi import FastAPI
+    from sharpit import install
+    from sharpit.engine.capture import transactions
+
+    sa = pytest.importorskip("sqlalchemy")
+    engine = sa.create_engine("sqlite://")
+
+    def fail_savepoint(conn: object, _name: str) -> None:
+        conn.exec_driver_sql("SAVEPOINT bad syntax !!!")  # type: ignore[attr-defined]
+
+    engine.dialect.do_savepoint = fail_savepoint  # type: ignore[method-assign]
+    handle = install(
+        FastAPI(),
+        enabled="ON",
+        show_banner=False,
+        config_scan=False,
+        engines=[engine],
+        runtime_journal_sources=("transaction",),
+    )
+    try:
+        with engine.connect() as conn, conn.begin():
+            with pytest.raises(sa.exc.OperationalError):
+                conn.begin_nested()
+            assert transactions._savepoints(conn.info) == []  # noqa: SLF001
+            assert len(transactions._stack(conn.info)) == 1  # noqa: SLF001
+        journal = handle.context.capture.journal
+        assert journal is not None
+        records = journal.records("transaction")
+        assert len(records) == 2
+        assert records[0]["savepoint"] is True
+        assert records[0]["begun"] is False
+        assert records[1]["savepoint"] is False
+        assert records[1]["begun"] is True
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
