@@ -129,6 +129,36 @@ budgets are unchanged: the processes sensor measured 4.86 µs on the slower runn
 
 **Faster path, budget kept at 7.0 µs (2026-12-06):** the `RuntimeJournal.offer_flat` fast path and pre-sized flat rows delivered from `FilesSensor.record_flat` through `AuditHub` and `TeeSink` make the 32-value row about 0.23 µs (6 %) cheaper: in 12 alternating rounds against the base (Windows 11, 22 CPUs, Python 3.13.3, `-n 0`, CPU load below 12 %) the base measured 3.36 / 3.90 / 4.27 µs (min / median / max) and the change 3.09 / 3.67 / 4.03 µs, the change faster in 10 of 12 pairs. Earlier single runs suggested a larger gain, but they compared runs taken under different machine loads. The budget stays at 7.0 µs: the slower Windows runners that measured 6.04-6.20 µs would land near 5.7-5.8 µs, too close to 6.0 µs.
 
+### Outbound-URL sensor, 32-value rows 6.0 to 7.5 µs and the long-URL row made relative (2026-12-07, owner's decision)
+
+In `tests/engine/test_url_sink_overhead.py`, the two 32-value rows (`url` and `urllib.Request`, matcher on) moved from
+`URL_SENSOR_BUDGET` (6.0 µs per event) to `URL_32_VALUES_BUDGET` (7.5 µs). The long-URL row (a 1 MB URL cut to 8 KiB,
+32 values) moved from an absolute 100 µs to `LONG_URL_FACTOR` (1.25) times the bare search it cannot avoid: the URL cut
+to `MAX_FIRST_LINE` and the 32-value `in` search over the cut, timed in the same subprocess. The no-request,
+body-chunk, one-value and prefixed rows stay at 6.0 µs, and the matched-path row stays at 120 µs.
+
+Why: both budgets were set on a machine or an interpreter other than the one CI uses, and neither moved because the
+sensor became slower.
+
+- **32-value rows.** They were set about 10 % under budget on a workstation. On the Windows runner pool, where the files
+  sensor budget had already moved for the same reason (above), the worst run measured 6.80 µs. A Linux sbx box on
+  uv-installed CPython 3.12, 3.13 and 3.14 measured 4.2 to 5.4 µs, so the interpreter is not the cause here. 7.5 µs
+  leaves about 10 % over the worst runner run; the files sensor sits at 7.0 µs.
+- **Long-URL row.** Its cost is the search, and the search's speed depends on the interpreter build. On the same Linux
+  sbx box the row measured 97 to 100 µs on uv standalone CPython 3.12, 3.13 and 3.14 and 38 µs on the distribution's
+  CPython 3.14.10. The base was measured on a Windows workstation at 44 µs, and the worst CI run, on uv standalone
+  CPython, at 125.3 µs. An absolute budget would have to be set per platform and interpreter. A budget relative to the
+  bare search, measured in the same process, follows the interpreter. It still fails when sharpit's own work around the
+  search (the cut, the hash, the matcher's bookkeeping) grows past a quarter of the search.
+
+The slower search on uv standalone builds is a property of the interpreter: every program on that build pays it, not
+only sharpit. Real inputs can cost more than the fixture: an 8 KiB random URL measured 70 to 250 µs on every
+interpreter tried, because the search does more work on text with more partial matches.
+
+Return condition: if the 32-value rows measure under 5.4 µs on the Windows runners again for a week, the 32-value
+budget returns to 6.0 µs. The relative long-URL budget stays unless a cheaper search than `str.__contains__` is found,
+in which case an absolute budget measured on CI's interpreter replaces it.
+
 ## Removed budgets
 
 ### security-logs hook per request (removed 2026-11-04, owner's decision)
