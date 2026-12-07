@@ -13,8 +13,8 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from sharpit.engine.capture.activity_decision import Decision, Memo, ShownValues, decide
-from sharpit.engine.capture.activity_rows import RENDERERS, RowContext, readable, render
-from sharpit.engine.capture.request_journal import panel_of
+from sharpit.engine.capture.activity_rows import RENDERERS, RowContext, readable, render, row_time
+from sharpit.engine.capture.request_journal import AiCallOwners, panel_of
 
 if TYPE_CHECKING:
     from sharpit.engine.capture.journal import FeedEvent, RuntimeJournal
@@ -70,14 +70,45 @@ def _row_id(journal: RuntimeJournal, feed: FeedEvent, decision: Decision) -> str
     return f"{journal.run_id}-{feed.sequence}"
 
 
-def _requests(decided: list[Decided]) -> dict[str | None, FeedEvent]:
+def _requests(decided: list[Decided]) -> dict[str | None, Decided]:
     """The shown requests of the window by shown request id, each a row the feed renders; the newest wins, as
     BootUI's map filled oldest first (``JournalActivityFeed.java:209-213``)."""
-    requests: dict[str | None, FeedEvent] = {}
+    requests: dict[str | None, Decided] = {}
     for feed, decision in decided:  # newest first
         if decision.source == "http" and decision.request_id is not None and readable(decision, feed.stamp):
-            requests.setdefault(decision.request_id, feed)
+            requests.setdefault(decision.request_id, (feed, decision))
     return requests
+
+
+def _joined(decision: Decision, stamp: int) -> dict[str, object]:
+    """What ``AiCallOwners`` reads of an event, built from its decision only: the shown ids, the row time (the ring
+    stamp for an AI call without an epoch) and the duration; never a raw event."""
+    return {
+        "source": decision.source,
+        "requestId": decision.request_id,
+        "traceId": decision.trace_id,
+        "executionId": decision.execution_id,
+        "epochMillis": row_time(decision, stamp),
+        "durationNanos": decision.duration_nanos,
+    }
+
+
+def _owners(journal: RuntimeJournal, requests: Mapping[str | None, Decided]) -> AiCallOwners:
+    """``AiCallOwners`` over the shown requests (``JournalActivityFeed.java:208-213``)."""
+    owners = AiCallOwners(journal.evicted_request_of)
+    for feed, decision in requests.values():
+        owners.learn(_joined(decision, feed.stamp))
+    return owners
+
+
+def _parent(decision: Decision, stamp: int, owners: AiCallOwners, requests: Mapping[str | None, Decided]) -> str | None:
+    """``JournalActivityFeed.parentOf``: the shown request id, else, for an AI call, the request ``AiCallOwners``
+    attributes it to; only a request the feed shows. sharpit renders no execution rows, so an event of an execution
+    has no parent."""
+    if decision.source == "http":
+        return None
+    owner = owners.owner_of(_joined(decision, stamp))
+    return owner if owner in requests else None
 
 
 def feed_rows(
@@ -95,6 +126,7 @@ def feed_rows(
     shown = ShownValues(journal.masked_events, memo, masker)
     decided: list[Decided] = [(feed, d) for feed in window.events if (d := decide(feed.event, shown)) is not None]
     requests = _requests(decided)
+    owners = _owners(journal, requests)
     context = RowContext(
         stamp=0,
         masker=masker,
@@ -107,6 +139,7 @@ def feed_rows(
         row = _rendered(feed, decision, replace(context, stamp=feed.stamp), requests, masked)
         if row is not None:
             row["id"] = _row_id(journal, feed, decision)
+            row["parentId"] = _parent(decision, feed.stamp, owners, requests)
             rows.append(row)
     return rows
 
@@ -115,12 +148,12 @@ def _rendered(
     feed: FeedEvent,
     decision: Decision,
     context: RowContext,
-    requests: Mapping[str | None, FeedEvent],
+    requests: Mapping[str | None, Decided],
     masked: _Masked,
 ) -> dict[str, Any] | None:
     """The row of one decided event; only an event that renders, and its EXCEPTION row's owner, is masked whole."""
     if not readable(decision, context.stamp):
         return None
     if decision.source == "exception" and (owner := requests.get(decision.request_id)) is not None:
-        context = replace(context, owner=masked("http", owner.event))
+        context = replace(context, owner=masked("http", owner[0].event))
     return render(decision, masked(decision.source, feed.event), context)

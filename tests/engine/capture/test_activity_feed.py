@@ -514,32 +514,3 @@ def test_an_ai_call_without_an_epoch_is_placed_by_its_ring_stamp_and_owners_neve
     assert all(id(event) not in raw for event in _OwnersSpy.seen)
     allowed = {"source", "requestId", "traceId", "executionId", "epochMillis", "durationNanos"}
     assert all(set(event) <= allowed for event in _OwnersSpy.seen)
-
-
-# Task 10 removes these marks; applied after the definitions so each test's source is unchanged when they go
-_TASK_10 = pytest.mark.xfail(strict=True, reason="Task 10")
-test_children_nest_under_their_request_by_request_id_whatever_the_thread = _TASK_10(
-    test_children_nest_under_their_request_by_request_id_whatever_the_thread
-)
-test_a_child_of_a_request_that_is_not_shown_has_no_parent = _TASK_10(
-    test_a_child_of_a_request_that_is_not_shown_has_no_parent
-)
-test_a_parent_id_is_the_id_the_request_row_shows = _TASK_10(test_a_parent_id_is_the_id_the_request_row_shows)
-test_ai_calls_are_rows_nested_under_the_request_recorded_with_their_trace_id = _TASK_10(
-    test_ai_calls_are_rows_nested_under_the_request_recorded_with_their_trace_id
-)
-test_an_ai_call_stays_top_level_when_requests_sharing_its_trace_overlap_at_its_start = _TASK_10(
-    test_an_ai_call_stays_top_level_when_requests_sharing_its_trace_overlap_at_its_start
-)
-test_an_ai_call_nests_under_the_request_sharing_its_trace_that_was_running_when_it_started = _TASK_10(
-    test_an_ai_call_nests_under_the_request_sharing_its_trace_that_was_running_when_it_started
-)
-test_an_ai_call_of_an_evicted_request_is_not_claimed_by_a_later_request_sharing_its_trace = _TASK_10(
-    test_an_ai_call_of_an_evicted_request_is_not_claimed_by_a_later_request_sharing_its_trace
-)
-test_captured_ai_calls_nest_only_under_the_request_that_started_their_span = _TASK_10(
-    test_captured_ai_calls_nest_only_under_the_request_that_started_their_span
-)
-test_an_ai_call_without_an_epoch_is_placed_by_its_ring_stamp_and_owners_never_read_a_raw_event = _TASK_10(
-    test_an_ai_call_without_an_epoch_is_placed_by_its_ring_stamp_and_owners_never_read_a_raw_event
-)
