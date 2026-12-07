@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import pytest
 
@@ -247,6 +248,34 @@ def test_the_error_fallback_never_lists_the_test_runtime_gates(monkeypatch: pyte
 
     terminal._write_coverage(out, SimpleNamespace(options=SimpleNamespace(advisors=True)), {"advisors": []})  # pyright: ignore[reportPrivateUsage]
     assert "test-runtime" not in out.starting("sharpit did not check:")
+
+
+def test_the_terminal_and_the_sarif_log_name_the_same_advisors_as_not_checked() -> None:
+    """#328: one engine function feeds both, so the 'did not check' line and ``advisorsNotChecked`` cannot drift."""
+    from types import SimpleNamespace
+
+    from sharpit.engine.testsession.sarif import to_sarif
+    from sharpit.engine.testsession.sink import report_masker
+    from sharpit.pytest_plugin import terminal
+
+    assessed: dict[str, Any] = {"app": "appmod:app", "status": "PASSED", "reason": None, "evidence": {}}
+    report: dict[str, Any] = {
+        "tool": {"name": "sharpit", "version": "0"},
+        "findings": [],
+        "warnings": [],
+        "advisors": [
+            {"advisor": "rest-api", "status": "PASSED", "reason": None, "apps": [assessed], "findings": []},
+            {"advisor": "security", "status": "UNKNOWN", "reason": "boom", "apps": [], "findings": []},
+        ],
+    }
+    out = _Lines()
+
+    terminal._write_coverage(out, SimpleNamespace(options=SimpleNamespace(advisors=True)), report)  # pyright: ignore[reportPrivateUsage]
+
+    line = out.starting("sharpit did not check: ").removeprefix("sharpit did not check: ")
+    listed = line.split("; ")[0].split(", ")
+    entries = to_sarif(report, report_masker())["runs"][0].get("properties", {}).get("advisorsNotChecked", [])
+    assert listed == [terminal._advisor_name(entry["advisor"]) for entry in entries]  # pyright: ignore[reportPrivateUsage]
 
 
 # --- #68: the summary names each swallowing clause once, with the tests it failed -------------------------------
