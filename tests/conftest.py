@@ -167,6 +167,7 @@ TIMING_MODULES = (
     "test_log_journal_overhead.py",  # lane W5a P-log: journal on vs off per WARN record
     "test_connection_journal_overhead.py",  # lane W5a P-connection: journal on vs off per released connection
     "test_mail_overhead.py",  # lane W7 E: the sendmail wrapper, suspended
+    "test_live_activity_overhead.py",  # lane L3.13: the Live Activity read over a full journal, wall budget
 )  # every module that times a budget (tests/test_overhead_harness.py keeps this complete)
 
 
