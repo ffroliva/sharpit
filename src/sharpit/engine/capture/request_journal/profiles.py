@@ -72,17 +72,17 @@ def _messaging_panel(broker: object) -> str:
     return "rabbitmq" if broker == "rabbitmq" else "kafka"
 
 
-def _panel_of(event: Mapping[str, object]) -> str | None:
+def panel_of(event: Mapping[str, object]) -> str | None:
     source = event.get("source")
     if source == "messaging":
         return _messaging_panel(event.get("broker"))
     return _SOURCE_PANELS.get(source) if isinstance(source, str) else None
 
 
-def _visible(event: Mapping[str, object], panel_enabled: Callable[[str], bool] | None) -> bool:
+def visible(event: Mapping[str, object], panel_enabled: Callable[[str], bool] | None) -> bool:
     if panel_enabled is None:
         return True
-    panel = _panel_of(event)
+    panel = panel_of(event)
     if panel is None:
         return True
     try:
@@ -100,7 +100,7 @@ def _links_by_trace(event: Mapping[str, object]) -> bool:
     )
 
 
-class _AiCallOwners:
+class AiCallOwners:
     """Port of BootUI ``AiCallOwners``."""
 
     def __init__(self, evicted_request_of: Callable[[str], bool] | None) -> None:
@@ -158,7 +158,7 @@ def _select_children(
     unit_id: str,
     entries: list[tuple[int, dict[str, object]]],
     ai_calls: list[tuple[int, dict[str, object]]],
-    ai_owners: _AiCallOwners,
+    ai_owners: AiCallOwners,
     panel_enabled: Callable[[str], bool] | None,
 ) -> list[tuple[int, dict[str, object]]]:
     children: list[tuple[int, dict[str, object]]] = []
@@ -170,7 +170,7 @@ def _select_children(
         exe = event.get("executionId")
         is_direct = req == unit_id and event.get("source") != "http"
         is_exec = req is None and exe == unit_id and not opens_execution(event)
-        if (is_direct or is_exec) and _visible(event, panel_enabled) and seq not in seen:
+        if (is_direct or is_exec) and visible(event, panel_enabled) and seq not in seen:
             seen.add(seq)
             children.append((seq, event))
     for seq, event in ai_calls:
@@ -205,13 +205,13 @@ def _index_entries(
     dict[str, object] | None,
     list[tuple[int, dict[str, object]]],
     dict[tuple[str, int], dict[str, object]],
-    _AiCallOwners,
+    AiCallOwners,
 ]:
     entries = _ordered_entries(records, sequences)
     anchor: dict[str, object] | None = None
     ai_calls: list[tuple[int, dict[str, object]]] = []
     collections: dict[tuple[str, int], dict[str, object]] = {}
-    ai_owners = _AiCallOwners(evicted_request_of)
+    ai_owners = AiCallOwners(evicted_request_of)
     for idx, ev in entries:
         ai_owners.learn(ev)
         src = ev.get("source")
@@ -225,7 +225,7 @@ def _index_entries(
             ev.get("requestId") is None and ev.get("executionId") == request_id and opens_execution(ev)
         ):
             anchor = ev
-        elif _links_by_trace(ev) and _visible(ev, panel_enabled):
+        elif _links_by_trace(ev) and visible(ev, panel_enabled):
             ai_calls.append((idx, ev))
     return entries, anchor, ai_calls, collections, ai_owners
 
@@ -281,8 +281,8 @@ def profile_from_events(
     )
     if anchor is None:
         return unavailable(safe_id, not_retained_reason(safe_id))
-    if not _visible(anchor, panel_enabled):
-        panel = _panel_of(anchor)
+    if not visible(anchor, panel_enabled):
+        panel = panel_of(anchor)
         who = safe_id if safe_id is not None else "the request"
         return unavailable(safe_id, f"The {panel} panel is disabled or unavailable, so {who} is not shown.")
     is_http = anchor.get("source") == "http"
@@ -369,6 +369,17 @@ def has_text(value: str | None) -> bool:
     return value is not None and any(not _is_java_whitespace(ch) for ch in value)
 
 
+def panel_enabled_of(ctx: SharpitContext) -> Callable[[str], bool]:
+    """Whether a panel is enabled in ``ctx``'s settings; an id with no settings entry reads as enabled."""
+    panels = ctx.settings.panels
+
+    def enabled(panel_id: str) -> bool:
+        panel = panels.get(panel_id)
+        return True if panel is None else panel.enabled
+
+    return enabled
+
+
 def request_journal_profile(
     ctx: SharpitContext,
     request_id: str,
@@ -382,14 +393,8 @@ def request_journal_profile(
     if any(has_text(value) for value in (namespace, application, run, instance)):
         return unavailable(safe_request_id(request_id, ctx.masker), DURABLE_ARCHIVE_UNAVAILABLE)
 
-    panels = ctx.settings.panels
-
-    def _panel_enabled(panel_id: str) -> bool:
-        panel = panels.get(panel_id)
-        return True if panel is None else panel.enabled
-
     return RequestJournalProfiles(
         ctx.capture.journal,
-        panel_enabled=_panel_enabled,
+        panel_enabled=panel_enabled_of(ctx),
         masker=ctx.masker,
     ).profile(request_id)

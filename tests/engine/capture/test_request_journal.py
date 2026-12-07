@@ -1121,3 +1121,38 @@ def test_disabled_journal_checked_before_blank_request_id() -> None:
     profile = _profiles(journal).profile("   ")
     assert profile["available"] is False
     assert profile["unavailableReason"] == DISABLED
+
+
+# --- the source-to-panel map the profile and the Live Activity feed share (Task 5) ----------------------------------
+
+# BootUI's JournalSourcePanels names a panel for every source but four (app-event, lifecycle, gc, resources).
+# Drift in sharpit, pinned so a new instance fails: security-sinks has no panel, messaging is owned by its broker's
+# panel (jms, kafka, rabbitmq), and these sources map to BootUI panels sharpit does not publish.
+_SOURCES_WITHOUT_A_PANEL = frozenset({"app-event", "lifecycle", "gc", "resources", "security-sinks", "messaging"})
+_PANELS_SHARPIT_DOES_NOT_PUBLISH = {
+    "fault-tolerance": "fault-tolerance",
+    "rest-client": "rest-client-trace",
+    "websocket": "websockets",
+}
+
+
+def test_characterization_the_profile_and_insights_panel_maps_agree_on_their_shared_sources() -> None:
+    from sharpit.engine.capture.request_journal import profiles
+    from sharpit.engine.collectors.insights.snapshot import SOURCE_PANELS
+
+    profile_panels = profiles._SOURCE_PANELS  # pyright: ignore[reportPrivateUsage]
+    shared = sorted(profile_panels.keys() & SOURCE_PANELS.keys())
+    assert len(shared) >= 15
+    assert {s: profile_panels[s] for s in shared if profile_panels[s] not in SOURCE_PANELS[s]} == {}
+
+
+def test_characterization_every_profile_panel_id_names_a_panel_that_exists() -> None:
+    # ported: JournalSourcePanelsTests.everySourceNamesPanelsThatExistAndOnlyTheDeclaredFourNameNone
+    from sharpit.engine.capture.request_journal import profiles
+    from sharpit.engine.panels import PANELS
+
+    profile_panels = profiles._SOURCE_PANELS  # pyright: ignore[reportPrivateUsage]
+    ids = {panel.id for panel in PANELS}
+    assert {s: p for s, p in profile_panels.items() if p in ids}
+    assert {s: p for s, p in profile_panels.items() if p not in ids} == _PANELS_SHARPIT_DOES_NOT_PUBLISH
+    assert JOURNAL_SOURCES - profile_panels.keys() == _SOURCES_WITHOUT_A_PANEL
