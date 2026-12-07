@@ -140,6 +140,33 @@ class TransactionRecorder:
         self._lock = threading.RLock()
         self.changes = ChangeStream()
 
+    def _count_dropped(self, journal: JournalSink, count: int) -> None:
+        if count <= 0 or not journal.accepts(JOURNAL_SOURCE):
+            return
+        for _ in range(count):
+            journal.count_dropped(JOURNAL_SOURCE)
+
+    def _evict_for_begin_locked(self, panel: bool) -> int:
+        dropped = 0
+        if panel:
+            while len(self._entries) >= self.max_entries:
+                if not self._evict_completed_locked():
+                    break
+            if len(self._entries) >= 2 * self.max_entries:
+                # Open rows may outlive capacity (a long transaction) but never twice it: a connection dropped
+                # without an end event would otherwise grow the ring forever.
+                stale = self._entries.popleft()
+                evicted = self._open.pop(stale["id"], None)
+                self._evicted += 1
+                self._evicted_open += 1
+                if evicted is not None and bool(evicted.get("_journal", True)):
+                    dropped += 1
+        while len(self._open) >= 2 * self.max_entries:
+            evicted = self._open.pop(next(iter(self._open)))
+            if bool(evicted.get("_journal", True)):
+                dropped += 1
+        return dropped
+
     def begin(
         self,
         key: int,
@@ -155,23 +182,14 @@ class TransactionRecorder:
         journal_offer: bool = True,
     ) -> int:
         panel = self.recording
-        if not panel and not (journal_offer and self.journal.accepts(JOURNAL_SOURCE)):
+        journal = self.journal
+        if not panel and not (journal_offer and journal.accepts(JOURNAL_SOURCE)):
             return -1
         now = time.time_ns()
         start_ns = time.perf_counter_ns()
         with self._lock:
             entry_id = next(self._ids)
-            if panel:
-                while len(self._entries) >= self.max_entries:
-                    if not self._evict_completed_locked():
-                        break
-                if len(self._entries) >= 2 * self.max_entries:
-                    # Open rows may outlive capacity (a long transaction) but never twice it: a connection dropped
-                    # without an end event would otherwise grow the ring forever.
-                    stale = self._entries.popleft()
-                    self._open.pop(stale["id"], None)
-                    self._evicted += 1
-                    self._evicted_open += 1
+            dropped = self._evict_for_begin_locked(panel)
             row = {
                 "id": entry_id,
                 "methodName": method or "unknown",
@@ -204,6 +222,7 @@ class TransactionRecorder:
                 self._entries.append(row)
                 self._total += 1
             self._open[entry_id] = row
+        self._count_dropped(journal, dropped)
         return entry_id
 
     def attach_journal(self, journal: JournalSink, ctx: SharpitContext) -> None:
@@ -351,9 +370,12 @@ class TransactionRecorder:
 
     def clear(self) -> None:
         with self._lock:
+            journal = self.journal
+            dropped = sum(1 for row in self._open.values() if bool(row.get("_journal", True)))
             self._entries.clear()
             self._open.clear()
             self._unsettled.clear()
+        self._count_dropped(journal, dropped)
         self.changes.signal()
 
     def set_recording(self, enabled: bool) -> None:

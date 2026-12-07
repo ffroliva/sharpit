@@ -251,3 +251,39 @@ def test_one_transaction_across_loop_and_worker_threads_produces_no_split_findin
     finally:
         handle.uninstall_capture()
         engine.dispose()
+
+
+def test_panel_clear_mid_transaction_counts_drop_and_reports_partial_without_finding(tmp_path: Path) -> None:
+    engine = _make_engine(tmp_path)
+    with engine.begin() as conn:
+        conn.execute(sa.text("create table audit (id integer)"))
+    app = FastAPI()
+    holder: dict[str, Any] = {}
+
+    @app.post("/clear-mid-tx")
+    def clear_mid_tx() -> dict[str, bool]:
+        with engine.begin() as conn:
+            conn.execute(sa.text("insert into orders (id) values (1)"))
+            holder["handle"].context.capture.transactions.clear()
+            conn.execute(sa.text("insert into audit (id) values (1)"))
+        return {"ok": True}
+
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False, engines=[engine])
+    holder["handle"] = handle
+    client: Any = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000))
+    try:
+        assert client.post("/clear-mid-tx").status_code == 200
+        journal = handle.context.capture.journal
+        assert journal is not None
+        assert journal.records("transaction") == ()
+        assert journal.status()["dropped"] == {"transaction": 1}
+
+        report = insights_service(handle.context).report()
+        check = next(c for c in report["checks"] if c["kind"] == KIND)
+        assert check["status"] == "PARTIAL"
+        assert check["findings"] == 0
+        assert "dropped 1 events" in str(check["reason"])
+        assert [o for o in report["observations"] if o["kind"] == KIND] == []
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()

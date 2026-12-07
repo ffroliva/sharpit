@@ -595,3 +595,44 @@ def test_evicted_open_row_offers_nothing() -> None:
     assert journal.records("transaction") == ()
     recorder.end(second_id, "COMMITTED")
     assert len(journal.records("transaction")) == 1
+
+
+def test_paused_panel_bounds_open_rows_and_counts_evicted_journal_drops() -> None:
+    from sharpit.engine.capture.journal import RuntimeJournal
+    from sharpit.engine.masking import Exposure, Masker
+
+    journal = RuntimeJournal(sources=("transaction",))
+    recorder = transactions.TransactionRecorder(
+        Masker(Exposure.MASKED, True, None),
+        application=lambda: None,
+        max_entries=2,
+        recording=False,
+        journal=journal,
+    )
+    for i in range(6):
+        recorder.begin(i, parent=None, method=f"m{i}", thread="MainThread", trace_id=None, connection_id=f"c{i}")
+
+    assert len(recorder._open) <= 4  # noqa: SLF001
+    assert journal.status()["dropped"].get("transaction", 0) == 2
+
+
+def test_clear_and_panel_eviction_count_dropped_in_flight_journal_rows() -> None:
+    from sharpit.engine.capture.journal import RuntimeJournal
+    from sharpit.engine.masking import Exposure, Masker
+
+    journal = RuntimeJournal(sources=("transaction",))
+    recorder = transactions.TransactionRecorder(
+        Masker(Exposure.MASKED, True, None),
+        application=lambda: None,
+        max_entries=1,
+        journal=journal,
+    )
+    recorder.begin(1, parent=None, method="m1", thread="MainThread", trace_id=None, connection_id="c1")
+    recorder.begin(2, parent=None, method="m2", thread="MainThread", trace_id=None, connection_id="c2")
+    recorder.begin(
+        3, parent=None, method="m3", thread="MainThread", trace_id=None, connection_id="c3", journal_offer=False
+    )
+    assert journal.status()["dropped"].get("transaction", 0) == 1
+
+    recorder.clear()
+    assert journal.status()["dropped"].get("transaction", 0) == 2

@@ -135,12 +135,12 @@ def _group_writes(
     return units, split_candidates, boundary_known
 
 
-def _evaluate_request(request: Request) -> tuple[bool, bool, list[str] | None]:
+def _evaluate_request(request: Request, *, transactions_dropped: bool = False) -> tuple[bool, bool, list[str] | None]:
     writes = [event for event in request.children["sql"] if _committed_write(event)]
     if not writes:
         return False, False, None
     windows = TransactionWindows(request.children["transaction"], request.children["sql"])
-    placed = all(windows.can_place(write) for write in writes)
+    placed = not transactions_dropped and all(windows.can_place(write) for write in writes)
     multiple_sources = _multiple_named_sources(writes)
     units, split_candidates, boundary_known = _group_writes(writes, windows, placed, multiple_sources)
     split = multiple_sources or len(split_candidates) >= 2
@@ -186,6 +186,7 @@ def _finding(route: str, rows: list[list[str]], eligible: int, unplaced: int) ->
 
 
 def evaluate(snapshot: Snapshot) -> Evaluation:
+    transactions_dropped = snapshot.dropped("transaction") > 0
     by_route: dict[str, list[Request]] = {}
     for request in project_requests(snapshot, "sql", "transaction"):
         by_route.setdefault(request.route, []).append(request)
@@ -197,7 +198,7 @@ def evaluate(snapshot: Snapshot) -> Evaluation:
         unplaced = 0
         rows: list[list[str]] = []
         for request in route_requests:
-            is_eligible, is_unplaced, row = _evaluate_request(request)
+            is_eligible, is_unplaced, row = _evaluate_request(request, transactions_dropped=transactions_dropped)
             route_eligible += int(is_eligible)
             unplaced += int(is_unplaced)
             if row is not None:
@@ -212,4 +213,4 @@ def evaluate(snapshot: Snapshot) -> Evaluation:
         else f"{counted(uncounted, 'request')} had writes whose transaction timing or boundary ownership could not be "
         "established and are not counted. Captured multi-data-source and known split-boundary facts remain included."
     )
-    return Evaluation(eligible, findings, uncounted_reason)
+    return Evaluation(eligible, findings, uncounted_reason, has_eligible_work=transactions_dropped and uncounted > 0)

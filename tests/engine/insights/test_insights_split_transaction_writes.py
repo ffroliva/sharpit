@@ -389,11 +389,11 @@ def test_dropped_transaction_events_are_not_judged() -> None:
 
     check = run.check()
     assert check["status"] == "PARTIAL"
+    assert check["eligibleRequests"] == 0
+    assert check["findings"] == 0
     assert "dropped 1 events" in str(check["reason"])
-    observations = run.observations()
-    assert len(observations) == 1
-    assert observations[0]["status"] == "PARTIAL"
-    assert any("dropped 1 events" in limit for limit in observations[0]["limitations"])
+    assert "boundary ownership" in str(check["reason"])
+    assert run.observations() == []
 
 
 def test_the_autocommit_candidate_limitation_is_shown() -> None:
@@ -436,14 +436,14 @@ def test_a_savepoint_with_no_recorded_root_leaves_the_request_unplaced() -> None
 
 def test_async_overlap_adds_the_thread_placement_limitation() -> None:
     run = Run()
-    # Contained independent windows on the same loop thread stay placed.
+    # Sequential independent windows on the same loop thread stay placed.
     run.request(
         "POST",
         "/api/async",
-        tx("OrderService.place", start=100, end=200, thread="asyncio-loop"),
-        tx("AuditService.log", nested=True, start=130, end=140, thread="asyncio-loop"),
+        tx("OrderService.place", start=100, end=140, thread="asyncio-loop"),
+        tx("AuditService.log", start=160, end=200, thread="asyncio-loop"),
         sql("insert into orders values (?)", 120, thread="asyncio-loop"),
-        sql("insert into audit values (?)", 135, thread="asyncio-loop"),
+        sql("insert into audit values (?)", 180, thread="asyncio-loop"),
     )
     # Partially overlapping independent windows on the same loop thread cannot be placed.
     run.request(
@@ -464,7 +464,7 @@ def test_async_overlap_adds_the_thread_placement_limitation() -> None:
         "1 request could not be judged from transaction timing or boundary ownership and is not counted."
         in observation["limitations"]
     )
-    assert "boundary ownership" in str(run.check()["reason"])
+    assert "1 request had writes whose transaction timing or boundary ownership" in str(run.check()["reason"])
 
 
 def test_the_title_is_write_atomicity_to_verify() -> None:
