@@ -1212,7 +1212,6 @@ def test_a_text_query_matches_the_exception_message_and_location_added_by_the_ro
     assert _ids(journal, text="boom") == []  # without the details the message is not in the row
 
 
-@pytest.mark.xfail(strict=True, reason="text-query counts")
 def test_a_text_query_keeps_the_type_counts_and_kpis_of_the_default_read(monkeypatch: pytest.MonkeyPatch) -> None:
     # no BootUI test of the journal path; covers McpAgentViews.java:303-307 (the report's typeCounts and kpis are
     # returned unchanged); LiveActivityControllerTests.activityDelegatesEntriesAndPageInfoToStoreWhenPersistenceEnabled

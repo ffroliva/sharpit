@@ -330,6 +330,10 @@ def _mask_window(window: FeedWindow, shown: ShownValues, masked: _Masked) -> Non
             shown.seed(source, raw, seen)
 
 
+def _decide(window: FeedWindow, shown: ShownValues) -> list[Decided]:
+    return [(feed, d) for feed in window.events if (d := decide(feed.event, shown)) is not None]
+
+
 def _decided(
     journal: RuntimeJournal,
     settings: SharpitSettings,
@@ -337,14 +341,22 @@ def _decided(
     shown: ShownValues,
     masked: _Masked,
     text: bool,
-) -> tuple[FeedWindow, list[Decided]]:
-    """The window and its decided events, newest first, of the sources whose panel is enabled; with a text query the
-    newest ``TEXT_WINDOW_EVENTS``, masked whole first (D-q)."""
+) -> tuple[FeedWindow, list[Decided], list[Decided]]:
+    """The rows' window and its decided events, newest first, of the sources whose panel is enabled, and the decided
+    events of the default window, which the type counts and KPIs read. With a text query the rows come from the newest
+    ``TEXT_WINDOW_EVENTS``, masked whole first (D-q), while the counts and KPIs stay the default read's, as BootUI
+    returns the report's (``McpAgentViews.java:303-307``); the events both windows hold are decided once."""
     sources = frozenset(source for source in RENDERERS if _source_enabled(source, panel_enabled, settings.panels))
-    window = journal.feed_window(sources, TEXT_WINDOW_EVENTS if text else FEED_WINDOW_EVENTS)
-    if text:
-        _mask_window(window, shown, masked)
-    return window, [(feed, d) for feed in window.events if (d := decide(feed.event, shown)) is not None]
+    default_window = journal.feed_window(sources, FEED_WINDOW_EVENTS)
+    if not text:
+        decided = _decide(default_window, shown)
+        return default_window, decided, decided
+    window = journal.feed_window(sources, TEXT_WINDOW_EVENTS)
+    _mask_window(window, shown, masked)  # seeds ``shown``: the shared events decide without a reduced event
+    default = _decide(default_window, shown)
+    by_sequence = {feed.sequence: d for feed, d in default}
+    rows = [(feed, d) for feed in window.events if (d := by_sequence.get(feed.sequence) or decide(feed.event, shown))]
+    return window, rows, default
 
 
 def _warnings(window: FeedWindow) -> list[str]:
@@ -432,12 +444,12 @@ def render_feed(
     shown = ShownValues(journal.masked_events, memo, masker)
     masked = _Masked(journal, memo)
     enabled = panel_enabled or panel_gate(settings)
-    window, decided = _decided(journal, settings, enabled, shown, masked, query.text is not None)
+    window, decided, default = _decided(journal, settings, enabled, shown, masked, query.text is not None)
     ordered = _ordered(decided)
     report = partial(
         Feed,
-        type_counts=_type_counts(ordered),
-        kpis=_kpis(decided, masked, health),
+        type_counts=_type_counts(ordered if default is decided else _ordered(default)),
+        kpis=_kpis(default, masked, health),
         warnings=_warnings(window),
         sources=[JOURNAL_SOURCE],
     )
