@@ -1211,3 +1211,119 @@ def test_get_live_activity_with_qualifiers_has_no_side_effects(
     assert len(by_run["entries"]) == 9
     assert durable["entries"] == []
     assert no_side_effects.violations == []
+
+
+# --- get_live_activity over the journal feed (Task 21; S24, S24b) -----------------------------------------------------
+
+
+def _journal_activity_ctx(monkeypatch: pytest.MonkeyPatch) -> SharpitContext:
+    """A context whose journal records two requests on two routes, one with a child statement, and whose exchange
+    buffer holds one request; get_live_activity is asked for the journal, as MCP and CLI carry no source argument."""
+    import time
+    from functools import partial
+
+    from sharpit.engine import tools
+    from sharpit.engine.capture.exchanges import HttpExchangeBuffer, exchange_row
+    from sharpit.engine.capture.journal import RuntimeJournal
+
+    ctx = _ctx()
+    journal = ctx.capture.journal = RuntimeJournal(masker=ctx.masker, run_id=ctx.run_id)
+    now = int(time.time() * 1000)
+    for rid, path, template, ago in (("r-x", "/x/7", "/x/{id}", 30), ("r-y", "/y", "/y", 20)):
+        assert journal.offer(
+            {
+                "source": "http",
+                "method": "GET",
+                "path": path,
+                "routeTemplate": template,
+                "status": 200,
+                "durationNanos": 1_000_000,
+                "epochMillis": now - ago,
+                "requestId": rid,
+                "thread": "t",
+            }
+        )
+    assert journal.offer(
+        {
+            "source": "sql",
+            "sql": "select * from orders where id = 1",
+            "durationNanos": 500_000,
+            "startedAt": now - 25,
+            "requestId": "r-x",
+            "thread": "t",
+        }
+    )
+    buffer = ctx.capture.exchanges = HttpExchangeBuffer(200)
+    started = (now - 10) * 1_000_000
+    buffer.add(
+        exchange_row(
+            ctx.masker, request_id="b-1", started_epoch_ns=started, method="GET", path="/b", query_string=b"",
+            status=200, duration_ms=1, size=0, client=None, user=None, request_headers=[], response_headers=[],
+            finished_epoch_ns=started + 1_000_000, route="/b",
+        )
+    )  # fmt: skip
+    monkeypatch.setattr(tools, "_live_activity_view", partial(tools._live_activity_view, source="journal"))
+    return ctx
+
+
+def _journal_rest(ctx: SharpitContext, **filters: Any) -> list[dict[str, Any]]:
+    from sharpit.engine.capture.activity import activity_report
+
+    return activity_report(ctx, None, None, None, None, None, source="journal", **filters)["entries"]
+
+
+@pytest.mark.parametrize("via", ["mcp", "cli"])
+def test_get_live_activity_reads_the_journal_over_mcp_and_cli(monkeypatch: pytest.MonkeyPatch, via: str):
+    # no BootUI test; S24: McpAgentViews.liveActivity (McpAgentViews.java:227-330) over the journal feed
+    ctx = _journal_activity_ctx(monkeypatch)
+
+    def tool(args: dict[str, Any]) -> dict[str, Any]:
+        return call_tool(_call(ctx), "get_live_activity", args, via=via)  # pyright: ignore[reportArgumentType]
+
+    everything = tool({})
+    assert everything["sources"] == ["Runtime journal"]
+    assert everything["entries"] == _journal_rest(ctx)
+    by_route = tool({"query": "route:/x/{id}"})["entries"]
+    assert by_route == _journal_rest(ctx, route="/x/{id}")
+    assert {(e["type"], e["parentId"] or e["id"]) for e in by_route} == {("REQUEST", "r-x"), ("SQL", "r-x")}
+    assert tool({"query": f"run:{ctx.run_id}"})["entries"] == _journal_rest(ctx)
+    assert tool({"query": "run:other-run"})["entries"] == []
+
+
+def test_get_live_activity_text_query_names_its_window(monkeypatch: pytest.MonkeyPatch):
+    # no BootUI test; covers McpAgentViews.java:285-293 (D-q, D-window) over the journal feed
+    from sharpit.engine.capture import activity_feed
+
+    monkeypatch.setattr(activity_feed, "FEED_WINDOW_EVENTS", 2)
+    monkeypatch.setattr(activity_feed, "TEXT_WINDOW_EVENTS", 2)
+    ctx = _journal_activity_ctx(monkeypatch)
+    out = _call_or_error(ctx, "get_live_activity", {"query": "orders"})
+    window = activity_feed.WINDOW_WARNING.format(searched=2, retained=3)
+    assert [w for w in out["warnings"] if w.startswith("Searched the newest")] == [window]
+
+
+@pytest.mark.parametrize("via", ["mcp", "cli"])
+@pytest.mark.parametrize("qualifier", ["namespace", "application", "instance"])
+def test_characterization_durable_qualifiers_empty_the_feed_and_warn_over_mcp_and_cli(
+    monkeypatch: pytest.MonkeyPatch, qualifier: str, via: str
+):
+    # no BootUI test; S24b: durable qualifiers refused on the live feed (McpAgentViews.java:227-330)
+    from sharpit.engine.capture.activity import DURABLE_HISTORY_UNAVAILABLE
+
+    ctx = _journal_activity_ctx(monkeypatch)
+
+    def tool(args: dict[str, Any]) -> dict[str, Any]:
+        return call_tool(_call(ctx), "get_live_activity", args, via=via)  # pyright: ignore[reportArgumentType]
+
+    assert tool({})["entries"], "positive control: without a qualifier the feed returns rows"
+    scoped = tool({"query": f"{qualifier}:prod"})
+    assert scoped["entries"] == []
+    assert DURABLE_HISTORY_UNAVAILABLE in scoped["warnings"]
+
+
+# Task 21 removes these marks; applied after the definitions so each test's source is unchanged when they go
+_TASK_21 = pytest.mark.xfail(strict=True, reason="Task 21")
+test_get_live_activity_reads_the_journal_over_mcp_and_cli = _TASK_21(
+    test_get_live_activity_reads_the_journal_over_mcp_and_cli
+)
+test_get_live_activity_text_query_names_its_window = _TASK_21(test_get_live_activity_text_query_names_its_window)
