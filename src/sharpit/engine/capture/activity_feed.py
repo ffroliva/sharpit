@@ -19,7 +19,7 @@ from sharpit.engine.capture.activity_decision import Decision, Memo, ShownValues
 from sharpit.engine.capture.activity_rows import RENDERERS, RowContext, readable, render, row_severity, row_time
 from sharpit.engine.capture.activity_shape import kpis_from
 from sharpit.engine.capture.journal_events import text_or_none
-from sharpit.engine.capture.request_journal import AiCallOwners, panel_of
+from sharpit.engine.capture.request_journal import AiCallOwners, has_text, panel_of
 from sharpit.engine.capture.routes import route_of
 
 if TYPE_CHECKING:
@@ -112,8 +112,12 @@ class FeedFilter:
 _TEXT_KEYS = ("summary", "detail", "path", "method")
 
 
+_JAVA_TRIM = "".join(map(chr, range(0x21)))  # String.trim: every char <= U+0020
+
+
 def _blank(value: str | None) -> str | None:
-    return None if value is None or not value.strip() else value.strip()
+    """``BlankStrings.blankToNullTrimmed``: ``isBlank`` (Java whitespace), then ``trim``."""
+    return value.strip(_JAVA_TRIM) if value is not None and has_text(value) else None
 
 
 _TRUE_VALUES = frozenset(("true", "on", "yes", "1"))  # Spring's StringToBooleanConverter
@@ -125,7 +129,7 @@ def no_request_flag(value: str | bool | None) -> bool | None:
     blank is the default, false; ``None`` when the value is not a boolean Spring accepts (D-norequest)."""
     if value is None or isinstance(value, bool):
         return bool(value)
-    text = value.strip().lower()
+    text = value.strip(_JAVA_TRIM).lower()
     if text in _TRUE_VALUES:
         return True
     return False if not text or text in _FALSE_VALUES else None
