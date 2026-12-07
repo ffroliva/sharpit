@@ -7,11 +7,14 @@ BootUI's trace id. Each source is read under its own lock and the DTOs are built
 
 from __future__ import annotations
 
-import math
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from sharpit.engine import sqla
+from sharpit.engine.capture.activity_shape import ENTRY_KEYS as ENTRY_KEYS  # re-exported for the tests
+from sharpit.engine.capture.activity_shape import KPI_KEYS as KPI_KEYS
+from sharpit.engine.capture.activity_shape import entry as _entry
+from sharpit.engine.capture.activity_shape import kpis_from
 from sharpit.engine.capture.exchanges import DTO_KEYS as EXCHANGE_KEYS
 from sharpit.engine.capture.journal import DURABLE_STATUS_DEFAULTS, RuntimeJournal
 from sharpit.engine.capture.sqltrace import entry_dto
@@ -20,18 +23,6 @@ from sharpit.engine.sqltext import Dialect
 if TYPE_CHECKING:
     from sharpit.engine.context import SharpitContext
 
-ENTRY_KEYS = (
-    "id", "type", "timestamp", "severity", "summary", "detail", "durationMs", "correlationId", "method", "path",
-    "status", "thread", "profileable", "parentId", "securedPrincipal", "sqlNPlusOneSuspected", "badges",
-    "exceptionGroupId",
-)  # fmt: skip
-ROUTE_KPI_KEYS = ("slowestEndpointRoute", "slowestEndpointRouteId", "slowestEndpointRouteSource")
-KPI_KEYS = (
-    "requestsPerMinute", "errorRatePercent", "p50LatencyMs", "p95LatencyMs", "slowestEndpoint", "slowestEndpointMs",
-    "activeExceptionCount", "sqlPerMinute", "slowestQueryMs", "healthStatus", "heapUsedBytes", "heapMaxBytes",
-    "cacheHitRatioPercent", "scheduledTaskFailureCount", "restCallErrorRatePercent", "restCallP95LatencyMs",
-    "latencySampleCount", *ROUTE_KPI_KEYS,
-)  # fmt: skip
 REPORT_KEYS = (
     "available",
     "entries",
@@ -104,23 +95,6 @@ def unavailable_reason(ctx: SharpitContext) -> str | None:
     return warnings[0] if warnings else NO_SOURCE
 
 
-def _percentile(sorted_values: list[int], p: int) -> int | None:
-    if not sorted_values:
-        return None
-    index = math.ceil(p / 100 * len(sorted_values)) - 1
-    return sorted_values[max(0, min(index, len(sorted_values) - 1))]
-
-
-def _per_minute(stamps_ms: list[int]) -> float:
-    """``LiveActivityService.perMinute``: count over the span, a span shorter than a second counts as one second."""
-    if len(stamps_ms) < 2:
-        return float(len(stamps_ms))
-    span = max(stamps_ms) - min(stamps_ms)
-    if span <= 0:
-        return float(len(stamps_ms))
-    return len(stamps_ms) / max(span / 60_000, 1 / 60)
-
-
 def _summarize_sql(category: str, sql: str) -> str:
     """``LiveActivityAssembler.summarizeSql`` + ``truncate``: the category prefix only when it adds information."""
     text = " ".join(sql.split())
@@ -158,19 +132,6 @@ def _groups(rows: Iterable[dict[str, Any]], threshold: int) -> list[dict[str, An
     for group in groups:
         group["potentialNPlusOne"] = group["category"] == "SELECT" and group["executions"] >= threshold
     return groups
-
-
-def _entry(**fields: Any) -> dict[str, Any]:
-    entry: dict[str, Any] = dict.fromkeys(ENTRY_KEYS)
-    return {**entry, "profileable": False, "sqlNPlusOneSuspected": False, "badges": [], **fields}
-
-
-def _slowest_route(row: dict[str, Any] | None) -> dict[str, Any]:
-    """The route KPIs of the slowest exchange; a row's route is the template or the masked path, never a raw path."""
-    if row is None:
-        return dict.fromkeys(ROUTE_KPI_KEYS)
-    values = (row["route"], f"{row['method']} {row['route']}", row["routeSource"])
-    return dict(zip(ROUTE_KPI_KEYS, values, strict=True))
 
 
 def _request_level(status: int, duration: int, slow_ms: int) -> str:
@@ -333,29 +294,13 @@ def _kpis(
     groups: list[dict[str, Any]],
     statements: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    durations = sorted(r["durationMs"] for r in exchanges)
-    slowest = max(exchanges, key=lambda r: r["durationMs"], default=None)
-    errors = sum(r["status"] >= 400 for r in exchanges)
-    return {
-        "requestsPerMinute": round(_per_minute([r["startNs"] // 1_000_000 for r in exchanges]), 2),
-        "errorRatePercent": round(100 * errors / len(exchanges), 2) if exchanges else 0.0,
-        "p50LatencyMs": _percentile(durations, 50),
-        "p95LatencyMs": _percentile(durations, 95),
-        "slowestEndpoint": slowest["path"] if slowest else None,
-        "slowestEndpointMs": slowest["durationMs"] if slowest else None,
-        "activeExceptionCount": sum(g["status"] == "OPEN" for g in groups),
-        "sqlPerMinute": round(_per_minute([s["timestamp"] // 1_000_000 for s in statements]), 2),
-        "slowestQueryMs": max((s["durationMillis"] for s in statements), default=None),
-        "healthStatus": getattr(ctx.peek("health"), "last_status", None),  # cached only: never runs a check
-        "heapUsedBytes": None,
-        "heapMaxBytes": None,
-        "cacheHitRatioPercent": None,
-        "scheduledTaskFailureCount": 0,
-        "restCallErrorRatePercent": None,
-        "restCallP95LatencyMs": None,
-        "latencySampleCount": len(durations),
-        **_slowest_route(slowest),
-    }
+    return kpis_from(
+        getattr(ctx.peek("health"), "last_status", None),  # cached only: never runs a check
+        exchanges,
+        [s["timestamp"] // 1_000_000 for s in statements],
+        max((s["durationMillis"] for s in statements), default=None),
+        sum(g["status"] == "OPEN" for g in groups),
+    )
 
 
 def activity_report(
