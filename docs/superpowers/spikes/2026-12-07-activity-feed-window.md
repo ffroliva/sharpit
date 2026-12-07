@@ -64,7 +64,7 @@ of 200 events with the default window set to the row's window.
 | 500 | 57.13-58.05 | 63.46-65.20 | 30.84-31.13 | 1.71-1.72 | 2.08-2.12 |
 
 Each cell is the range of the two passes' medians. Against the workstation's smaller-window table (load about 23 %),
-the runner's default read is faster at window 100 (14.3-14.6 against 16.74) and 6-14 % slower at 200 to 300 (27.3-28.0
+the runner's default read is faster at window 100 (14.3-14.6 against 16.74) and 5-15 % slower at 200 to 300 (27.3-28.0
 against 24.63 at 200). The text read at a 200-event text window costs 25.6-26.6 ms with a default window of 100 to
 200 and rises to 31.1 ms at 500, consistent with the text read also computing the default read's counts and KPIs
 over the default window. The metadata-only buffer feed costs about 1.7 ms at every window.
