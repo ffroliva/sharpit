@@ -5,6 +5,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import { ApiError, errorText, field } from '../lib/api';
+  import { matchesAdvisorRule } from '../lib/advisor';
   import { panelActionReason } from '../lib/panelState';
   import { advisorAssessment, scoreBandTone } from '../lib/score';
   import { focusRegion, scrollable } from '../lib/scrollable';
@@ -51,6 +52,9 @@
   let pending = $state<string | null>(null);
   let showDismissed = $state(false);
   let retrying = $state(false);
+  let search = $state('');
+  let severity = $state('');
+  const uid = $props.id();
 
   async function retry(event: MouseEvent) {
     if (!onretry || retrying) return;
@@ -79,8 +83,14 @@
   );
   const scanBlocked = $derived(why ?? scanDisabledReason);
   const assessment = $derived(report ? advisorAssessment(report, { vulnerabilities }) : null);
-  const rules = $derived((report?.results ?? []).filter((r) => showDismissed || !r.dismissed));
-  const dismissedCount = $derived((report?.results ?? []).filter((r) => r.dismissed).length);
+  const allRules = $derived(report?.results ?? []);
+  const activeRules = $derived(allRules.filter((r) => !r.dismissed));
+  const rowEvidence = (r: AdvisorRule) => (openRule === r.id ? violations : undefined);
+  const matchingActive = $derived(activeRules.filter((r) => matchesAdvisorRule(r, search, severity, rowEvidence(r))));
+  const activeFindingsCount = $derived(matchingActive.reduce((sum, r) => sum + r.violationCount, 0));
+  const unfilteredRules = $derived(allRules.filter((r) => showDismissed || !r.dismissed));
+  const rules = $derived(unfilteredRules.filter((r) => matchesAdvisorRule(r, search, severity, rowEvidence(r))));
+  const dismissedCount = $derived(allRules.filter((r) => r.dismissed).length);
   const label = $derived(
     scanLabel?.(phase) ?? (phase === 'scanning' ? 'Scanning…' : phase === 'results' || phase === 'failed' ? 'Scan again' : 'Scan'),
   );
@@ -250,11 +260,33 @@
           <p class="muted">{report?.scan.message}</p>
         </div>
       {:else if phase === 'results' && report}
+        <div class="filters">
+          <div class="filter-row">
+            <div class="filter-search">
+              <label class="sm" for="{uid}-search">Search rules and loaded evidence</label>
+              <input id="{uid}-search" type="search" bind:value={search} autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="filter-severity">
+              <label class="sm" for="{uid}-severity">Severity</label>
+              <select id="{uid}-severity" bind:value={severity}>
+                <option value="">All severities</option>
+                {#each ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'] as level}<option>{level}</option>{/each}
+              </select>
+            </div>
+          </div>
+          <p class="sm muted filter-note">
+            {matchingActive.length} of {activeRules.length} active rules match · {activeFindingsCount} active findings.
+            Search covers rule text and loaded samples/current pages only, not unloaded violations. Filters select rules,
+            not individual occurrences.
+          </p>
+        </div>
         {#if dismissedCount > 0}
           <label class="show sm"><input type="checkbox" bind:checked={showDismissed} /> Show dismissed ({dismissedCount})</label>
         {/if}
-        {#if rules.length === 0}
+        {#if unfilteredRules.length === 0}
           <div class="empty"><p class="lead ok">No active findings</p><p class="muted">{report.scan.message}</p></div>
+        {:else if rules.length === 0}
+          <p class="empty sm">No rules match these filters.</p>
         {/if}
         {#each rules as r (r.id)}
           {@render rule(r)}
@@ -337,6 +369,12 @@
   .score p { margin: 0 0 var(--s1); }
   .score .value { font-size: 20px; line-height: 24px; color: var(--ink); }
   .counts { display: flex; flex-wrap: wrap; gap: var(--s2); }
+  .filters { padding: var(--s3) var(--s4); border-bottom: 1px solid var(--line); }
+  .filter-row { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: end; }
+  .filter-search { flex: 1 1 16rem; min-width: 12rem; }
+  .filter-search label, .filter-severity label { display: block; margin-bottom: var(--s1); color: var(--muted); }
+  .filter-search input { width: 100%; }
+  .filter-note { margin: var(--s2) 0 0; }
   .show { display: block; padding: var(--s2) var(--s4); }
   .rule { padding: var(--s2) var(--s4); border-bottom: 1px solid var(--line); }
   .rule header { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: baseline; }

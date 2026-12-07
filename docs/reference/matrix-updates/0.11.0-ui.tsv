@@ -2,3 +2,5 @@ L3:drawer	adapted	Live Activity request profile uses a native <dialog> modal dra
 L3:drawer-contents	deviation	sharpit's request profile has no drawer tabs, expand toggle, or trace waterfall, so the keyboard focus trap covers the drawer's stepping and close controls plus any overflowing SQL group list.
 L3:route-timing	missing	BootUI's RouteWhySlow route timing breakdown (24752e7d5) is not ported yet; the api/runtime-insights endpoint exists, and the Runtime Insights UI view is deferred to 0.12.0.
 L3:saved-filters	missing	BootUI's saved Live Activity filters (fb7f5a8a5, 4ac673050) are not ported because they depend on durable feed server-side paging (pageInfo.persistent and a cursor), which sharpit's feed does not have.
+A18a:active-count	deviation	sharpit's AdvisorRule UI type has no suppressedCount, so the active rule denominator counts !dismissed only; finding-level dismissals are not reflected per rule in the UI type.
+A18a:loaded-evidence-scope	adapted	Search covers the one open rule's loaded violations page (sharpit opens one rule at a time) rather than every mounted rule's loaded page; filter and scope texts are otherwise verbatim.
