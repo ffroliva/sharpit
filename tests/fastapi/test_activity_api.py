@@ -235,6 +235,10 @@ def test_activity_journal_filters_warn_only_when_given():
         assert BUFFER_SOURCE_FILTERS in client.get(API, params=params).json()["warnings"], params
     for params in ({}, {"noRequest": "false"}):
         assert BUFFER_SOURCE_FILTERS not in client.get(API, params=params).json()["warnings"], params
+    for params in ({"route": "/pets"}, {"run": "r"}, {"requestId": "x"}, {"noRequest": "true"}):
+        served = client.get(API, params={"source": "journal", **params}).json()
+        assert BUFFER_SOURCE_FILTERS not in served["warnings"], f"the journal serves {params}"
+        assert served["sources"] == ["Runtime journal"], params
 
 
 def test_get_request_profile_mcp_tool():
@@ -623,3 +627,95 @@ def test_request_journal_refuses_non_java_whitespace_durable_params(
     assert body["unavailableReason"] == "Durable journal archive settings are unavailable"
     assert body["requestId"] == rid
     assert no_side_effects.violations == []
+
+
+# --- the journal feed over REST: source and the journal-only filters (Task 20; S7, S8, S10, S16) ---------------------
+
+_JOURNAL = {"source": "journal"}
+
+
+def _journal_app() -> tuple[FastAPI, SharpitHandle, TestClient]:
+    """An app whose journal records /pets and /boom and one log event outside any request."""
+    import time
+
+    app, handle = _app()
+    client = _client(app)
+    client.get("/pets")
+    client.get("/boom")
+    journal = handle.context.capture.journal
+    assert journal is not None
+    outside = {"source": "log", "level": "ERROR", "logger": "app", "template": "outside", "thread": "worker-1"}
+    assert journal.offer({**outside, "epochMillis": int(time.time() * 1000)}) is True
+    return app, handle, client
+
+
+def _rows(client: TestClient, **params: str) -> list[dict[str, Any]]:
+    report = client.get(API, params={**_JOURNAL, **params}).json()
+    assert report["sources"] == ["Runtime journal"]
+    return report["entries"]
+
+
+def test_activity_route_passes_source_route_run_request_id_and_no_request():
+    # no BootUI test; covers LiveActivityController.java:924-936 and JournalActivityFeed.java:1326-1358 over REST
+    _, handle, client = _journal_app()
+    boom = next(e for e in _rows(client) if e["type"] == "REQUEST" and e["path"] == "/boom")
+    by_request = _rows(client, requestId=boom["id"])
+    assert {e["parentId"] or e["id"] for e in by_request} == {boom["id"]}
+    assert len(by_request) > 1, "the request and its children"
+    outside = _rows(client, noRequest="true")
+    assert [e["type"] for e in outside if "outside" in e["summary"]] == ["LOG"]
+    assert all(e["type"] != "REQUEST" and e["parentId"] is None for e in outside)
+    assert {e["path"] for e in _rows(client, route="GET /pets") if e["type"] == "REQUEST"} == {"/pets"}
+    other = client.get(API, params={**_JOURNAL, "run": "another-run"}).json()
+    assert other["entries"] == []
+    assert other["typeCounts"] == client.get(API, params=_JOURNAL).json()["typeCounts"]
+    assert _rows(client, run=handle.context.run_id), "the current run's rows"
+
+
+def test_an_unknown_source_over_rest_is_400_with_the_error_body():
+    # no BootUI test; covers LiveActivityController.java:815-821,924-930
+    app, _ = _app()
+    response = _client(app).get(API, params={"source": "disk"})
+    assert response.status_code == 400
+    assert response.json() == {"error": "Unknown Live Activity feed source 'disk'. Valid sources: buffers, journal."}
+
+
+def test_a_request_row_opens_its_profile_through_the_activity_request_route():
+    # no BootUI test; S7: a REQUEST row's id is the request id the exchange and the journal share
+    _, _, client = _journal_app()
+    newest = next(e for e in _rows(client) if e["type"] == "REQUEST")
+    assert newest["profileable"] is True
+    profile = client.get(f"{API}/request/{newest['id']}").json()
+    assert profile["available"] is True
+    assert profile["request"]["path"] == newest["path"]
+
+
+def test_blank_query_parameters_are_not_journal_only_filters():
+    # no BootUI test; covers BlankStrings.blankToNullTrimmed and JournalActivityReports.hasJournalOnlyFilter
+    from sharpit.engine.capture.activity import BUFFER_SOURCE_FILTERS
+
+    _, _, client = _journal_app()
+    blanks = {"route": " ", "run": "", "requestId": "\t", "noRequest": " "}
+    assert _rows(client, **blanks) == _rows(client)
+    for source in ({}, {"source": "buffers"}):
+        warnings = client.get(API, params={**source, **blanks}).json()["warnings"]
+        assert BUFFER_SOURCE_FILTERS not in warnings, source
+    warned = client.get(API, params={"source": "buffers", "noRequest": " TRUE "}).json()["warnings"]
+    assert BUFFER_SOURCE_FILTERS in warned
+
+
+# Task 20 removes these marks; applied after the definitions so each test's source is unchanged when they go
+_TASK_20 = pytest.mark.xfail(strict=True, reason="Task 20")
+test_activity_route_passes_source_route_run_request_id_and_no_request = _TASK_20(
+    test_activity_route_passes_source_route_run_request_id_and_no_request
+)
+test_an_unknown_source_over_rest_is_400_with_the_error_body = _TASK_20(
+    test_an_unknown_source_over_rest_is_400_with_the_error_body
+)
+test_a_request_row_opens_its_profile_through_the_activity_request_route = _TASK_20(
+    test_a_request_row_opens_its_profile_through_the_activity_request_route
+)
+test_blank_query_parameters_are_not_journal_only_filters = _TASK_20(
+    test_blank_query_parameters_are_not_journal_only_filters
+)
+test_activity_journal_filters_warn_only_when_given = _TASK_20(test_activity_journal_filters_warn_only_when_given)
