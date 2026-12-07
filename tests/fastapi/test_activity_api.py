@@ -729,7 +729,8 @@ def test_blank_query_parameters_are_not_journal_only_filters():
 
 def test_the_window_sentence_is_on_a_filtered_mcp_read_only(monkeypatch: pytest.MonkeyPatch):
     # adapted from: McpAgentViews.java:249-256,283-293 (`filtered && searched < retained`) and
-    # JournalActivityReports.java:114-120 (the REST journal report carries no warning); counted in ring events (D-warning)
+    # JournalActivityReports.java:114-120 (the REST journal report carries no warning);
+    # counted in ring events (D-warning)
     from sharpit.engine.capture import activity_feed
 
     app, _ = _app(mcp_enabled="ON")
