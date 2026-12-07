@@ -648,21 +648,3 @@ def test_window_cut_undercounts_n_plus_one_for_a_cut_request(monkeypatch: pytest
     rows = feed_rows(journal, _threshold(3))
     assert _flags(rows) == {"r1": False}
     assert sorted(_types(rows)) == ["REQUEST", "SQL", "SQL"]
-
-
-# Task 11 removes these marks; applied after the definitions so each test's source is unchanged when they go
-_TASK_11 = pytest.mark.xfail(strict=True, reason="Task 11")
-test_a_request_repeating_one_select_at_the_threshold_is_flagged_as_an_n_plus_one = _TASK_11(
-    test_a_request_repeating_one_select_at_the_threshold_is_flagged_as_an_n_plus_one
-)
-test_the_n_plus_one_key_derives_from_the_shown_sql = _TASK_11(test_the_n_plus_one_key_derives_from_the_shown_sql)
-test_the_n_plus_one_statements_are_masked_once_per_distinct_raw_statement = _TASK_11(
-    test_the_n_plus_one_statements_are_masked_once_per_distinct_raw_statement
-)
-test_a_statement_that_was_not_executed_is_not_counted = _TASK_11(test_a_statement_that_was_not_executed_is_not_counted)
-test_a_long_key_is_hashed_and_sixteen_keys_are_kept_per_request = _TASK_11(
-    test_a_long_key_is_hashed_and_sixteen_keys_are_kept_per_request
-)
-test_window_cut_undercounts_n_plus_one_for_a_cut_request = _TASK_11(
-    test_window_cut_undercounts_n_plus_one_for_a_cut_request
-)

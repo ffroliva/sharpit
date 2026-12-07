@@ -8,6 +8,7 @@ selected events are masked whole. Under ``METADATA_ONLY`` the feed reads nothing
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
@@ -20,6 +21,8 @@ if TYPE_CHECKING:
     from sharpit.engine.capture.journal import FeedEvent, RuntimeJournal
     from sharpit.settings import SharpitSettings
 
+MAX_SELECTS_PER_REQUEST = 16  # JournalActivityFeed.java:83-84
+MAX_SELECT_KEY_LENGTH = 512
 FEED_WINDOW_EVENTS = 2_000  # predicted until the Task 18 spike measures it (D-window)
 
 Decided = tuple["FeedEvent", Decision]
@@ -82,8 +85,28 @@ def _requests(decided: list[Decided]) -> dict[str | None, Decided]:
 
 def count_select(selects: dict[str, int], key: str) -> bool:
     """``JournalActivityFeed.countSelect``: count one SELECT key of a request; False when it replaced another."""
-    del selects, key
-    return False
+    if len(key) > MAX_SELECT_KEY_LENGTH:
+        key = hashlib.sha256(key.encode()).hexdigest()
+    replaced = key not in selects and len(selects) >= MAX_SELECTS_PER_REQUEST
+    if replaced:
+        del selects[min(selects, key=selects.__getitem__)]  # the least frequent, the first of a tie
+    selects[key] = selects.get(key, 0) + 1
+    return not replaced
+
+
+def _selects(decided: list[Decided], shown: ShownValues) -> dict[str, dict[str, int]]:
+    """Each shown request's SELECT counts, keyed by the shown SQL, whitespace-collapsed (D-nplus1): the ``sql`` field
+    masked alone through a reduced event once per distinct raw statement, on the read's memo. Only an executed
+    statement of a shown request id counts (``JournalActivityFeed.java:218-223``); the key is never shown."""
+    selects: dict[str, dict[str, int]] = {}
+    for feed, decision in reversed(decided):  # oldest first, as BootUI counts
+        if decision.source != "sql" or not decision.executed or decision.request_id is None:
+            continue
+        text = shown.text("sql", "sql", feed.event.get("sql"))
+        key = None if text is None else " ".join(text.split())
+        if key is not None and key.lower().startswith("select"):
+            count_select(selects.setdefault(decision.request_id, {}), key)
+    return selects
 
 
 def _joined(decision: Decision, stamp: int) -> dict[str, object]:
@@ -133,6 +156,8 @@ def feed_rows(
     decided: list[Decided] = [(feed, d) for feed in window.events if (d := decide(feed.event, shown)) is not None]
     requests = _requests(decided)
     owners = _owners(journal, requests)
+    selects = _selects(decided, shown)
+    threshold = settings.activity_n_plus_one_threshold
     context = RowContext(
         stamp=0,
         masker=masker,
@@ -146,6 +171,8 @@ def feed_rows(
         if row is not None:
             row["id"] = _row_id(journal, feed, decision)
             row["parentId"] = _parent(decision, feed.stamp, owners, requests)
+            counts = selects.get(decision.request_id or "", {}) if decision.source == "http" else {}
+            row["sqlNPlusOneSuspected"] = any(count >= threshold for count in counts.values())
             rows.append(row)
     return rows
 
