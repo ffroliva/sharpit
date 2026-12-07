@@ -8,7 +8,7 @@ field through masked reduced events, one per distinct value. An id is used only 
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -73,11 +73,58 @@ class Decision:
 
     @property
     def type(self) -> str:
-        return ""
+        return _TYPES[self.source]
 
     @property
     def severity(self) -> str:
-        return ""
+        return _SEVERITY[self.source](self)
+
+
+def _request_severity(decision: Decision) -> str:
+    status = decision.status or 0  # JournalActivityFeed.requestSeverity; SLOW comes with the threshold (Task 8)
+    return "ERROR" if status >= 500 else "WARN" if status >= 400 else "OK"
+
+
+def _sql_severity(decision: Decision) -> str:
+    return "ERROR" if decision.failed else "OK"
+
+
+def _log_severity(decision: Decision) -> str:
+    return "ERROR" if (decision.level or "").upper() == "ERROR" else "WARN"
+
+
+def _mail_severity(decision: Decision) -> str:
+    return "OK" if decision.sent else "WARN"
+
+
+def _ai_severity(decision: Decision) -> str:
+    return "ERROR" if decision.failed else "WARN" if decision.length_limited else "OK"
+
+
+_TYPES: Mapping[str, str] = {
+    "http": "REQUEST",
+    "sql": "SQL",
+    "exception": "EXCEPTION",
+    "log": "LOG",
+    "mail": "MAIL",
+    "ai": "AI",
+}
+_SEVERITY: Mapping[str, Callable[[Decision], str]] = {
+    "http": _request_severity,
+    "sql": _sql_severity,
+    "exception": lambda _: "ERROR",
+    "log": _log_severity,
+    "mail": _mail_severity,
+    "ai": _ai_severity,
+}
+_TEXT_FIELDS: Mapping[str, tuple[str, ...]] = {
+    "sql": ("provenance",),
+    "exception": ("groupId",),
+    "log": ("level",),
+    "ai": ("finishReason",),
+}
+_ID_FIELDS = ("requestId", "traceId", "executionId")
+_LENGTH_LIMITS = frozenset({"length", "max_tokens"})
 
 
 class ShownValues:
@@ -87,21 +134,64 @@ class ShownValues:
         self._mask = mask
         self._memo = memo
         self._masker = masker
+        self._seen: dict[tuple[str, str, str], str | None] = {}
 
     def structural(self, field: str, value: object) -> object:
-        del field, value
-        return None
+        """The value through the per-value number path; withheld or masked (another value) reads as absent."""
+        shown = self._masker.mask(field, value)[0]
+        return shown if type(shown) is type(value) and shown == value else None
 
     def text(self, source: str, field: str, value: object) -> str | None:
-        del source, field, value
-        return None
+        """The shown text of ``value``, masked alone in a reduced event once per read; a non-text value is absent."""
+        if not isinstance(value, str):
+            return None
+        key = (source, field, value)
+        if key not in self._seen:
+            masked = self._mask(source, ({field: value},), memo=self._memo)
+            shown = masked[0].get(field) if masked else None
+            self._seen[key] = shown if isinstance(shown, str) else None
+        return self._seen[key]
 
     def ident(self, source: str, field: str, value: object) -> str | None:
-        del source, field, value
-        return None
+        """An id, only when it is non-blank and shown as it was recorded: a withheld or masked id is absent."""
+        if not isinstance(value, str) or not value.strip():
+            return None
+        return value if self.text(source, field, value) == value else None
 
 
 def decide(event: Mapping[str, object], shown: Shown) -> Decision | None:
     """The decision of ``event`` from what ``shown`` shows; ``None`` for a source the feed does not render."""
-    del event, shown
-    return Decision(source="")
+    source = shown.structural("source", event.get("source"))
+    if not isinstance(source, str) or source not in _TYPES:
+        return None
+
+    def number(field: str) -> int | None:
+        value = shown.structural(field, event.get(field))
+        return value if type(value) is int else None
+
+    def flag(field: str) -> bool | None:
+        value = shown.structural(field, event.get(field))
+        return value if type(value) is bool else None
+
+    texts = {field: shown.text(source, field, event.get(field)) for field in _TEXT_FIELDS.get(source, ())}
+    request_id, trace_id, execution_id = (shown.ident(source, field, event.get(field)) for field in _ID_FIELDS)
+    provenance, finish = texts.get("provenance"), texts.get("finishReason")
+    epoch = number("epochMillis")
+    return Decision(
+        source=source,
+        status=number("status"),
+        epoch_millis=number("startedAt") if epoch is None else epoch,
+        duration_nanos=number("durationNanos"),
+        completed_nanos=number("completedNanos"),
+        failed=flag("failed") is True,
+        executed=flag("executed") is not False and provenance in (None, "EXECUTION"),  # is_sql_executed, shown
+        sent=flag("sent") is not False,  # an absent sent means sent, as the timeline reads it
+        length_limited=flag("lengthLimited") is True or (finish is not None and finish.lower() in _LENGTH_LIMITS),
+        level=texts.get("level"),
+        provenance=provenance,
+        finish_reason=finish,
+        group_id=texts.get("groupId"),
+        request_id=request_id,
+        trace_id=trace_id,
+        execution_id=execution_id,
+    )

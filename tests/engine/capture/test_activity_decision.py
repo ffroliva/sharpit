@@ -303,28 +303,3 @@ def test_a_structural_value_the_masker_withholds_is_absent_from_the_decision() -
     assert withheld.status is None
     assert withheld.duration_nanos is None
     assert withheld.severity == "OK"
-
-
-# Task 1 removes these marks; applied after the definitions so each test's source is unchanged when they go
-_TASK_1 = pytest.mark.xfail(strict=True, reason="Task 1")
-test_structural_fields_are_the_pinned_narrow_set = _TASK_1(test_structural_fields_are_the_pinned_narrow_set)
-test_decide_is_unchanged_when_the_event_is_restricted_to_structural_fields = _TASK_1(
-    test_decide_is_unchanged_when_the_event_is_restricted_to_structural_fields
-)
-test_a_value_dependent_string_follows_the_shown_value = _TASK_1(test_a_value_dependent_string_follows_the_shown_value)
-test_an_id_is_used_only_when_it_is_non_blank_and_shown_equals_raw = _TASK_1(
-    test_an_id_is_used_only_when_it_is_non_blank_and_shown_equals_raw
-)
-test_a_non_bool_sent_is_treated_as_absent_and_a_false_sent_is_a_warning = _TASK_1(
-    test_a_non_bool_sent_is_treated_as_absent_and_a_false_sent_is_a_warning
-)
-test_shown_values_mask_one_reduced_event_per_distinct_value = _TASK_1(
-    test_shown_values_mask_one_reduced_event_per_distinct_value
-)
-test_shown_values_share_one_memo_across_a_read = _TASK_1(test_shown_values_share_one_memo_across_a_read)
-test_a_withheld_id_is_never_used_for_a_filter_join_or_row_id = _TASK_1(
-    test_a_withheld_id_is_never_used_for_a_filter_join_or_row_id
-)
-test_a_structural_value_the_masker_withholds_is_absent_from_the_decision = _TASK_1(
-    test_a_structural_value_the_masker_withholds_is_absent_from_the_decision
-)
