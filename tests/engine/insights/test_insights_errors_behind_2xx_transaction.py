@@ -146,7 +146,6 @@ def test_read_only_requests_closing_session_or_connection_produce_no_finding_or_
         engine.dispose()
 
 
-@pytest.mark.xfail(strict=True, reason="fix2")
 def test_hidden_or_unrecorded_sql_gives_caveat_and_claims_no_rollback_finding(tmp_path: Path) -> None:
     hidden_handle, hidden_engine, hidden_client = _setup_app(
         tmp_path / "hidden", panels={"sql-trace": {"enabled": False}}

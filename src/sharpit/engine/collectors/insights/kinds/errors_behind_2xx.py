@@ -31,7 +31,7 @@ TRANSACTION, EXCEPTION_SOURCE, LOG, REST_CLIENT = "transaction", "exception", "l
 IMPLEMENTED = True
 
 EVIDENCE_SOURCES = (TRANSACTION, EXCEPTION_SOURCE, LOG, REST_CLIENT)
-OPTIONAL_READS: frozenset[str] = frozenset(EVIDENCE_SOURCES)
+OPTIONAL_READS: frozenset[str] = frozenset((*EVIDENCE_SOURCES, "sql"))  # sql for D-rollback's placed-write check
 MAX_ITEMS = 3  # BootUI ``ErrorsBehind2xx.java:420``: ``.distinct().limit(3)``
 NOT_APPLICABLE = (
     "The runtime journal records none of the transaction, exception, log, and rest-client sources, or"

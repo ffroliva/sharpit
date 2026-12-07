@@ -20,7 +20,7 @@ BOOTUI_KINDS = (
      {"sql", "connection", "cache", "rest-client", "orm"}),
     ("exception-hotspots", "Exception hotspots", REQ, {"exception"}, set()),
     ("errors-behind-2xx", "Errors behind 2xx responses", REQ, {"http"},
-     {"transaction", "exception", "log", "rest-client"}),  # BootUI also lists fault-tolerance: never read here
+     {"transaction", "exception", "log", "rest-client", "sql"}),  # sql per D-rollback; fault-tolerance unread here
     ("repeated-selects", "Repeated SELECTs", REQ, {"sql"}, {"transaction"}),
     ("connections-per-request", "Connections held together", REQ, {"connection"}, set()),
     ("safe-method-dml", "Writes in GET requests", REQ, {"http", "sql"}, set()),
