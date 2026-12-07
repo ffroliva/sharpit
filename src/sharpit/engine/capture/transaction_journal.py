@@ -13,6 +13,7 @@ _KEYS = (
     "traceId",
     "requestId",
     "thread",
+    "endThread",
     "dataSource",
     "failedOrSlow",
     "method",
@@ -29,7 +30,8 @@ _KEYS = (
     "propagation",
 )
 # Key lengths + constant "transaction" + 13 non-string scalar fields (ints, bools, Nones);
-# the 6 string-or-None fields (traceId, requestId, thread, method, failureClass, propagation) are added per event.
+# the 7 string-or-None fields (traceId, requestId, thread, endThread, method, failureClass, propagation)
+# are added per event.
 _FIXED_BYTES = sum(map(len, _KEYS)) + len(SOURCE) + 13 * SCALAR_BYTES
 
 
@@ -63,6 +65,7 @@ def build_event(
     trace_id: str | None,
     request_id: str | None,
     thread: str,
+    end_thread: str | None = None,
     failed_or_slow: bool,
     method: str,
     rolled_back: bool,
@@ -83,6 +86,7 @@ def build_event(
         "traceId": trace_id,
         "requestId": request_id,
         "thread": thread,
+        "endThread": end_thread,
         "dataSource": None,
         "failedOrSlow": failed_or_slow,
         "method": method,
@@ -103,6 +107,7 @@ def build_event(
         + _str_bytes(trace_id)
         + _str_bytes(request_id)
         + len(thread)
+        + _str_bytes(end_thread)
         + len(method)
         + _str_bytes(fail_cls)
         + len(propagation)

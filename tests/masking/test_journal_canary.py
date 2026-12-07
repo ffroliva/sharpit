@@ -64,6 +64,7 @@ def _transaction_event(canary: str) -> dict[str, object]:
         "traceId": None,
         "requestId": "canary-req",
         "thread": "MainThread",
+        "endThread": "MainThread",
         "dataSource": None,
         "failedOrSlow": True,
         "method": f"checkout password={canary}",

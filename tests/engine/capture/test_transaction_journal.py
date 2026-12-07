@@ -27,6 +27,7 @@ FIELDS = {
     "traceId",
     "requestId",
     "thread",
+    "endThread",
     "dataSource",
     "failedOrSlow",
     "method",
@@ -104,6 +105,7 @@ def test_transaction_journal_event_offered_once_per_transaction_with_bootui_fiel
         assert isinstance(record["startNanos"], int)
         assert before_ns <= record["startNanos"] <= after_ns
         assert record["thread"] == threading.current_thread().name
+        assert record["endThread"] == threading.current_thread().name
         assert record["dataSource"] is None
         assert record["failedOrSlow"] is False
         assert record["method"] == (
@@ -860,19 +862,17 @@ def test_evicted_open_row_with_request_id_offers_incomplete_stub_and_counts_drop
     assert int(stub["startNanos"]) >= 0
 
 
-@pytest.mark.xfail(strict=True, reason="fix3")
 def test_transaction_journal_event_records_end_thread_when_completed_on_another_thread() -> None:
     import threading
 
-    handle, engine = _install()
+    engine = sa.create_engine("sqlite://", connect_args={"check_same_thread": False})
+    handle, engine = _install(engine=engine)
     main_thread = threading.current_thread().name
-    worker_thread_name: list[str] = []
     try:
         with engine.connect() as conn:
             tx = conn.begin()
 
             def finish() -> None:
-                worker_thread_name.append(threading.current_thread().name)
                 tx.commit()
 
             t = threading.Thread(target=finish, name="tx-finisher")

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
 from sharpit.engine.collectors.insights.transaction_windows import TransactionWindows
 
 
@@ -210,7 +208,6 @@ def test_zero_length_window_strictly_inside_outer_is_covered_by_containment() ->
     assert TransactionWindows([zero_touching, outer]).complete is True
 
 
-@pytest.mark.xfail(strict=True, reason="fix3")
 def test_window_covers_begin_and_end_threads() -> None:
     tx = _tx(start_nanos=100, duration_nanos=100, thread="AnyIO worker thread")
     tx["endThread"] = "asyncio-loop"

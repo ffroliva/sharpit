@@ -244,9 +244,9 @@ def test_one_transaction_across_loop_and_worker_threads_produces_no_split_findin
         assert client.post("/cross-thread").status_code == 200
         report = insights_service(handle.context).report()
         check = next(c for c in report["checks"] if c["kind"] == KIND)
+        assert check["status"] == "EVALUATED"
         assert check["findings"] == 0
-        assert check["eligibleRequests"] == 0
-        assert "boundary ownership" in str(check["reason"])
+        assert check["eligibleRequests"] == 1
         assert [o for o in report["observations"] if o["kind"] == KIND] == []
     finally:
         handle.uninstall_capture()
@@ -292,15 +292,16 @@ def test_async_endpoint_with_sync_dependency_and_post_commit_read_produces_no_fa
         assert client.post("/async-refresh").status_code == 200
         report = insights_service(handle.context).report()
         check = next(c for c in report["checks"] if c["kind"] == KIND)
+        assert check["status"] == "EVALUATED"
         assert check["findings"] == 0
-        assert check["eligibleRequests"] == 0
+        assert check["eligibleRequests"] == 1
         assert [o for o in report["observations"] if o["kind"] == KIND] == []
 
         assert client.post("/sync-refresh").status_code == 200
         report_after_sync = insights_service(handle.context).report()
         check_after_sync = next(c for c in report_after_sync["checks"] if c["kind"] == KIND)
         assert check_after_sync["status"] == "EVALUATED"
-        assert check_after_sync["eligibleRequests"] == 1
+        assert check_after_sync["eligibleRequests"] == 2
         assert check_after_sync["findings"] == 0
         assert [o for o in report_after_sync["observations"] if o["kind"] == KIND] == []
     finally:
@@ -459,7 +460,6 @@ def test_evicted_open_transaction_marks_request_unplaced_without_false_split(tmp
         engine.dispose()
 
 
-@pytest.mark.xfail(strict=True, reason="fix3")
 def test_async_endpoint_with_sync_dependency_reports_real_split(tmp_path: Path) -> None:
     engine = _make_engine(tmp_path)
     with engine.begin() as conn:

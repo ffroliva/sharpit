@@ -233,6 +233,7 @@ class TransactionRecorder:
             trace_id=row["_otelTraceId"],
             request_id=row["_requestId"],
             thread=str(row["thread"]),
+            end_thread=None,
             failed_or_slow=False,
             method=str(row["methodName"]),
             rolled_back=False,
@@ -355,6 +356,7 @@ class TransactionRecorder:
         row: dict[str, Any],
         status: str,
         end_ns: int,
+        end_thread: str,
         error: BaseException | None,
         *,
         panel: bool,
@@ -374,6 +376,7 @@ class TransactionRecorder:
             trace_id=row["_otelTraceId"],
             request_id=row["_requestId"],
             thread=str(row["thread"]),
+            end_thread=end_thread,
             failed_or_slow=failed_or_slow,
             method=str(row["methodName"]),
             rolled_back=final_status == "ROLLED_BACK",
@@ -391,6 +394,7 @@ class TransactionRecorder:
         journal = self.journal
         accepts_journal = journal.accepts(transaction_journal.SOURCE)
         packet: tuple[dict[str, str | int | bool | None], int, int] | None = None
+        end_thread = threading.current_thread().name
         with self._lock:
             row = self._open.pop(entry_id, None)
             if row is None:
@@ -400,7 +404,9 @@ class TransactionRecorder:
             if panel:
                 self._close_panel_locked(entry_id, row, status, error, settle=settle)
             if accepts_journal and bool(row.get("_journal", True)):
-                packet = self._build_journal_packet_locked(row, status, end_ns, error, panel=panel, begun=begun)
+                packet = self._build_journal_packet_locked(
+                    row, status, end_ns, end_thread, error, panel=panel, begun=begun
+                )
         if packet is not None:
             self._offer_journal(journal, *packet)
         if panel:

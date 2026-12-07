@@ -17,9 +17,12 @@ def _int_value(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def _optional_thread(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
 def _thread_name(event: Mapping[str, object]) -> str | None:
-    thread = event.get("thread")
-    return thread if isinstance(thread, str) and thread else None
+    return _optional_thread(event.get("thread"))
 
 
 @dataclass(frozen=True, eq=False, slots=True)
@@ -33,6 +36,10 @@ class Window:
     @property
     def thread(self) -> str | None:
         return _thread_name(self.event)
+
+    @property
+    def end_thread(self) -> str | None:
+        return _optional_thread(self.event.get("endThread"))
 
     @property
     def begun(self) -> bool:
@@ -58,20 +65,28 @@ class Window:
     def independent(self) -> bool:
         return self.begun and self.boundary_known and not self.savepoint
 
+    def covers_thread(self, thread: str | None) -> bool:
+        return self.thread is None or thread is None or thread == self.thread or thread == self.end_thread
+
     def contains(self, statement: Mapping[str, object], completed_nanos: int) -> bool:
-        stmt_thread = _thread_name(statement)
-        return self.start_nanos <= completed_nanos <= self.end_nanos and (
-            self.thread is None or stmt_thread is None or self.thread == stmt_thread
-        )
+        return self.start_nanos <= completed_nanos <= self.end_nanos and self.covers_thread(_thread_name(statement))
 
     def span(self) -> int:
         return self.end_nanos - self.start_nanos
 
 
+def _shares_thread(first: Window, second: Window) -> bool:
+    if first.thread is None or second.thread is None:
+        return True
+    first_threads = {first.thread} if first.end_thread is None else {first.thread, first.end_thread}
+    second_threads = {second.thread} if second.end_thread is None else {second.thread, second.end_thread}
+    return bool(first_threads & second_threads)
+
+
 def _unnested_overlap(first: Window, second: Window) -> bool:
     if not (first.independent and second.independent):
         return False
-    if first.thread is not None and second.thread is not None and first.thread != second.thread:
+    if not _shares_thread(first, second):
         return False
     if first.end_nanos <= second.start_nanos or second.end_nanos <= first.start_nanos:
         return False
@@ -100,7 +115,13 @@ def _has_unwindowed_write(windows: Sequence[Window], sql_events: Iterable[Mappin
     if not windows:
         return False
     all_threads_known = all(window.thread is not None for window in windows)
-    window_threads: set[str | None] = {window.thread for window in windows} if all_threads_known else set()
+    window_threads: set[str] = set()
+    if all_threads_known:
+        for window in windows:
+            if window.thread is not None:
+                window_threads.add(window.thread)
+            if window.end_thread is not None:
+                window_threads.add(window.end_thread)
     for stmt in sql_events:
         if not _is_executed_write(stmt):
             continue
@@ -158,7 +179,7 @@ class TransactionWindows:
         """The outermost transaction of ``thread`` (or any thread when ``None``) that began first."""
         found: Window | None = None
         for window in self._windows:
-            if thread is not None and window.thread is not None and thread != window.thread:
+            if not window.covers_thread(thread):
                 continue
             if (
                 found is None
