@@ -206,12 +206,14 @@ def test_transaction_journal_records_hide_the_canary_and_show_it_with_masking_of
     assert len(masked_records) == 1
     assert canary not in str(masked_records[0]["method"])
     assert canary not in str(masked_records[0]["failureClass"])
+    assert canary not in str(masked_records[0]["endThread"])
     assert canary not in json.dumps(masked_records)
     with _world(canary, str(tmp_path), masking_off=True) as exposed:
         exposed_records = exposed.journal.records("transaction")
         assert len(exposed_records) == 1
         assert canary in str(exposed_records[0]["method"])
         assert canary in str(exposed_records[0]["failureClass"])
+        assert canary in str(exposed_records[0]["endThread"])
 
 
 @pytest.mark.parametrize("surface_name", ["json", "mcp", "cli"])

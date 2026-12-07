@@ -12,6 +12,7 @@ from sharpit.engine.capture.request_journal.dto import (
     int_or_none,
     is_sql_executed,
     text_or_none,
+    transaction_outcome,
     truncate_summary,
 )
 from sharpit.engine.masking import Masker
@@ -163,9 +164,7 @@ def _ai_item(
 
 
 def _tx_detail(event: Mapping[str, object]) -> str:
-    begun = event.get("begun", True)
-    base = "begin failed" if not begun else "rolled back" if event.get("rolledBack") else "committed"
-    parts = [base + (" (rollback-only)" if event.get("rollbackOnly") else "")]
+    parts = [transaction_outcome(event) + (" (rollback-only)" if event.get("rollbackOnly") else "")]
     if event.get("readOnly"):
         parts.append("read-only")
     prop = text_or_none(event.get("propagation"))
@@ -282,8 +281,8 @@ def _extra_timeline_item(
     thread_kind: str | None,
 ) -> dict[str, Any] | None:
     if source == "transaction":
-        begun = bool(event.get("begun", True))
-        sev = "ERROR" if not begun else "WARN" if event.get("rolledBack") else "OK"
+        outcome = transaction_outcome(event)
+        sev = "ERROR" if outcome == "begin failed" else "OK" if outcome == "committed" else "WARN"
         return {
             "source": "transaction",
             "label": text_or_none(event.get("method")) or "Transaction",

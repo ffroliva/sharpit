@@ -96,6 +96,19 @@ def test_middleware_instance_wrapping_a_mount_exposes_readable_options(inputs_of
     assert any(item.mount == "/w" and "any_origin" in item.flags for item in facts.middleware)
 
 
+def test_middleware_instance_missing_one_option_reads_the_kept_ones_and_never_defaults_the_missing_one(
+    inputs_of: InputsOf,
+):
+    # Starlette 0.44's CORSMiddleware keeps allow_origins but not allow_credentials (1.x keeps both)
+    wrapped = CORSMiddleware(FastAPI(), allow_origins=["*"], allow_credentials=True)
+    vars(wrapped).pop("allow_credentials", None)
+    facts = inputs_of(_root_mounting(wrapped, "/w")).facts
+    item = next(item for item in facts.middleware if item.mount == "/w")
+    assert "any_origin" in item.flags
+    assert "allow_credentials" in item.unreadable
+    assert "allow_origins" not in item.unreadable
+
+
 @pytest.mark.parametrize(
     ("wrapper", "rule_id", "flag"),
     [

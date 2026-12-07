@@ -283,6 +283,17 @@ def _add_touched(bucket: list[str], seen: set[str], value: str | None) -> None:
         bucket.append(value)
 
 
+def transaction_outcome(ev: Mapping[str, object]) -> str:
+    """The outcome a transaction event shows in the request profile's touched list and timeline."""
+    if not ev.get("begun", True):
+        return "begin failed"
+    if ev.get("rolledBack"):
+        return "rolled back"
+    if int_or(ev.get("durationNanos"), 0) < 0:  # an evicted or still-open transaction has no recorded end
+        return "outcome unknown"
+    return "committed"
+
+
 def _record_touched_db(buckets: dict[str, list[str]], seen: dict[str, set[str]], ev: Mapping[str, object]) -> None:
     src = ev.get("source")
     if src == "sql" and is_sql_executed(ev):
@@ -292,16 +303,7 @@ def _record_touched_db(buckets: dict[str, list[str]], seen: dict[str, set[str]],
     elif src == "connection":
         _add_touched(buckets["dataSources"], seen["dataSources"], text_or_none(ev.get("dataSource")))
     elif src == "transaction" and (method := text_or_none(ev.get("method"))):
-        suffix = (
-            " (begin failed)"
-            if not ev.get("begun", True)
-            else " (rolled back)"
-            if ev.get("rolledBack")
-            else " (outcome unknown)"  # an evicted or still-open transaction has no recorded end
-            if int_or(ev.get("durationNanos"), 0) < 0
-            else " (committed)"
-        )
-        _add_touched(buckets["transactions"], seen["transactions"], method + suffix)
+        _add_touched(buckets["transactions"], seen["transactions"], f"{method} ({transaction_outcome(ev)})")
 
 
 def _record_touched_other(buckets: dict[str, list[str]], seen: dict[str, set[str]], ev: Mapping[str, object]) -> None:

@@ -503,6 +503,57 @@ def test_evicted_open_transaction_marks_request_unplaced_without_false_split(tmp
         engine.dispose()
 
 
+def test_an_evicted_open_transaction_reads_outcome_unknown_in_the_profile_touched_list_and_timeline(
+    tmp_path: Path,
+) -> None:
+    from sharpit.engine.capture.request_journal.profiles import request_journal_profile
+
+    engine = _make_engine(tmp_path)
+    app = FastAPI()
+    held: list[tuple[Any, Any]] = []
+
+    @app.post("/hold")
+    def hold() -> dict[str, bool]:
+        conn = engine.connect()
+        tx = conn.begin()
+        conn.execute(sa.text("insert into orders (id) values (1)"))
+        held.append((conn, tx))
+        return {"ok": True}
+
+    @app.post("/open")
+    def open_tx() -> dict[str, bool]:
+        conn = engine.connect()
+        tx = conn.begin()
+        conn.execute(sa.text("select 1"))
+        held.append((conn, tx))
+        return {"ok": True}
+
+    handle = install(
+        app, enabled="ON", show_banner=False, config_scan=False, engines=[engine], transactions_max_entries=2
+    )
+    client: Any = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000))
+    try:
+        assert client.post("/hold").status_code == 200
+        for _ in range(4):  # the bound is twice the panel limit: the first open row is evicted
+            assert client.post("/open").status_code == 200
+        journal = handle.context.capture.journal
+        assert journal is not None
+        first = journal.records("http")[0]["requestId"]
+        profile = request_journal_profile(handle.context, first)
+        touched = profile["touched"]["transactions"]
+        assert len(touched) == 1
+        assert touched[0].endswith(" (outcome unknown)")
+        items = [item for item in profile["timeline"] if item["source"] == "transaction"]
+        assert [item["detail"].split(" · ")[0] for item in items] == ["outcome unknown"]
+        assert [item["severity"] for item in items] == ["WARN"]
+    finally:
+        for conn, tx in held:
+            tx.close()
+            conn.close()
+        handle.uninstall_capture()
+        engine.dispose()
+
+
 def test_async_endpoint_with_sync_dependency_reports_real_split(tmp_path: Path) -> None:
     engine = _make_engine(tmp_path)
     with engine.begin() as conn:
