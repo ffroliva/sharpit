@@ -35,7 +35,7 @@
     loadDismissed?: () => Promise<string[]>;
     /** Disables Scan only (e.g. scanning switched off by configuration). */
     scanDisabledReason?: string | null;
-    onretry?: () => void;
+    onretry?: () => void | Promise<unknown>;
     vulnerabilities?: boolean;
     scanLabel?: (phase: Phase) => string;
     status?: Snippet<[Phase]>;
@@ -50,6 +50,18 @@
   let actionError = $state<string | null>(null);
   let pending = $state<string | null>(null);
   let showDismissed = $state(false);
+  let retrying = $state(false);
+
+  async function retry(event: MouseEvent) {
+    if (!onretry || retrying) return;
+    retrying = true;
+    focusRegion(event);
+    try {
+      await onretry();
+    } finally {
+      retrying = false;
+    }
+  }
 
   const why = $derived(panel ? panelActionReason(panel) : null);
   const phase: Phase = $derived(
@@ -200,7 +212,7 @@
     {#if phase === 'loading'}
       <table aria-hidden="true"><tbody>{#each { length: 6 } as _}<tr class="skeleton"><td></td><td></td></tr>{/each}</tbody></table>
     {:else if phase === 'load-failed'}
-      <div class="empty" role="alert"><p class="lead danger">Could not load {title}</p><p>{loadError}</p>{#if onretry}<button onclick={(event) => { focusRegion(event); onretry(); }}>Retry</button>{/if}</div>
+      <div class="empty" role="alert"><p class="lead danger">Could not load {title}</p><p>{loadError}</p>{#if onretry}<button disabled={retrying} aria-busy={retrying || undefined} onclick={retry}>Retry</button>{/if}</div>
     {:else}
       {#if phase === 'failed'}
         <div class="empty" role="alert">
