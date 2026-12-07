@@ -1,10 +1,10 @@
 kind:unbatched-write-loop	partial	Request ids gate correlation; unreadable SQL that might be a write and executed writes without batch size remain uncounted, with their reason reported.
-kind:unbatched-write-loop:grouping	partial	sharpit does not group SQL executions by transaction, so the BootUI transaction grouping limitation is reported and counts remain per request.
+kind:unbatched-write-loop:grouping	partial	Groups executed writes by recorded transaction windows when the transaction source is complete, using request, thread name, and monotonic time (no SQL data-source key; partial same-thread async overlap unplaced); falls back to per-request counts with the BootUI missing-grouping limitation when the transaction source is unavailable or dropped.
 kind:unbatched-write-loop:advice	partial	Java framework and JDBC batching advice is adapted to SQLAlchemy and DB-API equivalents.
 kind:unbatched-write-loop:masked-sentence	partial	When the recorded SQL shape contains the mask marker, the sentence uses a generic shape label to keep the mask from truncating or exposing the surrounding sentence.
 kind:repeated-selects	partial	Request ids gate correlation; masked or unsupported SQL, set operations and truncated statements are counted as unreadable.
 kind:repeated-selects:masked-sentence	partial	When the recorded SQL shape contains the mask marker, the sentence uses a generic shape label to keep the mask from truncating or exposing the surrounding sentence.
-kind:repeated-selects:transaction-columns	partial	sharpit does not record BootUI request phase or transaction placement for SQL rows; both columns remain present with the unknown value.
+kind:repeated-selects:transaction-columns	partial	The In transaction column reports yes, no, mixed, or unknown from recorded transaction windows, while the Phase column remains unknown because sharpit does not record BootUI request phases.
 kind:repeated-selects:call-site	partial	sharpit journal rows provide one call-site value per execution but no issuing-method stamps; the most frequent recorded call site is shown.
 kind:paged-without-order	partial	Deferred until BootUI SQL row-limit and shape analysis is ported; regex approximation is inaccurate under default masking.
 kind:proxy-bypass	n-a	sharpit SQL events do not record application frames, so annotated proxy boundaries cannot be resolved.
