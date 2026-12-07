@@ -83,7 +83,7 @@ def select_authorizations(
     return decisions, {s for s, _ in chosen}
 
 
-_LENGTH_LIMITS = frozenset({"length", "max_tokens"})
+LENGTH_LIMITS = frozenset({"length", "max_tokens"})  # the AI finish reasons of a length-limited call
 
 
 def sql_severity(event: Mapping[str, object]) -> str:
@@ -94,7 +94,7 @@ def sql_severity(event: Mapping[str, object]) -> str:
 def ai_severity(event: Mapping[str, object]) -> str:
     """An AI call's severity: ERROR when it failed, WARN when its output was cut at the length limit, else OK."""
     finish = text_or_none(event.get("finishReason"))
-    length_limited = bool(event.get("lengthLimited")) or (finish is not None and finish.lower() in _LENGTH_LIMITS)
+    length_limited = bool(event.get("lengthLimited")) or (finish is not None and finish.lower() in LENGTH_LIMITS)
     return "ERROR" if event.get("failed") else "WARN" if length_limited else "OK"
 
 

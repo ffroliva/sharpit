@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
+from sharpit.engine.capture.request_journal.timeline import LENGTH_LIMITS
 from sharpit.engine.masking import Masker
 
 STRUCTURAL_FIELDS: frozenset[str] = frozenset(
@@ -124,7 +125,12 @@ _TEXT_FIELDS: Mapping[str, tuple[str, ...]] = {
     "ai": ("finishReason",),
 }
 _ID_FIELDS = ("requestId", "traceId", "executionId")
-_LENGTH_LIMITS = frozenset({"length", "max_tokens"})
+
+
+def duration_ms(decision: Decision) -> int | None:
+    """``JournalActivityFeed.millis``: the shown duration in milliseconds, ``None`` when absent or negative."""
+    nanos = decision.duration_nanos
+    return None if nanos is None or nanos < 0 else nanos // 1_000_000
 
 
 class ShownValues:
@@ -186,7 +192,7 @@ def decide(event: Mapping[str, object], shown: Shown) -> Decision | None:
         failed=flag("failed") is True,
         executed=flag("executed") is not False and provenance in (None, "EXECUTION"),  # is_sql_executed, shown
         sent=flag("sent") is not False,  # an absent sent means sent, as the timeline reads it
-        length_limited=flag("lengthLimited") is True or (finish is not None and finish.lower() in _LENGTH_LIMITS),
+        length_limited=flag("lengthLimited") is True or (finish is not None and finish.lower() in LENGTH_LIMITS),
         level=texts.get("level"),
         provenance=provenance,
         finish_reason=finish,
