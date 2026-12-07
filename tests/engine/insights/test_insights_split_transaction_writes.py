@@ -376,27 +376,6 @@ def test_commented_writes_and_replace_keep_their_transaction_units_while_comment
     assert "OrderService.place" not in rows[0]["cells"][2]
 
 
-def test_dropped_transaction_events_are_not_judged() -> None:
-    run = Run()
-    run.request(
-        "POST",
-        "/api/orders",
-        tx("OrderService.place", start=100, end=200),
-        sql("insert into orders values (?)", 150),
-        sql("insert into audit values (?)", 250),
-    )
-    run.journal.count_dropped("transaction")
-
-    check = run.check()
-    assert check["status"] == "PARTIAL"
-    assert check["eligibleRequests"] == 0
-    assert check["findings"] == 0
-    assert "dropped 1 events" in str(check["reason"])
-    assert "boundary ownership" in str(check["reason"])
-    assert run.observations() == []
-
-
-@pytest.mark.xfail(strict=True, reason="fix2")
 def test_dropped_transaction_events_keep_retained_split_findings_with_partial_status() -> None:
     run = Run()
     run.request(

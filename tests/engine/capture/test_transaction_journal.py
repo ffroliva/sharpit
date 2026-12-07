@@ -623,7 +623,7 @@ def test_paused_panel_bounds_open_rows_and_counts_evicted_journal_drops() -> Non
     assert journal.status()["dropped"].get("transaction", 0) == 2
 
 
-def test_clear_and_panel_eviction_count_dropped_in_flight_journal_rows() -> None:
+def test_evicted_open_row_exceeding_bound_counts_dropped_and_clear_does_not() -> None:
     from sharpit.engine.capture.journal import RuntimeJournal
     from sharpit.engine.masking import Exposure, Masker
 
@@ -635,17 +635,18 @@ def test_clear_and_panel_eviction_count_dropped_in_flight_journal_rows() -> None
         journal=journal,
     )
     recorder.begin(1, parent=None, method="m1", thread="MainThread", trace_id=None, connection_id="c1")
-    recorder.begin(2, parent=None, method="m2", thread="MainThread", trace_id=None, connection_id="c2")
+    second_id = recorder.begin(2, parent=None, method="m2", thread="MainThread", trace_id=None, connection_id="c2")
     recorder.begin(
         3, parent=None, method="m3", thread="MainThread", trace_id=None, connection_id="c3", journal_offer=False
     )
     assert journal.status()["dropped"].get("transaction", 0) == 1
 
     recorder.clear()
-    assert journal.status()["dropped"].get("transaction", 0) == 2
+    assert journal.status()["dropped"].get("transaction", 0) == 1
+    recorder.end(second_id, "COMMITTED")
+    assert [r["method"] for r in journal.records("transaction")] == ["m2"]
 
 
-@pytest.mark.xfail(strict=True, reason="fix2")
 def test_clear_keeps_journal_eligible_in_flight_rows_open_as_journal_only() -> None:
     from sharpit.engine.capture.journal import RuntimeJournal
     from sharpit.engine.masking import Exposure, Masker

@@ -197,22 +197,28 @@ class TransactionRecorder:
         for _ in range(count):
             journal.count_dropped(transaction_journal.SOURCE)
 
-    def _evict_panel_for_begin_locked(self) -> int:
+    def _evict_panel_for_begin_locked(self) -> None:
         while len(self._entries) >= self.max_entries:
             if not self._evict_completed_locked():
                 break
         if len(self._entries) < 2 * self.max_entries:
-            return 0
+            return
         # Open rows may outlive capacity (a long transaction) but never twice it: a connection dropped
         # without an end event would otherwise grow the ring forever.
         stale = self._entries.popleft()
-        evicted = self._open.pop(stale["id"], None)
         self._evicted += 1
         self._evicted_open += 1
-        return int(evicted is not None and bool(evicted.get("_journal", True)))
+        row = self._open.get(stale["id"])
+        if row is not None:
+            if bool(row.get("_journal", True)):
+                row["_panel"] = False
+            else:
+                self._open.pop(stale["id"], None)
 
     def _evict_for_begin_locked(self, panel: bool) -> int:
-        dropped = self._evict_panel_for_begin_locked() if panel else 0
+        if panel:
+            self._evict_panel_for_begin_locked()
+        dropped = 0
         while len(self._open) >= 2 * self.max_entries:
             evicted = self._open.pop(next(iter(self._open)))
             if bool(evicted.get("_journal", True)):
@@ -401,12 +407,12 @@ class TransactionRecorder:
 
     def clear(self) -> None:
         with self._lock:
-            journal = self.journal
-            dropped = sum(1 for row in self._open.values() if bool(row.get("_journal", True)))
             self._entries.clear()
-            self._open.clear()
             self._unsettled.clear()
-        self._count_dropped(journal, dropped)
+            for entry_id in [eid for eid, row in self._open.items() if not bool(row.get("_journal", True))]:
+                self._open.pop(entry_id, None)
+            for row in self._open.values():
+                row["_panel"] = False
         self.changes.signal()
 
     def set_recording(self, enabled: bool) -> None:
