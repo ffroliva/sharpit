@@ -122,6 +122,7 @@
 
 <dialog bind:this={drawer} class="drawer" aria-modal="true" aria-labelledby="route-drawer-title" aria-describedby="route-drawer-route" onkeydown={(event) => event.key === 'Escape' && closeRoute()} onpointerdown={(event) => (pointerStartedOnBackdrop = event.target === drawer)} onclick={(event) => { if (event.target === drawer && pointerStartedOnBackdrop) closeRoute(); pointerStartedOnBackdrop = false; }} oncancel={(event) => { event.preventDefault(); closeRoute(); }} onclose={() => { selectedRoute = null; routeQuery = ''; opener?.focus(); }}>
   {#if selectedRoute}
+    <div class="drawer-body">
     <header class="panel-head"><h2 id="route-drawer-title">Route exchanges</h2><p id="route-drawer-route" class="mono">{selectedRoute.method} {selectedRoute.route}</p><button class="link" aria-label="Close route exchanges" onclick={closeRoute}>Close</button></header>
     <ServerTable bind:this={routeTable} title="Route exchanges" path="http-exchanges" key="route-exchanges" params={{ route: selectedRoute.id, method: '', statusClass }} bind:q={routeQuery} placeholder="Filter route exchanges" noun="requests" columns={7} cols={['5.5rem', '5rem', '', '4.5rem', '5.5rem', '5.5rem', '6rem']}>
       {#snippet controls()}{/snippet}
@@ -130,6 +131,7 @@
         {#each items as x (x.id)}<tr><td class="mono">{clock(x.timestamp)}</td><td>{x.method}</td><td class="mono wrap">{x.uri}</td><td>{x.status}</td><td>{x.durationMs} ms</td><td>{x.responseSizeBytes ?? '—'}</td><td><a href={href('activity', x.id)}>Activity</a></td></tr>{/each}
       {/snippet}
     </ServerTable>
+    </div>
   {/if}
 </dialog>
 

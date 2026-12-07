@@ -20,7 +20,7 @@
   let profileOpen = $state(false);
   let drawer = $state<HTMLDialogElement>();
   let opener: HTMLElement | null = null;
-  let pointerStartedOnBackdrop = true;
+  let pointerStartedOnBackdrop = false;
   let profileSeq = 0;
 
   const report = loader(() => get<ActivityReport>('activity', { type, severity, q: query }));
@@ -163,7 +163,7 @@
   onpointerdown={(event) => (pointerStartedOnBackdrop = event.target === drawer)}
   onclick={(event) => {
     if (event.target === drawer && pointerStartedOnBackdrop) close();
-    pointerStartedOnBackdrop = true;
+    pointerStartedOnBackdrop = false;
   }}
   oncancel={(event) => {
     event.preventDefault();
@@ -174,6 +174,7 @@
   }}
 >
   {#if profileOpen}
+    <div class="drawer-body">
     <h2>
       {profile?.request?.summary ?? 'Request profile'}
       {#if profileIndex >= 0 && profileableEntries.length > 1}
@@ -208,6 +209,7 @@
       {#each profile.exceptions as x}<p class="danger sm">{x.exceptionClassName}: {x.message}</p>{/each}
       {#each profile.notes as n}<p class="sm muted">{n}</p>{/each}
     {/if}
+    </div>
   {/if}
 </dialog>
 
