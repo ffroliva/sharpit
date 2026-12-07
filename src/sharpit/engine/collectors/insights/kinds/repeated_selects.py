@@ -199,7 +199,7 @@ def _limitations(
     )
     if under_floor:
         limitations.append(UNDER_DEFAULT_FLOOR)
-    if transactions_dropped:
+    if transactions_dropped:  # BootUI v2.4.0 RepeatedSelects.java:262 / v2.6.0:290-291
         limitations.append("Transaction events were dropped, so whether repeats ran inside one is unknown.")
     return limitations
 
