@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { flushSync } from 'svelte';
+import { flushSync, mount, unmount } from 'svelte';
 import { expect, it } from 'vitest';
+import Palette from '../../src/components/Palette.svelte';
 import Activity from '../../src/views/Activity.svelte';
 import { FakeEventSource, harness, json, until } from './support';
 
@@ -131,7 +132,7 @@ it('restores focus to the opener after Close, Escape and backdrop', async () => 
     if (close === 'button') {
       [...dialog.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Close')!.click();
     } else if (close === 'escape') {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     } else {
       dialog.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
       dialog.dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -316,4 +317,59 @@ it('falls back to a stable panel control when the opener is gone on close', asyn
   await until(() => expect(h.target.querySelector('dialog[open]')).toBeNull());
   expect(document.activeElement).not.toBe(document.body);
   expect(h.target.contains(document.activeElement)).toBe(true);
+});
+
+// adapted from: LiveActivity.vue::onKeydown
+it('leaves the request profile drawer open when Escape closes a palette opened on top', async () => {
+  h.route((url) => {
+    if (url.startsWith('api/activity/request/r1')) return json(200, profile);
+    return isFeed(url) ? json(200, report([entry])) : undefined;
+  });
+  const origShowModal = HTMLDialogElement.prototype.showModal;
+  const origClose = HTMLDialogElement.prototype.close;
+  HTMLDialogElement.prototype.showModal = function () {
+    this.setAttribute('open', '');
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.removeAttribute('open');
+    this.dispatchEvent(new Event('close'));
+  };
+  const paletteTarget = document.createElement('div');
+  document.body.append(paletteTarget);
+  let palette: ReturnType<typeof mount> | null = null;
+  try {
+    h.mount(Activity);
+    await until(() => expect(h.text()).toContain('GET /owners'));
+    [...h.target.querySelectorAll<HTMLButtonElement>('button.link')].find((b) => b.textContent?.includes('GET /owners'))!.click();
+    await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('7 executions'));
+    const activityDialog = h.target.querySelector<HTMLDialogElement>('dialog[open]')!;
+
+    palette = mount(Palette, { target: paletteTarget, props: { open: true, panels: [] } });
+    flushSync();
+    const paletteDialog = paletteTarget.querySelector<HTMLDialogElement>('dialog[open]')!;
+    const paletteInput = paletteDialog.querySelector<HTMLInputElement>('input')!;
+    expect(document.activeElement).toBe(paletteInput);
+
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    paletteInput.dispatchEvent(tab);
+    expect(tab.defaultPrevented).toBe(false);
+
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    paletteInput.dispatchEvent(escape);
+    if (!escape.defaultPrevented) {
+      const cancel = new Event('cancel', { cancelable: true });
+      paletteDialog.dispatchEvent(cancel);
+      if (!cancel.defaultPrevented) paletteDialog.close();
+    }
+    flushSync();
+
+    expect(escape.defaultPrevented).toBe(false);
+    expect(paletteDialog.hasAttribute('open')).toBe(false);
+    expect(activityDialog.hasAttribute('open')).toBe(true);
+  } finally {
+    if (palette) unmount(palette);
+    paletteTarget.remove();
+    HTMLDialogElement.prototype.showModal = origShowModal;
+    HTMLDialogElement.prototype.close = origClose;
+  }
 });
