@@ -392,6 +392,15 @@ def test_secret_shaped_reasons_and_warnings_are_masked_in_the_sarif_file(tmp_pat
     assert "source limitation near" in text
 
 
+def test_a_reason_ending_in_a_masked_value_keeps_the_rest_of_the_note() -> None:
+    data = _report(_advisor("rest-api", "UNKNOWN", "password=Example1Value22 token x"))
+
+    document = to_sarif(data, report_masker())
+
+    [note] = document["runs"][0]["invocations"][0]["toolExecutionNotifications"]
+    assert note["message"]["text"].endswith("having no finding from it is not proof there is none")
+
+
 def test_a_run_with_gaps_is_schema_valid_with_its_invocation() -> None:
     data = render_parts(busy_part()) | {
         "advisors": [
