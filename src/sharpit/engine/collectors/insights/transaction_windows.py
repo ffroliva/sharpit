@@ -1,7 +1,8 @@
 """Transaction windows for a single request (BootUI ``TransactionWindows.java:15-123``).
 
 A transaction or statement without a monotonic time cannot be placed. Deviation (D-async): two independent
-same-thread windows whose intervals partially overlap (neither disjoint nor nested) mark the window set incomplete.
+same-thread windows whose intervals overlap or contain one another without savepoint/nested markers mark the window
+set incomplete.
 """
 
 from __future__ import annotations
@@ -65,20 +66,25 @@ class Window:
         return self.end_nanos - self.start_nanos
 
 
-def _partially_overlaps(first: Window, second: Window) -> bool:
+def _unnested_overlap(first: Window, second: Window) -> bool:
     if not (first.independent and second.independent):
         return False
     if first.thread is not None and second.thread is not None and first.thread != second.thread:
         return False
-    return (
-        first.start_nanos < second.start_nanos < first.end_nanos < second.end_nanos
-        or second.start_nanos < first.start_nanos < second.end_nanos < first.end_nanos
-    )
+    if first.end_nanos <= second.start_nanos or second.end_nanos <= first.start_nanos:
+        return (first.start_nanos == first.end_nanos and second.start_nanos < first.start_nanos < second.end_nanos) or (
+            second.start_nanos == second.end_nanos and first.start_nanos < second.start_nanos < first.end_nanos
+        )
+    if first.start_nanos <= second.start_nanos and second.end_nanos <= first.end_nanos:
+        return not second.nested
+    if second.start_nanos <= first.start_nanos and first.end_nanos <= second.end_nanos:
+        return not first.nested
+    return True
 
 
-def _has_partial_overlap(windows: Sequence[Window]) -> bool:
+def _has_unnested_overlap(windows: Sequence[Window]) -> bool:
     return any(
-        _partially_overlaps(first, second) for index, first in enumerate(windows) for second in windows[index + 1 :]
+        _unnested_overlap(first, second) for index, first in enumerate(windows) for second in windows[index + 1 :]
     )
 
 
@@ -97,7 +103,7 @@ class TransactionWindows:
                 placed = False
                 continue
             built.append(Window(event=event, start_nanos=start_nanos, end_nanos=start_nanos + duration_nanos))
-        if placed and _has_partial_overlap(built):
+        if placed and _has_unnested_overlap(built):
             placed = False
         self._windows = tuple(built)
         self._complete = placed

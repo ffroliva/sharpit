@@ -150,19 +150,19 @@ def test_partially_overlapping_independent_same_thread_windows_make_the_set_inco
     assert sequential.complete is True
 
 
-def test_fully_nested_independent_windows_stay_placed() -> None:
+def test_contained_unnested_independent_windows_are_incomplete() -> None:
     outer = _tx(start_nanos=100, duration_nanos=200, thread="asyncio-loop")
     inner = _tx(start_nanos=150, duration_nanos=50, thread="asyncio-loop")
     windows = TransactionWindows([outer, inner])
 
-    assert windows.complete is True
+    assert windows.complete is False
     in_inner = _sql(completed_nanos=175, thread="asyncio-loop")
-    in_outer = _sql(completed_nanos=250, thread="asyncio-loop")
-    assert windows.can_place(in_inner) is True
+    assert windows.can_place(in_inner) is False
 
-    committing_inner = windows.committing(in_inner)
-    committing_outer = windows.committing(in_outer)
-    assert committing_inner is not None
-    assert committing_inner.event is inner
-    assert committing_outer is not None
-    assert committing_outer.event is outer
+    savepoint = _tx(start_nanos=150, duration_nanos=50, thread="asyncio-loop", nested=True, savepoint=True)
+    with_savepoint = TransactionWindows([outer, savepoint])
+    assert with_savepoint.complete is True
+    assert with_savepoint.can_place(in_inner) is True
+    committing = with_savepoint.committing(in_inner)
+    assert committing is not None
+    assert committing.event is outer

@@ -480,3 +480,21 @@ def test_metadata_only_withholds_request_ids() -> None:
     check = run.check()
     assert check["status"] == "NOT_APPLICABLE"
     assert "SHARPIT_EXPOSE_VALUES" in str(check["reason"])
+
+
+def test_contained_unnested_same_thread_windows_are_unplaced_with_no_split_finding() -> None:
+    run = Run()
+    run.request(
+        "POST",
+        "/api/async",
+        tx("AsyncA.run", start=100, end=200, thread="asyncio-loop"),
+        tx("AsyncB.run", start=130, end=140, thread="asyncio-loop"),
+        sql("insert into orders values (?)", 120, thread="asyncio-loop"),
+        sql("insert into audit values (?)", 135, thread="asyncio-loop"),
+    )
+
+    assert run.observations() == []
+    check = run.check()
+    assert check["eligibleRequests"] == 0
+    assert check["findings"] == 0
+    assert "boundary ownership" in str(check["reason"])
