@@ -309,6 +309,49 @@ def test_async_endpoint_with_sync_dependency_and_post_commit_read_produces_no_fa
         engine.dispose()
 
 
+def test_sync_endpoint_with_sync_dependency_reports_real_split(tmp_path: Path) -> None:
+    engine = _make_engine(tmp_path)
+    with engine.begin() as conn:
+        conn.execute(sa.text("create table users (id integer)"))
+        conn.execute(sa.text("create table audit (id integer)"))
+        conn.execute(sa.text("insert into users (id) values (1)"))
+    app = FastAPI()
+
+    def get_db() -> Iterator[Session]:
+        db = Session(engine)
+        try:
+            yield db
+        finally:
+            db.close()
+
+    def get_user(db: Session = Depends(get_db)) -> int:  # noqa: B008
+        return int(db.execute(sa.text("select id from users")).scalar_one())
+
+    @app.post("/sync")
+    def sync_split(_user: int = Depends(get_user), db: Session = Depends(get_db)) -> dict[str, bool]:  # noqa: B008
+        db.execute(sa.text("insert into orders (id) values (1)"))
+        db.commit()
+        db.execute(sa.text("insert into audit (id) values (1)"))
+        db.commit()
+        return {"ok": True}
+
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False, engines=[engine])
+    client: Any = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000))
+    try:
+        assert client.post("/sync").status_code == 200
+        report = insights_service(handle.context).report()
+        check = next(c for c in report["checks"] if c["kind"] == KIND)
+        assert check["status"] == "EVALUATED"
+        assert check["eligibleRequests"] == 1
+        assert check["findings"] == 1
+        observations = [o for o in report["observations"] if o["kind"] == KIND]
+        assert len(observations) == 1
+        assert observations[0]["status"] == "OBSERVED"
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
 def test_panel_clear_mid_transaction_offers_on_commit_without_drop_or_false_finding(tmp_path: Path) -> None:
     engine = _make_engine(tmp_path)
     with engine.begin() as conn:
