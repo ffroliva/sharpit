@@ -859,3 +859,31 @@ def test_evicted_open_row_with_request_id_offers_incomplete_stub_and_counts_drop
     assert stub["boundaryKnown"] is False
     assert int(stub["startNanos"]) >= 0
 
+
+@pytest.mark.xfail(strict=True, reason="fix3")
+def test_transaction_journal_event_records_end_thread_when_completed_on_another_thread() -> None:
+    import threading
+
+    handle, engine = _install()
+    main_thread = threading.current_thread().name
+    worker_thread_name: list[str] = []
+    try:
+        with engine.connect() as conn:
+            tx = conn.begin()
+
+            def finish() -> None:
+                worker_thread_name.append(threading.current_thread().name)
+                tx.commit()
+
+            t = threading.Thread(target=finish, name="tx-finisher")
+            t.start()
+            t.join()
+
+        record = _only(handle)
+        assert record["thread"] == main_thread
+        assert record.get("endThread") == "tx-finisher"
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+

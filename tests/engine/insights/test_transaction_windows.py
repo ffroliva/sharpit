@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from sharpit.engine.collectors.insights.transaction_windows import TransactionWindows
 
 
@@ -206,3 +208,21 @@ def test_zero_length_window_strictly_inside_outer_is_covered_by_containment() ->
 
     zero_touching = _tx(start_nanos=100, duration_nanos=0, thread="asyncio-loop")
     assert TransactionWindows([zero_touching, outer]).complete is True
+
+
+@pytest.mark.xfail(strict=True, reason="fix3")
+def test_window_covers_begin_and_end_threads() -> None:
+    tx = _tx(start_nanos=100, duration_nanos=100, thread="AnyIO worker thread")
+    tx["endThread"] = "asyncio-loop"
+    write_on_end = _sql(completed_nanos=150, thread="asyncio-loop")
+
+    windows = TransactionWindows([tx], [write_on_end])
+    assert windows.complete is True
+    assert windows.can_place(write_on_end) is True
+    committing = windows.committing(write_on_end)
+    assert committing is not None
+    assert committing.event is tx
+
+    write_on_third = _sql(completed_nanos=150, thread="other-worker")
+    assert TransactionWindows([tx], [write_on_third]).complete is False
+
