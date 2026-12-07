@@ -291,7 +291,7 @@ class TransactionRecorder:
             ):
                 duration_nanos = max(0, end_ns - int(row["_startNanos"]))
                 final_status = str(row["status"])
-                failed_or_slow = final_status != "COMMITTED" or bool(row["slow"])
+                failed_or_slow = final_status == "UNKNOWN" or error is not None or bool(row["slow"])
                 offer_snapshot = (
                     int(row["startTimestamp"]),
                     duration_nanos,

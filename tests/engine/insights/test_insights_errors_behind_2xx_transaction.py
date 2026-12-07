@@ -11,10 +11,12 @@ import pytest
 sa = pytest.importorskip("sqlalchemy")
 
 from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy.orm import Session  # noqa: E402
 
 from fastapi import FastAPI  # noqa: E402
 from sharpit import install  # noqa: E402
 from sharpit.engine import sqla  # noqa: E402
+from sharpit.engine.capture.request_journal.profiles import request_journal_profile  # noqa: E402
 from sharpit.engine.collectors.insights.service import insights_service  # noqa: E402
 
 pytestmark = pytest.mark.needs_sqlalchemy
@@ -35,6 +37,18 @@ def _setup_app(tmp_path: Path) -> tuple[Any, Any, Any]:
         conn.execute(sa.text("create table orders (id integer)"))
 
     app = FastAPI()
+
+    @app.get("/orders")
+    def read_orders_session() -> dict[str, int]:
+        with Session(engine) as session:
+            count = session.execute(sa.text("select count(*) from orders")).scalar_one()
+        return {"n": int(count)}
+
+    @app.get("/orders-conn")
+    def read_orders_connection() -> dict[str, int]:
+        with engine.connect() as conn:
+            count = conn.execute(sa.text("select count(*) from orders")).scalar_one()
+        return {"n": int(count)}
 
     @app.post("/rollback-root")
     def rollback_root() -> dict[str, bool]:
@@ -98,6 +112,32 @@ def test_a_rolled_back_savepoint_is_not_evidence(tmp_path: Path) -> None:
         check = next(c for c in report["checks"] if c["kind"] == KIND)
         assert check["status"] == "EVALUATED"
         assert check["eligibleRequests"] == 1
+        assert check["findings"] == 0
+        assert [o for o in report["observations"] if o["kind"] == KIND] == []
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
+def test_read_only_requests_closing_session_or_connection_produce_no_finding_or_slow_timeline(tmp_path: Path) -> None:
+    handle, engine, client = _setup_app(tmp_path)
+    try:
+        assert client.get("/orders").status_code == 200
+        assert client.get("/orders-conn").status_code == 200
+        journal = handle.context.capture.journal
+        tx_records = journal.records("transaction")
+        assert len(tx_records) == 2
+        assert all(r["rolledBack"] is True for r in tx_records)
+        assert all(r["failedOrSlow"] is False for r in tx_records)
+
+        for http_record in journal.records("http"):
+            profile = request_journal_profile(handle.context, str(http_record["requestId"]))
+            assert [item for item in profile["timeline"] if item["severity"] == "SLOW"] == []
+
+        report = insights_service(handle.context).report()
+        check = next(c for c in report["checks"] if c["kind"] == KIND)
+        assert check["status"] == "EVALUATED"
+        assert check["eligibleRequests"] == 2
         assert check["findings"] == 0
         assert [o for o in report["observations"] if o["kind"] == KIND] == []
     finally:

@@ -19,7 +19,9 @@ from collections.abc import Callable
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
 from sharpit.engine.collectors.insights.requests import Request, project_requests
 from sharpit.engine.collectors.insights.snapshot import Snapshot
+from sharpit.engine.collectors.insights.sql_readability import read_statement
 from sharpit.engine.collectors.insights.text import counted
+from sharpit.engine.collectors.insights.transaction_windows import TransactionWindows
 
 KIND = "errors-behind-2xx"
 TITLE = "Errors behind 2xx responses"
@@ -88,9 +90,28 @@ def _downstream(event: _Event) -> str | None:
     return " ".join(p for p in parts if p)
 
 
-def _rolled_back(event: _Event) -> str | None:
-    rolled = event.get("rolledBack") is True and event.get("nested") is not True
+def _rolled_back_root(event: _Event) -> str | None:
+    rolled = event.get("rolledBack") is True and event.get("nested") is not True and event.get("savepoint") is not True
     return _text(event.get("method"), TRANSACTION) if rolled else None
+
+
+def _executed_writes(request: Request) -> list[_Event]:
+    return [
+        stmt
+        for stmt in request.children.get("sql", ())
+        if stmt.get("provenance") == "EXECUTION"
+        and isinstance((sql := stmt.get("sql")), str)
+        and read_statement(sql).is_write
+    ]
+
+
+def _has_placed_write(event: _Event, windows: TransactionWindows, writes: list[_Event]) -> bool:
+    if not windows.complete or not writes:
+        return False
+    tx_window = windows.of(event)
+    if tx_window is None:
+        return False
+    return any(windows.can_place(write) and windows.committing(write) is tx_window for write in writes)
 
 
 def _error_log(event: _Event) -> str | None:
@@ -98,7 +119,6 @@ def _error_log(event: _Event) -> str | None:
 
 
 _BY_SOURCE: dict[str, tuple[str, Callable[[_Event], str | None]]] = {
-    TRANSACTION: (ROLLED_BACK, _rolled_back),
     EXCEPTION_SOURCE: (EXCEPTION, lambda event: _simple_name(event.get("exceptionClass"))),
     LOG: (ERROR_LOG, _error_log),
     REST_CLIENT: (DOWNSTREAM, _downstream),
@@ -107,7 +127,14 @@ _BY_SOURCE: dict[str, tuple[str, Callable[[_Event], str | None]]] = {
 
 def _behind(request: Request) -> dict[str, list[str]]:
     found: dict[str, list[str]] = {}
-    for source in EVIDENCE_SOURCES:
+    tx_events = request.children.get(TRANSACTION, ())
+    if tx_events:
+        windows = TransactionWindows(tx_events)
+        writes = _executed_writes(request)
+        for event in tx_events:
+            if (item := _rolled_back_root(event)) is not None and _has_placed_write(event, windows, writes):
+                found.setdefault(ROLLED_BACK, []).append(item)
+    for source in (EXCEPTION_SOURCE, LOG, REST_CLIENT):
         for event in request.children.get(source, ()):
             kind, what = _BY_SOURCE[source]
             if (item := what(event)) is not None:
@@ -140,7 +167,7 @@ def _finding(route: str, behind: list[tuple[Request, dict[str, list[str]]]], eli
 
 def evaluate(snapshot: Snapshot) -> Evaluation:
     by_route: dict[str, list[Request]] = {}
-    for request in project_requests(snapshot, *EVIDENCE_SOURCES):
+    for request in project_requests(snapshot, *EVIDENCE_SOURCES, "sql"):
         if request.status is not None and 200 <= request.status < 300:
             by_route.setdefault(request.route, []).append(request)
     findings: list[Finding] = []

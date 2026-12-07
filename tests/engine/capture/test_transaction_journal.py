@@ -511,10 +511,39 @@ def test_rollback_is_offered_with_rolled_back_true() -> None:
             tx.rollback()
         record = _only(handle)
         assert record["rolledBack"] is True
-        assert record["failedOrSlow"] is True
+        assert record["failedOrSlow"] is False
         assert record["boundaryKnown"] is True
         assert record["begun"] is True
         assert record["propagation"] == "REQUIRED"
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
+def test_rolled_back_transaction_is_failed_or_slow_only_with_error_or_slow() -> None:
+    class RollbackCause(RuntimeError):
+        pass
+
+    handle, engine = _install(transactions_slow_transaction_threshold_millis=10)
+    try:
+        recorder = handle.context.capture.transactions
+        assert isinstance(recorder, transactions.TransactionRecorder)
+        err_id = recorder.begin(
+            1, parent=None, method="orders:err", thread="MainThread", trace_id=None, connection_id="c1"
+        )
+        recorder.end(err_id, "ROLLED_BACK", RollbackCause("secret"))
+        slow_id = recorder.begin(
+            2, parent=None, method="orders:slow", thread="MainThread", trace_id=None, connection_id="c1"
+        )
+        time.sleep(0.02)
+        recorder.end(slow_id, "ROLLED_BACK")
+        err_rec, slow_rec = _records(handle)
+        assert err_rec["rolledBack"] is True
+        assert err_rec["failureClass"] == f"{__name__}.{RollbackCause.__qualname__}"
+        assert err_rec["failedOrSlow"] is True
+        assert slow_rec["rolledBack"] is True
+        assert slow_rec["failureClass"] is None
+        assert slow_rec["failedOrSlow"] is True
     finally:
         handle.uninstall_capture()
         engine.dispose()
