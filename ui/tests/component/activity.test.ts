@@ -97,3 +97,110 @@ it('reloads on a stream tick, and sends the route filter as q', async () => {
   await until(() => expect(h.calls('GET')).toHaveLength(before + 1));
   expect(FakeEventSource.last.url).toBe('api/activity/stream');
 });
+
+it('opens the request profile in a modal dialog and focuses it', async () => {
+  h.route((url) => {
+    if (url.startsWith('api/activity/request/r1')) return json(200, profile);
+    return isFeed(url) ? json(200, report([entry])) : undefined;
+  });
+  h.mount(Activity);
+  await until(() => expect(h.text()).toContain('GET /owners'));
+  [...h.target.querySelectorAll('button')].find((b) => b.textContent?.includes('GET /owners'))!.click();
+  await until(() => expect(h.target.querySelector('dialog[open][aria-modal="true"][aria-label="Request profile"]')).not.toBeNull());
+  const dialog = h.target.querySelector('dialog[open][aria-modal="true"][aria-label="Request profile"]')!;
+  expect(document.activeElement).toBe(dialog);
+});
+
+// ported: LiveActivity.test.js::restores focus to the drawer opener after close button, Escape, and backdrop closes
+it('restores focus to the opener after Close, Escape and backdrop', async () => {
+  h.route((url) => {
+    if (url.startsWith('api/activity/request/r1')) return json(200, profile);
+    return isFeed(url) ? json(200, report([entry])) : undefined;
+  });
+  h.mount(Activity);
+  await until(() => expect(h.text()).toContain('GET /owners'));
+  const opener = [...h.target.querySelectorAll<HTMLButtonElement>('button.link')].find((b) => b.textContent?.includes('GET /owners'))!;
+
+  for (const close of ['button', 'escape', 'backdrop'] as const) {
+    opener.focus();
+    opener.click();
+    await until(() => expect(h.target.querySelector('dialog[open][aria-modal="true"][aria-label="Request profile"]')).not.toBeNull());
+    const dialog = h.target.querySelector<HTMLDialogElement>('dialog[open]')!;
+    expect(document.activeElement).toBe(dialog);
+
+    if (close === 'button') {
+      [...dialog.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Close')!.click();
+    } else if (close === 'escape') {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    } else {
+      dialog.click();
+    }
+
+    await until(() => expect(h.target.querySelector('dialog[open]')).toBeNull());
+    expect(document.activeElement).toBe(opener);
+  }
+});
+
+it('keeps the dialog and its focus across a stream tick', async () => {
+  h.route((url) => {
+    if (url.startsWith('api/activity/request/r1')) return json(200, profile);
+    return isFeed(url) ? json(200, report([entry])) : undefined;
+  });
+  h.mount(Activity);
+  await until(() => expect(h.text()).toContain('GET /owners'));
+  [...h.target.querySelectorAll('button')].find((b) => b.textContent?.includes('GET /owners'))!.click();
+  await until(() => expect(h.target.querySelector('dialog[open]')).not.toBeNull());
+  const closeBtn = [...h.target.querySelectorAll<HTMLButtonElement>('dialog[open] button')].find((b) => b.textContent?.trim() === 'Close')!;
+  closeBtn.focus();
+  expect(document.activeElement).toBe(closeBtn);
+
+  const before = h.calls('GET').length;
+  FakeEventSource.last.emit('update');
+  await until(() => expect(h.calls('GET')).toHaveLength(before + 1));
+  expect(h.target.querySelector('dialog[open]')).not.toBeNull();
+  expect(document.activeElement).toBe(closeBtn);
+});
+
+it('keeps the dialog open when a reload fails', async () => {
+  let failFeed = false;
+  h.route((url) => {
+    if (url.startsWith('api/activity/request/r1')) return json(200, profile);
+    if (isFeed(url)) return failFeed ? json(500, { error: 'boom' }) : json(200, report([entry]));
+    return undefined;
+  });
+  h.mount(Activity);
+  await until(() => expect(h.text()).toContain('GET /owners'));
+  [...h.target.querySelectorAll('button')].find((b) => b.textContent?.includes('GET /owners'))!.click();
+  await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('7 executions'));
+
+  failFeed = true;
+  FakeEventSource.last.emit('update');
+  await until(() => expect(h.target.querySelector('[role="alert"]')?.textContent).toContain('Could not load'));
+  const dialog = h.target.querySelector('dialog[open]');
+  expect(dialog).not.toBeNull();
+  expect(dialog?.textContent).toContain('7 executions');
+});
+
+it('keeps focus inside the dialog when stepping to the next profile', async () => {
+  const second = { ...entry, id: 'r2', summary: 'GET /pets', path: '/pets' };
+  h.route((url) => {
+    if (url.startsWith('api/activity/request/')) {
+      const id = url.slice('api/activity/request/'.length);
+      return json(200, { ...profile, request: { ...(profile.request ?? entry), id, summary: id === 'r2' ? 'GET /pets' : 'GET /owners' } });
+    }
+    return isFeed(url) ? json(200, report([entry, second])) : undefined;
+  });
+  h.mount(Activity);
+  await until(() => expect(h.text()).toContain('GET /pets'));
+  [...h.target.querySelectorAll<HTMLButtonElement>('button.link')].find((b) => b.textContent?.includes('GET /owners'))!.click();
+  await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('7 executions'));
+
+  const next = h.target.querySelector<HTMLButtonElement>('dialog[open] button[aria-label="Next profileable entry"]')!;
+  next.focus();
+  next.click();
+  await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('GET /pets'));
+  const dialog = h.target.querySelector('dialog[open]')!;
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  expect(document.activeElement).not.toBe(document.body);
+  expect((document.activeElement as HTMLElement | null)?.matches(':disabled')).toBe(false);
+});
