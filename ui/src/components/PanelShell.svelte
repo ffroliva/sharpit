@@ -23,7 +23,7 @@
   const derivedNotice = $derived(notice ?? (panel ? panelActionReason(panel) : null));
 
   async function retry(event: MouseEvent) {
-    if (!onretry || retrying) return;
+    if (!onretry || loading || retrying) return;
     retrying = true;
     focusRegion(event);
     try {
