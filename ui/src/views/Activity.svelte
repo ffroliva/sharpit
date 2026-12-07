@@ -2,7 +2,7 @@
   import { tick } from 'svelte';
   import PanelShell from '../components/PanelShell.svelte';
   import { errorText, get } from '../lib/api';
-  import { trapTab } from '../lib/focusTrap';
+  import { canRestoreFocus, trapTab } from '../lib/focusTrap';
   import { loader } from '../lib/load.svelte';
   import { scrollable } from '../lib/scrollable';
   import { openStream } from '../lib/sse';
@@ -87,6 +87,7 @@
 
   function close() {
     if (profileId === null) return;
+    const closedId = profileId;
     profileSeq++;
     profileId = null;
     profileLoading = false;
@@ -98,7 +99,15 @@
     }
     const target = opener;
     opener = null;
-    target?.focus();
+    const sameRow = closedId
+      ? [...document.querySelectorAll<HTMLButtonElement>('button[data-entry-id]')].find((b) => b.dataset.entryId === closedId) ?? null
+      : null;
+    const destination = canRestoreFocus(target)
+      ? target
+      : canRestoreFocus(sameRow)
+        ? sameRow
+        : document.getElementById('activity-q');
+    destination?.focus();
   }
 
   const profileableEntries = $derived(report.data?.entries.filter((entry) => entry.type === 'REQUEST' && entry.profileable) ?? []);
@@ -145,7 +154,7 @@
               <td>{e.type}</td>
               <td class={sevClass[e.severity]}>{e.severity.toLowerCase()}</td>
               <td class="mono shrink">
-                {#if e.profileable}<button class="link" onclick={(event) => open(e, event)}>{e.summary}</button>{:else}{e.summary}{/if}
+                {#if e.profileable}<button class="link" data-entry-id={e.id} onclick={(event) => open(e, event)}>{e.summary}</button>{:else}{e.summary}{/if}
                 {#if e.sqlNPlusOneSuspected}<span class="tag warn">N+1</span>{/if}
               </td>
               <td class="num">{e.durationMs === null ? '' : `${e.durationMs} ms`}</td>
