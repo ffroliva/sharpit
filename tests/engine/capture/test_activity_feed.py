@@ -7,6 +7,8 @@ Port of BootUI ``JournalActivityReports.report`` and ``JournalActivityFeed.rende
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import inspect
 import time
 from collections.abc import Iterable, Mapping
 from collections.abc import Set as AbstractSet
@@ -514,3 +516,153 @@ def test_an_ai_call_without_an_epoch_is_placed_by_its_ring_stamp_and_owners_neve
     assert all(id(event) not in raw for event in _OwnersSpy.seen)
     allowed = {"source", "requestId", "traceId", "executionId", "epochMillis", "durationNanos"}
     assert all(set(event) <= allowed for event in _OwnersSpy.seen)
+
+
+# --- Task 11: N+1 from the shown SQL (S14, S27; D-nplus1) ---
+
+
+def _select(request_id: str, sql: str, **fields: object) -> dict[str, object]:
+    return _child("sql", request_id, sql=sql, **{"provenance": "EXECUTION", **fields})
+
+
+def _flags(rows: list[dict[str, Any]] | None) -> dict[str, bool]:
+    assert rows is not None
+    return {row["id"]: row["sqlNPlusOneSuspected"] for row in rows if row["type"] == "REQUEST"}
+
+
+def _threshold(value: int) -> SharpitSettings:
+    return dataclasses.replace(SETTINGS, activity_n_plus_one_threshold=value)
+
+
+class _RewritingJournal(_SpyJournal):
+    """A journal whose masker shows a SQL statement as ``shows`` says: what the feed keys and tests a SELECT on."""
+
+    def __init__(self, shows: Mapping[str, str], exposure: Exposure = Exposure.MASKED) -> None:
+        super().__init__(exposure)
+        self.shows = dict(shows)
+
+    def masked_events(
+        self, source: str, events: Iterable[dict[str, object]], memo: dict[tuple[str, str | None], object] | None = None
+    ) -> tuple[dict[str, object], ...]:
+        held = tuple(events)
+        masked = super().masked_events(source, held, memo)
+        return tuple(
+            {"sql": self.shows.get(str(raw["sql"]), shown["sql"])} if set(raw) == {"sql"} else shown
+            for raw, shown in zip(held, masked, strict=True)
+        )
+
+
+# ported: JournalActivityFeedTests.aRequestRepeatingOneSelectAtTheThresholdIsFlaggedAsAnNPlusOne
+def test_a_request_repeating_one_select_at_the_threshold_is_flagged_as_an_n_plus_one() -> None:
+    journal = _journal()
+    for _ in range(3):
+        _offer(
+            journal,
+            _select("r1", "select * from lines   where order_id = ?"),
+            _select("r2", "select * from lines where order_id = ?"),
+        )
+    _offer(journal, _select("r2", "update lines set qty = ?"), _http("r1"), _http("r2"), _http("r3"))
+    rows = feed_rows(journal, _threshold(3))
+    assert _flags(rows) == {"r1": True, "r2": True, "r3": False}
+    assert rows is not None
+    assert not any(row["sqlNPlusOneSuspected"] for row in rows if row["type"] != "REQUEST")
+    assert _flags(feed_rows(journal, _threshold(4))) == {"r1": False, "r2": False, "r3": False}
+
+
+def test_the_n_plus_one_key_derives_from_the_shown_sql() -> None:
+    canary = _journal()  # statements differing only in a canary literal show alike: one key
+    secrets_ = ("9f2c4e1a7b3d5f60", "1e8a6c2b4d9f0a37")  # canary literals, as tests/masking/test_journal_canary.py
+    _offer(canary, *(_select("r1", f"select a from t where name = '{value}'") for value in secrets_), _http("r1"))
+    rows = feed_rows(canary, _threshold(2))
+    assert _flags(rows) == {"r1": True}
+    assert all(value not in str(rows) for value in secrets_)
+    full = _journal(Exposure.FULL)  # shown verbatim at FULL: two literals are two keys, a repeated one is one
+    _offer(full, _select("r1", "select a from t where id = 1"), _select("r1", "select a from t where id = 2"))
+    _offer(full, _select("r2", "select a from t where id = 3"), _select("r2", "select  a from t where id = 3"))
+    _offer(full, _http("r1"), _http("r2"))
+    assert _flags(feed_rows(full, _threshold(2))) == {"r1": False, "r2": True}
+    off = RuntimeJournal(masker=Masker(Exposure.MASKED, False, token=TOKEN), run_id=RUN)  # secret masking off
+    _offer(off, _select("r1", "select a from t where id = 1"), _select("r1", "select a from t where id = 1"))
+    _offer(off, _http("r1"))
+    assert _flags(feed_rows(off, _threshold(2))) == {"r1": True}
+    raw_alike = "select a from t where id = ?"
+    shown = _RewritingJournal({raw_alike: "/* withheld */"})  # a SELECT that does not show as one is not counted
+    _offer(shown, _select("r1", raw_alike), _select("r1", raw_alike), _http("r1"))
+    assert _flags(feed_rows(shown, _threshold(2))) == {"r1": False}
+    apart = _RewritingJournal({"select b from t": "select b from t /* one */", "select  b from t": "select c from t"})
+    _offer(apart, _select("r1", "select b from t"), _select("r1", "select  b from t"), _http("r1"))
+    assert _flags(feed_rows(apart, _threshold(2))) == {"r1": False}  # raw alike after collapsing, shown apart
+    assert "._sql(" not in inspect.getsource(activity_feed)
+
+
+def test_the_n_plus_one_statements_are_masked_once_per_distinct_raw_statement() -> None:
+    journal = _SpyJournal()
+    statements = ["select a from t", "select b from t", "select c from t"]
+    for _ in range(4):
+        _offer(journal, *(_select("r1", sql) for sql in statements))
+    _offer(journal, _http("r1"))
+    assert _flags(feed_rows(journal, _threshold(4))) == {"r1": True}
+    reduced = [str(event["sql"]) for _, events in journal.masked for event in events if set(event) == {"sql"}]
+    assert sorted(reduced) == sorted(statements)
+
+
+def test_a_statement_that_was_not_executed_is_not_counted() -> None:
+    # no BootUI test; covers JournalActivityFeed.java:218-223
+    executed = _journal()
+    _offer(executed, _select("r1", "select a from t"), _select("r1", "select a from t"), _http("r1"))
+    assert _flags(feed_rows(executed, _threshold(2))) == {"r1": True}  # positive control
+    prepared = _journal()
+    _offer(prepared, *(_select("r1", "select a from t", executed=False) for _ in range(2)), _http("r1"))
+    _offer(prepared, *(_select("r2", "select a from t", provenance="PREPARATION") for _ in range(2)), _http("r2"))
+    assert _flags(feed_rows(prepared, _threshold(2))) == {"r1": False, "r2": False}
+    orphan = _journal()
+    _offer(orphan, *(_select(f"r-{TOKEN}", "select a from t") for _ in range(2)), _http(f"r-{TOKEN}"))
+    assert set(_flags(feed_rows(orphan, _threshold(2))).values()) == {False}
+
+
+def test_a_long_key_is_hashed_and_sixteen_keys_are_kept_per_request() -> None:
+    # no BootUI test; covers JournalActivityFeed.java:83-84,1250-1272
+    selects: dict[str, int] = {}
+    long_key = "select " + "x" * 600
+    assert activity_feed.count_select(selects, long_key) is True
+    assert activity_feed.count_select(selects, long_key) is True
+    assert selects == {hashlib.sha256(long_key.encode()).hexdigest(): 2}
+    short = "select " + "y" * 505  # 512 characters: kept as it is
+    assert activity_feed.count_select(selects, short) is True
+    assert selects[short] == 1
+    for i in range(14):
+        for _ in range(3):
+            activity_feed.count_select(selects, f"select {i}")
+    assert len(selects) == 16
+    assert activity_feed.count_select(selects, "select new") is False  # the seventeenth replaces the least frequent
+    assert len(selects) == 16
+    assert short not in selects
+    assert selects["select new"] == 1
+
+
+def test_window_cut_undercounts_n_plus_one_for_a_cut_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    journal = _journal()
+    _offer(journal, *(_select("r1", "select a from t") for _ in range(5)), _http("r1"))
+    assert _flags(feed_rows(journal, _threshold(3))) == {"r1": True}  # positive control: the whole request
+    monkeypatch.setattr(activity_feed, "FEED_WINDOW_EVENTS", 3)  # the edge cuts three of its five statements
+    rows = feed_rows(journal, _threshold(3))
+    assert _flags(rows) == {"r1": False}
+    assert sorted(_types(rows)) == ["REQUEST", "SQL", "SQL"]
+
+
+# Task 11 removes these marks; applied after the definitions so each test's source is unchanged when they go
+_TASK_11 = pytest.mark.xfail(strict=True, reason="Task 11")
+test_a_request_repeating_one_select_at_the_threshold_is_flagged_as_an_n_plus_one = _TASK_11(
+    test_a_request_repeating_one_select_at_the_threshold_is_flagged_as_an_n_plus_one
+)
+test_the_n_plus_one_key_derives_from_the_shown_sql = _TASK_11(test_the_n_plus_one_key_derives_from_the_shown_sql)
+test_the_n_plus_one_statements_are_masked_once_per_distinct_raw_statement = _TASK_11(
+    test_the_n_plus_one_statements_are_masked_once_per_distinct_raw_statement
+)
+test_a_statement_that_was_not_executed_is_not_counted = _TASK_11(test_a_statement_that_was_not_executed_is_not_counted)
+test_a_long_key_is_hashed_and_sixteen_keys_are_kept_per_request = _TASK_11(
+    test_a_long_key_is_hashed_and_sixteen_keys_are_kept_per_request
+)
+test_window_cut_undercounts_n_plus_one_for_a_cut_request = _TASK_11(
+    test_window_cut_undercounts_n_plus_one_for_a_cut_request
+)

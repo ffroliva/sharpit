@@ -80,6 +80,12 @@ def _requests(decided: list[Decided]) -> dict[str | None, Decided]:
     return requests
 
 
+def count_select(selects: dict[str, int], key: str) -> bool:
+    """``JournalActivityFeed.countSelect``: count one SELECT key of a request; False when it replaced another."""
+    del selects, key
+    return False
+
+
 def _joined(decision: Decision, stamp: int) -> dict[str, object]:
     """What ``AiCallOwners`` reads of an event, built from its decision only: the shown ids, the row time (the ring
     stamp for an AI call without an epoch) and the duration; never a raw event."""
