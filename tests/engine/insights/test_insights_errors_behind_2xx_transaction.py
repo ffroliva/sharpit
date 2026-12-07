@@ -30,7 +30,8 @@ def clean_listeners() -> Iterator[None]:
     sqla.detach_all()
 
 
-def _setup_app(tmp_path: Path) -> tuple[Any, Any, Any]:
+def _setup_app(tmp_path: Path, **install_kwargs: Any) -> tuple[Any, Any, Any]:
+    tmp_path.mkdir(parents=True, exist_ok=True)
     db_path = tmp_path / "app.db"
     engine = sa.create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
     with engine.begin() as conn:
@@ -67,7 +68,7 @@ def _setup_app(tmp_path: Path) -> tuple[Any, Any, Any]:
             sp.rollback()
         return {"ok": True}
 
-    handle = install(app, enabled="ON", show_banner=False, config_scan=False, engines=[engine])
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False, engines=[engine], **install_kwargs)
     client: Any = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000))
     return handle, engine, client
 
@@ -143,3 +144,36 @@ def test_read_only_requests_closing_session_or_connection_produce_no_finding_or_
     finally:
         handle.uninstall_capture()
         engine.dispose()
+
+
+@pytest.mark.xfail(strict=True, reason="fix2")
+def test_hidden_or_unrecorded_sql_gives_caveat_and_claims_no_rollback_finding(tmp_path: Path) -> None:
+    hidden_handle, hidden_engine, hidden_client = _setup_app(
+        tmp_path / "hidden", panels={"sql-trace": {"enabled": False}}
+    )
+    try:
+        assert hidden_client.post("/rollback-root").status_code == 200
+        report = insights_service(hidden_handle.context).report()
+        check = next(c for c in report["checks"] if c["kind"] == KIND)
+        assert check["status"] == "EVALUATED"
+        assert check["findings"] == 0
+        assert "The sql-trace panel is disabled, so its evidence is not counted." in str(check["reason"])
+    finally:
+        hidden_handle.uninstall_capture()
+        hidden_engine.dispose()
+
+    off_handle, off_engine, off_client = _setup_app(
+        tmp_path / "off", runtime_journal_sources=("http", "transaction", "exception", "log")
+    )
+    try:
+        assert off_client.post("/rollback-root").status_code == 200
+        report = insights_service(off_handle.context).report()
+        check = next(c for c in report["checks"] if c["kind"] == KIND)
+        assert check["status"] == "EVALUATED"
+        assert check["findings"] == 0
+        assert "Without the sql source, which the runtime journal does not record, its evidence is not counted." in str(
+            check["reason"]
+        )
+    finally:
+        off_handle.uninstall_capture()
+        off_engine.dispose()
