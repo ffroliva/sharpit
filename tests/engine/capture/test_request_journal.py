@@ -1156,3 +1156,57 @@ def test_characterization_every_profile_panel_id_names_a_panel_that_exists() -> 
     assert {s: p for s, p in profile_panels.items() if p in ids}
     assert {s: p for s, p in profile_panels.items() if p not in ids} == _PANELS_SHARPIT_DOES_NOT_PUBLISH
     assert JOURNAL_SOURCES - profile_panels.keys() == _SOURCES_WITHOUT_A_PANEL
+
+
+# --- the timeline's severity rules, named for the Live Activity rows (Task 6) ---------------------------------------
+
+_TIMELINE_CASES: list[tuple[dict[str, object], tuple[object, object, str]]] = [
+    (
+        {"source": "sql", "sql": "select  *\n from t", "failed": True, "dataSource": "main"},
+        ("select * from t", "main", "ERROR"),
+    ),
+    ({"source": "sql", "sql": "select 1", "failedOrSlow": True}, ("select 1", None, "SLOW")),
+    (
+        {"source": "sql", "sql": "select 2", "provenance": "PREPARATION", "executed": False},
+        ("select 2", "SQL preparation; execution not observed", "OK"),
+    ),
+    ({"source": "sql", "sql": "select 3", "executed": False}, ("select 3", "SQL capture; execution unverified", "OK")),
+    (
+        {
+            "source": "ai",
+            "operation": "chat",
+            "model": "m1",
+            "provider": "p",
+            "inputTokens": 10,
+            "outputTokens": 20,
+            "finishReason": "max_tokens",
+        },
+        ("chat m1 (p)", "10 input tokens · 20 output tokens · finish max_tokens", "WARN"),
+    ),
+    ({"source": "ai", "failed": True, "finishReason": "length"}, ("AI call", "finish length", "ERROR")),
+    ({"source": "ai", "lengthLimited": True, "finishReason": "stop"}, ("AI call", "finish stop", "WARN")),
+    ({"source": "ai", "finishReason": "stop"}, ("AI call", "finish stop", "OK")),
+    (
+        {"source": "log", "level": "error", "template": "boom %s", "logger": "app", "exceptionClass": "ValueError"},
+        ("boom %s", "app · ValueError", "ERROR"),
+    ),
+    ({"source": "log", "level": "WARNING", "template": "careful", "logger": "app"}, ("careful", "app", "WARN")),
+    ({"source": "mail", "recipients": 1, "attachments": 0}, ("Email to 1 recipient", None, "OK")),
+    (
+        {"source": "mail", "recipients": 2, "attachments": 1, "sent": False},
+        ("Email to 2 recipients", "1 attachment · dev-trap: not sent", "WARN"),
+    ),
+    ({"source": "exception", "exceptionClass": "KeyError"}, ("KeyError", None, "ERROR")),
+]
+
+
+def test_characterization_timeline_items_for_sql_ai_log_mail_exception_are_unchanged() -> None:
+    from sharpit.engine.capture.request_journal.timeline import timeline_item
+
+    masker = Masker(Exposure.MASKED, True)
+    shown = []
+    for event, _ in _TIMELINE_CASES:
+        item = timeline_item(event, 1_000, masker)
+        assert item is not None
+        shown.append((item["label"], item["detail"], item["severity"]))
+    assert shown == [expected for _, expected in _TIMELINE_CASES]
