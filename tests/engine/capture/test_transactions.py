@@ -1007,6 +1007,49 @@ def test_targets_holds_contexts_lock_while_reading_valuerefs(monkeypatch: pytest
     assert transactions._contexts_lock.locked() is False  # noqa: SLF001
 
 
+@pytest.mark.xfail(strict=True, reason="fix2")
+def test_targets_reads_snapshot_without_taking_contexts_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+    from types import SimpleNamespace
+
+    from sharpit.engine import sqla
+    from sharpit.engine.capture import transactions
+
+    _fresh_attach_state(monkeypatch, transactions)
+    monkeypatch.setattr(sqla, "add_connection_listener", lambda _event, _callback: lambda: None)
+    ctx1 = _WeakContext(_recorder(), context_id="lock-free-1")
+    ctx1.capture.engine_registry = None
+    ctx2 = _WeakContext(_recorder(), context_id="lock-free-2")
+    ctx2.capture.engine_registry = None
+
+    remove1 = transactions.attach(ctx1)  # type: ignore[arg-type]
+    assert remove1 is not None
+    remove2 = None
+    try:
+        found: list[object] = []
+        with transactions._contexts_lock:  # noqa: SLF001
+            worker = threading.Thread(
+                target=lambda: found.extend(transactions._targets(SimpleNamespace(engine=object()))),  # noqa: SLF001
+            )
+            worker.start()
+            worker.join(timeout=0.3)
+            still_blocked = worker.is_alive()
+        worker.join(timeout=1.0)
+        assert still_blocked is False
+        assert found == [ctx1]
+
+        remove2 = transactions.attach(ctx2)  # type: ignore[arg-type]
+        assert remove2 is not None
+        assert set(transactions._targets(SimpleNamespace(engine=object()))) == {ctx1, ctx2}  # noqa: SLF001
+        remove2()
+        remove2 = None
+        assert transactions._targets(SimpleNamespace(engine=object())) == [ctx1]  # noqa: SLF001
+    finally:
+        if remove2 is not None:
+            remove2()
+        remove1()
+
+
 def test_released_savepoint_does_not_linger_in_unsettled() -> None:
     from fastapi import FastAPI
     from sharpit import install
