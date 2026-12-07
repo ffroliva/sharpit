@@ -12,21 +12,28 @@ import hashlib
 from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from sharpit.engine.capture.activity_decision import Decision, Memo, ShownValues, decide
+from sharpit.engine.capture.activity_decision import Decision, Memo, ShownValues, decide, duration_ms
 from sharpit.engine.capture.activity_rows import RENDERERS, RowContext, readable, render, row_severity, row_time
 from sharpit.engine.capture.activity_shape import kpis_from
+from sharpit.engine.capture.journal_events import text_or_none
 from sharpit.engine.capture.request_journal import AiCallOwners, panel_of
 from sharpit.engine.capture.routes import route_of
 
 if TYPE_CHECKING:
-    from sharpit.engine.capture.journal import FeedEvent, RuntimeJournal
+    from sharpit.engine.capture.journal import FeedEvent, FeedWindow, RuntimeJournal
     from sharpit.settings import SharpitSettings
 
 MAX_SELECTS_PER_REQUEST = 16  # JournalActivityFeed.java:83-84
 MAX_SELECT_KEY_LENGTH = 512
 FEED_WINDOW_EVENTS = 2_000  # predicted until the Task 18 spike measures it (D-window)
+JOURNAL_SOURCE = "Runtime journal"  # JournalActivityReports.SOURCE
+WINDOW_WARNING = (
+    "Searched the newest {searched} of {retained} retained entries; older ones may match too. Narrow the query, or "
+    "open Live Activity."
+)
 
 Decided = tuple["FeedEvent", Decision]
 
@@ -235,8 +242,12 @@ def _route_label(event: Mapping[str, object], shown: ShownValues) -> tuple[str, 
     route = _label_route(seen, "routeTemplate" in values)
     if route is None:
         return None
-    verb = seen.get("method")
-    return (verb.strip().upper() if isinstance(verb, str) and verb.strip() else "UNKNOWN"), route
+    return _verb(seen.get("method")), route
+
+
+def _verb(method: object) -> str:
+    """``RouteLabel.normalizeMethod`` over a shown method: blank or withheld is ``UNKNOWN``."""
+    return method.strip().upper() if isinstance(method, str) and method.strip() else "UNKNOWN"
 
 
 def _on_route(requests: Mapping[str | None, Decided], route: str, shown: ShownValues) -> set[str]:
@@ -258,11 +269,55 @@ def _cap(limit: int | None, settings: SharpitSettings) -> int:
 
 def _decided(
     journal: RuntimeJournal, settings: SharpitSettings, panel_enabled: Callable[[str], bool], shown: ShownValues
-) -> list[Decided]:
-    """The decided events of the window, newest first, of the sources whose panel is enabled."""
+) -> tuple[FeedWindow, list[Decided]]:
+    """The window and its decided events, newest first, of the sources whose panel is enabled."""
     sources = frozenset(source for source in RENDERERS if _source_enabled(source, panel_enabled, settings.panels))
     window = journal.feed_window(sources, FEED_WINDOW_EVENTS)
-    return [(feed, d) for feed in window.events if (d := decide(feed.event, shown)) is not None]
+    return window, [(feed, d) for feed in window.events if (d := decide(feed.event, shown)) is not None]
+
+
+def _warnings(window: FeedWindow) -> list[str]:
+    """BootUI's sentence when the ring retains more than the read examined (D-window, D-warning;
+    ``McpAgentViews.java:287-291``)."""
+    if window.examined >= window.retained:
+        return []
+    return [WINDOW_WARNING.format(searched=window.examined, retained=window.retained)]
+
+
+def _exchange(decision: Decision) -> dict[str, Any]:
+    """What ``kpis_from`` reads of a request, from its decision; the slowest one's method, path and route are added
+    from its masked event."""
+    start_ns = (decision.epoch_millis or 0) * 1_000_000
+    shape = dict.fromkeys(("method", "path", "route", "routeSource"))
+    return {**shape, "durationMs": duration_ms(decision), "startNs": start_ns, "status": decision.status}
+
+
+def _shown_route(exchange: dict[str, Any], shown: Mapping[str, object]) -> None:
+    """The slowest exchange's shown method and path, and its route from ``route_of`` over the shown template and
+    path (``JournalActivityFeed.java:352-372``)."""
+    template, path = text_or_none(shown.get("routeTemplate")), text_or_none(shown.get("path"))
+    exchange["method"], exchange["path"] = _verb(shown.get("method")), path
+    if template is not None or path is not None:
+        exchange["route"], exchange["routeSource"] = route_of(template, path or "")
+
+
+def _kpis(decided: list[Decided], masked: _Masked, health: str | None) -> dict[str, Any]:
+    """``JournalActivityFeed.kpis`` (``JournalActivityFeed.java:330-426``) over the window's decisions, oldest first
+    as BootUI walks its entries; only the slowest request is masked whole, for its path and route."""
+    oldest = decided[::-1]
+    requests = [(feed, _exchange(d)) for feed, d in oldest if d.source == "http" and readable(d, feed.stamp)]
+    slowest = max(requests, key=lambda item: item[1]["durationMs"], default=None)  # the first of a tie, as kpis_from
+    if slowest is not None:
+        _shown_route(slowest[1], masked("http", slowest[0].event))
+    statements = [d for _, d in oldest if d.source == "sql" and d.executed]
+    groups = {d.group_id for _, d in oldest if d.source == "exception" and d.group_id is not None}
+    return kpis_from(
+        health,
+        [exchange for _, exchange in requests],
+        [d.epoch_millis for d in statements if d.epoch_millis is not None],
+        max((ms for d in statements if (ms := duration_ms(d)) is not None), default=None),
+        len(groups),
+    )
 
 
 def _ordered(decided: list[Decided]) -> list[Decided]:
@@ -303,11 +358,18 @@ def render_feed(
         return None
     memo: Memo = {}
     shown = ShownValues(journal.masked_events, memo, masker)
-    decided = _decided(journal, settings, panel_enabled or panel_gate(settings), shown)
+    window, decided = _decided(journal, settings, panel_enabled or panel_gate(settings), shown)
     ordered = _ordered(decided)
-    type_counts = _type_counts(ordered)
+    masked, cap = _Masked(journal, memo), _cap(limit, settings)
+    report = partial(
+        Feed,
+        type_counts=_type_counts(ordered),
+        kpis=_kpis(decided, masked, health),
+        warnings=_warnings(window),
+        sources=[JOURNAL_SOURCE],
+    )
     if query.run is not None and query.run != journal.run_id:
-        return Feed([], type_counts, kpis_from(health, [], [], None, 0), [], [])
+        return report([])
     requests = _requests(decided)
     on_route = None if query.route is None else _on_route(requests, query.route, shown)
     owners = _owners(journal, requests)
@@ -318,7 +380,6 @@ def render_feed(
         request_slow_ms=settings.activity_request_slow_threshold_ms,
         sql_slow_ms=settings.sql_trace_slow_query_threshold_millis,
     )
-    masked, cap = _Masked(journal, memo), _cap(limit, settings)
     rows: list[dict[str, Any]] = []
     for feed, decision in ordered:
         if len(rows) >= cap:
@@ -331,7 +392,7 @@ def render_feed(
         row = _rendered(feed, decision, here, requests, masked)
         if row is not None:
             rows.append(_completed(row, journal, feed, decision, owner, requests, selects, settings))
-    return Feed(rows, type_counts, kpis_from(health, [], [], None, 0), [], [])
+    return report(rows)
 
 
 def _completed(

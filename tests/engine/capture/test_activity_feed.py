@@ -1048,27 +1048,3 @@ def test_journal_feed_report_keys_sources_and_golden_shape() -> None:
         "origins": [],
     }
     assert_parity("activity", "captured", report)
-
-
-# Task 14 removes these marks; applied after the definitions so each test's source is unchanged when they go
-_TASK_14 = pytest.mark.xfail(strict=True, reason="Task 14")
-test_kpis_are_computed_from_the_retained_events = _TASK_14(test_kpis_are_computed_from_the_retained_events)
-test_disabled_panel_rows_do_not_count_in_type_counts_or_kpis = _TASK_14(
-    test_disabled_panel_rows_do_not_count_in_type_counts_or_kpis
-)
-test_type_counts_and_kpis_cover_the_window_and_a_warning_says_so = _TASK_14(
-    test_type_counts_and_kpis_cover_the_window_and_a_warning_says_so
-)
-test_the_slowest_endpoint_is_masked_and_only_that_event_is_masked_for_it = _TASK_14(
-    test_the_slowest_endpoint_is_masked_and_only_that_event_is_masked_for_it
-)
-test_the_slowest_endpoint_route_source_comes_from_route_of_over_the_shown_template_and_path = _TASK_14(
-    test_the_slowest_endpoint_route_source_comes_from_route_of_over_the_shown_template_and_path
-)
-test_kpis_skip_events_without_a_time_or_duration_and_count_only_executed_sql = _TASK_14(
-    test_kpis_skip_events_without_a_time_or_duration_and_count_only_executed_sql
-)
-test_the_report_carries_the_runtime_journal_source = _TASK_14(test_the_report_carries_the_runtime_journal_source)
-test_journal_feed_report_keys_sources_and_golden_shape = _TASK_14(
-    test_journal_feed_report_keys_sources_and_golden_shape
-)
