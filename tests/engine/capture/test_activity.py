@@ -275,8 +275,8 @@ def test_until_cursor_ignored():
     # BootUI's until/cursor/pageSize belong to persistence; sharpit's signature has no such parameters
     import inspect
 
-    params = {"ctx", "type", "severity", "since", "limit", "q", "journal_filters", "route", "run"}
-    params |= {"source", "request_id", "no_request"}
+    params = {"ctx", "type", "severity", "since", "limit", "q", "route", "run"}
+    params |= {"source", "request_id", "no_request", "window_warning"}
     assert set(inspect.signature(activity_report).parameters) == params
 
 
@@ -480,7 +480,7 @@ def test_activity_buffer_source_emits_warning_on_journal_only_filters():
 
     ctx = _ctx()
     _request(ctx, "r1")
-    warned = _report(ctx, journal_filters=True)["warnings"]
+    warned = _report(ctx, route="/pets")["warnings"]
     assert BUFFER_SOURCE_FILTERS in warned, "journal-only filters on the buffer feed say they do not apply"
     assert BUFFER_SOURCE_FILTERS not in _report(ctx)["warnings"]
     assert BUFFER_SOURCE_FILTERS == (

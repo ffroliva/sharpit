@@ -338,7 +338,6 @@ def activity_report(
     limit: int | None,
     q: str | None,
     *,
-    journal_filters: bool = False,
     route: str | None = None,
     run: str | None = None,
     source: str | None = None,
@@ -366,7 +365,7 @@ def activity_report(
             notes.append(METADATA_ONLY_BUFFERS)
         elif asked == "journal":
             notes.append(JOURNAL_UNAVAILABLE)
-    if journal_filters or query.journal_only:
+    if query.journal_only:
         notes.append(BUFFER_SOURCE_FILTERS)
     return _buffer_report(ctx, type, severity, since, limit, q, notes)
 

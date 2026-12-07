@@ -434,14 +434,6 @@ def _type_counts(ordered: list[Decided]) -> dict[str, int]:
     return counts
 
 
-def feed_rows(
-    journal: RuntimeJournal, settings: SharpitSettings, panel_enabled: Callable[[str], bool] | None = None
-) -> list[dict[str, Any]] | None:
-    """The unfiltered rows of ``render_feed``; ``None`` under ``METADATA_ONLY`` (D-metadata)."""
-    feed = render_feed(journal, settings, panel_enabled=panel_enabled)
-    return None if feed is None else feed.entries
-
-
 def render_feed(
     journal: RuntimeJournal,
     settings: SharpitSettings,

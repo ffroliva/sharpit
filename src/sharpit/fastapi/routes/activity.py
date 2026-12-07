@@ -12,8 +12,6 @@ from sharpit.engine.capture import activity, request_journal
 from sharpit.engine.paging import parse_int_param
 from sharpit.fastapi.http import json_response
 
-_JOURNAL_FILTERS = ("route", "run", "requestId")
-
 
 def _first_durable_param(values: list[str]) -> str | None:
     return next((value for value in values if request_journal.has_text(value)), None)
@@ -25,10 +23,6 @@ def build_routes(ctx: Any, _host_app: Any = None) -> list[BaseRoute]:
 
     def activity_feed(request: Request) -> Response:
         params = request.query_params
-        no_request = params.get("noRequest")
-        journal_filters = any(request_journal.has_text(params.get(name)) for name in _JOURNAL_FILTERS) or (
-            (no_request or "").strip().lower() == "true"
-        )
         report = activity.activity_report(
             ctx,
             params.get("type"),
@@ -36,12 +30,11 @@ def build_routes(ctx: Any, _host_app: Any = None) -> list[BaseRoute]:
             parse_int_param(params.get("since"), "since"),
             parse_int_param(params.get("limit"), "limit"),
             params.get("q"),
-            journal_filters=journal_filters,
             route=params.get("route"),
             run=params.get("run"),
             source=params.get("source"),
             request_id=params.get("requestId"),
-            no_request=no_request,
+            no_request=params.get("noRequest"),
         )
         return json_response(report)
 

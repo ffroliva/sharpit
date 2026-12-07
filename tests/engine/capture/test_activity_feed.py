@@ -11,7 +11,7 @@ import hashlib
 import inspect
 import json
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from typing import Any
 
@@ -20,7 +20,7 @@ import pytest
 from golden import ROOT as GOLDEN_ROOT
 from golden import assert_parity
 from sharpit.engine.capture import activity_feed
-from sharpit.engine.capture.activity_feed import Feed, FeedFilter, RowDetails, feed_rows, panel_gate, render_feed
+from sharpit.engine.capture.activity_feed import Feed, FeedFilter, RowDetails, panel_gate, render_feed
 from sharpit.engine.capture.activity_shape import ENTRY_KEYS, KPI_KEYS
 from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.exchanges import HttpExchangeBuffer, exchange_row, http_event
@@ -35,6 +35,14 @@ TOKEN = "sharpit-test-token-" + "4f1c9a"  # sharpit's own token: never shown, th
 RUN = "run-1"
 EPOCH = 1_700_000_000_000
 SETTINGS = load_settings({}, {})
+
+
+def feed_rows(
+    journal: RuntimeJournal, settings: SharpitSettings, panel_enabled: Callable[[str], bool] | None = None
+) -> list[dict[str, Any]] | None:
+    """The unfiltered rows of ``render_feed``; ``None`` under ``METADATA_ONLY`` (D-metadata)."""
+    feed = render_feed(journal, settings, panel_enabled=panel_enabled)
+    return None if feed is None else feed.entries
 
 
 def _http(request_id: str | None = "r1", **fields: object) -> dict[str, object]:
