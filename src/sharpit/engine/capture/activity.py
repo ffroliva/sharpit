@@ -7,10 +7,13 @@ BootUI's trace id. Each source is read under its own lock and the DTOs are built
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Iterable
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from sharpit.engine import sqla
+from sharpit.engine.capture.activity_feed import FeedFilter, RowDetails, render_feed
 from sharpit.engine.capture.activity_shape import ENTRY_KEYS as ENTRY_KEYS  # re-exported for the tests
 from sharpit.engine.capture.activity_shape import KPI_KEYS as KPI_KEYS
 from sharpit.engine.capture.activity_shape import entry as _entry
@@ -22,6 +25,7 @@ from sharpit.engine.paging import BadRequest
 from sharpit.engine.sqltext import Dialect
 
 if TYPE_CHECKING:
+    from sharpit.engine.capture.exceptions import ExceptionStore
     from sharpit.engine.context import SharpitContext
     from sharpit.engine.masking import Masker
 
@@ -47,13 +51,14 @@ APPROXIMATE = (
     "Some statements finished after the response was sent (for example in BackgroundTasks); they are listed here "
     "because they ran under this request's id."
 )
-# JournalActivityReports: sharpit has no runtime journal, so its feed is always the panel buffers
-BUFFER_SOURCE_FILTERS = (
+BUFFER_SOURCE_FILTERS = (  # JournalActivityReports.JOURNAL_FILTERS_IGNORED
     "The route, run, request id, and no-request filters apply to the feed rendered from the runtime journal "
     "(source=journal); this feed comes from the panel buffers."
 )
-NO_JOURNAL = "sharpit keeps no runtime journal: Live Activity is rendered from the panel buffers."
 FEED_SOURCES = ("buffers", "journal")  # ActivityFeedSource
+UNKNOWN_SOURCE = "Unknown Live Activity feed source '{}'. Valid sources: buffers, journal."  # ActivityFeedSource.parse
+UNKNOWN_SOURCE_WITHHELD = "Unknown Live Activity feed source. Valid sources: buffers, journal."  # D-echo
+MAX_ECHO = 64
 JOURNAL_UNAVAILABLE = (  # JournalActivityReports.JOURNAL_UNAVAILABLE
     "The runtime journal does not record (SHARPIT_RUNTIME_JOURNAL_ENABLED=false), so this feed comes from the panel "
     "buffers."
@@ -305,7 +310,7 @@ def _kpis(
     statements: list[dict[str, Any]],
 ) -> dict[str, Any]:
     return kpis_from(
-        getattr(ctx.peek("health"), "last_status", None),  # cached only: never runs a check
+        _health(ctx),
         exchanges,
         [s["timestamp"] // 1_000_000 for s in statements],
         max((s["durationMillis"] for s in statements), default=None),
@@ -313,12 +318,28 @@ def _kpis(
     )
 
 
+def _health(ctx: SharpitContext) -> str | None:
+    return getattr(ctx.peek("health"), "last_status", None)  # cached only: never runs a check
+
+
+def _printable(text: str) -> str:
+    return "".join(ch for ch in text if unicodedata.category(ch) != "Cc")
+
+
 def parse_feed_source(value: str | None, masker: Masker) -> str | None:
-    """Stub (Task 19): the journal is never chosen yet."""
-    del masker
-    if value is None or not value.strip() or value.strip().lower() in FEED_SOURCES:
+    """``ActivityFeedSource.parse``: ``buffers`` or ``journal``, ignoring case; ``None`` for a blank value (the
+    default). Any other value is a ``BadRequest`` echoing it masked, stripped of control characters and cut at 64
+    characters (D-echo), or without it when masking withholds it."""
+    if value is None or not value.strip():
         return None
-    raise BadRequest("Unknown Live Activity feed source")
+    name = value.strip()
+    if name.lower() in FEED_SOURCES:
+        return name.lower()
+    masked = masker.mask_text(name)
+    shown = None if masked is None else masker.mask_text(_printable(masked))  # stripping can join a secret keyword
+    if shown is None:
+        raise BadRequest(UNKNOWN_SOURCE_WITHHELD)
+    raise BadRequest(UNKNOWN_SOURCE.format(shown[:MAX_ECHO]))
 
 
 def activity_report(
@@ -333,10 +354,76 @@ def activity_report(
     route: str | None = None,
     run: str | None = None,
     source: str | None = None,
-    **_pending: object,
+    request_id: str | None = None,
+    no_request: str | bool | None = None,
 ) -> dict[str, Any]:
-    """``LiveActivityReport``, newest first; ``typeCounts`` and KPIs count every entry, before the filters."""
-    parse_feed_source(source, ctx.masker)
+    """``LiveActivityController.live``: the feed from the asked source. The default serves the buffers until it flips
+    to the journal (Task 22); ``buffers`` ignores the journal-only filters; ``journal`` falls back to the buffers with
+    a warning when the journal does not record or withholds its events (D-metadata)."""
+    asked = parse_feed_source(source, ctx.masker)
+    if asked is None:
+        notes = [BUFFER_SOURCE_FILTERS] if journal_filters else []
+        return _buffer_report(ctx, type, severity, since, limit, q, notes, route=route, run=run)
+    query = FeedFilter.of(
+        type=type, severity=severity, since=since, route=route, run=run, request_id=request_id,
+        no_request=no_request, text=q,
+    )  # fmt: skip
+    notes: list[str] = []
+    if asked == "journal":
+        journal = ctx.capture.journal
+        report = None if journal is None else _journal_report(ctx, journal, query, limit)
+        if report is not None:
+            return report
+        notes.append(JOURNAL_UNAVAILABLE if journal is None else METADATA_ONLY_BUFFERS)
+    if journal_filters or query.journal_only:
+        notes.append(BUFFER_SOURCE_FILTERS)
+    return _buffer_report(ctx, type, severity, since, limit, q, notes)
+
+
+def _journal_report(
+    ctx: SharpitContext, journal: RuntimeJournal, query: FeedFilter, limit: int | None
+) -> dict[str, Any] | None:
+    """``JournalActivityReports.report`` (``JournalActivityReports.java:89-121``); ``None`` under ``METADATA_ONLY``."""
+    found, _ = _sources(ctx)
+    exchanges = found["requests"].rows() if "requests" in found else None
+    store = found.get("exceptions")
+    details = RowDetails.of(exchanges, None if store is None else partial(_group, store))
+    feed = render_feed(journal, ctx.settings, query, limit, health=_health(ctx), details=details)
+    if feed is None:
+        return None
+    return {
+        "available": True,
+        "entries": feed.entries,
+        "typeCounts": feed.type_counts,
+        "kpis": feed.kpis,
+        "sources": feed.sources,
+        "warnings": feed.warnings,
+        "pageInfo": None,
+        "persistenceOption": None,
+        "origins": [],
+    }
+
+
+def _group(store: ExceptionStore, group_id: str) -> dict[str, Any] | None:
+    """The exception store's masked group, for the row details (D-details)."""
+    detail = store.detail(group_id)
+    return None if detail is None else detail["group"]
+
+
+def _buffer_report(
+    ctx: SharpitContext,
+    type: str | None,
+    severity: str | None,
+    since: int | None,
+    limit: int | None,
+    q: str | None,
+    notes: list[str],
+    *,
+    route: str | None = None,
+    run: str | None = None,
+) -> dict[str, Any]:
+    """``LiveActivityReport`` from the panel buffers, newest first; ``typeCounts`` and KPIs count every entry, before
+    the filters; ``notes`` follow the buffers' own warnings."""
     settings = ctx.settings
     found, warnings = _sources(ctx)
     exchanges: list[dict[str, Any]] = found["requests"].rows() if "requests" in found else []
@@ -371,7 +458,7 @@ def activity_report(
         "typeCounts": type_counts,
         "kpis": _kpis(ctx, exchanges, groups, statements),
         "sources": list(found),
-        "warnings": [*warnings, BUFFER_SOURCE_FILTERS] if journal_filters else warnings,
+        "warnings": [*warnings, *notes],
         "pageInfo": None,
         "persistenceOption": None,
         "origins": [],

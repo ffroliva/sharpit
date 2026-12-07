@@ -728,36 +728,8 @@ def test_the_journal_feed_report_is_available_when_the_journal_records():
     assert len(report["entries"]) == 1
 
 
-# Task 19 removes these marks, and Task 22 the default's; applied after the definitions so each source is unchanged
-_TASK_19 = pytest.mark.xfail(strict=True, reason="Task 19")
+# Task 22 removes this mark; applied after the definition so the test's source is unchanged
 _TASK_22 = pytest.mark.xfail(strict=True, reason="Task 22")
-test_until_cursor_ignored = _TASK_19(test_until_cursor_ignored)
-test_an_unknown_feed_source_is_a_400_with_the_verbatim_text = _TASK_19(
-    test_an_unknown_feed_source_is_a_400_with_the_verbatim_text
-)
-test_the_echoed_feed_source_is_masked_stripped_of_control_characters_and_cut_at_64_characters = _TASK_19(
-    test_the_echoed_feed_source_is_masked_stripped_of_control_characters_and_cut_at_64_characters
-)
-test_the_echoed_feed_source_under_metadata_only_is_a_fixed_text_without_the_value = _TASK_19(
-    test_the_echoed_feed_source_under_metadata_only_is_a_fixed_text_without_the_value
-)
-test_source_buffers_serves_the_buffer_feed = _TASK_19(test_source_buffers_serves_the_buffer_feed)
-test_source_journal_serves_the_journal_feed = _TASK_19(test_source_journal_serves_the_journal_feed)
-test_a_feed_without_a_journal_falls_back_to_buffers_with_the_unavailable_warning = _TASK_19(
-    test_a_feed_without_a_journal_falls_back_to_buffers_with_the_unavailable_warning
-)
-test_journal_only_filters_on_the_buffer_feed_carry_the_verbatim_warning = _TASK_19(
-    test_journal_only_filters_on_the_buffer_feed_carry_the_verbatim_warning
-)
-test_metadata_only_serves_the_buffer_feed_with_a_warning = _TASK_19(
-    test_metadata_only_serves_the_buffer_feed_with_a_warning
-)
 test_metadata_only_serves_the_buffer_feed_with_a_warning_by_default = _TASK_22(
     test_metadata_only_serves_the_buffer_feed_with_a_warning_by_default
-)
-test_source_buffers_ignores_journal_only_filters_and_adds_the_verbatim_warning = _TASK_19(
-    test_source_buffers_ignores_journal_only_filters_and_adds_the_verbatim_warning
-)
-test_the_journal_feed_report_is_available_when_the_journal_records = _TASK_19(
-    test_the_journal_feed_report_is_available_when_the_journal_records
 )
