@@ -35,8 +35,10 @@ A SARIF log carries what the run did not check, without adding a result or chang
   notification. An advisor that assessed one application is checked, so it gets no not-checked note even when another
   application's entry is `UNKNOWN`.
 
-Every new text (reasons, warnings, notification messages) goes through the report masker given to the writer.
-Application names and evidence are not written.
+Every new text that comes from the report (reasons and warnings) goes through the report masker given to the writer; a
+notification message is fixed wording around an advisor id, a status and that masked reason. The warnings are the JSON
+report's own, so a partial-run warning names the application and its limitations in the SARIF log as it does in the
+report; no other application name or evidence is written.
 
 ## Rationale
 

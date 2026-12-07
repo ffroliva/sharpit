@@ -218,13 +218,11 @@ class _Lines:
 
 
 def _coverage(apps: list[dict[str, str]]) -> _Lines:
-    from types import SimpleNamespace
 
     from sharpit.pytest_plugin import terminal
 
     out = _Lines()
-    state = SimpleNamespace(options=SimpleNamespace(advisors=True))
-    terminal._write_coverage(out, state, {"advisors": [{"advisor": "rest-api", "apps": apps}]})  # pyright: ignore[reportPrivateUsage]
+    terminal._write_coverage(out, {"advisors": [{"advisor": "rest-api", "apps": apps}]})  # pyright: ignore[reportPrivateUsage]
     return out
 
 
@@ -236,14 +234,13 @@ def test_an_advisor_whose_app_was_not_assessed_is_not_checked(status: str) -> No
 
 
 def test_the_error_fallback_never_lists_the_test_runtime_gates() -> None:
-    from types import SimpleNamespace
 
     from sharpit.pytest_plugin import terminal
 
     out = _Lines()
     unreadable: dict[str, Any] = {"advisors": [{"advisor": "rest-api"}]}  # no apps: listing what ran raises
 
-    terminal._write_coverage(out, SimpleNamespace(options=SimpleNamespace(advisors=True)), unreadable)  # pyright: ignore[reportPrivateUsage]
+    terminal._write_coverage(out, unreadable)  # pyright: ignore[reportPrivateUsage]
 
     assert out.starting("sharpit could not list what it checked")
     assert "test-runtime" not in out.starting("sharpit did not check:")
@@ -251,7 +248,6 @@ def test_the_error_fallback_never_lists_the_test_runtime_gates() -> None:
 
 def test_the_terminal_and_the_sarif_log_name_the_same_advisors_as_not_checked() -> None:
     """#328: one engine function feeds both, so the 'did not check' line and ``advisorsNotChecked`` cannot drift."""
-    from types import SimpleNamespace
 
     from sharpit.engine.testsession.sarif import to_sarif
     from sharpit.engine.testsession.sink import report_masker
@@ -269,7 +265,7 @@ def test_the_terminal_and_the_sarif_log_name_the_same_advisors_as_not_checked() 
     }
     out = _Lines()
 
-    terminal._write_coverage(out, SimpleNamespace(options=SimpleNamespace(advisors=True)), report)  # pyright: ignore[reportPrivateUsage]
+    terminal._write_coverage(out, report)  # pyright: ignore[reportPrivateUsage]
 
     line = out.starting("sharpit did not check: ").removeprefix("sharpit did not check: ")
     listed = line.split("; ")[0].split(", ")

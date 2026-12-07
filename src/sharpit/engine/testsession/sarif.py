@@ -96,8 +96,9 @@ def _reason(masker: Masker, reason: object) -> str | None:
     return None if reason is None else _text(masker, reason)
 
 
-def _note(masker: Masker, descriptor: str, text: str) -> dict[str, Any]:
-    return {"level": "note", "descriptor": {"id": descriptor}, "message": {"text": _text(masker, text)}}
+def _note(descriptor: str, text: str) -> dict[str, Any]:
+    # text is fixed wording around ids and an already-masked reason: masking the whole again can swallow its tail
+    return {"level": "note", "descriptor": {"id": descriptor}, "message": {"text": text}}
 
 
 def _not_checked(data: Mapping[str, Any], masker: Masker) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -112,7 +113,7 @@ def _not_checked(data: Mapping[str, Any], masker: Masker) -> tuple[list[dict[str
         if status in _NOT_RUN:
             because = f": {reason}" if reason else ""
             text = f"advisor '{advisor}' did not check this run ({status}){because}; {_NO_PROOF}"
-            notes.append(_note(masker, NOT_CHECKED, text))
+            notes.append(_note(NOT_CHECKED, text))
     return listed, notes
 
 
@@ -127,8 +128,7 @@ def _coverage(data: Mapping[str, Any], masker: Masker) -> tuple[dict[str, Any], 
     not_checked, notes = _not_checked(data, masker)
     in_part = [advisor["advisor"] for advisor in data["advisors"] if _in_part(advisor)]
     notes.extend(
-        _note(masker, PARTIAL, f"advisor '{advisor}' assessed the application in part; {_NO_PROOF}")
-        for advisor in in_part
+        _note(PARTIAL, f"advisor '{advisor}' assessed the application in part; {_NO_PROOF}") for advisor in in_part
     )
     properties = {
         "advisorsNotChecked": not_checked,
