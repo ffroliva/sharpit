@@ -388,3 +388,14 @@ def test_python_advice_unplaced_wording_and_bootui_limitations_order_and_row_sha
     detail = InsightsService(run.journal).insight(str(finding["id"]))
     assert detail["rows"][0]["cells"][1] == "insert into audit (order_id) values (?)"
     assert detail["rows"][1]["cells"][1] == "insert into audit (order_id) values (?)"
+
+
+@pytest.mark.xfail(strict=True, reason="fix2")
+def test_unbatched_write_loop_detail_columns_match_row_cells_and_bootui() -> None:
+    run = Run(exposure=Exposure.FULL)
+    for _ in range(2):
+        run.request(*(sql("insert into audit (order_id) values (1)") for _ in range(10)))
+    finding = run.observations()[0]
+    detail = InsightsService(run.journal).insight(str(finding["id"]))
+    assert detail["columns"] == ["Request", "Statement", "Executions", "Time (ms)", "Call site"]
+    assert all(len(row["cells"]) == len(detail["columns"]) for row in detail["rows"])
