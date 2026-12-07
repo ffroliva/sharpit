@@ -505,6 +505,7 @@ def _live_activity_view(
         route=flt.route,
         run=flt.run,
         source=source,
+        window_warning=flt != ActivityFilter(),  # McpAgentViews.java:249-256: any filter is set
     )
     if flt.namespace is not None or flt.application is not None or flt.instance is not None:
         report["entries"] = []

@@ -359,10 +359,11 @@ def _decided(
     return window, rows, default
 
 
-def _warnings(window: FeedWindow) -> list[str]:
-    """BootUI's sentence when the ring retains more than the read examined (D-window, D-warning;
-    ``McpAgentViews.java:287-291``)."""
-    if window.examined >= window.retained:
+def _warnings(window: FeedWindow, window_warning: bool) -> list[str]:
+    """BootUI's sentence on a filtered agent read when the ring retains more events than the read examined
+    (D-window, D-warning; ``McpAgentViews.java:283-293``); the report itself carries none
+    (``JournalActivityReports.java:114-120``)."""
+    if not window_warning or window.examined >= window.retained:
         return []
     return [WINDOW_WARNING.format(searched=window.examined, retained=window.retained)]
 
@@ -433,10 +434,12 @@ def render_feed(
     panel_enabled: Callable[[str], bool] | None = None,
     health: str | None = None,
     details: RowDetails = NO_DETAILS,
+    window_warning: bool = False,
 ) -> Feed | None:
     """``JournalActivityFeed.render`` over the journal window: the rows ``query`` accepts, newest first, at most
     ``limit``, and the per-type counts of every row; ``None`` under ``METADATA_ONLY`` (the caller serves the buffer
-    feed, D-metadata). Filters read decisions and shown labels only; only the rows returned are masked whole."""
+    feed, D-metadata). Filters read decisions and shown labels only; only the rows returned are masked whole.
+    ``window_warning`` is set by a filtered agent read, the only read that names its window (D-warning)."""
     masker = journal.masker
     if masker.mask_text("") is None:  # METADATA_ONLY withholds every text: read nothing
         return None
@@ -450,7 +453,7 @@ def render_feed(
         Feed,
         type_counts=_type_counts(ordered if default is decided else _ordered(default)),
         kpis=_kpis(default, masked, health),
-        warnings=_warnings(window),
+        warnings=_warnings(window, window_warning),
         sources=[JOURNAL_SOURCE],
     )
     if query.run is not None and query.run != journal.run_id:

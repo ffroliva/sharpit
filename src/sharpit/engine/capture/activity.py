@@ -341,10 +341,12 @@ def activity_report(
     source: str | None = None,
     request_id: str | None = None,
     no_request: str | bool | None = None,
+    window_warning: bool = False,
 ) -> dict[str, Any]:
     """``LiveActivityController.live``: the feed from the asked source, the journal by default while it records
     (D-source); ``buffers`` ignores the journal-only filters; the journal falls back to the buffers when it does not
-    record, with a warning when it was asked for, or when it withholds its events (D-metadata)."""
+    record, with a warning when it was asked for, or when it withholds its events (D-metadata). ``window_warning``:
+    a filtered agent read names the journal window (D-warning)."""
     asked = parse_feed_source(source, ctx.masker)
     query = FeedFilter.of(
         type=type, severity=severity, since=since, route=route, run=run, request_id=request_id,
@@ -353,7 +355,7 @@ def activity_report(
     notes: list[str] = []
     if asked != "buffers":
         journal = ctx.capture.journal
-        report = None if journal is None else _journal_report(ctx, journal, query, limit)
+        report = None if journal is None else _journal_report(ctx, journal, query, limit, window_warning)
         if report is not None:
             return report
         if journal is not None:
@@ -366,14 +368,16 @@ def activity_report(
 
 
 def _journal_report(
-    ctx: SharpitContext, journal: RuntimeJournal, query: FeedFilter, limit: int | None
+    ctx: SharpitContext, journal: RuntimeJournal, query: FeedFilter, limit: int | None, window_warning: bool
 ) -> dict[str, Any] | None:
     """``JournalActivityReports.report`` (``JournalActivityReports.java:89-121``); ``None`` under ``METADATA_ONLY``."""
     found, _ = _sources(ctx)
     exchanges = found["requests"].rows() if "requests" in found else None
     store = found.get("exceptions")
     details = RowDetails.of(exchanges, None if store is None else partial(_group, store))
-    feed = render_feed(journal, ctx.settings, query, limit, health=_health(ctx), details=details)
+    feed = render_feed(
+        journal, ctx.settings, query, limit, health=_health(ctx), details=details, window_warning=window_warning
+    )
     if feed is None:
         return None
     return {

@@ -1178,9 +1178,11 @@ def test_a_text_query_names_its_window_when_older_events_were_not_searched(monke
     journal = _journal()
     _offer(journal, *(_child("log", None, template=f"failed {i}", epochMillis=EPOCH + i) for i in range(5)))
     monkeypatch.setattr(activity_feed, "TEXT_WINDOW_EVENTS", 3)
-    feed = _feed(journal, text="failed")
+    feed = render_feed(journal, SETTINGS, FeedFilter.of(text="failed"), window_warning=True)
+    assert feed is not None
     assert [row["summary"] for row in feed.entries] == ["failed 4", "failed 3", "failed 2"]
     assert feed.warnings == [_window_warning(3, 5)]
+    assert _feed(journal, text="failed").warnings == []  # only the agent read asks for the sentence (D-warning)
 
 
 def test_a_text_query_masks_the_text_window_once_with_one_shared_memo() -> None:
@@ -1229,7 +1231,8 @@ def test_a_text_query_keeps_the_type_counts_and_kpis_of_the_default_read(monkeyp
     monkeypatch.setattr(activity_feed, "TEXT_WINDOW_EVENTS", 3)  # the ring is longer than the text window
     default = _feed(journal)
     journal.memos.clear()
-    searched = _feed(journal, text="failed")
+    searched = render_feed(journal, SETTINGS, FeedFilter.of(text="failed"), window_warning=True)
+    assert searched is not None
     assert len({id(memo) for memo in journal.memos}) == 1  # one read: the text and default windows share a memo
     # positive control: the rows still come from the text window only
     assert [row["summary"] for row in searched.entries] == ["failed 3", "failed 2", "failed 1"]
