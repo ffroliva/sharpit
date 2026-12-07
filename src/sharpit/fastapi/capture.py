@@ -258,6 +258,7 @@ class CaptureWiring:
                 queue_capacity=ctx.settings.runtime_journal_queue_capacity,
                 sources=ctx.settings.runtime_journal_sources,
                 masker=ctx.masker,
+                run_id=ctx.run_id,
             )
             ctx.capture.hooks.register(journal)
             if ctx.capture.exceptions is not None:

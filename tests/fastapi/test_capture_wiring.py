@@ -1374,9 +1374,3 @@ def test_install_gives_the_journal_the_contexts_run_id() -> None:
         assert journal.run_id == handle.context.run_id
     finally:
         handle.uninstall_capture()
-
-
-# Task 3 removes this mark; applied after the definition so the test's source is unchanged when it goes
-test_install_gives_the_journal_the_contexts_run_id = pytest.mark.xfail(strict=True, reason="Task 3")(
-    test_install_gives_the_journal_the_contexts_run_id
-)

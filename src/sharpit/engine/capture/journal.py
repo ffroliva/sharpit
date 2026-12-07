@@ -328,13 +328,12 @@ class RuntimeJournal:
         masker: Masker | None = None,
         run_id: str | None = None,
     ) -> None:
-        del run_id  # stub: Task 3
         self.max_events = max(1, max_events)
         self.max_bytes = max(1, max_bytes)
         self.queue_capacity = max(1, queue_capacity)
         self.sources = None if sources is None else frozenset(sources)  # None: no filter (the wiring always passes one)
         self.masker = masker or Masker(Exposure.MASKED, True)
-        self.run_id = secrets.token_hex(16)
+        self.run_id = run_id or secrets.token_hex(16)  # the context's, so a run filter matches its events
         self._events: deque[tuple[dict[str, object], int, int, int]] = deque()  # event, size, offered at, loss start
         self._bytes = 0
         self._accepted: dict[str, int] = {}
