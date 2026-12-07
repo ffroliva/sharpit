@@ -466,9 +466,7 @@ def _no_sqlite3_patch_leak(request: pytest.FixtureRequest) -> Iterator[None]:
     reset_sqlite_source()
     sqla.detach_all()  # install() without shutdown leaves contexts; 2+ make routing outside a request ambiguous
     # Transactions route through their own table: a leaked context (some with a fake engine registry) broke routing.
-    with transactions._contexts_lock:  # pyright: ignore[reportPrivateUsage]
-        transactions._contexts.clear()  # pyright: ignore[reportPrivateUsage]
-        transactions._context_attachments.clear()  # pyright: ignore[reportPrivateUsage]
+    transactions.clear_contexts()
     yield
     leaked = reset_sqlite_source()
     strict = any(word in request.node.path.name for word in ("sqlite", "dispatch", "sources"))

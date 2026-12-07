@@ -774,7 +774,10 @@ def test_begin_stamps_a_perf_counter_start_and_the_request_id(monkeypatch: pytes
     recorder = _recorder()
     context = _WeakContext(recorder, context_id="req-context")
     connection = SimpleNamespace(info={}, engine=object(), connection=SimpleNamespace(dbapi_connection=object()))
+    import weakref
+
     monkeypatch.setitem(transactions._contexts, context.context_id, context)  # type: ignore[arg-type]  # noqa: SLF001
+    monkeypatch.setattr(transactions, "_context_refs", (weakref.ref(context),))  # noqa: SLF001
     monkeypatch.setattr(otel, "current_trace_id", lambda: "0" * 31 + "1")
     token = REQUEST.set(RequestInfo("req-1", "req-context", "GET", "/orders", None, 0, None))
     try:
@@ -982,32 +985,6 @@ def test_failed_begin_closes_the_panel_row_unknown_with_a_masked_message() -> No
         engine.dispose()
 
 
-def test_targets_holds_contexts_lock_while_reading_valuerefs(monkeypatch: pytest.MonkeyPatch) -> None:
-    import weakref
-    from types import SimpleNamespace
-
-    from sharpit.engine.capture import transactions
-
-    recorder = _recorder()
-    ctx = _WeakContext(recorder, context_id="lock-check")
-    ctx.capture.engine_registry = None
-    monkeypatch.setitem(transactions._contexts, ctx.context_id, ctx)  # type: ignore[arg-type]  # noqa: SLF001
-    original_valuerefs = weakref.WeakValueDictionary.valuerefs
-    locked_during_read: list[bool] = []
-
-    def spy_valuerefs(table: weakref.WeakValueDictionary[object, object]) -> object:
-        if table is transactions._contexts:  # noqa: SLF001
-            locked_during_read.append(transactions._contexts_lock.locked())  # noqa: SLF001
-        return original_valuerefs(table)
-
-    monkeypatch.setattr(weakref.WeakValueDictionary, "valuerefs", spy_valuerefs)
-    found = transactions._targets(SimpleNamespace(engine=object()))  # noqa: SLF001
-    assert found == [ctx]
-    assert locked_during_read == [True]
-    assert transactions._contexts_lock.locked() is False  # noqa: SLF001
-
-
-@pytest.mark.xfail(strict=True, reason="fix2")
 def test_targets_reads_snapshot_without_taking_contexts_lock(monkeypatch: pytest.MonkeyPatch) -> None:
     import threading
     from types import SimpleNamespace
@@ -1017,19 +994,23 @@ def test_targets_reads_snapshot_without_taking_contexts_lock(monkeypatch: pytest
 
     _fresh_attach_state(monkeypatch, transactions)
     monkeypatch.setattr(sqla, "add_connection_listener", lambda _event, _callback: lambda: None)
+    engine_obj = object()
     ctx1 = _WeakContext(_recorder(), context_id="lock-free-1")
-    ctx1.capture.engine_registry = None
+    ctx1.capture.engine_registry = SimpleNamespace(holds=lambda e: e is engine_obj)
     ctx2 = _WeakContext(_recorder(), context_id="lock-free-2")
-    ctx2.capture.engine_registry = None
+    ctx2.capture.engine_registry = SimpleNamespace(holds=lambda e: e is engine_obj)
 
     remove1 = transactions.attach(ctx1)  # type: ignore[arg-type]
     assert remove1 is not None
+    snapshot_before = transactions._context_refs  # noqa: SLF001
+    assert isinstance(snapshot_before, tuple)
+    assert len(snapshot_before) == 1
     remove2 = None
     try:
         found: list[object] = []
         with transactions._contexts_lock:  # noqa: SLF001
             worker = threading.Thread(
-                target=lambda: found.extend(transactions._targets(SimpleNamespace(engine=object()))),  # noqa: SLF001
+                target=lambda: found.extend(transactions._targets(SimpleNamespace(engine=engine_obj))),  # noqa: SLF001
             )
             worker.start()
             worker.join(timeout=0.3)
@@ -1040,10 +1021,13 @@ def test_targets_reads_snapshot_without_taking_contexts_lock(monkeypatch: pytest
 
         remove2 = transactions.attach(ctx2)  # type: ignore[arg-type]
         assert remove2 is not None
-        assert set(transactions._targets(SimpleNamespace(engine=object()))) == {ctx1, ctx2}  # noqa: SLF001
+        snapshot_both = transactions._context_refs  # noqa: SLF001
+        assert snapshot_both is not snapshot_before
+        assert len(snapshot_before) == 1
+        assert set(transactions._targets(SimpleNamespace(engine=engine_obj))) == {ctx1, ctx2}  # noqa: SLF001
         remove2()
         remove2 = None
-        assert transactions._targets(SimpleNamespace(engine=object())) == [ctx1]  # noqa: SLF001
+        assert transactions._targets(SimpleNamespace(engine=engine_obj)) == [ctx1]  # noqa: SLF001
     finally:
         if remove2 is not None:
             remove2()

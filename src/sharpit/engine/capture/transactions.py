@@ -497,10 +497,7 @@ _UNSET = object()
 def _targets(conn: Any, info: Any = _UNSET) -> list[SharpitContext]:
     if INTERNAL.get():
         return []
-    # valuerefs, not values: snapshot under _contexts_lock, then resolve outside the lock
-    with _contexts_lock:
-        refs = _contexts.valuerefs()
-    contexts = [ctx for ref in refs if (ctx := ref()) is not None]
+    contexts = [ctx for ref in _context_refs if (ctx := ref()) is not None]
     req_info = REQUEST.get() if info is _UNSET else info
     if req_info is not None:
         return [ctx for ctx in contexts if ctx.context_id == req_info.context_id]
@@ -792,6 +789,20 @@ SOURCE = "transactions"  # the capture registry entry's name, and its mark in ``
 _contexts_lock = threading.Lock()
 _contexts: weakref.WeakValueDictionary[str, SharpitContext] = weakref.WeakValueDictionary()
 _context_attachments: dict[str, int] = {}  # live attachments per context id: one remove() must not unroute the rest
+_context_refs: tuple[weakref.ref[SharpitContext], ...] = ()
+
+
+def _refresh_context_refs() -> None:
+    """Swap the immutable context-ref snapshot under ``_contexts_lock`` so ``_targets`` reads lock-free."""
+    global _context_refs  # noqa: PLW0603
+    _context_refs = tuple(_contexts.valuerefs())
+
+
+def clear_contexts() -> None:
+    with _contexts_lock:
+        _contexts.clear()
+        _context_attachments.clear()
+        _refresh_context_refs()
 
 
 def following(ctx: SharpitContext) -> bool:
@@ -846,6 +857,7 @@ def attach(ctx: SharpitContext | None = None) -> Callable[[], None] | None:
         with _contexts_lock:
             _contexts[ctx.context_id] = ctx
             _context_attachments[ctx.context_id] = _context_attachments.get(ctx.context_id, 0) + 1
+            _refresh_context_refs()
 
     released = False
 
@@ -863,5 +875,6 @@ def attach(ctx: SharpitContext | None = None) -> Callable[[], None] | None:
                     _context_attachments[ctx.context_id] = left
                 else:
                     _contexts.pop(ctx.context_id, None)
+                    _refresh_context_refs()
 
     return remove
