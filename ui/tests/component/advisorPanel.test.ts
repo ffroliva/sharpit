@@ -141,6 +141,26 @@ it('Retry calls onretry and leaves focus in the panel region', () => {
   expect(document.activeElement).toBe(target.querySelector('.panel-body'));
 });
 
+// ported: PanelHeader.test.js::disables the error retry action while a refresh is pending
+it('disables Retry while the retry is pending', async () => {
+  let resolveRetry!: () => void;
+  const onretry = vi.fn(() => new Promise<void>((resolve) => (resolveRetry = resolve)));
+  render({ report: null, loadError: 'boom', onretry });
+
+  const retry = target.querySelector<HTMLButtonElement>('[role="alert"] button')!;
+  retry.click();
+  flushSync();
+
+  expect(retry.disabled).toBe(true);
+  expect(retry.getAttribute('aria-busy')).toBe('true');
+  retry.click();
+  expect(onretry).toHaveBeenCalledTimes(1);
+
+  resolveRetry();
+  await until(() => expect(retry.disabled).toBe(false));
+  expect(retry.getAttribute('aria-busy')).toBeNull();
+});
+
 it('loading before the report arrives', () => {
   render({ report: null });
   expect(phase()).toBe('loading');
