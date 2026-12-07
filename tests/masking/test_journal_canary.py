@@ -22,6 +22,7 @@ from fastapi.testclient import TestClient
 from starlette.routing import Route
 
 import surface
+from conftest import SideEffectGuard
 from fastapi import FastAPI
 from sharpit import install
 from sharpit.engine.capture.journal import RuntimeJournal
@@ -56,6 +57,36 @@ def _event(canary: str) -> dict[str, object]:
     }
 
 
+FEED_REQUEST = "feed-request-1"  # not a PARAM_SAMPLES id: the profile route must not find these events
+
+
+def _feed_events(canary: str) -> list[dict[str, object]]:
+    """Events the Live Activity feed renders, each holding the canary where only masking by position hides it."""
+    thread = f"worker password={canary}"
+    return [
+        {
+            "source": "http",
+            "method": "GET",
+            "path": f"/owners;jsessionid={canary}/7",  # a matrix segment and no template: the path is the label
+            "status": 200,
+            "durationNanos": 1_000_000,
+            "epochMillis": 1_700_000_000_000,
+            "requestId": FEED_REQUEST,
+            "thread": thread,
+        },
+        {
+            "source": "sql",
+            "sql": f"select * from owner where name = '{canary}'",
+            "durationNanos": 500_000,
+            "startedAt": 1_700_000_000_001,
+            "requestId": FEED_REQUEST,
+            "thread": thread,
+        },
+        {"source": "log", "level": "ERROR", "logger": "app", "template": f"login password={canary}", "thread": thread},
+        {"source": "exception", "exceptionClass": "ValueError", "groupId": "g1", "thread": thread},
+    ]
+
+
 @contextlib.contextmanager
 def _world(canary: str, state_dir: str, *, masking_off: bool) -> Iterator[World]:
     app = FastAPI()
@@ -77,6 +108,8 @@ def _world(canary: str, state_dir: str, *, masking_off: bool) -> Iterator[World]
             journal = handle.context.capture.journal
             assert journal is not None, "the runtime journal is on by default"
             assert journal.offer(_event(canary)) is True
+            for event in _feed_events(canary):
+                assert journal.offer(event) is True
             yield World(client, app, journal)
     finally:
         handle.uninstall_capture()
@@ -132,3 +165,105 @@ def test_journal_canary_never_reaches(surface_name: str, masked: World, canary: 
     assert texts, f"{surface_name}: no output was checked"
     leaks = sorted(where for where, text in texts.items() if canary in text)
     assert leaks == [], f"{surface_name} shows the journal canary"
+
+
+# --- the Live Activity feed rendered from the journal (scenarios S1, S3, S19) ----------------------------------------
+
+ACTIVITY = "/sharpit/api/activity"
+
+
+def _rest_reads(world: World, canary: str, base: dict[str, str]) -> dict[str, str]:
+    variants: list[dict[str, str]] = [
+        {},
+        {"route": "GET /owners"},
+        {"requestId": FEED_REQUEST},
+        {"q": canary},
+        {"q": "jsessionid"},
+        {"source": "journal"},
+        {"source": "buffers"},
+        {"noRequest": "true"},
+    ]
+    return {f"GET {ACTIVITY} {base | v}": world.client.get(ACTIVITY, params=base | v).text for v in variants}
+
+
+def _feed_reads(world: World, canary: str, surface_name: str) -> dict[str, str]:
+    """Every read of the feed over one surface, the unfiltered read first (the positive control reads it)."""
+    if surface_name == "rest-journal":
+        return _rest_reads(world, canary, {"source": "journal"})
+    if surface_name == "rest-default":
+        return _rest_reads(world, canary, {})
+    queries: list[dict[str, Any]] = [{}, {"query": canary}, {"query": "jsessionid", "limit": 5}]
+    if surface_name == "mcp":
+        return {
+            f"MCP get_live_activity {args}": world.client.post(
+                "/sharpit/api/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": "get_live_activity", "arguments": args},
+                },
+            ).text
+            for args in queries
+        }
+    return {
+        f"CLI get_live_activity {args}": world.client.post("/sharpit/api/cli/tools/get_live_activity", json=args).text
+        for args in queries
+    }
+
+
+def _journal_rows(world: World, text: str) -> bool:
+    """Whether ``text`` holds a row rendered from the journal: its id is ``<runId>-<sequence>``."""
+    return f"{world.journal.run_id}-" in text
+
+
+def test_canary_never_reaches_the_live_activity_feed_through_json_mcp_or_cli(
+    surface_name: str, canary: str, tmp_path: Path
+) -> None:
+    with _world(canary, str(tmp_path), masking_off=False) as world:
+        reads = _feed_reads(world, canary, surface_name)
+        unfiltered = next(iter(reads.values()))
+        assert _journal_rows(world, unfiltered), f"{surface_name}: no journal rows"
+    leaks = sorted(where for where, text in reads.items() if canary in text)
+    assert leaks == [], f"{surface_name} shows the canary in the Live Activity feed"
+
+
+def test_live_activity_feed_shows_the_canary_with_masking_off(canary: str, tmp_path: Path) -> None:
+    with _world(canary, str(tmp_path), masking_off=True) as world:
+        text = world.client.get(ACTIVITY, params={"source": "journal"}).text
+        assert _journal_rows(world, text), "no journal rows"
+    assert canary in text
+
+
+def test_the_live_activity_read_has_no_side_effects_over_rest_mcp_and_cli(
+    canary: str, no_side_effects: SideEffectGuard
+) -> None:
+    no_side_effects.unblock_network()  # TestClient's Windows Proactor loop connects a self-pipe socketpair once
+    with _world(canary, str(no_side_effects.state_dir), masking_off=False) as world:
+        no_side_effects.block_network()
+        reads = {
+            surface_name: next(iter(_feed_reads(world, canary, surface_name).values()))
+            for surface_name in ("rest-default", "mcp", "cli")
+        }
+        assert {name: _journal_rows(world, text) for name, text in reads.items()} == dict.fromkeys(reads, True)
+    assert no_side_effects.violations == []
+
+
+# The journal feed's tasks remove these marks; applied after the definitions so each test's source is unchanged
+_TASK_20 = pytest.mark.xfail(strict=True, reason="journal feed: Task 20")
+_TASK_22 = pytest.mark.xfail(strict=True, reason="journal feed: Task 22")
+test_canary_never_reaches_the_live_activity_feed_through_json_mcp_or_cli = pytest.mark.parametrize(
+    "surface_name",
+    [
+        pytest.param("rest-journal", marks=_TASK_20),
+        pytest.param("rest-default", marks=_TASK_22),
+        pytest.param("mcp", marks=_TASK_22),
+        pytest.param("cli", marks=_TASK_22),
+    ],
+)(test_canary_never_reaches_the_live_activity_feed_through_json_mcp_or_cli)
+test_live_activity_feed_shows_the_canary_with_masking_off = _TASK_20(
+    test_live_activity_feed_shows_the_canary_with_masking_off
+)
+test_the_live_activity_read_has_no_side_effects_over_rest_mcp_and_cli = _TASK_22(
+    test_the_live_activity_read_has_no_side_effects_over_rest_mcp_and_cli
+)
