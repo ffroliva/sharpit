@@ -645,6 +645,35 @@ def test_clear_and_panel_eviction_count_dropped_in_flight_journal_rows() -> None
     assert journal.status()["dropped"].get("transaction", 0) == 2
 
 
+@pytest.mark.xfail(strict=True, reason="fix2")
+def test_clear_keeps_journal_eligible_in_flight_rows_open_as_journal_only() -> None:
+    from sharpit.engine.capture.journal import RuntimeJournal
+    from sharpit.engine.masking import Exposure, Masker
+
+    journal = RuntimeJournal(sources=("transaction",))
+    recorder = transactions.TransactionRecorder(
+        Masker(Exposure.MASKED, True, None),
+        application=lambda: None,
+        max_entries=2,
+        journal=journal,
+    )
+    t1 = recorder.begin(1, parent=None, method="m1", thread="MainThread", trace_id=None, connection_id="c1")
+    t2 = recorder.begin(
+        2, parent=None, method="m2", thread="MainThread", trace_id=None, connection_id="c2", journal_offer=False
+    )
+    recorder.clear()
+    assert recorder.report([])["entries"] == []
+    assert journal.status()["dropped"] == {}
+
+    recorder.end(t1, "COMMITTED")
+    recorder.end(t2, "COMMITTED")
+    records = journal.records("transaction")
+    assert len(records) == 1
+    assert records[0]["method"] == "m1"
+    assert recorder.report([])["entries"] == []
+    assert journal.status()["dropped"] == {}
+
+
 def test_suspended_journal_with_active_panel_offers_no_transaction_event(monkeypatch: pytest.MonkeyPatch) -> None:
     handle, engine = _install()
     journal = handle.context.capture.journal
