@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import inspect
+import json
 import time
 from collections.abc import Iterable, Mapping
 from collections.abc import Set as AbstractSet
@@ -16,8 +17,11 @@ from typing import Any
 
 import pytest
 
+from golden import ROOT as GOLDEN_ROOT
+from golden import assert_parity
 from sharpit.engine.capture import activity_feed
 from sharpit.engine.capture.activity_feed import Feed, FeedFilter, feed_rows, panel_gate, render_feed
+from sharpit.engine.capture.activity_shape import ENTRY_KEYS, KPI_KEYS
 from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.exchanges import exchange_row, http_event
 from sharpit.engine.capture.journal import FeedWindow, RuntimeJournal
@@ -868,3 +872,203 @@ def test_type_severity_and_since_are_decided_from_decisions_and_never_from_raw_t
     stamp = next(feed.stamp for feed in journal.feed_window({"mail"}, 10).events)
     assert _ids(journal, type="mail", since=stamp - 1) == [f"{RUN}-1"]  # the mail row's time is the ring stamp
     assert _ids(journal, type="mail", since=stamp) == []
+
+
+# --- Task 14: typeCounts, KPIs and the window warning (S6b, S25, S26; D-warning) ---
+
+
+def _window_warning(searched: int, retained: int) -> str:
+    return (
+        f"Searched the newest {searched} of {retained} retained entries; older ones may match too. Narrow the query, "
+        "or open Live Activity."
+    )
+
+
+# ported: JournalActivityFeedTests.kpisAreComputedFromTheRetainedEvents (the REST client, cache and scheduled cases
+# are left out: sharpit's journal records none of those sources)
+def test_kpis_are_computed_from_the_retained_events() -> None:
+    journal = _journal()
+    _offer(
+        journal,
+        _http("r1", path="/api/a", routeTemplate="/api/a", durationNanos=10_000_000, epochMillis=EPOCH),
+        _http(
+            "r2",
+            path="/api/b/1",
+            routeTemplate="/api/b/{id}",
+            status=500,
+            durationNanos=90_000_000,
+            epochMillis=EPOCH + 60_000,
+        ),
+        _child("sql", "r1", durationNanos=7_000_000, startedAt=EPOCH + 1),
+        _child("exception", "r1", groupId="g1", epochMillis=EPOCH + 6),
+        _child("exception", "r2", groupId="g1", epochMillis=EPOCH + 7),
+    )
+    feed = render_feed(journal, SETTINGS, health="UP")
+    assert feed is not None
+    kpis = feed.kpis
+    assert kpis["requestsPerMinute"] == 2
+    assert kpis["errorRatePercent"] == 50
+    assert kpis["latencySampleCount"] == 2
+    assert kpis["slowestEndpoint"] == "/api/b/1"
+    assert kpis["slowestEndpointMs"] == 90
+    assert kpis["slowestEndpointRoute"] == "/api/b/{id}"
+    assert kpis["slowestEndpointRouteId"] == "GET /api/b/{id}"
+    assert kpis["slowestQueryMs"] == 7
+    assert kpis["activeExceptionCount"] == 1  # distinct shown group ids
+    assert kpis["restCallErrorRatePercent"] is None
+    assert kpis["cacheHitRatioPercent"] is None
+    assert kpis["scheduledTaskFailureCount"] == 0
+    assert kpis["healthStatus"] == "UP"
+    empty = render_feed(_journal(), SETTINGS)
+    assert empty is not None
+    assert empty.kpis["p50LatencyMs"] is None
+
+
+def test_disabled_panel_rows_do_not_count_in_type_counts_or_kpis() -> None:
+    journal = _journal()
+    _family(journal)
+    every = render_feed(journal, SETTINGS, panel_enabled=lambda panel: True)
+    assert every is not None
+    assert every.type_counts["SQL"] == 1  # positive control: counted while enabled
+    assert every.kpis["slowestQueryMs"] == 1
+    assert every.kpis["latencySampleCount"] == 1
+    sql_panel, http_panel = panel_of({"source": "sql"}), panel_of({"source": "http"})
+    gated = render_feed(journal, SETTINGS, panel_enabled=lambda panel: panel not in {sql_panel, http_panel})
+    assert gated is not None
+    assert "SQL" not in gated.type_counts
+    assert "REQUEST" not in gated.type_counts
+    assert gated.kpis["slowestQueryMs"] is None
+    assert gated.kpis["sqlPerMinute"] == 0
+    assert gated.kpis["latencySampleCount"] == 0
+    assert gated.kpis["slowestEndpoint"] is None
+
+
+def test_type_counts_and_kpis_cover_the_window_and_a_warning_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    journal = _journal()
+    _offer(journal, *(_http(f"r{i}", epochMillis=EPOCH + i) for i in range(5)))
+    monkeypatch.setattr(activity_feed, "FEED_WINDOW_EVENTS", 3)  # the ring is longer than the window
+    cut = render_feed(journal, SETTINGS)
+    assert cut is not None
+    assert cut.type_counts == {"REQUEST": 3}
+    assert cut.kpis["latencySampleCount"] == 3
+    assert cut.warnings == [_window_warning(3, 5)]
+    monkeypatch.setattr(activity_feed, "FEED_WINDOW_EVENTS", 10)  # the ring is shorter than the window
+    whole = render_feed(journal, SETTINGS)
+    assert whole is not None
+    assert whole.type_counts == {"REQUEST": 5}
+    assert whole.kpis["latencySampleCount"] == 5
+    assert whole.warnings == []
+
+
+def test_the_slowest_endpoint_is_masked_and_only_that_event_is_masked_for_it() -> None:
+    journal = _SpyJournal()
+    secret_path = f"/owners/{TOKEN}/pets"
+    _offer(
+        journal,
+        _http("r1", path=secret_path, routeTemplate=None, durationNanos=90_000_000),
+        _http("r2", durationNanos=1_000_000),
+        _child("log", None),
+    )
+    feed = render_feed(journal, SETTINGS, FeedFilter.of(type="log"))
+    assert feed is not None
+    assert [row["type"] for row in feed.entries] == ["LOG"]
+    shown_path = journal.masked_events("http", ({"path": secret_path},))[0]["path"]
+    assert feed.kpis["slowestEndpoint"] == shown_path
+    assert TOKEN not in str(feed.kpis)
+    window = {id(event.event): event.event for event in journal.windows[-1].events}
+    whole = [window[id(event)] for _, events in journal.masked for event in events if id(event) in window]
+    assert sorted((str(event["source"]), event.get("requestId")) for event in whole) == [("http", "r1"), ("log", None)]
+
+
+def test_the_slowest_endpoint_route_source_comes_from_route_of_over_the_shown_template_and_path() -> None:
+    templated = _journal()
+    _offer(templated, _http("r1", durationNanos=90_000_000), _http("r2", path="/pets", routeTemplate=None))
+    kpis = (render_feed(templated, SETTINGS) or pytest.fail("no feed")).kpis
+    assert kpis["slowestEndpointRoute"] == "/owners/{id}"
+    assert kpis["slowestEndpointRouteSource"] == "FRAMEWORK_TEMPLATE"
+    observed = _ShowingJournal({("path", "/carts/12"): "/baskets/12"})
+    _offer(observed, _http("r1", path="/carts/12", routeTemplate=None, durationNanos=90_000_000), _http("r2"))
+    kpis = (render_feed(observed, SETTINGS) or pytest.fail("no feed")).kpis
+    assert kpis["slowestEndpoint"] == "/baskets/12"  # the shown path
+    assert kpis["slowestEndpointRoute"] == route_of(None, "/baskets/12")[0]
+    assert kpis["slowestEndpointRouteId"] == f"GET {route_of(None, '/baskets/12')[0]}"
+    assert kpis["slowestEndpointRouteSource"] == "MASKED_PATH"
+
+
+def test_kpis_skip_events_without_a_time_or_duration_and_count_only_executed_sql() -> None:
+    journal = _journal()
+    _offer(
+        journal,
+        _http("r1", durationNanos=4_000_000),
+        _http("r2", durationNanos=None),  # no duration: not a latency sample
+        _http("r3", epochMillis=None),  # no time: not a latency sample
+        _select("r1", "select a from t", durationNanos=3_000_000, startedAt=EPOCH + 1),
+        _select("r1", "select b from t", durationNanos=9_000_000, executed=False),
+        _select("r1", "select c from t", durationNanos=8_000_000, provenance="PREPARATION"),
+        _select("r1", "select d from t", durationNanos=None, startedAt=EPOCH + 1),  # a time, no duration
+        _select("r1", "select e from t", durationNanos=5_000_000, startedAt=None),  # a duration, no time
+    )
+    feed = render_feed(journal, SETTINGS)
+    assert feed is not None
+    assert feed.kpis["latencySampleCount"] == 1
+    assert feed.kpis["slowestEndpointMs"] == 4
+    assert feed.kpis["slowestQueryMs"] == 5  # executed only: the unexecuted (9) and prepared (8) are left out
+    assert feed.kpis["sqlPerMinute"] == 2  # the executed statements with a time, at one instant
+
+
+def test_the_report_carries_the_runtime_journal_source() -> None:
+    journal = _journal()
+    _family(journal)
+    feed = render_feed(journal, SETTINGS)
+    assert feed is not None
+    assert feed.entries  # positive control: journal rows
+    assert feed.sources == ["Runtime journal"]
+
+
+def test_journal_feed_report_keys_sources_and_golden_shape() -> None:
+    journal = _journal()
+    _family(journal)
+    feed = render_feed(journal, SETTINGS)
+    assert feed is not None
+    assert len(feed.entries) == 6
+    assert all(set(entry) == set(ENTRY_KEYS) for entry in feed.entries)
+    assert sorted(feed.kpis) == sorted(KPI_KEYS)
+    assert feed.sources == ["Runtime journal"]
+    assert feed.warnings == []
+    golden_counts = json.loads((GOLDEN_ROOT / "activity" / "captured.json").read_text(encoding="utf-8"))["typeCounts"]
+    report = {
+        "available": True,
+        "entries": feed.entries,
+        "typeCounts": {**golden_counts, **feed.type_counts},
+        "kpis": feed.kpis,
+        "sources": feed.sources,
+        "warnings": feed.warnings,
+        "pageInfo": None,
+        "persistenceOption": None,
+        "origins": [],
+    }
+    assert_parity("activity", "captured", report)
+
+
+# Task 14 removes these marks; applied after the definitions so each test's source is unchanged when they go
+_TASK_14 = pytest.mark.xfail(strict=True, reason="Task 14")
+test_kpis_are_computed_from_the_retained_events = _TASK_14(test_kpis_are_computed_from_the_retained_events)
+test_disabled_panel_rows_do_not_count_in_type_counts_or_kpis = _TASK_14(
+    test_disabled_panel_rows_do_not_count_in_type_counts_or_kpis
+)
+test_type_counts_and_kpis_cover_the_window_and_a_warning_says_so = _TASK_14(
+    test_type_counts_and_kpis_cover_the_window_and_a_warning_says_so
+)
+test_the_slowest_endpoint_is_masked_and_only_that_event_is_masked_for_it = _TASK_14(
+    test_the_slowest_endpoint_is_masked_and_only_that_event_is_masked_for_it
+)
+test_the_slowest_endpoint_route_source_comes_from_route_of_over_the_shown_template_and_path = _TASK_14(
+    test_the_slowest_endpoint_route_source_comes_from_route_of_over_the_shown_template_and_path
+)
+test_kpis_skip_events_without_a_time_or_duration_and_count_only_executed_sql = _TASK_14(
+    test_kpis_skip_events_without_a_time_or_duration_and_count_only_executed_sql
+)
+test_the_report_carries_the_runtime_journal_source = _TASK_14(test_the_report_carries_the_runtime_journal_source)
+test_journal_feed_report_keys_sources_and_golden_shape = _TASK_14(
+    test_journal_feed_report_keys_sources_and_golden_shape
+)

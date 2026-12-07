@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from sharpit.engine.capture.activity_decision import Decision, Memo, ShownValues, decide
 from sharpit.engine.capture.activity_rows import RENDERERS, RowContext, readable, render, row_severity, row_time
+from sharpit.engine.capture.activity_shape import kpis_from
 from sharpit.engine.capture.request_journal import AiCallOwners, panel_of
 from sharpit.engine.capture.routes import route_of
 
@@ -89,10 +90,15 @@ NO_FILTER = FeedFilter()
 
 @dataclass(frozen=True, slots=True)
 class Feed:
-    """``JournalActivityFeed.Feed``: the shown rows and the per-type counts of every row, before the filters."""
+    """``JournalActivityFeed.Feed`` and the report's KPIs, sources and warnings
+    (``JournalActivityReports.java:114-120``): the shown rows, the per-type counts of every row before the filters,
+    the KPIs of the window and the window warning."""
 
     entries: list[dict[str, Any]]
     type_counts: dict[str, int]
+    kpis: dict[str, Any]
+    warnings: list[str]
+    sources: list[str]
 
 
 def panel_gate(settings: SharpitSettings) -> Callable[[str], bool]:
@@ -287,6 +293,7 @@ def render_feed(
     query: FeedFilter = NO_FILTER,
     limit: int | None = None,
     panel_enabled: Callable[[str], bool] | None = None,
+    health: str | None = None,
 ) -> Feed | None:
     """``JournalActivityFeed.render`` over the journal window: the rows ``query`` accepts, newest first, at most
     ``limit``, and the per-type counts of every row; ``None`` under ``METADATA_ONLY`` (the caller serves the buffer
@@ -300,7 +307,7 @@ def render_feed(
     ordered = _ordered(decided)
     type_counts = _type_counts(ordered)
     if query.run is not None and query.run != journal.run_id:
-        return Feed([], type_counts)
+        return Feed([], type_counts, kpis_from(health, [], [], None, 0), [], [])
     requests = _requests(decided)
     on_route = None if query.route is None else _on_route(requests, query.route, shown)
     owners = _owners(journal, requests)
@@ -324,7 +331,7 @@ def render_feed(
         row = _rendered(feed, decision, here, requests, masked)
         if row is not None:
             rows.append(_completed(row, journal, feed, decision, owner, requests, selects, settings))
-    return Feed(rows, type_counts)
+    return Feed(rows, type_counts, kpis_from(health, [], [], None, 0), [], [])
 
 
 def _completed(
