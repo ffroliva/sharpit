@@ -142,6 +142,14 @@ RENDERERS: dict[str, Renderer] = {
 }
 
 
+def readable(decision: Decision, stamp: int) -> bool:
+    """Whether the decided event can be rendered: it has a time, and a request has a status and a duration; the feed
+    masks only an event that renders."""
+    if decision.source not in RENDERERS or row_time(decision, stamp) is None:
+        return False
+    return decision.source != "http" or (decision.status is not None and duration_ms(decision) is not None)
+
+
 def render(
     decision: Decision,
     shown: Mapping[str, object],

@@ -315,38 +315,3 @@ def test_a_malformed_journal_event_is_skipped_and_never_raises() -> None:
     rows = feed_rows(journal, SETTINGS)
     assert rows is not None
     assert [row["id"] for row in rows if row["type"] == "REQUEST"] == ["r1"]
-
-
-# Task 9 removes these marks; applied after the definitions so each test's source is unchanged when they go
-_TASK_9 = pytest.mark.xfail(strict=True, reason="Task 9")
-test_feed_rows_returns_none_under_metadata_only_without_reading_the_ring = _TASK_9(
-    test_feed_rows_returns_none_under_metadata_only_without_reading_the_ring
-)
-test_a_request_row_id_is_the_request_id_the_exchange_and_the_journal_share = _TASK_9(
-    test_a_request_row_id_is_the_request_id_the_exchange_and_the_journal_share
-)
-test_other_rows_are_run_id_and_sequence = _TASK_9(test_other_rows_are_run_id_and_sequence)
-test_a_request_row_whose_id_is_withheld_takes_run_id_and_sequence = _TASK_9(
-    test_a_request_row_whose_id_is_withheld_takes_run_id_and_sequence
-)
-test_row_ids_are_run_id_and_sequence_and_survive_eviction = _TASK_9(
-    test_row_ids_are_run_id_and_sequence_and_survive_eviction
-)
-test_row_ids_are_not_reused_after_a_clear = _TASK_9(test_row_ids_are_not_reused_after_a_clear)
-test_feed_rows_come_from_masked_events_only = _TASK_9(test_feed_rows_come_from_masked_events_only)
-test_the_masked_set_is_the_returned_rows_owners_slowest_request_and_reduced_events = _TASK_9(
-    test_the_masked_set_is_the_returned_rows_owners_slowest_request_and_reduced_events
-)
-test_rows_of_a_disabled_panel_are_left_out = _TASK_9(test_rows_of_a_disabled_panel_are_left_out)
-test_a_failing_panel_predicate_hides_its_rows = _TASK_9(test_a_failing_panel_predicate_hides_its_rows)
-test_a_panel_missing_from_the_settings_hides_its_rows = _TASK_9(test_a_panel_missing_from_the_settings_hides_its_rows)
-test_a_source_whose_panel_is_unknown_gives_no_rows = _TASK_9(test_a_source_whose_panel_is_unknown_gives_no_rows)
-test_a_source_the_journal_does_not_record_gives_no_rows_and_no_error = _TASK_9(
-    test_a_source_the_journal_does_not_record_gives_no_rows_and_no_error
-)
-test_the_report_is_available_when_the_journal_records_and_the_exchange_buffer_is_off = _TASK_9(
-    test_the_report_is_available_when_the_journal_records_and_the_exchange_buffer_is_off
-)
-test_a_malformed_journal_event_is_skipped_and_never_raises = _TASK_9(
-    test_a_malformed_journal_event_is_skipped_and_never_raises
-)

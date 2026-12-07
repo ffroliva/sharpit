@@ -8,22 +8,76 @@ selected events are masked whole. Under ``METADATA_ONLY`` the feed reads nothing
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from sharpit.engine.capture.activity_decision import Decision, Memo, ShownValues, decide
+from sharpit.engine.capture.activity_rows import RENDERERS, RowContext, readable, render
 from sharpit.engine.capture.request_journal import panel_of
 
 if TYPE_CHECKING:
-    from sharpit.engine.capture.journal import RuntimeJournal
+    from sharpit.engine.capture.journal import FeedEvent, RuntimeJournal
     from sharpit.settings import SharpitSettings
 
 FEED_WINDOW_EVENTS = 2_000  # predicted until the Task 18 spike measures it (D-window)
 
+Decided = tuple["FeedEvent", Decision]
+
 
 def panel_gate(settings: SharpitSettings) -> Callable[[str], bool]:
     """Whether a panel is enabled; a panel id with no settings entry is disabled (fail closed)."""
-    del settings
-    return lambda _: panel_of is not None  # stub: every panel enabled
+    panels = settings.panels
+
+    def enabled(panel: str) -> bool:
+        entry = panels.get(panel)
+        return entry is not None and entry.enabled
+
+    return enabled
+
+
+def _source_enabled(source: str, panel_enabled: Callable[[str], bool]) -> bool:
+    """``JournalActivityReports.panelEnabled`` for the journal feed, fail closed: a source with no panel, or whose
+    predicate raises, gives no rows."""
+    panel = panel_of({"source": source})
+    if panel is None:
+        return False
+    try:
+        return bool(panel_enabled(panel))
+    except Exception:  # noqa: BLE001 - a failing panel predicate hides its rows (JournalActivityReports.java:141-147)
+        return False
+
+
+class _Masked:
+    """The whole masked events of one read, each masked once, on the read's shared memo."""
+
+    def __init__(self, journal: RuntimeJournal, memo: Memo) -> None:
+        self._journal = journal
+        self._memo = memo
+        self._done: dict[int, dict[str, object]] = {}
+
+    def __call__(self, source: str, event: dict[str, object]) -> dict[str, object]:
+        key = id(event)
+        if key not in self._done:
+            self._done[key] = self._journal.masked_events(source, (event,), self._memo)[0]
+        return self._done[key]
+
+
+def _row_id(journal: RuntimeJournal, feed: FeedEvent, decision: Decision) -> str:
+    """A REQUEST row's id is its shown request id (the exchange's id); other rows ``<runId>-<sequence>``."""
+    if decision.source == "http" and decision.request_id is not None:
+        return decision.request_id
+    return f"{journal.run_id}-{feed.sequence}"
+
+
+def _requests(decided: list[Decided]) -> dict[str | None, FeedEvent]:
+    """The shown requests of the window by shown request id, each a row the feed renders; the newest wins, as
+    BootUI's map filled oldest first (``JournalActivityFeed.java:209-213``)."""
+    requests: dict[str | None, FeedEvent] = {}
+    for feed, decision in decided:  # newest first
+        if decision.source == "http" and decision.request_id is not None and readable(decision, feed.stamp):
+            requests.setdefault(decision.request_id, feed)
+    return requests
 
 
 def feed_rows(
@@ -31,5 +85,42 @@ def feed_rows(
 ) -> list[dict[str, Any]] | None:
     """The rows of the journal window, newest first, of the sources whose panel is enabled; ``None`` under
     ``METADATA_ONLY`` (the caller serves the buffer feed, D-metadata)."""
-    del journal, settings, panel_enabled
-    return []
+    masker = journal.masker
+    if masker.mask_text("") is None:  # METADATA_ONLY withholds every text: read nothing
+        return None
+    enabled = panel_enabled or panel_gate(settings)
+    sources = frozenset(source for source in RENDERERS if _source_enabled(source, enabled))
+    window = journal.feed_window(sources, FEED_WINDOW_EVENTS)
+    memo: Memo = {}
+    shown = ShownValues(journal.masked_events, memo, masker)
+    decided: list[Decided] = [(feed, d) for feed in window.events if (d := decide(feed.event, shown)) is not None]
+    requests = _requests(decided)
+    context = RowContext(
+        stamp=0,
+        masker=masker,
+        request_slow_ms=settings.activity_request_slow_threshold_ms,
+        sql_slow_ms=settings.sql_trace_slow_query_threshold_millis,
+    )
+    masked = _Masked(journal, memo)
+    rows: list[dict[str, Any]] = []
+    for feed, decision in decided:
+        row = _rendered(feed, decision, replace(context, stamp=feed.stamp), requests, masked)
+        if row is not None:
+            row["id"] = _row_id(journal, feed, decision)
+            rows.append(row)
+    return rows
+
+
+def _rendered(
+    feed: FeedEvent,
+    decision: Decision,
+    context: RowContext,
+    requests: Mapping[str | None, FeedEvent],
+    masked: _Masked,
+) -> dict[str, Any] | None:
+    """The row of one decided event; only an event that renders, and its EXCEPTION row's owner, is masked whole."""
+    if not readable(decision, context.stamp):
+        return None
+    if decision.source == "exception" and (owner := requests.get(decision.request_id)) is not None:
+        context = replace(context, owner=masked("http", owner.event))
+    return render(decision, masked(decision.source, feed.event), context)
