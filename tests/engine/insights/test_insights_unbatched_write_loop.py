@@ -390,7 +390,6 @@ def test_python_advice_unplaced_wording_and_bootui_limitations_order_and_row_sha
     assert detail["rows"][1]["cells"][1] == "insert into audit (order_id) values (?)"
 
 
-@pytest.mark.xfail(strict=True, reason="fix2")
 def test_unbatched_write_loop_detail_columns_match_row_cells_and_bootui() -> None:
     run = Run(exposure=Exposure.FULL)
     for _ in range(2):

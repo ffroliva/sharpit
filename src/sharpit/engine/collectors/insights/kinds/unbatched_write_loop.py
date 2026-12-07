@@ -37,7 +37,7 @@ WHAT_TO_CHECK = [
     "`reWriteBatchedInserts` or `rewriteBatchedStatements`.",
     "If writes go through DB-API, send them with `executemany()`.",
 ]
-COLUMNS = ["Request", "Statement", "Executions", "Call site"]
+COLUMNS = ["Request", "Statement", "Executions", "Time (ms)", "Call site"]
 
 
 class Grouping(Enum):
