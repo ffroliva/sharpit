@@ -1186,7 +1186,8 @@ def test_a_text_query_masks_the_text_window_once_with_one_shared_memo() -> None:
 
     journal = fixture()
     rows = _feed(journal, _threshold(2), text="owner").entries
-    assert sorted(row["type"] for row in rows) == ["LOG", "REQUEST", "SQL", "SQL"]
+    # the EXCEPTION row matches through the path of the request it was raised in
+    assert sorted(row["type"] for row in rows) == ["EXCEPTION", "LOG", "REQUEST", "SQL", "SQL"]
     window = journal.windows[-1].events
     sources = {str(feed.event["source"]) for feed in window}
     assert len(journal.masked) == len(sources)  # one masked read per source: decide, N+1 and rendering add none
