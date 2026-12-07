@@ -766,3 +766,38 @@ def test_begin_skips_metadata_when_untargeted_and_avoids_duplicate_accepts(
     finally:
         handle_paused.uninstall_capture()
         engine_paused.dispose()
+
+
+@pytest.mark.xfail(strict=True, reason="fix2")
+def test_rollback_after_integrity_error_sets_failed_or_slow_and_failure_class() -> None:
+    from sqlalchemy.orm import Session
+
+    engine = sa.create_engine("sqlite://")
+    with engine.begin() as conn:
+        conn.execute(sa.text("create table orders (id integer primary key)"))
+    handle, engine = _install(engine=engine, transactions_slow_transaction_threshold_millis=60_000)
+    try:
+        with Session(engine) as db:
+            db.execute(sa.text("insert into orders (id) values (1)"))
+            try:
+                db.execute(sa.text("insert into orders (id) values (1)"))
+            except sa.exc.IntegrityError:
+                db.rollback()
+        with Session(engine) as db:
+            db.execute(sa.text("insert into orders (id) values (2)"))
+            try:
+                db.execute(sa.text("insert into orders (id) values (2)"))
+            except sa.exc.IntegrityError:
+                db.commit()
+        records = _records(handle)
+        assert len(records) == 2
+        rolled_back, committed = records
+        assert rolled_back["rolledBack"] is True
+        assert rolled_back["failedOrSlow"] is True
+        assert rolled_back["failureClass"] == "sqlalchemy.exc.IntegrityError"
+        assert committed["rolledBack"] is False
+        assert committed["failedOrSlow"] is False
+        assert committed["failureClass"] is None
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
