@@ -180,7 +180,7 @@ def _tally(request: Request, transactions_recorded: bool, transactions_dropped: 
     if len(singles) < MIN_STATEMENTS:
         return _Tally(unreadable, unknown_batch, known, [])
     windows = (
-        TransactionWindows(request.children["transaction"])
+        TransactionWindows(request.children["transaction"], request.children["sql"])
         if transactions_recorded and not transactions_dropped
         else None
     )

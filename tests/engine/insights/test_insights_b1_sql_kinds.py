@@ -423,3 +423,20 @@ def test_mixed_placement_reads_mixed() -> None:
     for subject in ("GET /api/inside-outside", "GET /api/inside-unplaced"):
         rows = InsightsService(run.journal).insight(str(by_route[subject]["id"]))["rows"]
         assert rows[0]["cells"][-1] == "mixed"
+
+
+def test_repeated_selects_read_unknown_when_a_write_ran_on_an_unwindowed_thread() -> None:
+    run = Run(Exposure.FULL)
+    run.request(
+        tx(100, 300, thread="asyncio-loop"),
+        {**sql("select * from orders where id = ?", completed=110), "thread": "asyncio-loop"},
+        {**sql("insert into audit values (?)", completed=120), "thread": "AnyIO worker thread"},
+        *(
+            {**sql("select * from lines where order_id = ?", completed=130 + j), "thread": "asyncio-loop"}
+            for j in range(5)
+        ),
+    )
+
+    finding = run.findings("repeated-selects")[0]
+    rows = InsightsService(run.journal).insight(str(finding["id"]))["rows"]
+    assert rows[0]["cells"][-1] == "unknown"

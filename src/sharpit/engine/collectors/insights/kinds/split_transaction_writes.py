@@ -139,7 +139,7 @@ def _evaluate_request(request: Request) -> tuple[bool, bool, list[str] | None]:
     writes = [event for event in request.children["sql"] if _committed_write(event)]
     if not writes:
         return False, False, None
-    windows = TransactionWindows(request.children["transaction"])
+    windows = TransactionWindows(request.children["transaction"], request.children["sql"])
     placed = all(windows.can_place(write) for write in writes)
     multiple_sources = _multiple_named_sources(writes)
     units, split_candidates, boundary_known = _group_writes(writes, windows, placed, multiple_sources)

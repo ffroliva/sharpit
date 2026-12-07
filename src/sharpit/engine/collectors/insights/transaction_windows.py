@@ -10,6 +10,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
+from sharpit.engine.collectors.insights.sql_readability import read_statement
+
 
 def _int_value(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
@@ -88,10 +90,30 @@ def _has_unnested_overlap(windows: Sequence[Window]) -> bool:
     )
 
 
+def _has_unwindowed_write(windows: Sequence[Window], sql_events: Iterable[Mapping[str, object]]) -> bool:
+    if not windows or any(window.thread is None for window in windows):
+        return False
+    window_threads = {window.thread for window in windows}
+    for stmt in sql_events:
+        if (
+            stmt.get("provenance") == "EXECUTION"
+            and isinstance((sql := stmt.get("sql")), str)
+            and read_statement(sql).is_write
+        ):
+            stmt_thread = _thread_name(stmt)
+            if stmt_thread is not None and stmt_thread not in window_threads:
+                return True
+    return False
+
+
 class TransactionWindows:
     """The transactions of one request as monotonic intervals per thread."""
 
-    def __init__(self, events: Iterable[Mapping[str, object]]) -> None:
+    def __init__(
+        self,
+        events: Iterable[Mapping[str, object]],
+        sql_events: Iterable[Mapping[str, object]] = (),
+    ) -> None:
         built: list[Window] = []
         placed = True
         for event in events:
@@ -103,7 +125,7 @@ class TransactionWindows:
                 placed = False
                 continue
             built.append(Window(event=event, start_nanos=start_nanos, end_nanos=start_nanos + duration_nanos))
-        if placed and _has_unnested_overlap(built):
+        if placed and (_has_unnested_overlap(built) or _has_unwindowed_write(built, sql_events)):
             placed = False
         self._windows = tuple(built)
         self._complete = placed

@@ -129,7 +129,7 @@ def _behind(request: Request) -> dict[str, list[str]]:
     found: dict[str, list[str]] = {}
     tx_events = request.children.get(TRANSACTION, ())
     if tx_events:
-        windows = TransactionWindows(tx_events)
+        windows = TransactionWindows(tx_events, request.children.get("sql", ()))
         writes = _executed_writes(request)
         for event in tx_events:
             if (item := _rolled_back_root(event)) is not None and _has_placed_write(event, windows, writes):

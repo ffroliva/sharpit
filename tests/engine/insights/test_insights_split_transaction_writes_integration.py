@@ -11,8 +11,9 @@ import pytest
 sa = pytest.importorskip("sqlalchemy")
 
 from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy.orm import Session  # noqa: E402
 
-from fastapi import FastAPI  # noqa: E402
+from fastapi import Depends, FastAPI  # noqa: E402
 from sharpit import install  # noqa: E402
 from sharpit.engine import sqla  # noqa: E402
 from sharpit.engine.capture.transactions import TransactionRecorder  # noqa: E402
@@ -215,3 +216,38 @@ def test_autocommit_engine_is_not_reported_as_split_by_recorded_boundaries(tmp_p
         assert "outside recorded transactions (autocommit candidate)" in boundaries
     finally:
         _teardown(handle, engine, held)
+
+
+def test_one_transaction_across_loop_and_worker_threads_produces_no_split_finding(tmp_path: Path) -> None:
+    engine = _make_engine(tmp_path)
+    with engine.begin() as conn:
+        conn.execute(sa.text("create table audit (id integer)"))
+    app = FastAPI()
+
+    def get_db() -> Iterator[Session]:
+        db = Session(engine)
+        try:
+            yield db
+            db.execute(sa.text("insert into audit (id) values (1)"))
+            db.commit()
+        finally:
+            db.close()
+
+    @app.post("/cross-thread")
+    async def cross_thread(db: Session = Depends(get_db)) -> dict[str, bool]:  # noqa: B008
+        db.execute(sa.text("insert into orders (id) values (1)"))
+        return {"ok": True}
+
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False, engines=[engine])
+    client: Any = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000))
+    try:
+        assert client.post("/cross-thread").status_code == 200
+        report = insights_service(handle.context).report()
+        check = next(c for c in report["checks"] if c["kind"] == KIND)
+        assert check["findings"] == 0
+        assert check["eligibleRequests"] == 0
+        assert "boundary ownership" in str(check["reason"])
+        assert [o for o in report["observations"] if o["kind"] == KIND] == []
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()

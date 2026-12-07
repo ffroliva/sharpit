@@ -91,7 +91,9 @@ def _record_repeat(
 
 
 def _request_repeats(request: Request, transactions_placeable: bool) -> tuple[dict[str, list[_RepeatRow]], int]:
-    windows = TransactionWindows(request.children["transaction"]) if transactions_placeable else None
+    windows = (
+        TransactionWindows(request.children["transaction"], request.children["sql"]) if transactions_placeable else None
+    )
     first: str | None = None
     counts: dict[str, list[_RepeatRow]] = {}
     unread = 0

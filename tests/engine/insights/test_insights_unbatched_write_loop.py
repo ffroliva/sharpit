@@ -324,3 +324,20 @@ def test_dropped_transaction_events_count_per_request_and_say_so() -> None:
         "Transaction events were dropped, so executions are counted per request, not per transaction."
         in observations[0]["limitations"]
     )
+
+
+def test_write_on_unwindowed_thread_groups_loop_as_unplaced() -> None:
+    run = Run()
+    for _ in range(2):
+        events = [{**sql(INSERT, completed_nanos=110 + j), "thread": "asyncio-loop"} for j in range(10)]
+        events.append(
+            {**sql("insert into audit (id) values (?)", completed_nanos=150), "thread": "AnyIO worker thread"}
+        )
+        events.append(tx(100, 200, thread="asyncio-loop"))
+        run.request(*events)
+
+    observations = run.observations()
+    assert len(observations) == 1
+    limitations = observations[0]["limitations"]
+    assert "Executions are counted within one transaction." not in limitations
+    assert any("no monotonic time" in limit for limit in limitations)

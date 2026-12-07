@@ -166,3 +166,18 @@ def test_contained_unnested_independent_windows_are_incomplete() -> None:
     committing = with_savepoint.committing(in_inner)
     assert committing is not None
     assert committing.event is outer
+
+
+def test_a_write_on_a_thread_without_any_transaction_window_marks_placement_incomplete() -> None:
+    tx = _tx(start_nanos=100, duration_nanos=100, thread="asyncio-loop")
+    write_loop = _sql(completed_nanos=120, thread="asyncio-loop")
+    write_worker = _sql(completed_nanos=150, thread="AnyIO worker thread")
+
+    windows = TransactionWindows([tx], [write_loop, write_worker])
+    assert windows.complete is False
+    assert windows.can_place(write_loop) is False
+    assert windows.can_place(write_worker) is False
+
+    no_tx = TransactionWindows([], [write_worker])
+    assert no_tx.complete is True
+    assert no_tx.can_place(write_worker) is True
