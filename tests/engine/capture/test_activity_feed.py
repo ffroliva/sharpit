@@ -758,9 +758,10 @@ def test_rows_are_ordered_by_time_then_sequence_newest_first() -> None:
 
 # adapted: JournalActivityReportsTests.aReportReturnsTheDefaultNumberOfEntriesAndNeverMoreThanTheMaximum (BootUI caps
 # at 5,000 and expects 205 entries for a limit of 1,000,000; here the cap is activity_max_entries, D-limit)
-def test_the_limit_is_capped_at_activity_max_entries() -> None:
+def test_the_limit_is_capped_at_activity_max_entries(monkeypatch: pytest.MonkeyPatch) -> None:
     journal = _journal()
     default = SETTINGS.activity_max_entries
+    monkeypatch.setattr(activity_feed, "FEED_WINDOW_EVENTS", default + 10)  # the window holds more than the page
     _offer(journal, *(_http(f"r{i}") for i in range(default + 5)))
     assert len(_feed(journal).entries) == default
     assert len(_feed(journal, limit=0).entries) == default
@@ -1161,6 +1162,7 @@ def test_a_text_query_finds_a_match_older_than_the_default_page_inside_the_text_
     count = SETTINGS.activity_max_entries + 50
     _offer(journal, *(_http(f"r{i}", path="/a", routeTemplate="/a", epochMillis=EPOCH + 1 + i) for i in range(count)))
     monkeypatch.setattr(activity_feed, "FEED_WINDOW_EVENTS", 100)  # the default read does not reach r-old
+    monkeypatch.setattr(activity_feed, "TEXT_WINDOW_EVENTS", count + 1)  # the text window does
     assert "r-old" not in _ids(journal, limit=1_000_000)
     feed = _feed(journal, limit=25, text="/old-report")
     assert [row["path"] for row in feed.entries] == ["/old-report"]
