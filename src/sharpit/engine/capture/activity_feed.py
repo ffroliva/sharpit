@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 MAX_SELECTS_PER_REQUEST = 16  # JournalActivityFeed.java:83-84
 MAX_SELECT_KEY_LENGTH = 512
 FEED_WINDOW_EVENTS = 2_000  # predicted until the Task 18 spike measures it (D-window)
+TEXT_WINDOW_EVENTS = 500  # D-q: a text query scans the newest 500 events
 JOURNAL_SOURCE = "Runtime journal"  # JournalActivityReports.SOURCE
 WINDOW_WARNING = (
     "Searched the newest {searched} of {retained} retained entries; older ones may match too. Narrow the query, or "
@@ -49,6 +50,7 @@ class FeedFilter:
     run: str | None = None
     request_id: str | None = None
     no_request: bool = False
+    text: str | None = None  # D-q: matched on the masked rows over the text window
 
     @classmethod
     def of(
@@ -61,10 +63,13 @@ class FeedFilter:
         run: str | None = None,
         request_id: str | None = None,
         no_request: str | bool | None = None,
+        text: str | None = None,
     ) -> FeedFilter:
         """The filter of a request's parameters; a blank one is absent (``BlankStrings.blankToNullTrimmed``)."""
         flag = no_request if isinstance(no_request, bool) else (_blank(no_request) or "").lower() == "true"
-        return cls(_blank(type), _blank(severity), since or 0, _blank(route), _blank(run), _blank(request_id), flag)
+        return cls(
+            _blank(type), _blank(severity), since or 0, _blank(route), _blank(run), _blank(request_id), flag, text
+        )
 
     @property
     def journal_only(self) -> bool:

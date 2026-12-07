@@ -1120,3 +1120,121 @@ def test_a_request_row_is_not_profileable_once_the_exchange_buffer_dropped_it() 
     assert {row["id"]: row["profileable"] for row in rows} == {"r0": False, "r1": True, "r2": True}
     off = _by_type(render_feed(journal, SETTINGS))["REQUEST"]  # the exchange buffer is off
     assert {row["profileable"] for row in off} == {False}
+
+
+# --- Task 16: free-text scan over a bounded window (S3, S28; D-q) ---
+SECRET = "9f2c4e1a7b3d5f60"  # a canary literal the masker hides after "password=" while secret masking is on
+
+
+class _MemoSpyJournal(_SpyJournal):
+    """A spy that also records the memo each masked read received."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.memos: list[object] = []
+
+    def masked_events(
+        self, source: str, events: Iterable[dict[str, object]], memo: dict[tuple[str, str | None], object] | None = None
+    ) -> tuple[dict[str, object], ...]:
+        self.memos.append(memo)
+        return super().masked_events(source, events, memo)
+
+
+def test_free_text_query_matches_masked_text_so_a_secret_finds_nothing() -> None:
+    template = f"login password={SECRET} refused"
+    masked = _journal()
+    _offer(masked, _child("log", None, template=template))
+    assert _ids(masked) == [f"{RUN}-0"]  # positive control: the row exists
+    assert _ids(masked, text=SECRET) == []  # the secret is not in the masked text
+    assert _ids(masked, text="password=******") == [f"{RUN}-0"]  # a fragment of the masked text finds it
+    off = RuntimeJournal(masker=Masker(Exposure.MASKED, False, token=TOKEN), run_id=RUN)
+    _offer(off, _child("log", None, template=template))
+    assert _ids(off, text=SECRET) == [f"{RUN}-0"]  # shown with secret masking off, so found
+
+
+# ported: JournalActivityReportsTests.anAgentTextQueryFindsAMatchOlderThanTheNewestDefaultPage
+def test_a_text_query_finds_a_match_older_than_the_default_page_inside_the_text_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    journal = _journal()
+    _offer(journal, _http("r-old", path="/old-report", routeTemplate="/old-report", epochMillis=EPOCH))
+    count = SETTINGS.activity_max_entries + 50
+    _offer(journal, *(_http(f"r{i}", path="/a", routeTemplate="/a", epochMillis=EPOCH + 1 + i) for i in range(count)))
+    monkeypatch.setattr(activity_feed, "FEED_WINDOW_EVENTS", 100)  # the default read does not reach r-old
+    assert "r-old" not in _ids(journal, limit=1_000_000)
+    feed = _feed(journal, limit=25, text="/old-report")
+    assert [row["path"] for row in feed.entries] == ["/old-report"]
+    assert feed.warnings == []
+
+
+def test_a_text_query_names_its_window_when_older_events_were_not_searched(monkeypatch: pytest.MonkeyPatch) -> None:
+    # no BootUI test; covers McpAgentViews.java:285-293
+    journal = _journal()
+    _offer(journal, *(_child("log", None, template=f"failed {i}", epochMillis=EPOCH + i) for i in range(5)))
+    monkeypatch.setattr(activity_feed, "TEXT_WINDOW_EVENTS", 3)
+    feed = _feed(journal, text="failed")
+    assert [row["summary"] for row in feed.entries] == ["failed 4", "failed 3", "failed 2"]
+    assert feed.warnings == [_window_warning(3, 5)]
+
+
+def test_a_text_query_masks_the_text_window_once_with_one_shared_memo() -> None:
+    def fixture() -> _MemoSpyJournal:
+        journal = _MemoSpyJournal()
+        _offer(journal, _child("sql", "r1", sql="select x from owner"), _child("sql", "r1", sql="select x from owner"))
+        _offer(journal, _child("exception", "r1"), _child("log", "r1", template="owner lookup failed"), _http("r1"))
+        return journal
+
+    journal = fixture()
+    rows = _feed(journal, _threshold(2), text="owner").entries
+    assert sorted(row["type"] for row in rows) == ["LOG", "REQUEST", "SQL", "SQL"]
+    window = journal.windows[-1].events
+    sources = {str(feed.event["source"]) for feed in window}
+    assert len(journal.masked) == len(sources)  # one masked read per source: decide, N+1 and rendering add none
+    masked_count = sum(len(events) for _, events in journal.masked)
+    assert 1 <= masked_count <= len(window)
+    assert len({id(memo) for memo in journal.memos}) == 1
+    assert journal.memos[0] is not None
+    plain = {row["id"]: row for row in _feed(fixture(), _threshold(2)).entries}
+    assert all(row == plain[row["id"]] for row in rows)  # the text read shows each row as the default read does
+
+
+def test_a_text_query_matches_the_exception_message_and_location_added_by_the_row_details() -> None:
+    journal = _journal()
+    _offer(journal, _child("exception", "r1", groupId="g1"), _http("r1"))
+    details = RowDetails.of(None, {"g1": {"message": "boom happened", "location": "orders.py:42"}}.get)
+    feed = render_feed(journal, SETTINGS, FeedFilter.of(text="boom"), details=details)
+    assert feed is not None
+    assert [row["type"] for row in feed.entries] == ["EXCEPTION"]
+    located = render_feed(journal, SETTINGS, FeedFilter.of(text="orders.py"), details=details)
+    assert located is not None
+    assert [row["type"] for row in located.entries] == ["EXCEPTION"]
+    assert _ids(journal, text="boom") == []  # without the details the message is not in the row
+
+
+def test_a_text_query_does_not_search_the_correlation_id() -> None:
+    journal = _journal()
+    _offer(journal, _child("log", None, traceId="abc123trace", template="cache miss"))
+    rows = _feed(journal).entries
+    assert [row["correlationId"] for row in rows] == ["abc123trace"]  # positive control: the id is shown
+    assert _ids(journal, text="abc123trace") == []
+    assert _ids(journal, text="cache") == [f"{RUN}-0"]
+
+
+# Task 16 removes these marks; applied after the definitions so each test's source is unchanged when they go
+_TASK_16 = pytest.mark.xfail(strict=True, reason="Task 16")
+test_free_text_query_matches_masked_text_so_a_secret_finds_nothing = _TASK_16(
+    test_free_text_query_matches_masked_text_so_a_secret_finds_nothing
+)
+test_a_text_query_finds_a_match_older_than_the_default_page_inside_the_text_window = _TASK_16(
+    test_a_text_query_finds_a_match_older_than_the_default_page_inside_the_text_window
+)
+test_a_text_query_names_its_window_when_older_events_were_not_searched = _TASK_16(
+    test_a_text_query_names_its_window_when_older_events_were_not_searched
+)
+test_a_text_query_masks_the_text_window_once_with_one_shared_memo = _TASK_16(
+    test_a_text_query_masks_the_text_window_once_with_one_shared_memo
+)
+test_a_text_query_matches_the_exception_message_and_location_added_by_the_row_details = _TASK_16(
+    test_a_text_query_matches_the_exception_message_and_location_added_by_the_row_details
+)
+test_a_text_query_does_not_search_the_correlation_id = _TASK_16(test_a_text_query_does_not_search_the_correlation_id)
