@@ -28,8 +28,8 @@ if TYPE_CHECKING:
 
 MAX_SELECTS_PER_REQUEST = 16  # JournalActivityFeed.java:83-84
 MAX_SELECT_KEY_LENGTH = 512
-FEED_WINDOW_EVENTS = 2_000  # predicted until the Task 18 spike measures it (D-window)
-TEXT_WINDOW_EVENTS = 500  # D-q: a text query scans the newest 500 events
+FEED_WINDOW_EVENTS = 200  # D-window: provisional, measured on one workstation (spike 2026-12-07)
+TEXT_WINDOW_EVENTS = 200  # D-q, D-window: a text query scans the newest 200 events (spike 2026-12-07)
 JOURNAL_SOURCE = "Runtime journal"  # JournalActivityReports.SOURCE
 WINDOW_WARNING = (
     "Searched the newest {searched} of {retained} retained entries; older ones may match too. Narrow the query, or "
