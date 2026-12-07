@@ -888,7 +888,6 @@ def test_transaction_journal_event_records_end_thread_when_completed_on_another_
         engine.dispose()
 
 
-@pytest.mark.xfail(strict=True, reason="fix3")
 def test_outer_rollback_keeps_error_after_inner_savepoint_release_and_clears_last_error() -> None:
     engine = sa.create_engine("sqlite://")
     with engine.begin() as conn:
@@ -907,6 +906,7 @@ def test_outer_rollback_keeps_error_after_inner_savepoint_release_and_clears_las
             assert transactions.LAST_ERROR not in conn.info
 
             tx2 = conn.begin()
+            conn.execute(sa.text("insert into t (id) values (1)"))
             sp2 = conn.begin_nested()
             try:
                 conn.execute(sa.text("insert into t (id) values (1)"))

@@ -684,11 +684,29 @@ def _begin(
             dispatch._context_failed(ctx, exc)  # pyright: ignore[reportPrivateUsage]
 
 
+def _record_last_error(info: dict[str, Any], error: BaseException | None) -> None:
+    if error is not None:
+        info[LAST_ERROR] = (len(_savepoints(info)), error)
+
+
+def _pop_last_error(info: dict[str, Any], min_depth: int = 0) -> BaseException | None:
+    entry: object = info.get(LAST_ERROR)
+    if not isinstance(entry, tuple):
+        return cast("BaseException | None", info.pop(LAST_ERROR, None)) if min_depth == 0 else None
+    pair = cast("tuple[object, ...]", entry)
+    if len(pair) != 2 or not isinstance(depth := pair[0], int):
+        return cast("BaseException | None", info.pop(LAST_ERROR, None)) if min_depth == 0 else None
+    if depth < min_depth:
+        return None
+    info.pop(LAST_ERROR, None)
+    return pair[1] if isinstance(pair[1], BaseException) else None
+
+
 def _end(info: dict[str, Any], status: str) -> None:
     stack = _stack(info)
     closing, stack[:] = stack[:], []
     _savepoints(info).clear()
-    error = info.pop(LAST_ERROR, None)
+    error = _pop_last_error(info)
     _close(closing, status, error=error if status == "ROLLED_BACK" else None)
 
 
@@ -705,7 +723,7 @@ def _end_savepoint(conn_info: dict[str, Any], name: str, status: str) -> None:
     del savepoints[depth:]
     closing = [item for item in stack if id(item) in tracked]
     stack[:] = [item for item in stack if id(item) not in tracked]
-    error = conn_info.pop(LAST_ERROR, None)
+    error = _pop_last_error(conn_info, min_depth=depth + 1)
     _close(closing, status, error=error if status == "ROLLED_BACK" else None, settle=False)
 
 
@@ -781,7 +799,7 @@ def tx_handle_error(exception_context: Any) -> None:
             if isinstance(stmt, str) and stmt.lstrip().upper().startswith("SAVEPOINT"):
                 _fail_savepoint(info, error)
             elif info.get("sharpit_tx"):
-                info[LAST_ERROR] = error
+                _record_last_error(info, error)
             return
         if PENDING_COMMIT in info:
             # Only an error raised while the committing transaction is still active is the DBAPI commit failing.
@@ -791,7 +809,7 @@ def tx_handle_error(exception_context: Any) -> None:
         if not (callable(in_tx) and in_tx()):
             _fail_begin_stack(info, error)
         elif info.get("sharpit_tx"):
-            info[LAST_ERROR] = error
+            _record_last_error(info, error)
     except Exception as exc:  # noqa: BLE001 - never affect the application's transaction
         dispatch.routing_failed(exc)
 
@@ -801,6 +819,7 @@ def tx_checkin(_dbapi_connection: Any, connection_record: Any) -> None:
     try:
         if connection_record is not None:
             _settle(connection_record.info)
+            connection_record.info.pop(LAST_ERROR, None)
     except Exception as exc:  # noqa: BLE001 - never affect the pool
         dispatch.routing_failed(exc)
 
