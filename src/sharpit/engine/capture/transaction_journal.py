@@ -33,6 +33,13 @@ _KEYS = (
 # the 7 string-or-None fields (traceId, requestId, thread, endThread, method, failureClass, propagation)
 # are added per event.
 _FIXED_BYTES = sum(map(len, _KEYS)) + len(SOURCE) + 13 * SCALAR_BYTES
+# Every key in event order, the constant fields set. Copying it and storing the rest is cheaper than a display of
+# more than 15 keys, which CPython builds pair by pair.
+_TEMPLATE: dict[str, str | int | bool | None] = dict.fromkeys(_KEYS) | {
+    "source": SOURCE,
+    "readOnly": False,
+    "rollbackOnly": False,
+}
 
 
 def failure_class(error: BaseException | None) -> str | None:
@@ -41,21 +48,6 @@ def failure_class(error: BaseException | None) -> str | None:
         return None
     cls = type(error)
     return cls.__qualname__ if cls.__module__ in ("builtins", "") else f"{cls.__module__}.{cls.__qualname__}"
-
-
-def propagation_for(*, begun: bool, boundary_known: bool, nested: bool, savepoint: bool) -> str:
-    """BootUI ``TransactionBoundary.observed(known, nested, savepoint).journalPropagation()``."""
-    if not (begun and boundary_known):
-        return "UNKNOWN"
-    if savepoint:
-        return "NESTED"
-    if nested:
-        return "REQUIRES_NEW"
-    return "REQUIRED"
-
-
-def _str_bytes(value: str | None) -> int:
-    return SCALAR_BYTES if value is None else len(value)
 
 
 def build_event(
@@ -77,39 +69,77 @@ def build_event(
     boundary_known: bool,
 ) -> tuple[dict[str, str | int | bool | None], int, int]:
     """Build a flat scalar ``transaction`` journal event, its charged size, and its loss start."""
-    fail_cls = failure_class(error)
-    propagation = propagation_for(begun=begun, boundary_known=boundary_known, nested=nested, savepoint=savepoint)
-    event: dict[str, str | int | bool | None] = {
-        "source": SOURCE,
-        "epochMillis": epoch_millis,
-        "durationNanos": duration_nanos,
-        "traceId": trace_id,
-        "requestId": request_id,
-        "thread": thread,
-        "endThread": end_thread,
-        "dataSource": None,
-        "failedOrSlow": failed_or_slow,
-        "method": method,
-        "rolledBack": rolled_back,
-        "nested": nested,
-        "savepoint": savepoint,
-        "startNanos": start_nanos,
-        "readOnly": False,
-        "isolation": None,
-        "rollbackOnly": False,
-        "failureClass": fail_cls,
-        "begun": begun,
-        "boundaryKnown": boundary_known,
-        "propagation": propagation,
-    }
+    return event_packet(
+        epoch_millis,
+        duration_nanos,
+        trace_id,
+        request_id,
+        thread,
+        end_thread,
+        failed_or_slow,
+        method,
+        rolled_back,
+        nested,
+        savepoint,
+        start_nanos,
+        failure_class(error),
+        begun,
+        boundary_known,
+    )
+
+
+def event_packet(
+    epoch_millis: int,
+    duration_nanos: int,
+    trace_id: str | None,
+    request_id: str | None,
+    thread: str,
+    end_thread: str | None,
+    failed_or_slow: bool,
+    method: str,
+    rolled_back: bool,
+    nested: bool,
+    savepoint: bool,
+    start_nanos: int,
+    fail_cls: str | None,
+    begun: bool,
+    boundary_known: bool,
+) -> tuple[dict[str, str | int | bool | None], int, int]:
+    """``build_event`` with the failure class already resolved; the event's keys and values in the same order."""
+    # BootUI TransactionBoundary.observed(known, nested, savepoint).journalPropagation()
+    if not (begun and boundary_known):
+        propagation = "UNKNOWN"
+    elif savepoint:
+        propagation = "NESTED"
+    elif nested:
+        propagation = "REQUIRES_NEW"
+    else:
+        propagation = "REQUIRED"
+    event = _TEMPLATE.copy()
+    event["epochMillis"] = epoch_millis
+    event["durationNanos"] = duration_nanos
+    event["traceId"] = trace_id
+    event["requestId"] = request_id
+    event["thread"] = thread
+    event["endThread"] = end_thread
+    event["failedOrSlow"] = failed_or_slow
+    event["method"] = method
+    event["rolledBack"] = rolled_back
+    event["nested"] = nested
+    event["savepoint"] = savepoint
+    event["startNanos"] = start_nanos
+    event["failureClass"] = fail_cls
+    event["begun"] = begun
+    event["boundaryKnown"] = boundary_known
+    event["propagation"] = propagation
     size = (
         _FIXED_BYTES
-        + _str_bytes(trace_id)
-        + _str_bytes(request_id)
+        + (SCALAR_BYTES if trace_id is None else len(trace_id))
+        + (SCALAR_BYTES if request_id is None else len(request_id))
         + len(thread)
-        + _str_bytes(end_thread)
+        + (SCALAR_BYTES if end_thread is None else len(end_thread))
         + len(method)
-        + _str_bytes(fail_cls)
+        + (SCALAR_BYTES if fail_cls is None else len(fail_cls))
         + len(propagation)
     )
     started = epoch_millis if request_id is not None or trace_id is not None else 0

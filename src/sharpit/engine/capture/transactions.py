@@ -81,7 +81,6 @@ def _normalized_status(status: str) -> str:
 def _build_row(
     entry_id: int,
     key: int,
-    *,
     parent: int | None,
     method: str,
     thread: str,
@@ -95,35 +94,58 @@ def _build_row(
     savepoint: bool,
     journal_offer: bool,
 ) -> dict[str, Any]:
-    return {
-        "id": entry_id,
-        "methodName": method or "unknown",
-        "propagation": "PARTICIPATING" if parent is not None else "NEW",
-        "isolation": "UNKNOWN",  # never queried; BootUI reports UNKNOWN when it cannot tell
-        "status": "OPEN",
-        "startTimestamp": now // 1_000_000,
-        "endTimestamp": None,
-        "durationMillis": 0,
-        "parentId": parent,
-        "thread": thread,
-        "traceId": trace_id,
-        "sqlStatementCount": 0,
-        "connectionCount": 1,
-        "readOnly": None,
-        "slow": False,
-        "connectionHeld": False,
-        "errorMessage": None,
-        "_startedNs": now,
-        "_startNanos": start_ns,
-        "_connectionId": connection_id,
-        "_key": key,
-        "_requestId": request_id,
-        "_otelTraceId": otel_trace_id,
-        "_panel": panel,
-        "_inBuffer": panel,
-        "_savepoint": savepoint,
-        "_journal": journal_offer,
-    }
+    row = _ROW_TEMPLATE.copy()
+    row["id"] = entry_id
+    row["methodName"] = method or "unknown"
+    row["propagation"] = "PARTICIPATING" if parent is not None else "NEW"
+    row["startTimestamp"] = now // 1_000_000
+    row["parentId"] = parent
+    row["thread"] = thread
+    row["traceId"] = trace_id
+    row["_startedNs"] = now
+    row["_startNanos"] = start_ns
+    row["_connectionId"] = connection_id
+    row["_key"] = key
+    row["_requestId"] = request_id
+    row["_otelTraceId"] = otel_trace_id
+    row["_panel"] = panel
+    row["_inBuffer"] = panel
+    row["_savepoint"] = savepoint
+    row["_journal"] = journal_offer
+    return row
+
+
+# Every row key in order, the constant fields set: ``_build_row`` copies it, which is cheaper than a display of more
+# than 15 keys (CPython builds those pair by pair).
+_ROW_TEMPLATE: dict[str, Any] = {
+    "id": None,
+    "methodName": None,
+    "propagation": None,
+    "isolation": "UNKNOWN",  # never queried; BootUI reports UNKNOWN when it cannot tell
+    "status": "OPEN",
+    "startTimestamp": None,
+    "endTimestamp": None,
+    "durationMillis": 0,
+    "parentId": None,
+    "thread": None,
+    "traceId": None,
+    "sqlStatementCount": 0,
+    "connectionCount": 1,
+    "readOnly": None,
+    "slow": False,
+    "connectionHeld": False,
+    "errorMessage": None,
+    "_startedNs": None,
+    "_startNanos": None,
+    "_connectionId": None,
+    "_key": None,
+    "_requestId": None,
+    "_otelTraceId": None,
+    "_panel": None,
+    "_inBuffer": None,
+    "_savepoint": None,
+    "_journal": None,
+}
 
 
 def _empty_stats() -> dict[str, int | float]:
@@ -249,9 +271,11 @@ class TransactionRecorder:
 
     def _evict_for_begin_locked(
         self, panel: bool
-    ) -> tuple[int, list[tuple[dict[str, str | int | bool | None], int, int]]]:
+    ) -> tuple[int, Sequence[tuple[dict[str, str | int | bool | None], int, int]]]:
         if panel:
             self._evict_panel_for_begin_locked()
+        if len(self._open) < 2 * self.max_entries:
+            return 0, ()
         dropped = 0
         stubs: list[tuple[dict[str, str | int | bool | None], int, int]] = []
         while len(self._open) >= 2 * self.max_entries:
@@ -292,24 +316,25 @@ class TransactionRecorder:
             row = _build_row(
                 entry_id,
                 key,
-                parent=parent,
-                method=method,
-                thread=thread,
-                trace_id=trace_id,
-                connection_id=connection_id,
-                request_id=request_id,
-                otel_trace_id=otel_trace_id,
-                now=now,
-                start_ns=start_ns,
-                panel=panel,
-                savepoint=savepoint,
-                journal_offer=journal_offer,
+                parent,
+                method,
+                thread,
+                trace_id,
+                connection_id,
+                request_id,
+                otel_trace_id,
+                now,
+                start_ns,
+                panel,
+                savepoint,
+                journal_offer,
             )
             if panel:
                 self._entries.append(row)
                 self._total += 1
             self._open[entry_id] = row
-        self._count_dropped(journal, dropped, stubs, has_offer_flat=has_offer_flat)
+        if dropped:
+            self._count_dropped(journal, dropped, stubs, has_offer_flat=has_offer_flat)
         return entry_id
 
     @property
@@ -360,34 +385,35 @@ class TransactionRecorder:
         end_ns: int,
         end_thread: str,
         error: BaseException | None,
-        *,
         panel: bool,
         begun: bool,
     ) -> tuple[dict[str, str | int | bool | None], int, int]:
-        duration_nanos = max(0, end_ns - int(row["_startNanos"]))
+        # The row's clocks, status and flags are this recorder's own ints, strings and bools: read as stored.
+        start_nanos: int = row["_startNanos"]
+        duration_nanos = max(0, end_ns - start_nanos)
         if panel:
-            final_status = str(row["status"])
-            slow = bool(row["slow"])
+            final_status: str = row["status"]
+            slow: bool = row["slow"]
         else:
             final_status = _normalized_status(status)
             slow = self.slow_threshold_ms > 0 and duration_nanos >= self.slow_threshold_ms * 1_000_000
         failed_or_slow = final_status == "UNKNOWN" or error is not None or slow
-        return transaction_journal.build_event(
-            epoch_millis=int(row["startTimestamp"]),
-            duration_nanos=duration_nanos,
-            trace_id=row["_otelTraceId"],
-            request_id=row["_requestId"],
-            thread=str(row["thread"]),
-            end_thread=end_thread,
-            failed_or_slow=failed_or_slow,
-            method=str(row["methodName"]),
-            rolled_back=final_status == "ROLLED_BACK",
-            nested=row["parentId"] is not None,
-            savepoint=bool(row["_savepoint"]),
-            start_nanos=int(row["_startNanos"]),
-            error=error,
-            begun=begun,
-            boundary_known=begun and final_status != "UNKNOWN",
+        return transaction_journal.event_packet(
+            row["startTimestamp"],
+            duration_nanos,
+            row["_otelTraceId"],
+            row["_requestId"],
+            str(row["thread"]),
+            end_thread,
+            failed_or_slow,
+            str(row["methodName"]),
+            final_status == "ROLLED_BACK",
+            row["parentId"] is not None,
+            bool(row["_savepoint"]),
+            start_nanos,
+            None if error is None else transaction_journal.failure_class(error),
+            begun,
+            begun and final_status != "UNKNOWN",
         )
 
     def _finish(self, entry_id: int, status: str, error: BaseException | None, *, settle: bool, begun: bool) -> None:
@@ -401,15 +427,15 @@ class TransactionRecorder:
             if row is None:
                 return
             end_ns = time.perf_counter_ns()
-            panel = bool(row["_panel"])
+            panel: bool = row["_panel"]
             if panel:
                 self._close_panel_locked(entry_id, row, status, error, settle=settle)
-            if accepts_journal and bool(row.get("_journal", True)):
+            if accepts_journal and row.get("_journal", True):
                 packet = self._build_journal_packet_locked(
-                    row, status, end_ns, threading.current_thread().name, error, panel=panel, begun=begun
+                    row, status, end_ns, threading.current_thread().name, error, panel, begun
                 )
         if packet is not None:
-            self._offer_journal(journal, has_offer_flat, *packet)
+            self._offer_journal(journal, has_offer_flat, packet[0], packet[1], packet[2])
         if panel:
             self.changes.signal()
 
