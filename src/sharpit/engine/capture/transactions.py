@@ -179,7 +179,9 @@ class TransactionRecorder:
         self.slow_threshold_ms = slow_threshold_ms
         self.hold_threshold_ms = hold_threshold_ms
         self.recording = recording
-        self.journal: JournalSink = NULL_SINK if journal is None else journal
+        self._journal: JournalSink = NULL_SINK
+        self._has_offer_flat = False
+        self.journal = NULL_SINK if journal is None else journal
         self._context: weakref.ref[SharpitContext] | None = None
         self._entries: deque[dict[str, Any]] = deque()
         self._open: dict[int, dict[str, Any]] = {}
@@ -275,6 +277,15 @@ class TransactionRecorder:
         self._count_dropped(journal, dropped)
         return entry_id
 
+    @property
+    def journal(self) -> JournalSink:
+        return self._journal
+
+    @journal.setter
+    def journal(self, value: JournalSink) -> None:
+        self._journal = value
+        self._has_offer_flat = callable(getattr(value, "offer_flat", None))
+
     def attach_journal(self, journal: JournalSink, ctx: SharpitContext) -> None:
         """Bind the runtime journal and owning context weakly so offers run outside locks."""
         self.journal = journal
@@ -288,9 +299,8 @@ class TransactionRecorder:
         started: int,
     ) -> None:
         try:
-            offer_flat = getattr(journal, "offer_flat", None)
-            if callable(offer_flat):
-                offer_flat(event, size, started)
+            if self._has_offer_flat:
+                cast(Any, journal).offer_flat(event, size, started)
             else:
                 journal.offer(event)
         except Exception as exc:  # noqa: BLE001 - publishing never alters the host's transaction
