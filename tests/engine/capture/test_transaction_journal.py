@@ -941,7 +941,6 @@ def test_outer_rollback_keeps_error_after_inner_savepoint_release_and_clears_las
         engine.dispose()
 
 
-@pytest.mark.xfail(strict=True, reason="fix3")
 def test_rebind_journal_mid_finish_keeps_offer_flat_consistent_with_captured_journal() -> None:
     from sharpit.engine.masking import Exposure, Masker
 

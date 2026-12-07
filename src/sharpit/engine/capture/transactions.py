@@ -180,8 +180,7 @@ class TransactionRecorder:
         self.slow_threshold_ms = slow_threshold_ms
         self.hold_threshold_ms = hold_threshold_ms
         self.recording = recording
-        self._journal: JournalSink = NULL_SINK
-        self._has_offer_flat = False
+        self._journal_binding: tuple[JournalSink, bool] = (NULL_SINK, False)
         self.journal = NULL_SINK if journal is None else journal
         self._context: weakref.ref[SharpitContext] | None = None
         self._entries: deque[dict[str, Any]] = deque()
@@ -199,13 +198,15 @@ class TransactionRecorder:
         journal: JournalSink,
         count: int,
         stubs: Sequence[tuple[dict[str, str | int | bool | None], int, int]] = (),
+        *,
+        has_offer_flat: bool = False,
     ) -> None:
         if count <= 0 or not journal.accepts(transaction_journal.SOURCE):
             return
         for _ in range(count):
             journal.count_dropped(transaction_journal.SOURCE)
         for packet in stubs:
-            self._offer_journal(journal, *packet)
+            self._offer_journal(journal, has_offer_flat, *packet)
 
     def _evict_panel_for_begin_locked(self) -> None:
         while len(self._entries) >= self.max_entries:
@@ -277,7 +278,7 @@ class TransactionRecorder:
         journal_accepts: bool | None = None,
     ) -> int:
         panel = self.recording
-        journal = self.journal
+        journal, has_offer_flat = self._journal_binding
         if not panel and not (
             journal_offer
             and (journal.accepts(transaction_journal.SOURCE) if journal_accepts is None else journal_accepts)
@@ -308,17 +309,16 @@ class TransactionRecorder:
                 self._entries.append(row)
                 self._total += 1
             self._open[entry_id] = row
-        self._count_dropped(journal, dropped, stubs)
+        self._count_dropped(journal, dropped, stubs, has_offer_flat=has_offer_flat)
         return entry_id
 
     @property
     def journal(self) -> JournalSink:
-        return self._journal
+        return self._journal_binding[0]
 
     @journal.setter
     def journal(self, value: JournalSink) -> None:
-        self._journal = value
-        self._has_offer_flat = callable(getattr(value, "offer_flat", None))
+        self._journal_binding = (value, callable(getattr(value, "offer_flat", None)))
 
     def attach_journal(self, journal: JournalSink, ctx: SharpitContext) -> None:
         """Bind the runtime journal and owning context weakly so offers run outside locks."""
@@ -328,12 +328,13 @@ class TransactionRecorder:
     def _offer_journal(
         self,
         journal: JournalSink,
+        has_offer_flat: bool,
         event: dict[str, str | int | bool | None],
         size: int,
         started: int,
     ) -> None:
         try:
-            if self._has_offer_flat:
+            if has_offer_flat:
                 cast(Any, journal).offer_flat(event, size, started)
             else:
                 journal.offer(event)
@@ -392,7 +393,7 @@ class TransactionRecorder:
     def _finish(self, entry_id: int, status: str, error: BaseException | None, *, settle: bool, begun: bool) -> None:
         if entry_id < 0:
             return
-        journal = self.journal
+        journal, has_offer_flat = self._journal_binding
         accepts_journal = journal.accepts(transaction_journal.SOURCE)
         packet: tuple[dict[str, str | int | bool | None], int, int] | None = None
         end_thread = threading.current_thread().name
@@ -409,7 +410,7 @@ class TransactionRecorder:
                     row, status, end_ns, end_thread, error, panel=panel, begun=begun
                 )
         if packet is not None:
-            self._offer_journal(journal, *packet)
+            self._offer_journal(journal, has_offer_flat, *packet)
         if panel:
             self.changes.signal()
 
