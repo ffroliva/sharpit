@@ -17,12 +17,14 @@ from typing import Any
 import pytest
 
 from sharpit.engine.capture import activity_feed
-from sharpit.engine.capture.activity_feed import feed_rows, panel_gate
+from sharpit.engine.capture.activity_feed import Feed, FeedFilter, feed_rows, panel_gate, render_feed
 from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.exchanges import exchange_row, http_event
 from sharpit.engine.capture.journal import FeedWindow, RuntimeJournal
 from sharpit.engine.capture.request_journal import AiCallOwners, panel_of
+from sharpit.engine.capture.routes import route_of
 from sharpit.engine.masking import Exposure, Masker
+from sharpit.engine.paging import BadRequest, parse_int_param
 from sharpit.settings import SharpitSettings, load_settings
 
 TOKEN = "sharpit-test-token-" + "4f1c9a"  # sharpit's own token: never shown, the canary of these tests
@@ -656,3 +658,248 @@ def test_window_cut_undercounts_n_plus_one_for_a_cut_request(monkeypatch: pytest
     rows = feed_rows(journal, _threshold(3))
     assert _flags(rows) == {"r1": False}
     assert sorted(_types(rows)) == ["REQUEST", "SQL", "SQL"]
+
+
+# --- Task 13: filters, order, cap, route label (S5, S5b, S15, S35) ---
+
+
+def _feed(
+    journal: RuntimeJournal, settings: SharpitSettings = SETTINGS, limit: int | None = None, **query: Any
+) -> Feed:
+    feed = render_feed(journal, settings, FeedFilter.of(**query), limit)
+    assert feed is not None
+    return feed
+
+
+def _ids(
+    journal: RuntimeJournal, settings: SharpitSettings = SETTINGS, limit: int | None = None, **query: Any
+) -> list[str]:
+    return [row["id"] for row in _feed(journal, settings, limit, **query).entries]
+
+
+def _reduced(journal: _SpyJournal, field: str) -> list[dict[str, object]]:
+    """The events the spy saw masked that are not events of the last window and carry ``field``."""
+    window = {id(feed.event) for feed in journal.windows[-1].events}
+    return [event for _, events in journal.masked for event in events if id(event) not in window and field in event]
+
+
+class _ShowingJournal(_SpyJournal):
+    """A journal whose masker shows the value ``raw`` of ``field`` as ``shows[(field, raw)]`` in every masked event."""
+
+    def __init__(self, shows: Mapping[tuple[str, str], str]) -> None:
+        super().__init__()
+        self.shows = dict(shows)
+
+    def masked_events(
+        self, source: str, events: Iterable[dict[str, object]], memo: dict[tuple[str, str | None], object] | None = None
+    ) -> tuple[dict[str, object], ...]:
+        masked = super().masked_events(source, events, memo)
+        return tuple(
+            {key: self.shows.get((key, value), value) if isinstance(value, str) else value for key, value in e.items()}
+            for e in masked
+        )
+
+
+# adapted: JournalActivityFeedTests.filtersSelectARouteARequestARunWorkOutsideRequestsTypeSeveritySinceAndLimit (the
+# BootUI case resolves a missing template with RouteTemplateResolver, which sharpit does not have, so the fixture
+# supplies routeTemplate; a log on no request stands for the scheduled run, a source sharpit does not render)
+def test_filters_select_a_route_a_request_a_run_work_outside_requests_type_severity_since_and_limit() -> None:
+    journal = _journal()
+    _offer(
+        journal,
+        _child("sql", "r1", sql="select 1", startedAt=1_000),
+        _http("r1", path="/api/customers/7", routeTemplate="/api/customers/{id}", epochMillis=1_001),
+        _child("sql", "r2", sql="select 2", startedAt=1_002, failed=True),
+        _http("r2", path="/api/orders/9", routeTemplate="/api/orders/{id}", epochMillis=1_003),
+        _child("log", None, epochMillis=1_004, thread="scheduling-1"),
+        _child("sql", None, sql="select 3", startedAt=1_005, thread="pool-1-thread-1"),
+    )
+    assert _ids(journal, route="GET /api/customers/{id}") == ["r1", f"{RUN}-0"]  # with the request's children
+    assert _ids(journal, route="/api/orders/{id}") == ["r2", f"{RUN}-2"]
+    assert _ids(journal, request_id="r2") == ["r2", f"{RUN}-2"]
+    assert _ids(journal, no_request=True) == [f"{RUN}-5", f"{RUN}-4"]
+    assert _ids(journal, run="another-run") == []
+    assert len(_ids(journal, run=RUN)) == 6
+    assert _ids(journal, type="sql", severity="error") == [f"{RUN}-2"]
+    assert _ids(journal, since=1_003) == [f"{RUN}-5", f"{RUN}-4"]  # strictly after
+    assert len(_ids(journal, limit=2)) == 2
+
+
+def test_the_request_id_filter_matches_the_id_the_row_shows() -> None:
+    # no BootUI test; covers JournalActivityFeed.java:1326-1358
+    journal = _journal()
+    hidden = f"r-{TOKEN}"
+    _offer(journal, _http("r1"), _child("log", "r1"), _http(hidden), _child("log", hidden))
+    rows = _feed(journal).entries
+    assert len(rows) == 4  # positive control: every row is shown unfiltered
+    assert _ids(journal, request_id="r1") == [f"{RUN}-1", "r1"]
+    assert _ids(journal, request_id=hidden) == []  # a withheld id selects nothing
+    withheld_row = next(row["id"] for row in rows if row["type"] == "REQUEST" and row["id"] != "r1")
+    assert withheld_row == f"{RUN}-2"
+    assert _ids(journal, request_id=withheld_row) == []  # a row id that is not a request id selects nothing
+
+
+def test_rows_are_ordered_by_time_then_sequence_newest_first() -> None:
+    journal = _journal()
+    _offer(
+        journal,
+        _child("log", template="late", epochMillis=EPOCH + 10),
+        _child("log", template="early", epochMillis=EPOCH + 5),
+        _child("log", template="tie-a", epochMillis=EPOCH + 7),
+        _child("log", template="tie-b", epochMillis=EPOCH + 7),
+    )
+    assert [row["summary"] for row in _feed(journal).entries] == ["late", "tie-b", "tie-a", "early"]
+
+
+# adapted: JournalActivityReportsTests.aReportReturnsTheDefaultNumberOfEntriesAndNeverMoreThanTheMaximum (BootUI caps
+# at 5,000 and expects 205 entries for a limit of 1,000,000; here the cap is activity_max_entries, D-limit)
+def test_the_limit_is_capped_at_activity_max_entries() -> None:
+    journal = _journal()
+    default = SETTINGS.activity_max_entries
+    _offer(journal, *(_http(f"r{i}") for i in range(default + 5)))
+    assert len(_feed(journal).entries) == default
+    assert len(_feed(journal, limit=0).entries) == default
+    assert len(_feed(journal, limit=3).entries) == 3
+    assert len(_feed(journal, limit=1_000_000).entries) == default
+    wider = dataclasses.replace(SETTINGS, activity_max_entries=default + 5)
+    assert len(_feed(journal, wider, limit=1_000_000).entries) == default + 5
+
+
+def test_characterization_a_non_numeric_limit_is_the_400_invalid_limit_parameter() -> None:
+    assert parse_int_param("25", "limit") == 25  # positive control
+    with pytest.raises(BadRequest) as raised:
+        parse_int_param("ten", "limit")
+    assert str(raised.value) == "Invalid 'limit' parameter"
+
+
+def test_a_run_filter_of_another_run_returns_no_entries_and_the_type_counts() -> None:
+    journal = _journal()
+    _family(journal)
+    assert len(_feed(journal, run=RUN).entries) == 6  # positive control: the journal's own run shows every row
+    feed = _feed(journal, run="another-run")
+    assert feed.entries == []
+    assert feed.type_counts == {"REQUEST": 1, "SQL": 1, "EXCEPTION": 1, "LOG": 1, "MAIL": 1, "AI": 1}
+
+
+def test_route_filter_matches_the_masked_label_for_templated_and_fallback_events() -> None:
+    journal = _journal()
+    canary_path = f"/owners;jsessionid={TOKEN}/pets"
+    _offer(journal, _http("r1"), _http("r2", path=canary_path, routeTemplate=None), _child("log", "r2"))
+    assert _ids(journal, route="GET /owners/{id}") == ["r1"]
+    assert _ids(journal, route="/owners/{id}") == ["r1"]
+    shown_path = journal.masked_events("http", ({"path": canary_path},))[0]["path"]
+    assert isinstance(shown_path, str)
+    shown_label, raw_label = route_of(None, shown_path)[0], route_of(None, canary_path)[0]
+    assert shown_label != raw_label
+    assert _ids(journal, route=f"GET {raw_label}") == []  # the raw label never decides a match
+    rows = _feed(journal, route=f"GET {shown_label}").entries
+    assert [row["id"] for row in rows] == [f"{RUN}-2", "r2"]
+    assert TOKEN not in str(rows)
+
+
+def test_the_route_label_is_derived_from_the_shown_method_path_and_template() -> None:
+    journal = _ShowingJournal({("routeTemplate", "/owners/{id}"): "/pets/{id}", ("method", "post"): "PATCH"})
+    _offer(
+        journal,
+        _http("r1", route="GET /stored/{id}"),  # the stored route string disagrees with the template
+        _http("r2", method="post", path="/carts/12", routeTemplate=None, route="POST /stored"),
+    )
+    assert _ids(journal, route="GET /pets/{id}") == ["r1"]  # the shown template
+    assert _ids(journal, route="GET /owners/{id}") == []  # the raw template
+    assert _ids(journal, route="GET /stored/{id}") == []  # the stored route is never read
+    assert _ids(journal, route="PATCH /carts/{value}") == ["r2"]  # the shown method and the path masked as a route
+    assert _ids(journal, route="POST /carts/{value}") == []
+    assert _ids(journal, route="POST /stored") == []
+
+
+def test_blank_filters_are_normalized_to_none_before_the_journal_only_check() -> None:
+    blank = FeedFilter.of(type=" ", severity="", route="  ", run="\t", request_id=" ", no_request="false")
+    assert blank == FeedFilter()
+    assert blank.journal_only is False
+    assert FeedFilter.of(route=" GET /a ").route == "GET /a"
+    assert FeedFilter.of(no_request=" TRUE ").no_request is True
+    assert FeedFilter.of(no_request=" TRUE ").journal_only is True
+    assert FeedFilter.of(run=" run-1 ").journal_only is True
+    journal = _journal()
+    _family(journal)
+    assert len(_feed(journal, route=" ", run=" ", request_id=" ", no_request=" ").entries) == 6
+
+
+def test_a_route_filter_masks_only_the_distinct_route_labels_of_the_window() -> None:
+    journal = _SpyJournal()
+    _offer(journal, *(_http(f"r{i}", path=f"/owners/{i}") for i in range(20)))
+    _offer(journal, *(_http(f"p{i}", path="/pets", routeTemplate=None) for i in range(10)))
+    assert len(_feed(journal, route="GET /owners/{id}").entries) == 20
+    labels = _reduced(journal, "method")
+    assert labels  # it saw at least one
+    assert len(labels) <= 2  # two distinct labels, never one per event
+
+
+def test_the_masked_set_adds_only_the_route_labels_the_filter_needs() -> None:
+    def fixture() -> _SpyJournal:
+        journal = _SpyJournal()
+        _offer(journal, _http("r1"), _http("r2", path="/pets", routeTemplate=None, durationNanos=1_000_000))
+        _offer(journal, _child("log", "r1"))
+        return journal
+
+    routed = fixture()
+    assert _ids(routed, route="GET /owners/{id}") == [f"{RUN}-2", "r1"]
+    assert sorted(sorted(event) for event in _reduced(routed, "method")) == [
+        ["method", "path"],
+        ["method", "routeTemplate"],
+    ]
+    window = {id(feed.event): feed.event for feed in routed.windows[-1].events}
+    whole = {id(event) for _, events in routed.masked for event in events if id(event) in window}
+    assert sorted(str(window[key].get("source")) for key in whole) == ["http", "log"]  # the returned rows only
+    plain = fixture()
+    assert len(_feed(plain).entries) == 3  # positive control: the rows exist without a route filter
+    assert len(_reduced(plain, "method")) < len(_reduced(routed, "method"))  # no label is masked without the filter
+
+
+def test_type_severity_and_since_are_decided_from_decisions_and_never_from_raw_text() -> None:
+    journal = _ShowingJournal({("level", "ERROR"): "WARN"})
+    _offer(journal, _child("log", None, type="SQL"), _child("mail", None))
+    rows = _feed(journal).entries
+    assert {row["type"]: row["severity"] for row in rows} == {"LOG": "WARN", "MAIL": "OK"}  # the shown level decides
+    assert _ids(journal, severity="error") == []  # the raw level is ERROR
+    assert _ids(journal, severity=" Warn ") == [f"{RUN}-0"]
+    assert _ids(journal, type="sql") == []  # a raw text field named type never decides
+    assert _ids(journal, type="log") == [f"{RUN}-0"]
+    stamp = next(feed.stamp for feed in journal.feed_window({"mail"}, 10).events)
+    assert _ids(journal, type="mail", since=stamp - 1) == [f"{RUN}-1"]  # the mail row's time is the ring stamp
+    assert _ids(journal, type="mail", since=stamp) == []
+
+
+# Task 13 removes these marks; applied after the definitions so each test's source is unchanged when they go
+_TASK_13 = pytest.mark.xfail(strict=True, reason="Task 13")
+test_filters_select_a_route_a_request_a_run_work_outside_requests_type_severity_since_and_limit = _TASK_13(
+    test_filters_select_a_route_a_request_a_run_work_outside_requests_type_severity_since_and_limit
+)
+test_the_request_id_filter_matches_the_id_the_row_shows = _TASK_13(
+    test_the_request_id_filter_matches_the_id_the_row_shows
+)
+test_rows_are_ordered_by_time_then_sequence_newest_first = _TASK_13(
+    test_rows_are_ordered_by_time_then_sequence_newest_first
+)
+test_the_limit_is_capped_at_activity_max_entries = _TASK_13(test_the_limit_is_capped_at_activity_max_entries)
+test_a_run_filter_of_another_run_returns_no_entries_and_the_type_counts = _TASK_13(
+    test_a_run_filter_of_another_run_returns_no_entries_and_the_type_counts
+)
+test_route_filter_matches_the_masked_label_for_templated_and_fallback_events = _TASK_13(
+    test_route_filter_matches_the_masked_label_for_templated_and_fallback_events
+)
+test_the_route_label_is_derived_from_the_shown_method_path_and_template = _TASK_13(
+    test_the_route_label_is_derived_from_the_shown_method_path_and_template
+)
+test_blank_filters_are_normalized_to_none_before_the_journal_only_check = _TASK_13(
+    test_blank_filters_are_normalized_to_none_before_the_journal_only_check
+)
+test_a_route_filter_masks_only_the_distinct_route_labels_of_the_window = _TASK_13(
+    test_a_route_filter_masks_only_the_distinct_route_labels_of_the_window
+)
+test_the_masked_set_adds_only_the_route_labels_the_filter_needs = _TASK_13(
+    test_the_masked_set_adds_only_the_route_labels_the_filter_needs
+)
+test_type_severity_and_since_are_decided_from_decisions_and_never_from_raw_text = _TASK_13(
+    test_type_severity_and_since_are_decided_from_decisions_and_never_from_raw_text
+)

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable, Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from sharpit.engine.capture.activity_decision import Decision, Memo, ShownValues, decide
@@ -26,6 +26,49 @@ MAX_SELECT_KEY_LENGTH = 512
 FEED_WINDOW_EVENTS = 2_000  # predicted until the Task 18 spike measures it (D-window)
 
 Decided = tuple["FeedEvent", Decision]
+
+
+@dataclass(frozen=True, slots=True)
+class FeedFilter:
+    """``JournalActivityFeed.Filter`` (``JournalActivityFeed.java:1326-1358``): which rows the feed shows."""
+
+    type: str | None = None
+    severity: str | None = None
+    since: int = 0
+    route: str | None = None
+    run: str | None = None
+    request_id: str | None = None
+    no_request: bool = False
+
+    @classmethod
+    def of(
+        cls,
+        *,
+        type: str | None = None,  # noqa: A002 - the query parameter's name
+        severity: str | None = None,
+        since: int | None = None,
+        route: str | None = None,
+        run: str | None = None,
+        request_id: str | None = None,
+        no_request: str | bool | None = None,
+    ) -> FeedFilter:
+        return cls(type, severity, since or 0, route, run, request_id, bool(no_request))
+
+    @property
+    def journal_only(self) -> bool:
+        """``JournalActivityReports.hasJournalOnlyFilter``: a filter the buffer feed cannot honour is set."""
+        return self.route is not None or self.run is not None or self.request_id is not None or self.no_request
+
+
+NO_FILTER = FeedFilter()
+
+
+@dataclass(frozen=True, slots=True)
+class Feed:
+    """``JournalActivityFeed.Feed``: the shown rows and the per-type counts of every row, before the filters."""
+
+    entries: list[dict[str, Any]]
+    type_counts: dict[str, int]
 
 
 def panel_gate(settings: SharpitSettings) -> Callable[[str], bool]:
@@ -175,6 +218,18 @@ def feed_rows(
             row["sqlNPlusOneSuspected"] = any(count >= threshold for count in counts.values())
             rows.append(row)
     return rows
+
+
+def render_feed(
+    journal: RuntimeJournal,
+    settings: SharpitSettings,
+    query: FeedFilter = NO_FILTER,
+    limit: int | None = None,
+    panel_enabled: Callable[[str], bool] | None = None,
+) -> Feed | None:
+    """The feed of the journal window under ``query``, at most ``limit`` rows; ``None`` under ``METADATA_ONLY``."""
+    rows = feed_rows(journal, settings, panel_enabled)
+    return None if rows is None else Feed(rows, {})
 
 
 def _rendered(
