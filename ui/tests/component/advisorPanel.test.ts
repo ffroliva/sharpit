@@ -260,22 +260,46 @@ it('searches names, ids, descriptions, recommendations and cached samples, count
   expect(visibleIds()).toEqual([alpha.id]);
 });
 
-it('filters revealed dismissed rules without counting them as active', () => {
+// ported: AdvisorRuleResults.vue:53-57,252; DatabaseAdvisor.vue:296
+it('keeps revealed dismissed rules unfiltered and shows no-match when no active rule matches', () => {
   const activeRule = rule('RULE-ACT', 'HIGH', { violationCount: 5 });
-  const dismissedRule = rule('RULE-DIS', 'LOW', { dismissed: true, violationCount: 9 });
-  render({ report: { ...scanned(), results: [activeRule, dismissedRule] } });
+  const dismissedHigh = rule('RULE-DIS-HIGH', 'HIGH', { dismissed: true, violationCount: 9 });
+  const dismissedLow = rule('RULE-DIS-LOW', 'LOW', { dismissed: true, violationCount: 4 });
+  render({ report: { ...scanned(), results: [activeRule, dismissedHigh, dismissedLow] } });
 
-  const search = target.querySelector<HTMLInputElement>('input[type="search"]');
-  expect(search).not.toBeNull();
+  const visibleIds = () => [...target.querySelectorAll('article.rule header .mono')].map((el) => el.textContent);
+  const search = target.querySelector<HTMLInputElement>('input[type="search"]')!;
+  const severity = target.querySelector<HTMLSelectElement>('select')!;
   (target.querySelector('input[type="checkbox"]') as HTMLInputElement).click();
   flushSync();
 
   expect(text()).toContain('1 of 1 active rules match · 5 active findings');
-  expect([...target.querySelectorAll('article.rule header .mono')].map((el) => el.textContent)).toEqual(['RULE-ACT', 'RULE-DIS']);
+  expect(visibleIds()).toEqual(['RULE-ACT', 'RULE-DIS-HIGH', 'RULE-DIS-LOW']);
 
-  search!.value = 'RULE-DIS';
-  search!.dispatchEvent(new Event('input', { bubbles: true }));
+  search.value = 'RULE-DIS';
+  search.dispatchEvent(new Event('input', { bubbles: true }));
   flushSync();
   expect(text()).toContain('0 of 1 active rules match · 0 active findings');
+  expect(text()).toContain('No rules match these filters.');
+  expect(visibleIds()).toEqual(['RULE-DIS-HIGH', 'RULE-DIS-LOW']);
+
+  search.value = '';
+  search.dispatchEvent(new Event('input', { bubbles: true }));
+  severity.value = 'LOW';
+  severity.dispatchEvent(new Event('change', { bubbles: true }));
+  flushSync();
+  expect(text()).toContain('0 of 1 active rules match · 0 active findings');
+  expect(text()).toContain('No rules match these filters.');
+  expect(visibleIds()).toEqual(['RULE-DIS-HIGH', 'RULE-DIS-LOW']);
+});
+
+// adapted from: AdvisorRuleResults.vue:252; DatabaseAdvisor.vue:296
+it('keeps the No active findings state when only dismissed rules exist and Show dismissed is ticked', () => {
+  const dismissedRule = rule('RULE-DIS', 'LOW', { dismissed: true, violationCount: 9 });
+  render({ report: { ...scanned(), results: [dismissedRule] } });
+
+  (target.querySelector('input[type="checkbox"]') as HTMLInputElement).click();
+  flushSync();
+  expect(text()).toContain('No active findings');
   expect([...target.querySelectorAll('article.rule header .mono')].map((el) => el.textContent)).toEqual(['RULE-DIS']);
 });
