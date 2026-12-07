@@ -85,12 +85,10 @@
   const assessment = $derived(report ? advisorAssessment(report, { vulnerabilities }) : null);
   const allRules = $derived(report?.results ?? []);
   const activeRules = $derived(allRules.filter((r) => !r.dismissed));
+  const dismissedRules = $derived(allRules.filter((r) => r.dismissed));
   const rowEvidence = (r: AdvisorRule) => (openRule === r.id ? violations : undefined);
   const matchingActive = $derived(activeRules.filter((r) => matchesAdvisorRule(r, search, severity, rowEvidence(r))));
   const activeFindingsCount = $derived(matchingActive.reduce((sum, r) => sum + r.violationCount, 0));
-  const unfilteredRules = $derived(allRules.filter((r) => showDismissed || !r.dismissed));
-  const rules = $derived(unfilteredRules.filter((r) => matchesAdvisorRule(r, search, severity, rowEvidence(r))));
-  const dismissedCount = $derived(allRules.filter((r) => r.dismissed).length);
   const label = $derived(
     scanLabel?.(phase) ?? (phase === 'scanning' ? 'Scanning…' : phase === 'results' || phase === 'failed' ? 'Scan again' : 'Scan'),
   );
@@ -280,17 +278,25 @@
             not individual occurrences.
           </p>
         </div>
-        {#if dismissedCount > 0}
-          <label class="show sm"><input type="checkbox" bind:checked={showDismissed} /> Show dismissed ({dismissedCount})</label>
-        {/if}
-        {#if unfilteredRules.length === 0}
+        {#if activeRules.length === 0}
           <div class="empty"><p class="lead ok">No active findings</p><p class="muted">{report.scan.message}</p></div>
-        {:else if rules.length === 0}
+        {:else if matchingActive.length === 0}
           <p class="empty sm">No rules match these filters.</p>
         {/if}
-        {#each rules as r (r.id)}
+        {#each matchingActive as r (r.id)}
           {@render rule(r)}
         {/each}
+        {#if dismissedRules.length > 0}
+          <label class="show sm"><input type="checkbox" bind:checked={showDismissed} /> Show dismissed ({dismissedRules.length})</label>
+          {#if showDismissed}
+            <section aria-label="Dismissed rules">
+              <p class="sm muted dismissed-head">Dismissed rules ({dismissedRules.length}) — not counted in score</p>
+              {#each dismissedRules as r (r.id)}
+                {@render rule(r)}
+              {/each}
+            </section>
+          {/if}
+        {/if}
       {/if}
     {/if}
     {@render after?.()}
@@ -376,6 +382,7 @@
   .filter-search input { width: 100%; }
   .filter-note { margin: var(--s2) 0 0; }
   .show { display: block; padding: var(--s2) var(--s4); }
+  .dismissed-head { margin: 0; padding: var(--s2) var(--s4); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--rail); }
   .rule { padding: var(--s2) var(--s4); border-bottom: 1px solid var(--line); }
   .rule header { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: baseline; }
   .rule p { margin: var(--s1) 0; }
