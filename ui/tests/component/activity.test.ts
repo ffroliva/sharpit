@@ -76,9 +76,8 @@ it('steps between profileable requests from the open profile', async () => {
   expect(nextButton().disabled).toBe(false);
   nextButton().click();
   await until(() => expect(h.calls('GET')).toContain('api/activity/request/r2'));
-  await until(() => expect(h.target.querySelector('button[aria-label="Previous profileable entry"]')).not.toBeNull());
+  await until(() => expect(previousButton().disabled).toBe(false));
   expect(h.calls('GET')).not.toContain('api/activity/request/sql1');
-  expect(previousButton().disabled).toBe(false);
   expect(nextButton().disabled).toBe(true);
   previousButton().click();
   expect(h.calls('GET')).toContain('api/activity/request/r1');

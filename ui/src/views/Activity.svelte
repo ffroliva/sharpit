@@ -1,7 +1,10 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import PanelShell from '../components/PanelShell.svelte';
   import { errorText, get } from '../lib/api';
+  import { trapTab } from '../lib/focusTrap';
   import { loader } from '../lib/load.svelte';
+  import { scrollable } from '../lib/scrollable';
   import { openStream } from '../lib/sse';
   import { clock } from '../lib/status';
   import type { ActivityEntry, ActivityReport, RequestProfile } from '../lib/types';
@@ -14,6 +17,11 @@
   let severity = $state('');
   let profile = $state<RequestProfile | null>(null);
   let profileError = $state<string | null>(null);
+  let profileOpen = $state(false);
+  let drawer = $state<HTMLDialogElement>();
+  let opener: HTMLElement | null = null;
+  let pointerStartedOnBackdrop = true;
+  let profileSeq = 0;
 
   const report = loader(() => get<ActivityReport>('activity', { type, severity, q: query }));
   $effect(() => {
@@ -23,22 +31,78 @@
     const stream = openStream('api/activity/stream', { onUpdate: () => void report.reload() });
     return () => stream.close();
   });
+  $effect(() => {
+    if (!profileOpen) return;
+    const onKeydown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        close();
+      } else if (event.key === 'Tab' && drawer) {
+        trapTab(drawer, event);
+      }
+    };
+    window.addEventListener('keydown', onKeydown);
+    return () => window.removeEventListener('keydown', onKeydown);
+  });
 
-  async function open(entry: ActivityEntry) {
-    profile = null;
-    profileError = null;
+  async function loadProfile(entry: ActivityEntry, openerEl?: HTMLElement | null) {
+    const seq = ++profileSeq;
+    if (openerEl !== undefined) opener = openerEl;
+    const wasOpen = profileOpen;
+    profileOpen = true;
+    if (!wasOpen) {
+      profile = null;
+      profileError = null;
+      await tick();
+      if (seq !== profileSeq || !profileOpen) return;
+      if (drawer && !drawer.open) {
+        if (typeof drawer.showModal === 'function') drawer.showModal();
+        else drawer.setAttribute('open', '');
+      }
+      drawer?.focus();
+    } else {
+      profileError = null;
+    }
     try {
-      profile = await get<RequestProfile>(`activity/request/${encodeURIComponent(entry.id)}`);
+      const next = await get<RequestProfile>(`activity/request/${encodeURIComponent(entry.id)}`);
+      if (seq !== profileSeq || !profileOpen) return;
+      profile = next;
+      if (wasOpen) {
+        await tick();
+        if (drawer && (!drawer.contains(document.activeElement) || (document.activeElement as HTMLElement | null)?.matches(':disabled'))) {
+          drawer.focus();
+        }
+      }
     } catch (e) {
+      if (seq !== profileSeq || !profileOpen) return;
       profileError = errorText(e);
     }
   }
-  const close = () => ((profile = null), (profileError = null));
+
+  function open(entry: ActivityEntry, event: MouseEvent) {
+    void loadProfile(entry, event.currentTarget as HTMLElement);
+  }
+
+  function close() {
+    if (!profileOpen) return;
+    profileSeq++;
+    profileOpen = false;
+    profile = null;
+    profileError = null;
+    if (drawer?.open) {
+      if (typeof drawer.close === 'function') drawer.close();
+      else drawer.removeAttribute('open');
+    }
+    const target = opener;
+    opener = null;
+    target?.focus();
+  }
+
   const profileableEntries = $derived(report.data?.entries.filter((entry) => entry.type === 'REQUEST' && entry.profileable) ?? []);
   const profileIndex = $derived(profileableEntries.findIndex((entry) => entry.id === profile?.request?.id));
   function stepProfile(direction: -1 | 1) {
     const entry = profileableEntries[profileIndex + direction];
-    if (entry) void open(entry);
+    if (entry) void loadProfile(entry);
   }
   const kpi = (v: number | string | null | undefined, unit = '') => (v === null || v === undefined ? '—' : `${v}${unit}`);
   const sevClass = { ERROR: 'danger', WARN: 'warn', SLOW: 'warn', OK: 'muted' } as const;
@@ -66,39 +130,6 @@
       {#if r.sources.length}· sources: {r.sources.join(', ')}{/if}
     </p>
     {#each r.warnings as w}<p class="notice warn">{w}</p>{/each}
-    {#if profile || profileError}
-      <section class="block profile" aria-label="Request profile">
-        <h2>
-          {profile?.request?.summary ?? 'Request profile'}
-          {#if profileIndex >= 0 && profileableEntries.length > 1}
-            <span class="profile-nav" role="group" aria-label="Step between profileable entries">
-              <button class="link" aria-label="Previous profileable entry" disabled={profileIndex <= 0} onclick={() => stepProfile(-1)}>Previous</button>
-              <button class="link" aria-label="Next profileable entry" disabled={profileIndex >= profileableEntries.length - 1} onclick={() => stepProfile(1)}>Next</button>
-            </span>
-          {/if}
-          <button class="link" onclick={close}>Close</button>
-        </h2>
-        {#if profileError}<p class="danger" role="alert">{profileError}</p>
-        {:else if profile && !profile.available}<p class="muted">{profile.unavailableReason ?? 'No profile available'}</p>
-        {:else if profile}
-          {#if profile.timing}
-            {@const t = profile.timing}
-            <p class="sm">SQL {t.sqlMs} ms of {t.totalMs} ms ({t.sqlCount} statements{t.sqlPercent === null ? '' : `, ${t.sqlPercent}%`})</p>
-            <div class="bar" role="img" aria-label="SQL {t.sqlMs} ms of {t.totalMs} ms"><span style:width="{Math.min(100, t.sqlPercent ?? 0)}%"></span></div>
-          {/if}
-          {#each groups as g}
-            <div class="group">
-              <code class="sql">{g.sql}</code>
-              <span class="sm muted">{g.executions} executions · {g.totalDurationMillis} ms total · max {g.maxDurationMillis} ms</span>
-              {#if g.potentialNPlusOne}<span class="tag warn">potential N+1</span>{/if}
-              {#each g.callSites as site}<span class="sm muted mono">{site}</span>{/each}
-            </div>
-          {/each}
-          {#each profile.exceptions as x}<p class="danger sm">{x.exceptionClassName}: {x.message}</p>{/each}
-          {#each profile.notes as n}<p class="sm muted">{n}</p>{/each}
-        {/if}
-      </section>
-    {/if}
     {#if r.entries.length === 0}
       <div class="empty"><p class="lead">No requests captured yet</p><p>Call your app, then come back. This feed updates by itself.</p></div>
     {:else}
@@ -111,7 +142,7 @@
               <td>{e.type}</td>
               <td class={sevClass[e.severity]}>{e.severity.toLowerCase()}</td>
               <td class="mono shrink">
-                {#if e.profileable}<button class="link" onclick={() => open(e)}>{e.summary}</button>{:else}{e.summary}{/if}
+                {#if e.profileable}<button class="link" onclick={(event) => open(e, event)}>{e.summary}</button>{:else}{e.summary}{/if}
                 {#if e.sqlNPlusOneSuspected}<span class="tag warn">N+1</span>{/if}
               </td>
               <td class="num">{e.durationMs === null ? '' : `${e.durationMs} ms`}</td>
@@ -123,8 +154,66 @@
   {/if}
 </PanelShell>
 
+<dialog
+  bind:this={drawer}
+  class="drawer profile"
+  tabindex="-1"
+  aria-modal="true"
+  aria-label="Request profile"
+  onpointerdown={(event) => (pointerStartedOnBackdrop = event.target === drawer)}
+  onclick={(event) => {
+    if (event.target === drawer && pointerStartedOnBackdrop) close();
+    pointerStartedOnBackdrop = true;
+  }}
+  oncancel={(event) => {
+    event.preventDefault();
+    close();
+  }}
+  onclose={() => {
+    if (profileOpen) close();
+  }}
+>
+  {#if profileOpen}
+    <h2>
+      {profile?.request?.summary ?? 'Request profile'}
+      {#if profileIndex >= 0 && profileableEntries.length > 1}
+        <span class="profile-nav" role="group" aria-label="Step between profileable entries">
+          <button class="link" aria-label="Previous profileable entry" disabled={profileIndex <= 0} onclick={() => stepProfile(-1)}>Previous</button>
+          <button class="link" aria-label="Next profileable entry" disabled={profileIndex >= profileableEntries.length - 1} onclick={() => stepProfile(1)}>Next</button>
+        </span>
+      {/if}
+      <button class="link" onclick={close}>Close</button>
+    </h2>
+    {#if profileError}<p class="danger" role="alert">{profileError}</p>
+    {:else if !profile}<p class="muted">Loading…</p>
+    {:else if !profile.available}<p class="muted">{profile.unavailableReason ?? 'No profile available'}</p>
+    {:else}
+      {#if profile.timing}
+        {@const t = profile.timing}
+        <p class="sm">SQL {t.sqlMs} ms of {t.totalMs} ms ({t.sqlCount} statements{t.sqlPercent === null ? '' : `, ${t.sqlPercent}%`})</p>
+        <div class="bar" role="img" aria-label="SQL {t.sqlMs} ms of {t.totalMs} ms"><span style:width="{Math.min(100, t.sqlPercent ?? 0)}%"></span></div>
+      {/if}
+      {#if groups.length}
+        <div class="groups" use:scrollable role="region" aria-label="SQL statements">
+          {#each groups as g}
+            <div class="group">
+              <code class="sql">{g.sql}</code>
+              <span class="sm muted">{g.executions} executions · {g.totalDurationMillis} ms total · max {g.maxDurationMillis} ms</span>
+              {#if g.potentialNPlusOne}<span class="tag warn">potential N+1</span>{/if}
+              {#each g.callSites as site}<span class="sm muted mono">{site}</span>{/each}
+            </div>
+          {/each}
+        </div>
+      {/if}
+      {#each profile.exceptions as x}<p class="danger sm">{x.exceptionClassName}: {x.message}</p>{/each}
+      {#each profile.notes as n}<p class="sm muted">{n}</p>{/each}
+    {/if}
+  {/if}
+</dialog>
+
 <style>
   .kpis, .group { padding: var(--s2) var(--s4); margin: 0; }
+  .groups { overflow-x: auto; }
   .group { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: baseline; border-top: 1px solid var(--line); }
   .sql { overflow-wrap: anywhere; flex-basis: 100%; }
   .bar { height: 6px; margin: 0 var(--s4) var(--s2); background: var(--line); border-radius: 2px; overflow: hidden; }
