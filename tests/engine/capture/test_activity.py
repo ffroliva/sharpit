@@ -505,47 +505,23 @@ def test_live_activity_report_emits_origins_after_persistence_option():
     assert report.get("origins") == []
 
 
-def test_route_filter_selects_route_id_or_template_with_children():
-    # ported: JournalActivityFeedTests.filtersSelectARouteARequestARunWorkOutsideRequestsTypeSeveritySinceAndLimit
+def test_the_buffer_fallback_ignores_route_and_run_with_the_verbatim_warning():
+    # no BootUI test; covers LiveActivityController.java:937-948: without a journal the default feed is the buffers,
+    # which take type, severity and since only; route and run are ignored and named in a warning
+    from sharpit.engine.capture.activity import BUFFER_SOURCE_FILTERS
+
     ctx = _ctx()
     _request(ctx, "r1", path="/x/7", method="GET", route="/x/{id}")
     _sql(ctx, "r1", "select 1")
-    _raise(ctx, "r1", ValueError)
-    _request(ctx, "r2", path="/x/8", method="POST", route="/x/{id}")
-    _sql(ctx, "r2", "select 2")
-    _request(ctx, "r3", path="/y", method="GET", route="/y")
-    _sql(ctx, "r3", "select 3")
-    _raise(ctx, "r3", RuntimeError)
-    _sql(ctx, None, "select 4")
-    _raise(ctx, None, KeyError)
-
-    by_id = _report(ctx, route="GET /x/{id}")
-    assert {(e["type"], e["parentId"] or e["id"]) for e in by_id["entries"]} == {
-        ("REQUEST", "r1"),
-        ("SQL", "r1"),
-        ("EXCEPTION", "r1"),
-    }
-    assert len(by_id["entries"]) == 3
-
-    by_template = _report(ctx, route="/x/{id}")
-    assert {e["parentId"] or e["id"] for e in by_template["entries"]} == {"r1", "r2"}
-    assert len(by_template["entries"]) == 5
-
-    missing = _report(ctx, route="GET /missing")
-    assert missing["entries"] == []
-    assert missing["typeCounts"] == {"REQUEST": 3, "SQL": 4, "EXCEPTION": 3}
-
-
-def test_run_filter_matches_current_run_id_only():
-    # ported: JournalActivityFeedTests.filtersSelectARouteARequestARunWorkOutsideRequestsTypeSeveritySinceAndLimit
-    ctx = _ctx()
-    _request(ctx, "r1", path="/x")
-    _sql(ctx, "r1", "select 1")
-
-    assert len(_report(ctx, run=ctx.run_id)["entries"]) == 2
-    other = _report(ctx, run="other-run")
-    assert other["entries"] == []
-    assert other["typeCounts"] == {"REQUEST": 1, "SQL": 1}
+    _request(ctx, "r2", path="/y", method="GET", route="/y")
+    assert ctx.capture.journal is None
+    everything = _report(ctx)
+    assert len(everything["entries"]) == 3
+    assert everything["warnings"] == []
+    for filters in ({"route": "GET /x/{id}"}, {"route": "/missing"}, {"run": ctx.run_id}, {"run": "other-run"}):
+        report = _report(ctx, **filters)
+        assert report["entries"] == everything["entries"], filters
+        assert report["warnings"] == [BUFFER_SOURCE_FILTERS], filters
 
 
 # --- the feed source: the runtime journal or the panel buffers (Task 19; S11, S16, S16b-d) ---------------------------
@@ -697,7 +673,7 @@ def test_metadata_only_serves_the_buffer_feed_with_a_warning():
 
 
 def test_metadata_only_serves_the_buffer_feed_with_a_warning_by_default():
-    # no BootUI test; D-metadata, S4, once the default is the journal (Task 22)
+    # no BootUI test; D-metadata, S4: the default is the journal
     _metadata_only(None)
 
 
@@ -708,7 +684,9 @@ def test_source_buffers_ignores_journal_only_filters_and_adds_the_verbatim_warni
     ctx = _ctx()
     _request(ctx, "r1", path="/x", route="/x", ago_ms=2000)
     _request(ctx, "r2", path="/y", route="/y")
-    assert [e["id"] for e in _report(ctx, route="GET /x")["entries"]] == ["r1"], "the default still applies route"
+    by_default = _report(ctx, route="GET /x")  # no journal: the default is the buffers, as BootUI's fallback
+    assert [e["id"] for e in by_default["entries"]] == ["r2", "r1"]
+    assert by_default["warnings"] == [BUFFER_SOURCE_FILTERS]
     by_route = _report(ctx, source="buffers", route="GET /x")
     assert [e["id"] for e in by_route["entries"]] == ["r2", "r1"]
     assert by_route["warnings"] == [BUFFER_SOURCE_FILTERS]
@@ -720,19 +698,15 @@ def test_the_journal_feed_report_is_available_when_the_journal_records():
     # no BootUI test; covers JournalActivityReports.java:114-125
     ctx = _journal_ctx(sql=False, exceptions=False)
     ctx.capture.exchanges = None
-    assert _report(ctx)["available"] is False, "positive control: no buffer serves the default feed"
+    assert _report(ctx, source="buffers")["available"] is False, "positive control: no buffer serves the feed"
+    by_default = _report(ctx)  # the journal serves the default while it records (D-source)
+    assert by_default["sources"] == ["Runtime journal"]
+    assert by_default["entries"] == _report(ctx, source="journal")["entries"]
     report = _report(ctx, source="journal")
     assert list(report) == list(REPORT_KEYS)
     assert report["available"] is True
     assert report["warnings"] == []
     assert len(report["entries"]) == 1
-
-
-# Task 22 removes this mark; applied after the definition so the test's source is unchanged
-_TASK_22 = pytest.mark.xfail(strict=True, reason="Task 22")
-test_metadata_only_serves_the_buffer_feed_with_a_warning_by_default = _TASK_22(
-    test_metadata_only_serves_the_buffer_feed_with_a_warning_by_default
-)
 
 
 def test_characterization_the_journal_report_carries_the_cached_health_status():

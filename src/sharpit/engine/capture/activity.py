@@ -13,7 +13,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from sharpit.engine import sqla
-from sharpit.engine.capture.activity_feed import FeedFilter, RowDetails, render_feed
+from sharpit.engine.capture.activity_feed import FeedFilter, RowDetails, panel_gate, render_feed
 from sharpit.engine.capture.activity_shape import ENTRY_KEYS as ENTRY_KEYS  # re-exported for the tests
 from sharpit.engine.capture.activity_shape import KPI_KEYS as KPI_KEYS
 from sharpit.engine.capture.activity_shape import entry as _entry
@@ -100,7 +100,10 @@ def _sources(ctx: SharpitContext) -> tuple[dict[str, Any], list[str]]:
 
 
 def unavailable_reason(ctx: SharpitContext) -> str | None:
-    """None while at least one source is on and available (spec §13.1)."""
+    """None while the runtime journal records and the panel is enabled (D-available), or while at least one buffer
+    source is on and available (spec §13.1)."""
+    if ctx.capture.journal is not None and panel_gate(ctx.settings)("activity"):
+        return None
     found, warnings = _sources(ctx)
     if found:
         return None
@@ -242,18 +245,6 @@ def _exception_entries(groups: list[dict[str, Any]], request_ids: set[str]) -> l
     return entries
 
 
-def _requests_on_route(exchanges: list[dict[str, Any]], route: str | None) -> set[str] | None:
-    """``JournalActivityFeed.requestsOnRoute``: match either ``METHOD /template`` or ``/template``."""
-    wanted = (route or "").strip()
-    if not wanted:
-        return None
-    return {
-        r["id"]
-        for r in exchanges
-        if wanted in (f"{(r['method'] or 'UNKNOWN').strip().upper()} {r['route']}", r["route"])
-    }
-
-
 def _matches_text(entry: dict[str, Any], needle: str) -> bool:
     return not needle or any(
         needle in str(entry[k]).lower() for k in ("summary", "detail", "path", "method", "correlationId") if entry[k]
@@ -266,7 +257,6 @@ def _matches_entry(
     wanted_severity: str,
     since: int,
     needle: str,
-    route_requests: set[str] | None,
 ) -> bool:
     if entry["timestamp"] <= since:
         return False
@@ -274,10 +264,6 @@ def _matches_entry(
         return False
     if wanted_severity and entry["severity"] != wanted_severity:
         return False
-    if route_requests is not None:
-        owner = entry["id"] if entry["type"] == "REQUEST" else entry["parentId"]
-        if owner is None or owner not in route_requests:
-            return False
     return _matches_text(entry, needle)
 
 
@@ -288,7 +274,6 @@ def _visible(
     severity: str | None,
     since: int | None,
     q: str | None,
-    route_requests: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     wanted_type = (type or "").strip().upper()
     wanted_severity = (severity or "").strip().upper()
@@ -298,7 +283,7 @@ def _visible(
     for entry in entries:
         if len(visible) >= cap:
             break
-        if _matches_entry(entry, wanted_type, wanted_severity, min_ts, needle, route_requests):
+        if _matches_entry(entry, wanted_type, wanted_severity, min_ts, needle):
             visible.append(entry)
     return visible
 
@@ -357,25 +342,24 @@ def activity_report(
     request_id: str | None = None,
     no_request: str | bool | None = None,
 ) -> dict[str, Any]:
-    """``LiveActivityController.live``: the feed from the asked source. The default serves the buffers until it flips
-    to the journal (Task 22); ``buffers`` ignores the journal-only filters; ``journal`` falls back to the buffers with
-    a warning when the journal does not record or withholds its events (D-metadata)."""
+    """``LiveActivityController.live``: the feed from the asked source, the journal by default while it records
+    (D-source); ``buffers`` ignores the journal-only filters; the journal falls back to the buffers when it does not
+    record, with a warning when it was asked for, or when it withholds its events (D-metadata)."""
     asked = parse_feed_source(source, ctx.masker)
-    if asked is None:  # get_live_activity's route and run apply to the buffers until the default flips
-        if journal_filters:
-            return _buffer_report(ctx, type, severity, since, limit, q, [BUFFER_SOURCE_FILTERS])
-        return _buffer_report(ctx, type, severity, since, limit, q, [], route=route, run=run)
     query = FeedFilter.of(
         type=type, severity=severity, since=since, route=route, run=run, request_id=request_id,
         no_request=no_request, text=q,
     )  # fmt: skip
     notes: list[str] = []
-    if asked == "journal":
+    if asked != "buffers":
         journal = ctx.capture.journal
         report = None if journal is None else _journal_report(ctx, journal, query, limit)
         if report is not None:
             return report
-        notes.append(JOURNAL_UNAVAILABLE if journal is None else METADATA_ONLY_BUFFERS)
+        if journal is not None:
+            notes.append(METADATA_ONLY_BUFFERS)
+        elif asked == "journal":
+            notes.append(JOURNAL_UNAVAILABLE)
     if journal_filters or query.journal_only:
         notes.append(BUFFER_SOURCE_FILTERS)
     return _buffer_report(ctx, type, severity, since, limit, q, notes)
@@ -419,9 +403,6 @@ def _buffer_report(
     limit: int | None,
     q: str | None,
     notes: list[str],
-    *,
-    route: str | None = None,
-    run: str | None = None,
 ) -> dict[str, Any]:
     """``LiveActivityReport`` from the panel buffers, newest first; ``typeCounts`` and KPIs count every entry, before
     the filters; ``notes`` follow the buffers' own warnings."""
@@ -447,12 +428,7 @@ def _buffer_report(
         type_counts[entry["type"]] = type_counts.get(entry["type"], 0) + 1
 
     cap = settings.activity_max_entries if not limit or limit <= 0 else min(limit, settings.activity_max_entries)
-    wanted_run = (run or "").strip()
-    if wanted_run and wanted_run != ctx.run_id:
-        visible = []
-    else:
-        route_requests = _requests_on_route(exchanges, route)
-        visible = _visible(entries, cap, type, severity, since, q, route_requests)
+    visible = _visible(entries, cap, type, severity, since, q)
     return {
         "available": bool(found),
         "entries": visible,

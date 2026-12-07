@@ -95,6 +95,27 @@ def test_activity_unavailable_when_installed_too_late():
     assert client.get("/host").status_code == 200  # the middleware stack is built now
     _HANDLES.append(install(late, enabled="ON", show_banner=False, panels={"sql-trace": {"enabled": False}}))
     panel = next(p for p in client.get("/sharpit/api/panels").json()["panels"] if p["id"] == "activity")
+    assert (panel["available"], panel["unavailableReason"]) == (True, None), "the journal records: D-available"
+    assert client.get(API).json()["available"] is True
+    assert client.get(API, params={"source": "buffers"}).json()["available"] is False
+
+
+def test_activity_unavailable_when_installed_too_late_without_the_journal():
+    # no BootUI test; D-available: the buffers alone decide while the journal does not record
+    late = FastAPI()
+    late.get("/host")(lambda: {})
+    client = _client(late)
+    assert client.get("/host").status_code == 200  # the middleware stack is built now
+    _HANDLES.append(
+        install(
+            late,
+            enabled="ON",
+            show_banner=False,
+            panels={"sql-trace": {"enabled": False}},
+            runtime_journal_enabled=False,
+        )
+    )
+    panel = next(p for p in client.get("/sharpit/api/panels").json()["panels"] if p["id"] == "activity")
     assert (panel["available"], panel["unavailableReason"]) == (False, CAPTURE_TOO_LATE_REASON)
     assert client.get(API).json()["available"] is False
 
@@ -124,7 +145,7 @@ def test_disabled_http_exchanges_no_headers():
     client = _client(app)
     client.get("/pets", headers={"x-demo": "1"})
     assert client.get("/sharpit/api/http-exchanges").status_code == 403  # the panel's own route stays closed
-    report = _rpc(client, "get_live_activity", {"limit": 5})["structuredContent"]
+    report = client.get(API, params={"source": "buffers", "limit": 5}).json()  # the journal gates http rows by panel
     rid = report["entries"][0]["id"]
     request = client.get(f"{API}/request/{rid}").json()["request"]
     assert (request["path"], request["requestHeaders"], request["responseHeaders"]) == ("/pets", [], [])
@@ -232,12 +253,14 @@ def test_activity_journal_filters_warn_only_when_given():
     client = _client(app)
     client.get("/pets")
     for params in ({"route": "/pets"}, {"run": "r"}, {"requestId": "x"}, {"noRequest": "true"}):
-        assert BUFFER_SOURCE_FILTERS in client.get(API, params=params).json()["warnings"], params
+        buffers = client.get(API, params={"source": "buffers", **params}).json()
+        assert BUFFER_SOURCE_FILTERS in buffers["warnings"], params
     for params in ({}, {"noRequest": "false"}):
-        assert BUFFER_SOURCE_FILTERS not in client.get(API, params=params).json()["warnings"], params
+        buffers = client.get(API, params={"source": "buffers", **params}).json()
+        assert BUFFER_SOURCE_FILTERS not in buffers["warnings"], params
     for params in ({"route": "/pets"}, {"run": "r"}, {"requestId": "x"}, {"noRequest": "true"}):
-        served = client.get(API, params={"source": "journal", **params}).json()
-        assert BUFFER_SOURCE_FILTERS not in served["warnings"], f"the journal serves {params}"
+        served = client.get(API, params=params).json()
+        assert BUFFER_SOURCE_FILTERS not in served["warnings"], f"the journal serves {params} by default"
         assert served["sources"] == ["Runtime journal"], params
 
 

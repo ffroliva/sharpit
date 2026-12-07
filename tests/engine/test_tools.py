@@ -1170,27 +1170,25 @@ def test_get_live_activity_selects_type_severity_and_text_qualifiers(monkeypatch
     assert "orders" in entry["summary"].lower()
 
 
-def test_get_live_activity_route_qualifier_keeps_route_requests_and_children(monkeypatch: pytest.MonkeyPatch):
+def test_get_live_activity_route_and_run_qualifiers_on_the_buffer_fallback_warn_and_keep_every_entry(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # no BootUI test; covers LiveActivityController.java:937-948 through BootUiMcpTools.java:343-356: without a journal
+    # the buffers serve the feed and the route and run qualifiers are named in a warning, not applied
+    from sharpit.engine.capture.activity import BUFFER_SOURCE_FILTERS
+
     ctx = _activity_ctx(monkeypatch)
+    assert ctx.capture.journal is None
+    everything = _call_or_error(ctx, "get_live_activity", {})
+    assert len(everything["entries"]) == 9
+    for query in ("route:/x/{id}", f"run:{ctx.run_id}", "run:other-run"):
+        out = _call_or_error(ctx, "get_live_activity", {"query": query})
+        assert out["entries"] == everything["entries"], query
+        assert BUFFER_SOURCE_FILTERS in out["warnings"], query
 
-    out = _call_or_error(ctx, "get_live_activity", {"query": "route:/x/{id}"})
-    assert {(e["type"], e["parentId"] or e["id"]) for e in out["entries"]} == {
-        ("REQUEST", "r-x"),
-        ("SQL", "r-x"),
-        ("EXCEPTION", "r-x"),
-    }
-    assert len(out["entries"]) == 4
 
-
-def test_get_live_activity_run_and_durable_scope_qualifiers(monkeypatch: pytest.MonkeyPatch):
+def test_get_live_activity_durable_scope_qualifiers(monkeypatch: pytest.MonkeyPatch):
     ctx = _activity_ctx(monkeypatch)
-
-    current_run = _call_or_error(ctx, "get_live_activity", {"query": f"run:{ctx.run_id}"})
-    assert len(current_run["entries"]) == 9
-
-    other_run = _call_or_error(ctx, "get_live_activity", {"query": "run:other-run"})
-    assert other_run["entries"] == []
-
     for qualifier in ("namespace:prod", "application:shop", f"instance:{ctx.instance_id}", "instance:host-a"):
         scoped = _call_or_error(ctx, "get_live_activity", {"query": qualifier})
         assert scoped["entries"] == []
@@ -1207,7 +1205,7 @@ def test_get_live_activity_with_qualifiers_has_no_side_effects(
     by_run = _call_or_error(ctx, "get_live_activity", {"query": f"run:{ctx.run_id}"})
     durable = _call_or_error(ctx, "get_live_activity", {"query": "namespace:prod"})
     assert len(sql_slow["entries"]) == 1
-    assert len(by_route["entries"]) == 4
+    assert len(by_route["entries"]) == 9
     assert len(by_run["entries"]) == 9
     assert durable["entries"] == []
     assert no_side_effects.violations == []
@@ -1218,11 +1216,10 @@ def test_get_live_activity_with_qualifiers_has_no_side_effects(
 
 def _journal_activity_ctx(monkeypatch: pytest.MonkeyPatch) -> SharpitContext:
     """A context whose journal records two requests on two routes, one with a child statement, and whose exchange
-    buffer holds one request; get_live_activity is asked for the journal, as MCP and CLI carry no source argument."""
+    buffer holds one request; get_live_activity serves the journal by default (D-source), as MCP and CLI carry no
+    source argument."""
     import time
-    from functools import partial
 
-    from sharpit.engine import tools
     from sharpit.engine.capture.exchanges import HttpExchangeBuffer, exchange_row
     from sharpit.engine.capture.journal import RuntimeJournal
 
@@ -1262,7 +1259,6 @@ def _journal_activity_ctx(monkeypatch: pytest.MonkeyPatch) -> SharpitContext:
             finished_epoch_ns=started + 1_000_000, route="/b",
         )
     )  # fmt: skip
-    monkeypatch.setattr(tools, "_live_activity_view", partial(tools._live_activity_view, source="journal"))
     return ctx
 
 

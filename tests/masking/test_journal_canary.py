@@ -82,8 +82,21 @@ def _feed_events(canary: str) -> list[dict[str, object]]:
             "requestId": FEED_REQUEST,
             "thread": thread,
         },
-        {"source": "log", "level": "ERROR", "logger": "app", "template": f"login password={canary}", "thread": thread},
-        {"source": "exception", "exceptionClass": "ValueError", "groupId": "g1", "thread": thread},
+        {
+            "source": "log",
+            "level": "ERROR",
+            "logger": "app",
+            "template": f"login password={canary}",
+            "epochMillis": 1_700_000_000_002,  # a row needs a time to render (activity_rows.readable)
+            "thread": thread,
+        },
+        {
+            "source": "exception",
+            "exceptionClass": "ValueError",
+            "groupId": "g1",
+            "epochMillis": 1_700_000_000_003,
+            "thread": thread,
+        },
     ]
 
 
@@ -223,6 +236,7 @@ def _rest_reads(world: World, canary: str, base: dict[str, str]) -> dict[str, st
         {"q": "jsessionid"},
         {"source": "journal"},
         {"source": "buffers"},
+        {"source": f"password={canary}"},  # an unknown source: the 400 body echoes it masked (D-echo)
         {"noRequest": "true"},
     ]
     return {f"GET {ACTIVITY} {base | v}": world.client.get(ACTIVITY, params=base | v).text for v in variants}
@@ -259,6 +273,7 @@ def _journal_rows(world: World, text: str) -> bool:
     return f"{world.journal.run_id}-" in text
 
 
+@pytest.mark.parametrize("surface_name", ["rest-journal", "rest-default", "mcp", "cli"])
 def test_canary_never_reaches_the_live_activity_feed_through_json_mcp_or_cli(
     surface_name: str, canary: str, tmp_path: Path
 ) -> None:
@@ -272,9 +287,11 @@ def test_canary_never_reaches_the_live_activity_feed_through_json_mcp_or_cli(
 
 def test_live_activity_feed_shows_the_canary_with_masking_off(canary: str, tmp_path: Path) -> None:
     with _world(canary, str(tmp_path), masking_off=True) as world:
-        text = world.client.get(ACTIVITY, params={"source": "journal"}).text
-        assert _journal_rows(world, text), "no journal rows"
-    assert canary in text
+        report = world.client.get(ACTIVITY, params={"source": "journal"}).json()
+        assert _journal_rows(world, json.dumps(report)), "no journal rows"
+    assert {"REQUEST", "SQL", "LOG", "EXCEPTION"} <= {entry["type"] for entry in report["entries"]}
+    assert [e["summary"] for e in report["entries"] if e["type"] == "LOG"] == [f"login password={canary}"]
+    assert canary in json.dumps(report)
 
 
 def test_the_live_activity_read_has_no_side_effects_over_rest_mcp_and_cli(
@@ -289,19 +306,3 @@ def test_the_live_activity_read_has_no_side_effects_over_rest_mcp_and_cli(
         }
         assert {name: _journal_rows(world, text) for name, text in reads.items()} == dict.fromkeys(reads, True)
     assert no_side_effects.violations == []
-
-
-# The journal feed's tasks remove these marks; applied after the definitions so each test's source is unchanged
-_TASK_22 = pytest.mark.xfail(strict=True, reason="journal feed: Task 22")
-test_canary_never_reaches_the_live_activity_feed_through_json_mcp_or_cli = pytest.mark.parametrize(
-    "surface_name",
-    [
-        "rest-journal",
-        pytest.param("rest-default", marks=_TASK_22),
-        pytest.param("mcp", marks=_TASK_22),
-        pytest.param("cli", marks=_TASK_22),
-    ],
-)(test_canary_never_reaches_the_live_activity_feed_through_json_mcp_or_cli)
-test_the_live_activity_read_has_no_side_effects_over_rest_mcp_and_cli = _TASK_22(
-    test_the_live_activity_read_has_no_side_effects_over_rest_mcp_and_cli
-)
