@@ -120,6 +120,7 @@ def _build_row(
         "_requestId": request_id,
         "_otelTraceId": otel_trace_id,
         "_panel": panel,
+        "_inBuffer": panel,
         "_savepoint": savepoint,
         "_journal": journal_offer,
     }
@@ -416,6 +417,9 @@ class TransactionRecorder:
         self, entry_id: int, row: dict[str, Any], status: str, error: BaseException | None, *, settle: bool
     ) -> None:
         self._close_locked(row, status, error)
+        if not row.get("_inBuffer", True):
+            row["_inBuffer"] = True
+            self._entries.append(row)
         if settle:
             self._unsettled[entry_id] = row
         while len(self._entries) > self.max_entries:
@@ -457,10 +461,8 @@ class TransactionRecorder:
         with self._lock:
             self._entries.clear()
             self._unsettled.clear()
-            for entry_id in [eid for eid, row in self._open.items() if not bool(row.get("_journal", True))]:
-                self._open.pop(entry_id, None)
             for row in self._open.values():
-                row["_panel"] = False
+                row["_inBuffer"] = False
         self.changes.signal()
 
     def open_journal_events(self) -> tuple[dict[str, object], ...]:
@@ -502,6 +504,7 @@ class TransactionRecorder:
                 "_requestId",
                 "_otelTraceId",
                 "_panel",
+                "_inBuffer",
                 "_savepoint",
                 "_journal",
             ):

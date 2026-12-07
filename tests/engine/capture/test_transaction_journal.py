@@ -650,7 +650,6 @@ def test_evicted_open_row_exceeding_bound_counts_dropped_and_clear_does_not() ->
     assert [r["method"] for r in journal.records("transaction")] == ["m2"]
 
 
-@pytest.mark.xfail(strict=True, reason="fix3")
 def test_clear_empties_finished_buffer_and_records_in_flight_rows_in_panel_on_end() -> None:
     from sharpit.engine.capture.journal import RuntimeJournal
     from sharpit.engine.masking import Exposure, Masker
