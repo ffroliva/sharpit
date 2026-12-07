@@ -74,9 +74,7 @@ def _unnested_overlap(first: Window, second: Window) -> bool:
     if first.thread is not None and second.thread is not None and first.thread != second.thread:
         return False
     if first.end_nanos <= second.start_nanos or second.end_nanos <= first.start_nanos:
-        return (first.start_nanos == first.end_nanos and second.start_nanos < first.start_nanos < second.end_nanos) or (
-            second.start_nanos == second.end_nanos and first.start_nanos < second.start_nanos < first.end_nanos
-        )
+        return False
     if first.start_nanos <= second.start_nanos and second.end_nanos <= first.end_nanos:
         return not second.nested
     if second.start_nanos <= first.start_nanos and first.end_nanos <= second.end_nanos:
@@ -102,7 +100,7 @@ def _has_unwindowed_write(windows: Sequence[Window], sql_events: Iterable[Mappin
     if not windows:
         return False
     all_threads_known = all(window.thread is not None for window in windows)
-    window_threads = {window.thread for window in windows} if all_threads_known else set()
+    window_threads: set[str | None] = {window.thread for window in windows} if all_threads_known else set()
     for stmt in sql_events:
         if not _is_executed_write(stmt):
             continue

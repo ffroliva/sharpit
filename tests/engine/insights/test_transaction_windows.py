@@ -193,3 +193,16 @@ def test_a_write_inside_another_threads_window_and_outside_its_own_marks_placeme
     windows = TransactionWindows([worker_tx, loop_tx], [loop_write_in_worker_tx, loop_read_in_loop_tx])
     assert windows.complete is False
     assert windows.can_place(loop_write_in_worker_tx) is False
+
+
+def test_zero_length_window_strictly_inside_outer_is_covered_by_containment() -> None:
+    outer = _tx(start_nanos=100, duration_nanos=100, thread="asyncio-loop")
+    zero_inside = _tx(start_nanos=150, duration_nanos=0, thread="asyncio-loop")
+    assert TransactionWindows([outer, zero_inside]).complete is False
+    assert TransactionWindows([zero_inside, outer]).complete is False
+
+    zero_savepoint = _tx(start_nanos=150, duration_nanos=0, thread="asyncio-loop", nested=True, savepoint=True)
+    assert TransactionWindows([outer, zero_savepoint]).complete is True
+
+    zero_touching = _tx(start_nanos=100, duration_nanos=0, thread="asyncio-loop")
+    assert TransactionWindows([zero_touching, outer]).complete is True
