@@ -15,10 +15,17 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import quote
 
+from sharpit.engine.advisors.findings import assessed_in_part
 from sharpit.engine.masking import Masker
+from sharpit.engine.testsession.outcome import unchecked_advisors
 from sharpit.engine.testsession.report import write_json
 
 SCHEMA_URI = "https://json.schemastore.org/sarif-2.1.0.json"
+# notification descriptor ids: sharpit names, pending a shape agreed with BootUI (jdubois/boot-ui#1794)
+NOT_CHECKED = "SHARPIT-ADVISOR-NOT-CHECKED"
+PARTIAL = "SHARPIT-ADVISOR-PARTIAL"
+_NOT_RUN = frozenset({"UNKNOWN", "SKIPPED"})
+_NO_PROOF = "having no finding from it is not proof there is none"
 FINGERPRINT_KEY = (
     "sharpitFingerprint/v1"  # bump the suffix when the fingerprint algorithm changes, not when a rule's identities do
 )
@@ -85,8 +92,57 @@ def _result(finding: Mapping[str, Any], masker: Masker) -> dict[str, Any]:
     return result
 
 
+def _reason(masker: Masker, reason: object) -> str | None:
+    return None if reason is None else _text(masker, reason)
+
+
+def _note(masker: Masker, descriptor: str, text: str) -> dict[str, Any]:
+    return {"level": "note", "descriptor": {"id": descriptor}, "message": {"text": _text(masker, text)}}
+
+
+def _not_checked(data: Mapping[str, Any], masker: Masker) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """``advisorsNotChecked`` in registry order, and a note for each one whose report entry says it could not run."""
+    entries = {advisor["advisor"]: advisor for advisor in data["advisors"]}
+    listed: list[dict[str, Any]] = []
+    notes: list[dict[str, Any]] = []
+    for advisor in unchecked_advisors(data):
+        entry: Mapping[str, Any] = entries.get(advisor, {})
+        status, reason = entry.get("status"), _reason(masker, entry.get("reason"))
+        listed.append({"advisor": advisor, "status": status, "reason": reason})
+        if status in _NOT_RUN:
+            because = f": {reason}" if reason else ""
+            text = f"advisor '{advisor}' did not check this run ({status}){because}; {_NO_PROOF}"
+            notes.append(_note(masker, NOT_CHECKED, text))
+    return listed, notes
+
+
+def _in_part(advisor: Mapping[str, Any]) -> bool:
+    return advisor["status"] == "PARTIAL" or any(
+        assessed_in_part(app["status"], app["reason"], app["evidence"]) for app in advisor["apps"]
+    )
+
+
+def _coverage(data: Mapping[str, Any], masker: Masker) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The run properties naming what the run did not check, and the notes for this run's own gaps (#328)."""
+    not_checked, notes = _not_checked(data, masker)
+    in_part = [advisor["advisor"] for advisor in data["advisors"] if _in_part(advisor)]
+    notes.extend(
+        _note(masker, PARTIAL, f"advisor '{advisor}' assessed the application in part; {_NO_PROOF}")
+        for advisor in in_part
+    )
+    properties = {
+        "advisorsNotChecked": not_checked,
+        "advisorsAssessedInPart": in_part,
+        "warnings": [_text(masker, warning) for warning in data["warnings"]],
+    }
+    return properties, notes
+
+
 def to_sarif(data: Mapping[str, Any], masker: Masker) -> dict[str, Any]:
-    """One run: ``tool.driver`` names sharpit and each rule once; one result per finding, in report order."""
+    """One run: ``tool.driver`` names sharpit and each rule once; one result per finding, in report order.
+
+    The run's properties and its one invocation carry what the run did not check; they add no result.
+    """
     findings: list[Mapping[str, Any]] = data["findings"]
     rules = sorted({finding["ruleId"] for finding in findings})
     driver = {
@@ -95,11 +151,15 @@ def to_sarif(data: Mapping[str, Any], masker: Masker) -> dict[str, Any]:
         "informationUri": INFORMATION_URI,
         "rules": [{"id": rule} for rule in rules],
     }
-    return {
-        "$schema": SCHEMA_URI,
-        "version": "2.1.0",
-        "runs": [{"tool": {"driver": driver}, "results": [_result(finding, masker) for finding in findings]}],
+    properties, notes = _coverage(data, masker)
+    run = {
+        "tool": {"driver": driver},
+        # the run completed: its gaps are reported as notes, never as a failed execution
+        "invocations": [{"executionSuccessful": True, "toolExecutionNotifications": notes}],
+        "results": [_result(finding, masker) for finding in findings],
+        "properties": properties,
     }
+    return {"$schema": SCHEMA_URI, "version": "2.1.0", "runs": [run]}
 
 
 def write_sarif(path: Path, data: Mapping[str, Any], masker: Masker) -> None:

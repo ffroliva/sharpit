@@ -8,9 +8,10 @@ from sharpit.engine.advisors.registry import ADVISORS
 from sharpit.engine.testsession.facts import SessionFacts
 from sharpit.engine.testsession.gates import ADVISOR as TEST_RUNTIME_GATES
 from sharpit.engine.testsession.gates import GATE_IDS, SWALLOWED, TEST_DOUBLE_NOTE
+from sharpit.engine.testsession.outcome import unchecked_advisors
 from sharpit.engine.testsession.report import TEST_RUNTIME, finding_fails
 from sharpit.engine.testsession.sink import report_masker
-from sharpit.pytest_plugin.apps import AUTODETECT, DETECTED_BY, advisor_assessors, skip_reason
+from sharpit.pytest_plugin.apps import AUTODETECT, DETECTED_BY, skip_reason
 from sharpit.pytest_plugin.swallowed import SOURCE as SWALLOWED_SOURCE
 
 
@@ -119,10 +120,6 @@ def _count(number: int, noun: str) -> str:
     return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
 
 
-# an app SKIPPED or UNKNOWN was not assessed, so it proves nothing
-_ASSESSED = frozenset({"PASSED", "FAILED", "PARTIAL"})
-
-
 def _swallowed_capture_note(parts: list[SessionFacts], missing_workers: int) -> str:
     unavailable = [
         source
@@ -137,18 +134,13 @@ def _swallowed_capture_note(parts: list[SessionFacts], missing_workers: int) -> 
 
 
 def _write_coverage(terminalreporter: Any, state: Any, data: dict[str, Any], *, capture_note: str = "") -> None:
+    del state  # advisors disabled leave no assessed app in the report, so the report alone decides
     try:
-        assessors: set[str] = (
-            {advisor for advisor, _ in advisor_assessors()} | {"http-security"} if state.options.advisors else set()
-        )
-        ran = {
-            advisor["advisor"]
-            for advisor in data["advisors"]
-            if advisor["advisor"] in assessors and any(app.get("status") in _ASSESSED for app in advisor["apps"])
-        }
+        not_ran = unchecked_advisors(data)
+        ran = sorted(spec.id for spec in ADVISORS if spec.id not in {*not_ran, TEST_RUNTIME_GATES})
         checked = [f"{TEST_RUNTIME_GATES} gates ({', '.join(GATE_IDS)})"]
-        checked.extend(f"{_advisor_name(advisor)} advisor" for advisor in sorted(ran))
-        unchecked = [_advisor_name(spec.id) for spec in ADVISORS if spec.id not in ran | {TEST_RUNTIME_GATES}]
+        checked.extend(f"{_advisor_name(advisor)} advisor" for advisor in ran)
+        unchecked = [_advisor_name(advisor) for advisor in not_ran]
         terminalreporter.write_line(f"sharpit checked: {', '.join(checked)}{capture_note}")
     except Exception:  # noqa: BLE001
         terminalreporter.write_line("sharpit could not list what it checked")
