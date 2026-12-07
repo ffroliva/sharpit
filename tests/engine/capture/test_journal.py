@@ -671,6 +671,25 @@ def test_runtime_journal_run_id_is_32_lowercase_hex() -> None:
     assert first.run_id != second.run_id
 
 
+def test_a_journal_takes_the_run_id_it_is_given() -> None:
+    given = "0123456789abcdef" * 2
+    assert _journal_module().RuntimeJournal(run_id=given).run_id == given
+
+
+def test_status_run_id_is_the_given_run_id() -> None:
+    given = "fedcba9876543210" * 2
+    assert _journal_module().RuntimeJournal(run_id=given).status()["runId"] == given
+
+
+# Task 3 removes these marks; applied after the definitions so each test's source is unchanged when they go
+test_a_journal_takes_the_run_id_it_is_given = pytest.mark.xfail(strict=True, reason="Task 3")(
+    test_a_journal_takes_the_run_id_it_is_given
+)
+test_status_run_id_is_the_given_run_id = pytest.mark.xfail(strict=True, reason="Task 3")(
+    test_status_run_id_is_the_given_run_id
+)
+
+
 def test_request_routes_copies_only_http_events_under_the_lock() -> None:
     journal = _journal_module().RuntimeJournal()
     journal.offer({"source": "http", "requestId": "r1", "route": "GET /items"})

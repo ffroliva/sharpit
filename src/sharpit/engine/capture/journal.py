@@ -326,7 +326,9 @@ class RuntimeJournal:
         queue_capacity: int = 10_000,
         sources: Iterable[str] | None = None,
         masker: Masker | None = None,
+        run_id: str | None = None,
     ) -> None:
+        del run_id  # stub: Task 3
         self.max_events = max(1, max_events)
         self.max_bytes = max(1, max_bytes)
         self.queue_capacity = max(1, queue_capacity)
