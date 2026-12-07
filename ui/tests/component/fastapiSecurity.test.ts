@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { flushSync } from 'svelte';
 import { expect, it } from 'vitest';
 import FastapiSecurity from '../../src/views/FastapiSecurity.svelte';
 import { harness, json, panel, until } from './support';
@@ -103,4 +104,39 @@ it('an app without FastAPI security shows the reason', async () => {
   });
   mount();
   await until(() => expect(text()).toContain(reason));
+});
+
+// ported: PanelHeader.test.js::disables the error retry action while a refresh is pending
+it('disables Retry while loading even when the retry handler returns nothing', async () => {
+  let failEndpoints = true;
+  let holdEndpoints = false;
+  let resolveEndpoints!: (res: Response) => void;
+  h.fetchMock.mockImplementation((input) => {
+    const url = String(input);
+    if (url === 'api/fastapi-security') return Promise.resolve(json(200, report));
+    if (url === 'api/fastapi-security/endpoints') {
+      if (failEndpoints) return Promise.resolve(json(500, { error: 'boom' }));
+      if (holdEndpoints) return new Promise<Response>((resolve) => (resolveEndpoints = resolve));
+      return Promise.resolve(json(200, endpoints));
+    }
+    return Promise.resolve(json(404, { error: 'unrouted' }));
+  });
+  mount();
+  await until(() => expect(document.querySelector('[role="alert"] button')?.textContent).toBe('Retry'));
+
+  failEndpoints = false;
+  holdEndpoints = true;
+  const retry = document.querySelector<HTMLButtonElement>('[role="alert"] button')!;
+  retry.click();
+  await new Promise((r) => setTimeout(r, 0));
+  flushSync();
+
+  expect(retry.disabled).toBe(true);
+  expect(retry.getAttribute('aria-busy')).toBe('true');
+  retry.click();
+  flushSync();
+
+  expect(h.calls('GET').filter((url) => url === 'api/fastapi-security/endpoints')).toHaveLength(2);
+  resolveEndpoints(json(200, endpoints));
+  await until(() => expect(text()).toContain('TrustedHostMiddleware'));
 });
