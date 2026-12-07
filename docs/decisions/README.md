@@ -7,3 +7,4 @@ Each record states the decision, its status, and the code or tests that enforce 
 - [WSGI request target validation](wsgi-request-target.md) describes how the WSGI adapter checks the original request target and Host header.
 - [Request values in memory](003-request-values-in-memory.md) records the bounded, request-lifetime matching used by the security-sinks sensor.
 - [Dependency audit tooling](004-dependency-audit-tooling.md) records the decision not to adopt OWASP Dependency-Check and the package and workflow audit coverage.
+- [SARIF run coverage](sarif-run-coverage.md) records what a SARIF log carries about the advisors a pytest run did not check.

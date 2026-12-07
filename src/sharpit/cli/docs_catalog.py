@@ -47,6 +47,11 @@ TOPICS = {
         "Dependency audit tooling",
         "Package and workflow audit coverage and the Dependency-Check decision",
     ),
+    "decision-sarif-run-coverage": (
+        "docs/decisions/sarif-run-coverage.md",
+        "SARIF run coverage",
+        "What a SARIF log carries about the advisors a pytest run did not check",
+    ),
 }
 
 

@@ -109,3 +109,15 @@ Individual tests can accept findings using `@pytest.mark.sharpit(...)`:
 The `reason=` keyword argument records the justification with the accepted finding across all outputs: the terminal summary, the JSON report (`sharpit-report/1`), and SARIF 2.1.0 output (under `suppressions` and `properties.reason`).
 
 To enforce in CI that every accepted finding carries a non-empty explanation, use `--sharpit-require-reason` (or the ini option `sharpit_require_reason = true`). When enabled, any accept marker without a reason fails the session with a message naming the test and the marker. When disabled (the default), existing markers without reasons continue to behave as before.
+
+## SARIF output
+
+`--sharpit-sarif PATH` writes one SARIF 2.1.0 log with one result per finding. The run also carries what it did not
+check, without adding a result or changing the gate. `runs[0].properties` holds `advisorsNotChecked` (the advisors the
+terminal lists after "sharpit did not check", each with the `status` and `reason` of its report entry, or `null` when
+it has none), `advisorsAssessedInPart`, and the report's `warnings`. `runs[0].invocations` holds one invocation with
+`executionSuccessful: true` and a `note` for each advisor that was expected to run and did not (report status
+`UNKNOWN` or `SKIPPED`, descriptor `SHARPIT-ADVISOR-NOT-CHECKED`) or that assessed an application in part
+(`SHARPIT-ADVISOR-PARTIAL`). A fully assessed run has no notification, whatever its warnings. Every text is masked. The
+names are sharpit's own, pending a shape agreed with BootUI; see the
+[SARIF run coverage decision](decisions/sarif-run-coverage.md).
