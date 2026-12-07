@@ -32,19 +32,15 @@
     const stream = openStream('api/activity/stream', { onUpdate: () => void report.reload() });
     return () => stream.close();
   });
-  $effect(() => {
-    if (profileId === null) return;
-    const onKeydown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        close();
-      } else if (event.key === 'Tab' && drawer) {
-        trapTab(drawer, event);
-      }
-    };
-    window.addEventListener('keydown', onKeydown);
-    return () => window.removeEventListener('keydown', onKeydown);
-  });
+
+  function onDialogKeydown(event: KeyboardEvent) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      close();
+    } else if (event.key === 'Tab' && drawer) {
+      trapTab(drawer, event);
+    }
+  }
 
   async function loadProfile(entry: ActivityEntry, openerEl?: HTMLElement | null) {
     const seq = ++profileSeq;
@@ -172,14 +168,11 @@
   tabindex="-1"
   aria-modal="true"
   aria-label="Request profile"
+  onkeydown={onDialogKeydown}
   onpointerdown={(event) => (pointerStartedOnBackdrop = event.target === drawer)}
   onclick={(event) => {
     if (event.target === drawer && pointerStartedOnBackdrop) close();
     pointerStartedOnBackdrop = false;
-  }}
-  oncancel={(event) => {
-    event.preventDefault();
-    close();
   }}
   onclose={() => {
     if (profileId !== null) close();
