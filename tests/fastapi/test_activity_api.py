@@ -702,20 +702,3 @@ def test_blank_query_parameters_are_not_journal_only_filters():
         assert BUFFER_SOURCE_FILTERS not in warnings, source
     warned = client.get(API, params={"source": "buffers", "noRequest": " TRUE "}).json()["warnings"]
     assert BUFFER_SOURCE_FILTERS in warned
-
-
-# Task 20 removes these marks; applied after the definitions so each test's source is unchanged when they go
-_TASK_20 = pytest.mark.xfail(strict=True, reason="Task 20")
-test_activity_route_passes_source_route_run_request_id_and_no_request = _TASK_20(
-    test_activity_route_passes_source_route_run_request_id_and_no_request
-)
-test_an_unknown_source_over_rest_is_400_with_the_error_body = _TASK_20(
-    test_an_unknown_source_over_rest_is_400_with_the_error_body
-)
-test_a_request_row_opens_its_profile_through_the_activity_request_route = _TASK_20(
-    test_a_request_row_opens_its_profile_through_the_activity_request_route
-)
-test_blank_query_parameters_are_not_journal_only_filters = _TASK_20(
-    test_blank_query_parameters_are_not_journal_only_filters
-)
-test_activity_journal_filters_warn_only_when_given = _TASK_20(test_activity_journal_filters_warn_only_when_given)

@@ -25,7 +25,10 @@ def build_routes(ctx: Any, _host_app: Any = None) -> list[BaseRoute]:
 
     def activity_feed(request: Request) -> Response:
         params = request.query_params
-        journal_filters = any(params.get(name) for name in _JOURNAL_FILTERS) or params.get("noRequest") == "true"
+        no_request = params.get("noRequest")
+        journal_filters = any(request_journal.has_text(params.get(name)) for name in _JOURNAL_FILTERS) or (
+            (no_request or "").strip().lower() == "true"
+        )
         report = activity.activity_report(
             ctx,
             params.get("type"),
@@ -34,6 +37,11 @@ def build_routes(ctx: Any, _host_app: Any = None) -> list[BaseRoute]:
             parse_int_param(params.get("limit"), "limit"),
             params.get("q"),
             journal_filters=journal_filters,
+            route=params.get("route"),
+            run=params.get("run"),
+            source=params.get("source"),
+            request_id=params.get("requestId"),
+            no_request=no_request,
         )
         return json_response(report)
 

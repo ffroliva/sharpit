@@ -361,9 +361,10 @@ def activity_report(
     to the journal (Task 22); ``buffers`` ignores the journal-only filters; ``journal`` falls back to the buffers with
     a warning when the journal does not record or withholds its events (D-metadata)."""
     asked = parse_feed_source(source, ctx.masker)
-    if asked is None:
-        notes = [BUFFER_SOURCE_FILTERS] if journal_filters else []
-        return _buffer_report(ctx, type, severity, since, limit, q, notes, route=route, run=run)
+    if asked is None:  # get_live_activity's route and run apply to the buffers until the default flips
+        if journal_filters:
+            return _buffer_report(ctx, type, severity, since, limit, q, [BUFFER_SOURCE_FILTERS])
+        return _buffer_report(ctx, type, severity, since, limit, q, [], route=route, run=run)
     query = FeedFilter.of(
         type=type, severity=severity, since=since, route=route, run=run, request_id=request_id,
         no_request=no_request, text=q,

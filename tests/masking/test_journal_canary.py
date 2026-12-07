@@ -292,20 +292,16 @@ def test_the_live_activity_read_has_no_side_effects_over_rest_mcp_and_cli(
 
 
 # The journal feed's tasks remove these marks; applied after the definitions so each test's source is unchanged
-_TASK_20 = pytest.mark.xfail(strict=True, reason="journal feed: Task 20")
 _TASK_22 = pytest.mark.xfail(strict=True, reason="journal feed: Task 22")
 test_canary_never_reaches_the_live_activity_feed_through_json_mcp_or_cli = pytest.mark.parametrize(
     "surface_name",
     [
-        pytest.param("rest-journal", marks=_TASK_20),
+        "rest-journal",
         pytest.param("rest-default", marks=_TASK_22),
         pytest.param("mcp", marks=_TASK_22),
         pytest.param("cli", marks=_TASK_22),
     ],
 )(test_canary_never_reaches_the_live_activity_feed_through_json_mcp_or_cli)
-test_live_activity_feed_shows_the_canary_with_masking_off = _TASK_20(
-    test_live_activity_feed_shows_the_canary_with_masking_off
-)
 test_the_live_activity_read_has_no_side_effects_over_rest_mcp_and_cli = _TASK_22(
     test_the_live_activity_read_has_no_side_effects_over_rest_mcp_and_cli
 )
