@@ -530,6 +530,7 @@ def _connection_id(conn: Any) -> str | None:
 # conn.info outlives a context on a pooled connection, so it holds recorders weakly, never a context.
 Tracked = tuple["weakref.ref[TransactionRecorder]", int]
 PENDING_COMMIT = "sharpit_tx_pending_commit"
+LAST_ERROR = "sharpit_tx_error"
 
 
 def _stack(info: dict[str, Any]) -> list[Tracked]:
@@ -541,13 +542,19 @@ def _savepoints(info: dict[str, Any]) -> list[tuple[str | None, list[Tracked]]]:
     return info.setdefault("sharpit_tx_savepoints", [])
 
 
-def _close(items: list[Tracked], status: str, *, settle: bool | None = None) -> None:
+def _close(
+    items: list[Tracked],
+    status: str,
+    *,
+    error: BaseException | None = None,
+    settle: bool | None = None,
+) -> None:
     should_settle = status == "COMMITTED" if settle is None else settle
     for ref, entry_id in items:
         recorder = ref()
         if recorder is not None:
             try:
-                recorder.end(entry_id, status, settle=should_settle)
+                recorder.end(entry_id, status, error, settle=should_settle)
             except Exception as exc:  # noqa: BLE001 - never alter the application's transaction
                 dispatch.routing_failed(exc)
 
@@ -586,6 +593,7 @@ def _begin(
         _close(stack, "UNKNOWN")
         stack.clear()
         _savepoints(resolved_info).clear()
+        resolved_info.pop(LAST_ERROR, None)
     req_info = REQUEST.get()
     targets = [(ctx, recorder) for ctx in _targets(conn, req_info) if (recorder := _enabled(ctx)) is not None]
     if not targets:
@@ -625,7 +633,8 @@ def _end(info: dict[str, Any], status: str) -> None:
     stack = _stack(info)
     closing, stack[:] = stack[:], []
     _savepoints(info).clear()
-    _close(closing, status)
+    error = info.pop(LAST_ERROR, None)
+    _close(closing, status, error=error if status == "ROLLED_BACK" else None)
 
 
 def _end_savepoint(conn_info: dict[str, Any], name: str, status: str) -> None:
@@ -641,7 +650,8 @@ def _end_savepoint(conn_info: dict[str, Any], name: str, status: str) -> None:
     del savepoints[depth:]
     closing = [item for item in stack if id(item) in tracked]
     stack[:] = [item for item in stack if id(item) not in tracked]
-    _close(closing, status, settle=False)
+    error = conn_info.pop(LAST_ERROR, None)
+    _close(closing, status, error=error if status == "ROLLED_BACK" else None, settle=False)
 
 
 def tx_begin(conn: Any) -> None:
@@ -687,6 +697,7 @@ def _fail_begin_stack(info: dict[str, Any], error: BaseException | None) -> None
         return
     closing, stack[:] = stack[:], []
     _savepoints(info).clear()
+    info.pop(LAST_ERROR, None)
     _fail_entries(closing, error)
 
 
@@ -710,11 +721,13 @@ def tx_handle_error(exception_context: Any) -> None:
             return
         error = exception_context.sqlalchemy_exception or exception_context.original_exception
         stmt = exception_context.statement
+        info = conn.info
         if stmt is not None:
             if isinstance(stmt, str) and stmt.lstrip().upper().startswith("SAVEPOINT"):
-                _fail_savepoint(conn.info, error)
+                _fail_savepoint(info, error)
+            elif info.get("sharpit_tx"):
+                info[LAST_ERROR] = error
             return
-        info = conn.info
         if PENDING_COMMIT in info:
             # Only an error raised while the committing transaction is still active is the DBAPI commit failing.
             _settle(info, error if conn.in_transaction() else None)
@@ -722,6 +735,8 @@ def tx_handle_error(exception_context: Any) -> None:
         in_tx = getattr(conn, "in_transaction", None)
         if not (callable(in_tx) and in_tx()):
             _fail_begin_stack(info, error)
+        elif info.get("sharpit_tx"):
+            info[LAST_ERROR] = error
     except Exception as exc:  # noqa: BLE001 - never affect the application's transaction
         dispatch.routing_failed(exc)
 

@@ -768,7 +768,6 @@ def test_begin_skips_metadata_when_untargeted_and_avoids_duplicate_accepts(
         engine_paused.dispose()
 
 
-@pytest.mark.xfail(strict=True, reason="fix2")
 def test_rollback_after_integrity_error_sets_failed_or_slow_and_failure_class() -> None:
     from sqlalchemy.orm import Session
 
