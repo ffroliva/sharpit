@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import threading
 import time
@@ -882,6 +883,57 @@ def test_transaction_journal_event_records_end_thread_when_completed_on_another_
         record = _only(handle)
         assert record["thread"] == main_thread
         assert record.get("endThread") == "tx-finisher"
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
+@pytest.mark.xfail(strict=True, reason="fix3")
+def test_outer_rollback_keeps_error_after_inner_savepoint_release_and_clears_last_error() -> None:
+    engine = sa.create_engine("sqlite://")
+    with engine.begin() as conn:
+        conn.execute(sa.text("create table t (id integer primary key)"))
+    handle, engine = _install(engine=engine, transactions_slow_transaction_threshold_millis=60_000)
+    try:
+        with engine.connect() as conn:
+            tx = conn.begin()
+            conn.execute(sa.text("insert into t (id) values (1)"))
+            with contextlib.suppress(sa.exc.IntegrityError):
+                conn.execute(sa.text("insert into t (id) values (1)"))
+            sp = conn.begin_nested()
+            conn.execute(sa.text("insert into t (id) values (2)"))
+            sp.commit()
+            tx.rollback()
+            assert transactions.LAST_ERROR not in conn.info
+
+            tx2 = conn.begin()
+            sp2 = conn.begin_nested()
+            try:
+                conn.execute(sa.text("insert into t (id) values (1)"))
+            except sa.exc.IntegrityError:
+                sp2.rollback()
+            assert transactions.LAST_ERROR not in conn.info
+            tx2.rollback()
+            assert transactions.LAST_ERROR not in conn.info
+
+        records = _records(handle)
+        assert len(records) == 4
+        sp_rec, outer_rec, sp2_rec, outer2_rec = records
+        assert sp_rec["savepoint"] is True
+        assert sp_rec["failedOrSlow"] is False
+        assert sp_rec["failureClass"] is None
+        assert outer_rec["savepoint"] is False
+        assert outer_rec["rolledBack"] is True
+        assert outer_rec["failedOrSlow"] is True
+        assert outer_rec["failureClass"] == "sqlalchemy.exc.IntegrityError"
+        assert sp2_rec["savepoint"] is True
+        assert sp2_rec["rolledBack"] is True
+        assert sp2_rec["failedOrSlow"] is True
+        assert sp2_rec["failureClass"] == "sqlalchemy.exc.IntegrityError"
+        assert outer2_rec["savepoint"] is False
+        assert outer2_rec["rolledBack"] is True
+        assert outer2_rec["failedOrSlow"] is False
+        assert outer2_rec["failureClass"] is None
     finally:
         handle.uninstall_capture()
         engine.dispose()
