@@ -19,7 +19,7 @@ from sharpit.engine.capture.journal import SCALAR_BYTES, JournalSink
 _PROCESS_KEYS = ("source", "kind", "target", "requestId", "at", "callSite", "threadName")
 _PROCESS_BASE = sum(map(len, _PROCESS_KEYS)) + len("processes") + len("start") + 2 * SCALAR_BYTES
 _FILE_KEYS = ("source", "kind", "target", "origin", "location", "requestId", "at", "callSite", "threadName")
-_FILE_BASE = sum(map(len, _FILE_KEYS)) + len("files") + len("unknown") + 2 * SCALAR_BYTES
+FILE_BASE = sum(map(len, _FILE_KEYS)) + len("files") + len("unknown") + 2 * SCALAR_BYTES
 _SINK_KEYS = (
     "source", "kind", "target", "parameter", "location",
     "numeric", "bareLiteral", "crossesLiteral", "positionUnknown",
@@ -45,7 +45,7 @@ def row_size(row: Mapping[str, Any]) -> int:
     source = row.get("source")
     if source == "files":
         return (
-            _FILE_BASE
+            FILE_BASE
             + len(row["kind"])
             + len(row["target"])
             + len(row["location"])
@@ -62,6 +62,10 @@ def row_size(row: Mapping[str, Any]) -> int:
     return _sink_row_size(row) if source == "security-sinks" else 0
 
 
+def row_started(row: Mapping[str, Any]) -> int:
+    return 0 if row.get("requestId") is None else row["at"]
+
+
 class Sensor(Protocol):
     name: str
     events: tuple[str, ...]
@@ -74,13 +78,21 @@ class _Busy(threading.local):
 
 
 class _Subscription:
-    __slots__ = ("flat", "on", "record", "sensor", "sink")
+    __slots__ = ("flat", "on", "record", "record_flat", "sensor", "sink")
 
     def __init__(self, sensor: Sensor, sink: JournalSink) -> None:
         self.sensor = sensor
         self.record = sensor.record
         self.sink: weakref.ReferenceType[Any] = weakref.ref(sink)
         self.flat = hasattr(sink, "offer_flat")
+        record_flat: Any = getattr(sensor, "record_flat", None)
+        self.record_flat: Any = (
+            record_flat
+            if callable(record_flat)
+            # Instance-patched record methods use the generic path above.
+            and getattr(sensor.record, "__func__", None) is getattr(type(sensor), "record", None)
+            else None
+        )
         self.on = True
 
 
@@ -143,7 +155,15 @@ class AuditHub:
             busy.active = True
             try:
                 for sub in subs:
-                    self._deliver(sub, event, args)
+                    if sub.flat and sub.record_flat is not None:
+                        sink = sub.sink()
+                        if sink is not None:
+                            try:  # noqa: SIM105 - hot path: avoid contextlib.suppress allocation per event
+                                sub.record_flat(event, args, sink.offer_flat)
+                            except Exception:  # noqa: S110 - an audit hook must never raise into the host's call
+                                pass
+                    else:
+                        self._deliver(sub, event, args)
             finally:
                 busy.active = False
         except Exception:  # noqa: S110 - an audit hook must never raise into the host's call
@@ -157,7 +177,7 @@ class AuditHub:
         try:
             if sub.flat:  # a sensor's row is flat scalars it never touches again
                 for row in sub.record(event, args):
-                    sink.offer_flat(row, row_size(row), 0 if row.get("requestId") is None else row["at"])
+                    sink.offer_flat(row, row_size(row), row_started(row))
             else:
                 for row in sub.record(event, args):
                     sink.offer(row)

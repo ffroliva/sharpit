@@ -63,7 +63,8 @@ class TeeSink:
         self._rings = rows._rings  # pyright: ignore[reportPrivateUsage]
         self._rings_get = rows._rings.get  # pyright: ignore[reportPrivateUsage]
         self._dropped = rows._dropped  # pyright: ignore[reportPrivateUsage]
-        self._flat = hasattr(journal, "offer_flat")
+        self._journal_offer_flat = getattr(journal, "offer_flat", None)
+        self._flat = self._journal_offer_flat is not None
 
     def offer(self, event: Event) -> bool:
         try:  # noqa: SIM105 - publishing never raises into the host
@@ -80,8 +81,8 @@ class TeeSink:
                 ring.append(event)  # type: ignore[arg-type]
         except Exception:  # noqa: S110
             pass
-        if self._flat:
-            return self._journal.offer_flat(event, size, started)  # type: ignore[attr-defined, no-any-return]
+        if (offer_flat := self._journal_offer_flat) is not None:
+            return offer_flat(event, size, started)  # type: ignore[no-any-return]
         return self._journal.offer(event)
 
     def records(self, source: str) -> tuple[dict[str, object], ...]:

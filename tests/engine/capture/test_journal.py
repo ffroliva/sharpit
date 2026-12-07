@@ -691,3 +691,31 @@ def test_request_routes_does_not_hold_the_lock_while_mapping() -> None:
     journal._request_routes = inspect_lock  # type: ignore[method-assign]
     journal.request_routes({"r1"})
     assert observed == [False]
+
+
+def test_offer_flat_preserves_suspend_resume_source_filter_eviction_and_oversize() -> None:
+    journal = _journal_module().RuntimeJournal(max_events=2, max_bytes=100, sources=["files"])
+    assert journal.offer_flat({"source": "other", "target": "x"}, size=20, started=0) is False
+    assert journal.offer_flat({"source": "files", "target": "a"}, size=20, started=10) is True
+    journal.suspend()
+    assert journal.offer_flat({"source": "files", "target": "b"}, size=20, started=20) is False
+    journal.resume()
+    assert journal.offer_flat({"source": "files", "target": "c"}, size=20, started=30) is True
+    assert journal.offer_flat({"source": "files", "target": "d"}, size=20, started=40) is True
+    assert journal.offer_flat({"source": "files", "target": "huge", "requestId": "r1"}, size=200, started=50) is False
+    status = journal.status()
+    assert status["retainedEvents"] == 2
+    assert status["evictedEvents"] == 1
+    assert status["dropped"]["files"] == 2
+    assert status["dropped"]["other"] == 1
+    assert [row["target"] for row in journal.records("files")] == ["c", "d"]
+
+
+def test_offer_flat_counts_invalid_started_as_failed() -> None:
+    journal = _journal_module().RuntimeJournal(sources=("files",))
+    try:
+        result = journal.offer_flat({"source": "files", "target": "x"}, 10, None)
+    except Exception as exc:
+        result = exc
+    assert result is False
+    assert journal.status()["dropped"]["failed"] == 1
