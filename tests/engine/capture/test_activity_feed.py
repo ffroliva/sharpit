@@ -1212,6 +1212,29 @@ def test_a_text_query_matches_the_exception_message_and_location_added_by_the_ro
     assert _ids(journal, text="boom") == []  # without the details the message is not in the row
 
 
+@pytest.mark.xfail(strict=True, reason="text-query counts")
+def test_a_text_query_keeps_the_type_counts_and_kpis_of_the_default_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    # no BootUI test of the journal path; covers McpAgentViews.java:303-307 (the report's typeCounts and kpis are
+    # returned unchanged); LiveActivityControllerTests.activityDelegatesEntriesAndPageInfoToStoreWhenPersistenceEnabled
+    # holds the same for a store-served text query
+    journal = _MemoSpyJournal()
+    _offer(journal, _http("r-slow", path="/slow", routeTemplate="/slow", durationNanos=90_000_000, epochMillis=EPOCH))
+    _offer(journal, _child("sql", "r-slow"))
+    _offer(journal, *(_child("log", None, template=f"failed {i}", epochMillis=EPOCH + 10 + i) for i in range(4)))
+    monkeypatch.setattr(activity_feed, "TEXT_WINDOW_EVENTS", 3)  # the ring is longer than the text window
+    default = _feed(journal)
+    journal.memos.clear()
+    searched = _feed(journal, text="failed")
+    assert len({id(memo) for memo in journal.memos}) == 1  # one read: the text and default windows share a memo
+    # positive control: the rows still come from the text window only
+    assert [row["summary"] for row in searched.entries] == ["failed 3", "failed 2", "failed 1"]
+    assert searched.warnings == [_window_warning(3, 6)]
+    assert default.type_counts == {"REQUEST": 1, "SQL": 1, "LOG": 4}
+    assert default.kpis["slowestEndpoint"] == "/slow"
+    assert searched.type_counts == default.type_counts
+    assert searched.kpis == default.kpis
+
+
 def test_a_text_query_does_not_search_the_correlation_id() -> None:
     journal = _journal()
     _offer(journal, _child("log", None, traceId="abc123trace", template="cache miss"))
