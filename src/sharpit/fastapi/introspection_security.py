@@ -194,8 +194,10 @@ def middleware_instance_fact(middleware: object, limitations: list[str], mount: 
     options = attrs(middleware)
     expected = _MIDDLEWARE_OPTIONS.get(simple, ())
     if any(key not in options for key in expected):
-        # the instance does not keep every constructor option (SessionMiddleware keeps a signer): skip, never default
-        return MiddlewareFacts(name, (), mount, tuple(sorted(expected)))
+        # the instance does not keep every constructor option (SessionMiddleware keeps a signer, Starlette 0.44's
+        # CORSMiddleware no allow_credentials): has_args=True reads the kept ones and marks a missing one unreadable
+        flags, unreadable = FLAG_READERS[simple](options, True)
+        return MiddlewareFacts(name, tuple(sorted(flags)), mount, tuple(sorted(unreadable)))
     flags, unreadable = _entry_flags(name, {"kwargs": options}, limitations, mount)
     return MiddlewareFacts(name, flags, mount, unreadable)
 
