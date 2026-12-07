@@ -159,7 +159,12 @@ class TestSessionSink:
         with self._lock:
             if reason not in self.facts.warnings:
                 self.facts.warnings.append(reason)
-            if not any(source["name"] == "pytest-plugin" for source in self.facts.sources):
+            # A plain loop, not a generator expression: first entry into a generator at the recursion limit, with
+            # another sys.monitoring tool (coverage's sysmon core) beside EXCEPTION_HANDLED, stalls CPython 3.12-3.13.
+            for source in self.facts.sources:
+                if source["name"] == "pytest-plugin":
+                    break
+            else:
                 self.facts.sources.append(
                     {"name": "pytest-plugin", "attached": False, "reason": reason, "limitations": []}
                 )
