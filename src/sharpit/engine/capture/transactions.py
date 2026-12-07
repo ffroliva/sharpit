@@ -497,12 +497,13 @@ def _savepoints(info: dict[str, Any]) -> list[tuple[str | None, list[Tracked]]]:
     return info.setdefault("sharpit_tx_savepoints", [])
 
 
-def _close(items: list[Tracked], status: str) -> None:
+def _close(items: list[Tracked], status: str, *, settle: bool | None = None) -> None:
+    should_settle = status == "COMMITTED" if settle is None else settle
     for ref, entry_id in items:
         recorder = ref()
         if recorder is not None:
             try:
-                recorder.end(entry_id, status, settle=status == "COMMITTED")
+                recorder.end(entry_id, status, settle=should_settle)
             except Exception as exc:  # noqa: BLE001 - never alter the application's transaction
                 dispatch.routing_failed(exc)
 
@@ -586,7 +587,7 @@ def _end_savepoint(conn: Any, name: str, status: str) -> None:
     del savepoints[depth:]
     closing = [item for item in stack if id(item) in tracked]
     stack[:] = [item for item in stack if id(item) not in tracked]
-    _close(closing, status)
+    _close(closing, status, settle=False)
 
 
 def tx_begin(conn: Any) -> None:
@@ -614,13 +615,8 @@ def tx_rollback(conn: Any) -> None:
         dispatch.routing_failed(exc)
 
 
-def _fail_begin_stack(info: dict[str, Any], error: BaseException | None) -> None:
-    stack = _stack(info)
-    if not stack:
-        return
-    closing, stack[:] = stack[:], []
-    _savepoints(info).clear()
-    for ref, entry_id in closing:
+def _fail_entries(items: list[Tracked], error: BaseException | None) -> None:
+    for ref, entry_id in items:
         recorder = ref()
         if recorder is not None:
             try:
@@ -629,12 +625,39 @@ def _fail_begin_stack(info: dict[str, Any], error: BaseException | None) -> None
                 dispatch.routing_failed(exc)
 
 
+def _fail_begin_stack(info: dict[str, Any], error: BaseException | None) -> None:
+    stack = _stack(info)
+    if not stack:
+        return
+    closing, stack[:] = stack[:], []
+    _savepoints(info).clear()
+    _fail_entries(closing, error)
+
+
+def _fail_savepoint(info: dict[str, Any], error: BaseException | None) -> None:
+    savepoints = _savepoints(info)
+    if not savepoints:
+        return
+    _, frame = savepoints.pop()
+    if not frame:
+        return
+    stack = _stack(info)
+    tracked = {id(item) for item in frame}
+    stack[:] = [item for item in stack if id(item) not in tracked]
+    _fail_entries(frame, error)
+
+
 def tx_handle_error(exception_context: Any) -> None:
     try:
         conn = exception_context.connection
-        if exception_context.statement is not None or conn is None:
+        if conn is None:
             return
         error = exception_context.sqlalchemy_exception or exception_context.original_exception
+        stmt = exception_context.statement
+        if stmt is not None:
+            if isinstance(stmt, str) and stmt.lstrip().upper().startswith("SAVEPOINT"):
+                _fail_savepoint(conn.info, error)
+            return
         info = conn.info
         if PENDING_COMMIT in info:
             # Only an error raised while the committing transaction is still active is the DBAPI commit failing.

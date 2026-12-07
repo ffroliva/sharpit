@@ -1005,3 +1005,64 @@ def test_targets_holds_contexts_lock_while_reading_valuerefs(monkeypatch: pytest
     assert found == [ctx]
     assert locked_during_read == [True]
     assert transactions._contexts_lock.locked() is False  # noqa: SLF001
+
+
+def test_released_savepoint_does_not_linger_in_unsettled() -> None:
+    from fastapi import FastAPI
+    from sharpit import install
+
+    sa = pytest.importorskip("sqlalchemy")
+    engine = sa.create_engine("sqlite://")
+    handle = install(FastAPI(), enabled="ON", show_banner=False, config_scan=False, engines=[engine])
+    try:
+        recorder = handle.context.capture.transactions
+        assert isinstance(recorder, TransactionRecorder)
+        with engine.connect() as conn:
+            outer = conn.begin()
+            sp = conn.begin_nested()
+            sp.commit()
+            assert recorder._unsettled == {}  # noqa: SLF001
+            outer.commit()
+        assert recorder._unsettled == {}  # noqa: SLF001
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
+def test_failed_savepoint_statement_does_not_stay_on_savepoint_stack() -> None:
+    from fastapi import FastAPI
+    from sharpit import install
+    from sharpit.engine.capture import transactions
+
+    sa = pytest.importorskip("sqlalchemy")
+    engine = sa.create_engine("sqlite://")
+
+    def fail_savepoint(conn: object, _name: str) -> None:
+        conn.exec_driver_sql("SAVEPOINT bad syntax !!!")  # type: ignore[attr-defined]
+
+    engine.dialect.do_savepoint = fail_savepoint  # type: ignore[method-assign]
+    handle = install(
+        FastAPI(),
+        enabled="ON",
+        show_banner=False,
+        config_scan=False,
+        engines=[engine],
+        runtime_journal_sources=("transaction",),
+    )
+    try:
+        with engine.connect() as conn, conn.begin():
+            with pytest.raises(sa.exc.OperationalError):
+                conn.begin_nested()
+            assert transactions._savepoints(conn.info) == []  # noqa: SLF001
+            assert len(transactions._stack(conn.info)) == 1  # noqa: SLF001
+        journal = handle.context.capture.journal
+        assert journal is not None
+        records = journal.records("transaction")
+        assert len(records) == 2
+        assert records[0]["savepoint"] is True
+        assert records[0]["begun"] is False
+        assert records[1]["savepoint"] is False
+        assert records[1]["begun"] is True
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
