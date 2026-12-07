@@ -7,6 +7,7 @@ Port of BootUI ``JournalActivityReports.report`` and ``JournalActivityFeed.rende
 from __future__ import annotations
 
 import dataclasses
+import time
 from collections.abc import Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from typing import Any
@@ -18,7 +19,7 @@ from sharpit.engine.capture.activity_feed import feed_rows, panel_gate
 from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.exchanges import exchange_row, http_event
 from sharpit.engine.capture.journal import FeedWindow, RuntimeJournal
-from sharpit.engine.capture.request_journal import panel_of
+from sharpit.engine.capture.request_journal import AiCallOwners, panel_of
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.settings import SharpitSettings, load_settings
 
@@ -315,3 +316,230 @@ def test_a_malformed_journal_event_is_skipped_and_never_raises() -> None:
     rows = feed_rows(journal, SETTINGS)
     assert rows is not None
     assert [row["id"] for row in rows if row["type"] == "REQUEST"] == ["r1"]
+
+
+# --- Task 10: parents and AI ownership (S13, S33) ---
+
+
+def _traced_http(request_id: str, trace: str, epoch: int, millis: int = 50, **fields: object) -> dict[str, object]:
+    return _http(request_id, traceId=trace, epochMillis=epoch, durationNanos=millis * 1_000_000, **fields)
+
+
+def _ai_call(trace: str | None, epoch: int | None, **fields: object) -> dict[str, object]:
+    timed = {} if epoch is None else {"epochMillis": epoch}
+    return _child("ai", None, traceId=trace, durationNanos=45_000_000, **timed, **fields)
+
+
+def _parents(rows: list[dict[str, Any]] | None, kind: str) -> list[str | None]:
+    assert rows is not None
+    return [row["parentId"] for row in rows if row["type"] == kind]
+
+
+# ported: JournalActivityFeedTests.childrenNestUnderTheirRequestByRequestIdWhateverThreadTheyRanOn
+def test_children_nest_under_their_request_by_request_id_whatever_the_thread() -> None:
+    journal = _journal()
+    _offer(
+        journal,
+        _child("sql", "r1", sql="select * from orders where id = ?", thread="worker-1"),
+        _child("exception", "r1", exceptionClass="java.lang.IllegalState", groupId="g1", thread=None),
+        _child("log", "r1", thread="other-thread"),
+        _http("r1", path="/api/orders/42", routeTemplate="/api/orders/{id}", status=500, durationNanos=30_000_000),
+        _child("sql", "r2", sql="select count(*) from audit", thread="worker-2"),
+    )
+    rows = feed_rows(journal, SETTINGS)
+    assert rows is not None
+    by_summary = {row["summary"]: row for row in rows}
+    request = by_summary["GET /api/orders/42 → 500"]
+    assert request["id"] == "r1"
+    assert request["parentId"] is None
+    assert by_summary["select * from orders where id = ?"]["parentId"] == "r1"
+    assert by_summary["failed"]["parentId"] == "r1"
+    assert by_summary["java.lang.IllegalState"]["parentId"] == "r1"
+    assert by_summary["java.lang.IllegalState"]["path"] == "/api/orders/42"
+    assert by_summary["select count(*) from audit"]["parentId"] is None  # its request has no row yet
+
+
+def test_a_child_of_a_request_that_is_not_shown_has_no_parent() -> None:
+    # no BootUI test; covers JournalActivityFeed.java:1059-1076
+    journal = _journal()
+    _offer(journal, _http("r1"), _child("sql", "r1"), _child("log", "r9"))
+    assert _parents(feed_rows(journal, SETTINGS), "SQL") == ["r1"]  # positive control: a shown request is a parent
+    assert _parents(feed_rows(journal, SETTINGS), "LOG") == [None]
+    hidden = feed_rows(journal, SETTINGS, lambda panel: panel != "http-exchanges")
+    assert _parents(hidden, "SQL") == [None]
+    unrendered = _journal()
+    _offer(unrendered, _http("r1", status=None), _child("sql", "r1"))
+    assert _parents(feed_rows(unrendered, SETTINGS), "SQL") == [None]
+
+
+def test_a_parent_id_is_the_id_the_request_row_shows() -> None:
+    journal = _journal()
+    withheld = f"r-{TOKEN}"
+    _offer(journal, _http("r1"), _child("sql", "r1"), _http(withheld), _child("log", withheld))
+    rows = feed_rows(journal, SETTINGS)
+    assert rows is not None
+    ids = {row["id"] for row in rows}
+    assert _parents(rows, "SQL") == ["r1"]
+    assert all(parent in ids for parent in _parents(rows, "SQL"))
+    assert _parents(rows, "LOG") == [None]  # a withheld request id joins nothing
+    assert TOKEN not in str(rows)
+
+
+# ported: JournalActivityFeedTests.aiCallsAreRowsNestedUnderTheRequestRecordedWithTheirTraceId
+def test_ai_calls_are_rows_nested_under_the_request_recorded_with_their_trace_id() -> None:
+    journal = _journal()
+    _offer(
+        journal,
+        _ai_call("trace-1", 1_020, provider="openai", model="gpt-4o", inputTokens=1200, outputTokens=300,
+                 finishReason="stop"),
+        _ai_call("trace-1", 1_021, operation="embeddings", provider="openai", model="text-embedding-3",
+                 inputTokens=40),
+        _ai_call("trace-2", 1_022, provider="openai", model="gpt-4o", inputTokens=900, outputTokens=4096,
+                 finishReason="length"),
+        _ai_call("trace-3", 1_023, model=None, failed=True),
+        _traced_http("r1", "trace-1", 1_010, method="POST", path="/api/chat", routeTemplate="/api/chat"),
+    )  # fmt: skip
+    rows = feed_rows(journal, SETTINGS)
+    assert rows is not None
+    ai = sorted((row for row in rows if row["type"] == "AI"), key=lambda row: -row["timestamp"])
+    assert [(row["summary"], row["detail"], row["severity"], row["parentId"]) for row in ai] == [
+        ("chat", None, "ERROR", None),
+        ("chat gpt-4o (openai)", "900 input tokens · 4096 output tokens · finish length", "WARN", None),
+        ("embeddings text-embedding-3 (openai)", "40 input tokens", "OK", "r1"),
+        ("chat gpt-4o (openai)", "1200 input tokens · 300 output tokens · finish stop", "OK", "r1"),
+    ]
+
+
+# ported: JournalActivityFeedTests.anAiCallStaysTopLevelWhenTheRequestsSharingItsTraceOverlapAtItsStart
+def test_an_ai_call_stays_top_level_when_requests_sharing_its_trace_overlap_at_its_start() -> None:
+    journal = _journal()
+    _offer(
+        journal,
+        _traced_http("r1", "trace-1", 990),
+        _traced_http("r2", "trace-1", 995),
+        _ai_call("trace-1", 1_000),
+        _traced_http("r3", "trace-2", 990),
+        _ai_call("trace-2", 1_001),
+    )
+    rows = feed_rows(journal, SETTINGS)
+    assert rows is not None
+    parents = {row["timestamp"]: row["parentId"] for row in rows if row["type"] == "AI"}
+    assert parents[1_001] == "r3"  # positive control: a call whose trace one request holds nests under it
+    assert parents[1_000] is None
+
+
+# ported: JournalActivityFeedTests.anAiCallNestsUnderTheRequestSharingItsTraceThatWasRunningWhenItStarted
+def test_an_ai_call_nests_under_the_request_sharing_its_trace_that_was_running_when_it_started() -> None:
+    journal = _journal()
+    _offer(
+        journal,
+        _traced_http("r1", "trace-1", 1_000),
+        _traced_http("r2", "trace-1", 2_000),
+        _ai_call("trace-1", 2_010),
+        _ai_call("trace-1", 1_010),
+    )
+    rows = feed_rows(journal, SETTINGS)
+    assert rows is not None
+    assert {row["timestamp"]: row["parentId"] for row in rows if row["type"] == "AI"} == {2_010: "r2", 1_010: "r1"}
+
+
+# ported: JournalActivityFeedTests.anAiCallOfAnEvictedRequestIsNotClaimedByALaterRequestSharingItsTrace
+def test_an_ai_call_of_an_evicted_request_is_not_claimed_by_a_later_request_sharing_its_trace() -> None:
+    # r1, which made the call, was evicted; r2 shares its trace and its window holds the call's start
+    journal = _journal(max_events=2)
+    _offer(
+        journal, _traced_http("r1", "trace-1", 1_000), _ai_call("trace-1", 1_010), _traced_http("r2", "trace-1", 1_005)
+    )
+    assert journal.evicted_request_of("trace-1") is True
+    rows = feed_rows(journal, SETTINGS)
+    assert sorted(_types(rows)) == ["AI", "REQUEST"]
+    assert _parents(rows, "AI") == [None]
+    kept = _journal(max_events=3)  # positive control: with r1 evicted by nothing, r2 alone holds the call
+    _offer(kept, _ai_call("trace-1", 1_010), _traced_http("r2", "trace-1", 1_005))
+    assert _parents(feed_rows(kept, SETTINGS), "AI") == ["r2"]
+
+
+# ported: JournalActivityFeedTests.capturedAiCallsNestOnlyUnderTheRequestThatStartedTheirSpan
+def test_captured_ai_calls_nest_only_under_the_request_that_started_their_span() -> None:
+    # adapted: sharpit renders no rows for persistence (renderForCapture); a call that carries its request id nests
+    # under that request by identity, outside its window too, and a call linked only by trace nests by the window
+    journal = _journal()
+    _offer(
+        journal,
+        _traced_http("r1", "trace-1", 1_010),
+        _ai_call("trace-1", 1_020),
+        _child("ai", "r1", traceId="trace-1", operation="embeddings", epochMillis=9_000),
+        _ai_call("trace-1", 9_001),
+    )
+    rows = feed_rows(journal, SETTINGS)
+    assert rows is not None
+    assert {row["timestamp"]: row["parentId"] for row in rows if row["type"] == "AI"} == {
+        1_020: "r1",
+        9_000: "r1",
+        9_001: None,
+    }
+
+
+class _OwnersSpy(AiCallOwners):
+    """``AiCallOwners`` that records every mapping it is handed."""
+
+    seen: list[Mapping[str, object]] = []
+
+    def learn(self, event: Mapping[str, object]) -> None:
+        self.seen.append(event)
+        super().learn(event)
+
+    def owner_of(self, event: Mapping[str, object]) -> str | None:
+        self.seen.append(event)
+        return super().owner_of(event)
+
+
+def test_an_ai_call_without_an_epoch_is_placed_by_its_ring_stamp_and_owners_never_read_a_raw_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = time.time_ns() // 1_000_000
+    journal = _SpyJournal()
+    _offer(
+        journal,
+        _traced_http("r1", "trace-1", now - 60_000, millis=1_000),  # over well before the call
+        _traced_http("r2", "trace-1", now - 1_000, millis=120_000),  # running when the call was offered
+        _ai_call("trace-1", None),
+    )
+    _OwnersSpy.seen = []
+    monkeypatch.setattr(activity_feed, "AiCallOwners", _OwnersSpy, raising=False)
+    rows = feed_rows(journal, SETTINGS)
+    assert _parents(rows, "AI") == ["r2"]
+    assert _OwnersSpy.seen  # the spy saw the calls
+    raw = {id(feed.event) for window in journal.windows for feed in window.events}
+    assert all(id(event) not in raw for event in _OwnersSpy.seen)
+    allowed = {"source", "requestId", "traceId", "executionId", "epochMillis", "durationNanos"}
+    assert all(set(event) <= allowed for event in _OwnersSpy.seen)
+
+
+# Task 10 removes these marks; applied after the definitions so each test's source is unchanged when they go
+_TASK_10 = pytest.mark.xfail(strict=True, reason="Task 10")
+test_children_nest_under_their_request_by_request_id_whatever_the_thread = _TASK_10(
+    test_children_nest_under_their_request_by_request_id_whatever_the_thread
+)
+test_a_child_of_a_request_that_is_not_shown_has_no_parent = _TASK_10(
+    test_a_child_of_a_request_that_is_not_shown_has_no_parent
+)
+test_a_parent_id_is_the_id_the_request_row_shows = _TASK_10(test_a_parent_id_is_the_id_the_request_row_shows)
+test_ai_calls_are_rows_nested_under_the_request_recorded_with_their_trace_id = _TASK_10(
+    test_ai_calls_are_rows_nested_under_the_request_recorded_with_their_trace_id
+)
+test_an_ai_call_stays_top_level_when_requests_sharing_its_trace_overlap_at_its_start = _TASK_10(
+    test_an_ai_call_stays_top_level_when_requests_sharing_its_trace_overlap_at_its_start
+)
+test_an_ai_call_nests_under_the_request_sharing_its_trace_that_was_running_when_it_started = _TASK_10(
+    test_an_ai_call_nests_under_the_request_sharing_its_trace_that_was_running_when_it_started
+)
+test_an_ai_call_of_an_evicted_request_is_not_claimed_by_a_later_request_sharing_its_trace = _TASK_10(
+    test_an_ai_call_of_an_evicted_request_is_not_claimed_by_a_later_request_sharing_its_trace
+)
+test_captured_ai_calls_nest_only_under_the_request_that_started_their_span = _TASK_10(
+    test_captured_ai_calls_nest_only_under_the_request_that_started_their_span
+)
+test_an_ai_call_without_an_epoch_is_placed_by_its_ring_stamp_and_owners_never_read_a_raw_event = _TASK_10(
+    test_an_ai_call_without_an_epoch_is_placed_by_its_ring_stamp_and_owners_never_read_a_raw_event
+)
