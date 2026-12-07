@@ -6,13 +6,15 @@ Every session-level condition is evaluated here, once, over the merged facts (ne
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, NamedTuple
 
 from sharpit.engine.advisors.findings import AdvisorRun, Finding, assessed_in_part, partial_notes
+from sharpit.engine.advisors.registry import ADVISORS
 from sharpit.engine.advisors.rules import severity_rank
 from sharpit.engine.testsession.facts import SessionFacts, TestFacts
+from sharpit.engine.testsession.gates import ADVISOR as TEST_RUNTIME_GATES
 
 type Status = Literal["pass", "fail", "unknown"]
 
@@ -271,6 +273,20 @@ def advisor_summaries(merged: MergedFacts, *, advisors_enabled: bool) -> list[di
         )
         for advisor in ids
     ]
+
+
+# an app SKIPPED or UNKNOWN was not assessed, so it proves nothing
+_ASSESSED = frozenset({"PASSED", "FAILED", "PARTIAL"})
+
+
+def unchecked_advisors(report: Mapping[str, Any]) -> list[str]:
+    """Registry ids, in registry order, with no assessed app in the report: the terminal's and SARIF's one list."""
+    checked = {
+        advisor["advisor"]
+        for advisor in report["advisors"]
+        if any(app.get("status") in _ASSESSED for app in advisor["apps"])
+    }
+    return [spec.id for spec in ADVISORS if spec.id not in checked and spec.id != TEST_RUNTIME_GATES]
 
 
 def _plural(count: int, noun: str) -> str:

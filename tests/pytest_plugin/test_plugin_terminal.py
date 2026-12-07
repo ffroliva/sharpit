@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import pytest
 
@@ -216,37 +217,60 @@ class _Lines:
         return next((line for line in self.lines if line.startswith(prefix)), "")
 
 
-def _coverage(apps: list[dict[str, str]], monkeypatch: pytest.MonkeyPatch) -> _Lines:
-    from types import SimpleNamespace
+def _coverage(apps: list[dict[str, str]]) -> _Lines:
 
     from sharpit.pytest_plugin import terminal
 
-    monkeypatch.setattr(terminal, "advisor_assessors", lambda: [("rest-api", None)])
     out = _Lines()
-    state = SimpleNamespace(options=SimpleNamespace(advisors=True))
-    terminal._write_coverage(out, state, {"advisors": [{"advisor": "rest-api", "apps": apps}]})  # pyright: ignore[reportPrivateUsage]
+    terminal._write_coverage(out, {"advisors": [{"advisor": "rest-api", "apps": apps}]})  # pyright: ignore[reportPrivateUsage]
     return out
 
 
 @pytest.mark.parametrize("status", ["SKIPPED", "UNKNOWN"])
-def test_an_advisor_whose_app_was_not_assessed_is_not_checked(status: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_advisor_whose_app_was_not_assessed_is_not_checked(status: str) -> None:
     """Council delta 2026-11-08: a skipped or unloadable app was reported as 'checked'. Only an assessed app counts."""
-    out = _coverage([{"status": status}], monkeypatch)
+    out = _coverage([{"status": status}])
     assert "REST API" not in out.starting("sharpit checked:")
 
 
-def test_the_error_fallback_never_lists_the_test_runtime_gates(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_error_fallback_never_lists_the_test_runtime_gates() -> None:
+
     from sharpit.pytest_plugin import terminal
 
-    def broken() -> list[object]:
-        raise RuntimeError("registry unreadable")
-
-    monkeypatch.setattr(terminal, "advisor_assessors", broken)
     out = _Lines()
-    from types import SimpleNamespace
+    unreadable: dict[str, Any] = {"advisors": [{"advisor": "rest-api"}]}  # no apps: listing what ran raises
 
-    terminal._write_coverage(out, SimpleNamespace(options=SimpleNamespace(advisors=True)), {"advisors": []})  # pyright: ignore[reportPrivateUsage]
+    terminal._write_coverage(out, unreadable)  # pyright: ignore[reportPrivateUsage]
+
+    assert out.starting("sharpit could not list what it checked")
     assert "test-runtime" not in out.starting("sharpit did not check:")
+
+
+def test_the_terminal_and_the_sarif_log_name_the_same_advisors_as_not_checked() -> None:
+    """#328: one engine function feeds both, so the 'did not check' line and ``advisorsNotChecked`` cannot drift."""
+
+    from sharpit.engine.testsession.sarif import to_sarif
+    from sharpit.engine.testsession.sink import report_masker
+    from sharpit.pytest_plugin import terminal
+
+    assessed: dict[str, Any] = {"app": "appmod:app", "status": "PASSED", "reason": None, "evidence": {}}
+    report: dict[str, Any] = {
+        "tool": {"name": "sharpit", "version": "0"},
+        "findings": [],
+        "warnings": [],
+        "advisors": [
+            {"advisor": "rest-api", "status": "PASSED", "reason": None, "apps": [assessed], "findings": []},
+            {"advisor": "security", "status": "UNKNOWN", "reason": "boom", "apps": [], "findings": []},
+        ],
+    }
+    out = _Lines()
+
+    terminal._write_coverage(out, report)  # pyright: ignore[reportPrivateUsage]
+
+    line = out.starting("sharpit did not check: ").removeprefix("sharpit did not check: ")
+    listed = line.split("; ")[0].split(", ")
+    entries = to_sarif(report, report_masker())["runs"][0].get("properties", {}).get("advisorsNotChecked", [])
+    assert listed == [terminal._advisor_name(entry["advisor"]) for entry in entries]  # pyright: ignore[reportPrivateUsage]
 
 
 # --- #68: the summary names each swallowing clause once, with the tests it failed -------------------------------
