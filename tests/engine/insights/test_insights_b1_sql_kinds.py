@@ -5,11 +5,13 @@ from typing import Any
 from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.exchanges import http_event
 from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.engine.capture.transaction_journal import build_event as build_tx_event
 from sharpit.engine.collectors.insights.agent_view import Steps, agent_list
 from sharpit.engine.collectors.insights.service import InsightsService
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.sqltext.constants import UNSUPPORTED_STATEMENT
 from sharpit.engine.tools import COMMANDS
+from sharpit.settings_registry import JOURNAL_SOURCES
 
 Row = dict[str, object]
 
@@ -33,18 +35,47 @@ def sql(statement: str, completed: int = 20, duration: int = 1, batch: int = 1) 
     }
 
 
+def tx(
+    start: int,
+    end: int,
+    *,
+    method: str = "OrderService.find",
+    nested: bool = False,
+    savepoint: bool = False,
+    rolled_back: bool = False,
+    thread: str = "MainThread",
+) -> Row:
+    event, _, _ = build_tx_event(
+        epoch_millis=1_000,
+        duration_nanos=-1 if start < 0 else end - start,
+        trace_id=None,
+        request_id=None,
+        thread=thread,
+        failed_or_slow=rolled_back,
+        method=method,
+        rolled_back=rolled_back,
+        nested=nested,
+        savepoint=savepoint,
+        start_nanos=start,
+        error=None,
+        begun=True,
+        boundary_known=True,
+    )
+    return dict(event)
+
+
 class Run:
-    def __init__(self, exposure: Exposure = Exposure.MASKED) -> None:
-        self.journal = RuntimeJournal(masker=Masker(exposure, True))
+    def __init__(self, exposure: Exposure = Exposure.MASKED, sources: tuple[str, ...] | None = None) -> None:
+        self.journal = RuntimeJournal(sources=sources, masker=Masker(exposure, True))
         self.requests = 0
 
-    def request(self, *children: Row) -> None:
+    def request(self, *children: Row, route: str = "/api/orders") -> None:
         self.requests += 1
         request_id = f"r{self.requests}"
-        info = RequestInfo(request_id, "ctx", "GET", "/api/orders", None, 0, 30_000_000)
+        info = RequestInfo(request_id, "ctx", "GET", route, None, 0, 30_000_000)
         for child in children:
             self.journal.offer({**child, "requestId": request_id})
-        self.journal.offer(http_event(info, [], 1_000_000, 200, "/api/orders"))
+        self.journal.offer(http_event(info, [], 1_000_000, 200, route))
 
     def findings(self, kind: str) -> list[dict[str, Any]]:
         return [row for row in InsightsService(self.journal).report()["observations"] if row["kind"] == kind]
@@ -149,7 +180,7 @@ def test_repeated_selects_counts_all_route_requests_and_formats_zero_time() -> N
     detail = InsightsService(run.journal).insight(str(finding["id"]))
     assert detail["rows"][0]["cells"][2] == "0.0"
     assert detail["columns"][-2:] == ["Phase", "In transaction"]
-    assert detail["rows"][0]["cells"][-2:] == ["unknown", "unknown"]
+    assert detail["rows"][0]["cells"][-2:] == ["unknown", "no"]
     assert finding["whatToCheck"] == [
         "Open an exemplar request in Live Activity and check whether each repeat loads the children of one row the "
         "first statement returned.",
@@ -296,3 +327,99 @@ def test_sql_kinds_are_not_applicable_when_request_ids_are_withheld() -> None:
     for kind in ("repeated-selects", "unbatched-write-loop"):
         assert statuses[kind]["status"] == "NOT_APPLICABLE"
         assert "Request ids are withheld" in statuses[kind]["reason"]
+
+
+# ported: RuntimeInsightsServiceTests.repeatedSelectsNamePhaseAndTransactionAndTheDefaultListAppliesTheFiftyMillisecondFloor  # noqa: E501
+def test_repeated_selects_name_the_transaction_column_yes_no_or_mixed() -> None:
+    run = Run(Exposure.FULL)
+    for _ in range(3):
+        run.request(
+            tx(100, 300),
+            sql("select * from orders where id = ?", completed=50, duration=1_000_000),
+            *(
+                sql("select * from lines where order_id = ?", completed=150 + 10 * j, duration=1_000_000)
+                for j in range(5)
+            ),
+            route="/api/orders/{id}",
+        )
+    run.request(
+        sql("select * from orders where id = ?", completed=40, duration=10_000_000),
+        *(sql("select * from lines where order_id = ?", completed=80 + 10 * j, duration=10_000_000) for j in range(5)),
+        route="/api/outside",
+    )
+    run.request(
+        tx(100, 200),
+        sql("select * from orders where id = ?", completed=50, duration=1_000_000),
+        *(sql("select * from lines where order_id = ?", completed=120 + 10 * j, duration=1_000_000) for j in range(3)),
+        *(sql("select * from lines where order_id = ?", completed=250 + 10 * j, duration=1_000_000) for j in range(2)),
+        route="/api/mixed",
+    )
+
+    by_route = {row["subject"]: row for row in run.findings("repeated-selects")}
+    inside_rows = InsightsService(run.journal).insight(str(by_route["GET /api/orders/{id}"]["id"]))["rows"]
+    assert all(row["cells"][-2:] == ["unknown", "yes"] for row in inside_rows)
+
+    outside_rows = InsightsService(run.journal).insight(str(by_route["GET /api/outside"]["id"]))["rows"]
+    assert all(row["cells"][-2:] == ["unknown", "no"] for row in outside_rows)
+
+    mixed_rows = InsightsService(run.journal).insight(str(by_route["GET /api/mixed"]["id"]))["rows"]
+    assert all(row["cells"][-2:] == ["unknown", "mixed"] for row in mixed_rows)
+
+
+def test_the_cell_is_unknown_when_a_statement_cannot_be_placed_or_transaction_events_were_dropped() -> None:
+    unplaced = Run(Exposure.FULL)
+    unplaced.request(
+        tx(100, 300),
+        sql("select * from orders where id = ?", completed=50),
+        *(sql("select * from lines where order_id = ?", completed=-1) for _ in range(5)),
+    )
+    unplaced_finding = unplaced.findings("repeated-selects")[0]
+    unplaced_rows = InsightsService(unplaced.journal).insight(str(unplaced_finding["id"]))["rows"]
+    assert unplaced_rows[0]["cells"][-1] == "unknown"
+
+    without_tx = Run(Exposure.FULL, sources=tuple(s for s in JOURNAL_SOURCES if s != "transaction"))
+    without_tx.request(
+        sql("select * from orders where id = ?", completed=50),
+        *(sql("select * from lines where order_id = ?", completed=100 + j) for j in range(5)),
+    )
+    without_tx_finding = without_tx.findings("repeated-selects")[0]
+    without_tx_rows = InsightsService(without_tx.journal).insight(str(without_tx_finding["id"]))["rows"]
+    assert without_tx_rows[0]["cells"][-1] == "unknown"
+
+    dropped = Run(Exposure.FULL)
+    dropped.request(
+        tx(100, 300),
+        sql("select * from orders where id = ?", completed=50),
+        *(sql("select * from lines where order_id = ?", completed=150 + j) for j in range(5)),
+    )
+    dropped.journal.count_dropped("transaction")
+    dropped_finding = dropped.findings("repeated-selects")[0]
+    assert (
+        "Transaction events were dropped, so whether repeats ran inside one is unknown."
+        in dropped_finding["limitations"]
+    )
+    dropped_rows = InsightsService(dropped.journal).insight(str(dropped_finding["id"]))["rows"]
+    assert dropped_rows[0]["cells"][-1] == "unknown"
+
+
+def test_mixed_placement_reads_mixed() -> None:
+    run = Run(Exposure.FULL)
+    run.request(
+        tx(100, 200),
+        sql("select * from orders where id = ?", completed=50),
+        *(sql("select * from lines where order_id = ?", completed=120 + j) for j in range(3)),
+        *(sql("select * from lines where order_id = ?", completed=250 + j) for j in range(2)),
+        route="/api/inside-outside",
+    )
+    run.request(
+        tx(100, 200),
+        sql("select * from orders where id = ?", completed=50),
+        *(sql("select * from lines where order_id = ?", completed=120 + j) for j in range(4)),
+        sql("select * from lines where order_id = ?", completed=-1),
+        route="/api/inside-unplaced",
+    )
+
+    by_route = {row["subject"]: row for row in run.findings("repeated-selects")}
+    for subject in ("GET /api/inside-outside", "GET /api/inside-unplaced"):
+        rows = InsightsService(run.journal).insight(str(by_route[subject]["id"]))["rows"]
+        assert rows[0]["cells"][-1] == "mixed"
