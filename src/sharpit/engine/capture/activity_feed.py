@@ -39,11 +39,11 @@ def panel_gate(settings: SharpitSettings) -> Callable[[str], bool]:
     return enabled
 
 
-def _source_enabled(source: str, panel_enabled: Callable[[str], bool]) -> bool:
-    """``JournalActivityReports.panelEnabled`` for the journal feed, fail closed: a source with no panel, or whose
-    predicate raises, gives no rows."""
+def _source_enabled(source: str, panel_enabled: Callable[[str], bool], panels: Mapping[str, object]) -> bool:
+    """``JournalActivityReports.panelEnabled`` for the journal feed, fail closed: a source with no panel, a panel with
+    no settings entry (whatever the predicate says), or a predicate that raises gives no rows."""
     panel = panel_of({"source": source})
-    if panel is None:
+    if panel is None or panel not in panels:
         return False
     try:
         return bool(panel_enabled(panel))
@@ -149,7 +149,7 @@ def feed_rows(
     if masker.mask_text("") is None:  # METADATA_ONLY withholds every text: read nothing
         return None
     enabled = panel_enabled or panel_gate(settings)
-    sources = frozenset(source for source in RENDERERS if _source_enabled(source, enabled))
+    sources = frozenset(source for source in RENDERERS if _source_enabled(source, enabled, settings.panels))
     window = journal.feed_window(sources, FEED_WINDOW_EVENTS)
     memo: Memo = {}
     shown = ShownValues(journal.masked_events, memo, masker)

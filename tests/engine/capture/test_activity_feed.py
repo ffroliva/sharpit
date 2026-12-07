@@ -656,9 +656,3 @@ def test_window_cut_undercounts_n_plus_one_for_a_cut_request(monkeypatch: pytest
     rows = feed_rows(journal, _threshold(3))
     assert _flags(rows) == {"r1": False}
     assert sorted(_types(rows)) == ["REQUEST", "SQL", "SQL"]
-
-
-# the fix commit removes this mark; applied after the definition so the test's source is unchanged when it goes
-test_a_panel_missing_from_the_settings_hides_its_rows_whatever_the_predicate_says = pytest.mark.xfail(
-    strict=True, reason="panel gate fix"
-)(test_a_panel_missing_from_the_settings_hides_its_rows_whatever_the_predicate_says)
