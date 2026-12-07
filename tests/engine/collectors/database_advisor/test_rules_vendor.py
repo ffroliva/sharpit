@@ -863,7 +863,7 @@ def _fake_mysql_conn(dialect_name: str, is_mariadb: bool, version: tuple[int, ..
 
 
 def test_mysql_and_mariadb_read_vendor_collects_index_details() -> None:
-    # ported: MySqlCatalogReader.indexDetailsSql (MySQL IS_VISIBLE+EXPRESSION; MariaDB IGNORED without EXPRESSION)
+    # ported: VendorCatalogReaderTests.mysqlAndMariaDbKeepDistinctVisibilityAndExpressionGates
     for dialect_name, is_mariadb, version in (
         ("mysql", False, (8, 4, 0)),
         ("mariadb", True, (10, 11, 0)),
