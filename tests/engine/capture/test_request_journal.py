@@ -1123,7 +1123,6 @@ def test_disabled_journal_checked_before_blank_request_id() -> None:
     assert profile["unavailableReason"] == DISABLED
 
 
-@pytest.mark.xfail(strict=True, reason="fix4")
 def test_a_transaction_with_no_end_is_touched_as_outcome_unknown_not_committed() -> None:
     from sharpit.engine.capture.request_journal.dto import touched_resources
 

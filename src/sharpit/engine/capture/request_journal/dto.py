@@ -297,6 +297,8 @@ def _record_touched_db(buckets: dict[str, list[str]], seen: dict[str, set[str]],
             if not ev.get("begun", True)
             else " (rolled back)"
             if ev.get("rolledBack")
+            else " (outcome unknown)"  # an evicted or still-open transaction has no recorded end
+            if int_or(ev.get("durationNanos"), 0) < 0
             else " (committed)"
         )
         _add_touched(buckets["transactions"], seen["transactions"], method + suffix)
