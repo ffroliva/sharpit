@@ -93,7 +93,11 @@ dl.facts dd { margin: 0; }
 section.block { border-bottom: 1px solid var(--line); }
 h2 { margin: var(--s3) var(--s4) var(--s1); font-size: 13px; line-height: 20px; font-weight: 600; }
 h2.mono { font-size: 13px; line-height: 20px; }
+.drawer { position: fixed; inset: 0 0 0 auto; margin: 0; width: min(72rem, 100%); max-width: 100%; height: 100dvh; max-height: 100dvh; border: 0; padding: 0; background: var(--bg); color: var(--ink); overflow: hidden; }
+.drawer-body { height: 100%; overflow: auto; padding: var(--s4); }
+.drawer::backdrop { background: rgb(0 0 0 / 40%); }
 @media (max-width: 720px) {
   button.link { min-height: 24px; }
   table.fixed th { min-width: 3.25rem; }
+  .drawer-body { padding: var(--s2); }
 }

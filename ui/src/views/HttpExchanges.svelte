@@ -120,8 +120,9 @@
   {/if}
 </section>
 
-<dialog bind:this={drawer} class="route-drawer" aria-modal="true" aria-labelledby="route-drawer-title" aria-describedby="route-drawer-route" onkeydown={(event) => event.key === 'Escape' && closeRoute()} onpointerdown={(event) => (pointerStartedOnBackdrop = event.target === drawer)} onclick={(event) => { if (event.target === drawer && pointerStartedOnBackdrop) closeRoute(); pointerStartedOnBackdrop = false; }} oncancel={(event) => { event.preventDefault(); closeRoute(); }} onclose={() => { selectedRoute = null; routeQuery = ''; opener?.focus(); }}>
+<dialog bind:this={drawer} class="drawer" aria-modal="true" aria-labelledby="route-drawer-title" aria-describedby="route-drawer-route" onkeydown={(event) => event.key === 'Escape' && closeRoute()} onpointerdown={(event) => (pointerStartedOnBackdrop = event.target === drawer)} onclick={(event) => { if (event.target === drawer && pointerStartedOnBackdrop) closeRoute(); pointerStartedOnBackdrop = false; }} oncancel={(event) => { event.preventDefault(); closeRoute(); }} onclose={() => { selectedRoute = null; routeQuery = ''; opener?.focus(); }}>
   {#if selectedRoute}
+    <div class="drawer-body">
     <header class="panel-head"><h2 id="route-drawer-title">Route exchanges</h2><p id="route-drawer-route" class="mono">{selectedRoute.method} {selectedRoute.route}</p><button class="link" aria-label="Close route exchanges" onclick={closeRoute}>Close</button></header>
     <ServerTable bind:this={routeTable} title="Route exchanges" path="http-exchanges" key="route-exchanges" params={{ route: selectedRoute.id, method: '', statusClass }} bind:q={routeQuery} placeholder="Filter route exchanges" noun="requests" columns={7} cols={['5.5rem', '5rem', '', '4.5rem', '5.5rem', '5.5rem', '6rem']}>
       {#snippet controls()}{/snippet}
@@ -130,6 +131,7 @@
         {#each items as x (x.id)}<tr><td class="mono">{clock(x.timestamp)}</td><td>{x.method}</td><td class="mono wrap">{x.uri}</td><td>{x.status}</td><td>{x.durationMs} ms</td><td>{x.responseSizeBytes ?? '—'}</td><td><a href={href('activity', x.id)}>Activity</a></td></tr>{/each}
       {/snippet}
     </ServerTable>
+    </div>
   {/if}
 </dialog>
 
@@ -198,9 +200,7 @@
   .route-table { width: 100%; }
   .statuses span { display: block; white-space: nowrap; }
   .route-table td:first-child > * { display: block; }
-  .route-drawer { position: fixed; inset: 0 0 0 auto; margin: 0; width: min(72rem, 100%); max-width: 100%; height: 100dvh; max-height: 100dvh; border: 0; padding: var(--s4); background: var(--bg); color: var(--ink); overflow: auto; }
-  .route-drawer::backdrop { background: rgb(0 0 0 / 40%); }
-  @media (max-width: 720px) { .route-table { display: block; overflow-x: auto; } .route-drawer { padding: var(--s2); } }
+  @media (max-width: 720px) { .route-table { display: block; overflow-x: auto; } }
   tr.detail td { height: auto; padding: var(--s2) var(--s4); background: var(--rail); }
   .cols { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s4); }
   .wrap { overflow-wrap: anywhere; }

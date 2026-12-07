@@ -83,6 +83,7 @@ FRAGMENTS_0_11_0 = [
     ("security-sinks", "0.11.0-security-sinks.tsv"),
     ("activity-feed", "0.11.0-activity-feed.tsv"),
     ("sarif", "0.11.0-sarif.tsv"),
+    ("ui", "0.11.0-ui.tsv"),
 ]
 
 SECTION_HEADING_0_7_0 = "## 0.7.0 against BootUI 2.4.0: deviations"
