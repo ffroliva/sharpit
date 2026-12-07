@@ -12,7 +12,7 @@ from dataclasses import fields
 from typing import Any
 
 import pytest
-from tests.overhead import check_budget, paired
+from tests.overhead import check_budget, paired_reading
 
 from sharpit.engine.capture import CaptureState
 from sharpit.engine.masking import Exposure, Masker
@@ -298,6 +298,10 @@ def test_suspended_journal_counts_suspended_drops() -> None:
     assert journal.offer({"source": "test"}) is True
 
 
+ACCEPTED_OFFER_BUDGET_NS = 20_000
+EVICTED_OFFER_BUDGET_NS = 25_000
+
+
 def test_journal_accepted_offer_overhead_budget() -> None:
     """Measured alone (-n 0, Windows 11, CPython 3.13): 3.6-4.1 µs per accepted offer over three runs.
 
@@ -305,6 +309,15 @@ def test_journal_accepted_offer_overhead_budget() -> None:
 
     "off" is the disabled journal (``NULL_SINK``) called the same way, so the overhead is the append itself.
     """
+    _accepted_offer_budget(read=False)
+
+
+def test_journal_accepted_offer_overhead_budget_with_a_feed_reader() -> None:
+    """S22: the same budget while the Live Activity feed reads the round's journal every 50 ms."""
+    _accepted_offer_budget(read=True)
+
+
+def _accepted_offer_budget(*, read: bool) -> None:
     module = _journal_module()
     event = {"source": "http", "message": "GET /pets 200", "durationMs": 3}
     per_round = 500
@@ -322,9 +335,12 @@ def test_journal_accepted_offer_overhead_budget() -> None:
         journals.append(journal)
         return round_of(journal)
 
-    result = paired(lambda: round_of(module.NULL_SINK), offer_round, 60)
+    newest = (lambda: journals[-1] if journals else None) if read else None  # the active round's journal
+    result = paired_reading(newest, lambda: round_of(module.NULL_SINK), offer_round, 60)
     assert all(journal.status()["recorded"] == {"http": per_round} for journal in journals), "timed the reject path"
-    check_budget("runtime journal offer", result, 20_000, "µs", 1000)
+    check_budget(
+        "runtime journal offer" + (", feed read" if read else ""), result, ACCEPTED_OFFER_BUDGET_NS, "µs", 1000
+    )
 
 
 def test_journal_evicted_offer_overhead_budget() -> None:
@@ -333,6 +349,15 @@ def test_journal_evicted_offer_overhead_budget() -> None:
     Budget (25 us) is chosen from the 20 us accepted-offer budget above with room for ring eviction and
     evicted-trace cap maintenance.
     """
+    _evicted_offer_budget(read=False)
+
+
+def test_journal_evicted_offer_overhead_budget_with_a_feed_reader() -> None:
+    """S22: the same budget while the Live Activity feed reads the full ring every 50 ms."""
+    _evicted_offer_budget(read=True)
+
+
+def _evicted_offer_budget(*, read: bool) -> None:
     module = _journal_module()
     per_round = 500
     rounds = 60
@@ -356,14 +381,21 @@ def test_journal_evicted_offer_overhead_budget() -> None:
             sink.offer(ev)
         return (time.perf_counter_ns() - start) / per_round
 
-    result = paired(
+    result = paired_reading(
+        (lambda: journal) if read else None,
         lambda: round_of(module.NULL_SINK, batches[next(off_idx)]),
         lambda: round_of(journal, batches[next(on_idx)]),
         rounds,
     )
     assert journal.status()["evictedEvents"] == 16_384 + rounds * per_round
     assert len(journal._evicted_traces) == 16_384
-    check_budget("runtime journal offer with eviction", result, 25_000, "µs", 1000)
+    check_budget(
+        "runtime journal offer with eviction" + (", feed read" if read else ""),
+        result,
+        EVICTED_OFFER_BUDGET_NS,
+        "µs",
+        1000,
+    )
 
 
 def test_journal_does_not_import_request_journal() -> None:
@@ -669,6 +701,16 @@ def test_runtime_journal_run_id_is_32_lowercase_hex() -> None:
     assert re.fullmatch(r"[0-9a-f]{32}", second.run_id)
     assert first.status()["runId"] == first.run_id
     assert first.run_id != second.run_id
+
+
+def test_a_journal_takes_the_run_id_it_is_given() -> None:
+    given = "0123456789abcdef" * 2
+    assert _journal_module().RuntimeJournal(run_id=given).run_id == given
+
+
+def test_status_run_id_is_the_given_run_id() -> None:
+    given = "fedcba9876543210" * 2
+    assert _journal_module().RuntimeJournal(run_id=given).status()["runId"] == given
 
 
 def test_request_routes_copies_only_http_events_under_the_lock() -> None:

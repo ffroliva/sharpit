@@ -21,6 +21,7 @@ source, such as a W6 sensor's (``processes``, ``files``, ``network``, ``code-pat
 
 from __future__ import annotations
 
+import itertools
 import re
 import secrets
 import sys
@@ -30,7 +31,7 @@ from collections import Counter, OrderedDict, deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from types import MappingProxyType
-from typing import Any, Protocol, cast
+from typing import Any, NamedTuple, Protocol, cast
 
 from sharpit.engine import sqltext
 from sharpit.engine.capture.journal_events import http_route, opens_execution
@@ -314,6 +315,22 @@ def _select_profile_events(
     return held, held_seqs, anchor_trace
 
 
+class FeedEvent(NamedTuple):
+    """One raw event of a feed read: its stable sequence (row ids ``<runId>-<sequence>``) and its offered-at stamp."""
+
+    sequence: int
+    event: dict[str, object]
+    stamp: int
+
+
+class FeedWindow(NamedTuple):
+    """A feed read: the kept events newest first, the ring length, and how many events the read walked."""
+
+    events: tuple[FeedEvent, ...]
+    retained: int
+    examined: int
+
+
 class _Copying(threading.local):
     active = False
 
@@ -331,13 +348,14 @@ class RuntimeJournal:
         queue_capacity: int = 10_000,
         sources: Iterable[str] | None = None,
         masker: Masker | None = None,
+        run_id: str | None = None,
     ) -> None:
         self.max_events = max(1, max_events)
         self.max_bytes = max(1, max_bytes)
         self.queue_capacity = max(1, queue_capacity)
         self.sources = None if sources is None else frozenset(sources)  # None: no filter (the wiring always passes one)
         self.masker = masker or Masker(Exposure.MASKED, True)
-        self.run_id = secrets.token_hex(16)
+        self.run_id = run_id or secrets.token_hex(16)  # the context's, so a run filter matches its events
         self._events: deque[tuple[dict[str, object], int, int, int]] = deque()  # event, size, offered at, loss start
         self._bytes = 0
         self._accepted: dict[str, int] = {}
@@ -529,6 +547,24 @@ class RuntimeJournal:
             return memo[entry]
 
         return tuple({key: shown(key, value) for key, value in event.items()} for event in events)
+
+    def feed_window(self, sources: AbstractSet[str], limit: int) -> FeedWindow:
+        """The newest ``limit`` events, newest first, kept when of ``sources``; raw: the caller masks what it shows."""
+        kept: list[FeedEvent] = []
+        examined = 0
+        with self._lock:  # not ``_clearing``: the feed does not read the loss horizon
+            events = self._events
+            newest = sum(self._accepted.values()) - 1  # never decremented: a sequence is never reused
+            for examined, (event, _, stamp, _) in enumerate(itertools.islice(reversed(events), max(limit, 0)), 1):
+                if event.get("source") in sources:
+                    kept.append(FeedEvent(newest - examined + 1, event, stamp))
+            return FeedWindow(tuple(kept), len(events), examined)
+
+    def masked_events(
+        self, source: str, events: Iterable[dict[str, object]], memo: dict[tuple[str, str | None], object] | None = None
+    ) -> tuple[dict[str, object], ...]:
+        """``records``' masking of ``events`` of ``source``, a reduced event of one field included."""
+        return self._masked(source, events, memo)
 
     def view(
         self, sources: Iterable[str], *, completeness: dict[str, int] | None = None

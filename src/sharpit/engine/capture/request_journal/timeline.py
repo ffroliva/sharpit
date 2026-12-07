@@ -84,6 +84,31 @@ def select_authorizations(
     return decisions, {s for s, _ in chosen}
 
 
+LENGTH_LIMITS = frozenset({"length", "max_tokens"})  # the AI finish reasons of a length-limited call
+
+
+def sql_severity(event: Mapping[str, object]) -> str:
+    """A SQL event's severity: ERROR when it failed, SLOW when its producer flagged it, else OK."""
+    return "ERROR" if event.get("failed") else "SLOW" if event.get("failedOrSlow") else "OK"
+
+
+def ai_severity(event: Mapping[str, object]) -> str:
+    """An AI call's severity: ERROR when it failed, WARN when its output was cut at the length limit, else OK."""
+    finish = text_or_none(event.get("finishReason"))
+    length_limited = bool(event.get("lengthLimited")) or (finish is not None and finish.lower() in LENGTH_LIMITS)
+    return "ERROR" if event.get("failed") else "WARN" if length_limited else "OK"
+
+
+def log_severity(event: Mapping[str, object]) -> str:
+    """A log event's severity: ERROR at level ERROR (any case), else WARN."""
+    return "ERROR" if str(event.get("level") or "").upper() == "ERROR" else "WARN"
+
+
+def mail_severity(event: Mapping[str, object]) -> str:
+    """A mail event's severity: WARN when a dev trap kept it from being sent (an absent flag means sent), else OK."""
+    return "OK" if bool(event.get("sent", True)) else "WARN"
+
+
 def _sql_item(
     event: Mapping[str, object], offset_ms: int, dur_micros: int | None, thread: str | None, thread_kind: str | None
 ) -> dict[str, Any]:
@@ -96,14 +121,13 @@ def _sql_item(
         detail = "SQL preparation; execution not observed"
     else:
         detail = "SQL capture; execution unverified"
-    severity = "ERROR" if event.get("failed") else "SLOW" if event.get("failedOrSlow") else "OK"
     return {
         "source": "sql",
         "label": label,
         "detail": detail,
         "offsetMillis": offset_ms,
         "durationMicros": dur_micros if executed else None,
-        "severity": severity,
+        "severity": sql_severity(event),
         "thread": thread,
         "threadKind": thread_kind,
     }
@@ -127,17 +151,13 @@ def _ai_item(
         details.append(f"{out} output tokens")
     if (finish := text_or_none(event.get("finishReason"))) and finish.strip():
         details.append(f"finish {finish}")
-    length_limited = bool(event.get("lengthLimited")) or (
-        isinstance(finish, str) and finish.lower() in {"length", "max_tokens"}
-    )
-    severity = "ERROR" if event.get("failed") else "WARN" if length_limited else "OK"
     return {
         "source": "ai",
         "label": label,
         "detail": " · ".join(details) if details else None,
         "offsetMillis": offset_ms,
         "durationMicros": dur_micros,
-        "severity": severity,
+        "severity": ai_severity(event),
         "thread": thread,
         "threadKind": thread_kind,
     }
@@ -220,7 +240,6 @@ def _other_timeline_item(
             "threadKind": thread_kind,
         }
     if source == "log":
-        level = str(event.get("level") or "").upper()
         logger_name = text_or_none(event.get("logger"))
         exc_cls = text_or_none(event.get("exceptionClass"))
         detail = f"{logger_name} · {exc_cls}" if logger_name and exc_cls else logger_name or exc_cls
@@ -230,7 +249,7 @@ def _other_timeline_item(
             "detail": detail,
             "offsetMillis": offset_ms,
             "durationMicros": None,
-            "severity": "ERROR" if level == "ERROR" else "WARN",
+            "severity": log_severity(event),
             "thread": thread,
             "threadKind": thread_kind,
         }
@@ -246,7 +265,7 @@ def _other_timeline_item(
             "detail": detail,
             "offsetMillis": offset_ms,
             "durationMicros": None,
-            "severity": "OK" if sent else "WARN",
+            "severity": mail_severity(event),
             "thread": thread,
             "threadKind": thread_kind,
         }

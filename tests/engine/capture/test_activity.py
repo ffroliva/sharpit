@@ -275,7 +275,8 @@ def test_until_cursor_ignored():
     # BootUI's until/cursor/pageSize belong to persistence; sharpit's signature has no such parameters
     import inspect
 
-    params = {"ctx", "type", "severity", "since", "limit", "q", "journal_filters", "route", "run"}
+    params = {"ctx", "type", "severity", "since", "limit", "q", "route", "run"}
+    params |= {"source", "request_id", "no_request", "window_warning"}
     assert set(inspect.signature(activity_report).parameters) == params
 
 
@@ -479,7 +480,7 @@ def test_activity_buffer_source_emits_warning_on_journal_only_filters():
 
     ctx = _ctx()
     _request(ctx, "r1")
-    warned = _report(ctx, journal_filters=True)["warnings"]
+    warned = _report(ctx, route="/pets")["warnings"]
     assert BUFFER_SOURCE_FILTERS in warned, "journal-only filters on the buffer feed say they do not apply"
     assert BUFFER_SOURCE_FILTERS not in _report(ctx)["warnings"]
     assert BUFFER_SOURCE_FILTERS == (
@@ -504,44 +505,215 @@ def test_live_activity_report_emits_origins_after_persistence_option():
     assert report.get("origins") == []
 
 
-def test_route_filter_selects_route_id_or_template_with_children():
-    # ported: JournalActivityFeedTests.filtersSelectARouteARequestARunWorkOutsideRequestsTypeSeveritySinceAndLimit
+def test_the_buffer_fallback_ignores_route_and_run_with_the_verbatim_warning():
+    # no BootUI test; covers LiveActivityController.java:937-948: without a journal the default feed is the buffers,
+    # which take type, severity and since only; route and run are ignored and named in a warning
+    from sharpit.engine.capture.activity import BUFFER_SOURCE_FILTERS
+
     ctx = _ctx()
     _request(ctx, "r1", path="/x/7", method="GET", route="/x/{id}")
     _sql(ctx, "r1", "select 1")
-    _raise(ctx, "r1", ValueError)
-    _request(ctx, "r2", path="/x/8", method="POST", route="/x/{id}")
-    _sql(ctx, "r2", "select 2")
-    _request(ctx, "r3", path="/y", method="GET", route="/y")
-    _sql(ctx, "r3", "select 3")
-    _raise(ctx, "r3", RuntimeError)
-    _sql(ctx, None, "select 4")
-    _raise(ctx, None, KeyError)
-
-    by_id = _report(ctx, route="GET /x/{id}")
-    assert {(e["type"], e["parentId"] or e["id"]) for e in by_id["entries"]} == {
-        ("REQUEST", "r1"),
-        ("SQL", "r1"),
-        ("EXCEPTION", "r1"),
-    }
-    assert len(by_id["entries"]) == 3
-
-    by_template = _report(ctx, route="/x/{id}")
-    assert {e["parentId"] or e["id"] for e in by_template["entries"]} == {"r1", "r2"}
-    assert len(by_template["entries"]) == 5
-
-    missing = _report(ctx, route="GET /missing")
-    assert missing["entries"] == []
-    assert missing["typeCounts"] == {"REQUEST": 3, "SQL": 4, "EXCEPTION": 3}
+    _request(ctx, "r2", path="/y", method="GET", route="/y")
+    assert ctx.capture.journal is None
+    everything = _report(ctx)
+    assert len(everything["entries"]) == 3
+    assert everything["warnings"] == []
+    for filters in ({"route": "GET /x/{id}"}, {"route": "/missing"}, {"run": ctx.run_id}, {"run": "other-run"}):
+        report = _report(ctx, **filters)
+        assert report["entries"] == everything["entries"], filters
+        assert report["warnings"] == [BUFFER_SOURCE_FILTERS], filters
 
 
-def test_run_filter_matches_current_run_id_only():
-    # ported: JournalActivityFeedTests.filtersSelectARouteARequestARunWorkOutsideRequestsTypeSeveritySinceAndLimit
+# --- the feed source: the runtime journal or the panel buffers (Task 19; S11, S16, S16b-d) ---------------------------
+
+_UNKNOWN = "Unknown Live Activity feed source '{}'. Valid sources: buffers, journal."
+_SECRET = "f3c9a1d07b2e4c58"  # a value the masker hides after a secret keyword
+
+
+def _journal_ctx(**options: Any) -> SharpitContext:
+    """A context whose journal records one request and whose exchange buffer holds another."""
+    from sharpit.engine.capture.journal import RuntimeJournal
+
+    ctx = _ctx(**options)
+    journal = ctx.capture.journal = RuntimeJournal(masker=ctx.masker, run_id=ctx.run_id)
+    assert journal.offer(
+        {
+            "source": "http",
+            "method": "GET",
+            "path": "/journal",
+            "status": 200,
+            "durationNanos": 1_000_000,
+            "epochMillis": int(time.time() * 1000) - 500,
+            "requestId": "j1",
+            "thread": "worker-1",
+        }
+    )
+    _request(ctx, "b1", path="/buffers")
+    return ctx
+
+
+def _unknown(ctx: SharpitContext, source: str) -> str:
+    from sharpit.engine.paging import BadRequest
+
+    with pytest.raises(BadRequest) as raised:
+        _report(ctx, source=source)
+    return str(raised.value)
+
+
+def test_an_unknown_feed_source_is_a_400_with_the_verbatim_text():
+    # no BootUI test; covers ActivityFeedSource.java:34-44 and LiveActivityController.java:924-930
     ctx = _ctx()
-    _request(ctx, "r1", path="/x")
-    _sql(ctx, "r1", "select 1")
+    assert _unknown(ctx, " disk ") == _UNKNOWN.format("disk")
 
-    assert len(_report(ctx, run=ctx.run_id)["entries"]) == 2
-    other = _report(ctx, run="other-run")
-    assert other["entries"] == []
-    assert other["typeCounts"] == {"REQUEST": 1, "SQL": 1}
+
+def test_the_echoed_feed_source_is_masked_stripped_of_control_characters_and_cut_at_64_characters():
+    # no BootUI test; D-echo: masked first, then stripped of control characters, then cut at 64 characters
+    ctx = _ctx()
+    assert _unknown(ctx, "disk") == _UNKNOWN.format("disk"), "a clean value still echoes"
+    masked = _unknown(ctx, f"password={_SECRET}")
+    assert _SECRET not in masked
+    assert masked == _UNKNOWN.format("password=******")
+    split = _unknown(ctx, f"pass\x00word={_SECRET}")  # stripping joins the keyword after the first mask
+    assert _SECRET not in split
+    assert _unknown(ctx, "di\x07s\x1bk") == _UNKNOWN.format("disk")
+    assert _unknown(ctx, "x" * 100) == _UNKNOWN.format("x" * 64)
+
+
+def test_the_echoed_feed_source_under_metadata_only_is_a_fixed_text_without_the_value():
+    # no BootUI test; D-echo under METADATA_ONLY: mask_text returns None (masking.py:617-620)
+    ctx = _ctx(expose_values="METADATA_ONLY")
+    message = _unknown(ctx, "disk")
+    assert message == "Unknown Live Activity feed source. Valid sources: buffers, journal."
+    assert "None" not in message
+
+
+def test_source_buffers_serves_the_buffer_feed():
+    # ported: JournalActivityReportsTests.theConfiguredFeedSourceIsTheJournalAndBuffersFailsWithItsReplacement
+    from sharpit.engine.capture.activity import parse_feed_source
+
+    ctx = _journal_ctx()
+    assert parse_feed_source("buffers", ctx.masker) == "buffers", "a request may still ask for the panel buffers"
+    report = _report(ctx, source="buffers")
+    assert [e["id"] for e in report["entries"]] == ["b1"]
+    assert report["sources"] == ["requests", "exceptions", "sql"]
+    assert report["warnings"] == []
+
+
+def test_source_journal_serves_the_journal_feed(no_side_effects: Any):
+    # ported: JournalActivityReportsTests.journalOnlyFiltersAreRecognizedAndTheFeedSourceParsesStrictly
+    from sharpit.engine.capture.activity import parse_feed_source
+    from sharpit.engine.capture.activity_feed import FeedFilter
+
+    ctx = _journal_ctx()
+    assert parse_feed_source(" Journal ", ctx.masker) == "journal"
+    assert parse_feed_source("", ctx.masker) is None
+    assert parse_feed_source(None, ctx.masker) is None
+    assert not FeedFilter.of(type="SQL", severity="ERROR", since=5).journal_only
+    assert FeedFilter.of(no_request="true").journal_only
+    report = _report(ctx, source="journal")
+    assert [e["summary"] for e in report["entries"]] == ["GET /journal → 200"]
+    assert report["sources"] == ["Runtime journal"]
+    assert report["entries"][0]["id"] == "j1"
+    assert no_side_effects.violations == []
+
+
+def test_a_feed_without_a_journal_falls_back_to_buffers_with_the_unavailable_warning():
+    # ported: JournalActivityReportsTests.aDisabledJournalReportsItselfUnavailable
+    from sharpit.engine.capture.activity import JOURNAL_UNAVAILABLE
+
+    ctx = _ctx()
+    _request(ctx, "b1")
+    assert ctx.capture.journal is None
+    asked = _report(ctx, source="journal")
+    assert JOURNAL_UNAVAILABLE in asked["warnings"]
+    assert asked["entries"] == _report(ctx)["entries"]
+    assert [e["id"] for e in asked["entries"]] == ["b1"]
+    assert JOURNAL_UNAVAILABLE not in _report(ctx)["warnings"], "only when source=journal was asked"
+    assert JOURNAL_UNAVAILABLE not in _report(ctx, source="buffers")["warnings"]
+    assert JOURNAL_UNAVAILABLE == (
+        "The runtime journal does not record (SHARPIT_RUNTIME_JOURNAL_ENABLED=false), so this feed comes from the "
+        "panel buffers."
+    )
+
+
+def test_journal_only_filters_on_the_buffer_feed_carry_the_verbatim_warning():
+    # no BootUI test; covers LiveActivityController.java:939-950 (S16c)
+    from sharpit.engine.capture.activity import BUFFER_SOURCE_FILTERS, JOURNAL_UNAVAILABLE
+
+    ctx = _ctx()
+    _request(ctx, "b1")
+    assert _report(ctx, source="journal", route="GET /x")["warnings"] == [JOURNAL_UNAVAILABLE, BUFFER_SOURCE_FILTERS]
+    assert _report(ctx, source="buffers", request_id="b1")["warnings"] == [BUFFER_SOURCE_FILTERS]
+    assert _report(ctx, source="buffers", no_request="true")["warnings"] == [BUFFER_SOURCE_FILTERS]
+    assert _report(ctx, source="buffers", run=ctx.run_id)["warnings"] == [BUFFER_SOURCE_FILTERS]
+    assert _report(ctx, source="buffers", route=" ", no_request="false")["warnings"] == []
+
+
+def _metadata_only(source: str | None) -> None:
+    from sharpit.engine.capture.activity import METADATA_ONLY_BUFFERS
+
+    ctx = _journal_ctx(expose_values="METADATA_ONLY")
+    report = _report(ctx, source=source)
+    assert METADATA_ONLY_BUFFERS in report["warnings"]
+    assert report["entries"] == _report(ctx, source="buffers")["entries"]
+    assert [e["id"] for e in report["entries"]] == ["b1"]
+    assert METADATA_ONLY_BUFFERS not in _report(ctx, source="buffers")["warnings"]
+    assert METADATA_ONLY_BUFFERS == (
+        "The runtime journal withholds its events under metadata-only exposure, so Live Activity is showing the "
+        "buffers."
+    )
+    control = _report(_journal_ctx(), source=source)  # positive control: MASKED serves the journal rows
+    assert [e["id"] for e in control["entries"]] == ["j1"]
+    assert METADATA_ONLY_BUFFERS not in control["warnings"]
+
+
+def test_metadata_only_serves_the_buffer_feed_with_a_warning():
+    # no BootUI test; D-metadata, S4: the journal feed reads nothing under METADATA_ONLY
+    _metadata_only("journal")
+
+
+def test_metadata_only_serves_the_buffer_feed_with_a_warning_by_default():
+    # no BootUI test; D-metadata, S4: the default is the journal
+    _metadata_only(None)
+
+
+def test_source_buffers_ignores_journal_only_filters_and_adds_the_verbatim_warning():
+    # no BootUI test; covers LiveActivityController.java:937-948: the buffer feed takes type, severity and since only
+    from sharpit.engine.capture.activity import BUFFER_SOURCE_FILTERS
+
+    ctx = _ctx()
+    _request(ctx, "r1", path="/x", route="/x", ago_ms=2000)
+    _request(ctx, "r2", path="/y", route="/y")
+    by_default = _report(ctx, route="GET /x")  # no journal: the default is the buffers, as BootUI's fallback
+    assert [e["id"] for e in by_default["entries"]] == ["r2", "r1"]
+    assert by_default["warnings"] == [BUFFER_SOURCE_FILTERS]
+    by_route = _report(ctx, source="buffers", route="GET /x")
+    assert [e["id"] for e in by_route["entries"]] == ["r2", "r1"]
+    assert by_route["warnings"] == [BUFFER_SOURCE_FILTERS]
+    other_run = _report(ctx, source="buffers", run="other-run")
+    assert [e["id"] for e in other_run["entries"]] == ["r2", "r1"]
+
+
+def test_the_journal_feed_report_is_available_when_the_journal_records():
+    # no BootUI test; covers JournalActivityReports.java:114-125
+    ctx = _journal_ctx(sql=False, exceptions=False)
+    ctx.capture.exchanges = None
+    assert _report(ctx, source="buffers")["available"] is False, "positive control: no buffer serves the feed"
+    by_default = _report(ctx)  # the journal serves the default while it records (D-source)
+    assert by_default["sources"] == ["Runtime journal"]
+    assert by_default["entries"] == _report(ctx, source="journal")["entries"]
+    report = _report(ctx, source="journal")
+    assert list(report) == list(REPORT_KEYS)
+    assert report["available"] is True
+    assert report["warnings"] == []
+    assert len(report["entries"]) == 1
+
+
+def test_characterization_the_journal_report_carries_the_cached_health_status():
+    # no BootUI test; covers JournalActivityReports.java:114-118: the KPIs carry the cached health status
+    ctx = _journal_ctx()
+    assert _report(ctx, source="journal")["kpis"]["healthStatus"] is None
+    health_service(ctx)._last = {"status": "DOWN"}  # pyright: ignore[reportPrivateUsage]
+    report = _report(ctx, source="journal")
+    assert report["sources"] == ["Runtime journal"]
+    assert report["kpis"]["healthStatus"] == "DOWN"

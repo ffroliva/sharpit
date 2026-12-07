@@ -95,6 +95,27 @@ def test_activity_unavailable_when_installed_too_late():
     assert client.get("/host").status_code == 200  # the middleware stack is built now
     _HANDLES.append(install(late, enabled="ON", show_banner=False, panels={"sql-trace": {"enabled": False}}))
     panel = next(p for p in client.get("/sharpit/api/panels").json()["panels"] if p["id"] == "activity")
+    assert (panel["available"], panel["unavailableReason"]) == (True, None), "the journal records: D-available"
+    assert client.get(API).json()["available"] is True
+    assert client.get(API, params={"source": "buffers"}).json()["available"] is False
+
+
+def test_activity_unavailable_when_installed_too_late_without_the_journal():
+    # no BootUI test; D-available: the buffers alone decide while the journal does not record
+    late = FastAPI()
+    late.get("/host")(lambda: {})
+    client = _client(late)
+    assert client.get("/host").status_code == 200  # the middleware stack is built now
+    _HANDLES.append(
+        install(
+            late,
+            enabled="ON",
+            show_banner=False,
+            panels={"sql-trace": {"enabled": False}},
+            runtime_journal_enabled=False,
+        )
+    )
+    panel = next(p for p in client.get("/sharpit/api/panels").json()["panels"] if p["id"] == "activity")
     assert (panel["available"], panel["unavailableReason"]) == (False, CAPTURE_TOO_LATE_REASON)
     assert client.get(API).json()["available"] is False
 
@@ -124,7 +145,7 @@ def test_disabled_http_exchanges_no_headers():
     client = _client(app)
     client.get("/pets", headers={"x-demo": "1"})
     assert client.get("/sharpit/api/http-exchanges").status_code == 403  # the panel's own route stays closed
-    report = _rpc(client, "get_live_activity", {"limit": 5})["structuredContent"]
+    report = client.get(API, params={"source": "buffers", "limit": 5}).json()  # the journal gates http rows by panel
     rid = report["entries"][0]["id"]
     request = client.get(f"{API}/request/{rid}").json()["request"]
     assert (request["path"], request["requestHeaders"], request["responseHeaders"]) == ("/pets", [], [])
@@ -232,9 +253,15 @@ def test_activity_journal_filters_warn_only_when_given():
     client = _client(app)
     client.get("/pets")
     for params in ({"route": "/pets"}, {"run": "r"}, {"requestId": "x"}, {"noRequest": "true"}):
-        assert BUFFER_SOURCE_FILTERS in client.get(API, params=params).json()["warnings"], params
+        buffers = client.get(API, params={"source": "buffers", **params}).json()
+        assert BUFFER_SOURCE_FILTERS in buffers["warnings"], params
     for params in ({}, {"noRequest": "false"}):
-        assert BUFFER_SOURCE_FILTERS not in client.get(API, params=params).json()["warnings"], params
+        buffers = client.get(API, params={"source": "buffers", **params}).json()
+        assert BUFFER_SOURCE_FILTERS not in buffers["warnings"], params
+    for params in ({"route": "/pets"}, {"run": "r"}, {"requestId": "x"}, {"noRequest": "true"}):
+        served = client.get(API, params=params).json()
+        assert BUFFER_SOURCE_FILTERS not in served["warnings"], f"the journal serves {params} by default"
+        assert served["sources"] == ["Runtime journal"], params
 
 
 def test_get_request_profile_mcp_tool():
@@ -622,4 +649,158 @@ def test_request_journal_refuses_non_java_whitespace_durable_params(
     assert body["available"] is False
     assert body["unavailableReason"] == "Durable journal archive settings are unavailable"
     assert body["requestId"] == rid
+    assert no_side_effects.violations == []
+
+
+# --- the journal feed over REST: source and the journal-only filters (Task 20; S7, S8, S10, S16) ---------------------
+
+_JOURNAL = {"source": "journal"}
+
+
+def _journal_app() -> tuple[FastAPI, SharpitHandle, TestClient]:
+    """An app whose journal records /pets and /boom and one log event outside any request."""
+    import time
+
+    app, handle = _app()
+    client = _client(app)
+    client.get("/pets")
+    client.get("/boom")
+    journal = handle.context.capture.journal
+    assert journal is not None
+    outside = {"source": "log", "level": "ERROR", "logger": "app", "template": "outside", "thread": "worker-1"}
+    assert journal.offer({**outside, "epochMillis": int(time.time() * 1000)}) is True
+    return app, handle, client
+
+
+def _rows(client: TestClient, **params: str) -> list[dict[str, Any]]:
+    report = client.get(API, params={**_JOURNAL, **params}).json()
+    assert report["sources"] == ["Runtime journal"]
+    return report["entries"]
+
+
+def test_activity_route_passes_source_route_run_request_id_and_no_request():
+    # no BootUI test; covers LiveActivityController.java:924-936 and JournalActivityFeed.java:1326-1358 over REST
+    _, handle, client = _journal_app()
+    boom = next(e for e in _rows(client) if e["type"] == "REQUEST" and e["path"] == "/boom")
+    by_request = _rows(client, requestId=boom["id"])
+    assert {e["parentId"] or e["id"] for e in by_request} == {boom["id"]}
+    assert len(by_request) > 1, "the request and its children"
+    outside = _rows(client, noRequest="true")
+    assert [e["type"] for e in outside if "outside" in e["summary"]] == ["LOG"]
+    assert all(e["type"] != "REQUEST" and e["parentId"] is None for e in outside)
+    assert {e["path"] for e in _rows(client, route="GET /pets") if e["type"] == "REQUEST"} == {"/pets"}
+    other = client.get(API, params={**_JOURNAL, "run": "another-run"}).json()
+    assert other["entries"] == []
+    assert other["typeCounts"] == client.get(API, params=_JOURNAL).json()["typeCounts"]
+    assert _rows(client, run=handle.context.run_id), "the current run's rows"
+
+
+def test_an_unknown_source_over_rest_is_400_with_the_error_body():
+    # no BootUI test; covers LiveActivityController.java:815-821,924-930
+    app, _ = _app()
+    response = _client(app).get(API, params={"source": "disk"})
+    assert response.status_code == 400
+    assert response.json() == {"error": "Unknown Live Activity feed source 'disk'. Valid sources: buffers, journal."}
+
+
+def test_a_request_row_opens_its_profile_through_the_activity_request_route():
+    # no BootUI test; S7: a REQUEST row's id is the request id the exchange and the journal share
+    _, _, client = _journal_app()
+    newest = next(e for e in _rows(client) if e["type"] == "REQUEST")
+    assert newest["profileable"] is True
+    profile = client.get(f"{API}/request/{newest['id']}").json()
+    assert profile["available"] is True
+    assert profile["request"]["path"] == newest["path"]
+
+
+def test_blank_query_parameters_are_not_journal_only_filters():
+    # no BootUI test; covers BlankStrings.blankToNullTrimmed and JournalActivityReports.hasJournalOnlyFilter
+    from sharpit.engine.capture.activity import BUFFER_SOURCE_FILTERS
+
+    _, _, client = _journal_app()
+    blanks = {"route": " ", "run": "", "requestId": "\t", "noRequest": " "}
+    assert _rows(client, **blanks) == _rows(client)
+    for source in ({}, {"source": "buffers"}):
+        warnings = client.get(API, params={**source, **blanks}).json()["warnings"]
+        assert BUFFER_SOURCE_FILTERS not in warnings, source
+    warned = client.get(API, params={"source": "buffers", "noRequest": " TRUE "}).json()["warnings"]
+    assert BUFFER_SOURCE_FILTERS in warned
+
+
+def test_the_window_sentence_is_on_a_filtered_mcp_read_only(monkeypatch: pytest.MonkeyPatch):
+    # adapted from: McpAgentViews.java:249-256,283-293 (`filtered && searched < retained`) and
+    # JournalActivityReports.java:114-120 (the REST journal report carries no warning);
+    # counted in ring events (D-warning)
+    from sharpit.engine.capture import activity_feed
+
+    app, _ = _app(mcp_enabled="ON")
+    client = _client(app)
+    for _ in range(3):
+        client.get("/pets")
+    monkeypatch.setattr(activity_feed, "FEED_WINDOW_EVENTS", 2)  # the ring is longer than either window
+    monkeypatch.setattr(activity_feed, "TEXT_WINDOW_EVENTS", 2)
+
+    def windowed(report: dict[str, Any]) -> list[str]:
+        return [w for w in report["warnings"] if w.startswith("Searched the newest 2 of ")]
+
+    for query in ("REQUEST", "pets", "route:/pets"):
+        assert len(windowed(_rpc(client, "get_live_activity", {"query": query})["structuredContent"])) == 1, query
+    assert windowed(_rpc(client, "get_live_activity", {})["structuredContent"]) == []
+    for params in ({}, {"type": "REQUEST"}, {"q": "pets"}, {"route": "/pets"}):
+        assert windowed(client.get(API, params=params).json()) == [], params
+
+
+def test_no_request_binds_as_spring_binds_a_boolean():
+    # adapted from: LiveActivityController.java:609 (`@RequestParam boolean noRequest`, default false), bound by
+    # Spring's StringToBooleanConverter: true, on, yes, 1 and false, off, no, 0, case-insensitive; blank is unset
+    _, _, client = _journal_app()
+    everything = _rows(client)
+    outside = _rows(client, noRequest="true")
+    assert len(outside) < len(everything), "positive control: the filter drops the request rows"
+    for value in ("on", "YES", "1", " On "):
+        assert _rows(client, noRequest=value) == outside, value
+    for value in ("false", "OFF", "no", "0", ""):
+        assert _rows(client, noRequest=value) == everything, value
+
+
+def test_an_unparsable_no_request_is_ignored_with_a_warning():
+    # adapted from: LiveActivityController.java:609; Spring answers 400 for a value StringToBooleanConverter rejects,
+    # with a body the contract does not record, so the value is ignored and a warning says so (D-norequest)
+    from sharpit.engine.capture.activity import BUFFER_SOURCE_FILTERS
+
+    ignored = "The noRequest filter was ignored: its value is not true, false, on, off, yes, no, 1 or 0."
+    _, _, client = _journal_app()
+    assert _rows(client, noRequest="maybe") == _rows(client)
+    for source in ({}, {"source": "buffers"}):
+        warnings = client.get(API, params={**source, "noRequest": "maybe"}).json()["warnings"]
+        assert ignored in warnings, source
+        assert BUFFER_SOURCE_FILTERS not in warnings, source
+        assert "maybe" not in " ".join(warnings), "the value is not echoed"
+    assert ignored not in client.get(API, params={"noRequest": "true"}).json()["warnings"]
+
+
+def test_characterization_a_journal_exception_row_carries_its_store_group_over_rest():
+    # no BootUI test; covers JournalRowDetails.java:103-121 (D-details): the store's message and location
+    _, handle, client = _journal_app()
+    store = handle.context.capture.exceptions
+    assert store is not None
+    group = store.report()["groups"][0]
+    assert group["message"], "positive control: the store holds the /boom group's message"
+    row = next(e for e in _rows(client) if e["type"] == "EXCEPTION")
+    assert row["summary"].endswith(f": {group['message']}")
+    assert row["detail"] == group["location"]
+
+
+def test_characterization_the_journal_feed_over_rest_has_no_side_effects(no_side_effects: SideEffectGuard):
+    app = create_app(show_banner=False, state_dir=str(no_side_effects.state_dir))
+    no_side_effects.unblock_network()  # TestClient's Windows Proactor loop connects a self-pipe socketpair once
+    with _client(app) as client:
+        client.get("/owners")
+        no_side_effects.block_network()
+        reads = [
+            client.get(API, params={**_JOURNAL, **params}).json()
+            for params in ({}, {"route": "GET /owners"}, {"q": "owners"}, {"noRequest": "true"}, {"run": "x"})
+        ]
+    assert reads[0]["sources"] == ["Runtime journal"]
+    assert [e["path"] for e in reads[0]["entries"] if e["type"] == "REQUEST"] == ["/owners"]
     assert no_side_effects.violations == []

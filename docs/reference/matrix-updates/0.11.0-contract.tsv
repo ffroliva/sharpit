@@ -30,7 +30,7 @@ tool:get_live_activity:description	deviation	sharpit keeps its own description u
 tool:memory_scan	n-a	BootUI provides a JVM memory-scan tool, which sharpit does not provide.
 tool:get_spring_data_repositories	n-a	BootUI provides a Spring Data repository inventory tool, which sharpit does not provide.
 S4	matched	The trusted-source test test_xff_spoof_through_uvicorn_proxy_headers in tests/fastapi/test_install.py proves a proxy-rewritten client scope stays untrusted when X-Forwarded-For is present.
-dto:LiveActivityReport.origins	partial	Emits an empty list after persistenceOption because sharpit serves Live Activity from in-memory buffers and does not track durable journal origins.
+dto:LiveActivityReport.origins	partial	Emits an empty list after persistenceOption because sharpit serves Live Activity from the runtime journal of the running process, or from the panel buffers, and does not track durable journal origins.
 dto:RuntimeJournalStatusDto:offloadedEvents	partial	Emits 0 because sharpit does not offload runtime journal events to a durable backend.
 dto:RuntimeJournalStatusDto:durableOffloadedThrough	partial	Emits 0 because sharpit does not compact or offload runtime journal events to a durable backend.
 dto:RuntimeJournalStatusDto:durableCaptureActive	partial	Emits false because sharpit does not run asynchronous durable journal capture.

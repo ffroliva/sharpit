@@ -13,7 +13,7 @@ import pytest
 
 sa = pytest.importorskip("sqlalchemy")
 
-from tests.overhead import check_budget, paired  # noqa: E402
+from tests.overhead import check_budget, paired, paired_reading  # noqa: E402
 
 from fastapi import FastAPI  # noqa: E402
 from sharpit import install  # noqa: E402
@@ -39,6 +39,15 @@ def handle() -> Iterator[SharpitHandle]:
 
 
 def test_sql_journal_event_overhead_budget(handle: SharpitHandle):
+    _sql_journal_event_budget(handle, read=False)
+
+
+def test_sql_journal_event_overhead_budget_with_a_feed_reader(handle: SharpitHandle):
+    """S22: the same budget while the Live Activity feed reads the journal every 50 ms."""
+    _sql_journal_event_budget(handle, read=True)
+
+
+def _sql_journal_event_budget(handle: SharpitHandle, *, read: bool) -> None:
     capture = handle.context.capture
     journal = capture.journal
     assert journal is not None
@@ -62,11 +71,11 @@ def test_sql_journal_event_overhead_budget(handle: SharpitHandle):
             return run(conn)
 
         try:
-            result = paired(off, on, ROUNDS)
+            result = paired_reading((lambda: journal) if read else None, off, on, ROUNDS)
         finally:
             capture.journal = journal
     assert len(journal.records("sql")) > 0
-    check_budget("SQL journal event per statement", result, BUDGET_NS, "µs", 1000)
+    check_budget("SQL journal event per statement" + (", feed read" if read else ""), result, BUDGET_NS, "µs", 1000)
 
 
 def test_sql_journal_event_overhead_budget_on_a_full_ring(handle: SharpitHandle):

@@ -1123,6 +1123,95 @@ def test_disabled_journal_checked_before_blank_request_id() -> None:
     assert profile["unavailableReason"] == DISABLED
 
 
+# --- the source-to-panel map the profile and the Live Activity feed share (Task 5) ----------------------------------
+
+# BootUI's JournalSourcePanels names a panel for every source but four (app-event, lifecycle, gc, resources).
+# Drift in sharpit, pinned so a new instance fails: security-sinks has no panel, messaging is owned by its broker's
+# panel (jms, kafka, rabbitmq), and these sources map to BootUI panels sharpit does not publish.
+_SOURCES_WITHOUT_A_PANEL = frozenset({"app-event", "lifecycle", "gc", "resources", "security-sinks", "messaging"})
+_PANELS_SHARPIT_DOES_NOT_PUBLISH = {
+    "fault-tolerance": "fault-tolerance",
+    "rest-client": "rest-client-trace",
+    "websocket": "websockets",
+}
+
+
+def test_characterization_the_profile_and_insights_panel_maps_agree_on_their_shared_sources() -> None:
+    from sharpit.engine.capture.request_journal import profiles
+    from sharpit.engine.collectors.insights.snapshot import SOURCE_PANELS
+
+    profile_panels = profiles._SOURCE_PANELS  # pyright: ignore[reportPrivateUsage]
+    shared = sorted(profile_panels.keys() & SOURCE_PANELS.keys())
+    assert len(shared) >= 15
+    assert {s: profile_panels[s] for s in shared if profile_panels[s] not in SOURCE_PANELS[s]} == {}
+
+
+def test_characterization_every_profile_panel_id_names_a_panel_that_exists() -> None:
+    # ported: JournalSourcePanelsTests.everySourceNamesPanelsThatExistAndOnlyTheDeclaredFourNameNone
+    from sharpit.engine.capture.request_journal import profiles
+    from sharpit.engine.panels import PANELS
+
+    profile_panels = profiles._SOURCE_PANELS  # pyright: ignore[reportPrivateUsage]
+    ids = {panel.id for panel in PANELS}
+    assert {s: p for s, p in profile_panels.items() if p in ids}
+    assert {s: p for s, p in profile_panels.items() if p not in ids} == _PANELS_SHARPIT_DOES_NOT_PUBLISH
+    assert JOURNAL_SOURCES - profile_panels.keys() == _SOURCES_WITHOUT_A_PANEL
+
+
+# --- the timeline's severity rules, named for the Live Activity rows (Task 6) ---------------------------------------
+
+_TIMELINE_CASES: list[tuple[dict[str, object], tuple[object, object, str]]] = [
+    (
+        {"source": "sql", "sql": "select  *\n from t", "failed": True, "dataSource": "main"},
+        ("select * from t", "main", "ERROR"),
+    ),
+    ({"source": "sql", "sql": "select 1", "failedOrSlow": True}, ("select 1", None, "SLOW")),
+    (
+        {"source": "sql", "sql": "select 2", "provenance": "PREPARATION", "executed": False},
+        ("select 2", "SQL preparation; execution not observed", "OK"),
+    ),
+    ({"source": "sql", "sql": "select 3", "executed": False}, ("select 3", "SQL capture; execution unverified", "OK")),
+    (
+        {
+            "source": "ai",
+            "operation": "chat",
+            "model": "m1",
+            "provider": "p",
+            "inputTokens": 10,
+            "outputTokens": 20,
+            "finishReason": "max_tokens",
+        },
+        ("chat m1 (p)", "10 input tokens · 20 output tokens · finish max_tokens", "WARN"),
+    ),
+    ({"source": "ai", "failed": True, "finishReason": "length"}, ("AI call", "finish length", "ERROR")),
+    ({"source": "ai", "lengthLimited": True, "finishReason": "stop"}, ("AI call", "finish stop", "WARN")),
+    ({"source": "ai", "finishReason": "stop"}, ("AI call", "finish stop", "OK")),
+    (
+        {"source": "log", "level": "error", "template": "boom %s", "logger": "app", "exceptionClass": "ValueError"},
+        ("boom %s", "app · ValueError", "ERROR"),
+    ),
+    ({"source": "log", "level": "WARNING", "template": "careful", "logger": "app"}, ("careful", "app", "WARN")),
+    ({"source": "mail", "recipients": 1, "attachments": 0}, ("Email to 1 recipient", None, "OK")),
+    (
+        {"source": "mail", "recipients": 2, "attachments": 1, "sent": False},
+        ("Email to 2 recipients", "1 attachment · dev-trap: not sent", "WARN"),
+    ),
+    ({"source": "exception", "exceptionClass": "KeyError"}, ("KeyError", None, "ERROR")),
+]
+
+
+def test_characterization_timeline_items_for_sql_ai_log_mail_exception_are_unchanged() -> None:
+    from sharpit.engine.capture.request_journal.timeline import timeline_item
+
+    masker = Masker(Exposure.MASKED, True)
+    shown = []
+    for event, _ in _TIMELINE_CASES:
+        item = timeline_item(event, 1_000, masker)
+        assert item is not None
+        shown.append((item["label"], item["detail"], item["severity"]))
+    assert shown == [expected for _, expected in _TIMELINE_CASES]
+
+
 def test_a_transaction_with_no_end_is_touched_as_outcome_unknown_not_committed() -> None:
     from sharpit.engine.capture.request_journal.dto import touched_resources
 

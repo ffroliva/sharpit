@@ -288,6 +288,11 @@ def test_disabled_source_activity_routes(panel: str, source: str | None, row_typ
     for report in reports:
         assert source not in report["sources"]
         assert row_type not in report["typeCounts"]
+    if (
+        panel == "http-exchanges"
+    ):  # the journal feed (the default) gates http rows by their panel; the buffers keep them
+        assert ["REQUEST" in report["typeCounts"] for report in reports] == [False, False]
+        reports[0] = client.get("/sharpit/api/activity", params={"source": "buffers"}).json()
     rid = next(e["id"] for e in reports[0]["entries"] if e["type"] == "REQUEST")
     profile = client.get(f"/sharpit/api/activity/request/{rid}").json()
     assert profile["available"] is True

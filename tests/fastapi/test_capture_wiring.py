@@ -1364,3 +1364,13 @@ def test_a_suspended_transactions_hook_records_nothing_while_another_context_kee
     other.uninstall_capture()
     engine.dispose()
     assert recorded == 0, "a suspended transactions hook still recorded"
+
+
+def test_install_gives_the_journal_the_contexts_run_id() -> None:
+    handle = _handle()
+    try:
+        journal = handle.context.capture.journal
+        assert journal is not None
+        assert journal.run_id == handle.context.run_id
+    finally:
+        handle.uninstall_capture()

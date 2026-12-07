@@ -14,7 +14,7 @@ import pytest
 
 sa = pytest.importorskip("sqlalchemy")
 
-from tests.overhead import check_budget, paired  # noqa: E402
+from tests.overhead import check_budget, paired, paired_reading  # noqa: E402
 
 from fastapi import FastAPI  # noqa: E402
 from sharpit import install  # noqa: E402
@@ -56,6 +56,15 @@ def _round(conn: object, statement: object) -> int:
 
 
 def test_statement_overhead_budget(handle: SharpitHandle):
+    _statement_budget(handle, read=False)
+
+
+def test_statement_overhead_budget_with_a_feed_reader(handle: SharpitHandle):
+    """S22: the same budget while the Live Activity feed reads the journal every 50 ms."""
+    _statement_budget(handle, read=True)
+
+
+def _statement_budget(handle: SharpitHandle, *, read: bool) -> None:
     engine = handle.context.engines[0]
     statement = sa.text("select * from (select 1 as n) where n = :n")
     with engine.connect() as conn:  # type: ignore[attr-defined]
@@ -71,12 +80,12 @@ def test_statement_overhead_budget(handle: SharpitHandle):
         def off() -> int:
             return _round(conn, statement)
 
-        result = paired(off, on, ROUNDS)
+        result = paired_reading((lambda: handle.context.capture.journal) if read else None, off, on, ROUNDS)
     recorder = handle.context.capture.sql_trace
     captured = (ROUNDS + 1) * PER_ROUND  # with the warm-up
     assert recorder is not None
     assert recorder.report([])["totalCaptured"] == captured
-    check_budget("SQL listener per statement", result, BUDGET_NS, "µs", 1000)
+    check_budget("SQL listener per statement" + (", feed read" if read else ""), result, BUDGET_NS, "µs", 1000)
 
 
 def test_statement_overhead_budget_on_a_full_ring(handle: SharpitHandle):
