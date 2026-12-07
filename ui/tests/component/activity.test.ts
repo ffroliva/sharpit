@@ -288,3 +288,32 @@ it('two quick Next clicks step from A through B to C by requested id', async () 
   expect(h.target.querySelector('dialog[open] h2')?.textContent).toContain('GET /vets');
   expect(next().disabled).toBe(true);
 });
+
+// adapted from: AdvisorRuleResults.vue::closePreview
+it('falls back to a stable panel control when the opener is gone on close', async () => {
+  let failFeed = false;
+  h.route((url) => {
+    if (url.startsWith('api/activity/request/r1')) return json(200, profile);
+    if (isFeed(url)) return failFeed ? json(500, { error: 'boom' }) : json(200, report([entry]));
+    return undefined;
+  });
+  h.mount(Activity);
+  await until(() => expect(h.text()).toContain('GET /owners'));
+  const opener = [...h.target.querySelectorAll<HTMLButtonElement>('button.link')].find((b) => b.textContent?.includes('GET /owners'))!;
+  opener.focus();
+  opener.click();
+  await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('7 executions'));
+
+  failFeed = true;
+  FakeEventSource.last.emit('update');
+  await until(() => expect(h.target.querySelector('[role="alert"]')?.textContent).toContain('Could not load'));
+  expect(opener.isConnected).toBe(false);
+
+  const dialog = h.target.querySelector<HTMLDialogElement>('dialog[open]')!;
+  const closeBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Close')!;
+  closeBtn.focus();
+  dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await until(() => expect(h.target.querySelector('dialog[open]')).toBeNull());
+  expect(document.activeElement).not.toBe(document.body);
+  expect(h.target.contains(document.activeElement)).toBe(true);
+});
