@@ -655,3 +655,77 @@ def test_suspended_journal_with_active_panel_offers_no_transaction_event(monkeyp
     finally:
         handle.uninstall_capture()
         engine.dispose()
+
+
+def test_build_event_size_and_started_match_journal_accounting() -> None:
+    from sharpit.engine.capture import journal as journal_module
+    from sharpit.engine.capture import transaction_journal
+
+    cases = [
+        (None, None, None, True, True, False, False),
+        ("0" * 32, "req-1", RuntimeError("boom"), False, False, False, False),
+        (None, "req-2", ValueError("bad"), True, False, True, True),
+        ("a" * 16, None, None, True, True, True, False),
+    ]
+    for trace_id, request_id, error, begun, boundary_known, nested, savepoint in cases:
+        event, size, started = transaction_journal.build_event(
+            epoch_millis=1_700_000_000_123,
+            duration_nanos=45_000,
+            trace_id=trace_id,
+            request_id=request_id,
+            thread="worker-1",
+            failed_or_slow=not begun,
+            method="orders:save",
+            rolled_back=False,
+            nested=nested,
+            savepoint=savepoint,
+            start_nanos=123_456,
+            error=error,
+            begun=begun,
+            boundary_known=boundary_known,
+        )
+        assert size == journal_module._flat(event)[1]  # noqa: SLF001
+        assert started == journal_module._started(event, 0)  # noqa: SLF001
+
+
+def test_begin_skips_metadata_when_untargeted_and_avoids_duplicate_accepts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sharpit.fastapi.capture import HOOK_TRANSACTIONS
+
+    metadata_calls: list[str] = []
+    handle, engine = _install()
+    try:
+        handle.context.capture.wiring.suspend_hook(HOOK_TRANSACTIONS)
+        monkeypatch.setattr(otel, "current_trace_id", lambda: metadata_calls.append("otel") or None)
+        monkeypatch.setattr(transactions, "_connection_id", lambda _c: metadata_calls.append("conn") or None)
+        monkeypatch.setattr(transactions, "_is_autocommit", lambda _c: metadata_calls.append("auto") or False)
+        with engine.begin():
+            pass
+        assert metadata_calls == []
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+    handle_paused, engine_paused = _install()
+    try:
+        recorder = handle_paused.context.capture.transactions
+        journal = handle_paused.context.capture.journal
+        assert isinstance(recorder, transactions.TransactionRecorder)
+        assert journal is not None
+        recorder.set_recording(False)
+        accept_calls: list[str] = []
+        original_accepts = journal.accepts
+
+        def spy_accepts(source: str) -> bool:
+            accept_calls.append(source)
+            return original_accepts(source)
+
+        monkeypatch.setattr(journal, "accepts", spy_accepts)
+        with engine_paused.connect() as conn:
+            tx = conn.begin()
+            assert accept_calls == ["transaction"]
+            tx.commit()
+    finally:
+        handle_paused.uninstall_capture()
+        engine_paused.dispose()
