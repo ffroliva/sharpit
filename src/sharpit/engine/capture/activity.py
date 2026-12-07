@@ -18,10 +18,12 @@ from sharpit.engine.capture.activity_shape import kpis_from
 from sharpit.engine.capture.exchanges import DTO_KEYS as EXCHANGE_KEYS
 from sharpit.engine.capture.journal import DURABLE_STATUS_DEFAULTS, RuntimeJournal
 from sharpit.engine.capture.sqltrace import entry_dto
+from sharpit.engine.paging import BadRequest
 from sharpit.engine.sqltext import Dialect
 
 if TYPE_CHECKING:
     from sharpit.engine.context import SharpitContext
+    from sharpit.engine.masking import Masker
 
 REPORT_KEYS = (
     "available",
@@ -51,6 +53,14 @@ BUFFER_SOURCE_FILTERS = (
     "(source=journal); this feed comes from the panel buffers."
 )
 NO_JOURNAL = "sharpit keeps no runtime journal: Live Activity is rendered from the panel buffers."
+FEED_SOURCES = ("buffers", "journal")  # ActivityFeedSource
+JOURNAL_UNAVAILABLE = (  # JournalActivityReports.JOURNAL_UNAVAILABLE
+    "The runtime journal does not record (SHARPIT_RUNTIME_JOURNAL_ENABLED=false), so this feed comes from the panel "
+    "buffers."
+)
+METADATA_ONLY_BUFFERS = (  # D-metadata
+    "The runtime journal withholds its events under metadata-only exposure, so Live Activity is showing the buffers."
+)
 NO_RESOURCES = "sharpit records no resource track or CPU ledger; the memory figures stay empty until it samples them."
 DURABLE_HISTORY_UNAVAILABLE = (
     "Durable Live Activity history is not available; namespace:, application:, and instance: qualifiers apply only "
@@ -303,6 +313,14 @@ def _kpis(
     )
 
 
+def parse_feed_source(value: str | None, masker: Masker) -> str | None:
+    """Stub (Task 19): the journal is never chosen yet."""
+    del masker
+    if value is None or not value.strip() or value.strip().lower() in FEED_SOURCES:
+        return None
+    raise BadRequest("Unknown Live Activity feed source")
+
+
 def activity_report(
     ctx: SharpitContext,
     type: str | None,
@@ -314,8 +332,11 @@ def activity_report(
     journal_filters: bool = False,
     route: str | None = None,
     run: str | None = None,
+    source: str | None = None,
+    **_pending: object,
 ) -> dict[str, Any]:
     """``LiveActivityReport``, newest first; ``typeCounts`` and KPIs count every entry, before the filters."""
+    parse_feed_source(source, ctx.masker)
     settings = ctx.settings
     found, warnings = _sources(ctx)
     exchanges: list[dict[str, Any]] = found["requests"].rows() if "requests" in found else []
