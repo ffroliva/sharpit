@@ -51,7 +51,7 @@ def failure_class(error: BaseException | None) -> str | None:
 
 
 def build_event(
-    *,
+    *,  # NOSONAR - public keyword-only signature used by out-of-scope callers; grouping would break them
     epoch_millis: int,
     duration_nanos: int,
     trace_id: str | None,
@@ -89,7 +89,7 @@ def build_event(
 
 
 def event_packet(
-    epoch_millis: int,
+    epoch_millis: int,  # NOSONAR - positional one-frame hot-path builder; grouping allocates per transaction
     duration_nanos: int,
     trace_id: str | None,
     request_id: str | None,
