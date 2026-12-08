@@ -257,6 +257,23 @@ def _append_notes(
         notes.append(EVICTION_NOTE)
 
 
+def _build_timeline(
+    children: list[tuple[int, dict[str, object]]],
+    start: int,
+    auth_seqs: set[int],
+    masker: Masker,
+) -> list[dict[str, Any]]:
+    timed: list[tuple[dict[str, Any], int, int | None]] = []
+    for seq, child in children:
+        if child.get("source") == "authorization" and seq not in auth_seqs:
+            continue
+        if (item := timeline_item(child, start, masker)) is not None:
+            timed.append((item, seq, sql_start_nanos(child)))
+        timed.extend((flush, seq, sql_start_nanos(child)) for flush in orm_flushes(child, start))
+    timed.sort(key=functools.cmp_to_key(compare_timed))
+    return [t[0] for t in timed]
+
+
 def profile_from_events(
     status: Mapping[str, Any],
     records: Mapping[str, tuple[dict[str, object], ...]],
@@ -290,30 +307,32 @@ def profile_from_events(
     children = _select_children(request_id, entries, ai_calls, ai_owners, panel_enabled)
     notes: list[str] = []
     authorizations, auth_seqs = select_authorizations(children, start, active_masker, notes)
-    timed: list[tuple[dict[str, Any], int, int | None]] = []
-    for seq, child in children:
-        if child.get("source") == "authorization" and seq not in auth_seqs:
-            continue
-        if (item := timeline_item(child, start, active_masker)) is not None:
-            timed.append((item, seq, sql_start_nanos(child)))
-        timed.extend((flush, seq, sql_start_nanos(child)) for flush in orm_flushes(child, start))
-    timed.sort(key=functools.cmp_to_key(compare_timed))
-    usage = anchor.get("resources") if is_http else None
-    _append_notes(notes, is_http=is_http, usage=usage, children=children, status=status, horizon=horizon, start=start)
+    timeline = _build_timeline(children, start, auth_seqs, active_masker)
     duration_micros = max(0, int_or(anchor.get("durationNanos"), 0)) // 1_000
-    route = http_route(anchor) if is_http else None
+    if is_http:
+        usage = anchor.get("resources")
+        route = http_route(anchor)
+        route_label = route
+        status_code = int_or_none(anchor.get("status"))
+        comparison = route_comparison(route, duration_micros, records.get("http", ()))
+    else:
+        usage = None
+        route_label = execution_label(anchor)
+        status_code = None
+        comparison = None
+    _append_notes(notes, is_http=is_http, usage=usage, children=children, status=status, horizon=horizon, start=start)
     return {
         "available": True,
         "unavailableReason": None,
         "requestId": safe_id,
-        "route": route if is_http else execution_label(anchor),
+        "route": route_label,
         "startedAt": start,
         "durationMicros": duration_micros,
-        "status": int_or_none(anchor.get("status")) if is_http else None,
+        "status": status_code,
         "resources": resources_dto(usage),
-        "timeline": [t[0] for t in timed],
+        "timeline": timeline,
         "gcPauses": gc_pauses(usage, collections, start),
-        "routeComparison": route_comparison(route, duration_micros, records.get("http", ())) if is_http else None,
+        "routeComparison": comparison,
         "touched": touched_resources(children),
         "notes": notes,
         "orm": orm_summary(children),

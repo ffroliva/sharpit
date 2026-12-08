@@ -710,19 +710,20 @@ def test_build_event_size_and_started_match_journal_accounting() -> None:
         ("a" * 16, None, None, True, True, True, False),
     ]
     for trace_id, request_id, error, begun, boundary_known, nested, savepoint in cases:
-        event, size, started = transaction_journal.build_event(
+        event, size, started = transaction_journal.event_packet(
             epoch_millis=1_700_000_000_123,
             duration_nanos=45_000,
             trace_id=trace_id,
             request_id=request_id,
             thread="worker-1",
+            end_thread=None,
             failed_or_slow=not begun,
             method="orders:save",
             rolled_back=False,
             nested=nested,
             savepoint=savepoint,
             start_nanos=123_456,
-            error=error,
+            fail_cls=transaction_journal.failure_class(error),
             begun=begun,
             boundary_known=boundary_known,
         )

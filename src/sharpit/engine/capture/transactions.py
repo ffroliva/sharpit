@@ -90,9 +90,6 @@ def _build_row(
     otel_trace_id: str | None,
     now: int,
     start_ns: int,
-    panel: bool,
-    savepoint: bool,
-    journal_offer: bool,
 ) -> dict[str, Any]:
     row = _ROW_TEMPLATE.copy()
     row["id"] = entry_id
@@ -108,10 +105,6 @@ def _build_row(
     row["_key"] = key
     row["_requestId"] = request_id
     row["_otelTraceId"] = otel_trace_id
-    row["_panel"] = panel
-    row["_inBuffer"] = panel
-    row["_savepoint"] = savepoint
-    row["_journal"] = journal_offer
     return row
 
 
@@ -180,6 +173,20 @@ def context_report(ctx: SharpitContext) -> dict[str, Any]:
     trace = ctx.capture.sql_trace
     rows = trace.report([])["entries"] if trace is not None and ctx.settings.sql_trace_enabled else None
     return recorder.report(rows)
+
+
+_INTERNAL_KEYS = (
+    "_startedNs",
+    "_startNanos",
+    "_connectionId",
+    "_key",
+    "_requestId",
+    "_otelTraceId",
+    "_panel",
+    "_inBuffer",
+    "_savepoint",
+    "_journal",
+)
 
 
 class TransactionRecorder:
@@ -251,7 +258,7 @@ class TransactionRecorder:
     def _build_incomplete_packet_locked(
         self, row: dict[str, Any]
     ) -> tuple[dict[str, str | int | bool | None], int, int]:
-        return transaction_journal.build_event(
+        return transaction_journal.event_packet(
             epoch_millis=int(row["startTimestamp"]),
             duration_nanos=-1,
             trace_id=row["_otelTraceId"],
@@ -264,7 +271,7 @@ class TransactionRecorder:
             nested=row["parentId"] is not None,
             savepoint=bool(row["_savepoint"]),
             start_nanos=int(row["_startNanos"]),
-            error=None,
+            fail_cls=None,
             begun=True,
             boundary_known=False,
         )
@@ -325,10 +332,11 @@ class TransactionRecorder:
                 otel_trace_id,
                 now,
                 start_ns,
-                panel,
-                savepoint,
-                journal_offer,
             )
+            row["_panel"] = panel
+            row["_inBuffer"] = panel
+            row["_savepoint"] = savepoint
+            row["_journal"] = journal_offer
             if panel:
                 self._entries.append(row)
                 self._total += 1
@@ -522,18 +530,7 @@ class TransactionRecorder:
                     if row["_connectionId"] is not None
                     else 0
                 )
-            for key in (
-                "_startedNs",
-                "_startNanos",
-                "_connectionId",
-                "_key",
-                "_requestId",
-                "_otelTraceId",
-                "_panel",
-                "_inBuffer",
-                "_savepoint",
-                "_journal",
-            ):
+            for key in _INTERNAL_KEYS:
                 row.pop(key, None)
         stats = _empty_stats()
         durations = [row["durationMillis"] for row in rows if row["endTimestamp"] is not None]
@@ -664,7 +661,7 @@ def _is_autocommit(conn: Any) -> bool:
         return False
 
 
-def _begin(
+def _begin(  # NOSONAR - per-transaction hot path with a budget; a split adds a call per begin
     conn: Any,
     parent_ids: dict[int, int] | None = None,
     *,

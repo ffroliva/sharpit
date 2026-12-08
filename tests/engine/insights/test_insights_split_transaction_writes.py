@@ -11,7 +11,7 @@ import pytest
 from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.exchanges import http_event
 from sharpit.engine.capture.journal import RuntimeJournal
-from sharpit.engine.capture.transaction_journal import build_event as build_tx_event
+from sharpit.engine.capture.transaction_journal import event_packet as build_tx_event
 from sharpit.engine.collectors.insights import listing
 from sharpit.engine.collectors.insights.service import InsightsService, id_of
 from sharpit.engine.masking import Exposure, Masker
@@ -67,13 +67,14 @@ def tx(
         trace_id=None,
         request_id=None,
         thread=thread,
+        end_thread=None,
         failed_or_slow=rolled_back,
         method=method,
         rolled_back=rolled_back,
         nested=nested,
         savepoint=savepoint,
         start_nanos=start,
-        error=None,
+        fail_cls=None,
         begun=begun,
         boundary_known=boundary_known,
     )
