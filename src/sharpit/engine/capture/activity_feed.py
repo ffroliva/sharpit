@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Iterable, Mapping
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -113,6 +113,11 @@ _TEXT_KEYS = ("summary", "detail", "path", "method")
 
 
 _JAVA_TRIM = "".join(map(chr, range(0x21)))  # String.trim: every char <= U+0020
+
+
+def _with(context: RowContext, **changes: Any) -> RowContext:
+    """A copy of ``context`` with ``changes``, every other field kept; typed, so its result type is plain."""
+    return replace(context, **changes)
 
 
 def _blank(value: str | None) -> str | None:
@@ -519,13 +524,7 @@ class _Read:
     def row(self, feed: FeedEvent, decision: Decision) -> dict[str, Any] | None:
         """The row of one event, completed and detailed, when the query accepts it and its text matches; the filters
         read the decision, the text match the masked row (D-q)."""
-        here = RowContext(
-            stamp=feed.stamp,
-            masker=self.context.masker,
-            request_slow_ms=self.context.request_slow_ms,
-            sql_slow_ms=self.context.sql_slow_ms,
-            owner=self.context.owner,
-        )
+        here = _with(self.context, stamp=feed.stamp)
         owner = self.owners.owner_of(_joined(decision, feed.stamp))
         time = row_time(decision, feed.stamp) or 0
         if not self.query.accepts(decision.type, row_severity(decision, here), time, owner, self.on_route):
@@ -594,11 +593,5 @@ def _rendered(
     if not readable(decision, context.stamp):
         return None
     if decision.source == "exception" and (owner := requests.get(decision.request_id)) is not None:
-        context = RowContext(
-            stamp=context.stamp,
-            masker=context.masker,
-            request_slow_ms=context.request_slow_ms,
-            sql_slow_ms=context.sql_slow_ms,
-            owner=masked("http", owner[0].event),
-        )
+        context = _with(context, owner=masked("http", owner[0].event))
     return render(decision, masked(decision.source, feed.event), context)
