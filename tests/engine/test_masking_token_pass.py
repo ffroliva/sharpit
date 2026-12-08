@@ -1,0 +1,85 @@
+"""# derived: the token pass reads only the words that hold a hint, and its output is the pass over every word's.
+
+``_mask_token`` returns a word with no hint unchanged, so the fast path visits each word a hint sits in, found from the
+hint backwards and forwards, and hands a text dense with hints to the pass over every word.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from sharpit.engine import masking
+from sharpit.engine.masking import MASK, Tracked
+
+JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJyZXNldCJ9.c2lnbmF0dXJlLWJ5dGVz"
+AWS_KEY = "AKIA" + "IOSFODNN7EXAMPLE"
+GITHUB_TOKEN = "ghp_" + "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8"
+STRIPE_KEY = "sk_live_" + "a1b2c3d4e5f6g7h8i9j0k1l2"
+SECRETS = pytest.mark.parametrize("value", [JWT, AWS_KEY, GITHUB_TOKEN, STRIPE_KEY], ids=["jwt", "aws", "gh", "stripe"])
+
+
+def _fast(text: str, track: bool = True) -> Tracked:
+    tracked = Tracked(text, track)
+    masking._mask_tokens(tracked)  # pyright: ignore[reportPrivateUsage]
+    return tracked
+
+
+def _every_word(text: str, track: bool = True) -> Tracked:
+    tracked = Tracked(text, track)
+    tracked.sub(masking._TEXT_TOKEN, masking._mask_token)  # pyright: ignore[reportPrivateUsage]
+    return tracked
+
+
+@pytest.mark.parametrize("lead", ["a:", "k=", "path/"])
+def test_a_word_is_read_from_its_start_not_from_its_hint(lead: str):
+    assert _fast(f"note {lead}{GITHUB_TOKEN} end").text == f"note {MASK} end"
+
+
+@SECRETS
+def test_each_hint_opens_the_word_it_sits_in(value: str):
+    assert _fast(f"note {value} end").text == f"note {MASK} end"
+
+
+@pytest.mark.parametrize("track", [True, False])
+def test_a_word_past_the_hinted_words_cap_is_still_read(track: bool):
+    text = "a=1 " * masking._HINTED_WORDS_MAX + GITHUB_TOKEN  # pyright: ignore[reportPrivateUsage]
+
+    assert _fast(text, track).text == text.replace(GITHUB_TOKEN, MASK)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"x {GITHUB_TOKEN}　y",
+        f"a=b{GITHUB_TOKEN}=c {JWT}",
+        "-----BEGIN PRIVATE KEY----- x",
+        f"({STRIPE_KEY}), /reset/{JWT}",
+        "a=1 " * 15 + AWS_KEY,
+        "",
+        "=",
+    ],
+    ids=["unicode-space", "two-hints-one-word", "spaced-hint", "lead-trail", "under-cap", "empty", "bare-hint"],
+)
+@pytest.mark.parametrize("track", [True, False])
+def test_the_fast_path_matches_the_pass_over_every_word(text: str, track: bool):
+    fast, every = _fast(text, track), _every_word(text, track)
+
+    assert fast.text == every.text
+    assert fast.hidden() == every.hidden()
+
+
+def test_a_statement_pays_one_call_per_word_with_a_hint(monkeypatch: pytest.MonkeyPatch):
+    calls: list[str] = []
+    real = masking._mask_token  # pyright: ignore[reportPrivateUsage]
+
+    def spy(found: Any) -> str:
+        calls.append(found[0])
+        return real(found)
+
+    monkeypatch.setattr(masking, "_mask_token", spy)
+
+    _fast("SELECT users.id, users.name FROM users WHERE users.id = %(id_1)s AND users.status=%(s)s")
+
+    assert calls == ["=", "users.status=%(s)s"]
