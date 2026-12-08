@@ -18,6 +18,7 @@ from sharpit.engine.sqla.dialect_source import event_dialect
 from sharpit.engine.sqltext import Dialect
 
 if TYPE_CHECKING:
+    from sharpit.engine.capture.journal import RuntimeJournal
     from sharpit.engine.capture.sqltrace import SqlTraceRecorder
     from sharpit.engine.context import SharpitContext
     from sharpit.engine.sensors.sinks.matcher import SinkMatcher
@@ -296,25 +297,26 @@ def _record(event: SqlEvent, targets: list[SharpitContext]) -> None:
         except Exception as exc:  # noqa: BLE001
             _context_failed(ctx, exc)
             continue
-        _offer_to_journal(ctx, recorder, event, text, info, thread, site)
+        # the guard stays inline: a statement with no journal takes no extra call on the per-statement path
+        if (journal := ctx.capture.journal) is not None and text is not None:
+            _offer_to_journal(journal, ctx, recorder, event, text, info, thread, site)
 
 
 def _offer_to_journal(
+    journal: RuntimeJournal,
     ctx: SharpitContext,
     recorder: SqlTraceRecorder,
     event: SqlEvent,
-    text: str | None,
+    text: str,
     info: RequestInfo | None,
     thread: str,
     site: str | None,
 ) -> None:
-    journal = ctx.capture.journal
-    if journal is not None and text is not None:
-        try:  # its own guard: a journal failure is never reported as the SQL hook's
-            record, size, started = _journal_event(ctx, recorder, event, text, info, thread, site)
-            journal.offer_flat(record, size, started)
-        except Exception as exc:  # noqa: BLE001
-            _context_failed(ctx, exc, "sql journal")
+    try:  # its own guard: a journal failure is never reported as the SQL hook's
+        record, size, started = _journal_event(ctx, recorder, event, text, info, thread, site)
+        journal.offer_flat(record, size, started)
+    except Exception as exc:  # noqa: BLE001
+        _context_failed(ctx, exc, "sql journal")
 
 
 def emit(event: SqlEvent) -> None:
