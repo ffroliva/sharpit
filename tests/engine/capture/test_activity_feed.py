@@ -841,7 +841,7 @@ def test_blank_filters_are_normalized_to_none_before_the_journal_only_check() ->
 
 @pytest.mark.parametrize("space", [" ", " ", " ", "\u0085"])
 def test_a_filter_of_only_a_space_java_does_not_call_blank_is_kept_as_bootui_keeps_it(space: str) -> None:
-    # adapted from: BlankStrings.blankToNullTrimmed - String.isBlank (Character.isWhitespace) then String.trim (<= U+0020)
+    # adapted from: BlankStrings.blankToNullTrimmed: String.isBlank (Character.isWhitespace), String.trim (<= U+0020)
     kept = FeedFilter.of(route=f" {space} ")
     assert kept.route == space
     assert kept.journal_only is True
