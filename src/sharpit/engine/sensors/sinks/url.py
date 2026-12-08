@@ -228,7 +228,7 @@ def _cache_conn_meta(cls: type[object]) -> tuple[str, int, Any]:
     return meta
 
 
-def _conn_origin(  # NOSONAR - per-event path: one more call per event exceeds the Windows URL sink headroom
+def _conn_origin(  # NOSONAR - per-event path under the URL sink budgets; a split adds a call per event, unmeasured
     conn: object,
 ) -> str | None:
     cls = type(conn)
@@ -275,7 +275,7 @@ def _decode_component(raw: str, *, query: bool = False) -> str:
     return raw.replace(SEPARATOR, "\ufffd") if SEPARATOR in raw else raw
 
 
-def _iter_query_pairs(  # NOSONAR - per-event path: one more call per event exceeds the Windows URL sink headroom
+def _iter_query_pairs(  # NOSONAR - per-event path under the URL sink budgets; a split adds a call per event, unmeasured
     raw_query: str,
 ) -> list[tuple[str, str]]:
     trimmed = raw_query.rstrip("&")
@@ -319,9 +319,17 @@ def _match_text_from_parts(origin: str, raw_path: str, raw_query: str) -> str:
     return SEPARATOR.join(parts)
 
 
-def _split_url_slow(  # NOSONAR - per-event path: one more call per event exceeds the Windows URL sink headroom
-    raw_url: str,
-) -> tuple[str, str, str] | None:
+def _slow_origin(netloc: str, hostname: str, port: int | None, raw_scheme: str) -> str:
+    hostport = netloc.rpartition("@")[2]
+    if hostport.startswith("["):
+        bracket_end = hostport.find("]")
+        raw_host = hostport[: bracket_end + 1] if bracket_end >= 0 else f"[{hostname}]"
+    else:
+        raw_host = hostport.partition(":")[0]
+    return f"{raw_scheme}://{raw_host}:{port}" if port is not None else f"{raw_scheme}://{raw_host}"
+
+
+def _split_url_slow(raw_url: str) -> tuple[str, str, str] | None:
     try:
         parsed = urlsplit(raw_url)
         port = parsed.port
@@ -345,19 +353,13 @@ def _split_url_slow(  # NOSONAR - per-event path: one more call per event exceed
             return None
         origin = f"{raw_scheme}://"
     else:
-        hostport = parsed.netloc.rpartition("@")[2]
-        if hostport.startswith("["):
-            bracket_end = hostport.find("]")
-            raw_host = hostport[: bracket_end + 1] if bracket_end >= 0 else f"[{hostname}]"
-        else:
-            raw_host = hostport.partition(":")[0]
-        origin = f"{raw_scheme}://{raw_host}:{port}" if port is not None else f"{raw_scheme}://{raw_host}"
+        origin = _slow_origin(parsed.netloc, hostname, port, raw_scheme)
     if SEPARATOR in origin:
         return None
     return origin, parsed.path, parsed.query
 
 
-def _split_url(  # NOSONAR - per-event path: one more call per event exceeds the Windows URL sink headroom
+def _split_url(  # NOSONAR - per-event path under the URL sink budgets; a split adds a call per event, unmeasured
     raw_url: str,
 ) -> tuple[str, str, str, bool] | None:
     truncated = len(raw_url) > MAX_FIRST_LINE
@@ -412,7 +414,7 @@ def url_match_text(raw_url: str) -> str | None:
     return None if parts is None else _match_text_from_parts(parts[0], parts[1], parts[2])
 
 
-def _parse_send_line(  # NOSONAR - per-event path: one more call per event exceeds the Windows URL sink headroom
+def _parse_send_line(  # NOSONAR - per-event path under the URL sink budgets; a split adds a call per event, unmeasured
     data: object,
 ) -> str | None:
     """Validate and decode the request target from ``http.client.send`` within 8 KiB, never touching bodies."""

@@ -201,6 +201,12 @@ def _mark(value: list[int], start: int, end: int, positions: list[int], decided:
             decided[idx] = True
 
 
+def _mark_value(idx: int, positions: list[int], decided: list[bool], position: int) -> None:
+    if idx < len(positions) and not decided[idx]:
+        positions[idx] = position
+        decided[idx] = True
+
+
 def _placeholder(names: Sequence[str], idx: int) -> str:
     return f"{{{names[idx] if 0 <= idx < len(names) else 'param'}}}"
 
@@ -220,7 +226,7 @@ def _literal_chunk(
     last = -1
     gap = False
     b_start, b_end = _body(sql, start, end)
-    _mark(value, start, end, positions, decided, POSITION_IN_LITERAL | (0 if quoted else FLAG_BARE_LITERAL))
+    position = POSITION_IN_LITERAL | (0 if quoted else FLAG_BARE_LITERAL)
     for pos in range(start, end):
         idx = value[pos]
         if idx < 0:
@@ -229,6 +235,8 @@ def _literal_chunk(
                 last = -1
             continue
         if idx != last:
+            # a value is marked where its run starts: every assigned position starts or continues a run of its value
+            _mark_value(idx, positions, decided, position)
             if gap:
                 inside.append("…")
                 gap = False

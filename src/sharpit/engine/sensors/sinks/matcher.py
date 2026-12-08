@@ -340,7 +340,7 @@ class SecuritySinksSensor:
         finally:
             self._seen_lock.release()
 
-    def record(  # NOSONAR - per-event path: one more call per event exceeds the Windows URL sink headroom
+    def record(  # NOSONAR - per-event path under the URL sink budgets; a split adds a call per event, unmeasured
         self, event: str, args: tuple[Any, ...]
     ) -> tuple[Row, ...]:
         matcher = self.matcher
@@ -349,6 +349,7 @@ class SecuritySinksSensor:
         req = _REQUEST_GET()
         if req is None or req.context_id != self._context_id or req.finished_ns is not None or _INTERNAL_GET():
             return ()
+        # the literal, not the module constant: a global lookup per event on a budgeted path
         if event == "http.client.send" and len(args) >= 2:
             text = send_match_text(args[0], args[1])
         elif event == "urllib.Request" and args and type(args[0]) is str:
