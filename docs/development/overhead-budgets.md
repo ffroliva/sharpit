@@ -152,6 +152,11 @@ sensor became slower.
   the cut, and its fastest round is the base, as the overhead is a difference of fastest rounds. The row still fails
   when sharpit's own work beyond the cut and the search (the audit dispatch, the URL split, building the match text,
   the hash and the matcher's bookkeeping) grows past a quarter of the search.
+- **Measured ratio** (one CI run per leg, 2026-12-08; overhead over the fastest bare search): coverage leg 1.073
+  (bare 72.0 µs, sensor's own work 5.3 µs), `lowest` 1.070 (75.0, 5.3), `no-sqlalchemy` 1.173 (28.4, 4.9), Windows
+  3.14 1.235 (36.8, 8.6). The sensor's own work is close to a fixed cost, not a share of the search, so the factor
+  leaves about 1 % headroom on Windows, where the search is fastest. The factor is not calibrated against that: it is
+  an open item for the maintainer, a higher factor or the bare search plus a fixed allowance.
 
 The slower search on uv standalone builds is a property of the interpreter: every program on that build pays it, not
 only sharpit. Real inputs can cost more than the fixture: an 8 KiB random URL measured 70 to 250 µs on every
