@@ -178,11 +178,15 @@ def orm_summary(children: list[tuple[int, dict[str, object]]]) -> dict[str, Any]
     }
 
 
+def _as_mapping(value: object) -> Mapping[str, object] | None:
+    return cast("Mapping[str, object]", value) if isinstance(value, Mapping) else None
+
+
 def resources_dto(raw_usage: object) -> dict[str, Any] | None:
     """Build ``RequestResourcesDto`` from a raw ``resources`` payload."""
-    if not isinstance(raw_usage, Mapping):
+    usage = _as_mapping(raw_usage)
+    if usage is None:
         return None
-    usage = cast("Mapping[str, object]", raw_usage)
     return {
         "availability": usage.get("availability"),
         "unmeasuredReason": usage.get("unmeasuredReason"),
@@ -195,51 +199,54 @@ def resources_dto(raw_usage: object) -> dict[str, Any] | None:
     }
 
 
+def _gc_pause_item(
+    collector: str,
+    gc_id: int,
+    gc_event: Mapping[str, object] | None,
+    request_start: int,
+) -> dict[str, Any]:
+    if gc_event is None:
+        return {
+            "collector": collector,
+            "gcId": gc_id,
+            "retained": False,
+            "offsetMillis": None,
+            "pauseMillis": None,
+            "cause": None,
+        }
+    ev_ms = event_epoch_ms(gc_event) or request_start
+    return {
+        "collector": collector,
+        "gcId": gc_id,
+        "retained": True,
+        "offsetMillis": ev_ms - request_start,
+        "pauseMillis": max(0, int_or(gc_event.get("durationNanos"), 0)) // 1_000_000,
+        "cause": text_or_none(gc_event.get("cause")),
+    }
+
+
 def gc_pauses(
     raw_usage: object, collections: dict[tuple[str, int], dict[str, object]], request_start: int
 ) -> list[dict[str, Any]]:
     """Build bounded ``RequestGcPauseDto`` items from ``gcPauseRanges`` and GC events."""
-    if not isinstance(raw_usage, Mapping):
+    usage = _as_mapping(raw_usage)
+    if usage is None:
         return []
-    usage = cast("Mapping[str, object]", raw_usage)
     ranges = usage.get("gcPauseRanges")
     if not isinstance(ranges, list | tuple):
         return []
     pauses: list[dict[str, Any]] = []
     for raw_rng in cast("Iterable[object]", ranges):
-        if not isinstance(raw_rng, Mapping):
+        rng = _as_mapping(raw_rng)
+        if rng is None:
             continue
-        rng = cast("Mapping[str, object]", raw_rng)
         collector = str(rng.get("collector") or "")
         after_id = int_or(rng.get("afterId"), 0)
         last_id = int_or(rng.get("lastId"), 0)
         for gc_id in range(after_id + 1, last_id + 1):
             if len(pauses) >= MAX_GC_PAUSES:
                 return pauses
-            gc_event = collections.get((collector, gc_id))
-            if gc_event is None:
-                pauses.append(
-                    {
-                        "collector": collector,
-                        "gcId": gc_id,
-                        "retained": False,
-                        "offsetMillis": None,
-                        "pauseMillis": None,
-                        "cause": None,
-                    }
-                )
-            else:
-                ev_ms = event_epoch_ms(gc_event) or request_start
-                pauses.append(
-                    {
-                        "collector": collector,
-                        "gcId": gc_id,
-                        "retained": True,
-                        "offsetMillis": ev_ms - request_start,
-                        "pauseMillis": max(0, int_or(gc_event.get("durationNanos"), 0)) // 1_000_000,
-                        "cause": text_or_none(gc_event.get("cause")),
-                    }
-                )
+            pauses.append(_gc_pause_item(collector, gc_id, collections.get((collector, gc_id)), request_start))
     return pauses
 
 
@@ -265,7 +272,12 @@ def route_comparison(
     p95 = _percentile(durations, 95)
     standing: str | None = None
     if len(durations) >= MINIMUM_ROUTE_REQUESTS and p50 is not None and p95 is not None:
-        standing = "ABOVE_P95" if duration_micros > p95 else "ABOVE_P50" if duration_micros > p50 else "AT_OR_BELOW_P50"
+        if duration_micros > p95:
+            standing = "ABOVE_P95"
+        elif duration_micros > p50:
+            standing = "ABOVE_P50"
+        else:
+            standing = "AT_OR_BELOW_P50"
     return {
         "route": route,
         "requests": len(durations),
