@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any, cast
 
 from sharpit.engine.capture.request_journal.dto import (
@@ -40,6 +40,44 @@ def _authorization_detail(decision: Mapping[str, object], masker: Masker) -> str
     return " · ".join(parts)
 
 
+def _choose_authorizations(
+    entries: list[tuple[int, dict[str, object]]], notes: list[str]
+) -> list[tuple[int, dict[str, object]]]:
+    total = len(entries)
+    if total <= MAX_AUTHORIZATIONS:
+        return entries
+    chosen = [(s, e) for s, e in entries if not e.get("granted")][:MAX_AUTHORIZATIONS]
+    for s, e in entries:
+        if len(chosen) >= MAX_AUTHORIZATIONS:
+            break
+        if e.get("granted"):
+            chosen.append((s, e))
+    chosen.sort(key=lambda pair: (event_epoch_ms(pair[1]) or 0, pair[0]))
+    prioritized = any(chosen[i][0] != entries[i][0] for i in range(len(chosen)))
+    notes.append(
+        f"Showing {MAX_AUTHORIZATIONS} of {total} authorization decisions (denied decisions retained first)."
+        if prioritized
+        else f"Showing the first {MAX_AUTHORIZATIONS} of {total} authorization decisions."
+    )
+    return chosen
+
+
+def _authorization_dto(ev: Mapping[str, object], request_start: int, masker: Masker) -> dict[str, Any]:
+    raw_rule = ev.get("rule")
+    rule = masker.mask_text(raw_rule) if isinstance(raw_rule, str) and raw_rule.strip() else None
+    duration_nanos = int_or(ev.get("durationNanos"), -1)
+    return {
+        "target": ev.get("target"),
+        "subject": ev.get("subject"),
+        "rule": rule,
+        "authentication": ev.get("authentication"),
+        "granted": bool(ev.get("granted")),
+        "authorities": int_or(ev.get("authorities"), 0),
+        "offsetMillis": (event_epoch_ms(ev) or request_start) - request_start,
+        "durationMicros": None if duration_nanos <= 0 else duration_nanos // 1_000,
+    }
+
+
 def select_authorizations(
     children: list[tuple[int, dict[str, object]]],
     request_start: int,
@@ -51,36 +89,8 @@ def select_authorizations(
     if not entries:
         return [], set()
     entries.sort(key=lambda pair: (event_epoch_ms(pair[1]) or 0, pair[0]))
-    total = len(entries)
-    if total <= MAX_AUTHORIZATIONS:
-        chosen = entries
-    else:
-        chosen = [(s, e) for s, e in entries if not e.get("granted")][:MAX_AUTHORIZATIONS]
-        for s, e in entries:
-            if len(chosen) >= MAX_AUTHORIZATIONS:
-                break
-            if e.get("granted"):
-                chosen.append((s, e))
-        chosen.sort(key=lambda pair: (event_epoch_ms(pair[1]) or 0, pair[0]))
-        prioritized = any(chosen[i][0] != entries[i][0] for i in range(len(chosen)))
-        notes.append(
-            f"Showing {MAX_AUTHORIZATIONS} of {total} authorization decisions (denied decisions retained first)."
-            if prioritized
-            else f"Showing the first {MAX_AUTHORIZATIONS} of {total} authorization decisions."
-        )
-    decisions = [
-        {
-            "target": ev.get("target"),
-            "subject": ev.get("subject"),
-            "rule": masker.mask_text(rule) if isinstance((rule := ev.get("rule")), str) and rule.strip() else None,
-            "authentication": ev.get("authentication"),
-            "granted": bool(ev.get("granted")),
-            "authorities": int_or(ev.get("authorities"), 0),
-            "offsetMillis": (event_epoch_ms(ev) or request_start) - request_start,
-            "durationMicros": None if (dn := int_or(ev.get("durationNanos"), -1)) <= 0 else dn // 1_000,
-        }
-        for _, ev in chosen
-    ]
+    chosen = _choose_authorizations(entries, notes)
+    decisions = [_authorization_dto(ev, request_start, masker) for _, ev in chosen]
     return decisions, {s for s, _ in chosen}
 
 
@@ -89,14 +99,20 @@ LENGTH_LIMITS = frozenset({"length", "max_tokens"})  # the AI finish reasons of 
 
 def sql_severity(event: Mapping[str, object]) -> str:
     """A SQL event's severity: ERROR when it failed, SLOW when its producer flagged it, else OK."""
-    return "ERROR" if event.get("failed") else "SLOW" if event.get("failedOrSlow") else "OK"
+    if event.get("failed"):
+        return "ERROR"
+    if event.get("failedOrSlow"):
+        return "SLOW"
+    return "OK"
 
 
 def ai_severity(event: Mapping[str, object]) -> str:
     """An AI call's severity: ERROR when it failed, WARN when its output was cut at the length limit, else OK."""
+    if event.get("failed"):
+        return "ERROR"
     finish = text_or_none(event.get("finishReason"))
     length_limited = bool(event.get("lengthLimited")) or (finish is not None and finish.lower() in LENGTH_LIMITS)
-    return "ERROR" if event.get("failed") else "WARN" if length_limited else "OK"
+    return "WARN" if length_limited else "OK"
 
 
 def log_severity(event: Mapping[str, object]) -> str:
@@ -177,6 +193,230 @@ def _tx_detail(event: Mapping[str, object]) -> str:
     return " · ".join(parts)
 
 
+def _connection_item(
+    event: Mapping[str, object], offset_ms: int, dur_micros: int | None, thread: str | None, thread_kind: str | None
+) -> dict[str, Any]:
+    ds = text_or_none(event.get("dataSource"))
+    stmts = int_or(event.get("statements"), 0)
+    wait_us = int_or(event.get("waitNanos"), 0) // 1_000
+    return {
+        "source": "connection",
+        "label": "Connection held" + ("" if ds is None else f" from {ds}"),
+        "detail": f"waited {wait_us} µs, {stmts} {'statement' if stmts == 1 else 'statements'}",
+        "offsetMillis": offset_ms,
+        "durationMicros": dur_micros,
+        "severity": "OK",
+        "thread": thread,
+        "threadKind": thread_kind,
+    }
+
+
+def _authorization_item(
+    event: Mapping[str, object],
+    offset_ms: int,
+    dur_nanos: int,
+    dur_micros: int | None,
+    thread: str | None,
+    thread_kind: str | None,
+    masker: Masker,
+) -> dict[str, Any]:
+    return {
+        "source": "authorization",
+        "label": _authorization_summary(event),
+        "detail": _authorization_detail(event, masker),
+        "offsetMillis": offset_ms,
+        "durationMicros": None if dur_nanos <= 0 else dur_micros,
+        "severity": "OK" if event.get("granted") else "WARN",
+        "thread": thread,
+        "threadKind": thread_kind,
+    }
+
+
+def _exception_item(
+    event: Mapping[str, object], offset_ms: int, _dur_micros: int | None, thread: str | None, thread_kind: str | None
+) -> dict[str, Any]:
+    return {
+        "source": "exception",
+        "label": text_or_none(event.get("exceptionClass")) or "Exception",
+        "detail": None,
+        "offsetMillis": offset_ms,
+        "durationMicros": None,
+        "severity": "ERROR",
+        "thread": thread,
+        "threadKind": thread_kind,
+    }
+
+
+def _log_item(
+    event: Mapping[str, object], offset_ms: int, _dur_micros: int | None, thread: str | None, thread_kind: str | None
+) -> dict[str, Any]:
+    logger_name = text_or_none(event.get("logger"))
+    exc_cls = text_or_none(event.get("exceptionClass"))
+    detail = f"{logger_name} · {exc_cls}" if logger_name and exc_cls else logger_name or exc_cls
+    return {
+        "source": "log",
+        "label": truncate_summary(text_or_none(event.get("template")) or ""),
+        "detail": detail,
+        "offsetMillis": offset_ms,
+        "durationMicros": None,
+        "severity": log_severity(event),
+        "thread": thread,
+        "threadKind": thread_kind,
+    }
+
+
+def _mail_item(
+    event: Mapping[str, object], offset_ms: int, _dur_micros: int | None, thread: str | None, thread_kind: str | None
+) -> dict[str, Any]:
+    rec = int_or(event.get("recipients"), 0)
+    att = int_or(event.get("attachments"), 0)
+    att_txt: str | None = None
+    if att != 0:
+        noun = "attachment" if att == 1 else "attachments"
+        att_txt = f"{att} {noun}"
+    sent = bool(event.get("sent", True))
+    if sent:
+        detail = att_txt
+    elif att_txt:
+        detail = f"{att_txt} · dev-trap: not sent"
+    else:
+        detail = "dev-trap: not sent"
+    return {
+        "source": "mail",
+        "label": f"Email to {rec} {'recipient' if rec == 1 else 'recipients'}",
+        "detail": detail,
+        "offsetMillis": offset_ms,
+        "durationMicros": None,
+        "severity": mail_severity(event),
+        "thread": thread,
+        "threadKind": thread_kind,
+    }
+
+
+def _transaction_severity(outcome: str) -> str:
+    if outcome == "begin failed":
+        return "ERROR"
+    if outcome == "committed":
+        return "OK"
+    return "WARN"
+
+
+def _transaction_item(
+    event: Mapping[str, object], offset_ms: int, dur_micros: int | None, thread: str | None, thread_kind: str | None
+) -> dict[str, Any]:
+    outcome = transaction_outcome(event)
+    return {
+        "source": "transaction",
+        "label": text_or_none(event.get("method")) or "Transaction",
+        "detail": _tx_detail(event),
+        "offsetMillis": offset_ms,
+        "durationMicros": dur_micros,
+        "severity": _transaction_severity(outcome),
+        "thread": thread,
+        "threadKind": thread_kind,
+    }
+
+
+def _cache_item(
+    event: Mapping[str, object], offset_ms: int, _dur_micros: int | None, thread: str | None, thread_kind: str | None
+) -> dict[str, Any]:
+    op = text_or_none(event.get("operation")) or ""
+    name = text_or_none(event.get("cacheName")) or ""
+    return {
+        "source": "cache",
+        "label": f"{op} {name}".strip(),
+        "detail": None,
+        "offsetMillis": offset_ms,
+        "durationMicros": None,
+        "severity": "WARN" if op.upper() == "MISS" else "OK",
+        "thread": thread,
+        "threadKind": thread_kind,
+    }
+
+
+def _rest_client_severity(failed: bool, status: int | None, event: Mapping[str, object]) -> str:
+    if failed or (status is not None and status >= 500):
+        return "ERROR"
+    if status is not None and status >= 400:
+        return "WARN"
+    if event.get("failedOrSlow"):
+        return "SLOW"
+    return "OK"
+
+
+def _rest_client_item(
+    event: Mapping[str, object], offset_ms: int, dur_micros: int | None, thread: str | None, thread_kind: str | None
+) -> dict[str, Any]:
+    status = int_or_none(event.get("status"))
+    failed = bool(event.get("failed"))
+    outcome = "failed" if failed or status is None else str(status)
+    method = text_or_none(event.get("method")) or ""
+    authority = text_or_none(event.get("authority")) or ""
+    path = text_or_none(event.get("path")) or ""
+    summary = f"{method} {authority}{path} → {outcome}".strip()
+    return {
+        "source": "rest-client",
+        "label": summary,
+        "detail": text_or_none(event.get("clientType")),
+        "offsetMillis": offset_ms,
+        "durationMicros": dur_micros,
+        "severity": _rest_client_severity(failed, status, event),
+        "thread": thread,
+        "threadKind": thread_kind,
+    }
+
+
+def _messaging_item(
+    event: Mapping[str, object], offset_ms: int, dur_micros: int | None, thread: str | None, thread_kind: str | None
+) -> dict[str, Any]:
+    sent = bool(event.get("sent"))
+    return {
+        "source": "messaging",
+        "label": f"{'→ ' if sent else '← '}{text_or_none(event.get('destination')) or ''}".strip(),
+        "detail": text_or_none(event.get("broker")),
+        "offsetMillis": offset_ms,
+        "durationMicros": None if sent else dur_micros,
+        "severity": "ERROR" if event.get("failed") else "OK",
+        "thread": thread,
+        "threadKind": thread_kind,
+    }
+
+
+def _websocket_item(
+    event: Mapping[str, object], offset_ms: int, dur_micros: int | None, thread: str | None, thread_kind: str | None
+) -> dict[str, Any]:
+    inbound = bool(event.get("inbound"))
+    dest = text_or_none(event.get("destination")) or text_or_none(event.get("kind")) or "message"
+    ep = text_or_none(event.get("endpoint"))
+    return {
+        "source": "websocket",
+        "label": f"{'← ' if inbound else '→ '}{dest}",
+        "detail": "websocket" if ep is None else f"websocket {ep}",
+        "offsetMillis": offset_ms,
+        "durationMicros": dur_micros,
+        "severity": "ERROR" if event.get("failed") else "OK",
+        "thread": thread,
+        "threadKind": thread_kind,
+    }
+
+
+_ITEM_BUILDERS: Mapping[
+    str, Callable[[Mapping[str, object], int, int | None, str | None, str | None], dict[str, Any]]
+] = {
+    "sql": _sql_item,
+    "connection": _connection_item,
+    "ai": _ai_item,
+    "exception": _exception_item,
+    "log": _log_item,
+    "mail": _mail_item,
+    "transaction": _transaction_item,
+    "cache": _cache_item,
+    "rest-client": _rest_client_item,
+    "messaging": _messaging_item,
+    "websocket": _websocket_item,
+}
+
+
 def timeline_item(event: Mapping[str, object], request_start: int, masker: Masker) -> dict[str, Any] | None:
     """Convert a child journal event into a ``RequestTimelineItemDto`` dict, or ``None`` if unrendered."""
     source = event.get("source")
@@ -188,178 +428,10 @@ def timeline_item(event: Mapping[str, object], request_start: int, masker: Maske
     dur_micros = None if dur_nanos < 0 else dur_nanos // 1_000
     thread = text_or_none(event.get("thread"))
     thread_kind = text_or_none(event.get("threadKind"))
-    if source == "sql":
-        return _sql_item(event, offset_ms, dur_micros, thread, thread_kind)
-    if source == "connection":
-        ds = text_or_none(event.get("dataSource"))
-        stmts = int_or(event.get("statements"), 0)
-        wait_us = int_or(event.get("waitNanos"), 0) // 1_000
-        return {
-            "source": "connection",
-            "label": "Connection held" + ("" if ds is None else f" from {ds}"),
-            "detail": f"waited {wait_us} µs, {stmts} {'statement' if stmts == 1 else 'statements'}",
-            "offsetMillis": offset_ms,
-            "durationMicros": dur_micros,
-            "severity": "OK",
-            "thread": thread,
-            "threadKind": thread_kind,
-        }
     if source == "authorization":
-        return {
-            "source": "authorization",
-            "label": _authorization_summary(event),
-            "detail": _authorization_detail(event, masker),
-            "offsetMillis": offset_ms,
-            "durationMicros": None if dur_nanos <= 0 else dur_micros,
-            "severity": "OK" if event.get("granted") else "WARN",
-            "thread": thread,
-            "threadKind": thread_kind,
-        }
-    if source == "ai":
-        return _ai_item(event, offset_ms, dur_micros, thread, thread_kind)
-    return _other_timeline_item(source, event, offset_ms, dur_micros, thread, thread_kind)
-
-
-def _other_timeline_item(
-    source: str,
-    event: Mapping[str, object],
-    offset_ms: int,
-    dur_micros: int | None,
-    thread: str | None,
-    thread_kind: str | None,
-) -> dict[str, Any] | None:
-    if source == "exception":
-        return {
-            "source": "exception",
-            "label": text_or_none(event.get("exceptionClass")) or "Exception",
-            "detail": None,
-            "offsetMillis": offset_ms,
-            "durationMicros": None,
-            "severity": "ERROR",
-            "thread": thread,
-            "threadKind": thread_kind,
-        }
-    if source == "log":
-        logger_name = text_or_none(event.get("logger"))
-        exc_cls = text_or_none(event.get("exceptionClass"))
-        detail = f"{logger_name} · {exc_cls}" if logger_name and exc_cls else logger_name or exc_cls
-        return {
-            "source": "log",
-            "label": truncate_summary(text_or_none(event.get("template")) or ""),
-            "detail": detail,
-            "offsetMillis": offset_ms,
-            "durationMicros": None,
-            "severity": log_severity(event),
-            "thread": thread,
-            "threadKind": thread_kind,
-        }
-    if source == "mail":
-        rec = int_or(event.get("recipients"), 0)
-        att = int_or(event.get("attachments"), 0)
-        att_txt = None if att == 0 else f"{att} {'attachment' if att == 1 else 'attachments'}"
-        sent = bool(event.get("sent", True))
-        detail = att_txt if sent else (f"{att_txt} · dev-trap: not sent" if att_txt else "dev-trap: not sent")
-        return {
-            "source": "mail",
-            "label": f"Email to {rec} {'recipient' if rec == 1 else 'recipients'}",
-            "detail": detail,
-            "offsetMillis": offset_ms,
-            "durationMicros": None,
-            "severity": mail_severity(event),
-            "thread": thread,
-            "threadKind": thread_kind,
-        }
-    return _extra_timeline_item(source, event, offset_ms, dur_micros, thread, thread_kind)
-
-
-def _extra_timeline_item(
-    source: str,
-    event: Mapping[str, object],
-    offset_ms: int,
-    dur_micros: int | None,
-    thread: str | None,
-    thread_kind: str | None,
-) -> dict[str, Any] | None:
-    if source == "transaction":
-        outcome = transaction_outcome(event)
-        sev = "ERROR" if outcome == "begin failed" else "OK" if outcome == "committed" else "WARN"
-        return {
-            "source": "transaction",
-            "label": text_or_none(event.get("method")) or "Transaction",
-            "detail": _tx_detail(event),
-            "offsetMillis": offset_ms,
-            "durationMicros": dur_micros,
-            "severity": sev,
-            "thread": thread,
-            "threadKind": thread_kind,
-        }
-    if source == "cache":
-        op = text_or_none(event.get("operation")) or ""
-        name = text_or_none(event.get("cacheName")) or ""
-        return {
-            "source": "cache",
-            "label": f"{op} {name}".strip(),
-            "detail": None,
-            "offsetMillis": offset_ms,
-            "durationMicros": None,
-            "severity": "WARN" if op.upper() == "MISS" else "OK",
-            "thread": thread,
-            "threadKind": thread_kind,
-        }
-    if source == "rest-client":
-        status = int_or_none(event.get("status"))
-        failed = bool(event.get("failed"))
-        outcome = "failed" if failed or status is None else str(status)
-        method = text_or_none(event.get("method")) or ""
-        authority = text_or_none(event.get("authority")) or ""
-        path = text_or_none(event.get("path")) or ""
-        summary = f"{method} {authority}{path} → {outcome}".strip()
-        sev = (
-            "ERROR"
-            if failed or (status is not None and status >= 500)
-            else "WARN"
-            if status is not None and status >= 400
-            else "SLOW"
-            if event.get("failedOrSlow")
-            else "OK"
-        )
-        return {
-            "source": "rest-client",
-            "label": summary,
-            "detail": text_or_none(event.get("clientType")),
-            "offsetMillis": offset_ms,
-            "durationMicros": dur_micros,
-            "severity": sev,
-            "thread": thread,
-            "threadKind": thread_kind,
-        }
-    if source == "messaging":
-        sent = bool(event.get("sent"))
-        return {
-            "source": "messaging",
-            "label": f"{'→ ' if sent else '← '}{text_or_none(event.get('destination')) or ''}".strip(),
-            "detail": text_or_none(event.get("broker")),
-            "offsetMillis": offset_ms,
-            "durationMicros": None if sent else dur_micros,
-            "severity": "ERROR" if event.get("failed") else "OK",
-            "thread": thread,
-            "threadKind": thread_kind,
-        }
-    if source == "websocket":
-        inbound = bool(event.get("inbound"))
-        dest = text_or_none(event.get("destination")) or text_or_none(event.get("kind")) or "message"
-        ep = text_or_none(event.get("endpoint"))
-        return {
-            "source": "websocket",
-            "label": f"{'← ' if inbound else '→ '}{dest}",
-            "detail": "websocket" if ep is None else f"websocket {ep}",
-            "offsetMillis": offset_ms,
-            "durationMicros": dur_micros,
-            "severity": "ERROR" if event.get("failed") else "OK",
-            "thread": thread,
-            "threadKind": thread_kind,
-        }
-    return None
+        return _authorization_item(event, offset_ms, dur_nanos, dur_micros, thread, thread_kind, masker)
+    builder = _ITEM_BUILDERS.get(source)
+    return None if builder is None else builder(event, offset_ms, dur_micros, thread, thread_kind)
 
 
 def orm_flushes(event: Mapping[str, object], request_start: int) -> list[dict[str, Any]]:
@@ -411,4 +483,6 @@ def compare_timed(left: tuple[dict[str, Any], int, int | None], right: tuple[dic
     ls, rs = left[2], right[2]
     if ls is not None and rs is not None and ls != rs:
         return -1 if ls < rs else 1
-    return -1 if left[1] < right[1] else (1 if left[1] > right[1] else 0)
+    if left[1] < right[1]:
+        return -1
+    return 1 if left[1] > right[1] else 0
