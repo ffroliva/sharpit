@@ -258,7 +258,7 @@ class TransactionRecorder:
     def _build_incomplete_packet_locked(
         self, row: dict[str, Any]
     ) -> tuple[dict[str, str | int | bool | None], int, int]:
-        return transaction_journal.build_event(
+        return transaction_journal.event_packet(
             epoch_millis=int(row["startTimestamp"]),
             duration_nanos=-1,
             trace_id=row["_otelTraceId"],
@@ -271,7 +271,7 @@ class TransactionRecorder:
             nested=row["parentId"] is not None,
             savepoint=bool(row["_savepoint"]),
             start_nanos=int(row["_startNanos"]),
-            error=None,
+            fail_cls=None,
             begun=True,
             boundary_known=False,
         )
@@ -661,40 +661,7 @@ def _is_autocommit(conn: Any) -> bool:
         return False
 
 
-_TxMeta = tuple[int, Any, str | None, str | None, str, bool, bool]
-
-
-def _begin_target(
-    ctx: SharpitContext,
-    recorder: TransactionRecorder,
-    stack: list[Tracked],
-    parent: int | None,
-    meta: _TxMeta,
-) -> None:
-    conn_key, req_info, connection_id, otel_trace_id, thread_name, savepoint, journal_offer = meta
-    try:
-        method = call_site(None) if ctx.settings.sql_trace_capture_call_site else "unknown"
-        request_id = req_info.id if req_info is not None and req_info.context_id == ctx.context_id else None
-        entry_id = recorder.begin(
-            conn_key,
-            parent=parent,
-            method=method or "unknown",
-            thread=thread_name,
-            trace_id=request_id,
-            connection_id=connection_id,
-            request_id=request_id,
-            otel_trace_id=otel_trace_id,
-            savepoint=savepoint,
-            journal_offer=journal_offer,
-            journal_accepts=None if recorder.recording else True,
-        )
-        if entry_id >= 0:
-            stack.append((weakref.ref(recorder), entry_id))
-    except Exception as exc:  # noqa: BLE001 - never alter the application's transaction
-        dispatch._context_failed(ctx, exc)  # pyright: ignore[reportPrivateUsage]
-
-
-def _begin(
+def _begin(  # NOSONAR - per-transaction hot path with a budget; a split adds a call per begin
     conn: Any,
     parent_ids: dict[int, int] | None = None,
     *,
@@ -713,20 +680,34 @@ def _begin(
     if not targets:
         return
     parents = parent_ids or {}
+    otel_trace_id = otel.current_trace_id()
+    connection_id = _connection_id(conn)
     journal_offer = not _is_autocommit(conn)
-    meta: _TxMeta = (
-        id(conn),
-        req_info,
-        _connection_id(conn),
-        otel.current_trace_id(),
-        threading.current_thread().name,
-        savepoint,
-        journal_offer,
-    )
+    thread_name = threading.current_thread().name
     for ctx, recorder in targets:
         if not recorder.recording and not journal_offer:
             continue
-        _begin_target(ctx, recorder, stack, parents.get(id(recorder)), meta)
+        try:
+            parent = parents.get(id(recorder))
+            method = call_site(None) if ctx.settings.sql_trace_capture_call_site else "unknown"
+            request_id = req_info.id if req_info is not None and req_info.context_id == ctx.context_id else None
+            entry_id = recorder.begin(
+                id(conn),
+                parent=parent,
+                method=method or "unknown",
+                thread=thread_name,
+                trace_id=request_id,
+                connection_id=connection_id,
+                request_id=request_id,
+                otel_trace_id=otel_trace_id,
+                savepoint=savepoint,
+                journal_offer=journal_offer,
+                journal_accepts=None if recorder.recording else True,
+            )
+            if entry_id >= 0:
+                stack.append((weakref.ref(recorder), entry_id))
+        except Exception as exc:  # noqa: BLE001 - never alter the application's transaction
+            dispatch._context_failed(ctx, exc)  # pyright: ignore[reportPrivateUsage]
 
 
 def _record_last_error(info: dict[str, Any], error: BaseException | None) -> None:
