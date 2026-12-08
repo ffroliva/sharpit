@@ -340,7 +340,7 @@ class SecuritySinksSensor:
         finally:
             self._seen_lock.release()
 
-    def record(  # NOSONAR - per-event path: one more call per event breaks the no-headroom URL sink budget
+    def record(  # NOSONAR - per-event path: one more call per event exceeds the Windows URL sink headroom
         self, event: str, args: tuple[Any, ...]
     ) -> tuple[Row, ...]:
         matcher = self.matcher

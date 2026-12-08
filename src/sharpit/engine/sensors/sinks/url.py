@@ -228,7 +228,7 @@ def _cache_conn_meta(cls: type[object]) -> tuple[str, int, Any]:
     return meta
 
 
-def _conn_origin(  # NOSONAR - per-event path: one more call per event breaks the no-headroom URL sink budget
+def _conn_origin(  # NOSONAR - per-event path: one more call per event exceeds the Windows URL sink headroom
     conn: object,
 ) -> str | None:
     cls = type(conn)
@@ -275,7 +275,7 @@ def _decode_component(raw: str, *, query: bool = False) -> str:
     return raw.replace(SEPARATOR, "\ufffd") if SEPARATOR in raw else raw
 
 
-def _iter_query_pairs(  # NOSONAR - per-event path: one more call per event breaks the no-headroom URL sink budget
+def _iter_query_pairs(  # NOSONAR - per-event path: one more call per event exceeds the Windows URL sink headroom
     raw_query: str,
 ) -> list[tuple[str, str]]:
     trimmed = raw_query.rstrip("&")
@@ -319,7 +319,7 @@ def _match_text_from_parts(origin: str, raw_path: str, raw_query: str) -> str:
     return SEPARATOR.join(parts)
 
 
-def _split_url_slow(  # NOSONAR - per-event path: one more call per event breaks the no-headroom URL sink budget
+def _split_url_slow(  # NOSONAR - per-event path: one more call per event exceeds the Windows URL sink headroom
     raw_url: str,
 ) -> tuple[str, str, str] | None:
     try:
@@ -357,7 +357,7 @@ def _split_url_slow(  # NOSONAR - per-event path: one more call per event breaks
     return origin, parsed.path, parsed.query
 
 
-def _split_url(  # NOSONAR - per-event path: one more call per event breaks the no-headroom URL sink budget
+def _split_url(  # NOSONAR - per-event path: one more call per event exceeds the Windows URL sink headroom
     raw_url: str,
 ) -> tuple[str, str, str, bool] | None:
     truncated = len(raw_url) > MAX_FIRST_LINE
@@ -412,7 +412,7 @@ def url_match_text(raw_url: str) -> str | None:
     return None if parts is None else _match_text_from_parts(parts[0], parts[1], parts[2])
 
 
-def _parse_send_line(  # NOSONAR - per-event path: one more call per event breaks the no-headroom URL sink budget
+def _parse_send_line(  # NOSONAR - per-event path: one more call per event exceeds the Windows URL sink headroom
     data: object,
 ) -> str | None:
     """Validate and decode the request target from ``http.client.send`` within 8 KiB, never touching bodies."""
@@ -421,7 +421,7 @@ def _parse_send_line(  # NOSONAR - per-event path: one more call per event break
     crlf = data.find(b"\r\n", 0, MAX_FIRST_LINE)
     if (
         crlf < 12
-        or not (48 <= data[crlf - 1] <= 57)  # NOSONAR - exact type() check above; isinstance admits subclasses
+        or not (48 <= data[crlf - 1] <= 57)  # NOSONAR - type() checked; isinstance takes subclasses, cast() is a call
         or not data.endswith(b" HTTP/1.", 0, crlf - 1)
     ):
         return None
