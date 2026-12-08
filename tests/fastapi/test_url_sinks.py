@@ -571,7 +571,8 @@ def test_b6_osv_epss_and_github_with_redirect_and_error_produce_no_rows(tmp_path
         def do_GET(self) -> None:  # noqa: N802
             if "/redirect/" in self.path:
                 self.send_response(302)
-                self.send_header("Location", self.path.replace("/redirect/", "/target/"))
+                # a fixed target: every non-error path answers the same body, and no request text reaches a header
+                self.send_header("Location", "/target/")
                 self.end_headers()
                 return
             if "/error/" in self.path:
