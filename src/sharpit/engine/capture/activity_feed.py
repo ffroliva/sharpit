@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from sharpit.engine.capture.activity_decision import Decision, Memo, ShownValues, decide, duration_ms
 from sharpit.engine.capture.activity_rows import RENDERERS, RowContext, readable, render, row_severity, row_time
@@ -117,7 +117,7 @@ _JAVA_TRIM = "".join(map(chr, range(0x21)))  # String.trim: every char <= U+0020
 
 def _with(context: RowContext, **changes: Any) -> RowContext:
     """A copy of ``context`` with ``changes``, every other field kept; typed, so its result type is plain."""
-    return replace(context, **changes)
+    return cast("RowContext", replace(context, **changes))  # pyright: ignore[reportUnnecessaryCast]
 
 
 def _blank(value: str | None) -> str | None:
