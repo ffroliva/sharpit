@@ -9,7 +9,6 @@ See docs/development/overhead-budgets.md ("Moved budgets").
 from __future__ import annotations
 
 import json
-import statistics
 import subprocess
 import sys
 import textwrap
@@ -43,6 +42,7 @@ from sharpit.engine.sensors.processes import ProcessesSensor
 from sharpit.engine.sensors.rows import SensorRows, TeeSink
 from sharpit.engine.sensors.sinks import SecuritySinksSensor, SinkMatcher
 from sharpit.engine.sensors.sinks.url import MAX_FIRST_LINE
+from sharpit.engine.sensors.sinks.values import _scan
 
 EVENTS, ROUNDS = @EVENTS@, @ROUNDS@
 MATCHED_EVENTS, MATCHED_ROUNDS = @MATCHED_EVENTS@, @MATCHED_ROUNDS@
@@ -184,13 +184,11 @@ for r in range(ROUNDS):
         if side == "on":
             long_checks_delta += matcher.holder_status()["checks"] - before_round_checks
         (long_on if side == "on" else long_off).append(dt)
-    # the bare search the sensor cannot avoid, timed in the same round as the pair it bounds
+    # the bare search the sensor cannot avoid (the production _scan over the cut), timed in the same round as the pair
+    # it bounds; it stays out of measure_rounds because it must share each round with that pair
     start = time.perf_counter()
     for url in LONG_URLS:
-        cut = url[:MAX_FIRST_LINE]
-        for value in _no_prefix_vals:
-            if value in cut:
-                break
+        _scan(url[:MAX_FIRST_LINE], _no_prefix_vals)
     long_bare.append((time.perf_counter() - start) / LONG_EVENTS)
 long_stopped = matcher.holder_status()["stopped"]
 
@@ -310,7 +308,8 @@ def test_url_sink_subscribed_event_overhead_within_budget() -> None:
     check_budget(
         "security-sinks urllib.Request (1 MB URL cut to 8 KiB, 32 values)",
         _result(measured["long_off"], measured["long_on"]),
-        LONG_URL_FACTOR * statistics.median(measured["long_bare"]),
+        # min, like the paired overhead (min on - min off): a busy round must not loosen the budget
+        LONG_URL_FACTOR * min(measured["long_bare"]),
         "us/event",
         1e-6,
     )
