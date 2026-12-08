@@ -90,9 +90,6 @@ def _build_row(
     otel_trace_id: str | None,
     now: int,
     start_ns: int,
-    panel: bool,
-    savepoint: bool,
-    journal_offer: bool,
 ) -> dict[str, Any]:
     row = _ROW_TEMPLATE.copy()
     row["id"] = entry_id
@@ -108,10 +105,6 @@ def _build_row(
     row["_key"] = key
     row["_requestId"] = request_id
     row["_otelTraceId"] = otel_trace_id
-    row["_panel"] = panel
-    row["_inBuffer"] = panel
-    row["_savepoint"] = savepoint
-    row["_journal"] = journal_offer
     return row
 
 
@@ -180,6 +173,20 @@ def context_report(ctx: SharpitContext) -> dict[str, Any]:
     trace = ctx.capture.sql_trace
     rows = trace.report([])["entries"] if trace is not None and ctx.settings.sql_trace_enabled else None
     return recorder.report(rows)
+
+
+_INTERNAL_KEYS = (
+    "_startedNs",
+    "_startNanos",
+    "_connectionId",
+    "_key",
+    "_requestId",
+    "_otelTraceId",
+    "_panel",
+    "_inBuffer",
+    "_savepoint",
+    "_journal",
+)
 
 
 class TransactionRecorder:
@@ -325,10 +332,11 @@ class TransactionRecorder:
                 otel_trace_id,
                 now,
                 start_ns,
-                panel,
-                savepoint,
-                journal_offer,
             )
+            row["_panel"] = panel
+            row["_inBuffer"] = panel
+            row["_savepoint"] = savepoint
+            row["_journal"] = journal_offer
             if panel:
                 self._entries.append(row)
                 self._total += 1
@@ -522,18 +530,7 @@ class TransactionRecorder:
                     if row["_connectionId"] is not None
                     else 0
                 )
-            for key in (
-                "_startedNs",
-                "_startNanos",
-                "_connectionId",
-                "_key",
-                "_requestId",
-                "_otelTraceId",
-                "_panel",
-                "_inBuffer",
-                "_savepoint",
-                "_journal",
-            ):
+            for key in _INTERNAL_KEYS:
                 row.pop(key, None)
         stats = _empty_stats()
         durations = [row["durationMillis"] for row in rows if row["endTimestamp"] is not None]
@@ -664,6 +661,39 @@ def _is_autocommit(conn: Any) -> bool:
         return False
 
 
+_TxMeta = tuple[int, Any, str | None, str | None, str, bool, bool]
+
+
+def _begin_target(
+    ctx: SharpitContext,
+    recorder: TransactionRecorder,
+    stack: list[Tracked],
+    parent: int | None,
+    meta: _TxMeta,
+) -> None:
+    conn_key, req_info, connection_id, otel_trace_id, thread_name, savepoint, journal_offer = meta
+    try:
+        method = call_site(None) if ctx.settings.sql_trace_capture_call_site else "unknown"
+        request_id = req_info.id if req_info is not None and req_info.context_id == ctx.context_id else None
+        entry_id = recorder.begin(
+            conn_key,
+            parent=parent,
+            method=method or "unknown",
+            thread=thread_name,
+            trace_id=request_id,
+            connection_id=connection_id,
+            request_id=request_id,
+            otel_trace_id=otel_trace_id,
+            savepoint=savepoint,
+            journal_offer=journal_offer,
+            journal_accepts=None if recorder.recording else True,
+        )
+        if entry_id >= 0:
+            stack.append((weakref.ref(recorder), entry_id))
+    except Exception as exc:  # noqa: BLE001 - never alter the application's transaction
+        dispatch._context_failed(ctx, exc)  # pyright: ignore[reportPrivateUsage]
+
+
 def _begin(
     conn: Any,
     parent_ids: dict[int, int] | None = None,
@@ -683,34 +713,20 @@ def _begin(
     if not targets:
         return
     parents = parent_ids or {}
-    otel_trace_id = otel.current_trace_id()
-    connection_id = _connection_id(conn)
     journal_offer = not _is_autocommit(conn)
-    thread_name = threading.current_thread().name
+    meta: _TxMeta = (
+        id(conn),
+        req_info,
+        _connection_id(conn),
+        otel.current_trace_id(),
+        threading.current_thread().name,
+        savepoint,
+        journal_offer,
+    )
     for ctx, recorder in targets:
         if not recorder.recording and not journal_offer:
             continue
-        try:
-            parent = parents.get(id(recorder))
-            method = call_site(None) if ctx.settings.sql_trace_capture_call_site else "unknown"
-            request_id = req_info.id if req_info is not None and req_info.context_id == ctx.context_id else None
-            entry_id = recorder.begin(
-                id(conn),
-                parent=parent,
-                method=method or "unknown",
-                thread=thread_name,
-                trace_id=request_id,
-                connection_id=connection_id,
-                request_id=request_id,
-                otel_trace_id=otel_trace_id,
-                savepoint=savepoint,
-                journal_offer=journal_offer,
-                journal_accepts=None if recorder.recording else True,
-            )
-            if entry_id >= 0:
-                stack.append((weakref.ref(recorder), entry_id))
-        except Exception as exc:  # noqa: BLE001 - never alter the application's transaction
-            dispatch._context_failed(ctx, exc)  # pyright: ignore[reportPrivateUsage]
+        _begin_target(ctx, recorder, stack, parents.get(id(recorder)), meta)
 
 
 def _record_last_error(info: dict[str, Any], error: BaseException | None) -> None:
