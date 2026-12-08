@@ -16,7 +16,7 @@ export function trapTab(root: HTMLElement, event: KeyboardEvent): void {
   );
   if (!tabbable.length) return;
   const first = tabbable[0]!;
-  const last = tabbable[tabbable.length - 1]!;
+  const last = tabbable.at(-1)!;
   const active = document.activeElement;
   // Recover focus that fell to the page without intercepting native scroll stops inside the drawer.
   const outsideDrawer = !root.contains(active);
