@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Iterable, Mapping
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -415,11 +415,13 @@ def _kpis(decided: list[Decided], masked: _Masked, health: str | None) -> dict[s
         _shown_route(slowest[1], masked("http", slowest[0].event))
     statements = [d for _, d in oldest if d.source == "sql" and d.executed]
     groups = {d.group_id for _, d in oldest if d.source == "exception" and d.group_id is not None}
+    statement_durations = (duration_ms(d) for d in statements)
+    max_sql_ms = max((ms for ms in statement_durations if ms is not None), default=None)
     return kpis_from(
         health,
         [exchange for _, exchange in requests],
         [d.epoch_millis for d in statements if d.epoch_millis is not None],
-        max((ms for d in statements if (ms := duration_ms(d)) is not None), default=None),
+        max_sql_ms,
         len(groups),
     )
 
@@ -517,7 +519,13 @@ class _Read:
     def row(self, feed: FeedEvent, decision: Decision) -> dict[str, Any] | None:
         """The row of one event, completed and detailed, when the query accepts it and its text matches; the filters
         read the decision, the text match the masked row (D-q)."""
-        here = replace(self.context, stamp=feed.stamp)
+        here = RowContext(
+            stamp=feed.stamp,
+            masker=self.context.masker,
+            request_slow_ms=self.context.request_slow_ms,
+            sql_slow_ms=self.context.sql_slow_ms,
+            owner=self.context.owner,
+        )
         owner = self.owners.owner_of(_joined(decision, feed.stamp))
         time = row_time(decision, feed.stamp) or 0
         if not self.query.accepts(decision.type, row_severity(decision, here), time, owner, self.on_route):
@@ -586,5 +594,11 @@ def _rendered(
     if not readable(decision, context.stamp):
         return None
     if decision.source == "exception" and (owner := requests.get(decision.request_id)) is not None:
-        context = replace(context, owner=masked("http", owner[0].event))
+        context = RowContext(
+            stamp=context.stamp,
+            masker=context.masker,
+            request_slow_ms=context.request_slow_ms,
+            sql_slow_ms=context.sql_slow_ms,
+            owner=masked("http", owner[0].event),
+        )
     return render(decision, masked(decision.source, feed.event), context)
