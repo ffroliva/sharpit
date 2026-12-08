@@ -296,13 +296,25 @@ def _record(event: SqlEvent, targets: list[SharpitContext]) -> None:
         except Exception as exc:  # noqa: BLE001
             _context_failed(ctx, exc)
             continue
-        journal = ctx.capture.journal
-        if journal is not None and text is not None:
-            try:  # its own guard: a journal failure is never reported as the SQL hook's
-                record, size, started = _journal_event(ctx, recorder, event, text, info, thread, site)
-                journal.offer_flat(record, size, started)
-            except Exception as exc:  # noqa: BLE001
-                _context_failed(ctx, exc, "sql journal")
+        _offer_to_journal(ctx, recorder, event, text, info, thread, site)
+
+
+def _offer_to_journal(
+    ctx: SharpitContext,
+    recorder: SqlTraceRecorder,
+    event: SqlEvent,
+    text: str | None,
+    info: RequestInfo | None,
+    thread: str,
+    site: str | None,
+) -> None:
+    journal = ctx.capture.journal
+    if journal is not None and text is not None:
+        try:  # its own guard: a journal failure is never reported as the SQL hook's
+            record, size, started = _journal_event(ctx, recorder, event, text, info, thread, site)
+            journal.offer_flat(record, size, started)
+        except Exception as exc:  # noqa: BLE001
+            _context_failed(ctx, exc, "sql journal")
 
 
 def emit(event: SqlEvent) -> None:
