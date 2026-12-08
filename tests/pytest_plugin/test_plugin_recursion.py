@@ -4,8 +4,6 @@ import sys
 
 import pytest
 
-pytest_plugins = ["pytester"]
-
 RECURSING_TEST = """
 import sqlite3
 

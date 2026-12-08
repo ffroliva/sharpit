@@ -186,29 +186,31 @@ def _dialect_at_least(dialect: Any, *minimum: int) -> bool:
     return padded >= minimum
 
 
+def _pg_statements(dialect: Any) -> dict[str, str]:
+    version = _dialect_version(dialect)
+    if version is None:
+        not_valid, fk_details = _PG_NOT_VALID_UNKNOWN_SQL, _PG_FK_DETAILS_UNKNOWN_SQL
+    elif version >= (18,):
+        not_valid, fk_details = _PG_NOT_VALID_18_SQL, _PG_FK_DETAILS_18_SQL
+    else:
+        not_valid, fk_details = _PG_NOT_VALID_PRE18_SQL, _PG_FK_DETAILS_PRE18_SQL
+    return {**_PG_SQL, "notValid": not_valid, "fkDetails": fk_details}
+
+
+def _visibility_column(dialect: Any, mariadb: bool) -> str:
+    if mariadb:
+        return "s.IGNORED AS IGNORED" if _dialect_at_least(dialect, 10, 6) else "NULL AS IGNORED"
+    return "s.IS_VISIBLE AS IS_VISIBLE" if _dialect_at_least(dialect, 8, 0) else "NULL AS IS_VISIBLE"
+
+
 def _statements(dialect: Any) -> dict[str, str]:
     name = str(getattr(dialect, "name", ""))
     if name in PG:
-        version = _dialect_version(dialect)
-        not_valid = (
-            _PG_NOT_VALID_UNKNOWN_SQL
-            if version is None
-            else (_PG_NOT_VALID_18_SQL if version >= (18,) else _PG_NOT_VALID_PRE18_SQL)
-        )
-        fk_details = (
-            _PG_FK_DETAILS_UNKNOWN_SQL
-            if version is None
-            else (_PG_FK_DETAILS_18_SQL if version >= (18,) else _PG_FK_DETAILS_PRE18_SQL)
-        )
-        return {**_PG_SQL, "notValid": not_valid, "fkDetails": fk_details}
+        return _pg_statements(dialect)
     if name not in MYSQL:
         return {}
     mariadb = name == "mariadb" or getattr(dialect, "is_mariadb", False) is True
-    vis = (
-        ("s.IGNORED AS IGNORED" if _dialect_at_least(dialect, 10, 6) else "NULL AS IGNORED")
-        if mariadb
-        else ("s.IS_VISIBLE AS IS_VISIBLE" if _dialect_at_least(dialect, 8, 0) else "NULL AS IS_VISIBLE")
-    )
+    vis = _visibility_column(dialect, mariadb)
     expr = "NULL AS EXPRESSION" if mariadb or not _dialect_at_least(dialect, 8, 0, 13) else "s.EXPRESSION AS EXPRESSION"
     statements = {
         **_MYSQL_SQL,

@@ -256,8 +256,9 @@ def test_stalled_subscriber_does_not_delay_others_or_accumulate_refreshes(monkey
                 assert await asyncio.wait_for(anext(active), 1) is None
                 await asyncio.sleep(0.02)
             assert await asyncio.wait_for(anext(stalled), 1) is None
+            pending = anext(stalled)
             with pytest.raises(TimeoutError):
-                await asyncio.wait_for(anext(stalled), 0.05)
+                await asyncio.wait_for(pending, 0.05)
         finally:
             stalled.close()
             active.close()
@@ -283,8 +284,9 @@ def test_reconnecting_after_all_subscribers_leave_receives_only_future_refreshes
         stream.signal()
         reconnected = stream.subscribe(loop)
         try:
+            pending = anext(reconnected)
             with pytest.raises(TimeoutError):
-                await asyncio.wait_for(anext(reconnected), 0.05)
+                await asyncio.wait_for(pending, 0.05)
             stream.signal()
             assert await asyncio.wait_for(anext(reconnected), 1) is None
         finally:

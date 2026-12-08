@@ -319,31 +319,37 @@ def _fk_set_null_table(source: Source, t: Table, hits: list[Hit]) -> tuple[int, 
     inactive: str | None = None
     cols_by_name = {c["name"]: c for c in t["columns"]}
     for position, fk in enumerate(t["foreignKeys"]):
-        delete_set_null, update_set_null = _fk_set_null_rules(fk)
-        fk_cols = fk["columns"]
-        if not fk_cols or (not delete_set_null and not update_set_null):
-            eligible += 1
-            continue
-        state = _fk_nullability(cols_by_name, fk_cols)
-        if state == "nullable":
-            eligible += 1
-            continue
-        if state == "unknown":
-            unknown = unknown or f"{t['name']}: referencing column nullability is unknown."
-            continue
-        if source.dialect == "postgresql":
-            delete_set_null, update_set_null, pg_unknown = _pg_set_null_actions(
-                source, t, fk, position, delete_set_null, update_set_null
-            )
-            unknown = unknown or pg_unknown
-            if not delete_set_null and not update_set_null:
-                inactive = (
-                    inactive or f"{t['name']} foreign key {_fk_label(fk, position)}: SET NULL trigger is inactive."
-                )
-                continue
-        eligible += 1
-        hits.append(_fk_set_null_hit(source, t, fk, position, delete_set_null, update_set_null))
+        counted, fk_unknown, fk_inactive, hit = _fk_set_null_one(source, t, cols_by_name, fk, position)
+        eligible += counted
+        unknown = unknown or fk_unknown
+        inactive = inactive or fk_inactive
+        if hit is not None:
+            hits.append(hit)
     return eligible, unknown, inactive
+
+
+def _fk_set_null_one(
+    source: Source, t: Table, cols_by_name: dict[str, Any], fk: dict[str, Any], position: int
+) -> tuple[int, str | None, str | None, Hit | None]:
+    """One foreign key's ``(eligible, unknown_reason, inactive_pg_reason, hit)``."""
+    delete_set_null, update_set_null = _fk_set_null_rules(fk)
+    fk_cols = fk["columns"]
+    if not fk_cols or (not delete_set_null and not update_set_null):
+        return 1, None, None, None
+    state = _fk_nullability(cols_by_name, fk_cols)
+    if state == "nullable":
+        return 1, None, None, None
+    if state == "unknown":
+        return 0, f"{t['name']}: referencing column nullability is unknown.", None, None
+    pg_unknown: str | None = None
+    if source.dialect == "postgresql":
+        delete_set_null, update_set_null, pg_unknown = _pg_set_null_actions(
+            source, t, fk, position, delete_set_null, update_set_null
+        )
+        if not delete_set_null and not update_set_null:
+            inactive = f"{t['name']} foreign key {_fk_label(fk, position)}: SET NULL trigger is inactive."
+            return 0, pg_unknown, inactive, None
+    return 1, pg_unknown, None, _fk_set_null_hit(source, t, fk, position, delete_set_null, update_set_null)
 
 
 RULES = (

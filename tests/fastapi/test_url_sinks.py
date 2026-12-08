@@ -92,7 +92,7 @@ def _local_server() -> Iterator[tuple[str, list[bytes], list[str]]]:
 
 
 @pytest.fixture
-def live_audit(recorded_audit_hook: list[Any], monkeypatch: pytest.MonkeyPatch) -> Iterator[list[Any]]:
+def live_audit(recorded_audit_hook: list[Any], monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     def fire(event: str, *args: Any) -> None:
         for hook in recorded_audit_hook:
             hook(event, args)
@@ -100,7 +100,7 @@ def live_audit(recorded_audit_hook: list[Any], monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(sys, "audit", fire)
     for var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
         monkeypatch.delenv(var, raising=False)
-    yield recorded_audit_hook
+    return recorded_audit_hook
 
 
 def _setup(tmp_path: Path, **options: Any) -> tuple[FastAPI, Any]:
