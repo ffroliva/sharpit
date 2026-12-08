@@ -280,11 +280,14 @@ def _report(
 
 def _with_capture(snapshot: Snapshot, capture: SqlCapture, open_tx: tuple[dict[str, object], ...]) -> Snapshot:
     """``snapshot`` with this report's SQL-capture state and, when transactions are recorded, its open transactions."""
-    return replace(
-        snapshot,
-        sql_capture_recorded=capture.recorded,
-        sql_capture_complete=capture.recorded and capture.reason is None,
-        open_transactions=open_tx if "transaction" in snapshot.records else (),
+    return cast(  # pyright: ignore[reportUnnecessaryCast]
+        "Snapshot",
+        replace(
+            snapshot,
+            sql_capture_recorded=capture.recorded,
+            sql_capture_complete=capture.recorded and capture.reason is None,
+            open_transactions=open_tx if "transaction" in snapshot.records else (),
+        ),
     )
 
 
