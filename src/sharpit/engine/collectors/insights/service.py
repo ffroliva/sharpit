@@ -278,6 +278,16 @@ def _report(
     }  # fmt: skip
 
 
+def _with_capture(snapshot: Snapshot, capture: SqlCapture, open_tx: tuple[dict[str, object], ...]) -> Snapshot:
+    """``snapshot`` with this report's SQL-capture state and, when transactions are recorded, its open transactions."""
+    return replace(
+        snapshot,
+        sql_capture_recorded=capture.recorded,
+        sql_capture_complete=capture.recorded and capture.reason is None,
+        open_transactions=open_tx if "transaction" in snapshot.records else (),
+    )
+
+
 class InsightsService:
     def __init__(
         self,
@@ -351,12 +361,7 @@ class InsightsService:
             self.disabled_reason,
         )
         capture = self._capture()
-        snapshot = replace(
-            snapshot,
-            sql_capture_recorded=capture.recorded,
-            sql_capture_complete=capture.recorded and capture.reason is None,
-            open_transactions=open_tx if "transaction" in snapshot.records else (),
-        )
+        snapshot = _with_capture(snapshot, capture, open_tx)
         checks: list[Row] = []
         found: list[tuple[Row, Finding]] = []
         for observation in self.observations:
@@ -451,6 +456,16 @@ def _detail(
     }  # fmt: skip
 
 
+def _producing(ctx: SharpitContext, panel_enabled: Callable[[str], bool], source: str) -> bool:
+    """A source whose listener is not armed here is not recorded, however enabled."""
+    if source == "http":  # a too-late install added no capture middleware: no request is recorded
+        return not getattr(ctx.capture.wiring, "capture_too_late", False)
+    if source == "transaction":
+        return not panel_enabled("transactions") or transactions.following(ctx)
+    # no recorder (capture or its panel off): the SQL-capture state already says why, as it does for ``sql``
+    return source != "connection" or ctx.capture.sql_trace is None or sqla.following_connections(ctx)
+
+
 def insights_service(ctx: SharpitContext) -> InsightsService:
     """The install's service over its journal, shared by the routes and the tools (a test seeds it through ``lazy``)."""
     threshold = ctx.settings.runtime_insights_ai_token_threshold
@@ -459,13 +474,8 @@ def insights_service(ctx: SharpitContext) -> InsightsService:
         panel = ctx.settings.panels.get(panel_id)
         return panel is None or panel.enabled
 
-    def producing(source: str) -> bool:  # a source whose listener is not armed here is not recorded, however enabled
-        if source == "http":  # a too-late install added no capture middleware: no request is recorded
-            return not getattr(ctx.capture.wiring, "capture_too_late", False)
-        if source == "transaction":
-            return not panel_enabled("transactions") or transactions.following(ctx)
-        # no recorder (capture or its panel off): the SQL-capture state already says why, as it does for ``sql``
-        return source != "connection" or ctx.capture.sql_trace is None or sqla.following_connections(ctx)
+    def producing(source: str) -> bool:
+        return _producing(ctx, panel_enabled, source)
 
     def pool_size(name: str) -> int | None:  # ``DataSourcePoolSizes``: the registered engine of that display name
         registry = ctx.capture.engine_registry
