@@ -83,7 +83,11 @@ class Decision:
 
 def _request_severity(decision: Decision) -> str:
     status = decision.status or 0  # JournalActivityFeed.requestSeverity; SLOW comes with the threshold (Task 8)
-    return "ERROR" if status >= 500 else "WARN" if status >= 400 else "OK"
+    if status >= 500:
+        return "ERROR"
+    if status >= 400:
+        return "WARN"
+    return "OK"
 
 
 def _sql_severity(decision: Decision) -> str:
@@ -99,7 +103,11 @@ def _mail_severity(decision: Decision) -> str:
 
 
 def _ai_severity(decision: Decision) -> str:
-    return "ERROR" if decision.failed else "WARN" if decision.length_limited else "OK"
+    if decision.failed:
+        return "ERROR"
+    if decision.length_limited:
+        return "WARN"
+    return "OK"
 
 
 _TYPES: Mapping[str, str] = {
