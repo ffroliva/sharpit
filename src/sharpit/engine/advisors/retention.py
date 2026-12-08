@@ -74,16 +74,29 @@ class ViolationRetention:
             total += len(violations)
             retained += len(kept)
         if self._scan is not None and skipped:
-            for rule_id, (prev_count, prev_kept, prev_fps) in self._scan.rules.items():
-                if rule_id in skipped and rule_id not in results:
-                    kept = prev_kept[: self.max_retained - retained]
-                    kept_fps = None if prev_fps is None else prev_fps[: len(kept)]
-                    rules[rule_id] = (prev_count, kept, kept_fps)
-                    total += prev_count
-                    retained += len(kept)
+            total, retained = self._carry_skipped(self._scan, rules, results, skipped, total, retained)
         scan = _Scan(secrets.token_hex(8), total, retained, rules)
         self._scan = scan
         return scan.scan_id
+
+    def _carry_skipped(
+        self,
+        previous: _Scan,
+        rules: dict[str, tuple[int, tuple[str, ...], tuple[str, ...] | None]],
+        results: Mapping[str, Sequence[str]],
+        skipped: Collection[str],
+        total: int,
+        retained: int,
+    ) -> tuple[int, int]:
+        """Copy the previous scan's findings of skipped, unevaluated rules into ``rules``; the new totals."""
+        for rule_id, (prev_count, prev_kept, prev_fps) in previous.rules.items():
+            if rule_id in skipped and rule_id not in results:
+                kept = prev_kept[: self.max_retained - retained]
+                kept_fps = None if prev_fps is None else prev_fps[: len(kept)]
+                rules[rule_id] = (prev_count, kept, kept_fps)
+                total += prev_count
+                retained += len(kept)
+        return total, retained
 
     def details(self) -> dict[str, Any]:
         """``AdvisorViolationDetailsDto`` of the latest scan, ``unknown()`` before the first one."""
