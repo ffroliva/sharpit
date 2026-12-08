@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import ServerTable from '../components/ServerTable.svelte';
   import { get } from '../lib/api';
+  import { hideDialog, showDialog } from '../lib/dialog';
   import { href } from '../lib/route';
   import { openStream } from '../lib/sse';
   import { clock, statusFamilyClass } from '../lib/status';
@@ -59,13 +60,11 @@
     selectedRoute = route;
     opener = event.currentTarget as HTMLElement;
     await tick();
-    if (drawer && typeof drawer.showModal === 'function') drawer.showModal();
-    else drawer?.setAttribute('open', '');
+    if (drawer) showDialog(drawer);
     drawer?.querySelector<HTMLButtonElement>('[aria-label="Close route exchanges"]')?.focus();
   }
   function closeRoute() {
-    if (drawer?.open && typeof drawer.close === 'function') drawer.close();
-    else drawer?.removeAttribute('open');
+    if (drawer) hideDialog(drawer);
     selectedRoute = null;
     routeQuery = '';
     opener?.focus();

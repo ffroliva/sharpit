@@ -288,6 +288,8 @@ it('two quick Next clicks step from A through B to C by requested id', async () 
   await new Promise((r) => setTimeout(r, 20));
   expect(h.target.querySelector('dialog[open] h2')?.textContent).toContain('GET /vets');
   expect(next().disabled).toBe(true);
+  // adapted from: LiveActivity.vue (the drawer's h2 holds only the summary; the buttons sit beside it)
+  expect(h.target.querySelector('dialog[open] h2')?.querySelector('button')).toBeNull();
 });
 
 // adapted from: AdvisorRuleResults.vue::closePreview

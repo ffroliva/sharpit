@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import PanelShell from '../components/PanelShell.svelte';
   import { errorText, get } from '../lib/api';
+  import { hideDialog, showDialog } from '../lib/dialog';
   import { canRestoreFocus, trapTab } from '../lib/focusTrap';
   import { loader } from '../lib/load.svelte';
   import { scrollable } from '../lib/scrollable';
@@ -51,10 +52,7 @@
     profile = null;
     profileError = null;
     if (!wasOpen && drawer) {
-      if (!drawer.open) {
-        if (typeof drawer.showModal === 'function') drawer.showModal();
-        else drawer.setAttribute('open', '');
-      }
+      showDialog(drawer);
       drawer.focus();
     }
     try {
@@ -89,10 +87,7 @@
     profileLoading = false;
     profile = null;
     profileError = null;
-    if (drawer?.open) {
-      if (typeof drawer.close === 'function') drawer.close();
-      else drawer.removeAttribute('open');
-    }
+    if (drawer) hideDialog(drawer);
     const target = opener;
     opener = null;
     const sameRow = closedId
@@ -180,8 +175,8 @@
 >
   {#if profileId !== null}
     <div class="drawer-body">
-    <h2>
-      {profile?.request?.summary ?? 'Request profile'}
+    <header class="panel-head">
+      <h2>{profile?.request?.summary ?? 'Request profile'}</h2>
       {#if profileIndex >= 0 && profileableEntries.length > 1}
         <span class="profile-nav" role="group" aria-label="Step between profileable entries">
           <button class="link" aria-label="Previous profileable entry" disabled={profileIndex <= 0} onclick={() => stepProfile(-1)}>Previous</button>
@@ -189,7 +184,7 @@
         </span>
       {/if}
       <button class="link" onclick={close}>Close</button>
-    </h2>
+    </header>
     {#if profileError}<p class="danger" role="alert">{profileError}</p>
     {:else if profileLoading || !profile}<p class="muted" role="status">Loading…</p>
     {:else if !profile.available}<p class="muted">{profile.unavailableReason ?? 'No profile available'}</p>
@@ -225,6 +220,6 @@
   .sql { overflow-wrap: anywhere; flex-basis: 100%; }
   .bar { height: 6px; margin: 0 var(--s4) var(--s2); background: var(--line); border-radius: 2px; overflow: hidden; }
   .bar span { display: block; height: 100%; background: var(--accent); }
-  .profile h2 button { margin-left: var(--s2); font-weight: 400; }
+  .profile .panel-head > button { margin-left: var(--s2); }
   .profile-nav { display: inline-flex; gap: var(--s2); margin-left: var(--s2); }
 </style>
