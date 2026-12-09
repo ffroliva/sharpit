@@ -220,6 +220,5 @@
   .sql { overflow-wrap: anywhere; flex-basis: 100%; }
   .bar { height: 6px; margin: 0 var(--s4) var(--s2); background: var(--line); border-radius: 2px; overflow: hidden; }
   .bar span { display: block; height: 100%; background: var(--accent); }
-  .profile .panel-head > button { margin-left: var(--s2); }
-  .profile-nav { display: inline-flex; gap: var(--s2); margin-left: var(--s2); }
+  .profile-nav { display: inline-flex; gap: var(--s2); }
 </style>
