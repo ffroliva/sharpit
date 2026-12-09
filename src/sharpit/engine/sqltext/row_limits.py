@@ -47,6 +47,7 @@ UNREADABLE_REASONS: Mapping[str, str] = MappingProxyType(
 )
 ROW_LIMIT_NON_NULL_VALUES: frozenset[str] = frozenset({"paged", "set-operation", *UNREADABLE_REASONS})
 ROW_LIMIT_VALUES: frozenset[str | None] = frozenset({None, *ROW_LIMIT_NON_NULL_VALUES})
+_REASON_CODES: Mapping[str, str] = MappingProxyType({reason: code for code, reason in UNREADABLE_REASONS.items()})
 
 TOK_WORD = 1
 TOK_LITERAL = 2
@@ -641,11 +642,21 @@ def analyze(sql: str | None, dialect: Dialect = Dialect.POSTGRESQL) -> Analysis:
 
 def shortened_verdict(sql: str) -> str | None:
     """Capture-time verdict when SQL Trace shortened ``sql``."""
-    del sql
-    return ""
+    return "unreadable:shortened" if _looks_like_query(sql) else None
 
 
 def verdict(analysis: Analysis) -> str | None:
     """Closed-set verdict code for ``analysis`` (BootUI ``PagedWithoutOrder.candidate`` without ``PREPARATION``)."""
-    del analysis
-    return ""
+    if not analysis.complete:
+        return _REASON_CODES.get(analysis.incomplete_reason or "", "unreadable:error") if analysis.select else None
+    if not analysis.select:
+        return None
+    if analysis.set_operation:
+        return "set-operation"
+    paged = (
+        analysis.row_limit
+        and not analysis.order_by
+        and not analysis.constant_or_aggregate_projection
+        and (analysis.offset or not analysis.equality_only_where)
+    )
+    return "paged" if paged else None

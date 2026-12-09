@@ -164,7 +164,7 @@ def recording(engine: object | None, source: str = "sqlalchemy") -> list[Sharpit
 
 _SQL_KEYS = (
     "source", "sql", "traceId", "requestId", "thread", "durationNanos", "startedAt", "dataSource", "failed", "phase",
-    "completedNanos", "codePathStamp", "provenance", "batchSize", "callSite",
+    "completedNanos", "codePathStamp", "provenance", "batchSize", "callSite", "rowLimits",
 )  # fmt: skip
 # every key's length, the two constant texts ("sql", "EXECUTION") and the eight scalar fields (``phase`` is always
 # None): what ``_flat`` charges
@@ -189,6 +189,7 @@ def _journal_event(
     info: RequestInfo | None,
     thread: str,
     site: str | None,
+    row_limits: str | None = None,
 ) -> tuple[dict[str, str | int | bool | None], int, int]:
     """BootUI's ``sql`` journal event (``SqlPayload`` and its envelope), its charged size and its loss start (what the
     journal's ``_lost_start`` would read: its start if it names a unit of work, else 0), computed here per statement
@@ -217,6 +218,7 @@ def _journal_event(
         "provenance": "EXECUTION",
         "batchSize": _batch(event),
         "callSite": site,
+        "rowLimits": row_limits,
     }
     size = (
         _SQL_EVENT_BYTES
@@ -225,6 +227,7 @@ def _journal_event(
         + (SCALAR_BYTES if trace_id is None else len(trace_id))
         + (SCALAR_BYTES if request_id is None else len(request_id))
         + (SCALAR_BYTES if site is None else len(site))
+        + (SCALAR_BYTES if row_limits is None else len(row_limits))
     )
     return record, size, started_at if request_id is not None or trace_id is not None else 0
 
@@ -299,7 +302,7 @@ def _record(event: SqlEvent, targets: list[SharpitContext]) -> None:
             continue
         # the guard stays inline: a statement with no journal takes no extra call on the per-statement path
         if (journal := ctx.capture.journal) is not None and text is not None:
-            _offer_to_journal(journal, ctx, recorder, event, text, info, thread, site)
+            _offer_to_journal(journal, ctx, recorder, event, dialect, text, info, thread, site)
 
 
 def _offer_to_journal(
@@ -307,13 +310,17 @@ def _offer_to_journal(
     ctx: SharpitContext,
     recorder: SqlTraceRecorder,
     event: SqlEvent,
+    dialect: Dialect,
     text: str,
     info: RequestInfo | None,
     thread: str,
     site: str | None,
 ) -> None:
     try:  # its own guard: a journal failure is never reported as the SQL hook's
-        record, size, started = _journal_event(ctx, recorder, event, text, info, thread, site)
+        row_limits = (
+            recorder.row_limits(event.sql, dialect, recorder.is_truncated(text)) if journal.accepts("sql") else None
+        )
+        record, size, started = _journal_event(ctx, recorder, event, text, info, thread, site, row_limits)
         journal.offer_flat(record, size, started)
     except Exception as exc:  # noqa: BLE001
         _context_failed(ctx, exc, "sql journal")
