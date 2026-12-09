@@ -530,7 +530,7 @@ def test_an_ai_call_without_an_epoch_is_placed_by_its_ring_stamp_and_owners_neve
         _traced_http("r2", "trace-1", now - 1_000, millis=120_000),  # running when the call was offered
         _ai_call("trace-1", None),
     )
-    _OwnersSpy.seen = []
+    monkeypatch.setattr(_OwnersSpy, "seen", [])
     monkeypatch.setattr(activity_feed, "AiCallOwners", _OwnersSpy, raising=False)
     rows = feed_rows(journal, SETTINGS)
     assert _parents(rows, "AI") == ["r2"]

@@ -355,6 +355,16 @@ def _stop(index: SourceIndex, reason: str) -> None:
     index.limitations.append(reason)
 
 
+def _note_dir(
+    index: SourceIndex, root: Path, rel_parts: tuple[str, ...], entry: os.DirEntry[str], subdirs: list[Path]
+) -> None:
+    """A test package directory is recorded as excluded; any other directory not skipped is queued in ``subdirs``."""
+    if entry.name not in _SKIP_DIRS and is_test_module((*rel_parts, entry.name), ""):
+        index.excluded_tests = index.excluded_tests | {".".join((root.name, *rel_parts, entry.name))}
+    elif entry.name not in _SKIP_DIRS:
+        subdirs.append(Path(entry.path))
+
+
 def _python_files(
     index: SourceIndex,
     root: Path,
@@ -373,10 +383,7 @@ def _python_files(
         if entry.is_symlink() or entry.is_junction() or not _inside(real, real_root):
             continue  # never followed; containment also catches a link the entry flags miss
         if entry.is_dir(follow_symlinks=False):
-            if entry.name not in _SKIP_DIRS and is_test_module((*rel_parts, entry.name), ""):
-                index.excluded_tests = index.excluded_tests | {".".join((root.name, *rel_parts, entry.name))}
-            elif entry.name not in _SKIP_DIRS:
-                subdirs.append(Path(entry.path))
+            _note_dir(index, root, rel_parts, entry, subdirs)
         elif entry.name.endswith(".py"):
             if is_test_module(rel_parts, entry.name):
                 index.excluded_tests = index.excluded_tests | {".".join((root.name, *rel_parts, Path(entry.name).stem))}

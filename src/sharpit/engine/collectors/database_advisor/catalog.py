@@ -142,7 +142,7 @@ def _logger_effective_level(name: str = "sqlalchemy.engine") -> int | None:
             entry = loggers.get(".".join(parts[:end]))
             if isinstance(entry, logging.Logger):
                 return _effective_int(entry)
-        root: Any = logging.Logger.manager.root
+        root: Any = getattr(logging.Logger.manager, "root", None)  # defensive: a replaced manager may lack a root
         return _effective_int(root) if root is not None else None
     except Exception:  # noqa: BLE001 - unreadable logger state stays unknown
         return None

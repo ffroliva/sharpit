@@ -308,11 +308,12 @@ class SinkMatcher:
 
 
 _SEEN_MAX = 256
+_HTTP_SEND = "http.client.send"
 
 
 class SecuritySinksSensor:
     name = "security-sinks"
-    events: tuple[str, ...] = ("urllib.Request", "http.client.send")
+    events: tuple[str, ...] = ("urllib.Request", _HTTP_SEND)
     matcher: SinkMatcher
 
     def __init__(self, matcher: SinkMatcher) -> None:
@@ -339,18 +340,22 @@ class SecuritySinksSensor:
         finally:
             self._seen_lock.release()
 
-    def record(self, event: str, args: tuple[Any, ...]) -> tuple[Row, ...]:
+    def record(  # NOSONAR - per-event path under the URL sink budgets; a split adds a call per event, unmeasured
+        self, event: str, args: tuple[Any, ...]
+    ) -> tuple[Row, ...]:
         matcher = self.matcher
         if not matcher.enabled:
             return ()
         req = _REQUEST_GET()
         if req is None or req.context_id != self._context_id or req.finished_ns is not None or _INTERNAL_GET():
             return ()
-        text = (
-            send_match_text(args[0], args[1])
-            if event == "http.client.send" and len(args) >= 2
-            else (url_match_text(args[0]) if event == "urllib.Request" and args and type(args[0]) is str else None)
-        )
+        # the literal, not the module constant: a global lookup per event on a budgeted path
+        if event == "http.client.send" and len(args) >= 2:
+            text = send_match_text(args[0], args[1])
+        elif event == "urllib.Request" and args and type(args[0]) is str:
+            text = url_match_text(args[0])
+        else:
+            text = None
         if text is None or len(text) < MIN_LENGTH:
             return ()
         if self._seen:
@@ -375,7 +380,7 @@ class SecuritySinksSensor:
         seen_key: tuple[str, int],
         match: Match,
     ) -> tuple[Row, ...]:
-        parsed = Url.from_request_line(args[0], args[1]) if event == "http.client.send" else Url.of(args[0])
+        parsed = Url.from_request_line(args[0], args[1]) if event == _HTTP_SEND else Url.of(args[0])
         if parsed is None:
             return ()
         rows = self.matcher.check_url(parsed, req, match, matched_text=matched_text)

@@ -72,13 +72,12 @@ class _Unit:
         elif self.transaction is None:
             position = f"outside recorded transactions ({AUTOCOMMIT} candidate)"
         else:
-            kind = (
-                "physical boundary "
-                if self.transaction.independent
-                else "savepoint "
-                if self.transaction.savepoint
-                else "boundary "
-            )
+            if self.transaction.independent:
+                kind = "physical boundary "
+            elif self.transaction.savepoint:
+                kind = "savepoint "
+            else:
+                kind = "boundary "
             outcome = " (rollback recorded)" if self.transaction.rolled_back else " (no rollback reported)"
             position = f"recorded {kind}{self.boundary_number}{outcome}"
         source = "unknown data source" if self.data_source is None else f"`{self.data_source}`"
