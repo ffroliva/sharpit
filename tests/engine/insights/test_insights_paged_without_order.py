@@ -99,7 +99,7 @@ def test_an_unordered_page_is_reported_per_route_but_not_listed_by_default() -> 
     assert observation["sentence"] == (
         "`GET /api/owners` ran a statement that limits rows without an `ORDER BY`, 12 times in 4 requests."
     )
-    detail = insights_service(run.handle.context).insight(str(observation["id"]))
+    detail: Any = insights_service(run.handle.context).insight(str(observation["id"]))
     assert detail["columns"] == ["Request", "Executions", "Call site", "Statement"]
     assert len(detail["rows"]) == 4
     cells = detail["rows"][0]["cells"]
@@ -213,7 +213,7 @@ def test_a_statement_ending_in_a_hash_does_not_fail_the_report() -> None:
 # ported: PagedWithoutOrderTests.aStatementWhoseOriginIsUnknownIsNotCounted
 def test_a_statement_whose_origin_is_unknown_is_not_counted() -> None:
     event = {"sql": PAGE, "provenance": "UNKNOWN", "failed": False, "rowLimits": "paged", "callSite": "x:1"}
-    request = Request("r1", "GET /api/owners", None, children={"sql": [event]})
+    request = Request("r1", "GET /api/owners", None, children={"sql": [dict[str, object](event)]})
     assert paged_without_order.evaluate_requests([request, request]).findings == []
 
 
@@ -258,7 +258,7 @@ def test_sensitive_predicate_keeps_verdict_and_masks_statement() -> None:
 
     observation = _only(run.observations())
     assert observation["status"] == "OBSERVED"
-    detail = insights_service(run.handle.context).insight(str(observation["id"]))
+    detail: Any = insights_service(run.handle.context).insight(str(observation["id"]))
     assert "k-secret-123" not in str(detail)
     assert "limit" not in str(detail["rows"][0]["cells"][3])
     assert any("sensitive predicate" in text for text in observation["limitations"])
@@ -297,7 +297,7 @@ def test_runtime_insights_read_has_no_side_effects_with_paged_kind(no_side_effec
         info = RequestInfo(request_id, "ctx", "GET", "/api/owners", None, 0, 30_000_000)
         journal.offer(http_event(info, [], 1_000_000, 200, "/api/owners"))
 
-    report = InsightsService(journal).report()
+    report: Any = InsightsService(journal).report()
 
     assert [o["status"] for o in report["observations"] if o["kind"] == KIND] == ["OBSERVED"]
     assert no_side_effects.violations == []
