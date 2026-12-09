@@ -142,9 +142,20 @@ def work(src: str, corpus_dir: str, seed: int, count: int, out: str) -> None:
             sink.write(digest.hexdigest() + "\n")
 
 
+def tree_sha(rev: str) -> str:
+    path = Path(rev)
+    command = (
+        ["git", "-C", str(path), "rev-parse", "HEAD"]
+        if path.is_dir()
+        else ["git", "-C", str(ROOT), "rev-parse", f"{rev}^{{commit}}"]
+    )
+    return subprocess.check_output(command, text=True).strip()
+
+
 def run(baseline: str, candidate: str, seed: int, count: int) -> int:
     from masking_gate import export  # noqa: PLC0415  # the worker runs isolated (-I), without this directory
 
+    print(f"baseline {tree_sha(baseline)}; candidate {tree_sha(candidate)}", flush=True)
     corpus_dir = str(ROOT / "tests" / "masking")
     with tempfile.TemporaryDirectory() as tmp:
         jobs = []

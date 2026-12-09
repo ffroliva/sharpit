@@ -386,13 +386,14 @@ def _mask_tokens(tracked: Tracked) -> None:
     found = _WORD_HINT.search(text)
     if found is None:
         return
+    # Exactness depends on _mask_token returning a word unchanged when it holds no hint.
     backwards = text[::-1]
     last = len(text) - 1
     edits: list[tuple[int, int, str]] = []
     for _ in range(_HINTED_WORDS_MAX):
         back = last - found.start()
         run = _TEXT_TOKEN.match(backwards, back)
-        word = run and _TEXT_TOKEN.match(text, found.start() - run.end() + back + 1)
+        word = run and _TEXT_TOKEN.match(text, len(text) - run.end())
         if not word:  # a hint holds no space, so a word is always there; if not, the pass over every word is safe
             break
         replacement = _mask_token(word)
