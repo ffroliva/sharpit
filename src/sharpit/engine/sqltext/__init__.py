@@ -37,6 +37,12 @@ from sharpit.engine.sqltext.render import (
     shape,
     shown,
 )
+from sharpit.engine.sqltext.row_limits import (
+    Analysis as RowLimitAnalysis,
+)
+from sharpit.engine.sqltext.row_limits import (
+    analyze as analyze_row_limits,
+)
 
 if TYPE_CHECKING:
     from sharpit.engine.masking import Masker
@@ -207,10 +213,12 @@ __all__ = [
     "HandLexer",
     "Kind",
     "Range",
+    "RowLimitAnalysis",
     "Scan",
     "Shape",
     "SqlLexer",
     "UNSUPPORTED_STATEMENT",
+    "analyze_row_limits",
     "collapse_placeholder_lists",
     "dialect_of_name",
     "exception_leaves",
