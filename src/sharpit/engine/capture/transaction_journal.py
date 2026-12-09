@@ -50,46 +50,8 @@ def failure_class(error: BaseException | None) -> str | None:
     return cls.__qualname__ if cls.__module__ in ("builtins", "") else f"{cls.__module__}.{cls.__qualname__}"
 
 
-def build_event(
-    *,
-    epoch_millis: int,
-    duration_nanos: int,
-    trace_id: str | None,
-    request_id: str | None,
-    thread: str,
-    end_thread: str | None = None,
-    failed_or_slow: bool,
-    method: str,
-    rolled_back: bool,
-    nested: bool,
-    savepoint: bool,
-    start_nanos: int,
-    error: BaseException | None,
-    begun: bool,
-    boundary_known: bool,
-) -> tuple[dict[str, str | int | bool | None], int, int]:
-    """Build a flat scalar ``transaction`` journal event, its charged size, and its loss start."""
-    return event_packet(
-        epoch_millis,
-        duration_nanos,
-        trace_id,
-        request_id,
-        thread,
-        end_thread,
-        failed_or_slow,
-        method,
-        rolled_back,
-        nested,
-        savepoint,
-        start_nanos,
-        failure_class(error),
-        begun,
-        boundary_known,
-    )
-
-
 def event_packet(
-    epoch_millis: int,
+    epoch_millis: int,  # NOSONAR - positional one-frame hot-path builder; grouping allocates per transaction
     duration_nanos: int,
     trace_id: str | None,
     request_id: str | None,
@@ -105,7 +67,8 @@ def event_packet(
     begun: bool,
     boundary_known: bool,
 ) -> tuple[dict[str, str | int | bool | None], int, int]:
-    """``build_event`` with the failure class already resolved; the event's keys and values in the same order."""
+    """A flat scalar ``transaction`` journal event, its charged size and its loss start; ``fail_cls`` is
+    ``failure_class(error)``. Callers off the hot path pass every field by keyword."""
     # BootUI TransactionBoundary.observed(known, nested, savepoint).journalPropagation()
     if not (begun and boundary_known):
         propagation = "UNKNOWN"

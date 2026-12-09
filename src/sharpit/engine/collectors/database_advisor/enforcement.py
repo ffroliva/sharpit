@@ -6,6 +6,8 @@ from typing import Any, cast
 
 from sharpit.engine.collectors.database_advisor.catalog import Source
 
+_Obj = dict[str, Any]
+
 
 def _non_blank(value: object) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
@@ -31,10 +33,10 @@ def fk_detail(source: Source, table: dict[str, Any], fk: dict[str, Any]) -> dict
     vendor = source.catalog.get("vendor")
     if not isinstance(vendor, dict):
         return None
-    fact = cast("dict[str, Any]", vendor).get("fkDetails")
+    fact = cast(_Obj, vendor).get("fkDetails")
     if not isinstance(fact, dict) or "error" in fact:
         return None
-    rows = cast("dict[str, Any]", fact).get("rows")
+    rows = cast(_Obj, fact).get("rows")
     if not isinstance(rows, list):
         return None
     schema_ok, table_schema = _valid_schema(table.get("schema"))
@@ -46,7 +48,7 @@ def fk_detail(source: Source, table: dict[str, Any], fk: dict[str, Any]) -> dict
     for raw in cast("list[object]", rows):
         if not isinstance(raw, dict):
             continue
-        row = cast("dict[str, Any]", raw)
+        row = cast(_Obj, raw)
         if row.get("schema") == table_schema and row.get("table") == table_name and row.get("constraint") == fk_name:
             matches.append(row)
     return matches[0] if len(matches) == 1 else None

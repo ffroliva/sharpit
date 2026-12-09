@@ -11,6 +11,11 @@ from typing import Any, cast
 
 from sharpit.engine.collectors.database_advisor.catalog import Hit, Outcome, Source, Table, identity, pairs, where
 
+_Obj = dict[str, Any]
+_Columns = list[str | None]
+_MARIADB_IGNORED_VISIBLE = {"YES": False, "NO": True}
+_MYSQL_IS_VISIBLE = {"YES": True, "NO": False}
+_COLLATION_ASCENDING = {"A": True, "D": False}
 _GENERATED_EXTRA = ("STORED GENERATED", "VIRTUAL GENERATED", "PERSISTENT GENERATED")
 _ORDINARY_METHODS = frozenset({"btree", "b-tree", "normal", "clustered"})
 _NON_TEMPORAL_BASES = frozenset(
@@ -119,8 +124,8 @@ def _mysql_visibility(row: dict[str, Any], dialect: str) -> bool | None:
     raw = row.get("ignored" if dialect == "mariadb" else "is_visible")
     text = str(raw).strip().upper() if raw is not None else ""
     if dialect == "mariadb":
-        return False if text == "YES" else (True if text == "NO" else None)
-    return True if text == "YES" else (False if text == "NO" else None)
+        return _MARIADB_IGNORED_VISIBLE.get(text)
+    return _MYSQL_IS_VISIBLE.get(text)
 
 
 def _parse_sub_part(row: dict[str, Any]) -> tuple[int | None, bool]:
@@ -141,6 +146,12 @@ def _parse_generated(row: dict[str, Any]) -> bool | None:
     return any(tag in extra for tag in _GENERATED_EXTRA)
 
 
+def _column_text(raw: object) -> str | None:
+    if isinstance(raw, str) or raw is None:
+        return raw
+    return str(raw)
+
+
 def _parse_stat_row(raw: dict[str, Any], dialect: str) -> _StatRow | None:
     row = {str(k).lower(): v for k, v in raw.items()}
     tbl = row.get("table_name") if "table_name" in row else row.get("tbl")
@@ -152,7 +163,7 @@ def _parse_stat_row(raw: dict[str, Any], dialect: str) -> _StatRow | None:
     known_pos = position > 0
     has_col = "column_name" in row or "col" in row
     col_raw = row.get("column_name") if "column_name" in row else row.get("col")
-    column = col_raw if isinstance(col_raw, str) else (str(col_raw) if col_raw is not None else None)
+    column = _column_text(col_raw)
     sub_part, valid_sub_part = _parse_sub_part(row)
     non_unique = row.get("non_unique")
     known_uniq = not isinstance(non_unique, bool) and isinstance(non_unique, int) and non_unique in (0, 1)
@@ -200,11 +211,11 @@ def _consistent_index_rows(
 
 
 def _mysql_engines(source: Source) -> dict[str, str] | None:
-    vendor = cast("dict[str, Any]", source.catalog.get("vendor") or {})
+    vendor = cast(_Obj, source.catalog.get("vendor") or {})
     engines = vendor.get("engines")
     if not isinstance(engines, dict):
         return None
-    engines_dict = cast("dict[str, Any]", engines)
+    engines_dict = cast(_Obj, engines)
     if "error" in engines_dict or engines_dict.get("truncated"):
         return None
     found: dict[str, str] = {}
@@ -217,11 +228,11 @@ def _mysql_engines(source: Source) -> dict[str, str] | None:
 
 
 def _mysql_index_details(source: Source) -> dict[tuple[str, str], tuple[_StatRow, ...]] | str:
-    vendor = cast("dict[str, Any]", source.catalog.get("vendor") or {})
+    vendor = cast(_Obj, source.catalog.get("vendor") or {})
     found = vendor.get("indexDetails")
     if not isinstance(found, dict):
         return "The indexDetails catalog was not read for this scan."
-    found_dict = cast("dict[str, Any]", found)
+    found_dict = cast(_Obj, found)
     if "error" in found_dict:
         return f"The indexDetails catalog read failed: {found_dict['error']}"
     raw_rows = cast("list[dict[str, Any]]", found_dict.get("rows") or [])
@@ -256,7 +267,7 @@ def _non_temporal_ruled_out(table: Table, columns: list[str | None]) -> bool:
 def _unenriched_index(ix: dict[str, Any]) -> _EnrichedIndex:
     options = cast("dict[str, str]", ix.get("options") or {})
     unique_raw = ix.get("unique")
-    parts = tuple(_KeyPart(col, None, None, None) for col in cast("list[str | None]", ix["columns"]))
+    parts = tuple(_KeyPart(col, None, None, None) for col in cast(_Columns, ix["columns"]))
     return _EnrichedIndex(
         name=str(ix["name"]),
         key_parts=parts,
@@ -285,7 +296,7 @@ def _jdbc_direction_agrees(sorting: dict[object, object], column: str, ascending
 
 def _build_key_parts(ix: dict[str, Any], ordered: list[_StatRow]) -> tuple[tuple[_KeyPart, ...], bool]:
     sorting = cast("dict[object, object]", ix.get("column_sorting") or {})
-    jdbc_cols = cast("list[str | None]", ix["columns"])
+    jdbc_cols = cast(_Columns, ix["columns"])
     parts: list[_KeyPart] = []
     jdbc_agrees = True
     for detail, jdbc_col in zip(ordered, jdbc_cols, strict=True):
@@ -293,7 +304,7 @@ def _build_key_parts(ix: dict[str, Any], ordered: list[_StatRow]) -> tuple[tuple
             parts.append(_KeyPart(None, detail.expression, None, None))
             jdbc_agrees = False
             continue
-        ascending = True if detail.collation == "A" else (False if detail.collation == "D" else None)
+        ascending = _COLLATION_ASCENDING.get(detail.collation) if detail.collation is not None else None
         parts.append(_KeyPart(detail.column, None, ascending, detail.sub_part))
         jdbc_agrees &= jdbc_col == detail.column and _jdbc_direction_agrees(sorting, detail.column, ascending)
     return tuple(parts), jdbc_agrees
@@ -317,7 +328,7 @@ def _enrich_index(
     innodb: bool,
     rows: tuple[_StatRow, ...] | None,
 ) -> _EnrichedIndex:
-    columns = cast("list[str | None]", ix["columns"])
+    columns = cast(_Columns, ix["columns"])
     if not rows or len(rows) != len(columns):
         return _unenriched_index(ix)
     ordered = sorted(rows, key=lambda r: r.position)
@@ -344,7 +355,7 @@ def _enrich_index(
         and maria_ok
         and all(_ordinary_row_complete(d) for d in ordered)
     )
-    method = None if not consistent_method else (first.index_type.lower() if first.index_type is not None else None)
+    method = first.index_type.lower() if consistent_method and first.index_type is not None else None
     options = cast("dict[str, str]", ix.get("options") or {})
     return _EnrichedIndex(
         name=str(ix["name"]),
@@ -469,7 +480,7 @@ def _could_duplicate_primary_key(table: Table, backing: _EnrichedIndex | None, i
 
 def _raw_could_duplicate_pk(table: Table, ix: dict[str, Any]) -> bool:
     pk_cols = cast("list[str]", table["primaryKey"])
-    cols = cast("list[str | None]", ix["columns"])
+    cols = cast(_Columns, ix["columns"])
     if not cols or any(col is None or not col.strip() for col in cols):
         return True
     return len(cols) <= len(pk_cols) and cols == pk_cols[: len(cols)]
@@ -499,22 +510,20 @@ def _pk_backing_index(
         return None
     default_pk: dict[str, Any] = {"name": pk_name, "columns": table["primaryKey"], "unique": True, "options": {}}
     pk_ix = next(
-        (cast("dict[str, Any]", ix) for ix in table["indexes"] if ix["name"] in (pk_name, "PRIMARY")),
+        (cast(_Obj, ix) for ix in table["indexes"] if ix["name"] in (pk_name, "PRIMARY")),
         default_pk,
     )
     return _enrich_index(table, pk_ix, dialect, innodb, pk_rows)
 
 
-def _pk_overlap_table(
+def _pk_overlap_candidates(
     source: Source,
     table: Table,
     innodb: bool,
     details: dict[tuple[str, str], tuple[_StatRow, ...]],
-) -> tuple[list[Hit], int, str | None]:
-    if table["truncated"] or not table["primaryKey"]:
-        return [], 0, None
+    backing: _EnrichedIndex | None,
+) -> list[_EnrichedIndex]:
     pk_names = {"PRIMARY", table.get("primaryKeyName")}
-    backing = _pk_backing_index(table, source.dialect, innodb, details)
     candidates: list[_EnrichedIndex] = []
     for raw_ix in table["indexes"]:
         if raw_ix["name"] in pk_names:
@@ -527,6 +536,19 @@ def _pk_overlap_table(
             and _could_duplicate_primary_key(table, backing, ix)
         ):
             candidates.append(ix)
+    return candidates
+
+
+def _pk_overlap_table(
+    source: Source,
+    table: Table,
+    innodb: bool,
+    details: dict[tuple[str, str], tuple[_StatRow, ...]],
+) -> tuple[list[Hit], int, str | None]:
+    if table["truncated"] or not table["primaryKey"]:
+        return [], 0, None
+    backing = _pk_backing_index(table, source.dialect, innodb, details)
+    candidates = _pk_overlap_candidates(source, table, innodb, details, backing)
     if not candidates:
         return [], 0, None
     if backing is None or not _is_comparable(backing):

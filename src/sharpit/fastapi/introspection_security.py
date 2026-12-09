@@ -43,16 +43,22 @@ def _broad_regex(pattern: object) -> bool | None:
 
 def _cors_origins(value: object) -> str | None:
     origins = _strings(value)
-    return None if origins is None else ("any_origin" if "*" in origins else "")
+    if origins is None:
+        return None
+    return "any_origin" if "*" in origins else ""
 
 
 def _cors_credentials(value: object) -> str | None:
-    return None if type(value) is not bool else ("credentials" if value else "")
+    if type(value) is not bool:
+        return None
+    return "credentials" if value else ""
 
 
 def _cors_regex(value: object) -> str | None:
     broad = _broad_regex(value)
-    return None if broad is None else ("broad_origin_regex" if broad else "")
+    if broad is None:
+        return None
+    return "broad_origin_regex" if broad else ""
 
 
 _SECRET_FIELDS = {("starlette.datastructures", "Secret"): "_value", ("pydantic.types", "SecretStr"): "_secret_value"}
@@ -65,16 +71,22 @@ def _secret_text(value: object) -> object:
 
 
 def _session_https(value: object) -> str | None:
-    return None if type(value) is not bool else ("https_only" if value else "https_only_false")
+    if type(value) is not bool:
+        return None
+    return "https_only" if value else "https_only_false"
 
 
 def _session_same_site(value: object) -> str | None:
-    return None if type(value) is not str else ("same_site_none" if value.lower() == "none" else "")
+    if type(value) is not str:
+        return None
+    return "same_site_none" if value.lower() == "none" else ""
 
 
 def _session_secret(value: object) -> str | None:
     secret = _secret_text(value)
-    return None if type(secret) is not str else ("short_secret" if len(secret) < 32 else "")  # noqa: PLR2004
+    if type(secret) is not str:
+        return None
+    return "short_secret" if len(secret) < 32 else ""  # noqa: PLR2004
 
 
 _CORS_SPECS: tuple[tuple[str, Callable[[object], str | None], bool], ...] = (

@@ -34,6 +34,8 @@ _CONN_META_CACHE_MAX = 256
 _TYPE_MRO = type.__dict__["__mro__"]
 _TYPE_NAME = type.__dict__["__name__"]
 _TYPE_DICT = type.__dict__["__dict__"]
+_HTTP_PREFIX = "http://"
+_HTTP_NO_META: tuple[str, int, Any] = (_HTTP_PREFIX, 80, None)
 
 
 def _looks_like_id(segment: str) -> bool:
@@ -71,6 +73,11 @@ def _emit_redacted(
     return "".join(out)
 
 
+def _span_label(names: Sequence[str | None], idx: int) -> str:
+    raw_label = names[idx] if 0 <= idx < len(names) else None
+    return NAME_NOT_KEPT if raw_label is None else raw_label
+
+
 def redact_span(
     text: str,
     from_idx: int,
@@ -98,8 +105,7 @@ def redact_span(
         rel_end = end - from_idx
         covered[rel_start:rel_end] = b"\x01" * (rel_end - rel_start)
         if at[rel_start] is None:
-            raw_label = names[idx] if 0 <= idx < len(names) else None
-            at[rel_start] = NAME_NOT_KEPT if raw_label is None else raw_label
+            at[rel_start] = _span_label(names, idx)
     if not matched:
         return text[from_idx:to_idx]
     return _emit_redacted(text, from_idx, length, covered, at)
@@ -201,17 +207,17 @@ def _find_dict_descriptor(mro: tuple[type[object], ...]) -> Any:
 def _read_conn_meta(cls: type[object]) -> tuple[str, int, Any]:
     raw_mro: object = _TYPE_MRO.__get__(cls)
     if type(raw_mro) is not tuple:
-        return "http://", 80, None
+        return _HTTP_NO_META
     mro = cast("tuple[type[object], ...]", raw_mro)
     is_https = False
     for base in mro:
         name: object = _TYPE_NAME.__get__(base)
         if type(name) is not str:
-            return "http://", 80, None
+            return _HTTP_NO_META
         if "HTTPS" in name:
             is_https = True
     dict_descr = _find_dict_descriptor(mro)
-    return ("https://" if is_https else "http://"), (443 if is_https else 80), dict_descr
+    return ("https://" if is_https else _HTTP_PREFIX), (443 if is_https else 80), dict_descr
 
 
 def _cache_conn_meta(cls: type[object]) -> tuple[str, int, Any]:
@@ -222,7 +228,9 @@ def _cache_conn_meta(cls: type[object]) -> tuple[str, int, Any]:
     return meta
 
 
-def _conn_origin(conn: object) -> str | None:
+def _conn_origin(  # NOSONAR - per-event path under the URL sink budgets; a split adds a call per event, unmeasured
+    conn: object,
+) -> str | None:
     cls = type(conn)
     if type(cls) is type:
         meta = _CONN_META_CACHE.get(cls)
@@ -267,7 +275,9 @@ def _decode_component(raw: str, *, query: bool = False) -> str:
     return raw.replace(SEPARATOR, "\ufffd") if SEPARATOR in raw else raw
 
 
-def _iter_query_pairs(raw_query: str) -> list[tuple[str, str]]:
+def _iter_query_pairs(  # NOSONAR - per-event path under the URL sink budgets; a split adds a call per event, unmeasured
+    raw_query: str,
+) -> list[tuple[str, str]]:
     trimmed = raw_query.rstrip("&")
     if not trimmed:
         return []
@@ -280,7 +290,12 @@ def _iter_query_pairs(raw_query: str) -> list[tuple[str, str]]:
             val = _decode_component(val_raw, query=True) if eq else ""
         else:
             key = key_raw.replace(SEPARATOR, "\ufffd") if SEPARATOR in key_raw else key_raw
-            val = (val_raw.replace(SEPARATOR, "\ufffd") if SEPARATOR in val_raw else val_raw) if eq else ""
+            if not eq:
+                val = ""
+            elif SEPARATOR in val_raw:
+                val = val_raw.replace(SEPARATOR, "\ufffd")
+            else:
+                val = val_raw
         pairs.append((key, val))
     return pairs
 
@@ -302,6 +317,16 @@ def _match_text_from_parts(origin: str, raw_path: str, raw_query: str) -> str:
     for key, val in _iter_query_pairs(trimmed_query):
         parts.append(f"{key}={val}")
     return SEPARATOR.join(parts)
+
+
+def _slow_origin(netloc: str, hostname: str, port: int | None, raw_scheme: str) -> str:
+    hostport = netloc.rpartition("@")[2]
+    if hostport.startswith("["):
+        bracket_end = hostport.find("]")
+        raw_host = hostport[: bracket_end + 1] if bracket_end >= 0 else f"[{hostname}]"
+    else:
+        raw_host = hostport.partition(":")[0]
+    return f"{raw_scheme}://{raw_host}:{port}" if port is not None else f"{raw_scheme}://{raw_host}"
 
 
 def _split_url_slow(raw_url: str) -> tuple[str, str, str] | None:
@@ -328,19 +353,15 @@ def _split_url_slow(raw_url: str) -> tuple[str, str, str] | None:
             return None
         origin = f"{raw_scheme}://"
     else:
-        hostport = parsed.netloc.rpartition("@")[2]
-        if hostport.startswith("["):
-            bracket_end = hostport.find("]")
-            raw_host = hostport[: bracket_end + 1] if bracket_end >= 0 else f"[{hostname}]"
-        else:
-            raw_host = hostport.partition(":")[0]
-        origin = f"{raw_scheme}://{raw_host}:{port}" if port is not None else f"{raw_scheme}://{raw_host}"
+        origin = _slow_origin(parsed.netloc, hostname, port, raw_scheme)
     if SEPARATOR in origin:
         return None
     return origin, parsed.path, parsed.query
 
 
-def _split_url(raw_url: str) -> tuple[str, str, str, bool] | None:
+def _split_url(  # NOSONAR - per-event path under the URL sink budgets; a split adds a call per event, unmeasured
+    raw_url: str,
+) -> tuple[str, str, str, bool] | None:
     truncated = len(raw_url) > MAX_FIRST_LINE
     bounded = raw_url[:MAX_FIRST_LINE] if truncated else raw_url
     if bounded.startswith("https://"):
@@ -393,12 +414,18 @@ def url_match_text(raw_url: str) -> str | None:
     return None if parts is None else _match_text_from_parts(parts[0], parts[1], parts[2])
 
 
-def _parse_send_line(data: object) -> str | None:
+def _parse_send_line(  # NOSONAR - per-event path under the URL sink budgets; a split adds a call per event, unmeasured
+    data: object,
+) -> str | None:
     """Validate and decode the request target from ``http.client.send`` within 8 KiB, never touching bodies."""
     if type(data) is not bytes and type(data) is not bytearray:
         return None
     crlf = data.find(b"\r\n", 0, MAX_FIRST_LINE)
-    if crlf < 12 or not (48 <= data[crlf - 1] <= 57) or not data.endswith(b" HTTP/1.", 0, crlf - 1):
+    if (
+        crlf < 12
+        or not (48 <= data[crlf - 1] <= 57)  # NOSONAR - type() checked; isinstance takes subclasses, cast() is a call
+        or not data.endswith(b" HTTP/1.", 0, crlf - 1)
+    ):
         return None
     sp2 = crlf - 9
     if data.startswith(b"GET "):
@@ -636,6 +663,9 @@ class Url:
             return _render_plain_path(self.text, self.path_start, self.path_end, spans, formatted, intake)
         if self.path_end <= self.path_start or not self.text[self.path_start : self.path_end].strip():
             return "/"
+        return self._render_segments(spans, formatted, intake)
+
+    def _render_segments(self, spans: Sequence[Span], formatted: Sequence[str | None], intake: Masker) -> str | None:
         pos = self.path_start
         rendered_segments: list[str] = []
         for idx, raw_seg in enumerate(self.raw_path.split("/")):
@@ -653,12 +683,16 @@ class Url:
             else:
                 seg = _render_plain_segment(self.text, pos, seg_end, spans, formatted, intake)
                 if seg is None:
-                    if ";" in self.raw_path or "%2f" in self.raw_path.lower():
-                        return None
-                    return _render_plain_path(self.text, self.path_start, self.path_end, spans, formatted, intake)
+                    return self._render_whole_path(spans, formatted, intake)
                 rendered_segments.append(seg)
             pos = seg_end
         return "".join(f"/{seg}" for seg in rendered_segments) if rendered_segments else "/"
+
+    def _render_whole_path(self, spans: Sequence[Span], formatted: Sequence[str | None], intake: Masker) -> str | None:
+        """Fallback when a plain segment crosses a span: render the path as one piece unless it has matrix or %2F."""
+        if ";" in self.raw_path or "%2f" in self.raw_path.lower():
+            return None
+        return _render_plain_path(self.text, self.path_start, self.path_end, spans, formatted, intake)
 
     def target(
         self,

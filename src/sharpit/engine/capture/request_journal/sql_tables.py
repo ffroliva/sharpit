@@ -67,6 +67,54 @@ def _read_word(sql: str, index: int) -> tuple[str, int]:
     return sql[index:end], end
 
 
+_TABLE_KEYWORDS = frozenset({"from", "join", "into", "update"})
+
+
+def _is_word_start(ch: str) -> bool:
+    return ord(ch) >= 128 or ch.isalnum() or ch in "_$"
+
+
+def _quoted_or_dollar_end(sql: str, index: int, ch: str) -> int | None:
+    if ch == "'":
+        return _skip_quoted(sql, index, "'")
+    if ch == "$":
+        end = _dollar_quote_end(sql, index)
+        return end if end >= 0 else None
+    return None
+
+
+def _emit_double_quoted(
+    sql: str, index: int, out: list[str], expected: bool, continues: bool
+) -> tuple[int, bool, bool]:
+    end = _skip_quoted(sql, index, '"')
+    prev = next((c for c in reversed(out) if not c.isspace()), "")
+    keep = expected or (continues and prev == ".")
+    out.append(sql[index:end] if keep else "?")
+    return end, False, keep
+
+
+def _emit_token(sql: str, index: int, out: list[str], expected: bool, continues: bool) -> tuple[int, bool, bool]:
+    ch = sql[index]
+    if (literal_end := _quoted_or_dollar_end(sql, index, ch)) is not None:
+        out.append("?")
+        return literal_end, False, False
+    if ch == '"':
+        return _emit_double_quoted(sql, index, out, expected, continues)
+    if ch in ("`", "["):
+        end = _skip_quoted(sql, index, "]" if ch == "[" else ch)
+        out.append(sql[index:end])
+        return end, False, True
+    if _is_word_start(ch):
+        word, end = _read_word(sql, index)
+        out.append(word)
+        is_kw = word.lower() in _TABLE_KEYWORDS
+        return end, is_kw, expected and not is_kw
+    out.append(ch)
+    if not ch.isspace() and ch != ".":
+        expected = continues = False
+    return index + 1, expected, continues
+
+
 def _strip_literals_and_comments(sql: str) -> str:
     out: list[str] = []
     index = 0
@@ -79,34 +127,7 @@ def _strip_literals_and_comments(sql: str) -> str:
             if out and out[-1] != " ":
                 out.append(" ")
             continue
-        ch = sql[index]
-        dollar_end = _dollar_quote_end(sql, index) if ch == "$" else -1
-        if ch == "'" or dollar_end >= 0:
-            index = _skip_quoted(sql, index, "'") if ch == "'" else dollar_end
-            out.append("?")
-            expected = continues = False
-        elif ch == '"':
-            end = _skip_quoted(sql, index, '"')
-            prev = next((c for c in reversed(out) if not c.isspace()), "")
-            keep = expected or (continues and prev == ".")
-            out.append(sql[index:end] if keep else "?")
-            index = end
-            expected, continues = False, keep
-        elif ch in ("`", "["):
-            end = _skip_quoted(sql, index, "]" if ch == "[" else ch)
-            out.append(sql[index:end])
-            index = end
-            expected, continues = False, True
-        elif ord(ch) >= 128 or ch.isalnum() or ch in "_$":
-            word, index = _read_word(sql, index)
-            out.append(word)
-            is_kw = word.lower() in {"from", "join", "into", "update"}
-            expected, continues = is_kw, (expected and not is_kw)
-        else:
-            out.append(ch)
-            if not ch.isspace() and ch != ".":
-                expected = continues = False
-            index += 1
+        index, expected, continues = _emit_token(sql, index, out, expected, continues)
     return "".join(out)
 
 

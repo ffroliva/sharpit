@@ -145,6 +145,16 @@ def _signed_number(
     return is_lit and not is_opaque and not _quoted(sql, r_start, r_end)
 
 
+def _fill_unassigned(
+    contained: bool, value: list[int], outside: list[int], from_idx: int, to_idx: int, val_idx: int
+) -> None:
+    """Give every still-unassigned character of ``[from_idx, to_idx)`` to ``val_idx`` in ``value`` or ``outside``."""
+    target = value if contained else outside
+    for pos in range(from_idx, to_idx):
+        if value[pos] < 0 and outside[pos] < 0:
+            target[pos] = val_idx
+
+
 def _classify_spans(
     sql: str,
     length: int,
@@ -173,16 +183,11 @@ def _classify_spans(
         contained = same and first >= 0
         if not same and 0 <= val_idx < num_names:
             crosses[val_idx] = True
-            if _signed_number(sql, region, ranges, from_idx, to_idx):
-                signed[val_idx] = True
-            else:
-                other[val_idx] = True
+            kind = signed if _signed_number(sql, region, ranges, from_idx, to_idx) else other
+            kind[val_idx] = True
         if not contained:
             outside_starts.append(from_idx)
-        target_arr = value if contained else outside
-        for pos in range(from_idx, to_idx):
-            if value[pos] < 0 and outside[pos] < 0:
-                target_arr[pos] = val_idx
+        _fill_unassigned(contained, value, outside, from_idx, to_idx, val_idx)
     outside_starts.sort()
     return value, outside, outside_starts, crosses, signed, other, reported
 
@@ -194,6 +199,16 @@ def _mark(value: list[int], start: int, end: int, positions: list[int], decided:
         if 0 <= idx < len(positions) and not decided[idx]:
             positions[idx] = position
             decided[idx] = True
+
+
+def _mark_value(idx: int, positions: list[int], decided: list[bool], position: int) -> None:
+    if idx < len(positions) and not decided[idx]:
+        positions[idx] = position
+        decided[idx] = True
+
+
+def _placeholder(names: Sequence[str], idx: int) -> str:
+    return f"{{{names[idx] if 0 <= idx < len(names) else 'param'}}}"
 
 
 def _literal_chunk(
@@ -211,23 +226,21 @@ def _literal_chunk(
     last = -1
     gap = False
     b_start, b_end = _body(sql, start, end)
-    pos_flag = POSITION_IN_LITERAL | (0 if quoted else FLAG_BARE_LITERAL)
+    position = POSITION_IN_LITERAL | (0 if quoted else FLAG_BARE_LITERAL)
     for pos in range(start, end):
         idx = value[pos]
-        if (pos < b_start or pos >= b_end) and idx < 0:
-            continue
         if idx < 0:
-            gap = True
-            last = -1
+            if b_start <= pos < b_end:
+                gap = True
+                last = -1
             continue
-        if idx < len(positions) and not decided[idx]:
-            positions[idx] = pos_flag
-            decided[idx] = True
         if idx != last:
+            # a value is marked where its run starts: every assigned position starts or continues a run of its value
+            _mark_value(idx, positions, decided, position)
             if gap:
                 inside.append("…")
                 gap = False
-            inside.append(f"{{{names[idx] if 0 <= idx < len(names) else 'param'}}}")
+            inside.append(_placeholder(names, idx))
             last = idx
     if not inside:
         return "?"

@@ -190,7 +190,9 @@ class FilesSensor:
         context_id: str | None = None,
     ) -> None:
         self._matcher = matcher
-        self._context_id = context_id if context_id is not None else matcher.context_id if matcher is not None else None
+        if context_id is None and matcher is not None:
+            context_id = matcher.context_id
+        self._context_id = context_id
         self._mask = mask_path
         self._cwd = _slashes(
             cwd if cwd is not None else os.getcwd()
