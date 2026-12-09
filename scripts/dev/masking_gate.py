@@ -379,7 +379,10 @@ def tree_sha(rev: str) -> str:
         if path.is_dir()
         else ["git", "-C", str(ROOT), "rev-parse", f"{rev}^{{commit}}"]
     )
-    return subprocess.check_output(command, text=True).strip()
+    sha = subprocess.check_output(command, text=True).strip()
+    if path.is_dir() and subprocess.check_output(["git", "-C", str(path), "status", "--porcelain"], text=True).strip():
+        sha += "+dirty"
+    return sha
 
 
 def run(mode: str, rows: int, seed: int, candidate: str, baseline: str, allowed: int = 0, rule: str = "") -> int:

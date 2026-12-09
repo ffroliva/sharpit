@@ -6,6 +6,10 @@ hint backwards and forwards, and hands a text dense with hints to the pass over 
 
 from __future__ import annotations
 
+import importlib.util
+import random
+import sys
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -117,3 +121,42 @@ def test_fast_path_matches_old_pass_over_sql_corpus():
 
                 assert fast.text == reference.text
                 assert fast.hidden() == reference.hidden()
+
+
+def test_hint_free_tokens_are_unchanged() -> None:
+    rng = random.Random(1107)
+    alnum = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    generated = [
+        token
+        for _ in range(500)
+        if masking._SECRET_HINT.search(token := "".join(rng.choice(alnum) for _ in range(rng.randint(1, 60)))) is None  # pyright: ignore[reportPrivateUsage]
+    ]
+    generated.extend(
+        [
+            f"www.example.test/{''.join(rng.choice(alnum) for _ in range(30))}",
+            f"{''.join(rng.choice(alnum) for _ in range(44))}",
+            f"({''.join(rng.choice(alnum) for _ in range(28))}),",
+            f"_{''.join(rng.choice(alnum) for _ in range(24))}-",
+        ]
+    )
+    generated = [word for word in generated if masking._SECRET_HINT.search(word) is None]  # pyright: ignore[reportPrivateUsage]
+
+    corpus_path = Path(__file__).parents[1] / "masking" / "sql_corpus.py"
+    spec = importlib.util.spec_from_file_location("sql_corpus", corpus_path)
+    assert spec is not None
+    assert spec.loader is not None
+    corpus = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = corpus
+    spec.loader.exec_module(corpus)
+    token_words = {
+        word[0]
+        for dialect in (corpus.GENERIC, corpus.MYSQL, corpus.POSTGRESQL)
+        for row in corpus.rows(11, 2_000, dialect)
+        for word in masking._TEXT_TOKEN.finditer(row.text)  # pyright: ignore[reportPrivateUsage]
+        if masking._SECRET_HINT.search(word[0]) is None  # pyright: ignore[reportPrivateUsage]
+    }
+
+    for word in [*generated, *token_words]:
+        found = masking._TEXT_TOKEN.match(word)  # pyright: ignore[reportPrivateUsage]
+        assert found is not None
+        assert masking._mask_token(found) == word  # pyright: ignore[reportPrivateUsage]
