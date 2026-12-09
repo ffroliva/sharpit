@@ -288,8 +288,22 @@ it('two quick Next clicks step from A through B to C by requested id', async () 
   await new Promise((r) => setTimeout(r, 20));
   expect(h.target.querySelector('dialog[open] h2')?.textContent).toContain('GET /vets');
   expect(next().disabled).toBe(true);
-  // adapted from: LiveActivity.vue (the drawer's h2 holds only the summary; the buttons sit beside it)
-  expect(h.target.querySelector('dialog[open] h2')?.querySelector('button')).toBeNull();
+});
+
+// adapted from: LiveActivity.vue (only the structure: action buttons beside the heading, not inside it, comes from BootUI)
+it('renders the request summary alone in the drawer heading with no child elements', async () => {
+  h.route((url) => {
+    if (url.startsWith('api/activity/request/r1')) return json(200, profile);
+    return isFeed(url) ? json(200, report([entry])) : undefined;
+  });
+  h.mount(Activity);
+  await until(() => expect(h.text()).toContain('GET /owners'));
+  [...h.target.querySelectorAll<HTMLButtonElement>('button.link')].find((b) => b.textContent?.includes('GET /owners'))!.click();
+  await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('7 executions'));
+
+  const heading = h.target.querySelector('dialog[open] h2');
+  expect(heading?.textContent).toBe('GET /owners');
+  expect(heading?.children).toHaveLength(0);
 });
 
 // adapted from: AdvisorRuleResults.vue::closePreview
