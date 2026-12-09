@@ -22,6 +22,28 @@ TOK_SYMBOL = 5
 
 _NON_JAVA_WHITESPACE = frozenset({"\u00a0", "\u2007", "\u202f"})
 _OPERATOR_HEAD_CHARS = frozenset("?(:@$'\"-+~")
+_MAIN_KEYWORDS = frozenset({"select", "insert", "update", "delete", "merge", "values"})
+_SET_OPERATORS = frozenset({"union", "intersect", "except"})
+_AFTER_WHERE = frozenset(
+    {
+        "group",
+        "having",
+        "order",
+        "limit",
+        "offset",
+        "fetch",
+        "window",
+        "for",
+        "qualify",
+        "returning",
+        "option",
+        "union",
+        "intersect",
+        "except",
+    }
+)
+_JAVA_LONG_MIN = -(1 << 63)
+_JAVA_LONG_MAX = (1 << 63) - 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +75,43 @@ class _Token:
     text: str
     start: int
     end: int
+
+    def lower(self) -> str:
+        return self.text.lower()
+
+    def word(self, keyword: str) -> bool:
+        return self.kind == TOK_WORD and self.text.lower() == keyword
+
+    def symbol(self, char: str) -> bool:
+        return self.kind == TOK_SYMBOL and self.text == char
+
+    def literal(self) -> bool:
+        return self.kind == TOK_LITERAL
+
+    def number(self, expected: int) -> bool:
+        if self.kind != TOK_LITERAL or not _only_digits(self.text):
+            return False
+        value = int(self.text)
+        return _JAVA_LONG_MIN <= value <= _JAVA_LONG_MAX and value == expected
+
+
+class _UnreadableError(Exception):
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(slots=True)
+class _BlockFlags:
+    set_operation: bool = False
+    order_by: bool = False
+    row_limit: bool = False
+    offset: bool = False
+    where: int = -1
+
+
+def _only_digits(text: str) -> bool:
+    return bool(text) and all(char.isdigit() for char in text)
 
 
 def _is_java_whitespace(char: str) -> bool:
@@ -229,6 +288,301 @@ def _raw_tokens(sql: str, dialect: Dialect) -> tuple[list[_Token], str | None]:
     return kept, None
 
 
+class _Reader:
+    """Reads the keywords of one statement's outermost query block (BootUI ``SqlRowLimits.Reader``)."""
+
+    def __init__(self, tokens: list[_Token]) -> None:
+        self.tokens = tokens
+        self.size = len(tokens)
+        self.depth = [0] * self.size
+
+    def read(self) -> Analysis:
+        if self.size == 0:
+            return Analysis.incomplete("There is no statement text.", False)
+        measured = self._measure_depths_and_end()
+        if isinstance(measured, Analysis):
+            return measured
+        head = self.tokens[0]
+        if head.symbol("("):
+            return Analysis.incomplete("The statement starts with a parenthesis.", True)
+        main = 0 if head.word("select") else (self._find_cte_main(measured) if head.word("with") else -1)
+        if head.word("with") and main < 0:
+            return Analysis.incomplete("The statement after its WITH clause was not found.", True)
+        if main < 0 or not self.tokens[main].word("select"):
+            return Analysis.not_select()
+        return self._block(main, measured)
+
+    def _measure_depths_and_end(self) -> int | Analysis:
+        open_parens = 0
+        end = self.size
+        for index, token in enumerate(self.tokens):
+            if token.symbol(")"):
+                open_parens -= 1
+                if open_parens < 0:
+                    return Analysis.incomplete("The statement's parentheses do not balance.", True)
+            self.depth[index] = open_parens
+            if token.symbol("("):
+                open_parens += 1
+            elif token.symbol(";") and open_parens == 0:
+                if index + 1 < self.size:
+                    return Analysis.incomplete("The text holds more than one statement.", True)
+                end = index
+        if open_parens != 0:
+            return Analysis.incomplete("The statement's parentheses do not balance.", True)
+        return end
+
+    def _find_cte_main(self, last: int) -> int:
+        for index in range(1, last):
+            if (
+                self.depth[index] == 0
+                and self.tokens[index].kind == TOK_WORD
+                and self.tokens[index].lower() in _MAIN_KEYWORDS
+            ):
+                return index
+        return -1
+
+    def _block(self, main: int, last: int) -> Analysis:
+        flags = _BlockFlags()
+        for index in range(main + 1, last):
+            if self.depth[index] != 0 or self.tokens[index].kind != TOK_WORD:
+                continue
+            if index > 0 and self.tokens[index - 1].symbol("."):
+                continue
+            self._apply_keyword(flags, index, last)
+        projection, top_limit = self._projection_after_top(main + 1, last)
+        row_limit = flags.row_limit or top_limit
+        constant_or_aggregate = projection < last and self._constant_or_aggregate(projection, last)
+        equality_only = flags.where >= 0 and self._equality_only_where(flags.where + 1, last)
+        return Analysis(
+            True,
+            None,
+            True,
+            row_limit,
+            flags.offset,
+            flags.order_by,
+            equality_only,
+            constant_or_aggregate,
+            flags.set_operation,
+        )
+
+    def _apply_keyword(self, flags: _BlockFlags, index: int, last: int) -> None:
+        word = self.tokens[index].lower()
+        if word in _SET_OPERATORS:
+            flags.set_operation = True
+        elif word == "where" and flags.where < 0:
+            flags.where = index
+        elif word == "order" and self._is_order_by(index, last):
+            flags.order_by = True
+        elif word == "limit":
+            self._apply_limit(flags, index, last)
+        elif word == "offset":
+            self._apply_offset(flags, index, last)
+        elif word == "fetch":
+            self._apply_fetch(flags, index, last)
+
+    def _is_order_by(self, index: int, last: int) -> bool:
+        if index + 1 < last and self.tokens[index + 1].word("by"):
+            return True
+        return index + 2 < last and self.tokens[index + 1].word("siblings") and self.tokens[index + 2].word("by")
+
+    def _apply_limit(self, flags: _BlockFlags, index: int, last: int) -> None:
+        limit = self._limit(index, last)
+        if limit is not None:
+            flags.row_limit = flags.row_limit or (not limit[0])
+            flags.offset = flags.offset or limit[1]
+
+    def _apply_offset(self, flags: _BlockFlags, index: int, last: int) -> None:
+        value_end = self._value(index + 1, last)
+        if value_end > 0:
+            flags.offset = flags.offset or (not self._literal_is(index + 1, value_end, 0))
+
+    def _apply_fetch(self, flags: _BlockFlags, index: int, last: int) -> None:
+        single = self._fetch(index, last)
+        if single is not None:
+            flags.row_limit = flags.row_limit or (not single)
+
+    def _projection_after_top(self, start: int, last: int) -> tuple[int, bool]:
+        projection = start
+        while projection < last and (self.tokens[projection].word("distinct") or self.tokens[projection].word("all")):
+            projection += 1
+        if projection >= last or not self.tokens[projection].word("top"):
+            return projection, False
+        value_end = self._plain_count(projection + 1, last, "TOP")
+        row_limit = not self._literal_is(projection + 1, value_end, 1)
+        projection = value_end
+        if projection < last and self.tokens[projection].word("percent"):
+            raise _UnreadableError("TOP ... PERCENT is not a row count.")
+        if projection + 1 < last and self.tokens[projection].word("with") and self.tokens[projection + 1].word("ties"):
+            projection += 2
+        return projection, row_limit
+
+    def _constant_or_aggregate(self, index: int, last: int) -> bool:
+        cursor = index
+        while cursor < last and self.tokens[cursor].symbol("("):
+            cursor += 1
+        if cursor >= last:
+            return False
+        first = self.tokens[cursor]
+        if first.literal() or first.word("null"):
+            return True
+        return (
+            (first.word("count") or first.word("exists")) and cursor + 1 < last and self.tokens[cursor + 1].symbol("(")
+        )
+
+    def _limit(self, index: int, last: int) -> tuple[bool, bool] | None:
+        nxt = index + 1
+        if nxt < last and (self.tokens[nxt].word("all") or self.tokens[nxt].word("null")):
+            return None
+        first_end = self._plain_count(nxt, last, "LIMIT")
+        if first_end < last and self.tokens[first_end].symbol(","):
+            second_end = self._plain_count(first_end + 1, last, "LIMIT")
+            return self._literal_is(first_end + 1, second_end, 1), not self._literal_is(nxt, first_end, 0)
+        return self._literal_is(nxt, first_end, 1), False
+
+    def _fetch(self, index: int, last: int) -> bool | None:
+        nxt = index + 1
+        if nxt >= last or not (self.tokens[nxt].word("first") or self.tokens[nxt].word("next")):
+            return None
+        cursor = nxt + 1
+        value_end = self._value(cursor, last)
+        if value_end > 0:
+            single = self._literal_is(cursor, value_end, 1)
+            cursor = self._skip_type_cast(value_end, last)
+        elif cursor < last and not self._is_row_word(cursor):
+            raise _UnreadableError("The FETCH row count is not a plain number or bind.")
+        else:
+            single = True
+        if cursor + 1 < last and self._is_row_word(cursor) and self._is_only_or_with(cursor + 1):
+            return single
+        raise _UnreadableError("The FETCH clause is not FETCH FIRST|NEXT n ROWS ONLY or WITH TIES.")
+
+    def _is_row_word(self, index: int) -> bool:
+        return self.tokens[index].word("row") or self.tokens[index].word("rows")
+
+    def _is_only_or_with(self, index: int) -> bool:
+        return self.tokens[index].word("only") or self.tokens[index].word("with")
+
+    def _skip_type_cast(self, cursor: int, last: int) -> int:
+        if (
+            cursor + 2 < last
+            and self.tokens[cursor].symbol(":")
+            and self.tokens[cursor + 1].symbol(":")
+            and self.tokens[cursor + 2].kind == TOK_WORD
+        ):
+            return cursor + 3
+        return cursor
+
+    def _plain_count(self, index: int, last: int, clause: str) -> int:
+        end = self._value(index, last)
+        after = self._skip_type_cast(end, last) if end > 0 and clause == "LIMIT" else end
+        continued = (
+            clause == "LIMIT"
+            and after > 0
+            and after < last
+            and self.tokens[after].kind == TOK_SYMBOL
+            and not self.tokens[after].symbol(",")
+        )
+        if end < 0 or continued:
+            raise _UnreadableError(f"The {clause} count is not a plain number or bind.")
+        return after
+
+    def _literal_is(self, start: int, end: int, expected: int) -> bool:
+        left, right = start, end
+        while right - left >= 3 and self.tokens[left].symbol("(") and self.tokens[right - 1].symbol(")"):
+            left += 1
+            right -= 1
+        return right - left == 1 and self.tokens[left].number(expected)
+
+    def _dbapi_bind_end(self, index: int, last: int) -> int:
+        token = self.tokens[index]
+        if not token.symbol("%") or index + 1 >= last:
+            return -1
+        nxt = self.tokens[index + 1]
+        if token.end != nxt.start:
+            return -1
+        if nxt.kind == TOK_WORD and nxt.text == "s":
+            return index + 2
+        if index + 4 >= last or not nxt.symbol("("):
+            return -1
+        name, close, spec = self.tokens[index + 2], self.tokens[index + 3], self.tokens[index + 4]
+        contiguous = nxt.end == name.start and name.end == close.start and close.end == spec.start
+        if contiguous and name.kind in (TOK_WORD, TOK_LITERAL) and close.symbol(")") and spec.text == "s":
+            return index + 5
+        return -1
+
+    def _value(self, index: int, last: int) -> int:
+        if index >= last:
+            return -1
+        token = self.tokens[index]
+        if token.literal():
+            return index + 1
+        if token.symbol("?"):
+            numbered = (
+                index + 1 < last and self.tokens[index + 1].literal() and _only_digits(self.tokens[index + 1].text)
+            )
+            return index + 2 if numbered else index + 1
+        if token.kind == TOK_WORD and len(token.text) > 1 and token.text[0] == "$" and _only_digits(token.text[1:]):
+            return index + 1
+        if (token.symbol(":") or token.symbol("@")) and index + 1 < last and self.tokens[index + 1].kind == TOK_WORD:
+            return index + 2
+        dbapi = self._dbapi_bind_end(index, last)
+        if dbapi > 0:
+            return dbapi
+        if token.symbol("("):
+            inner = self._value(index + 1, last)
+            return inner + 1 if 0 < inner < last and self.tokens[inner].symbol(")") else -1
+        return -1
+
+    def _equality_term_end(self, cursor: int, last: int) -> int:
+        col_end = self._column(cursor, last)
+        if col_end < 0 or col_end >= last or not self.tokens[col_end].symbol("="):
+            return -1
+        value_start = col_end + 1
+        signed = value_start < last and (self.tokens[value_start].symbol("-") or self.tokens[value_start].symbol("+"))
+        if signed:
+            value_start += 1
+        value_end = self._value(value_start, last)
+        if value_end < 0 or (signed and not self.tokens[value_start].literal()):
+            return -1
+        return self._skip_type_cast(value_end, last)
+
+    def _equality_only_where(self, start: int, last: int) -> bool:
+        cursor = start
+        open_parens = 0
+        while True:
+            while cursor < last and self.tokens[cursor].symbol("("):
+                open_parens += 1
+                cursor += 1
+            term_end = self._equality_term_end(cursor, last)
+            if term_end < 0:
+                return False
+            cursor = term_end
+            while open_parens > 0 and cursor < last and self.tokens[cursor].symbol(")"):
+                open_parens -= 1
+                cursor += 1
+            if cursor >= last or self._ends_where(cursor):
+                return open_parens == 0
+            if not self.tokens[cursor].word("and"):
+                return False
+            cursor += 1
+
+    def _ends_where(self, index: int) -> bool:
+        token = self.tokens[index]
+        return self.depth[index] == 0 and token.kind == TOK_WORD and token.lower() in _AFTER_WHERE
+
+    def _column(self, index: int, last: int) -> int:
+        cursor = index
+        while cursor < last:
+            if self.tokens[cursor].kind not in (TOK_WORD, TOK_QUOTED_IDENTIFIER):
+                return -1
+            cursor += 1
+            if cursor + 1 < last and self.tokens[cursor].symbol("."):
+                cursor += 1
+                continue
+            return cursor
+        return -1
+
+
 def analyze(sql: str | None, dialect: Dialect = Dialect.POSTGRESQL) -> Analysis:
     """Analyse ``sql`` under ``dialect``; ``None`` or blank text is incomplete."""
     if sql is None or not _strip_leading_whitespace(sql):
@@ -244,8 +598,8 @@ def analyze(sql: str | None, dialect: Dialect = Dialect.POSTGRESQL) -> Analysis:
         tokens, reason = _raw_tokens(sql, dialect)
         if reason is not None:
             return Analysis.incomplete(reason, _looks_like_query(sql))
-        if not tokens:
-            return Analysis.incomplete("There is no statement text.", False)
-        return Analysis.incomplete("The statement could not be analysed.", _looks_like_query(sql))
+        return _Reader(tokens).read()
+    except _UnreadableError as exc:
+        return Analysis.incomplete(exc.reason, True)
     except Exception:
         return Analysis.incomplete("The statement could not be analysed.", _looks_like_query(sql))
