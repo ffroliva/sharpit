@@ -191,6 +191,20 @@ pytest --sharpit --sharpit-baseline=sharpit-baseline.json         # in CI: only 
 See [The safety gate](https://github.com/ffroliva/sharpit/blob/main/docs/pytest-safety-gate.md) for exit-status
 behavior and the baseline workflow.
 
+### Flask: test gates
+
+`pytest --sharpit` gates Flask applications without mounting the web console: it inspects `url_map` for the REST API
+advisor, tracks SQLAlchemy and `sqlite3` queries per test for N+1 and budget gates, and checks observed responses
+through `sharpit_http_observed(app)`.
+[`examples/flask_sample/app.py`](https://github.com/ffroliva/sharpit/blob/main/examples/flask_sample/app.py) provides a
+runnable Flask-SQLAlchemy sample with a planted N+1 route (`/owners/n-plus-one`) and a fixed `selectinload` route
+(`/owners`), verified in
+[`tests/test_example_flask_gate.py`](https://github.com/ffroliva/sharpit/blob/main/tests/test_example_flask_gate.py):
+
+```bash
+uv run flask --app examples.flask_sample.app:create_app run
+```
+
 ### GitHub Action
 
 The repository root is a composite action (`action.yml`) that runs pytest with sharpit and writes a findings summary to
