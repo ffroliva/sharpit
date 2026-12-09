@@ -65,9 +65,11 @@ _VENDOR_PREFIXES = (
     "sk-ant-",
     "sk-proj-",
 )  # fmt: skip: keep in step with _VENDOR_TOKEN
-_SECRET_HINT = re.compile(
-    "|".join(re.escape(hint) for hint in ("=", "://", "eyJ", _PEM_MARKER, "AKIA", "ASIA", *_VENDOR_PREFIXES))
-)
+_SECRET_HINTS = ("=", "://", "eyJ", _PEM_MARKER, "AKIA", "ASIA", *_VENDOR_PREFIXES)
+_SECRET_HINT = re.compile("|".join(re.escape(hint) for hint in _SECRET_HINTS))
+# the hints one word can hold: a hint with a space in it spans two words, and the token pass reads one word at a time
+_WORD_HINT = re.compile("|".join(re.escape(hint) for hint in _SECRET_HINTS if not re.search(r"\s", hint)))
+_HINTED_WORDS_MAX = 16  # past this many words with a hint, the pass over every word costs less than one per hint
 
 
 def _has_vendor_token(value: str) -> bool:
@@ -375,9 +377,33 @@ def _mask_glued(m: re.Match[str]) -> str:
 
 
 def _mask_tokens(tracked: Tracked) -> None:
-    """The token pass. A text with no hint holds no token with one, and this pass is a Python call per word."""
-    if _SECRET_HINT.search(tracked.text):
-        tracked.sub(_TEXT_TOKEN, _mask_token)
+    """The token pass. ``_mask_token`` returns a word with no hint unchanged, so only the words that hold one are read.
+
+    Each word is found from a hint: its run backwards gives its start, its run forwards its end, so it is the word the
+    pass over every word reads there. A text with many such words takes that pass instead: the output is the same.
+    """
+    text = tracked.text
+    found = _WORD_HINT.search(text)
+    if found is None:
+        return
+    # Exactness depends on _mask_token returning a word unchanged when it holds no hint.
+    backwards = text[::-1]
+    last = len(text) - 1
+    edits: list[tuple[int, int, str]] = []
+    for _ in range(_HINTED_WORDS_MAX):
+        back = last - found.start()
+        run = _TEXT_TOKEN.match(backwards, back)
+        word = run and _TEXT_TOKEN.match(text, len(text) - run.end())
+        if not word:  # a hint holds no space, so a word is always there; if not, the pass over every word is safe
+            break
+        replacement = _mask_token(word)
+        if replacement != word[0]:
+            edits.append((word.start(), word.end(), replacement))
+        found = _WORD_HINT.search(text, word.end())
+        if found is None:
+            tracked.apply(edits)
+            return
+    tracked.sub(_TEXT_TOKEN, _mask_token)
 
 
 _GLUED_EDGES = f"{_TOKEN_LEAD}{_TOKEN_TRAIL}="  # a key's ``=`` beside a mask is no connection-string credential

@@ -395,7 +395,7 @@ TWO_WAYS_DIALECT = Mutant(
     "scan_alone-mysql",
     "shape",
 )  # likewise for ``reads_two_ways``
-TOKEN_GATE_SKIPS_ALL = Mutant("if _SECRET_HINT.search(tracked.text):", "if False:", "", "", "engine/masking.py")
+TOKEN_GATE_SKIPS_ALL = Mutant("found = _WORD_HINT.search(text)\n", "found = None\n", "", "", "engine/masking.py")
 TOKEN_GATE_SKIPS_EACH = Mutant("if _SECRET_HINT.search(token) is None:", "if True:", "", "", "engine/masking.py")
 TOKEN_GATE_TEST = "tests/engine/test_masking_token_gate.py::test_a_secret_the_gate_could_miss_is_still_masked"
 # each field gates its own cut: with it read away MySQL text stops where only generic text stops, and no row holds that
