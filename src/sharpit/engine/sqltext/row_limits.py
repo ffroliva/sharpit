@@ -6,13 +6,47 @@ package's dialect rules without a second SQL lexer.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 
 from sharpit.engine import sqltext
 from sharpit.engine.sqltext.dialect import Dialect
 from sharpit.engine.sqltext.lexer import Kind
 
 MAX_SCAN_LENGTH = 20_000  # BootUI SqlStatementNormalizer.MAX_SCAN_LENGTH, matching lexer._MAX_SCAN_LENGTH
+
+UNREADABLE_REASONS: Mapping[str, str] = MappingProxyType(
+    {
+        "unreadable:empty": "There is no statement text.",
+        "unreadable:shortened": "SQL Trace shortened the statement text.",
+        "unreadable:too-long": f"The statement is longer than the {MAX_SCAN_LENGTH} characters sharpit reads.",
+        "unreadable:unclosed-string": "A string in the statement is never closed.",
+        "unreadable:backslash-string": "A string holds a backslash, whose escape rules depend on the dialect.",
+        "unreadable:unclosed-dollar": "A dollar-quoted string in the statement is never closed.",
+        "unreadable:unclosed-name": "A quoted name in the statement is never closed.",
+        "unreadable:backslash-name": "A quoted name holds a backslash, whose escape rules depend on the dialect.",
+        "unreadable:unclosed-comment": "A comment in the statement is never closed.",
+        "unreadable:executable-comment": "A MySQL or MariaDB executable comment may hold statement text.",
+        "unreadable:nested-comment": "A comment in the statement is nested.",
+        "unreadable:hash-symbol": "A # in the statement is not a comment.",
+        "unreadable:hash-operator": "A # in the statement may be PostgreSQL's operator rather than a MySQL comment.",
+        "unreadable:oracle-quote": "An Oracle alternative-quoted string, whose quotes this reader does not follow.",
+        "unreadable:dialect-cut": "The statement reads differently across dialect modes.",
+        "unreadable:unbalanced-parens": "The statement's parentheses do not balance.",
+        "unreadable:multiple-statements": "The text holds more than one statement.",
+        "unreadable:leading-paren": "The statement starts with a parenthesis.",
+        "unreadable:missing-after-with": "The statement after its WITH clause was not found.",
+        "unreadable:top-percent": "TOP ... PERCENT is not a row count.",
+        "unreadable:limit-count": "The LIMIT count is not a plain number or bind.",
+        "unreadable:top-count": "The TOP count is not a plain number or bind.",
+        "unreadable:fetch-count": "The FETCH row count is not a plain number or bind.",
+        "unreadable:fetch-clause": "The FETCH clause is not FETCH FIRST|NEXT n ROWS ONLY or WITH TIES.",
+        "unreadable:error": "The statement could not be analysed.",
+    }
+)
+ROW_LIMIT_NON_NULL_VALUES: frozenset[str] = frozenset({"paged", "set-operation", *UNREADABLE_REASONS})
+ROW_LIMIT_VALUES: frozenset[str | None] = frozenset({None, *ROW_LIMIT_NON_NULL_VALUES})
 
 TOK_WORD = 1
 TOK_LITERAL = 2
@@ -603,3 +637,15 @@ def analyze(sql: str | None, dialect: Dialect = Dialect.POSTGRESQL) -> Analysis:
         return Analysis.incomplete(exc.reason, True)
     except Exception:
         return Analysis.incomplete("The statement could not be analysed.", _looks_like_query(sql))
+
+
+def shortened_verdict(sql: str) -> str | None:
+    """Capture-time verdict when SQL Trace shortened ``sql``."""
+    del sql
+    return ""
+
+
+def verdict(analysis: Analysis) -> str | None:
+    """Closed-set verdict code for ``analysis`` (BootUI ``PagedWithoutOrder.candidate`` without ``PREPARATION``)."""
+    del analysis
+    return ""

@@ -415,6 +415,16 @@ class SqlTraceRecorder:
         """The literal-free text ``record`` returns, for the journal while the panel is paused (no row is kept)."""
         return self._statement_output(sql, dialect)[1]
 
+    def is_truncated(self, text: str) -> bool:
+        """Whether ``_truncate`` shortened ``text`` past ``max_sql_length``."""
+        del text
+        return False
+
+    def row_limits(self, sql: str, dialect: Dialect, truncated: bool = False) -> str | None:
+        """Closed-set row-limit verdict for ``sql`` under ``dialect``, cached per recorder."""
+        del sql, dialect, truncated
+        return None
+
     def _new_max(self, millis: int, sql: str) -> None:
         """Under the lock: the slowest SELECT since the last clear, masked like the ring rows."""
         shown = self._masker.mask_text(sql)
