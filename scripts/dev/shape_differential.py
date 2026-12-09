@@ -25,6 +25,22 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
+
+def _in_shard(kind: str, index: int, shard: int, shards: int) -> bool:
+    return (kind == "corpus" and shard == 1) or (kind == "random" and index % shards == shard - 1)
+
+
+def _shard(value: str) -> tuple[int, int]:
+    try:
+        shard_text, shards_text = value.split("/", 1)
+        shard, shards = int(shard_text), int(shards_text)
+    except (ValueError, AttributeError):
+        raise argparse.ArgumentTypeError("shard must be I/N with 1 <= I <= N") from None
+    if shards < 1 or not 1 <= shard <= shards:
+        raise argparse.ArgumentTypeError("shard must be I/N with 1 <= I <= N")
+    return shard, shards
+
+
 CORPUS_ROWS = 2_000
 # built at run time, so no literal in this file reads as a live credential
 _VENDOR = ("sk" + "_live_", "sk" + "_test_", "gh" + "p_", "gh" + "o_", "AK" + "IA", "AS" + "IA", "sk-" + "ant-")
@@ -108,7 +124,7 @@ def inputs(corpus_dir: str, seed: int, count: int) -> Iterator[tuple[str, str]]:
         yield random_statement(rng), "random"
 
 
-def work(src: str, corpus_dir: str, seed: int, count: int, out: str) -> None:
+def work(src: str, corpus_dir: str, seed: int, count: int, shard: int, shards: int, out: str) -> None:
     sys.path.insert(0, src)
     import sharpit  # noqa: PLC0415
     from sharpit.engine import sqltext  # noqa: PLC0415
@@ -126,7 +142,13 @@ def work(src: str, corpus_dir: str, seed: int, count: int, out: str) -> None:
     )
     dialects = tuple(sqltext.Dialect)
     with Path(out).open("w", encoding="utf-8", newline="\n") as sink:
-        for text, _ in inputs(corpus_dir, seed, count):
+        random_index = 0
+        for text, kind in inputs(corpus_dir, seed, count):
+            selected = _in_shard(kind, random_index, shard, shards)
+            if kind == "random":
+                random_index += 1
+            if not selected:
+                continue
             digest = hashlib.sha256()
             for masker in maskers:
                 for dialect in dialects:
@@ -152,7 +174,7 @@ def tree_sha(rev: str) -> str:
     return subprocess.check_output(command, text=True).strip()
 
 
-def run(baseline: str, candidate: str, seed: int, count: int) -> int:
+def run(baseline: str, candidate: str, seed: int, count: int, shard: int, shards: int) -> int:
     from masking_gate import export  # noqa: PLC0415  # the worker runs isolated (-I), without this directory
 
     print(f"baseline {tree_sha(baseline)}; candidate {tree_sha(candidate)}", flush=True)
@@ -171,6 +193,8 @@ def run(baseline: str, candidate: str, seed: int, count: int) -> int:
                 corpus_dir,
                 str(seed),
                 str(count),
+                str(shard),
+                str(shards),
                 str(out),
             ]
             jobs.append((label, out, subprocess.Popen(command, cwd=tmp)))
@@ -183,9 +207,18 @@ def run(baseline: str, candidate: str, seed: int, count: int) -> int:
         print(f"row counts differ: {len(old)} against {len(new)}")
         return 1
     differ = [index for index, (a, b) in enumerate(zip(old, new, strict=True)) if a != b]
-    rows = list(inputs(corpus_dir, seed, count))
+    rows = []
+    random_index = 0
+    for row in inputs(corpus_dir, seed, count):
+        if _in_shard(row[1], random_index, shard, shards):
+            rows.append(row)
+        if row[1] == "random":
+            random_index += 1
     kinds = {kind: sum(1 for _, k in rows if k == kind) for kind in ("corpus", "random")}
-    print(f"compared {len(old)} inputs ({kinds['corpus']} corpus, {kinds['random']} random), {len(differ)} differ")
+    print(
+        f"compared {len(old)} inputs ({kinds['corpus']} corpus, {kinds['random']} random), "
+        f"{len(differ)} differ [shard {shard}/{shards}]"
+    )
     for index in differ[:10]:
         print(f"  #{index} [{rows[index][1]}] {rows[index][0][:160]!r}")
     return 1 if differ else 0
@@ -193,16 +226,17 @@ def run(baseline: str, candidate: str, seed: int, count: int) -> int:
 
 def main(argv: list[str]) -> int:
     if argv[:1] == ["--worker"]:
-        src, corpus_dir, seed, count, out = argv[1:]
-        work(src, corpus_dir, int(seed), int(count), out)
+        src, corpus_dir, seed, count, shard, shards, out = argv[1:]
+        work(src, corpus_dir, int(seed), int(count), int(shard), int(shards), out)
         return 0
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--baseline", default="release/0.11.0", help="a commit, tag or tree-ish, or a checkout's dir")
     parser.add_argument("--candidate", default=str(ROOT), help="a commit, tag or tree-ish, or a checkout's dir")
     parser.add_argument("--random", type=int, default=200_000, help="random statements after the corpus")
     parser.add_argument("--seed", type=int, default=11)
+    parser.add_argument("--shard", type=_shard, default=(1, 1), metavar="I/N", help="compare shard I of N")
     args = parser.parse_args(argv)
-    return run(args.baseline, args.candidate, args.seed, args.random)
+    return run(args.baseline, args.candidate, args.seed, args.random, *args.shard)
 
 
 if __name__ == "__main__":
