@@ -83,3 +83,37 @@ def test_a_statement_pays_one_call_per_word_with_a_hint(monkeypatch: pytest.Monk
     _fast("SELECT users.id, users.name FROM users WHERE users.id = %(id_1)s AND users.status=%(s)s")
 
     assert calls == ["=", "users.status=%(s)s"]
+
+
+def _per_word_reference(text: str, track: bool = True) -> Tracked:
+    tracked = Tracked(text, track)
+    edits = []
+    for found in masking._TEXT_TOKEN.finditer(text):  # pyright: ignore[reportPrivateUsage]
+        replacement = masking._mask_token(found)  # pyright: ignore[reportPrivateUsage]
+        if replacement != found[0]:
+            edits.append((found.start(), found.end(), replacement))
+    tracked.apply(edits)
+    return tracked
+
+
+def test_fast_path_matches_old_pass_over_sql_corpus():
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    corpus_path = Path(__file__).parents[1] / "masking" / "sql_corpus.py"
+    spec = importlib.util.spec_from_file_location("sql_corpus", corpus_path)
+    assert spec is not None
+    assert spec.loader is not None
+    corpus = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = corpus
+    spec.loader.exec_module(corpus)
+
+    for dialect in (corpus.GENERIC, corpus.MYSQL, corpus.POSTGRESQL):
+        for row in corpus.rows(11, 2_000, dialect):
+            for track in (True, False):
+                fast = _fast(row.text, track)
+                reference = _per_word_reference(row.text, track)
+
+                assert fast.text == reference.text
+                assert fast.hidden() == reference.hidden()
