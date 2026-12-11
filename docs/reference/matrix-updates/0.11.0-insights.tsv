@@ -19,3 +19,6 @@ kind:repeated-selects:eligibility	adapted	sharpit has one SQL execution feeder, 
 sql-row-limits:dbapi-binds	adapted	Python DB-API drivers bind as %s and %(name)s; the row-limit reader accepts both as values besides ?, ?1, $1, :name and @name.
 kind:paged-without-order:prepared	n-a	sharpit records no PREPARATION provenance (Quarkus only), so the prepared branch and its reason clause are absent.
 kind:paged-without-order:advice	adapted	The advice to pass a sorted Pageable or a Sort becomes the SQLAlchemy order_by equivalent, and a limitation notes that the statement is shown as masked, so a sensitive predicate may hide part of it.
+sql-row-limits:type-cast	adapted	PostgreSQL drivers render a ::type cast after a bind; the row-limit reader skips a one-word ::type after an equality value and after a LIMIT or FETCH count. A multi-word or parameterised type name is not skipped.
+sql-row-limits:dialect-cut	adapted	sharpit's SQL lexer reports where dialect modes read a statement differently; the row-limit reader marks such a statement unreadable.
+sql-row-limits:dialect-literals	adapted	The row-limit reader takes its literal and quoted-name runs from sharpit's SQL lexer, so a double-quoted run is a literal on the dialects that read it as one.

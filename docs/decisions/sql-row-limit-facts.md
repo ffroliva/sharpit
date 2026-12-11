@@ -33,6 +33,16 @@ fits it.
   output surface.
 - When wired, the `sql` journal event gains one key, a documented deviation from BootUI's payload.
 
+## Known limitations of the reader
+
+These apply once the verdict is wired and are resolved first:
+
+- On SQLite, SQLAlchemy renders `.first()` as `LIMIT ? OFFSET ?` with a bound zero, and any bound offset counts as
+  skipping rows, so a primary-key lookup is judged paged.
+- A multi-word or parameterised cast (`::TIMESTAMP WITHOUT TIME ZONE`, `::VARCHAR(10)`) is not skipped, so a key
+  lookup that carries one is judged paged.
+- `LIMIT 1::int` is read as a multi-row limit.
+
 ## Enforced by
 
 - `tests/engine/sqltext/test_row_limits.py` covers the row-limit reader.

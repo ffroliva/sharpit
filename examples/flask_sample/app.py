@@ -6,6 +6,8 @@ with ``pytest --sharpit``. Nothing here touches the network at import or in ``cr
 
 from __future__ import annotations
 
+import threading
+
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import ForeignKey, String, func, select
 from sqlalchemy.orm import Mapped, mapped_column, relationship, selectinload
@@ -69,11 +71,13 @@ def create_app(database_url: str = "sqlite://") -> Flask:
             "poolclass": StaticPool,
         }
     db.init_app(app)
+    seed_lock = threading.Lock()
 
     @app.before_request
     def _ensure_seeded() -> None:
-        if not app.config["FLASK_SAMPLE_SEEDED"]:
-            init_db(app)
+        with seed_lock:  # `flask run` is threaded: two first requests must not both seed
+            if not app.config["FLASK_SAMPLE_SEEDED"]:
+                init_db(app)
 
     @app.get("/owners")
     def owners() -> Response:

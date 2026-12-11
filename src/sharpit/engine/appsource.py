@@ -35,11 +35,6 @@ def _is_test_filename(filename: str) -> bool:
     )
 
 
-def is_test_module(name_parts: Sequence[str], filename: str) -> bool:
-    """Whether ``name_parts``/``filename`` belongs to a local test package or test file."""
-    return any(part in _TEST_SEGMENTS for part in name_parts) or _is_test_filename(filename)
-
-
 @dataclass(frozen=True)
 class ModuleInfo:
     name: str

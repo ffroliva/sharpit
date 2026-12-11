@@ -81,3 +81,32 @@ def test_flask_example_planted_n_plus_one_goes_red_then_green(
     assert green_report["totals"]["unattributed"] == 0
     assert green_report["tests"][0]["findings"] == []
     assert green_report["tests"][0]["phases"]["call"]["queries"] == 2
+
+
+def test_two_first_requests_seed_the_sample_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    from examples.flask_sample import app as sample
+
+    flask_app = sample.create_app()
+    calls: list[int] = []
+    both_in = threading.Barrier(2)
+    real_init_db = sample.init_db
+
+    def slow_init_db(target: Any) -> None:
+        calls.append(1)
+        threading.Event().wait(0.2)  # holds the first seed open while the second request arrives
+        real_init_db(target)
+
+    def request() -> None:
+        both_in.wait()
+        flask_app.test_client().get("/owners")
+
+    monkeypatch.setattr(sample, "init_db", slow_init_db)
+    threads = [threading.Thread(target=request) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert len(calls) == 1
