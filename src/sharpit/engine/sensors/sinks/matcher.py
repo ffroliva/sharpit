@@ -2,14 +2,27 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST, RequestInfo
+from sharpit.engine.sensors.sinks.sql import (
+    FLAG_BARE_LITERAL,
+    FLAG_CROSSES_LITERAL,
+    POSITION_IN_LITERAL,
+    POSITION_OUTSIDE_LITERAL,
+    POSITION_UNKNOWN,
+    cut_target,
+    display_name,
+    mask_sql,
+)
+from sharpit.engine.sensors.sinks.url import SEPARATOR, Url, send_match_text, url_match_text
 from sharpit.engine.sensors.sinks.values import (
     F_BUSY,
     F_SEEN,
+    MAX_SCAN,
     MIN_LENGTH,
     Kind,
     Match,
@@ -17,12 +30,90 @@ from sharpit.engine.sensors.sinks.values import (
     keyed_hash,
 )
 
+if TYPE_CHECKING:
+    from sharpit.engine.masking import Masker
+    from sharpit.engine.sqltext import Dialect
+
 Row = Mapping[str, object]
 _EMPTY_SCOPE: Mapping[str, Any] = {}
 _BUSY = Match((), (), F_BUSY, None, frozenset())
 _INTERNAL_GET = INTERNAL.get
 _REQUEST_GET = REQUEST.get
 _UNSET: Any = object()
+MAX_REQUEST_RENDER_CHARS = 64 * 1024
+_KIND_LABELS: dict[Kind, str] = {
+    "file": "file-path",
+    "command": "command",
+    "sql": "SQL text",
+    "url": "outbound URL",
+}
+_LOCATION_LABELS = {
+    POSITION_IN_LITERAL: "inside a literal",
+    POSITION_OUTSIDE_LITERAL: "outside a literal",
+}
+
+
+def _canonical_seen_key(request_id: str, text: str) -> tuple[str, int]:
+    sep = text.find(SEPARATOR)
+    if sep > 0:
+        origin = text[:sep]
+        if not origin.islower() or origin.endswith((":80", ":443")):
+            low = origin.lower()
+            if low.startswith("http://") and low.endswith(":80"):
+                low = low[:-3]
+            elif low.startswith("https://") and low.endswith(":443"):
+                low = low[:-4]
+            if low != origin:
+                return (request_id, hash(low + text[sep:]))
+    return (request_id, hash(text))
+
+
+def _keep(match: Match) -> bool:
+    """Whether every occurrence was reported, so a redacted target covers them all (RequestInputSinks.java:98-101)."""
+    return (match.flags & ~F_SEEN) == 0 and bool(match.spans)
+
+
+def _position_bits(pos: int, *, unreported: bool) -> tuple[str | None, bool, bool, bool]:
+    base = pos & 3
+    location = _LOCATION_LABELS.get(base)
+    bare = bool(pos & FLAG_BARE_LITERAL)
+    crosses = bool(pos & FLAG_CROSSES_LITERAL)
+    unknown = unreported or base in (0, POSITION_UNKNOWN)
+    return location, bare, crosses, unknown
+
+
+def _build_row(
+    row_kind: str,
+    target: str | None,
+    parameter: str,
+    *,
+    location: str | None,
+    numeric: bool,
+    bare_literal: bool,
+    crosses_literal: bool,
+    position_unknown: bool,
+    call_site: str,
+    at: int,
+    request_id: str,
+    raw_hash: int,
+    redacted_hash: int,
+) -> dict[str, object]:
+    return {
+        "source": "security-sinks",
+        "kind": row_kind,
+        "target": target,
+        "parameter": parameter,
+        "location": location,
+        "numeric": numeric,
+        "bareLiteral": bare_literal,
+        "crossesLiteral": crosses_literal,
+        "positionUnknown": position_unknown,
+        "callSite": call_site,
+        "at": at,
+        "requestId": request_id,
+        "rawHash": raw_hash,
+        "redactedHash": redacted_hash,
+    }
 
 
 def _no_owner(scope: Mapping[str, Any]) -> str | None:
@@ -37,11 +128,33 @@ class SinkMatcher:
         on: bool = True,
         values: RequestValues | None = None,
         owner: Callable[[Mapping[str, Any]], str | None] = _no_owner,
+        masker: Masker | None = None,
+        publish: Callable[[dict[str, Any]], object] | None = None,
     ) -> None:
         self._context_id = context_id
         self.enabled = on
         self._values = values if values is not None else RequestValues()
         self._owner = owner
+        self._masker = masker
+        self._publish = publish
+
+    @property
+    def context_id(self) -> str:
+        return self._context_id
+
+    def _resolve_request_and_owner(self, request: RequestInfo | None) -> tuple[RequestInfo, str] | None:
+        if request is _UNSET:
+            request = _REQUEST_GET()
+        if request is None or request.context_id != self._context_id:
+            return None
+        scope: Mapping[str, Any] = request.scope if request.scope is not None else _EMPTY_SCOPE
+        try:
+            call_site = self._owner(scope)
+        except Exception:  # noqa: BLE001
+            return None
+        if call_site is None:
+            return None
+        return request, call_site
 
     def check(self, text: str, kind: Kind, request: RequestInfo | None = _UNSET) -> Match | None:
         # ported: RequestValues.java:680-725, check order per spec
@@ -51,48 +164,135 @@ class SinkMatcher:
             request = _REQUEST_GET()
         if request is None or request.context_id != self._context_id or len(text) < MIN_LENGTH or _INTERNAL_GET():
             return None
+        return self.match_trusted(request, text, kind)
+
+    def match_trusted(self, request: RequestInfo, text: str, kind: Kind) -> Match:
+        """Match ``text`` for an already-validated ``request``."""
         try:
             return self._values.match(request, text, kind)
-        except Exception:
+        except Exception:  # noqa: BLE001
             return _BUSY
+
+    def check_sql(self, sql: str, dialect: Dialect, request: RequestInfo | None = _UNSET) -> tuple[Row, ...]:
+        """Check an SQL statement against request values and publish matching security-sinks rows."""
+        match = self.check(sql, "sql", request)
+        if match is None or match.flags & F_SEEN or not match.names:
+            return ()
+        resolved = self._resolve_request_and_owner(request)
+        if resolved is None:
+            return ()
+        req, call_site = resolved
+        self._values.mark_seen(req.id, match)
+        keep_target = _keep(match) and self._values.charge_render_budget(
+            req.id, min(len(sql), MAX_SCAN), MAX_REQUEST_RENDER_CHARS
+        )
+        masked, positions = mask_sql(sql, dialect, match.spans, match.names, self._masker, keep_target=keep_target)
+        target = cut_target(masked) if keep_target and masked is not None else None
+        at = time.time_ns() // 1_000_000
+        raw_hash = keyed_hash(sql)
+        redacted_hash = keyed_hash(match.redacted) if keep_target and match.redacted is not None else 0
+        built: list[dict[str, object]] = []
+        for idx, name in enumerate(match.names):
+            loc, bare, crosses, unknown = _position_bits(positions[idx], unreported=name in match.unreported)
+            built.append(
+                _build_row(
+                    "SQL text",
+                    target,
+                    display_name(name, self._masker),
+                    location=loc,
+                    numeric=name in match.numeric,
+                    bare_literal=bare,
+                    crosses_literal=crosses,
+                    position_unknown=unknown,
+                    call_site=call_site,
+                    at=at,
+                    request_id=req.id,
+                    raw_hash=raw_hash,
+                    redacted_hash=redacted_hash,
+                )
+            )
+        if self._publish is not None:
+            for row in built:
+                self._publish(row)
+        return tuple(built)
+
+    def _build_rows(
+        self,
+        row_kind: str,
+        match: Match,
+        text: str,
+        target: str | None,
+        req: RequestInfo,
+        call_site: str,
+        *,
+        keep_redacted_hash: bool = True,
+    ) -> tuple[Row, ...]:
+        self._values.mark_seen(req.id, match)
+        at = time.time_ns() // 1_000_000
+        raw_hash = keyed_hash(text)
+        redacted_hash = keyed_hash(match.redacted) if keep_redacted_hash and match.redacted is not None else 0
+        return tuple(
+            _build_row(
+                row_kind,
+                target,
+                display_name(name, self._masker),
+                location=None,
+                numeric=name in match.numeric,
+                bare_literal=False,
+                crosses_literal=False,
+                position_unknown=name in match.unreported,
+                call_site=call_site,
+                at=at,
+                request_id=req.id,
+                raw_hash=raw_hash,
+                redacted_hash=redacted_hash,
+            )
+            for name in match.names
+        )
+
+    def check_url(
+        self,
+        parsed: Url,
+        request: RequestInfo,
+        match: Match,
+        *,
+        matched_text: str | None = None,
+    ) -> tuple[Row, ...]:
+        """Check a parsed outbound URL against request values and return matching security-sinks rows."""
+        if match.flags & F_SEEN or not match.names:
+            return ()
+        resolved = self._resolve_request_and_owner(request)
+        if resolved is None:
+            return ()
+        req, call_site = resolved
+        keep_target = (
+            not parsed.truncated
+            and not parsed.bad_escape
+            and (matched_text is None or parsed.text == matched_text)
+            and _keep(match)
+        )
+        raw_target = parsed.target(match.spans, match.names, self._masker) if keep_target else None
+        target = cut_target(raw_target)
+        return self._build_rows(
+            "outbound URL",
+            match,
+            parsed.text,
+            target,
+            req,
+            call_site,
+            keep_redacted_hash=target is not None,
+        )
 
     def rows(
         self, kind: Kind, match: Match, text: str, target: str | None, request: RequestInfo | None = _UNSET
     ) -> tuple[Row, ...]:
         if match.flags & F_SEEN or not match.names:
             return ()
-        if request is _UNSET:
-            request = _REQUEST_GET()
-        if request is None or request.context_id != self._context_id:
+        resolved = self._resolve_request_and_owner(request)
+        if resolved is None:
             return ()
-        scope: Mapping[str, Any] = request.scope if request.scope is not None else _EMPTY_SCOPE
-        try:
-            call_site = self._owner(scope)
-        except Exception:
-            return ()
-        if call_site is None:
-            return ()
-        self._values.mark_seen(request.id, match)
-        row_kind = "file-path" if kind == "file" else "command"
-        at = time.time_ns() // 1_000_000
-        raw_hash = keyed_hash(text)
-        redacted_hash = keyed_hash(match.redacted) if match.redacted is not None else 0
-        return tuple(
-            {
-                "source": "security-sinks",
-                "kind": row_kind,
-                "target": target,
-                "parameter": name,
-                "numeric": name in match.numeric,
-                "positionUnknown": name in match.unreported,
-                "callSite": call_site,
-                "at": at,
-                "requestId": request.id,
-                "rawHash": raw_hash,
-                "redactedHash": redacted_hash,
-            }
-            for name in match.names
-        )
+        req, call_site = resolved
+        return self._build_rows(_KIND_LABELS[kind], match, text, target, req, call_site)
 
     def holder_status(self) -> dict[str, int]:
         return self._values.status()
@@ -107,20 +307,94 @@ class SinkMatcher:
         return "SinkMatcher()"
 
 
+_SEEN_MAX = 256
+_HTTP_SEND = "http.client.send"
+
+
 class SecuritySinksSensor:
     name = "security-sinks"
-    events: tuple[str, ...] = ()
+    events: tuple[str, ...] = ("urllib.Request", _HTTP_SEND)
     matcher: SinkMatcher
 
     def __init__(self, matcher: SinkMatcher) -> None:
         self.matcher = matcher
+        self._context_id: str = matcher._context_id  # pyright: ignore[reportPrivateUsage]
+        self._seen: dict[tuple[str, int], None] = {}
+        self._seen_lock = threading.Lock()
 
-    def record(self, event: str, args: tuple[Any, ...]) -> tuple[Row, ...]:
-        del event, args
-        return ()
+    def _is_seen(self, key: tuple[str, int]) -> bool:
+        if not self._seen_lock.acquire(False):
+            return False
+        try:
+            return key in self._seen
+        finally:
+            self._seen_lock.release()
+
+    def _remember_seen(self, key: tuple[str, int]) -> None:
+        if not self._seen_lock.acquire(False):
+            return
+        try:
+            if len(self._seen) >= _SEEN_MAX:
+                self._seen.pop(next(iter(self._seen)))
+            self._seen[key] = None
+        finally:
+            self._seen_lock.release()
+
+    def record(  # NOSONAR - per-event path under the URL sink budgets; a split adds a call per event, unmeasured
+        self, event: str, args: tuple[Any, ...]
+    ) -> tuple[Row, ...]:
+        matcher = self.matcher
+        if not matcher.enabled:
+            return ()
+        req = _REQUEST_GET()
+        if req is None or req.context_id != self._context_id or req.finished_ns is not None or _INTERNAL_GET():
+            return ()
+        # the literal, not the module constant: a global lookup per event on a budgeted path
+        if event == "http.client.send" and len(args) >= 2:
+            text = send_match_text(args[0], args[1])
+        elif event == "urllib.Request" and args and type(args[0]) is str:
+            text = url_match_text(args[0])
+        else:
+            text = None
+        if text is None or len(text) < MIN_LENGTH:
+            return ()
+        if self._seen:
+            seen_key = _canonical_seen_key(req.id, text)
+            if self._is_seen(seen_key):
+                return ()
+        else:
+            seen_key = None
+        match = matcher.match_trusted(req, text, "url")
+        if not match.names or match.flags & F_SEEN:
+            return ()
+        if seen_key is None:
+            seen_key = _canonical_seen_key(req.id, text)
+        return self._publish_url(event, args, req, text, seen_key, match)
+
+    def _publish_url(
+        self,
+        event: str,
+        args: tuple[Any, ...],
+        req: RequestInfo,
+        matched_text: str,
+        seen_key: tuple[str, int],
+        match: Match,
+    ) -> tuple[Row, ...]:
+        parsed = Url.from_request_line(args[0], args[1]) if event == _HTTP_SEND else Url.of(args[0])
+        if parsed is None:
+            return ()
+        rows = self.matcher.check_url(parsed, req, match, matched_text=matched_text)
+        if rows:
+            self._remember_seen(seen_key)
+        return rows
 
     def wipe(self) -> None:
         self.matcher.clear()
+        if self._seen_lock.acquire(False):
+            try:
+                self._seen.clear()
+            finally:
+                self._seen_lock.release()
 
     def __repr__(self) -> str:
         return "SecuritySinksSensor()"

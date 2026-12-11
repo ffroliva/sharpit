@@ -208,3 +208,49 @@ def test_before_returns_early_without_targets_or_sink(monkeypatch: pytest.Monkey
     with engine.connect() as conn:
         conn.exec_driver_sql("select 1")
     assert named == []
+
+
+def test_dialect_failure_in_one_context_still_delivers_to_others(monkeypatch: pytest.MonkeyPatch) -> None:
+    first, second = _install(), _install()
+    real_dialect = dispatch.event_dialect
+
+    def flaky_dialect(event: SqlEvent, family: Any) -> Dialect:
+        fam = family()
+        if fam is not None and fam.context_id == first.context.context_id:
+            raise RuntimeError("dialect boom")
+        return real_dialect(event, lambda: fam)
+
+    monkeypatch.setattr(dispatch, "application_family", lambda ctx: ctx)
+    monkeypatch.setattr(dispatch, "event_dialect", flaky_dialect)
+    dispatch.deliver(_event("select 'ok'"), [first.context, second.context])
+    assert _sql(first) == []
+    assert _sql(second) == ["select ?"]
+
+
+def test_context_paused_or_suspended_between_routing_and_recording_records_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    handle = _install()
+    recorder = handle.context.capture.sql_trace
+    assert recorder is not None
+    recorder.capture_call_site = True
+    handle.context.capture.journal = None
+    assert handle.context.capture.sink_matcher is None
+
+    sites: list[object] = []
+    monkeypatch.setattr(dispatch, "call_site", lambda arg: sites.append(arg) or "app:fn")
+
+    targets = dispatch.recording(None, "sqlite3")
+    assert targets == [handle.context]
+    recorder.recording = False
+    dispatch.deliver(_event("select 'paused'"), targets)
+    assert _sql(handle) == []
+    assert sites == []
+
+    recorder.recording = True
+    targets = dispatch.recording(None, "sqlite3")
+    assert targets == [handle.context]
+    handle.context.capture.suspended_sources.add("sqlite3")
+    dispatch.deliver(_event("select 'suspended'"), targets)
+    assert _sql(handle) == []
+    assert sites == []

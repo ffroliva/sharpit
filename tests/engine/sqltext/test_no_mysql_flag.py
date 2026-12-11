@@ -296,7 +296,7 @@ def _profile(ctx: SharpitContext) -> list[dict[str, Any]]:
 
 
 def _mcp(ctx: SharpitContext) -> list[dict[str, Any]]:
-    return tools._sql_traces_view(ctx, None, 10)["entries"]  # noqa: SLF001
+    return tools._sql_traces_view(ctx, None, 10)["entries"]
 
 
 SURFACES: dict[str, Callable[[SharpitContext], list[dict[str, Any]]]] = {

@@ -98,7 +98,7 @@ def test_the_regions_gate_passes_an_ideal_error_and_fails_a_blank_one() -> None:
     ideal = gates.failures_regions(_ideal_error(carrier), BASE_ROWS, carrier)
     planted = gates.failures_regions(_blank, BASE_ROWS, carrier)
     assert not ideal, f"{len(ideal)} rows fail an ideal error: the oracle is wrong"
-    assert len(planted) == sum(gates._closes(row) for row in BASE_ROWS)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    assert len(planted) == sum(gates._closes(row) for row in BASE_ROWS)  # pyright: ignore[reportPrivateUsage]
 
 
 # --- mutants ---------------------------------------------------------------------------------------------------------
@@ -395,7 +395,7 @@ TWO_WAYS_DIALECT = Mutant(
     "scan_alone-mysql",
     "shape",
 )  # likewise for ``reads_two_ways``
-TOKEN_GATE_SKIPS_ALL = Mutant("if _SECRET_HINT.search(tracked.text):", "if False:", "", "", "engine/masking.py")
+TOKEN_GATE_SKIPS_ALL = Mutant("found = _WORD_HINT.search(text)\n", "found = None\n", "", "", "engine/masking.py")
 TOKEN_GATE_SKIPS_EACH = Mutant("if _SECRET_HINT.search(token) is None:", "if True:", "", "", "engine/masking.py")
 TOKEN_GATE_TEST = "tests/engine/test_masking_token_gate.py::test_a_secret_the_gate_could_miss_is_still_masked"
 # each field gates its own cut: with it read away MySQL text stops where only generic text stops, and no row holds that

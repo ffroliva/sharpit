@@ -14,7 +14,7 @@ import pytest
 
 sa = pytest.importorskip("sqlalchemy")
 
-from tests.overhead import check_budget, paired  # noqa: E402
+from tests.overhead import check_budget, paired, paired_reading  # noqa: E402
 
 from fastapi import FastAPI  # noqa: E402
 from sharpit import install  # noqa: E402
@@ -56,6 +56,15 @@ def _round(conn: object, statement: object) -> int:
 
 
 def test_statement_overhead_budget(handle: SharpitHandle):
+    _statement_budget(handle, read=False)
+
+
+def test_statement_overhead_budget_with_a_feed_reader(handle: SharpitHandle):
+    """S22: the same budget while the Live Activity feed reads the journal every 50 ms."""
+    _statement_budget(handle, read=True)
+
+
+def _statement_budget(handle: SharpitHandle, *, read: bool) -> None:
     engine = handle.context.engines[0]
     statement = sa.text("select * from (select 1 as n) where n = :n")
     with engine.connect() as conn:  # type: ignore[attr-defined]
@@ -71,12 +80,12 @@ def test_statement_overhead_budget(handle: SharpitHandle):
         def off() -> int:
             return _round(conn, statement)
 
-        result = paired(off, on, ROUNDS)
+        result = paired_reading((lambda: handle.context.capture.journal) if read else None, off, on, ROUNDS)
     recorder = handle.context.capture.sql_trace
     captured = (ROUNDS + 1) * PER_ROUND  # with the warm-up
     assert recorder is not None
     assert recorder.report([])["totalCaptured"] == captured
-    check_budget("SQL listener per statement", result, BUDGET_NS, "µs", 1000)
+    check_budget("SQL listener per statement" + (", feed read" if read else ""), result, BUDGET_NS, "µs", 1000)
 
 
 def test_statement_overhead_budget_on_a_full_ring(handle: SharpitHandle):
@@ -139,6 +148,44 @@ def test_recorder_cache_miss_within_budget(handle: SharpitHandle):
     assert recorder is not None
     assert recorder.report([])["totalCaptured"] == MISS_ROUNDS * MISS_PER_ROUND
     check_budget("SQL listener per distinct statement", result, MISS_BUDGET_NS, "µs", 1000)
+
+
+def test_recorder_cache_miss_paged_statement_within_budget(handle: SharpitHandle):
+    """Every statement is distinct and holds ``limit`` and ``offset``, and the capture path records no row-limit
+    verdict (it is not computed in 0.11.0), so these statements stay within the same budget as the others."""
+    engine = handle.context.engines[0]
+    serial = itertools.count()
+
+    def miss_round(conn: object) -> int:
+        statements = [
+            f"select * from (select 1 as n{next(serial):06d}) where 0 limit 10 offset {i}"
+            for i in range(MISS_PER_ROUND)
+        ]
+        started = time.perf_counter_ns()
+        for statement in statements:
+            conn.exec_driver_sql(statement)  # type: ignore[attr-defined]
+        return (time.perf_counter_ns() - started) // MISS_PER_ROUND
+
+    with engine.connect() as conn:  # type: ignore[attr-defined]
+        sqla.remove(handle.context)
+
+        def on() -> int:
+            sqla.add(handle.context, statements=True, discovery=True)
+            r = miss_round(conn)
+            sqla.remove(handle.context)
+            return r
+
+        def off() -> int:
+            return miss_round(conn)
+
+        result = paired(off, on, MISS_ROUNDS)
+    recorder = handle.context.capture.sql_trace
+    assert recorder is not None
+    assert recorder.report([])["totalCaptured"] == MISS_ROUNDS * MISS_PER_ROUND
+    journal = handle.context.capture.journal
+    assert journal is not None
+    assert "rowLimits" not in journal.records("sql")[-1]  # the journal does record the statements
+    check_budget("SQL listener per distinct row-limited statement", result, MISS_BUDGET_NS, "µs", 1000)
 
 
 def test_mysql_family_read_budget():

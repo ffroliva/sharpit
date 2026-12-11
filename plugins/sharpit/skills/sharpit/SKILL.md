@@ -159,7 +159,7 @@ the panels below; trust `/panels` over this table if they ever disagree:
 | CLI | `GET {api}/cli`, `POST {api}/cli/tools/{tool}` | the same tool catalogue as MCP, plus the 22 action tools (see Actions below), over plain HTTP. The `sharpit` command-line client runs against this endpoint: it supports the advertised tools plus `tools` and `mcp status|enable|disable` (see Command-line client below; `sharpit --help` for usage) |
 | Data | `GET {api}/data/repositories`, `GET {api}/data/repositories/{name}` | SQLAlchemy mapped classes: table, primary-key type, relationships. Needs `install(app, models=Base)` and SQLAlchemy 2.0+. MCP: `get_data_repositories` |
 | PostgreSQL | `GET {api}/postgresql`, `POST {api}/postgresql/read` | vital signs, sessions, statements, indexes, tables, vacuum, replication, settings. Read only on the POST, in one read-only transaction with statement and lock timeouts, a read budget and row limits; GET returns the last read. MCP: `get_postgresql_report` |
-| Java Agent, Code Inventory, Code Paths, Side Effects | `GET {api}/java-agent`, `POST {api}/java-agent/sensors/{id}`, `GET {api}/code-inventory[/changes\|/methods\|/dependencies]`, `GET {api}/code-paths[/route\|/beans\|/requests/{id}\|/probes]`, `POST {api}/code-paths/probes[/{id}/stop]`, `DELETE {api}/code-paths/probes/{id}`, `GET {api}/side-effects[/sensor]` | Side Effects shows process, file and opt-in security-sinks rows. Request-value matching (`SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES`, off by default) checks commands and file paths only. MCP: `get_side_effects` while a Side Effects sensor records; CLI: `sharpit side-effects`. SQL and outbound URLs are not checked. |
+| Java Agent, Code Inventory, Code Paths, Side Effects | `GET {api}/java-agent`, `POST {api}/java-agent/sensors/{id}`, `GET {api}/code-inventory[/changes\|/methods\|/dependencies]`, `GET {api}/code-paths[/route\|/beans\|/requests/{id}\|/probes]`, `POST {api}/code-paths/probes[/{id}/stop]`, `DELETE {api}/code-paths/probes/{id}`, `GET {api}/side-effects[/sensor]` | Side Effects shows process, file and opt-in security-sinks rows. Request-value matching (`SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES`, off by default) checks commands, file paths, SQL statements and outbound URLs observed through `urllib` and `http.client`/`urllib3`; `httpx` and `aiohttp` are not observed. MCP: `get_side_effects` while a Side Effects sensor records; CLI: `sharpit side-effects`. |
 | Metrics | `GET {api}/metrics`, `GET {api}/metrics/detail` | host Prometheus registry, collected on each read (every host collector runs once); label values and HELP text are masked. MCP and CLI: `get_metrics` / `metrics` |
 | AI Framework | `GET {api}/ai/overview`, `GET {api}/ai/chats`, `GET {api}/ai/chats/{spanId}`, `GET {api}/ai/tokens` | GenAI usage from the app's OpenTelemetry span ring. Prompt/completion content is hidden unless `SHARPIT_EXPOSE_VALUES=FULL`. MCP: `get_ai_overview`; CLI: `ai overview` |
 | Email | `GET {api}/email`, `GET {api}/email/{id}`, `GET {api}/email/{id}/eml`, `DELETE {api}/email` | outgoing mail captured at `smtplib`/`aiosmtplib` `sendmail`, bounded; secret-shaped text masked unless `SHARPIT_EXPOSE_VALUES=FULL`; DELETE clears (refused on a read-only panel). `SHARPIT_EMAIL_DEV_TRAP=true` captures without connecting or sending. MCP: `get_emails`; CLI: `mail` |
@@ -170,6 +170,20 @@ The `sqlalchemy-statistics` panel (BootUI's `hibernate-statistics`; `GET {api}/s
 candidates per route. SQLAlchemy reports SQL statements, not ORM sessions or entities, so the Hibernate-only counters
 (sessions, flushes, transactions, entity and collection counts) are `null`, each with a reason. It needs SQL Trace, and
 reports `statistics.warnings` when SQL Trace recording is paused.
+
+Live Activity (`GET {api}/activity`; MCP `get_live_activity`; CLI `activity`) renders its rows from the runtime
+journal while the journal records, and from the panel buffers otherwise. `?source=journal` or `?source=buffers` picks
+the feed for one request (REST only; the tool always serves the default); any other value is a 400 that echoes the
+value masked and cut at 64 characters. The journal feed reads the newest 200 journal events: counts, KPIs, parents,
+N+1 flags and filters (`type`, `severity`, `since`, `route`, `run`, `requestId`, `noRequest`, `q`) cover that window.
+A filtered `get_live_activity` read adds a warning ("Searched the newest n of m retained entries; ...") when the ring
+holds more; REST and the UI carry none. `noRequest` takes `true`, `on`, `yes` or `1` (`false`, `off`, `no` or `0` turn
+it off); any other value is ignored with a warning. The buffer feed takes
+`type`, `severity`, `since` and `q` only and warns that it ignores the route, run, request id and no-request filters.
+Under `SHARPIT_EXPOSE_VALUES=METADATA_ONLY` the journal withholds its events, so Live Activity serves the buffers with
+the warning "The runtime journal withholds its events under metadata-only exposure, so Live Activity is showing the
+buffers." With the journal off (`SHARPIT_RUNTIME_JOURNAL_ENABLED=false`), `?source=journal` adds the warning that this
+feed comes from the panel buffers.
 
 Data rows are listed with `relationships: null` and the reason "Mappers are not configured yet: the app has not run a
 query" until the app's first query has configured the mappers. PostgreSQL query text is masked (string, dollar-quoted

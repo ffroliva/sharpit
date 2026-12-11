@@ -87,3 +87,45 @@ def test_violation_never_contains_literal_secret(tmp_path: Path, monkeypatch: py
         outputs.append(_mcp(client, "get_security_rule_violations", {"id": rule_id, "scanId": scan_id}))
     assert EXPECTED - found == set()
     assert [STRIPE_KEY in text for text in outputs] == [False] * len(outputs)
+
+
+# adapted from: AdvisorViolationCollectorTests.sanitizerCollisionsKeepMultiplicityAndOnlySanitizedValuesAreStored
+def test_source_identity_never_reaches_any_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    package = tmp_path / "shopapp"
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "tokens.py").write_text(
+        f'STRIPE = "{STRIPE_KEY}"\nSECRET_KEY = "{STRIPE_KEY}"\n',
+        encoding="utf-8",
+    )
+    module = ModuleType("shopapp")
+    module.__file__ = str(package / "__init__.py")
+    module.__path__ = [str(package)]
+    monkeypatch.setitem(sys.modules, "shopapp", module)
+
+    app = FastAPI()
+    install(
+        app,
+        enabled="ON",
+        show_banner=False,
+        config_scan=False,
+        mcp_enabled="ON",
+        state_dir=str(tmp_path / "state"),
+        app_package="shopapp",
+    )
+    client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000))
+    scanned = client.post(f"{API}/scan")
+    assert scanned.status_code == 200, scanned.text
+    scan_id = scanned.json()["violationDetails"]["scanId"]
+    violations = client.get(f"{API}/rules/SEC-SRC-001/violations", params={"scanId": scan_id})
+    assert violations.status_code == 200, violations.text
+    assert violations.json()["violationCount"] == 2
+    outputs = [
+        scanned.text,
+        client.get(API).text,
+        violations.text,
+        _mcp(client, "get_security_report", {}),
+        _mcp(client, "get_security_rule_violations", {"id": "SEC-SRC-001", "scanId": scan_id}),
+    ]
+    assert ["shopapp/tokens.py:1" in text for text in outputs] == [False] * len(outputs)
+    assert ["shopapp/tokens.py:2" in text for text in outputs] == [False] * len(outputs)

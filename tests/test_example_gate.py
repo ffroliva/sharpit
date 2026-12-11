@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
-import xml.etree.ElementTree as ET  # noqa: S405 - parses the report this test just wrote
+import xml.etree.ElementTree as ET  # parses the report this test just wrote
 from pathlib import Path
 from typing import Any
 

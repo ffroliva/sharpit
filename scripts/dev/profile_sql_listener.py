@@ -460,9 +460,7 @@ def run_component_timings(statements: int) -> list[tuple[str, float]]:
                     "  dispatch._journal_event(...)",
                     _time_call(
                         statements,
-                        lambda: dispatch._journal_event(  # noqa: SLF001
-                            ctx, recorder, sql_event, text, None, thread_name, site
-                        ),
+                        lambda: dispatch._journal_event(ctx, recorder, sql_event, text, None, thread_name, site),
                     ),
                 ),
                 ("    otel.current_trace_id()", _time_call(statements, otel.current_trace_id)),

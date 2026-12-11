@@ -260,7 +260,7 @@ def start(label: str, src: Path, path: Path, out: Path, fields: tuple[str, ...])
         str(out),
         ",".join(fields),
     ]
-    return subprocess.Popen(command, cwd=out.parent)  # noqa: S603  # cwd: the temporary directory, never the repo
+    return subprocess.Popen(command, cwd=out.parent)  # cwd: the temporary directory, never the repo
 
 
 def resolve(role: str, available: Iterable[str]) -> dict[str, str]:
@@ -372,7 +372,21 @@ def read(path: Path) -> tuple[dict[str, str], Iterable[dict[str, str | None]]]:
 # --- the gates --------------------------------------------------------------------------------------------------------
 
 
+def tree_sha(rev: str) -> str:
+    path = Path(rev)
+    command = (
+        ["git", "-C", str(path), "rev-parse", "HEAD"]
+        if path.is_dir()
+        else ["git", "-C", str(ROOT), "rev-parse", f"{rev}^{{commit}}"]
+    )
+    sha = subprocess.check_output(command, text=True).strip()
+    if path.is_dir() and subprocess.check_output(["git", "-C", str(path), "status", "--porcelain"], text=True).strip():
+        sha += "+dirty"
+    return sha
+
+
 def run(mode: str, rows: int, seed: int, candidate: str, baseline: str, allowed: int = 0, rule: str = "") -> int:
+    print(f"baseline {tree_sha(baseline)}; candidate {tree_sha(candidate)}", flush=True)
     fields = A2_SURFACES if mode == "a2" else A7_SURFACES
     with tempfile.TemporaryDirectory(prefix="masking-gate-") as tmp:
         work_dir = Path(tmp)

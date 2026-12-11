@@ -48,7 +48,7 @@
   }
 </script>
 
-<PanelShell title={panel.title} loading={report.loading} error={report.error ?? endpoints.error} onretry={reload}>
+<PanelShell title={panel.title} loading={report.loading || endpoints.loading} error={report.error ?? endpoints.error} onretry={reload}>
   {#if report.data}
     {#if !report.data.springSecurityPresent}
       <div class="empty">

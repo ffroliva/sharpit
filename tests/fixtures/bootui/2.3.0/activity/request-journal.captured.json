@@ -1,0 +1,27 @@
+{
+  "available": false,
+  "unavailableReason": "The runtime journal does not retain a visible completed request or execution conformance-unknown-request (it may have been evicted or its source panel is disabled).",
+  "requestId": "conformance-unknown-request",
+  "route": null,
+  "startedAt": null,
+  "durationMicros": null,
+  "status": null,
+  "resources": null,
+  "timeline": [],
+  "gcPauses": [],
+  "routeComparison": null,
+  "touched": {
+    "tables": [],
+    "dataSources": [],
+    "transactions": [],
+    "caches": [],
+    "messages": [],
+    "restCalls": [],
+    "logTemplates": [],
+    "models": []
+  },
+  "notes": [],
+  "orm": null,
+  "handoffs": [],
+  "lateHandoffs": null
+}

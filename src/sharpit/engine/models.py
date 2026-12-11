@@ -16,6 +16,17 @@ from typing import Any
 _MISSING = object()
 
 
+def qualified(cls: Any) -> str:
+    return f"{cls.__module__}.{cls.__qualname__}"
+
+
+def lazy_strategy(value: object) -> str:
+    # relationship(lazy=...) also accepts None, True and False.
+    if value is None or isinstance(value, bool):
+        return {None: "noload", True: "select", False: "joined"}[value]
+    return str(value)
+
+
 def _has_mappers(candidate: object) -> bool:
     # getattr_static never runs a descriptor, so a hybrid property or a ``mappers`` column on a model is inert
     return not isinstance(candidate, type) and getattr_static(candidate, "mappers", _MISSING) is not _MISSING

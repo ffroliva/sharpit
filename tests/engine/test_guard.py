@@ -87,6 +87,7 @@ from __future__ import annotations
 
 import re
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -405,7 +406,7 @@ def test_odd_blank_host_is_present_and_rejected(host: str):
 
 def test_odd_blank_origin_is_cross_site():
     assert decide(facts("GET", "127.0.0.1", "localhost:8000", " ")) == CROSS
-    assert decide(facts("GET", "127.0.0.1", "localhost:8000", " \t ")) is None
+    # the ASCII blank spellings are covered by test_a_blank_origin_is_present_and_cross_site
 
 
 # ported: LocalhostGuardTests.rejectsMalformedHostHeaderEvenWhenAllowListIsConfigured
@@ -506,9 +507,10 @@ def test_reports_malformed_host_headers_as_unusable(value: str | None):
     ("value", "expected"),
     [
         ("http://localhost:8080", "localhost"),
-        ("https://localhost:8080/", "localhost"),
-        ("http://[::1]:8080/api", "::1"),
         ("http://localhost:5173", "localhost"),
+        ("http://localhost:65535", "localhost"),
+        ("HTTPS://LocalHost", "localhost"),
+        ("http://[::1]:80", "::1"),
         (None, None),
         ("   ", None),
         ("null", None),
@@ -519,10 +521,48 @@ def test_reports_malformed_host_headers_as_unusable(value: str | None):
     ],
 )
 def test_parses_origin_headers(value: str | None, expected: str | None):
+    # a pin: every row passed before the strict serialized-origin parser and must keep passing
     assert extract_origin_host(value) == expected
 
 
-# --- Cross-site (every method in sharpit) ---------------------------------------------------------------------------
+# ported: LocalhostGuardTests.parsesOriginHeadersThroughTheSameAuthorityParser (the rows 2.6.0 changed to null)
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("https://localhost:8080/", id="trailing-slash"),
+        pytest.param("http://[::1]:8080/api", id="ipv6-with-path"),
+        pytest.param("localhost:8080", id="no-scheme"),
+        pytest.param("ftp://localhost:8080", id="scheme-ftp"),
+        pytest.param("http://localhost:999999", id="port-six-digits"),
+        pytest.param("http://localhost:65536", id="port-above-65535"),
+        pytest.param("http://localhost:" + "9" * 5000, id="port-5000-digits"),
+        pytest.param("http://localhost:", id="trailing-colon"),
+        pytest.param("http://[::1]:", id="ipv6-trailing-colon"),
+        pytest.param(" http://localhost:8080", id="leading-space"),
+        pytest.param("http://localhost:8080 ", id="trailing-space"),
+    ],
+)
+def test_serialized_origin_rejects_what_2_6_0_rejects(value: str):
+    assert extract_origin_host(value) is None
+
+
+# ported: LocalhostGuardTests.parsesOriginHeadersThroughTheSameAuthorityParser
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("", id="empty"),
+        pytest.param(" ", id="blank"),
+        pytest.param("null", id="opaque"),
+        pytest.param("http://localhost:8080#f", id="fragment"),
+        pytest.param("http://local\thost:8080", id="tab"),
+    ],
+)
+def test_serialized_origin_rejection_pins(value: str):
+    # a pin: these rows returned None before the strict parser and must keep doing so
+    assert extract_origin_host(value) is None
+
+
+# --- Cross-site (every method in sharpit; the origin must be a serialized http(s) origin) ---------------------------
 
 
 # ported: LocalhostGuardTests.rejectsCrossSiteOriginOnStateChangingRequest
@@ -535,9 +575,9 @@ def test_allows_same_origin_state_changing_request():
     assert decide(post("127.0.0.1", "localhost:8080", "http://localhost:8080", None)) is None
 
 
-# ported: LocalhostGuardTests.allowsSameOriginStateChangingRequestWithTrailingSlashOrigin
-def test_allows_same_origin_with_trailing_slash_origin():
-    assert decide(post("127.0.0.1", "localhost:8080", "http://localhost:8080/", None)) is None
+# ported: LocalhostGuardTests.rejectsNonSerializedOriginWithTrailingSlash
+def test_rejects_non_serialized_origin_with_trailing_slash():
+    assert decide(post("127.0.0.1", "localhost:8080", "http://localhost:8080/", None)) == CROSS
 
 
 # ported: LocalhostGuardTests.allowsStateChangingRequestWithoutOrigin
@@ -578,7 +618,102 @@ def test_same_origin_vite_port_allowed():
 
 # ported: LocalhostGuardTests.allowsViteProxyStateChangingRequestAcrossPorts
 def test_allows_vite_proxy_state_changing_request_across_ports():
-    assert decide(post("127.0.0.1", "localhost:8080", "http://localhost:5173", None)) is None
+    # BootUI 2.6.0 sends the browser's same-origin assertion; without it the origin must match port for port
+    assert decide(post("127.0.0.1", "localhost:8080", "http://localhost:5173", "same-origin")) is None
+
+
+# ported: LocalhostGuardTests.browserMetadataNeverMakesMalformedOrForeignOriginsAcceptable
+@pytest.mark.parametrize("api", [None, "/loggers/x"])
+@pytest.mark.parametrize("origin", ["", " ", " \t "])
+def test_a_blank_origin_is_present_and_cross_site(api: str | None, origin: str):
+    assert decide(facts("GET", "127.0.0.1", "localhost:8000", origin, api=api)) == CROSS
+
+
+# ported: LocalhostGuardTests.rejectsSameSiteWritesAndUnknownFetchMetadataWithoutAnOrigin
+@pytest.mark.parametrize("site", ["same-site", "cross-site", "", "unexpected", "Same-Site"])
+def test_same_site_and_unknown_fetch_metadata_refuse_a_write(site: str):
+    assert decide(post("127.0.0.1", "localhost:8080", None, site)) == CROSS
+
+
+@pytest.mark.parametrize("site", ["none", "same-origin", "NONE", "Same-Origin"])
+def test_allowed_fetch_metadata_allows_a_write(site: str):
+    assert decide(post("127.0.0.1", "localhost:8080", None, site)) is None
+
+
+# derived: sharpit accepts only ASCII spellings of the fetch-metadata allow-list.
+@pytest.mark.parametrize("site", ["\u017fame-origin", "same-origin ", " none", "n\u00f6ne"])
+def test_fetch_metadata_allow_list_is_ascii_only(site: str):
+    assert decide(post("127.0.0.1", "localhost:8080", None, site)) == CROSS
+
+
+# ported: LocalhostGuardTests.originOnlyWritesMustMatchSchemeAndEffectivePort
+def test_origin_only_write_must_match_scheme_and_effective_port():
+    assert decide(post("127.0.0.1", "localhost:8080", "http://localhost:5173", None)) == CROSS
+    assert decide(post("127.0.0.1", "localhost:8080", "https://localhost:8080", None)) == CROSS
+    assert decide(post("127.0.0.1", "localhost:80", "http://localhost", None)) is None
+    secure = replace(post("127.0.0.1", "localhost", "https://localhost:443", None), scheme="https")
+    assert decide(secure) is None
+
+
+# ported: LocalhostGuardTests.browserMetadataNeverMakesMalformedOrForeignOriginsAcceptable
+@pytest.mark.parametrize("api", [None, "/loggers/x"])
+def test_browser_metadata_never_makes_malformed_or_foreign_origins_acceptable(api: str | None):
+    origins = (
+        "",
+        "localhost:8080",
+        "null",
+        "http://localhost:8080/",
+        "http://localhost:8080?x",
+        "http://user@localhost:8080",
+        "ftp://localhost:8080",
+        "http://localhost:999999",
+        "http://foreign.invalid:8080",
+    )
+    for origin in origins:
+        assert decide(facts("POST", "127.0.0.1", "localhost:8080", origin, "same-origin", api=api)) == CROSS
+
+
+# derived: sharpit keeps the full-origin match on an API path (spec section 14, row 35; no BootUI counterpart)
+def test_an_api_path_still_requires_the_full_origin_when_same_origin_is_asserted():
+    f = facts("POST", "127.0.0.1", "localhost:8080", "http://localhost:5173", "same-origin", api="/loggers/x")
+    assert decide(f) == CROSS
+
+
+# derived: safe reads ignore fetch-site values other than the explicit cross-site rejection.
+@pytest.mark.parametrize(
+    ("site", "api"),
+    [
+        pytest.param("same-site", None, id="same-site-navigation"),
+        pytest.param("same-site", "/overview", id="same-site-api-read"),
+        pytest.param("", "/overview", id="blank-api-metadata"),
+        pytest.param("unexpected", "/overview", id="unknown-api-metadata"),
+    ],
+)
+def test_unknown_fetch_metadata_on_a_safe_read_is_served(site: str, api: str | None):
+    assert decide(facts("GET", "127.0.0.1", "localhost:8080", None, site, api=api)) is None
+
+
+# derived: serialized IPv6 origins preserve the bracketed authority host.
+def test_ipv6_origin_with_port_matches_bracketed_host():
+    f = facts("POST", "127.0.0.1", "[::1]:8080", "http://[::1]:8080", api="/loggers/x")
+    assert decide(f) is None
+
+
+# derived: a serialized IPv6 origin without a port uses the scheme's default port.
+def test_ipv6_origin_without_port_uses_default_port():
+    assert decide(facts("POST", "127.0.0.1", "[::1]", "http://[::1]", api="/loggers/x")) is None
+
+
+# derived: API requests compare the parsed IPv6 origin's effective port.
+def test_ipv6_origin_other_port_is_cross_site_on_api():
+    f = facts("POST", "127.0.0.1", "[::1]:8080", "http://[::1]:5173", api="/loggers/x")
+    assert decide(f) == CROSS
+
+
+# derived: schemes and registered-name hosts in origins are case-insensitive.
+def test_mixed_case_scheme_and_host_match_on_write():
+    f = facts("POST", "127.0.0.1", "LOCALHOST:8080", "HTTP://LocalHost:8080", api="/loggers/x")
+    assert decide(f) is None
 
 
 # ported: LocalhostGuardTests.rejectsOriginWriteWhenHostHeaderIsBlank

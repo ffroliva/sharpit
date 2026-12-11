@@ -91,7 +91,7 @@ def test_ini_types_exist_in_the_oldest_supported_pytest() -> None:
         def addoption(self, *args: Any, **kwargs: Any) -> None:
             pass
 
-        def addini(self, name: str, help: str, type: Any = None, default: Any = None) -> None:  # noqa: A002
+        def addini(self, name: str, help: str, type: Any = None, default: Any = None) -> None:
             types[name] = type
 
     pytest_addoption(Parser())

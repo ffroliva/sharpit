@@ -19,6 +19,9 @@ from sharpit.engine.masking import Exposure
 from sharpit.engine.panels import PANELS
 
 _NEVER_ECHOED = _registry.NEVER_ECHOED
+
+# The invalid SHARPIT_ENABLED warning: the inactive log reports it with a fixed text, so it is not counted.
+INVALID_ENABLED_WARNING_PREFIX = "Ignoring invalid SHARPIT_ENABLED value"
 _JOURNAL_SOURCES = _registry.JOURNAL_SOURCES
 _SPECS = _registry.SPECS
 _UNSET = _registry.UNSET
@@ -274,7 +277,8 @@ def load_settings(kwargs: Mapping[str, object], environ: Mapping[str, str]) -> S
         except ValueError:
             # install() logs warnings: never echo a token, however malformed, or a URI that can carry credentials
             shown = "" if name in _NEVER_ECHOED else f" '{raw}'"
-            warnings.append(f"Ignoring invalid {env} value{shown}")
+            prefix = INVALID_ENABLED_WARNING_PREFIX if name == "enabled" else f"Ignoring invalid {env} value"
+            warnings.append(f"{prefix}{shown}")
             # `enabled` keeps the raw text so decide() reports it; other fields take their fail-safe (or default).
             if name == "enabled":
                 values[name] = str(raw).strip()

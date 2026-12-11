@@ -64,7 +64,7 @@ def _remediated(commits: list[dict[str, Any]]) -> list[tuple[str, str, str]]:
         for line in commit["commit"]["message"].splitlines():
             m = REMEDIATION.fullmatch(line.rstrip())
             if m and _same_person(commit, m["name"], m["email"]):
-                found.append((m["name"], m["email"], m["sha"]))  # noqa: PERF401
+                found.append((m["name"], m["email"], m["sha"]))
     return found
 
 

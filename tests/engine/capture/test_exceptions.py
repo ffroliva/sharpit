@@ -382,7 +382,7 @@ def test_no_locals_in_frames():
     store = _store()
 
     def leaky() -> None:
-        password = "hunter2-local"  # noqa: S105
+        password = "hunter2-local"
         raise RuntimeError(len(password))
 
     _record(store, _raised(lambda: leaky() or RuntimeError()))  # type: ignore[func-returns-value]

@@ -14,6 +14,7 @@ import pytest
 
 CI_PATH = Path(__file__).parent.parent / ".github" / "workflows" / "ci.yml"
 CI = CI_PATH.read_text(encoding="utf-8")
+SECURITY_AUDIT = (CI_PATH.parent / "security-audit.yml").read_text(encoding="utf-8")
 
 
 def _jobs() -> dict[str, str]:
@@ -51,6 +52,31 @@ def _legs(job: str) -> dict[str, list[tuple[int, int]]]:
 def test_lint_runs_once_in_its_own_job_not_inside_a_test_shard() -> None:
     owners = [name for name, body in JOBS.items() if " ruff check" in body]
     assert owners == ["lint"], "lint inside a shard lengthens that shard's critical path"
+
+
+def test_dependency_audit_covers_the_python_and_npm_locks() -> None:
+    trigger = SECURITY_AUDIT.split("permissions:", 1)[0]
+    assert "  pull_request:" in trigger
+    assert "uv.lock" in trigger
+    assert "ui/package-lock.json" in trigger
+    assert "website/requirements.txt" in trigger
+    assert re.search(r"^  dependencies:\n", SECURITY_AUDIT, re.MULTILINE)
+    dependencies = SECURITY_AUDIT.split("  dependencies:\n", 1)[1]
+    assert "schedule" in trigger.split("on:", 1)[1]
+    assert "uv export --frozen --all-extras --all-groups --no-emit-project" in dependencies
+    assert "-o /tmp/sharpit-requirements.txt" in dependencies
+    assert dependencies.count("pip-audit") >= 3
+    assert "pip-audit==2.10.1" in dependencies
+    assert dependencies.count("--no-deps") == 2
+    assert "pip-audit -r /tmp/sharpit-requirements.txt --no-deps" in dependencies
+    assert "pip-audit -r website/requirements.txt --no-deps" in dependencies
+    assert "npm audit --audit-level=high" in dependencies
+    assert re.search(r"working-directory: ui", dependencies)
+
+
+def test_zizmor_audit_does_not_run_on_pull_requests() -> None:
+    zizmor = SECURITY_AUDIT.split("  zizmor:\n", 1)[1]
+    assert "    if: github.event_name != 'pull_request'" in zizmor
 
 
 def test_pyright_and_format_run_in_the_lint_job_only() -> None:
@@ -626,11 +652,35 @@ def test_workflow_lint_and_the_sharpit_gate_run_inside_lint() -> None:
     lint = JOBS["lint"]
     for step in (
         "uvx --from actionlint-py==1.7.12.25 actionlint",
-        "uvx zizmor@1.32.0 --offline --min-severity medium .github/workflows",
+        "uvx zizmor@1.32.0 --offline --min-severity low .github/workflows",
         "pytest examples/fastapi_sqla/tests_gate -k fixed --sharpit --sharpit-junit=sharpit-junit.xml",
         '"! uv run --no-sync python -m pytest examples/fastapi_sqla/tests_gate -k n_plus_one --sharpit',
     ):
         assert step in lint, step
+
+
+def test_zizmor_runs_online_on_a_schedule_and_uploads_sarif() -> None:
+    workflow_path = Path(__file__).parents[1] / ".github" / "workflows" / "security-audit.yml"
+    assert workflow_path.exists()
+    workflow = workflow_path.read_text(encoding="utf-8")
+    header, jobs = workflow.split("\njobs:\n", 1)
+    assert re.search(r"^  schedule:$", header, re.MULTILINE)
+    assert re.search(r"^  workflow_dispatch:$", header, re.MULTILINE)
+    assert re.search(r"^permissions:\s*\{\s*\}$", header, re.MULTILINE)
+    match = re.search(r"^  zizmor:\n(.*?)(?=^  [a-z-]+:|\Z)", jobs, re.MULTILINE | re.DOTALL)
+    assert match
+    job = match[1]
+    assert re.search(r"^    permissions:\n      contents: read\n      security-events: write$", job, re.MULTILINE)
+    assert all(
+        re.fullmatch(r".*uses: [^@\s]+@[0-9a-f]{40} # v[^\s]+", line.strip())
+        for line in workflow.splitlines()
+        if "uses:" in line
+    )
+    job_version = re.search(r"zizmor@([0-9.]+)", job)
+    assert job_version
+    ci_version = re.search(r"zizmor@([0-9.]+)", CI)
+    assert ci_version
+    assert job_version[1] == ci_version[1]
 
 
 def _matrix_jobs(body: str) -> int:
@@ -843,7 +893,7 @@ def test_a_wall_clock_budget_runs_with_the_timing_files(monkeypatch: pytest.Monk
     # found on #144 CI: the insights read budget (an absolute 2000 ms, no check_budget call) ran inside a parallel
     # Windows shard and failed at 2088 ms beside busy xdist workers
     monkeypatch.syspath_prepend(str(Path(__file__).parent.parent))
-    from tests._shard import timing_files  # noqa: PLC0415
+    from tests._shard import timing_files
 
     assert "tests/engine/insights/test_insights_service.py" in timing_files()
 
@@ -984,3 +1034,42 @@ def test_the_nightly_passes_its_matrix_legs_to_the_check() -> None:
 def test_the_nightly_pins_the_oracle_legs_ci_pins() -> None:
     ci = {key: legs for key, _, legs in _live_rows(CI)}
     assert _live_rows(NIGHTLY_LIVE) == [(key, image, ci[key]) for key, image in NIGHTLY_IMAGES]
+
+
+RELEASE = (Path(__file__).parent.parent / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+
+
+def test_release_publishes_an_sbom_and_keeps_attestations_on() -> None:
+    publish = RELEASE.split("  publish:\n", 1)[1]
+    workflow_permissions = RELEASE.split("permissions:\n", 1)[1].split("jobs:\n", 1)[0]
+    job_permissions = publish.split("    permissions:\n", 1)[1].split("    environment:\n", 1)[0]
+    assert "id-token: write" not in workflow_permissions
+    assert "id-token: write" in job_permissions
+    assert "actions/download-artifact" in publish
+    assert "files:" in publish
+    release_files = publish.split("files:", 1)[1].split("generate_release_notes:", 1)[0]
+    assert ".cdx.json" in release_files
+    assert "attestations: false" not in publish
+
+
+def test_release_smoke_test_installs_with_a_valid_uv_command() -> None:
+    publish = RELEASE.split("  publish:\n", 1)[1]
+    assert 'uv pip install --python "$RUNNER_TEMP/smoke/bin/python"' in publish
+
+
+def test_release_sbom_is_built_outside_the_publishing_job() -> None:
+    sbom_match = re.search(r"(?ms)^  sbom:\n(.*?)(?=^  [\w-]+:\n|\Z)", RELEASE)
+    sbom = sbom_match.group(1) if sbom_match else ""
+    publish = RELEASE.split("  publish:\n", 1)[-1]
+    assert sbom_match is not None
+    permissions_match = re.search(r"(?ms)^    permissions:\n(.*?)(?=^    steps:)", sbom)
+    assert permissions_match is not None
+    assert permissions_match.group(1) == "      contents: read\n"
+    assert "cyclonedx-py requirements" in sbom
+    assert "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" in sbom
+    assert "needs: sbom" in publish
+    assert "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333" in publish
+    assert "uvx" not in publish
+    assert "cyclonedx" not in publish
+    release_files = publish.split("files:", 1)[1].split("generate_release_notes:", 1)[0]
+    assert ".cdx.json" in release_files

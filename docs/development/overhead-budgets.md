@@ -14,7 +14,20 @@ sharpit runs inside someone else's app, so what counts is the time it adds. Seve
 - `tests/fastapi/test_sql_trace_overhead.py::test_recorder_cache_miss_within_budget`: SQL listener on a statement the recorder has not seen, 300 µs. The 50 µs test repeats one statement, so it never reaches the scan or the masker. Measured 2026-11-05 with `uv run python -m scripts.dev.overhead_check <test> --runs 10`, 1,000 distinct statements a side, on a quiet workstation: 58 µs median (57 to 64) on `9725dc1`, 213 µs median (199 to 230) with the recorder's masker pass. The rise is the price of masking, paid once per distinct text while the statement stays in the recorder's 1,024-entry cache; a statement with inline literals is a new text every time. With one scan on a miss and no second read of unchanged text: 114 µs median (96 to 136), 130 µs (120 to 176) under `--load`. The test's statement is 43 characters and the cost grows with length: paired on and off, a 736-character statement adds 581 µs (350 at `9725dc1`), a 4,901-character one 4,175 µs (2,349). 300 µs is a first number, set from that measurement, for the owner to confirm.
 - `tests/fastapi/test_sql_trace_overhead.py::test_recorder_cache_miss_on_a_large_statement_within_budget`: SQL listener on a distinct 138 KB statement (10,000 `'k=v'` literals), 40 ms. Nothing past the scan's 20,000 characters is shown, so the masker reads that window and a 4,096-character margin, not the whole statement (council finding, Task 35). Measured 2026-11-08 on a workstation at 64 to 68 % CPU from other agents, `-n 0`: 4.5 ms on base `523eb1e5` (same shape, a scratch script: the test needs HEAD's modules), 90 ms on `6975ff94` before the bound (52 ms in this test, red against 40), and with the bound, `overhead_check --runs 10`: 24.6 ms median (20.9 to 31.2), noise 1.8 ms. The residual over base is the masker's pass over the bounded window, the price a 24 KB statement pays too. 40 ms is a first number, for the owner to confirm.
 - `tests/fastapi/test_sql_trace_overhead.py::test_mysql_family_read_budget`: distinct ORM-style backtick statements, family scan against one MySQL read, maximum 1.2x. There is no statement cache in this direct lexer measurement, so each input reaches the reader. A statement holding a `$` or a `\` pays the second read, and one holding a `\` four more for the session readings: no budget covers those, and no statement of an ORM holds them unless its values are inline.
+- `tests/fastapi/test_sql_sink_overhead.py`: SQL listener with `security-sinks` request-value matching on and 32 non-matching request values per request (measured 2026-12-06, `-n 0`, `paired` against bare SQLAlchemy; direct `RequestValues.match` base: 0.95 µs repeated, 1.58 µs unique miss, 72.2 µs 16 KiB). Seven budgets:
+  - `test_sql_sink_repeated_statement_within_budget`: repeated statement, 70 µs per statement (measured base 34.6 µs, noise 1.4 µs; SQL Trace base 32.2 µs here, 46.3 to 49.6 µs on CI runners; 50 µs SQL Trace ceiling + 20 µs margin).
+  - `test_sql_sink_unique_literals_within_budget`: distinct literal per call so the miss cache never hits, 400 µs per statement (measured base 179.8 µs, noise 4.1 µs; 300 µs SQL Trace miss ceiling + 100 µs margin).
+  - `test_sql_sink_large_statement_within_budget`: distinct ~16 KiB statement, 20 ms per statement (measured base 9.50 ms, noise 0.59 ms; ~2x measured base margin).
+  - `test_sql_sink_matcher_added_cost_within_budget`: paired cost of the matcher alone (`SQL Trace on` vs `SQL Trace + matcher`, same repeated statement, 32 values), 20 µs per statement (measured base 5.2 to 10.0 µs across three runs at ~60% CPU load, noise 9.7 to 26.8 µs; ~2x margin over top measured base so a 10x matcher regression fails).
+  - `test_sql_sink_matched_mask_sql_within_budget`: `mask_sql` on a short matching statement, 400 µs (measured base 167.0 µs quiet, 176.7 to 208.5 µs under ~60% CPU load; ~2x margin).
+  - `test_sql_sink_matched_16k_code_heavy_within_budget`: `mask_sql` on a 16 KiB code-heavy matching statement (1,200 `col = col` pairs), 50 ms (measured base 23.1 ms, and 27.1 to 33.1 ms under ~60% CPU load; ~1.5-2x margin). Note: ~23-33 ms per matched 16 KiB code-heavy statement is far above what an interactive request can afford if triggered on a large dynamic query (`secret_spans` runs `_TEXT_PAIR_V04` on all 1,200 `=` pairs in `masking.py`, ~20 ms, plus `LEXER.scan`, ~9 ms).
+  - `test_sql_sink_per_request_budget_within_budget`: 24 distinct 16 KiB code-heavy matched statements in one request through `SinkMatcher.check_sql`, 260 ms (measured base 153.2 ms, noise 7.0 ms, ~1.7x margin; uncapped base before the 64 KiB per-request render budget and `keep_target=False` positions-only fast path was 402.1 ms).
+- `tests/engine/test_url_sink_overhead.py`: `SecuritySinksSensor` subscribed audit events (`http.client.send` and `urllib.Request`), paired on against unsubscribed off:
+  - Short URLs / misses, 6 µs per event (equal to the `processes` sensor budget), except the two 32 non-prefix-value rows, 7.5 µs per event since 2026-12-07 (see "Moved budgets"). Measured 2026-12-06 over 5 runs (`-n 0`, `--runs 5`, ~21.5% CPU): `no request` 0.396 µs median (0.306 to 0.474, noise 0.062), `body chunk` 1.664 µs median (1.530 to 2.727, noise 0.410), `url (matcher on, 1 value)` 3.500 µs median (3.328 to 4.000, noise 0.465), `url (matcher on, 32 prefixed values)` 3.729 µs median (3.383 to 4.808, noise 0.616), `url (matcher on, 32 non-prefix values)` 4.944 µs median (4.716 to 5.236, noise 0.218), `urllib.Request (matcher on, 32 non-prefix values)` 4.293 µs median (4.174 to 4.405, noise 0.421).
+  - Long 1 MB `urllib.Request` URL cut to 8 KiB (`MAX_FIRST_LINE = 8192`) before parse/hash, 32 non-prefix values, `stopped == 0`: 1.25 times the bare search over the cut since 2026-12-07 (see "Moved budgets"); the absolute 100 µs it replaced was set on a measured base of 44.055 µs median (2026-12-06, 5 runs `-n 0`, ~21.5% CPU, 40.820 to 46.405, noise 2.120 µs).
+  - Matched `http.client.send` path (request entry created once outside timed loop, `Url` parse + `target()` + `_build_rows` + `TeeSink.offer`): 120 µs per event (measured base 2026-12-06, 5 runs `-n 0`, ~21.5% CPU: 64.565 µs median, 57.495 to 67.745, noise 1.920 µs; ~1.9x margin).
 - `tests/fastapi/test_mask_error_overhead.py`: `mask_error` on a log line, 350 µs per line. That is about 2x `fa2d51e`, the tree the masking redesign started from: a line with no SQL marker takes the path of `mask_text`. `test_error_text_overhead` times the facade's `error_text`, the call the log tail makes, on the same line against the same budget. Measured 2026-11-08 on the SQL output architecture (Task 32, five runs alone, `-n 0`): `mask_error` 236 µs median (173 to 251), `error_text` 233 µs median (181 to 248), noise 11 to 15 µs. The facade adds no pass.
+- `tests/fastapi/test_live_activity_overhead.py`: the Live Activity read over a full runtime journal (50,000 events: 40 % SQL with a different literal in every statement, 20 % HTTP on distinct routes, 30 % log, 10 % exception), the production `activity_report` at the default limit, best of three, against an absolute 50 ms (`check_wall_budget`, so the file runs alone in each leg's `-n 0` budget step). Two budgets: `test_live_activity_read_over_a_full_ring_budget` (the default read, 200 rows of the four types) and `test_live_activity_text_read_over_a_full_ring_budget` (`q=owners`). No masking cache survives a read, so every read is as cold as the first. Measured 2026-12-07 on one workstation, five runs alone with `-n 0`, CPU load 16 to 44 %: default 17, 18, 18, 20 and 37 ms; text 16, 17, 17, 18 and 35 ms. No CI or sbx runner number yet; the 50 ms ceiling is the plan's and is never raised.
 
 - `tests/pytest_plugin/test_http_security_overhead.py`: the HTTP security observer (lane T1), observed against bare, one exchange each. ASGI (`ObservedASGI` over a Starlette route): 30 µs; Windows 11, CPython 3.13, `-n 0`, six runs: 6.2 to 14.9 µs (noise 0.4 to 12.4 µs). WSGI (a patched Flask `wsgi_app`): 150 µs; the same runs: 33.6 to 109.2 µs (noise 22 to 71 µs), about a quarter to a third of the bare request (136 µs). The WSGI cost is the second `url_map` match the plan fixes (about 15 µs to bind the adapter and 20 µs to match, each measured with `timeit`): Flask makes its own match on the same request. Neither budget is raised to pass; both are first numbers, for the owner to confirm.
 
@@ -113,6 +126,45 @@ over 6.0. On a small machine 6.0 µs was already at the edge. Inlining the audit
 about 2.5 % in an alternating A/B against `origin/main` (32 values, minimum 3509 to 3417 ns locally), not the 15 to 20 %
 the slower runner needs, so that change was not kept. 7.0 µs leaves about 12 % over the worst run on either machine. The other sensor
 budgets are unchanged: the processes sensor measured 4.86 µs on the slower runner against 6.0.
+
+**Faster path, budget kept at 7.0 µs (2026-12-06):** the `RuntimeJournal.offer_flat` fast path and pre-sized flat rows delivered from `FilesSensor.record_flat` through `AuditHub` and `TeeSink` make the 32-value row about 0.23 µs (6 %) cheaper: in 12 alternating rounds against the base (Windows 11, 22 CPUs, Python 3.13.3, `-n 0`, CPU load below 12 %) the base measured 3.36 / 3.90 / 4.27 µs (min / median / max) and the change 3.09 / 3.67 / 4.03 µs, the change faster in 10 of 12 pairs. Earlier single runs suggested a larger gain, but they compared runs taken under different machine loads. The budget stays at 7.0 µs: the slower Windows runners that measured 6.04-6.20 µs would land near 5.7-5.8 µs, too close to 6.0 µs.
+
+### Outbound-URL sensor, 32-value rows 6.0 to 7.5 µs and the long-URL row made relative (2026-12-07, owner's decision)
+
+In `tests/engine/test_url_sink_overhead.py`, the two 32-value rows (`url` and `urllib.Request`, matcher on) moved from
+`URL_SENSOR_BUDGET` (6.0 µs per event) to `URL_32_VALUES_BUDGET` (7.5 µs). The long-URL row (a 1 MB URL cut to 8 KiB,
+32 values) moved from an absolute 100 µs to `LONG_URL_FACTOR` (1.25) times the bare search it cannot avoid: the URL cut
+to `MAX_FIRST_LINE` and the 32-value `in` search over the cut, timed in the same subprocess. The no-request,
+body-chunk, one-value and prefixed rows stay at 6.0 µs, and the matched-path row stays at 120 µs.
+
+Why: both budgets were set on a machine or an interpreter other than the one CI uses, and neither moved because the
+sensor became slower.
+
+- **32-value rows.** They were set about 10 % under budget on a workstation. On the Windows runner pool, where the files
+  sensor budget had already moved for the same reason (above), the worst run measured 6.80 µs. A Linux sbx box on
+  uv-installed CPython 3.12, 3.13 and 3.14 measured 4.2 to 5.4 µs, so the interpreter is not the cause here. 7.5 µs
+  leaves about 10 % over the worst runner run; the files sensor sits at 7.0 µs.
+- **Long-URL row.** Its cost is the search, and the search's speed depends on the interpreter build. On the same Linux
+  sbx box the row measured 97 to 100 µs on uv standalone CPython 3.12, 3.13 and 3.14 and 38 µs on the distribution's
+  CPython 3.14.10. The base was measured on a Windows workstation at 44 µs, and the worst CI run, on uv standalone
+  CPython, at 125.3 µs. An absolute budget would have to be set per platform and interpreter. A budget relative to the
+  bare search, measured in the same process, follows the interpreter. The bare search is the production `_scan` over
+  the cut, and its fastest round is the base, as the overhead is a difference of fastest rounds. The row still fails
+  when sharpit's own work beyond the cut and the search (the audit dispatch, the URL split, building the match text,
+  the hash and the matcher's bookkeeping) grows past a quarter of the search.
+- **Measured ratio** (one CI run per leg, 2026-12-08; overhead over the fastest bare search): coverage leg 1.073
+  (bare 72.0 µs, sensor's own work 5.3 µs), `lowest` 1.070 (75.0, 5.3), `no-sqlalchemy` 1.173 (28.4, 4.9), Windows
+  3.14 1.235 (36.8, 8.6). The sensor's own work is close to a fixed cost, not a share of the search, so the factor
+  leaves about 1 % headroom on Windows, where the search is fastest. The factor stays at 1.25 (2026-12-11, owner's
+  decision): Windows runs have measured 1.235 to 1.29 times, and an occasional miss in that range is rerun.
+
+The slower search on uv standalone builds is a property of the interpreter: every program on that build pays it, not
+only sharpit. Real inputs can cost more than the fixture: an 8 KiB random URL measured 70 to 250 µs on every
+interpreter tried, because the search does more work on text with more partial matches.
+
+Return condition: if the 32-value rows measure under 5.4 µs on the Windows runners again for a week, the 32-value
+budget returns to 6.0 µs. The relative long-URL budget stays unless a cheaper search than `str.__contains__` is found,
+in which case an absolute budget measured on CI's interpreter replaces it.
 
 ## Removed budgets
 

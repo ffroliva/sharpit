@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable, Iterator
 
 import pytest
-from tests.overhead import Paired, check_budget, paired
+from tests.overhead import Paired, check_budget, paired_reading
 
 from fastapi import FastAPI
 from sharpit import install
@@ -44,7 +44,7 @@ def _record(template: str) -> logging.LogRecord:
     )
 
 
-def _measure(handle: SharpitHandle, records: list[logging.LogRecord]) -> tuple[Paired, int]:
+def _measure(handle: SharpitHandle, records: list[logging.LogRecord], *, read: bool = False) -> tuple[Paired, int]:
     capture = handle.context.capture
     assert capture.wiring is not None
     handler = capture.wiring.log_handler
@@ -70,7 +70,7 @@ def _measure(handle: SharpitHandle, records: list[logging.LogRecord]) -> tuple[P
         return timed
 
     try:
-        result = paired(side(False), side(True), ROUNDS)
+        result = paired_reading((lambda: journal) if read else None, side(False), side(True), ROUNDS)
     finally:
         handler.journal = journal
     return result, journal.status()["recorded"].get("log", 0)
@@ -81,6 +81,13 @@ def test_log_journal_event_overhead_budget(handle: SharpitHandle):
     result, recorded = _measure(handle, [_record(TEMPLATE.format(tag="0000"))])
     assert recorded >= PER_ROUND, "the log event never ran: the number means nothing"
     check_budget("log journal event per WARN record, cached template", result, HIT_BUDGET_NS, "µs", 1000)
+
+
+def test_log_journal_event_overhead_budget_with_a_feed_reader(handle: SharpitHandle):
+    """S22: the cached-template budget while the Live Activity feed reads the journal every 50 ms."""
+    result, recorded = _measure(handle, [_record(TEMPLATE.format(tag="0000"))], read=True)
+    assert recorded >= PER_ROUND, "the log event never ran: the number means nothing"
+    check_budget("log journal event per WARN record, cached template, feed read", result, HIT_BUDGET_NS, "µs", 1000)
 
 
 def test_log_journal_event_on_a_template_never_seen_overhead_budget(handle: SharpitHandle):

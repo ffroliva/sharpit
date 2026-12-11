@@ -39,7 +39,7 @@ def test_a_named_driver_reads_its_block_whatever_the_dialect_is() -> None:
 @pytest.mark.usefixtures("falsy")
 def test_an_orm_owner_names_its_dialect() -> None:
     owner = types.SimpleNamespace(dialect=types.SimpleNamespace(name="sqlite"))
-    assert orm._dialect_of(owner) is Dialect.SQLITE  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    assert orm._dialect_of(owner) is Dialect.SQLITE  # pyright: ignore[reportPrivateUsage]
 
 
 @pytest.mark.usefixtures("falsy")

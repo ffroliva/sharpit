@@ -408,3 +408,17 @@ def test_internal_package_directly_under_the_application_package_is_owned_by_it(
     findings = evaluate_rules(index, graph)
 
     assert len(findings.get("ARCH-MOD-001", [])) == 0
+
+
+def test_rule_test_frameworks_evaluates_production_package_named_test_utils(tmp_path: Path) -> None:
+    pkg = tmp_path / "test_utils"
+    _write(pkg / "__init__.py", "import pytest\n")
+    _write(pkg / "helpers.py", "import pytest\n")
+
+    index = appsource.build_index(pkg, thread=False)
+    graph = build_graph(index)
+    findings = evaluate_rules(index, graph)
+
+    targets = {finding.target for finding in findings.get("ARCH-CODE-013", [])}
+    assert "test_utils:1" in targets
+    assert "test_utils.helpers:1" in targets

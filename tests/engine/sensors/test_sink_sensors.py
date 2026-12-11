@@ -71,7 +71,7 @@ def files(
     owns: bool = True,
     cwd: str = "/work/app",
     home: str = "/home/ann",
-    tmp: str = "/tmp",  # noqa: S108
+    tmp: str = "/tmp",
 ) -> FilesSensor:
     req = info(query, path)
     values = RequestValues()
@@ -237,7 +237,7 @@ def test_without_a_matcher_every_row_is_unchanged() -> None:
     p_rows = p_sensor.record("subprocess.Popen", ("/usr/bin/convert", ["/usr/bin/convert", "file.pdf"], None, None))
     assert [r["target"] for r in p_rows] == ["convert"]
 
-    f_sensor = FilesSensor(cwd="/work/app", home="/home/ann", tmp="/tmp")  # noqa: S108
+    f_sensor = FilesSensor(cwd="/work/app", home="/home/ann", tmp="/tmp")
     f_rows = f_sensor.record("open", ("/work/app/reports/report-42.csv", "w", 0))
     assert [r["target"] for r in f_rows] == ["./reports/report-{n}.csv"]
 
@@ -487,7 +487,7 @@ def test_a_row_of_another_install_has_no_request_id() -> None:
 
 def test_two_call_sites_of_one_pattern_share_the_first_ones() -> None:
     # adapted from: SideEffectsService.LIMITATION_FILES
-    sensor = FilesSensor(cwd="/work/app", home="/home/ann", tmp="/tmp")  # noqa: S108
+    sensor = FilesSensor(cwd="/work/app", home="/home/ann", tmp="/tmp")
 
     def first_helper() -> list[dict[str, Any]]:
         return [dict(r) for r in sensor.record("open", ("/work/app/reports/report-1.csv", "r", 0))]
@@ -509,7 +509,7 @@ def test_two_call_sites_of_one_pattern_share_the_first_ones() -> None:
 
 def test_a_file_rows_origin_follows_its_frames() -> None:
     # adapted from: SideEffectOrigins.origin
-    sensor = FilesSensor(cwd="/work/app", home="/home/ann", tmp="/tmp")  # noqa: S108
+    sensor = FilesSensor(cwd="/work/app", home="/home/ann", tmp="/tmp")
     app_rows = [dict(r) for r in sensor.record("open", ("/work/app/from_app.csv", "r", 0))]
     assert len(app_rows) == 1
     assert app_rows[0].get("origin") == "unknown"
@@ -518,7 +518,7 @@ def test_a_file_rows_origin_follows_its_frames() -> None:
     lib_rows: list[dict[str, Any]] = []
     lib_file = os.path.join(sys.prefix, "Lib", "site-packages", "_sharpit_test_lib_origin.py")
     lib_ns: dict[str, Any] = {"__name__": "_sharpit_test_lib_origin", "sensor": sensor, "lib_rows": lib_rows}
-    exec(  # noqa: S102
+    exec(
         compile(
             "def lib_open():\n"
             "    lib_rows.extend(dict(r) for r in sensor.record('open', ('/work/app/from_lib.csv', 'r', 0)))\n",
@@ -537,7 +537,7 @@ def test_a_file_rows_origin_follows_its_frames() -> None:
     stdlib_rows: list[dict[str, Any]] = []
     # Compile the target with a stdlib filename so no application or library frame is on the thread's stack
     stdlib_ns: dict[str, Any] = {"__name__": "os", "sensor": sensor, "stdlib_rows": stdlib_rows}
-    exec(  # noqa: S102
+    exec(
         compile(
             "def stdlib_open():\n"
             "    stdlib_rows.extend(dict(r) for r in sensor.record('open', ('/work/app/from_stdlib.csv', 'r', 0)))\n",
@@ -757,3 +757,85 @@ def test_a_value_in_the_program_path_hides_it_even_when_an_earlier_folder_shares
     rows = run(sensor, sink, command) if sink == "os.system" else run(sensor, sink, None, command, None, None)
     assert rows[0]["target"] == FROM_REQUEST_INPUT
     assert "tool" not in repr(rows[0])
+
+
+def test_files_sensor_seen_hit_masks_after_matcher_enabled_and_honors_patched_record() -> None:
+    from sharpit.engine.capture.journal import RuntimeJournal, _flat  # pyright: ignore[reportPrivateUsage]
+    from sharpit.engine.sensors.audit import AuditHub
+    from sharpit.engine.sensors.rows import SensorRows, TeeSink
+
+    matcher = SinkMatcher("ctx", on=False, owner=lambda _scope: "app.py:1")
+    sensor = FilesSensor(cwd="/work/app", home="/nohome", tmp="/notmp", matcher=matcher)
+    journal = RuntimeJournal(sources=["files", "security-sinks"])
+    offered: list[tuple[dict[str, str | int | bool | None], int | None]] = []
+    real_offer = journal.offer_flat
+
+    def spy_offer(event: dict[str, str | int | bool | None], size: int | None = None, started: int = -1) -> bool:
+        offered.append((event, size))
+        return real_offer(event, size, started)
+
+    journal.offer_flat = spy_offer  # type: ignore[method-assign]
+    tee = TeeSink(journal, SensorRows())
+    hooks: list[Any] = []
+    hub = AuditHub(add_hook=hooks.append)
+    hub.enable(sensor, tee)
+    dispatch = hooks[0]
+
+    # Populate _seen while matcher is off, then enable matcher and replay the cached path with matching request input.
+    dispatch("open", ("/work/app/reports/secret-token-123.csv", "r", 0))
+    matcher.enabled = True
+    token = REQUEST.set(info("tok=secret-token-123", request_id="b" * 16))
+    try:
+        dispatch("open", ("/work/app/reports/secret-token-123.csv", "r", 0))
+    finally:
+        REQUEST.reset(token)
+
+    file_rows = [row for row, _ in offered if row["source"] == "files"]
+    sink_rows = [row for row, _ in offered if row["source"] == "security-sinks"]
+    assert file_rows[0]["target"] == "./reports/secret-token-{n}.csv"
+    assert file_rows[1]["target"] == "./reports/{tok}.csv"
+    assert "secret-token-123" not in str(file_rows[1]["target"])
+    assert len(sink_rows) == 1
+    assert sink_rows[0]["parameter"] == "tok"
+    for row, size in offered:
+        assert size == _flat(row)[1]
+
+    # Monkeypatching sensor.record before enable must fall back to the patched record() method.
+    patched_calls: list[str] = []
+    orig_record = sensor.record
+
+    def patched_record(event: str, args: tuple[Any, ...]) -> Any:
+        patched_calls.append(event)
+        return orig_record(event, args)
+
+    sensor.record = patched_record  # type: ignore[method-assign]
+    hub.enable(sensor, tee)
+    dispatch("open", ("/work/app/reports/other.csv", "r", 0))
+    assert patched_calls == ["open"]
+
+
+def test_files_record_flat_size_and_started_match_its_row() -> None:
+    from sharpit.engine.sensors.audit import row_size
+
+    sensor = FilesSensor(cwd="/work/app", home="/nohome", tmp="/notmp", context_id="ctx")
+    event = ("/work/app/cached.txt", "r", 0)
+    sensor.record("open", event)
+    offered: list[tuple[dict[str, Any], int, int]] = []
+
+    def offer(row: dict[str, Any], size: int, started: int) -> bool:
+        offered.append((row, size, started))
+        return True
+
+    sensor.record_flat("open", event, offer)
+    row, size, started = offered.pop()
+    assert size == row_size(row)
+    assert started == 0
+
+    token = REQUEST.set(info(context_id="ctx"))
+    try:
+        sensor.record_flat("open", event, offer)
+    finally:
+        REQUEST.reset(token)
+    row, size, started = offered.pop()
+    assert size == row_size(row)
+    assert started == row["at"]

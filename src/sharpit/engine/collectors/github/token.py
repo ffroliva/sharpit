@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -57,16 +58,19 @@ def resolve_token(
     ``GITHUB_TOKEN`` then ``GH_TOKEN`` for github.com (and ``ssh.github.com``); ``GH_ENTERPRISE_TOKEN`` then
     ``GITHUB_ENTERPRISE_TOKEN`` only when the host is ``GH_HOST``; then ``gh auth token --hostname <host>``.
     Values trimmed, blanks skipped."""
+    if _has_control_chars(host):
+        return None
     host = credential_host(host)
     if not _HOST.fullmatch(host):
         return None
     env = os.environ if environ is None else environ
     if host == "github.com":
         names = _GITHUB_TOKENS
-    elif host == credential_host(env.get("GH_HOST")):
-        names = _ENTERPRISE_TOKENS
     else:
-        names = ()
+        gh_host = env.get("GH_HOST")
+        if _has_control_chars(gh_host):
+            return None
+        names = _ENTERPRISE_TOKENS if host == credential_host(gh_host) else ()
     for name in names:
         value = env.get(name)
         if value is not None and value.strip():
@@ -88,6 +92,12 @@ def _gh_environment(env: Mapping[str, str], host: str) -> dict[str, str]:
     overrides = {"GH_HOST": host, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"}
     child = {name: value for name, value in env.items() if name.upper() not in _TOKEN_VARIABLES | overrides.keys()}
     return child | overrides
+
+
+def _has_control_chars(value: str | None) -> bool:
+    return value is not None and any(
+        unicodedata.category(character) == "Cc" and character not in "\t\n\x0b\x0c\r" for character in value
+    )
 
 
 def _is_or_under(found: str, cwd: os.stat_result) -> bool:

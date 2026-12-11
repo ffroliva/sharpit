@@ -96,9 +96,9 @@ def scan_application(
         return Evaluation(
             status="SCANNED",
             message=NO_CLASSES_MESSAGE,
-            evaluated=tuple(r.id for r in RULES),
+            evaluated=(),
             findings=(),
-            evidence=evidence(usable=True, coverage_complete=not index.truncated, limitations=index.limitations),
+            evidence=evidence(usable=False, coverage_complete=not index.truncated, limitations=index.limitations),
             detail=ArchitectureScanDetail(0, (base_name,), ()),
         )
 

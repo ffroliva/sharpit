@@ -28,6 +28,7 @@ from typing import Any, Final
 
 from sharpit.engine.advisors.dismissals import DismissalStore, rule_id
 from sharpit.engine.advisors.report import evidence, severity_counts
+from sharpit.engine.collectors.vulns.assessment import assessment as make_assessment
 from sharpit.engine.collectors.vulns.cvss import SEVERITIES
 from sharpit.engine.collectors.vulns.deadline import SCAN_DEADLINE_EXCEEDED, ScanDeadline
 from sharpit.engine.collectors.vulns.epss import EpssClient, canonical_cve_id
@@ -51,6 +52,7 @@ class _Dependency:
     findings: list[Finding]
     query_complete: bool = False
     detail_complete: bool = False
+    unassessed_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -246,11 +248,10 @@ def _record_document(
 
 
 def _store_document(vuln_id: str, doc: dict[str, Any], docs: dict[str, dict[str, Any]], withdrawn: set[str]) -> None:
-    if not _is_withdrawn(doc):
-        docs[vuln_id] = doc
-        return
-    if _valid_withdrawal(doc):
+    if _is_withdrawn(doc) and _valid_withdrawal(doc):
         withdrawn.add(vuln_id)
+        return
+    docs[vuln_id] = doc
 
 
 def _is_withdrawn(doc: dict[str, Any]) -> bool:
@@ -290,17 +291,20 @@ def _enrich(
         query_complete = pkg in query.complete
         detail_complete = query_complete
         findings: list[Finding] = []
+        unassessed_ids: list[str] = []
         for vuln_id in dict.fromkeys(query.ids.get(pkg, [])):
             doc = docs.get(vuln_id)
-            finding = interpret(doc, pkg, vuln_id) if doc is not None else None
+            finding = interpret({**doc, "withdrawn": None}, pkg, vuln_id) if doc is not None else None
             if doc is not None and finding is not None:
-                unresolved += bool(finding.unresolved)
-                detail_complete &= not finding.unresolved and _valid_withdrawal(doc)
+                valid_withdrawal = _valid_withdrawal(doc)
+                unresolved += int(finding.unresolved or not valid_withdrawal)
+                detail_complete &= not finding.unresolved and valid_withdrawal
                 findings.append(finding)
-            else:
-                detail_complete &= vuln_id in withdrawn
+            elif vuln_id not in withdrawn:
+                detail_complete = False
+                unassessed_ids.append(vuln_id)
         findings.sort(key=_vulnerability_order)
-        dependencies.append(_Dependency(pkg, findings, query_complete, detail_complete))
+        dependencies.append(_Dependency(pkg, findings, query_complete, detail_complete, tuple(unassessed_ids)))
     return dependencies, unresolved
 
 
@@ -349,7 +353,7 @@ def _known(finding: Finding) -> bool:
 
 
 def _render(scan: _Scan, dismissed: set[str]) -> dict[str, Any]:
-    rows: list[tuple[Package, str, list[Finding], int, dict[str, bool]]] = []
+    rows: list[tuple[Package, str, list[Finding], int, dict[str, Any]]] = []
     active_severities: list[str] = []
     for dep in scan.dependencies:
         name = dep.package.name
@@ -358,7 +362,7 @@ def _render(scan: _Scan, dismissed: set[str]) -> dict[str, Any]:
         )
         active = [f for f in marked if not f.dismissed]
         active_severities.extend(f.severity for f in active)
-        assessment = {"queryComplete": dep.query_complete, "detailAssessmentComplete": dep.detail_complete}
+        assessment = make_assessment(dep.query_complete, dep.detail_complete, dep.unassessed_ids)
         rows.append((dep.package, _highest(active), marked, len(active), assessment))
     version_key = functools.cmp_to_key(compare_versions)
     rows.sort(key=lambda r: (_rank(r[1]), r[0].name.lower(), r[0].name, version_key(r[0].version)))

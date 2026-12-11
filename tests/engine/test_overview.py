@@ -87,16 +87,20 @@ def test_lazy_is_memoised():
 
 
 HEX8 = re.compile(r"[0-9a-f]{8}")
+HEX32 = re.compile(r"[0-9a-f]{32}")
 
 
-# BootUI 2.2.0 OverviewDto.run / ApplicationRunDto (drift contract §2.2); the Scorecard title is pinned in test_panels
+# ported: CorrelationIdentityTests.runsHaveDistinctIdsAndIncreasingOrdinals
+# BootUI 2.6.0 OverviewDto.run / ApplicationRunDto (RunIdentity.java: runId is 32 hex, instanceId stays 8 hex);
+# the Scorecard title is pinned in test_panels
 def test_overview_emits_run_metadata_and_scorecard_panel_title():
     before = int(time.time() * 1000)
     first, second = overview_dto(_ctx(), {})["run"], overview_dto(_ctx(), {})["run"]
     assert set(first) == {"instanceId", "runId", "ordinal", "startedAt"}
     assert HEX8.fullmatch(first["instanceId"])
     assert second["instanceId"] == first["instanceId"]  # one Python process is one instance
-    assert HEX8.fullmatch(first["runId"])
+    assert HEX32.fullmatch(first["runId"])
+    assert HEX32.fullmatch(second["runId"])
     assert second["runId"] != first["runId"]
     assert first["ordinal"] >= 1
     assert second["ordinal"] == first["ordinal"] + 1

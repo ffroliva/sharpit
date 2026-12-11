@@ -289,7 +289,7 @@ def test_sqlalchemy_aiosqlite_counted_once(sink: Sink):
 
 def _module_named(name: str) -> Callable[[], sqlite3.Connection]:
     namespace: dict[str, Any] = {"__name__": name}
-    exec("import sqlite3\ndef open_():\n    return sqlite3.connect(':memory:')\n", namespace)  # noqa: S102
+    exec("import sqlite3\ndef open_():\n    return sqlite3.connect(':memory:')\n", namespace)
     return namespace["open_"]
 
 
@@ -335,7 +335,7 @@ def _owner_in(module: str, *, slots: bool = False) -> Any:
     body = "    __slots__ = ('con',)\n" if slots else ""
     init = "    def __init__(self):\n        self.con = sqlite3.connect(':memory:')\n"
     source = f"import sqlite3\nclass Owner:\n{body}{init}"
-    exec(source, namespace)  # noqa: S102
+    exec(source, namespace)
     return namespace["Owner"]()
 
 
@@ -493,7 +493,7 @@ def test_sharpit_imports_without_sqlite3():
         "assert sqlite.is_attached() is False\n"
         "assert sqlite.limitations() == ['sqlite3 is not available in this Python build']\n"
     )
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=False)  # noqa: S603
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=False)
     assert done.stderr.strip().splitlines()[-1:] == []
     assert done.returncode == 0
 

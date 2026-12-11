@@ -31,7 +31,7 @@ def _engine(**kwargs: Any) -> Any:
 def _read(engine: Any, fn: Any) -> Any:
     try:
         return asyncio.run(sqla.run_db_read(engine, fn, 5.0, read_only=True))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return exc
 
 

@@ -10,10 +10,11 @@ covers a connection the server closed.
 
 from __future__ import annotations
 
+import logging
 import math
 
 from sharpit.engine.advisors.rules import RuleDefinition
-from sharpit.engine.collectors.database_advisor.catalog import Outcome, Pool, Rule, Source
+from sharpit.engine.collectors.database_advisor.catalog import Hit, Outcome, Pool, Rule, Source
 
 DRIVER = "Driver"
 POOL = "Connection pool"
@@ -24,11 +25,48 @@ _SERVERS = ("postgresql", "mysql", "mariadb")
 NO_LIMIT = -1.0  # the server enforces no idle-session limit
 
 
+def _exposed_values(source: Source) -> str | None:
+    """Which SQL values ``source`` logs, or ``None`` when neither parameters nor result rows are exposed."""
+    info_on = source.echo in ("info", "debug") or (
+        source.logger_level is not None and source.logger_level <= logging.INFO
+    )
+    debug_on = source.echo == "debug" or (source.logger_level is not None and source.logger_level <= logging.DEBUG)
+    exposes_params = info_on and source.hide_parameters is False
+    if exposes_params and debug_on:
+        return "bound parameters and result rows"
+    if debug_on:
+        return "result rows"
+    if exposes_params:
+        return "bound parameters"
+    return None
+
+
 def _echo(source: Source) -> Outcome:
-    if not source.echo:
-        return []
-    text = f"Datasource `{source.name}`: the engine logs every statement (echo is on). Evidence: configured."
-    return [(source.name, text, f"ds={source.name}|setting=echo")]
+    hits: list[Hit] = []
+    if source.echo is not None:
+        text = f"Datasource `{source.name}`: the engine logs every statement (echo is on). Evidence: configured."
+        hits.append((source.name, text, f"ds={source.name}|setting=echo"))
+    exposed = _exposed_values(source)
+    if exposed is not None:
+        evidence_kind = "configured" if source.echo is not None else "effective"
+        text = (
+            f"Datasource `{source.name}`: SQLAlchemy logs {exposed} through sqlalchemy.engine. "
+            f"Evidence: {evidence_kind}."
+        )
+        hits.append((source.name, text, f"ds={source.name}|setting=echo-values"))
+    if hits:
+        return hits
+    if source.logger_level is None:
+        return (
+            f"Datasource {source.name}: the sqlalchemy.engine logger level could not be read, "
+            "so value logging is not evaluated."
+        )
+    if source.logger_level <= logging.INFO and source.hide_parameters is None:
+        return (
+            f"Datasource {source.name}: hide_parameters could not be read while sqlalchemy.engine logs at INFO, "
+            "so value logging is not evaluated."
+        )
+    return []
 
 
 def _connect_timeout(source: Source) -> Outcome:
@@ -208,13 +246,14 @@ RULES = (
     Rule(
         RuleDefinition(
             "DB-DRIVER-007",
-            "Engine statement logging is enabled",
+            "Engine statement and value logging is enabled",
             DRIVER,
             "LOW",
-            "Detects an engine created with echo (or echo_pool) on, which logs every statement, and its parameters "
-            "when echo is 'debug', through the sqlalchemy.engine logger and adds overhead while on.",
-            "Turn echo off once the investigation it was enabled for is over, or enable it only in an environment "
-            "where its overhead and log volume do not matter.",
+            "Detects statement and value logging through echo or the sqlalchemy.engine logger. SQLAlchemy logs "
+            "statements and bound parameters at INFO unless hide_parameters is True, and logs result rows at DEBUG "
+            "(echo='debug' or logger level DEBUG), exposing values and adding overhead while on.",
+            "Turn echo off and keep the sqlalchemy.engine logger above INFO once diagnosing is over, or set "
+            "hide_parameters=True when only statements are needed in a non-production environment.",
             "https://docs.sqlalchemy.org/en/20/core/engines.html#sqlalchemy.create_engine.params.echo",
         ),
         _echo,

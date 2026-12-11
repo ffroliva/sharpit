@@ -170,7 +170,7 @@ def _batched_query(context: Any) -> str:
             mapper = compiled.compile_state._primary_entity.mapper  # noqa: SLF001
             name = mapper.class_.__name__
             return f"select({name}).where({name}.{mapper.get_property_by_column(where.left).key}.in_(ids))"
-    except Exception:  # noqa: BLE001, S110 - introspection is defensive: a text or Core statement has no entity
+    except Exception:  # noqa: S110 - introspection is defensive: a text or Core statement has no entity
         pass
     return GENERIC_BATCH
 

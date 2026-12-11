@@ -125,8 +125,8 @@ def test_infer_state_runnable_cases():
 
 @pytest.mark.parametrize("wait", ["event", "queue", "executor"])
 def test_real_blocked_threads_waiting(wait: str):
-    import queue  # noqa: PLC0415
-    from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+    import queue
+    from concurrent.futures import ThreadPoolExecutor
 
     event, q = threading.Event(), queue.Queue[int]()
     executor = ThreadPoolExecutor(1, thread_name_prefix="t8-idle")

@@ -179,7 +179,9 @@ def available_reasons(ctx: SharpitContext) -> dict[str, str | None]:
 
     claude = session_store(ctx, Layout.CLAUDE_CODE)
     reasons["claude-code"] = None if claude.is_available() else claude.unavailable_reason()
-    reasons.update(PANEL_REASONS)  # the agent-sensor panels: no agent sensors in this version
+    reasons.update(PANEL_REASONS)  # the agent-sensor panels: code inventory and code paths have no sensor here
+    if ctx.capture.sensors is not None:  # QuarkusPanelAvailability: Side Effects is available once its service is armed
+        reasons["side-effects"] = None
     return reasons
 
 

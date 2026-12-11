@@ -392,7 +392,7 @@ def test_route_two_mounts_deep_is_explained():
 
 def test_mount_without_middleware_keeps_its_parent_chain():
     # council round 2 (Claude #7): a mount adding no middleware took the chain appended last (a sibling's)
-    from starlette.staticfiles import StaticFiles  # noqa: PLC0415
+    from starlette.staticfiles import StaticFiles
 
     api = FastAPI()
     api.get("/ping")(lambda: "p")

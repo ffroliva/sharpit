@@ -65,9 +65,11 @@ _VENDOR_PREFIXES = (
     "sk-ant-",
     "sk-proj-",
 )  # fmt: skip: keep in step with _VENDOR_TOKEN
-_SECRET_HINT = re.compile(
-    "|".join(re.escape(hint) for hint in ("=", "://", "eyJ", _PEM_MARKER, "AKIA", "ASIA", *_VENDOR_PREFIXES))
-)
+_SECRET_HINTS = ("=", "://", "eyJ", _PEM_MARKER, "AKIA", "ASIA", *_VENDOR_PREFIXES)
+_SECRET_HINT = re.compile("|".join(re.escape(hint) for hint in _SECRET_HINTS))
+# the hints one word can hold: a hint with a space in it spans two words, and the token pass reads one word at a time
+_WORD_HINT = re.compile("|".join(re.escape(hint) for hint in _SECRET_HINTS if not re.search(r"\s", hint)))
+_HINTED_WORDS_MAX = 16  # past this many words with a hint, the pass over every word costs less than one per hint
 
 
 def _has_vendor_token(value: str) -> bool:
@@ -375,9 +377,33 @@ def _mask_glued(m: re.Match[str]) -> str:
 
 
 def _mask_tokens(tracked: Tracked) -> None:
-    """The token pass. A text with no hint holds no token with one, and this pass is a Python call per word."""
-    if _SECRET_HINT.search(tracked.text):
-        tracked.sub(_TEXT_TOKEN, _mask_token)
+    """The token pass. ``_mask_token`` returns a word with no hint unchanged, so only the words that hold one are read.
+
+    Each word is found from a hint: its run backwards gives its start, its run forwards its end, so it is the word the
+    pass over every word reads there. A text with many such words takes that pass instead: the output is the same.
+    """
+    text = tracked.text
+    found = _WORD_HINT.search(text)
+    if found is None:
+        return
+    # Exactness depends on _mask_token returning a word unchanged when it holds no hint.
+    backwards = text[::-1]
+    last = len(text) - 1
+    edits: list[tuple[int, int, str]] = []
+    for _ in range(_HINTED_WORDS_MAX):
+        back = last - found.start()
+        run = _TEXT_TOKEN.match(backwards, back)
+        word = run and _TEXT_TOKEN.match(text, len(text) - run.end())
+        if not word:  # a hint holds no space, so a word is always there; if not, the pass over every word is safe
+            break
+        replacement = _mask_token(word)
+        if replacement != word[0]:
+            edits.append((word.start(), word.end(), replacement))
+        found = _WORD_HINT.search(text, word.end())
+        if found is None:
+            tracked.apply(edits)
+            return
+    tracked.sub(_TEXT_TOKEN, _mask_token)
 
 
 _GLUED_EDGES = f"{_TOKEN_LEAD}{_TOKEN_TRAIL}="  # a key's ``=`` beside a mask is no connection-string credential
@@ -556,6 +582,10 @@ class Masker:
         """Whether ``text`` contains sharpit's own token or identity key."""
         return any(secret in text for secret in self._never_shown)
 
+    def masked_twin(self) -> Masker:
+        """Return a fresh ``MASKED`` twin with secret masking on, keeping this masker's token and identity key."""
+        return Masker(Exposure.MASKED, True, self._token, identity_key=self.identity_key)
+
     def mask(self, name: str, value: object) -> tuple[object | None, bool]:
         """Return ``(display_value, masked)``."""
         # sharpit's own token and identity key are never shown, whatever the mask setting or exposure: one grants the
@@ -667,6 +697,21 @@ class Masker:
             return path
         every = self._exposure is Exposure.METADATA_ONLY
         return "/".join(_mask_segment_matrix(segment, every) for segment in path.split("/"))
+
+    def mask_path_every_matrix(self, path: str) -> str:
+        """``mask_path`` with every ``;name=value`` matrix parameter masked whole (traces and journal)."""
+        path = self.mask_path(path)
+        if ";" not in path:
+            return path
+        shown, masked = self.mask("password", "x")
+        if shown is not None and not masked:  # the callers' former reveal probe: a console secret "x" keeps masking
+            return path
+        segments: list[str] = []
+        for segment in path.split("/"):
+            head, *params = segment.split(";")
+            shown = [f"{p.partition('=')[0]}={MASK}" if "=" in p else MASK for p in params]
+            segments.append(";".join([head, *shown]))
+        return "/".join(segments)
 
     def mask_query(self, query: str) -> str | None:
         """Mask each ``name=value`` pair of a raw query string by name and by value; the raw name is kept.

@@ -9,7 +9,9 @@ from starlette.middleware.httpsredirect import HTTPSRedirectMiddleware
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from fastapi import FastAPI
-from sharpit.engine.collectors.security import View
+from sharpit.engine.collectors.security import Inputs, View
+from sharpit.engine.collectors.security.report import scan_evaluation
+from sharpit.engine.spi import SecuredRoute, SecurityFacts, SecurityModel
 
 RuleRun = Callable[..., list[tuple[str, str]]]
 DEV_SECRET = "dev-only-signing-secret-9f8e7d"
@@ -87,3 +89,43 @@ def test_literal_secret_default_message_has_no_value(run_rule: RuleRun, tmp_path
     found = run_rule("SEC-CONFIG-007", _app(), source=_package(tmp_path))
     assert found != []
     assert DEV_SECRET not in repr(found)
+
+
+def test_literal_secret_default_in_a_sensitive_named_file_has_distinct_fingerprints(
+    inputs_of, service_for, tmp_path: Path
+):
+    package = tmp_path / "shop"
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "tokens.py").write_text(
+        "import os\n"
+        f'SECRET_ONE = os.getenv("SECRET_ONE", "{DEV_SECRET}")\n'
+        f'SECRET_TWO = os.getenv("SECRET_TWO", "{DEV_SECRET}")\n',
+        encoding="utf-8",
+    )
+    service = service_for(lambda: inputs_of(_app(), source=package))
+    scan_id = service.scan()["violationDetails"]["scanId"]
+    fingerprints = service.violations("SEC-CONFIG-007", scan_id, 0, 100)["fingerprints"]
+    assert len(fingerprints) == 2
+    assert len(set(fingerprints)) == 2
+
+
+def test_https_in_production_skips_with_unread_middleware_stack():
+    # adapted from: SecurityRulesTests.strictHttpFirewallUnknownDoesNotEstablishAPassOrUsableEvidence
+    model = SecurityModel(
+        True,
+        (),
+        (),
+        (SecuredRoute(("GET",), "/items", "app:items"),),
+        ("Middleware stack could not be read.",),
+    )
+    inputs = Inputs(model, SecurityFacts(False, None, (), (), ()), None, view=PRODUCTION)
+    evaluation = scan_evaluation(inputs)
+    skip_reasons = getattr(evaluation.detail, "skip_reasons", {})
+    assert "SEC-CONFIG-006" in evaluation.skipped
+    assert "SEC-CONFIG-006" not in evaluation.evaluated
+    assert skip_reasons.get("SEC-CONFIG-006") == "Middleware stack could not be read to check HTTPS enforcement."
+    assert [item for item in evaluation.evidence["limitations"] if "Middleware stack" in item] == [
+        "Middleware stack could not be read."
+    ]
+    assert not any(f.rule_id == "SEC-CONFIG-006" for f in evaluation.findings)

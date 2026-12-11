@@ -123,7 +123,7 @@ atexit.register(_PROBE_RUNNER.close)
 
 
 def _attribute(key: str, masker: Masker, value: str, dialect: Dialect) -> str | None:
-    return _attributes(masker, {key: value}, dialect)[0]["value"]  # noqa: SLF001
+    return _attributes(masker, {key: value}, dialect)[0]["value"]
 
 
 def _recorded(masker: Masker, sql: str, dialect: Dialect, error: BaseException | None = None) -> dict[str, Any]:
@@ -157,7 +157,7 @@ SERVER_NAMES = {
 def _orm_statement(_masker: Masker, statement: str, dialect: Dialect) -> str | None:
     """``sqla/orm.py`` masks with ``report_masker()``, whatever the caller's masker, so the argument goes unused."""
     bind = SimpleNamespace(dialect=SimpleNamespace(name=SERVER_NAMES[dialect]))
-    return _unbounded_read_statement_shape(SimpleNamespace(session=SimpleNamespace(bind=bind)), statement)[0]  # noqa: SLF001
+    return _unbounded_read_statement_shape(SimpleNamespace(session=SimpleNamespace(bind=bind)), statement)[0]
 
 
 def _test_session_sql(masker: Masker, statement: str, dialect: Dialect) -> str | None:
@@ -234,7 +234,7 @@ def _trace_status(masker: Masker, text: str, dialect: Dialect) -> str | None:
         attributes={"db.system": SERVER_NAMES[dialect]},
         events=[],
     )
-    return SpanBuffer(masker, application=lambda: None)._span(span)["statusMessage"]  # noqa: SLF001
+    return SpanBuffer(masker, application=lambda: None)._span(span)["statusMessage"]
 
 
 def _transaction_error(masker: Masker, text: str, dialect: Dialect) -> str | None:
@@ -266,7 +266,7 @@ def _data_warning(masker: Masker, text: str, dialect: Dialect) -> str | None:
         masker=masker,
         capture=SimpleNamespace(raw_sqlite_seen=False, engine_registry=_registry(dialect)),
     )
-    return data._masked(ctx, f"Could not read a mapper (RuntimeError: {text})").removesuffix(")")  # noqa: SLF001
+    return data._masked(ctx, f"Could not read a mapper (RuntimeError: {text})").removesuffix(")")
 
 
 def _health_failure(masker: Masker, text: str, dialect: Dialect) -> str | None:
@@ -276,7 +276,7 @@ def _health_failure(masker: Masker, text: str, dialect: Dialect) -> str | None:
             capture=SimpleNamespace(raw_sqlite_seen=False, engine_registry=_registry(dialect)),
         )
     )
-    return HealthService._failure(service, RuntimeError(text))  # noqa: SLF001
+    return HealthService._failure(service, RuntimeError(text))
 
 
 def _probe_error(masker: Masker, text: str, dialect: Dialect) -> str | None:
@@ -290,11 +290,11 @@ def _probe_error(masker: Masker, text: str, dialect: Dialect) -> str | None:
 
 def _postgresql_failure(masker: Masker, statement: str) -> str | None:
     ctx: Any = SimpleNamespace(masker=masker)
-    return postgresql_sections._describe(ctx, "Indexes", RuntimeError(error_text(statement, PSYCOPG)))  # noqa: SLF001
+    return postgresql_sections._describe(ctx, "Indexes", RuntimeError(error_text(statement, PSYCOPG)))
 
 
 def _mysql_failure(masker: Masker, statement: str) -> str | None:
-    return mysql_sections._reason(masker, RuntimeError(error_text(statement, PYMYSQL)))  # noqa: SLF001
+    return mysql_sections._reason(masker, RuntimeError(error_text(statement, PYMYSQL)))
 
 
 LAST_ERROR_HEAD = "Worker 1 failed executing transaction"

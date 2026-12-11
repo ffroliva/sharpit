@@ -9,15 +9,18 @@ unbinds it, leaving the resident hook inert.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sharpit.engine.capture.journal import JournalSink
-from sharpit.engine.sensors.audit import AuditHub, Sensor, hub
+from sharpit.engine.sensors.audit import AuditHub, Sensor, hub, row_size
 from sharpit.engine.sensors.files import FilesSensor
 from sharpit.engine.sensors.floor import DEFAULT_REASONS, SWITCHABLE_SENSORS
 from sharpit.engine.sensors.processes import ProcessesSensor
 from sharpit.engine.sensors.rows import RINGED, SensorRows, TeeSink
 from sharpit.engine.sensors.sinks import SecuritySinksSensor, SinkMatcher
+
+if TYPE_CHECKING:
+    from sharpit.engine.masking import Masker
 
 BUILT = RINGED  # the sensors this version builds
 SWITCHABLE = tuple(name for name in SWITCHABLE_SENSORS if name in BUILT)  # BootUI keeps processes always on
@@ -54,6 +57,7 @@ class SensorLane:
         audit: AuditHub = hub,
         configured: tuple[str, ...] | None = None,
         rows: SensorRows | None = None,
+        on_matcher: Callable[[SinkMatcher | None], None] | None = None,
     ) -> None:
         self._sensors = {sensor.name: sensor for sensor in sensors}
         self._configured = frozenset(self._sensors if configured is None else configured)
@@ -63,13 +67,17 @@ class SensorLane:
         # off by the action or by configuration (a switchable sensor nobody asked for starts off): kept across restarts
         self._off = {name for name in self._sensors if name in SWITCHABLE and name not in self._configured}
         self._matcher: SinkMatcher | None = getattr(self._sensors.get("security-sinks"), "matcher", None)
+        self._on_matcher = on_matcher
         self.attached = False
         self.rows = rows or SensorRows()
         self._sync_matcher()
 
     def _sync_matcher(self) -> None:
         if self._matcher is not None:
-            self._matcher.enabled = self.is_on("security-sinks")
+            on = self.is_on("security-sinks")
+            self._matcher.enabled = on
+            if self._on_matcher is not None:
+                self._on_matcher(self._matcher if on else None)
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -165,16 +173,27 @@ def build_lane(
     request_values: bool = False,
     context_id: str = "",
     owner: Callable[[Mapping[str, Any]], str | None] = lambda scope: None,
+    masker: Masker | None = None,
+    on_matcher: Callable[[SinkMatcher | None], None] | None = None,
 ) -> SensorLane | None:
     """The lane for ``configured`` sensors, or None: nothing configured, or no journal to offer to."""
     available = BUILT if request_values else tuple(name for name in BUILT if name != "security-sinks")
     if not any(name in configured for name in available) or sink is None:
         return None
+    rows = SensorRows()
+    tee = TeeSink(sink, rows)
+
+    def _publish_sink_row(row: Mapping[str, Any]) -> None:
+        started = 0 if row.get("requestId") is None else int(row["at"])
+        tee.offer_flat(dict(row), row_size(row), started)
+
     matcher = (
         SinkMatcher(
             context_id,
             on=False,
             owner=owner,
+            masker=masker,
+            publish=_publish_sink_row,
         )
         if request_values
         else None
@@ -187,6 +206,5 @@ def build_lane(
         built["security-sinks"] = lambda: SecuritySinksSensor(matcher)
     # a switchable sensor is built even when not configured, off: the action may switch it on (BootUI's toggle)
     wanted = [name for name in available if name in configured or name in SWITCHABLE]
-    rows = SensorRows()
-    lane = SensorLane([built[name]() for name in wanted], TeeSink(sink, rows), audit, configured, rows)
+    lane = SensorLane([built[name]() for name in wanted], tee, audit, configured, rows, on_matcher=on_matcher)
     return lane

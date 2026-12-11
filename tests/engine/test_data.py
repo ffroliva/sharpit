@@ -9,19 +9,19 @@ from typing import Any
 import pytest
 
 pytest.importorskip("sqlalchemy")
-import sqlalchemy as sa  # noqa: E402
-from sqlalchemy import exc, orm  # noqa: E402
-from sqlalchemy.orm import DeclarativeBase, mapped_column, relationship  # noqa: E402
+import sqlalchemy as sa
+from sqlalchemy import exc, orm
+from sqlalchemy.orm import DeclarativeBase, mapped_column, relationship
 
-from data_support import spy_on_configure  # noqa: E402
-from fastapi import FastAPI  # noqa: E402
-from sharpit import install  # noqa: E402
-from sharpit.engine import sqla  # noqa: E402
-from sharpit.engine.activation import ActivationStatus  # noqa: E402
-from sharpit.engine.collectors import data  # noqa: E402
-from sharpit.engine.context import SharpitContext  # noqa: E402
-from sharpit.engine.sqltext import Dialect  # noqa: E402
-from sharpit.settings import SharpitSettings  # noqa: E402
+from data_support import spy_on_configure
+from fastapi import FastAPI
+from sharpit import install
+from sharpit.engine import sqla
+from sharpit.engine.activation import ActivationStatus
+from sharpit.engine.collectors import data
+from sharpit.engine.context import SharpitContext
+from sharpit.engine.sqltext import Dialect
+from sharpit.settings import SharpitSettings
 
 pytestmark = pytest.mark.needs_sqlalchemy
 
@@ -61,7 +61,7 @@ def test_data_warning_uses_the_application_family(monkeypatch: pytest.MonkeyPatc
     error = RuntimeError("failed")
     text = f"Could not read owner (RuntimeError: {error})"
     try:
-        data._masked(ctx, text, error)  # noqa: SLF001
+        data._masked(ctx, text, error)
         assert families == [Dialect.POSTGRESQL]
     finally:
         handle.uninstall_capture()
@@ -78,7 +78,7 @@ def test_data_warning_keeps_a_falsy_application_family(monkeypatch: pytest.Monke
     monkeypatch.setattr(data, "error_text", spy)
     handle = install(FastAPI(), enabled="ON", show_banner=False, engines=[sa.create_engine("sqlite://")])
     try:
-        data._masked(handle.context, "Could not read owner")  # noqa: SLF001
+        data._masked(handle.context, "Could not read owner")
         assert seen == [Dialect.SQLITE]
     finally:
         handle.uninstall_capture()

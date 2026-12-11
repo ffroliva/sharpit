@@ -208,7 +208,7 @@ class TracedConnection(_TracedConnectionMixin, sqlite3.Connection):
 def _caller_untraced(depth: int) -> bool:
     """Whether ``sqlite3.connect`` was called by one of ``UNTRACED_CALLERS``, or from inside SQLAlchemy's pool or engine
     (a ``creator`` callable): decided once per connection, over at most ``_CALLER_FRAMES`` frames."""
-    frame = sys._getframe(depth)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    frame = sys._getframe(depth)  # pyright: ignore[reportPrivateUsage]
     direct = True
     for _ in range(_CALLER_FRAMES):
         name = frame.f_globals.get("__name__", "")

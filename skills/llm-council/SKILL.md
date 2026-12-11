@@ -23,7 +23,8 @@ Run `skills/pr-council-review/SKILL.md` (PR or branch mode). Keep its findings t
 ## 3. External reviewers
 
 Model configuration and the exact headless commands live in the `harness-delegation` skill
-(`~/.agents/skills/harness-delegation/SKILL.md`): Codex uses `gpt-6-luna`; Antigravity uses `gemini-3.8-flash-*` only.
+(`~/.agents/skills/harness-delegation/SKILL.md`), which names the current model for each harness. Pass the model
+explicitly and confirm in the job's log which model ran (a retired model id makes the dispatcher exit with 73).
 Launch each one in the background with a timeout and a log file.
 
 Give each the same brief, and **not** the Claude findings (an anchored reviewer confirms instead of finding):

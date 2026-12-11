@@ -43,6 +43,7 @@ it('Scan posts rest-api/scan and shows the findings with the score', async () =>
   expect(score()).toBe('90');
 });
 
+// ported: RestApi.vue:294 (`v-if="panel.dismissedResults.length > 0"`)
 it('dismiss and restore go through dismissed-rules and the reloaded report changes the score', async () => {
   let dismissed = false;
   h.route((url, init) => {
@@ -57,7 +58,9 @@ it('dismiss and restore go through dismissed-rules and the reloaded report chang
   await until(() => expect(score()).toBe('90'));
   button(/^Dismiss RAPI-NAME-001/).click();
   await until(() => expect(score()).toBe('100'));
-  (h.target.querySelector('input[type="checkbox"]') as HTMLInputElement).click();
+  const dismissedSection = h.target.querySelector('section[aria-label="Dismissed rules"]');
+  expect(dismissedSection).not.toBeNull();
+  expect(dismissedSection?.textContent).toContain('Dismissed rules (1)');
   await until(() => expect(button(/^Restore RAPI-NAME-001/)).toBeTruthy());
   button(/^Restore RAPI-NAME-001/).click();
   await until(() => expect(score()).toBe('90'));

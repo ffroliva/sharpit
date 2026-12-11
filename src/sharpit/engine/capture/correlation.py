@@ -69,7 +69,7 @@ def new_request_id() -> str:
 
 @contextmanager
 def internal() -> Generator[None]:
-    """Mark sharpit's own work (health checks, migration reads) so the SQL listener skips it."""
+    """Mark sharpit's own work (health checks, migration reads, OSV/EPSS/GitHub calls) so listeners skip it."""
     token = INTERNAL.set(True)
     try:
         yield

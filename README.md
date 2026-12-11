@@ -84,7 +84,7 @@ installed packages for known vulnerabilities when you ask for it. Every panel in
 swallows an exception, and runs the REST API advisor over your routes. When capture cannot see enough to judge, the
 run fails closed.
 
-> **Status: alpha (0.10.0, FastAPI and Starlette console; Flask supported for test gates).** Django is not supported. See [CHANGELOG.md](https://github.com/ffroliva/sharpit/blob/main/CHANGELOG.md).
+> **Status: alpha (0.10.0, FastAPI and Starlette console; Flask supported for test gates — [example](https://github.com/ffroliva/sharpit/blob/main/examples/flask_sample/app.py)).** Django is not supported. See [CHANGELOG.md](https://github.com/ffroliva/sharpit/blob/main/CHANGELOG.md).
 
 ## Security
 
@@ -127,9 +127,9 @@ See the [Safety model](https://ffroliva.github.io/sharpit/safety/) and the
 | Routes | Every route with its handler and dependency providers; the REST API advisor |
 | SQL | Every statement from SQLAlchemy (sync and async) or raw `sqlite3`, with the request that ran it; N+1 candidates per route and the slowest statement |
 | Databases | PostgreSQL and MySQL panels read on request, Alembic migrations, SQLAlchemy models |
-| Requests and errors | HTTP exchanges, unhandled exceptions and swallowed exceptions |
-| Runtime | Health checks, connection pools, and loggers whose level you can change while the app runs |
-| Security | The security advisor, per-route authentication schemes, an HTTP security header and CORS probe, and an OSV/EPSS vulnerability scan (see [Security](#security)) |
+| Requests and errors | HTTP exchanges, unhandled exceptions and swallowed exceptions; Live Activity over the bounded runtime journal |
+| Runtime | Health checks, connection pools, transaction-aware request insights, and loggers whose level you can change while the app runs |
+| Security | The security advisor, per-route authentication schemes, an HTTP security header and CORS probe, OSV/EPSS vulnerability assessment, and opt-in request-value security-sink checks for commands, file paths, SQL and observed outbound URLs (see [Security](#security)) |
 | CI | `pytest --sharpit`: query budgets, N+1 queries, swallowed exceptions, baselines, JSON and JUnit reports, a GitHub Action |
 | Automation | The `sharpit` command-line client with exit codes for scripts; an MCP endpoint for AI coding agents, off by default |
 
@@ -190,6 +190,20 @@ pytest --sharpit --sharpit-baseline=sharpit-baseline.json         # in CI: only 
 
 See [The safety gate](https://github.com/ffroliva/sharpit/blob/main/docs/pytest-safety-gate.md) for exit-status
 behavior and the baseline workflow.
+
+### Flask: test gates
+
+`pytest --sharpit` gates Flask applications without mounting the web console: it inspects `url_map` for the REST API
+advisor, tracks SQLAlchemy and `sqlite3` queries per test for N+1 and budget gates, and checks observed responses
+through `sharpit_http_observed(app)`.
+[`examples/flask_sample/app.py`](https://github.com/ffroliva/sharpit/blob/main/examples/flask_sample/app.py) provides a
+runnable Flask-SQLAlchemy sample with a planted N+1 route (`/owners/n-plus-one`) and a fixed `selectinload` route
+(`/owners`), verified in
+[`tests/test_example_flask_gate.py`](https://github.com/ffroliva/sharpit/blob/main/tests/test_example_flask_gate.py):
+
+```bash
+uv run flask --app examples.flask_sample.app:create_app run
+```
 
 ### GitHub Action
 
@@ -331,8 +345,8 @@ sharpit ports BootUI feature by feature: 0.6.0 targets BootUI 2.3.0, 0.7.0 targe
 | MCP/CLI tools | 54 | 71 | 71 | 73 | 73 | 74 | 116 | 116 | 116 |
 | Tools under BootUI's exact names | 45 | 62 | 62 | 64 | 64 | 65 | - | - | - |
 | Panels | 31 | 48 (46 listed in the console) | 48 (46 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 65 (Spring) | 65 (Spring) | 65 (Spring) |
-| Runtime insight kinds that evaluate | none | 8 of 28 registered | 10 of 28 registered | 11 of 29 registered | 11 of 29 registered | 11 of 29 registered | 28 | 28 | 29 |
-| Applicable BootUI GET fixture cases served | not measured | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 41 across 38 routes (5 shape-identical, 36 partial) | 65 | not captured | 56 |
+| Runtime insight kinds that evaluate | none | 8 of 28 registered | 10 of 28 registered | 11 of 29 registered | 11 of 29 registered | 12 of 29 registered | 28 | 28 | 29 |
+| Applicable BootUI GET fixture cases served | not measured | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 42 across 39 routes (5 shape-identical, 37 partial) | 65 | not captured | 56 |
 
 The sharpit 0.10.0 column describes the 0.10.0 release. The increase from 33 to 41 reflects an inventory
 correction for existing routes. Most cases marked `n-a` are served with fixtures that cannot establish parity.

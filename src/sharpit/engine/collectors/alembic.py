@@ -451,7 +451,7 @@ async def _read(
         return DatabaseRead(name, None, f"Reading the database version timed out after {timeout:g}s", checked)
     except sqla.ReadOnlyUnavailable as exc:
         return DatabaseRead(name, None, exc.reason, checked)
-    except Exception as exc:  # noqa: BLE001  # a failed read is reported for that database, never raised
+    except Exception as exc:  # a failed read is reported for that database, never raised
         dialect = dialect_of_name(getattr(getattr(engine, "dialect", None), "name", None)) or Dialect.UNSUPPORTED
         reason = error_text(ctx.masker, exc, dialect) or type(exc).__name__
         return DatabaseRead(name, None, reason, checked)

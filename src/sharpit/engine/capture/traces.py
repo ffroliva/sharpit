@@ -38,28 +38,10 @@ _HEADER_PREFIXES = ("http.request.header.", "http.response.header.")
 _SQL_PARAMETER_KEYS = re.compile(r"(?:^|[._])(?:parameters?|bind_?params?)(?:[._]|$)", re.IGNORECASE)
 
 
-def _reveals(masker: Masker) -> bool:
-    """True under FULL exposure or with secret masking off: the same switch ``Masker.mask_path`` honours."""
-    shown, masked = masker.mask("password", "x")
-    return shown is not None and not masked
-
-
-def _mask_matrix(masker: Masker, path: str) -> str:
-    """Mask every ``;name=value`` matrix parameter (BootUI masks them whole: session ids live there)."""
-    if ";" not in path or _reveals(masker):
-        return path
-    segments: list[str] = []
-    for segment in path.split("/"):
-        head, *params = segment.split(";")
-        shown = [f"{p.partition('=')[0]}={MASK}" if "=" in p else MASK for p in params]
-        segments.append(";".join([head, *shown]))
-    return "/".join(segments)
-
-
 def _path(masker: Masker, key: str, value: str) -> str:
     """A path attribute as shown: never an absolute URL's scheme or authority, never the query (summary)."""
     path = urlsplit(value).path if key in _URL_KEYS else value.partition("?")[0]
-    return _mask_matrix(masker, masker.mask_path(path))
+    return masker.mask_path_every_matrix(path)
 
 
 def _url(masker: Masker, key: str, value: str) -> str:

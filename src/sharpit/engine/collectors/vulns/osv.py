@@ -22,6 +22,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol, cast
 
+from sharpit.engine.capture.correlation import internal
 from sharpit.engine.collectors.vulns.deadline import SCAN_DEADLINE_EXCEEDED, ScanDeadline
 from sharpit.engine.collectors.vulns.inventory import Package
 
@@ -58,7 +59,7 @@ def request_json(
 ) -> Any:
     """Send ``request`` and parse its JSON body; any failure raises ``OsvError``."""
     try:
-        with opener.open(request, timeout=timeout) as response:
+        with internal(), opener.open(request, timeout=timeout) as response:
             status = int(getattr(response, "status", 200))
             body = _read_bounded_body(response, timeout, max_bytes, deadline)
     except OsvError:

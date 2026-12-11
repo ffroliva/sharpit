@@ -456,11 +456,11 @@ def test_an_exhausted_budget_skips_the_remaining_sections() -> None:
 
 @NEEDS_PG
 def test_sections_on_real_server() -> None:
-    import asyncio  # noqa: PLC0415
+    import asyncio
 
-    import sqlalchemy as sa  # noqa: PLC0415
+    import sqlalchemy as sa
 
-    from sharpit.engine.sqla import run_db_read  # noqa: PLC0415
+    from sharpit.engine.sqla import run_db_read
 
     url = PG_URL.replace("postgresql://", "postgresql+psycopg://", 1) if "+" not in PG_URL.split("://")[0] else PG_URL
     engine = sa.create_engine(url)

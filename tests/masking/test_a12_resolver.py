@@ -116,7 +116,7 @@ MODES = {"generic": Dialect.UNSUPPORTED, "mysql_family": Dialect.MYSQL_FAMILY, "
 
 
 def _stacktrace(masker: Masker, text: str, dialect: Dialect) -> str | None:
-    return gates._attribute("exception.stacktrace", masker, gates.stacktrace_text(text, SURFACE_SQL), dialect)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    return gates._attribute("exception.stacktrace", masker, gates.stacktrace_text(text, SURFACE_SQL), dialect)  # pyright: ignore[reportPrivateUsage]
 
 
 SURFACES: dict[str, gates.Driver] = {**gates.ERROR_DRIVERS, "exception_stacktrace": _stacktrace}

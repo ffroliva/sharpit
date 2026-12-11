@@ -21,7 +21,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 HERE = Path(__file__).parent
-PASSWORD = "sharpit"  # noqa: S105 - a throwaway container
+PASSWORD = "sharpit"  # a throwaway container
 DATABASE = "sharpit"
 BOOT_SECONDS = 120.0
 

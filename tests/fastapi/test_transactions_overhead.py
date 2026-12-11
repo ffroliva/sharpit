@@ -11,7 +11,7 @@ import pytest
 
 sa = pytest.importorskip("sqlalchemy")
 
-from tests.overhead import check_budget, paired  # noqa: E402
+from tests.overhead import Paired, check_budget, paired  # noqa: E402
 
 from fastapi import FastAPI  # noqa: E402
 from sharpit import install  # noqa: E402
@@ -54,8 +54,7 @@ def handle() -> Iterator[tuple[SharpitHandle, Any, Any]]:
     engine.dispose()
 
 
-def test_transaction_overhead_budget(handle: tuple[SharpitHandle, Any, Any]) -> None:
-    installed, engine, recorder = handle
+def _measure_detached_vs_attached(engine: Any) -> Paired:
     with engine.connect() as connection:
         with connection.begin():  # warm SQLAlchemy's event path
             pass
@@ -71,9 +70,29 @@ def test_transaction_overhead_budget(handle: tuple[SharpitHandle, Any, Any]) -> 
             with _listeners_detached():
                 return round_transactions()
 
-        result = paired(detached_round, round_transactions, ROUNDS)
+        return paired(detached_round, round_transactions, ROUNDS)
+
+
+def test_transaction_overhead_budget(handle: tuple[SharpitHandle, Any, Any]) -> None:
+    installed, engine, recorder = handle
+    journal = installed.context.capture.journal
+    assert journal is not None
+    result = _measure_detached_vs_attached(engine)
     assert recorder.report([])["totalCaptured"] == 1 + ROUNDS * PER_ROUND
+    assert journal.status()["recorded"].get("transaction") == 1 + ROUNDS * PER_ROUND
     check_budget("SQLAlchemy transaction listener pair", result, BUDGET_NS, "µs", 1000)
+
+
+def test_transaction_overhead_budget_journal_on_panel_paused(handle: tuple[SharpitHandle, Any, Any]) -> None:
+    installed, engine, recorder = handle
+    journal = installed.context.capture.journal
+    assert journal is not None
+    assert journal.accepts("transaction")
+    recorder.set_recording(False)
+    result = _measure_detached_vs_attached(engine)
+    assert recorder.report([])["totalCaptured"] == 0
+    assert journal.status()["recorded"].get("transaction") == 1 + ROUNDS * PER_ROUND
+    check_budget("SQLAlchemy transaction listener pair, journal on, panel paused", result, BUDGET_NS, "µs", 1000)
 
 
 def test_overhead_measures_production_contexts_path(

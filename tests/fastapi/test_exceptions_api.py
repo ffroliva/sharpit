@@ -589,7 +589,7 @@ def test_logged_classified_exception_ignores_message_override(case: str) -> None
     def logs() -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
         try:
             raise driver('invalid input syntax for type integer: "hunter2secret"')
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.exception("failed: %s", exc)
         try:
             raise MyError

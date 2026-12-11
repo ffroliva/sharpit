@@ -1,4 +1,4 @@
-"""The security-sinks sensor: request values that reach a started command or a file path."""
+"""The security-sinks sensor: request values that reach SQL text, a started command, a file path, or an outbound URL."""
 
 from sharpit.engine.sensors.sinks.matcher import (
     Row,

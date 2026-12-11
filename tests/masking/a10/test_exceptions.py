@@ -78,7 +78,7 @@ def test_exception_store_keeps_ordinary_value_error_cause_and_hides_sqlite_drive
     with sa.create_engine("sqlite://").connect() as connection:
         try:
             connection.exec_driver_sql(f"ATTACH DATABASE '/no/dir/{SECRET}' AS x")
-        except Exception as db_outer:  # noqa: BLE001
+        except Exception as db_outer:
             store.record(db_outer, "test", None, None)
 
     groups = {group["message"]: group["id"] for group in store.report()["groups"]}

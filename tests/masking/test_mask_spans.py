@@ -231,7 +231,7 @@ def test_metadata_only_reports_nothing() -> None:
         "https://key@sentry.io/1",
         "Server=x;Password=y",
         "https://h/p?token=abc",
-        *(f"{prefix}{'a' * 20}" for prefix in masking._VENDOR_PREFIXES),  # noqa: SLF001
+        *(f"{prefix}{'a' * 20}" for prefix in masking._VENDOR_PREFIXES),
     ],
 )
 def test_the_fast_path_lets_every_secret_shape_through(value: str) -> None:

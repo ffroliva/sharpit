@@ -38,7 +38,7 @@ SURFACES: dict[str, gates.Surface] = {
 
 def rows_for(surface: str, rows: int, seeds: Sequence[int]) -> list[Row]:
     """The corpus a surface is read against: its mode's dialect, the same rows in every process."""
-    dialect = gates.DIALECTS[gates._mode(surface)]  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    dialect = gates.DIALECTS[gates._mode(surface)]  # pyright: ignore[reportPrivateUsage]
     return [row for seed in seeds for row in sql_corpus.rows(seed, rows, dialect)]
 
 
@@ -51,7 +51,7 @@ def counts(surface: str, rows: Sequence[Row]) -> dict[str, int]:
 
 
 def main(spec: dict[str, object]) -> dict[str, int]:
-    import sharpit  # noqa: PLC0415
+    import sharpit
 
     expected = os.path.realpath(os.environ["SHARPIT_MUTANT_SRC"])
     assert os.path.realpath(sharpit.__file__).startswith(expected), sharpit.__file__  # the mutated copy, not the repo

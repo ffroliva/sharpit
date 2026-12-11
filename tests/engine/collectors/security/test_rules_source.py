@@ -8,7 +8,11 @@ from pathlib import Path
 import pytest
 
 from fastapi import FastAPI
+from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.collectors.security.report import RULES as SECURITY_RULES
+from sharpit.engine.collectors.security.report import SecurityService
+from sharpit.engine.masking import Exposure, Masker
+from sharpit.engine.singleflight import SingleFlight
 
 RuleRun = Callable[..., list[tuple[str, str]]]
 STRIPE_KEY = "sk_live_" + "4eC39HqLyjWDarjtT1zdp7dc"  # in pieces: GitHub push protection
@@ -240,10 +244,101 @@ def test_source_finding_target_and_fingerprint_are_unchanged(inputs_of, service_
     package = _shopapp(tmp_path, {"crypto.py": PLAINTEXT_CONTEXT, "tokens.py": PLAINTEXT_CONTEXT})
     service = service_for(lambda: inputs_of(FastAPI(), source=package))
     occurrences = service._scan_once(None).occurrences["SEC-AUTH-001"]
-    assert [(fingerprint, identity) for fingerprint, _, identity in occurrences] == [
-        ("security:SEC-AUTH-001:719f7214e56b8204", "shopapp/crypto.py:2"),
-        ("security:SEC-AUTH-001:535d315899101a9a", "shopapp/tokens.py:******"),
+    assert [(fingerprint, message, identity) for fingerprint, message, identity in occurrences] == [
+        (
+            "security:SEC-AUTH-001:719f7214e56b8204",
+            "shopapp/crypto.py line 2: a CryptContext lists a plaintext scheme.",
+            "shopapp/crypto.py:2",
+        ),
+        (
+            "security:SEC-AUTH-001:a5fe0463eb900859",
+            "shopapp/tokens.py line 2: a CryptContext lists a plaintext scheme.",
+            "shopapp/tokens.py:2",
+        ),
     ]
+
+
+def test_two_source_findings_in_a_sensitive_named_file_have_distinct_fingerprints(
+    inputs_of, service_for, tmp_path: Path
+):
+    package = _shopapp(
+        tmp_path,
+        {"tokens.py": f'SECRET_ONE = "{NAMED_SECRET}"\nSECRET_TWO = "{NAMED_SECRET}-2"\n'},
+    )
+    service = service_for(lambda: inputs_of(FastAPI(), source=package))
+    scan_id = service.scan()["violationDetails"]["scanId"]
+    fingerprints = service.violations("SEC-SRC-001", scan_id, 0, 100)["fingerprints"]
+    assert len(fingerprints) == 2
+    assert len(set(fingerprints)) == 2
+
+
+# adapted from: AdvisorViolationCollectorTests.evaluationGradesSurviveIdentitySanitizationAndLocationCompletionWithoutChangingPublicDetails  # noqa: E501
+def test_dismissing_one_finding_in_a_sensitive_named_file_keeps_the_other(inputs_of, service_for, tmp_path: Path):
+    package = _shopapp(
+        tmp_path,
+        {"tokens.py": f'SECRET_ONE = "{NAMED_SECRET}"\nSECRET_TWO = "{NAMED_SECRET}-2"\n'},
+    )
+    service = service_for(lambda: inputs_of(FastAPI(), source=package))
+    scan_id = service.scan()["violationDetails"]["scanId"]
+    first_fingerprint = service.violations("SEC-SRC-001", scan_id, 0, 100)["fingerprints"][0]
+    service.dismissals.add(first_fingerprint)
+    row = next((r for r in service.report()["results"] if r["id"] == "SEC-SRC-001"), None)
+    assert row is not None
+    assert row["violationCount"] == 1
+    assert row["sampleViolations"] == [
+        "shopapp/tokens.py line 2: assigns a literal to the secret-like name SECRET_TWO."
+    ]
+    service.dismissals.remove(first_fingerprint)
+    service.dismissals.dismiss_finding("SEC-SRC-001", "shopapp/tokens.py:1")
+    by_identity = next((r for r in service.report()["results"] if r["id"] == "SEC-SRC-001"), None)
+    assert by_identity is not None
+    assert by_identity["violationCount"] == 1
+
+
+def test_source_finding_fingerprint_does_not_depend_on_exposure(inputs_of, tmp_path: Path):
+    package = _shopapp(tmp_path, {"tokens.py": PLAINTEXT_CONTEXT})
+
+    def fingerprints(exposure: Exposure) -> list[str]:
+        service = SecurityService(
+            lambda: inputs_of(FastAPI(), source=package),
+            DismissalStore(tmp_path / exposure.value),
+            Masker(exposure, True),
+            SingleFlight(),
+            max_retained=10000,
+        )
+        scan_id = service.scan()["violationDetails"]["scanId"]
+        return service.violations("SEC-AUTH-001", scan_id, 0, 100)["fingerprints"]
+
+    assert fingerprints(Exposure.MASKED) == fingerprints(Exposure.METADATA_ONLY)
+
+
+@pytest.mark.parametrize(
+    ("rule_id", "code"),
+    [
+        pytest.param("SEC-AUTH-001", PLAINTEXT_CONTEXT, id="contexts"),
+        pytest.param("SEC-AUTH-006", "import bcrypt\nsalt = bcrypt.gensalt(rounds=6)\n", id="cheap-bcrypt"),
+        pytest.param("SEC-SRC-001", f'SECRET_KEY = "{NAMED_SECRET}"\n', id="named-secret"),
+        pytest.param("SEC-SRC-001", f'STRIPE = "{STRIPE_KEY}"\n', id="value-secret"),
+        pytest.param(
+            "SEC-OAUTH-002", 'import jwt\njwt.decode(t, k, audience="a", options={"verify_aud": False})\n', id="jwt"
+        ),
+    ],
+)
+def test_every_source_rule_fingerprint_does_not_depend_on_exposure(inputs_of, tmp_path: Path, rule_id: str, code: str):
+    package = _shopapp(tmp_path, {"tokens.py": code})
+
+    def fingerprints(exposure: Exposure) -> list[str]:
+        service = SecurityService(
+            lambda: inputs_of(FastAPI(), source=package),
+            DismissalStore(tmp_path / exposure.value),
+            Masker(exposure, True),
+            SingleFlight(),
+            max_retained=10000,
+        )
+        scan_id = service.scan()["violationDetails"]["scanId"]
+        return service.violations(rule_id, scan_id, 0, 100)["fingerprints"]
+
+    assert fingerprints(Exposure.MASKED) == fingerprints(Exposure.METADATA_ONLY)
 
 
 def test_a_path_holding_a_secret_shaped_pair_stays_masked(inputs_of, service_for, tmp_path: Path):

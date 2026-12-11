@@ -314,7 +314,7 @@ def test_a_connection_error_during_setup_reports_the_masked_driver_message() -> 
 def test_a_wall_timeout_keeps_the_sections_already_read(monkeypatch: pytest.MonkeyPatch) -> None:
     # derived: review finding 3: the wall timeout leaves room past the read budget, and when it still fires the
     # sections read so far are reported (PARTIAL), not thrown away as an ERROR
-    import time  # noqa: PLC0415
+    import time
 
     monkeypatch.setattr(service, "_clock", lambda: 0.0)  # the cooperative budget never runs out on its own
     monkeypatch.setattr(service, "READ_BUDGET", 0.2)

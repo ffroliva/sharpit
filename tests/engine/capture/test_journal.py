@@ -4,6 +4,7 @@ import enum
 import importlib
 import importlib.util
 import json
+import re
 import threading
 import time
 from collections import Counter, deque
@@ -11,7 +12,7 @@ from dataclasses import fields
 from typing import Any
 
 import pytest
-from tests.overhead import check_budget, paired
+from tests.overhead import check_budget, paired_reading
 
 from sharpit.engine.capture import CaptureState
 from sharpit.engine.masking import Exposure, Masker
@@ -297,6 +298,10 @@ def test_suspended_journal_counts_suspended_drops() -> None:
     assert journal.offer({"source": "test"}) is True
 
 
+ACCEPTED_OFFER_BUDGET_NS = 20_000
+EVICTED_OFFER_BUDGET_NS = 25_000
+
+
 def test_journal_accepted_offer_overhead_budget() -> None:
     """Measured alone (-n 0, Windows 11, CPython 3.13): 3.6-4.1 µs per accepted offer over three runs.
 
@@ -304,6 +309,15 @@ def test_journal_accepted_offer_overhead_budget() -> None:
 
     "off" is the disabled journal (``NULL_SINK``) called the same way, so the overhead is the append itself.
     """
+    _accepted_offer_budget(read=False)
+
+
+def test_journal_accepted_offer_overhead_budget_with_a_feed_reader() -> None:
+    """S22: the same budget while the Live Activity feed reads the round's journal every 50 ms."""
+    _accepted_offer_budget(read=True)
+
+
+def _accepted_offer_budget(*, read: bool) -> None:
     module = _journal_module()
     event = {"source": "http", "message": "GET /pets 200", "durationMs": 3}
     per_round = 500
@@ -321,9 +335,85 @@ def test_journal_accepted_offer_overhead_budget() -> None:
         journals.append(journal)
         return round_of(journal)
 
-    result = paired(lambda: round_of(module.NULL_SINK), offer_round, 60)
+    newest = (lambda: journals[-1] if journals else None) if read else None  # the active round's journal
+    result = paired_reading(newest, lambda: round_of(module.NULL_SINK), offer_round, 60)
     assert all(journal.status()["recorded"] == {"http": per_round} for journal in journals), "timed the reject path"
-    check_budget("runtime journal offer", result, 20_000, "µs", 1000)
+    check_budget(
+        "runtime journal offer" + (", feed read" if read else ""), result, ACCEPTED_OFFER_BUDGET_NS, "µs", 1000
+    )
+
+
+def test_journal_evicted_offer_overhead_budget() -> None:
+    """Evicting offer on a full ring with the evicted-trace structure pre-filled to cap 16384.
+
+    Budget (25 us) is chosen from the 20 us accepted-offer budget above with room for ring eviction and
+    evicted-trace cap maintenance.
+    """
+    _evicted_offer_budget(read=False)
+
+
+def test_journal_evicted_offer_overhead_budget_with_a_feed_reader() -> None:
+    """S22: the same budget while the Live Activity feed reads the full ring every 50 ms."""
+    _evicted_offer_budget(read=True)
+
+
+def _evicted_offer_budget(*, read: bool) -> None:
+    module = _journal_module()
+    per_round = 500
+    rounds = 60
+    journal = module.RuntimeJournal(max_events=1000, max_bytes=10_000_000, queue_capacity=1000, sources=("http",))
+    for idx in range(1000 + 16_384):
+        journal.offer({"source": "http", "message": "GET /pets 200", "durationMs": 3, "traceId": f"pre-{idx}"})
+
+    batches = [
+        [
+            {"source": "http", "message": "GET /pets 200", "durationMs": 3, "traceId": f"t-{r}-{i}"}
+            for i in range(per_round)
+        ]
+        for r in range(rounds)
+    ]
+    off_idx = iter(range(rounds))
+    on_idx = iter(range(rounds))
+
+    def round_of(sink: Any, batch: list[dict[str, object]]) -> float:
+        start = time.perf_counter_ns()
+        for ev in batch:
+            sink.offer(ev)
+        return (time.perf_counter_ns() - start) / per_round
+
+    result = paired_reading(
+        (lambda: journal) if read else None,
+        lambda: round_of(module.NULL_SINK, batches[next(off_idx)]),
+        lambda: round_of(journal, batches[next(on_idx)]),
+        rounds,
+    )
+    assert journal.status()["evictedEvents"] == 16_384 + rounds * per_round
+    assert len(journal._evicted_traces) == 16_384
+    check_budget(
+        "runtime journal offer with eviction" + (", feed read" if read else ""),
+        result,
+        EVICTED_OFFER_BUDGET_NS,
+        "µs",
+        1000,
+    )
+
+
+def test_journal_does_not_import_request_journal() -> None:
+    from pathlib import Path
+
+    from tests.engine.test_import_boundary import imports
+
+    src = Path(__file__).resolve().parents[3] / "src" / "sharpit" / "engine" / "capture"
+    bad = [
+        name
+        for name in imports(src / "journal.py")
+        if name == "sharpit.engine.capture.request_journal"
+        or name.startswith("sharpit.engine.capture.request_journal.")
+    ]
+    assert bad == []
+    dto = importlib.import_module("sharpit.engine.capture.request_journal.dto")
+    assert dto.http_route.__module__ == dto.opens_execution.__module__
+    assert dto.http_route.__module__ != "sharpit.engine.capture.request_journal.dto"
 
 
 def test_an_unconfigured_source_is_dropped_and_counted() -> None:
@@ -572,6 +662,57 @@ def test_registering_the_same_aggregate_again_neither_counts_twice_nor_repairs_m
     assert registry.hooks() == (journal,)
 
 
+def test_runtime_journal_status_emits_2_6_0_keys_in_bootui_order() -> None:
+    # ported: RuntimeJournalServiceTests.aMissingOrDisabledJournalReportsItselfDisabledAndCannotBeCleared
+    from pathlib import Path
+
+    golden_path = (
+        Path(__file__).resolve().parents[2] / "fixtures" / "bootui" / "2.3.0" / "activity" / "journal.captured.json"
+    )
+    golden_keys = list(json.loads(golden_path.read_text(encoding="utf-8")))
+    added_values: dict[str, int | bool] = {
+        "offloadedEvents": 0,
+        "durableOffloadedThrough": 0,
+        "durableCaptureActive": False,
+        "durableCaptureAccepted": 0,
+        "durableCapturePending": 0,
+        "durableCapturePendingBytes": 0,
+        "durableCaptureDropped": 0,
+        "durableCaptureQuarantined": 0,
+        "durableCaptureWatermark": 0,
+    }
+    expected_keys = [*golden_keys, *added_values]
+
+    activity_mod = importlib.import_module("sharpit.engine.capture.activity")
+    journal = _journal_module().RuntimeJournal(max_events=10, max_bytes=4096, queue_capacity=8)
+    for dto in (journal.status(), activity_mod.journal_status_dto(journal), activity_mod.journal_status_dto(None)):
+        assert list(dto) == expected_keys
+        for key, expected in added_values.items():
+            assert dto.get(key) == expected
+            assert type(dto.get(key)) is type(expected)
+
+
+def test_runtime_journal_run_id_is_32_lowercase_hex() -> None:
+    # ported: AbstractBootUiApiConformanceTest.runtimeJournalReportsOneShapeAndClearingItNeedsConfirmation
+    journal_cls = _journal_module().RuntimeJournal
+    first = journal_cls()
+    second = journal_cls()
+    assert re.fullmatch(r"[0-9a-f]{32}", first.run_id)
+    assert re.fullmatch(r"[0-9a-f]{32}", second.run_id)
+    assert first.status()["runId"] == first.run_id
+    assert first.run_id != second.run_id
+
+
+def test_a_journal_takes_the_run_id_it_is_given() -> None:
+    given = "0123456789abcdef" * 2
+    assert _journal_module().RuntimeJournal(run_id=given).run_id == given
+
+
+def test_status_run_id_is_the_given_run_id() -> None:
+    given = "fedcba9876543210" * 2
+    assert _journal_module().RuntimeJournal(run_id=given).status()["runId"] == given
+
+
 def test_request_routes_copies_only_http_events_under_the_lock() -> None:
     journal = _journal_module().RuntimeJournal()
     journal.offer({"source": "http", "requestId": "r1", "route": "GET /items"})
@@ -592,3 +733,31 @@ def test_request_routes_does_not_hold_the_lock_while_mapping() -> None:
     journal._request_routes = inspect_lock  # type: ignore[method-assign]
     journal.request_routes({"r1"})
     assert observed == [False]
+
+
+def test_offer_flat_preserves_suspend_resume_source_filter_eviction_and_oversize() -> None:
+    journal = _journal_module().RuntimeJournal(max_events=2, max_bytes=100, sources=["files"])
+    assert journal.offer_flat({"source": "other", "target": "x"}, size=20, started=0) is False
+    assert journal.offer_flat({"source": "files", "target": "a"}, size=20, started=10) is True
+    journal.suspend()
+    assert journal.offer_flat({"source": "files", "target": "b"}, size=20, started=20) is False
+    journal.resume()
+    assert journal.offer_flat({"source": "files", "target": "c"}, size=20, started=30) is True
+    assert journal.offer_flat({"source": "files", "target": "d"}, size=20, started=40) is True
+    assert journal.offer_flat({"source": "files", "target": "huge", "requestId": "r1"}, size=200, started=50) is False
+    status = journal.status()
+    assert status["retainedEvents"] == 2
+    assert status["evictedEvents"] == 1
+    assert status["dropped"]["files"] == 2
+    assert status["dropped"]["other"] == 1
+    assert [row["target"] for row in journal.records("files")] == ["c", "d"]
+
+
+def test_offer_flat_counts_invalid_started_as_failed() -> None:
+    journal = _journal_module().RuntimeJournal(sources=("files",))
+    try:
+        result = journal.offer_flat({"source": "files", "target": "x"}, 10, None)
+    except Exception as exc:
+        result = exc
+    assert result is False
+    assert journal.status()["dropped"]["failed"] == 1

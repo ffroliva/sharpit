@@ -146,7 +146,7 @@ def _settings_entries(instance: object, environ: Mapping[str, str]) -> tuple[lis
         )
 
     for fname, field in cls.model_fields.items():
-        key, env_name, _ = env_src._extract_field_info(field, fname)[0]  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+        key, env_name, _ = env_src._extract_field_info(field, fname)[0]  # pyright: ignore[reportPrivateUsage]
         found = [data.get(key, _MISSING) for _, data in sources]
         emit(env_name, field, getattr(instance, fname), found)
     return entries, [label for label, _ in sources]
@@ -439,7 +439,7 @@ def _candidate_names(field: Any, fname: str, env_prefix: str, env_src: Any) -> s
                 candidate_names.add(c)
 
     with contextlib.suppress(Exception):
-        for item in env_src._extract_field_info(field, fname):  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+        for item in env_src._extract_field_info(field, fname):  # pyright: ignore[reportPrivateUsage]
             if item[0]:
                 candidate_names.add(item[0])
             if item[1]:

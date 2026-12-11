@@ -31,7 +31,7 @@ os.environ["SHARPIT_CLAUDE_CODE_SESSION_STATE_DIR"] = str(
     Path(tempfile.gettempdir()) / f"sharpit-claude-code-{os.getpid()}"
 )
 
-from hypothesis import settings  # noqa: E402
+from hypothesis import settings
 
 import sharpit.settings as sharpit_settings
 from sharpit.engine import sqla
@@ -152,6 +152,7 @@ TIMING_MODULES = (
     "test_mask_error_overhead.py",  # masking redesign, Task 5
     "test_n_plus_one_overhead.py",
     "test_sql_trace_overhead.py",
+    "test_sql_sink_overhead.py",  # lane L3.10a: SQL listener with security-sinks matching on
     "test_sqlite_overhead.py",
     "test_swallowed_overhead.py",
     "test_traces_overhead.py",
@@ -161,10 +162,12 @@ TIMING_MODULES = (
     "test_journal.py",  # lane W5a-J: the journal append budgets
     "test_sql_journal_overhead.py",  # lane W5a P-sql: journal on vs off per statement
     "test_sensors_overhead.py",  # lane W6-S3: the audit hook and processes sensor, per event
+    "test_url_sink_overhead.py",  # lane L3.10b: security-sinks outbound URL subscribed-event budgets
     "test_http_journal_overhead.py",  # lane W5a P-http: journal on vs off per request
     "test_log_journal_overhead.py",  # lane W5a P-log: journal on vs off per WARN record
     "test_connection_journal_overhead.py",  # lane W5a P-connection: journal on vs off per released connection
     "test_mail_overhead.py",  # lane W7 E: the sendmail wrapper, suspended
+    "test_live_activity_overhead.py",  # lane L3.13: the Live Activity read over a full journal, wall budget
 )  # every module that times a budget (tests/test_overhead_harness.py keeps this complete)
 
 
@@ -464,9 +467,7 @@ def _no_sqlite3_patch_leak(request: pytest.FixtureRequest) -> Iterator[None]:
     reset_sqlite_source()
     sqla.detach_all()  # install() without shutdown leaves contexts; 2+ make routing outside a request ambiguous
     # Transactions route through their own table: a leaked context (some with a fake engine registry) broke routing.
-    with transactions._contexts_lock:  # pyright: ignore[reportPrivateUsage]
-        transactions._contexts.clear()  # pyright: ignore[reportPrivateUsage]
-        transactions._context_attachments.clear()  # pyright: ignore[reportPrivateUsage]
+    transactions.clear_contexts()
     yield
     leaked = reset_sqlite_source()
     strict = any(word in request.node.path.name for word in ("sqlite", "dispatch", "sources"))

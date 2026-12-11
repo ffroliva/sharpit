@@ -15,7 +15,7 @@ from typing import Any, NamedTuple, cast
 
 from sharpit.engine import sqla
 from sharpit.engine.context import SharpitContext, application_family
-from sharpit.engine.models import mappers_configured, registries
+from sharpit.engine.models import lazy_strategy, mappers_configured, qualified, registries
 from sharpit.engine.sqla.dialect_source import exception_dialect
 from sharpit.engine.sqltext import Dialect, error_text
 
@@ -33,22 +33,9 @@ class _Scan(NamedTuple):
     present: bool
 
 
-def _qualified(cls: Any) -> str:
-    return f"{cls.__module__}.{cls.__qualname__}"
-
-
-def _lazy(value: object) -> str:
-    # relationship(lazy=...) still accepts None, True and False; report the strategy they stand for
-    return (
-        {None: "noload", True: "select", False: "joined"}[value]
-        if value is None or isinstance(value, bool)
-        else str(value)
-    )
-
-
 def _relationships(mapper: Any) -> list[dict[str, Any]]:
     rows = [
-        {"name": str(rel.key), "target": _qualified(rel.mapper.class_), "lazy": _lazy(rel.lazy)}
+        {"name": str(rel.key), "target": qualified(rel.mapper.class_), "lazy": lazy_strategy(rel.lazy)}
         for rel in mapper.relationships
     ]
     return sorted(rows, key=lambda row: row["name"])
@@ -88,7 +75,7 @@ def _table(mapper: Any) -> str | None:
 
 def _row(ctx: SharpitContext, warnings: list[str], mapper: Any, configured: bool) -> dict[str, Any]:
     cls = mapper.class_  # without the class there is no row to name: the caller drops it
-    name = _qualified(cls)
+    name = qualified(cls)
     return {
         "beanName": cls.__qualname__,
         "repositoryInterface": name,

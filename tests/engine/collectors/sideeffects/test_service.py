@@ -71,7 +71,7 @@ def test_limitation_lines_follow_bootuis_order() -> None:
     assert lines[7] == "1 operation is counted in an Other row: a sensor keeps at most 500 rows and the run 2000."
     assert lines[8].startswith("The recording was cleared: rows recorded before then were dropped")
     assert lines[9] == "Request-value matching: 0 requests held values, 0 sink checks ran."
-    assert lines[10].startswith("1 security-sinks match is not shown yet: a number")
+    assert lines[10].startswith("1 security-sinks match is not shown yet: a value outside an SQL literal, a number")
 
 
 def test_the_files_and_attribution_lines_are_the_adapted_texts() -> None:
@@ -265,7 +265,7 @@ def test_a_file_row_reads_file_path_and_its_sentence() -> None:
 
 def test_a_report_written_outside_the_temporary_directory_is_an_application_write_of_its_route_by_pattern_only() -> (
     None
-):  # noqa: E501
+):
     # ported: SideEffectsServiceTests.aReportWrittenOutsideTheTemporaryDirectoryIsAnApplicationWriteOfItsRouteByPatternOnly  # noqa: E501
     service, rows = _service_with_rows()
     _append(
@@ -359,19 +359,35 @@ def test_a_text_with_more_matches_than_can_be_redacted_keeps_no_text() -> None:
     assert "secret" not in str(result[0]["detail"]).lower()
 
 
-def test_the_security_sinks_label_names_commands_and_file_paths() -> None:
+def test_the_security_sinks_label_names_commands_file_paths_and_outbound_urls() -> None:
     from sharpit.engine.sensors.floor import SIDE_EFFECT_SENSORS
 
     label = next(item[2] for item in SIDE_EFFECT_SENSORS if item[0] == "security-sinks")
-    assert label == "Request input reaching commands and file paths"
+    assert label == "Request input reaching SQL text, commands, file paths, and outbound URLs"
 
 
-def test_the_security_sinks_limitation_names_only_commands_and_file_paths() -> None:
+def test_the_security_sinks_limitation_names_commands_file_paths_and_outbound_urls() -> None:
     lines = SideEffectsService(None).limitations()
     limitation = next(line for line in lines if line.startswith("Security sinks:"))
+    assert "SQL text is checked where SQL Trace captures a statement" in limitation
     assert "command" in limitation
     assert "file path" in limitation
-    assert "SQL text and outbound URLs are not checked." in limitation
+    assert "an outbound URL through audit events" in limitation
+    assert "outbound URLs are not checked" not in limitation
+
+
+def test_get_side_effects_tool_and_mcp_prompts_name_sql_text_and_outbound_urls() -> None:
+    from sharpit.engine import mcp
+    from sharpit.engine.tools04.side_effects import TOOLS
+
+    desc = TOOLS[0].description
+    assert "SQL text" in desc
+    assert "outbound URL" in desc
+    assert "outbound URLs are not checked" not in desc
+    assert "SQL text, commands, file paths, and outbound URLs" in mcp._ASSESSMENT  # pyright: ignore[reportPrivateUsage]
+    diagnose = next(p.text for p in mcp.PROMPTS if p.name == "diagnose_runtime_issue")
+    assert "SQL text, commands, file paths, and outbound URLs" in diagnose
+    assert "Outbound URLs are not checked" not in diagnose
 
 
 def test_while_http_exchanges_is_hidden_route_rows_are_merged_without_request_ids() -> None:
@@ -495,3 +511,24 @@ def test_a_service_built_without_ready_at_records_an_unowned_row() -> None:
         report = {"rows": []}
     assert failures == []
     assert len(report["rows"]) == 1
+
+
+def test_the_sinks_limitation_names_the_per_request_sql_target_budget() -> None:
+    line = next(line for line in SideEffectsService(None).limitations() if line.startswith("Security sinks:"))
+    assert "64 KiB" in line
+
+
+def test_b9_limitations_report_unobserved_httpx_or_aiohttp_only_when_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    monkeypatch.delitem(sys.modules, "httpx", raising=False)
+    monkeypatch.delitem(sys.modules, "aiohttp", raising=False)
+    assert not any("not observed" in line for line in SideEffectsService(None).limitations())
+
+    monkeypatch.setitem(sys.modules, "httpx", object())
+    only_httpx = SideEffectsService(None).limitations()
+    assert any("httpx" in line and "aiohttp" not in line and "not observed" in line for line in only_httpx)
+
+    monkeypatch.setitem(sys.modules, "aiohttp", object())
+    both = SideEffectsService(None).limitations()
+    assert any("httpx" in line and "aiohttp" in line and "not observed" in line for line in both)

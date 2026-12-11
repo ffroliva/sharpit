@@ -284,7 +284,7 @@ jobs:
       - run: uv run --no-sync ruff format --check
       - run: uv run --no-sync pyright
       - run: uvx --from actionlint-py==1.7.12.25 actionlint
-      - run: uvx zizmor@1.32.0 --offline --min-severity medium .github/workflows
+      - run: uvx zizmor@1.32.0 --offline --min-severity low .github/workflows
       # Dogfood: the example's fixed route must pass `pytest --sharpit`, its planted N+1 must fail it.
       - run: uv run --no-sync python -c "import os, sys; os.makedirs(sys.argv[1], exist_ok=True)" "${{ runner.temp }}/speed" # the speed plugins write here
       - run: uv run --no-sync python -m pytest examples/fastapi_sqla/tests_gate -k fixed --sharpit --sharpit-junit=sharpit-junit.xml -p scripts.pytest_speed.fixture_timer --fixture-times="${{ runner.temp }}/speed/ft-fixed.jsonl" -p scripts.pytest_speed.rebuild_log --rebuild-log="${{ runner.temp }}/speed/rb-fixed.json" --junitxml="${{ runner.temp }}/junit-fixed.xml"

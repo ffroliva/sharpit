@@ -16,6 +16,7 @@ from starlette.applications import Starlette
 
 from fastapi import FastAPI
 from sharpit.engine import appsource
+from sharpit.engine.advisors.retention import AdvisorViolationError
 from sharpit.engine.collectors.security import Inputs, Violation, report
 from sharpit.engine.collectors.security.report import SecurityService, build_inputs, view_of
 from sharpit.fastapi.introspector import FastApiIntrospector
@@ -148,3 +149,124 @@ def test_view_reads_profiles_and_levels_without_creating_loggers():
     assert (production.production, development.production) == (True, False)
     assert "uvicorn" in production.debug_loggers
     assert [name for name in absent if name in loggers] == []
+
+
+def test_view_of_ignores_inherited_debug_level_without_creating_loggers(monkeypatch: pytest.MonkeyPatch):
+    # adapted from: SecurityRulesTests.securityDebugLoggingFiresForDebugLevelInProduction
+    settings = load_settings({}, {})
+    loggers = logging.Logger.manager.loggerDict
+    parent = logging.getLogger("sqlalchemy")
+    child_absent = "sqlalchemy.engine" not in loggers
+    child = logging.getLogger("sqlalchemy.engine")
+    parent_level = parent.level
+    child_level = child.level
+    absent = [name for name in FRAMEWORK_LOGGERS if name not in loggers]
+    parent.setLevel(logging.DEBUG)
+    child.setLevel(logging.NOTSET)
+    try:
+
+        def forbid_get_logger(*_args: Any, **_kwargs: Any) -> Any:
+            raise AssertionError("view_of must not call logging.getLogger")
+
+        def forbid_set_level(*_args: Any, **_kwargs: Any) -> Any:
+            raise AssertionError("view_of must not call setLevel")
+
+        monkeypatch.setattr(logging, "getLogger", forbid_get_logger)
+        monkeypatch.setattr(logging.Logger, "setLevel", forbid_set_level)
+        production = view_of(settings, {"APP_ENV": "prod"})
+        assert "sqlalchemy.engine" not in production.debug_loggers
+        assert [name for name in absent if name in loggers] == []
+    finally:
+        monkeypatch.undo()
+        child.setLevel(child_level)
+        parent.setLevel(parent_level)
+        if child_absent:
+            loggers.pop("sqlalchemy.engine", None)
+
+
+def test_view_of_ignores_inherited_debug_when_child_logger_not_registered(monkeypatch: pytest.MonkeyPatch):
+    settings = load_settings({}, {})
+    loggers = logging.Logger.manager.loggerDict
+    parent = logging.getLogger("sqlalchemy")
+    saved_child = loggers.pop("sqlalchemy.engine", None)
+    parent_level = parent.level
+    parent.setLevel(logging.DEBUG)
+    try:
+        monkeypatch.setattr(
+            logging, "getLogger", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("must not call getLogger"))
+        )
+        production = view_of(settings, {"APP_ENV": "prod"})
+        assert "sqlalchemy.engine" not in production.debug_loggers
+        assert "sqlalchemy.engine" not in loggers
+    finally:
+        monkeypatch.undo()
+        parent.setLevel(parent_level)
+        if saved_child is not None:
+            loggers["sqlalchemy.engine"] = saved_child
+
+
+def test_positional_cors_options_bind_defaults_and_report_readable_findings(
+    service_for: ServiceFor, inputs_of: InputsOf, tmp_path: Path
+):
+    # adapted from: SecurityRulesTests.corsWildcardOriginRuleIsSkippedWhenOnlyACustomCorsSourceIsPresent
+    from sharpit.engine.collectors.security.report import scan_evaluation
+
+    (tmp_path / "app.py").write_text("", encoding="utf-8")
+    app = FastAPI()
+    app.add_middleware(CORSMiddleware, ["*"])
+    app.get("/items")(lambda: "items")
+    inputs = inputs_of(app, tmp_path / "app.py")
+    evaluation = scan_evaluation(inputs)
+    assert "SEC-CORS-001" in evaluation.evaluated
+    assert "SEC-CORS-001" not in evaluation.skipped
+    assert any(item.rule_id == "SEC-CORS-001" for item in evaluation.findings)
+    assert "CORSMiddleware options passed positionally were not read." not in evaluation.evidence["limitations"]
+    assert evaluation.status == "SCANNED"
+    assert evaluation.evidence["coverageComplete"] is True
+
+    scanned = service_for(lambda: inputs).scan()
+    assert scanned["scan"]["status"] == "SCANNED"
+    assert scanned["rulesEvaluated"] == len(report.RULES)
+
+
+def test_skipped_rule_in_later_scan_does_not_close_earlier_retained_finding(
+    service_for: ServiceFor, inputs_of: InputsOf, tmp_path: Path
+):
+    (tmp_path / "app.py").write_text("", encoding="utf-8")
+
+    def make_app(*args: Any, **kwargs: Any) -> FastAPI:
+        app = FastAPI()
+        app.add_middleware(CORSMiddleware, *args, **kwargs)
+        app.get("/items")(lambda: "items")
+        return app
+
+    current = [make_app(allow_origins=["*"])]
+    service = service_for(lambda: inputs_of(current[0], tmp_path / "app.py"))
+
+    scan1 = service.scan()
+    scan1_id = scan1["violationDetails"]["scanId"]
+    assert "SEC-CORS-001" in [r["id"] for r in scan1["results"]]
+    page1 = service.violations("SEC-CORS-001", scan1_id, None, None)
+    assert page1["violationCount"] == 1
+
+    # The positional wildcard and its constructor defaults are readable, so the finding remains current.
+    current[0] = make_app(["*"])
+    scan2 = service.scan()
+    scan2_id = scan2["violationDetails"]["scanId"]
+    assert "SEC-CORS-001" in [r["id"] for r in scan2["results"]]
+    try:
+        page2 = service.violations("SEC-CORS-001", scan2_id, None, None)
+    except AdvisorViolationError:
+        page2 = None
+    assert page2 is not None
+    assert page2["violationCount"] == 1
+    assert page2["violations"] == page1["violations"]
+    assert scan2["violationDetails"]["total"] >= 1
+
+    # Third scan: explicit safe origins evaluate clean and close the retained finding.
+    current[0] = make_app(allow_origins=["https://app.example"])
+    scan3 = service.scan()
+    scan3_id = scan3["violationDetails"]["scanId"]
+    with pytest.raises(AdvisorViolationError) as closed:
+        service.violations("SEC-CORS-001", scan3_id, None, None)
+    assert closed.value.status == 404

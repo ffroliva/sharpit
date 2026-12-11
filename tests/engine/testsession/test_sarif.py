@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from functools import cache
 from pathlib import Path
@@ -11,6 +12,7 @@ import pytest
 from jsonschema import Draft4Validator
 
 from engine.testsession.tsfakes import busy_part, render_parts
+from sharpit.engine.testsession.outcome import ADVISORS_DISABLED, NO_APPLICATION
 from sharpit.engine.testsession.sarif import FINGERPRINT_KEY, artifact_uri, to_sarif, write_sarif
 from sharpit.engine.testsession.sink import report_masker
 from test_masking_corpus import AWS_KEY, GITHUB_TOKEN
@@ -44,7 +46,7 @@ def _finding(**overrides: Any) -> dict[str, Any]:
 
 
 def _data(*findings: dict[str, Any]) -> dict[str, Any]:
-    return {"tool": {"name": "sharpit", "version": "0.6.0"}, "findings": list(findings)}
+    return {"tool": {"name": "sharpit", "version": "0.6.0"}, "findings": list(findings), "advisors": [], "warnings": []}
 
 
 def _results(*findings: dict[str, Any]) -> list[dict[str, Any]]:
@@ -228,3 +230,202 @@ def test_write_sarif_writes_valid_json(tmp_path: Path) -> None:
     write_sarif(target, _data(_finding()), report_masker())
 
     assert _errors(json.loads(target.read_text(encoding="utf-8"))) == []
+
+
+# --- #328: the run carries what it did not check ------------------------------------------------------------------
+
+NOT_CHECKED = "SHARPIT-ADVISOR-NOT-CHECKED"
+PARTIAL = "SHARPIT-ADVISOR-PARTIAL"
+STANDING_WARNING = "sqlalchemy: driver calls made outside SQLAlchemy are not traced"
+NEVER_RUN_UNDER_PYTEST = ["vulnerabilities", "http-security", "pentesting"]
+
+
+def _app(status: str, reason: str | None = None, **evidence: Any) -> dict[str, Any]:
+    return {"app": "appmod:app", "status": status, "reason": reason, "evidence": evidence}
+
+
+def _advisor(advisor: str, status: str, reason: str | None = None, *apps: dict[str, Any]) -> dict[str, Any]:
+    return {"advisor": advisor, "status": status, "reason": reason, "apps": list(apps), "findings": []}
+
+
+def _report(*advisors: dict[str, Any], warnings: tuple[str, ...] = ()) -> dict[str, Any]:
+    return _data() | {"advisors": list(advisors), "warnings": list(warnings)}
+
+
+def _run(data: dict[str, Any]) -> dict[str, Any]:
+    return to_sarif(data, report_masker())["runs"][0]
+
+
+def _properties(data: dict[str, Any]) -> dict[str, Any]:
+    return _run(data).get("properties", {})
+
+
+def _notifications(data: dict[str, Any]) -> list[dict[str, Any]]:
+    invocations = _run(data).get("invocations", [])
+    return [note for invocation in invocations for note in invocation.get("toolExecutionNotifications", [])]
+
+
+def _not_checked(data: dict[str, Any]) -> list[str]:
+    return [entry["advisor"] for entry in _properties(data).get("advisorsNotChecked", [])]
+
+
+def _passed(advisor: str) -> dict[str, Any]:
+    return _advisor(advisor, "PASSED", None, _app("PASSED", coverageComplete=True))
+
+
+ASSESSING = ["rest-api", "database-advisor", "security", "architecture", "fastapi"]
+
+
+def test_a_fully_assessed_run_with_a_standing_warning_has_one_invocation_and_no_notification() -> None:
+    data = _report(*map(_passed, ASSESSING), warnings=(STANDING_WARNING,))
+
+    assert _run(data).get("invocations") == [{"executionSuccessful": True, "toolExecutionNotifications": []}]
+
+
+def test_a_fully_assessed_run_lists_only_the_advisors_pytest_never_runs_as_not_checked() -> None:
+    data = _report(*map(_passed, ASSESSING))
+
+    assert _not_checked(data) == NEVER_RUN_UNDER_PYTEST
+
+
+def test_an_app_reading_advisor_with_no_app_is_not_checked_with_its_reason_and_one_note() -> None:
+    data = _report(_advisor("rest-api", "UNKNOWN", NO_APPLICATION))
+
+    entries = _properties(data).get("advisorsNotChecked", [])
+    assert {"advisor": "rest-api", "status": "UNKNOWN", "reason": NO_APPLICATION} in entries
+    notes = _notifications(data)
+    assert [note["descriptor"]["id"] for note in notes] == [NOT_CHECKED]
+    assert NO_APPLICATION in notes[0]["message"]["text"]
+
+
+def test_advisors_disabled_carries_its_reason() -> None:
+    data = _report(_advisor("rest-api", "UNKNOWN", ADVISORS_DISABLED))
+
+    reasons = [e["reason"] for e in _properties(data).get("advisorsNotChecked", []) if e["advisor"] == "rest-api"]
+    assert reasons == [ADVISORS_DISABLED]
+
+
+def test_advisors_with_no_report_entry_are_not_checked_with_null_status_and_no_note() -> None:
+    data = _report(*map(_passed, ASSESSING))
+
+    entries = _properties(data).get("advisorsNotChecked", [])
+    assert entries == [{"advisor": advisor, "status": None, "reason": None} for advisor in NEVER_RUN_UNDER_PYTEST]
+    assert _notifications(data) == []
+
+
+def test_an_opted_in_http_security_that_was_not_assessed_gets_a_note() -> None:
+    data = _report(*map(_passed, ASSESSING), _advisor("http-security", "SKIPPED", "no request was recorded"))
+
+    notes = _notifications(data)
+    assert [note["descriptor"]["id"] for note in notes] == [NOT_CHECKED]
+    assert "'http-security'" in notes[0]["message"]["text"]
+
+
+def test_an_advisor_with_one_assessed_app_is_checked_and_gets_no_not_checked_note() -> None:
+    """The note follows the not-checked list: an advisor that assessed one app is checked, whatever its worst status."""
+    data = _report(_advisor("rest-api", "UNKNOWN", "app b failed to load", _app("PASSED"), _app("UNKNOWN", "boom")))
+
+    assert "rest-api" not in _not_checked(data)
+    assert NOT_CHECKED not in [note["descriptor"]["id"] for note in _notifications(data)]
+
+
+@pytest.mark.parametrize(
+    "app",
+    [_app("PARTIAL", "routes behind a lazy router"), _app("FAILED", None, coverageComplete=False)],
+    ids=["partial", "failed-with-coverage-gap"],
+)
+def test_an_advisor_assessed_in_part_is_listed_with_one_partial_note(app: dict[str, Any]) -> None:
+    data = _report(_advisor("rest-api", app["status"], app["reason"], app))
+
+    assert _properties(data).get("advisorsAssessedInPart") == ["rest-api"]
+    notes = _notifications(data)
+    assert [note["descriptor"]["id"] for note in notes] == [PARTIAL]
+    assert "rest-api" not in _not_checked(data)
+
+
+def test_a_failed_advisor_with_complete_coverage_is_not_assessed_in_part() -> None:
+    data = _report(_advisor("rest-api", "FAILED", None, _app("FAILED", None, coverageComplete=True)))
+
+    assert _properties(data).get("advisorsAssessedInPart") == []
+    assert _notifications(data) == []
+
+
+def test_each_warning_is_carried_once_in_report_order_and_creates_no_note() -> None:
+    warnings = ("first limitation", STANDING_WARNING, "NO_SQL_EXECUTED: the run executed no SQL")
+    data = _report(*map(_passed, ASSESSING), warnings=warnings)
+
+    assert _properties(data).get("warnings") == list(warnings)
+    assert _notifications(data) == []
+
+
+def test_every_notification_is_a_note_in_registry_then_report_order() -> None:
+    data = _report(
+        _advisor("security", "PARTIAL", "part", _app("PARTIAL", "part")),
+        _advisor("fastapi", "SKIPPED", "skipped"),
+        _advisor("rest-api", "UNKNOWN", NO_APPLICATION),
+        _advisor("architecture", "PARTIAL", "part", _app("PARTIAL", "part")),
+    )
+
+    notes = _notifications(data)
+    assert {note["level"] for note in notes} == {"note"}
+    assert [(note["descriptor"]["id"], note["message"]["text"].split("'")[1]) for note in notes] == [
+        (NOT_CHECKED, "rest-api"),
+        (NOT_CHECKED, "fastapi"),
+        (PARTIAL, "security"),
+        (PARTIAL, "architecture"),
+    ]
+
+
+def test_secret_shaped_reasons_and_warnings_are_masked_in_the_sarif_file(tmp_path: Path) -> None:
+    data = _report(
+        _advisor("rest-api", "UNKNOWN", f"module unreadable: token={GITHUB_TOKEN}"),
+        warnings=(f"source limitation near aws_key={AWS_KEY}",),
+    )
+    target = tmp_path / "sharpit.sarif"
+
+    write_sarif(target, data, report_masker())
+
+    text = target.read_text(encoding="utf-8")
+    assert GITHUB_TOKEN not in text
+    assert AWS_KEY not in text
+    assert text.count("module unreadable") == 2  # the property and the note both carry the masked reason
+    assert "source limitation near" in text
+
+
+def test_a_reason_ending_in_a_masked_value_keeps_the_rest_of_the_note() -> None:
+    data = _report(_advisor("rest-api", "UNKNOWN", "password=Example1Value22 token x"))
+
+    document = to_sarif(data, report_masker())
+
+    [note] = document["runs"][0]["invocations"][0]["toolExecutionNotifications"]
+    assert note["message"]["text"].endswith("having no finding from it is not proof there is none")
+
+
+def test_a_run_with_gaps_is_schema_valid_with_its_invocation() -> None:
+    data = render_parts(busy_part()) | {
+        "advisors": [
+            _advisor("rest-api", "UNKNOWN", NO_APPLICATION),
+            _advisor("security", "PARTIAL", "part", _app("PARTIAL", "part")),
+        ],
+        "warnings": [STANDING_WARNING],
+    }
+
+    document = to_sarif(data, report_masker())
+
+    assert "invocations" in document["runs"][0]
+    assert _errors(document) == []
+
+
+def test_the_coverage_properties_change_no_result_and_leave_the_report_untouched() -> None:
+    """A characterization pin: the gap data adds run properties and notes only."""
+    plain = render_parts(busy_part())
+    gaps = copy.deepcopy(plain) | {
+        "advisors": [_advisor("rest-api", "UNKNOWN", NO_APPLICATION)],
+        "warnings": [STANDING_WARNING],
+    }
+    before = copy.deepcopy(gaps)
+
+    results = _run(gaps)["results"]
+
+    assert results == _run(plain)["results"]
+    assert gaps == before

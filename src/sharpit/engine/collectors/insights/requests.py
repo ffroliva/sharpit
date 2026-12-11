@@ -87,11 +87,18 @@ class RequestIndex:
 
     def project(self, snapshot: Snapshot, sources: tuple[str, ...]) -> tuple[Request, ...]:
         if (projected := self._projected.get(sources)) is None:
-            joins = {s: self._join(s, snapshot.records.get(s, ())) for s in sources}
+            joins = {s: self._join(s, _source_events(snapshot, s)) for s in sources}
             projected = self._projected[sources] = tuple(
                 replace(r, children={s: joins[s].get(r.request_id, []) for s in sources}) for r in self.requests
             )
         return projected
+
+
+def _source_events(snapshot: Snapshot, source: str) -> tuple[dict[str, object], ...]:
+    records = snapshot.records.get(source, ())
+    if source == "transaction" and snapshot.available("transaction") and snapshot.open_transactions:
+        return records + snapshot.open_transactions
+    return records
 
 
 def before_loss(request: Request, loss_horizon: int | None) -> bool:

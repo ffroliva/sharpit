@@ -301,7 +301,7 @@ def test_a_view_during_a_clear_waits_for_the_loss_horizon_it_raises(monkeypatch:
     journal = RuntimeJournal()
     journal.offer({**sql("select 1", 1_005), "requestId": "r1"})
     walking, release = threading.Event(), threading.Event()
-    real = journal_module._lost_start  # noqa: SLF001
+    real = journal_module._lost_start
 
     def slow(*args: Any) -> int | None:
         walking.set()  # the clear is walking what it dropped, outside the ring lock
@@ -340,7 +340,7 @@ class HostEvent(dict[str, object]):
     journal: RuntimeJournal
 
     def get(self, key: str, default: object = None) -> object:  # type: ignore[override]
-        self.held.append(self.journal._owned())  # noqa: SLF001
+        self.held.append(self.journal._owned())
         return super().get(key, default)
 
 
@@ -380,7 +380,7 @@ def test_an_eviction_is_accounted_before_the_horizon_moves() -> None:
     journal.offer({**sql("select 1", 1_005), "requestId": "r1"})
     journal.offer({**sql("select 2", 2_005), "requestId": "r2"})  # the horizon raise fails: counted, never raised
     assert journal.status()["evictedEvents"] == 1  # r1 left the ring, so it is counted
-    assert journal._bytes == 0  # noqa: SLF001  # and its bytes are given back
+    assert journal._bytes == 0  # and its bytes are given back
 
 
 def test_clearing_walks_the_cleared_events_outside_the_ring_lock() -> None:

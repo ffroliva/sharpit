@@ -2,14 +2,22 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import statistics
 import sys
-from collections.abc import Callable
-from dataclasses import dataclass
+import threading
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
 
 import pytest
+
+from sharpit.engine.capture.activity_feed import render_feed
+from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.settings import load_settings
+
+FEED_READ_SECONDS = 0.050  # the cadence lane 3.14's debounce must keep: one Live Activity read every 50 ms
 
 
 @dataclass(frozen=True)
@@ -113,3 +121,53 @@ def paired(off: Callable[[], float], on: Callable[[], float], rounds: int) -> Pa
             off_rounds.append(off())
             on_rounds.append(on())
     return Paired(off_rounds, on_rounds)
+
+
+@dataclass
+class FeedReader:
+    reads: int = 0
+    errors: list[BaseException] = field(default_factory=list[BaseException])
+
+
+@contextlib.contextmanager
+def feed_reader(journal: Callable[[], RuntimeJournal | None]) -> Iterator[FeedReader]:
+    """A thread that renders the Live Activity feed of ``journal()`` once every 50 ms while the block runs (S22).
+
+    ``journal`` answers ``None`` while there is nothing to read yet; only a read that completed is counted.
+    """
+    reader = FeedReader()
+    stop = threading.Event()
+    settings = load_settings({}, {})
+
+    def run() -> None:
+        while not stop.wait(FEED_READ_SECONDS):
+            current = journal()
+            if current is None:
+                continue
+            try:
+                render_feed(current, settings)
+            except BaseException as error:  # noqa: BLE001 - surfaced by paired_reading
+                reader.errors.append(error)
+                return
+            reader.reads += 1
+
+    thread = threading.Thread(target=run, name="feed-reader", daemon=True)
+    thread.start()
+    try:
+        yield reader
+    finally:
+        stop.set()
+        thread.join()
+
+
+def paired_reading(
+    journal: Callable[[], RuntimeJournal | None] | None, off: Callable[[], float], on: Callable[[], float], rounds: int
+) -> Paired:
+    """``paired``; with ``journal`` given, a ``feed_reader`` reads it throughout the timing and must have read."""
+    if journal is None:
+        return paired(off, on, rounds)
+    with feed_reader(journal) as reader:
+        result = paired(off, on, rounds)
+    assert reader.errors == [], "the feed reader failed during the timing"
+    assert reader.reads > 0, "the feed reader never read during the timing: the number means nothing"
+    return result

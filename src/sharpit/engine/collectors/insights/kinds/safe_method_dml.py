@@ -1,5 +1,5 @@
 """``safe-method-dml``: BootUI ``E/insights/SafeMethodDml.java:26-43``. A GET or HEAD request that executed an INSERT,
-UPDATE, DELETE or MERGE, per route; worded as a question, since an audit write is often intended.
+UPDATE, DELETE, MERGE or REPLACE, per route; worded as a question, since an audit write is often intended.
 
 Deviations (proposed, by field):
 - ``sql``: the journal holds the masked statement shape, never the statement (quoted names become ``?`` and text is cut
@@ -36,6 +36,8 @@ LIMITATIONS = (
     "Counts statements the database executed successfully; a write that failed is not listed.",
     "sharpit's journal holds each statement's masked statement shape, not the statement, so a route's writes are "
     "reported together by verb, not one finding per statement.",
+    "CTE-headed writes and procedure calls are not classified as writes, so no finding does not prove "
+    "read-only behavior.",
 )
 CHECKS = [
     "If the caller asked for this change, expose it as POST, PUT, PATCH, or DELETE, since caches, crawlers, "

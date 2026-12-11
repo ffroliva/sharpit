@@ -1,3 +1,4 @@
+import { untrack } from 'svelte';
 import { errorText } from './api';
 
 /**
@@ -12,6 +13,7 @@ export function loader<T>(fetcher: () => Promise<T>) {
   let seq = 0;
   async function reload() {
     const mine = ++seq;
+    if (untrack(() => data === null || error !== null)) loading = true;
     try {
       const next = await fetcher();
       if (mine === seq) {

@@ -15,7 +15,6 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import cast
 
 from sharpit.engine.advisors.dismissals import owning_panel
 from sharpit.engine.panels import disabled_reason, panel_for_api_path, read_only_reason
@@ -109,7 +108,7 @@ class Denial:
     headers: tuple[tuple[str, str], ...] = ()
 
 
-# --- Authority parsing (exact port of LocalhostGuard.extractRequestHost / extractOriginHost) -------------------------
+# --- Authority and origin parsing (port of LocalhostGuard.extractRequestHost / extractOriginHost) --------------------
 
 
 def extract_request_host(value: str | None) -> str | None:
@@ -121,19 +120,9 @@ def extract_request_host(value: str | None) -> str | None:
 
 
 def extract_origin_host(value: str | None) -> str | None:
-    """Lower-cased host of an ``Origin`` value; None for the opaque ``null`` origin or anything unparseable."""
-    if value is None:
-        return None
-    candidate = value.strip(_JAVA_TRIM)
-    if candidate.lower() == "null":
-        return None
-    scheme = candidate.find("://")
-    if scheme >= 0:
-        candidate = candidate[scheme + 3 :]
-    slash = candidate.find("/")
-    if slash >= 0:
-        candidate = candidate[:slash]
-    return _parse_authority(candidate) if candidate else None
+    """Lower-cased host of a serialized http(s) origin; None for the opaque ``null`` origin or anything else."""
+    origin = _parse_origin(value)
+    return None if origin is None else origin[1]
 
 
 def _parse_authority(candidate: str) -> str | None:
@@ -161,16 +150,29 @@ def _split_authority(candidate: str) -> tuple[str, str] | None:
 
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+_MAX_PORT = 65535
+_MAX_PORT_DIGITS = len(str(_MAX_PORT))
+_ORIGIN_DELIMITERS = frozenset("/?#@")
+
+
+def _parse_port(digits: str) -> int | None:
+    """The port of a non-empty run of ASCII digits; None above 65535. A run longer than five digits is refused before
+    ``int()`` sees it, which raises past 4300 digits."""
+    if len(digits) > _MAX_PORT_DIGITS:
+        return None
+    port = int(digits)
+    return port if port <= _MAX_PORT else None
 
 
 def _origin_tuple(scheme: str, authority: str) -> tuple[str, str, int] | None:
     """``(scheme, host, port)`` with the scheme's default port filled in; None when anything is unparseable."""
     parts = _split_authority(authority) if authority else None
     scheme = scheme.lower()
-    if parts is None or (not parts[1] and scheme not in _DEFAULT_PORTS):
+    if parts is None:
         return None
-    host, port = parts
-    return scheme, host, int(port) if port else _DEFAULT_PORTS[scheme]
+    host, digits = parts
+    port = _parse_port(digits) if digits else _DEFAULT_PORTS.get(scheme)
+    return None if port is None else (scheme, host, port)
 
 
 def _request_origin(facts: RequestFacts) -> tuple[str, str, int] | None:
@@ -178,9 +180,22 @@ def _request_origin(facts: RequestFacts) -> tuple[str, str, int] | None:
     return None if host is None else _origin_tuple(facts.scheme, host.strip(_JAVA_TRIM))
 
 
-def _parse_origin(value: str) -> tuple[str, str, int] | None:
-    scheme, sep, rest = value.strip(_JAVA_TRIM).partition("://")
-    return _origin_tuple(scheme, rest.partition("/")[0]) if sep else None
+def _parse_origin(value: str | None) -> tuple[str, str, int] | None:
+    """``(scheme, host, effective port)`` of a serialized http(s) origin, ``scheme://host[:port]``; else None.
+
+    Strict as BootUI 2.6.0's ``extractOriginHost``: the value is not trimmed, and a path (a trailing slash included), a
+    query, a fragment, userinfo, a control character, a trailing colon, a port above 65535 or any other scheme than
+    ``http`` and ``https`` (case-insensitive) is refused, as is the opaque ``null`` origin. It does not use
+    ``urllib.parse.urlsplit``, which silently removes tab and newline characters.
+    """
+    if value is None:
+        return None
+    scheme, sep, authority = value.partition("://")
+    if not sep or scheme.lower() not in _DEFAULT_PORTS or not authority or authority.endswith(":"):
+        return None
+    if any(c in _ORIGIN_DELIMITERS or c < " " or c == "\x7f" for c in authority):
+        return None
+    return _origin_tuple(scheme, authority)
 
 
 def _is_registered_name(host: str) -> bool:
@@ -319,21 +334,36 @@ def _panel_denied(panel: str, reason: str) -> Denial:
     return Denial(403, {"error": PANEL_ACCESS_DENIED, "panel": panel, "reason": reason})
 
 
+_SAME_ORIGIN_SITES = frozenset({"same-origin", "none"})
+
+
 def _is_cross_site(facts: RequestFacts, request_host: str | None) -> bool:
-    if facts.headers.get("sec-fetch-site", "").casefold() == "cross-site":
+    """Port of ``LocalhostGuard.isCrossSiteWrite`` (BootUI 2.6.0) with sharpit's scope: ``Origin`` and
+    ``Sec-Fetch-Site: cross-site`` are checked on every method, the ``Sec-Fetch-Site`` allow-list on writes only.
+
+    sharpit deviations: the ``Sec-Fetch-Site`` allow-list is applied only to writes; on an API path a present ``Origin``
+    must be the request's own origin, port included, whatever
+    ``Sec-Fetch-Site`` says, so a page served from another local port cannot drive sharpit with a no-preflight
+    "simple" request. A request whose own origin cannot be formed stays cross-site where that rule applies.
+    """
+    unsafe = facts.method not in _SAFE_METHODS
+    fetch_site = facts.headers.get("sec-fetch-site")
+    # ASCII only, so a Unicode look-alike of "same-origin" never passes
+    asserted = fetch_site.lower() if fetch_site is not None and fetch_site.isascii() else None
+    if fetch_site is not None and (
+        fetch_site.casefold() == "cross-site" or (unsafe and asserted not in _SAME_ORIGIN_SITES)
+    ):
         return True
     origin = facts.headers.get("origin")
-    if _is_blank(origin):
-        return False
-    origin_host = extract_origin_host(origin)
-    if origin_host is None or origin_host != request_host:
+    if origin is None:
+        return False  # absent; a present but empty value is an origin that cannot be read, so it is cross-site
+    parsed = _parse_origin(origin)
+    if parsed is None or parsed[1] != request_host:
         return True
-    # sharpit deviation (stricter than BootUI): on API paths a present Origin must be the request's own origin, port
-    # included, so a page served from another local port cannot drive sharpit with a no-preflight "simple" request
-    if facts.api_sub_path is None:
-        return False
+    if facts.api_sub_path is None and (asserted == "same-origin" or not unsafe):
+        return False  # the browser's same-origin assertion survives a development proxy changing the upstream port
     expected = _request_origin(facts)
-    return expected is None or _parse_origin(cast("str", origin)) != expected
+    return expected is None or parsed != expected
 
 
 def _panel_access(method: str, sub_path: str, settings: SharpitSettings) -> Denial | None:

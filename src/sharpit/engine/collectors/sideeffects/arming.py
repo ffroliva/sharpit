@@ -34,6 +34,8 @@ def arm_sensors(
         request_values=ctx.settings.agent_security_sinks_request_values,
         context_id=ctx.context_id,
         owner=owner,
+        masker=ctx.masker,
+        on_matcher=lambda matcher: setattr(ctx.capture, "sink_matcher", matcher),
     )
     if lane is not None:
         ctx.capture.side_effects = SideEffectsService(

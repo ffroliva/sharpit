@@ -70,7 +70,7 @@ def _link_dir(target: Path, link: Path) -> bool:
     """A directory link (a junction on Windows, a symlink elsewhere); False when the platform refuses it."""
     try:
         if sys.platform == "win32":
-            import _winapi  # noqa: PLC0415
+            import _winapi
 
             _winapi.CreateJunction(str(target), str(link))
         else:

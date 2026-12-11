@@ -114,6 +114,8 @@ def test_safe_method_dml_only_get_and_head_are_safe(method: str, eligible: bool)
     assert run.check()["eligibleRequests"] == int(eligible)
 
 
+# ported: SqlExecutionEvidenceTests.zeroDurationExecutedDmlIsNotAnOrmPreparationOnAnyStack
+# ported: SqlExecutionEvidenceTests.aCommentedWriteKeepsPreparationSeparateAndUnknownProvenanceUnreported
 @pytest.mark.parametrize(
     ("text", "verb"),
     [
@@ -121,6 +123,7 @@ def test_safe_method_dml_only_get_and_head_are_safe(method: str, eligible: bool)
         ("  INSERT INTO t VALUES (?)", "INSERT"),
         ("Delete from t where id = ?", "DELETE"),
         ("MERGE INTO t USING s ON ?", "MERGE"),
+        ("replace into audit values (?)", "REPLACE"),
         ("select * from t", None),
         ("with x as (select 1) insert into t select * from x", None),  # BootUI reads the first keyword only
         ("upsert t set n = ?", None),
@@ -132,9 +135,8 @@ def test_safe_method_dml_reads_the_first_keyword(text: str, verb: str | None) ->
     run.request(PRODUCT, sql(text))
     rows = run.rows()
     assert run.check()["status"] == "EVALUATED"
-    if verb is None:
-        assert rows == []
-    else:
+    assert len(rows) == int(verb is not None)
+    if verb is not None:
         assert f"({verb})" in str(rows[0]["sentence"])
 
 
@@ -165,6 +167,10 @@ def test_safe_method_dml_text_uses_journal_fields_only() -> None:
     assert "audit_secret_table" not in dumped  # the verb and the call site are read; the statement is not shown
     assert "hits" not in dumped
     assert "masked statement shape" in json.dumps(row["limitations"])
+    assert (
+        "CTE-headed writes and procedure calls are not classified as writes, so no finding does not prove "
+        "read-only behavior." in row["limitations"]
+    )
 
 
 @pytest.mark.parametrize("exposure", [Exposure.MASKED, Exposure.FULL])
@@ -173,6 +179,10 @@ def test_safe_method_dml_limitation_names_what_is_failed_and_what_is_shape_only(
     run.request(PRODUCT, sql("update t set n = ?"))
     row = one(run.rows())
     assert row["limitations"] == list(safe.LIMITATIONS)
+    assert (
+        "CTE-headed writes and procedure calls are not classified as writes, so no finding does not prove "
+        "read-only behavior." in row["limitations"]
+    )
 
 
 def test_safe_method_dml_metadata_only_withholds_and_says_so() -> None:

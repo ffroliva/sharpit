@@ -3,6 +3,7 @@
   import { del, errorText, get, post } from '../lib/api';
   import { scannedWhen, upgradeHint } from '../lib/format';
   import { panelActionReason } from '../lib/panelState';
+  import { dependencyRisk } from '../lib/score';
   import type { Dependency, Panel, Vulnerability, VulnReport } from '../lib/types';
 
   let { panel }: { panel: Panel } = $props();
@@ -21,6 +22,11 @@
       .sort((a, b) => rank(a.v.severity) - rank(b.v.severity)),
   );
   const active = $derived(findings.filter((f) => !f.v.dismissed).length);
+  const unassessedIds = (dep: Dependency) => dep.assessment?.unassessedAdvisoryIds ?? [];
+  const unassessedCount = (dep: Dependency) => dep.assessment?.unassessedAdvisoryCount ?? 0;
+  const totalUnassessedCandidates = $derived(
+    (report?.dependencies ?? []).reduce((sum, dep) => sum + unassessedCount(dep), 0),
+  );
 
   // sharpit's rule id (dismissals.py): `<vulnId>::pypi:<name>`
   const ruleId = (dep: Dependency, v: Vulnerability) => `${v.id}::pypi:${dep.packageName}`;
@@ -84,13 +90,21 @@
     {:else if phase === 'results' && report}
       <section class="block summary">
         <p>
-          {#if active === 0}
+          {#if active === 0 && totalUnassessedCandidates === 0}
             <span class="ok">No known vulnerabilities</span> in {report.scan.packagesScanned} packages.
+          {:else if active === 0}
+            <span class="warn">Assessment incomplete</span> in {report.scan.packagesScanned} packages.
           {:else}
             <strong>{report.vulnerable}</strong> of {report.total} packages have {active} known
             {active === 1 ? 'vulnerability' : 'vulnerabilities'}.
           {/if}
         </p>
+        {#if totalUnassessedCandidates > 0}
+          <p class="muted sm">
+            Unassessed candidates: {totalUnassessedCandidates}. Query-returned advisory associations without assessed
+            details. Not included in vulnerability counts.
+          </p>
+        {/if}
         {#if report.scan.packagesSkipped > 0}
           <p class="warn">{report.scan.packagesSkipped} packages were not scanned (package limit reached).</p>
         {/if}
@@ -152,8 +166,31 @@
           <tr>
             <td class="mono">{dep.packageName}</td><td class="mono">{dep.version}</td>
             {#if scanned}
+              {@const risk = dependencyRisk(dep, report.scan.status)}
+              {@const candidates = unassessedIds(dep)}
+              {@const candidateCount = unassessedCount(dep)}
               <td class={open ? tone(dep.highestSeverity) : 'muted'}>
-                {open ? `${open} known ${open === 1 ? 'vulnerability' : 'vulnerabilities'}` : 'no known issues'}
+                {#if open}
+                  {open} known {open === 1 ? 'vulnerability' : 'vulnerabilities'}
+                {:else if risk === 'Not assessed'}
+                  Not assessed
+                {:else}
+                  no known issues
+                {/if}
+                {#if candidateCount > 0}
+                  <div class="sm unassessed-candidates">
+                    <span class="tag muted">Unassessed candidates: {candidateCount}</span>
+                    <span class="line muted">
+                      OSV returned these IDs, but their details were not assessed. Not counted as vulnerabilities.
+                    </span>
+                    {#if candidates.length > 0}
+                      <span class="mono sm">{candidates.join(', ')}</span>
+                    {/if}
+                    {#if candidates.length < candidateCount}
+                      <span class="line muted">{candidates.length} of {candidateCount} candidate IDs shown.</span>
+                    {/if}
+                  </div>
+                {/if}
               </td>
             {/if}
           </tr>

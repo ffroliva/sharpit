@@ -2,7 +2,7 @@
 // Not ported: the githubSecurityScore cases (sharpit has no GitHub panel). scoreBandTone maps BootUI's 'secondary'
 // to sharpit's 'muted' class.
 import { describe, expect, it } from 'vitest';
-import { advisorAssessment, overallScore, scanStatusLabel, scoreBandTone, scoreFromSeverityCounts } from '../../src/lib/score';
+import { advisorAssessment, dependencyRisk, overallScore, scanStatusLabel, scoreBandTone, scoreFromSeverityCounts } from '../../src/lib/score';
 
 const report = (overrides: Record<string, unknown> = {}): Record<string, any> => ({
   scan: { status: 'SCANNED' },
@@ -192,5 +192,21 @@ describe('non-string JSON values', () => {
 
   it('gives a non-string severity no weight', () => {
     expect(scoreFromSeverityCounts([{ severity: { toString: () => 'CRITICAL' }, count: 1 }])).toBe(100);
+  });
+});
+
+describe('dependencyRisk', () => {
+  it('returns Not assessed for NONE when scan or dependency assessment is incomplete', () => {
+    expect(dependencyRisk({ highestSeverity: 'NONE', assessment: { queryComplete: true, detailAssessmentComplete: true } }, 'SCANNED')).toBe('NONE');
+    expect(dependencyRisk({ highestSeverity: 'NONE', assessment: { queryComplete: true, detailAssessmentComplete: true } }, 'PARTIAL')).toBe('NONE');
+    expect(dependencyRisk({ highestSeverity: 'NONE', assessment: { queryComplete: true, detailAssessmentComplete: false } }, 'PARTIAL')).toBe('Not assessed');
+    expect(dependencyRisk({ highestSeverity: 'NONE' }, 'PARTIAL')).toBe('Not assessed');
+    expect(dependencyRisk({ highestSeverity: 'NONE', assessment: { queryComplete: true, detailAssessmentComplete: true } }, 'ERROR')).toBe('Not assessed');
+    expect(dependencyRisk({ highestSeverity: 'NONE', assessment: { queryComplete: false, detailAssessmentComplete: false } }, 'NOT_SCANNED')).toBe('Not assessed');
+  });
+
+  it('keeps UNKNOWN and known severities distinct from Not assessed', () => {
+    expect(dependencyRisk({ highestSeverity: 'UNKNOWN', assessment: { queryComplete: true, detailAssessmentComplete: false } }, 'PARTIAL')).toBe('UNKNOWN');
+    expect(dependencyRisk({ highestSeverity: 'HIGH', assessment: { queryComplete: true, detailAssessmentComplete: false } }, 'PARTIAL')).toBe('HIGH');
   });
 });

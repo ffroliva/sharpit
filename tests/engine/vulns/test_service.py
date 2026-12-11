@@ -23,7 +23,7 @@ from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.collectors.vulns.deadline import ScanDeadline
 from sharpit.engine.collectors.vulns.epss import EpssClient
 from sharpit.engine.collectors.vulns.inventory import Package
-from sharpit.engine.collectors.vulns.osv import OsvClient
+from sharpit.engine.collectors.vulns.osv import ADVISORY_MAX_BYTES, OsvClient
 from sharpit.engine.collectors.vulns.service import OPERATION, VulnerabilityService, _valid_withdrawal  # pyright: ignore[reportPrivateUsage]
 from sharpit.engine.singleflight import ActionBusy, SingleFlight
 from sharpit.settings import SharpitSettings
@@ -90,6 +90,8 @@ class FakeOsv:
             doc = self.docs.get(urllib.parse.unquote(path.removeprefix("/v1/vulns/")))
             if doc is None:
                 return 404, "{}"
+            if isinstance(doc, BaseException):
+                return doc
             return 200, doc if isinstance(doc, str) else json.dumps(doc)
         assert path == "/data/v1/epss", path
         return self.epss
@@ -197,7 +199,12 @@ def test_not_scanned_shape_matches_golden_keys(tmp_state_dir: Path):
     for key in ("scan", "coverage", "evidence"):
         assert report[key].keys() == expected[key].keys() | ADDED_2_2_0.get(key, set()), key
     assert report["dependencies"][0].keys() == expected["dependencies"][0].keys() | ADDED_2_2_0["dependency"]
-    assert report["dependencies"][0]["assessment"] == {"queryComplete": False, "detailAssessmentComplete": False}
+    assert report["dependencies"][0]["assessment"] == {
+        "queryComplete": False,
+        "detailAssessmentComplete": False,
+        "unassessedAdvisoryIds": [],
+        "unassessedAdvisoryCount": 0,
+    }
     assert [c["severity"] for c in report["severityCounts"]] == [c["severity"] for c in expected["severityCounts"]]
     assert report["scan"] == {
         "scanner": "OSV.dev",
@@ -255,7 +262,12 @@ def test_scan_report_shape_matches_golden_keys(tmp_state_dir: Path):
         "NONE": 0,
     }
     assert [d["artifactId"] for d in report["dependencies"]] == ["jinja2", "flask"]
-    assert jinja["assessment"] == {"queryComplete": True, "detailAssessmentComplete": True}
+    assert jinja["assessment"] == {
+        "queryComplete": True,
+        "detailAssessmentComplete": True,
+        "unassessedAdvisoryIds": [],
+        "unassessedAdvisoryCount": 0,
+    }
     assert (jinja["vulnerabilityCount"], jinja["highestSeverity"]) == (1, "MEDIUM")
     (ghsa,) = jinja["vulnerabilities"]  # PYSEC-2017-9999 is withdrawn, so it is dropped
     assert (ghsa["id"], ghsa["severity"], ghsa["score"]) == ("GHSA-h75v-3vvj-5mfj", "MEDIUM", 5.4)
@@ -349,9 +361,19 @@ def test_partial_on_failed_query(tmp_state_dir: Path):
     assert scan["status"] == "PARTIAL"
     assert scan["message"] == "Scan completed against OSV.dev, but 1 package query was not completed."
     assert scan["packagesScanned"] == 1
-    assert dep(report, "jinja2")["assessment"] == {"queryComplete": False, "detailAssessmentComplete": False}
+    assert dep(report, "jinja2")["assessment"] == {
+        "queryComplete": False,
+        "detailAssessmentComplete": False,
+        "unassessedAdvisoryIds": [],
+        "unassessedAdvisoryCount": 0,
+    }
     assert [v["id"] for v in dep(report, "jinja2")["vulnerabilities"]] == ["V-1"]  # the validated page is kept
-    assert dep(report, "flask")["assessment"] == {"queryComplete": True, "detailAssessmentComplete": True}
+    assert dep(report, "flask")["assessment"] == {
+        "queryComplete": True,
+        "detailAssessmentComplete": True,
+        "unassessedAdvisoryIds": [],
+        "unassessedAdvisoryCount": 0,
+    }
     assert "Some dependency queries were not completed." in report["evidence"]["limitations"]
 
 
@@ -410,7 +432,12 @@ def test_caps_max_packages(tmp_state_dir: Path):
     assert (scan["status"], scan["packagesScanned"], scan["packagesSkipped"]) == ("PARTIAL", 1, 1)
     assert scan["message"] == "Scan completed against OSV.dev, but configured package or advisory limits were applied."
     assert [len(json.loads(r.data)["queries"]) for r in osv.opener.requests if r.data] == [1]  # type: ignore[arg-type]
-    assert dep(report, "flask")["assessment"] == {"queryComplete": False, "detailAssessmentComplete": False}
+    assert dep(report, "flask")["assessment"] == {
+        "queryComplete": False,
+        "detailAssessmentComplete": False,
+        "unassessedAdvisoryIds": [],
+        "unassessedAdvisoryCount": 0,
+    }
     assert "Some inventory packages were excluded by the scan limit." in report["evidence"]["limitations"]
 
 
@@ -681,10 +708,12 @@ def test_dismissal_matches_package_name_not_other_packages(tmp_state_dir: Path):
         ("missing", False, False),
         ("mismatch", False, False),
         ("malformed", False, False),
+        ("timeout", False, False),
+        ("body-cap", False, False),
         ("unresolved", False, True),
         ("unknown", True, True),
         ("known", True, True),
-        ("malformed-withdrawal", False, False),
+        ("malformed-withdrawal", False, True),
         ("non-string-withdrawal", False, True),
         ("blank-withdrawal", False, True),
         ("null-withdrawal", True, True),
@@ -702,23 +731,38 @@ def test_per_dependency_completion(tmp_state_dir: Path, outcome: str, detail_com
         "null-withdrawal": {**known, "withdrawn": None},
         "mismatch": {"id": "OTHER"},
         "malformed": "{bad",
+        "timeout": TimeoutError("timed out"),
+        "body-cap": " " * (ADVISORY_MAX_BYTES + 1),
         "unresolved": {"id": "V-RETAINED", "affected": {}},
         "missing": None,
     }.get(outcome, known)
     osv = FakeOsv(ids={} if outcome == "no-match" else {"widget": ["V-RETAINED"]}, docs={"V-RETAINED": detail})
     report = service(osv, [complete, widget], tmp_state_dir).scan()
     assert report["scan"]["packagesScanned"] == 2
-    assert dep(report, "complete")["assessment"] == {"queryComplete": True, "detailAssessmentComplete": True}
+    expected_ids = ["V-RETAINED"] if outcome in ("missing", "mismatch", "malformed", "timeout", "body-cap") else []
+    assert dep(report, "complete")["assessment"] == {
+        "queryComplete": True,
+        "detailAssessmentComplete": True,
+        "unassessedAdvisoryIds": [],
+        "unassessedAdvisoryCount": 0,
+    }
     widget_dto = dep(report, "widget")
-    assert widget_dto["assessment"] == {"queryComplete": True, "detailAssessmentComplete": detail_complete}
+    assert widget_dto["assessment"] == {
+        "queryComplete": True,
+        "detailAssessmentComplete": detail_complete,
+        "unassessedAdvisoryIds": expected_ids,
+        "unassessedAdvisoryCount": len(expected_ids),
+    }
     assert len(widget_dto["vulnerabilities"]) == (1 if kept else 0)
-    if outcome == "unknown":
+    if outcome in ("unknown", "malformed-withdrawal"):
         assert widget_dto["vulnerabilities"][0]["severity"] == "UNKNOWN"
+    if outcome == "malformed-withdrawal":
+        assert report["scan"]["status"] == "PARTIAL"
     fully_assessed = detail_complete and outcome != "unknown"
     assert report["evidence"]["usable"] is True
     assert report["evidence"]["coverageComplete"] is fully_assessed
     assert (report["evidence"]["limitations"] == []) is fully_assessed
-    failed_fetch = outcome in ("missing", "mismatch", "malformed")
+    failed_fetch = outcome in ("missing", "mismatch", "malformed", "timeout", "body-cap")
     assert ("1 advisory fetch failed" in report["scan"]["message"]) is failed_fetch
 
 
@@ -827,3 +871,171 @@ def test_epss_down_keeps_osv_and_releases_lock(tmp_state_dir: Path):
     assert dep(report, "jinja2")["vulnerabilityCount"] == 1
     osv.query = [(200, fixture_text("osv/querybatch.json"))]
     assert svc.scan()["scan"]["status"] == "SCANNED", "the single-flight lock was released"
+
+
+_MISSING = object()
+
+
+# ported: DependencyReportsTests.candidatesAreNotFindingsAndSurviveDismissalEpssAndReachCopies
+def test_candidates_are_not_findings_and_survive_dismissals_and_epss(tmp_state_dir: Path):
+    widget = Package("widget", "1.0", None)
+    osv = FakeOsv(ids={"widget": ["MAL-UNFETCHED", "CVE-2026-1234"]}, docs={})
+    osv.epss = (200, json.dumps({"data": [{"cve": "CVE-2026-1234", "epss": "0.9", "percentile": "0.99"}]}))
+    svc = service(osv, [widget], tmp_state_dir)
+    report = svc.scan()
+
+    assert report["vulnerable"] == 0
+    assert report["scan"]["vulnerabilitiesFound"] == 0
+    assert all(count["count"] == 0 for count in report["severityCounts"])
+    assert report["evidence"]["usable"] is False
+    assert report["evidence"]["coverageComplete"] is False
+    assert osv.paths().count("/data/v1/epss") == 0
+
+    row = dep(report, "widget")
+    assert row["vulnerabilities"] == []
+    assert row["highestSeverity"] == "NONE"
+    assert row["assessment"].get("unassessedAdvisoryIds", _MISSING) == ["MAL-UNFETCHED", "CVE-2026-1234"]
+    assert row["assessment"].get("unassessedAdvisoryCount", _MISSING) == 2
+
+    svc.dismissals.add("MAL-UNFETCHED::pypi:widget")
+    dismissed = svc.report()
+    assert dismissed["evidence"] == report["evidence"]
+    assert dep(dismissed, "widget")["vulnerabilities"] == []
+    assert dep(dismissed, "widget")["assessment"] == row["assessment"]
+
+
+# ported: DependencyReportsTests.knownFindingsWithCandidatesKeepPreDismissalUsabilityWithoutCompletionCredit
+@pytest.mark.parametrize("severity", ["HIGH", "NONE"])
+def test_known_findings_with_candidates_keep_pre_dismissal_usability_without_completion_credit(
+    tmp_state_dir: Path, severity: str
+):
+    widget = Package("widget", "1.0", None)
+    osv = FakeOsv(
+        ids={"widget": ["V-known", "UNFETCHED"]},
+        docs={"V-known": advisory("V-known", widget, severity)},
+    )
+    svc = service(osv, [widget], tmp_state_dir, vulnerabilities_epss_enabled=False)
+    report = svc.scan()
+
+    assert report["evidence"]["usable"] is True
+    assert report["evidence"]["coverageComplete"] is False
+    row = dep(report, "widget")
+    assert row["assessment"].get("unassessedAdvisoryIds", _MISSING) == ["UNFETCHED"]
+    assert row["assessment"].get("unassessedAdvisoryCount", _MISSING) == 1
+
+    svc.dismissals.add("V-known::pypi:widget")
+    svc.dismissals.add("UNFETCHED::pypi:widget")
+    dismissed = svc.report()
+    assert dismissed["evidence"] == report["evidence"]
+    assert dismissed["vulnerable"] == 0
+    assert all(count["count"] == 0 for count in dismissed["severityCounts"])
+    assert dep(dismissed, "widget")["assessment"] == row["assessment"]
+
+
+# ported: OsvVulnerabilityScannerTests.allDetailFailuresRetainDistinctCandidatesWithoutClaimingVulnerabilitiesOrUsability  # noqa: E501
+def test_all_detail_failures_retain_distinct_candidates_without_claiming_vulnerabilities_or_usability(
+    tmp_state_dir: Path,
+):
+    widget = Package("widget", "1.0", None)
+    osv = FakeOsv()
+    osv.query = [
+        (
+            200,
+            json.dumps(
+                {"results": [{"vulns": [{"id": "MAL-UNFETCHED"}, {"id": "CVE-2026-1234"}, {"id": "MAL-UNFETCHED"}]}]}
+            ),
+        )
+    ]
+    osv.opener.handler = lambda req: (
+        (503, "{}") if urllib.parse.urlsplit(req.full_url).path.startswith("/v1/vulns/") else osv(req)
+    )
+    report = service(osv, [widget], tmp_state_dir, vulnerabilities_epss_enabled=False).scan()
+
+    row = dep(report, "widget")
+    assert report["scan"]["status"] == "PARTIAL"
+    assert row["assessment"].get("unassessedAdvisoryIds", _MISSING) == ["MAL-UNFETCHED", "CVE-2026-1234"]
+    assert row["assessment"].get("unassessedAdvisoryCount", _MISSING) == 2
+    assert row["assessment"]["detailAssessmentComplete"] is False
+    assert row["vulnerabilities"] == []
+    assert row["highestSeverity"] == "NONE"
+    assert report["vulnerable"] == 0
+    assert report["scan"]["vulnerabilitiesFound"] == 0
+    assert all(count["count"] == 0 for count in report["severityCounts"])
+    assert report["evidence"]["usable"] is False
+
+
+# ported: OsvVulnerabilityScannerTests.advisoryCapRetainsBoundedCandidatePreviewAndExactCountWithoutExtraFetches
+def test_advisory_cap_retains_bounded_candidate_preview_and_exact_count_without_extra_fetches(tmp_state_dir: Path):
+    widget = Package("widget", "1.0", None)
+    ids = [f"V-{i}" for i in range(105)]
+    osv = FakeOsv(ids={"widget": ids}, docs={"V-0": advisory("V-0", widget, "HIGH")})
+    report = service(
+        osv,
+        [widget],
+        tmp_state_dir,
+        vulnerabilities_max_advisories=1,
+        vulnerabilities_epss_enabled=False,
+    ).scan()
+
+    detail_paths = [p for p in osv.paths() if p.startswith("/v1/vulns/")]
+    assert len(osv.opener.requests) == 2
+    assert detail_paths == ["/v1/vulns/V-0"]
+    assert report["scan"]["status"] == "PARTIAL"
+
+    row = dep(report, "widget")
+    preview = row["assessment"].get("unassessedAdvisoryIds", _MISSING)
+    assert isinstance(preview, list)
+    assert len(preview) == 100
+    assert "V-0" not in preview
+    assert row["assessment"].get("unassessedAdvisoryCount", _MISSING) == 104
+    assert row["assessment"]["detailAssessmentComplete"] is False
+    assert len(row["vulnerabilities"]) == 1
+    assert row["vulnerabilities"][0]["severity"] == "HIGH"
+    assert row["highestSeverity"] == "HIGH"
+    assert report["scan"]["vulnerabilitiesFound"] == 1
+
+
+# ported: OsvVulnerabilityScannerTests.degradesToPartialAndRetainsFetchedAdvisoriesWhenWholeScanDeadlineExpiresDuringDetailFetch  # noqa: E501
+def test_scan_deadline_cutting_detail_fetches_lists_unfetched_candidates(
+    tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    class Clock:
+        now = 0.0
+
+        def __call__(self) -> float:
+            return self.now
+
+    clock = Clock()
+    widget = Package("widget", "1.0.0", None)
+    osv = FakeOsv(
+        ids={"widget": ["V-FAST", "V-SLOW"]},
+        docs={"V-FAST": advisory("V-FAST", widget, "HIGH"), "V-SLOW": advisory("V-SLOW", widget, "HIGH")},
+    )
+    original = osv.__call__
+
+    def answer(request: urllib.request.Request) -> Reply:
+        reply = original(request)
+        if urllib.parse.urlsplit(request.full_url).path == "/v1/vulns/V-SLOW":
+            clock.now = 2.1
+        return reply
+
+    osv.opener.handler = answer
+    monkeypatch.setattr(vuln_service, "ScanDeadline", lambda timeout: ScanDeadline(timeout, clock))
+    monkeypatch.setattr(vuln_service, "ADVISORY_FETCH_CONCURRENCY", 1)
+
+    report = service(
+        osv,
+        [widget],
+        tmp_state_dir,
+        vulnerabilities_scan_timeout=2.0,
+        vulnerabilities_epss_enabled=False,
+    ).scan()
+
+    assert report["scan"]["status"] == "PARTIAL"
+    assert "the scan deadline was reached" in report["scan"]["message"]
+    assert "1 advisory fetch failed" in report["scan"]["message"]
+    row = dep(report, "widget")
+    assert [v["id"] for v in row["vulnerabilities"]] == ["V-FAST"]
+    assert row["assessment"].get("unassessedAdvisoryIds", _MISSING) == ["V-SLOW"]
+    assert row["assessment"].get("unassessedAdvisoryCount", _MISSING) == 1
+    assert row["assessment"].get("detailAssessmentComplete", _MISSING) is False

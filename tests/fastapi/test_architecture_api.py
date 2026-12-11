@@ -91,7 +91,7 @@ def test_bounded_files_and_symlinks(tmp_path: Path) -> None:
     _write(outside / "secret.py", "SECRET = 42\n")
 
     if sys.platform == "win32":
-        import _winapi  # noqa: PLC0415
+        import _winapi
 
         _winapi.CreateJunction(str(outside), str(pkg / "jlink"))
     else:

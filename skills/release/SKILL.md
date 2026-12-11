@@ -14,7 +14,7 @@ Follow this sequence in order. Ask the owner for anything under **Inputs** that 
 > **How publishing works.** Nobody uploads to PyPI by hand. A signed tag `v<version>` pushed to GitHub starts
 > `.github/workflows/release.yml`, which checks the signature, builds, checks the wheel version matches the tag,
 > smoke-tests the wheel, publishes to PyPI through Trusted Publishing (OIDC, no token anywhere) and creates the GitHub
-> Release with the wheel and sdist. The tag push is therefore the **point of no return**.
+> Release with the wheel, sdist and CycloneDX SBOM for runtime dependencies. The tag push is therefore the **point of no return**.
 
 ## Inputs
 

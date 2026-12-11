@@ -572,7 +572,7 @@ def raised(sql: str, parameters: tuple[str, ...] | None = None, setup: tuple[str
             connection.exec_driver_sql(statement)
         try:
             connection.exec_driver_sql(sql, parameters) if parameters is not None else connection.exec_driver_sql(sql)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return exc
     raise AssertionError(f"no error: {sql}")
 

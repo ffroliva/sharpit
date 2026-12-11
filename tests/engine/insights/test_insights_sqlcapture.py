@@ -15,11 +15,13 @@ from fastapi import FastAPI
 from sharpit import install
 from sharpit.engine.collectors.insights import snapshot as snapshot_module
 from sharpit.engine.collectors.insights.finding import Evaluation
+from sharpit.engine.collectors.insights.kinds import repeated_selects
+from sharpit.engine.collectors.insights.requests import project_requests
 from sharpit.engine.collectors.insights.service import InsightsService, insights_service
 from sharpit.engine.collectors.insights.sqlcapture import PANEL_OFF, SqlCapture
 
 SQL_OFF = "SQL capture is disabled (SHARPIT_SQL_TRACE_ENABLED=false), so no statement is recorded."
-CAVEAT = f"{SQL_OFF} Its SQL and connection evidence is not counted."
+CAVEAT = f"{SQL_OFF} Retained SQL and connection evidence is still counted; missing work is not assessed."
 _HTTP = {"source": "http", "requestId": "r1", "status": 200, "route": "GET /a", "routeTemplate": "/a"}
 _SQL = {"source": "sql", "sql": "select ?", "requestId": "r1"}
 
@@ -70,7 +72,7 @@ def test_the_disabled_panel_wins_over_the_capture_reason(handles: list[Any]) -> 
 # ported: BootUiAutoConfiguration.bootUiSqlTraceRecorder (v2.3.0:803): enabled = sqlTrace.isEnabled() && panel enabled
 def test_the_sql_trace_panel_off_with_the_flag_on_is_sql_capture_disabled(handles: list[Any]) -> None:
     report = _report(handles, [_HTTP, _SQL], panels={"sql-trace": {"enabled": False}})
-    assert f"{PANEL_OFF} Its SQL and connection evidence is not counted." in str(
+    assert f"{PANEL_OFF} Retained SQL and connection evidence is still counted; missing work is not assessed." in str(
         _check(report, "route-time-breakdown")["reason"]
     )
 
@@ -132,3 +134,184 @@ def test_an_optional_connection_read_with_sql_capture_off_names_the_capture_not_
     check = _check(_report(handles, [_HTTP, _SQL], sql_trace_enabled=False), "route-time-breakdown")
     assert CAVEAT in str(check["reason"])  # the listener is off because capture is, which is the reason to give
     assert "not armed" not in str(check["reason"])
+
+
+def _repeated_sql_and_connections(request_id: str) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = [
+        {
+            "source": "sql",
+            "sql": "select * from orders" if i == 0 else "select * from lines where order_id = ?",
+            "requestId": request_id,
+            "provenance": "EXECUTION",
+            "completedNanos": 100 + i,
+            "durationNanos": 0,
+            "batchSize": 1,
+            "failed": False,
+        }
+        for i in range(7)
+    ]
+    events.extend(
+        [
+            {
+                "source": "connection",
+                "requestId": request_id,
+                "dataSource": "db",
+                "checkoutNanos": 0,
+                "durationNanos": 30_000_000,
+                "statements": 7,
+            },
+            {
+                "source": "connection",
+                "requestId": request_id,
+                "dataSource": "db",
+                "checkoutNanos": 1_000,
+                "durationNanos": 5_000_000,
+                "statements": 1,
+            },
+        ]
+    )
+    return events
+
+
+# ported: RuntimeInsightsCaptureCounterTests.aCurrentSqlSupplierFailureDoesNotEraseKnownRetainedFindings
+@pytest.mark.parametrize("kind", ["repeated-selects", "connections-per-request"])
+def test_a_current_sql_supplier_failure_does_not_erase_known_retained_findings(handles: list[Any], kind: str) -> None:
+    handle = install(FastAPI(), enabled="ON", show_banner=False, config_scan=False)
+    handles.append(handle)
+    journal = handle.context.capture.journal
+    for index in range(3):
+        request_id = f"r{index + 1}"
+        for event in _repeated_sql_and_connections(request_id):
+            assert journal.offer(event)
+        assert journal.offer({**_HTTP, "requestId": request_id, "route": "GET /orders", "routeTemplate": "/orders"})
+
+    unavailable = False
+
+    def supplier() -> SqlCapture:
+        if unavailable:
+            raise RuntimeError("controlled current capture-status failure")
+        return SqlCapture.capturing()
+
+    service = InsightsService(journal, sql_capture=supplier)
+    retained = [row["id"] for row in service.report()["observations"] if row["kind"] == kind]
+    assert len(retained) == 1
+
+    unavailable = True
+    after = service.report()
+
+    after_rows = [row for row in after["observations"] if row["kind"] == kind]
+    assert [row["id"] for row in after_rows] == retained
+    assert service.insight(str(retained[0]))["available"] is True
+    check = _check(after, kind)
+    assert "Retained SQL and connection evidence is still counted; missing work is not assessed." in str(
+        check["reason"]
+    )
+    assert any(
+        "Retained SQL and connection evidence is still counted; missing work is not assessed." in limitation
+        for limitation in after_rows[0]["limitations"]
+    )
+
+
+# ported: EventLoopBlockingTests.r2SqlOnlyCaptureGapsDoNotEraseRetainedJdbcExecutions
+def test_sql_capture_gaps_do_not_erase_retained_sql_executions(handles: list[Any]) -> None:
+    handle = install(FastAPI(), enabled="ON", show_banner=False, config_scan=False, sql_trace_enabled=False)
+    handles.append(handle)
+    journal = handle.context.capture.journal
+    assert journal.offer(
+        {
+            "source": "sql",
+            "sql": "update orders set status = ?",
+            "requestId": "r1",
+            "provenance": "EXECUTION",
+            "failed": False,
+        }
+    )
+    assert journal.offer({**_HTTP, "method": "GET"})
+    report = insights_service(handle.context).report()
+    check = _check(report, "safe-method-dml")
+    assert check["status"] == "EVALUATED"
+    assert check["eligibleRequests"] == 1
+    assert CAVEAT in str(check["reason"])
+
+
+@pytest.mark.parametrize("capture", [SqlCapture.not_recorded(SQL_OFF), SqlCapture.recorded_except("partial capture")])
+def test_zero_statement_connection_needs_complete_recorded_sql_capture(handles: list[Any], capture: SqlCapture) -> None:
+    events = [
+        {
+            "source": "sql",
+            "sql": "select ?",
+            "requestId": "r1",
+            "provenance": "EXECUTION",
+            "completedNanos": index,
+            "failed": False,
+        }
+        for index in range(3)
+    ]
+    events.extend(
+        [
+            {**_HTTP, "requestId": "r1"},
+            {**_HTTP, "requestId": "r2", "route": "GET /x", "routeTemplate": "/x"},
+            {"source": "connection", "requestId": "r2", "dataSource": "db", "statements": 0},
+        ]
+    )
+    handle = install(FastAPI(), enabled="ON", show_banner=False, config_scan=False)
+    handles.append(handle)
+    for event in events:
+        assert handle.context.capture.journal.offer(event)
+    report = InsightsService(handle.context.capture.journal, sql_capture=lambda: capture).report()
+    check = _check(report, "repeated-selects")
+    assert check["eligibleRequests"] == 1
+    assert "1 requests or executions had no observed SQL execution or zero-statement connection" in str(check["reason"])
+
+
+def test_zero_statement_connection_is_not_eligible_when_connection_source_is_unrecorded(
+    handles: list[Any],
+) -> None:
+    handle = install(FastAPI(), enabled="ON", show_banner=False, config_scan=False)
+    handles.append(handle)
+    assert handle.context.capture.journal.offer({**_HTTP, "requestId": "r1"})
+    assert handle.context.capture.journal.offer(
+        {"source": "connection", "requestId": "r1", "dataSource": "db", "statements": 0}
+    )
+    snapshot = snapshot_module.project(handle.context.capture.journal)
+
+    class ConnectionUnavailableSnapshot(snapshot_module.Snapshot):
+        def available(self, source: str) -> bool:
+            return False if source == "connection" else super().available(source)
+
+    unavailable = ConnectionUnavailableSnapshot(**vars(snapshot))
+    request = project_requests(unavailable, "sql", "connection")[0]
+    assert not repeated_selects._sql_execution_eligible(request, unavailable)
+
+
+def test_partial_check_keeps_all_unseen_caveats_after_the_dropped_reason(handles: list[Any]) -> None:
+    handle = install(
+        FastAPI(),
+        enabled="ON",
+        show_banner=False,
+        config_scan=False,
+        sql_trace_enabled=False,
+        runtime_journal_sources=("http", "sql"),
+    )
+    handles.append(handle)
+    journal = handle.context.capture.journal
+    assert journal.offer(
+        {
+            "source": "sql",
+            "sql": "select * from orders",
+            "requestId": "r1",
+            "provenance": "EXECUTION",
+            "failed": False,
+        }
+    )
+    assert journal.offer(_HTTP)
+    journal.count_dropped("sql")
+    check = _check(insights_service(handle.context).report(), "repeated-selects")
+    reason = str(check["reason"])
+    assert check["status"] == "PARTIAL"
+    assert reason.startswith("The journal dropped 1 events this observation reads")
+    assert CAVEAT in reason
+    assert (
+        "Without the transaction source, which the runtime journal does not record, its evidence is not counted."
+        in reason
+    )

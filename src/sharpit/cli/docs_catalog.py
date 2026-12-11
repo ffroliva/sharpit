@@ -42,6 +42,21 @@ TOPICS = {
         "Request values in memory",
         "Bounded request-lifetime matching for command and file path sinks",
     ),
+    "decision-004-dependency-audit-tooling": (
+        "docs/decisions/004-dependency-audit-tooling.md",
+        "Dependency audit tooling",
+        "Package and workflow audit coverage and the Dependency-Check decision",
+    ),
+    "decision-sarif-run-coverage": (
+        "docs/decisions/sarif-run-coverage.md",
+        "SARIF run coverage",
+        "What a SARIF log carries about the advisors a pytest run did not check",
+    ),
+    "decision-sql-row-limit-facts": (
+        "docs/decisions/sql-row-limit-facts.md",
+        "SQL row-limit facts",
+        "Why the row-limit verdict is read before masking and why 0.11.0 does not compute it at capture",
+    ),
 }
 
 

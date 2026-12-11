@@ -60,7 +60,7 @@ def test_capture_still_attached_at_the_end_adds_no_plugin_source() -> None:
 def _emit(handler: logging.Handler, record: logging.LogRecord) -> BaseException | None:
     try:
         handler.emit(record)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return exc
     return None
 

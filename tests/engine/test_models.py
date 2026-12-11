@@ -5,12 +5,12 @@ from __future__ import annotations
 import pytest
 
 pytest.importorskip("sqlalchemy")
-import sqlalchemy as sa  # noqa: E402
-from sqlalchemy.orm import DeclarativeBase, mapped_column, relationship  # noqa: E402
+import sqlalchemy as sa
+from sqlalchemy.orm import DeclarativeBase, mapped_column, relationship
 
-from data_support import spy_on_configure  # noqa: E402
-from sharpit.engine import models  # noqa: E402
-from sharpit.engine.collectors import data  # noqa: E402
+from data_support import spy_on_configure
+from sharpit.engine import models
+from sharpit.engine.collectors import data
 
 pytestmark = pytest.mark.needs_sqlalchemy
 
