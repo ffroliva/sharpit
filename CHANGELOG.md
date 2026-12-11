@@ -14,6 +14,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - GitHub assessment supports selecting `origin` or `upstream`, includes repository context, follows paginated security-alert responses, reserves the request budget across pages, and reports advisory candidates that could not be assessed.
 - `DB-SQLA-001` identifies joined eager loading of SQLAlchemy collections. Architecture analysis excludes local test modules from production import checks. Pytest SARIF output carries advisors not checked, partially assessed advisors and report warnings.
 - The console adds the journal-backed Live Activity profile drawer and BootUI 2.6.0 advisor-rule search and severity filters. The vulnerabilities view identifies dependencies whose advisory candidates could not be assessed.
+- `get_live_activity` accepts type, severity, text, route and run qualifiers in its query. `get_vulnerabilities` includes dependencies with unassessed advisory candidates and reports candidate counts.
+- A Flask-SQLAlchemy example demonstrates the pytest N+1 gate with a deliberately inefficient route and a `selectinload` fix.
 
 ### Changed
 
@@ -21,15 +23,18 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - `GET /github` and `POST /github/refresh` accept `remote=origin|upstream`; MCP, CLI and Scorecard continue to use `origin`. A GitHub refresh follows alert pagination within a 30-second overall deadline.
 - The pytest gate reports `unknown` when required capture is incomplete, including loss of SQL capture or an unavailable advisor input. A complete run no longer treats a test-runtime baseline finding as fixed unless its owning test ran, completed and the run proves the finding is gone. Existing baseline files without `owner` entries report those entries as inconclusive; a complete rewrite with `--sharpit-baseline` and `--sharpit-write-baseline` adds owners. Partial runs cannot write a baseline.
 - Cross-site checks require a serialized HTTP(S) origin. For API paths, a supplied `Origin` must match the request scheme, host and effective port even when `Sec-Fetch-Site` says `same-origin`; malformed or unreadable origins are refused. A previously accepted request can now receive 403.
-- Advisor panels show dismissed rules without a visibility toggle. Live Activity focuses the profile dialog after each profile load, restores focus to a usable control when its opener has disappeared, and keeps Tab and Escape handling within the dialog. Retry stays disabled while a load is pending.
+- Security and database advisor scans retain findings supported by readable evidence and report required unreadable or unsupported inputs as incomplete instead of treating them as clean.
+- Advisor panels show dismissed rules without a visibility toggle. Live Activity focuses the profile dialog after each profile load, calls `focus()` on its recorded opener when the dialog closes, and keeps Tab and Escape handling within the dialog. If the opener has been removed, the dialog has no fallback focus target. Retry stays disabled while a load is pending.
 - When saving configuration overrides, sharpit adds its ignore rules to `.sharpit/.gitignore` if needed. This can modify a tracked ignore file on the first override save.
 
 ### Fixed
 
-- GitHub remote parsing rejects unsafe repository pointers and malformed URI forms before reading a target or using a credential. GitHub alert pagination failures remain within their section, preserve observed lower-bound counts and do not suppress results from other sections.
-- SQL and URL security-sink rows mask matched values before storage and output, and cap rendered input to bound request-thread work. Security-sinks does not observe outbound `httpx` or `aiohttp` calls, work after the request ends, or `http.client.send` requests that exceed the 8 KiB inspection bound.
-- Transaction journal reads retain incomplete outcomes after capture gaps, evictions and in-flight clears; writes whose transaction placement is uncertain do not produce a clean split-transaction verdict. Read-only panel settings continue to refuse every action.
-- Rule search and severity filters include active rules while presenting dismissed rules separately. Activity profile drawers close only on backdrop clicks, keep keyboard focus within the dialog, and recover focus after the opener is detached.
+- The Side Effects panel remains available while its sensors record ([#359](https://github.com/ffroliva/sharpit/issues/359)).
+- A test that recurses while executing SQL completes with the pytest plugin enabled ([#343](https://github.com/ffroliva/sharpit/issues/343)).
+- A nested in-process pytest run leaves the outer session's capture attached ([#342](https://github.com/ffroliva/sharpit/issues/342)).
+- SQL Trace counts remain correct during same-thread reentry, and a failed store does not leave queued clear work ([#320](https://github.com/ffroliva/sharpit/issues/320)).
+- Source findings in sensitive-named files retain distinct identities, so dismissing one finding does not hide another ([#349](https://github.com/ffroliva/sharpit/issues/349)).
+- Trace and journal request paths mask sensitive matrix parameters consistently ([#302](https://github.com/ffroliva/sharpit/issues/302)).
 
 ### Security
 
