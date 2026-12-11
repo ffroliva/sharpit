@@ -16,9 +16,13 @@ from sharpit.engine.sqltext.lexer import Kind
 
 MAX_SCAN_LENGTH = 20_000  # BootUI SqlStatementNormalizer.MAX_SCAN_LENGTH, matching lexer._MAX_SCAN_LENGTH
 
+_EMPTY = "There is no statement text."
+_HASH_SYMBOL = "A # in the statement is not a comment."
+_UNBALANCED = "The statement's parentheses do not balance."
+
 UNREADABLE_REASONS: Mapping[str, str] = MappingProxyType(
     {
-        "unreadable:empty": "There is no statement text.",
+        "unreadable:empty": _EMPTY,
         "unreadable:shortened": "SQL Trace shortened the statement text.",
         "unreadable:too-long": f"The statement is longer than the {MAX_SCAN_LENGTH} characters sharpit reads.",
         "unreadable:unclosed-string": "A string in the statement is never closed.",
@@ -29,11 +33,11 @@ UNREADABLE_REASONS: Mapping[str, str] = MappingProxyType(
         "unreadable:unclosed-comment": "A comment in the statement is never closed.",
         "unreadable:executable-comment": "A MySQL or MariaDB executable comment may hold statement text.",
         "unreadable:nested-comment": "A comment in the statement is nested.",
-        "unreadable:hash-symbol": "A # in the statement is not a comment.",
+        "unreadable:hash-symbol": _HASH_SYMBOL,
         "unreadable:hash-operator": "A # in the statement may be PostgreSQL's operator rather than a MySQL comment.",
         "unreadable:oracle-quote": "An Oracle alternative-quoted string, whose quotes this reader does not follow.",
         "unreadable:dialect-cut": "The statement reads differently across dialect modes.",
-        "unreadable:unbalanced-parens": "The statement's parentheses do not balance.",
+        "unreadable:unbalanced-parens": _UNBALANCED,
         "unreadable:multiple-statements": "The text holds more than one statement.",
         "unreadable:leading-paren": "The statement starts with a parenthesis.",
         "unreadable:missing-after-with": "The statement after its WITH clause was not found.",
@@ -245,7 +249,7 @@ def _hash_comment_problem(text: str, sql: str, start: int) -> str | None:
     after_name = start > 0 and _is_identifier_char(sql[start - 1])
     followed_by_ws = len(text) == 1 or _is_java_whitespace(text[1])
     if after_name or not followed_by_ws:
-        return "A # in the statement is not a comment."
+        return _HASH_SYMBOL
     if _may_be_an_operator(text):
         return "A # in the statement may be PostgreSQL's operator rather than a MySQL comment."
     return None
@@ -263,7 +267,7 @@ def _problem(kind: int, text: str, sql: str, start: int) -> str | None:
             return _hash_comment_problem(text, sql, start)
         return None
     if kind == TOK_SYMBOL and text[0] == "#":
-        return "A # in the statement is not a comment."
+        return _HASH_SYMBOL
     return None
 
 
@@ -333,7 +337,7 @@ class _Reader:
 
     def read(self) -> Analysis:
         if self.size == 0:
-            return Analysis.incomplete("There is no statement text.", False)
+            return Analysis.incomplete(_EMPTY, False)
         measured = self._measure_depths_and_end()
         if isinstance(measured, Analysis):
             return measured
@@ -356,7 +360,7 @@ class _Reader:
             if token.symbol(")"):
                 open_parens -= 1
                 if open_parens < 0:
-                    return Analysis.incomplete("The statement's parentheses do not balance.", True)
+                    return Analysis.incomplete(_UNBALANCED, True)
             self.depth[index] = open_parens
             if token.symbol("("):
                 open_parens += 1
@@ -365,7 +369,7 @@ class _Reader:
                     return Analysis.incomplete("The text holds more than one statement.", True)
                 end = index
         if open_parens != 0:
-            return Analysis.incomplete("The statement's parentheses do not balance.", True)
+            return Analysis.incomplete(_UNBALANCED, True)
         return end
 
     def _find_cte_main(self, last: int) -> int:
@@ -624,7 +628,7 @@ class _Reader:
 def analyze(sql: str | None, dialect: Dialect = Dialect.POSTGRESQL) -> Analysis:
     """Analyse ``sql`` under ``dialect``; ``None`` or blank text is incomplete."""
     if sql is None or not _strip_leading_whitespace(sql):
-        return Analysis.incomplete("There is no statement text.", False)
+        return Analysis.incomplete(_EMPTY, False)
     if "…" in sql:
         return Analysis.incomplete("SQL Trace shortened the statement text.", _looks_like_query(sql))
     if len(sql) > MAX_SCAN_LENGTH:
