@@ -24,7 +24,8 @@ from collections.abc import Iterator
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-from masking_gate import export, tree_sha  # noqa: E402  # worker imports this directory only in the parent
+if sys.argv[1:2] != ["--worker"]:
+    from masking_gate import tree_sha  # isolated workers do not need the parent-only gate
 
 
 def _in_shard(kind: str, index: int, shard: int, shards: int) -> bool:
@@ -77,20 +78,7 @@ def _quoted(rng: random.Random) -> str:
     return f"{quote}{inner}{close}"
 
 
-def _piece(rng: random.Random) -> str:
-    kind = rng.randrange(14)
-    if kind < 3:
-        return rng.choice(_WORDS)
-    if kind == 3:
-        return rng.choice(_PUNCT)
-    if kind == 4:
-        return _quoted(rng)
-    if kind == 5:
-        return rng.choice(("1", "1.5", ".5", "1e3", "1.5e-3", "0x1F", "1_000", "١٢", "²", "10e", "THEN.5", "t.5"))
-    if kind == 6:
-        return rng.choice(("%(id_1)s", "%s", "?", ":name", "$1", "@p1", "?1"))
-    if kind == 7:
-        return rng.choice(("-- note", "--", "#c", "/* c */", "/*", "*/", "/*!50000 x */", "/* a /* b */ c */"))
+def _piece_tail(rng: random.Random, kind: int) -> str:
     if kind == 8:
         tag = rng.choice(("", "t", "tag", "1"))
         return f"${tag}${rng.choice(('x', 'a$b', _secret(rng), ''))}" + (f"${tag}$" if rng.random() < 0.8 else "")
@@ -107,6 +95,23 @@ def _piece(rng: random.Random) -> str:
             f"k{i}={rng.choice(('v', _alnum(rng, 4)))}" for i in range(rng.randrange(10, 30))
         )
     return rng.choice(("é", "naïve", "名前", "​", "\U0001f600", "Ω=1", "a = b"))
+
+
+def _piece(rng: random.Random) -> str:
+    kind = rng.randrange(14)
+    if kind < 3:
+        return rng.choice(_WORDS)
+    if kind == 3:
+        return rng.choice(_PUNCT)
+    if kind == 4:
+        return _quoted(rng)
+    if kind == 5:
+        return rng.choice(("1", "1.5", ".5", "1e3", "1.5e-3", "0x1F", "1_000", "١٢", "²", "10e", "THEN.5", "t.5"))
+    if kind == 6:
+        return rng.choice(("%(id_1)s", "%s", "?", ":name", "$1", "@p1", "?1"))
+    if kind == 7:
+        return rng.choice(("-- note", "--", "#c", "/* c */", "/*", "*/", "/*!50000 x */", "/* a /* b */ c */"))
+    return _piece_tail(rng, kind)
 
 
 def random_statement(rng: random.Random) -> str:
@@ -166,6 +171,8 @@ def work(src: str, corpus_dir: str, seed: int, count: int, shard: int, shards: i
 
 
 def run(baseline: str, candidate: str, seed: int, count: int, shard: int, shards: int) -> int:
+    from masking_gate import export
+
     print(f"baseline {tree_sha(baseline)}; candidate {tree_sha(candidate)}", flush=True)
     corpus_dir = str(ROOT / "tests" / "masking")
     with tempfile.TemporaryDirectory() as tmp:
