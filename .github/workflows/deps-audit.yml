@@ -1,0 +1,36 @@
+name: deps-audit
+
+# Fails when a locked Python or UI dependency has a known advisory: on a change to a lockfile, and weekly, because an
+# advisory can be published against a lock that did not change.
+on:
+  push:
+    branches: [main]
+    paths: [uv.lock, ui/package-lock.json, .github/workflows/deps-audit.yml]
+  pull_request:
+    paths: [uv.lock, ui/package-lock.json, .github/workflows/deps-audit.yml]
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+      - name: pip-audit (uv.lock)
+        run: |
+          uv export --frozen --all-extras --all-groups --format requirements-txt --no-emit-project > requirements-audit.txt
+          uvx pip-audit==2.10.1 -r requirements-audit.txt --no-deps --disable-pip
+      - name: npm audit (ui)
+        if: ${{ !cancelled() }}
+        working-directory: ui
+        run: npm audit --package-lock-only --audit-level high
