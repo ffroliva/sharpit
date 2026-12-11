@@ -1,9 +1,8 @@
 """S21: the Live Activity read over a full runtime journal, default and text query, against an absolute 50 ms.
 
-The ring holds 50,000 events in the window spike's mix (40 % SQL with a different literal in every statement, 20 % HTTP
-on distinct routes, 30 % log, 10 % exception; ``docs/superpowers/spikes/2026-12-07-activity-feed-window.md``) and is
-built once per module. Each read is the production ``activity_report`` at the default limit, best of three; no masking
-cache survives a read, so every read is as cold as the spike's. How to read a failure:
+The ring holds 50,000 events (40 % SQL with a different literal in every statement, 20 % HTTP on distinct routes,
+30 % log, 10 % exception) and is built once per module. Each read is the production ``activity_report`` at the default
+limit, best of three; no masking cache survives a read, so every read is as cold as the first. How to read a failure:
 docs/development/overhead-budgets.md.
 """
 
