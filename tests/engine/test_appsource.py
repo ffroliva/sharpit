@@ -18,6 +18,8 @@ import pytest
 from sharpit.engine import appsource
 from sharpit.engine.activation import ActivationStatus
 from sharpit.engine.collectors.config import config_report
+from sharpit.engine.collectors.fastapi_advisor import report as fastapi_report
+from sharpit.engine.collectors.fastapi_advisor.handlers import Endpoint
 from sharpit.engine.context import SharpitContext
 from sharpit.settings import SharpitSettings
 
@@ -581,3 +583,21 @@ def test_excluded_test_files_do_not_consume_max_files_budget(tmp_path: Path) -> 
 
     assert sorted(index.modules) == ["app.z0", "app.z1"]
     assert index.truncated is False
+
+
+@pytest.mark.parametrize("stem", ["test_app", "app_test", "testing"])
+def test_single_module_root_matching_test_predicate_is_indexed_and_evaluated(tmp_path: Path, stem: str) -> None:
+    src = "import os\nasync def run():\n    os.system('true')\n"
+    solo = _write(tmp_path / f"{stem}.py", src)
+    ns: dict[str, Any] = {"__name__": stem}
+    exec(compile(src, os.path.realpath(solo), "exec"), ns)
+    app = object()
+
+    root = appsource.resolve_package_root(app, {stem: _module(stem, solo, app=app, **ns)})
+    assert root == solo
+
+    index = appsource.build_index(root, thread=False)
+
+    assert sorted(index.modules) == [stem]
+    evaluation = fastapi_report.evaluate(app, [Endpoint("GET /run", ns["run"])], index)
+    assert any("os.system" in f.message for f in evaluation.findings if f.rule_id == "FASTAPI-ASYNC-002")
