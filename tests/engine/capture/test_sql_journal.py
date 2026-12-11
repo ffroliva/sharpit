@@ -77,7 +77,6 @@ def test_sql_journal_event_offered_once_per_statement_with_bootui_fields():
         "provenance",
         "batchSize",
         "callSite",
-        "rowLimits",  # sharpit deviation (journal:sql:rowLimits): closed-set row-limit verdict from pre-masked SQL
     }
     assert record["source"] == "sql"
     assert record["sql"] == "select * from (select ? as n) where ? = ? or n = ?"
@@ -180,7 +179,6 @@ def test_sql_journal_event_content_is_this_exact_dict(monkeypatch: pytest.Monkey
             "provenance": "EXECUTION",
             "batchSize": 1,
             "callSite": None,
-            "rowLimits": None,
         },
     )
 

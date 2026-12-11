@@ -172,22 +172,6 @@ def _statement_output(masker: Masker, max_sql_length: int, sql: str, dialect: Di
     return shape, _truncate(shape.text, max_sql_length), category_of(sql)
 
 
-_ROW_LIMIT_WORDS = ("limit", "fetch", "top", "offset")
-
-
-def _has_row_limit_word(sql: str) -> bool:
-    lowered = sql.lower()
-    return any(word in lowered for word in _ROW_LIMIT_WORDS)
-
-
-def _row_limits(sql: str, dialect: Dialect, truncated: bool) -> str | None:
-    if dialect is Dialect.UNSUPPORTED or not _has_row_limit_word(sql):
-        return None
-    if truncated:
-        return sqltext.shortened_row_limit_verdict(sql)
-    return sqltext.row_limit_verdict(sqltext.analyze_row_limits(sql, dialect))
-
-
 @dataclass(eq=False)
 class _Aggregate:
     sql: str
@@ -227,7 +211,6 @@ class SqlTraceRecorder:
         self._statement_output = functools.lru_cache(maxsize=1024)(
             functools.partial(_statement_output, masker, max_sql_length)
         )
-        self._row_limits = functools.lru_cache(maxsize=1024)(_row_limits)
         self.max_entries = max_entries
         self.slow_query_threshold_millis = slow_query_threshold_millis
         self._max_sql_length = max_sql_length
@@ -431,14 +414,6 @@ class SqlTraceRecorder:
     def journal_text(self, sql: str, dialect: Dialect) -> str:
         """The literal-free text ``record`` returns, for the journal while the panel is paused (no row is kept)."""
         return self._statement_output(sql, dialect)[1]
-
-    def is_truncated(self, text: str) -> bool:
-        """Whether ``_truncate`` shortened ``text`` past ``max_sql_length``."""
-        return len(text) > self._max_sql_length
-
-    def row_limits(self, sql: str, dialect: Dialect, truncated: bool = False) -> str | None:
-        """Closed-set row-limit verdict for ``sql`` under ``dialect``, cached per recorder."""
-        return self._row_limits(sql, dialect, truncated)
 
     def _new_max(self, millis: int, sql: str) -> None:
         """Under the lock: the slowest SELECT since the last clear, masked like the ring rows."""

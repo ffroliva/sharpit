@@ -151,8 +151,8 @@ def test_recorder_cache_miss_within_budget(handle: SharpitHandle):
 
 
 def test_recorder_cache_miss_paged_statement_within_budget(handle: SharpitHandle):
-    """The miss budget's statements hold no row-limit word, so it never reaches the row-limit reader: here every
-    statement is distinct and holds ``limit`` and ``offset``, so each pays the second scan and the verdict."""
+    """Every statement is distinct and holds ``limit`` and ``offset``, and the capture path records no row-limit
+    verdict (it is not computed in 0.11.0), so these statements stay within the same budget as the others."""
     engine = handle.context.engines[0]
     serial = itertools.count()
 
@@ -184,7 +184,7 @@ def test_recorder_cache_miss_paged_statement_within_budget(handle: SharpitHandle
     assert recorder.report([])["totalCaptured"] == MISS_ROUNDS * MISS_PER_ROUND
     journal = handle.context.capture.journal
     assert journal is not None
-    assert journal.records("sql")[-1].get("rowLimits") == "paged"  # a journal that offers no verdict measures nothing
+    assert "rowLimits" not in journal.records("sql")[-1]  # the journal does record the statements
     check_budget("SQL listener per distinct row-limited statement", result, MISS_BUDGET_NS, "µs", 1000)
 
 

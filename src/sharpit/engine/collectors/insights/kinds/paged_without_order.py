@@ -1,14 +1,17 @@
 """``paged-without-order``: BootUI ``E/insights/PagedWithoutOrder.java`` evaluate (58-90), finding (120-165), Group and
 Tally (168-225).
 
+The kind is not enabled in 0.11.0 (``IMPLEMENTED = False``): the capture path does not compute the row-limit verdict
+because that work exceeds the SQL listener's overhead budget (``docs/decisions/sql-row-limit-facts.md``). The registry
+reports the kind as not implemented, so no snapshot reads as checked and clean. ``evaluate_requests`` is kept, and
+reads the verdict from the ``sql`` event's ``rowLimits`` key, which no code writes yet.
+
 Deviations (see ``docs/reference/matrix-updates/0.11.0-insights.tsv``):
-- the row-limit verdict is read from the ``sql`` event's ``rowLimits`` key, computed at capture from the statement
-  before masking (``SqlTraceRecorder.row_limits``); the masked ``sql`` text is used only for the fingerprint and the
-  Statement column. The key is a closed-set code, never statement text.
+- the row-limit verdict is read from the ``sql`` event's ``rowLimits`` key, a closed-set code and never statement text,
+  from the statement before masking; the masked ``sql`` text is used only for the fingerprint and the Statement
+  column.
 - only ``EXECUTION`` provenance is counted: sharpit writes no ``PREPARATION``, so the prepared branch and its reason
   clause are absent.
-- a statement with none of ``limit``, ``fetch``, ``top`` or ``offset`` is not analysed, so an unreadable SELECT without
-  one is not counted in the check's reason.
 - the advice names SQLAlchemy's ``order_by`` in place of Spring Data's ``Pageable``.
 """
 
@@ -29,7 +32,7 @@ TITLE = "Paged without ORDER BY"
 MINIMUM_TIER = "REQUEST_ID"
 READS: frozenset[str] = frozenset({"sql"})
 OPTIONAL_READS: frozenset[str] = frozenset()
-IMPLEMENTED = True
+IMPLEMENTED = False  # the capture-time verdict is deferred: nothing writes ``rowLimits`` yet
 
 MIN_REQUESTS = 2  # requests that must run a statement before it is reported rather than shown as insufficient
 WHAT_TO_CHECK = [
