@@ -6,6 +6,6 @@ kind:repeated-selects	partial	Request ids gate correlation; masked or unsupporte
 kind:repeated-selects:masked-sentence	partial	When the recorded SQL shape contains the mask marker, the sentence uses a generic shape label to keep the mask from truncating or exposing the surrounding sentence.
 kind:repeated-selects:transaction-columns	partial	The In transaction column reports yes, no, mixed, or unknown from recorded transaction windows, while the Phase column remains unknown because sharpit does not record BootUI request phases.
 kind:repeated-selects:call-site	partial	sharpit journal rows provide one call-site value per execution but no issuing-method stamps; the most frequent recorded call site is shown.
-kind:paged-without-order	ported	Ported from BootUI 2.6.0 PagedWithoutOrder over a port of SqlRowLimits; the row-limit verdict is computed at capture from the statement before masking (journal:sql:rowLimits in 0.11.0-insights).
+kind:paged-without-order	partial	The row-limit reader and the evaluator are ported from BootUI 2.6.0 (SqlRowLimits, PagedWithoutOrder); the capture-time verdict is not wired in 0.11.0 because it exceeds the SQL listener budget, so the check is reported as not implemented.
 kind:proxy-bypass	n-a	sharpit SQL events do not record application frames, so annotated proxy boundaries cannot be resolved.
 kind:event-loop-blocking	n-a	sharpit SQL events do not classify threads as event-loop threads; a thread name cannot prove that JDBC blocked an event loop.

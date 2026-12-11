@@ -5,10 +5,6 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Added
-
-- Runtime Insights reports `paged-without-order`: a SELECT that limits its rows without an outermost `ORDER BY`, per route and statement, once two requests ran it. The SQL trace recorder reads the row limits from the statement before masking and stores a closed-set verdict on the `sql` journal event; no output shows it ([#301](https://github.com/ffroliva/sharpit/issues/301)).
-
 ## [0.10.0] - 2026-11-29
 
 ### Added

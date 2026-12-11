@@ -103,7 +103,7 @@ the 0.7.0 lane fragments in `docs/reference/matrix-updates/` (117 entries):
 | B1 | kind:repeated-selects:masked-sentence | partial | When the recorded SQL shape contains the mask marker, the sentence uses a generic shape label to keep the mask from truncating or exposing the surrounding sentence. |
 | B1 | kind:repeated-selects:transaction-columns | partial | The In transaction column reports yes, no, mixed, or unknown from recorded transaction windows, while the Phase column remains unknown because sharpit does not record BootUI request phases. |
 | B1 | kind:repeated-selects:call-site | partial | sharpit journal rows provide one call-site value per execution but no issuing-method stamps; the most frequent recorded call site is shown. |
-| B1 | kind:paged-without-order | ported | Ported from BootUI 2.6.0 PagedWithoutOrder over a port of SqlRowLimits; the row-limit verdict is computed at capture from the statement before masking (journal:sql:rowLimits in 0.11.0-insights). |
+| B1 | kind:paged-without-order | partial | The row-limit reader and the evaluator are ported from BootUI 2.6.0 (SqlRowLimits, PagedWithoutOrder); the capture-time verdict is not wired in 0.11.0 because it exceeds the SQL listener budget, so the check is reported as not implemented. |
 | B1 | kind:proxy-bypass | n-a | sharpit SQL events do not record application frames, so annotated proxy boundaries cannot be resolved. |
 | B1 | kind:event-loop-blocking | n-a | sharpit SQL events do not classify threads as event-loop threads; a thread name cannot prove that JDBC blocked an event loop. |
 | C | cli:bounded-client-api | adapted | Per-call byte caps and timeout overrides are omitted because BootUI uses them only for the excluded `ci` command; normal `get` and `invoke` read the complete response. |
@@ -425,7 +425,7 @@ the 0.10.0 lane fragments in `docs/reference/matrix-updates/` (57 entries):
 ## 0.11.0 against BootUI 2.6.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (158 entries):
+the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -484,11 +484,8 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (158 entries):
 | insights | kind:unbatched-write-loop:advice | deviation | Needs the maintainer's word: unbatched-write-loop keeps BootUI's wording except replacing the third whatToCheck item's Java JdbcTemplate.batchUpdate example with DB-API executemany(); alternative is keeping the verbatim BootUI text. |
 | insights | kind:connections-per-request:wording | adapted | BootUI 2.6.0 ConnectionsPerRequest check text and limitations are retained verbatim, including both pool-maximum variants and no hold-and-wait estimate; the limitation names execution ids, which sharpit connection events do not record (they carry the thread only). |
 | insights | kind:repeated-selects:eligibility | adapted | sharpit has one SQL execution feeder, so BootUI's execution-source and preparation filters reduce to requiring recorded, complete SQL capture before zero-statement connections establish eligibility. |
-| insights | journal:sql:rowLimits | adapted | sharpit masks SQL when it is captured, not when it is shown, so the row-limit verdict that BootUI reads from retained text is computed from the statement at capture and stored as one code from a closed set; the key is read only by paged-without-order and is shown on no surface. |
 | insights | sql-row-limits:dbapi-binds | adapted | Python DB-API drivers bind as %s and %(name)s; the row-limit reader accepts both as values besides ?, ?1, $1, :name and @name. |
 | insights | kind:paged-without-order:prepared | n-a | sharpit records no PREPARATION provenance (Quarkus only), so the prepared branch and its reason clause are absent. |
-| insights | kind:paged-without-order:unsupported-dialect | adapted | Statements of a dialect sharpit does not lex (Oracle, SQL Server, H2) are not analysed at capture, so they are never reported; BootUI reads FETCH FIRST and TOP. The analyser itself still reads both. |
-| insights | kind:paged-without-order:prefilter | adapted | A statement with none of limit, fetch, top or offset is not analysed, so an unreadable SELECT without a row-limit word is not counted in the check's reason. |
 | insights | kind:paged-without-order:advice | adapted | The advice to pass a sorted Pageable or a Sort becomes the SQLAlchemy order_by equivalent, and a limitation notes that the statement is shown as masked, so a sensitive predicate may hide part of it. |
 | config | S6 | adapted | missing rules for the overrides file and its temp files are appended before every save where they are missing or negated; BootUI creates the file only when absent and never touches an existing one; the default .sharpit/.gitignore is tracked, so a save may change it; a symlinked or unreadable .gitignore is left alone and the save proceeds; no heap-dump rule (sharpit writes none) |
 | contract | S12 | n-a | BootUI guards raw Spring Actuator routes and configures Actuator exposure, and sharpit has no Actuator routes. |
