@@ -42,13 +42,13 @@ class KindSpec:
 
     @property
     def evaluate(self) -> Callable[[Snapshot], Evaluation] | None:
-        """The kind module's ``evaluate(snapshot) -> Evaluation``, or ``None`` while the kind is a stub."""
-        return getattr(self.module, "evaluate", None)
+        """The kind module's ``evaluate(snapshot) -> Evaluation``, or ``None`` while the kind is not implemented."""
+        return getattr(self.module, "evaluate", None) if self.implemented else None
 
     @property
     def not_applicable(self) -> Callable[[Snapshot], str | None] | None:
         """BootUI ``Observation.notApplicable``: why the kind cannot run on this snapshot, else ``None``."""
-        return getattr(self.module, "not_applicable", None)
+        return getattr(self.module, "not_applicable", None) if self.implemented else None
 
     @property
     def not_applicable_reason(self) -> str | None:

@@ -8,3 +8,4 @@ Each record states the decision, its status, and the code or tests that enforce 
 - [Request values in memory](003-request-values-in-memory.md) records the bounded, request-lifetime matching used by the security-sinks sensor.
 - [Dependency audit tooling](004-dependency-audit-tooling.md) records the decision not to adopt OWASP Dependency-Check and the package and workflow audit coverage.
 - [SARIF run coverage](sarif-run-coverage.md) records what a SARIF log carries about the advisors a pytest run did not check.
+- [SQL row-limit facts](sql-row-limit-facts.md) records why the row-limit verdict is computed from the statement before masking, and that 0.11.0 does not wire it into capture because of the listener budget.

@@ -52,6 +52,11 @@ TOPICS = {
         "SARIF run coverage",
         "What a SARIF log carries about the advisors a pytest run did not check",
     ),
+    "decision-sql-row-limit-facts": (
+        "docs/decisions/sql-row-limit-facts.md",
+        "SQL row-limit facts",
+        "Why the row-limit verdict is read before masking and why 0.11.0 does not compute it at capture",
+    ),
 }
 
 

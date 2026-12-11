@@ -1,0 +1,41 @@
+# SQL row-limit facts
+
+## Status
+
+Accepted. The capture-time verdict is not wired in 0.11.0.
+
+## Decision
+
+The `paged-without-order` insight reads a closed-set verdict, `rowLimits`, derived from the text of a statement before
+masking. Its value is `paged`, `set-operation`, `unreadable:<code>` or `null`; it never holds statement text.
+
+0.11.0 ships the row-limit reader (`sharpit.engine.sqltext.row_limits`) and the insight's evaluator
+(`evaluate_requests`), and does not compute the verdict. The SQL trace recorder and the SQL source dispatcher are
+unchanged: the `sql` journal event carries no `rowLimits` key, and the capture path performs no row-limit work. The
+insight sets `IMPLEMENTED = False`, so the registry reports the check as not implemented and no snapshot reads as
+checked and clean without a verdict.
+
+## Rationale
+
+The row-limit rules depend on the literal in a limit or offset, on a constant first projection, on quoted names and on
+whether `#` starts a comment. Masking removes each of these from the journal text, so an analysis of the masked text
+reports statements that BootUI does not report. The verdict therefore has to be computed from the statement at capture,
+before masking.
+
+At capture the verdict costs 565 to 671 microseconds per distinct paged statement, against a listener budget of 300
+microseconds per distinct statement. The budget is not raised, and the verdict is not computed until a capture path
+fits it.
+
+## Consequences
+
+- The check reads as not implemented, with the same status and reason as before the reader and evaluator were added.
+- A later release that wires the verdict must keep the listener within its budget and must keep the key out of every
+  output surface.
+- When wired, the `sql` journal event gains one key, a documented deviation from BootUI's payload.
+
+## Enforced by
+
+- `tests/engine/sqltext/test_row_limits.py` covers the row-limit reader.
+- `tests/engine/insights/test_insights_paged_without_order.py` covers the evaluator.
+- `tests/engine/insights/test_insights_paged_without_order_deferred.py` covers the not-implemented report.
+- `tests/fastapi/test_sql_trace_overhead.py` covers the listener budget for row-limited statements.

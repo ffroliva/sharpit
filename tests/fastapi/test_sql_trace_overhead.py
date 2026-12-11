@@ -150,6 +150,44 @@ def test_recorder_cache_miss_within_budget(handle: SharpitHandle):
     check_budget("SQL listener per distinct statement", result, MISS_BUDGET_NS, "µs", 1000)
 
 
+def test_recorder_cache_miss_paged_statement_within_budget(handle: SharpitHandle):
+    """Every statement is distinct and holds ``limit`` and ``offset``, and the capture path records no row-limit
+    verdict (it is not computed in 0.11.0), so these statements stay within the same budget as the others."""
+    engine = handle.context.engines[0]
+    serial = itertools.count()
+
+    def miss_round(conn: object) -> int:
+        statements = [
+            f"select * from (select 1 as n{next(serial):06d}) where 0 limit 10 offset {i}"
+            for i in range(MISS_PER_ROUND)
+        ]
+        started = time.perf_counter_ns()
+        for statement in statements:
+            conn.exec_driver_sql(statement)  # type: ignore[attr-defined]
+        return (time.perf_counter_ns() - started) // MISS_PER_ROUND
+
+    with engine.connect() as conn:  # type: ignore[attr-defined]
+        sqla.remove(handle.context)
+
+        def on() -> int:
+            sqla.add(handle.context, statements=True, discovery=True)
+            r = miss_round(conn)
+            sqla.remove(handle.context)
+            return r
+
+        def off() -> int:
+            return miss_round(conn)
+
+        result = paired(off, on, MISS_ROUNDS)
+    recorder = handle.context.capture.sql_trace
+    assert recorder is not None
+    assert recorder.report([])["totalCaptured"] == MISS_ROUNDS * MISS_PER_ROUND
+    journal = handle.context.capture.journal
+    assert journal is not None
+    assert "rowLimits" not in journal.records("sql")[-1]  # the journal does record the statements
+    check_budget("SQL listener per distinct row-limited statement", result, MISS_BUDGET_NS, "µs", 1000)
+
+
 def test_mysql_family_read_budget():
     """Ordinary ORM identifiers skip the second reading; cap family time at 1.2x one reading."""
     statements = [f"SELECT `column_{i:06d}` FROM `table` WHERE `id` = 1" for i in range(FAMILY_PER_ROUND)]

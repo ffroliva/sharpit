@@ -37,6 +37,23 @@ from sharpit.engine.sqltext.render import (
     shape,
     shown,
 )
+from sharpit.engine.sqltext.row_limits import (
+    ROW_LIMIT_NON_NULL_VALUES,
+    ROW_LIMIT_VALUES,
+    UNREADABLE_REASONS,
+)
+from sharpit.engine.sqltext.row_limits import (
+    Analysis as RowLimitAnalysis,
+)
+from sharpit.engine.sqltext.row_limits import (
+    analyze as analyze_row_limits,
+)
+from sharpit.engine.sqltext.row_limits import (
+    shortened_verdict as shortened_row_limit_verdict,
+)
+from sharpit.engine.sqltext.row_limits import (
+    verdict as row_limit_verdict,
+)
 
 if TYPE_CHECKING:
     from sharpit.engine.masking import Masker
@@ -206,11 +223,18 @@ __all__ = [
     "ErrorSource",
     "HandLexer",
     "Kind",
+    "ROW_LIMIT_NON_NULL_VALUES",
+    "ROW_LIMIT_VALUES",
     "Range",
+    "RowLimitAnalysis",
     "Scan",
     "Shape",
     "SqlLexer",
+    "UNREADABLE_REASONS",
     "UNSUPPORTED_STATEMENT",
+    "analyze_row_limits",
+    "row_limit_verdict",
+    "shortened_row_limit_verdict",
     "collapse_placeholder_lists",
     "dialect_of_name",
     "exception_leaves",
