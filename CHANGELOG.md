@@ -5,6 +5,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Advisor panels display dismissed rules without a visibility toggle. Live Activity focuses the profile dialog after each profile load and attempts to return focus to its opener when the dialog closes.
+
 ## [0.10.0] - 2026-11-29
 
 ### Added

@@ -143,7 +143,7 @@ test('REST API scan shows findings; dismiss and restore change the score', async
   // RAPI-NAME-001 is INFO (no penalty), so the score moves on RAPI-RESP-001 (LOW, 1 point)
   await page.getByRole('button', { name: 'Dismiss RAPI-RESP-001' }).click();
   await expect.poll(async () => Number(await score.getAttribute('data-score'))).toBeGreaterThan(before);
-  await page.getByRole('checkbox', { name: /Show dismissed/ }).check();
+  await expect(main(page).getByText(/Dismissed rules \(1\) — not counted in score/)).toBeVisible();
   await page.getByRole('button', { name: 'Restore RAPI-RESP-001' }).click();
   await expect.poll(async () => Number(await score.getAttribute('data-score'))).toBe(before);
 });

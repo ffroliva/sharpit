@@ -28,22 +28,3 @@ export function trapTab(root: HTMLElement, event: KeyboardEvent): void {
     first.focus();
   }
 }
-
-/**
- * Checks whether focus can safely return to a previously saved opener element.
- * Ported from BootUI `AdvisorRuleResults.vue` (`canRestoreFocus`).
- */
-export function canRestoreFocus(element: HTMLElement | null): element is HTMLElement {
-  if (
-    !element?.isConnected ||
-    element.matches(':disabled, [aria-disabled="true"]') ||
-    element.closest('[hidden], [inert]')
-  ) {
-    return false;
-  }
-  for (let ancestor: HTMLElement | null = element; ancestor; ancestor = ancestor.parentElement) {
-    const style = getComputedStyle(ancestor);
-    if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
-  }
-  return true;
-}
