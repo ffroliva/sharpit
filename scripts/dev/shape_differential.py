@@ -58,7 +58,7 @@ def _alnum(rng: random.Random, n: int) -> str:
     return "".join(rng.choice(_ALNUM) for _ in range(n))
 
 
-def _secret(rng: random.Random) -> str:
+def _decoy(rng: random.Random) -> str:
     kind = rng.randrange(5)
     if kind == 0:
         return rng.choice(_VENDOR) + _alnum(rng, rng.choice((16, 24, 36, 40)))
@@ -72,7 +72,7 @@ def _secret(rng: random.Random) -> str:
 
 
 def _quoted(rng: random.Random) -> str:
-    inner = rng.choice(("x", "it''s", "a\\'b", "-- no", "/* no */", "$$", "é", "٣", "a=b", _secret(rng), "", "\\"))
+    inner = rng.choice(("x", "it''s", "a\\'b", "-- no", "/* no */", "$$", "é", "٣", "a=b", _decoy(rng), "", "\\"))
     quote = rng.choice(("'", '"', "`", "'", "E'", "N'"))
     close = "" if rng.random() < 0.05 else quote[-1]
     return f"{quote}{inner}{close}"
@@ -81,15 +81,13 @@ def _quoted(rng: random.Random) -> str:
 def _piece_tail(rng: random.Random, kind: int) -> str:
     if kind == 8:
         tag = rng.choice(("", "t", "tag", "1"))
-        return f"${tag}${rng.choice(('x', 'a$b', _secret(rng), ''))}" + (f"${tag}$" if rng.random() < 0.8 else "")
+        return f"${tag}${rng.choice(('x', 'a$b', _decoy(rng), ''))}" + (f"${tag}$" if rng.random() < 0.8 else "")
     if kind == 9:
         return rng.choice(("\\", "\\'", "\\\\", "\\n", "\\0"))
     if kind == 10:
-        return _secret(rng)
+        return _decoy(rng)
     if kind == 11:
-        return (
-            f"{rng.choice(_WORDS)}{rng.choice(('=', ':', ': ', '= '))}{rng.choice((_secret(rng), _quoted(rng), 'x'))}"
-        )
+        return f"{rng.choice(_WORDS)}{rng.choice(('=', ':', ': ', '= '))}{rng.choice((_decoy(rng), _quoted(rng), 'x'))}"
     if kind == 12:
         return rng.choice(_SPACES).join(
             f"k{i}={rng.choice(('v', _alnum(rng, 4)))}" for i in range(rng.randrange(10, 30))
