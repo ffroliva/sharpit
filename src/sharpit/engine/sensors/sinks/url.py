@@ -35,6 +35,7 @@ _TYPE_MRO = type.__dict__["__mro__"]
 _TYPE_NAME = type.__dict__["__name__"]
 _TYPE_DICT = type.__dict__["__dict__"]
 _HTTP_PREFIX = "http://"
+_HTTPS_PREFIX = "https://"
 _HTTP_NO_META: tuple[str, int, Any] = (_HTTP_PREFIX, 80, None)
 
 
@@ -217,7 +218,7 @@ def _read_conn_meta(cls: type[object]) -> tuple[str, int, Any]:
         if "HTTPS" in name:
             is_https = True
     dict_descr = _find_dict_descriptor(mro)
-    return ("https://" if is_https else _HTTP_PREFIX), (443 if is_https else 80), dict_descr
+    return (_HTTPS_PREFIX if is_https else _HTTP_PREFIX), (443 if is_https else 80), dict_descr
 
 
 def _cache_conn_meta(cls: type[object]) -> tuple[str, int, Any]:
@@ -364,9 +365,9 @@ def _split_url(  # NOSONAR - per-event path under the URL sink budgets; a split 
 ) -> tuple[str, str, str, bool] | None:
     truncated = len(raw_url) > MAX_FIRST_LINE
     bounded = raw_url[:MAX_FIRST_LINE] if truncated else raw_url
-    if bounded.startswith("https://"):
+    if bounded.startswith(_HTTPS_PREFIX):
         scheme_len = 8
-    elif bounded.startswith("http://"):
+    elif bounded.startswith(_HTTP_PREFIX):
         scheme_len = 7
     else:
         parts = _split_url_slow(bounded)
@@ -394,7 +395,7 @@ def _split_url(  # NOSONAR - per-event path under the URL sink budgets; a split 
         or "\n" in bounded
         or bounded[-1] <= " "
         or SEPARATOR in netloc
-        or not bounded.isascii()
+        or not netloc.isascii()
     ):
         parts = _split_url_slow(bounded)
         return None if parts is None else (parts[0], parts[1], parts[2], truncated)
@@ -410,6 +411,34 @@ def _split_url(  # NOSONAR - per-event path under the URL sink budgets; a split 
 
 def url_match_text(raw_url: str) -> str | None:
     """Fast match-text extraction for ``urllib.Request`` using the same split rules as ``Url.of``."""
+    bounded = raw_url[:MAX_FIRST_LINE] if len(raw_url) > MAX_FIRST_LINE else raw_url
+    if bounded.startswith(_HTTPS_PREFIX):
+        scheme_len = 8
+    elif bounded.startswith(_HTTP_PREFIX):
+        scheme_len = 7
+    else:
+        parts = _split_url_slow(bounded)
+        return None if parts is None else _match_text_from_parts(parts[0], parts[1], parts[2])
+    slash = bounded.find("/", scheme_len)
+    q = bounded.find("?", scheme_len)
+    if (
+        slash > scheme_len
+        and q > slash
+        and "\t" not in bounded
+        and "\r" not in bounded
+        and "\n" not in bounded
+        and bounded[-1] > " "
+        and "#" not in bounded
+        and "%" not in bounded
+        and "+" not in bounded
+        and "&" not in bounded
+        and SEPARATOR not in bounded
+    ):
+        netloc = bounded[scheme_len:slash]
+        if "@" not in netloc and ":" not in netloc and "[" not in netloc and "]" not in netloc and netloc.isascii():
+            if bounded.find("=", q + 1) >= 0:
+                return f"{bounded[:slash]}{SEPARATOR}{bounded[slash:q]}{SEPARATOR}{bounded[q + 1 :]}"
+            return f"{bounded[:slash]}{SEPARATOR}{bounded[slash:q]}{SEPARATOR}{bounded[q + 1 :]}="
     parts = _split_url(raw_url)
     return None if parts is None else _match_text_from_parts(parts[0], parts[1], parts[2])
 

@@ -21,6 +21,7 @@ ROUNDS = 15
 MATCHED_EVENTS = 20
 MATCHED_ROUNDS = 40
 LONG_EVENTS = 20
+LONG_ROUNDS = 30
 URL_SENSOR_BUDGET = 6.0e-6  # at most the processes-sensor budget (6 us/event)
 # the two 32-value rows: about 10 % over the worst Windows runner run (6.80 us); see "Moved budgets"
 URL_32_VALUES_BUDGET = 7.5e-6
@@ -47,6 +48,7 @@ from sharpit.engine.sensors.sinks.values import _scan
 EVENTS, ROUNDS = @EVENTS@, @ROUNDS@
 MATCHED_EVENTS, MATCHED_ROUNDS = @MATCHED_EVENTS@, @MATCHED_ROUNDS@
 LONG_EVENTS = @LONG_EVENTS@
+LONG_ROUNDS = @LONG_ROUNDS@
 journal = RuntimeJournal(sources=["processes", "security-sinks"], max_events=EVENTS * ROUNDS * 3)
 sink = TeeSink(journal, SensorRows())
 matcher = SinkMatcher("ctx", True, owner=lambda _scope: "app:fn")
@@ -159,7 +161,7 @@ urllib_off, urllib_on = measure_rounds(urllib_with(requests_many), matcher.clear
 long_checks_delta = 0
 long_scope = {"query_string": "&".join(f"q{i}={v}" for i, v in enumerate(_no_prefix_vals)).encode(), "path_params": {}}
 long_off, long_on, long_bare = [], [], []
-for r in range(ROUNDS):
+for r in range(LONG_ROUNDS):
     for side in (("off", "on") if r % 2 == 0 else ("on", "off")):
         reqs = [
             RequestInfo(f"l{r:04x}{k:011x}", "ctx", "GET", "/", None, 0, None, scope=long_scope)
@@ -235,6 +237,7 @@ print(json.dumps({
     .replace("@MATCHED_EVENTS@", str(MATCHED_EVENTS))
     .replace("@MATCHED_ROUNDS@", str(MATCHED_ROUNDS))
     .replace("@LONG_EVENTS@", str(LONG_EVENTS))
+    .replace("@LONG_ROUNDS@", str(LONG_ROUNDS))
 )
 
 
@@ -259,7 +262,7 @@ def test_url_sink_subscribed_event_overhead_within_budget() -> None:
     measured = _measure()
     assert tuple(measured["events"]) == ("urllib.Request", "http.client.send")
     assert measured["checks_delta"] > 0
-    assert measured["long_checks_delta"] == ROUNDS * LONG_EVENTS
+    assert measured["long_checks_delta"] == LONG_ROUNDS * LONG_EVENTS
     assert measured["long_stopped"] == 0
     assert measured["stopped"] == 0
     assert measured["recorded"] == {"security-sinks": MATCHED_ROUNDS * MATCHED_EVENTS}
@@ -307,7 +310,7 @@ def test_url_sink_subscribed_event_overhead_within_budget() -> None:
     )
     check_budget(
         "security-sinks urllib.Request (1 MB URL cut to 8 KiB, 32 values)",
-        _result(measured["long_off"], measured["long_on"]),
+        _result(measured["long_off"], measured["long_on"], LONG_ROUNDS),
         # min, like the paired overhead (min on - min off): a busy round must not loosen the budget
         LONG_URL_FACTOR * min(measured["long_bare"]),
         "us/event",
