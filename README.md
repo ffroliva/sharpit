@@ -127,9 +127,9 @@ See the [Safety model](https://ffroliva.github.io/sharpit/safety/) and the
 | Routes | Every route with its handler and dependency providers; the REST API advisor |
 | SQL | Every statement from SQLAlchemy (sync and async) or raw `sqlite3`, with the request that ran it; N+1 candidates per route and the slowest statement |
 | Databases | PostgreSQL and MySQL panels read on request, Alembic migrations, SQLAlchemy models |
-| Requests and errors | HTTP exchanges, unhandled exceptions and swallowed exceptions |
-| Runtime | Health checks, connection pools, and loggers whose level you can change while the app runs |
-| Security | The security advisor, per-route authentication schemes, an HTTP security header and CORS probe, and an OSV/EPSS vulnerability scan (see [Security](#security)) |
+| Requests and errors | HTTP exchanges, unhandled exceptions and swallowed exceptions; Live Activity over the bounded runtime journal |
+| Runtime | Health checks, connection pools, transaction-aware request insights, and loggers whose level you can change while the app runs |
+| Security | The security advisor, per-route authentication schemes, an HTTP security header and CORS probe, OSV/EPSS vulnerability assessment, and opt-in request-value security-sink checks for commands, file paths, SQL and observed outbound URLs (see [Security](#security)) |
 | CI | `pytest --sharpit`: query budgets, N+1 queries, swallowed exceptions, baselines, JSON and JUnit reports, a GitHub Action |
 | Automation | The `sharpit` command-line client with exit codes for scripts; an MCP endpoint for AI coding agents, off by default |
 

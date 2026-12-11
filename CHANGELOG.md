@@ -5,9 +5,35 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Live Activity reads the bounded runtime journal by default, with request, SQL, log, mail, AI and exception rows, request profiles, filters, counts, and KPIs. `GET {api}/activity` accepts journal and buffer source selection; the API, UI, MCP and CLI retain the buffer fallback when journal capture is unavailable. The feed examines at most 200 events per read by default (`SHARPIT_ACTIVITY_MAX_ENTRIES`). The journal remains in memory and is not durable across process restarts.
+- `GET {api}/activity/request/{id}/journal` returns a bounded request profile with its timeline, GC pauses, retained-event route comparison, touched resources and ORM summary. Durable archive reads, handoff details and baseline comparison are unavailable.
+- Runtime Insights correlates request SQL with transaction boundaries and adds split-transaction-writes, unbatched-write-loop transaction grouping, repeated-select transaction status, and transaction-aware errors-behind-2xx evidence. `REPLACE` is classified as a write. SQL capture gaps and uncertain transaction placement remain incomplete evidence rather than clean results.
+- The opt-in security-sinks sensor matches request values against SQL statement text and outbound URLs as well as command and file-path sinks. It observes `urllib` and `http.client`/`urllib3` traffic; rows expose masked matches through Side Effects, MCP and CLI. `httpx` and `aiohttp` traffic is not observed.
+- GitHub assessment supports selecting `origin` or `upstream`, includes repository context, follows paginated security-alert responses, reserves the request budget across pages, and reports advisory candidates that could not be assessed.
+- `DB-SQLA-001` identifies joined eager loading of SQLAlchemy collections. Architecture analysis excludes local test modules from production import checks. Pytest SARIF output carries advisors not checked, partially assessed advisors and report warnings.
+- The console adds the journal-backed Live Activity profile drawer and BootUI 2.6.0 advisor-rule search and severity filters. The vulnerabilities view identifies dependencies whose advisory candidates could not be assessed.
+
 ### Changed
 
-- Advisor panels display dismissed rules without a visibility toggle. Live Activity focuses the profile dialog after each profile load and attempts to return focus to its opener when the dialog closes.
+- Live Activity uses the runtime journal while it records instead of the panel buffers. Under `SHARPIT_EXPOSE_VALUES=METADATA_ONLY`, journal entries are withheld and the feed falls back to buffers with a warning. Journal filters, counts and grouping operate on masked values and cover the newest 200 events, even when the ring retains more. A filtered MCP or CLI read reports when older retained entries may match; the REST API and UI do not show that sentence.
+- `GET /github` and `POST /github/refresh` accept `remote=origin|upstream`; MCP, CLI and Scorecard continue to use `origin`. A GitHub refresh follows alert pagination within a 30-second overall deadline.
+- The pytest gate reports `unknown` when required capture is incomplete, including loss of SQL capture or an unavailable advisor input. A complete run no longer treats a test-runtime baseline finding as fixed unless its owning test ran, completed and the run proves the finding is gone. Existing baseline files without `owner` entries report those entries as inconclusive; a complete rewrite with `--sharpit-baseline` and `--sharpit-write-baseline` adds owners. Partial runs cannot write a baseline.
+- Cross-site checks require a serialized HTTP(S) origin. For API paths, a supplied `Origin` must match the request scheme, host and effective port even when `Sec-Fetch-Site` says `same-origin`; malformed or unreadable origins are refused. A previously accepted request can now receive 403.
+- Advisor panels show dismissed rules without a visibility toggle. Live Activity focuses the profile dialog after each profile load, restores focus to a usable control when its opener has disappeared, and keeps Tab and Escape handling within the dialog. Retry stays disabled while a load is pending.
+- When saving configuration overrides, sharpit adds its ignore rules to `.sharpit/.gitignore` if needed. This can modify a tracked ignore file on the first override save.
+
+### Fixed
+
+- GitHub remote parsing rejects unsafe repository pointers and malformed URI forms before reading a target or using a credential. GitHub alert pagination failures remain within their section, preserve observed lower-bound counts and do not suppress results from other sections.
+- SQL and URL security-sink rows mask matched values before storage and output, and cap rendered input to bound request-thread work. Security-sinks does not observe outbound `httpx` or `aiohttp` calls, work after the request ends, or `http.client.send` requests that exceed the 8 KiB inspection bound.
+- Transaction journal reads retain incomplete outcomes after capture gaps, evictions and in-flight clears; writes whose transaction placement is uncertain do not produce a clean split-transaction verdict. Read-only panel settings continue to refuse every action.
+- Rule search and severity filters include active rules while presenting dismissed rules separately. Activity profile drawers close only on backdrop clicks, keep keyboard focus within the dialog, and recover focus after the opener is detached.
+
+### Security
+
+- GitHub refresh credentials remain bound to the detected repository host. An Enterprise setup that relied on `GITHUB_TOKEN` requires `GH_HOST` and `GH_ENTERPRISE_TOKEN`, or authentication with `gh auth login --hostname <host>`; a github.com credential is not sent to an Enterprise host.
 
 ## [0.10.0] - 2026-11-29
 
