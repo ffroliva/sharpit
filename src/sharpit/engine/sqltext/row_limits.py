@@ -340,10 +340,12 @@ class _Reader:
         head = self.tokens[0]
         if head.symbol("("):
             return Analysis.incomplete("The statement starts with a parenthesis.", True)
-        main = 0 if head.word("select") else (self._find_cte_main(measured) if head.word("with") else -1)
-        if head.word("with") and main < 0:
-            return Analysis.incomplete("The statement after its WITH clause was not found.", True)
-        if main < 0 or not self.tokens[main].word("select"):
+        main = 0
+        if head.word("with"):
+            main = self._find_cte_main(measured)
+            if main < 0:
+                return Analysis.incomplete("The statement after its WITH clause was not found.", True)
+        if not self.tokens[main].word("select"):
             return Analysis.not_select()
         return self._block(main, measured)
 
@@ -552,10 +554,7 @@ class _Reader:
         if token.literal():
             return index + 1
         if token.symbol("?"):
-            numbered = (
-                index + 1 < last and self.tokens[index + 1].literal() and _only_digits(self.tokens[index + 1].text)
-            )
-            return index + 2 if numbered else index + 1
+            return self._question_mark_end(index, last)
         if token.kind == TOK_WORD and len(token.text) > 1 and token.text[0] == "$" and _only_digits(token.text[1:]):
             return index + 1
         if (token.symbol(":") or token.symbol("@")) and index + 1 < last and self.tokens[index + 1].kind == TOK_WORD:
@@ -567,6 +566,10 @@ class _Reader:
             inner = self._value(index + 1, last)
             return inner + 1 if 0 < inner < last and self.tokens[inner].symbol(")") else -1
         return -1
+
+    def _question_mark_end(self, index: int, last: int) -> int:
+        numbered = index + 1 < last and self.tokens[index + 1].literal() and _only_digits(self.tokens[index + 1].text)
+        return index + 2 if numbered else index + 1
 
     def _equality_term_end(self, cursor: int, last: int) -> int:
         col_end = self._column(cursor, last)
