@@ -50,7 +50,6 @@
   let scanError = $state<string | null>(null);
   let actionError = $state<string | null>(null);
   let pending = $state<string | null>(null);
-  let showDismissed = $state(false);
   let retrying = $state(false);
   let search = $state('');
   let severity = $state('');
@@ -287,15 +286,12 @@
           {@render rule(r)}
         {/each}
         {#if dismissedRules.length > 0}
-          <label class="show sm"><input type="checkbox" bind:checked={showDismissed} /> Show dismissed ({dismissedRules.length})</label>
-          {#if showDismissed}
-            <section aria-label="Dismissed rules">
-              <p class="sm muted dismissed-head">Dismissed rules ({dismissedRules.length}) — not counted in score</p>
-              {#each dismissedRules as r (r.id)}
-                {@render rule(r)}
-              {/each}
-            </section>
-          {/if}
+          <section aria-label="Dismissed rules">
+            <p class="sm muted dismissed-head">Dismissed rules ({dismissedRules.length}) — not counted in score</p>
+            {#each dismissedRules as r (r.id)}
+              {@render rule(r)}
+            {/each}
+          </section>
         {/if}
       {/if}
     {/if}
@@ -381,7 +377,6 @@
   .filter-search label, .filter-severity label { display: block; margin-bottom: var(--s1); color: var(--muted); }
   .filter-search input { width: 100%; }
   .filter-note { margin: var(--s2) 0 0; }
-  .show { display: block; padding: var(--s2) var(--s4); }
   .dismissed-head { margin: 0; padding: var(--s2) var(--s4); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--rail); }
   .rule { padding: var(--s2) var(--s4); border-bottom: 1px solid var(--line); }
   .rule header { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: baseline; }

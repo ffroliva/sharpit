@@ -84,16 +84,17 @@ it('busy (409) shows the server message; another error shows the failed state', 
   expect(target.querySelector('[role="alert"]')?.textContent).toContain('Internal Server Error');
 });
 
-it('dismiss calls onDismiss with the rule id; a dismissed rule hides until "Show dismissed", then offers Restore', async () => {
+// ported: DatabaseAdvisor.vue:296 (`v-if="panel.dismissedResults.length > 0"`, no checkbox), Hibernate.vue:244
+it('dismiss calls onDismiss with the rule id; a dismissed rule shows under Dismissed rules, then offers Restore', async () => {
   render({});
+  expect(target.querySelector('section[aria-label="Dismissed rules"]')).toBeNull();
   button(/^Dismiss RAPI-NAME-001/).click();
   await until(() => expect(props.onDismiss).toHaveBeenCalledWith('RAPI-NAME-001'));
   component && unmount(component);
   render({ report: scanned(true) });
   expect(score()).toBe('94'); // the server's recomputed counts: the dismissed HIGH no longer costs points
-  expect(text()).not.toContain('RAPI-NAME-001 description');
-  (target.querySelector('input[type="checkbox"]') as HTMLInputElement).click();
-  flushSync();
+  expect(target.querySelector('input[type="checkbox"]')).toBeNull();
+  expect(target.querySelector('section[aria-label="Dismissed rules"]')?.textContent).toContain('Dismissed rules (1) — not counted in score');
   expect(text()).toContain('RAPI-NAME-001 description');
   button(/^Restore RAPI-NAME-001/).click();
   await until(() => expect(props.onRestore).toHaveBeenCalledWith('RAPI-NAME-001'));
@@ -261,7 +262,7 @@ it('searches names, ids, descriptions, recommendations and cached samples, count
 });
 
 // ported: AdvisorRuleResults.vue:53-57,252; DatabaseAdvisor.vue:296
-it('keeps revealed dismissed rules unfiltered and shows no-match when no active rule matches', () => {
+it('keeps dismissed rules unfiltered and shows no-match when no active rule matches', () => {
   const activeRule = rule('RULE-ACT', 'HIGH', { violationCount: 5 });
   const dismissedHigh = rule('RULE-DIS-HIGH', 'HIGH', { dismissed: true, violationCount: 9 });
   const dismissedLow = rule('RULE-DIS-LOW', 'LOW', { dismissed: true, violationCount: 4 });
@@ -270,8 +271,6 @@ it('keeps revealed dismissed rules unfiltered and shows no-match when no active 
   const visibleIds = () => [...target.querySelectorAll('article.rule header .mono')].map((el) => el.textContent);
   const search = target.querySelector<HTMLInputElement>('input[type="search"]')!;
   const severity = target.querySelector<HTMLSelectElement>('select')!;
-  (target.querySelector('input[type="checkbox"]') as HTMLInputElement).click();
-  flushSync();
 
   expect(text()).toContain('1 of 1 active rules match · 5 active findings');
   expect(visibleIds()).toEqual(['RULE-ACT', 'RULE-DIS-HIGH', 'RULE-DIS-LOW']);
@@ -293,13 +292,11 @@ it('keeps revealed dismissed rules unfiltered and shows no-match when no active 
   expect(visibleIds()).toEqual(['RULE-DIS-HIGH', 'RULE-DIS-LOW']);
 });
 
-// adapted from: AdvisorRuleResults.vue:252; DatabaseAdvisor.vue:296
-it('keeps the No active findings state when only dismissed rules exist and Show dismissed is ticked', () => {
+// ported: AdvisorRuleResults.vue:252; DatabaseAdvisor.vue:296
+it('keeps the No active findings state when only dismissed rules exist', () => {
   const dismissedRule = rule('RULE-DIS', 'LOW', { dismissed: true, violationCount: 9 });
   render({ report: { ...scanned(), results: [dismissedRule] } });
 
-  (target.querySelector('input[type="checkbox"]') as HTMLInputElement).click();
-  flushSync();
   expect(text()).toContain('No active findings');
   expect([...target.querySelectorAll('article.rule header .mono')].map((el) => el.textContent)).toEqual(['RULE-DIS']);
 });

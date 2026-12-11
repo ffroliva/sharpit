@@ -202,17 +202,19 @@ it('keeps the dialog open when a reload fails', async () => {
   expect(dialog?.textContent).toContain('7 executions');
 });
 
-it('keeps focus inside the dialog when stepping to the next profile', async () => {
+// ported: LiveActivity.vue:869-871 (`focusDrawer()` in the `finally` of `loadProfile`, stepping included)
+it('moves focus to the dialog when stepping to the next profile', async () => {
   const second = { ...entry, id: 'r2', summary: 'GET /pets', path: '/pets' };
+  const third = { ...entry, id: 'r3', summary: 'GET /vets', path: '/vets' };
   h.route((url) => {
     if (url.startsWith('api/activity/request/')) {
       const id = url.slice('api/activity/request/'.length);
       return json(200, { ...profile, request: { ...(profile.request ?? entry), id, summary: id === 'r2' ? 'GET /pets' : 'GET /owners' } });
     }
-    return isFeed(url) ? json(200, report([entry, second])) : undefined;
+    return isFeed(url) ? json(200, report([entry, second, third])) : undefined;
   });
   h.mount(Activity);
-  await until(() => expect(h.text()).toContain('GET /pets'));
+  await until(() => expect(h.text()).toContain('GET /vets'));
   [...h.target.querySelectorAll<HTMLButtonElement>('button.link')].find((b) => b.textContent?.includes('GET /owners'))!.click();
   await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('7 executions'));
 
@@ -221,9 +223,7 @@ it('keeps focus inside the dialog when stepping to the next profile', async () =
   next.click();
   await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('GET /pets'));
   const dialog = h.target.querySelector('dialog[open]')!;
-  expect(dialog.contains(document.activeElement)).toBe(true);
-  expect(document.activeElement).not.toBe(document.body);
-  expect((document.activeElement as HTMLElement | null)?.matches(':disabled')).toBe(false);
+  expect(document.activeElement).toBe(dialog);
 });
 
 // ported: LiveActivity.vue::loadProfile
@@ -306,8 +306,8 @@ it('renders the request summary alone in the drawer heading with no child elemen
   expect(heading?.children).toHaveLength(0);
 });
 
-// adapted from: AdvisorRuleResults.vue::closePreview
-it('falls back to a stable panel control when the opener is gone on close', async () => {
+// ported: LiveActivity.vue:944 (`opener?.focus?.()`, no fallback when the opener is gone)
+it('does not move focus to a fallback when the opener is gone on close', async () => {
   let failFeed = false;
   h.route((url) => {
     if (url.startsWith('api/activity/request/r1')) return json(200, profile);
@@ -325,14 +325,20 @@ it('falls back to a stable panel control when the opener is gone on close', asyn
   FakeEventSource.last.emit('update');
   await until(() => expect(h.target.querySelector('[role="alert"]')?.textContent).toContain('Could not load'));
   expect(opener.isConnected).toBe(false);
+  failFeed = false;
+  FakeEventSource.last.emit('update');
+  const rowButton = () => [...h.target.querySelectorAll<HTMLButtonElement>('button.link')].find((b) => b.textContent?.includes('GET /owners'));
+  await until(() => expect(rowButton()).toBeDefined());
+  const sameRow = rowButton();
+  expect(sameRow).not.toBe(opener);
 
   const dialog = h.target.querySelector<HTMLDialogElement>('dialog[open]')!;
   const closeBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Close')!;
   closeBtn.focus();
   dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   await until(() => expect(h.target.querySelector('dialog[open]')).toBeNull());
-  expect(document.activeElement).not.toBe(document.body);
-  expect(h.target.contains(document.activeElement)).toBe(true);
+  expect(document.activeElement).not.toBe(sameRow);
+  expect(document.activeElement?.id).not.toBe('activity-q');
 });
 
 // adapted from: LiveActivity.vue::onKeydown

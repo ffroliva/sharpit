@@ -1,9 +1,8 @@
 <script lang="ts">
-  import { tick } from 'svelte';
   import PanelShell from '../components/PanelShell.svelte';
   import { errorText, get } from '../lib/api';
   import { hideDialog, showDialog } from '../lib/dialog';
-  import { canRestoreFocus, trapTab } from '../lib/focusTrap';
+  import { trapTab } from '../lib/focusTrap';
   import { loader } from '../lib/load.svelte';
   import { scrollable } from '../lib/scrollable';
   import { openStream } from '../lib/sse';
@@ -65,12 +64,7 @@
     } finally {
       if (seq === profileSeq && profileId !== null) {
         profileLoading = false;
-        if (wasOpen) {
-          await tick();
-          if (drawer && (!drawer.contains(document.activeElement) || (document.activeElement as HTMLElement | null)?.matches(':disabled'))) {
-            drawer.focus();
-          }
-        }
+        drawer?.focus(); // BootUI's focusDrawer(): focus moves to the drawer after every load, stepping included
       }
     }
   }
@@ -81,7 +75,6 @@
 
   function close() {
     if (profileId === null) return;
-    const closedId = profileId;
     profileSeq++;
     profileId = null;
     profileLoading = false;
@@ -90,15 +83,7 @@
     if (drawer) hideDialog(drawer);
     const target = opener;
     opener = null;
-    const sameRow = closedId
-      ? [...document.querySelectorAll<HTMLButtonElement>('button[data-entry-id]')].find((b) => b.dataset.entryId === closedId) ?? null
-      : null;
-    const destination = canRestoreFocus(target)
-      ? target
-      : canRestoreFocus(sameRow)
-        ? sameRow
-        : document.getElementById('activity-q');
-    destination?.focus();
+    target?.focus?.(); // BootUI's closeProfile(): no fallback when the opener is gone
   }
 
   const profileableEntries = $derived(report.data?.entries.filter((entry) => entry.type === 'REQUEST' && entry.profileable) ?? []);
@@ -145,7 +130,7 @@
               <td>{e.type}</td>
               <td class={sevClass[e.severity]}>{e.severity.toLowerCase()}</td>
               <td class="mono shrink">
-                {#if e.profileable}<button class="link" data-entry-id={e.id} onclick={(event) => open(e, event)}>{e.summary}</button>{:else}{e.summary}{/if}
+                {#if e.profileable}<button class="link" onclick={(event) => open(e, event)}>{e.summary}</button>{:else}{e.summary}{/if}
                 {#if e.sqlNPlusOneSuspected}<span class="tag warn">N+1</span>{/if}
               </td>
               <td class="num">{e.durationMs === null ? '' : `${e.durationMs} ms`}</td>
