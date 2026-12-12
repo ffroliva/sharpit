@@ -32,6 +32,7 @@ change SQL capture without approval.
 1. Record SQL counts, fingerprints, affected rule/target identities, timestamps, response assertions, and workload.
    A scan summary is not the full report. Follow retained violation pages using `get_database_advisor_rule_violations`
    (`sharpit db violations <id> --scan-id <scan-id> --json`).
+   See [the violation recipe](../runtime-recipes.md#read-retained-advisor-violations).
 2. Use query `all` or the default list for transaction observations; `repeated-selects` alone filters those out.
    For repeats, narrow to query `repeated-selects`, open the observation ID, then its exemplar request ID in
    `get_request_profile`. Inspect profile source, truncation, and notes; approximate time-window correlation is
@@ -45,6 +46,7 @@ change SQL capture without approval.
    delegation covers only its named scan: `sharpit db scan` (CLI only, after the user's approval) contacts the database for schema and index metadata
    and needs that separate explicit approval. Rescan only within the approved scope.
 6. If the hypothesis needs operational evidence, read `get_mysql_report` or `get_postgresql_report`. Raw live reads (`sharpit db mysql read --json`, `sharpit db postgres read --json`) are CLI-only actions and require explicit user approval first. Server-wide counters include other clients; absent observed index activity never authorizes dropping an index.
+   Follow [the database recipe](../runtime-recipes.md#read-mysql-and-postgresql-operational-evidence).
 7. BootUI’s lazy-SQL-after-handler check is not applicable: sharpit reports this insight kind as `NOT_APPLICABLE` (`lazy_sql_after_handler.py`), so it cannot establish that behavior.
 
 ## Fix and verify

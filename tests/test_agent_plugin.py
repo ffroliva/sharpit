@@ -450,3 +450,33 @@ def test_the_cli_help_names_the_operator_agent() -> None:
     help_text = " ".join(root.format_help().split())
     assert "ask the sharpit-operator agent to read this application" in help_text
     assert "sharpit-operator" in agent_names(CLAUDE_AGENTS, ".md")
+
+
+GUIDES = ["thread-investigation.md", "runtime-recipes.md"]
+
+
+# derived: BootUI's SKILL.md and playbooks link its thread runbook and runtime recipes
+@pytest.mark.parametrize(
+    ("guide", "linked_from"),
+    [
+        ("thread-investigation.md", ["../SKILL.md", "playbooks/python-performance-and-memory.md"]),
+        ("runtime-recipes.md", ["playbooks/database-efficiency.md", "thread-investigation.md"]),
+    ],
+)
+def test_the_skill_ships_the_guide_and_links_to_it(guide: str, linked_from: list[str]) -> None:
+    assert (SHIPPED_REFERENCES / guide).is_file()
+    assert [p for p in linked_from if guide not in (SHIPPED_REFERENCES / p).read_text(encoding="utf-8")] == []
+
+
+# derived: a guide must not send an agent to a tool sharpit does not have
+@pytest.mark.parametrize("guide", GUIDES)
+def test_the_guide_names_only_tools_sharpit_has(guide: str) -> None:
+    text = (CANONICAL_REFERENCES / guide).read_text(encoding="utf-8")
+    cited = set(re.findall(r"`(get_[a-z_]+|[a-z]+_read)`", text))
+    assert cited
+    assert cited <= {tool.name for tool in TOOLS}
+
+
+# derived: engine/collectors/threads.py reports deadlockDetected as a constant false
+def test_the_thread_guide_says_sharpit_detects_no_deadlock() -> None:
+    assert "`deadlockDetected` is always false" in prose("references/thread-investigation.md")
