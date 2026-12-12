@@ -352,6 +352,7 @@ def _log_tail_view(ctx: SharpitContext, query: str | None, limit: int) -> dict[s
 VULNERABILITIES_DEFAULT_LIMIT: Final[int] = 10  # McpAgentViews constants
 ADVISORIES_PER_DEPENDENCY: Final[int] = 5
 ADVISORY_LIST_ITEMS: Final[int] = 3
+CANDIDATE_PREVIEW_ITEMS: Final[int] = 2
 INVENTORY_DEFAULT_LIMIT: Final[int] = 25
 _EMPTY_ASSESSMENT: Mapping[str, Any] = {}
 
@@ -378,7 +379,7 @@ def _compact_candidates(
     mask: Callable[[str | None], str | None],
 ) -> tuple[list[str], int, int]:
     ranked = sorted(ids, key=lambda cid: not (bool(needle) and needle in cid.lower()))
-    kept = [m for cid in ranked[:ADVISORY_LIST_ITEMS] if (m := mask(cid)) is not None]
+    kept = [m for cid in ranked[:CANDIDATE_PREVIEW_ITEMS] if (m := mask(cid)) is not None]
     return kept, len(kept), max(0, count - len(kept))
 
 
@@ -402,7 +403,7 @@ def _advisories_summary(
             f"{ADVISORIES_PER_DEPENDENCY}-advisory cap. unassessedCandidates counts candidate associations across "
             "the full report before filtering or paging, not findings. candidateIdsListed and "
             "candidateIdsOmitted describe the listed dependencies; each keeps at most "
-            f"{ADVISORY_LIST_ITEMS} candidate IDs, query matches first (dropped under METADATA_ONLY exposure). "
+            f"{CANDIDATE_PREVIEW_ITEMS} candidate IDs, query matches first (dropped under METADATA_ONLY exposure). "
             "Query a candidate ID to bring it into the preview."
         )
     )

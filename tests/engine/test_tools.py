@@ -976,19 +976,19 @@ def test_mcp_candidate_totals_survive_paging_and_search_while_preview_is_shorten
     searched = _call_or_error(_ctx(), "get_vulnerabilities_report", {"query": "CANDIDATE-99-", "limit": 1})
     projected = searched["dependencies"][0]
     projected_ids = projected["assessment"]["unassessedAdvisoryIds"]
-    assert len(projected_ids) == 3
+    assert len(projected_ids) == 2
     assert projected_ids[0] == ids[99]
     assert projected["assessment"]["unassessedAdvisoryCount"] == 105
     assert projected["vulnerabilities"] == []
     searched_adv = searched.get("advisories", _MISSING_FIELD)
     assert isinstance(searched_adv, dict)
     assert searched_adv.get("unassessedCandidates") == 107
-    assert searched_adv.get("candidateIdsListed") == 3
-    assert searched_adv.get("candidateIdsOmitted") == 102
+    assert searched_adv.get("candidateIdsListed") == 2
+    assert searched_adv.get("candidateIdsOmitted") == 103
 
     named = _call_or_error(_ctx(), "get_vulnerabilities_report", {"query": "candidate", "limit": 1})
-    assert len(named["dependencies"][0]["assessment"]["unassessedAdvisoryIds"]) == 3
-    assert named.get("advisories", {}).get("candidateIdsOmitted") == 102
+    assert len(named["dependencies"][0]["assessment"]["unassessedAdvisoryIds"]) == 2
+    assert named.get("advisories", {}).get("candidateIdsOmitted") == 103
     assert len(cached["dependencies"][10]["assessment"]["unassessedAdvisoryIds"]) == 100
 
 
@@ -1051,7 +1051,7 @@ _EXPECTED_VULNERABILITIES_HINT = (
     "aliases, and unassessedAdvisoryIds (case-insensitive substring) across all dependencies without lifting "
     "the 5-advisory cap. unassessedCandidates counts candidate associations across the full report before "
     "filtering or paging, not findings. candidateIdsListed and candidateIdsOmitted describe the listed "
-    "dependencies; each keeps at most 3 candidate IDs, query matches first (dropped under METADATA_ONLY "
+    "dependencies; each keeps at most 2 candidate IDs, query matches first (dropped under METADATA_ONLY "
     "exposure). Query a candidate ID to bring it into the preview."
 )
 
