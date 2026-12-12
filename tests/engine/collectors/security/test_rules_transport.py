@@ -12,6 +12,7 @@ from fastapi.security import OAuth2AuthorizationCodeBearer, OpenIdConnect
 from pydantic import AnyHttpUrl
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.routing import Mount
 from starlette.types import ASGIApp, Receive, Scope, Send
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
@@ -103,6 +104,24 @@ def test_session_severity_overrides_reach_report(service_for, inputs_of):
     for severity in ("LOW", "MEDIUM"):
         expected = sum(result["violationCount"] for result in report["results"] if result["severity"] == severity)
         assert counts[severity] == expected
+
+
+def test_dismissing_medium_session_occurrence_lowers_remaining_rule_severity(service_for, inputs_of):
+    sub = _app((SessionMiddleware, {"secret_key": LONG_SECRET, "https_only": False, "same_site": "none"}))
+    app = _app((SessionMiddleware, {"secret_key": LONG_SECRET, "same_site": "none"}))
+    app.router.routes.append(Mount("/api", app=sub))
+    service = service_for(lambda: inputs_of(app))
+
+    scanned = service.scan()
+    result = next(row for row in scanned["results"] if row["id"] == "SEC-SESSION-004")
+    assert result["severity"] == "MEDIUM"
+    assert result["violationCount"] == 2
+
+    service.dismissals.dismiss_finding("SEC-SESSION-004", "SessionMiddleware at /api")
+    remaining = next(row for row in service.report()["results"] if row["id"] == "SEC-SESSION-004")
+
+    assert remaining["severity"] == "LOW"
+    assert remaining["violationCount"] == 1
 
 
 def test_session_secret_shorter_than_32_characters(run_rule: RuleRun):

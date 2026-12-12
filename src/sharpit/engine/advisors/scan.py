@@ -130,7 +130,7 @@ def build_report(
 @dataclass(frozen=True)
 class _Scan:
     report: dict[str, Any]  # as built, before dismissals
-    occurrences: dict[str, list[tuple[str, str, str]]]  # (fingerprint, text, identity or target)
+    occurrences: dict[str, list[tuple[str, str, str, Severity]]]  # (fingerprint, text, identity or target, severity)
 
 
 class AdvisorScan:
@@ -186,7 +186,7 @@ class AdvisorScan:
         return self._retention.page(scan_id, rule_id, offset, limit, max_results)
 
     def _dismiss(
-        self, report: dict[str, Any], occurrences: dict[str, list[tuple[str, str, str]]] | None
+        self, report: dict[str, Any], occurrences: dict[str, list[tuple[str, str, str, Severity]]] | None
     ) -> dict[str, Any]:
         return apply_dismissals(report, set(self.dismissals.list()), occurrences, self.dismissals.dismissed_pairs())
 
@@ -228,12 +228,12 @@ class AdvisorScan:
         ]
         found: dict[str, list[str]] = {rule_id: [] for rule_id in done.evaluated}
         finding_severities: dict[str, list[Severity]] = {}
-        occurrences: dict[str, list[tuple[str, str, str]]] = {}
+        occurrences: dict[str, list[tuple[str, str, str, Severity]]] = {}
         for finding in findings:
             found.setdefault(finding.rule_id, []).append(finding.message)
             finding_severities.setdefault(finding.rule_id, []).append(finding.severity)
             occurrences.setdefault(finding.rule_id, []).append(
-                (finding.fingerprint, finding.message, finding.identity or finding.target)
+                (finding.fingerprint, finding.message, finding.identity or finding.target, finding.severity)
             )
         skip_reasons = getattr(done.detail, "skip_reasons", {})
         results = [
@@ -256,7 +256,7 @@ class AdvisorScan:
         with self._swap:  # build first: a failed build must leave retention and cache as they were
             self._retention.store(
                 found,
-                {rule: [fp for fp, _, _ in pairs] for rule, pairs in occurrences.items()},
+                {rule: [fp for fp, _, _, _ in pairs] for rule, pairs in occurrences.items()},
                 skipped=done.skipped,
             )
             result["violationDetails"] = self._details()

@@ -25,10 +25,10 @@ def test_severity_counts_every_severity_zero_included():
 def test_dismissed_pair_matches_identity_with_spaces() -> None:
     occurrences = {
         "RAPI-A": [
-            ("fp1", "one", "identity with spaces"),
-            ("fp2", "two", "another identity"),
-            ("fp3", "three", "third identity"),
-            ("fp4", "four", "fourth identity"),
+            ("fp1", "one", "identity with spaces", "HIGH"),
+            ("fp2", "two", "another identity", "HIGH"),
+            ("fp3", "three", "third identity", "HIGH"),
+            ("fp4", "four", "fourth identity", "HIGH"),
         ]
     }
     result = apply_dismissals(_report(), set(), occurrences, {("RAPI-A", "identity with spaces")})
