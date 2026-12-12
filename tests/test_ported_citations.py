@@ -1,6 +1,8 @@
 """BootUI test citations stay resolvable against the pinned source inventories.
 
-A citation resolves in the pinned release (2.5.0) or in the next one (2.6.0), whose ports start before the pin moves.
+A citation resolves in the pinned release (2.5.0), in the next one (2.6.0), whose ports start before the pin moves, or
+at the untagged commit 9beed8ce0, the source of the agents. That inventory holds the cited class only: it is the output
+of ``_capture_tests`` in ``scripts/capture_bootui.py`` over a tree with that class's source from the commit.
 """
 
 from __future__ import annotations
@@ -11,7 +13,7 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).parents[1]
-FIXTURES = tuple(ROOT / "tests" / "fixtures" / "bootui" / v / "bootui-tests.json" for v in ("2.5.0", "2.6.0"))
+FIXTURES = tuple(ROOT / "tests" / "fixtures" / "bootui" / v / "bootui-tests.json" for v in ("2.5.0", "2.6.0", "9beed8ce0"))
 CITATION = re.compile(r"#\s*ported:\s*([\w$]+)\.([\w$]+)")
 MARKER = re.compile(r"#\s*ported:")
 UNRESOLVED_CITATION_ITEMS = {

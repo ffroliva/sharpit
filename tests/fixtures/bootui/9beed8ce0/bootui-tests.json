@@ -1,0 +1,24 @@
+{
+  "testClasses": {
+    "io.github.jdubois.bootui.engine.mcp.PluginAgentPayloadTests": [
+      "aDisabledMcpServerFallsBackToTheCliInsteadOfStopping",
+      "agentInstructionsNameOnlyRealCatalogTools",
+      "agentsRunScansOnlyWithinTheScopeTheUserDelegated",
+      "claudeCodeAgentsCannotEditButKeepTheBootUiMcpTools",
+      "claudeCodeAndCopilotShipTheSameAgents",
+      "copilotAgentsMirrorClaudeCodeAndAllowNoEditTools",
+      "everyAgentFollowsTheSharedCoreAndReferencesExistingSkillFiles",
+      "theSkillRoutesInvestigationsToEveryAgent"
+    ]
+  },
+  "simpleNameIndex": {
+    "PluginAgentPayloadTests": {
+      "classes": [
+        "io.github.jdubois.bootui.engine.mcp.PluginAgentPayloadTests"
+      ],
+      "ambiguous": false
+    }
+  },
+  "totalClasses": 1,
+  "totalMethods": 8
+}
