@@ -12,7 +12,7 @@ rule:PT-A04-001	missing	A publicly cacheable authentication challenge applies to
 rule:DB-SERVER-009	missing	An end-of-life database server major applies to any application; not ported.
 rule:DB-POOL-006	missing	Disabled pooling or connection validation has a SQLAlchemy counterpart (NullPool); not ported.
 rule:SEC-WS-001	missing	Starlette declares no WebSocket origin policy to read; sharpit does not record WebSocket routes as a coverage limit either.
-rule:SEC-PROXY-001	partial	sharpit reports unrestricted proxy-header trust under its own ids, SEC-FAPI-003 and PT-A05-044.
+rule:SEC-PROXY-001	partial	sharpit reports unrestricted proxy-header trust under its own id, SEC-FAPI-003; the BootUI pentest check PT-A05-044, which sharpit also ports, reports the middleware separately.
 rule:RAPI-VALID-008	n-a	The rule reads Kotlin constructor-parameter annotation targets.
 rule:ARCH-CODE-020	n-a	The rule reads CDI asynchronous observers.
 rule:ARCH-SPRING-033	n-a	The rule reads a Spring bean that configures Jackson.
@@ -30,5 +30,6 @@ rule:SEC-RXF-PROXY-001	n-a	A rule of BootUI's reactive (WebFlux) Security adviso
 rule:SEC-RXF-SESSION-002	n-a	A rule of BootUI's reactive (WebFlux) Security advisor, which reads Spring reactive security beans and properties.
 rule:SEC-RXF-SESSION-003	n-a	A rule of BootUI's reactive (WebFlux) Security advisor, which reads Spring reactive security beans and properties.
 rule:SEC-RXF-SESSION-004	n-a	A rule of BootUI's reactive (WebFlux) Security advisor, which reads Spring reactive security beans and properties.
+rule:QA-DB-002	n-a	BootUI 2.7.0 retires this Quarkus Agroal pooling rule in favour of DB-POOL-006; sharpit has no Quarkus advisor.
 rules:pentest-retired	missing	BootUI 2.7.0 retires PT-A01-001, PT-A02-004, PT-A02-006, PT-A05-042, PT-A05-049, PT-A07-003, PT-A07-005, PT-A07-006 and PT-A07-007; sharpit still counts the 2.6.0 catalogue.
 rules:rest-api-retired	missing	BootUI 2.7.0 removes 15 retired RAPI ids from scans and counts; sharpit still reports RAPI-ERR-011, RAPI-NAME-002, RAPI-DOC-001 and RAPI-DOC-002 as skipped rules.

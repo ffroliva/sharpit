@@ -29,13 +29,14 @@ The documentation now marks `PT-A01-001`, `PT-A02-004`, `PT-A02-006`, `PT-A05-04
 
 The captured rule titles come from documentation tables and are not compared as calibration evidence. The fixtures record rule identifiers, not rule logic, so a changed severity or condition of an existing rule does not appear in this delta.
 
-## JSON specifications
+## Specification files
 
 | BootUI source file | v2.6.0 to v2.7.0 change | Sharpit disposition |
 |---|---|---|
 | `bootui-cli/src/main/resources/bootui-tools.json` | Descriptions change for `get_rest_api_report`, `rest_api_scan`, `get_security_report`, `security_scan`, `get_vulnerabilities_report` and `vulnerabilities_scan`. `rest_api_scan`, `get_vulnerabilities_report` and `vulnerabilities_scan` also change their summary, and `get_vulnerabilities_report` changes its `queryHelp`. | Six `partial` rows in `tests/parity/tools_status.json`. |
 | `bootui-conformance/src/main/resources/io/github/jdubois/bootui/conformance/expected-panels-*.json` | The `vulnerabilities` panel title becomes `Dependencies`. | Recorded as `missing` in `docs/reference/matrix-updates/0.12.0-contract.tsv`. |
 | `bootui-conformance/src/main/java/io/github/jdubois/bootui/conformance/BootUiApiContractCatalog.java` | Adds the two triage actions. | Recorded as `missing` in the same file. |
+| `skills/bootui/SKILL.md`; `plugins/bootui/skills/bootui/SKILL.md` | Adds Quarkus 4 setup, the REST API exposure inventory, and local licence evidence and VEX triage guidance for the Dependencies advisor. | Not ported: `skills/sharpit/SKILL.md` is unchanged. |
 | `plugins/bootui/plugin.json` | The version changes from `2.6.0` to `2.7.0`. | Version metadata only. |
 | `plugins/bootui/mcp.json`; `plugins/bootui/.claude-plugin/plugin.json`; `.github/actions/bootui/default-policy.json`; `examples/ci/bootui-policy.json`; `additional-spring-configuration-metadata.json` | No diff. | No change required. |
 
