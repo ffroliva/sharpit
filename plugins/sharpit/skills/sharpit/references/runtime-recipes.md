@@ -40,6 +40,7 @@ and optional `offset` and `limit` (default 100, capped at the smaller of 1000 an
   the scan tool, and restart the pages with its `scanId`.
 - Status 404, "Advisor rule has no findings in the current scan.", does not say that the rule passed: check the report
   for a rule that was skipped or failed, and check the rule id.
-- sharpit reports no source locations and no comparison between scans (`violationDetails.changes` is null). After an
+- sharpit returns no structured source locations (`sampleLocations` is empty), though some violation texts name a module
+  and line. It returns no comparison between scans either (`violationDetails.changes` is null). After an
   approved fix and a new approved scan, compare the findings yourself.
 - A dismissed finding is not a fixed one.
