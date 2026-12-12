@@ -49,6 +49,23 @@ def test_invalid_vex_is_unreadable_and_never_overwritten(tmp_path, contents):
     assert path.read_text(encoding="utf-8") == contents
 
 
+# ported: CycloneDxVexFileTests.ignoresUnmappableOrMalformedAnalysis
+@pytest.mark.parametrize(
+    "analysis",
+    ['{"state":"not_affected","justification":7}', '{"state":"exploitable","response":[7]}'],
+)
+def test_malformed_analysis_is_ignored_without_crashing_reads(tmp_path, analysis):
+    path = tmp_path / "vex.json"
+    path.write_text(
+        '{"bomFormat":"CycloneDX","vulnerabilities":[{"id":"GHSA-example","analysis":'
+        + analysis
+        + ',"affects":[{"ref":"pkg:pypi/demo"}]}]}',
+        encoding="utf-8",
+    )
+
+    assert CycloneDxVexFile(path).decisions() == {}
+
+
 # ported: CycloneDxVexFileTests.doesNotCreateVexFileWhenReadingMissingFile
 def test_decisions_for_missing_file_create_neither_file_nor_parent(tmp_path):
     path = tmp_path / "missing" / "vex.json"
@@ -94,6 +111,22 @@ def test_vex_write_preserves_unmanaged_fields_and_number_lexemes(tmp_path):
     assert '"version": 8' in written
     assert '"score": 1.50e3' in written
     assert '"metadata"' in written
+
+
+def test_accepting_risk_preserves_other_analysis_responses(tmp_path):
+    path = tmp_path / "vex.json"
+    path.write_text(
+        '{"bomFormat":"CycloneDX","vulnerabilities":[{"id":"GHSA-example",'
+        '"analysis":{"state":"exploitable","response":["update"]},'
+        '"affects":[{"ref":"pkg:pypi/demo"}]}]}',
+        encoding="utf-8",
+    )
+
+    CycloneDxVexFile(path).set("GHSA-example::pypi:demo", VulnerabilityTriage("ACCEPTED_RISK"))
+
+    written = path.read_text(encoding="utf-8")
+    assert '"update"' in written
+    assert '"will_not_fix"' in written
 
 
 def test_vex_path_setting_is_absolute_at_load_time(tmp_path, monkeypatch):

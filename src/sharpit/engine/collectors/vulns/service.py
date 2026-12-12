@@ -35,7 +35,7 @@ from sharpit.engine.collectors.vulns.epss import EpssClient, canonical_cve_id
 from sharpit.engine.collectors.vulns.interpreter import Finding, compare_versions, interpret
 from sharpit.engine.collectors.vulns.inventory import Package
 from sharpit.engine.collectors.vulns.osv import OsvClient, OsvError, QueryResult
-from sharpit.engine.collectors.vulns.vex import CycloneDxVexFile, VulnerabilityTriage
+from sharpit.engine.collectors.vulns.vex import CycloneDxVexFile, VexError, VulnerabilityTriage
 from sharpit.engine.singleflight import SingleFlight
 from sharpit.settings import SharpitSettings
 
@@ -113,6 +113,19 @@ class VulnerabilityService:
         else:
             result = self._single_flight.run(OPERATION, self._scan_and_cache)
         return _render(result, set(self.dismissals.list()), self.vex.decisions())
+
+    def set_triage(self, key: str, triage: VulnerabilityTriage) -> None:
+        self.vex.set(key, triage)
+        self.dismissals.remove(key)
+
+    def clear_triage(self, key: str) -> None:
+        legacy = key in self.dismissals.list()
+        try:
+            self.vex.clear(key)
+        except VexError as exc:
+            if exc.status != 409 or not legacy or key in self.vex.decisions():
+                raise
+        self.dismissals.remove(key)
 
     def _inventory_only(self, status: str, message: str, enabled: bool, refresh: bool = False) -> _Scan:
         packages = self._packages

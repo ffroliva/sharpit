@@ -36,7 +36,9 @@ _VEX_LOCK = threading.Lock()
 class VexError(ValueError):
     """Path-free VEX validation or storage error."""
 
-    status = 409
+    def __init__(self, message: str, status: int = 409) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class _SyntaxError(ValueError):
@@ -55,13 +57,13 @@ class VulnerabilityTriage:
 
     def __post_init__(self) -> None:
         if self.state not in {"NOT_AFFECTED", "FALSE_POSITIVE", "ACCEPTED_RISK", "CONFIRMED"}:
-            raise VexError("A valid vulnerability triage state is required.")
+            raise VexError("A valid vulnerability triage state is required.", 400)
         justification = self.justification.strip() if self.justification else None
         if self.state == "NOT_AFFECTED":
             if justification not in _JUSTIFICATIONS:
-                raise VexError("A valid VEX justification is required only for a not-affected decision.")
+                raise VexError("A valid VEX justification is required only for a not-affected decision.", 400)
         elif justification is not None:
-            raise VexError("A valid VEX justification is required only for a not-affected decision.")
+            raise VexError("A valid VEX justification is required only for a not-affected decision.", 400)
         object.__setattr__(self, "justification", justification)
 
     @property
@@ -90,7 +92,7 @@ def validate_key(key: str) -> tuple[str, str]:
         or not package[5:]
         or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in key)
     ):
-        raise VexError("Vulnerability triage key must identify an advisory and package.")
+        raise VexError("Vulnerability triage key must identify an advisory and package.", 400)
     return key[:sep], package[5:]
 
 
@@ -232,15 +234,19 @@ def _write_analysis(analysis: dict[str, Any], triage: VulnerabilityTriage) -> No
         analysis.pop("justification", None)
     else:
         analysis["justification"] = triage.justification
+    current = analysis.get("response")
+    responses = [item for item in current if item != _WILL_NOT_FIX] if isinstance(current, list) else []
     if triage.state == "ACCEPTED_RISK":
-        analysis["response"] = [_WILL_NOT_FIX]
+        responses.append(_WILL_NOT_FIX)
+    if responses:
+        analysis["response"] = responses
     else:
         analysis.pop("response", None)
 
 
 def _purl(name: str) -> str:
     # PyPI coordinates retain the installed distribution's spelling; PEP 503 aliases are handled at report lookup.
-    return "pkg:pypi/" + quote(name, safe=".-_")
+    return "pkg:pypi/" + quote(name, safe=".-_~")
 
 
 def _component_ref(root: dict[str, Any], name: str) -> str:
@@ -281,15 +287,20 @@ def _key_from_ref(ref: Any, root: dict[str, Any]) -> str | None:
 def _read_triage(analysis: Any) -> VulnerabilityTriage | None:
     if not isinstance(analysis, dict) or not isinstance(analysis.get("state"), str):
         return None
+    justification = analysis.get("justification")
+    if justification is not None and not isinstance(justification, str):
+        return None
+    response = analysis.get("response", [])
+    if not isinstance(response, list) or not all(isinstance(item, str) for item in response):
+        return None
     state_map = {"not_affected": "NOT_AFFECTED", "false_positive": "FALSE_POSITIVE", "exploitable": "CONFIRMED"}
     state = state_map.get(analysis["state"])
-    response = analysis.get("response", [])
-    if response == [_WILL_NOT_FIX] and analysis["state"] == "exploitable":
+    if _WILL_NOT_FIX in response and analysis["state"] == "exploitable":
         state = "ACCEPTED_RISK"
     if state is None:
         return None
     try:
-        return VulnerabilityTriage(state, analysis.get("justification"))
+        return VulnerabilityTriage(state, justification)
     except VexError:
         return None
 
