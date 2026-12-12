@@ -71,6 +71,23 @@ def test_dismissal_recomputes_counts():
     assert apply_dismissals(report, set()) == report
 
 
+def test_severity_counts_each_occurrence_at_its_own_severity():
+    occurrences = {
+        "RAPI-A": [
+            ("fp1", "one", "one", "MEDIUM"),
+            ("fp2", "two", "two", "LOW"),
+        ]
+    }
+
+    report = _report()
+    report["results"] = [report["results"][0]]
+    result = apply_dismissals(report, set(), occurrences)
+    counts = {count["severity"]: count["count"] for count in result["severityCounts"]}
+
+    assert counts["MEDIUM"] == 1
+    assert counts["LOW"] == 1
+
+
 # ported: AdvisorEvidenceDtoTests.limitationsAreImmutableBoundedAndControlCharactersAreRemoved
 def test_limitations_bounded_and_control_characters_removed():
     assert sanitize_limitations(["Unknown\nobservation", "x" * 300]) == ["Unknown observation", "x" * 240]

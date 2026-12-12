@@ -40,10 +40,21 @@ def apply_dismissals(
     and status ``PASS`` (spec §5.6)."""
     marked = [_mark(r, dismissed, (occurrences or {}).get(r["id"]), dismissed_pairs) for r in report["results"]]
     active = [r for r in marked if not r["dismissed"] and r["status"] == "VIOLATION"]
+
+    def counted_occurrences() -> Iterable[tuple[str, int]]:
+        for result in active:
+            found = (occurrences or {}).get(result["id"])
+            if found is None:
+                yield result["severity"], result["violationCount"]
+                continue
+            for fingerprint, _, identity_or_target, severity in found:
+                if fingerprint not in dismissed and (result["id"], identity_or_target) not in dismissed_pairs:
+                    yield severity, 1
+
     return {
         **report,
         "violationsFound": len(active),
-        "severityCounts": severity_counts(((r["severity"], r["violationCount"]) for r in active), SEVERITIES),
+        "severityCounts": severity_counts(counted_occurrences(), SEVERITIES),
         "scan": {**report["scan"], "violationsFound": len(active)},
         "results": marked,
     }
