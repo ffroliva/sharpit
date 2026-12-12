@@ -224,6 +224,8 @@ def _build_root_parser(
     root = SharpitParser(
         prog="sharpit",
         description="Ask a running sharpit application a question.",
+        epilog="With the sharpit plugin in Claude Code or GitHub Copilot CLI, ask the sharpit-operator agent to\n"
+        "read this application through these tools and propose a plan; actions stay yours to approve.",
         parents=[globals_parser],
     )
     # Root placement supports the conventional ``sharpit --fail-on high tool`` form;

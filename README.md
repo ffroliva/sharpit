@@ -334,7 +334,9 @@ connection in one step:
 The same `plugins/sharpit` directory is listed for Cursor (`.cursor-plugin/marketplace.json`) and Codex
 (`.agents/plugins/marketplace.json`). The plugin points at `http://127.0.0.1:8000/sharpit/api/mcp`; if your app listens on
 another port, set `SHARPIT_MCP_URL` (Claude Code). Other clients, and what was tested, are in
-[MCP for AI agents](https://ffroliva.github.io/sharpit/mcp/). For guided investigations, see the application-improvement playbooks in [`skills/sharpit/references/playbooks/`](https://github.com/ffroliva/sharpit/blob/main/skills/sharpit/references/playbooks/README.md) and the [AI agents guide](https://ffroliva.github.io/sharpit/ai-agents/).
+[MCP for AI agents](https://ffroliva.github.io/sharpit/mcp/). For guided investigations, see the application-improvement playbooks in [`skills/sharpit/references/playbooks/`](https://github.com/ffroliva/sharpit/blob/main/skills/sharpit/references/playbooks/README.md) and the [AI agents guide](https://ffroliva.github.io/sharpit/ai-agents/). In Claude Code the plugin also adds read-only
+[sharpit agents](https://ffroliva.github.io/sharpit/ai-agents/#sharpit-agents): ask the `sharpit-operator` agent to
+check your running application.
 
 ## How close to BootUI
 

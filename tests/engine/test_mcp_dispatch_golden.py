@@ -7,7 +7,8 @@ commit's ``src`` (``origin/release/0.6.0``, a scratch worktree removed afterward
 
 Every case uses a fixed id and a fake tool with a constant payload and no clock. One value is normalised: sharpit's
 own version (``serverInfo.version`` in the two ``initialize`` replies) becomes ``<version>``, so a version bump
-does not change the golden; any other byte that moves is a dispatch change.
+does not change the golden; any other byte that moves is a dispatch change. A change to the served instructions text
+regenerates the two ``initialize`` replies.
 """
 
 from __future__ import annotations

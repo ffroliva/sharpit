@@ -5,6 +5,24 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- The sharpit agents ship with the plugin for Claude Code and GitHub Copilot CLI: `sharpit-operator`,
+  `sharpit-performance`, `sharpit-database`, and `sharpit-security`. Each recommends and never edits, runs one playbook
+  against a running application, and returns evidence with a ranked plan. Scans run only within the scope the user
+  delegated. They share one set of rules in the skill, `references/agent-core.md`
+  ([AI agents](website/docs/ai-agents.md#sharpit-agents)).
+- Start-up performance playbook: measures start-up without sharpit, over repeated runs with a behavior check, and
+  ranks options cheapest first: server command, workers and preloading, compiled bytecode, deferred imports and lazy
+  clients, lifespan work, container image, and Python version. The application checkup includes a start-up step.
+- Security review playbook: ranks Security advisor, FastAPI security, pentest, and dependency findings by real
+  exposure; every scan needs approval or a delegated scope.
+- The MCP instructions name the skill and the agents, and `sharpit --help` names `sharpit-operator`.
+
+### Fixed
+
+- The MCP instructions and prompts name `pentest_scan`, the one action served over MCP, and require approval for it.
+
 ## [0.11.0] - 2026-12-12
 
 ### Added

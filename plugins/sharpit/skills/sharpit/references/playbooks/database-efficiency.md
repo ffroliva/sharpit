@@ -9,7 +9,11 @@ Load the [shared contract](README.md); the goal is confirmed application fixes, 
 
 Confirm the relevant datasource, database engine (SQLite, PostgreSQL, MySQL), SQLAlchemy or DB-API client, SQL capture
 state, representative data/request, source code, and authorization. Non-SQLAlchemy database clients or uninstrumented
-connections provide partial evidence. Do not enable statistics or change SQL capture without approval.
+connections provide partial evidence.
+SQL capture sees SQLAlchemy engines and connections opened with `sqlite3.connect` after sharpit attaches; a
+connection opened another way (for example `psycopg.connect` or `asyncpg`) or SQL from another process is not
+captured. Look for both in the source and name them under Coverage. Do not enable statistics or
+change SQL capture without approval.
 
 ## Investigation
 
@@ -40,7 +44,7 @@ connections provide partial evidence. Do not enable statistics or change SQL cap
 5. If cached findings are stale or insufficient, propose `sharpit db scan` (CLI only, after the user's approval) (`sharpit db scan --json`). A named
    delegation covers only its named scan: `sharpit db scan` (CLI only, after the user's approval) contacts the database for schema and index metadata
    and needs that separate explicit approval. Rescan only within the approved scope.
-6. If the hypothesis needs operational evidence, read `get_mysql_report` or `get_postgresql_report`. Raw live reads (`sharpit db mysql read --json`, `sharpit db postgres read --json`) are CLI-only actions and require explicit user approval first. Server-wide counters include other clients.
+6. If the hypothesis needs operational evidence, read `get_mysql_report` or `get_postgresql_report`. Raw live reads (`sharpit db mysql read --json`, `sharpit db postgres read --json`) are CLI-only actions and require explicit user approval first. Server-wide counters include other clients; absent observed index activity never authorizes dropping an index.
 7. BootUI’s lazy-SQL-after-handler check is not applicable: sharpit reports this insight kind as `NOT_APPLICABLE` (`lazy_sql_after_handler.py`), so it cannot establish that behavior.
 
 ## Fix and verify

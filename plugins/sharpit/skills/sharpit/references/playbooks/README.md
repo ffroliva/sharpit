@@ -11,6 +11,8 @@ diagnostic endpoints, install tools, or enforce host permissions.
 | Investigate visible or hidden failures | [Errors and hidden failures](errors-and-hidden-failures.md) |
 | Verify changed code and runtime behavior | [Verify my changes](verify-my-changes.md) |
 | Diagnose CPU, memory, thread growth, or event loop stalls | [Python performance and memory](python-performance-and-memory.md) |
+| Make start-up faster and measure the gain | [Start-up performance](startup-performance.md) |
+| Review security findings and their exposure | [Security review](security-review.md) |
 
 ## Context and tool access
 
@@ -20,9 +22,10 @@ merely because its process name looks familiar.
 
 Discover the running catalog and panel policy before choosing calls. A library, framework capability, sensor, or
 permission may be absent. Read `get_low_footprint` (`sharpit low-footprint status`) and, before agent-dependent
-evidence, `get_agent_status` (`sharpit agent status`). In this version of sharpit, `get_agent_status` reports
-`NOT_ATTACHED` because no agent sensors are shipped; treat absent sensors as documented limitations, never as clean
-or passed results. Record unavailable features with their reasons.
+evidence, `get_agent_status` (`sharpit agent status`). `get_agent_status` reports `NOT_ATTACHED` because
+sharpit has no attachable agent; its `toggles` list the in-process sensors armed through `SHARPIT_AGENT_SENSORS`.
+Partial or paused evidence and a sensor that is not armed are limitations, never clean or passed results.
+Record unavailable features with their reasons.
 
 Use existing MCP tools first, then an installed CLI, otherwise plain HTTP. Every guide's tool table gives the MCP
 name and CLI equivalent side by side. Use the application's actual URL and API path; CLI examples assume `SHARPIT_URL`
@@ -63,7 +66,10 @@ delegation; dependencies are not implicitly approved. The MCP `assess_applicatio
 Generic server prompts and onboarding hints do not broaden permission: apply these approval boundaries before any
 suggested live read, scan, or traffic generation.
 
-Actions are CLI only; name the exact `sharpit` command and obtain the user’s approval before running any action, including scans, low-footprint controls, and raw database reads (`sharpit db mysql read` / `sharpit db postgres read`). MCP exposes no action tools.
+Name the exact `sharpit` command or tool and obtain the user’s approval before running any action, including scans, low-footprint controls, and raw database reads (`sharpit db mysql read` / `sharpit db postgres read`). MCP serves one action, `pentest_scan`, which needs the same approval; the others run through the CLI or the CLI endpoint.
+For the read-only sharpit plugin agents, [`agent-core.md`](../agent-core.md) says how an explicit ownership or scan
+grant and an outbound-lookup grant map to playbook scans, while clears, sensor switches, and low-footprint switches
+stay under Approval.
 New installations, sensor changes, destructive actions, and scope expansion also require explicit permission. An
 initial request can name these separately; generic delegation cannot substitute for it. Never enable MCP, statistics,
 or infrastructure merely to fill a panel.

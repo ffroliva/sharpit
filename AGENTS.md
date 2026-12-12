@@ -15,6 +15,8 @@ sharpit.install(app)  # mounts /sharpit, API at /sharpit/api; returns a SharpitH
 ```
 
 Design: `docs/superpowers/specs/2026-10-30-sharpit-mvp-design.md` (deviation log §14, owner's open calls §15).
+The plugin's agents, their shared rules (`skills/sharpit/references/agent-core.md`) and the start-up and security
+playbooks are ported from BootUI commit `9beed8ce0` (BootUI #1869); no release tag holds it.
 Implementation plan: `docs/superpowers/plans/2026-10-30-sharpit-mvp.md`. BootUI contract:
 `docs/reference/BOOTUI-CONTRACT-MVP.md`. Docs index: `docs/README.md`.
 

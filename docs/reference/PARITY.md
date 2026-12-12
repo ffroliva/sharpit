@@ -79,7 +79,7 @@ runtime answer.
 ## 0.7.0 against BootUI 2.4.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.7.0 lane fragments in `docs/reference/matrix-updates/` (117 entries):
+the 0.7.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -160,15 +160,16 @@ the 0.7.0 lane fragments in `docs/reference/matrix-updates/` (117 entries):
 | E1 | gate:advisor-introspection-failure | partial | Only an opaque mounted app makes an advisor PARTIAL; an unread router, exception handler or route is sharpit failing to assess (safety model 5) and stays UNKNOWN; BootUI lists every limitation as PARTIAL |
 | E2 | advisor-finding-identity:sharpit.swallowed-exception | partial | A fix of an open sharpit bug (#66, the identity held the line of the except header), not a port: BootUI 2.4.0 has no counterpart to settle it, its caught-exception site key keeps the line (CaughtOutcomes.java:746-748, siteKey). The identity follows the principle of AdvisorFindingIdentity.java (structure-derived, never from the order of observation) in sharpit's own plain form <path>:<scope qualified name>:<Type>#<key>, at most 512 characters, with no v1: version prefix and no percent-encoding, because the dismissedFindings store of 0.4.0 to 0.6.0 already holds plain identities. The key is a hash of the clause's try body and handler without positions, so a swap or a log moved between clauses cannot hand a dismissal over; the line-keyed form no longer dismisses and only produces a warning. |
 | G1 | docs:playbook-database-efficiency | partial | SQLAlchemy, SQL trace, N+1 and implemented insight kinds ported; Hibernate-specific tools and transaction grouping limitations adapted to SQLAlchemy and DB-API. |
-| G1 | docs:playbook-slow-endpoint | partial | Activity, request profile, route rankings, threads and asyncio task inspection ported; BootUI Java bytecode agent code paths tool is not available in sharpit. |
-| G1 | docs:playbook-verify-my-changes | partial | Overview, configuration profile diff, runtime insights, request profile, and SQL traces ported; BootUI Java bytecode agent code inventory and side effects tools are not available in sharpit. |
+| G1 | docs:playbook-slow-endpoint | partial | Activity, request profile, route rankings, threads and asyncio task inspection ported; BootUI Java bytecode agent code paths, resource profile and method probe tools are not available in sharpit, and no request profile records outbound calls. |
+| G1 | docs:playbook-errors-and-hidden-failures | partial | Activity, request profile, exceptions list and detail, logs tail, and runtime insights ported; sharpit has no runtime caught-exception sensor and no runtime impact read. |
+| G1 | docs:playbook-verify-my-changes | partial | Overview, configuration profile diff, runtime insights, request profile, and SQL traces, and side effects ported; BootUI runtime impact, code inventory, code paths baselines, resource profile and run comparison are not available in sharpit. |
 | G1 | docs:playbook-jvm-performance-and-memory | n-a | BootUI playbook covers JVM-specific GC, HPROF heap dumps, JFR profiler, and NMT; replaced by python-performance-and-memory. |
 | G1 | docs:playbook-python-performance-and-memory | partial | New Python/FastAPI performance and memory playbook based on real sharpit evidence: threads, asyncio task states, SQL timing, request profile; notes absence of Python heap dumps or bytecode profilers. |
 | G1 | docs:recipe-did-my-change-run | partial | sharpit verifies via request configuration profile diff, route replay, and advisor rescans; Java bytecode agent code inventory is not available in sharpit. |
 | G1 | docs:recipe-handler-timing | partial | sharpit provides request-profile SQL duration breakdown and thread/asyncio task inspection; Java agent bytecode method self-time code paths are not available. |
 | G1 | docs:recipe-attach-java-agent | n-a | Java bytecode agent is specific to Spring Boot and JVM runtimes; sharpit runs in Python and FastAPI with no Java agent. |
 | G1 | docs:recipe-check-method-probe | n-a | Java agent method probes with dynamic bytecode instrumentation are not applicable to the Python runtime. |
-| G1 | docs:recipe-side-effects | n-a | Java agent side-effect sensors for OS processes, network sockets, and file handles are not implemented in sharpit. |
+| G1 | docs:recipe-side-effects | n-a | sharpit ships no side-effects recipe: get_side_effects reports processes, files, and request input in sinks, and no network socket or environment variable sensor exists. |
 | G1 | docs:recipe-mysql-operational-evidence | partial | get_mysql_report provides bounded operational metrics and server variables. |
 | G1 | docs:recipe-investigate-blocked-thread | partial | get_threads provides thread states, stacks, and asyncio event-loop task await chains. |
 | G1 | docs:recipe-tools-agent-can-call | partial | MCP exposes reads; CLI actions require approval. |
@@ -182,11 +183,11 @@ the 0.7.0 lane fragments in `docs/reference/matrix-updates/` (117 entries):
 | G2 | mcp:prompt-verify_after_change | partial | Changes Java-agent and Java method-signature examples to Python/FastAPI-neutral change, dependency, and route wording. |
 | G2 | mcp:prompt-verify_after_change | partial | Replaces BootUI runtime-run comparison and probe-based invocation claims with available runtime insights, SQL traces, and request profiles; no equivalence is claimed. |
 | G2 | mcp:prompt-verify_after_change | partial | Applies sharpit's text masker to supplied argument values before rendering, as required by sharpit's MCP secret-masking invariant. |
-| G2 | mcp:prompt-review_application | partial | Sharpit has no memory scan or penetration probe; the prompt names these as unavailable and points to enabled sharpit advisors. |
+| G2 | mcp:prompt-review_application | partial | Sharpit has no memory scan or active attack probe; the prompt names these as unavailable, names pentest_scan as an in-process GET and OPTIONS needing approval, and points to enabled sharpit advisors. |
 | G2 | mcp:prompt-review_application | partial | Changes BootUI advisor terminology to sharpit advisor terminology and removes Java-only full-GC wording. |
 | G2 | mcp:prompt-review_application | partial | Keeps BootUI's bounded-context and relevant-advisor workflow while omitting Java-specific scan side effects unavailable in sharpit. |
 | G2 | mcp:prompt-review_application | partial | Applies sharpit's text masker to supplied argument values before rendering, as required by sharpit's MCP secret-masking invariant. |
-| G2 | mcp:prompt-assess_application | partial | Replaces BootUI-only memory scan, penetration probe, and method probe actions with sharpit's vulnerability, database-advisor, and enabled advisor scans; each remains subject to approval. |
+| G2 | mcp:prompt-assess_application | partial | Replaces BootUI-only memory scan and method probe actions with sharpit's vulnerability, database-advisor, and enabled advisor scans, and keeps pentest_scan as an in-process GET and OPTIONS; each remains subject to approval. |
 | G2 | mcp:prompt-assess_application | partial | Replaces BootUI agent security-sinks sensor settings with an explicit unavailable-evidence note because sharpit has no matching sensor. |
 | G2 | mcp:prompt-assess_application | partial | Adapts JVM identity, snapshot, and tracing wording to Python/FastAPI runtime identity, process snapshots, and sharpit's available exception, trace, request, and SQL evidence. |
 | G2 | mcp:prompt-assess_application | partial | Limits application identity to sharpit's FastAPI adapter and marks Spring MVC, WebFlux, Quarkus, native-image, and CRaC readiness as outside this lane's observed capabilities. |
@@ -196,8 +197,8 @@ the 0.7.0 lane fragments in `docs/reference/matrix-updates/` (117 entries):
 | G2 | mcp:prompt-verify_after_change | partial | Removes BootUI's previous-run comparison promise because sharpit has no runtime-run comparison or prior-run identifier. |
 | G2 | mcp:prompt-verify_after_change | partial | Rewords the route argument for exercising the changed route and using it as a Runtime Insights query; it is not a prior-run comparison key. |
 | G2 | mcp:prompt-verify_after_change | partial | Uses sharpit's implemented repeated-selects and lazy-sql-after-handler Runtime Insights queries to check repeated SQL evidence. |
-| G2 | mcp:prompt-verify_after_change | partial | Names CLI-only sharpit action tools with their CLI commands because actions are omitted from MCP tools/list. |
-| G2 | mcp:prompt-assess_application | partial | Names available sharpit advisor scans with their CLI commands because action tools are omitted from MCP tools/list. |
+| G2 | mcp:prompt-verify_after_change | partial | Names CLI-only sharpit action tools with their CLI commands because MCP tools/list omits every action but pentest_scan. |
+| G2 | mcp:prompt-assess_application | partial | Names available sharpit advisor scans with their CLI commands because MCP tools/list omits every action but pentest_scan. |
 | G2 | mcp:prompt-diagnose_runtime_issue | partial | Matches Java String.strip/isBlank whitespace behavior, including retaining non-breaking spaces, and bounds at 500 UTF-16 code units without splitting a surrogate pair. |
 | G2 | mcp:prompt-verify_after_change | partial | Masks caller-supplied prompt and argument names in JSON-RPC errors, extending the required secret masking to error output. |
 
@@ -588,7 +589,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 ## 0.12.0 against BootUI 2.7.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (35 entries):
+the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (65 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -627,3 +628,33 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (35 entries):
 | contract | rule:QA-DB-002 | n-a | BootUI 2.7.0 retires this Quarkus Agroal pooling rule in favour of DB-POOL-006; sharpit has no Quarkus advisor. |
 | contract | rules:pentest-retired | missing | BootUI 2.7.0 retires PT-A01-001, PT-A02-004, PT-A02-006, PT-A05-042, PT-A05-049, PT-A07-003, PT-A07-005, PT-A07-006 and PT-A07-007; sharpit still counts the 2.6.0 catalogue. |
 | contract | rules:rest-api-retired | missing | BootUI 2.7.0 removes 15 retired RAPI ids from scans and counts; sharpit still reports RAPI-ERR-011, RAPI-NAME-002, RAPI-DOC-001 and RAPI-DOC-002 as skipped rules. |
+| agents | docs:agent-core | adapted | BootUI's shared agent rules with sharpit's install(), SHARPIT_* activation, masking and MCP settings, default port 8000, the sharpit CLI and the /sharpit/api/cli endpoint. A Flask application has no running console, so the agents stop there. |
+| agents | docs:agent-core-action-routes | adapted | sharpit's MCP endpoint serves one action, pentest_scan, which needs the same approval as every action; every other action the rules allow runs through the CLI or the CLI endpoint. |
+| agents | docs:agent-core-active-pentest | n-a | sharpit has no Glass-Box pentest tools, so the grant for active probes, the ARMED and READ_ONLY check, the safe-method-dml check and the DISPOSABLE_ENV tier are dropped. pentest_scan sends an in-process GET and OPTIONS and counts as a local advisor scan. |
+| agents | docs:agent-core-method-probes | n-a | sharpit has no method probes and no low-level capture to approve; clears, pauses, resumes, sensor switches, low-footprint mode and SQLAlchemy statistics stay under Approval. |
+| agents | docs:agent-core-database-reads | adapted | mysql_read and postgresql_read query the database server, so they run only when the delegation names them. |
+| agents | docs:agent-core-instances | adapted | sharpit has no instance registry: the agent uses the URL the caller names or the one the project's start command serves. |
+| agents | docs:agent-core-cli-install | adapted | The CLI ships with the sharpit package, so BootUI's ask-before-installing note is dropped. The agent runs the installed command, not uv run, which can install packages and rewrite the lock file. |
+| agents | docs:agent-core-instrumentation | adapted | SHARPIT_AGENT_SENSORS takes the place of the Java agent; the AOT-cache clause has no counterpart. |
+| agents | docs:agent-core-read-only-settings | adapted | The masking rule also forbids lifting SHARPIT_READ_ONLY or a panel's read-only setting. |
+| agents | docs:skill-agent-routing | adapted | BootUI's delegation paragraph without the active-pentest grant. sharpit has no .cmd launcher, so the Git Bash lookup note is dropped. |
+| agents | docs:playbook-startup-performance | adapted | Structure, measurement protocol and safety ported. The JVM option ladder (heap and GC sizing, unpacked classpath, JDK AOT cache, TLD scan limits, targeted @Lazy, Spring AOT, CRaC) is a Python ladder: server command, workers and preloading, compiled bytecode, deferred imports, lazy clients, lifespan work, container image and Python version. JFR is cProfile; python -X importtime and cProfile import and run the application, so an agent leaves them to the caller. |
+| agents | docs:playbook-startup-performance-tools | n-a | sharpit has no start-up check, JVM tuning, conditions, GraalVM, CRaC or cache statistics tools; its startup timeline holds one lifespan step. |
+| agents | docs:playbook-startup-performance-native-image | n-a | The ladder offers no native compilation rung: CPython has no first-party native image build and sharpit has no readiness report for one. |
+| agents | docs:playbook-startup-performance-quarkus | n-a | Quarkus packaging options have no Python counterpart. |
+| agents | docs:playbook-startup-performance-figures | n-a | BootUI's sample Dockerfiles and their measured percentages have no sharpit counterpart; the guide asks for measurement instead. |
+| agents | docs:playbook-security-review | adapted | get_spring_security maps to get_fastapi_security. Scans are actions on the CLI and CLI endpoint; pentest_scan is also served over MCP, needs the same approval and probes the ASGI application in process. |
+| agents | docs:playbook-security-review-pentest | n-a | sharpit has no Glass-Box pentest tools: attack surface, personas, BOLA/BFLA replay, probes, retest, abort and verified findings are dropped. Tenant isolation is checked against the source. No sharpit tool reports AI or MCP tool surfaces, so that ranking item is dropped. |
+| agents | docs:playbook-security-review-sinks | adapted | The security-sinks sensor matches query and path values against commands, file paths, outbound URLs seen through urllib and http.client/urllib3, and SQL text while SQL Trace captures it; not httpx or aiohttp, expressions, templates or JNDI names, and it records no JDK security checks. Coverage comes from the sensor toggles and limitations, not a requestValueMatching field. |
+| agents | docs:playbook-security-review-anonymous | n-a | Runtime Insights reports the anonymous-access checks as not applicable, so anonymous writes are not a ranking signal. |
+| agents | docs:playbook-application-checkup-startup | adapted | The mandatory start-up step reads startupTimeMillis, the lifespan step and the start command instead of JVM launch arguments; there is no start-up check tool. |
+| agents | docs:playbook-database-efficiency-capture | adapted | BootUI's uncaptured-SQL note with SQLAlchemy and sqlite3.connect as the captured sources. |
+| agents | docs:playbook-contract-agents | adapted | BootUI's cross-reference to agent-core.md without the active-pentest and method-probe grants. |
+| agents | plugin:agents | adapted | Four agents in the Claude Code and GitHub Copilot CLI formats with BootUI's denied tools, turn limit and Copilot tool list (sharpit/* for bootui/*). The security agent and its playbook leave out Glass-Box pentesting and the performance agent ranks a Python ladder. |
+| agents | docs:playbook-slow-endpoint-outbound | adapted | sharpit records no outbound calls in a request profile, so get_rest_client_traces and the outbound timing are dropped and the playbook reads the handler's source for downstream calls. |
+| agents | docs:playbook-slow-endpoint-profilers | n-a | sharpit has no code paths comparison or baseline pin, no JFR resource profile and no method probes, so those reads, actions and pre-change baselines are dropped. |
+| agents | docs:playbook-verify-my-changes-side-effects | adapted | sharpit compares no runs and a reload empties the recording, so BootUI's ADDED rows of COMPARED sensors become a reading of the affected routes before and after the edit. |
+| agents | docs:playbook-verify-my-changes-runtime-impact | n-a | sharpit has no runtime impact, code inventory, run comparison or baseline tools, so the steps that read them are dropped. |
+| agents | docs:playbook-errors-caught-sensor | adapted | sharpit has no runtime caught-exception sensor to read or switch on: the advisors' source analysis and the pytest plugin's sys.monitoring observation stand in, and jobs and messages become background tasks. |
+| agents | docs:playbook-errors-runtime-impact | n-a | sharpit has no runtime impact read, so the step that reads it before an edit is dropped. |
+| agents | docs:playbook-python-performance-capture | adapted | BootUI's escalation table and artifact discipline with py-spy and tracemalloc in place of jcmd, JFR, HPROF and NMT, whose command recipes are dropped. |

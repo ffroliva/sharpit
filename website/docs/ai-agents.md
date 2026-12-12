@@ -5,8 +5,8 @@ your running FastAPI application before proposing a fix and verify the fix after
 speaks the [Model Context Protocol](https://modelcontextprotocol.io) (MCP) or runs shell commands through the CLI.
 
 This page covers choosing between the MCP server and the command-line client (CLI), installing the agent skill,
-installing the plugin (`plugins/sharpit`), the improvement playbooks, connecting an agent to the MCP server, and
-runtime investigation recipes.
+installing the plugin (`plugins/sharpit`), the improvement playbooks, the sharpit agents, connecting an agent to the
+MCP server, and runtime investigation recipes.
 
 Run `sharpit docs --search <term>` to look up sharpit behavior offline before making assumptions.
 
@@ -29,7 +29,7 @@ evidence rather than raw internals.
 ## MCP server or CLI?
 
 Both surfaces share the same tool catalog, the same panel policy, and the same masked DTOs.
-The CLI provides every MCP read tool plus the 21 action tools (scans, clears, toggles) that MCP hides, because MCP endpoints serve read tools only.
+The CLI provides every MCP read tool plus all 22 action tools (scans, clears, toggles). MCP serves one of them, `pentest_scan`; listing it there is not approval to run it.
 
 Use the [MCP server](#connect-an-agent-to-the-sharpit-mcp-server) when your agent or IDE speaks MCP natively. The agent
 discovers tools, schemas, and descriptions automatically and calls them as native tool calls, with no shell commands
@@ -80,10 +80,11 @@ sharpit provides an agent plugin under `plugins/sharpit/` adhering to the Agent 
 - **Codex:** configured through `.agents/plugins/marketplace.json`.
 
 The plugin configures the MCP endpoint at `http://127.0.0.1:8000/sharpit/api/mcp` and installs the `sharpit` skill.
+In Claude Code it also installs the [sharpit agents](#sharpit-agents).
 
 ## Application-improvement playbooks
 
-For structured, hypothesis-driven investigations, sharpit provides six agent playbooks under
+For structured, hypothesis-driven investigations, sharpit provides eight agent playbooks under
 `skills/sharpit/references/playbooks/`. Each playbook follows a shared contract: declare a diagnostic budget, obtain
 explicit user approval before running scans or mutations, collect baseline evidence, apply a focused fix, and verify
 at runtime before reporting completion.
@@ -96,8 +97,60 @@ at runtime before reporting completion.
 | Investigate exceptions, 500 status codes, or hidden failures | [`errors-and-hidden-failures.md`](https://github.com/ffroliva/sharpit/blob/main/skills/sharpit/references/playbooks/errors-and-hidden-failures.md) |
 | Confirm changed code ran and verified behavior improved | [`verify-my-changes.md`](https://github.com/ffroliva/sharpit/blob/main/skills/sharpit/references/playbooks/verify-my-changes.md) |
 | Diagnose Python CPU, memory, thread exhaustion, or event-loop stalls | [`python-performance-and-memory.md`](https://github.com/ffroliva/sharpit/blob/main/skills/sharpit/references/playbooks/python-performance-and-memory.md) |
+| Make start-up faster and measure the gain: imports, lifespan work, cold starts | [`startup-performance.md`](https://github.com/ffroliva/sharpit/blob/main/skills/sharpit/references/playbooks/startup-performance.md) |
+| Review security findings, exposed routes, and vulnerable dependencies | [`security-review.md`](https://github.com/ffroliva/sharpit/blob/main/skills/sharpit/references/playbooks/security-review.md) |
 
 Load only the single playbook matching the immediate task.
+
+## sharpit agents
+
+The Claude Code plugin installs four sharpit agents, and the plugin payload carries the same four for GitHub Copilot CLI
+under `com.github.copilot/agents/`. Each one runs a playbook in its own context and returns an answer, the context
+and coverage (including what it could not check), ranked actions with their evidence, what awaits your approval, and
+open questions:
+
+| Agent | Ask it about |
+| --- | --- |
+| `sharpit-operator` | A general checkup, including start-up, when the problem area is unclear |
+| `sharpit-performance` | Slow start-up and cold starts, slow endpoints, CPU, memory, threads, and event loop stalls |
+| `sharpit-database` | Repeated SQL, N+1 queries, transactions, SQLAlchemy statistics, and connection pools |
+| `sharpit-security` | Security findings, authentication and authorization, exposed routes, and vulnerable dependencies |
+
+The agents are read-only: Claude Code denies them the edit and web tools and stops them after 40 turns, and Copilot
+allows them only reading, searching, shell commands, skills, and the sharpit MCP tools. The shell is limited by
+instruction, not by the client: the shared rules forbid writing files and data-changing requests. They
+recommend; you decide and apply. Scans run only within the scope you delegate, and otherwise the report lists them
+for your approval. They act only on your request: when you ask to make a sharpit application faster,
+leaner, or safer, the client can delegate to the matching agent, and you can name one directly, for example
+"Ask the sharpit-performance agent why start-up is slow", or in Claude Code mention
+`@agent-sharpit:sharpit-performance`. They never start from sharpit events or on page load.
+
+### Requirements and recommended setup
+
+The agents read evidence from a running application, so the application itself must include sharpit:
+
+| Requirement | Status | Why |
+| --- | --- | --- |
+| `sharpit` installed in the application's environment and `sharpit.install(app)` called | Required | sharpit runs inside the application; without it there is nothing to read |
+| The application running locally with sharpit active | Required | `fastapi dev`, `uvicorn --reload`, a development profile such as `APP_ENV=dev`, or `SHARPIT_ENABLED=ON` |
+| The sharpit plugin in Claude Code | Recommended | Installs the agents, the skill, and the MCP connection |
+| sharpit's MCP endpoint enabled (`SHARPIT_MCP_ENABLED=ON` or the MCP Server panel) | Recommended | Gives the agents native read tool calls |
+| The [`sharpit` command-line client](cli.md) | Recommended when MCP is off | The same tools from a shell, with stable exit codes; approved actions such as scans run here or over HTTP, and `pentest_scan` also over MCP |
+
+The plugin alone is not enough: without sharpit in the application and a running application the agents have no
+evidence and say so. The console runs in FastAPI and Starlette applications; a Flask application has the pytest gate
+only, so the agents have nothing to read there. With sharpit active but neither MCP nor the CLI, the agents still work
+over plain HTTP to the application's `/sharpit/api/cli` endpoint.
+
+All agents follow one set of rules in the skill,
+[`references/agent-core.md`](https://github.com/ffroliva/sharpit/blob/main/skills/sharpit/references/agent-core.md),
+which a client without subagents can use directly. Cursor, Codex, and other Agent Plugins clients receive the skill but
+not the agent definitions, because that standard defines skills and MCP servers only. For a client that reads
+`AGENTS.md`, add a line to your project's agent guide:
+
+```markdown
+For sharpit investigations, load the `sharpit` skill and follow its `references/agent-core.md` with the matching playbook.
+```
 
 ## Connect an agent to the sharpit MCP server
 

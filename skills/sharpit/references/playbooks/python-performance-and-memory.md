@@ -14,8 +14,12 @@ representative workload, OS environment, and host resource limits.
 BootUI provides JVM-specific tools (such as HotSpot heap dumps, JFR profiling, and GC tuning); sharpit runs on Python
 and FastAPI and does not have those JVM diagnostic mechanisms. Obtain process-level memory (RSS) and CPU metrics from
 the operating system or host environment where permitted.
+Do not enumerate unrelated processes, attach on a guessed name, use elevated privileges, or work around read-only or
+disabled policies. Do not expose command lines that may contain credentials. No single memory reading or `WAITING`
+thread proves a defect.
 
-BootUI’s escalation table and capture discipline apply: begin with existing in-process evidence, then request OS/process evidence if needed. Keep profiler output local; never upload it.
+Escalate from passive observations to one justified, approved capture, not "capture everything". Use a profiler that is
+already installed. Do not install a profiler silently.
 
 ## Investigation
 
@@ -66,14 +70,31 @@ Read `get_runtime_insights` (`sharpit insights list --query all --json`) for `ro
    - Since sharpit does not capture Python heap dumps, inspect application source code for unbounded in-memory caches,
      global dictionaries without TTL or eviction, unclosed connections, or database queries that load entire tables into
      memory without pagination or chunking.
-5. **PARTIAL** means incomplete coverage; **INSUFFICIENT** means evidence cannot support a conclusion; **UNKNOWN** means a check has not run or status is unavailable. Low-footprint diagnostic reads return paused evidence, not fresh measurements.
-6. Reading PARTIAL / INSUFFICIENT / UNKNOWN evidence:
+5. Read coverage words as limits: **PARTIAL** means incomplete coverage, **INSUFFICIENT** means evidence cannot support a
+   conclusion, and **UNKNOWN** means a check has not run or status is unavailable. Low-footprint diagnostic reads return
+   paused evidence, not fresh measurements. Also check:
    - **Thread paging:** `get_threads` returns a bounded page; check `page.hasMore` before concluding that unlisted
      threads are absent.
    - **Masking:** Under `METADATA_ONLY` or default secret masking, thread names or arguments containing sensitive
      patterns are masked.
    - **Metrics:** If no Prometheus client or custom meters are registered, `get_metrics` returns an empty list;
      this reflects application instrumentation, not zero resource consumption.
+
+### Choose the smallest confirming capture
+
+| Symptom | First hypothesis check | Escalation if justified |
+| --- | --- | --- |
+| High CPU | Sustained CPU under the relevant workload, not start-up or warmup alone | Approved bounded sampling profile with `py-spy`; correlate the hottest application frames with source |
+| Hung requests or contention | Repeated relevant stacks and await chains in `get_threads` | Approved repeated `py-spy dump` samples |
+| Memory or RSS growth | Growing comparable RSS trend over repeated work after warmup | Approved `tracemalloc` snapshots, which need a code change or restart by the user |
+| Thread or task growth | Thread and task counts, and where the source creates them | Approved `py-spy dump` samples |
+
+### Artifact discipline
+
+Raw profiles, dumps, and traces can hold secrets. The user keeps them outside tracked source, in an access-restricted
+directory. Never attach, upload, commit, or automatically forward them to any model or provider; an agent reads only a
+reviewed, sanitized summary. Record the capture mode, workload, timestamps, and sampling coverage. Stop only the profiler
+run this investigation started, never one that someone else started.
 
 ### What needs the user's approval
 
@@ -92,6 +113,8 @@ Validate the root cause in source code before editing:
   dedicated background workers.
 - Add pagination (`limit` / `offset` or keyset pagination) to database queries to prevent unbounded in-memory lists.
 - Set bounds and TTL eviction on in-memory caches.
+
+Do not reflexively enlarge pools or memory limits, or force garbage collection, to make a reading look better.
 
 In review-first mode, propose the fix in the action plan and stop. Under approved execution, use
 [Verify my changes](verify-my-changes.md). Replay the agreed workload with equivalent concurrency and warmup.
