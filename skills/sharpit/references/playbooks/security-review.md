@@ -79,8 +79,7 @@ Prioritize by exploitability in the application's real deployment, not by count:
 
 1. Exposed sensitive endpoints (documentation, debug, or administrative routes), and missing authentication or
    authorization on state-changing routes, confirmed against the source.
-2. Request input confirmed to reach SQL, commands, file paths, or outbound URLs, and unauthenticated AI or MCP tool
-   surfaces reaching side effects.
+2. Request input confirmed to reach SQL, commands, file paths, or outbound URLs.
 3. CSRF, CORS, cookie, session, and header weaknesses on routes that serve browsers.
 4. Vulnerable dependencies that are reachable from the application's code paths, with available fixed versions.
 5. Hardening and informational findings.

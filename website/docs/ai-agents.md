@@ -105,8 +105,9 @@ Load only the single playbook matching the immediate task.
 ## sharpit agents
 
 The Claude Code plugin installs four sharpit agents, and the plugin payload carries the same four for GitHub Copilot CLI
-under `com.github.copilot/agents/`. Each one runs a playbook in its own context and returns an answer, the evidence
-behind it, a ranked plan, open questions, and what it could not check:
+under `com.github.copilot/agents/`. Each one runs a playbook in its own context and returns an answer, the context
+and coverage (including what it could not check), ranked actions with their evidence, what awaits your approval, and
+open questions:
 
 | Agent | Ask it about |
 | --- | --- |
