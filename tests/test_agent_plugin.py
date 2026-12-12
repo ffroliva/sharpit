@@ -309,7 +309,7 @@ def test_agent_rules_name_every_action_tool_mcp_serves() -> None:
 
 MCP_DENIALS = re.compile(
     r"no action tool|MCP never offers|MCP offers none|MCP exposes no action|MCP cannot run actions"
-    r"|serves? read tools only|not served over MCP|read-only MCP|endpoint is read-only|\*\*read-only\*\* tools",
+    r"|serves? read tools only|not served over MCP|read-only (?:local )?MCP|endpoint is read-only|\*\*read-only\*\* tools",
     re.IGNORECASE,
 )
 
@@ -320,6 +320,9 @@ def test_no_guide_says_mcp_serves_no_action() -> None:
         *CANONICAL_SKILL.rglob("*.md"),
         *(ROOT / "website" / "docs").rglob("*.md"),
         PLUGIN / "README.md",
+        PLUGIN / "plugin.json",
+        PLUGIN / ".claude-plugin" / "plugin.json",
+        ROOT / "docs" / "screenshots.md",
         ROOT / "docs" / "reference" / "matrix-updates" / "agent-specialists.tsv",
     ]
     claims = [
