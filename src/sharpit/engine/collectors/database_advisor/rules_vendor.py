@@ -484,11 +484,18 @@ def _idle_in_transaction(source: Source) -> Outcome:
     return [] if timeout > 0 else flagged
 
 
-# (dialect, label, first supported (major, minor), the minimum named in the finding, minor needed to judge)
+# (dialect, label, first supported (major, minor), the minimum named in the finding, major that needs its minor,
+# what cannot be told without it)
 _END_OF_LIFE = {
-    "postgresql": ("PostgreSQL", (15, 0), "PostgreSQL 15 (PG 14 reached EOL Nov 2026)", None),
-    "mysql": ("MySQL", (8, 4), "MySQL 8.4 LTS (8.0 reached EOL Apr 2026)", 8),
-    "mariadb": ("MariaDB", (10, 11), "MariaDB 10.11 LTS (pre-10.11 reached EOL)", 10),
+    "postgresql": ("PostgreSQL", (15, 0), "PostgreSQL 15 (PG 14 reached EOL Nov 2026)", None, ""),
+    "mysql": ("MySQL", (8, 4), "MySQL 8.4 LTS (8.0 reached EOL Apr 2026)", 8, "8.0 vs 8.4 LTS cannot be distinguished"),
+    "mariadb": (
+        "MariaDB",
+        (10, 11),
+        "MariaDB 10.11 LTS (pre-10.11 reached EOL)",
+        10,
+        "pre-10.11 EOL status cannot be evaluated",
+    ),
 }
 
 
@@ -498,16 +505,14 @@ def _end_of_life(source: Source) -> Outcome:
         return f"No PostgreSQL, MySQL or MariaDB datasource was detected; datasource {source.name} is {source.dialect}."
     if (reason := unreadable(source)) is not None:
         return reason
-    label, supported, minimum, ambiguous_major = _END_OF_LIFE[source.dialect]
+    mariadb = source.dialect == "mysql" and source.catalog.get("mariadb") is True
+    label, supported, minimum, ambiguous_major, unknown = _END_OF_LIFE["mariadb" if mariadb else source.dialect]
     version = source.server_version_info
     if version is None or len(version) == 0:
         return "The database server version could not be determined, so end-of-life status is not evaluated."
     major, minor = version[0], (version[1] if len(version) > 1 else None)
     if minor is None and major == ambiguous_major:
-        return (
-            f"The {label} minor version could not be determined, so "
-            f"{'8.0 vs 8.4 LTS' if label == 'MySQL' else 'pre-10.11 EOL status'} cannot be evaluated."
-        )
+        return f"The {label} minor version could not be determined, so {unknown}."
     if (*version, 0)[:2] >= supported:
         return []
     shown = str(major) if minor is None else f"{major}.{minor}"
