@@ -750,15 +750,13 @@
     },
     {
       "name": "bootui.rest-api.naming.extra-action-words",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for rest_api_naming_extra_action_words",
-      "reason": "BootUI 2.7.0 lets a project extend the action words that RAPI-NAME-001 judges path segments with; sharpit has no configurable action vocabulary."
+      "status": "partial",
+      "difference": "default differs: BootUI=None; sharpit=()"
     },
     {
       "name": "bootui.rest-api.naming.ignored-words",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for rest_api_naming_ignored_words",
-      "reason": "BootUI 2.7.0 lets a project name resource words that RAPI-NAME-001 never reports as actions; sharpit has no configurable action vocabulary."
+      "status": "partial",
+      "difference": "default differs: BootUI=None; sharpit=()"
     },
     {
       "name": "bootui.rest-client-trace.capture-call-site",
