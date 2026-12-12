@@ -22,6 +22,7 @@ import pytest
 from sharpit import __version__
 from sharpit.engine.activation import ActivationStatus
 from sharpit.engine.context import SharpitContext
+from sharpit.engine import mcp
 from sharpit.engine.mcp import DISABLED_MESSAGE, INSTRUCTIONS, PROMPTS, PROTOCOL_VERSION, McpServer
 from sharpit.engine.spi import AppInfo, ProviderInfo, RouteInfo
 from sharpit.engine.tools import COMMANDS, TOOLS, CallContext, Tool, tool_gate
@@ -427,6 +428,24 @@ def test_guidance_names_only_sharpit_tools(no_side_effects):
     assert "vulnerabilities_scan" in INSTRUCTIONS
     assert "CLI" in INSTRUCTIONS
     assert "OSV" in INSTRUCTIONS
+
+
+def test_guidance_names_every_action_mcp_serves_and_asks_approval(no_side_effects):
+    # derived: Tool.on_mcp; McpGuidance.java at BootUI 9beed8ce0 names pentest_scan in the instructions and prompts
+    served = [tool.name for tool in TOOLS if tool.action and tool.on_mcp]
+    assert served
+    texts = dict(zip(["instructions", *(prompt.name for prompt in PROMPTS)], _guidance_texts(), strict=True))
+    for surface in ("instructions", "review_application", "assess_application"):
+        sentences = re.split(r"(?<=\.)\s+", " ".join(texts[surface].split()))
+        for name in served:
+            assert any(name in sentence and "approval" in sentence for sentence in sentences), (surface, name)
+
+
+def test_guidance_does_not_deny_the_actions_mcp_serves():
+    # derived: Tool.on_mcp is true for an action, so neither the module nor a served text may say otherwise
+    texts = [mcp.__doc__ or "", INSTRUCTIONS, *(prompt.text for prompt in PROMPTS)]
+    denial = re.compile(r"read-only MCP|action scans are CLI-only|penetration probes?, or|or penetration probes", re.I)
+    assert [claim[0] for text in texts for claim in denial.finditer(" ".join(text.split()))] == []
 
 
 def test_guidance_is_python_not_jvm(no_side_effects):

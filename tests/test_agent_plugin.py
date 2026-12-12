@@ -23,6 +23,9 @@ from urllib.parse import urlsplit
 import pytest
 
 import sharpit
+from sharpit.cli.commands import _build_root_parser
+from sharpit.cli.manifest import Manifest
+from sharpit.engine.mcp import INSTRUCTIONS
 from sharpit.engine.tools import TOOLS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -428,3 +431,18 @@ def test_the_database_playbook_names_the_sql_it_does_not_capture() -> None:
 def test_skill_banner_names_the_current_version() -> None:
     first_lines = (CANONICAL_SKILL / "SKILL.md").read_text(encoding="utf-8").splitlines()[:14]
     assert f"> **{sharpit.__version__}.**" in " ".join(first_lines)
+
+
+# derived: McpGuidance.java at BootUI 9beed8ce0 sends the client to the skill and the agents
+def test_the_mcp_instructions_name_the_skill_and_every_agent() -> None:
+    assert "load the sharpit skill" in INSTRUCTIONS
+    named = set(re.findall(r"sharpit-[a-z]+", INSTRUCTIONS))
+    assert named == set(agent_names(CLAUDE_AGENTS, ".md"))
+
+
+# derived: HelpListing.java at BootUI 9beed8ce0 names the operator agent under the command listing
+def test_the_cli_help_names_the_operator_agent() -> None:
+    root, _ = _build_root_parser(manifest=Manifest.bundled())
+    help_text = " ".join(root.format_help().split())
+    assert "ask the sharpit-operator agent to read this application" in help_text
+    assert "sharpit-operator" in agent_names(CLAUDE_AGENTS, ".md")
