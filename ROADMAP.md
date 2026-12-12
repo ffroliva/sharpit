@@ -110,16 +110,21 @@ sharpit 0.9.0 stays on BootUI 2.5.0 and closes part of the gaps recorded against
 - **Accepted findings:** the pytest accept marker takes a `reason=`, and `--sharpit-require-reason` makes it mandatory ([#253](https://github.com/ffroliva/sharpit/issues/253) item 2). An invalid `SHARPIT_EMAIL_MASK_CONTENT` keeps email content masked.
 - **Offline documentation:** `sharpit docs` lists, reads and searches the documentation bundled with the package; the site publishes `llms.txt`.
 
-## What is next (0.11.0)
+## What is next (0.12.0)
 
-Deferred from 0.10.0, each with a follow-up issue on the 0.11.0 milestone (`docs/reports/2026-11-28-0.10.0-decisions.md`):
+0.12.0 aligns sharpit with BootUI 2.7.0 and adds read-only sharpit agents for AI coding assistants (operator,
+performance, database and security).
 
-- **Flask console** ([#348](https://github.com/ffroliva/sharpit/issues/348)): the console contract slice shipped in 0.10.0; next come the handler move, `sharpit.install(app)` for Flask, request correlation and an example app.
-- **API route parity** ([#347](https://github.com/ffroliva/sharpit/issues/347)): missing routes, same-route baselines and partial route differences after the 0.10.0 route inventory.
-- **Journal sources and insight kinds** ([#299](https://github.com/ffroliva/sharpit/issues/299)): transaction boundaries, transaction and ORM journal sources, authorization dependencies and the remaining kinds, within the 30 µs transaction budget.
-- **Masking follow-ups:** the masked exception message in swallowed-exception findings ([#253](https://github.com/ffroliva/sharpit/issues/253) item 1), trace and journal masking on the matrix path ([#302](https://github.com/ffroliva/sharpit/issues/302)), and masking only the secret in a test identifier rather than the rest of the name.
-- **Security sinks** for SQL statements and outbound URLs, and the **BootUI 2.6.0 port**.
-- **`paged-without-order`** ([#301](https://github.com/ffroliva/sharpit/issues/301)) stays open: it needs SQL row-limit and shape analysis that holds under masking.
+Deferred from 0.11.0 (`docs/reports/2026-12-11-0.11.0-decisions.md`):
+
+- **Live Activity and Runtime Insights:** the route-timing breakdown in the UI, streaming for log, mail and AI events,
+  async handoff rows and authorization journal evidence.
+- **Flask console** ([#348](https://github.com/ffroliva/sharpit/issues/348)): the handler move, `sharpit.install(app)` for Flask and request correlation.
+- **API route parity** ([#347](https://github.com/ffroliva/sharpit/issues/347)): missing routes, same-route baselines and partial route differences.
+- **Journal sources and insight kinds** ([#299](https://github.com/ffroliva/sharpit/issues/299)): the remaining sources and kinds.
+- **Masking follow-ups:** the masked exception message in swallowed-exception findings ([#253](https://github.com/ffroliva/sharpit/issues/253)), the bare `sk-` prefix in free
+  text ([#401](https://github.com/ffroliva/sharpit/issues/401)) and matrix-path masking ([#402](https://github.com/ffroliva/sharpit/issues/402)).
+- **`paged-without-order`** ([#301](https://github.com/ffroliva/sharpit/issues/301)): needs SQL row-limit and shape analysis that holds under masking.
 
 ## After 0.7.0: Flask
 

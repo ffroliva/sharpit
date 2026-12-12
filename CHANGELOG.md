@@ -5,6 +5,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-12
+
 ### Added
 
 - Live Activity reads the bounded runtime journal by default, with request, SQL, log, mail, AI and exception rows, request profiles, filters, counts, and KPIs. `GET {api}/activity` accepts journal and buffer source selection; the API, UI, MCP and CLI retain the buffer fallback when journal capture is unavailable. The feed examines at most 200 events per read by default (`SHARPIT_ACTIVITY_MAX_ENTRIES`). The journal remains in memory and is not durable across process restarts.
@@ -616,6 +618,7 @@ Listed in section 14 of the design spec. The main ones:
 - Masking is name- and shape-based: vendor-prefixed tokens under harmless names (`sk_live_...`, `ghp_...`) can show.
 
 [Unreleased]: https://github.com/ffroliva/sharpit/compare/v0.10.0...HEAD
+[0.11.0]: https://github.com/ffroliva/sharpit/releases/tag/v0.11.0
 [0.10.0]: https://github.com/ffroliva/sharpit/releases/tag/v0.10.0
 [0.9.0]: https://github.com/ffroliva/sharpit/releases/tag/v0.9.0
 [0.8.0]: https://github.com/ffroliva/sharpit/releases/tag/v0.8.0
