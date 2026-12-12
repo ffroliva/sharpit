@@ -156,7 +156,8 @@ sensor became slower.
   (bare 72.0 µs, sensor's own work 5.3 µs), `lowest` 1.070 (75.0, 5.3), `no-sqlalchemy` 1.173 (28.4, 4.9), Windows
   3.14 1.235 (36.8, 8.6). The sensor's own work is close to a fixed cost, not a share of the search, so the factor
   leaves about 1 % headroom on Windows, where the search is fastest. The factor stays at 1.25 (2026-12-11, owner's
-  decision): Windows runs have measured 1.235 to 1.29 times, and an occasional miss in that range is rerun.
+  decision): Windows runs have measured 1.235 to 1.29 times, and an occasional miss in that range is rerun. The factor
+  moved on 2026-12-12 (below).
 
 The slower search on uv standalone builds is a property of the interpreter: every program on that build pays it, not
 only sharpit. Real inputs can cost more than the fixture: an 8 KiB random URL measured 70 to 250 µs on every
@@ -171,11 +172,11 @@ in which case an absolute budget measured on CI's interpreter replaces it.
 `LONG_URL_FACTOR` in `tests/engine/test_url_sink_overhead.py` is 1.40.
 
 - **Measured.** On the Windows 3.14 CI leg, six runs of `main` and of a pull request on 2026-12-11 and 2026-12-12
-  measured 1.275 to 1.321 times the bare search, and all six failed at 1.25. A workstation on CPython 3.14.7 measured
-  1.178 to 1.224 over four runs.
-- **Why the factor moved rather than the code.** Meeting 1.25 on CI needs about 3 µs less per event. Building the
-  match text takes 3.56 µs on the workstation, and 1.00 µs with every safety check removed, so dropping all of them
-  saves less than needed, and they cannot be dropped. Hashing the 8 KiB text (about 1.8 µs) is what detects a
+  failed at 1.25, measuring 1.253 to 1.321 times the bare search. Passing would have needed 0.1 to 2.5 µs less per
+  event, before any margin. A workstation on CPython 3.14.7 measured 1.178 to 1.224 over four runs.
+- **Why the factor moved rather than the code.** Building the match text takes 3.56 µs on the workstation and 1.00 µs
+  with every safety check removed, so the checks are about 2.56 µs of it. They cannot be dropped, no cheaper form was
+  found (a single regular expression takes 26.6 µs), and hashing the 8 KiB text (about 1.8 µs) is what detects a
   repeated URL.
 - **Consequences.** The row fails when the sensor's own work passes 40 % of the bare search, against 27.5 % to 32 %
   measured on the Windows leg. A smaller regression than that passes this row; the other URL sink rows keep their

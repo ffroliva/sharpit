@@ -2,7 +2,8 @@
 
 ## Status
 
-The pytest SARIF writer (`--sharpit-sarif PATH`) uses the following output:
+Implemented in the pytest SARIF writer (`--sharpit-sarif PATH`). The names below are provisional, pending a shape shared
+with BootUI (jdubois/boot-ui#1794):
 
 - the property names `advisorsNotChecked`, `advisorsAssessedInPart` and `warnings`, and the notification ids;
 - the notification level `note`;
@@ -11,7 +12,7 @@ The pytest SARIF writer (`--sharpit-sarif PATH`) uses the following output:
 - the not-checked note following the not-checked list (an advisor that assessed one application gets none);
 - no count of the routes and SQL the tests did not exercise.
 
-BootUI 2.6.0 has no SARIF writer; BootUI proposal (jdubois/boot-ui#1666) uses other names and the level
+BootUI 2.6.0 has no SARIF writer; a BootUI proposal (jdubois/boot-ui#1666) uses other names and the level
 `warning`.
 
 ## Decision
@@ -45,7 +46,7 @@ A zero finding count from an advisor that did not run is not evidence that it pa
 the SARIF file has no other place to learn it. Notifications fire only for gaps this run shows, so a clean run carries
 none: the advisors that never run under pytest and the standing source limitations are listed in the properties but
 raise no note. One engine function (`unchecked_advisors` in `sharpit.engine.testsession.outcome`) feeds both the
-terminal line and the SARIF list, so the two cannot drift. `note` matches #328; the gate
+terminal line and the SARIF list, so the two cannot drift. `note` matches #328 and jdubois/boot-ui#1794; the gate
 outcome is unchanged, so these are not warnings or errors. `executionSuccessful` is always `true`: the run completed,
 and its gaps are reported, not failed.
 
