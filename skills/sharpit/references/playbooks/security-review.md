@@ -23,7 +23,7 @@ the scope they delegated.
 | MCP tool | CLI equivalent | What it tells you |
 | --- | --- | --- |
 | `get_security_report` | `sharpit security report --json` | Cached Security advisor findings with severities and remediation hints |
-| `get_security_rule_violations` | `sharpit security violations <id> --scan-id <scan-id> --json` | Retained violations of one rule, with locations; take the rule id and `violationDetails.scanId` from the report |
+| `get_security_rule_violations` | `sharpit security violations <id> --scan-id <scan-id> --json` | Retained violations of one rule; take the rule id and `violationDetails.scanId` from the report |
 | `get_fastapi_security` | `sharpit fastapi-security --json` | Middleware stacks, security schemes, and per-route rules, read statically; it authenticates nothing |
 | `get_pentest_report` | `sharpit pentest report --json` | Cached Pentesting advisor results; reading it sends no probe |
 | `get_vulnerabilities_report` | `sharpit vulnerabilities report --json` | Cached dependency advisories, or the local inventory before the first scan, with coverage and skipped packages |

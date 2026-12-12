@@ -32,6 +32,7 @@ For a guided investigation, load the [shared playbook contract](references/playb
 | Diagnose exceptions or errors behind successful responses | [Errors and hidden failures](references/playbooks/errors-and-hidden-failures.md) |
 | Check that a fix ran and changed the intended behavior | [Verify my changes](references/playbooks/verify-my-changes.md) |
 | Investigate CPU, memory, thread growth, or event loop stalls | [Python performance and memory](references/playbooks/python-performance-and-memory.md) |
+| Investigate a hung or blocked request, lock contention, or a suspected deadlock | [Thread investigation](references/thread-investigation.md) |
 | Make start-up faster: slow imports, lifespan work, cold starts | [Start-up performance](references/playbooks/startup-performance.md) |
 | Review security findings, exposed routes, and vulnerable dependencies | [Security review](references/playbooks/security-review.md) |
 
