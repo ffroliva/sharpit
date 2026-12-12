@@ -13,7 +13,9 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).parents[1]
-FIXTURES = tuple(ROOT / "tests" / "fixtures" / "bootui" / v / "bootui-tests.json" for v in ("2.5.0", "2.6.0", "9beed8ce0"))
+FIXTURES = tuple(
+    ROOT / "tests" / "fixtures" / "bootui" / v / "bootui-tests.json" for v in ("2.5.0", "2.6.0", "9beed8ce0")
+)
 CITATION = re.compile(r"#\s*ported:\s*([\w$]+)\.([\w$]+)")
 MARKER = re.compile(r"#\s*ported:")
 UNRESOLVED_CITATION_ITEMS = {
