@@ -999,14 +999,43 @@ def test_server_009_supported_major_passes(dialect: str, version: tuple[int, ...
     assert _check("DB-SERVER-009", _versioned(dialect, version)) == []
 
 
-def test_server_009_mariadb_is_never_judged_against_mysql_8_4() -> None:
+@pytest.mark.parametrize(("version", "shown"), [((10, 6, 14), "10.6"), ((5, 5, 68), "5.5")])
+def test_server_009_mariadb_behind_a_mysql_url_is_judged_as_mariadb(
+    monkeypatch: pytest.MonkeyPatch, version: tuple[int, ...], shown: str
+) -> None:
     # ported: DatabaseAdvisorServerRulesTests.endOfLifeServerVersionRuleFlagsUnsupportedVersionsAndDistinguishesMariaDbFromMysql  # noqa: E501
-    assert _check("DB-SERVER-009", _versioned("mariadb", (10, 11, 0))) == []
+    # SQLAlchemy keeps the dialect name "mysql" for a mysql+driver URL to MariaDB and sets is_mariadb
+    class FakeInspector:
+        @staticmethod
+        def get_table_names() -> list[str]:
+            return []
+
+    fake_sa = type("SA", (), {"inspect": staticmethod(lambda _c: FakeInspector())})()
+    monkeypatch.setattr(sqla, "sqlalchemy_module", lambda: fake_sa)
+    attributes = {"name": "mysql", "driver": "pymysql", "server_version_info": version, "is_mariadb": True}
+    conn = type(
+        "FakeConn",
+        (),
+        {
+            "dialect": type("FakeDialect", (), attributes)(),
+            "engine": type("FakeEngine", (), {"url": "db://localhost/app"})(),
+            "begin_nested": lambda self: contextlib.nullcontext(),
+            "exec_driver_sql": lambda self, _sql: type("Res", (), {"fetchmany": lambda self, _n: []})(),
+        },
+    )()
+    found = sqla_inspect.catalog(conn, CatalogBounds(), Masker("MASKED", True, None))
+
+    outcome = _check("DB-SERVER-009", Source("db", "mysql", "pymysql", "AVAILABLE", None, found))
+
+    assert isinstance(outcome, list)
+    assert [text.split(";")[0] for _target, text, _identity in outcome] == [
+        f"Datasource `db`: MariaDB {shown} is below MariaDB 10.11 LTS (pre-10.11 reached EOL)"
+    ]
 
 
 @pytest.mark.parametrize("dialect", ["sqlite", "oracle"])
 def test_server_009_other_dialects_are_not_judged(dialect: str) -> None:
-    # ported: DatabaseAdvisorServerRulesTests.endOfLifeServerVersionRuleFlagsUnsupportedVersionsAndDistinguishesMariaDbFromMysql  # noqa: E501
+    # derived: sharpit reads no SQLite or Oracle server version; BootUI judges Oracle below 19c (deviation row)
     assert isinstance(_check("DB-SERVER-009", _versioned(dialect, (3, 40))), str)
 
 
@@ -1016,7 +1045,17 @@ def test_server_009_unknown_version_is_a_gap(dialect: str) -> None:
     assert isinstance(_check("DB-SERVER-009", _versioned(dialect, None)), str)
 
 
-@pytest.mark.parametrize(("dialect", "version"), [("mysql", (8,)), ("mariadb", (10,))])
-def test_server_009_unknown_minor_is_a_gap(dialect: str, version: tuple[int, ...]) -> None:
-    # derived: BootUI cannot tell 8.0 from 8.4 (or 10.6 from 10.11) without the minor, so it reports a gap
-    assert isinstance(_check("DB-SERVER-009", _versioned(dialect, version)), str)
+@pytest.mark.parametrize(
+    ("dialect", "version", "gap"),
+    [
+        ("mysql", (8,), "The MySQL minor version could not be determined, so 8.0 vs 8.4 LTS cannot be distinguished."),
+        (
+            "mariadb",
+            (10,),
+            "The MariaDB minor version could not be determined, so pre-10.11 EOL status cannot be evaluated.",
+        ),
+    ],
+)
+def test_server_009_unknown_minor_is_a_gap(dialect: str, version: tuple[int, ...], gap: str) -> None:
+    # ported: DatabaseAdvisorServerRulesTests.endOfLifeServerVersionRuleFlagsUnsupportedVersionsAndDistinguishesMariaDbFromMysql  # noqa: E501
+    assert _check("DB-SERVER-009", _versioned(dialect, version)) == gap
