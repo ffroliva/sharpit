@@ -183,11 +183,11 @@ the 0.7.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 | G2 | mcp:prompt-verify_after_change | partial | Changes Java-agent and Java method-signature examples to Python/FastAPI-neutral change, dependency, and route wording. |
 | G2 | mcp:prompt-verify_after_change | partial | Replaces BootUI runtime-run comparison and probe-based invocation claims with available runtime insights, SQL traces, and request profiles; no equivalence is claimed. |
 | G2 | mcp:prompt-verify_after_change | partial | Applies sharpit's text masker to supplied argument values before rendering, as required by sharpit's MCP secret-masking invariant. |
-| G2 | mcp:prompt-review_application | partial | Sharpit has no memory scan or penetration probe; the prompt names these as unavailable and points to enabled sharpit advisors. |
+| G2 | mcp:prompt-review_application | partial | Sharpit has no memory scan or active attack probe; the prompt names these as unavailable, names pentest_scan as an in-process GET and OPTIONS needing approval, and points to enabled sharpit advisors. |
 | G2 | mcp:prompt-review_application | partial | Changes BootUI advisor terminology to sharpit advisor terminology and removes Java-only full-GC wording. |
 | G2 | mcp:prompt-review_application | partial | Keeps BootUI's bounded-context and relevant-advisor workflow while omitting Java-specific scan side effects unavailable in sharpit. |
 | G2 | mcp:prompt-review_application | partial | Applies sharpit's text masker to supplied argument values before rendering, as required by sharpit's MCP secret-masking invariant. |
-| G2 | mcp:prompt-assess_application | partial | Replaces BootUI-only memory scan, penetration probe, and method probe actions with sharpit's vulnerability, database-advisor, and enabled advisor scans; each remains subject to approval. |
+| G2 | mcp:prompt-assess_application | partial | Replaces BootUI-only memory scan and method probe actions with sharpit's vulnerability, database-advisor, and enabled advisor scans, and keeps pentest_scan as an in-process GET and OPTIONS; each remains subject to approval. |
 | G2 | mcp:prompt-assess_application | partial | Replaces BootUI agent security-sinks sensor settings with an explicit unavailable-evidence note because sharpit has no matching sensor. |
 | G2 | mcp:prompt-assess_application | partial | Adapts JVM identity, snapshot, and tracing wording to Python/FastAPI runtime identity, process snapshots, and sharpit's available exception, trace, request, and SQL evidence. |
 | G2 | mcp:prompt-assess_application | partial | Limits application identity to sharpit's FastAPI adapter and marks Spring MVC, WebFlux, Quarkus, native-image, and CRaC readiness as outside this lane's observed capabilities. |
@@ -197,8 +197,8 @@ the 0.7.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 | G2 | mcp:prompt-verify_after_change | partial | Removes BootUI's previous-run comparison promise because sharpit has no runtime-run comparison or prior-run identifier. |
 | G2 | mcp:prompt-verify_after_change | partial | Rewords the route argument for exercising the changed route and using it as a Runtime Insights query; it is not a prior-run comparison key. |
 | G2 | mcp:prompt-verify_after_change | partial | Uses sharpit's implemented repeated-selects and lazy-sql-after-handler Runtime Insights queries to check repeated SQL evidence. |
-| G2 | mcp:prompt-verify_after_change | partial | Names CLI-only sharpit action tools with their CLI commands because actions are omitted from MCP tools/list. |
-| G2 | mcp:prompt-assess_application | partial | Names available sharpit advisor scans with their CLI commands because action tools are omitted from MCP tools/list. |
+| G2 | mcp:prompt-verify_after_change | partial | Names CLI-only sharpit action tools with their CLI commands because MCP tools/list omits every action but pentest_scan. |
+| G2 | mcp:prompt-assess_application | partial | Names available sharpit advisor scans with their CLI commands because MCP tools/list omits every action but pentest_scan. |
 | G2 | mcp:prompt-diagnose_runtime_issue | partial | Matches Java String.strip/isBlank whitespace behavior, including retaining non-breaking spaces, and bounds at 500 UTF-16 code units without splitting a surrogate pair. |
 | G2 | mcp:prompt-verify_after_change | partial | Masks caller-supplied prompt and argument names in JSON-RPC errors, extending the required secret masking to error output. |
 

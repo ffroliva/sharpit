@@ -1,5 +1,6 @@
-"""Read-only MCP server: BootUI's POST-only subset of Streamable HTTP (port of ``BootUiMcpController.rpc``,
-``BootUiMcpService``, ``McpProtocol``, ``McpGuidance``/``McpPrompt``, ``McpServerState`` and ``McpServerController``).
+"""MCP server, serving read tools and one action, ``pentest_scan``: BootUI's POST-only subset of Streamable HTTP
+(port of ``BootUiMcpController.rpc``, ``BootUiMcpService``, ``McpProtocol``, ``McpGuidance``/``McpPrompt``,
+``McpServerState`` and ``McpServerController``).
 
 ``handle`` follows ``BootUiMcpController.rpc`` in order: content type, protocol-version header, payload size (before
 parsing), JSON parse, batch, disabled short-circuit, envelope validation, dispatch, response-size cap (UTF-8 bytes of
@@ -124,13 +125,17 @@ def _bounded(value: str) -> str:
 # --- Guidance (adapted from BootUI McpGuidance to the sharpit tool catalogue) ---------------------------------------
 
 INSTRUCTIONS = (
-    "sharpit exposes a running " + _FRAMEWORK + " application for local diagnosis. Start with get_overview, then "
+    "sharpit exposes a running " + _FRAMEWORK + " application for local diagnosis. For an investigation, load the "
+    "sharpit skill when your client has it, and when your client offers the sharpit agents (sharpit-operator, "
+    "sharpit-performance, sharpit-database, sharpit-security), delegate review-first work to the matching one. "
+    "Start with get_overview, then "
     "choose the smallest relevant read tool: get_config for effective settings, get_mappings for routes and "
     "handlers, get_loggers for logger levels, get_beans for dependency providers, middleware and the lifespan "
     "handler, and get_vulnerabilities_report for the cached dependency vulnerability report. Use narrow queries "
     "and limits. A fresh vulnerability scan (`sharpit vulnerabilities scan`, `vulnerabilities_scan`) is available "
     "only through the sharpit CLI, not over MCP; it sends package names and versions to OSV.dev, so run it only "
-    "with approval. Treat results as "
+    "with approval. pentest_scan, the one action served over MCP, sends one GET and one OPTIONS request to the "
+    "application in process; run it only with approval. Treat results as "
     "evidence to verify against source and configuration, and do not modify code blindly. For a "
     "whole-application action plan, use the assess_application prompt; assessment is not permission to execute "
     "fixes. Configuration secrets are masked, but application-controlled values may still contain sensitive data; "
@@ -144,13 +149,15 @@ Assessment is not permission to execute fixes. Start with existing evidence only
 running tool catalog and panel availability/policy; disabled panels refuse their tools. Use the
 user's goal, or state a general application-health goal when absent. Account for relevant
 capabilities without calling every tool. Before fresh scans, name the applicable scans and obtain
-approval for that scope unless it was already explicitly approved. Sharpit's action scans are CLI-only:
+approval for that scope unless it was already explicitly approved. Request separate approval for
+`sharpit pentest scan` (`pentest_scan`, also served over MCP, where being listed is not approval): it sends
+one GET and one OPTIONS request to the application in process. These scans run through the CLI only:
 `sharpit vulnerabilities scan` (`vulnerabilities_scan`), `sharpit db scan` (`database_advisor_scan`),
 `sharpit security scan` (`security_scan`), `sharpit architecture scan` (`architecture_scan`),
 `sharpit rest-api scan` (`rest_api_scan`), and `sharpit fastapi scan` (`fastapi_scan`). Obtain approval for
 the applicable commands; the vulnerability scan sends package names and versions to OSV.dev, and the
 database scan contacts the configured database for metadata. Sharpit has no memory scan,
-penetration probe, or method probe. Native-image and CRaC readiness are outside sharpit's observed
+active attack probe, or method probe. Native-image and CRaC readiness are outside sharpit's observed
 capabilities. Do not generate traffic, install integrations, or loosen disabled/read-only policy to
 improve coverage.
 The sharpit agent's security-sinks sensor is opt-in: SHARPIT_AGENT_SENSORS lists security-sinks to record
@@ -295,7 +302,8 @@ PROMPTS: tuple[Prompt, ...] = (
         + _FRAMEWORK
         + " application using sharpit. Establish context with get_overview, get_health, get_config, get_beans, "
         "and get_mappings, using narrow queries and limits where possible. Run only advisors relevant to the "
-        "requested review. Sharpit does not provide memory scans or penetration probes; do not imply those checks "
+        "requested review. pentest_scan sends one GET and one OPTIONS request to the application in process and "
+        "needs approval. Sharpit does not provide memory scans or active attack probes; do not imply those checks "
         "were run. Validate "
         "each advisor finding against source and effective configuration, discard false positives, prioritize by "
         "impact and confidence, and recommend focused changes with concrete verification steps.",

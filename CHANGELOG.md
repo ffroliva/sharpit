@@ -17,6 +17,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
   clients, lifespan work, container image, and Python version. The application checkup includes a start-up step.
 - Security review playbook: ranks Security advisor, FastAPI security, pentest, and dependency findings by real
   exposure; every scan needs approval or a delegated scope.
+- The MCP instructions name the skill and the agents, and `sharpit --help` names `sharpit-operator`.
+
+### Fixed
+
+- The MCP instructions and prompts name `pentest_scan`, the one action served over MCP, and require approval for it.
 
 ## [0.11.0] - 2026-12-12
 

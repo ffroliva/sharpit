@@ -20,9 +20,9 @@ from typing import Any
 import pytest
 
 from sharpit import __version__
+from sharpit.engine import mcp
 from sharpit.engine.activation import ActivationStatus
 from sharpit.engine.context import SharpitContext
-from sharpit.engine import mcp
 from sharpit.engine.mcp import DISABLED_MESSAGE, INSTRUCTIONS, PROMPTS, PROTOCOL_VERSION, McpServer
 from sharpit.engine.spi import AppInfo, ProviderInfo, RouteInfo
 from sharpit.engine.tools import COMMANDS, TOOLS, CallContext, Tool, tool_gate
@@ -444,7 +444,9 @@ def test_guidance_names_every_action_mcp_serves_and_asks_approval(no_side_effect
 def test_guidance_does_not_deny_the_actions_mcp_serves():
     # derived: Tool.on_mcp is true for an action, so neither the module nor a served text may say otherwise
     texts = [mcp.__doc__ or "", INSTRUCTIONS, *(prompt.text for prompt in PROMPTS)]
-    denial = re.compile(r"read-only MCP|action scans are CLI-only|penetration probes?, or|or penetration probes", re.I)
+    denial = re.compile(
+        r"read-only MCP|action scans are CLI-only|penetration probes?, or|or penetration probes", re.IGNORECASE
+    )
     assert [claim[0] for text in texts for claim in denial.finditer(" ".join(text.split()))] == []
 
 
