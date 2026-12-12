@@ -589,7 +589,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 ## 0.12.0 against BootUI 2.7.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (69 entries):
+the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (67 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -597,7 +597,6 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (69 entries):
 | contract | route:DELETE /vulnerabilities/triage | missing | BootUI 2.7.0 clears a triage decision from a body of key; sharpit has no vulnerability triage. |
 | contract | panel:vulnerabilities:title | missing | BootUI 2.7.0 titles the panel Dependencies; sharpit titles it Vulnerabilities. |
 | contract | dto:DependencyDto.license | missing | BootUI 2.7.0 reports local licence evidence for each dependency; sharpit reports no licence. |
-| contract | dto:DependencyVulnerabilityDto.cvssVersion | missing | BootUI 2.7.0 reports the CVSS version behind each advisory score; sharpit emits no version. |
 | contract | dto:DependencyVulnerabilityDto.triage | missing | BootUI 2.7.0 reports the triage state, VEX state and justification of each advisory; sharpit has no triage. |
 | contract | dto:RestApiReport.exposure | missing | BootUI 2.7.0 adds an exposure inventory (RestApiExposureDto and RestApiExposureEndpointDto) to the REST API report; sharpit has none. |
 | contract | rule:RAPI-MAP-014 | missing | A QUERY handler without a request body applies to FastAPI routes; not ported. |
@@ -658,7 +657,6 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (69 entries):
 | agents | docs:playbook-python-performance-capture | adapted | BootUI's escalation table and artifact discipline with py-spy and tracemalloc in place of jcmd, JFR, HPROF and NMT, whose command recipes are dropped. |
 | agents | docs:thread-investigation | adapted | BootUI's runbook works from retained thread captures, observation sessions, lock owners and deadlock cycles; sharpit has live thread and asyncio task readings only and CPython reports no lock owner, so the runbook traces shared frames to source and proposes py-spy dump samples for what sharpit cannot show. |
 | agents | docs:runtime-recipes | adapted | BootUI's java-agent-and-recipes holds Java agent probes, which sharpit cannot run, and two recipes that are ported: database operational evidence (PostgreSQL added) and retained advisor violations, without structured source locations or a comparison between scans, which sharpit does not report. |
-| dependencies | vulnerability:cvss-v4-port | adapted | The scorer uses a Python function and the existing Finding DTO in place of BootUI's Java class and record; accepted vectors, version selection, thresholds and score results match BootUI 2.7.0. |
 | dependencies | vulnerability:raw-alias-clustering | adapted | Sharpit retains raw OSV aliases on each finding for cached count recomputation; cluster keys use advisory IDs and raw aliases while display aliases may still include upstream IDs. |
 | database | rule:DB-SERVER-009 | adapted | BootUI also judges Oracle (below 19c); The Oracle branch is not ported yet, because sharpit reads no Oracle catalog; it is planned with the Oracle advisor. The version is the one the SQLAlchemy dialect reports (server_version_info) instead of JDBC DatabaseMetaData, and an engine whose dialect is not PostgreSQL, MySQL or MariaDB is skipped. |
 | database | rule:DB-POOL-006 | adapted | BootUI judges Agroal pooling-enabled and background, foreground and borrow validation, and HikariCP validationTimeout and connectionTestQuery; SQLAlchemy has none of these, so the rule fires only for NullPool (pooling disabled) and leaves pool_pre_ping to DB-POOL-001. NullPool is deliberate behind an external pooler such as PgBouncer, which sharpit cannot detect (a URL value is never read), so the rule still reports it at MEDIUM and its text and recommendation say to dismiss the finding when an external pooler multiplexes the connections. SQLite is not judged, as in BootUI's server-datasource scope. |
