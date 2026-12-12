@@ -18,7 +18,8 @@ text. Each read is one moment of one process: with several server workers, it re
 - Under `METADATA_ONLY` exposure the stacks are empty; say so and do not relax exposure. A free-threaded Python build
   gives names only, with the state `UNKNOWN`.
 - CLI and MCP calls need both the event loop and a worker thread, so they hang when the loop is blocked and when the
-  pool is exhausted. Then read `GET /sharpit/api/threads` (under the configured API path) directly: an answer points to
+  pool is exhausted. Then read `GET /sharpit/api/threads` (sharpit's own read-only route, not an application
+  endpoint; under the configured API path) directly: an answer points to
   an exhausted pool, no answer to a blocked loop. The warning that the event loop did not answer and tasks are not
   shown also points to a blocked loop.
 
