@@ -589,7 +589,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 ## 0.12.0 against BootUI 2.7.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (71 entries):
+the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (73 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -658,6 +658,8 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (71 entries):
 | agents | docs:playbook-errors-caught-sensor | adapted | sharpit has no runtime caught-exception sensor to read or switch on: the advisors' source analysis and the pytest plugin's sys.monitoring observation stand in, and jobs and messages become background tasks. |
 | agents | docs:playbook-errors-runtime-impact | n-a | sharpit has no runtime impact read, so the step that reads it before an edit is dropped. |
 | agents | docs:playbook-python-performance-capture | adapted | BootUI's escalation table and artifact discipline with py-spy and tracemalloc in place of jcmd, JFR, HPROF and NMT, whose command recipes are dropped. |
+| agents | docs:thread-investigation | adapted | BootUI's runbook works from retained thread captures, observation sessions, lock owners and deadlock cycles; sharpit has live thread and asyncio task readings only and CPython reports no lock owner, so the runbook traces shared frames to source and proposes py-spy dump samples for what sharpit cannot show. |
+| agents | docs:runtime-recipes | adapted | BootUI's java-agent-and-recipes holds Java agent probes, which sharpit cannot run, and two recipes that are ported: database operational evidence (PostgreSQL added) and retained advisor violations, without structured source locations or a comparison between scans, which sharpit does not report. |
 | pentest | pentest:retired-session-cookie-findings | adapted | Retired PT-A02-004 and PT-A02-006 checks remain available through SEC-SESSION-002 and SEC-SESSION-004, evaluated from FastAPI SessionMiddleware facts. |
 | pentest | pentest:coverage-handoff | adapted | A01 and unmatched A07 coverage hands off to the Security panel because sharpit has no Spring Security metadata; a retained Basic or Digest challenge still produces a Pentesting A07 review finding. |
 | pentest | pentest:cross-origin-session-cookie | adapted | PT-A02-009 uses the shared Starlette session and authentication cookie-name list, including the Starlette session cookie, against the retained synthetic GET response. |
