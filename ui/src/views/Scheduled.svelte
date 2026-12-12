@@ -32,7 +32,7 @@
   {/snippet}
   {#if report.data}
     {#if !report.data.schedulingPresent}
-      <div class="empty" role="status"><p class="lead">No scheduling detected on the classpath.</p></div>
+      <div class="empty" role="status"><p class="lead">No scheduling detected.</p></div>
     {:else if report.data.total === 0}
       <div class="empty" role="status"><p class="lead">No scheduled tasks registered.</p></div>
     {:else if filtered(report.data.tasks).length === 0}

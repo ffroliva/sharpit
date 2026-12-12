@@ -589,7 +589,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 ## 0.12.0 against BootUI 2.7.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (74 entries):
+the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (75 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -667,3 +667,4 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (74 entries):
 | ui | threads:deadlock-and-lock-metadata | n-a | Python's public threading API provides no lock owner or waiter graph; the corresponding report fields are fixed null or false placeholders. |
 | ui | live-memory:report | missing | Sharpit has no memory report DTO or GET api/live-memory route. |
 | ui | code-paths:runtime-tree | missing | The code-path routes return an unavailable floor response rather than collected runtime trees. |
+| ui | scheduled:empty-text | adapted | The empty state reads "No scheduling detected."; BootUI names the classpath, which a Python application does not have. |

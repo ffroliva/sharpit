@@ -5,3 +5,4 @@ threads:per-thread-cpu	partial	CPU and user time are available only for the call
 threads:deadlock-and-lock-metadata	n-a	Python's public threading API provides no lock owner or waiter graph; the corresponding report fields are fixed null or false placeholders.
 live-memory:report	missing	Sharpit has no memory report DTO or GET api/live-memory route.
 code-paths:runtime-tree	missing	The code-path routes return an unavailable floor response rather than collected runtime trees.
+scheduled:empty-text	adapted	The empty state reads "No scheduling detected."; BootUI names the classpath, which a Python application does not have.

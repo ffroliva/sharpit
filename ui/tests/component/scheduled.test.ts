@@ -27,7 +27,7 @@ it('renders and filters scheduled task definitions, distinguishing no scheduler 
 
   h.route((url) => url === 'api/scheduled' ? json(200, { schedulingPresent: false, total: 0, tasks: [] }) : undefined);
   [...h.target.querySelectorAll('button')].find((button) => button.textContent === 'Refresh')!.click();
-  await until(() => expect(h.text()).toContain('No scheduling detected on the classpath.'));
+  await until(() => expect(h.text()).toContain('No scheduling detected.'));
   h.route((url) => url === 'api/scheduled' ? json(200, { schedulingPresent: true, total: 0, tasks: [] }) : undefined);
   [...h.target.querySelectorAll('button')].find((button) => button.textContent === 'Refresh')!.click();
   await until(() => expect(h.text()).toContain('No scheduled tasks registered.'));
