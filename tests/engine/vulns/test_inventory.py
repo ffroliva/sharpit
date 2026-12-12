@@ -1,5 +1,6 @@
 """Installed-distribution inventory (spec 8 Vulnerabilities: dedupe/skip rules)."""
 
+from collections.abc import Iterator
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 
@@ -164,4 +165,27 @@ def test_license_value_is_cut_to_160_characters():
     package = inventory(lambda: [FakeDist("example", "1.0", metadata={"License": "x" * 161})])[0]
 
     assert len(package.license["entries"][0]["value"]) == 160
+    assert package.license["incomplete"] is True
+
+
+# new: metadata too large to mask safely is not evidence; cutting it first could split a secret
+def test_oversized_license_field_is_dropped_and_incomplete():
+    package = inventory(lambda: [FakeDist("example", "1.0", metadata={"License": "x" * 65_537})])[0]
+
+    assert package.license == {"entries": [], "incomplete": True}
+
+
+# new: the classifier headers read are bounded
+def test_license_classifiers_are_read_only_up_to_the_entry_limit():
+    class Headers(dict[str, str]):
+        def get_all(self, name: str, default: object = None) -> Iterator[str]:
+            for index in range(10):
+                yield f"License :: Example {index}"
+            raise AssertionError("read past the limit")
+
+    dist = FakeDist("example", "1.0")
+    dist.metadata = Headers(Name="example")
+    package = inventory(lambda: [dist])[0]
+
+    assert len(package.license["entries"]) == 8
     assert package.license["incomplete"] is True

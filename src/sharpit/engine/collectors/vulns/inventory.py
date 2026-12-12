@@ -19,6 +19,7 @@ from sharpit.engine.masking import Exposure, Masker
 _OWN = "sharpit"
 _MAX_LICENSE_ENTRIES = 8
 _MAX_LICENSE_VALUE = 160
+_MAX_LICENSE_INPUT = 65_536
 _LICENSE_SOURCES = ("License-Expression", "License", "License ::")
 _LICENSE_CATEGORIES = {
     **dict.fromkeys(
@@ -197,6 +198,8 @@ def _license_candidates(metadata: Any) -> list[tuple[str, str, bool]]:
                 else (metadata.get("Classifier", ""),)
             )
             for classifier in classifiers:
+                if len(candidates) > _MAX_LICENSE_ENTRIES:  # one past the limit marks the evidence incomplete
+                    break
                 prefix = "License :: "
                 if not isinstance(classifier, str) or not classifier.startswith(prefix):
                     continue
@@ -215,6 +218,8 @@ def _license_candidates(metadata: Any) -> list[tuple[str, str, bool]]:
 
 
 def _license_entry(source: str, raw: str, expression: bool) -> tuple[dict[str, str | None] | None, bool]:
+    if len(raw) > _MAX_LICENSE_INPUT:  # cutting before masking could split a secret, so it is not evidence
+        return None, True
     safe = _LICENSE_MASKER.mask_text(raw) or ""
     redacted = safe != raw
     value = safe.strip()
