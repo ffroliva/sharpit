@@ -41,23 +41,43 @@ def apply_dismissals(
     marked = [_mark(r, dismissed, (occurrences or {}).get(r["id"]), dismissed_pairs) for r in report["results"]]
     active = [r for r in marked if not r["dismissed"] and r["status"] == "VIOLATION"]
 
-    def counted_occurrences() -> Iterable[tuple[str, int]]:
-        for result in active:
-            found = (occurrences or {}).get(result["id"])
-            if found is None:
-                yield result["severity"], result["violationCount"]
-                continue
-            for fingerprint, _, identity_or_target, severity in found:
-                if fingerprint not in dismissed and (result["id"], identity_or_target) not in dismissed_pairs:
-                    yield severity, 1
-
+    counted = [
+        entry
+        for result in active
+        for entry in _counted(result, (occurrences or {}).get(result["id"]), dismissed, dismissed_pairs)
+    ]
     return {
         **report,
         "violationsFound": len(active),
-        "severityCounts": severity_counts(counted_occurrences(), SEVERITIES),
+        "severityCounts": severity_counts(counted, SEVERITIES),
         "scan": {**report["scan"], "violationsFound": len(active)},
         "results": marked,
     }
+
+
+def _remaining(
+    rule_id: str,
+    occurrences: Sequence[tuple[str, str, str, Severity]],
+    dismissed: Collection[str],
+    dismissed_pairs: Collection[tuple[str, str]],
+) -> list[tuple[str, Severity]]:
+    """The ``(text, severity)`` of each occurrence that no dismissal covers."""
+    return [
+        (text, severity)
+        for fingerprint, text, identity_or_target, severity in occurrences
+        if fingerprint not in dismissed and (rule_id, identity_or_target) not in dismissed_pairs
+    ]
+
+
+def _counted(
+    result: dict[str, Any],
+    occurrences: Sequence[tuple[str, str, str, Severity]] | None,
+    dismissed: Collection[str],
+    dismissed_pairs: Collection[tuple[str, str]],
+) -> list[tuple[str, int]]:
+    if occurrences is None:
+        return [(result["severity"], result["violationCount"])]
+    return [(severity, 1) for _, severity in _remaining(result["id"], occurrences, dismissed, dismissed_pairs)]
 
 
 def _mark(
@@ -68,10 +88,7 @@ def _mark(
 ) -> dict[str, Any]:
     if result["id"] in dismissed:
         return {**result, "dismissed": True}
-    remaining: list[tuple[str, Severity]] = []
-    for fingerprint, text, identity_or_target, severity in occurrences or ():
-        if fingerprint not in dismissed and (result["id"], identity_or_target) not in dismissed_pairs:
-            remaining.append((text, severity))
+    remaining = _remaining(result["id"], occurrences or (), dismissed, dismissed_pairs)
     if len(remaining) == len(occurrences or ()):
         return {**result, "dismissed": False}
     return {
