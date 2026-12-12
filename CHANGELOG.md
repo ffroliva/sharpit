@@ -12,7 +12,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - Live Activity reads the bounded runtime journal by default, with request, SQL, log, mail, AI and exception rows, request profiles, filters, counts, and KPIs. `GET {api}/activity` accepts journal and buffer source selection; the API, UI, MCP and CLI retain the buffer fallback when journal capture is unavailable. The feed examines the newest 200 events per read; `SHARPIT_ACTIVITY_MAX_ENTRIES` (200 by default) caps the rows returned. The journal remains in memory and is not durable across process restarts.
 - `GET {api}/activity/request/{id}/journal` returns a bounded request profile with its timeline, GC pauses, retained-event route comparison, touched resources and ORM summary. Durable archive reads, handoff details and baseline comparison are unavailable.
 - Runtime Insights correlates request SQL with transaction boundaries and adds split-transaction-writes, unbatched-write-loop transaction grouping, repeated-select transaction status, and transaction-aware errors-behind-2xx evidence. `REPLACE` is classified as a write. SQL capture gaps and uncertain transaction placement remain incomplete evidence rather than clean results.
-- With the security-sinks sensor enabled and `SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true` (off by default), request values are matched against SQL statement text and outbound URLs as well as command and file-path sinks. The sensor observes `urllib` and `http.client`/`urllib3` traffic; rows expose masked matches through Side Effects, MCP and CLI. `httpx` and `aiohttp` traffic is not observed.
+- With the security-sinks sensor enabled and `SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true` (off by default), request values are matched against SQL statement text and outbound URLs as well as command and file-path sinks. SQL statements are matched only when SQL Trace captures them (SQLAlchemy and `sqlite3`): with SQL Trace or its panel disabled they are not checked. The sensor observes `urllib` and `http.client`/`urllib3` traffic; rows expose masked matches through Side Effects, MCP and CLI. `httpx` and `aiohttp` traffic is not observed.
 - GitHub assessment supports selecting `origin` or `upstream`, includes repository context, follows paginated security-alert responses, and reserves the request budget across pages. The dependency vulnerability scan reports advisory candidates that could not be assessed.
 - `DB-SQLA-001` identifies joined eager loading of SQLAlchemy collections. Architecture analysis excludes local test modules from production import checks. Pytest SARIF output carries advisors not checked, partially assessed advisors and report warnings.
 - The console adds a Live Activity request profile drawer and BootUI 2.6.0 advisor-rule search and severity filters. The vulnerabilities view identifies dependencies whose advisory candidates could not be assessed.
@@ -40,7 +40,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Security
 
-- GitHub token resolution refuses a repository host or `GH_HOST` value that contains control characters.
+- GitHub token resolution refuses a repository host that contains control characters other than whitespace, and applies the same check to `GH_HOST` for Enterprise hosts.
 
 ## [0.10.0] - 2026-11-29
 
