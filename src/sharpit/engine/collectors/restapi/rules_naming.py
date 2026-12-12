@@ -207,25 +207,26 @@ _NOUN_HEADS = frozenset(
 _ACTION_METHODS = frozenset({"POST", "PUT", "PATCH"})
 
 
+def _camel_boundary(segment: str, index: int) -> bool:
+    """Whether the character at index starts a new camelCase word."""
+    if not index or not segment[index].isupper():
+        return False
+    previous = segment[index - 1]
+    if previous.islower() or previous.isdigit():
+        return True
+    return previous.isupper() and index + 1 < len(segment) and segment[index + 1].islower()
+
+
 def _words(segment: str) -> list[str]:
-    words: list[str] = []
-    current: list[str] = []
+    words = [""]
     for index, char in enumerate(segment):
         if char in "_-.~" or char.isspace():
-            if current:
-                words.append("".join(current))
-                current.clear()
+            words.append("")
             continue
-        if char.isupper() and index:
-            previous = segment[index - 1]
-            next_lower = index + 1 < len(segment) and segment[index + 1].islower()
-            if current and (previous.islower() or previous.isdigit() or (previous.isupper() and next_lower)):
-                words.append("".join(current))
-                current.clear()
-        current.append(char.lower())
-    if current:
-        words.append("".join(current))
-    return words
+        if _camel_boundary(segment, index):
+            words.append("")
+        words[-1] += char.lower()
+    return [word for word in words if word]
 
 
 def _legacy_verb_segment(segment: str) -> bool:
