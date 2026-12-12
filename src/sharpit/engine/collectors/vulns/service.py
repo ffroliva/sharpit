@@ -440,6 +440,7 @@ def _render(scan: _Scan, dismissed: set[str]) -> dict[str, Any]:
                 "vulnerabilities": [f.to_dto() for f in marked],
                 "assessment": assessment,
                 "runtimeReach": None,
+                "license": pkg.license,
             }
             for pkg, highest, marked, active_count, assessment in rows
         ],

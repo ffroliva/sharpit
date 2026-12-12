@@ -9,8 +9,14 @@ from sharpit.engine.collectors.vulns.inventory import Package, inventory
 
 
 class FakeDist:
-    def __init__(self, name: str | None, version: str | None, where: str | None = "/site") -> None:
-        self.metadata = {"Name": name} if name is not None else {}
+    def __init__(
+        self,
+        name: str | None,
+        version: str | None,
+        where: str | None = "/site",
+        metadata: dict[str, str] | None = None,
+    ) -> None:
+        self.metadata = {"Name": name, **(metadata or {})} if name is not None else {}
         self.version = version
         self._where = where
 
@@ -72,3 +78,65 @@ def test_default_source_is_importlib_metadata():
     assert all(p.name and p.version for p in found)
     assert "sharpit" not in {p.name for p in found}
     assert len({(p.name, p.version) for p in found}) == len(found)
+
+
+# ported: LocalLicenseEvidenceTests.normalizesOnlyKnownNamesAndKeepsExpressionsAndUnknownIds
+def test_inventory_collects_license_metadata_in_contract_order():
+    dist = FakeDist(
+        "example",
+        "1.0",
+        metadata={
+            "License-Expression": "MIT OR Apache-2.0",
+            "License": "UNKNOWN",
+            "Classifier": "License :: OSI Approved :: MIT License",
+        },
+    )
+
+    package = inventory(lambda: [dist])[0]
+
+    assert package.license == {
+        "entries": [
+            {"value": "MIT OR Apache-2.0", "spdxId": None, "category": "OTHER_UNKNOWN", "source": "License-Expression"},
+            {"value": "UNKNOWN", "spdxId": None, "category": "OTHER_UNKNOWN", "source": "License"},
+            {"value": "MIT License", "spdxId": "MIT", "category": "PERMISSIVE", "source": "License ::"},
+        ],
+        "incomplete": True,
+    }
+
+
+# new: source labels stay fixed and credential masking precedes licence value processing
+def test_inventory_masks_and_bounds_license_values_without_using_location_as_source():
+    dist = FakeDist("example", "1.0", metadata={"License": "password=hunter2 " + "x" * 200})
+
+    package = inventory(lambda: [dist])[0]
+
+    assert package.location == str(Path("/site"))
+    assert package.license["entries"][0]["source"] == "License"
+    assert len(package.license["entries"][0]["value"]) <= 160
+    assert "hunter2" not in package.license["entries"][0]["value"]
+    assert package.license["incomplete"] is True
+
+
+# ported: LocalLicenseEvidenceTests.recognizesLicenceNamesAndUrlsSeenInTheSpringSample
+@pytest.mark.parametrize(
+    ("value", "spdx_id", "category"),
+    [
+        ("EPL 2.0", "EPL-2.0", "WEAK_COPYLEFT"),
+        ("EDL 1.0", "BSD-3-Clause", "PERMISSIVE"),
+        ("GPL-3.0-or-later", "GPL-3.0-or-later", "STRONG_COPYLEFT"),
+        ("AGPL-3.0-only", "AGPL-3.0-only", "NETWORK_COPYLEFT"),
+        ("UNKNOWN", None, "OTHER_UNKNOWN"),
+    ],
+)
+def test_license_classifier_maps_known_values_without_promoting_unknown(value: str, spdx_id: str | None, category: str):
+    package = inventory(lambda: [FakeDist("example", "1.0", metadata={"License": value})])[0]
+
+    assert package.license["entries"][0]["spdxId"] == spdx_id
+    assert package.license["entries"][0]["category"] == category
+
+
+# new: the classifier umbrella is not evidence by itself
+def test_bare_osi_approved_classifier_produces_no_license_entry():
+    package = inventory(lambda: [FakeDist("example", "1.0", metadata={"Classifier": "License :: OSI Approved"})])[0]
+
+    assert package.license == {"entries": [], "incomplete": False}

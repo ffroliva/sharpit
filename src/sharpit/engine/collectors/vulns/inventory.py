@@ -8,12 +8,104 @@ sharpit itself.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib.metadata import Distribution, distributions
+from typing import Any
 
 from packaging.utils import canonicalize_name
 
+from sharpit.engine.masking import Exposure, Masker
+
 _OWN = "sharpit"
+_MAX_LICENSE_ENTRIES = 8
+_MAX_LICENSE_VALUE = 160
+_LICENSE_SOURCES = ("License-Expression", "License", "License ::")
+_LICENSE_CATEGORIES = {
+    **dict.fromkeys(
+        (
+            "MIT",
+            "MIT-0",
+            "Apache-1.1",
+            "Apache-2.0",
+            "BSD-2-Clause",
+            "BSD-3-Clause",
+            "ISC",
+            "0BSD",
+            "Unlicense",
+            "CC0-1.0",
+            "Zlib",
+        ),
+        "PERMISSIVE",
+    ),
+    **dict.fromkeys(
+        ("MPL-1.1", "MPL-2.0", "EPL-1.0", "EPL-2.0", "CDDL-1.0", "CDDL-1.1", "GPL-2.0-with-classpath-exception"),
+        "WEAK_COPYLEFT",
+    ),
+    **dict.fromkeys(
+        (f"LGPL-{version}{suffix}" for version in ("2.0", "2.1", "3.0") for suffix in ("", "-only", "-or-later")),
+        "WEAK_COPYLEFT",
+    ),
+    **dict.fromkeys(
+        (f"GPL-{version}{suffix}" for version in ("1.0", "2.0", "3.0") for suffix in ("", "-only", "-or-later")),
+        "STRONG_COPYLEFT",
+    ),
+    **dict.fromkeys(
+        (f"AGPL-{version}{suffix}" for version in ("1.0", "3.0") for suffix in ("", "-only", "-or-later")),
+        "NETWORK_COPYLEFT",
+    ),
+    "SSPL-1.0": "NETWORK_COPYLEFT",
+}
+_LICENSE_ALIASES = {
+    "apache license, version 2.0": "Apache-2.0",
+    "the apache software license, version 2.0": "Apache-2.0",
+    "apache license version 2.0": "Apache-2.0",
+    "apache 2": "Apache-2.0",
+    "apache 2.0": "Apache-2.0",
+    "https://www.apache.org/licenses/license-2.0": "Apache-2.0",
+    "http://www.apache.org/licenses/license-2.0": "Apache-2.0",
+    "https://www.apache.org/licenses/license-2.0.txt": "Apache-2.0",
+    "http://www.apache.org/licenses/license-2.0.txt": "Apache-2.0",
+    "mit license": "MIT",
+    "the mit license": "MIT",
+    "https://opensource.org/license/mit": "MIT",
+    "http://opensource.org/license/mit": "MIT",
+    "https://opensource.org/licenses/mit": "MIT",
+    "http://opensource.org/licenses/mit": "MIT",
+    "bsd 2-clause license": "BSD-2-Clause",
+    "the bsd 2-clause license": "BSD-2-Clause",
+    "https://opensource.org/licenses/bsd-2-clause": "BSD-2-Clause",
+    "http://opensource.org/licenses/bsd-2-clause": "BSD-2-Clause",
+    "bsd 3-clause license": "BSD-3-Clause",
+    "the bsd 3-clause license": "BSD-3-Clause",
+    "https://opensource.org/licenses/bsd-3-clause": "BSD-3-Clause",
+    "http://opensource.org/licenses/bsd-3-clause": "BSD-3-Clause",
+    "edl 1.0": "BSD-3-Clause",
+    "eclipse distribution license v. 1.0": "BSD-3-Clause",
+    "eclipse distribution license - v 1.0": "BSD-3-Clause",
+    "https://www.eclipse.org/org/documents/edl-v10.php": "BSD-3-Clause",
+    "http://www.eclipse.org/org/documents/edl-v10.php": "BSD-3-Clause",
+    "isc license": "ISC",
+    "zlib license": "Zlib",
+    "the unlicense": "Unlicense",
+    "mozilla public license 2.0": "MPL-2.0",
+    "mozilla public license version 2.0": "MPL-2.0",
+    "mozilla public license 1.1": "MPL-1.1",
+    "eclipse public license - v 2.0": "EPL-2.0",
+    "eclipse public license v. 2.0": "EPL-2.0",
+    "eclipse public license 2.0": "EPL-2.0",
+    "epl 2.0": "EPL-2.0",
+    "https://www.eclipse.org/legal/epl-v20.html": "EPL-2.0",
+    "http://www.eclipse.org/legal/epl-v20.html": "EPL-2.0",
+    "https://www.eclipse.org/legal/epl-2.0": "EPL-2.0",
+    "http://www.eclipse.org/legal/epl-2.0": "EPL-2.0",
+    "eclipse public license - v 1.0": "EPL-1.0",
+    "eclipse public license v. 1.0": "EPL-1.0",
+    "eclipse public license 1.0": "EPL-1.0",
+    "epl 1.0": "EPL-1.0",
+    "bsd license": "BSD-3-Clause",
+    "the bsd license": "BSD-3-Clause",
+}
+_LICENSE_MASKER = Masker(Exposure.MASKED, True)
 
 
 @dataclass(frozen=True)
@@ -21,6 +113,9 @@ class Package:
     name: str  # PEP 503 normalised
     version: str
     location: str | None
+    license: dict[str, Any] = field(
+        default_factory=lambda: {"entries": [], "incomplete": False}, compare=False, hash=False
+    )
 
 
 def inventory(source: Callable[[], Iterable[Distribution]] = distributions) -> list[Package]:
@@ -35,8 +130,64 @@ def inventory(source: Callable[[], Iterable[Distribution]] = distributions) -> l
         if name == _OWN or (name, version) in seen:
             continue
         seen.add((name, version))
-        packages.append(Package(name, version, _location(dist)))
+        packages.append(Package(name, version, _location(dist), _license_evidence(dist.metadata)))
     return packages
+
+
+def _license_evidence(metadata: Any) -> dict[str, Any]:
+    entries: list[dict[str, str | None]] = []
+    incomplete = False
+    candidates: list[tuple[str, str, bool]] = []
+    for source in _LICENSE_SOURCES:
+        if source == "License ::":
+            classifiers = (
+                metadata.get_all("Classifier", ())
+                if hasattr(metadata, "get_all")
+                else (metadata.get("Classifier", ""),)
+            )
+            for classifier in classifiers:
+                prefix = "License :: "
+                if not isinstance(classifier, str) or not classifier.startswith(prefix):
+                    continue
+                tail = classifier[len(prefix) :]
+                if tail.casefold() == "osi approved":
+                    continue
+                marker = "OSI Approved :: "
+                if marker in tail:
+                    tail = tail.split(marker, 1)[1]
+                candidates.append((source, tail, False))
+            continue
+        value = metadata.get(source)
+        if isinstance(value, str) and value.strip():
+            candidates.append((source, value, source == "License-Expression"))
+    for source, raw, expression in candidates:
+        safe = _LICENSE_MASKER.mask_text(raw) or ""
+        redacted = safe != raw
+        value = safe.strip()
+        if not value:
+            incomplete = True
+            continue
+        truncated = len(value) > _MAX_LICENSE_VALUE
+        if truncated:
+            value = value[:_MAX_LICENSE_VALUE]
+        spdx_id, category = _classify_license(value, expression)
+        incomplete |= redacted or truncated or expression or spdx_id is None or category == "OTHER_UNKNOWN"
+        entries.append({"value": value, "spdxId": spdx_id, "category": category, "source": source})
+        if len(entries) >= _MAX_LICENSE_ENTRIES:
+            incomplete |= len(candidates) > len(entries)
+            break
+    incomplete |= len(entries) > 1
+    return {"entries": entries, "incomplete": incomplete}
+
+
+def _classify_license(value: str, expression: bool) -> tuple[str | None, str]:
+    if expression or value.casefold() == "unknown":
+        return None, "OTHER_UNKNOWN"
+    normalized = _LICENSE_ALIASES.get(value.casefold(), value)
+    for license_id, category in _LICENSE_CATEGORIES.items():
+        if normalized.casefold() == license_id.casefold():
+            return license_id, category
+    return None, "OTHER_UNKNOWN"
 
 
 def _location(dist: Distribution) -> str | None:
