@@ -584,3 +584,45 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 | ui | A18a:active-count | deviation | sharpit's AdvisorRule UI type has no suppressedCount, so the active rule denominator counts !dismissed only; finding-level dismissals are not reflected per rule in the UI type. |
 | ui | A18a:loaded-evidence-scope | adapted | Search covers the one open rule's loaded violations page (sharpit opens one rule at a time) rather than every mounted rule's loaded page; filter and scope texts are otherwise verbatim. |
 | ui | PanelHeader:retry-loading | adapted | PanelShell disables Retry on loading \|\| retrying (with loader() driving loading on initial and error-state reloads), and AdvisorPanel disables Retry on retrying over its promise-returning load callback rather than taking a separate loading prop (PanelHeader.vue:146-148). |
+
+## 0.12.0 against BootUI 2.7.0: deviations
+
+Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
+the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (34 entries):
+
+| Lane | Key | Status | Reason |
+|---|---|---|---|
+| contract | route:POST /vulnerabilities/triage | missing | BootUI 2.7.0 saves a triage decision for an advisory; sharpit has no vulnerability triage. |
+| contract | route:DELETE /vulnerabilities/triage | missing | BootUI 2.7.0 clears a triage decision; sharpit has no vulnerability triage. |
+| contract | panel:vulnerabilities:title | missing | BootUI 2.7.0 titles the panel Dependencies; sharpit titles it Vulnerabilities. |
+| contract | dto:DependencyDto.license | missing | BootUI 2.7.0 reports local licence evidence for each dependency; sharpit reports no licence. |
+| contract | dto:DependencyVulnerabilityDto.cvssVersion | missing | BootUI 2.7.0 reports the CVSS version behind each advisory score; sharpit emits no version. |
+| contract | dto:DependencyVulnerabilityDto.triage | missing | BootUI 2.7.0 reports the triage state, VEX state and justification of each advisory; sharpit has no triage. |
+| contract | dto:RestApiReport.exposure | missing | BootUI 2.7.0 adds an exposure inventory (RestApiExposureDto and RestApiExposureEndpointDto) to the REST API report; sharpit has none. |
+| contract | rule:RAPI-MAP-014 | missing | A QUERY handler without a request body applies to FastAPI routes; not ported. |
+| contract | rule:RAPI-PAGE-005 | missing | A page-size query parameter without an upper bound applies to FastAPI routes; not ported. |
+| contract | rule:PT-A02-009 | missing | A cross-origin Cross-Origin-Resource-Policy next to a session cookie applies to any HTTP response; not ported. |
+| contract | rule:PT-A04-001 | missing | A publicly cacheable authentication challenge applies to any HTTP response; not ported. |
+| contract | rule:DB-SERVER-009 | missing | An end-of-life database server major applies to any application; not ported. |
+| contract | rule:DB-POOL-006 | missing | Disabled pooling or connection validation has a SQLAlchemy counterpart (NullPool); not ported. |
+| contract | rule:SEC-WS-001 | missing | Starlette declares no WebSocket origin policy to read; sharpit does not record WebSocket routes as a coverage limit either. |
+| contract | rule:SEC-PROXY-001 | partial | sharpit reports unrestricted proxy-header trust under its own ids, SEC-FAPI-003 and PT-A05-044. |
+| contract | rule:RAPI-VALID-008 | n-a | The rule reads Kotlin constructor-parameter annotation targets. |
+| contract | rule:ARCH-CODE-020 | n-a | The rule reads CDI asynchronous observers. |
+| contract | rule:ARCH-SPRING-033 | n-a | The rule reads a Spring bean that configures Jackson. |
+| contract | rule:HIB-CONFIG-022 | n-a | The rule reads Hibernate dialect configuration. |
+| contract | rule:HIB-MAP-028 | n-a | The rule reads a Hibernate annotation. |
+| contract | rule:DB-POOL-007 | n-a | The rule reads Quarkus Agroal transaction settings. |
+| contract | rule:MEM-GC-010 | n-a | The rule reads JVM memory flags, and sharpit has no JVM memory advisor. |
+| contract | rule:QA-PERF-006 | n-a | The rule reads Quarkus event-loop dispatch. |
+| contract | rule:QS-OIDC-007 | n-a | The rule reads Quarkus OIDC configuration. |
+| contract | rule:SPRING-PERF-012 | n-a | The rule reads the HikariCP version under Java virtual threads. |
+| contract | rule:SEC-RXF-AUTH-004 | n-a | A rule of BootUI's reactive (WebFlux) Security advisor, which reads Spring reactive security beans and properties. |
+| contract | rule:SEC-RXF-AUTH-005 | n-a | A rule of BootUI's reactive (WebFlux) Security advisor, which reads Spring reactive security beans and properties. |
+| contract | rule:SEC-RXF-AUTHZ-006 | n-a | A rule of BootUI's reactive (WebFlux) Security advisor, which reads Spring reactive security beans and properties. |
+| contract | rule:SEC-RXF-PROXY-001 | n-a | A rule of BootUI's reactive (WebFlux) Security advisor, which reads Spring reactive security beans and properties. |
+| contract | rule:SEC-RXF-SESSION-002 | n-a | A rule of BootUI's reactive (WebFlux) Security advisor, which reads Spring reactive security beans and properties. |
+| contract | rule:SEC-RXF-SESSION-003 | n-a | A rule of BootUI's reactive (WebFlux) Security advisor, which reads Spring reactive security beans and properties. |
+| contract | rule:SEC-RXF-SESSION-004 | n-a | A rule of BootUI's reactive (WebFlux) Security advisor, which reads Spring reactive security beans and properties. |
+| contract | rules:pentest-retired | missing | BootUI 2.7.0 retires PT-A01-001, PT-A02-004, PT-A02-006, PT-A05-042, PT-A05-049, PT-A07-003, PT-A07-005, PT-A07-006 and PT-A07-007; sharpit still counts the 2.6.0 catalogue. |
+| contract | rules:rest-api-retired | missing | BootUI 2.7.0 removes 15 retired RAPI ids from scans and counts; sharpit still reports RAPI-ERR-011, RAPI-NAME-002, RAPI-DOC-001 and RAPI-DOC-002 as skipped rules. |
