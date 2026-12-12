@@ -7,6 +7,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Database advisor rule DB-POOL-006 (medium) reports a PostgreSQL, MySQL or MariaDB datasource whose engine uses
+  `NullPool`, so connection pooling is disabled. The finding can be dismissed when an external pooler such as PgBouncer
+  multiplexes the connections.
 - Database advisor rule DB-SERVER-009 (low) reports a PostgreSQL, MySQL or MariaDB server whose major version has
   reached end of life, from the version the driver reports; it runs no statement.
 - The sharpit agents ship with the plugin for Claude Code and GitHub Copilot CLI: `sharpit-operator`,

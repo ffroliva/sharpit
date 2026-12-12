@@ -24,7 +24,7 @@ MCP tool). `GET
 
 ## Rules
 
-BootUI registers 46 checks. `P` marks one of 38 BootUI checks sharpit ports or a sharpit original rule; the others
+BootUI registers 46 checks. `P` marks one of 39 BootUI checks sharpit ports or a sharpit original rule; the others
 are dropped with the reason shown.
 `Status` says which lane implements a ported check.
 
@@ -75,6 +75,7 @@ are dropped with the reason shown.
 | DB-POOL-002 | Connection pool is larger than the server's connection limit | Connection pool | P | implemented | |
 | DB-POOL-003 | Connection pool has no maximum connection lifetime | Connection pool | P | implemented | |
 | DB-POOL-005 | Connection pool has a disabled or excessive acquisition timeout | Connection pool | P | implemented | |
+| DB-POOL-006 | Connection pool or connection validation is disabled | Connection pool | P | implemented | |
 | DB-SERVER-001 | PostgreSQL does not end sessions that are idle in a transaction | Server | P | implemented | |
 | DB-SERVER-003 | PostgreSQL autovacuum is disabled | Server | dropped | dropped | server-wide maintenance setting, not this application's use of the server; the postgresql panel shows it |
 | DB-SERVER-004 | PostgreSQL `pg_stat_statements` is not available | Server | dropped | dropped | server observability, not this application's use of the server; the postgresql panel reports it |
