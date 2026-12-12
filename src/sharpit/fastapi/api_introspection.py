@@ -86,7 +86,7 @@ def _upper_bound_state(constraint: object, field_info: object) -> tuple[bool, bo
     return has_bound, unknown
 
 
-def _query_parameter_bound(parameter: object, name: str) -> ApiQueryParameterBound:
+def query_parameter_bound(parameter: object, name: str) -> ApiQueryParameterBound:
     """Read numeric type and upper-bound metadata without evaluating route code."""
     try:
         values = _attrs(parameter)
@@ -126,14 +126,14 @@ def _query_param_bounds(dependant: object, depth: int = 0) -> tuple[ApiQueryPara
             name = str(getattr(parameter, "alias", None) or getattr(parameter, "name", ""))
         except Exception:  # noqa: BLE001 - unreadable name is not useful to the rule
             name = ""
-        found.append(_query_parameter_bound(parameter, name) if name else ApiQueryParameterBound("", None, None))
+        found.append(query_parameter_bound(parameter, name) if name else ApiQueryParameterBound("", None, None))
     if depth < MAX_DEPTH:
         for sub in getattr(dependant, "dependencies", None) or ():
             found.extend(_query_param_bounds(sub, depth + 1))
     return tuple(found)
 
 
-def _api_route(info: RouteInfo, route: object) -> ApiRouteInfo:
+def api_route(info: RouteInfo, route: object) -> ApiRouteInfo:
     values = _attrs(route)  # a user APIRoute subclass's properties are never run
     endpoint: Any = values.get("endpoint")
     annotation: object = _return_annotation(endpoint)

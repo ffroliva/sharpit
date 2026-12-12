@@ -33,7 +33,7 @@ from sharpit.engine.spi import (
     SecurityScheme,
     opaque_mount_limitation,
 )
-from sharpit.fastapi.api_introspection import _api_route, _query_parameter_bound  # noqa: F401 - compatibility for tests
+from sharpit.fastapi.api_introspection import api_route, query_parameter_bound
 from sharpit.fastapi.capture_exceptions import WrappingHandlers
 from sharpit.fastapi.introspection_common import (
     MAX_DEPTH,
@@ -63,6 +63,9 @@ from sharpit.fastapi.introspection_security import (
 from sharpit.fastapi.introspection_security import (
     scheme_urls as _scheme_urls,
 )
+
+_api_route = api_route
+_query_parameter_bound = query_parameter_bound  # compatibility for existing test imports
 
 
 class _FastAPIClasses(NamedTuple):
