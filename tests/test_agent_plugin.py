@@ -450,3 +450,9 @@ def test_the_cli_help_names_the_operator_agent() -> None:
     help_text = " ".join(root.format_help().split())
     assert "ask the sharpit-operator agent to read this application" in help_text
     assert "sharpit-operator" in agent_names(CLAUDE_AGENTS, ".md")
+
+
+# derived: a live review-first run of sharpit-security tried a GET on the application without a grant
+def test_agents_send_the_application_nothing_without_a_grant() -> None:
+    rule = "Without that grant the agent sends no request to the application's own endpoints"
+    assert rule in prose("references/agent-core.md")
