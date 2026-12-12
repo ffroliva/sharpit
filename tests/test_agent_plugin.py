@@ -6,9 +6,14 @@ clients, a Claude Code manifest under ``.claude-plugin/``, and a byte-identical 
 # ported: ClaudeCodePluginPayloadTests.shippedSkillMatchesTheCanonicalSkill
 # ported: ClaudeCodePluginPayloadTests.pluginShipsOnlyTheUserFacingSkill
 # ported: AgentPluginPayloadTests (manifest shape)
+
+The plugin also ships the sharpit agents twice, once per client format: Claude Code discovers ``agents/*.md`` and
+GitHub Copilot CLI discovers ``com.github.copilot/agents/*.agent.md``. Both are thin wrappers over the skill's
+``references/agent-core.md``; the agent tests keep the two formats identical in substance and every agent read-only.
 """
 
 import json
+import re
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -130,6 +135,64 @@ def test_plugin_directory_is_not_in_the_wheel() -> None:
     ]
     assert wheel["packages"] == ["src/sharpit"]
     assert all(pattern.startswith("src/sharpit") for pattern in wheel["include"])
+
+
+CLAUDE_AGENTS = PLUGIN / "agents"
+COPILOT_AGENTS = PLUGIN / "com.github.copilot" / "agents"
+SKILL_REFERENCE = re.compile(r"`(references/[A-Za-z0-9/_.-]+\.md)`")
+
+
+def agent_names(directory: Path, suffix: str) -> list[str]:
+    assert directory.is_dir(), f"missing {directory.relative_to(ROOT)}"
+    return sorted(p.name.removesuffix(suffix) for p in directory.iterdir() if p.name.endswith(suffix))
+
+
+def split_agent(path: Path) -> tuple[str, dict[str, str], str]:
+    text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert text.startswith("---\n"), f"{path.name} must open with frontmatter"
+    end = text.find("\n---\n", 4)
+    assert end > 0, f"{path.name} must close its frontmatter"
+    frontmatter = text[4:end]
+    keys = dict(line.split(": ", 1) for line in frontmatter.splitlines() if ": " in line)
+    return frontmatter, keys, text[end + 5 :].strip()
+
+
+def test_claude_code_and_copilot_ship_the_same_agents() -> None:
+    claude = agent_names(CLAUDE_AGENTS, ".md")
+    assert claude, "the plugin ships no agents"
+    assert agent_names(COPILOT_AGENTS, ".agent.md") == claude
+
+
+@pytest.mark.parametrize("name", agent_names(CLAUDE_AGENTS, ".md"))
+def test_claude_code_agents_cannot_edit_but_keep_the_mcp_tools(name: str) -> None:
+    frontmatter, keys, _ = split_agent(CLAUDE_AGENTS / f"{name}.md")
+    assert keys["name"] == name
+    denied = {tool.strip() for tool in keys["disallowedTools"].split(",")}
+    assert {"Write", "Edit", "NotebookEdit"} <= denied
+    # A tools allowlist, in any YAML style, would drop the plugin's MCP tools.
+    assert not re.search(r"^tools:", frontmatter, re.MULTILINE)
+
+
+@pytest.mark.parametrize("name", agent_names(CLAUDE_AGENTS, ".md"))
+def test_copilot_agents_mirror_claude_code_and_allow_no_edit_tools(name: str) -> None:
+    _, claude_keys, claude_body = split_agent(CLAUDE_AGENTS / f"{name}.md")
+    _, copilot_keys, copilot_body = split_agent(COPILOT_AGENTS / f"{name}.agent.md")
+    assert copilot_keys["name"] == name
+    assert copilot_keys["description"] == claude_keys["description"]
+    assert copilot_body == claude_body
+    tools = {tool.lower() for tool in json.loads(copilot_keys["tools"])}
+    assert "sharpit/*" in tools
+    assert not tools & {"edit", "write", "*"}
+
+
+@pytest.mark.parametrize("name", agent_names(CLAUDE_AGENTS, ".md"))
+def test_every_agent_follows_the_shared_core_and_references_existing_skill_files(name: str) -> None:
+    _, _, body = split_agent(CLAUDE_AGENTS / f"{name}.md")
+    references = SKILL_REFERENCE.findall(body)
+    assert "references/agent-core.md" in references
+    assert any(reference.startswith("references/playbooks/") for reference in references)
+    for reference in references:
+        assert (CANONICAL_SKILL / reference).is_file(), f"{name} points at {reference}, which the skill must ship"
 
 
 def test_skill_banner_names_the_current_version() -> None:

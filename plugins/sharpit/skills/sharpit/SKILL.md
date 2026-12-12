@@ -3,7 +3,8 @@ name: sharpit
 version: "0.1"
 description: >
   Use when adding sharpit to a FastAPI app, configuring it with SHARPIT_* environment variables, working out why
-  /sharpit answers 404, reading the sharpit JSON API, or connecting an AI agent to sharpit's read-only MCP endpoint.
+  /sharpit answers 404, reading the sharpit JSON API, connecting an AI agent to sharpit's read-only MCP endpoint, or
+  running a guided investigation: application checkup, SQL, slow routes, errors, performance, start-up, or security.
   sharpit is a local developer console and pytest gate for FastAPI apps, a Python port of BootUI by Julien Dubois.
 ---
 
@@ -31,6 +32,12 @@ For a guided investigation, load the [shared playbook contract](references/playb
 | Diagnose exceptions or errors behind successful responses | [Errors and hidden failures](references/playbooks/errors-and-hidden-failures.md) |
 | Check that a fix ran and changed the intended behavior | [Verify my changes](references/playbooks/verify-my-changes.md) |
 | Investigate CPU, memory, thread growth, or event loop stalls | [Python performance and memory](references/playbooks/python-performance-and-memory.md) |
+| Make start-up faster: slow imports, lifespan work, cold starts | [Start-up performance](references/playbooks/startup-performance.md) |
+| Review security findings, exposed routes, and vulnerable dependencies | [Security review](references/playbooks/security-review.md) |
+
+To run one of these investigations as a separate read-only agent, or to follow the rules the sharpit agents share
+(safety, how to reach sharpit, and the report format), read [references/agent-core.md](references/agent-core.md).
+The plugin ships those agents for Claude Code and GitHub Copilot CLI.
 
 These are instructions for the external coding agent, not new sharpit tools. Load only the playbook that matches the goal.
 

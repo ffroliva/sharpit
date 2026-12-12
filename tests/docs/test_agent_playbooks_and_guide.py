@@ -31,6 +31,8 @@ PLAYBOOKS = [
     "errors-and-hidden-failures",
     "verify-my-changes",
     "python-performance-and-memory",
+    "startup-performance",
+    "security-review",
 ]
 
 VALID_TOOLS: set[str] = {t.name for t in TOOLS}
@@ -204,6 +206,8 @@ def test_playbook_files_exist() -> None:
         "errors-and-hidden-failures.md",
         "verify-my-changes.md",
         "python-performance-and-memory.md",
+        "startup-performance.md",
+        "security-review.md",
     ]
     for pb in expected_playbooks:
         assert (PLAYBOOKS_DIR / pb).is_file(), f"Missing playbook {pb}"

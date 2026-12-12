@@ -23,6 +23,7 @@ Start with existing evidence and permitted reads. `get_health` returns a cached 
 | `get_architecture_report` | `sharpit architecture report --json` | Existing architecture structure findings |
 | `get_fastapi_report` | `sharpit fastapi report --json` | FastAPI application advisor (routes, dependencies, middleware) |
 | `get_database_advisor_report` | `sharpit db report --json` | Existing database/SQL advisor findings when available |
+| `get_startup_timeline` | `sharpit startup --limit 10 --json` | How long the lifespan startup took (`asgi.lifespan.startup`) |
 
 1. Select relevant cached reports from the catalog; do not call all of them. Inspect report timestamps,
    `evidence.usable`, `evidence.coverageComplete`, limitations, and scan status. Missing reports are not clean reports.
@@ -31,9 +32,12 @@ Start with existing evidence and permitted reads. `get_health` returns a cached 
    representative workload.
 3. If the default observations do not explain the symptom, use query `all`, a route, or a named kind. The default list
    omits kinds including repeated SELECTs; a missing default row is not proof of absence.
-4. Rank a few candidates by impact on the goal and confidence, checking source/configuration and dismissed findings.
+4. Check start-up as part of every checkup: compare `startupTimeMillis` from `get_overview` with the lifespan step,
+   and read the start command for a reloading server or debug mode. A slow lifespan startup, SQL with `requestPhase`
+   `STARTUP`, or a production command that still reloads is a candidate for the start-up playbook.
+5. Rank a few candidates by impact on the goal and confidence, checking source/configuration and dismissed findings.
    An unavailable capability is a coverage gap, not an installation defect to work around.
-5. Hand off conditionally, preserving budget, authorization, and baseline:
+6. Hand off conditionally, preserving budget, authorization, and baseline:
 
 | Evidence | Follow |
 | --- | --- |
@@ -41,6 +45,8 @@ Start with existing evidence and permitted reads. `get_health` returns a cached 
 | One reproducibly slow route | [Slow endpoint](slow-endpoint.md) |
 | Exceptions or an error behind a successful response | [Errors and hidden failures](errors-and-hidden-failures.md) |
 | Memory growth, thread contention, or event loop stalls | [Python performance and memory](python-performance-and-memory.md) |
+| Slow start-up, cold starts, or a start-up signal from step 4 | [Start-up performance](startup-performance.md) |
+| Security findings, exposed routes, or vulnerable dependencies | [Security review](security-review.md) |
 
 Name any proposed fresh scans (`sharpit architecture scan` (CLI only, after the user's approval), `sharpit fastapi scan` (CLI only, after the user's approval), `sharpit db scan` (CLI only, after the user's approval), `sharpit security scan` (CLI only, after the user's approval),
 `sharpit vulnerabilities scan` (CLI only, after the user's approval)) and obtain the required approval first. Do not run memory, security, vulnerability, or
