@@ -431,3 +431,14 @@ def test_sec_fapi_001_unread_middleware_stack_is_skipped_with_reason():
     assert [item for item in evaluation.evidence["limitations"] if "Middleware stack" in item] == [
         "Middleware stack could not be read."
     ]
+
+
+def test_explicit_insecure_cookie_outside_production_has_its_own_low_wording(service_for, inputs_of):
+    # derived: BootUI 2.7.0 SessionCookieSecureRule
+    app = _app((SessionMiddleware, {"secret_key": LONG_SECRET, "https_only": False}))
+    report = service_for(lambda: inputs_of(app)).scan()
+    result = next(row for row in report["results"] if row["id"] == "SEC-SESSION-002")
+
+    assert result["severity"] == "LOW"
+    wording = "SessionMiddleware sets https_only=False explicitly; set it to True before deploying over HTTPS."
+    assert [wording in sample for sample in result["sampleViolations"]] == [True]

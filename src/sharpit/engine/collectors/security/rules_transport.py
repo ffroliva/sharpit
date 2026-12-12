@@ -76,7 +76,7 @@ _session_insecure_explicit = _flagged(
     "SessionMiddleware",
     lambda m: "https_only_false" in m.flags,
     lambda m: "https_only" in m.unreadable,
-    "SessionMiddleware sends the session cookie without the Secure flag (https_only is off).",
+    "SessionMiddleware sets https_only=False explicitly; set it to True before deploying over HTTPS.",
     lambda _m: "LOW",
 )
 
@@ -196,7 +196,8 @@ RULES: tuple[SecurityRule, ...] = (
             "Session cookie should set the Secure flag",
             _SESSION_MANAGEMENT,
             "MEDIUM",
-            "SessionMiddleware without https_only=True sends the signed session cookie over plain HTTP too.",
+            "Reviews a production SessionMiddleware without https_only=True, which sends the signed session cookie "
+            "over plain HTTP too, and flags an explicit https_only=False at LOW outside production.",
             "Pass https_only=True to SessionMiddleware when the app is served over HTTPS.",
             _SESSIONS,
         ),

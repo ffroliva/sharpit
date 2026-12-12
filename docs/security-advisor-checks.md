@@ -39,7 +39,7 @@ Titles of P rows are BootUI's, verbatim.
 | SEC-CSRF-001 | CSRF protection should stay on for browser-automatic credentials | CSRF | HIGH | P | an unsafe-method route reads `APIKeyCookie` or runs under `SessionMiddleware`, and its stack has no CSRF middleware |
 | SEC-CSRF-002 | CSRF protection should stay on for HTTP Basic authentication | CSRF | MEDIUM | P | an unsafe-method route requires `HTTPBasic` and its stack has no CSRF middleware |
 | SEC-SESSION-001 | Session fixation protection should be enabled | Session management | HIGH | D | [JVM] Starlette's signed-cookie sessions have no server-side session id to fix |
-| SEC-SESSION-002 | Session cookie should set the Secure flag | Session management | MEDIUM | P | production-like profile; `SessionMiddleware` without `https_only=True` |
+| SEC-SESSION-002 | Session cookie should set the Secure flag | Session management | MEDIUM | P | production-like profile; `SessionMiddleware` without `https_only=True`. Elsewhere, an explicit `https_only=False` (LOW) |
 | SEC-SESSION-003 | Session cookie should set the HttpOnly flag | Session management | MEDIUM | D | Starlette always sets `HttpOnly` on the session cookie |
 | SEC-SESSION-004 | Review SameSite=None on the session cookie | Session management | LOW | P | `SessionMiddleware(same_site="none")` |
 | SEC-SESSION-006 | Review bearer authentication saved in sessions | Session management | LOW | D | detecting an Authlib token response copied into `request.session` needs dataflow beyond the source scan's current local AST checks |
