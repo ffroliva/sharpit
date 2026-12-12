@@ -241,6 +241,32 @@ def scheme_objects(node: object, depth: int, base: type, out: dict[int, object])
             scheme_objects(sub, depth + 1, base, out)
 
 
+def authentication_auto_error(dependant: object) -> bool | None:
+    """Required authentication only when an existing FastAPI dependency node proves ``auto_error=True``."""
+    try:
+        from fastapi.security.base import SecurityBase  # noqa: PLC0415 - FastAPI is optional
+
+        pending = [(dependant, 0)]
+        visited: set[int] = set()
+        while pending and len(visited) < 10000:
+            node, depth = pending.pop()
+            if id(node) in visited:
+                continue
+            visited.add(id(node))
+            call = getattr(node, "call", None)
+            if (
+                call is not None
+                and issubclass(type(call), SecurityBase)
+                and inspect.getattr_static(call, "auto_error", None) is True
+            ):
+                return True
+            if depth < MAX_DEPTH:
+                pending.extend((child, depth + 1) for child in as_objects(getattr(node, "dependencies", None)))
+    except Exception:  # noqa: BLE001 - framework drift is unknown evidence, never a failed host request
+        return None
+    return None
+
+
 def _insecure_url(value: object) -> bool:
     if type(value) is not str:
         return False

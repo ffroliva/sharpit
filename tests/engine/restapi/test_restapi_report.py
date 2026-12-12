@@ -7,9 +7,10 @@ import pytest
 
 from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.advisors.retention import AdvisorViolationError
+from sharpit.engine.collectors.restapi import exposure as exposure_module
 from sharpit.engine.collectors.restapi import rules as rules_module
 from sharpit.engine.collectors.restapi.report import DISCLAIMER, NOT_SCANNED_MESSAGE
-from sharpit.engine.collectors.restapi.service import OPERATION, RestApiService
+from sharpit.engine.collectors.restapi.service import OPERATION, RestApiService, assess
 from sharpit.engine.masking import MASK, Exposure, Masker
 from sharpit.engine.singleflight import ActionBusy, SingleFlight
 from sharpit.engine.spi import ApiModel, ApiRouteInfo
@@ -111,7 +112,7 @@ def test_scan_captures_bounded_masked_routes_without_claiming_authentication(tmp
         {
             "method": "GET",
             "path": "/items/token=******",
-            "documentation": "UNAVAILABLE",
+            "documentation": "UNKNOWN",
             "authentication": "UNKNOWN",
             "undocumented": False,
             "unauthenticatedMutation": False,
@@ -130,6 +131,20 @@ def test_exposure_caps_routes_and_counts_unclassifiable_paths(tmp_path: Path):
     assert len(inventory["endpoints"]) == 1000
     assert inventory["truncated"] is True
     assert inventory["unclassifiedRoutes"] == 1
+
+
+def test_exposure_is_not_collected_by_the_pytest_assess_path(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(exposure_module, "collect", lambda _model: pytest.fail("assess must not collect exposure"))
+
+    assess(ApiModel((), (), ()), Masker(Exposure.MASKED, True))
+
+
+def test_unavailable_framework_exposure_has_an_explicit_unavailable_status():
+    inventory = exposure_module.collect(ApiModel((), (), (), exposure_available=False)).to_dto()
+
+    assert inventory["status"] == "UNAVAILABLE"
+    assert inventory["source"] == "UNKNOWN"
+    assert inventory["endpoints"] == []
 
 
 def test_shape_keys_match_bootui(tmp_path: Path):

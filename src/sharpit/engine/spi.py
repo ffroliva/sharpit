@@ -60,6 +60,9 @@ class ApiRouteInfo:
     description: str | None = None  # an explicit description or the endpoint's docstring
     tags: tuple[str, ...] = ()
     query_param_bounds: tuple[ApiQueryParameterBound, ...] = ()
+    include_in_schema: bool | None = None
+    documented: bool | None = None
+    authentication_auto_error: bool | None = None
 
 
 _OPAQUE_MOUNT_HEAD = "Mounted application at "
@@ -81,6 +84,8 @@ class ApiModel:
     exception_handlers: tuple[str, ...]  # ``module.qualname`` of each registered exception handler
     limitations: tuple[str, ...]  # what could not be inspected (an opaque mounted app)
     error_handlers: tuple[ErrorHandlerInfo, ...] = ()
+    documentation_available: bool | None = None
+    exposure_available: bool | None = None
 
 
 @dataclass(frozen=True)

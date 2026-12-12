@@ -104,6 +104,57 @@ def _known_routes() -> tuple[type, ...]:
     return (*fastapi.routes, *fastapi.websocket_routes, WebSocketRoute, Route)
 
 
+def _cached_openapi_operations(schema: object) -> set[tuple[str, str]] | None:
+    if type(schema) is not dict:
+        return None
+    paths = cast(dict[object, object], schema).get("paths")
+    if type(paths) is not dict:
+        return None
+    operations: set[tuple[str, str]] = set()
+    methods = ("get", "head", "post", "put", "patch", "delete", "options", "trace")
+    for path, item in cast(dict[object, object], paths).items():
+        if type(path) is not str or type(item) is not dict:
+            return None
+        values = cast(dict[object, object], item)
+        for method in methods:
+            if method in values:
+                if type(values[method]) is not dict:
+                    return None
+                operations.add((method.upper(), path))
+    return operations
+
+
+def _openapi_state(app_values: dict[str, object]) -> tuple[bool, bool | None, set[tuple[str, str]] | None]:
+    schema = app_values.get("openapi_schema")
+    if schema is not None:
+        operations = _cached_openapi_operations(schema)
+        return True, operations is not None, operations
+    openapi_url = app_values.get("openapi_url")
+    if type(openapi_url) is str:
+        return False, bool(openapi_url), None
+    if openapi_url is None and "openapi_url" in app_values:
+        return False, False, None
+    return False, None, None
+
+
+def _document_route(
+    route: ApiRouteInfo,
+    schema_present: bool,
+    documentation_available: bool | None,
+    cached_operations: set[tuple[str, str]] | None,
+) -> ApiRouteInfo:
+    if schema_present:
+        documented = (
+            any((method, route.path) in cached_operations for method in route.methods)
+            if cached_operations is not None
+            else None
+        )
+        return replace(route, documented=documented)
+    if documentation_available is True:
+        return replace(route, documented=route.include_in_schema)
+    return route
+
+
 def _qualified(obj: object) -> str:
     """``module:qualname`` of a callable (a class for instances); never ``repr``, which can carry closure values."""
     while isinstance(obj, functools.partial):
@@ -441,6 +492,7 @@ class FastApiIntrospector:
         """Route metadata for the REST API advisor: ``APIRoute`` attributes only, never ``app.openapi()``."""
         routes: list[ApiRouteInfo] = []
         limitations: list[str] = []
+        schema_present, documentation_available, cached_operations = _openapi_state(_attrs(self.app))
         for info, route in self._entries():
             if route is None:
                 if info.handler == _UNEXPANDED_ROUTER:
@@ -449,7 +501,8 @@ class FastApiIntrospector:
                     base = info.path.removesuffix(_MOUNT_SUFFIX) or "/"
                     limitations.append(opaque_mount_limitation(base))
             elif not issubclass(type(route), WebSocketRoute) and _attrs(route).get("endpoint") is not None:
-                routes.append(_api_route(info, route))
+                api_info = _api_route(info, route)
+                routes.append(_document_route(api_info, schema_present, documentation_available, cached_operations))
         handlers: Any = _attrs(self.app).get("exception_handlers")
         handler_map = cast(dict[object, object], handlers)
         names = (
@@ -458,7 +511,9 @@ class FastApiIntrospector:
             else ()
         )
         error_handlers, error_limitations = error_handler_infos(self.app, self.exclude_mount)
-        return ApiModel(tuple(routes), names, (*limitations, *error_limitations), error_handlers)
+        return ApiModel(
+            tuple(routes), names, (*limitations, *error_limitations), error_handlers, documentation_available, True
+        )
 
     def _entries(self) -> Iterator[tuple[RouteInfo, object | None]]:
         routes = _route_list(self.app)

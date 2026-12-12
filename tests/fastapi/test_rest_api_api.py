@@ -2,14 +2,15 @@
 ``APIRoute`` attributes only: ``app.openapi()`` is never called."""
 
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import pytest
 from fastapi.responses import JSONResponse
+from fastapi.security import HTTPBearer
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
-from fastapi import APIRouter, FastAPI, Query, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from sharpit import install
 from sharpit.engine.collectors.restapi.service import OPERATION
 from sharpit.engine.singleflight import SingleFlight
@@ -78,6 +79,7 @@ def test_get_before_scan_not_scanned(tmp_state_dir: Path):
     client, _ = _client(tmp_state_dir)
     report = client.get(API).json()
     assert (report["scan"]["status"], report["results"]) == ("NOT_SCANNED", [])
+    assert report["exposure"]["status"] == "NOT_SCANNED"
 
 
 def test_scan_finds_fastapi_violations(tmp_state_dir: Path):
@@ -91,6 +93,59 @@ def test_scan_finds_fastapi_violations(tmp_state_dir: Path):
     dto = next(r for r in report["results"] if r["id"] == "RAPI-DTO-001")
     assert dto["violationCount"] == 2
     assert client.get(API).json()["scan"]["status"] == "SCANNED"  # cached
+
+
+def test_exposure_uses_declared_route_evidence_without_building_openapi(
+    tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    app = FastAPI()
+    required = HTTPBearer(auto_error=True)
+    optional = HTTPBearer(auto_error=False)
+
+    @app.post("/required")
+    def required_route(_token: Annotated[Any, Depends(required)]) -> dict[str, bool]:
+        return {"ok": True}
+
+    @app.post("/optional")
+    def optional_route(_token: Annotated[Any, Depends(optional)]) -> dict[str, bool]:
+        return {"ok": True}
+
+    @app.post("/hidden", include_in_schema=False)
+    def hidden_route() -> dict[str, bool]:
+        return {"ok": True}
+
+    monkeypatch.setattr(app, "openapi", lambda: pytest.fail("scan must not build the OpenAPI schema"))
+    client, _ = _client(tmp_state_dir, app)
+
+    inventory = client.post(f"{API}/scan").json()["exposure"]
+    endpoints = {endpoint["path"]: endpoint for endpoint in inventory["endpoints"]}
+
+    assert endpoints["/required"]["authentication"] == "RESTRICTED"
+    assert endpoints["/optional"]["authentication"] == "UNKNOWN"
+    assert endpoints["/hidden"]["documentation"] == "UNDOCUMENTED"
+    assert endpoints["/optional"]["documentation"] == "DOCUMENTED"
+    assert inventory["unauthenticatedMutationCount"] == 0
+    assert inventory["status"] == "PARTIAL"
+    assert all(endpoint["authentication"] != "PUBLIC" for endpoint in endpoints.values())
+    assert all(endpoint["path"] != "/sharpit/api/rest-api/scan" for endpoint in endpoints.values())
+
+
+def test_exposure_prefers_an_existing_openapi_cache(tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch):
+    app = FastAPI()
+
+    @app.get("/cached")
+    def cached_route() -> dict[str, bool]:
+        return {"ok": True}
+
+    app.openapi_schema = {"paths": {"/somewhere-else": {"get": {}}}}
+    monkeypatch.setattr(app, "openapi", lambda: pytest.fail("scan must not build the OpenAPI schema"))
+    client, _ = _client(tmp_state_dir, app)
+
+    inventory = client.post(f"{API}/scan").json()["exposure"]
+    endpoint = next(item for item in inventory["endpoints"] if item["path"] == "/cached")
+
+    assert endpoint["documentation"] == "UNDOCUMENTED"
+    assert inventory["undocumentedCount"] == 1
 
 
 def test_invalid_rest_api_naming_config_makes_scan_partial(tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch):
@@ -247,12 +302,17 @@ def test_dismiss_restore_changes_counts(tmp_state_dir: Path):
 def test_get_rest_api_report_mcp_never_scans(tmp_state_dir: Path):
     client, ctx = _client(tmp_state_dir)
     call = CallContext(ctx, {})
-    assert call_tool(call, "get_rest_api_report", {}, via="mcp")["scan"]["status"] == "NOT_SCANNED"
+    before = call_tool(call, "get_rest_api_report", {}, via="mcp")
+    assert before["scan"]["status"] == "NOT_SCANNED"
+    assert before["exposure"]["status"] == "NOT_SCANNED"
     with pytest.raises(ToolCallError) as stale:
         call_tool(call, "get_rest_api_rule_violations", {"id": "RAPI-DTO-001", "scanId": "x"}, via="mcp")
     assert stale.value.status == 409
     assert call_tool(call, "get_rest_api_report", {}, via="mcp")["scan"]["status"] == "NOT_SCANNED"  # still
-    scan_id = call_tool(call, "rest_api_scan", {}, via="cli")["violationDetails"]["scanId"]
+    scanned = call_tool(call, "rest_api_scan", {}, via="cli")
+    scan_id = scanned["violationDetails"]["scanId"]
+    assert "exposure" in scanned
+    assert "exposure" in call_tool(call, "get_rest_api_report", {}, via="cli")
     page = call_tool(
         call, "get_rest_api_rule_violations", {"id": "RAPI-DTO-001", "scanId": scan_id, "limit": 1}, via="mcp"
     )

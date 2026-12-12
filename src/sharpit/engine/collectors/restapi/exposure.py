@@ -72,6 +72,18 @@ def not_scanned() -> dict[str, object]:
 
 def collect(model: ApiModel) -> Inventory:
     """Snapshot declared application routes; evidence not supplied by an adapter remains unknown."""
+    if model.exposure_available is False:
+        return Inventory("UNAVAILABLE", "UNKNOWN", "Application route mappings are not available.", 0, 0, 0, False, ())
+    endpoints, unclassified, truncated = _capture_routes(model)
+    undocumented = sum(endpoint.undocumented for endpoint in endpoints.values())
+    unknown = model.exposure_available is None or any(
+        endpoint.documentation in {"UNKNOWN", "UNAVAILABLE"} or endpoint.authentication == "UNKNOWN"
+        for endpoint in endpoints.values()
+    )
+    return _inventory(model, endpoints, undocumented, unclassified, truncated, unknown)
+
+
+def _capture_routes(model: ApiModel) -> tuple[dict[tuple[str, str], Endpoint], int, bool]:
     endpoints: dict[tuple[str, str], Endpoint] = {}
     unclassified = 0
     truncated = False
@@ -87,23 +99,78 @@ def collect(model: ApiModel) -> Inventory:
         if not _valid(route):
             unclassified += 1
             continue
-        for method in route.methods:
-            method = method.upper()
-            key = method, route.path
-            if key in endpoints:
-                continue
-            if len(endpoints) >= MAX_ROUTES:
-                truncated = True
-                continue
-            # Mask at capture, before the cached report can be returned by any transport.
-            path = path_masker.mask_request_path(route.path)
-            endpoints[key] = Endpoint(method, path[:MAX_PATH_LENGTH], "UNAVAILABLE", "UNKNOWN")
+        truncated |= _capture_route(route, model, endpoints, path_masker)
+    return endpoints, unclassified, truncated
+
+
+def _capture_route(
+    route: ApiRouteInfo,
+    model: ApiModel,
+    endpoints: dict[tuple[str, str], Endpoint],
+    masker: Masker,
+) -> bool:
+    truncated = False
+    for method in route.methods:
+        method = method.upper()
+        key = method, route.path
+        if key in endpoints:
+            continue
+        if len(endpoints) >= MAX_ROUTES:
+            truncated = True
+            continue
+        # Mask at capture, before the cached report can be returned by any transport.
+        path = masker.mask_request_path(route.path)
+        documentation = _documentation(model.documentation_available, route)
+        authentication = "RESTRICTED" if route.authentication_auto_error is True else "UNKNOWN"
+        endpoints[key] = Endpoint(
+            method,
+            path,
+            documentation,
+            authentication,
+            documentation == "UNDOCUMENTED",
+        )
+    return truncated
+
+
+def _inventory(
+    model: ApiModel,
+    endpoints: dict[tuple[str, str], Endpoint],
+    undocumented: int,
+    unclassified: int,
+    truncated: bool,
+    unknown: bool,
+) -> Inventory:
     ordered = tuple(sorted(endpoints.values(), key=lambda endpoint: (endpoint.path, endpoint.method)))
-    return Inventory("PARTIAL", "DECLARED", "", 0, 0, unclassified, truncated, ordered)
+    message = ""
+    if any(endpoint.authentication == "UNKNOWN" for endpoint in ordered):
+        message = "Authentication is unknown for some endpoints."
+    if model.documentation_available is False:
+        message = f"{message} Documentation is unavailable.".strip()
+    return Inventory(
+        "PARTIAL" if unknown or unclassified or truncated else "AVAILABLE",
+        "DECLARED",
+        message,
+        undocumented,
+        0,
+        unclassified,
+        truncated,
+        ordered,
+    )
+
+
+def _documentation(available: bool | None, route: ApiRouteInfo) -> str:
+    if available is False:
+        return "UNAVAILABLE"
+    documented = route.documented if route.documented is not None else route.include_in_schema
+    if documented is True:
+        return "DOCUMENTED"
+    if available is True and documented is False:
+        return "UNDOCUMENTED"
+    return "UNKNOWN"
 
 
 def _framework(handler: str) -> bool:
-    if not isinstance(handler, str):
+    if type(handler) is not str:
         return False
     module = handler.partition(":")[0]
     return module.partition(".")[0] in {"fastapi", "starlette", "sharpit"}
@@ -111,7 +178,7 @@ def _framework(handler: str) -> bool:
 
 def _valid(route: ApiRouteInfo) -> bool:
     return (
-        isinstance(route.path, str)
+        type(route.path) is str
         and route.path.startswith("/")
         and len(route.path) <= MAX_PATH_LENGTH
         and "?" not in route.path
@@ -119,5 +186,5 @@ def _valid(route: ApiRouteInfo) -> bool:
         and "\n" not in route.path
         and "\r" not in route.path
         and bool(route.methods)
-        and all(isinstance(method, str) and method.upper() in METHODS for method in route.methods)
+        and all(type(method) is str and method.upper() in METHODS for method in route.methods)
     )

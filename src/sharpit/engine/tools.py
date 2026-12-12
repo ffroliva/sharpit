@@ -226,7 +226,7 @@ def dismissal_store(ctx: SharpitContext) -> DismissalStore:
     return ctx.lazy("dismissals", lambda: DismissalStore(Path(ctx.settings.state_dir)))
 
 
-_NO_ROUTE_MODEL = ApiModel((), (), ("This framework adapter does not expose route details.",))
+_NO_ROUTE_MODEL = ApiModel((), (), ("This framework adapter does not expose route details.",), exposure_available=False)
 
 
 def rest_api_source_index(ctx: SharpitContext) -> appsource.SourceIndex | None:
