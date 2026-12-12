@@ -178,7 +178,7 @@ in which case an absolute budget measured on CI's interpreter replaces it.
   with every safety check removed, so the checks are about 2.56 µs of it. They cannot be dropped, no cheaper form was
   found (a single regular expression takes 26.6 µs), and hashing the 8 KiB text (about 1.8 µs) is what detects a
   repeated URL.
-- **Consequences.** The row fails when the sensor's own work passes 40 % of the bare search, against 27.5 % to 32 %
+- **Consequences.** The row fails when the sensor's own work passes 40 % of the bare search, against 25 % to 32 %
   measured on the Windows leg. A smaller regression than that passes this row; the other URL sink rows keep their
   absolute budgets.
 
