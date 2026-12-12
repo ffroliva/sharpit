@@ -113,7 +113,8 @@ def query_parameter_bound(parameter: object, name: str) -> ApiQueryParameterBoun
                 return ApiQueryParameterBound(name, numeric, True)
             unknown = unknown or constraint_unknown
         return ApiQueryParameterBound(name, numeric, None if unknown else False)
-    except Exception:  # noqa: BLE001 - malformed or changed framework metadata is unknown, never fatal
+    # Malformed or changed framework metadata is unknown, never fatal.
+    except Exception:  # noqa: BLE001
         return ApiQueryParameterBound(name, None, None)
 
 

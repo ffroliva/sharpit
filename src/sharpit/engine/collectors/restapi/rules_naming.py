@@ -249,23 +249,28 @@ def _noun_headed(words: list[str]) -> bool:
     return plural or last in _NOUN_HEADS
 
 
+def _configured(segment: str, extra_action_words: Sequence[str], ignored_words: Sequence[str]) -> bool | None:
+    """The configured judgment for a segment; None when neither list decides."""
+    words = _words(segment)
+    names = {segment.lower(), words[0] if words else segment.lower()}
+    if not names.isdisjoint(ignored_words):
+        return False
+    return True if not names.isdisjoint(extra_action_words) else None
+
+
 def _is_action(
     method: str, segments: list[str], index: int, extra_action_words: Sequence[str], ignored_words: Sequence[str]
 ) -> bool:
     segment = segments[index]
-    words = _words(segment)
-    lead = words[0] if words else segment.lower()
-    lower = segment.lower()
-    if lower in ignored_words or lead in ignored_words:
-        return False
-    if lower in extra_action_words or lead in extra_action_words:
-        return True
+    configured = _configured(segment, extra_action_words, ignored_words)
+    if configured is not None:
+        return configured
     if _legacy_verb_segment(segment):
         return True
-    if lower in _NOUN_SEGMENTS:
+    words = _words(segment)
+    if segment.lower() in _NOUN_SEGMENTS or not words:
         return False
-    if not words:
-        return False
+    lead = words[0]
     if lead in _ACTIONS:
         return len(words) == 1 or not _noun_headed(words) or _action_shaped(method, segments, index)
     if lead not in _AMBIGUOUS:
