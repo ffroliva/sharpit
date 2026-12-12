@@ -24,7 +24,9 @@
   import Overview from './views/Overview.svelte';
   import RestApi from './views/RestApi.svelte';
   import ServerStatus from './views/ServerStatus.svelte';
+  import Scheduled from './views/Scheduled.svelte';
   import SqlTrace from './views/SqlTrace.svelte';
+  import Startup from './views/Startup.svelte';
   import Threads from './views/Threads.svelte';
   import Vulnerabilities from './views/Vulnerabilities.svelte';
   // 0.4 placeholders: each routes only while its lib/panels04 flag is true; the owning lane replaces the view file
@@ -193,6 +195,8 @@
           {:else if current.id === 'exceptions'}<Exceptions panel={current} />
           {:else if current.id === 'log-tail'}<LogTail />
           {:else if current.id === 'threads'}<Threads />
+          {:else if current.id === 'startup'}<Startup />
+          {:else if current.id === 'scheduled'}<Scheduled />
           {:else if current.id === 'health'}<Health panel={current} />
           {:else if current.id === 'http-probe'}<HttpProbe panel={current} q={$route.q} />
           {:else if current.id === 'sql-trace'}<SqlTrace panel={current} />

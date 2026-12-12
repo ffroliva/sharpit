@@ -2,9 +2,7 @@
   import PanelShell from '../components/PanelShell.svelte';
   import { get } from '../lib/api';
   import { loader } from '../lib/load.svelte';
-
-  interface ScheduledTask { runnable: string; triggerType: string; expression: string | null; initialDelayMs: number | null; timeUnit: string | null }
-  interface ScheduledReport { schedulingPresent: boolean; total: number; tasks: ScheduledTask[] }
+  import type { ScheduledReport, ScheduledTask } from '../lib/types';
   let query = $state('');
   const report = loader(() => get<ScheduledReport>('scheduled'));
   $effect(() => { void report.reload(); });

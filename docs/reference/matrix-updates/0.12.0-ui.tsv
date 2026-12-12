@@ -1,0 +1,7 @@
+startup:nested-steps	partial	The ASGI adapter records one root lifespan duration; it does not collect import, handler, nested-step or process-start measurements.
+scheduled:run-history	missing	Sharpit reports scheduled task definitions only; scheduled run events and history have no API DTO.
+threads:download	missing	Sharpit has no thread-dump download action or route.
+threads:per-thread-cpu	partial	CPU and user time are available only for the calling thread, not for every host thread.
+threads:deadlock-and-lock-metadata	n-a	Python's public threading API provides no lock owner or waiter graph; the corresponding report fields are fixed null or false placeholders.
+live-memory:report	missing	Sharpit has no memory report DTO or GET api/live-memory route.
+code-paths:runtime-tree	missing	The code-path routes return an unavailable floor response rather than collected runtime trees.

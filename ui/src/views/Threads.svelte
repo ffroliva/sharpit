@@ -48,11 +48,10 @@
   {/snippet}
   {#if report.data}
     {@const r = report.data}
-    {@const snapshot = r as ThreadReport & { capturedAt: number | null; totalThreads: number; daemonThreads: number }}
-    {#if typeof snapshot.totalThreads === 'number' && typeof snapshot.daemonThreads === 'number'}
+    {#if typeof r.totalThreads === 'number' && typeof r.daemonThreads === 'number'}
       <p class="sm muted summary">
-        {#if typeof snapshot.capturedAt === 'number'}Captured <time datetime={new Date(snapshot.capturedAt).toISOString()}>{new Date(snapshot.capturedAt).toLocaleString()}</time> · {/if}
-        {snapshot.totalThreads} threads · {snapshot.daemonThreads} daemon
+        {#if typeof r.capturedAt === 'number'}Captured <time datetime={new Date(r.capturedAt).toISOString()}>{new Date(r.capturedAt).toLocaleString()}</time> · {/if}
+        {r.totalThreads} threads · {r.daemonThreads} daemon
       </p>
     {/if}
     <div role="tablist" class="tabs" aria-label="View">
@@ -74,8 +73,8 @@
             <button class="link mono" aria-expanded={open === `t${t.id}`} onclick={() => toggle(`t${t.id}`)}>{t.name}</button>
             <span class="tag {t.state === 'WAITING' ? 'muted' : 'ok'}">{t.state}</span>
             {#if t.daemon}<span class="sm muted">daemon</span>{/if}
-            {#if typeof (t as typeof t & { cpuTimeMillis?: number | null }).cpuTimeMillis === 'number'}<span class="sm muted">{(t as typeof t & { cpuTimeMillis: number }).cpuTimeMillis} ms CPU</span>{/if}
-            {#if typeof (t as typeof t & { userTimeMillis?: number | null }).userTimeMillis === 'number'}<span class="sm muted">{(t as typeof t & { userTimeMillis: number }).userTimeMillis} ms user</span>{/if}
+            {#if typeof t.cpuTimeMillis === 'number'}<span class="sm muted">{t.cpuTimeMillis} ms CPU</span>{/if}
+            {#if typeof t.userTimeMillis === 'number'}<span class="sm muted">{t.userTimeMillis} ms user</span>{/if}
             {#if open === `t${t.id}`}{@render stack(t.stackTrace)}{/if}
           </li>
         {/each}

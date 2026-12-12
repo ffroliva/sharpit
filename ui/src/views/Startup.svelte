@@ -2,15 +2,15 @@
   import PanelShell from '../components/PanelShell.svelte';
   import { get } from '../lib/api';
   import { loader } from '../lib/load.svelte';
+  import type { StartupReport, StartupStep } from '../lib/types';
 
-  interface StartupStep { id: number; parentId: number | null; name: string; durationMs: number; tags: { key: string; value: string }[] }
   const bands = [
     { id: 'fastest', label: 'Fastest' }, { id: 'fast', label: 'Fast' }, { id: 'medium', label: 'Medium' },
     { id: 'slow', label: 'Slow' }, { id: 'slowest', label: 'Slowest' },
   ];
   let query = $state('');
   let selectedBand = $state('all');
-  const report = loader(() => get<{ steps: StartupStep[] }>('startup'));
+  const report = loader(() => get<StartupReport>('startup'));
   $effect(() => { void report.reload(); });
 
   const duration = (value: number) => (Number.isFinite(Number(value)) ? Math.max(0, Number(value)) : 0);
