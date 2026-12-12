@@ -89,6 +89,7 @@ FRAGMENTS_0_12_0 = [
     ("contract", "0.12.0-contract.tsv"),
     ("agents", "agent-specialists.tsv"),
     ("dependencies", "0.12.0-dependencies.tsv"),
+    ("database", "0.12.0-database.tsv"),
 ]
 
 SECTION_HEADING_0_7_0 = "## 0.7.0 against BootUI 2.4.0: deviations"

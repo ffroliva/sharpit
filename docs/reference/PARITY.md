@@ -589,7 +589,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 ## 0.12.0 against BootUI 2.7.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (67 entries):
+the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (69 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -604,8 +604,6 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (67 entries):
 | contract | rule:RAPI-PAGE-005 | missing | A page-size query parameter without an upper bound applies to FastAPI routes; not ported. |
 | contract | rule:PT-A02-009 | missing | A cross-origin Cross-Origin-Resource-Policy next to a session cookie applies to any HTTP response; not ported. |
 | contract | rule:PT-A04-001 | missing | A publicly cacheable authentication challenge applies to any HTTP response; not ported. |
-| contract | rule:DB-SERVER-009 | missing | An end-of-life database server major applies to any application; not ported. |
-| contract | rule:DB-POOL-006 | missing | Disabled pooling or connection validation has a SQLAlchemy counterpart (NullPool); not ported. |
 | contract | rule:SEC-WS-001 | missing | Starlette declares no WebSocket origin policy to read; sharpit does not record WebSocket routes as a coverage limit either. |
 | contract | rule:SEC-PROXY-001 | partial | sharpit reports unrestricted proxy-header trust under its own id, SEC-FAPI-003; the BootUI pentest check PT-A05-044, which sharpit also ports, reports the middleware separately. |
 | contract | rule:RAPI-VALID-008 | n-a | The rule reads Kotlin constructor-parameter annotation targets. |
@@ -658,5 +656,9 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (67 entries):
 | agents | docs:playbook-errors-caught-sensor | adapted | sharpit has no runtime caught-exception sensor to read or switch on: the advisors' source analysis and the pytest plugin's sys.monitoring observation stand in, and jobs and messages become background tasks. |
 | agents | docs:playbook-errors-runtime-impact | n-a | sharpit has no runtime impact read, so the step that reads it before an edit is dropped. |
 | agents | docs:playbook-python-performance-capture | adapted | BootUI's escalation table and artifact discipline with py-spy and tracemalloc in place of jcmd, JFR, HPROF and NMT, whose command recipes are dropped. |
+| agents | docs:thread-investigation | adapted | BootUI's runbook works from retained thread captures, observation sessions, lock owners and deadlock cycles; sharpit has live thread and asyncio task readings only and CPython reports no lock owner, so the runbook traces shared frames to source and proposes py-spy dump samples for what sharpit cannot show. |
+| agents | docs:runtime-recipes | adapted | BootUI's java-agent-and-recipes holds Java agent probes, which sharpit cannot run, and two recipes that are ported: database operational evidence (PostgreSQL added) and retained advisor violations, without structured source locations or a comparison between scans, which sharpit does not report. |
 | dependencies | vulnerability:cvss-v4-port | adapted | The scorer uses a Python function and the existing Finding DTO in place of BootUI's Java class and record; accepted vectors, version selection, thresholds and score results match BootUI 2.7.0. |
 | dependencies | vulnerability:raw-alias-clustering | adapted | Sharpit retains raw OSV aliases on each finding for cached count recomputation; cluster keys use advisory IDs and raw aliases while display aliases may still include upstream IDs. |
+| database | rule:DB-SERVER-009 | adapted | BootUI also judges Oracle (below 19c); The Oracle branch is not ported yet, because sharpit reads no Oracle catalog; it is planned with the Oracle advisor. The version is the one the SQLAlchemy dialect reports (server_version_info) instead of JDBC DatabaseMetaData, and an engine whose dialect is not PostgreSQL, MySQL or MariaDB is skipped. |
+| database | rule:DB-POOL-006 | adapted | BootUI judges Agroal pooling-enabled and background, foreground and borrow validation, and HikariCP validationTimeout and connectionTestQuery; SQLAlchemy has none of these, so the rule fires only for NullPool (pooling disabled) and leaves pool_pre_ping to DB-POOL-001. NullPool is deliberate behind an external pooler such as PgBouncer, which sharpit cannot detect (a URL value is never read), so the rule still reports it at MEDIUM and its text and recommendation say to dismiss the finding when an external pooler multiplexes the connections. SQLite is not judged, as in BootUI's server-datasource scope. |
