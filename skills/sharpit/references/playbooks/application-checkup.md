@@ -9,7 +9,7 @@ investigation rather than scanning every panel. Load the [shared contract](READM
 
 Confirm the user's goal (otherwise general application health), application/repository identity, catalog, permissions,
 and collection budget. Source code and representative traffic are needed to turn runtime findings into verified fixes.
-Do not assume dependency upgrades or major framework refactors are the goal.
+Do not assume a production audit, dependency upgrades, or major framework refactors are the goal.
 
 ## Investigation
 
@@ -46,17 +46,17 @@ Start with existing evidence and permitted reads. `get_health` returns a cached 
 | Exceptions or an error behind a successful response | [Errors and hidden failures](errors-and-hidden-failures.md) |
 | Memory growth, thread contention, or event loop stalls | [Python performance and memory](python-performance-and-memory.md) |
 | Slow start-up, cold starts, or a start-up signal from step 4 | [Start-up performance](startup-performance.md) |
-| Security findings, exposed routes, or vulnerable dependencies | [Security review](security-review.md) |
+| Security findings, exposed routes, request input reaching a sink, or vulnerable dependencies | [Security review](security-review.md) |
 
 Name any proposed fresh scans (`sharpit architecture scan` (CLI only, after the user's approval), `sharpit fastapi scan` (CLI only, after the user's approval), `sharpit db scan` (CLI only, after the user's approval), `sharpit security scan` (CLI only, after the user's approval),
-`sharpit vulnerabilities scan` (CLI only, after the user's approval)) and obtain the required approval first. Do not run memory, security, vulnerability, or
+`sharpit vulnerabilities scan` (CLI only, after the user's approval)) and obtain the required approval first. Do not run memory, pentest, vulnerability, or
 database metadata actions as an implicit "check everything" step.
 
 ## Fix and verify
 
 Produce the shared Context/Coverage/Actions/Approval plan. Distinguish confirmed fixes, investigations, and optional
 improvements. In review-first mode stop here. Under explicit bounded delegation, execute only covered actions through
-the focused guide, then [verify the changes](verify-my-changes.md). A higher score alone is not acceptance criteria.
+the focused guide, then [verify the changes](verify-my-changes.md). A higher score is not acceptance criteria.
 
 ## Stop and report
 

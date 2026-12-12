@@ -115,9 +115,11 @@ behind it, a ranked plan, open questions, and what it could not check:
 | `sharpit-database` | Repeated SQL, N+1 queries, transactions, SQLAlchemy statistics, and connection pools |
 | `sharpit-security` | Security findings, authentication and authorization, exposed routes, and vulnerable dependencies |
 
-The agents are read-only: Claude Code denies them the edit tools, and Copilot allows them only reading, searching,
-shell commands, skills, and the sharpit MCP tools. Shell access is limited by instruction, not by the client. They
-recommend; you decide and apply. They act only on your request: when you ask to make a sharpit application faster,
+The agents are read-only: Claude Code denies them the edit and web tools and stops them after 40 turns, and Copilot
+allows them only reading, searching, shell commands, skills, and the sharpit MCP tools. The shell is limited by
+instruction, not by the client: the shared rules forbid writing files and data-changing requests. They
+recommend; you decide and apply. Scans run only within the scope you delegate, and otherwise the report lists them
+for your approval. They act only on your request: when you ask to make a sharpit application faster,
 leaner, or safer, the client can delegate to the matching agent, and you can name one directly, for example
 "Ask the sharpit-performance agent why start-up is slow", or in Claude Code mention
 `@agent-sharpit:sharpit-performance`. They never start from sharpit events or on page load.

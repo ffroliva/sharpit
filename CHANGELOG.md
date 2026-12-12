@@ -5,6 +5,19 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- The sharpit agents ship with the plugin for Claude Code and GitHub Copilot CLI: `sharpit-operator`,
+  `sharpit-performance`, `sharpit-database`, and `sharpit-security`. Each recommends and never edits, runs one playbook
+  against a running application, and returns evidence with a ranked plan. Scans run only within the scope the user
+  delegated. They share one set of rules in the skill, `references/agent-core.md`
+  ([AI agents](website/docs/ai-agents.md#sharpit-agents)).
+- Start-up performance playbook: measures start-up without sharpit, over repeated runs with a behavior check, and
+  ranks options cheapest first: server command, workers and preloading, compiled bytecode, deferred imports and lazy
+  clients, lifespan work, container image, and Python version. The application checkup includes a start-up step.
+- Security review playbook: ranks Security advisor, FastAPI security, pentest, and dependency findings by real
+  exposure; every scan needs approval or a delegated scope.
+
 ## [0.11.0] - 2026-12-12
 
 ### Added
@@ -18,15 +31,6 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - The console adds a Live Activity request profile drawer and BootUI 2.6.0 advisor-rule search and severity filters. The vulnerabilities view identifies dependencies whose advisory candidates could not be assessed.
 - `get_live_activity` accepts type, severity, text, route and run qualifiers in its query. `get_vulnerabilities_report` includes dependencies with unassessed advisory candidates and reports candidate counts.
 - A Flask-SQLAlchemy example demonstrates the pytest N+1 gate with a deliberately inefficient route and a `selectinload` fix.
-- The sharpit agents ship with the plugin for Claude Code and GitHub Copilot CLI: `sharpit-operator`,
-  `sharpit-performance`, `sharpit-database`, and `sharpit-security`. Each is read-only, runs one playbook against a
-  running application, and returns evidence with a ranked plan. They share one set of rules in the skill,
-  `references/agent-core.md` ([AI agents](website/docs/ai-agents.md#sharpit-agents)).
-- Start-up performance playbook measures start-up without sharpit, over repeated runs with a behavior check, and
-  ranks options cheapest first: server command, workers and preloading, compiled bytecode, deferred imports and lazy
-  clients, lifespan work, container image, and Python version. The application checkup now includes a start-up step.
-- Security review playbook ranks Security advisor, FastAPI security, pentest, and dependency findings by real
-  exposure and keeps every scan behind explicit approval.
 
 ### Changed
 

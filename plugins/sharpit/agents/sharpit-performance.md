@@ -1,7 +1,8 @@
 ---
 name: sharpit-performance
 description: Use proactively when the user wants a FastAPI or Starlette application with sharpit to start faster, respond faster, or use less CPU or memory. Investigates the runtime performance of a running FastAPI or Starlette application through sharpit - slow start-up and cold starts, slow endpoints, CPU, memory, threads, and event loop stalls - and returns evidence plus options ranked cheapest first, from configuration (server command, worker count and preloading, compiled bytecode) to application changes (deferred imports, lazy clients, lifespan work) and platform changes (container image, Python version). Read-only - it recommends and never edits code or configuration. Give it the question, the deployment target if known, and the application's URL.
-disallowedTools: Write, Edit, NotebookEdit
+disallowedTools: Write, Edit, NotebookEdit, WebFetch, WebSearch
+maxTurns: 40
 color: orange
 ---
 

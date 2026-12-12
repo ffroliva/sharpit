@@ -8,7 +8,8 @@ faster". Load the [shared contract](README.md). For CPU, memory, threads, or eve
 serving, use [Python performance and memory](python-performance-and-memory.md) instead.
 
 Start-up work is **measure, change one thing, measure again, and prove behavior unchanged**. A faster start that serves
-different behavior is a broken build, not a gain. This guide produces a ranked plan; it never applies a change.
+different behavior is a broken build, not a gain. By default this guide produces a ranked plan; applying an option
+needs the contract's **Fix within scope** delegation, and a sharpit agent never applies one.
 
 ## Prerequisites
 
@@ -40,6 +41,9 @@ provisional ranking, and return the questions with the plan.
 | `get_config` | `sharpit config --query <name> --json` | Effective, masked configuration such as debug, reload, or worker settings the application reads |
 | `get_side_effects` | `sharpit side-effects --limit 20 --json` | Processes and files the start-up touched; advertised only while a side-effects sensor records |
 
+The evidence describes the running process, which is usually a development launch: read how production starts from the
+Dockerfile or deployment configuration, or record it as an open question, before ranking launch-level options.
+
 The timeline is recorded by the FastAPI and Starlette adapter and holds one step: sharpit does not time individual
 imports or dependency providers. `startupTimeMillis` starts at `sharpit.install()`, so the import time of the
 application module before that call is not in either number; time to healthy (below) and `python -X importtime` cover
@@ -64,9 +68,16 @@ Paginated reads carry `page.hasMore`; narrow `--query` or raise `--limit` rather
 time to stderr. It imports the application, which runs its module-level code: name it and obtain approval, run it in
 the development environment with development configuration, and never against production settings.
 
+For start-up CPU beyond imports, use Python's own profiler from the first instant, with approval:
+`python -m cProfile -o <approved-path> -m uvicorn <module>:app`, stopped once the application is healthy. The profile
+stays on the machine; it can contain function names and paths. A sharpit agent runs neither: both import and run the
+application and write files, so it names them in the plan for the caller.
+
 ## Measurement protocol
 
-No number counts without these conditions. Record them with every result.
+No number counts without these conditions. Record them with every result. A sharpit agent does not run this protocol,
+because it restarts the application: it writes the steps into the plan for the caller and interprets results the
+caller supplies.
 
 1. **Fix the environment.** Same host, the same CPU and memory limits as the target (for example
    `docker run --cpus=2 --memory=2g`), the same dependencies running, the same image. Timings on an unconstrained
@@ -91,8 +102,9 @@ No number counts without these conditions. Record them with every result.
 
 ## Option ladder
 
-Rank options cheapest first. Present every applicable rung with its expected gain, cost, risk, prerequisites, and how
-sharpit verifies it. Gains depend on the application: measure them with the protocol rather than quoting figures.
+Rank options cheapest first. Give every applicable rung its expected gain, cost, risk, prerequisites, and how sharpit
+verifies it; when the report has to stay short, detail the leading options and name the rest. Gains depend on the
+application: measure them with the protocol rather than quoting figures.
 
 ### 1. Configuration only
 
@@ -116,6 +128,9 @@ image with a cold page cache) as well as a warm restart; a warm restart is not t
 | Bound or defer network calls in lifespan and startup hooks; warm-ups after readiness | Removes stalls on unreachable dependencies | Only when the application tolerates a cold first request | `get_startup_timeline`; readiness timing |
 | Migrations as a deployment step instead of at start | Removes migration time and its SQL from every start | Only when the deployment guarantees ordering | No `STARTUP` rows from migrations in `get_sql_traces`; `get_alembic_migrations` |
 | Connection-pool sizing and timeouts | Removes stalls when the database is slow to answer | Too small a pool moves contention to requests | `get_database_connection_pools` |
+| Remove unused routers, middleware, and integrations | Varies | Removing one the application needs fails at runtime; confirm against source | `get_beans` and `get_mappings`; behavior A/B |
+| Caching: what to cache, where (in-process or shared), and how it is invalidated | Request latency more than start-up; avoid preloading large caches at start | Stale data; memory growth | Hit ratio under the agreed workload, from the application's own meters (`get_metrics`) |
+| Thread and worker pools (the AnyIO thread limiter, database and client pools) | Throughput and request latency rather than start-up | Pool-size assumptions; blocking calls on the event loop | `get_threads` |
 
 ### 3. Platform changes
 
@@ -128,6 +143,7 @@ image with a cold page cache) as well as a warm restart; a warm restart is not t
 
 - Do not change launch flags, packaging, images, or configuration to take a measurement without approval; propose the
   change and its measurement instead.
+- Never arm sharpit's sensors, or attach any instrumentation, in a production process.
 - Do not enable sharpit in a production profile to diagnose start-up. Diagnose in development; measure without
   sharpit.
 - Do not arm `SHARPIT_AGENT_SENSORS` to see start-up side effects without approval: the audit hook it installs cannot
@@ -137,7 +153,7 @@ image with a cold page cache) as well as a warm restart; a warm restart is not t
 ## Fix and verify
 
 The plan names, for each option: the change, its prerequisites, the measurement steps from the protocol, the behavior
-A/B URLs, and the rollback. In review-first mode stop there. For approved changes, apply one option per step, repeat
+A/B URLs, and the rollback. In review-first mode stop there. Under Fix within scope, apply one option per step, repeat
 the protocol, and use [Verify my changes](verify-my-changes.md) for behavior. Report each step's median and range,
 time to healthy, memory, first-request latency where relevant, and the environment they were measured in.
 

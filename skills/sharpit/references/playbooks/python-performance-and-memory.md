@@ -14,6 +14,9 @@ representative workload, OS environment, and host resource limits.
 BootUI provides JVM-specific tools (such as HotSpot heap dumps, JFR profiling, and GC tuning); sharpit runs on Python
 and FastAPI and does not have those JVM diagnostic mechanisms. Obtain process-level memory (RSS) and CPU metrics from
 the operating system or host environment where permitted.
+Do not enumerate unrelated processes, attach on a guessed name, use elevated privileges, or work around read-only or
+disabled policies. Do not expose command lines that may contain credentials. No single memory reading or `WAITING`
+thread proves a defect.
 
 BootUI’s escalation table and capture discipline apply: begin with existing in-process evidence, then request OS/process evidence if needed. Keep profiler output local; never upload it.
 
@@ -92,6 +95,8 @@ Validate the root cause in source code before editing:
   dedicated background workers.
 - Add pagination (`limit` / `offset` or keyset pagination) to database queries to prevent unbounded in-memory lists.
 - Set bounds and TTL eviction on in-memory caches.
+
+Do not reflexively enlarge pools or memory limits, or force garbage collection, to make a reading look better.
 
 In review-first mode, propose the fix in the action plan and stop. Under approved execution, use
 [Verify my changes](verify-my-changes.md). Replay the agreed workload with equivalent concurrency and warmup.

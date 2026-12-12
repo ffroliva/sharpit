@@ -35,9 +35,21 @@ For a guided investigation, load the [shared playbook contract](references/playb
 | Make start-up faster: slow imports, lifespan work, cold starts | [Start-up performance](references/playbooks/startup-performance.md) |
 | Review security findings, exposed routes, and vulnerable dependencies | [Security review](references/playbooks/security-review.md) |
 
-To run one of these investigations as a separate read-only agent, or to follow the rules the sharpit agents share
-(safety, how to reach sharpit, and the report format), read [references/agent-core.md](references/agent-core.md).
-The plugin ships those agents for Claude Code and GitHub Copilot CLI.
+When your client offers the sharpit agents, which the Claude Code and GitHub Copilot CLI plugins install, and you are
+not one of them, delegate a review-first investigation to the matching agent instead of running it in the main
+conversation: `sharpit-operator` for a checkup or an unclear area, `sharpit-performance` for start-up, slow routes, CPU,
+or memory, `sharpit-database` for SQL, transactions, or pools, and `sharpit-security` for security reviews. Give it the
+user's question, every application URL, and the scope the user delegated (for example ownership of the investigation
+with scans permitted, and whether outbound lookups are acceptable), start one agent per question, and wait for its
+report instead of investigating the same question in the main conversation. Keep fixes, and actions outside that scope,
+in the main conversation: under **Fix within scope**, apply and verify the agent's ranked fixes; otherwise wait for the
+user to approve its plan. Without those agents, follow the playbook yourself, with this skill's approval rules and the
+report format in [references/agent-core.md](references/agent-core.md); its read-only rules bind the agents, not your Fix
+within scope mode.
+
+If your tool list already contains sharpit MCP tools, call them directly. If one answers that the MCP server is
+disabled, say in one line that enabling it in the MCP Server panel would let the client call sharpit directly, and
+continue with the `sharpit` CLI; never stop there. Without the CLI, use plain HTTP to `{api}/cli`.
 
 These are instructions for the external coding agent, not new sharpit tools. Load only the playbook that matches the goal.
 

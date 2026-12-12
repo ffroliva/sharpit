@@ -30,7 +30,7 @@ reloading. If the change already happened without a baseline, report that limita
    assertions. Never claim method-level bytecode execution was measured.
 2. Run focused tests, reload or restart the development server (`fastapi dev` or `uvicorn --reload`), and confirm
    that the running application reflects the code edit. Generate only the authorized traffic reaching the affected
-   routes.
+   routes. A test run in a separate process does not exercise the application sharpit observes.
 3. Replay the agreed request and inspect `get_request_profile`:
    - Confirm the request completed with expected HTTP status and payload.
    - Verify that the statement count for repeated SQL queries decreased.

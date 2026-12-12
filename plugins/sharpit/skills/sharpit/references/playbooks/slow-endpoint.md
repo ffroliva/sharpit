@@ -47,7 +47,8 @@ Identify whether the symptom includes startup, downstream dependencies, streamin
 ## Fix and verify
 
 Read impact, validate the source mechanism, and propose the smallest change. In review-first mode stop before editing.
-For approved execution, run functional tests, reload the application, and replay the agreed workload. Compare the
+For approved execution, record the pre-change measurement over warm traffic first (sharpit pins no baseline), run
+functional tests, reload the application, and replay the agreed workload. Compare the
 chosen statistic over predefined samples, after equivalent warmup, with identical data/concurrency and comparable
 dependencies. Include errors and timeouts, not just successful fast samples.
 
