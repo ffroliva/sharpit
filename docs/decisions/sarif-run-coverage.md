@@ -2,8 +2,8 @@
 
 ## Status
 
-Implemented in the pytest SARIF writer (`--sharpit-sarif PATH`). Each of the following is a default taken that needs
-the maintainer's word, and the names are also pending an agreed shape with BootUI (jdubois/boot-ui#1794):
+Implemented in the pytest SARIF writer (`--sharpit-sarif PATH`). The names below are provisional, pending a shape shared
+with BootUI (jdubois/boot-ui#1794):
 
 - the property names `advisorsNotChecked`, `advisorsAssessedInPart` and `warnings`, and the notification ids;
 - the notification level `note`;
@@ -12,7 +12,7 @@ the maintainer's word, and the names are also pending an agreed shape with BootU
 - the not-checked note following the not-checked list (an advisor that assessed one application gets none);
 - no count of the routes and SQL the tests did not exercise.
 
-BootUI 2.6.0 has no SARIF writer; its draft writer (jdubois/boot-ui#1666, unmerged) uses other names and the level
+BootUI 2.6.0 has no SARIF writer; a BootUI proposal (jdubois/boot-ui#1666) uses other names and the level
 `warning`.
 
 ## Decision
