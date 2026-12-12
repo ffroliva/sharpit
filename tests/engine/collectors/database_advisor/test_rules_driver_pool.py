@@ -359,3 +359,40 @@ def test_query_string_values_are_never_kept() -> None:
 
     assert "qs-" not in repr(facts)
     assert facts[3] == frozenset()
+
+
+def test_pool_006_null_pool_is_reported_as_disabled_pooling() -> None:
+    # ported: DatabaseAdvisorPoolRulesTests.poolValidationDisabledRuleFlagsAgroalPoolingAndValidationAndHikariMisconfigurations  # noqa: E501
+    source = _source("mysql", pool=Pool("NullPool", None, False, None, None, None, True, False))
+
+    outcome = _check("DB-POOL-006", source)
+
+    assert isinstance(outcome, list)
+    assert [(target, identity) for target, _text, identity in outcome] == [("db", "ds=db|pool=validation")]
+    assert outcome[0][1] == (
+        "Datasource `db`: connection pooling is disabled (NullPool), opening a physical connection per operation, "
+        "unless an external pooler (PgBouncer, RDS Proxy, ProxySQL) multiplexes them. Evidence: effective."
+    )
+
+
+@pytest.mark.parametrize("kind", ["QueuePool", "AsyncAdaptedQueuePool", "StaticPool", "SingletonThreadPool"])
+def test_pool_006_a_pool_that_keeps_connections_passes(kind: str) -> None:
+    # ported: DatabaseAdvisorPoolRulesTests.poolValidationDisabledRuleFlagsAgroalPoolingAndValidationAndHikariMisconfigurations  # noqa: E501
+    assert _check("DB-POOL-006", _source(pool=_pool(kind=kind))) == []
+
+
+def test_pool_006_pre_ping_off_is_left_to_pool_001() -> None:
+    # derived: BootUI judges validation of its own pool settings; SQLAlchemy's pre_ping is judged by DB-POOL-001
+    assert _check("DB-POOL-006", _source(pool=_pool(pre_ping=False, recycle=-1))) == []
+
+
+def test_pool_006_unreadable_pool_is_not_evaluated() -> None:
+    # derived: BootUI skips a datasource whose pool settings were not reported, never a pass
+    assert isinstance(_check("DB-POOL-006", _source(pool=None)), str)
+
+
+def test_pool_006_sqlite_is_not_judged() -> None:
+    # derived: BootUI applies the rule to PostgreSQL, MySQL and MariaDB only
+    source = _source("sqlite", pool=Pool("NullPool", None, False, None, None, None, True, False))
+
+    assert isinstance(_check("DB-POOL-006", source), str)
