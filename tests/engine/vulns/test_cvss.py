@@ -1,6 +1,7 @@
 """CVSS v3 base score and severity buckets (ported from BootUI CvssV3BaseScoreTests / DependencyReports)."""
 
 import math
+from pathlib import Path
 
 import pytest
 
@@ -73,6 +74,87 @@ def test_metrics_in_any_order():
 # ported: CvssV3BaseScoreTests.returnsNullForACvss40Vector
 def test_cvss40_is_none():
     assert cvss3_base_score("CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:N/SC:N/SI:L/SA:N") is None
+
+
+# ported: CvssV4ScoreTests.scoresFirstSpecificationExample
+def test_cvss4_first_specification_example():
+    vector = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
+    assert parse_score("CVSS_V4", vector) == 9.3
+    maximum_impact = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H"
+    assert parse_score("CVSS_V4", maximum_impact) == 10.0
+
+
+# ported: CvssV4ScoreTests.scoresRealGitHubAdvisoryVectorsLikeTheirPublishedSeverity
+def test_cvss4_published_advisory_vector():
+    assert parse_score("CVSS_V4", "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:N/SC:N/SI:L/SA:N") == 6.9
+    assert parse_score("CVSS_V4", "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:L/VI:L/VA:N/SC:N/SI:N/SA:N") == 6.3
+    assert parse_score("CVSS_V4", "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N/E:U") == 7.2
+    assert parse_score("CVSS_V4", "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N") == 9.2
+    assert parse_score("CVSS_V4", "CVSS:4.0/AV:N/AC:L/AT:P/PR:L/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N/E:U") == 2.3
+
+
+# ported: CvssV4ScoreTests.matchesFirstReferenceCalculatorForEveryMacroVectorAndSampledVectors
+def test_cvss4_matches_first_reference_vectors():
+    mismatches = []
+    checked = 0
+    for line in Path(__file__).with_name("cvss-v4-first-reference.csv").read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        vector, expected_text = line.rsplit(",", 1)
+        actual = parse_score("CVSS_V4", f"CVSS:4.0/{vector}")
+        expected = float(expected_text)
+        checked += 1
+        if actual != expected:
+            mismatches.append(f"{line} -> {actual}")
+    assert checked > 350
+    assert not mismatches
+
+
+# ported: CvssV4ScoreTests.acceptsAnyMetricOrderAndIgnoresSupplementalMetrics
+def test_cvss4_accepts_metric_order_and_supplemental_metrics():
+    vector = "CVSS:4.0/SA:N/SI:N/SC:N/VA:H/VI:H/VC:H/UI:N/PR:N/AT:N/AC:L/AV:N"
+    assert parse_score("CVSS_V4", vector) == 9.3
+    supplemental = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N/S:P/AU:Y/R:I/V:C/RE:H/U:Red"
+    assert parse_score("CVSS_V4", supplemental) == 9.3
+
+
+# ported: CvssV4ScoreTests.appliesThreatAndEnvironmentalMetricsWhenSupplied
+def test_cvss4_scores_supplied_threat_and_environmental_metrics():
+    vector = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
+    assert parse_score("CVSS_V4", vector + "/E:U") < 9.3
+    assert parse_score("CVSS_V4", vector + "/MAV:P") < 9.3
+
+
+# ported: CvssV4ScoreTests.noImpactOnAnySystemScoresZero
+def test_cvss4_no_impact_scores_zero():
+    vector = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:N/SC:N/SI:N/SA:N"
+    assert parse_score("CVSS_V4", vector) == 0.0
+
+
+# ported: CvssV4ScoreTests.rejectsMalformedVectors
+@pytest.mark.parametrize(
+    "vector",
+    [
+        "AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N",
+        "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "CVSS:4.1/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N",
+        "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N",
+        "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N/",
+        "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N/AV:N",
+        "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N/XX:Y",
+        "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:S",
+        "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N/E:Z",
+        "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N/U:red",
+        "CVSS:4.0/AV:n/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N",
+        "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N:N",
+        "CVSS:4.0/AV:N//AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N",
+        "9.3",
+        "",
+    ],
+)
+def test_cvss4_rejects_malformed_vectors(vector: str):
+    assert parse_score("CVSS_V4", vector) is None
+    assert parse_score("CVSS_V4", None) is None
 
 
 # ported: CvssV3BaseScoreTests.returnsNullForNull

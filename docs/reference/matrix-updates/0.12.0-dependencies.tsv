@@ -1,0 +1,1 @@
+vulnerability:cvss-v4-port	adapted	The scorer uses a Python function and the existing Finding DTO in place of BootUI's Java class and record; accepted vectors, version selection, thresholds and score results match BootUI 2.7.0.

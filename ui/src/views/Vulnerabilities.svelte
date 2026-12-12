@@ -127,6 +127,7 @@
                 <td>
                   <span class={v.dismissed ? 'muted' : tone(v.severity)}>{v.severity}</span>
                   {#if v.score !== null}<span class="muted"> {v.score.toFixed(1)}</span>{/if}
+                  {#if v.cvssVersion}<span class="tag muted">CVSS {v.cvssVersion}</span>{/if}
                   {#if v.dismissed}<span class="tag muted">dismissed</span>{/if}
                 </td>
                 <td>

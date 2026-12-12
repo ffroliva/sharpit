@@ -388,6 +388,7 @@ def test_recorded_advisory_with_a_fix():
         "details": doc["details"],
         "severity": "MEDIUM",
         "score": 5.4,
+        "cvssVersion": "3.1",
         "aliases": ["CVE-2024-34064"],
         "references": [
             "https://nvd.nist.gov/vuln/detail/CVE-2024-34064",
@@ -516,16 +517,31 @@ def test_real_cvss_vector_scores():
     assert (f.score, f.severity) == (9.8, "CRITICAL")
 
 
-# ported: OsvVulnerabilityScannerTests.fallsBackToDatabaseSpecificSeverityWhenNoCvssScoreCanBeParsed
-def test_cvss_v4_only_falls_back_to_database_label():
+# ported: OsvAdvisoryInterpreterTests.scoresCvssV4OnlyAdvisoriesInsteadOfFallingBackToTheDatabaseLabel
+def test_cvss_v4_score_and_version_are_emitted():
     doc = advisory(
         affected=[widget(versions=["1.0.0"])],
         database_specific={"severity": "MODERATE"},
-        severity=[{"type": "CVSS_V4", "score": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:N/SC:N/SI:L/SA:N"}],
+        severity=[{"type": "CVSS_V4", "score": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:L/VI:L/VA:N/SC:N/SI:N/SA:N"}],
     )
     f = interpret(doc, pkg(), ID)
     assert f is not None
-    assert (f.score, f.severity) == (None, "MEDIUM")
+    assert (f.score, f.severity, f.cvss_version) == (6.3, "MEDIUM", "4.0")
+    assert f.to_dto()["cvssVersion"] == "4.0"
+
+
+# ported: OsvAdvisoryInterpreterTests.prefersAValidCvssV4AssessmentOverAHigherCvssV3OneAtTheTopLevel
+def test_cvss_v4_takes_precedence_over_a_higher_v3_score():
+    doc = advisory(
+        affected=[widget(versions=["1.0.0"])],
+        severity=[
+            CRITICAL,
+            {"type": "CVSS_V4", "score": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:L/VI:L/VA:N/SC:N/SI:N/SA:N"},
+        ],
+    )
+    f = interpret(doc, pkg(), ID)
+    assert f is not None
+    assert (f.score, f.severity, f.cvss_version) == (6.3, "MEDIUM", "4.0")
 
 
 # ported: OsvVulnerabilityScannerTests.usesOnlyTypedCvssV3EntriesAndChoosesTheHighestScore

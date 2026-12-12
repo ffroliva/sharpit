@@ -80,6 +80,7 @@ export interface Vulnerability {
   summary: string | null;
   severity: string;
   score: number | null;
+  cvssVersion: string | null;
   aliases: string[];
   references: string[];
   fixedVersions: string[];

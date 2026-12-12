@@ -37,6 +37,7 @@ VULN_KEYS = {
     "details",
     "severity",
     "score",
+    "cvssVersion",
     "aliases",
     "references",
     "fixedVersions",
