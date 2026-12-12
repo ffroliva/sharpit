@@ -18,6 +18,14 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - Security review playbook: ranks Security advisor, FastAPI security, pentest, and dependency findings by real
   exposure; every scan needs approval or a delegated scope.
 - The MCP instructions name the skill and the agents, and `sharpit --help` names `sharpit-operator`.
+- The local pentest scan reports publicly cacheable authentication challenges and cross-origin embedding of responses
+  that set session cookies. SVG responses are treated as browser documents, while JSON responses are excluded from
+  browser-header checks.
+
+### Changed
+
+- Pentest findings for insecure session-cookie configuration remain available through the Security rules. Retired
+  check IDs are reserved, and A01 plus unmatched A07 coverage hands off to the Security panel.
 
 ### Fixed
 

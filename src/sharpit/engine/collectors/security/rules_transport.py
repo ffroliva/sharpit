@@ -8,6 +8,7 @@ from sharpit.engine.collectors.security import (
     Inputs,
     RuleOutcome,
     SecurityRule,
+    Severity,
     Unknown,
     Violation,
     outcome,
@@ -28,7 +29,7 @@ def _of(inputs: Inputs, kind: str) -> list[MiddlewareFacts]:
     return [m for m in inputs.facts.middleware if simple(m.name) == kind]
 
 
-def _at(m: MiddlewareFacts, kind: str, message: str, severity: str | None = None) -> Violation:
+def _at(m: MiddlewareFacts, kind: str, message: str, severity: Severity | None = None) -> Violation:
     """The violation for one middleware; a mounted app's names its mount in the target and the message."""
     if m.mount is None:
         return Violation(kind, message, severity=severity)
@@ -46,7 +47,7 @@ def _flagged(
     test: Callable[[MiddlewareFacts], bool],
     unknown: Callable[[MiddlewareFacts], bool],
     message: str,
-    severity: Callable[[MiddlewareFacts], str | None] | None = None,
+    severity: Callable[[MiddlewareFacts], Severity | None] | None = None,
 ) -> Callable[[Inputs], RuleOutcome]:
     """One violation per ``kind`` middleware passing ``test``; unreadable options stay unknown when nothing matched."""
 

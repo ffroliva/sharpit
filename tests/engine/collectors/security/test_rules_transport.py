@@ -16,6 +16,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from fastapi import Depends, FastAPI
+from sharpit.engine.collectors.pentesting import report as pentesting_report
 from sharpit.engine.collectors.security import Inputs, View
 from sharpit.engine.collectors.security.report import scan_evaluation
 from sharpit.engine.spi import SecuredRoute, SecurityFacts, SecurityModel
@@ -78,6 +79,15 @@ def test_session_cookie_same_site_none_escalates_when_secure_is_explicitly_disab
     assert [finding.severity for finding in insecure.evaluation.findings if finding.rule_id == "SEC-SESSION-004"] == [
         "MEDIUM"
     ]
+
+
+def test_retired_session_cookie_checks_remain_covered_by_security_rules(run_rule: RuleRun):
+    # derived: retired PT-A02-004 maps to SEC-SESSION-002 and PT-A02-006 maps to SEC-SESSION-004
+    assert {"PT-A02-004", "PT-A02-006"}.isdisjoint(pentesting_report.RULE_ORDER)
+
+    insecure = _app((SessionMiddleware, {"secret_key": LONG_SECRET, "https_only": False, "same_site": "none"}))
+    assert _targets(run_rule("SEC-SESSION-002", insecure, view=View(production=True))) == ["SessionMiddleware"]
+    assert _targets(run_rule("SEC-SESSION-004", insecure)) == ["SessionMiddleware"]
 
 
 def test_session_secret_shorter_than_32_characters(run_rule: RuleRun):
