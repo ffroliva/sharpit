@@ -1,4 +1,4 @@
-"""Pin the published parity columns and compute sharpit 0.10.0 from the code and fixtures."""
+"""Pin the published parity columns and compute sharpit 0.11.0 from the code and fixtures."""
 
 from __future__ import annotations
 
@@ -46,17 +46,20 @@ def _matrix() -> dict[str, str]:
     implemented = [k for k in KINDS if k.module.IMPLEMENTED]
     evaluating = [k for k in implemented if k.reads <= PRODUCED_SOURCES]
     return {
-        "tools": f"| MCP/CLI tools | 54 | 71 | 71 | 73 | 73 | {len(ours)} | 116 | 116 | 116 |",
-        "names": "| Tools under BootUI's exact names | 45 | 62 | 62 | 64 | 64 | "
+        "tools": f"| MCP/CLI tools | 54 | 71 | 71 | 73 | 73 | 74 | {len(ours)} | 116 | 116 | 116 |",
+        "names": "| Tools under BootUI's exact names | 45 | 62 | 62 | 64 | 64 | 65 | "
         f"{len(ours & bootui_tools)} | - | - | - |",
         "panels": "| Panels | 31 | 48 (46 listed in the console) | 48 (46 listed in the console) | "
-        f"49 (47 listed in the console) | 49 (47 listed in the console) | {len(PANELS)} "
+        f"49 (47 listed in the console) | 49 (47 listed in the console) | "
+        f"49 (47 listed in the console) | {len(PANELS)} "
         f"({_listed_panels()} listed in the console) | 65 (Spring) | 65 (Spring) | 65 (Spring) |",
         "insights": "| Runtime insight kinds that evaluate | none | 8 of 28 registered | 10 of 28 registered | "
-        f"11 of 29 registered | 11 of 29 registered | {len(evaluating)} of {len(KINDS)} registered | 28 | 28 | 29 |",
+        f"11 of 29 registered | 11 of 29 registered | 11 of 29 registered | "
+        f"{len(evaluating)} of {len(KINDS)} registered | 28 | 28 | 29 |",
         "routes": "| Applicable BootUI GET fixture cases served | not measured | "
         "33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | "
         "33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | "
+        "41 across 38 routes (5 shape-identical, 36 partial) | "
         f"{routes['matched'] + routes['partial']} across {distinct_served} routes "
         f"({routes['matched']} shape-identical, {routes['partial']} partial) | "
         f"65 | not captured | {routes['total'] - routes['n-a']} |",
@@ -67,7 +70,7 @@ def test_roadmap_matrix_matches_the_code_and_the_bootui_fixtures():
     roadmap = (ROOT / "ROADMAP.md").read_text(encoding="utf-8")
     for name, row in _matrix().items():
         assert row in roadmap, f"ROADMAP.md {name} row must read: {row}"
-    assert "| sharpit 0.9.0 | sharpit 0.10.0 | BootUI 2.3.0 |" in roadmap
+    assert "| sharpit 0.10.0 | sharpit 0.11.0 | BootUI 2.3.0 |" in roadmap
 
 
 def test_applicable_route_fixture_count_stays_pinned() -> None:
@@ -83,7 +86,7 @@ def test_roadmap_explains_route_fixture_counts() -> None:
         item["status"] == "n-a" and item["difference"].startswith("JVM-only:") for item in ROUTE_STATUS["routes"]
     )
     expected = (
-        f"Sharpit 0.10.0 serves {served} of {applicable} applicable fixture cases across {distinct_served} GET routes. "
+        f"Sharpit 0.11.0 serves {served} of {applicable} applicable fixture cases across {distinct_served} GET routes. "
         f"Of these cases, {routes['matched']} match BootUI's shape and {routes['partial']} have recorded differences. "
         f"{routes['missing']} applicable cases are missing. "
         f"Of the {routes['n-a']} cases marked `n-a`, {jvm_only} are classified as JVM-only and "
@@ -98,4 +101,4 @@ def test_readme_states_the_matrix_and_links_the_roadmap():
     assert "(ROADMAP.md)" in readme, "README.md must link ROADMAP.md"
     for name, row in _matrix().items():
         assert row in readme, f"README.md {name} row must read: {row}"
-    assert "| sharpit 0.9.0 | sharpit 0.10.0 | BootUI 2.3.0 |" in readme
+    assert "| sharpit 0.10.0 | sharpit 0.11.0 | BootUI 2.3.0 |" in readme

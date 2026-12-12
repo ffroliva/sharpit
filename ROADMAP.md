@@ -1,19 +1,19 @@
 # Roadmap: how close sharpit is to BootUI
 
 sharpit is a Python/FastAPI port of [BootUI](https://github.com/jdubois/boot-ui), the Spring Boot developer console.
-Each sharpit release targets one BootUI tag: 0.6.0 targets BootUI 2.3.0, 0.7.0 targets BootUI 2.4.0, and 0.8.0 targets BootUI 2.5.0. 0.9.0 stays on BootUI 2.5.0 and closes recorded gaps.
+Each sharpit release targets one BootUI tag: 0.6.0 targets BootUI 2.3.0, 0.7.0 targets BootUI 2.4.0, and 0.8.0 targets BootUI 2.5.0. 0.9.0 stays on BootUI 2.5.0 and closes recorded gaps, and 0.11.0 ports BootUI 2.6.0 changes.
 
 ## Where it stands
 
-| | sharpit 0.5.0 | sharpit 0.6.0 | sharpit 0.7.0 | sharpit 0.8.0 | sharpit 0.9.0 | sharpit 0.10.0 | BootUI 2.3.0 | BootUI 2.4.0 | BootUI 2.5.0 |
-|---|---|---|---|---|---|---|---|---|---|
-| MCP/CLI tools | 54 | 71 | 71 | 73 | 73 | 74 | 116 | 116 | 116 |
-| Tools under BootUI's exact names | 45 | 62 | 62 | 64 | 64 | 65 | - | - | - |
-| Panels | 31 | 48 (46 listed in the console) | 48 (46 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 65 (Spring) | 65 (Spring) | 65 (Spring) |
-| Runtime insight kinds that evaluate | none | 8 of 28 registered | 10 of 28 registered | 11 of 29 registered | 11 of 29 registered | 12 of 29 registered | 28 | 28 | 29 |
-| Applicable BootUI GET fixture cases served | not measured | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 42 across 39 routes (5 shape-identical, 37 partial) | 65 | not captured | 56 |
+| | sharpit 0.5.0 | sharpit 0.6.0 | sharpit 0.7.0 | sharpit 0.8.0 | sharpit 0.9.0 | sharpit 0.10.0 | sharpit 0.11.0 | BootUI 2.3.0 | BootUI 2.4.0 | BootUI 2.5.0 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| MCP/CLI tools | 54 | 71 | 71 | 73 | 73 | 74 | 74 | 116 | 116 | 116 |
+| Tools under BootUI's exact names | 45 | 62 | 62 | 64 | 64 | 65 | 65 | - | - | - |
+| Panels | 31 | 48 (46 listed in the console) | 48 (46 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 65 (Spring) | 65 (Spring) | 65 (Spring) |
+| Runtime insight kinds that evaluate | none | 8 of 28 registered | 10 of 28 registered | 11 of 29 registered | 11 of 29 registered | 11 of 29 registered | 12 of 29 registered | 28 | 28 | 29 |
+| Applicable BootUI GET fixture cases served | not measured | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 41 across 38 routes (5 shape-identical, 36 partial) | 42 across 39 routes (5 shape-identical, 37 partial) | 65 | not captured | 56 |
 
-`tests/docs/test_parity_matrix.py` recomputes the sharpit 0.10.0 column from the code and the fixtures on every run.
+`tests/docs/test_parity_matrix.py` recomputes the sharpit 0.11.0 column from the code and the fixtures on every run.
 Released sharpit columns preserve their published counts, and BootUI columns use their respective tags.
 The 2.5.0 static fixtures pin tools, properties, and rule identifiers. Route shape comparisons use the 2.3.0 live
 goldens while 2.5.0 live goldens await the reference app and databases.
@@ -33,12 +33,12 @@ How each row is counted:
   A kind evaluates when it is implemented and every journal source it requires is one sharpit produces (all 10 do).
   BootUI counts the classes implementing `Observation`.
 - **Routes** count the 97 fixture cases in `tests/parity/routes_status.json`, including cases that use the same GET
-  route after an action. Sharpit 0.10.0 serves 42 of 56 applicable fixture cases across 39 GET routes. Of these cases,
+  route after an action. Sharpit 0.11.0 serves 42 of 56 applicable fixture cases across 39 GET routes. Of these cases,
   5 match BootUI's shape and 37 have recorded differences. 14 applicable cases are missing. Of the 41 cases marked
   `n-a`, 10 are classified as JVM-only and 31 are served with fixtures that cannot establish parity.
   The increase from 33 to 41 reflects an inventory correction for existing routes. The sharpit 0.6.0 to 0.8.0
-  counts use the BootUI 2.3.0 inventory with 65 applicable cases. The 2.5.0 inventory used by sharpit 0.9.0 and
-  0.10.0 classifies 10 cases as JVM-only and adds the request journal case, leaving 56 applicable cases.
+  counts use the BootUI 2.3.0 inventory with 65 applicable cases. The 2.5.0 inventory used by sharpit 0.9.0 to
+  0.11.0 classifies 10 cases as JVM-only and adds the request journal case, leaving 56 applicable cases.
 
 ## The 8 insight kinds that evaluate in 0.6.0 and the 10 that evaluate in 0.7.0
 
@@ -135,6 +135,6 @@ were delivered in 0.8.0 ([#75](https://github.com/ffroliva/sharpit/issues/75), [
 the pytest plugin discovers Flask applications through adapter lookup, inspects routes over `url_map` for the REST API
 advisor, and enables N+1 and query-budget checks on Flask-SQLAlchemy.
 
-The console contract moved into the engine in 0.10.0 ([#260](https://github.com/ffroliva/sharpit/issues/260)); the rest moves to 0.11.0 ([#348](https://github.com/ffroliva/sharpit/issues/348)): moving the console request
+The console contract moved into the engine in 0.10.0 ([#260](https://github.com/ffroliva/sharpit/issues/260)); the rest is deferred to 0.12.0 ([#348](https://github.com/ffroliva/sharpit/issues/348)): moving the console request
 pipeline into the framework-free engine, providing `sharpit.install(app)` for Flask, request building and response translation in `sharpit.flask`,
 and a `flask` extra.

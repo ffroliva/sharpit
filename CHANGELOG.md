@@ -617,7 +617,7 @@ Listed in section 14 of the design spec. The main ones:
 - Behind a TLS-terminating proxy, uvicorn needs `--proxy-headers` for the Origin check to pass.
 - Masking is name- and shape-based: vendor-prefixed tokens under harmless names (`sk_live_...`, `ghp_...`) can show.
 
-[Unreleased]: https://github.com/ffroliva/sharpit/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/ffroliva/sharpit/compare/v0.11.0...HEAD
 [0.11.0]: https://github.com/ffroliva/sharpit/releases/tag/v0.11.0
 [0.10.0]: https://github.com/ffroliva/sharpit/releases/tag/v0.10.0
 [0.9.0]: https://github.com/ffroliva/sharpit/releases/tag/v0.9.0
