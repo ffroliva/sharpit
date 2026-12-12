@@ -70,6 +70,22 @@ def _numeric_type(value: object) -> bool | None:
     return value is int or value is float or value is Decimal
 
 
+def _upper_bound_state(constraint: object, field_info: object) -> tuple[bool, bool]:
+    has_bound = False
+    unknown = False
+    for key in ("le", "lt"):
+        value, readable = _static_value(constraint, key)
+        if readable and value is not None:
+            has_bound = True
+        elif not readable and constraint is not field_info:
+            try:
+                descriptor = inspect.getattr_static(type(constraint), key)
+            except AttributeError:
+                continue
+            unknown = unknown or descriptor is not None
+    return has_bound, unknown
+
+
 def _query_parameter_bound(parameter: object, name: str) -> ApiQueryParameterBound:
     """Read numeric type and upper-bound metadata without evaluating route code."""
     try:
@@ -92,17 +108,10 @@ def _query_parameter_bound(parameter: object, name: str) -> ApiQueryParameterBou
             constraints.extend(cast(tuple[object, ...], metadata))
         unknown = not metadata_readable and not any(key in info_values for key in ("le", "lt"))
         for constraint in constraints:
-            for key in ("le", "lt"):
-                value, readable = _static_value(constraint, key)
-                if readable and value is not None:
-                    return ApiQueryParameterBound(name, numeric, True)
-                if not readable and constraint is not field_info:
-                    try:
-                        descriptor = inspect.getattr_static(type(constraint), key)
-                    except AttributeError:
-                        continue
-                    if descriptor is not None:
-                        unknown = True
+            has_bound, constraint_unknown = _upper_bound_state(constraint, field_info)
+            if has_bound:
+                return ApiQueryParameterBound(name, numeric, True)
+            unknown = unknown or constraint_unknown
         return ApiQueryParameterBound(name, numeric, None if unknown else False)
     except Exception:  # noqa: BLE001 - malformed or changed framework metadata is unknown, never fatal
         return ApiQueryParameterBound(name, None, None)
