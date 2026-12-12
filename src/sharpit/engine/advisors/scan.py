@@ -23,7 +23,7 @@ from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.advisors.findings import Finding
 from sharpit.engine.advisors.report import apply_dismissals, evidence, severity_counts
 from sharpit.engine.advisors.retention import MAX_PAGE_LIMIT, ViolationRetention
-from sharpit.engine.advisors.rules import SEVERITIES, RuleDefinition, RuleResult, severity_rank
+from sharpit.engine.advisors.rules import SEVERITIES, RuleDefinition, RuleResult, Severity, severity_rank
 from sharpit.engine.masking import Masker
 from sharpit.engine.singleflight import SingleFlight
 
@@ -227,9 +227,11 @@ class AdvisorScan:
             for f in done.findings
         ]
         found: dict[str, list[str]] = {rule_id: [] for rule_id in done.evaluated}
+        finding_severities: dict[str, list[Severity]] = {}
         occurrences: dict[str, list[tuple[str, str, str]]] = {}
         for finding in findings:
             found.setdefault(finding.rule_id, []).append(finding.message)
+            finding_severities.setdefault(finding.rule_id, []).append(finding.severity)
             occurrences.setdefault(finding.rule_id, []).append(
                 (finding.fingerprint, finding.message, finding.identity or finding.target)
             )
@@ -241,7 +243,15 @@ class AdvisorScan:
                 else RuleResult.skipped(rule)
             )
             if rule.id in done.skipped
-            else RuleResult.evaluate(rule, found[rule.id])
+            else RuleResult.evaluate(
+                rule,
+                found[rule.id],
+                min(
+                    (severity for severity in finding_severities.get(rule.id, ()) if severity != rule.severity),
+                    key=severity_rank,
+                    default=rule.severity,
+                ),
+            )
             for rule in self.rules
             if rule.id in found or rule.id in done.skipped
         ]

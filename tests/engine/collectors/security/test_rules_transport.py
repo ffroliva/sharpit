@@ -92,6 +92,19 @@ def test_retired_session_cookie_checks_remain_covered_by_security_rules(run_rule
     assert _targets(run_rule("SEC-SESSION-004", insecure)) == ["SessionMiddleware"]
 
 
+def test_session_severity_overrides_reach_report(service_for, inputs_of):
+    insecure = _app((SessionMiddleware, {"secret_key": LONG_SECRET, "https_only": False, "same_site": "none"}))
+    report = service_for(lambda: inputs_of(insecure)).scan()
+    results = {result["id"]: result for result in report["results"]}
+
+    assert results["SEC-SESSION-002"]["severity"] == "LOW"
+    assert results["SEC-SESSION-004"]["severity"] == "MEDIUM"
+    counts = {count["severity"]: count["count"] for count in report["severityCounts"]}
+    for severity in ("LOW", "MEDIUM"):
+        expected = sum(result["violationCount"] for result in report["results"] if result["severity"] == severity)
+        assert counts[severity] == expected
+
+
 def test_session_secret_shorter_than_32_characters(run_rule: RuleRun):
     short = _app((SessionMiddleware, {"secret_key": SHORT_SECRET}))
     long = _app((SessionMiddleware, {"secret_key": LONG_SECRET}))
