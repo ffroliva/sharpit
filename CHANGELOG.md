@@ -9,6 +9,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 - Dependency advisories are scored from valid CVSS v4.0 vectors and identify the selected CVSS version on each
   advisory and in its score badge.
+- Dependency vulnerability counts cluster advisories by ID and raw OSV aliases, once at the highest active severity.
 - The sharpit agents ship with the plugin for Claude Code and GitHub Copilot CLI: `sharpit-operator`,
   `sharpit-performance`, `sharpit-database`, and `sharpit-security`. Each recommends and never edits, runs one playbook
   against a running application, and returns evidence with a ranked plan. Scans run only within the scope the user

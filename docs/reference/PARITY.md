@@ -589,7 +589,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 ## 0.12.0 against BootUI 2.7.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (66 entries):
+the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (67 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -659,3 +659,4 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (66 entries):
 | agents | docs:playbook-errors-runtime-impact | n-a | sharpit has no runtime impact read, so the step that reads it before an edit is dropped. |
 | agents | docs:playbook-python-performance-capture | adapted | BootUI's escalation table and artifact discipline with py-spy and tracemalloc in place of jcmd, JFR, HPROF and NMT, whose command recipes are dropped. |
 | dependencies | vulnerability:cvss-v4-port | adapted | The scorer uses a Python function and the existing Finding DTO in place of BootUI's Java class and record; accepted vectors, version selection, thresholds and score results match BootUI 2.7.0. |
+| dependencies | vulnerability:raw-alias-clustering | adapted | Sharpit retains raw OSV aliases on each finding for cached count recomputation; cluster keys use advisory IDs and raw aliases while display aliases may still include upstream IDs. |

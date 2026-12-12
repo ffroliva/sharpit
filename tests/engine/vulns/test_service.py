@@ -698,6 +698,47 @@ def test_dismissal_matches_package_name_not_other_packages(tmp_state_dir: Path):
     assert dep(report, "jinja2")["vulnerabilities"][0]["dismissed"] is False
 
 
+# ported: DependencyReportsTests.clustersDuplicateAliasAdvisoriesPerDependencyWithoutMergingUpstreamOrCrossArtifactFindings  # noqa: E501
+def test_active_counts_cluster_raw_aliases_once_at_highest_active_severity(tmp_state_dir: Path):
+    ghsa_id = "GHSA-aaaa-bbbb-cccc"
+    cve_id = "CVE-2026-1111"
+    upstream_id = "OSV-UPSTREAM"
+    related_id = "OSV-RELATED"
+    ghsa = advisory(ghsa_id, JINJA, "MEDIUM", (cve_id,))
+    ghsa["upstream"] = [upstream_id]
+    ghsa["related"] = [related_id]
+    cve = advisory(cve_id, JINJA, "HIGH")
+    cve["affected"].append({"package": {"ecosystem": "PyPI", "name": FLASK.name}, "versions": [FLASK.version]})
+    osv = FakeOsv(
+        ids={"jinja2": [ghsa_id, cve_id, upstream_id, related_id], "flask": [cve_id]},
+        docs={
+            ghsa_id: ghsa,
+            cve_id: cve,
+            upstream_id: advisory(upstream_id, JINJA, "CRITICAL"),
+            related_id: advisory(related_id, JINJA, "LOW"),
+        },
+    )
+    svc = service(osv, [JINJA, FLASK], tmp_state_dir)
+
+    report = svc.scan()
+
+    assert dep(report, "jinja2")["vulnerabilityCount"] == 3
+    assert dep(report, "flask")["vulnerabilityCount"] == 1
+    assert report["scan"]["vulnerabilitiesFound"] == 4
+    counts = {item["severity"]: item["count"] for item in report["severityCounts"]}
+    assert counts["HIGH"] == 2
+    assert counts["MEDIUM"] == 0
+    assert counts["CRITICAL"] == 1
+    assert counts["LOW"] == 1
+
+    svc.dismissals.add(f"{cve_id}::pypi:jinja2")
+    recomputed = svc.report()
+    counts = {item["severity"]: item["count"] for item in recomputed["severityCounts"]}
+    assert dep(recomputed, "jinja2")["vulnerabilityCount"] == 3
+    assert counts["HIGH"] == 1
+    assert counts["MEDIUM"] == 1
+
+
 # ported: OsvVulnerabilityScannerTests.recordsPerDependencyCompletionRatherThanTreatingMissingDetailsAsClean
 # (plus the Task 11 ruling: the fetch stage checks the id itself and ports validWithdrawal)
 @pytest.mark.parametrize(

@@ -35,6 +35,7 @@ from sharpit.engine.collectors.vulns.osv import text_field as _text
 _EVENT_TYPES = ("introduced", "fixed", "last_affected", "limit")
 _REFERENCE_PRIORITY = ("ADVISORY", "FIX")
 _MAX_ALIASES = 20
+_MAX_RAW_ALIASES = 500
 _MAX_REFERENCES = 20
 _MAX_FIXED_VERSIONS = 10
 _CVE_ID = re.compile(r"CVE-\d{4}-\d{4,}", re.IGNORECASE | re.ASCII)
@@ -54,6 +55,7 @@ class Finding:
     references: list[str]
     fixed_versions: list[str]
     fix_available: bool
+    raw_aliases: tuple[str, ...] = ()
     epss_score: float | None = None
     epss_percentile: float | None = None
     dismissed: bool = False
@@ -104,6 +106,7 @@ def interpret(advisory: Any, pkg: Package, requested_id: str) -> Finding | None:
         references=_references(doc.get("references")),
         fixed_versions=fixed,
         fix_available=fix_available(pkg.version, fixed),
+        raw_aliases=_raw_aliases(doc, vuln_id),
         unresolved=unresolved,
     )
 
@@ -466,6 +469,12 @@ def _aliases(doc: dict[str, Any], own_id: str) -> list[str]:
     )
     aliases = [alias for alias in aliases if alias != own_id]
     return sorted(aliases, key=_alias_priority)[:_MAX_ALIASES]
+
+
+def _raw_aliases(doc: dict[str, Any], own_id: str) -> tuple[str, ...]:
+    aliases = [alias.strip() for alias in _strings(doc.get("aliases")) if alias.strip()]
+    aliases = [alias for alias in aliases if alias.casefold() != own_id.casefold()]
+    return tuple(sorted(aliases, key=_alias_priority)[:_MAX_RAW_ALIASES])
 
 
 def _alias_priority(alias: str) -> int:
