@@ -11,6 +11,7 @@ import types
 import typing
 from collections.abc import Iterator
 from dataclasses import replace
+from decimal import Decimal
 from enum import Enum
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -24,6 +25,7 @@ from starlette.routing import BaseRoute, Host, Mount, Route, WebSocketRoute, com
 from sharpit.engine.spi import (
     NOT_FASTAPI,
     ApiModel,
+    ApiQueryParameterBound,
     ApiRouteInfo,
     AppInfo,
     MiddlewareFacts,
@@ -244,6 +246,90 @@ def _query_params(dependant: object, depth: int = 0) -> tuple[str, ...]:
     return tuple(names)
 
 
+def _static_value(obj: object, name: str) -> tuple[object | None, bool]:
+    """Read instance data or a slot without invoking user properties."""
+    values = _attrs(obj)
+    if name in values:
+        return values[name], True
+    try:
+        descriptor = inspect.getattr_static(type(obj), name)
+    except AttributeError:
+        return None, False
+    if isinstance(descriptor, types.MemberDescriptorType):
+        try:
+            return object.__getattribute__(obj, name), True
+        except Exception:  # noqa: BLE001 - framework drift degrades this evidence to unknown
+            return None, False
+    return None, False
+
+
+def _numeric_type(value: object) -> bool | None:
+    if value is None:
+        return None
+    origin = typing.get_origin(value)
+    if origin is typing.Annotated:
+        args = typing.get_args(value)
+        return _numeric_type(args[0]) if args else None
+    if origin in (typing.Union, types.UnionType):
+        args = [arg for arg in typing.get_args(value) if arg is not type(None)]
+        return _numeric_type(args[0]) if len(args) == 1 else None
+    return value is int or value is float or value is Decimal
+
+
+def _query_parameter_bound(parameter: object, name: str) -> ApiQueryParameterBound:
+    """Read numeric type and upper-bound metadata without evaluating route code."""
+    try:
+        values = _attrs(parameter)
+        adapter = values.get("_type_adapter")
+        annotation, type_readable = _static_value(adapter, "_type") if adapter is not None else (None, False)
+        numeric = _numeric_type(annotation) if type_readable else None
+        field_info = values.get("field_info")
+        if field_info is None:
+            return ApiQueryParameterBound(name, numeric, None)
+
+        info_values = _attrs(field_info)
+        metadata, metadata_readable = _static_value(field_info, "metadata")
+        if not metadata_readable:
+            metadata = ()
+        constraints = [field_info]
+        if isinstance(metadata, list):
+            constraints.extend(cast(list[object], metadata))
+        elif isinstance(metadata, tuple):
+            constraints.extend(cast(tuple[object, ...], metadata))
+        unknown = not metadata_readable and not any(key in info_values for key in ("le", "lt"))
+        for constraint in constraints:
+            for key in ("le", "lt"):
+                value, readable = _static_value(constraint, key)
+                if readable and value is not None:
+                    return ApiQueryParameterBound(name, numeric, True)
+                if not readable and constraint is not field_info:
+                    try:
+                        descriptor = inspect.getattr_static(type(constraint), key)
+                    except AttributeError:
+                        continue
+                    if descriptor is not None:
+                        unknown = True
+        return ApiQueryParameterBound(name, numeric, None if unknown else False)
+    except Exception:  # noqa: BLE001 - malformed or changed framework metadata is unknown, never fatal
+        return ApiQueryParameterBound(name, None, None)
+
+
+def _query_param_bounds(dependant: object, depth: int = 0) -> tuple[ApiQueryParameterBound, ...]:
+    """Upper-bound evidence for query fields on a route and nested dependencies."""
+    params: Any = getattr(dependant, "query_params", None) or ()
+    found: list[ApiQueryParameterBound] = []
+    for parameter in params:
+        try:
+            name = str(getattr(parameter, "alias", None) or getattr(parameter, "name", ""))
+        except Exception:  # noqa: BLE001 - unreadable name is not useful to the rule
+            name = ""
+        found.append(_query_parameter_bound(parameter, name) if name else ApiQueryParameterBound("", None, None))
+    if depth < MAX_DEPTH:
+        for sub in getattr(dependant, "dependencies", None) or ():
+            found.extend(_query_param_bounds(sub, depth + 1))
+    return tuple(found)
+
+
 def _api_route(info: RouteInfo, route: object) -> ApiRouteInfo:
     values = _attrs(route)  # a user APIRoute subclass's properties are never run
     endpoint: Any = values.get("endpoint")
@@ -264,6 +350,7 @@ def _api_route(info: RouteInfo, route: object) -> ApiRouteInfo:
         dynamic_response=returns_response or bool(getattr(dependant, "response_param_name", None)),
         has_body=values.get("body_field") is not None,
         query_params=_query_params(dependant),
+        query_param_bounds=_query_param_bounds(dependant),
         summary=summary if isinstance(summary, str) else None,
         description=description if isinstance(description, str) else None,
         tags=tuple(str(t.value if isinstance(t, Enum) else t) for t in tags),

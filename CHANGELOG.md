@@ -21,6 +21,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- REST API advisor: collection reads with numeric `size`, `pageSize` or `limit` query parameters and no readable upper
+  bound are reported; unreadable constraints remain unknown.
 - REST API advisor: HTTP QUERY handlers without a declared request body are reported, and QUERY is treated as a read
   method by the supported read checks.
 - REST API advisor: the retired rules `RAPI-ERR-011`, `RAPI-NAME-002`, `RAPI-DOC-001` and `RAPI-DOC-002` leave the

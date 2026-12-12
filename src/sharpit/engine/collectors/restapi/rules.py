@@ -211,6 +211,17 @@ RULES: tuple[RuleDefinition, ...] = (
         _FASTAPI + "query-params/",
     ),
     RuleDefinition(
+        "RAPI-PAGE-005",
+        "Raw page-size parameters should declare an upper bound",
+        PAGINATION,
+        "LOW",
+        "A collection-returning GET or QUERY handler takes an explicit numeric size, pageSize, or limit query"
+        " parameter without a readable upper bound. Raw page-size parameters can otherwise allow unbounded page"
+        " requests.",
+        "Declare an upper bound with FastAPI Query(le=100), or use a pagination abstraction that enforces a ceiling.",
+        _FASTAPI + "query-params/",
+    ),
+    RuleDefinition(
         "RAPI-VER-001",
         "Review absent or uneven version signals",
         VERSIONING,

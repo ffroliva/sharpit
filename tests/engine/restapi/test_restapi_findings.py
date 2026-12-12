@@ -19,7 +19,7 @@ from sharpit.engine.collectors.restapi.rules import RULES, evaluate, violations
 from sharpit.engine.collectors.restapi.service import RestApiService, assess
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.singleflight import SingleFlight
-from sharpit.engine.spi import ApiModel, ApiRouteInfo
+from sharpit.engine.spi import ApiModel, ApiQueryParameterBound, ApiRouteInfo
 
 APP_HANDLER = ("app.errors:on_error",)
 LIMITATION = "Mounted application at /legacy has no inspectable routes."
@@ -95,6 +95,17 @@ CASES: dict[str, tuple[list[ApiRouteInfo], tuple[str, ...], list[str]]] = {
     "RAPI-DTO-001": ([route(response_model=PetTable)], APP_HANDLER, ["GET /v1/pets app.pets:read_pets"]),
     "RAPI-DTO-002": ([route(return_annotation=None)], APP_HANDLER, ["GET /v1/pets app.pets:read_pets"]),
     "RAPI-PAGE-001": ([route(return_annotation=list[Pet])], APP_HANDLER, ["GET /v1/pets app.pets:read_pets"]),
+    "RAPI-PAGE-005": (
+        [
+            route(
+                return_annotation=list[Pet],
+                query_params=("size",),
+                query_param_bounds=(ApiQueryParameterBound("size", True, False),),
+            )
+        ],
+        APP_HANDLER,
+        ["GET /v1/pets app.pets:read_pets"],
+    ),
     "RAPI-VER-001": ([route("/pets")], APP_HANDLER, ["application"]),
     "RAPI-ERR-001": ([route()], (), ["application"]),
 }
@@ -122,6 +133,9 @@ FROZEN_TEXT: dict[str, list[str]] = {
     "RAPI-PAGE-001": [
         "app.pets:read_pets [GET /v1/pets] — collection response without limit/offset/page/cursor parameters"
     ],
+    "RAPI-PAGE-005": [
+        "app.pets:read_pets [GET /v1/pets] — unbounded page-size query parameter(s) ['size'] declare no upper bound"
+    ],
     "RAPI-RESP-001": ["app.pets:create_pet [POST /v1/pets] — creation-like POST with the default 200 status"],
     "RAPI-RESP-002": ["app.pets:read_pets [DELETE /v1/pets] — DELETE with the default 200 status and no response body"],
     "RAPI-RESP-006": ["app.pets:read_pets [GET /v1/pets] — 204 declared with a content-capable return type"],
@@ -148,6 +162,7 @@ FROZEN_FINGERPRINTS: dict[str, str] = {
     "RAPI-NAME-001": "rest-api:RAPI-NAME-001:96687824dfd45c71",
     "RAPI-NAME-003": "rest-api:RAPI-NAME-003:0e0bc354b50c31da",
     "RAPI-PAGE-001": "rest-api:RAPI-PAGE-001:e04d3c8b317cbb82",
+    "RAPI-PAGE-005": "rest-api:RAPI-PAGE-005:1749a4a4ce2e9256",
     "RAPI-RESP-001": "rest-api:RAPI-RESP-001:40e1bd988af5aa98",
     "RAPI-RESP-002": "rest-api:RAPI-RESP-002:311078b48490c174",
     "RAPI-RESP-006": "rest-api:RAPI-RESP-006:727e9bcc02d4b9e2",
