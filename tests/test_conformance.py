@@ -72,6 +72,18 @@ NEWER_THAN_GOLDEN: dict[str, dict[str, str]] = {
             ),
             "BootUI 2.6.0 DependencyAssessmentDto unassessed advisory ids (delta row C4)",
         ),
+        **dict.fromkeys(
+            (
+                "dependencies[].license",
+                "dependencies[].license.entries",
+                "dependencies[].license.entries[].value",
+                "dependencies[].license.entries[].spdxId",
+                "dependencies[].license.entries[].category",
+                "dependencies[].license.entries[].source",
+                "dependencies[].license.incomplete",
+            ),
+            "BootUI 2.7.0 DependencyLicense DTO (delta row 4)",
+        ),
     },
 }
 # fixture -> {recursive key path: reason}. Paths are excluded from both sides; value-only deviations are listed so

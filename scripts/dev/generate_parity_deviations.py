@@ -89,6 +89,7 @@ FRAGMENTS_0_12_0 = [
     ("contract", "0.12.0-contract.tsv"),
     ("agents", "agent-specialists.tsv"),
     ("dependencies", "0.12.0-dependencies.tsv"),
+    ("licences", "0.12.0-licences.tsv"),
     ("database", "0.12.0-database.tsv"),
 ]
 

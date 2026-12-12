@@ -125,6 +125,9 @@ def test_inventory_masks_and_bounds_license_values_without_using_location_as_sou
         ("EDL 1.0", "BSD-3-Clause", "PERMISSIVE"),
         ("GPL-3.0-or-later", "GPL-3.0-or-later", "STRONG_COPYLEFT"),
         ("AGPL-3.0-only", "AGPL-3.0-only", "NETWORK_COPYLEFT"),
+        ("GPL", None, "STRONG_COPYLEFT"),
+        ("SSPL", None, "NETWORK_COPYLEFT"),
+        ("BSD", None, "PERMISSIVE"),
         ("UNKNOWN", None, "OTHER_UNKNOWN"),
     ],
 )
@@ -140,3 +143,25 @@ def test_bare_osi_approved_classifier_produces_no_license_entry():
     package = inventory(lambda: [FakeDist("example", "1.0", metadata={"Classifier": "License :: OSI Approved"})])[0]
 
     assert package.license == {"entries": [], "incomplete": False}
+
+
+# new: SPDX expression metadata preserves a known single identifier but does not parse compound expressions
+def test_license_expression_maps_single_identifier_and_marks_compound_unknown():
+    single = inventory(lambda: [FakeDist("one", "1", metadata={"License-Expression": "MIT"})])[0].license
+    compound = inventory(lambda: [FakeDist("two", "1", metadata={"License-Expression": "MIT OR Apache-2.0"})])[
+        0
+    ].license
+
+    assert single["entries"][0]["spdxId"] == "MIT"
+    assert single["incomplete"] is False
+    assert compound["entries"][0]["spdxId"] is None
+    assert compound["entries"][0]["category"] == "OTHER_UNKNOWN"
+    assert compound["incomplete"] is True
+
+
+# new: a cut value stays bounded and signals incomplete evidence
+def test_license_value_is_cut_to_160_characters():
+    package = inventory(lambda: [FakeDist("example", "1.0", metadata={"License": "x" * 161})])[0]
+
+    assert len(package.license["entries"][0]["value"]) == 160
+    assert package.license["incomplete"] is True

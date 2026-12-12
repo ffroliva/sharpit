@@ -767,7 +767,7 @@ def test_mcp_vulnerabilities_query_includes_clean_dependencies(monkeypatch: pyte
     assert [d["packageName"] for d in out.get("dependencies", [])] == ["clean-1"]
 
 
-# ported: McpAgentViewsTests.vulnerabilitiesQueryMatchesLicenceValueSpdxAndCategory
+# new: licence evidence fields are queryable in the compact dependency report
 def test_mcp_vulnerabilities_query_matches_license_value_spdx_and_category(monkeypatch: pytest.MonkeyPatch):
     from sharpit.engine import tools
 

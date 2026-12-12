@@ -102,8 +102,45 @@ _LICENSE_ALIASES = {
     "eclipse public license v. 1.0": "EPL-1.0",
     "eclipse public license 1.0": "EPL-1.0",
     "epl 1.0": "EPL-1.0",
-    "bsd license": "BSD-3-Clause",
-    "the bsd license": "BSD-3-Clause",
+    "mit no attribution": "MIT-0",
+}
+_LICENSE_FAMILY_CATEGORIES = {
+    **dict.fromkeys(
+        ("bsd", "the bsd license", "the bsd licence", "public domain, per creative commons cc0"), "PERMISSIVE"
+    ),
+    **dict.fromkeys(
+        (
+            "gnu general public license",
+            "gnu general public licence",
+            "gpl",
+            "the gnu general public license, v2 with universal foss exception, v1.0",
+        ),
+        "STRONG_COPYLEFT",
+    ),
+    **dict.fromkeys(
+        (
+            "gnu lesser general public license",
+            "gnu lesser general public licence",
+            "lgpl",
+            "http://www.gnu.org/licenses/old-licenses/lgpl-2.1.html",
+            "https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html",
+            "gpl2 w/ cpe",
+            "http://www.gnu.org/software/classpath/license.html",
+            "https://www.gnu.org/software/classpath/license.html",
+        ),
+        "WEAK_COPYLEFT",
+    ),
+    **dict.fromkeys(
+        (
+            "gnu affero general public license",
+            "gnu affero general public licence",
+            "agpl",
+            "server side public license",
+            "server side public licence",
+            "sspl",
+        ),
+        "NETWORK_COPYLEFT",
+    ),
 }
 _LICENSE_MASKER = Masker(Exposure.MASKED, True)
 
@@ -137,6 +174,20 @@ def inventory(source: Callable[[], Iterable[Distribution]] = distributions) -> l
 def _license_evidence(metadata: Any) -> dict[str, Any]:
     entries: list[dict[str, str | None]] = []
     incomplete = False
+    candidates = _license_candidates(metadata)
+    for source, raw, expression in candidates:
+        entry, partial = _license_entry(source, raw, expression)
+        incomplete |= partial
+        if entry is not None:
+            entries.append(entry)
+        if len(entries) >= _MAX_LICENSE_ENTRIES:
+            incomplete |= len(candidates) > len(entries)
+            break
+    incomplete |= len(entries) > 1
+    return {"entries": entries, "incomplete": incomplete}
+
+
+def _license_candidates(metadata: Any) -> list[tuple[str, str, bool]]:
     candidates: list[tuple[str, str, bool]] = []
     for source in _LICENSE_SOURCES:
         if source == "License ::":
@@ -156,37 +207,39 @@ def _license_evidence(metadata: Any) -> dict[str, Any]:
                 if marker in tail:
                     tail = tail.split(marker, 1)[1]
                 candidates.append((source, tail, False))
-            continue
-        value = metadata.get(source)
-        if isinstance(value, str) and value.strip():
-            candidates.append((source, value, source == "License-Expression"))
-    for source, raw, expression in candidates:
-        safe = _LICENSE_MASKER.mask_text(raw) or ""
-        redacted = safe != raw
-        value = safe.strip()
-        if not value:
-            incomplete = True
-            continue
-        truncated = len(value) > _MAX_LICENSE_VALUE
-        if truncated:
-            value = value[:_MAX_LICENSE_VALUE]
-        spdx_id, category = _classify_license(value, expression)
-        incomplete |= redacted or truncated or expression or spdx_id is None or category == "OTHER_UNKNOWN"
-        entries.append({"value": value, "spdxId": spdx_id, "category": category, "source": source})
-        if len(entries) >= _MAX_LICENSE_ENTRIES:
-            incomplete |= len(candidates) > len(entries)
-            break
-    incomplete |= len(entries) > 1
-    return {"entries": entries, "incomplete": incomplete}
+        else:
+            value = metadata.get(source)
+            if isinstance(value, str) and value.strip():
+                candidates.append((source, value, source == "License-Expression"))
+    return candidates
+
+
+def _license_entry(source: str, raw: str, expression: bool) -> tuple[dict[str, str | None] | None, bool]:
+    safe = _LICENSE_MASKER.mask_text(raw) or ""
+    redacted = safe != raw
+    value = safe.strip()
+    if not value:
+        return None, True
+    truncated = len(value) > _MAX_LICENSE_VALUE
+    if truncated:
+        value = value[:_MAX_LICENSE_VALUE]
+    spdx_id, category = _classify_license(value, expression)
+    incomplete = redacted or truncated or category == "OTHER_UNKNOWN"
+    return {"value": value, "spdxId": spdx_id, "category": category, "source": source}, incomplete
 
 
 def _classify_license(value: str, expression: bool) -> tuple[str | None, str]:
-    if expression or value.casefold() == "unknown":
+    if value.casefold() == "unknown":
         return None, "OTHER_UNKNOWN"
     normalized = _LICENSE_ALIASES.get(value.casefold(), value)
     for license_id, category in _LICENSE_CATEGORIES.items():
         if normalized.casefold() == license_id.casefold():
             return license_id, category
+    if expression:
+        return None, "OTHER_UNKNOWN"
+    family = _LICENSE_FAMILY_CATEGORIES.get(value.casefold())
+    if family is not None:
+        return None, family
     return None, "OTHER_UNKNOWN"
 
 
