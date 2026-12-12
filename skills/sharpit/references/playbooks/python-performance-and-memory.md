@@ -53,7 +53,8 @@ Read `get_runtime_insights` (`sharpit insights list --query all --json`) for `ro
 1. Read `get_threads` (`sharpit threads --json`):
    - Inspect Python OS threads and their states (`RUNNABLE` vs `WAITING`).
    - Inspect active asyncio event-loop tasks, their current coroutines, and await chains.
-   - Look for thread contention, deadlocks, or worker threads stuck in synchronous I/O or sleep calls.
+   - Look for thread contention or worker threads stuck in synchronous I/O or sleep calls. For hung or blocked
+     requests follow [Thread investigation](../thread-investigation.md); sharpit does not detect deadlocks.
 2. Read `get_request_profile` (`sharpit request-profile <id> --json`) for slow requests:
    - Separate database duration from Python application execution time.
    - If SQL time accounts for the majority of latency, hand off to [Database efficiency](database-efficiency.md).
