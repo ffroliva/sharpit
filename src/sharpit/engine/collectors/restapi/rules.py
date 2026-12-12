@@ -226,7 +226,7 @@ RULES: tuple[RuleDefinition, ...] = (
         "Review uneven version signals",
         VERSIONING,
         "INFO",
-        "Some body-producing API handlers declare a version signal (/vN path segment, version header/param,"
+        "Some API handlers declare a version signal (/vN path segment, version header/param,"
         " versioned media type, or framework version condition) while others in the same application do not."
         " Unversioned APIs that intentionally omit version signals everywhere are not reported.",
         "Apply the chosen versioning strategy consistently across API handlers, or remove accidental partial version"
