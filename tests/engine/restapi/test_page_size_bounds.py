@@ -75,3 +75,12 @@ def test_page_size_rule_requires_collection_read_handler():
     assert write_result.status == "PASS"
     assert single_result is not None
     assert single_result.status == "PASS"
+
+
+def test_page_size_rule_matches_bootui_parameter_name_aliases():
+    routes = [_route(ApiQueryParameterBound(name, True, False)) for name in ("page_size", "page-size")]
+
+    results = [{result.id: result for result in scan([route], ())}["RAPI-PAGE-005"] for route in routes]
+
+    assert results[0].status == "VIOLATION"
+    assert results[1].status == "VIOLATION"
