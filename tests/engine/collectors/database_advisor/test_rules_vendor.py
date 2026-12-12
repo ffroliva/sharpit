@@ -901,3 +901,59 @@ def test_mysql_and_mariadb_read_vendor_collects_index_details() -> None:
         else:
             assert "s.IS_VISIBLE" not in sql_text
             assert "s.EXPRESSION" not in sql_text
+
+
+def _pg17(version: tuple[int, ...] | None, *settings: tuple[str, str]) -> Source:
+    rows = [{"name": name, "setting": value} for name, value in settings]
+    catalog = {
+        "dialect": "postgresql",
+        "tables": [],
+        "truncated": False,
+        "complete": True,
+        "vendor": {"settings": _fact(*rows)},
+        "server_version_info": version,
+    }
+    return Source("db", "postgresql", "driver", "AVAILABLE", None, catalog)
+
+
+def test_server_001_positive_transaction_timeout_on_postgres_17_passes() -> None:
+    # ported: DatabaseAdvisorServerRulesTests.postgresSettingValuesAreJudgedInTheirOwnUnitAndAtTheirBoundaries
+    source = _pg17((17, 0), ("idle_in_transaction_session_timeout", "0"), ("transaction_timeout", "30000"))
+
+    assert _check("DB-SERVER-001", source) == []
+
+
+def test_server_001_zero_transaction_timeout_on_postgres_17_still_fires() -> None:
+    # ported: DatabaseAdvisorServerRulesTests.postgresSettingValuesAreJudgedInTheirOwnUnitAndAtTheirBoundaries
+    source = _pg17((17, 0), ("idle_in_transaction_session_timeout", "0"), ("transaction_timeout", "0"))
+
+    assert _targets(_check("DB-SERVER-001", source)) == ["db/idle_in_transaction_session_timeout"]
+
+
+def test_server_001_transaction_timeout_before_postgres_17_is_ignored() -> None:
+    # ported: DatabaseAdvisorServerRulesTests.postgresSettingValuesAreJudgedInTheirOwnUnitAndAtTheirBoundaries
+    source = _pg17((16, 4), ("idle_in_transaction_session_timeout", "0"), ("transaction_timeout", "30000"))
+
+    assert _targets(_check("DB-SERVER-001", source)) == ["db/idle_in_transaction_session_timeout"]
+
+
+@pytest.mark.parametrize("value", ["soon", "-1", ""])
+def test_server_001_unreadable_transaction_timeout_on_postgres_17_is_a_gap(value: str) -> None:
+    # derived: BootUI reports an unreadable transaction_timeout as a coverage gap, never a guess
+    source = _pg17((17, 0), ("idle_in_transaction_session_timeout", "0"), ("transaction_timeout", value))
+
+    assert isinstance(_check("DB-SERVER-001", source), str)
+
+
+def test_server_001_positive_idle_timeout_passes_without_reading_transaction_timeout() -> None:
+    # ported: DatabaseAdvisorServerRulesTests.postgresSettingValuesAreJudgedInTheirOwnUnitAndAtTheirBoundaries
+    source = _pg17((17, 0), ("idle_in_transaction_session_timeout", "1"), ("transaction_timeout", "soon"))
+
+    assert _check("DB-SERVER-001", source) == []
+
+
+def test_server_001_settings_statement_reads_transaction_timeout() -> None:
+    # derived: the rule can only judge transaction_timeout when the fixed settings statement selects it
+    statement = rules_vendor._PG_SQL["settings"]
+
+    assert "'transaction_timeout'" in statement

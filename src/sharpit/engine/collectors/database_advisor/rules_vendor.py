@@ -52,7 +52,8 @@ _PG_SQL = {
     "AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid "
     "AND d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e') ORDER BY 1",
     # Read the server value, not the transaction-local timeout on the advisor's read.
-    "settings": "SELECT name, reset_val AS setting FROM pg_settings WHERE name = 'idle_in_transaction_session_timeout'",
+    "settings": "SELECT name, reset_val AS setting FROM pg_settings "
+    "WHERE name IN ('idle_in_transaction_session_timeout', 'transaction_timeout')",
 }
 _PG_NOT_VALID_SQL = (
     "SELECT t.relname AS tbl, con.conname AS name, con.contype AS type, "
@@ -457,6 +458,32 @@ def _setting(name: str, text: str) -> Callable[[Source], Outcome]:
     return check
 
 
+def _number(value: str) -> int | None:
+    try:
+        return int(value.strip())
+    except ValueError:
+        return None
+
+
+def _idle_in_transaction(source: Source) -> Outcome:
+    """DB-SERVER-001: a 0 idle timeout is satisfied on PostgreSQL 17+ by a positive ``transaction_timeout``."""
+    name = "idle_in_transaction_session_timeout"
+    flagged = _setting(name, f"{name} is 0.")(source)
+    version = source.server_version_info
+    if not flagged or isinstance(flagged, str) or version is None or version < (17,):
+        return flagged
+    rows = _rows(source, PG, "settings")
+    if isinstance(rows, str):
+        return rows
+    reported = next((str(row["setting"]) for row in rows if row["name"] == "transaction_timeout"), None)
+    if reported is None:
+        return flagged
+    timeout = _number(reported)
+    if timeout is None or timeout < 0:
+        return "The server reported `transaction_timeout` as a value that could not be read, so it is not evaluated."
+    return [] if timeout > 0 else flagged
+
+
 def _at_least(source: Source, *minimum: int) -> bool:
     ver = source.server_version_info
     if ver is None:
@@ -610,11 +637,13 @@ RULES = (
           "... ENFORCED after verifying that existing rows satisfy it, or drop an obsolete constraint. " + _REVIEW,
           "https://dev.mysql.com/doc/refman/8.4/en/create-table-check-constraints.html", _unenforced_check_constraints),
     _rule("DB-SERVER-001", "PostgreSQL does not end sessions that are idle in a transaction", "Server", "LOW",
-          "Fires when idle_in_transaction_session_timeout is 0 for the role (pg_settings.reset_val): a session left "
-          "idle in a transaction keeps its locks and holds back vacuum.",
-          "Set a limit on the role the application uses, unless it only runs short, trusted transactions.",
+          "Fires when idle_in_transaction_session_timeout is 0 for the role (pg_settings.reset_val) without a positive "
+          "transaction_timeout (PostgreSQL 17+): a session left idle in a transaction keeps its locks and holds back "
+          "vacuum. A transaction_timeout that cannot be read is a gap, not a pass.",
+          "Set idle_in_transaction_session_timeout (or transaction_timeout on PostgreSQL 17+) on the role the "
+          "application uses, unless it only runs short, trusted transactions.",
           "https://www.postgresql.org/docs/current/runtime-config-client.html",
-          _setting("idle_in_transaction_session_timeout", "idle_in_transaction_session_timeout is 0.")),
+          _idle_in_transaction),
     _rule("DB-SERVER-008", "MySQL/MariaDB strict transactional SQL mode is disabled", "Server", "MEDIUM",
           "Detects a MySQL or MariaDB server whose session sql_mode includes neither STRICT_TRANS_TABLES nor "
           "STRICT_ALL_TABLES. Both MySQL 8.0+ and MariaDB 10.2.4+ enable STRICT_TRANS_TABLES by default; without a "
