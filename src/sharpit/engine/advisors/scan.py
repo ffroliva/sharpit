@@ -88,17 +88,6 @@ def violating(results: Iterable[RuleResult]) -> list[RuleResult]:
     return sorted(found, key=lambda r: (severity_rank(r.severity), -r.violation_count, r.id))
 
 
-def _severity_for(rule: RuleDefinition, severities: Sequence[Severity]) -> Severity:
-    overrides = [severity for severity in severities if severity != rule.severity]
-    if not overrides:
-        return rule.severity
-    most_severe = cast("Severity", overrides[0])
-    for severity in overrides[1:]:
-        if severity_rank(severity) < severity_rank(most_severe):
-            most_severe = cast("Severity", severity)
-    return most_severe
-
-
 def build_report(
     spec: ScanSpec,
     status: str,
@@ -257,7 +246,7 @@ class AdvisorScan:
             else RuleResult.evaluate(
                 rule,
                 found[rule.id],
-                _severity_for(rule, finding_severities.get(rule.id, ())),
+                cast("Severity", min(finding_severities.get(rule.id, ()), key=severity_rank, default=rule.severity)),
             )
             for rule in self.rules
             if rule.id in found or rule.id in done.skipped
