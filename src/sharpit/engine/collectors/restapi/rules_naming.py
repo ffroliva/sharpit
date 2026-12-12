@@ -306,7 +306,4 @@ def _name003(route: ApiRouteInfo) -> str | None:
     return None
 
 
-CHECKS: dict[str, Check] = {
-    "RAPI-NAME-001": each(_name001),
-    "RAPI-NAME-003": each(_name003),
-}
+CHECKS: dict[str, Check] = {"RAPI-NAME-003": each(_name003)}

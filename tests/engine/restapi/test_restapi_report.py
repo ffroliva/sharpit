@@ -52,7 +52,7 @@ def _route(path: str, name: str, module: str = "app.pets", **kw: object) -> ApiR
 ROUTES = (
     _route("/v1/get", "read_pets"),  # NAME-001 (INFO)
     _route("/v1/petTypes", "read_types", "app.types"),  # NAME-003 (INFO)
-    _route("/v1/owners", "read_owners", "other.owners", tags=()),  # DOC-002 (INFO)
+    _route("/v1/owners", "read_owners", "other.owners", tags=()),
     _route("/v1/owners/{id}", "delete_owner", "other.owners"),  # MAP-003 (LOW)
     _route("/v1/a", "read_a"),
 )

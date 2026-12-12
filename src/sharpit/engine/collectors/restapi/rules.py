@@ -314,6 +314,7 @@ SKIPPED_RULES: Mapping[str, str] = {
     "RAPI-VALID-002": _DEEP,
     "RAPI-VALID-003": _SPRING,
     "RAPI-VALID-004": _DEEP,
+    "RAPI-VALID-008": "Kotlin constructor parameter annotations; not applicable to Python.",
     "RAPI-DTO-005": "A Java type rule (java.time); not applicable to Python.",
     "RAPI-PAGE-002": _SPRING,
     "RAPI-PAGE-003": _DEEP,

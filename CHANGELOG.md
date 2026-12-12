@@ -32,10 +32,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - REST API advisor: RAPI-NAME-001 uses the local action lexicon to distinguish action paths from noun-shaped segments.
 - REST API advisor: collection reads with numeric `size`, `pageSize` or `limit` query parameters and no readable upper
   bound are reported; unreadable constraints remain unknown.
-- REST API advisor: HTTP QUERY handlers without a declared request body are reported, and QUERY is treated as a read
-  method by the supported read checks.
+- REST API advisor: HTTP QUERY handlers without a declared request body are reported; QUERY counts as a read only for
+  RAPI-PAGE-005.
 - REST API advisor: the retired rules `RAPI-ERR-011`, `RAPI-NAME-002`, `RAPI-DOC-001` and `RAPI-DOC-002` leave the
-  catalogue and are no longer reported as skipped, so the rules evaluated count falls by four. All 15 retired
+  catalogue and are no longer reported as skipped, so the rules evaluated count falls by two, from 27 to 25. All 15 retired
   `RAPI-` ids stay reserved and are never registered again, to match BootUI 2.7.0.
 
 ### Fixed

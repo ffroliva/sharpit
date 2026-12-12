@@ -47,14 +47,15 @@ def _documented() -> list[str]:
 
 def test_registry_covers_every_documented_id():
     documented = _documented()
-    assert len(documented) == 62  # 56 at 81d1476, four BootUI 2.2.0 ids, and two 2.7.0 rules
-    assert len(set(documented)) == 62
+    assert len(documented) == 63  # 56 at 81d1476, four BootUI 2.2.0 ids, and three 2.7.0 rules
+    assert len(set(documented)) == 63
     assert "81d1476af6bccb2b70830d3f1b6ac72b737ae2e2" in IDS_FILE.read_text("utf-8")  # the source commit is recorded
     ported = [r.id for r in RULES]
     assert ported == PORTED  # the ported rules in BootUI order; retired ids are reserved, not registered
     assert set(ported).isdisjoint(SKIPPED_RULES)
     assert set(ported) | set(SKIPPED_RULES) | rules_module.RETIRED_RULE_IDS == set(documented)
     assert all(reason.strip() for reason in SKIPPED_RULES.values())
+    assert SKIPPED_RULES.get("RAPI-VALID-008") == "Kotlin constructor parameter annotations; not applicable to Python."
 
 
 def test_severities_match_bootui_calibration():
