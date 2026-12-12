@@ -1,4 +1,4 @@
-tool:get_agent_status	partial	W6 floor: NOT_ATTACHED report, BootUI schema QUERY; no agent sensors yet (DEFAULT TAKEN 2); tests/fastapi/test_w6_sensor_floor_tools.py
+tool:get_agent_status	partial	W6 floor: NOT_ATTACHED report, BootUI schema QUERY; no agent sensors yet (); tests/fastapi/test_w6_sensor_floor_tools.py
 tool:enable_agent_sensor	partial	W6 floor: refused 400 unswitchable / 409 not armed as BootUI without the agent; CLI only (sharpit serves no action over MCP); tests/fastapi/test_w6_sensor_floor_tools.py
 tool:disable_agent_sensor	partial	W6 floor: refused 400 unswitchable / 409 not armed as BootUI without the agent; CLI only; tests/fastapi/test_w6_sensor_floor_tools.py
 tool:get_code_inventory	partial	W6 floor: not advertised (JavaAgentPresence.AGENT_SENSOR_TOOLS); a call answers "Tool not available in this application" with the panel's reason; known gap: the error carries no data {tool, panel, reason} (sharpit RpcError has no data field, spec §14); tests/fastapi/test_w6_sensor_floor_tools.py
