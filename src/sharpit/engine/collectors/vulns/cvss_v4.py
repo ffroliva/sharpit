@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
+from itertools import product
 
 
 def _lookup(table: str) -> dict[str, float]:
@@ -172,15 +173,21 @@ def _maximum_vector_distances(
     metrics: Mapping[str, str], eq1: int, eq2: int, eq3: int, eq4: int, eq5: int, eq6: int
 ) -> list[float] | None:
     distances: list[float] | None = None
-    for max1 in _EQ1_MAXES[str(eq1)]:
-        for max2 in _EQ2_MAXES[str(eq2)]:
-            for max36 in _EQ3_EQ6_MAXES[f"{eq3}{eq6}"]:
-                for max4 in _EQ4_MAXES[str(eq4)]:
-                    for max5 in _EQ5_MAXES[str(eq5)]:
-                        if distances is not None and all(distance >= 0 for distance in distances):
-                            continue
-                        distances = _distances(metrics, _metrics("/".join((max1, max2, max36, max4, max5))))
+    for candidate in _maximum_vector_candidates(eq1, eq2, eq3, eq4, eq5, eq6):
+        if distances is not None and all(distance >= 0 for distance in distances):
+            continue
+        distances = _distances(metrics, _metrics("/".join(candidate)))
     return distances
+
+
+def _maximum_vector_candidates(eq1: int, eq2: int, eq3: int, eq4: int, eq5: int, eq6: int):
+    return product(
+        _EQ1_MAXES[str(eq1)],
+        _EQ2_MAXES[str(eq2)],
+        _EQ3_EQ6_MAXES[f"{eq3}{eq6}"],
+        _EQ4_MAXES[str(eq4)],
+        _EQ5_MAXES[str(eq5)],
+    )
 
 
 def _mean_distance(value: float, macro: str, lower_scores: tuple[float, ...], distances: list[float]) -> float:
@@ -230,25 +237,59 @@ def _distances(metrics: Mapping[str, str], maximum: Mapping[str, str]) -> list[f
 
 
 def _macro(metrics: Mapping[str, str]) -> str:
-    av_n, pr_n, ui_n = (metrics[key] == "N" for key in ("AV", "PR", "UI"))
-    eq1 = "0" if av_n and pr_n and ui_n else "1" if (av_n or pr_n or ui_n) and metrics["AV"] != "P" else "2"
-    eq2 = "0" if metrics["AC"] == "L" and metrics["AT"] == "N" else "1"
-    vc_h, vi_h, va_h = (metrics[key] == "H" for key in ("VC", "VI", "VA"))
-    eq3 = "0" if vc_h and vi_h else "1" if vc_h or vi_h or va_h else "2"
-    eq4 = (
-        "0"
-        if metrics["MSI"] == "S" or metrics["MSA"] == "S"
-        else "1"
-        if any(metrics[key] == "H" for key in ("SC", "SI", "SA"))
-        else "2"
-    )
-    eq5 = "0" if metrics["E"] == "A" else "1" if metrics["E"] == "P" else "2"
-    eq6 = (
-        "0"
-        if (metrics["CR"] == "H" and vc_h or metrics["IR"] == "H" and vi_h or metrics["AR"] == "H" and va_h)
-        else "1"
-    )
+    eq1 = _eq1(metrics)
+    eq2 = _eq2(metrics)
+    eq3, vc_h, vi_h, va_h = _eq3(metrics)
+    eq4 = _eq4(metrics)
+    eq5 = _eq5(metrics)
+    eq6 = _eq6(metrics, vc_h, vi_h, va_h)
     return eq1 + eq2 + eq3 + eq4 + eq5 + eq6
+
+
+def _eq1(metrics: Mapping[str, str]) -> str:
+    av_n, pr_n, ui_n = (metrics[key] == "N" for key in ("AV", "PR", "UI"))
+    if av_n and pr_n and ui_n:
+        return "0"
+    if (av_n or pr_n or ui_n) and metrics["AV"] != "P":
+        return "1"
+    return "2"
+
+
+def _eq2(metrics: Mapping[str, str]) -> str:
+    if metrics["AC"] == "L" and metrics["AT"] == "N":
+        return "0"
+    return "1"
+
+
+def _eq3(metrics: Mapping[str, str]) -> tuple[str, bool, bool, bool]:
+    vc_h, vi_h, va_h = (metrics[key] == "H" for key in ("VC", "VI", "VA"))
+    if vc_h and vi_h:
+        return "0", vc_h, vi_h, va_h
+    if vc_h or vi_h or va_h:
+        return "1", vc_h, vi_h, va_h
+    return "2", vc_h, vi_h, va_h
+
+
+def _eq4(metrics: Mapping[str, str]) -> str:
+    if metrics["MSI"] == "S" or metrics["MSA"] == "S":
+        return "0"
+    if any(metrics[key] == "H" for key in ("SC", "SI", "SA")):
+        return "1"
+    return "2"
+
+
+def _eq5(metrics: Mapping[str, str]) -> str:
+    if metrics["E"] == "A":
+        return "0"
+    if metrics["E"] == "P":
+        return "1"
+    return "2"
+
+
+def _eq6(metrics: Mapping[str, str], vc_h: bool, vi_h: bool, va_h: bool) -> str:
+    if metrics["CR"] == "H" and vc_h or metrics["IR"] == "H" and vi_h or metrics["AR"] == "H" and va_h:
+        return "0"
+    return "1"
 
 
 def _parse(vector: str | None) -> dict[str, str] | None:
@@ -267,7 +308,7 @@ def _parse(vector: str | None) -> dict[str, str] | None:
 
 
 def _metrics(vector: str) -> dict[str, str]:
-    return dict(segment.split(":", 1) for segment in vector.split("/"))
+    return {(pair := segment.split(":", 1))[0]: pair[1] for segment in vector.split("/")}
 
 
 def _lookup_score(eq1: int, eq2: int, eq3: int, eq4: int, eq5: int, eq6: int) -> float:
