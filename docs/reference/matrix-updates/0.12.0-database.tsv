@@ -1,0 +1,1 @@
+rule:DB-SERVER-009	adapted	BootUI also judges Oracle (below 19c); sharpit reads no Oracle catalog, so the Oracle branch is not ported. The version is the one the SQLAlchemy dialect reports (server_version_info) instead of JDBC DatabaseMetaData, and an engine whose dialect is not PostgreSQL, MySQL or MariaDB is skipped.

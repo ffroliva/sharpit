@@ -957,3 +957,66 @@ def test_server_001_settings_statement_reads_transaction_timeout() -> None:
     statement = rules_vendor._PG_SQL["settings"]
 
     assert "'transaction_timeout'" in statement
+
+
+def _versioned(dialect: str, version: tuple[int, ...] | None) -> Source:
+    catalog = {"dialect": dialect, "tables": [], "truncated": False, "complete": True, "vendor": {}}
+    if version is not None:
+        catalog["server_version_info"] = version
+    return Source("db", dialect, "driver", "AVAILABLE", None, catalog)
+
+
+@pytest.mark.parametrize(
+    ("dialect", "version", "label", "minimum"),
+    [
+        ("postgresql", (14, 15), "PostgreSQL 14.15", "PostgreSQL 15 (PG 14 reached EOL Nov 2026)"),
+        ("postgresql", (9, 6, 24), "PostgreSQL 9.6", "PostgreSQL 15 (PG 14 reached EOL Nov 2026)"),
+        ("mysql", (8, 0, 36), "MySQL 8.0", "MySQL 8.4 LTS (8.0 reached EOL Apr 2026)"),
+        ("mariadb", (10, 6, 16), "MariaDB 10.6", "MariaDB 10.11 LTS (pre-10.11 reached EOL)"),
+    ],
+)
+def test_server_009_end_of_life_major_is_reported(
+    dialect: str, version: tuple[int, ...], label: str, minimum: str
+) -> None:
+    # ported: DatabaseAdvisorServerRulesTests.endOfLifeServerVersionRuleFlagsUnsupportedVersionsAndDistinguishesMariaDbFromMysql  # noqa: E501
+    outcome = _check("DB-SERVER-009", _versioned(dialect, version))
+
+    assert isinstance(outcome, list)
+    assert [(target, identity) for target, _text, identity in outcome] == [("db", "ds=db|server=version")]
+    assert outcome[0][1] == (
+        f"Datasource `db`: {label} is below {minimum}; upgrade or dismiss if covered by extended support or a "
+        "compatible managed engine. Evidence: effective."
+    )
+
+
+@pytest.mark.parametrize(
+    ("dialect", "version"),
+    [("postgresql", (15, 0)), ("postgresql", (17, 2)), ("mysql", (8, 4, 0)), ("mysql", (9, 1, 0)),
+     ("mariadb", (10, 11, 2)), ("mariadb", (11, 4, 1))],
+)  # fmt: skip
+def test_server_009_supported_major_passes(dialect: str, version: tuple[int, ...]) -> None:
+    # ported: DatabaseAdvisorServerRulesTests.endOfLifeServerVersionRuleFlagsUnsupportedVersionsAndDistinguishesMariaDbFromMysql  # noqa: E501
+    assert _check("DB-SERVER-009", _versioned(dialect, version)) == []
+
+
+def test_server_009_mariadb_is_never_judged_against_mysql_8_4() -> None:
+    # ported: DatabaseAdvisorServerRulesTests.endOfLifeServerVersionRuleFlagsUnsupportedVersionsAndDistinguishesMariaDbFromMysql  # noqa: E501
+    assert _check("DB-SERVER-009", _versioned("mariadb", (10, 11, 0))) == []
+
+
+@pytest.mark.parametrize("dialect", ["sqlite", "oracle"])
+def test_server_009_other_dialects_are_not_judged(dialect: str) -> None:
+    # ported: DatabaseAdvisorServerRulesTests.endOfLifeServerVersionRuleFlagsUnsupportedVersionsAndDistinguishesMariaDbFromMysql  # noqa: E501
+    assert isinstance(_check("DB-SERVER-009", _versioned(dialect, (3, 40))), str)
+
+
+@pytest.mark.parametrize("dialect", ["postgresql", "mysql", "mariadb"])
+def test_server_009_unknown_version_is_a_gap(dialect: str) -> None:
+    # derived: BootUI reports an undetermined server version as a coverage gap, never a pass
+    assert isinstance(_check("DB-SERVER-009", _versioned(dialect, None)), str)
+
+
+@pytest.mark.parametrize(("dialect", "version"), [("mysql", (8,)), ("mariadb", (10,))])
+def test_server_009_unknown_minor_is_a_gap(dialect: str, version: tuple[int, ...]) -> None:
+    # derived: BootUI cannot tell 8.0 from 8.4 (or 10.6 from 10.11) without the minor, so it reports a gap
+    assert isinstance(_check("DB-SERVER-009", _versioned(dialect, version)), str)

@@ -7,6 +7,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Database advisor rule DB-SERVER-009 (low) reports a PostgreSQL, MySQL or MariaDB server whose major version has
+  reached end of life, from the version the driver reports; it runs no statement.
 - The sharpit agents ship with the plugin for Claude Code and GitHub Copilot CLI: `sharpit-operator`,
   `sharpit-performance`, `sharpit-database`, and `sharpit-security`. Each recommends and never edits, runs one playbook
   against a running application, and returns evidence with a ranked plan. Scans run only within the scope the user

@@ -24,7 +24,7 @@ MCP tool). `GET
 
 ## Rules
 
-BootUI registers 46 checks. `P` marks one of 37 BootUI checks sharpit ports or a sharpit original rule; the others
+BootUI registers 46 checks. `P` marks one of 38 BootUI checks sharpit ports or a sharpit original rule; the others
 are dropped with the reason shown.
 `Status` says which lane implements a ported check.
 
@@ -82,6 +82,7 @@ are dropped with the reason shown.
 | DB-SERVER-006 | PostgreSQL does not log slow statements | Server | dropped | dropped | server logging policy; sharpit's SQL Trace measures the application's own statements |
 | DB-SERVER-007 | MySQL Performance Schema is disabled | Server | dropped | dropped | server observability; the mysql panel reports it |
 | DB-SERVER-008 | MySQL/MariaDB strict transactional SQL mode is disabled | Server | P | implemented | |
+| DB-SERVER-009 | Database server major version has reached end of life | Server | P | implemented | |
 
 ## How sharpit differs from BootUI
 

@@ -484,6 +484,40 @@ def _idle_in_transaction(source: Source) -> Outcome:
     return [] if timeout > 0 else flagged
 
 
+# (dialect, label, first supported (major, minor), the minimum named in the finding, minor needed to judge)
+_END_OF_LIFE = {
+    "postgresql": ("PostgreSQL", (15, 0), "PostgreSQL 15 (PG 14 reached EOL Nov 2026)", None),
+    "mysql": ("MySQL", (8, 4), "MySQL 8.4 LTS (8.0 reached EOL Apr 2026)", 8),
+    "mariadb": ("MariaDB", (10, 11), "MariaDB 10.11 LTS (pre-10.11 reached EOL)", 10),
+}
+
+
+def _end_of_life(source: Source) -> Outcome:
+    """DB-SERVER-009: the server major the driver reported is past upstream end of life. Runs no statement."""
+    if source.dialect not in _END_OF_LIFE:
+        return f"No PostgreSQL, MySQL or MariaDB datasource was detected; datasource {source.name} is {source.dialect}."
+    if (reason := unreadable(source)) is not None:
+        return reason
+    label, supported, minimum, ambiguous_major = _END_OF_LIFE[source.dialect]
+    version = source.server_version_info
+    if version is None or len(version) == 0:
+        return "The database server version could not be determined, so end-of-life status is not evaluated."
+    major, minor = version[0], (version[1] if len(version) > 1 else None)
+    if minor is None and major == ambiguous_major:
+        return (
+            f"The {label} minor version could not be determined, so "
+            f"{'8.0 vs 8.4 LTS' if label == 'MySQL' else 'pre-10.11 EOL status'} cannot be evaluated."
+        )
+    if (*version, 0)[:2] >= supported:
+        return []
+    shown = str(major) if minor is None else f"{major}.{minor}"
+    text = (
+        f"{label} {shown} is below {minimum}; upgrade or dismiss if covered by extended support or a compatible "
+        "managed engine. Evidence: effective."
+    )
+    return [(source.name, f"Datasource `{source.name}`: {text}", f"ds={source.name}|server=version")]
+
+
 def _at_least(source: Source, *minimum: int) -> bool:
     ver = source.server_version_info
     if ver is None:
@@ -644,6 +678,16 @@ RULES = (
           "application uses, unless it only runs short, trusted transactions.",
           "https://www.postgresql.org/docs/current/runtime-config-client.html",
           _idle_in_transaction),
+    _rule("DB-SERVER-009", "Database server major version has reached end of life", "Server", "LOW",
+          "Detects a PostgreSQL (< 15, PG 14 EOL Nov 2026), Oracle MySQL (< 8.4, MySQL 8.0 EOL Apr 2026; MariaDB is "
+          "checked separately) or MariaDB (< 10.11 LTS) datasource running a server version past upstream end of "
+          "life, using the version the driver already reported: no statement is run. Vendor extended-support "
+          "contracts and wire-compatible managed engines (for example Amazon Aurora) can intentionally report older "
+          "protocol/engine versions.",
+          "Plan an upgrade to an actively supported LTS or current release (PostgreSQL 15+, MySQL 8.4+, MariaDB "
+          "10.11+), or dismiss this finding for the datasource if the deployment is covered by vendor extended "
+          "support or a wire-compatible managed database service.",
+          "https://www.postgresql.org/support/versioning/", _end_of_life),
     _rule("DB-SERVER-008", "MySQL/MariaDB strict transactional SQL mode is disabled", "Server", "MEDIUM",
           "Detects a MySQL or MariaDB server whose session sql_mode includes neither STRICT_TRANS_TABLES nor "
           "STRICT_ALL_TABLES. Both MySQL 8.0+ and MariaDB 10.2.4+ enable STRICT_TRANS_TABLES by default; without a "

@@ -589,7 +589,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 ## 0.12.0 against BootUI 2.7.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (65 entries):
+the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (64 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -604,8 +604,6 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (65 entries):
 | contract | rule:RAPI-PAGE-005 | missing | A page-size query parameter without an upper bound applies to FastAPI routes; not ported. |
 | contract | rule:PT-A02-009 | missing | A cross-origin Cross-Origin-Resource-Policy next to a session cookie applies to any HTTP response; not ported. |
 | contract | rule:PT-A04-001 | missing | A publicly cacheable authentication challenge applies to any HTTP response; not ported. |
-| contract | rule:DB-SERVER-009 | missing | An end-of-life database server major applies to any application; not ported. |
-| contract | rule:DB-POOL-006 | missing | Disabled pooling or connection validation has a SQLAlchemy counterpart (NullPool); not ported. |
 | contract | rule:SEC-WS-001 | missing | Starlette declares no WebSocket origin policy to read; sharpit does not record WebSocket routes as a coverage limit either. |
 | contract | rule:SEC-PROXY-001 | partial | sharpit reports unrestricted proxy-header trust under its own id, SEC-FAPI-003; the BootUI pentest check PT-A05-044, which sharpit also ports, reports the middleware separately. |
 | contract | rule:RAPI-VALID-008 | n-a | The rule reads Kotlin constructor-parameter annotation targets. |
@@ -658,3 +656,4 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (65 entries):
 | agents | docs:playbook-errors-caught-sensor | adapted | sharpit has no runtime caught-exception sensor to read or switch on: the advisors' source analysis and the pytest plugin's sys.monitoring observation stand in, and jobs and messages become background tasks. |
 | agents | docs:playbook-errors-runtime-impact | n-a | sharpit has no runtime impact read, so the step that reads it before an edit is dropped. |
 | agents | docs:playbook-python-performance-capture | adapted | BootUI's escalation table and artifact discipline with py-spy and tracemalloc in place of jcmd, JFR, HPROF and NMT, whose command recipes are dropped. |
+| database | rule:DB-SERVER-009 | adapted | BootUI also judges Oracle (below 19c); sharpit reads no Oracle catalog, so the Oracle branch is not ported. The version is the one the SQLAlchemy dialect reports (server_version_info) instead of JDBC DatabaseMetaData, and an engine whose dialect is not PostgreSQL, MySQL or MariaDB is skipped. |
