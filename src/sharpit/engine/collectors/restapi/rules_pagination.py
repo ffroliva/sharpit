@@ -34,7 +34,10 @@ def _page005(route: ApiRouteInfo) -> str | None:
     )
     if not unbounded:
         return None
-    return f"unbounded page-size query parameter(s) [{', '.join(unbounded)}] declare no @Max, @DecimalMax, or @Range upper bound"
+    return (
+        f"unbounded page-size query parameter(s) [{', '.join(unbounded)}] declare no @Max, @DecimalMax, or @Range "
+        "upper bound"
+    )
 
 
 CHECKS: dict[str, Check] = {

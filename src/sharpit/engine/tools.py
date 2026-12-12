@@ -247,9 +247,7 @@ def rest_api_service(ctx: SharpitContext) -> RestApiService:
     source: Any = getattr(ctx.introspector, "api_model", None)  # duck-typed: not part of the AppIntrospector SPI
     model = cast("Callable[[], ApiModel]", source) if callable(source) else (lambda: _NO_ROUTE_MODEL)
     naming_warnings = tuple(
-        warning
-        for warning in ctx.settings.warnings
-        if warning.startswith(_REST_API_NAMING_WARNING_PREFIXES)
+        warning for warning in ctx.settings.warnings if warning.startswith(_REST_API_NAMING_WARNING_PREFIXES)
     )
     return ctx.lazy(
         "rest-api",

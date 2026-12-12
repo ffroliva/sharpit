@@ -116,7 +116,8 @@ RULES: tuple[RuleDefinition, ...] = (
         "An HTTP QUERY handler declares no request-body parameter. RFC 10008 defines QUERY specifically for safe,"
         " idempotent read operations carrying a request payload; a QUERY mapping without a request payload has no"
         " advantage over GET.",
-        "Bind a request payload on the QUERY handler (e.g. @RequestBody or a Jakarta REST entity parameter), or map the endpoint to GET instead.",
+        "Bind a request payload on the QUERY handler (e.g. @RequestBody or a Jakarta REST entity parameter), "
+        "or map the endpoint to GET instead.",
         "https://www.rfc-editor.org/rfc/rfc10008.html",
     ),
     RuleDefinition(
@@ -217,8 +218,10 @@ RULES: tuple[RuleDefinition, ...] = (
         "LOW",
         "A collection-returning GET or QUERY handler takes an explicit scalar numeric size, pageSize, or"
         " limit query parameter without a readable upper bound. Unlike Spring Data Pageable (which Spring Boot caps"
-        " via spring.data.web.pageable.max-page-size), raw numeric size parameters allow unbounded page requests unless constrained.",
-        "Annotate the parameter with @Max (e.g. @Max(100)), @DecimalMax, or @Range, or use Spring Data Pageable so spring.data.web.pageable.max-page-size enforces a ceiling.",
+        " via spring.data.web.pageable.max-page-size), raw numeric size parameters allow unbounded page requests "
+        "unless constrained.",
+        "Annotate the parameter with @Max (e.g. @Max(100)), @DecimalMax, or @Range, or use Spring Data Pageable "
+        "so spring.data.web.pageable.max-page-size enforces a ceiling.",
         _FASTAPI + "query-params/",
     ),
     RuleDefinition(
