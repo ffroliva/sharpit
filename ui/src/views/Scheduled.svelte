@@ -9,7 +9,7 @@
 
   const filtered = (tasks: ScheduledTask[]) => {
     const value = query.trim().toLowerCase();
-    return tasks.filter((task) => [task.runnable, task.triggerType, task.expression ?? ''].some((field) => field.toLowerCase().includes(value)));
+    return tasks.filter((task) => [task.runnable, task.expression].some((field) => (field ?? '').toLowerCase().includes(value)));
   };
   const formatDuration = (value: number | null, timeUnit: string | null) => {
     if (value === null) return '—';

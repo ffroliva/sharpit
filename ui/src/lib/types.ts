@@ -230,7 +230,7 @@ export interface StartupTag { key: string; value: string }
 export interface StartupStep { id: number; parentId: number | null; name: string; durationMs: number; tags: StartupTag[] }
 export interface StartupReport { steps: StartupStep[] }
 
-export interface ScheduledTask { runnable: string; triggerType: string; expression: string | null; initialDelayMs: number | null; timeUnit: string | null }
+export interface ScheduledTask { runnable: string | null; triggerType: string; expression: string | null; initialDelayMs: number | null; timeUnit: string | null }
 export interface ScheduledReport { schedulingPresent: boolean; total: number; tasks: ScheduledTask[] }
 
 export interface ThreadRow {
