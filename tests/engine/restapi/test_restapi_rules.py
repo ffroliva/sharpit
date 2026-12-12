@@ -82,6 +82,27 @@ def test_query_uses_read_method_checks():
 
 
 @pytest.mark.parametrize(
+    ("method", "path", "expected"),
+    [
+        ("POST", "/v1/invoices/{invoice}/mark_uncollectible", True),
+        ("POST", "/v1/orders/{id}/markAsPaid", True),
+        ("POST", "/v1/payment_records/report_payment", True),
+        ("POST", "/v1/subscriptions/{id}/force-cancel", True),
+        ("POST", "/v1/invoices/{invoice}/send", True),
+        ("GET", "/v1/invoices/{invoice}/send", False),
+        ("POST", "/v1/files/upload-url", False),
+        ("DELETE", "/v1/documents/{id}/archive", False),
+        ("GET", "/v1/accounts/delete-request", False),
+        ("POST", "/v1/accounts/{id}/delete-request", True),
+        ("GET", "/v1/add-ons", False),
+    ],
+)
+def test_name001_uses_local_action_judgments(method: str, path: str, expected: bool):
+    # ported: RestApiNamingJudgmentsTests.localJudgeFindsCompoundAndShapedActionsButNotNouns
+    assert bool(found("RAPI-NAME-001", [route(path, (method,))])) is expected
+
+
+@pytest.mark.parametrize(
     ("rule_id", "bad", "good"),
     [
         # ported: routingRulesFlagBadController (no method constraint -> FastAPI: GET plus a mutating method)

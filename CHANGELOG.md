@@ -21,6 +21,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- REST API advisor: RAPI-NAME-001 uses the local action lexicon to distinguish action paths from noun-shaped segments.
 - REST API advisor: collection reads with numeric `size`, `pageSize` or `limit` query parameters and no readable upper
   bound are reported; unreadable constraints remain unknown.
 - REST API advisor: HTTP QUERY handlers without a declared request body are reported, and QUERY is treated as a read

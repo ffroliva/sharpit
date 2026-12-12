@@ -128,7 +128,7 @@ FROZEN_TEXT: dict[str, list[str]] = {
         "app.pets:read_pets [QUERY /v1/pets] — QUERY handler declares no request body; use GET when no request payload "
         "is needed"
     ],
-    "RAPI-NAME-001": ["app.pets:read_pets [GET /v1/getPets] — verb in path"],
+    "RAPI-NAME-001": ["app.pets:read_pets [GET /v1/getPets] — verb-like path segment 'getPets'"],
     "RAPI-NAME-003": ["app.pets:read_pets [GET /v1/petTypes] — segment 'petTypes' is not lowercase kebab-case"],
     "RAPI-PAGE-001": [
         "app.pets:read_pets [GET /v1/pets] — collection response without limit/offset/page/cursor parameters"
@@ -285,8 +285,8 @@ def test_dismissed_set_marks_rule_and_fingerprint():
 # --- the service (single-flight, cached) -----------------------------------------------------------------------
 
 PETS = (
-    route("/v1/get-pets", name="read_pets"),  # NAME-001 (INFO)
-    route("/v1/get-owners", name="read_owners"),  # NAME-001 (INFO)
+    route("/v1/get", name="read_pets"),  # NAME-001 (INFO)
+    route("/v1/create", name="read_owners"),  # NAME-001 (INFO)
     route("/v1/petTypes", name="read_types"),  # NAME-003 (INFO)
     route("/v1/owners/{id}", name="delete_owner"),  # MAP-003 (LOW)
 )

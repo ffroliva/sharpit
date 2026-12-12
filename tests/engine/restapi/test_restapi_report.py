@@ -50,7 +50,7 @@ def _route(path: str, name: str, module: str = "app.pets", **kw: object) -> ApiR
 
 
 ROUTES = (
-    _route("/v1/get-pets", "read_pets"),  # NAME-001 (INFO)
+    _route("/v1/get", "read_pets"),  # NAME-001 (INFO)
     _route("/v1/petTypes", "read_types", "app.types"),  # NAME-003 (INFO)
     _route("/v1/owners", "read_owners", "other.owners", tags=()),  # DOC-002 (INFO)
     _route("/v1/owners/{id}", "delete_owner", "other.owners"),  # MAP-003 (LOW)
@@ -101,7 +101,7 @@ def test_shape_keys_match_bootui(tmp_path: Path):
         3,
         5,
     )
-    assert report["rulesEvaluated"] == report["scan"]["rulesEvaluated"] == 23
+    assert report["rulesEvaluated"] == report["scan"]["rulesEvaluated"] == 25
     assert report["scan"]["status"] == "SCANNED"
     assert isinstance(report["scan"]["scannedAt"], int)
     assert report["scan"]["message"] == (
@@ -165,7 +165,10 @@ def test_violation_paging(tmp_path: Path):
     service = _service(tmp_path)
     scan_id = service.scan()["violationDetails"]["scanId"]
     page = service.violations("RAPI-NAME-001", scan_id, 0, 10, 1000)
-    assert (page["violationCount"], page["violations"]) == (1, ["app.pets:read_pets [GET /v1/get-pets] — verb in path"])
+    assert (page["violationCount"], page["violations"]) == (
+        1,
+        ["app.pets:read_pets [GET /v1/get] — verb-like path segment 'get'"],
+    )
     with pytest.raises(AdvisorViolationError) as missing:
         service.violations("RAPI-MAP-001", scan_id, None, None, 1000)
     assert missing.value.status == 404
