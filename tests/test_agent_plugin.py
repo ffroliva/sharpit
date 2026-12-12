@@ -309,7 +309,8 @@ def test_agent_rules_name_every_action_tool_mcp_serves() -> None:
 
 MCP_DENIALS = re.compile(
     r"no action tool|MCP never offers|MCP offers none|MCP exposes no action|MCP cannot run actions"
-    r"|serves? read tools only|not served over MCP|read-only (?:local )?MCP|endpoint is read-only|\*\*read-only\*\* tools",
+    r"|serves? read tools only|not served over MCP|read-only (?:local )?MCP"
+    r"|endpoint is read-only|\*\*read-only\*\* tools",
     re.IGNORECASE,
 )
 
