@@ -66,6 +66,20 @@ def test_session_cookie_same_site_none(run_rule: RuleRun):
     assert found == [["SessionMiddleware"], []]
 
 
+def test_session_cookie_same_site_none_escalates_when_secure_is_explicitly_disabled(check_rule: RuleEval):
+    # ported: SecurityRulesTests.sameSiteNoneIsLowByDefaultAndMediumWhenPairedWithSecureFalse
+    none = check_rule("SEC-SESSION-004", _app((SessionMiddleware, {"secret_key": LONG_SECRET, "same_site": "none"})))
+    insecure = check_rule(
+        "SEC-SESSION-004",
+        _app((SessionMiddleware, {"secret_key": LONG_SECRET, "same_site": "none", "https_only": False})),
+    )
+
+    assert [finding.severity for finding in none.evaluation.findings if finding.rule_id == "SEC-SESSION-004"] == ["LOW"]
+    assert [finding.severity for finding in insecure.evaluation.findings if finding.rule_id == "SEC-SESSION-004"] == [
+        "MEDIUM"
+    ]
+
+
 def test_session_secret_shorter_than_32_characters(run_rule: RuleRun):
     short = _app((SessionMiddleware, {"secret_key": SHORT_SECRET}))
     long = _app((SessionMiddleware, {"secret_key": LONG_SECRET}))
