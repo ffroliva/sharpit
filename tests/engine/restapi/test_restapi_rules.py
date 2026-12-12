@@ -102,6 +102,27 @@ def test_name001_uses_local_action_judgments(method: str, path: str, expected: b
     assert bool(found("RAPI-NAME-001", [route(path, (method,))])) is expected
 
 
+def test_name001_configured_words_take_precedence_ignored_first():
+    routes = [
+        route("/tickets/escalate_now"),
+        route("/refunds/{id}/approve", methods=("POST",)),
+    ]
+
+    results = scan(
+        routes,
+        APP_HANDLER,
+        extra_action_words=("escalate", "approve"),
+        ignored_words=("approve",),
+    )
+    naming = next(result for result in results if result.id == "RAPI-NAME-001")
+
+    assert naming.status == "VIOLATION"
+    assert naming.violation_count == 1
+    assert naming.sample_violations == (
+        "app.pets:read_pets [GET /tickets/escalate_now] — verb-like path segment 'escalate_now'",
+    )
+
+
 @pytest.mark.parametrize(
     ("rule_id", "bad", "good"),
     [

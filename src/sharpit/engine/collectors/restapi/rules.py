@@ -376,6 +376,8 @@ def evaluate(
     exception_handlers: Sequence[str],
     *,
     error_contract: Sequence[ErrorContractEntry] = (),
+    extra_action_words: Sequence[str] = (),
+    ignored_words: Sequence[str] = (),
 ) -> tuple[dict[str, list[Violation]], set[str]]:
     """Every ported rule's violations in ``RULES`` order, and ids that raised (BootUI ``evaluate``)."""
     own = application_routes(routes)
@@ -385,6 +387,8 @@ def evaluate(
         try:
             if rule.id in rules_errors.CHECKS:
                 found[rule.id] = rules_errors.CHECKS[rule.id](own, exception_handlers, error_contract=error_contract)
+            elif rule.id == "RAPI-NAME-001":
+                found[rule.id] = rules_naming.check_name001(own, extra_action_words, ignored_words)
             else:
                 found[rule.id] = _CHECKS[rule.id](own, exception_handlers)
         except Exception:  # a broken model fails its rule, never the scan
@@ -398,6 +402,8 @@ def violations(
     exception_handlers: Sequence[str],
     *,
     error_contract: Sequence[ErrorContractEntry] = (),
+    extra_action_words: Sequence[str] = (),
+    ignored_words: Sequence[str] = (),
 ) -> dict[str, list[str]]:
     """Every ported rule's violations in ``RULES`` order.
 
@@ -405,7 +411,13 @@ def violations(
     """
     return {
         rule_id: [v.message for v in items]
-        for rule_id, items in evaluate(routes, exception_handlers, error_contract=error_contract)[0].items()
+        for rule_id, items in evaluate(
+            routes,
+            exception_handlers,
+            error_contract=error_contract,
+            extra_action_words=extra_action_words,
+            ignored_words=ignored_words,
+        )[0].items()
     }
 
 
@@ -414,8 +426,16 @@ def scan(
     exception_handlers: Sequence[str],
     *,
     error_contract: Sequence[ErrorContractEntry] = (),
+    extra_action_words: Sequence[str] = (),
+    ignored_words: Sequence[str] = (),
 ) -> list[RuleResult]:
-    found = violations(routes, exception_handlers, error_contract=error_contract)
+    found = violations(
+        routes,
+        exception_handlers,
+        error_contract=error_contract,
+        extra_action_words=extra_action_words,
+        ignored_words=ignored_words,
+    )
     return [RuleResult.evaluate(rule, found[rule.id]) for rule in RULES]
 
 

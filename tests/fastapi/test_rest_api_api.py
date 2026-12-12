@@ -93,6 +93,16 @@ def test_scan_finds_fastapi_violations(tmp_state_dir: Path):
     assert client.get(API).json()["scan"]["status"] == "SCANNED"  # cached
 
 
+def test_invalid_rest_api_naming_config_makes_scan_partial(tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch):
+    # derived: invalid sharpit settings fail safe and must not be presented as a complete naming assessment.
+    monkeypatch.setenv("SHARPIT_REST_API_NAMING_IGNORED_WORDS", "not a word")
+    client, _ = _client(tmp_state_dir)
+
+    report = client.post(f"{API}/scan").json()
+
+    assert report["scan"]["status"] == "PARTIAL"
+
+
 def test_generic_types_unwrapped(tmp_state_dir: Path):
     client, _ = _client(tmp_state_dir)
     report = client.post(f"{API}/scan").json()

@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from sharpit.engine.collectors.restapi.rules_common import (
     VERB_STANDALONE,
     VERBS,
     Check,
+    Violation,
     each,
+    shared_describe,
     shared_is_variable,
+    shared_route_target,
     shared_segments,
     shared_static,
 )
@@ -244,17 +249,23 @@ def _noun_headed(words: list[str]) -> bool:
     return plural or last in _NOUN_HEADS
 
 
-def _is_action(method: str, segments: list[str], index: int) -> bool:
+def _is_action(
+    method: str, segments: list[str], index: int, extra_action_words: Sequence[str], ignored_words: Sequence[str]
+) -> bool:
     segment = segments[index]
+    words = _words(segment)
+    lead = words[0] if words else segment.lower()
+    lower = segment.lower()
+    if lower in ignored_words or lead in ignored_words:
+        return False
+    if lower in extra_action_words or lead in extra_action_words:
+        return True
     if _legacy_verb_segment(segment):
         return True
-    lower = segment.lower()
     if lower in _NOUN_SEGMENTS:
         return False
-    words = _words(segment)
     if not words:
         return False
-    lead = words[0]
     if lead in _ACTIONS:
         return len(words) == 1 or not _noun_headed(words) or _action_shaped(method, segments, index)
     if lead not in _AMBIGUOUS:
@@ -264,13 +275,28 @@ def _is_action(method: str, segments: list[str], index: int) -> bool:
     return method == "POST" and index == len(segments) - 1 and len(words) > 1 and not _noun_headed(words)
 
 
-def _name001(route: ApiRouteInfo) -> str | None:
+def _name001(
+    route: ApiRouteInfo, extra_action_words: Sequence[str] = (), ignored_words: Sequence[str] = ()
+) -> str | None:
     segments = shared_segments(route.path)
     methods = tuple(method.upper() for method in route.methods) or ("ANY",)
     for index, segment in enumerate(segments):
-        if not shared_is_variable(segment) and any(_is_action(method, segments, index) for method in methods):
+        if not shared_is_variable(segment) and any(
+            _is_action(method, segments, index, extra_action_words, ignored_words) for method in methods
+        ):
             return f"verb-like path segment '{segment}'"
     return None
+
+
+def check_name001(
+    routes: Sequence[ApiRouteInfo], extra_action_words: Sequence[str], ignored_words: Sequence[str]
+) -> list[Violation]:
+    findings: list[Violation] = []
+    for route in routes:
+        suffix = _name001(route, extra_action_words, ignored_words)
+        if suffix is not None:
+            findings.append(Violation(shared_route_target(route), shared_describe(route, suffix)))
+    return findings
 
 
 def _name003(route: ApiRouteInfo) -> str | None:
