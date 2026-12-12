@@ -19,13 +19,15 @@ and the project uses [Semantic Versioning](https://semver.org/).
   exposure; every scan needs approval or a delegated scope.
 - The MCP instructions name the skill and the agents, and `sharpit --help` names `sharpit-operator`.
 - The local pentest scan reports publicly cacheable authentication challenges and cross-origin embedding of responses
-  that set session cookies. SVG responses are treated as browser documents, while JSON responses are excluded from
-  browser-header checks.
+  that set session cookies. HTML and SVG content types, HTML doctypes, and `<html` or `<svg` markers at the start of an
+  untyped body identify browser documents; JSON content types remain outside browser-header checks.
 
 ### Changed
 
-- Pentest findings for insecure session-cookie configuration remain available through the Security rules. Retired
-  check IDs are reserved, and A01 plus unmatched A07 coverage hands off to the Security panel.
+- The Security advisor preserves per-finding severity overrides in its results and severity counts. Explicit
+  `SessionMiddleware(https_only=False)` is reported at LOW outside production; production behavior is unchanged.
+  Retired session-cookie check IDs remain reserved, and A01 plus unmatched A07 coverage hands off to the Security
+  panel.
 
 ### Fixed
 

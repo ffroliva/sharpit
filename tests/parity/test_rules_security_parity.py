@@ -557,7 +557,10 @@ def test_sec_session_002_cookie_secure_flag():
     # ported: SecurityRulesTests.unsetSessionCookieSecurePassesForStatelessChainInProduction
     app = FastAPI()
     app.add_middleware(SessionMiddleware, secret_key="a" * 32, https_only=False)
-    assert _findings(_evaluate(app), "SEC-SESSION-002") == []
+    non_production_findings = _findings(_evaluate(app), "SEC-SESSION-002")
+    assert len(non_production_findings) == 1
+    assert non_production_findings[0].severity == "LOW"
+    assert non_production_findings[0].target == "SessionMiddleware"
     evaluation = _evaluate(app, view=View(production=True))
     findings = _findings(evaluation, "SEC-SESSION-002")
     assert len(findings) == 1

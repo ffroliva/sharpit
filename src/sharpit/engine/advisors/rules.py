@@ -41,8 +41,10 @@ class RuleResult(RuleDefinition):
     @classmethod
     def evaluate(cls, rule: RuleDefinition, violations: Sequence[str], severity: Severity | None = None) -> RuleResult:
         status: Status = "VIOLATION" if violations else "PASS"
+        definition = _definition(rule)
+        definition["severity"] = rule.severity if severity is None else severity
         return cls(
-            **{**_definition(rule), "severity": rule.severity if severity is None else severity},
+            **definition,
             status=status,
             violation_count=len(violations),
             sample_violations=tuple(violations[:SAMPLE_LIMIT]),
