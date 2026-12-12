@@ -433,14 +433,14 @@ def test_skill_banner_names_the_current_version() -> None:
     assert f"> **{sharpit.__version__}.**" in " ".join(first_lines)
 
 
-# derived: McpGuidance.java at BootUI 9beed8ce0 sends the client to the skill and the agents
+# ported: McpGuidanceTests.sendsInvestigationsToTheSkillAndAgents
 def test_the_mcp_instructions_name_the_skill_and_every_agent() -> None:
     assert "load the sharpit skill" in INSTRUCTIONS
     named = set(re.findall(r"sharpit-[a-z]+", INSTRUCTIONS))
     assert named == set(agent_names(CLAUDE_AGENTS, ".md"))
 
 
-# derived: HelpListing.java at BootUI 9beed8ce0 names the operator agent under the command listing
+# ported: BootUiCliTests.rootHelpListsEveryCommandWithItsArgumentsAndOneExample
 def test_the_cli_help_names_the_operator_agent() -> None:
     root, _ = _build_root_parser(manifest=Manifest.bundled())
     help_text = " ".join(root.format_help().split())

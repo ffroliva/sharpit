@@ -1,8 +1,8 @@
 """BootUI test citations stay resolvable against the pinned source inventories.
 
 A citation resolves in the pinned release (2.5.0), in the next one (2.6.0), whose ports start before the pin moves, or
-at the untagged commit 9beed8ce0, the source of the agents. That inventory holds the cited class only: it is the output
-of ``_capture_tests`` in ``scripts/capture_bootui.py`` over a tree with that class's source from the commit.
+at the untagged commit 9beed8ce0, the source of the agents. That inventory holds the cited classes only: the output
+of ``_capture_tests`` in ``scripts/capture_bootui.py`` over a tree with those classes' sources from the commit.
 """
 
 from __future__ import annotations
