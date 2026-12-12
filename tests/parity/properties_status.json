@@ -1,5 +1,5 @@
 {
-  "fixture": "tests/fixtures/bootui/2.6.0/properties.json",
+  "fixture": "tests/fixtures/bootui/2.7.0/properties.json",
   "panel_map_rule": "bootui.panels is the sole fixture entry for panel configuration; bootui.panels.* keys are map members, not property rows, and are not synthesized from the settings registry.",
   "properties": [
     {
@@ -749,6 +749,18 @@
       "difference": "No sharpit setting field/parser for resources_sample_interval"
     },
     {
+      "name": "bootui.rest-api.naming.extra-action-words",
+      "status": "missing",
+      "difference": "No sharpit setting field/parser for rest_api_naming_extra_action_words",
+      "reason": "BootUI 2.7.0 lets a project extend the action words that RAPI-NAME-001 judges path segments with; sharpit has no configurable action vocabulary."
+    },
+    {
+      "name": "bootui.rest-api.naming.ignored-words",
+      "status": "missing",
+      "difference": "No sharpit setting field/parser for rest_api_naming_ignored_words",
+      "reason": "BootUI 2.7.0 lets a project name resource words that RAPI-NAME-001 never reports as actions; sharpit has no configurable action vocabulary."
+    },
+    {
       "name": "bootui.rest-client-trace.capture-call-site",
       "status": "missing",
       "difference": "No sharpit setting field/parser for rest_client_trace_capture_call_site"
@@ -1072,6 +1084,12 @@
       "name": "bootui.vulnerabilities.scan-timeout",
       "status": "matched",
       "difference": null
+    },
+    {
+      "name": "bootui.vulnerabilities.vex-file",
+      "status": "missing",
+      "difference": "No sharpit setting field/parser for vulnerabilities_vex_file",
+      "reason": "BootUI 2.7.0 stores vulnerability triage decisions in a CycloneDX VEX file; sharpit has no vulnerability triage."
     },
     {
       "name": "bootui.websockets.capturing",

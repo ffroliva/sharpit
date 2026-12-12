@@ -1,5 +1,5 @@
 {
-  "fixture": "tests/fixtures/bootui/2.6.0/tools.json",
+  "fixture": "tests/fixtures/bootui/2.7.0/tools.json",
   "tools": [
     {
       "name": "get_live_activity",
@@ -15,6 +15,36 @@
       "name": "get_spring_data_repositories",
       "status": "missing",
       "reason": "Task 0.1 records Spring Data repository metadata as n-a because sharpit has no Spring Data runtime."
+    },
+    {
+      "name": "get_rest_api_report",
+      "status": "partial",
+      "reason": "BootUI 2.7.0 adds the API exposure inventory to the description; sharpit's report has no exposure inventory."
+    },
+    {
+      "name": "rest_api_scan",
+      "status": "partial",
+      "reason": "BootUI 2.7.0 rewords the summary and description and adds the API exposure inventory; sharpit keeps its own text and captures no inventory."
+    },
+    {
+      "name": "get_security_report",
+      "status": "partial",
+      "reason": "BootUI 2.7.0 adds a passive review of declared WebSocket wildcard origins (SEC-WS-001) to the description; sharpit has no WebSocket origin review."
+    },
+    {
+      "name": "security_scan",
+      "status": "partial",
+      "reason": "BootUI 2.7.0 adds a passive review of declared WebSocket wildcard origins (SEC-WS-001) to the description; sharpit has no WebSocket origin review."
+    },
+    {
+      "name": "get_vulnerabilities_report",
+      "status": "partial",
+      "reason": "BootUI 2.7.0 renames the advisor to Dependencies and adds advisory triage saved as CycloneDX VEX and local licence evidence, with licence query terms in queryHelp; sharpit has neither."
+    },
+    {
+      "name": "vulnerabilities_scan",
+      "status": "partial",
+      "reason": "BootUI 2.7.0 rewords the summary and description for the Dependencies advisor name; sharpit keeps the Vulnerabilities name."
     }
   ]
 }
