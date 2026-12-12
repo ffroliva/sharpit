@@ -272,7 +272,97 @@ def test_agents_run_scans_only_within_the_delegated_scope() -> None:
 
 # ported: PluginAgentPayloadTests.agentsRunScansOnlyWithinTheScopeTheUserDelegated
 def test_agents_leave_state_changes_to_approval_even_under_a_grant() -> None:
-    assert "list them under Approval even then" in prose("references/agent-core.md")
+    assert (
+        "Clears, pauses, resumes, low-footprint mode, sensor switches, and SQLAlchemy statistics change what the "
+        "application records for everyone using it: list them under Approval even then."
+    ) in prose("references/agent-core.md")
+
+
+# derived: agent-core.md safety rules, BootUI 9beed8ce0
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "Never set `SHARPIT_EXPOSE_VALUES=FULL`, `SHARPIT_MASK_SECRETS=false`, or `SHARPIT_ALLOW_NON_LOCALHOST=true`",
+        "never widen `SHARPIT_TRUSTED_PROXIES` or `SHARPIT_ALLOWED_HOSTS` to make a call work",
+        "never lift `SHARPIT_READ_ONLY` or a panel's read-only setting",
+        "`mysql_read` and `postgresql_read` query the database server: run them only when the delegation names them",
+        "Never start, stop, or restart an application",
+        "propose it and stop. Never arm sensors in a production process",
+    ],
+    ids=["expose-values", "widen-hosts", "read-only", "database-reads", "no-restart", "instrumentation"],
+)
+def test_the_agent_safety_rules_are_stated(rule: str) -> None:
+    assert rule in prose("references/agent-core.md")
+
+
+# derived: Tool.on_mcp in engine/tools.py, the actions the MCP endpoint lists and serves
+def test_agent_rules_name_every_action_tool_mcp_serves() -> None:
+    core = prose("references/agent-core.md")
+    listed = re.search(r"The action tools MCP also serves are: ([^.]*)\.", core)
+    assert listed, "agent-core.md does not list the action tools MCP serves"
+    assert set(re.findall(r"`(\w+)`", listed[1])) == {t.name for t in TOOLS if t.action and t.on_mcp}
+    assert "Being listed over MCP is not approval" in core
+
+
+MCP_DENIALS = re.compile(
+    r"no action tool|MCP never offers|MCP offers none|MCP exposes no action|MCP cannot run actions"
+    r"|serves? read tools only|not served over MCP",
+    re.IGNORECASE,
+)
+
+
+# derived: Tool.on_mcp is true for an action, so no guide may say MCP serves none
+def test_no_guide_says_mcp_serves_no_action() -> None:
+    guides = [
+        *CANONICAL_SKILL.rglob("*.md"),
+        *(ROOT / "website" / "docs").rglob("*.md"),
+        PLUGIN / "README.md",
+        ROOT / "docs" / "reference" / "matrix-updates" / "agent-specialists.tsv",
+    ]
+    claims = [
+        f"{path.relative_to(ROOT).as_posix()}: {claim[0]}"
+        for path in guides
+        for claim in MCP_DENIALS.finditer(" ".join(path.read_text(encoding="utf-8").split()))
+    ]
+    assert claims == []
+
+
+# derived: the playbooks of BootUI 9beed8ce0
+@pytest.mark.parametrize(
+    ("playbook", "rule"),
+    [
+        ("slow-endpoint", "do not treat downstream time as an application CPU hotspot"),
+        ("slow-endpoint", "sharpit records no outbound calls"),
+        ("slow-endpoint", "suppress slow requests"),
+        ("verify-my-changes", "| `get_side_effects` | `sharpit side-effects --json` |"),
+        ("verify-my-changes", "cannot establish that a file or process access disappeared"),
+        ("errors-and-hidden-failures", "write real data"),
+        ("errors-and-hidden-failures", "retry/fallback behavior"),
+        ("errors-and-hidden-failures", "transaction boundaries"),
+        ("errors-and-hidden-failures", "cancellation"),
+        ("errors-and-hidden-failures", "`sys.monitoring`"),
+        ("errors-and-hidden-failures", "disabling an observation"),
+        ("python-performance-and-memory", "| High CPU |"),
+        ("python-performance-and-memory", "Do not install a profiler silently"),
+        ("python-performance-and-memory", "Never attach, upload, commit, or automatically forward them"),
+        ("python-performance-and-memory", "Stop only the profiler run this investigation started"),
+    ],
+)
+def test_the_playbooks_keep_the_rules_of_bootui(playbook: str, rule: str) -> None:
+    assert rule in prose(f"references/playbooks/{playbook}.md")
+
+
+# derived: exceptions-caught-in-code is not judged, and the escalation table of BootUI is not shipped as BootUI's
+@pytest.mark.parametrize(
+    ("playbook", "claim"),
+    [
+        ("errors-and-hidden-failures", "swallowed-exception warnings"),
+        ("python-performance-and-memory", "BootUI\u2019s escalation table"),
+        ("verify-my-changes", "side-effect diagnostics to track"),
+    ],
+)
+def test_the_playbooks_claim_only_what_sharpit_has(playbook: str, claim: str) -> None:
+    assert claim not in prose(f"references/playbooks/{playbook}.md")
 
 
 # ported: PluginAgentPayloadTests.agentsRunScansOnlyWithinTheScopeTheUserDelegated
