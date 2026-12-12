@@ -1,0 +1,110 @@
+import pytest
+
+import sharpit.engine.collectors.vulns as vulns
+from sharpit.engine.collectors.vulns.vex import CycloneDxVexFile, VexError, VulnerabilityTriage
+from sharpit.settings import load_settings
+
+
+def test_cyclonedx_vex_store_is_exposed():
+    assert hasattr(vulns, "CycloneDxVexFile"), "CycloneDX VEX store is missing"
+
+
+# ported: VexJsonTests.rewritesADocumentWithoutChangingItsValues
+def test_set_writes_cyclonedx_vex_and_round_trips_pypi_name(tmp_path):
+    path = tmp_path / "nested" / "triage.json"
+    store = CycloneDxVexFile(path)
+    key = "GHSA-example::pypi:my_pkg.name"
+
+    store.set(key, VulnerabilityTriage("NOT_AFFECTED", "code_not_reachable"))
+
+    decision = store.decisions()[key]
+    assert decision.state == "NOT_AFFECTED"
+    assert decision.justification == "code_not_reachable"
+    contents = path.read_text(encoding="utf-8")
+    assert '"specVersion": "1.6"' in contents
+    assert '"purl": "pkg:pypi/my_pkg.name"' in contents
+    assert '"state": "not_affected"' in contents
+    assert store.clear(key) is True
+    assert store.decisions() == {}
+
+
+# ported: CycloneDxVexFileTests.anUnreadableFileAppliesNoDecisionsAndIsNeverRewritten
+@pytest.mark.parametrize(
+    "contents",
+    [
+        "{not json",
+        '{"bomFormat":"CycloneDX","bomFormat":"SPDX","vulnerabilities":[]}',
+        '{"bomFormat":"CycloneDX","vulnerabilities":[NaN]}',
+        '{"bomFormat":"CycloneDX","vulnerabilities":[' + "[" * 65 + "0" + "]" * 65 + "]}",
+    ],
+)
+def test_invalid_vex_is_unreadable_and_never_overwritten(tmp_path, contents):
+    path = tmp_path / "vex.json"
+    path.write_text(contents, encoding="utf-8")
+    store = CycloneDxVexFile(path)
+
+    assert store.decisions() == {}
+    with pytest.raises(VexError, match="unreadable"):
+        store.set("GHSA-example::pypi:demo", VulnerabilityTriage("CONFIRMED"))
+    assert path.read_text(encoding="utf-8") == contents
+
+
+# ported: CycloneDxVexFileTests.doesNotCreateVexFileWhenReadingMissingFile
+def test_decisions_for_missing_file_create_neither_file_nor_parent(tmp_path):
+    path = tmp_path / "missing" / "vex.json"
+
+    assert CycloneDxVexFile(path).decisions() == {}
+    assert not path.parent.exists()
+
+
+# ported: CycloneDxVexFileTests.boundsFileReadBeforeParsing
+def test_oversized_vex_is_never_rewritten(tmp_path):
+    path = tmp_path / "vex.json"
+    contents = b" " * (4 * 1024 * 1024 + 1)
+    path.write_bytes(contents)
+
+    assert CycloneDxVexFile(path).decisions() == {}
+    with pytest.raises(VexError, match="unreadable"):
+        CycloneDxVexFile(path).set("GHSA-example::pypi:demo", VulnerabilityTriage("CONFIRMED"))
+    assert path.read_bytes() == contents
+
+
+def test_vex_errors_do_not_expose_path_or_os_error(tmp_path):
+    path = tmp_path / "secret-directory" / "missing.json"
+    store = CycloneDxVexFile(path)
+    store.set("GHSA-example::pypi:demo", VulnerabilityTriage("CONFIRMED"))
+    path.write_text("invalid", encoding="utf-8")
+
+    with pytest.raises(VexError) as error:
+        store.set("GHSA-example::pypi:demo", VulnerabilityTriage("FALSE_POSITIVE"))
+
+    assert str(path) not in str(error.value)
+    assert "[Errno" not in str(error.value)
+    assert path.read_text(encoding="utf-8") == "invalid"
+
+
+def test_vex_write_preserves_unmanaged_fields_and_number_lexemes(tmp_path):
+    path = tmp_path / "vex.json"
+    initial = '{"bomFormat":"CycloneDX","version":7,"metadata":{"score":1.50e3},"vulnerabilities":[]}'
+    path.write_text(initial, encoding="utf-8")
+
+    CycloneDxVexFile(path).set("GHSA-example::pypi:demo", VulnerabilityTriage("CONFIRMED"))
+
+    written = path.read_text(encoding="utf-8")
+    assert '"version": 8' in written
+    assert '"score": 1.50e3' in written
+    assert '"metadata"' in written
+
+
+def test_vex_path_setting_is_absolute_at_load_time(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    settings = load_settings({}, {"SHARPIT_VULNERABILITIES_VEX_FILE": "state/vex.json"})
+
+    assert settings.vulnerabilities_vex_file == str((tmp_path / "state" / "vex.json").absolute())
+
+
+# ported: VulnerabilityTriageTests.acceptedRiskAndConfirmedHaveDistinctSuppressionSemantics
+def test_confirmed_is_the_only_non_suppressing_triage_state():
+    assert VulnerabilityTriage("ACCEPTED_RISK").suppresses is True
+    assert VulnerabilityTriage("CONFIRMED").suppresses is False
