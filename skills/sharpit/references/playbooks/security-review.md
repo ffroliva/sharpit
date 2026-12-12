@@ -43,8 +43,8 @@ against the source and `get_fastapi_security`, not from traffic alone.
 
 ### Scans run one at a time, with approval or within the delegated scope
 
-MCP offers none of these actions. Run the permitted ones through the `sharpit` CLI or
-`POST {api}/cli/tools/<tool>`. A read-only sharpit or panel refuses them.
+Of these actions MCP serves only `pentest_scan`, and being listed there is not approval. Run the other permitted ones
+through the `sharpit` CLI or `POST {api}/cli/tools/<tool>`. A read-only sharpit or panel refuses them.
 
 | Action | What it does | Name before running |
 | --- | --- | --- |

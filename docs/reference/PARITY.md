@@ -79,7 +79,7 @@ runtime answer.
 ## 0.7.0 against BootUI 2.4.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.7.0 lane fragments in `docs/reference/matrix-updates/` (117 entries):
+the 0.7.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -160,15 +160,16 @@ the 0.7.0 lane fragments in `docs/reference/matrix-updates/` (117 entries):
 | E1 | gate:advisor-introspection-failure | partial | Only an opaque mounted app makes an advisor PARTIAL; an unread router, exception handler or route is sharpit failing to assess (safety model 5) and stays UNKNOWN; BootUI lists every limitation as PARTIAL |
 | E2 | advisor-finding-identity:sharpit.swallowed-exception | partial | A fix of an open sharpit bug (#66, the identity held the line of the except header), not a port: BootUI 2.4.0 has no counterpart to settle it, its caught-exception site key keeps the line (CaughtOutcomes.java:746-748, siteKey). The identity follows the principle of AdvisorFindingIdentity.java (structure-derived, never from the order of observation) in sharpit's own plain form <path>:<scope qualified name>:<Type>#<key>, at most 512 characters, with no v1: version prefix and no percent-encoding, because the dismissedFindings store of 0.4.0 to 0.6.0 already holds plain identities. The key is a hash of the clause's try body and handler without positions, so a swap or a log moved between clauses cannot hand a dismissal over; the line-keyed form no longer dismisses and only produces a warning. |
 | G1 | docs:playbook-database-efficiency | partial | SQLAlchemy, SQL trace, N+1 and implemented insight kinds ported; Hibernate-specific tools and transaction grouping limitations adapted to SQLAlchemy and DB-API. |
-| G1 | docs:playbook-slow-endpoint | partial | Activity, request profile, route rankings, threads and asyncio task inspection ported; BootUI Java bytecode agent code paths tool is not available in sharpit. |
-| G1 | docs:playbook-verify-my-changes | partial | Overview, configuration profile diff, runtime insights, request profile, and SQL traces ported; BootUI Java bytecode agent code inventory and side effects tools are not available in sharpit. |
+| G1 | docs:playbook-slow-endpoint | partial | Activity, request profile, route rankings, threads and asyncio task inspection ported; BootUI Java bytecode agent code paths, resource profile and method probe tools are not available in sharpit, and no request profile records outbound calls. |
+| G1 | docs:playbook-errors-and-hidden-failures | partial | Activity, request profile, exceptions list and detail, logs tail, and runtime insights ported; sharpit has no runtime caught-exception sensor and no runtime impact read. |
+| G1 | docs:playbook-verify-my-changes | partial | Overview, configuration profile diff, runtime insights, request profile, and SQL traces, and side effects ported; BootUI runtime impact, code inventory, code paths baselines, resource profile and run comparison are not available in sharpit. |
 | G1 | docs:playbook-jvm-performance-and-memory | n-a | BootUI playbook covers JVM-specific GC, HPROF heap dumps, JFR profiler, and NMT; replaced by python-performance-and-memory. |
 | G1 | docs:playbook-python-performance-and-memory | partial | New Python/FastAPI performance and memory playbook based on real sharpit evidence: threads, asyncio task states, SQL timing, request profile; notes absence of Python heap dumps or bytecode profilers. |
 | G1 | docs:recipe-did-my-change-run | partial | sharpit verifies via request configuration profile diff, route replay, and advisor rescans; Java bytecode agent code inventory is not available in sharpit. |
 | G1 | docs:recipe-handler-timing | partial | sharpit provides request-profile SQL duration breakdown and thread/asyncio task inspection; Java agent bytecode method self-time code paths are not available. |
 | G1 | docs:recipe-attach-java-agent | n-a | Java bytecode agent is specific to Spring Boot and JVM runtimes; sharpit runs in Python and FastAPI with no Java agent. |
 | G1 | docs:recipe-check-method-probe | n-a | Java agent method probes with dynamic bytecode instrumentation are not applicable to the Python runtime. |
-| G1 | docs:recipe-side-effects | n-a | Java agent side-effect sensors for OS processes, network sockets, and file handles are not implemented in sharpit. |
+| G1 | docs:recipe-side-effects | n-a | sharpit ships no side-effects recipe: get_side_effects reports processes, files, and request input in sinks, and no network socket or environment variable sensor exists. |
 | G1 | docs:recipe-mysql-operational-evidence | partial | get_mysql_report provides bounded operational metrics and server variables. |
 | G1 | docs:recipe-investigate-blocked-thread | partial | get_threads provides thread states, stacks, and asyncio event-loop task await chains. |
 | G1 | docs:recipe-tools-agent-can-call | partial | MCP exposes reads; CLI actions require approval. |

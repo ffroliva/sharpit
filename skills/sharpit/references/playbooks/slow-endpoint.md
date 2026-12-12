@@ -25,9 +25,11 @@ Identify whether the symptom includes startup, downstream dependencies, streamin
 
 1. Pick a current request ID from relevant activity or an observation exemplar. Check retention, profile source,
    truncation, and correlation notes. Do not repeatedly retry an evicted ID.
-2. Separate database work, handler execution, and missing evidence. Inspect `get_request_profile` for total request
-   duration and time spent in SQL. If database time dominates, follow [Database efficiency](database-efficiency.md);
-   do not treat database query time as an application CPU hotspot.
+2. Separate database work, outbound service time, handler work, and missing evidence. Inspect `get_request_profile` for
+   total request duration and time spent in SQL. If database time dominates, follow
+   [Database efficiency](database-efficiency.md). sharpit records no outbound calls in a request profile, so downstream
+   time stays inside the remaining handler time: read the handler's source for outbound calls, and do not treat
+   downstream time as an application CPU hotspot.
 3. Inspect Python concurrency and event loop behavior. In FastAPI:
    - `async def` endpoints execute directly on the single-threaded asyncio event loop. Any synchronous blocking call
      (such as `time.sleep()`, synchronous file I/O, or CPU-bound loops) blocks the event loop and stalls all concurrent
@@ -39,8 +41,8 @@ Identify whether the symptom includes startup, downstream dependencies, streamin
 4. Note on method-level code paths: BootUI provides a Java bytecode agent with code paths and method probes.
    sharpit ships no Python bytecode profiler or code-path sensor in this version; `get_agent_status` reports
    `NOT_ATTACHED`. Handler timing is determined by subtracting recorded SQL time from overall request duration in
-   `get_request_profile` and the `route-time-breakdown` runtime insight, combined with thread and task inspection. Keep BootUI’s outbound/downstream category in the investigation; sharpit evidence may not attribute external call timing. Report this limitation rather than assuming method
-   profiling is available.
+   `get_request_profile` and the `route-time-breakdown` runtime insight, combined with thread and task inspection.
+   Report this limitation rather than assuming method profiling is available.
 5. If request evidence leaves CPU utilization or thread contention unexplained, hand off to
    [Python performance and memory](python-performance-and-memory.md), retaining the same budget.
 
@@ -58,5 +60,5 @@ A route-ranking improvement alone cannot justify a fix or prove a sustained spee
 ## Stop and report
 
 Stop with a scoped limitation if samples are insufficient, the workload or dependencies changed, or telemetry is
-missing. Do not tune timeouts, enlarge thread pools, or add caching layers just to improve a number without
-validating semantics and identifying the true bottleneck.
+missing. Do not tune timeouts, enlarge thread pools, add caching layers, or suppress slow requests just to improve a
+number without validating semantics and identifying the true bottleneck.

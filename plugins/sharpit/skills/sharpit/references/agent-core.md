@@ -52,7 +52,7 @@ anyway, the report names its path so the caller can remove it.
 | --- | --- | --- |
 | `sharpit` installed in the application's environment and `sharpit.install(app)` called | Required | sharpit runs inside the application |
 | The application running locally with sharpit active | Required | `fastapi dev`, `uvicorn --reload`, a profile in `SHARPIT_ENABLED_PROFILES` (for example `APP_ENV=dev`), or `SHARPIT_ENABLED=ON` |
-| sharpit's MCP endpoint enabled (`SHARPIT_MCP_ENABLED=ON` or the MCP Server panel) | Recommended with a plugin | The plugin already carries the connection; the application must enable it. MCP serves read tools only |
+| sharpit's MCP endpoint enabled (`SHARPIT_MCP_ENABLED=ON` or the MCP Server panel) | Recommended with a plugin | The plugin already carries the connection; the application must enable it. MCP serves the read tools and one action |
 | The `sharpit` command-line client | Recommended without MCP, and for actions | Ships with the `sharpit` package; run it from the application's environment |
 | Plain HTTP to `<app>/sharpit/api/cli` | Always available | On by default (`SHARPIT_CLI_ENABLED`); the same tools and policy, no installation |
 
@@ -70,8 +70,9 @@ instance or port, use the CLI with `--url <selected-url>` or plain HTTP to `<sel
 Run `sharpit tools` (or read the catalog) before concluding that a capability is missing: another version or an absent
 library may expose a different set. Always request JSON.
 
-MCP never offers an action tool. An action the rules below allow (a scan, a clear, a recording switch) runs only through
-the `sharpit` CLI or `POST {api}/cli/tools/<tool>`.
+The action tools MCP also serves are: `pentest_scan`. Being listed over MCP is not approval: the **Safety** rules below
+apply to it as to every action, on every route. Every other action those rules allow (a scan, a clear, a recording
+switch) runs only through the `sharpit` CLI or `POST {api}/cli/tools/<tool>`.
 
 ## Safety
 

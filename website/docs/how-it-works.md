@@ -177,7 +177,7 @@ Its 18 tools are read-only: `get_overview`, `get_config`, `get_mappings`, `get_l
 `get_http_exchanges`, `get_log_tail`, `get_exceptions`, `get_exception_detail`, `get_sql_traces`,
 `get_live_activity`, `get_alembic_migrations`, `get_health`, `get_database_connection_pools`, `get_threads`,
 `get_vulnerabilities_report`, `get_rest_api_report`, and `get_rest_api_rule_violations`.
-Action tools (such as starting a vulnerability or REST API scan) can only be called from the CLI endpoint or the UI.
+Action tools (such as starting a vulnerability or REST API scan) are called from the CLI endpoint or the UI; MCP serves only one, `pentest_scan`.
 The tools never execute arbitrary code or evaluate expressions.
 
 ## How it was tested

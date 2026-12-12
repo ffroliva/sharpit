@@ -29,7 +29,7 @@ evidence rather than raw internals.
 ## MCP server or CLI?
 
 Both surfaces share the same tool catalog, the same panel policy, and the same masked DTOs.
-The CLI provides every MCP read tool plus the 21 action tools (scans, clears, toggles) that MCP hides, because MCP endpoints serve read tools only.
+The CLI provides every MCP read tool plus all 22 action tools (scans, clears, toggles). MCP serves one of them, `pentest_scan`; listing it there is not approval to run it.
 
 Use the [MCP server](#connect-an-agent-to-the-sharpit-mcp-server) when your agent or IDE speaks MCP natively. The agent
 discovers tools, schemas, and descriptions automatically and calls them as native tool calls, with no shell commands
@@ -135,7 +135,7 @@ The agents read evidence from a running application, so the application itself m
 | The application running locally with sharpit active | Required | `fastapi dev`, `uvicorn --reload`, a development profile such as `APP_ENV=dev`, or `SHARPIT_ENABLED=ON` |
 | The sharpit plugin in Claude Code | Recommended | Installs the agents, the skill, and the MCP connection |
 | sharpit's MCP endpoint enabled (`SHARPIT_MCP_ENABLED=ON` or the MCP Server panel) | Recommended | Gives the agents native read tool calls |
-| The [`sharpit` command-line client](cli.md) | Recommended when MCP is off | The same tools from a shell, with stable exit codes; approved actions such as scans run only here or over HTTP |
+| The [`sharpit` command-line client](cli.md) | Recommended when MCP is off | The same tools from a shell, with stable exit codes; approved actions such as scans run here or over HTTP, and `pentest_scan` also over MCP |
 
 The plugin alone is not enough: without sharpit in the application and a running application the agents have no
 evidence and say so. The console runs in FastAPI and Starlette applications; a Flask application has the pytest gate

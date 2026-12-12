@@ -22,10 +22,11 @@ reloading. If the change already happened without a baseline, report that limita
 | `get_request_profile` | `sharpit request-profile <id> --json` | Correlated request profile: SQL count, timing, N+1 suspects, and exceptions |
 | `get_sql_traces` | `sharpit sql traces --limit 20 --json` | Bounded retained SQL statements for replayed requests |
 | `get_agent_status` | `sharpit agent status --json` | Agent sensor status (reports NOT_ATTACHED in this version) |
+| `get_side_effects` | `sharpit side-effects --json` | Coverage and rows for processes, files, and request input in sinks; advertised only while a side-effects sensor records |
 
-1. Understand capability differences from BootUI: BootUI provides a Java bytecode agent with runtime impact,
-   code inventory, and side-effect diagnostics to track individual method executions and host side effects. sharpit
-   ships no bytecode agent or code-inventory sensors in this version; `get_agent_status` reports `NOT_ATTACHED`.
+1. Understand capability differences from BootUI: BootUI provides a Java bytecode agent with runtime impact and
+   code inventory diagnostics to track individual method executions. sharpit ships no bytecode agent, runtime impact,
+   or code-inventory sensors in this version; `get_agent_status` reports `NOT_ATTACHED`.
    Verification is grounded in route execution, request profiles, SQL trace counts, advisor rescans, and test suite
    assertions. Never claim method-level bytecode execution was measured.
 2. Run focused tests, reload or restart the development server (`fastapi dev` or `uvicorn --reload`), and confirm
@@ -36,6 +37,9 @@ reloading. If the change already happened without a baseline, report that limita
    - Verify that the statement count for repeated SQL queries decreased.
    - Verify that N+1 suspects identified in the baseline are resolved.
    - Check that no new unexpected SQL queries or exceptions were introduced.
+   - When a side-effects sensor records, read `get_side_effects` for the affected routes and compare it with the rows
+     read before the edit. sharpit compares no runs and a reload empties the recording, so a sensor that is disabled or
+     unavailable, or a row that is merely absent, cannot establish that a file or process access disappeared.
 4. sharpit has no previous-run comparison. Re-read evidence after the change: request profile, SQL Trace, and runtime insights for the specific query; state when no comparable baseline exists.
 5. For advisor findings (such as Database advisor or FastAPI advisor), run an authorized re-scan (`sharpit db scan` (CLI only, after the user's approval),
    `sharpit fastapi scan` (CLI only, after the user's approval), or `sharpit architecture scan` (CLI only, after the user's approval)) and read the corresponding report (`get_database_advisor_report`,

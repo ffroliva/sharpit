@@ -38,7 +38,7 @@ When sharpit MCP tools are available:
    p50/p95/p99 latency over the retained window), `get_sqlalchemy_statistics`, and `get_beans`. Their buffers are
    bounded: before concluding that a request, statement, or call never happened, check for retention evictions.
    For query-specific evidence use `get_runtime_insights` and `get_runtime_insight`. `get_profile_diff` compares configuration across active profiles, not runs. sharpit has no previous-run comparison.
-3. Actions are CLI only. Name the exact `sharpit` command (for example `sharpit db scan`) and get user approval before running any scan or action; MCP cannot run actions.
+3. Name the exact `sharpit` command (for example `sharpit db scan`) and get user approval before running any scan or action. MCP serves one action, `pentest_scan`, and listing it is not approval; the others run through the CLI or the CLI endpoint.
 4. Use identifiers returned by summary tools to request detail rather than repeatedly fetching broad result sets.
 5. After making and testing a fix, rerun the same tool and compare results.
 

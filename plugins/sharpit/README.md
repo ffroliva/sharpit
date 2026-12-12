@@ -27,7 +27,7 @@ SHARPIT_MCP_ENABLED=ON fastapi dev app.py
 ```
 
 The plugin points at `http://127.0.0.1:8000/sharpit/api/mcp`. If your app listens elsewhere, set `SHARPIT_MCP_URL`
-(Claude Code) or edit the URL in your client's MCP settings. The endpoint is read-only (50 tools, no action tool) and
+(Claude Code) or edit the URL in your client's MCP settings. The endpoint serves the read tools and one action, `pentest_scan`, and is
 loopback-only; a remote agent needs sharpit's bearer token, which this plugin never stores.
 
 Do not hand-edit `skills/sharpit/`. It is a byte-for-byte copy of the repository's `skills/sharpit/`, and a test fails
