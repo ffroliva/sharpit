@@ -361,9 +361,14 @@ def _unassessed_count(dep: dict[str, Any]) -> int:
     return int(_assessment(dep).get("unassessedAdvisoryCount", 0))
 
 
+def _mapping(value: Any) -> Mapping[str, Any]:
+    """``value``, which the caller has already checked is a mapping, as a typed one."""
+    return cast("Mapping[str, Any]", value)
+
+
 def _assessment(dep: dict[str, Any]) -> Mapping[str, Any]:
     raw = dep.get("assessment")
-    return cast("Mapping[str, Any]", raw) if isinstance(raw, Mapping) else _EMPTY_ASSESSMENT
+    return _mapping(raw) if isinstance(raw, Mapping) else _EMPTY_ASSESSMENT
 
 
 def _vulnerability_sort_key(dep: dict[str, Any]) -> int:
@@ -469,7 +474,7 @@ def _license_terms(dep: Mapping[str, Any]) -> list[str | None]:
     evidence = dep.get("license")
     if not isinstance(evidence, Mapping):
         return []
-    license_evidence = cast("Mapping[str, Any]", evidence)
+    license_evidence = _mapping(evidence)
     entries = license_evidence.get("entries", ())
     if not isinstance(entries, Sequence):
         return []
@@ -477,7 +482,7 @@ def _license_terms(dep: Mapping[str, Any]) -> list[str | None]:
     for raw_entry in cast("Sequence[Any]", entries):
         if not isinstance(raw_entry, Mapping):
             continue
-        entry = cast("Mapping[str, Any]", raw_entry)
+        entry = _mapping(raw_entry)
         terms.extend((entry.get("value"), entry.get("spdxId")))
         category = entry.get("category")
         if isinstance(category, str):
@@ -503,7 +508,7 @@ def _compact_dependency(
     result: dict[str, Any] = {**dep, "vulnerabilities": advisories, "advisories": summary}
     evidence = dep.get("license")
     if isinstance(evidence, Mapping):
-        result["license"] = _compact_license(cast("Mapping[str, Any]", evidence), needle)
+        result["license"] = _compact_license(_mapping(evidence), needle)
     assessment = _assessment(dep)
     c_listed = c_omitted = 0
     if assessment is not _EMPTY_ASSESSMENT:
@@ -532,9 +537,7 @@ def _compact_license(evidence: Mapping[str, Any], needle: str) -> dict[str, Any]
     entries: list[Mapping[str, Any]] = []
     if isinstance(raw_entries, Sequence) and not isinstance(raw_entries, (str, bytes)):
         entries.extend(
-            cast("Mapping[str, Any]", raw_entry)
-            for raw_entry in cast("Sequence[Any]", raw_entries)
-            if isinstance(raw_entry, Mapping)
+            _mapping(raw_entry) for raw_entry in cast("Sequence[Any]", raw_entries) if isinstance(raw_entry, Mapping)
         )
     matching = sorted(entries, key=lambda entry: not (bool(needle) and _license_matches(entry, needle)))
     incomplete = bool(evidence.get("incomplete")) or len(matching) > 1

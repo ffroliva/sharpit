@@ -7,9 +7,10 @@ sharpit itself.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from importlib.metadata import Distribution, distributions
+from itertools import islice
 from typing import Any
 
 from packaging.utils import canonicalize_name
@@ -56,54 +57,64 @@ _LICENSE_CATEGORIES = {
     ),
     "SSPL-1.0": "NETWORK_COPYLEFT",
 }
+# URLs are listed without their scheme: ``_license_key`` drops it before the lookup.
 _LICENSE_ALIASES = {
-    "apache license, version 2.0": "Apache-2.0",
-    "the apache software license, version 2.0": "Apache-2.0",
-    "apache license version 2.0": "Apache-2.0",
-    "apache 2": "Apache-2.0",
-    "apache 2.0": "Apache-2.0",
-    "https://www.apache.org/licenses/license-2.0": "Apache-2.0",
-    "http://www.apache.org/licenses/license-2.0": "Apache-2.0",
-    "https://www.apache.org/licenses/license-2.0.txt": "Apache-2.0",
-    "http://www.apache.org/licenses/license-2.0.txt": "Apache-2.0",
-    "mit license": "MIT",
-    "the mit license": "MIT",
-    "https://opensource.org/license/mit": "MIT",
-    "http://opensource.org/license/mit": "MIT",
-    "https://opensource.org/licenses/mit": "MIT",
-    "http://opensource.org/licenses/mit": "MIT",
-    "bsd 2-clause license": "BSD-2-Clause",
-    "the bsd 2-clause license": "BSD-2-Clause",
-    "https://opensource.org/licenses/bsd-2-clause": "BSD-2-Clause",
-    "http://opensource.org/licenses/bsd-2-clause": "BSD-2-Clause",
-    "bsd 3-clause license": "BSD-3-Clause",
-    "the bsd 3-clause license": "BSD-3-Clause",
-    "https://opensource.org/licenses/bsd-3-clause": "BSD-3-Clause",
-    "http://opensource.org/licenses/bsd-3-clause": "BSD-3-Clause",
-    "edl 1.0": "BSD-3-Clause",
-    "eclipse distribution license v. 1.0": "BSD-3-Clause",
-    "eclipse distribution license - v 1.0": "BSD-3-Clause",
-    "https://www.eclipse.org/org/documents/edl-v10.php": "BSD-3-Clause",
-    "http://www.eclipse.org/org/documents/edl-v10.php": "BSD-3-Clause",
-    "isc license": "ISC",
-    "zlib license": "Zlib",
-    "the unlicense": "Unlicense",
-    "mozilla public license 2.0": "MPL-2.0",
-    "mozilla public license version 2.0": "MPL-2.0",
-    "mozilla public license 1.1": "MPL-1.1",
-    "eclipse public license - v 2.0": "EPL-2.0",
-    "eclipse public license v. 2.0": "EPL-2.0",
-    "eclipse public license 2.0": "EPL-2.0",
-    "epl 2.0": "EPL-2.0",
-    "https://www.eclipse.org/legal/epl-v20.html": "EPL-2.0",
-    "http://www.eclipse.org/legal/epl-v20.html": "EPL-2.0",
-    "https://www.eclipse.org/legal/epl-2.0": "EPL-2.0",
-    "http://www.eclipse.org/legal/epl-2.0": "EPL-2.0",
-    "eclipse public license - v 1.0": "EPL-1.0",
-    "eclipse public license v. 1.0": "EPL-1.0",
-    "eclipse public license 1.0": "EPL-1.0",
-    "epl 1.0": "EPL-1.0",
-    "mit no attribution": "MIT-0",
+    alias: spdx_id
+    for spdx_id, aliases in {
+        "Apache-2.0": (
+            "apache license, version 2.0",
+            "the apache software license, version 2.0",
+            "apache license version 2.0",
+            "apache 2",
+            "apache 2.0",
+            "www.apache.org/licenses/license-2.0",
+            "www.apache.org/licenses/license-2.0.txt",
+        ),
+        "MIT": (
+            "mit license",
+            "the mit license",
+            "opensource.org/license/mit",
+            "opensource.org/licenses/mit",
+        ),
+        "BSD-2-Clause": (
+            "bsd 2-clause license",
+            "the bsd 2-clause license",
+            "opensource.org/licenses/bsd-2-clause",
+        ),
+        "BSD-3-Clause": (
+            "bsd 3-clause license",
+            "the bsd 3-clause license",
+            "opensource.org/licenses/bsd-3-clause",
+            "edl 1.0",
+            "eclipse distribution license v. 1.0",
+            "eclipse distribution license - v 1.0",
+            "www.eclipse.org/org/documents/edl-v10.php",
+        ),
+        "ISC": ("isc license",),
+        "Zlib": ("zlib license",),
+        "Unlicense": ("the unlicense",),
+        "MPL-2.0": (
+            "mozilla public license 2.0",
+            "mozilla public license version 2.0",
+        ),
+        "MPL-1.1": ("mozilla public license 1.1",),
+        "EPL-2.0": (
+            "eclipse public license - v 2.0",
+            "eclipse public license v. 2.0",
+            "eclipse public license 2.0",
+            "epl 2.0",
+            "www.eclipse.org/legal/epl-v20.html",
+            "www.eclipse.org/legal/epl-2.0",
+        ),
+        "EPL-1.0": (
+            "eclipse public license - v 1.0",
+            "eclipse public license v. 1.0",
+            "eclipse public license 1.0",
+            "epl 1.0",
+        ),
+        "MIT-0": ("mit no attribution",),
+    }.items()
+    for alias in aliases
 }
 _LICENSE_FAMILY_CATEGORIES = {
     **dict.fromkeys(
@@ -123,11 +134,9 @@ _LICENSE_FAMILY_CATEGORIES = {
             "gnu lesser general public license",
             "gnu lesser general public licence",
             "lgpl",
-            "http://www.gnu.org/licenses/old-licenses/lgpl-2.1.html",
-            "https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html",
+            "www.gnu.org/licenses/old-licenses/lgpl-2.1.html",
             "gpl2 w/ cpe",
-            "http://www.gnu.org/software/classpath/license.html",
-            "https://www.gnu.org/software/classpath/license.html",
+            "www.gnu.org/software/classpath/license.html",
         ),
         "WEAK_COPYLEFT",
     ),
@@ -188,28 +197,23 @@ def _license_evidence(metadata: Any) -> dict[str, Any]:
     return {"entries": entries, "incomplete": incomplete}
 
 
+def _classifier_licenses(metadata: Any) -> Iterator[str]:
+    classifiers = (
+        metadata.get_all("Classifier", ()) if hasattr(metadata, "get_all") else (metadata.get("Classifier", ""),)
+    )
+    for classifier in classifiers:
+        if isinstance(classifier, str) and classifier.startswith("License :: "):
+            tail = classifier.removeprefix("License :: ")
+            if tail.casefold() != "osi approved":
+                yield tail.split("OSI Approved :: ", 1)[-1]
+
+
 def _license_candidates(metadata: Any) -> list[tuple[str, str, bool]]:
     candidates: list[tuple[str, str, bool]] = []
     for source in _LICENSE_SOURCES:
         if source == "License ::":
-            classifiers = (
-                metadata.get_all("Classifier", ())
-                if hasattr(metadata, "get_all")
-                else (metadata.get("Classifier", ""),)
-            )
-            for classifier in classifiers:
-                if len(candidates) > _MAX_LICENSE_ENTRIES:  # one past the limit marks the evidence incomplete
-                    break
-                prefix = "License :: "
-                if not isinstance(classifier, str) or not classifier.startswith(prefix):
-                    continue
-                tail = classifier[len(prefix) :]
-                if tail.casefold() == "osi approved":
-                    continue
-                marker = "OSI Approved :: "
-                if marker in tail:
-                    tail = tail.split(marker, 1)[1]
-                candidates.append((source, tail, False))
+            room = _MAX_LICENSE_ENTRIES + 1 - len(candidates)  # one past the limit marks the evidence incomplete
+            candidates += [(source, name, False) for name in islice(_classifier_licenses(metadata), room)]
         else:
             value = metadata.get(source)
             if isinstance(value, str) and value.strip():
@@ -233,16 +237,20 @@ def _license_entry(source: str, raw: str, expression: bool) -> tuple[dict[str, s
     return {"value": value, "spdxId": spdx_id, "category": category, "source": source}, incomplete
 
 
+def _license_key(value: str) -> str:
+    return value.casefold().removeprefix("https://").removeprefix("http://")
+
+
 def _classify_license(value: str, expression: bool) -> tuple[str | None, str]:
     if value.casefold() == "unknown":
         return None, "OTHER_UNKNOWN"
-    normalized = _LICENSE_ALIASES.get(value.casefold(), value)
+    normalized = _LICENSE_ALIASES.get(_license_key(value), value)
     for license_id, category in _LICENSE_CATEGORIES.items():
         if normalized.casefold() == license_id.casefold():
             return license_id, category
     if expression:
         return None, "OTHER_UNKNOWN"
-    family = _LICENSE_FAMILY_CATEGORIES.get(value.casefold())
+    family = _LICENSE_FAMILY_CATEGORIES.get(_license_key(value))
     if family is not None:
         return None, family
     return None, "OTHER_UNKNOWN"

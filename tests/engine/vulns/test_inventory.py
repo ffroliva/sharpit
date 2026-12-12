@@ -189,3 +189,12 @@ def test_license_classifiers_are_read_only_up_to_the_entry_limit():
 
     assert len(package.license["entries"]) == 8
     assert package.license["incomplete"] is True
+
+
+# new: a licence URL is recognised with either scheme
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_license_url_is_recognised_with_either_scheme(scheme: str):
+    url = f"{scheme}://www.apache.org/licenses/LICENSE-2.0.txt"
+    package = inventory(lambda: [FakeDist("example", "1.0", metadata={"License": url})])[0]
+
+    assert package.license["entries"][0]["spdxId"] == "Apache-2.0"
