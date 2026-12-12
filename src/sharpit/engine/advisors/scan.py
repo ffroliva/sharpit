@@ -246,7 +246,7 @@ class AdvisorScan:
             else RuleResult.evaluate(
                 rule,
                 found[rule.id],
-                cast("Severity", min(finding_severities.get(rule.id, ()), key=severity_rank, default=rule.severity)),
+                min(finding_severities.get(rule.id, (rule.severity,)), key=severity_rank),
             )
             for rule in self.rules
             if rule.id in found or rule.id in done.skipped

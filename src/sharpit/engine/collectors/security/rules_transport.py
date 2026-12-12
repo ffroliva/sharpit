@@ -95,7 +95,10 @@ def _session_same_site(inputs: Inputs) -> RuleOutcome:
         message = (
             'same_site="none" is paired with https_only=False; browsers reject SameSite=None cookies without Secure.'
             if insecure
-            else 'same_site="none" sends the session cookie on cross-site requests; confirm cross-site delivery is intended.'
+            else (
+                'same_site="none" sends the session cookie on cross-site requests; confirm cross-site delivery '
+                "is intended."
+            )
         )
         found.append(_at(middleware, "SessionMiddleware", message, "MEDIUM" if insecure else "LOW"))
     return outcome(

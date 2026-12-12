@@ -85,7 +85,7 @@ def test_session_cookie_same_site_none_escalates_when_secure_is_explicitly_disab
 
 
 def test_low_same_site_finding_uses_bootui_low_wording(service_for, inputs_of):
-    # ported: BootUI 2.7.0 SessionCookieSameSiteRule
+    # derived: BootUI 2.7.0 SessionCookieSameSiteRule
     app = _app((SessionMiddleware, {"secret_key": LONG_SECRET, "same_site": "none"}))
     report = service_for(lambda: inputs_of(app)).scan()
     result = next(row for row in report["results"] if row["id"] == "SEC-SESSION-004")
