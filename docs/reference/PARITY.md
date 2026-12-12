@@ -592,8 +592,8 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (34 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
-| contract | route:POST /vulnerabilities/triage | missing | BootUI 2.7.0 saves a triage decision for an advisory; sharpit has no vulnerability triage. |
-| contract | route:DELETE /vulnerabilities/triage | missing | BootUI 2.7.0 clears a triage decision; sharpit has no vulnerability triage. |
+| contract | route:POST /vulnerabilities/triage | missing | BootUI 2.7.0 saves a triage decision from a body of key, state and optional justification; sharpit has no vulnerability triage. |
+| contract | route:DELETE /vulnerabilities/triage | missing | BootUI 2.7.0 clears a triage decision from a body of key; sharpit has no vulnerability triage. |
 | contract | panel:vulnerabilities:title | missing | BootUI 2.7.0 titles the panel Dependencies; sharpit titles it Vulnerabilities. |
 | contract | dto:DependencyDto.license | missing | BootUI 2.7.0 reports local licence evidence for each dependency; sharpit reports no licence. |
 | contract | dto:DependencyVulnerabilityDto.cvssVersion | missing | BootUI 2.7.0 reports the CVSS version behind each advisory score; sharpit emits no version. |

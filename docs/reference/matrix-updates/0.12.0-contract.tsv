@@ -1,5 +1,5 @@
-route:POST /vulnerabilities/triage	missing	BootUI 2.7.0 saves a triage decision for an advisory; sharpit has no vulnerability triage.
-route:DELETE /vulnerabilities/triage	missing	BootUI 2.7.0 clears a triage decision; sharpit has no vulnerability triage.
+route:POST /vulnerabilities/triage	missing	BootUI 2.7.0 saves a triage decision from a body of key, state and optional justification; sharpit has no vulnerability triage.
+route:DELETE /vulnerabilities/triage	missing	BootUI 2.7.0 clears a triage decision from a body of key; sharpit has no vulnerability triage.
 panel:vulnerabilities:title	missing	BootUI 2.7.0 titles the panel Dependencies; sharpit titles it Vulnerabilities.
 dto:DependencyDto.license	missing	BootUI 2.7.0 reports local licence evidence for each dependency; sharpit reports no licence.
 dto:DependencyVulnerabilityDto.cvssVersion	missing	BootUI 2.7.0 reports the CVSS version behind each advisory score; sharpit emits no version.

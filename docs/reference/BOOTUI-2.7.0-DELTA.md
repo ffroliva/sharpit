@@ -49,6 +49,8 @@ The route capture does not record response keys. These additions are read from t
 | `DependencyVulnerabilityDto` | `cvssVersion`, `triage` (`VulnerabilityTriageDto`: `state`, `vexState`, `justification`) |
 | `RestApiReport` | `exposure` (`RestApiExposureDto`, with `RestApiExposureEndpointDto` entries) |
 
+`VulnerabilitiesController` reads a JSON request body for the two triage actions: `key`, `state` and an optional `justification` for `POST`, and `key` for `DELETE`. Both answer `204`.
+
 ## Status changes
 
 The tools, properties and routes parity tests now use the 2.7.0 fixtures, and ported test citations may name a test of the 2.7.0 inventory. BootUI 2.7.0 mirrors Quarkus test classes under a `quarkus4` package; `tests/test_ported_citations.py` ignores a mirror whose `quarkus` class is listed, so those simple names stay unambiguous. No parity assertion or pinned count changes.
