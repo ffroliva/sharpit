@@ -44,6 +44,12 @@
 
   const tone = (severity: string) =>
     severity === 'CRITICAL' || severity === 'HIGH' ? 'danger' : severity === 'MEDIUM' ? 'warn' : 'muted';
+  const cvssTooltip = (v: Vulnerability) => {
+    if (v.score === null || !v.cvssVersion) return undefined;
+    const versionLabel = `CVSS v${v.cvssVersion}`;
+    const scoreSource = v.cvssVersion === '4.0' ? 'vector' : 'Base vector';
+    return `Scored from ${versionLabel} ${scoreSource} (${v.score.toFixed(1)}).`;
+  };
 
   load();
 </script>
@@ -125,9 +131,13 @@
                   {#if v.summary}<span class="line muted">{v.summary}</span>{/if}
                 </td>
                 <td>
-                  <span class={v.dismissed ? 'muted' : tone(v.severity)}>{v.severity}</span>
-                  {#if v.score !== null}<span class="muted"> {v.score.toFixed(1)}</span>{/if}
-                  {#if v.cvssVersion}<span class="tag muted">CVSS {v.cvssVersion}</span>{/if}
+                  <span class={v.dismissed ? 'muted' : tone(v.severity)} title={cvssTooltip(v)}>
+                    {v.severity}
+                    {#if v.score !== null}
+                      <span class="muted"> · {v.score.toFixed(1)}</span>
+                      {#if v.cvssVersion}<span class="tag muted"> · CVSS v{v.cvssVersion}</span>{/if}
+                    {/if}
+                  </span>
                   {#if v.dismissed}<span class="tag muted">dismissed</span>{/if}
                 </td>
                 <td>
