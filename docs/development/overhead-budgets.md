@@ -24,7 +24,7 @@ sharpit runs inside someone else's app, so what counts is the time it adds. Seve
   - `test_sql_sink_per_request_budget_within_budget`: 24 distinct 16 KiB code-heavy matched statements in one request through `SinkMatcher.check_sql`, 260 ms (measured base 153.2 ms, noise 7.0 ms, ~1.7x margin; uncapped base before the 64 KiB per-request render budget and `keep_target=False` positions-only fast path was 402.1 ms).
 - `tests/engine/test_url_sink_overhead.py`: `SecuritySinksSensor` subscribed audit events (`http.client.send` and `urllib.Request`), paired on against unsubscribed off:
   - Short URLs / misses, 6 µs per event (equal to the `processes` sensor budget), except the two 32 non-prefix-value rows, 7.5 µs per event since 2026-12-07 (see "Moved budgets"). Measured 2026-12-06 over 5 runs (`-n 0`, `--runs 5`, ~21.5% CPU): `no request` 0.396 µs median (0.306 to 0.474, noise 0.062), `body chunk` 1.664 µs median (1.530 to 2.727, noise 0.410), `url (matcher on, 1 value)` 3.500 µs median (3.328 to 4.000, noise 0.465), `url (matcher on, 32 prefixed values)` 3.729 µs median (3.383 to 4.808, noise 0.616), `url (matcher on, 32 non-prefix values)` 4.944 µs median (4.716 to 5.236, noise 0.218), `urllib.Request (matcher on, 32 non-prefix values)` 4.293 µs median (4.174 to 4.405, noise 0.421).
-  - Long 1 MB `urllib.Request` URL cut to 8 KiB (`MAX_FIRST_LINE = 8192`) before parse/hash, 32 non-prefix values, `stopped == 0`: 1.25 times the bare search over the cut since 2026-12-07 (see "Moved budgets"); the absolute 100 µs it replaced was set on a measured base of 44.055 µs median (2026-12-06, 5 runs `-n 0`, ~21.5% CPU, 40.820 to 46.405, noise 2.120 µs).
+  - Long 1 MB `urllib.Request` URL cut to 8 KiB (`MAX_FIRST_LINE = 8192`) before parse/hash, 32 non-prefix values, `stopped == 0`: 1.40 times the bare search over the cut since 2026-12-12, 1.25 times before (see "Moved budgets"); the absolute 100 µs it replaced was set on a measured base of 44.055 µs median (2026-12-06, 5 runs `-n 0`, ~21.5% CPU, 40.820 to 46.405, noise 2.120 µs).
   - Matched `http.client.send` path (request entry created once outside timed loop, `Url` parse + `target()` + `_build_rows` + `TeeSink.offer`): 120 µs per event (measured base 2026-12-06, 5 runs `-n 0`, ~21.5% CPU: 64.565 µs median, 57.495 to 67.745, noise 1.920 µs; ~1.9x margin).
 - `tests/fastapi/test_mask_error_overhead.py`: `mask_error` on a log line, 350 µs per line. That is about 2x `fa2d51e`, the tree the masking redesign started from: a line with no SQL marker takes the path of `mask_text`. `test_error_text_overhead` times the facade's `error_text`, the call the log tail makes, on the same line against the same budget. Measured 2026-11-08 on the SQL output architecture (Task 32, five runs alone, `-n 0`): `mask_error` 236 µs median (173 to 251), `error_text` 233 µs median (181 to 248), noise 11 to 15 µs. The facade adds no pass.
 - `tests/fastapi/test_live_activity_overhead.py`: the Live Activity read over a full runtime journal (50,000 events: 40 % SQL with a different literal in every statement, 20 % HTTP on distinct routes, 30 % log, 10 % exception), the production `activity_report` at the default limit, best of three, against an absolute 50 ms (`check_wall_budget`, so the file runs alone in each leg's `-n 0` budget step). Two budgets: `test_live_activity_read_over_a_full_ring_budget` (the default read, 200 rows of the four types) and `test_live_activity_text_read_over_a_full_ring_budget` (`q=owners`). No masking cache survives a read, so every read is as cold as the first. Measured 2026-12-07 on one workstation, five runs alone with `-n 0`, CPU load 16 to 44 %: default 17, 18, 18, 20 and 37 ms; text 16, 17, 17, 18 and 35 ms. No CI or sbx runner number yet; the 50 ms ceiling is the plan's and is never raised.
@@ -165,6 +165,21 @@ interpreter tried, because the search does more work on text with more partial m
 Return condition: if the 32-value rows measure under 5.4 µs on the Windows runners again for a week, the 32-value
 budget returns to 6.0 µs. The relative long-URL budget stays unless a cheaper search than `str.__contains__` is found,
 in which case an absolute budget measured on CI's interpreter replaces it.
+
+### Long-URL row factor 1.25 to 1.40 (2026-12-12)
+
+`LONG_URL_FACTOR` in `tests/engine/test_url_sink_overhead.py` is 1.40.
+
+- **Measured.** On the Windows 3.14 CI leg, six runs of `main` and of a pull request on 2026-12-11 and 2026-12-12
+  measured 1.275 to 1.321 times the bare search, and all six failed at 1.25. A workstation on CPython 3.14.7 measured
+  1.178 to 1.224 over four runs.
+- **Why the factor moved rather than the code.** Meeting 1.25 on CI needs about 3 µs less per event. Building the
+  match text takes 3.56 µs on the workstation, and 1.00 µs with every safety check removed, so dropping all of them
+  saves less than needed, and they cannot be dropped. Hashing the 8 KiB text (about 1.8 µs) is what detects a
+  repeated URL.
+- **Consequences.** The row fails when the sensor's own work passes 40 % of the bare search, against 27.5 % to 32 %
+  measured on the Windows leg. A smaller regression than that passes this row; the other URL sink rows keep their
+  absolute budgets.
 
 ## Removed budgets
 
