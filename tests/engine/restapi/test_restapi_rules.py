@@ -239,12 +239,9 @@ def test_state_changing_get_rule_does_not_flag_post_put_or_patch_domain_noun_pre
 
 
 def test_versioning_rules():
-    # ported: versioningRulesFlagWildcardAndMissingVersion
+    # ported: RestApiRulesTests.versioningRulesFlagWildcardAndUnevenVersioningOnly
     unversioned = [route("/pets"), route("/owners")]
-    assert found("RAPI-VER-001", unversioned) == [
-        "No API version signal (no /vN path, version header/param, or versioned media type) was detected across"
-        " 2 handler(s)."
-    ]
+    assert found("RAPI-VER-001", unversioned) == []
     mixed = [route("/v1/pets"), route("/owners"), route("/health")]  # /health is not an API path
     assert found("RAPI-VER-001", mixed) == [
         "Versioning is applied inconsistently: 1 of 2 API handler(s) have no version signal while others do."

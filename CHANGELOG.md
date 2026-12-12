@@ -23,6 +23,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 - REST API advisor: `rest_api_naming_extra_action_words` and `rest_api_naming_ignored_words` refine RAPI-NAME-001;
   invalid values use the fail-safe vocabulary and make the scan partial.
+- REST API advisor: RAPI-VER-001 reports uneven version signals; APIs that consistently omit versioning pass.
 - REST API advisor: RAPI-NAME-001 uses the local action lexicon to distinguish action paths from noun-shaped segments.
 - REST API advisor: collection reads with numeric `size`, `pageSize` or `limit` query parameters and no readable upper
   bound are reported; unreadable constraints remain unknown.

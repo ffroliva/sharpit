@@ -589,7 +589,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 ## 0.12.0 against BootUI 2.7.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (65 entries):
+the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (70 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -658,3 +658,8 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (65 entries):
 | agents | docs:playbook-errors-caught-sensor | adapted | sharpit has no runtime caught-exception sensor to read or switch on: the advisors' source analysis and the pytest plugin's sys.monitoring observation stand in, and jobs and messages become background tasks. |
 | agents | docs:playbook-errors-runtime-impact | n-a | sharpit has no runtime impact read, so the step that reads it before an edit is dropped. |
 | agents | docs:playbook-python-performance-capture | adapted | BootUI's escalation table and artifact discipline with py-spy and tracemalloc in place of jcmd, JFR, HPROF and NMT, whose command recipes are dropped. |
+| rest-api | rule:rest-api-query | adapt | FastAPI exposes declared request bodies as route metadata (`has_body`), so RAPI-MAP-014 checks that flag in place of BootUI's framework-specific body and raw-stream parameter model. QUERY is treated as a read method by the supported Sharpit checks; BootUI's corresponding read-method coverage is in RAPI-RESP-005, which Sharpit does not port. |
+| rest-api | rule:rest-api-page-size-bounds | adapt | FastAPI exposes query types and bounds through Pydantic field metadata rather than Spring/JAX-RS constraints. The adapter carries a tri-state upper-bound and numeric result through the framework-free SPI; unreadable metadata stays unknown and produces no finding. |
+| rest-api | rule:rest-api-action-lexicon | adapt | FastAPI route methods and path templates are available as declared metadata, so the local action judgment applies BootUI's method-aware segment rules directly to `ApiRouteInfo` without Spring controller-model inspection. |
+| rest-api | setting:rest-api-naming-vocabulary | adapt | BootUI binds validated naming lists as application properties; sharpit exposes them as comma-separated `SHARPIT_REST_API_NAMING_*` values or `install()` tuples. Invalid entries or lists over 200 unique words take the safe empty-list setting, emit a warning, and mark the REST API scan PARTIAL instead of preventing the host from starting. |
+| rest-api | rule:rest-api-versioning | adapt | BootUI reports RAPI-VER-001 only when version signals are uneven. sharpit uses versioned path segments exposed by FastAPI route metadata; the adapter does not expose version headers, parameters, or media types as version signals. |

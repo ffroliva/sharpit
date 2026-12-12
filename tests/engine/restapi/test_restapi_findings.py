@@ -106,7 +106,7 @@ CASES: dict[str, tuple[list[ApiRouteInfo], tuple[str, ...], list[str]]] = {
         APP_HANDLER,
         ["GET /v1/pets app.pets:read_pets"],
     ),
-    "RAPI-VER-001": ([route("/pets")], APP_HANDLER, ["application"]),
+    "RAPI-VER-001": ([route("/v1/pets"), route("/pets")], APP_HANDLER, ["application"]),
     "RAPI-ERR-001": ([route()], (), ["application"]),
 }
 
@@ -141,8 +141,8 @@ FROZEN_TEXT: dict[str, list[str]] = {
     "RAPI-RESP-006": ["app.pets:read_pets [GET /v1/pets] — 204 declared with a content-capable return type"],
     "RAPI-RESP-011": ["app.pets:read_pets [GET /v1/pets] — Optional return served as 200 with a null body"],
     "RAPI-VER-001": [
-        "No API version signal (no /vN path, version header/param, or versioned media type) was "
-        "detected across 1 handler(s)."
+        "Versioning is applied inconsistently: 1 of 2 API handler(s) have no version signal while others do."
+        " Unversioned example(s): app.pets:read_pets [GET /pets]"
     ],
 }
 

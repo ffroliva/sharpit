@@ -223,13 +223,14 @@ RULES: tuple[RuleDefinition, ...] = (
     ),
     RuleDefinition(
         "RAPI-VER-001",
-        "Review absent or uneven version signals",
+        "Review uneven version signals",
         VERSIONING,
         "INFO",
-        "No /vN path segment was found, or only some handlers are versioned, which makes breaking changes hard to roll"
-        " out consistently.",
-        "Review the API's compatibility policy; versioning is optional. If needed, choose a documented path, header,"
-        " query or media-type strategy.",
+        "Some body-producing API handlers declare a version signal (/vN path segment, version header/param,"
+        " versioned media type, or framework version condition) while others in the same application do not."
+        " Unversioned APIs that intentionally omit version signals everywhere are not reported.",
+        "Apply the chosen versioning strategy consistently across API handlers, or remove accidental partial version"
+        " markers if the API is intentionally unversioned.",
         _FASTAPI + "bigger-applications/",
     ),
     RuleDefinition(
