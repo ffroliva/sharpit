@@ -1087,9 +1087,8 @@
     },
     {
       "name": "bootui.vulnerabilities.vex-file",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for vulnerabilities_vex_file",
-      "reason": "BootUI 2.7.0 stores vulnerability triage decisions in a CycloneDX VEX file; sharpit has no vulnerability triage."
+      "status": "partial",
+      "difference": "BootUI uses 'bootui-vex.cdx.json'; sharpit uses 'sharpit-vex.cdx.json' and resolves the path to an absolute path when settings load."
     },
     {
       "name": "bootui.websockets.capturing",

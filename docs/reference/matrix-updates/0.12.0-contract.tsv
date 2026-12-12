@@ -1,8 +1,8 @@
-route:POST /vulnerabilities/triage	missing	BootUI 2.7.0 saves a triage decision from a body of key, state and optional justification; sharpit has no vulnerability triage.
-route:DELETE /vulnerabilities/triage	missing	BootUI 2.7.0 clears a triage decision from a body of key; sharpit has no vulnerability triage.
+route:POST /vulnerabilities/triage	matched	Sharpit accepts a bounded JSON request with key, state and optional justification and returns no content after saving the decision.
+route:DELETE /vulnerabilities/triage	matched	Sharpit accepts a bounded JSON request with key and returns no content after clearing the decision.
 panel:vulnerabilities:title	missing	BootUI 2.7.0 titles the panel Dependencies; sharpit titles it Vulnerabilities.
 dto:DependencyDto.license	missing	BootUI 2.7.0 reports local licence evidence for each dependency; sharpit reports no licence.
-dto:DependencyVulnerabilityDto.triage	missing	BootUI 2.7.0 reports the triage state, VEX state and justification of each advisory; sharpit has no triage.
+dto:DependencyVulnerabilityDto.triage	matched	Sharpit reports triage state, VEX state and justification for each advisory, including null when no decision applies.
 dto:RestApiReport.exposure	missing	BootUI 2.7.0 adds an exposure inventory (RestApiExposureDto and RestApiExposureEndpointDto) to the REST API report; sharpit has none.
 rule:RAPI-MAP-014	missing	A QUERY handler without a request body applies to FastAPI routes; not ported.
 rule:RAPI-PAGE-005	missing	A page-size query parameter without an upper bound applies to FastAPI routes; not ported.
