@@ -3,7 +3,7 @@
 ## Read MySQL and PostgreSQL operational evidence
 
 1. Start with `get_mysql_report` (`sharpit db mysql report --json`). It returns the last read and never connects;
-   before any read its status is `NOT_READ`.
+   before any read its status is `NOT_READ` (`DISABLED` when the application does not use SQLAlchemy).
 2. Only after an explicit request or approval, run `sharpit db mysql read --json` (the `mysql_read` action, which runs
    through the CLI or the CLI endpoint). It queries the database server, though read-only and bounded. It takes no arguments: never supply SQL, a schema or a
    server address. It answers with a summary; read the rows with `get_mysql_report`, which does not query again.
@@ -40,6 +40,8 @@ and optional `offset` and `limit` (default 100, capped at the smaller of 1000 an
   the scan tool, and restart the pages with its `scanId`.
 - Status 404, "Advisor rule has no findings in the current scan.", does not say that the rule passed: check the report
   for a rule that was skipped or failed, and check the rule id.
+- The CLI shows no status number: it prints the message (for example "Advisor scan has been replaced. ...") and
+  exits 1.
 - sharpit returns no structured source locations (`sampleLocations` is empty), though some violation texts name a module
   and line. It returns no comparison between scans either (`violationDetails.changes` is null). After an
   approved fix and a new approved scan, compare the findings yourself.

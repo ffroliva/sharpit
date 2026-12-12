@@ -11,13 +11,16 @@ asyncio tasks with their await chains and the request each one serves. `query` m
 text. Each read is one moment of one process: with several server workers, it reaches only the worker that answers.
 
 - A thread's state is inferred from its innermost Python frame: `RUNNABLE` or `WAITING`. There is no `BLOCKED` state,
-  and `WAITING` alone is not a defect: pools, queues and timers normally wait.
+  and `WAITING` alone is not a defect: pools, queues and timers normally wait. Sleep, lock acquisition and C-driver
+  I/O show `RUNNABLE`, so read the stacks and do not filter on `WAITING`.
 - `deadlockDetected` is always false and lock names and owners are null, because CPython does not report them. Never
   read this as "no deadlock".
 - Under `METADATA_ONLY` exposure the stacks are empty; say so and do not relax exposure. A free-threaded Python build
   gives names only, with the state `UNKNOWN`.
-- A blocked event loop also blocks sharpit's own endpoint. A diagnostic request that hangs or times out while the
-  process is alive points to that; so does the warning that the event loop did not answer and tasks are not shown.
+- CLI and MCP calls need both the event loop and a worker thread, so they hang when the loop is blocked and when the
+  pool is exhausted. Then read `GET /sharpit/api/threads` (under the configured API path) directly: an answer points to
+  an exhausted pool, no answer to a blocked loop. The warning that the event loop did not answer and tasks are not
+  shown also points to a blocked loop.
 
 sharpit keeps no thread captures or observation sessions. To test whether a wait persists, read again after a few
 seconds under the same workload, record both times, and compare the stacks. Do not poll in a tight loop.
@@ -28,7 +31,7 @@ seconds under the same workload, record both times, and compare the stacks. Do n
 2. Name the kind of wait:
    - **Blocked event loop:** synchronous work inside `async def` (`time.sleep`, a synchronous driver or HTTP client, a
      CPU loop).
-   - **Exhausted worker pool:** synchronous `def` handlers or `run_in_threadpool` calls all waiting; AnyIO's default
+   - **Exhausted worker pool:** synchronous `def` handlers or `run_in_threadpool` calls all blocked; AnyIO's default
      limit is 40 threads.
    - **Lock wait:** a `threading` or `asyncio` lock acquisition. The owner is not reported: read every acquisition of
      that lock in the source and look for a thread or task inside one of those critical sections.
@@ -37,8 +40,9 @@ seconds under the same workload, record both times, and compare the stacks. Do n
    - **Outbound call:** no request profile records outbound calls; the stack is the evidence.
 3. Open the first application frames in the repository and read what they lock and call. Do not invent file names or
    line numbers for frames that are masked, omitted or truncated.
-4. Correlate with the reproduction, `get_live_activity` and `get_request_profile`. A thread name does not prove that a
-   particular request caused the wait.
+4. Correlate with the reproduction. A request still in flight shows in `tasks[].request` with its method, path and
+   `ageMs`; `get_live_activity` and `get_request_profile` cover completed requests only. A thread name does not prove
+   that a particular request caused the wait.
 5. If sharpit cannot answer, propose repeated `py-spy dump` samples. They come from outside the process, are not part
    of sharpit, and need approval.
 

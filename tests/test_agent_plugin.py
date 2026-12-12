@@ -480,3 +480,24 @@ def test_the_guide_names_only_tools_sharpit_has(guide: str) -> None:
 # derived: engine/collectors/threads.py reports deadlockDetected as a constant false
 def test_the_thread_guide_says_sharpit_detects_no_deadlock() -> None:
     assert "`deadlockDetected` is always false" in prose("references/thread-investigation.md")
+
+
+# derived: a live review-first run of sharpit-security tried a GET on the application without a grant
+def test_agents_send_the_application_nothing_without_a_grant() -> None:
+    rule = "Without that grant the agent sends no request to the application's own endpoints"
+    assert rule in prose("references/agent-core.md")
+
+
+# derived: a guide link with an anchor must lead to a heading that exists
+@pytest.mark.parametrize(
+    ("source", "anchor"),
+    [
+        ("playbooks/database-efficiency.md", "read-retained-advisor-violations"),
+        ("playbooks/database-efficiency.md", "read-mysql-and-postgresql-operational-evidence"),
+        ("thread-investigation.md", "read-mysql-and-postgresql-operational-evidence"),
+    ],
+)
+def test_the_recipe_link_leads_to_its_heading(source: str, anchor: str) -> None:
+    assert f"runtime-recipes.md#{anchor}" in (SHIPPED_REFERENCES / source).read_text(encoding="utf-8")
+    recipes = (SHIPPED_REFERENCES / "runtime-recipes.md").read_text(encoding="utf-8")
+    assert anchor in [h.strip().lower().replace(" ", "-") for h in re.findall(r"^## (.+)$", recipes, re.MULTILINE)]
