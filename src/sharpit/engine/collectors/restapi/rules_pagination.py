@@ -29,12 +29,12 @@ def _page005(route: ApiRouteInfo) -> str | None:
             for parameter in route.query_param_bounds
             if parameter.numeric is True
             and parameter.has_upper_bound is False
-            and parameter.name.lower() in {"size", "pagesize", "limit"}
+            and parameter.name.lower() in {"size", "pagesize", "page_size", "page-size", "limit"}
         }
     )
     if not unbounded:
         return None
-    return f"unbounded page-size query parameter(s) {unbounded} declare no upper bound"
+    return f"unbounded page-size query parameter(s) [{', '.join(unbounded)}] declare no @Max, @DecimalMax, or @Range upper bound"
 
 
 CHECKS: dict[str, Check] = {

@@ -134,7 +134,7 @@ FROZEN_TEXT: dict[str, list[str]] = {
         "app.pets:read_pets [GET /v1/pets] — collection response without limit/offset/page/cursor parameters"
     ],
     "RAPI-PAGE-005": [
-        "app.pets:read_pets [GET /v1/pets] — unbounded page-size query parameter(s) ['size'] declare no upper bound"
+        "app.pets:read_pets [GET /v1/pets] — unbounded page-size query parameter(s) [size] declare no @Max, @DecimalMax, or @Range upper bound"
     ],
     "RAPI-RESP-001": ["app.pets:create_pet [POST /v1/pets] — creation-like POST with the default 200 status"],
     "RAPI-RESP-002": ["app.pets:read_pets [DELETE /v1/pets] — DELETE with the default 200 status and no response body"],

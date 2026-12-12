@@ -31,7 +31,7 @@ def _ver001(routes: Sequence[ApiRouteInfo], _handlers: Sequence[str]) -> list[Vi
     unversioned = [r for r in api if not any(VERSION.fullmatch(s) for s in shared_segments(r.path))]
     if not unversioned or len(unversioned) == len(api):
         return []
-    examples = ", ".join(shared_describe(r) for r in unversioned[:5])
+    examples = "; ".join(shared_describe(r) for r in unversioned[:5])
     return [
         Violation(
             APPLICATION,
