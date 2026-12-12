@@ -109,6 +109,17 @@ RULES: tuple[RuleDefinition, ...] = (
         REST_GUIDELINES,
     ),
     RuleDefinition(
+        "RAPI-MAP-014",
+        "QUERY handlers should declare a request body",
+        ROUTING,
+        "MEDIUM",
+        "An HTTP QUERY handler declares no request-body parameter. RFC 10008 defines QUERY specifically for safe,"
+        " idempotent read operations carrying a request payload; a QUERY mapping without a request payload has no"
+        " advantage over GET.",
+        "Declare a request body on the QUERY handler, or map the endpoint to GET instead.",
+        "https://www.rfc-editor.org/rfc/rfc10008.html",
+    ),
+    RuleDefinition(
         "RAPI-NAME-001",
         "Consider noun-oriented resource paths",
         NAMING,

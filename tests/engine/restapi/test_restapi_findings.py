@@ -73,6 +73,7 @@ CASES: dict[str, tuple[list[ApiRouteInfo], tuple[str, ...], list[str]]] = {
         APP_HANDLER,
         ["GET /v1/a/{a}/b/{b}/c/{c}/d/{d} app.pets:read_pets"],
     ),
+    "RAPI-MAP-014": ([route(methods=("QUERY",), has_body=False)], APP_HANDLER, ["QUERY /v1/pets app.pets:read_pets"]),
     "RAPI-NAME-001": ([route("/v1/getPets")], APP_HANDLER, ["GET /v1/getPets app.pets:read_pets"]),
     "RAPI-NAME-003": ([route("/v1/petTypes")], APP_HANDLER, ["GET /v1/petTypes app.pets:read_pets"]),
     "RAPI-RESP-001": (
@@ -112,6 +113,10 @@ FROZEN_TEXT: dict[str, list[str]] = {
     "RAPI-MAP-007": ["app.pets:read_pets [DELETE /v1/pets] — request body on DELETE"],
     "RAPI-MAP-010": ["app.pets:read_pets [GET /v1/files/{rest:path}] — catch-all path parameter"],
     "RAPI-MAP-011": ["app.pets:read_pets [GET /v1/a/{a}/b/{b}/c/{c}/d/{d}] — 4 levels of collection/{id} nesting"],
+    "RAPI-MAP-014": [
+        "app.pets:read_pets [QUERY /v1/pets] — QUERY handler declares no request body; use GET when no request payload "
+        "is needed"
+    ],
     "RAPI-NAME-001": ["app.pets:read_pets [GET /v1/getPets] — verb in path"],
     "RAPI-NAME-003": ["app.pets:read_pets [GET /v1/petTypes] — segment 'petTypes' is not lowercase kebab-case"],
     "RAPI-PAGE-001": [
@@ -139,6 +144,7 @@ FROZEN_FINGERPRINTS: dict[str, str] = {
     "RAPI-MAP-007": "rest-api:RAPI-MAP-007:d84547e332ffcb7e",
     "RAPI-MAP-010": "rest-api:RAPI-MAP-010:9efaa8fc6c0f72be",
     "RAPI-MAP-011": "rest-api:RAPI-MAP-011:ebe7ae3204846926",
+    "RAPI-MAP-014": "rest-api:RAPI-MAP-014:91b390de25755f87",
     "RAPI-NAME-001": "rest-api:RAPI-NAME-001:96687824dfd45c71",
     "RAPI-NAME-003": "rest-api:RAPI-NAME-003:0e0bc354b50c31da",
     "RAPI-PAGE-001": "rest-api:RAPI-PAGE-001:e04d3c8b317cbb82",

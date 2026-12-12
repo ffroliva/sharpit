@@ -57,6 +57,30 @@ def test_clean_routes_pass_every_rule():
     assert {r.id: r.status for r in scan(routes, APP_HANDLER)} == {rule.id: "PASS" for rule in scan([], APP_HANDLER)}
 
 
+def test_query_without_body_is_reported_and_query_with_body_passes():
+    # ported: RestApiContractDefectRulesTests.rfc10008QueryHandlersRequireRequestBodyAndFlagDefaultVoidSpringQuery
+    bodyless = {result.id: result for result in scan([route(methods=("QUERY",))], APP_HANDLER)}.get("RAPI-MAP-014")
+    with_body = {result.id: result for result in scan([route(methods=("QUERY",), has_body=True)], APP_HANDLER)}.get(
+        "RAPI-MAP-014"
+    )
+
+    assert bodyless is not None
+    assert bodyless.status == "VIOLATION"
+    assert bodyless.severity == "MEDIUM"
+    assert bodyless.violation_count == 1
+    assert with_body is not None
+    assert with_body.status == "PASS"
+
+
+def test_query_uses_read_method_checks():
+    # derived: BootUI includes QUERY in isReadMethod; apply that read classification to Sharpit's supported analogues.
+    query = route(methods=("QUERY",), name="delete_pets", return_annotation=list[Pet])
+
+    assert len(found("RAPI-MAP-003", [query])) == 1
+    assert len(found("RAPI-PAGE-001", [query])) == 1
+    assert len(found("RAPI-RESP-011", [route(methods=("QUERY",), return_annotation=Pet | None)])) == 1
+
+
 @pytest.mark.parametrize(
     ("rule_id", "bad", "good"),
     [

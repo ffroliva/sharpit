@@ -8,6 +8,7 @@ import typing
 from sharpit.engine.collectors.restapi.rules_common import (
     CREATION_PREFIXES,
     NONE,
+    READ_METHODS,
     Check,
     each,
     shared_first_word,
@@ -41,7 +42,7 @@ def _resp006(route: ApiRouteInfo) -> str | None:
 
 
 def _resp011(route: ApiRouteInfo) -> str | None:
-    if "GET" not in route.methods or route.status_code not in (None, 200) or route.dynamic_response:
+    if not READ_METHODS.intersection(route.methods) or route.status_code not in (None, 200) or route.dynamic_response:
         return None
     tp = shared_response_type(route)
     while typing.get_origin(tp) is typing.Annotated:

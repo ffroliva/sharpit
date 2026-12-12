@@ -19,6 +19,7 @@ PORTED = [
     "RAPI-MAP-007",
     "RAPI-MAP-010",
     "RAPI-MAP-011",
+    "RAPI-MAP-014",
     "RAPI-NAME-001",
     "RAPI-NAME-003",
     "RAPI-RESP-001",
@@ -45,8 +46,8 @@ def _documented() -> list[str]:
 
 def test_registry_covers_every_documented_id():
     documented = _documented()
-    assert len(documented) == 60  # 56 at 81d1476 plus the four BootUI 2.2.0 ids
-    assert len(set(documented)) == 60
+    assert len(documented) == 61  # 56 at 81d1476, four BootUI 2.2.0 ids, and RAPI-MAP-014
+    assert len(set(documented)) == 61
     assert "81d1476af6bccb2b70830d3f1b6ac72b737ae2e2" in IDS_FILE.read_text("utf-8")  # the source commit is recorded
     ported = [r.id for r in RULES]
     assert ported == PORTED  # the ported rules in BootUI order; retired ids are reserved, not registered
@@ -65,6 +66,7 @@ def test_severities_match_bootui_calibration():
         "RAPI-MAP-007": "MEDIUM",
         "RAPI-MAP-010": "INFO",
         "RAPI-MAP-011": "INFO",
+        "RAPI-MAP-014": "MEDIUM",
         "RAPI-NAME-001": "INFO",
         "RAPI-NAME-003": "INFO",
         "RAPI-RESP-001": "LOW",

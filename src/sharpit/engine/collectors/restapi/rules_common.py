@@ -13,6 +13,7 @@ from sharpit.engine.spi import ApiRouteInfo
 
 FRAMEWORK_MODULES = frozenset({"fastapi", "starlette", "sharpit"})
 MUTATING = ("POST", "PUT", "PATCH", "DELETE")
+READ_METHODS = frozenset({"GET", "QUERY"})
 VERBS = frozenset(
     [
         "get",

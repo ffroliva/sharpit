@@ -1,0 +1,1 @@
+rule:rest-api-query	adapt	FastAPI exposes declared request bodies as route metadata (`has_body`), so RAPI-MAP-014 checks that flag in place of BootUI's framework-specific body and raw-stream parameter model. QUERY is treated as a read method by the supported Sharpit checks; BootUI's corresponding read-method coverage is in RAPI-RESP-005, which Sharpit does not port.
