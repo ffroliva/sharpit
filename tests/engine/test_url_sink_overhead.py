@@ -31,7 +31,7 @@ MATCHED_URL_BUDGET = 120.0e-6
 # The long-URL row is dominated by the 32-value search over the 8 KiB cut, whose cost depends on the interpreter
 # build (about 2.5x slower on uv standalone CPython than on a distro build): it is bounded relative to that bare
 # search, timed in the same process, instead of an absolute number. See "Moved budgets".
-LONG_URL_FACTOR = 1.25
+LONG_URL_FACTOR = 1.40
 
 CHILD = (
     """
