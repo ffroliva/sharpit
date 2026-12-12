@@ -85,13 +85,27 @@ def _session_insecure(inputs: Inputs) -> RuleOutcome:
     return _session_insecure_production(inputs) if inputs.view.production else _session_insecure_explicit(inputs)
 
 
-_session_same_site = _flagged(
-    "SessionMiddleware",
-    lambda m: "same_site_none" in m.flags,
-    lambda m: "same_site" in m.unreadable,
-    'SessionMiddleware sets SameSite=None on the session cookie (same_site="none").',
-    lambda m: "MEDIUM" if "https_only_false" in m.flags else None,
-)
+def _session_same_site(inputs: Inputs) -> RuleOutcome:
+    entries = _of(inputs, "SessionMiddleware")
+    found: list[Violation] = []
+    for middleware in entries:
+        if "same_site_none" not in middleware.flags:
+            continue
+        insecure = "https_only_false" in middleware.flags
+        message = (
+            'same_site="none" is paired with https_only=False; browsers reject SameSite=None cookies without Secure.'
+            if insecure
+            else 'same_site="none" sends the session cookie on cross-site requests; confirm cross-site delivery is intended.'
+        )
+        found.append(_at(middleware, "SessionMiddleware", message, "MEDIUM" if insecure else "LOW"))
+    return outcome(
+        found,
+        any("same_site" in middleware.unreadable for middleware in entries),
+        "SessionMiddleware options could not be read.",
+        noted=_middleware_noted(inputs, "SessionMiddleware"),
+    )
+
+
 _session_short_secret = _flagged(
     "SessionMiddleware",
     lambda m: "short_secret" in m.flags,
@@ -191,8 +205,10 @@ RULES: tuple[SecurityRule, ...] = (
             "Review SameSite=None on the session cookie",
             _SESSION_MANAGEMENT,
             "LOW",
-            'same_site="none" makes browsers send the session cookie on cross-site requests.',
-            'Keep the default same_site="lax" (or "strict") unless a cross-site flow needs the session.',
+            'Reviews explicit same_site="none", which lets browsers attach the session cookie to cross-site requests, '
+            "escalating to MEDIUM when paired with https_only=False. Unset, omitted, Lax and Strict are not findings.",
+            "Keep None only for intentional cross-site delivery (for example embedded or SAML POST flows) with Secure "
+            "and CSRF protection; otherwise use Lax or Strict.",
             _SESSIONS,
         ),
         _session_same_site,

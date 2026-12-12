@@ -84,6 +84,26 @@ def test_session_cookie_same_site_none_escalates_when_secure_is_explicitly_disab
     ]
 
 
+def test_low_same_site_finding_uses_bootui_low_wording(service_for, inputs_of):
+    # ported: BootUI 2.7.0 SessionCookieSameSiteRule
+    app = _app((SessionMiddleware, {"secret_key": LONG_SECRET, "same_site": "none"}))
+    report = service_for(lambda: inputs_of(app)).scan()
+    result = next(row for row in report["results"] if row["id"] == "SEC-SESSION-004")
+
+    assert result["severity"] == "LOW"
+    assert result["description"] == (
+        'Reviews explicit same_site="none", which lets browsers attach the session cookie to cross-site requests, '
+        "escalating to MEDIUM when paired with https_only=False. Unset, omitted, Lax and Strict are not findings."
+    )
+    assert result["recommendation"] == (
+        "Keep None only for intentional cross-site delivery (for example embedded or SAML POST flows) with Secure "
+        "and CSRF protection; otherwise use Lax or Strict."
+    )
+    assert result["sampleViolations"] == [
+        'same_site="none" sends the session cookie on cross-site requests; confirm cross-site delivery is intended.'
+    ]
+
+
 def test_retired_session_cookie_checks_remain_covered_by_security_rules(run_rule: RuleRun):
     # derived: retired PT-A02-004 maps to SEC-SESSION-002 and PT-A02-006 maps to SEC-SESSION-004
     assert {"PT-A02-004", "PT-A02-006"}.isdisjoint(pentesting_report.RULE_ORDER)
