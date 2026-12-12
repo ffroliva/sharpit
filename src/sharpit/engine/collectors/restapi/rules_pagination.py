@@ -21,7 +21,7 @@ def _page001(route: ApiRouteInfo) -> str | None:
 
 
 def _page005(route: ApiRouteInfo) -> str | None:
-    if not READ_METHODS.intersection(route.methods) or not shared_is_collection(route):
+    if not {"GET", "QUERY"}.intersection(route.methods) or not shared_is_collection(route):
         return None
     unbounded = sorted(
         {

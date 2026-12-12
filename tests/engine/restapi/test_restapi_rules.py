@@ -72,13 +72,12 @@ def test_query_without_body_is_reported_and_query_with_body_passes():
     assert with_body.status == "PASS"
 
 
-def test_query_uses_read_method_checks():
-    # derived: BootUI includes QUERY in isReadMethod; apply that read classification to Sharpit's supported analogues.
+def test_query_is_not_a_get_method_for_get_only_rules():
     query = route(methods=("QUERY",), name="delete_pets", return_annotation=list[Pet])
 
-    assert len(found("RAPI-MAP-003", [query])) == 1
-    assert len(found("RAPI-PAGE-001", [query])) == 1
-    assert len(found("RAPI-RESP-011", [route(methods=("QUERY",), return_annotation=Pet | None)])) == 1
+    assert len(found("RAPI-MAP-003", [query])) == 0
+    assert len(found("RAPI-PAGE-001", [query])) == 0
+    assert len(found("RAPI-RESP-011", [route(methods=("QUERY",), return_annotation=Pet | None)])) == 0
 
 
 @pytest.mark.parametrize(
