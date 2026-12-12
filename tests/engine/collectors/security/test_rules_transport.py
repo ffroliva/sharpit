@@ -54,8 +54,10 @@ def _targets(found: list[tuple[str, str]]) -> list[str]:
 def test_session_cookie_without_https_only(run_rule: RuleRun):
     # ported: SecurityRulesTests.sessionCookieSecureReviewsProductionWithoutDirectTls
     plain = _app((SessionMiddleware, {"secret_key": LONG_SECRET}))
+    explicitly_insecure = _app((SessionMiddleware, {"secret_key": LONG_SECRET, "https_only": False}))
     secure = _app((SessionMiddleware, {"secret_key": LONG_SECRET, "https_only": True}))
     assert _targets(run_rule("SEC-SESSION-002", plain)) == []
+    assert _targets(run_rule("SEC-SESSION-002", explicitly_insecure)) == ["SessionMiddleware"]
     found = [_targets(run_rule("SEC-SESSION-002", app, view=View(production=True))) for app in (plain, secure)]
     assert found == [["SessionMiddleware"], []]
 

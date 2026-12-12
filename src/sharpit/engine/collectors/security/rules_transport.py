@@ -64,7 +64,7 @@ def _flagged(
     return check
 
 
-_session_insecure = _production_only(
+_session_insecure_production = _production_only(
     _flagged(
         "SessionMiddleware",
         lambda m: "https_only" not in m.unreadable and "https_only" not in m.flags,
@@ -72,6 +72,17 @@ _session_insecure = _production_only(
         "SessionMiddleware sends the session cookie without the Secure flag (https_only is off).",
     )
 )
+_session_insecure_explicit = _flagged(
+    "SessionMiddleware",
+    lambda m: "https_only_false" in m.flags,
+    lambda m: "https_only" in m.unreadable,
+    "SessionMiddleware sends the session cookie without the Secure flag (https_only is off).",
+    lambda _m: "LOW",
+)
+
+
+def _session_insecure(inputs: Inputs) -> RuleOutcome:
+    return _session_insecure_production(inputs) if inputs.view.production else _session_insecure_explicit(inputs)
 
 
 _session_same_site = _flagged(
