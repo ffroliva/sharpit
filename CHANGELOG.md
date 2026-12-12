@@ -7,9 +7,6 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- Dependency advisories are scored from valid CVSS v4.0 vectors and identify the selected CVSS version on each
-  advisory and in its score badge.
-- Dependency vulnerability counts cluster advisories by ID and raw OSV aliases, once at the highest active severity.
 - Database advisor rule DB-POOL-006 (medium) reports a PostgreSQL, MySQL or MariaDB datasource whose engine uses
   `NullPool`, so connection pooling is disabled. The finding can be dismissed when an external pooler such as PgBouncer
   multiplexes the connections.
@@ -26,6 +23,13 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - Security review playbook: ranks Security advisor, FastAPI security, pentest, and dependency findings by real
   exposure; every scan needs approval or a delegated scope.
 - The MCP instructions name the skill and the agents, and `sharpit --help` names `sharpit-operator`.
+
+### Changed
+
+- Dependency vulnerability totals use clustered advisory counts and can drop when multiple advisories share an alias.
+  The CLI `--fail-on` gate reads the report's severity counts, so its result can change with the revised counts.
+- When valid CVSS v4.0 and v3 scores are both available, severity now uses CVSS v4.0. This can change severity counts
+  and `--fail-on` results. Each score badge identifies the selected CVSS version.
 
 ### Fixed
 
