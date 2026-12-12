@@ -454,7 +454,20 @@ def _dependency_text(dep: dict[str, Any]) -> list[str | None]:
     aliases = (a for v in vulns for a in v["aliases"])
     assessment = _assessment(dep)
     unassessed = cast("Sequence[str]", assessment.get("unassessedAdvisoryIds") or ())
-    return [dep["packageName"], dep.get("version"), *(v["id"] for v in vulns), *aliases, *unassessed]
+    license = dep.get("license")
+    license_entries = license.get("entries", ()) if isinstance(license, Mapping) else ()
+    license_terms = (
+        term
+        for entry in license_entries
+        if isinstance(entry, Mapping)
+        for term in (
+            entry.get("value"),
+            entry.get("spdxId"),
+            entry.get("category"),
+            str(entry.get("category") or "").replace("_", " "),
+        )
+    )
+    return [dep["packageName"], dep.get("version"), *(v["id"] for v in vulns), *aliases, *unassessed, *license_terms]
 
 
 def _compact_dependency(
@@ -473,6 +486,27 @@ def _compact_dependency(
     ]
     summary = {"total": len(vulns), "returned": len(kept), "truncated": len(kept) < len(vulns)}
     result: dict[str, Any] = {**dep, "vulnerabilities": advisories, "advisories": summary}
+    evidence = dep.get("license")
+    if isinstance(evidence, Mapping):
+        entries = evidence.get("entries", ())
+        matching = sorted(
+            (entry for entry in entries if isinstance(entry, Mapping)),
+            key=lambda entry: not (bool(needle) and _license_matches(entry, needle)),
+        )
+        kept_license = matching[:1]
+        incomplete = bool(evidence.get("incomplete")) or len(matching) > 1
+        compact_license: list[dict[str, Any]] = []
+        for entry in kept_license:
+            value = entry.get("value")
+            if isinstance(value, str) and len(value) > 40:
+                value = value[:40]
+                incomplete = True
+            spdx_id = entry.get("spdxId")
+            if isinstance(spdx_id, str) and len(spdx_id) > 40:
+                spdx_id = None
+                incomplete = True
+            compact_license.append({**entry, "value": value, "spdxId": spdx_id})
+        result["license"] = {"entries": compact_license, "incomplete": incomplete}
     assessment = _assessment(dep)
     c_listed = c_omitted = 0
     if assessment is not _EMPTY_ASSESSMENT:
@@ -481,6 +515,19 @@ def _compact_dependency(
         kept_ids, c_listed, c_omitted = _compact_candidates(ids, count, needle, mask)
         result["assessment"] = {**assessment, "unassessedAdvisoryIds": kept_ids}
     return result, len(kept), len(vulns) - len(kept), c_listed, c_omitted
+
+
+def _license_matches(entry: Mapping[str, Any], needle: str) -> bool:
+    category = entry.get("category")
+    return any(
+        isinstance(value, str) and needle in value.lower()
+        for value in (
+            entry.get("value"),
+            entry.get("spdxId"),
+            category,
+            category.replace("_", " ") if isinstance(category, str) else None,
+        )
+    )
 
 
 def log_tail_lines(ctx: SharpitContext) -> list[dict[str, Any]]:
@@ -707,7 +754,8 @@ _BASE_TOOLS: tuple[Tool, ...] = (
         "`coverage` and `scan.packagesSkipped` before interpreting absent findings. Partial results "
         "retain available evidence; UNKNOWN severity is not zero risk. Coverage describes the "
         "inventory provider's accounting, not shaded-library discovery or exploitability. Lists dependencies "
-        "with findings or unassessed candidates unless `query` is given (default limit 10), at most 5 advisories each.",
+        "with findings or unassessed candidates unless `query` is given (default limit 10), at most 5 advisories each. "
+        "A query also matches licence values, SPDX identifiers, and categories.",
         _QUERY_LIMIT,
         "vulnerabilities",
         False,

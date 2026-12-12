@@ -767,6 +767,35 @@ def test_mcp_vulnerabilities_query_includes_clean_dependencies(monkeypatch: pyte
     assert [d["packageName"] for d in out.get("dependencies", [])] == ["clean-1"]
 
 
+# ported: McpAgentViewsTests.vulnerabilitiesQueryMatchesLicenceValueSpdxAndCategory
+def test_mcp_vulnerabilities_query_matches_license_value_spdx_and_category(monkeypatch: pytest.MonkeyPatch):
+    from sharpit.engine import tools
+
+    report = _vuln_report(vulnerable=0, clean=1)
+    report["dependencies"][0]["license"] = {
+        "entries": [
+            {
+                "value": "GNU General Public License",
+                "spdxId": "GPL-3.0-only",
+                "category": "STRONG_COPYLEFT",
+                "source": "License",
+            }
+        ],
+        "incomplete": False,
+    }
+    monkeypatch.setattr(tools, "vulnerability_service", lambda _ctx: _FakeVulnService(report))
+
+    by_value = _call_or_error(_ctx(), "get_vulnerabilities_report", {"query": "General Public License"})
+    by_spdx = _call_or_error(_ctx(), "get_vulnerabilities_report", {"query": "GPL-3.0-only"})
+    by_category = _call_or_error(_ctx(), "get_vulnerabilities_report", {"query": "strong copyleft"})
+    by_cli = call_tool(_call(_ctx()), "get_vulnerabilities_report", {"query": "GPL-3.0-only"}, via="cli")
+
+    assert [dep["packageName"] for dep in by_value["dependencies"]] == ["clean-0"]
+    assert [dep["packageName"] for dep in by_spdx["dependencies"]] == ["clean-0"]
+    assert [dep["packageName"] for dep in by_category["dependencies"]] == ["clean-0"]
+    assert [dep["packageName"] for dep in by_cli["dependencies"]] == ["clean-0"]
+
+
 def test_mcp_vulnerabilities_whitespace_query_behaves_as_no_query(monkeypatch: pytest.MonkeyPatch):
     from sharpit.engine import tools
 
