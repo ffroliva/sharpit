@@ -54,32 +54,7 @@ def test_clean_routes_pass_every_rule():
         route("/v1/pets", ("POST",), "create_pet", status_code=201, has_body=True, response_model=Pet),
         route("/v1/pets/{pet_id}", ("DELETE",), "delete_pet", status_code=204, return_annotation=type(None)),
     ]
-    assert {r.id: r.status for r in scan(routes, APP_HANDLER)} == {
-        rule.id: "SKIPPED" if rule.id in {"RAPI-ERR-011", "RAPI-NAME-002", "RAPI-DOC-001", "RAPI-DOC-002"} else "PASS"
-        for rule in scan([], APP_HANDLER)
-    }
-
-
-def test_retired_rapi_rules_are_skipped_with_bootui_reasons():
-    results = {
-        result.id: result
-        for result in scan([route("/v1/pet", return_annotation=list[Pet], summary=None, tags=())], APP_HANDLER)
-    }
-
-    assert results["RAPI-NAME-002"].status == "SKIPPED"
-    assert results["RAPI-NAME-002"].sample_violations == (
-        "Retired heuristic: English plural-suffix heuristics cannot establish resource cardinality or naming defects.",
-    )
-    assert results["RAPI-DOC-001"].status == "SKIPPED"
-    assert results["RAPI-DOC-001"].sample_violations == (
-        "Retired heuristic: OpenAPI generators derive operations from controller signatures without requiring explicit"
-        " @Operation annotations.",
-    )
-    assert results["RAPI-DOC-002"].status == "SKIPPED"
-    assert results["RAPI-DOC-002"].sample_violations == (
-        "Retired heuristic: OpenAPI generators group operations automatically without requiring explicit @Tag"
-        " annotations.",
-    )
+    assert {r.id: r.status for r in scan(routes, APP_HANDLER)} == {rule.id: "PASS" for rule in scan([], APP_HANDLER)}
 
 
 @pytest.mark.parametrize(

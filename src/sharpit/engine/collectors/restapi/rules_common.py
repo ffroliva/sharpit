@@ -51,49 +51,6 @@ STATE_CHANGING_PREFIXES = frozenset(
     ]
 )
 NON_MUTATING_PREFIXES = ("postprocess", "putaside", "patchversion")
-IRREGULAR_PLURALS = frozenset(
-    [
-        "people",
-        "children",
-        "men",
-        "women",
-        "media",
-        "data",
-        "criteria",
-        "indices",
-        "vertices",
-        "feet",
-        "teeth",
-        "geese",
-        "mice",
-        "series",
-        "species",
-    ]
-)
-UNCOUNTABLE = frozenset(
-    [
-        "history",
-        "inventory",
-        "staff",
-        "info",
-        "information",
-        "search",
-        "news",
-        "status",
-        "metadata",
-        "feedback",
-        "content",
-        "equipment",
-        "software",
-        "hardware",
-        "analytics",
-        "reporting",
-        "billing",
-        "processing",
-        "shipping",
-        "access",
-    ]
-)
 NON_API_SEGMENTS = frozenset(
     [
         "health",

@@ -15,7 +15,7 @@ import pytest
 
 from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.advisors.findings import severity_counts_of
-from sharpit.engine.collectors.restapi.rules import RETIRED_RULES, RULES, evaluate, violations
+from sharpit.engine.collectors.restapi.rules import RULES, evaluate, violations
 from sharpit.engine.collectors.restapi.service import RestApiService, assess
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.singleflight import SingleFlight
@@ -166,13 +166,12 @@ ERROR_CONTRACT_RULES = {
     "RAPI-ERR-007",
     "RAPI-ERR-008",
     "RAPI-ERR-010",
-    "RAPI-ERR-011",
 }
 
 
 def test_cases_cover_every_rule():
     # Route-level and app-wide rules; error-contract rules are covered in test_rules_errors.py
-    assert set(CASES) == {r.id for r in RULES if r.id not in ERROR_CONTRACT_RULES | RETIRED_RULES}
+    assert set(CASES) == {r.id for r in RULES if r.id not in ERROR_CONTRACT_RULES}
 
 
 @pytest.mark.parametrize("rule_id", sorted(CASES))
@@ -269,7 +268,6 @@ PETS = (
     route("/v1/get-owners", name="read_owners"),  # NAME-001 (INFO)
     route("/v1/petTypes", name="read_types"),  # NAME-003 (INFO)
     route("/v1/owners/{id}", name="delete_owner"),  # MAP-003 (LOW)
-    route("/v1/a", name="read_a", tags=()),  # DOC-002 (INFO)
 )
 
 
@@ -372,7 +370,7 @@ def test_panel_and_report_severity_counts_equal(tmp_path: Path):
     """5.6: the panel's ``severityCounts`` and the report's agree for the same app and dismissals."""
     service = _service(tmp_path)
     service.dismissals.add(_page(service, "RAPI-NAME-001")["fingerprints"][0])
-    service.dismissals.add("RAPI-DOC-002")
+    service.dismissals.add("RAPI-NAME-003")
     run = assess(_model(PETS), _masker(), dismissed=service.dismissals.list())
     assert service.report()["severityCounts"] == severity_counts_of(run.findings)
 

@@ -155,21 +155,10 @@ def _disagreement(first: ErrorContractEntry, second: ErrorContractEntry) -> Viol
     return Violation(APPLICATION, msg)
 
 
-def _err011(
-    _routes: Sequence[ApiRouteInfo],
-    _handlers: Sequence[str],
-    *,
-    error_contract: Sequence[ErrorContractEntry] = (),
-) -> list[Violation]:
-    """RAPI-ERR-011: Exception handlers do not expose stack traces (retired in 2.3.0)."""
-    return []
-
-
 CHECKS = {
     "RAPI-ERR-004": _err004,
     "RAPI-ERR-005": _err005,
     "RAPI-ERR-007": _err007,
     "RAPI-ERR-008": _err008,
     "RAPI-ERR-010": _err010,
-    "RAPI-ERR-011": _err011,
 }

@@ -21,8 +21,6 @@ from sharpit.engine.appsource import SourceIndex
 from sharpit.engine.collectors.restapi import report
 from sharpit.engine.collectors.restapi.error_contract import entries
 from sharpit.engine.collectors.restapi.rules import (
-    RETIRED_RULE_REASONS,
-    RETIRED_RULES,
     RULES,
     application_routes,
     evaluate,
@@ -64,8 +62,8 @@ def _evaluate(model: ApiModel, masker: Masker, index: SourceIndex | None = None)
         contract = entries(model, index) if model.error_handlers else ()
         raw, errored = evaluate(routes, model.exception_handlers, error_contract=contract)
         for rule in RULES:
-            if rule.id in errored or rule.id in RETIRED_RULES:
-                continue  # a retired rule is reported SKIPPED, below
+            if rule.id in errored:
+                continue
             evaluated.append(rule.id)
             findings.extend(
                 Finding(rule.id, ADVISOR, rule.severity, mask(masker, v.target), mask(masker, v.message))
@@ -83,8 +81,8 @@ def _evaluate(model: ApiModel, masker: Masker, index: SourceIndex | None = None)
         tuple(evaluated),
         tuple(findings),
         evidence(bool(routes), not limitations, limitations),  # no routes and no limitation: confirmed empty
-        RETIRED_RULE_REASONS if routes else {},
-        tuple(sorted(RETIRED_RULES)) if routes else (),
+        {},
+        (),
         tuple(blocking),
     )
 

@@ -19,6 +19,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
   exposure; every scan needs approval or a delegated scope.
 - The MCP instructions name the skill and the agents, and `sharpit --help` names `sharpit-operator`.
 
+### Changed
+
+- REST API advisor: the retired rules `RAPI-ERR-011`, `RAPI-NAME-002`, `RAPI-DOC-001` and `RAPI-DOC-002` leave the
+  catalogue and are no longer reported as skipped, so the rules evaluated count falls by four. All 15 retired
+  `RAPI-` ids stay reserved and are never registered again, to match BootUI 2.7.0.
+
 ### Fixed
 
 - The MCP instructions and prompts name `pentest_scan`, the one action served over MCP, and require approval for it.
