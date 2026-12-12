@@ -132,7 +132,7 @@ def test_query_parameter_upper_bound_metadata_is_read_from_fastapi_routes(tmp_st
     report = client.post(f"{API}/scan").json()
     page = next(result for result in report["results"] if result["id"] == "RAPI-PAGE-005")
     assert page["violationCount"] == 1
-    assert any("['size']" in item for item in page["sampleViolations"])
+    assert any("[size]" in item for item in page["sampleViolations"])
 
 
 def test_unreadable_query_metadata_stays_unknown():

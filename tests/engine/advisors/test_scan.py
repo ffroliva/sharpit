@@ -29,7 +29,7 @@ class Pet:
 
 def _rest_api_report(tmp_path: Path) -> dict[str, Any]:
     route = ApiRouteInfo(
-        ("GET",), "/v1/get-pets", "app.pets:read_pets", summary="s", tags=("pets",), return_annotation=Pet
+        ("GET",), "/v1/getPets", "app.pets:read_pets", summary="s", tags=("pets",), return_annotation=Pet
     )
     model = ApiModel((route,), ("app.errors:on_error",), ())
     service = RestApiService(
