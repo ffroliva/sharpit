@@ -21,7 +21,7 @@
       .flatMap((dep) => dep.vulnerabilities.map((v) => ({ dep, v })))
       .sort((a, b) => rank(a.v.severity) - rank(b.v.severity)),
   );
-  const active = $derived(findings.filter((f) => !f.v.dismissed).length);
+  const active = $derived(report?.scan.vulnerabilitiesFound ?? 0);
   const unassessedIds = (dep: Dependency) => dep.assessment?.unassessedAdvisoryIds ?? [];
   const unassessedCount = (dep: Dependency) => dep.assessment?.unassessedAdvisoryCount ?? 0;
   const totalUnassessedCandidates = $derived(
@@ -163,7 +163,7 @@
       <thead><tr><th>Package</th><th>Version</th>{#if scanned}<th>Result</th>{/if}</tr></thead>
       <tbody>
         {#each report.dependencies as dep (dep.packageName + dep.version)}
-          {@const open = dep.vulnerabilities.filter((v) => !v.dismissed).length}
+          {@const open = dep.vulnerabilityCount}
           <tr>
             <td class="mono">{dep.packageName}</td><td class="mono">{dep.version}</td>
             {#if scanned}
