@@ -63,6 +63,7 @@ class Finding:
     advisory_symbols: tuple[str, ...] = ()
     advisory_symbol_source: str | None = "NONE"
     runtime_reach: dict[str, Any] | None = None
+    triage: dict[str, str | None] | None = None
     unresolved: bool = field(default=False, kw_only=True)
 
     def to_dto(self) -> dict[str, Any]:
@@ -80,6 +81,7 @@ class Finding:
             "epssScore": self.epss_score,
             "epssPercentile": self.epss_percentile,
             "dismissed": self.dismissed,
+            "triage": self.triage,
             "advisorySymbols": list(self.advisory_symbols),
             "advisorySymbolSource": self.advisory_symbol_source,
             "runtimeReach": self.runtime_reach,
