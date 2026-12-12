@@ -93,6 +93,16 @@ def test_cvss4_published_advisory_vector():
     assert parse_cvss("CVSS_V4", "CVSS:4.0/AV:N/AC:L/AT:P/PR:L/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N/E:U") == (2.3, "4.0")
 
 
+def test_cvss4_preserves_bootui_operation_order_for_base_vector():
+    vector = "CVSS:4.0/AV:N/AC:L/AT:P/PR:H/UI:A/VC:L/VI:L/VA:L/SC:H/SI:H/SA:H"
+    assert parse_cvss("CVSS_V4", vector) == (4.9, "4.0")
+
+
+def test_cvss4_preserves_bootui_operation_order_for_environmental_vector():
+    vector = "CVSS:4.0/AV:L/AC:H/AT:N/PR:L/UI:N/VC:L/VI:L/VA:N/SC:H/SI:N/SA:L/E:U/CR:H/MVC:N/MSC:X/MSI:S"
+    assert parse_cvss("CVSS_V4", vector) == (2.4, "4.0")
+
+
 # ported: CvssV4ScoreTests.matchesFirstReferenceCalculatorForEveryMacroVectorAndSampledVectors
 def test_cvss4_matches_first_reference_vectors():
     mismatches = []

@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 
 
@@ -184,10 +185,10 @@ def _maximum_vector_distances(
 
 def _mean_distance(value: float, macro: str, lower_scores: tuple[float, ...], distances: list[float]) -> float:
     eq1, eq2, eq3, eq4, _, eq6 = map(int, macro)
-    d1 = sum(distances[:3])
-    d2 = sum(distances[3:5])
-    d36 = sum(distances[5:8]) + sum(distances[11:14])
-    d4 = sum(distances[8:11])
+    d1 = distances[0] + distances[1] + distances[2]
+    d2 = distances[3] + distances[4]
+    d36 = distances[5] + distances[6] + distances[7] + distances[11] + distances[12] + distances[13]
+    d4 = distances[8] + distances[9] + distances[10]
     available = tuple(value - lower for lower in lower_scores)
     depths = (
         {"0": 1, "1": 4, "2": 5}[str(eq1)],
@@ -197,11 +198,14 @@ def _mean_distance(value: float, macro: str, lower_scores: tuple[float, ...], di
         1,
     )
     segment_distances = (d1, d2, d36, d4, 0.0)
-    normalized: list[float] = []
+    normalized = 0.0
+    count = 0
     for lower, distance, depth in zip(available, segment_distances, depths, strict=True):
-        if lower == lower:  # NaN means there is no next lower MacroVector.
-            normalized.append(lower * distance / (depth * 0.1))
-    return sum(normalized) / len(normalized) if normalized else 0.0
+        if not math.isnan(lower):
+            # Keep BootUI's floating-point operation order; do not simplify it.
+            normalized += lower * (distance / (depth * 0.1))
+            count += 1
+    return normalized / count if count else 0.0
 
 
 def _effective(selected: Mapping[str, str]) -> dict[str, str]:
