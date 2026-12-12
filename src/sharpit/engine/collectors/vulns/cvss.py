@@ -103,18 +103,6 @@ def parse_cvss(kind: str | None, value: str | None) -> tuple[float, str] | None:
     return None
 
 
-def parse_score(kind: str | None, value: str | None) -> float | None:
-    """Score a supported typed OSV ``severity[]`` vector."""
-    parsed = parse_cvss(kind, value)
-    return None if parsed is None else parsed[0]
-
-
-def parse_cvss_version(kind: str | None, value: str | None) -> str | None:
-    """Canonical CVSS specification version for a valid typed score, else None."""
-    parsed = parse_cvss(kind, value)
-    return None if parsed is None else parsed[1]
-
-
 def severity_for(score: float | None) -> str:
     """BootUI's score buckets: >=9 CRITICAL, >=7 HIGH, >=4 MEDIUM, >0 LOW, 0 NONE; anything else UNKNOWN."""
     if score is None or not math.isfinite(score) or score < 0.0 or score > 10.0:

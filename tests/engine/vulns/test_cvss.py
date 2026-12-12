@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from sharpit.engine.collectors.vulns.cvss import cvss3_base_score, parse_score, severity_for, severity_from_text
+from sharpit.engine.collectors.vulns.cvss import cvss3_base_score, parse_cvss, severity_for, severity_from_text
 
 BASE_METRICS = "AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
 OPTIONAL = {
@@ -79,18 +79,18 @@ def test_cvss40_is_none():
 # ported: CvssV4ScoreTests.scoresFirstSpecificationExample
 def test_cvss4_first_specification_example():
     vector = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
-    assert parse_score("CVSS_V4", vector) == 9.3
+    assert parse_cvss("CVSS_V4", vector) == (9.3, "4.0")
     maximum_impact = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H"
-    assert parse_score("CVSS_V4", maximum_impact) == 10.0
+    assert parse_cvss("CVSS_V4", maximum_impact) == (10.0, "4.0")
 
 
 # ported: CvssV4ScoreTests.scoresRealGitHubAdvisoryVectorsLikeTheirPublishedSeverity
 def test_cvss4_published_advisory_vector():
-    assert parse_score("CVSS_V4", "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:N/SC:N/SI:L/SA:N") == 6.9
-    assert parse_score("CVSS_V4", "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:L/VI:L/VA:N/SC:N/SI:N/SA:N") == 6.3
-    assert parse_score("CVSS_V4", "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N/E:U") == 7.2
-    assert parse_score("CVSS_V4", "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N") == 9.2
-    assert parse_score("CVSS_V4", "CVSS:4.0/AV:N/AC:L/AT:P/PR:L/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N/E:U") == 2.3
+    assert parse_cvss("CVSS_V4", "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:N/SC:N/SI:L/SA:N") == (6.9, "4.0")
+    assert parse_cvss("CVSS_V4", "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:L/VI:L/VA:N/SC:N/SI:N/SA:N") == (6.3, "4.0")
+    assert parse_cvss("CVSS_V4", "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N/E:U") == (7.2, "4.0")
+    assert parse_cvss("CVSS_V4", "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N") == (9.2, "4.0")
+    assert parse_cvss("CVSS_V4", "CVSS:4.0/AV:N/AC:L/AT:P/PR:L/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N/E:U") == (2.3, "4.0")
 
 
 # ported: CvssV4ScoreTests.matchesFirstReferenceCalculatorForEveryMacroVectorAndSampledVectors
@@ -101,10 +101,10 @@ def test_cvss4_matches_first_reference_vectors():
         if not line.strip() or line.startswith("#"):
             continue
         vector, expected_text = line.rsplit(",", 1)
-        actual = parse_score("CVSS_V4", f"CVSS:4.0/{vector}")
+        actual = parse_cvss("CVSS_V4", f"CVSS:4.0/{vector}")
         expected = float(expected_text)
         checked += 1
-        if actual != expected:
+        if actual != (expected, "4.0"):
             mismatches.append(f"{line} -> {actual}")
     assert checked > 350
     assert not mismatches
@@ -113,22 +113,22 @@ def test_cvss4_matches_first_reference_vectors():
 # ported: CvssV4ScoreTests.acceptsAnyMetricOrderAndIgnoresSupplementalMetrics
 def test_cvss4_accepts_metric_order_and_supplemental_metrics():
     vector = "CVSS:4.0/SA:N/SI:N/SC:N/VA:H/VI:H/VC:H/UI:N/PR:N/AT:N/AC:L/AV:N"
-    assert parse_score("CVSS_V4", vector) == 9.3
+    assert parse_cvss("CVSS_V4", vector) == (9.3, "4.0")
     supplemental = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N/S:P/AU:Y/R:I/V:C/RE:H/U:Red"
-    assert parse_score("CVSS_V4", supplemental) == 9.3
+    assert parse_cvss("CVSS_V4", supplemental) == (9.3, "4.0")
 
 
 # ported: CvssV4ScoreTests.appliesThreatAndEnvironmentalMetricsWhenSupplied
 def test_cvss4_scores_supplied_threat_and_environmental_metrics():
     vector = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
-    assert parse_score("CVSS_V4", vector + "/E:U") < 9.3
-    assert parse_score("CVSS_V4", vector + "/MAV:P") < 9.3
+    assert parse_cvss("CVSS_V4", vector + "/E:U")[0] < 9.3
+    assert parse_cvss("CVSS_V4", vector + "/MAV:P")[0] < 9.3
 
 
 # ported: CvssV4ScoreTests.noImpactOnAnySystemScoresZero
 def test_cvss4_no_impact_scores_zero():
     vector = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:N/SC:N/SI:N/SA:N"
-    assert parse_score("CVSS_V4", vector) == 0.0
+    assert parse_cvss("CVSS_V4", vector) == (0.0, "4.0")
 
 
 # ported: CvssV4ScoreTests.rejectsMalformedVectors
@@ -153,8 +153,8 @@ def test_cvss4_no_impact_scores_zero():
     ],
 )
 def test_cvss4_rejects_malformed_vectors(vector: str):
-    assert parse_score("CVSS_V4", vector) is None
-    assert parse_score("CVSS_V4", None) is None
+    assert parse_cvss("CVSS_V4", vector) is None
+    assert parse_cvss("CVSS_V4", None) is None
 
 
 # ported: CvssV3BaseScoreTests.returnsNullForNull
@@ -289,9 +289,9 @@ def test_severity_from_text(label: str | None, expected: str):
 
 
 # ported: OsvVulnerabilityScannerTests.usesOnlyTypedCvssV3EntriesAndChoosesTheHighestScore (parseScore half)
-def test_parse_score_only_reads_typed_cvss_v3():
-    assert parse_score("Ubuntu", "9.9") is None
-    assert parse_score("CVSS_V2", "10.0") is None
-    assert parse_score("CVSS_V3", "9.8") is None
-    assert parse_score("CVSS_V3", None) is None
-    assert parse_score("CVSS_V3", "CVSS:3.1/" + BASE_METRICS) == 9.8
+def test_parse_cvss_only_reads_typed_cvss_v3():
+    assert parse_cvss("Ubuntu", "9.9") is None
+    assert parse_cvss("CVSS_V2", "10.0") is None
+    assert parse_cvss("CVSS_V3", "9.8") is None
+    assert parse_cvss("CVSS_V3", None) is None
+    assert parse_cvss("CVSS_V3", "CVSS:3.1/" + BASE_METRICS) == (9.8, "3.1")
