@@ -5,16 +5,15 @@ from sharpit.engine.spi import ApiQueryParameterBound, ApiRouteInfo
 
 
 def _route(*bounds: ApiQueryParameterBound, method: str = "GET") -> ApiRouteInfo:
-    route = ApiRouteInfo(
+    return ApiRouteInfo(
         (method,),
         "/items",
         "app.items:list_items",
         response_model=list[int],
         return_annotation=list[int],
         query_params=tuple(bound.name for bound in bounds),
+        query_param_bounds=bounds,
     )
-    object.__setattr__(route, "query_param_bounds", bounds)
-    return route
 
 
 def test_page_size_rule_reports_only_readable_unbounded_numeric_query_parameters():
@@ -50,10 +49,20 @@ def test_page_size_rule_requires_collection_read_handler():
     # ported: RestApiContractDefectRulesTests.rawPageSizeParametersWithoutUpperBoundAreReportedOnSpringAndJaxRs
     read = _route(ApiQueryParameterBound("size", True, False))
     write = ApiRouteInfo(
-        ("POST",), "/items", "app.items:create_items", response_model=list[int], query_params=("size",)
+        ("POST",),
+        "/items",
+        "app.items:create_items",
+        response_model=list[int],
+        query_params=("size",),
+        query_param_bounds=(ApiQueryParameterBound("size", True, False),),
     )
     single = ApiRouteInfo(
-        ("GET",), "/items/{item_id}", "app.items:get_item", response_model=int, query_params=("size",)
+        ("GET",),
+        "/items/{item_id}",
+        "app.items:get_item",
+        response_model=int,
+        query_params=("size",),
+        query_param_bounds=(ApiQueryParameterBound("size", True, False),),
     )
 
     read_result = {result.id: result for result in scan([read], ())}.get("RAPI-PAGE-005")
