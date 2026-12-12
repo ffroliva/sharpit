@@ -27,6 +27,7 @@ REPORT_KEYS = {
     "results",
     "evidence",
     "violationDetails",
+    "exposure",
 }
 SCAN_KEYS = {
     "analyzer",
@@ -87,6 +88,48 @@ def test_get_before_scan_not_scanned(tmp_path: Path):
         "limitations": ["Assessment evidence is unavailable."],
     }
     assert report["violationDetails"]["scanId"] is None
+    assert report["exposure"] == {
+        "status": "NOT_SCANNED",
+        "source": "UNKNOWN",
+        "message": "Run REST API checks to inspect API exposure.",
+        "undocumentedCount": 0,
+        "unauthenticatedMutationCount": 0,
+        "unclassifiedRoutes": 0,
+        "truncated": False,
+        "endpoints": [],
+    }
+
+
+def test_scan_captures_bounded_masked_routes_without_claiming_authentication(tmp_path: Path):
+    secret = _route("/items/token=hunter2", "list_items")
+    report = _service(tmp_path, (secret,)).scan()
+
+    assert report["exposure"]["status"] == "PARTIAL"
+    assert report["exposure"]["source"] == "DECLARED"
+    assert report["exposure"]["unauthenticatedMutationCount"] == 0
+    assert report["exposure"]["endpoints"] == [
+        {
+            "method": "GET",
+            "path": "/items/token=******",
+            "documentation": "UNAVAILABLE",
+            "authentication": "UNKNOWN",
+            "undocumented": False,
+            "unauthenticatedMutation": False,
+        }
+    ]
+    assert "hunter2" not in str(report["exposure"])
+
+
+def test_exposure_caps_routes_and_counts_unclassifiable_paths(tmp_path: Path):
+    routes = tuple(_route(f"/items/{index}", f"read_{index}") for index in range(1001)) + (
+        _route("/" + "x" * 2048, "read_long"),
+    )
+
+    inventory = _service(tmp_path, routes).scan()["exposure"]
+
+    assert len(inventory["endpoints"]) == 1000
+    assert inventory["truncated"] is True
+    assert inventory["unclassifiedRoutes"] == 1
 
 
 def test_shape_keys_match_bootui(tmp_path: Path):

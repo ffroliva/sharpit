@@ -18,7 +18,7 @@ from sharpit.engine.advisors.report import evidence
 from sharpit.engine.advisors.rules import Severity
 from sharpit.engine.advisors.scan import AdvisorScan, Evaluation, ScanSpec, Scope, mask
 from sharpit.engine.appsource import SourceIndex
-from sharpit.engine.collectors.restapi import report
+from sharpit.engine.collectors.restapi import exposure, report
 from sharpit.engine.collectors.restapi.error_contract import entries
 from sharpit.engine.collectors.restapi.rules import (
     RULES,
@@ -49,6 +49,7 @@ class _Evaluation:
     skip_reasons: Mapping[str, str]
     skipped: tuple[str, ...] = ()  # ids counted as SKIPPED results
     blocking: tuple[str, ...] = ()  # sharpit could not read the app or a rule threw: the gate cannot tell a clean run
+    exposure: dict[str, Any] | None = None
 
 
 def _evaluate(
@@ -191,6 +192,7 @@ def _scan_evaluation(
         ignored_words=ignored_words,
         naming_configuration_warnings=naming_configuration_warnings,
     )
+    done = replace(done, exposure=exposure.collect(model).to_dto())
     if done.limitations:
         message = report.incomplete_message(done.limitations)
     elif done.routes:
@@ -201,6 +203,12 @@ def _scan_evaluation(
 
 
 SPEC = ScanSpec(ADVISOR, report.ANALYZER, report.DISCLAIMER, report.NOT_SCANNED_MESSAGE)
+
+
+def _extra_sections(done: Evaluation | None) -> Mapping[str, Any]:
+    detail = done.detail if done is not None else None
+    inventory = detail.exposure if isinstance(detail, _Evaluation) else None
+    return {"exposure": inventory if inventory is not None else exposure.not_scanned()}
 
 
 class RestApiService(AdvisorScan):
@@ -231,6 +239,7 @@ class RestApiService(AdvisorScan):
                 naming_configuration_warnings,
             ),
             scope=_scope,
+            extra_sections=_extra_sections,
             dismissals=dismissals,
             masker=masker,
             single_flight=single_flight,
