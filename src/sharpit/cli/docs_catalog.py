@@ -40,7 +40,7 @@ TOPICS = {
     "decision-003-request-values-in-memory": (
         "docs/decisions/003-request-values-in-memory.md",
         "Request values in memory",
-        "Bounded request-lifetime matching for command and file path sinks",
+        "Bounded request-lifetime matching of request values at security sinks",
     ),
     "decision-004-dependency-audit-tooling": (
         "docs/decisions/004-dependency-audit-tooling.md",
