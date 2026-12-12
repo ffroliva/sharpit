@@ -484,29 +484,44 @@ def _idle_in_transaction(source: Source) -> Outcome:
     return [] if timeout > 0 else flagged
 
 
-# (dialect, label, first supported (major, minor), the minimum named in the finding, major that needs its minor,
+# (label, first supported (major, minor), the minimum named in the finding, major that needs its minor,
 # what cannot be told without it)
-_END_OF_LIFE = {
-    "postgresql": ("PostgreSQL", (15, 0), "PostgreSQL 15 (PG 14 reached EOL Nov 2026)", None, ""),
-    "mysql": ("MySQL", (8, 4), "MySQL 8.4 LTS (8.0 reached EOL Apr 2026)", 8, "8.0 vs 8.4 LTS cannot be distinguished"),
-    "mariadb": (
-        "MariaDB",
-        (10, 11),
-        "MariaDB 10.11 LTS (pre-10.11 reached EOL)",
-        10,
-        "pre-10.11 EOL status cannot be evaluated",
-    ),
-}
+_ReleaseLine = tuple[str, tuple[int, int], str, int | None, str]
+_POSTGRESQL_LINE: _ReleaseLine = ("PostgreSQL", (15, 0), "PostgreSQL 15 (PG 14 reached EOL Nov 2026)", None, "")
+_MYSQL_LINE: _ReleaseLine = (
+    "MySQL",
+    (8, 4),
+    "MySQL 8.4 LTS (8.0 reached EOL Apr 2026)",
+    8,
+    "8.0 vs 8.4 LTS cannot be distinguished",
+)
+_MARIADB_LINE: _ReleaseLine = (
+    "MariaDB",
+    (10, 11),
+    "MariaDB 10.11 LTS (pre-10.11 reached EOL)",
+    10,
+    "pre-10.11 EOL status cannot be evaluated",
+)
+
+
+def _release_line(source: Source) -> _ReleaseLine | None:
+    family = dialect_of_name(source.dialect)
+    if family is Dialect.POSTGRESQL:
+        return _POSTGRESQL_LINE
+    if family is not Dialect.MYSQL_FAMILY:
+        return None
+    mariadb = source.dialect == "mariadb" or source.catalog.get("mariadb") is True
+    return _MARIADB_LINE if mariadb else _MYSQL_LINE
 
 
 def _end_of_life(source: Source) -> Outcome:
     """DB-SERVER-009: the server major the driver reported is past upstream end of life. Runs no statement."""
-    if source.dialect not in _END_OF_LIFE:
+    line = _release_line(source)
+    if line is None:
         return f"No PostgreSQL, MySQL or MariaDB datasource was detected; datasource {source.name} is {source.dialect}."
     if (reason := unreadable(source)) is not None:
         return reason
-    mariadb = source.dialect == "mysql" and source.catalog.get("mariadb") is True
-    label, supported, minimum, ambiguous_major, unknown = _END_OF_LIFE["mariadb" if mariadb else source.dialect]
+    label, supported, minimum, ambiguous_major, unknown = line
     version = source.server_version_info
     if version is None or len(version) == 0:
         return "The database server version could not be determined, so end-of-life status is not evaluated."
