@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Database advisor rule DB-POOL-006 (medium) reports a PostgreSQL, MySQL or MariaDB datasource whose engine uses
+  `NullPool`, so connection pooling is disabled. The finding can be dismissed when an external pooler such as PgBouncer
+  multiplexes the connections.
+- Database advisor rule DB-SERVER-009 (low) reports a PostgreSQL, MySQL or MariaDB server whose major version has
+  reached end of life, from the version the driver reports; it runs no statement.
 - The sharpit agents ship with the plugin for Claude Code and GitHub Copilot CLI: `sharpit-operator`,
   `sharpit-performance`, `sharpit-database`, and `sharpit-security`. Each recommends and never edits, runs one playbook
   against a running application, and returns evidence with a ranked plan. Scans run only within the scope the user
@@ -31,6 +36,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Database advisor DB-SERVER-001 passes on PostgreSQL 17+ when `transaction_timeout` is positive, and reports an
+  unreadable `transaction_timeout` as a gap.
 - The MCP instructions and prompts name `pentest_scan`, the one action served over MCP, and require approval for it.
 
 ## [0.11.0] - 2026-12-12

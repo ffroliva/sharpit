@@ -52,7 +52,8 @@ _PG_SQL = {
     "AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid "
     "AND d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e') ORDER BY 1",
     # Read the server value, not the transaction-local timeout on the advisor's read.
-    "settings": "SELECT name, reset_val AS setting FROM pg_settings WHERE name = 'idle_in_transaction_session_timeout'",
+    "settings": "SELECT name, reset_val AS setting FROM pg_settings "
+    "WHERE name IN ('idle_in_transaction_session_timeout', 'transaction_timeout')",
 }
 _PG_NOT_VALID_SQL = (
     "SELECT t.relname AS tbl, con.conname AS name, con.contype AS type, "
@@ -457,6 +458,86 @@ def _setting(name: str, text: str) -> Callable[[Source], Outcome]:
     return check
 
 
+def _number(value: str) -> int | None:
+    try:
+        return int(value.strip())
+    except ValueError:
+        return None
+
+
+def _idle_in_transaction(source: Source) -> Outcome:
+    """DB-SERVER-001: a 0 idle timeout is satisfied on PostgreSQL 17+ by a positive ``transaction_timeout``."""
+    name = "idle_in_transaction_session_timeout"
+    flagged = _setting(name, f"{name} is 0.")(source)
+    version = source.server_version_info
+    if not flagged or isinstance(flagged, str) or version is None or version < (17,):
+        return flagged
+    rows = _rows(source, PG, "settings")
+    if isinstance(rows, str):
+        return rows
+    reported = next((str(row["setting"]) for row in rows if row["name"] == "transaction_timeout"), None)
+    if reported is None:
+        return flagged
+    timeout = _number(reported)
+    if timeout is None or timeout < 0:
+        return "The server reported `transaction_timeout` as a value that could not be read, so it is not evaluated."
+    return [] if timeout > 0 else flagged
+
+
+# (label, first supported (major, minor), the minimum named in the finding, major that needs its minor,
+# what cannot be told without it)
+_ReleaseLine = tuple[str, tuple[int, int], str, int | None, str]
+_POSTGRESQL_LINE: _ReleaseLine = ("PostgreSQL", (15, 0), "PostgreSQL 15 (PG 14 reached EOL Nov 2026)", None, "")
+_MYSQL_LINE: _ReleaseLine = (
+    "MySQL",
+    (8, 4),
+    "MySQL 8.4 LTS (8.0 reached EOL Apr 2026)",
+    8,
+    "8.0 vs 8.4 LTS cannot be distinguished",
+)
+_MARIADB_LINE: _ReleaseLine = (
+    "MariaDB",
+    (10, 11),
+    "MariaDB 10.11 LTS (pre-10.11 reached EOL)",
+    10,
+    "pre-10.11 EOL status cannot be evaluated",
+)
+
+
+def _release_line(source: Source) -> _ReleaseLine | None:
+    family = dialect_of_name(source.dialect)
+    if family is Dialect.POSTGRESQL:
+        return _POSTGRESQL_LINE
+    if family is not Dialect.MYSQL_FAMILY:
+        return None
+    mariadb = source.dialect == "mariadb" or source.catalog.get("mariadb") is True
+    return _MARIADB_LINE if mariadb else _MYSQL_LINE
+
+
+def _end_of_life(source: Source) -> Outcome:
+    """DB-SERVER-009: the server major the driver reported is past upstream end of life. Runs no statement."""
+    line = _release_line(source)
+    if line is None:
+        return f"No PostgreSQL, MySQL or MariaDB datasource was detected; datasource {source.name} is {source.dialect}."
+    if (reason := unreadable(source)) is not None:
+        return reason
+    label, supported, minimum, ambiguous_major, unknown = line
+    version = source.server_version_info
+    if version is None or len(version) == 0:
+        return "The database server version could not be determined, so end-of-life status is not evaluated."
+    major, minor = version[0], (version[1] if len(version) > 1 else None)
+    if minor is None and major == ambiguous_major:
+        return f"The {label} minor version could not be determined, so {unknown}."
+    if (*version, 0)[:2] >= supported:
+        return []
+    shown = str(major) if minor is None else f"{major}.{minor}"
+    text = (
+        f"{label} {shown} is below {minimum}; upgrade or dismiss if covered by extended support or a compatible "
+        "managed engine. Evidence: effective."
+    )
+    return [(source.name, f"Datasource `{source.name}`: {text}", f"ds={source.name}|server=version")]
+
+
 def _at_least(source: Source, *minimum: int) -> bool:
     ver = source.server_version_info
     if ver is None:
@@ -610,11 +691,23 @@ RULES = (
           "... ENFORCED after verifying that existing rows satisfy it, or drop an obsolete constraint. " + _REVIEW,
           "https://dev.mysql.com/doc/refman/8.4/en/create-table-check-constraints.html", _unenforced_check_constraints),
     _rule("DB-SERVER-001", "PostgreSQL does not end sessions that are idle in a transaction", "Server", "LOW",
-          "Fires when idle_in_transaction_session_timeout is 0 for the role (pg_settings.reset_val): a session left "
-          "idle in a transaction keeps its locks and holds back vacuum.",
-          "Set a limit on the role the application uses, unless it only runs short, trusted transactions.",
+          "Fires when idle_in_transaction_session_timeout is 0 for the role (pg_settings.reset_val) without a positive "
+          "transaction_timeout (PostgreSQL 17+): a session left idle in a transaction keeps its locks and holds back "
+          "vacuum. A transaction_timeout that cannot be read is a gap, not a pass.",
+          "Set idle_in_transaction_session_timeout (or transaction_timeout on PostgreSQL 17+) on the role the "
+          "application uses, unless it only runs short, trusted transactions.",
           "https://www.postgresql.org/docs/current/runtime-config-client.html",
-          _setting("idle_in_transaction_session_timeout", "idle_in_transaction_session_timeout is 0.")),
+          _idle_in_transaction),
+    _rule("DB-SERVER-009", "Database server major version has reached end of life", "Server", "LOW",
+          "Detects a PostgreSQL (< 15, PG 14 EOL Nov 2026), Oracle MySQL (< 8.4, MySQL 8.0 EOL Apr 2026; MariaDB is "
+          "checked separately) or MariaDB (< 10.11 LTS) datasource running a server version past upstream end of "
+          "life, using the version the driver already reported: no statement is run. Vendor extended-support "
+          "contracts and wire-compatible managed engines (for example Amazon Aurora) can intentionally report older "
+          "protocol/engine versions.",
+          "Plan an upgrade to an actively supported LTS or current release (PostgreSQL 15+, MySQL 8.4+, MariaDB "
+          "10.11+), or dismiss this finding for the datasource if the deployment is covered by vendor extended "
+          "support or a wire-compatible managed database service.",
+          "https://www.postgresql.org/support/versioning/", _end_of_life),
     _rule("DB-SERVER-008", "MySQL/MariaDB strict transactional SQL mode is disabled", "Server", "MEDIUM",
           "Detects a MySQL or MariaDB server whose session sql_mode includes neither STRICT_TRANS_TABLES nor "
           "STRICT_ALL_TABLES. Both MySQL 8.0+ and MariaDB 10.2.4+ enable STRICT_TRANS_TABLES by default; without a "

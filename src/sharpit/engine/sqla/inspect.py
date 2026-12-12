@@ -168,6 +168,7 @@ def catalog(conn: Any, bounds: CatalogBounds, masker: Masker) -> dict[str, Any]:
     return {
         "dialect": dialect,
         "server_version_info": _server_version_info(dialect_obj),
+        "mariadb": getattr(dialect_obj, "is_mariadb", False) is True,  # a mysql+driver URL keeps the name "mysql"
         "tables": tables,
         "tableCount": len(names),
         "truncated": truncated,
