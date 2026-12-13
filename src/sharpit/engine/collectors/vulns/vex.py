@@ -147,7 +147,10 @@ class CycloneDxVexFile:
             if len(matches) > 1 or any(
                 _mentions_key(s, root, key) and _statement_key(s, root) != key for s in root["vulnerabilities"]
             ):
-                raise VexError("The VEX document has a statement for this vulnerability that cannot be edited; it was left unchanged.")
+                raise VexError(
+                    "The VEX document has a statement for this vulnerability that cannot be edited; "
+                    "it was left unchanged."
+                )
             if not matches:
                 return False
             index, statement = matches[0]
@@ -387,13 +390,54 @@ def _managed(root: dict[str, Any]) -> dict[str, VulnerabilityTriage]:
     return {key: value for key, value in decisions.items() if key not in conflicts}
 
 
+def _check_json_depth(text: str) -> None:
+    depth = 0
+    in_string = False
+    escaped = False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char in "[{":
+            depth += 1
+            if depth > MAX_DEPTH:
+                raise _SyntaxError("nesting is too deep")
+        elif char in "]}":
+            depth -= 1
+
+
+def _object_pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in items:
+        if key in result:
+            raise _SyntaxError("duplicate object key")
+        result[key] = value
+    return result
+
+
+def _reject_constant(_value: str) -> Any:
+    raise _SyntaxError("non-finite number")
+
+
 def _parse(text: str) -> Any:
-    parser = _Parser(text)
-    value = parser.value(0)
-    parser.ws()
-    if parser.i != len(text):
-        raise _SyntaxError("trailing data")
-    return value
+    import json
+
+    _check_json_depth(text)
+
+    return json.loads(
+        text,
+        object_pairs_hook=_object_pairs,
+        parse_constant=_reject_constant,
+        parse_int=JsonNumber,
+        parse_float=JsonNumber,
+    )
 
 
 def _validated_document(data: bytes) -> dict[str, Any]:
@@ -411,108 +455,6 @@ def _validated_document(data: bytes) -> dict[str, Any]:
     vulnerabilities = cast(list[Any], vulnerabilities_value)
     root["vulnerabilities"] = vulnerabilities
     return root
-
-
-class _Parser:
-    def __init__(self, text: str) -> None:
-        self.text, self.i = text, 0
-
-    def ws(self) -> None:
-        while self.i < len(self.text) and self.text[self.i] in " \t\r\n":
-            self.i += 1
-
-    def value(self, depth: int) -> Any:
-        if depth > MAX_DEPTH:
-            raise _SyntaxError("nesting is too deep")
-        self.ws()
-        if self.i >= len(self.text):
-            raise _SyntaxError("unexpected end")
-        c = self.text[self.i]
-        if c == "{":
-            return self.obj(depth)
-        if c == "[":
-            return self.array(depth)
-        if c == '"':
-            return self.string()
-        for token, value in (("true", True), ("false", False), ("null", None)):
-            if self.text.startswith(token, self.i):
-                self.i += len(token)
-                return value
-        return self.number()
-
-    def number(self) -> JsonNumber:
-        start = self.i
-        while self.i < len(self.text) and self.text[self.i] in "-+0123456789.eE":
-            self.i += 1
-        if start != self.i:
-            raw = self.text[start : self.i]
-            import re
-
-            if re.fullmatch(r"-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?", raw):
-                return JsonNumber(raw)
-        raise _SyntaxError("invalid JSON value")
-
-    def obj(self, depth: int) -> dict[str, Any]:
-        self.i += 1
-        result: dict[str, Any] = {}
-        self.ws()
-        if self.take("}"):
-            return result
-        while True:
-            self.ws()
-            if self.i >= len(self.text) or self.text[self.i] != '"':
-                raise _SyntaxError("expected object key")
-            key = self.string()
-            if key in result:
-                raise _SyntaxError("duplicate object key")
-            self.ws()
-            if not self.take(":"):
-                raise _SyntaxError("expected colon")
-            result[key] = self.value(depth + 1)
-            self.ws()
-            if self.take("}"):
-                return result
-            if not self.take(","):
-                raise _SyntaxError("expected comma")
-
-    def array(self, depth: int) -> list[Any]:
-        self.i += 1
-        result: list[Any] = []
-        self.ws()
-        if self.take("]"):
-            return result
-        while True:
-            result.append(self.value(depth + 1))
-            self.ws()
-            if self.take("]"):
-                return result
-            if not self.take(","):
-                raise _SyntaxError("expected comma")
-
-    def string(self) -> str:
-        import json
-
-        start = self.i
-        self.i += 1
-        escaped = False
-        while self.i < len(self.text):
-            char = self.text[self.i]
-            self.i += 1
-            if char == '"' and not escaped:
-                try:
-                    return json.loads(self.text[start : self.i])
-                except ValueError:
-                    raise _SyntaxError("invalid string") from None
-            escaped = char == "\\" and not escaped
-            if char != "\\":
-                escaped = False
-        raise _SyntaxError("unterminated string")
-
-    def take(self, char: str) -> bool:
-        if self.i < len(self.text) and self.text[self.i] == char:
-            self.i += 1
-            return True
-        return False
 
 
 def _write(value: Any, indent: int = 0) -> str:

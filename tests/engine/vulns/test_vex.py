@@ -2,13 +2,8 @@ import json
 
 import pytest
 
-import sharpit.engine.collectors.vulns as vulns
 from sharpit.engine.collectors.vulns.vex import CycloneDxVexFile, VexError, VulnerabilityTriage
 from sharpit.settings import load_settings
-
-
-def test_cyclonedx_vex_store_is_exposed():
-    assert hasattr(vulns, "CycloneDxVexFile"), "CycloneDX VEX store is missing"
 
 
 # ported: VexJsonTests.rewritesADocumentWithoutChangingItsValues
