@@ -17,9 +17,11 @@ from sharpit.engine.collectors.mysql.queries import (
     DATABASE_SQL,
     DIGEST_OVERFLOW_SQL,
     INDEX_USAGE_SQL,
+    INNODB_METRICS_MARIADB_SQL,
+    INNODB_METRICS_SQL,
     INSTRUMENTS_SQL,
-    METADATA_LOCKS_SQL,
     MAX_OBJECT_RULES,
+    METADATA_LOCKS_SQL,
     OBJECT_RULES_SQL,
     REPLICATION_PFS_SQL,
     ROW_LOCK_WAITS_MARIADB_EXACT_SQL,
@@ -32,10 +34,10 @@ from sharpit.engine.collectors.mysql.queries import (
     STATEMENTS_TIMED_SQL,
     STATUS_SHOW_SQL,
     STATUS_SQL,
-    TABLES_EXACT_SQL,
-    TABLES_FOLDED_SQL,
     TABLE_IO_EXACT_SQL,
     TABLE_IO_FOLDED_SQL,
+    TABLES_EXACT_SQL,
+    TABLES_FOLDED_SQL,
     TRANSACTIONS_SQL,
 )
 from sharpit.engine.collectors.mysql.querytext import mysql_query_text
@@ -52,6 +54,7 @@ SECTIONS = (
     ("statements", "Top normalized statements"),
     ("indexes", "Index usage and efficiency"),
     ("tables", "Largest tables"),
+    ("innodb", "InnoDB"),
     ("lock-waits", "Lock waits"),
     ("replication-channels", "Replication channels"),
     ("settings", "Notable configuration"),
@@ -79,6 +82,7 @@ class DataSourceData:
     lock_waits: list[Dto] = field(default_factory=lambda: [])
     replication_channels: list[Dto] = field(default_factory=lambda: [])
     metrics: list[Dto] = field(default_factory=lambda: [])
+    innodb: list[Dto] = field(default_factory=lambda: [])
     settings: list[Dto] = field(default_factory=lambda: [])
     diagnostics: list[Dto] = field(default_factory=lambda: [])
     truncated: bool = False
@@ -884,6 +888,8 @@ def collect_settings(conn: Any, limits: RowLimits, data: DataSourceData, masker:
 
 
 _METRIC_LABELS = {
+    "lock_deadlocks": "InnoDB deadlocks",
+    "trx_rseg_history_len": "InnoDB history-list length",
     "Uptime": "Server uptime",
     "Threads_connected": "Connected clients",
     "Threads_running": "Non-sleeping threads",
@@ -960,6 +966,40 @@ def collect_metrics(conn: Any, data: DataSourceData, masker: Masker = _STRICT) -
     return metrics
 
 
+def collect_innodb(conn: Any, data: DataSourceData, masker: Masker = _STRICT) -> Dto:
+    """Project the existing InnoDB status sample and read BootUI's two fixed engine counters."""
+    data.innodb = [metric for metric in data.metrics if metric["id"].startswith("Innodb_")]
+    reasons: list[str] = []
+    status = "AVAILABLE" if data.innodb else "FAILED"
+    sql = INNODB_METRICS_MARIADB_SQL if data.capabilities.get("isMariaDb") else INNODB_METRICS_SQL
+    try:
+        rows = _rows(conn, sql)
+    except Exception as exc:  # noqa: BLE001 - keep mapped status metrics when only this source is denied
+        reason = _reason(masker, exc)
+        reasons.append(f"Could not read allow-listed InnoDB counters: {reason}")
+        return section_dto("innodb", status, " ".join(reasons), rows=len(data.innodb))
+
+    status = "AVAILABLE"
+    found: set[str] = set()
+    for row in rows:
+        name = str(row.get("name") or "")
+        if name not in ("lock_deadlocks", "trx_rseg_history_len"):
+            continue
+        found.add(name)
+        raw_status = str(row.get("status") or "").strip().lower()
+        enabled = raw_status in ("enabled", "1")
+        disabled = raw_status in ("disabled", "0")
+        value = _counter(row.get("value")) if enabled else None
+        data.innodb.append(_metric(name, value))
+        if disabled:
+            reasons.append(f"InnoDB counter {name} is disabled; sharpit did not enable it.")
+        elif not enabled:
+            reasons.append(f"InnoDB counter {name} has an unknown enabled state.")
+    if len(found) != 2:
+        reasons.append("Some allow-listed InnoDB counters were not reported.")
+    return section_dto("innodb", status, " ".join(reasons) or None, rows=len(data.innodb))
+
+
 BUDGET_SKIPPED = "The read budget ran out before this section was read."
 
 
@@ -985,6 +1025,7 @@ def collect_all(
         "lock-waits": lambda: collect_lock_waits(conn, masker, limits, data),
         "replication-channels": lambda: collect_replication(conn, limits, data, masker),
         "settings": lambda: collect_settings(conn, limits, data, masker),
+        "innodb": lambda: collect_innodb(conn, data, masker),
     }
     for section_id, _title in SECTIONS:
         if section_id == "vital-signs":

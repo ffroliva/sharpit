@@ -281,6 +281,7 @@ def _datasource(name: str, data: DataSourceData, changes: list[Dto]) -> Dto:
         "lockWaits": data.lock_waits,
         "replicationChannels": data.replication_channels,
         "metrics": data.metrics,
+        "innodb": data.innodb,
         "settings": data.settings,
         "changes": changes,
         "truncated": data.truncated,

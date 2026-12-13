@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from tests.engine.collectors.mysql.fakes import FakeMySqlConnection
 
-from sharpit.engine.collectors.mysql.limits import RowLimits
+from sharpit.engine.collectors.mysql.limits import ReadBudget, RowLimits
 from sharpit.engine.collectors.mysql.sections import (
     DataSourceData,
+    collect_all,
     collect_capabilities,
     collect_indexes,
     collect_lock_waits,
@@ -495,6 +496,36 @@ def test_vital_signs_keep_allow_list_labels_units_and_unsigned_counter_precision
     assert by_id["Innodb_buffer_pool_pages_total"]["unit"] == "pages"
     assert by_id["Connections"]["scope"] == "SERVER"
     assert by_id["Connections"]["source"] == "global_status"
+
+
+def test_innodb_section_contains_allow_listed_metrics_and_only_enabled_values() -> None:
+    # ported: MySqlCollectorsTests.metricLabelsExplainTheObservationWithoutChangingIdsValuesUnitsOrScopes
+    conn = FakeMySqlConnection().with_rows(
+        "INNODB_METRICS",
+        {"name": "lock_deadlocks", "value": "0", "status": "enabled"},
+        {"name": "trx_rseg_history_len", "value": "42", "status": "disabled"},
+    )
+    data = collect_all(conn, MASKED, RowLimits(), ReadBudget.start(15.0), DataSourceData("primary"))
+    metrics = {m["id"]: m for m in getattr(data, "innodb", [])}
+    assert "Innodb_row_lock_time" in metrics
+    assert metrics["Innodb_row_lock_time"]["value"] == "0"
+    assert metrics["lock_deadlocks"]["value"] == "0"
+    assert metrics["trx_rseg_history_len"]["value"] is None
+    assert "WHERE NAME IN ('lock_deadlocks','trx_rseg_history_len')" in " ".join(conn.sql)
+    section = next(s for s in data.sections if s["id"] == "innodb")
+    assert section["reason"] is not None
+
+
+def test_innodb_unsupported_enabled_state_stays_unknown() -> None:
+    conn = FakeMySqlConnection().with_rows(
+        "INNODB_METRICS",
+        {"name": "lock_deadlocks", "value": "3", "status": "YES"},
+        {"name": "trx_rseg_history_len", "value": "9", "status": "1"},
+    )
+    data = collect_all(conn, MASKED, RowLimits(), ReadBudget.start(15.0), DataSourceData("primary"))
+    metrics = {m["id"]: m for m in getattr(data, "innodb", [])}
+    assert metrics["lock_deadlocks"]["value"] is None
+    assert "unknown enabled state" in str(next(s for s in data.sections if s["id"] == "innodb")["reason"])
 
 
 def test_tables_join_schema_scoped_io_counts_and_timing_with_catalog_estimates() -> None:

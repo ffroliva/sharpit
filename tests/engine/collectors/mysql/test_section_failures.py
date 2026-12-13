@@ -6,8 +6,8 @@ import pytest
 from tests.engine.collectors.mysql.fakes import FakeMySqlConnection
 
 from sharpit.engine.collectors.mysql.limits import ReadBudget, RowLimits
-from sharpit.engine.collectors.mysql.service import _datasource
 from sharpit.engine.collectors.mysql.sections import DataSourceData, collect_all
+from sharpit.engine.collectors.mysql.service import _datasource
 from sharpit.engine.masking import Exposure, Masker
 
 MASKED = Masker(Exposure.MASKED, True)
@@ -61,6 +61,16 @@ def test_failed_vital_signs_make_data_source_partial() -> None:
     report = _datasource(data.name, data, [])
     assert report["status"] == "PARTIAL"
     assert next(s for s in report["sections"] if s["id"] == "vital-signs")["status"] == "FAILED"
+
+
+def test_innodb_query_denial_preserves_status_metrics_and_is_partial() -> None:
+    data = _collect(FakeMySqlConnection().fail("INNODB_METRICS", SECRET_ERROR))
+    report = _datasource(data.name, data, [])
+    innodb = report.get("innodb", [])
+    assert any(metric["id"] == "Innodb_row_lock_time" for metric in innodb)
+    assert report["status"] == "PARTIAL"
+    assert _section(data, "innodb").get("status") == "AVAILABLE"
+    assert PASSWORD not in str(report)
 
 
 @pytest.mark.parametrize("kind", ["INDEXES", "TABLES", "VARIABLES"])

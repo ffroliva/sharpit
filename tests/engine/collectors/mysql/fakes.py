@@ -28,6 +28,7 @@ def kind_of(sql: str) -> str:
         ("SELECT w.ENGINE, w.REQUESTING_THREAD_ID", "ROW_LOCKS"),
         ("performance_schema.metadata_locks", "METADATA_LOCKS"),
         ("information_schema.innodb_trx", "TRANSACTIONS"),
+        ("information_schema.innodb_metrics", "INNODB_METRICS"),
         ("WHERE SCHEMA_NAME IS NULL AND DIGEST IS NULL", "DIGEST_OVERFLOW"),
         ("information_schema.PROCESSLIST", "SESSIONS"),
         ("events_statements_summary_by_digest", "STATEMENTS"),

@@ -80,6 +80,20 @@ SHOW GLOBAL STATUS WHERE Variable_name IN (
 )
 """
 
+INNODB_METRICS_SQL = """
+SELECT NAME AS name, COUNT AS value, STATUS AS status
+FROM information_schema.innodb_metrics
+WHERE NAME IN ('lock_deadlocks','trx_rseg_history_len')
+ORDER BY NAME LIMIT 2
+"""
+
+INNODB_METRICS_MARIADB_SQL = """
+SELECT NAME AS name, COUNT AS value, ENABLED AS status
+FROM information_schema.innodb_metrics
+WHERE NAME IN ('lock_deadlocks','trx_rseg_history_len')
+ORDER BY NAME LIMIT 2
+"""
+
 SERVER_ID_SQL = "SELECT @@server_uuid AS server_id LIMIT 1"
 
 SETTINGS_SQL = "SHOW GLOBAL VARIABLES"
