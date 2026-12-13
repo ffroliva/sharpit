@@ -26,6 +26,6 @@ it('hides Dependencies when its panel is unavailable or disabled', async () => {
     activation: { enabled: true, localhostOnly: true, reason: 'test', warnings: [] }, openApiUrl: null,
   }) : undefined);
   h.mount(Overview, { panels: [{ ...dependencies, available: false }, { ...dependencies, enabled: false }] });
-  await until(() => expect(h.target.querySelector('h1')?.textContent).toBe('Scorecard'));
+  await until(() => expect(h.text()).toContain('Framework'));
   expect(h.target.querySelector('a[href="#/dependencies"]')).toBeNull();
 });

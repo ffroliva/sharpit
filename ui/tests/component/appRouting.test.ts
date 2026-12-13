@@ -10,7 +10,8 @@ const panels = ['startup', 'scheduled', 'threads', 'metrics', 'runtime-insights'
 }));
 
 it('selects and scrolls the vulnerabilities nav link for the Dependencies route', async () => {
-  const scroll = vi.fn();
+  const scrollTargets: HTMLElement[] = [];
+  const scroll = vi.fn(function (this: HTMLElement) { scrollTargets.push(this); });
   Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scroll });
   const appPanels = [
     { id: 'overview', title: 'Overview', available: true, unavailableReason: null, enabled: true, readOnly: false, readOnlyReason: null },
@@ -21,11 +22,12 @@ it('selects and scrolls the vulnerabilities nav link for the Dependencies route'
     if (url === 'api/vulnerabilities') return json(200, { scanningEnabled: false, scan: { status: 'NOT_SCANNED', scannedAt: null }, total: 0, vulnerable: 0, dependencies: [], severityCounts: [] });
     return undefined;
   });
+  h.mount(App);
   location.hash = '#/dependencies';
   window.dispatchEvent(new Event('hashchange'));
-  h.mount(App);
   await until(() => expect(h.target.querySelector('nav.rail a[aria-current="page"]')?.getAttribute('href')).toBe('#/dependencies'));
-  await until(() => expect(scroll).toHaveBeenCalled());
+  const dependencyLink = h.target.querySelector<HTMLElement>('nav.rail a[aria-current="page"]')!;
+  await until(() => expect(scrollTargets).toContain(dependencyLink));
 });
 
 it('routes every implemented panel once and leaves dropped panels without a screen', async () => {

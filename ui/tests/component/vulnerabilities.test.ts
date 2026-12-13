@@ -498,6 +498,7 @@ describe('Dependencies licence and VEX evidence', () => {
     render();
     await until(() => expect(phase()).toBe('results'));
     const filter = target.querySelector<HTMLInputElement>('input[aria-label="Filter runtime dependencies"]')!;
+    expect(filter).not.toBeNull();
     filter.value = 'jinja'; filter.dispatchEvent(new Event('input', { bubbles: true }));
     await until(() => expect(text()).toContain('1 of 2 dependencies'));
     expect(text()).not.toContain('other1');
@@ -595,14 +596,22 @@ describe('Dependencies licence and VEX evidence', () => {
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(0);
   });
 
-  it('labels dismissed triage, focuses its editor and toggles closed with focus restored', async () => {
+  it('labels dismissed triage without exposing the raw enum', async () => {
     const r = scanned();
     r.dependencies[0]!.vulnerabilities[0]!.triage = { state: 'DISMISSED', vexState: null, justification: null };
     fetchMock.mockResolvedValue(json(200, r));
     render();
     await until(() => expect(phase()).toBe('results'));
     expect(text()).toContain('Dismissed');
-    const edit = button(/Edit triage/);
+    expect(text()).not.toContain('DISMISSED');
+  });
+
+  it('focuses the decision select and closes on a second trigger press', async () => {
+    const r = scanned();
+    fetchMock.mockResolvedValue(json(200, r));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    const edit = button(/triage/i);
     edit.click();
     await until(() => expect(document.activeElement?.tagName).toBe('SELECT'));
     edit.click();
