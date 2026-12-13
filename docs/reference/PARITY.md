@@ -589,7 +589,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 ## 0.12.0 against BootUI 2.7.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (72 entries):
+the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (73 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -664,4 +664,5 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (72 entries):
 | vex | vulnerabilities.vex.path | adapted | The setting is SHARPIT_VULNERABILITIES_VEX_FILE. sharpit defaults to sharpit-vex.cdx.json and resolves relative paths against the working directory once when settings load; BootUI defaults to bootui-vex.cdx.json and keeps the configured Path. |
 | vex | vulnerabilities.vex.package-coordinate | adapted | Triage keys retain the report identity <advisory-id>::pypi:<distribution-name> and CycloneDX components use pkg:pypi/<percent-encoded-name>. BootUI uses Maven group and artifact coordinates. |
 | vex | vulnerabilities.vex.errors | adapted | sharpit uses path-free, operating-system-independent error messages and rewords the VEX validation and storage messages. BootUI includes the VEX file path and, for read failures, the underlying message. |
+| vex | vulnerabilities.vex.concurrent-processes | adapted | Concurrent writes by multiple server workers or processes are unsupported and can lose updates; the in-process lock does not coordinate them. |
 | vex | ui.vulnerabilities.triage | missing | The REST actions and report fields are available. The UI has no triage controls; adding them requires wiring decision state, justification selection, save and clear actions, and report refresh behavior. |
