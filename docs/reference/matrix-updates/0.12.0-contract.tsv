@@ -5,8 +5,8 @@ dto:DependencyDto.license	missing	BootUI 2.7.0 reports local licence evidence fo
 dto:DependencyVulnerabilityDto.cvssVersion	missing	BootUI 2.7.0 reports the CVSS version behind each advisory score; sharpit emits no version.
 dto:DependencyVulnerabilityDto.triage	missing	BootUI 2.7.0 reports the triage state, VEX state and justification of each advisory; sharpit has no triage.
 dto:RestApiReport.exposure	matched	BootUI 2.7.0 adds an exposure inventory (RestApiExposureDto and RestApiExposureEndpointDto) to the REST API report; sharpit implements its DTO shape in the exposure lane.
-rule:RAPI-MAP-014	missing	A QUERY handler without a request body applies to FastAPI routes; not ported.
-rule:RAPI-PAGE-005	missing	A page-size query parameter without an upper bound applies to FastAPI routes; not ported.
+rule:RAPI-MAP-014	adapted	A QUERY handler without a request body is reported from the declared body metadata of the route; see rule:rest-api-query.
+rule:RAPI-PAGE-005	adapted	A page-size query parameter without an upper bound is reported from the declared parameter bounds; see rule:rest-api-page-size-bounds.
 rule:PT-A02-009	missing	A cross-origin Cross-Origin-Resource-Policy next to a session cookie applies to any HTTP response; not ported.
 rule:PT-A04-001	missing	A publicly cacheable authentication challenge applies to any HTTP response; not ported.
 rule:SEC-WS-001	missing	Starlette declares no WebSocket origin policy to read; sharpit does not record WebSocket routes as a coverage limit either.
@@ -30,4 +30,4 @@ rule:SEC-RXF-SESSION-003	n-a	A rule of BootUI's reactive (WebFlux) Security advi
 rule:SEC-RXF-SESSION-004	n-a	A rule of BootUI's reactive (WebFlux) Security advisor, which reads Spring reactive security beans and properties.
 rule:QA-DB-002	n-a	BootUI 2.7.0 retires this Quarkus Agroal pooling rule in favour of DB-POOL-006; sharpit has no Quarkus advisor.
 rules:pentest-retired	missing	BootUI 2.7.0 retires PT-A01-001, PT-A02-004, PT-A02-006, PT-A05-042, PT-A05-049, PT-A07-003, PT-A07-005, PT-A07-006 and PT-A07-007; sharpit still counts the 2.6.0 catalogue.
-rules:rest-api-retired	missing	BootUI 2.7.0 removes 15 retired RAPI ids from scans and counts; sharpit still reports RAPI-ERR-011, RAPI-NAME-002, RAPI-DOC-001 and RAPI-DOC-002 as skipped rules.
+rules:rest-api-retired	matched	The 15 retired RAPI ids are reserved and absent from scans and counts.
