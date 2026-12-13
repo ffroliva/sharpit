@@ -28,7 +28,7 @@ def test_set_writes_cyclonedx_vex_and_round_trips_pypi_name(tmp_path):
     assert store.decisions() == {}
 
 
-# ported: CycloneDxVexFileTests.anUnreadableFileAppliesNoDecisionsAndIsNeverRewritten
+# ported: VulnerabilityTriageTests.unreadableVexIoDoesNotBreakReportsOrBlockClearingLegacyDismissals
 @pytest.mark.parametrize(
     "contents",
     [
@@ -49,7 +49,7 @@ def test_invalid_vex_is_unreadable_and_never_overwritten(tmp_path, contents):
     assert path.read_text(encoding="utf-8") == contents
 
 
-# ported: CycloneDxVexFileTests.ignoresUnmappableOrMalformedAnalysis
+# ported: VulnerabilityTriageTests.statementsBootUiCannotMapAreNeitherAppliedNorOverwritten
 @pytest.mark.parametrize(
     "analysis",
     ['{"state":"not_affected","justification":7}', '{"state":"exploitable","response":[7]}'],
@@ -66,7 +66,7 @@ def test_malformed_analysis_is_ignored_without_crashing_reads(tmp_path, analysis
     assert CycloneDxVexFile(path).decisions() == {}
 
 
-# ported: CycloneDxVexFileTests.doesNotCreateVexFileWhenReadingMissingFile
+# ported: VulnerabilityTriageTests.triageReplacesLegacyDismissalsAndClearingNeverCreatesTheFile
 def test_decisions_for_missing_file_create_neither_file_nor_parent(tmp_path):
     path = tmp_path / "missing" / "vex.json"
 
@@ -74,7 +74,7 @@ def test_decisions_for_missing_file_create_neither_file_nor_parent(tmp_path):
     assert not path.parent.exists()
 
 
-# ported: CycloneDxVexFileTests.boundsFileReadBeforeParsing
+# new: sharpit caps the VEX file read before parsing it
 def test_oversized_vex_is_never_rewritten(tmp_path):
     path = tmp_path / "vex.json"
     contents = b" " * (4 * 1024 * 1024 + 1)
@@ -137,7 +137,7 @@ def test_vex_path_setting_is_absolute_at_load_time(tmp_path, monkeypatch):
     assert settings.vulnerabilities_vex_file == str((tmp_path / "state" / "vex.json").absolute())
 
 
-# ported: VulnerabilityTriageTests.acceptedRiskAndConfirmedHaveDistinctSuppressionSemantics
+# ported: VulnerabilityTriageTests.statesProjectToVexAndOnlyConfirmedRemainsCounted
 def test_confirmed_is_the_only_non_suppressing_triage_state():
     assert VulnerabilityTriage("ACCEPTED_RISK").suppresses is True
     assert VulnerabilityTriage("CONFIRMED").suppresses is False

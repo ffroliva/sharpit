@@ -186,7 +186,7 @@ def test_vulnerabilities_read_only_panel_blocks_scan(tmp_state_dir: Path):
     assert state_files(tmp_state_dir) == installed
 
 
-# ported: VulnerabilityTriageControllerTests.triageAndClearUseTheSharedVulnerabilityPanelGate
+# ported: VulnerabilityTriageControllerTests.mvcAndWebFluxHonorReadOnlyAndDisabledPanelPolicy
 def test_vulnerability_triage_routes_write_and_clear_legacy_dismissal(tmp_state_dir: Path):
     vex_file = tmp_state_dir / "project.vex.json"
     client = _client(tmp_state_dir, vulnerabilities_vex_file=str(vex_file))
@@ -216,7 +216,7 @@ def test_vulnerability_triage_routes_write_and_clear_legacy_dismissal(tmp_state_
     assert client.get("/sharpit/api/vulnerabilities").json()["vulnerable"] == 1
 
 
-# ported: VulnerabilityTriageControllerTests.rejectsInvalidTriageBodies
+# ported: VulnerabilityTriageControllerTests.mvcRejectsMalformedRequests
 @pytest.mark.parametrize(
     "method,body",
     [
@@ -236,7 +236,7 @@ def test_vulnerability_triage_rejects_invalid_bodies(tmp_state_dir: Path, method
     assert "error" in response.json()
 
 
-# ported: VulnerabilityTriageControllerTests.refusesATooLargeRequestBodyBeforeParsing
+# new: sharpit rejects an oversized triage body before parsing it
 def test_vulnerability_triage_bounds_request_body_before_parsing(tmp_state_dir: Path):
     client = _client(tmp_state_dir)
 

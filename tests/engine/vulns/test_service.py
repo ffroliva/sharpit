@@ -195,7 +195,7 @@ def test_get_never_network(no_side_effects: SideEffectGuard, tmp_state_dir: Path
     assert osv.opener.requests == []
 
 
-# ported: DependencyReportsTests.triageOverridesLegacyDismissalsAndRecomputesActiveCounts
+# ported: DependencyReportsTests.applyDismissalsMarksTheMatchingVulnerabilityAndRecomputesEveryDependentCount
 def test_vex_triage_overrides_legacy_dismissal_and_recomputes_counts(tmp_state_dir: Path):
     key = "V-known::pypi:jinja2"
     vex_path = tmp_state_dir / "vex.json"
