@@ -9,7 +9,6 @@ rule:RAPI-MAP-014	missing	A QUERY handler without a request body applies to Fast
 rule:RAPI-PAGE-005	missing	A page-size query parameter without an upper bound applies to FastAPI routes; not ported.
 rule:PT-A02-009	adapted	A cross-origin Cross-Origin-Resource-Policy next to a session cookie is reported; see pentest:cross-origin-session-cookie.
 rule:PT-A04-001	adapted	A publicly cacheable authentication response is reported; see pentest:cacheable-auth-challenge.
-rule:SEC-WS-001	missing	Starlette declares no WebSocket origin policy to read; sharpit does not record WebSocket routes as a coverage limit either.
 rule:SEC-PROXY-001	partial	sharpit reports unrestricted proxy-header trust under its own id, SEC-FAPI-003; the BootUI pentest check PT-A05-044, which sharpit also ports, reports the middleware separately.
 rule:RAPI-VALID-008	n-a	The rule reads Kotlin constructor-parameter annotation targets.
 rule:ARCH-CODE-020	n-a	The rule reads CDI asynchronous observers.

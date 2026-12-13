@@ -884,13 +884,20 @@ class FastApiIntrospector:
         limitations: list[str] = []
         middleware = (*_middleware_facts(self.app, limitations), *self._mounted_middleware(limitations))
         schemes: dict[int, object] = {}
-        for _info, route in self._entries():
+        websocket_routes_present = False
+        for info, route in self._entries():
+            websocket_routes_present |= "WS" in info.methods
             if route is not None and issubclass(type(route), _fastapi_classes().routes):
                 _scheme_objects(_attrs(route).get("dependant"), 0, SecurityBase, schemes)
         urls = tuple(url for scheme in schemes.values() for url in _scheme_urls(scheme))
         debug = values.get("debug") is True
         return SecurityFacts(
-            debug, openapi_url if isinstance(openapi_url, str) else None, middleware, urls, tuple(limitations)
+            debug,
+            openapi_url if isinstance(openapi_url, str) else None,
+            middleware,
+            urls,
+            tuple(limitations),
+            websocket_routes_present,
         )
 
     def _mounted_middleware(self, limitations: list[str]) -> list[MiddlewareFacts]:

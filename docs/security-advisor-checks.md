@@ -88,6 +88,9 @@ Titles of P rows are BootUI's, verbatim.
 BootUI's 26 reactive rules (`SEC-RXF-*`) and the Quarkus rules (`QS-*`) are [JVM] twins of the servlet rules above and
 have no rows.
 
+BootUI's `SEC-WS-001` has no finding in sharpit: Starlette exposes no readable WebSocket origin policy. A registered
+WebSocket route marks coverage incomplete with BootUI's limitation; no handshake is attempted.
+
 ## HTTP security observer (pytest)
 
 A sharpit-only advisor, `http-security`, evaluates response expectations that the host configures against the HTTP
