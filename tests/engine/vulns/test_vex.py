@@ -268,6 +268,15 @@ def test_duplicated_component_ref_names_no_package(tmp_path):
     assert store.decisions() == {}
 
 
+# new: a hand-edited file can hold an unpaired surrogate, which cannot be percent-encoded
+def test_surrogate_in_a_file_purl_names_no_package(tmp_path):
+    store = CycloneDxVexFile(_document(tmp_path, "pkg:pypi/\ud800"))
+
+    assert store.decisions() == {}
+    store.set("GHSA-example::pypi:widget", VulnerabilityTriage("CONFIRMED"))
+    assert list(store.decisions()) == ["GHSA-example::pypi:widget"]
+
+
 # ported: VulnerabilityTriageTests.resolvesCycloneDxComponentBomRefs
 @pytest.mark.parametrize(
     "parts",
