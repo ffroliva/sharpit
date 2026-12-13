@@ -236,6 +236,13 @@ def rest_api_source_index(ctx: SharpitContext) -> appsource.SourceIndex | None:
     return appsource.build_index(root) if root is not None else None
 
 
+def pentesting_source_index(ctx: SharpitContext) -> appsource.SourceIndex | None:
+    """Build the host's source index only when the explicit Pentesting scan requests it."""
+    app = getattr(ctx.introspector, "app", None)
+    root = appsource.resolve_app_root(app, sys.modules, app_package=ctx.settings.app_package)
+    return appsource.build_index(root) if root is not None else None
+
+
 def rest_api_service(ctx: SharpitContext) -> RestApiService:
     """The per-install REST API advisor (seeded in tests under the same key); scans hold their own single-flight."""
     source: Any = getattr(ctx.introspector, "api_model", None)  # duck-typed: not part of the AppIntrospector SPI

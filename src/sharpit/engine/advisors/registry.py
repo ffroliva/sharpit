@@ -80,7 +80,7 @@ ADVISORS: tuple[AdvisorSpec, ...] = (
         fingerprint=_fingerprint("http-security", _HTTP_SECURITY_RULE),
     ),  # evaluated by the session controller from observed exchanges: no assess module
     _prefixed("database-advisor", "DB"),
-    _prefixed("security", "SEC"),
+    _prefixed("security", "SEC", "QS"),
     _prefixed("architecture", "ARCH"),
     _prefixed("fastapi", "FASTAPI", "SPRING"),
     AdvisorSpec(
