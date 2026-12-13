@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from sharpit.engine import sqla
+from sharpit.engine.collectors.mysql.comparisons import CounterBaseline, CounterSample, compare_counter_samples
 from sharpit.engine.collectors.mysql.limits import (
     LOCK_TIMEOUT,
     READ_BUDGET,
@@ -24,7 +25,6 @@ from sharpit.engine.collectors.mysql.sections import (
     SECTIONS,
     DataSourceData,
     collect_all,
-    compare_changes,
     section_dto,
 )
 from sharpit.engine.daemon_executor import DaemonExecutor
@@ -62,14 +62,10 @@ WALL_MARGIN = 1.0
 Dto = dict[str, Any]
 
 
-def _empty_previous() -> dict[str, dict[str, Any]]:
-    return {}
-
-
 @dataclass
 class MySqlState:
     report: Dto | None = None
-    previous: dict[str, dict[str, Any]] = field(default_factory=_empty_previous)
+    counter_baselines: dict[str, CounterBaseline] = field(default_factory=lambda: {})
 
 
 def mysql_report(ctx: SharpitContext) -> Dto:
@@ -133,6 +129,12 @@ async def _read(ctx: SharpitContext, state: MySqlState, flight: Flight) -> Dto:
             unread.append(f"{name}: {UNREAD}")
             continue
         data_sources.append(await _read_engine(ctx, state, flight, name, engine, budget, diagnostics))
+    active_names = {
+        name
+        for name, engine in engines
+        if str(getattr(getattr(engine, "dialect", None), "name", "")) in ("mysql", "mariadb")
+    }
+    state.counter_baselines = {key: value for key, value in state.counter_baselines.items() if key in active_names}
     now = int(time.time() * 1000)
     if not data_sources:
         if unread:
@@ -261,9 +263,15 @@ def _status(data: DataSourceData) -> str:
 def _datasource(name: str, data: DataSourceData, changes: list[Dto]) -> Dto:
     return {
         "name": name,
+        "schemaName": data.database_name,
+        "serverVersion": data.server_version,
+        "serverFlavor": data.server_flavor,
+        "account": data.account,
         "databaseName": data.database_name,
         "status": _status(data),
         "message": None,
+        "readStartedAt": data.read_started_at,
+        "readAt": data.read_at,
         "capabilities": data.capabilities
         or {
             "serverVersion": None,
@@ -278,7 +286,10 @@ def _datasource(name: str, data: DataSourceData, changes: list[Dto]) -> Dto:
         "tables": data.tables,
         "lockWaits": data.lock_waits,
         "replicationChannels": data.replication_channels,
+        "replication": data.replication_channels,
         "metrics": data.metrics,
+        "vitalSigns": data.metrics,
+        "innodb": data.innodb,
         "settings": data.settings,
         "changes": changes,
         "truncated": data.truncated,
@@ -292,16 +303,13 @@ def _error_datasource(name: str, reason: str, diagnostics: list[Dto]) -> Dto:
 
 
 def _changes(state: MySqlState, name: str, data: DataSourceData) -> list[Dto]:
-    current = {
-        m["label"]: {"value": m["value"], "rendered": f"{m['value']} {m.get('unit', '')}".strip()}
-        for m in data.metrics
-        if m.get("value") is not None
-    }
-    if not current:
+    if data.metrics_started_at is None or data.metrics_observed_at is None:
         return []
-    before = state.previous.get(name)
-    state.previous[name] = {**(before or {}), **current}
-    return compare_changes(before, current)
+    sample = CounterSample(data.database_name, data.metrics_started_at, data.metrics_observed_at, data.metrics)
+    baseline, changes = compare_counter_samples(state.counter_baselines.get(name), sample, data.server_id)
+    if baseline is not None:
+        state.counter_baselines[name] = baseline
+    return changes
 
 
 def _report(

@@ -54,6 +54,7 @@ const dataSource = (changes: object[]) => ({
   replicationChannels: [],
   metrics: [{ id: 'threads_connected', label: 'Threads connected', value: 5, unit: '', scope: 'GLOBAL', source: 'STATUS' }],
   settings: [],
+  innodb: [{ id: 'Innodb_buffer_pool_reads', label: 'Buffer-pool disk reads', value: '7', unit: 'count', scope: 'SERVER', source: 'global_status' }],
   changes,
   truncated: false,
 });
@@ -103,13 +104,19 @@ it('changes render only when the read carries them (the second read)', async () 
   expect(text()).not.toContain('Since the previous read');
   h.route((url) =>
     url === 'api/mysql'
-      ? json(200, read([{ metric: 'Threads connected', previous: '5', current: '8', direction: 'UP' }]))
+      ? json(200, read([{
+          metric: 'Threads connected', scope: 'SERVER', unit: 'count', delta: '3',
+          previousReadAt: 1_761_811_201_000, readAt: 1_761_811_261_000, qualification: 'Status-query observation times.',
+        }]))
       : undefined
   );
   h.mount(MySql, { panel: panel('mysql') });
   await until(() => expect(text()).toContain('Since the previous read'));
   expect(text()).toContain('Threads connected');
-  expect(text()).toContain('5 → 8');
+  expect(text()).toContain('Threads connected: 3 count · SERVER');
+  expect(text()).toContain('Status-query observation times.');
+  expect(text()).not.toContain('undefined');
+  expect(text()).toContain('Buffer-pool disk reads');
 });
 
 it('read-only disables the read button with reason and says why', async () => {

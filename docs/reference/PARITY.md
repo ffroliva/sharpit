@@ -589,7 +589,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 ## 0.12.0 against BootUI 2.7.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (103 entries):
+the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (111 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -677,6 +677,14 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (103 entries):
 | licences | vulnerabilities.license.incomplete | adapted | sharpit sets incomplete for unknown, truncated, redacted or multiple entries. BootUI leaves some unrecognized or multiple reported values complete; sharpit marks them incomplete. Compound SPDX expressions remain visible as OTHER_UNKNOWN; exact known SPDX identifiers still map to their BootUI category. |
 | database | rule:DB-SERVER-009 | adapted | BootUI also judges Oracle (below 19c); The Oracle branch is not ported yet, because sharpit reads no Oracle catalog; it is planned with the Oracle advisor. The version is the one the SQLAlchemy dialect reports (server_version_info) instead of JDBC DatabaseMetaData, and an engine whose dialect is not PostgreSQL, MySQL or MariaDB is skipped. |
 | database | rule:DB-POOL-006 | adapted | BootUI judges Agroal pooling-enabled and background, foreground and borrow validation, and HikariCP validationTimeout and connectionTestQuery; SQLAlchemy has none of these, so the rule fires only for NullPool (pooling disabled) and leaves pool_pre_ping to DB-POOL-001. NullPool is deliberate behind an external pooler such as PgBouncer, which sharpit cannot detect (a URL value is never read), so the rule still reports it at MEDIUM and its text and recommendation say to dismiss the finding when an external pooler multiplexes the connections. SQLite is not judged, as in BootUI's server-datasource scope. |
+| database | mysql:dto:capability-states | adapted | The report retains sharpit's existing capability object and adds per-source readability, collection and timing states within it; BootUI exposes these states as a list of capability DTOs. |
+| database | mysql:session-transaction-id-filter | adapted | The transaction lookup uses one fixed FIND_IN_SET statement with the retained connection IDs in a bound, row-limited value; BootUI builds an IN placeholder for each ID. Only IDs from retained sessions are included. |
+| database | mysql:table-io-dto | adapted | The table report retains sharpit's existing catalog fields and adds bounded I/O counts and timing to each retained table row; unavailable instrumentation leaves the new values null. |
+| database | mysql:lock-wait-dto | adapted | The lock list adopts BootUI's bounded thread and object projection; query text and transaction identifiers from the earlier DTO are omitted, and an unknown metadata blocker remains null. |
+| database | mysql:replication-section-id | adapted | BootUI uses the replication section id; sharpit retains its existing replication-channels id in the panel report. |
+| database | mysql:replication-extra-fields | adapted | BootUI's channel DTO contains the merged channel states, worker counts, error counts and error number; sharpit also retains its existing channelName, serviceState, sourceUuid and masked receiver error text and timestamp fields. |
+| database | mysql:lock-waits-section | adapted | BootUI includes lock waits in its associated sessions section; sharpit retains a separate SELECTED_SCHEMA lock-waits section in its panel report. |
+| database | mysql:report-compatibility-aliases | adapted | Sharpit emits BootUI's schemaName, vitalSigns and replication fields while retaining databaseName, metrics and replicationChannels for its existing UI consumers. |
 | websocket | rule:SEC-WS-001 | adapted | BootUI inspects already-held native WebSocket origin declarations; Starlette exposes no readable origin policy, so sharpit emits no finding and marks coverage incomplete with BootUI's limitation whenever a WebSocket route is registered. It attempts no handshake and reads no HTTP CORS policy. |
 | vex | vulnerabilities.triage.request-body | adapted | sharpit caps each POST or DELETE JSON body at 4 KiB and rejects duplicate object keys and non-finite numbers before applying triage. BootUI binds the request through Jackson without this explicit limit. |
 | vex | vulnerabilities.vex.path | adapted | The setting is SHARPIT_VULNERABILITIES_VEX_FILE. sharpit defaults to sharpit-vex.cdx.json and resolves relative paths against the working directory once when settings load; BootUI defaults to bootui-vex.cdx.json and keeps the configured Path. |

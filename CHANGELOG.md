@@ -19,6 +19,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - The Dependencies route is canonical at `#/dependencies`; `#/vulnerabilities` redirects while the panel id and API
   paths remain `vulnerabilities`. The overview links to Dependencies, and the REST API view renders its masked-path
   exposure inventory with documentation and authentication evidence.
+- The MySQL panel reports, on an explicit read, instrumentation readability, index and table I/O counters, qualified
+  statement digests, status-counter changes between reads, sessions with their InnoDB transactions, row-lock and
+  metadata-lock waits, InnoDB counters, replication channels and a fixed list of server settings.
 - Database advisor rule DB-POOL-006 (medium) reports a PostgreSQL, MySQL or MariaDB datasource whose engine uses
   `NullPool`, so connection pooling is disabled. The finding can be dismissed when an external pooler such as PgBouncer
   multiplexes the connections.
