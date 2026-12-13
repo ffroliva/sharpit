@@ -467,7 +467,7 @@ def test_exposure_is_unknown_when_an_override_matches_by_equality(
 def test_exposure_marks_each_method_of_a_path_against_the_cached_schema(
     tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    # ported: RestApiExposureService keys the documented set by method and path
+    # ported: RestApiExposureServiceTests.joinsApplicationRoutesWithDocumentationAndConservativeSecurityEvidence
     app = FastAPI()
 
     @app.api_route("/items", methods=["GET", "POST"])
@@ -482,3 +482,35 @@ def test_exposure_marks_each_method_of_a_path_against_the_cached_schema(
     documentation = {item["method"]: item["documentation"] for item in inventory["endpoints"]}
 
     assert documentation == {"GET": "DOCUMENTED", "POST": "UNDOCUMENTED"}
+
+
+def _documentation_of_the_only_route(app: FastAPI, tmp_state_dir: Path) -> str:
+    client, _ = _client(tmp_state_dir, app)
+    [endpoint] = client.post(f"{API}/scan").json()["exposure"]["endpoints"]
+    return endpoint["documentation"]
+
+
+def test_exposure_reads_a_mounted_app_route_from_that_app_s_cached_schema(tmp_state_dir: Path):
+    app, mounted = FastAPI(), FastAPI()
+
+    @mounted.get("/items/{item_id}")
+    def item_route(item_id: int) -> int:
+        return item_id
+
+    app.mount("/api", mounted)
+    app.openapi_schema = {"paths": {}}
+    mounted.openapi_schema = {"paths": {"/items/{item_id}": {"get": {}}}}
+
+    assert _documentation_of_the_only_route(app, tmp_state_dir) == "DOCUMENTED"
+
+
+def test_exposure_matches_a_path_converter_route_to_its_schema_path(tmp_state_dir: Path):
+    app = FastAPI()
+
+    @app.get("/files/{file_path:path}")
+    def file_route(file_path: str) -> str:
+        return file_path
+
+    app.openapi_schema = {"paths": {"/files/{file_path}": {"get": {}}}}
+
+    assert _documentation_of_the_only_route(app, tmp_state_dir) == "DOCUMENTED"
