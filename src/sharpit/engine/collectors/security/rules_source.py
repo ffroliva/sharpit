@@ -344,13 +344,19 @@ def _tls_hostname_verification(inputs: Inputs) -> list[Violation]:
     return found
 
 
-_DESERIALIZERS = {"pickle": frozenset({"load", "loads"}), "dill": frozenset({"load", "loads"})}
+_DESERIALIZERS = {
+    "pickle": frozenset({"load", "loads"}),
+    "dill": frozenset({"load", "loads"}),
+    "jsonpickle": frozenset({"decode", "loads"}),
+}
 
 
 def _deserialization_call(node: ast.Call, aliases: dict[str, tuple[set[str], dict[str, str]]]) -> bool:
-    if any(_called_imported(node.func, *aliases[name], names) for name, names in _DESERIALIZERS.items()):
-        return True
-    return _called_imported(node.func, *aliases["jsonpickle"], frozenset({"decode", "loads"}))
+    for name, names in _DESERIALIZERS.items():
+        modules, members = aliases[name]
+        if _called_imported(node.func, modules, members, names):
+            return True
+    return False
 
 
 def _yaml_call_name(func: ast.expr, modules: set[str], members: dict[str, str]) -> str | None:
@@ -388,7 +394,7 @@ def _unsafe_deserialization(inputs: Inputs) -> list[Violation]:
     found: list[Violation] = []
     for module in source_modules(inputs):
         where = source_file(module)
-        aliases = {name: _import_names(module.tree, name) for name in (*_DESERIALIZERS, "jsonpickle", "yaml")}
+        aliases = {name: _import_names(module.tree, name) for name in (*_DESERIALIZERS, "yaml")}
         yaml_modules, yaml_members = aliases["yaml"]
         for node in ast.walk(module.tree):
             if not isinstance(node, ast.Call):
@@ -396,6 +402,19 @@ def _unsafe_deserialization(inputs: Inputs) -> list[Violation]:
             if _deserialization_call(node, aliases) or _unsafe_yaml_call(node, yaml_modules, yaml_members):
                 found.append(source_violation(where, node.lineno, "Unsafe Python deserialization sink is used."))
     return found
+
+
+def _decode_lacks_issuer(node: ast.Call) -> bool:
+    """Whether a ``jwt.decode`` call provably expects no issuer. Anything not literal reads as verified."""
+    if any(keyword.arg is None for keyword in node.keywords):
+        return False
+    issuer = _keyword(node, "issuer")
+    if issuer is not None and not isinstance(issuer, ast.Constant):
+        return False
+    options = _keyword(node, "options")
+    if options is not None and (not isinstance(options, ast.Dict) or None in options.keys):
+        return False
+    return issuer is None or issuer.value is None or _option_disabled(options, "verify_iss") is True
 
 
 def _jwt_issuer(inputs: Inputs) -> list[Violation]:
@@ -406,26 +425,9 @@ def _jwt_issuer(inputs: Inputs) -> list[Violation]:
         for node in ast.walk(module.tree):
             if not isinstance(node, ast.Call) or not _is_jwt_decode(node.func, module_aliases, decode_aliases):
                 continue
-            if any(keyword.arg is None for keyword in node.keywords):
-                continue
-            issuer = next((keyword.value for keyword in node.keywords if keyword.arg == "issuer"), None)
-            issuer_missing = issuer is None
-            if isinstance(issuer, ast.Constant):
-                issuer_missing = issuer.value is None
-            elif issuer is not None:
-                continue
-            options = _keyword(node, "options")
-            disabled: bool | None = False
-            if options is not None:
-                if not isinstance(options, ast.Dict) or any(key is None for key in options.keys):
-                    continue
-                disabled = _option_disabled(options, "verify_iss")
-            if issuer_missing or disabled is True:
-                found.append(
-                    source_violation(
-                        where, node.lineno, "JWT issuer verification is disabled or has no expected issuer."
-                    )
-                )
+            if _decode_lacks_issuer(node):
+                message = "JWT issuer verification is disabled or has no expected issuer."
+                found.append(source_violation(where, node.lineno, message))
     return found
 
 
