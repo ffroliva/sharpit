@@ -26,6 +26,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - The local pentest scan reports publicly cacheable authentication challenges and cross-origin embedding of responses
   that set session cookies. HTML and SVG content types, HTML doctypes, and `<html` or `<svg` markers at the start of an
   untyped body identify browser documents; JSON content types remain outside browser-header checks.
+- The Security advisor marks coverage incomplete when a WebSocket route has no readable origin policy. It does not
+  attempt a handshake or emit a WebSocket finding.
 
 ### Changed
 

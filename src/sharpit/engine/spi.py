@@ -178,3 +178,4 @@ class SecurityFacts:
     middleware: tuple[MiddlewareFacts, ...]  # the app's own ``user_middleware``, outermost first, then mounted apps'
     scheme_urls: tuple[SchemeUrl, ...]
     limitations: tuple[str, ...] = ()
+    websocket_routes_present: bool = False

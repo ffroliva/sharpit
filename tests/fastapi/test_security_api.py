@@ -56,6 +56,54 @@ def test_scan_through_the_route_finds_wildcard_credentials(tmp_path: Path):
     assert "SEC-CORS-002" in [r["id"] for r in response.json()["results"]]
 
 
+def test_websocket_route_marks_origin_coverage_incomplete_without_a_finding(tmp_path: Path):
+    # ported: WebSocketOriginRuleTests.absenceAndUnknownPoliciesNeverManufactureUsableEvidence.
+    app = FastAPI()
+
+    @app.websocket("/ws")
+    async def websocket(_socket: Any) -> None:
+        pytest.fail("the security scan attempted a WebSocket handshake")
+
+    client = client_for(app, state_dir=str(tmp_path))
+    report = _scan(client)
+
+    assert report["scan"]["status"] == "PARTIAL"
+    assert report["evidence"]["coverageComplete"] is False
+    assert (
+        report["evidence"]["limitations"].count(
+            "WebSocket origin policy coverage is incomplete: only supported, already-held native declarations are "
+            "inspected; unexposed policies, custom interceptors, authentication and actual handshake acceptance are "
+            "not assessed."
+        )
+        == 1
+    )
+    assert "SEC-WS-001" not in [result["id"] for result in report["results"]]
+    assert "origins reviewed" not in report["scan"]["message"]
+
+
+def test_no_websocket_route_leaves_security_report_unchanged(tmp_path: Path):
+    # ported: WebSocketOriginRuleTests.absenceAndUnknownPoliciesNeverManufactureUsableEvidence.
+    report = _scan(client_for(FastAPI(), state_dir=str(tmp_path)))
+
+    assert "SEC-WS-001" not in [result["id"] for result in report["results"]]
+    assert all("WebSocket origin policy" not in line for line in report["evidence"]["limitations"])
+    assert "WebSocket origin policy" not in report["scan"]["message"]
+
+
+def test_security_scan_reports_incomplete_coverage_when_route_introspection_drifts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # adapted: WebSocketOriginRuleTests.genuineFailuresAreSanitizedAnalysisErrorsNotCleanPolicies.
+    def broken_entries(_self: FastApiIntrospector) -> Any:
+        raise RuntimeError("framework internals changed")
+
+    monkeypatch.setattr(FastApiIntrospector, "_entries", broken_entries)
+    report = _scan(client_for(FastAPI(), state_dir=str(tmp_path)))
+
+    assert report["evidence"]["coverageComplete"] is False
+    assert report["scan"]["status"] != "SCANNED"
+
+
 def test_get_renders_the_last_scan(tmp_path: Path):
     client = client_for(state_dir=str(tmp_path))
     before = client.get(API).json().get("scan", {}).get("status")
