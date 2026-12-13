@@ -29,6 +29,9 @@ def kind_of(sql: str) -> str:
         ("performance_schema.metadata_locks", "METADATA_LOCKS"),
         ("information_schema.innodb_trx", "TRANSACTIONS"),
         ("information_schema.innodb_metrics", "INNODB_METRICS"),
+        ("replication_applier_status_by_coordinator", "REPLICATION_COORDINATOR"),
+        ("replication_applier_status_by_worker", "REPLICATION_WORKER"),
+        ("replication_applier_status", "REPLICATION_APPLIER"),
         ("WHERE SCHEMA_NAME IS NULL AND DIGEST IS NULL", "DIGEST_OVERFLOW"),
         ("information_schema.PROCESSLIST", "SESSIONS"),
         ("events_statements_summary_by_digest", "STATEMENTS"),
@@ -37,7 +40,7 @@ def kind_of(sql: str) -> str:
         ("sys.innodb_lock_waits", "LOCK_WAITS"),
         ("performance_schema.data_lock_waits", "LOCK_WAITS"),
         ("information_schema.INNODB_LOCK_WAITS", "LOCK_WAITS"),
-        ("replication_connection_status", "REPLICATION"),
+        ("replication_connection_status", "REPLICATION_RECEIVER"),
         ("SHOW REPLICA STATUS", "REPLICATION"),
         ("SHOW SLAVE STATUS", "REPLICATION"),
     )
@@ -173,6 +176,10 @@ def default_rows(kind: str) -> list[Row]:
         ],
         "LOCK_WAITS": [],
         "REPLICATION": [],
+        "REPLICATION_RECEIVER": [],
+        "REPLICATION_APPLIER": [],
+        "REPLICATION_COORDINATOR": [],
+        "REPLICATION_WORKER": [],
     }
     return defaults.get(kind, [])
 
@@ -242,11 +249,14 @@ class FakeMySqlConnection:
         if any(v in sql for v in ("max_execution_time", "max_statement_time", "innodb_lock_wait_timeout")):
             return _Result([{"timeout": 0}])
         kind = kind_of(sql)
-        if kind in self.failures:
-            raise RuntimeError(self.failures[kind])
+        failure_kind = "REPLICATION" if kind == "REPLICATION_RECEIVER" and "REPLICATION" in self.failures else kind
+        if failure_kind in self.failures:
+            raise RuntimeError(self.failures[failure_kind])
         _check_shape(sql, mariadb=self.dialect.is_mariadb)
         if kind == "STATUS_PFS":
             rows = self.rows.get(kind, self.rows.get("STATUS", default_rows(kind)))
+        elif kind == "REPLICATION_RECEIVER":
+            rows = self.rows.get(kind, self.rows.get("REPLICATION", default_rows(kind)))
         else:
             rows = self.rows.get(kind, default_rows(kind))
         return _Result(_filter_rows(kind, rows, parameters, _limit_of(sql)))

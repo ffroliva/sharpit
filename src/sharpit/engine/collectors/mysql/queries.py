@@ -313,12 +313,29 @@ ORDER BY OWNER_THREAD_ID,OBJECT_NAME,LOCK_TYPE
 LIMIT %s
 """
 
-REPLICATION_PFS_SQL = """
-SELECT CHANNEL_NAME AS channel_name,
-       SERVICE_STATE AS service_state,
-       SOURCE_UUID AS source_uuid,
-       LAST_ERROR_NUMBER AS last_error_number,
-       LAST_ERROR_MESSAGE AS last_error_message,
+REPLICATION_RECEIVER_SQL = """
+SELECT CHANNEL_NAME AS channel, SERVICE_STATE AS state, SOURCE_UUID AS source_uuid,
+       LAST_ERROR_NUMBER AS error, LAST_ERROR_MESSAGE AS last_error_message,
        LAST_ERROR_TIMESTAMP AS last_error_timestamp
 FROM performance_schema.replication_connection_status
+ORDER BY CHANNEL_NAME LIMIT %s
+"""
+
+REPLICATION_APPLIER_SQL = """
+SELECT CHANNEL_NAME AS channel, SERVICE_STATE AS state
+FROM performance_schema.replication_applier_status
+ORDER BY CHANNEL_NAME LIMIT %s
+"""
+
+REPLICATION_COORDINATOR_SQL = """
+SELECT CHANNEL_NAME AS channel, LAST_ERROR_NUMBER AS error
+FROM performance_schema.replication_applier_status_by_coordinator
+ORDER BY CHANNEL_NAME LIMIT %s
+"""
+
+REPLICATION_WORKER_SQL = """
+SELECT CHANNEL_NAME AS channel, COUNT(*) AS workers, SUM(LAST_ERROR_NUMBER<>0) AS errors,
+       MAX(LAST_ERROR_NUMBER) AS error
+FROM performance_schema.replication_applier_status_by_worker
+GROUP BY CHANNEL_NAME ORDER BY CHANNEL_NAME LIMIT %s
 """

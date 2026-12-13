@@ -31,15 +31,10 @@ def _section(data: DataSourceData, section_id: str) -> dict[str, object]:
     return next((s for s in data.sections if s["id"] == section_id), {})
 
 
-@pytest.mark.parametrize(
-    ("kind", "section_id"), [("ROW_LOCKS", "lock-waits"), ("REPLICATION", "replication-channels")]
-)
-def test_failed_section_is_failed(kind: str, section_id: str) -> None:
-    conn = FakeMySqlConnection().fail(kind, SECRET_ERROR)
-    if section_id == "lock-waits":
-        conn.fail("METADATA_LOCKS", SECRET_ERROR)
+def test_failed_section_is_failed() -> None:
+    conn = FakeMySqlConnection().fail("ROW_LOCKS", SECRET_ERROR).fail("METADATA_LOCKS", SECRET_ERROR)
     data = _collect(conn)
-    assert _section(data, section_id).get("status") == "FAILED"
+    assert _section(data, "lock-waits").get("status") == "FAILED"
 
 
 @pytest.mark.parametrize("kind", ["ROW_LOCKS", "REPLICATION"])
@@ -71,6 +66,42 @@ def test_innodb_query_denial_preserves_status_metrics_and_is_partial() -> None:
     assert report["status"] == "PARTIAL"
     assert _section(data, "innodb").get("status") == "AVAILABLE"
     assert PASSWORD not in str(report)
+
+
+def test_denied_replication_coordinator_does_not_certify_zero_errors() -> None:
+    conn = (
+        FakeMySqlConnection()
+        .with_rows("REPLICATION_RECEIVER", {"channel": "fixture", "state": "ON", "error": "0"})
+        .with_rows("REPLICATION_APPLIER", {"channel": "fixture", "state": "ON"})
+        .with_rows("REPLICATION_WORKER", {"channel": "fixture", "workers": "1", "errors": "0", "error": "0"})
+        .fail("REPLICATION_COORDINATOR", "Access denied for replication_applier_status_by_coordinator")
+    )
+    data = _collect(conn)
+    channel = next(iter(data.replication_channels), {})
+    assert channel.get("receiverState") == "ON"
+    assert channel.get("lastErrorNumber") is None
+    assert "replication_applier_status_by_coordinator" in str(_section(data, "replication-channels")["reason"])
+
+
+def test_denied_replication_appliers_keep_receiver_and_worker_observations() -> None:
+    conn = (
+        FakeMySqlConnection()
+        .with_rows("REPLICATION_RECEIVER", {"channel": "fixture", "state": "ON", "error": "0"})
+        .with_rows("REPLICATION_COORDINATOR", {"channel": "fixture", "error": "0"})
+        .with_rows(
+            "REPLICATION_WORKER",
+            {"channel": "fixture", "workers": "9007199254740993", "errors": "2", "error": "1062"},
+        )
+        .fail("REPLICATION_APPLIER", "Access denied for replication_applier_status")
+    )
+    data = _collect(conn)
+    channel = next(iter(data.replication_channels), {})
+    assert channel.get("receiverState") == "ON"
+    assert channel.get("applierState") is None
+    assert channel.get("workerCount") == "9007199254740993"
+    assert channel.get("errorCount") == "2"
+    assert channel.get("lastErrorNumber") == 1062
+    assert "replication_applier_status" in str(_section(data, "replication-channels")["reason"])
 
 
 @pytest.mark.parametrize("kind", ["INDEXES", "TABLES", "VARIABLES"])

@@ -23,7 +23,10 @@ from sharpit.engine.collectors.mysql.queries import (
     MAX_OBJECT_RULES,
     METADATA_LOCKS_SQL,
     OBJECT_RULES_SQL,
-    REPLICATION_PFS_SQL,
+    REPLICATION_APPLIER_SQL,
+    REPLICATION_COORDINATOR_SQL,
+    REPLICATION_RECEIVER_SQL,
+    REPLICATION_WORKER_SQL,
     ROW_LOCK_WAITS_MARIADB_EXACT_SQL,
     ROW_LOCK_WAITS_MARIADB_SQL,
     ROW_LOCK_WAITS_SQL,
@@ -846,31 +849,93 @@ def _locked_object(lock_table: Any) -> str | None:
 
 
 def collect_replication(conn: Any, limits: RowLimits, data: DataSourceData, masker: Masker = _STRICT) -> Dto:
-    if data.capabilities.get("isMariaDb"):
-        return section_dto(
-            "replication-channels", "SKIPPED", "MariaDB has no performance_schema.replication_connection_status."
+    limit = limits.max_replication_channels
+    is_mariadb = bool(data.capabilities.get("isMariaDb"))
+    reasons: list[str] = []
+    readable = 0
+
+    def read_source(source: str, sql: str) -> list[Row] | None:
+        nonlocal readable
+        try:
+            rows = _rows(conn, sql, (limit,))
+        except Exception as exc:  # noqa: BLE001 - each source remains independently useful
+            reasons.append(f"{source}: {_reason(masker, exc)}")
+            return None
+        readable += 1
+        return rows
+
+    receivers = None if is_mariadb else read_source("replication_connection_status", REPLICATION_RECEIVER_SQL)
+    appliers = read_source("replication_applier_status", REPLICATION_APPLIER_SQL)
+    coordinators = read_source("replication_applier_status_by_coordinator", REPLICATION_COORDINATOR_SQL)
+    workers = read_source("replication_applier_status_by_worker", REPLICATION_WORKER_SQL)
+
+    def by_channel(rows: list[Row] | None) -> dict[str, Row]:
+        return {
+            str(row.get("channel", row.get("channel_name"))): row
+            for row in rows or []
+            if row.get("channel", row.get("channel_name")) is not None
+        }
+
+    receiver_map = by_channel(receivers)
+    applier_map = by_channel(appliers)
+    coordinator_map = by_channel(coordinators)
+    worker_map = by_channel(workers)
+    names = sorted(receiver_map.keys() | applier_map.keys() | coordinator_map.keys() | worker_map.keys())
+    truncated = len(names) > limit
+    if truncated:
+        data.truncated = True
+        names = names[:limit]
+    if is_mariadb and names:
+        reasons.append(
+            "MariaDB has no performance_schema.replication_connection_status: receiver (I/O thread) state and "
+            "receiver errors are unknown, so no channel error is reported."
         )
 
-    def build(rows: list[Row]) -> list[Dto]:
-        return [
-            {
-                "channelName": r.get("channel_name"),
-                "serviceState": r.get("service_state"),
-                "sourceUuid": r.get("source_uuid"),
-                "lastErrorNumber": r.get("last_error_number"),
-                "lastErrorMessage": (
-                    None
-                    if (message := r.get("last_error_message")) is None
-                    else error_text(masker, message, dialect=Dialect.MYSQL_FAMILY, known=True)
-                ),
-                "lastErrorTimestamp": r.get("last_error_timestamp"),
-            }
-            for r in rows
+    data.replication_channels = []
+    for channel_name in names:
+        receiver = receiver_map.get(channel_name, {})
+        applier = applier_map.get(channel_name, {})
+        coordinator = coordinator_map.get(channel_name, {})
+        worker = worker_map.get(channel_name, {})
+        observed_errors = [
+            number
+            for number in (
+                _integer(receiver.get("error", receiver.get("last_error_number"))),
+                _integer(coordinator.get("error")),
+                _integer(worker.get("error")),
+            )
+            if number is not None and number >= 0
         ]
-
-    limit = limits.max_replication_channels
-    return _read_section(conn, masker, data, "replication-channels", _bounded(REPLICATION_PFS_SQL, limit), limit,
-                         build)  # fmt: skip
+        last_error = max(observed_errors) if observed_errors else None
+        zero_is_confirmed = (
+            not is_mariadb
+            and receivers is not None
+            and coordinators is not None
+            and workers is not None
+        )
+        if last_error == 0 and not zero_is_confirmed:
+            last_error = None
+        message = receiver.get("last_error_message")
+        data.replication_channels.append(
+            {
+                "channel": channel_name,
+                "receiverState": receiver.get("state", receiver.get("service_state")),
+                "applierState": applier.get("state"),
+                "workerCount": _counter(worker.get("workers")),
+                "errorCount": _counter(worker.get("errors")),
+                "lastErrorNumber": last_error,
+                "channelName": channel_name,
+                "serviceState": receiver.get("state", receiver.get("service_state")),
+                "sourceUuid": receiver.get("source_uuid"),
+                "lastErrorMessage": (
+                    None if message is None else error_text(masker, message, dialect=Dialect.MYSQL_FAMILY, known=True)
+                ),
+                "lastErrorTimestamp": receiver.get("last_error_timestamp"),
+            }
+        )
+    status = "AVAILABLE" if readable else "FAILED"
+    return section_dto("replication-channels", status, " ".join(reasons) or None,
+                       rows=len(data.replication_channels), truncated=truncated)  # fmt: skip
 
 
 def collect_settings(conn: Any, limits: RowLimits, data: DataSourceData, masker: Masker = _STRICT) -> Dto:

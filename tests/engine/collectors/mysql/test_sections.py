@@ -12,6 +12,7 @@ from sharpit.engine.collectors.mysql.sections import (
     collect_indexes,
     collect_lock_waits,
     collect_metrics,
+    collect_replication,
     collect_sessions,
     collect_statements,
     collect_tables,
@@ -526,6 +527,59 @@ def test_innodb_unsupported_enabled_state_stays_unknown() -> None:
     metrics = {m["id"]: m for m in getattr(data, "innodb", [])}
     assert metrics["lock_deadlocks"]["value"] is None
     assert "unknown enabled state" in str(next(s for s in data.sections if s["id"] == "innodb")["reason"])
+
+
+def test_replication_merges_receiver_applier_coordinator_and_worker_evidence() -> None:
+    # ported: MySqlCollectorsTests.coordinatorOnlyErrorsSurviveTheChannelProjection
+    conn = (
+        FakeMySqlConnection()
+        .with_rows("REPLICATION_RECEIVER", {"channel": "fixture", "state": "ON", "error": "0"})
+        .with_rows("REPLICATION_APPLIER", {"channel": "fixture", "state": "OFF"})
+        .with_rows("REPLICATION_COORDINATOR", {"channel": "fixture", "error": "1756"})
+        .with_rows("REPLICATION_WORKER", {"channel": "fixture", "workers": "4", "errors": "0", "error": "0"})
+    )
+    data = DataSourceData("primary")
+    collect_capabilities(conn, data)
+
+    section = collect_replication(conn, RowLimits(), data, MASKED)
+
+    channel = data.replication_channels[0]
+    assert channel.get("channel") == "fixture"
+    assert channel["receiverState"] == "ON"
+    assert channel["applierState"] == "OFF"
+    assert channel["workerCount"] == "4"
+    assert channel["errorCount"] == "0"
+    assert channel["lastErrorNumber"] == 1756
+    assert section["status"] == "AVAILABLE"
+    assert all("LIMIT %s" in sql for sql in conn.sql if "replication_" in sql)
+
+
+def test_mariadb_replication_keeps_receiver_unknown_and_empty_channels_complete() -> None:
+    # ported: MySqlMariaDbTests.replicationChannelsOnMariaDbKeepReceiverStateUnknown
+    conn = (
+        FakeMySqlConnection("mariadb", (10, 11, 0))
+        .with_rows("REPLICATION_APPLIER", {"channel": "", "state": "ON"})
+        .with_rows("REPLICATION_COORDINATOR", {"channel": "", "error": "0"})
+        .with_rows("REPLICATION_WORKER", {"channel": "", "workers": "1", "errors": "0", "error": "0"})
+    )
+    data = DataSourceData("primary")
+    collect_capabilities(conn, data)
+
+    section = collect_replication(conn, RowLimits(), data, MASKED)
+
+    assert len(data.replication_channels) == 1
+    channel = data.replication_channels[0]
+    assert channel.get("receiverState") is None
+    assert channel.get("lastErrorNumber") is None
+    assert "receiver (I/O thread)" in str(section["reason"])
+    assert not any("replication_connection_status" in sql for sql in conn.sql)
+
+    empty = FakeMySqlConnection("mariadb", (10, 11, 0))
+    empty_data = DataSourceData("primary")
+    collect_capabilities(empty, empty_data)
+    empty_section = collect_replication(empty, RowLimits(), empty_data, MASKED)
+    assert empty_section["status"] == "AVAILABLE"
+    assert empty_section["reason"] is None
 
 
 def test_tables_join_schema_scoped_io_counts_and_timing_with_catalog_estimates() -> None:
