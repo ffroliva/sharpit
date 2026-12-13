@@ -125,6 +125,7 @@ def _channel(
     if last_error == 0 and not zero_is_confirmed:
         last_error = None
     message = receiver.get("last_error_message")
+    error_time = receiver.get("last_error_timestamp")  # a datetime once a real error exists
     return {
         "channel": channel_name,
         "receiverState": receiver.get("state", receiver.get("service_state")),
@@ -138,5 +139,5 @@ def _channel(
         "lastErrorMessage": None
         if message is None
         else error_text(masker, message, dialect=Dialect.MYSQL_FAMILY, known=True),
-        "lastErrorTimestamp": receiver.get("last_error_timestamp"),
+        "lastErrorTimestamp": None if error_time is None else str(error_time),
     }

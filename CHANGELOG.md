@@ -87,6 +87,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - The low-footprint toggle refuses an oversized request body with 413 and a deeply nested one with 400, instead of answering 500.
 - The REST API exposure inventory keeps the known methods of a route that also serves a method it does not
   classify, such as `GET` beside `QUERY`; only the unknown method is counted as unclassified.
+- The MySQL panel no longer fails with a server error once a replica records an error: the error time is
+  reported as text.
 - Database advisor DB-SERVER-001 passes on PostgreSQL 17+ when `transaction_timeout` is positive, and reports an
   unreadable `transaction_timeout` as a gap.
 - The MCP instructions and prompts name `pentest_scan`, the one action served over MCP, and require approval for it.

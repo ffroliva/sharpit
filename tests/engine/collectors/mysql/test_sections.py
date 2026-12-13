@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from tests.engine.collectors.mysql.fakes import FakeMySqlConnection
 
 from sharpit.engine.collectors.mysql.limits import ReadBudget, RowLimits
@@ -553,6 +555,20 @@ def test_replication_merges_receiver_applier_coordinator_and_worker_evidence() -
     assert channel["lastErrorNumber"] == 1756
     assert section["status"] == "AVAILABLE"
     assert all("LIMIT %s" in sql for sql in conn.sql if "replication_" in sql)
+
+
+def test_replication_error_time_from_the_driver_is_reported_as_text() -> None:
+    # PyMySQL returns a datetime for LAST_ERROR_TIMESTAMP once a replica has a real error; the report is JSON.
+    conn = FakeMySqlConnection().with_rows(
+        "REPLICATION_RECEIVER",
+        {"channel": "fixture", "state": "ON", "error": "1236", "last_error_timestamp": datetime(2026, 1, 2, 3, 4, 5)},
+    )
+    data = DataSourceData("primary")
+    collect_capabilities(conn, data)
+
+    collect_replication(conn, RowLimits(), data, MASKED)
+
+    assert data.replication_channels[0]["lastErrorTimestamp"] == "2026-01-02 03:04:05"
 
 
 def test_mariadb_replication_keeps_receiver_unknown_and_empty_channels_complete() -> None:
