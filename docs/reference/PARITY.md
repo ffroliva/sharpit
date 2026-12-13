@@ -589,7 +589,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 ## 0.12.0 against BootUI 2.7.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (73 entries):
+the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (72 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -604,7 +604,6 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (73 entries):
 | contract | rule:RAPI-PAGE-005 | missing | A page-size query parameter without an upper bound applies to FastAPI routes; not ported. |
 | contract | rule:PT-A02-009 | adapted | A cross-origin Cross-Origin-Resource-Policy next to a session cookie is reported; see pentest:cross-origin-session-cookie. |
 | contract | rule:PT-A04-001 | adapted | A publicly cacheable authentication response is reported; see pentest:cacheable-auth-challenge. |
-| contract | rule:SEC-WS-001 | missing | Starlette declares no WebSocket origin policy to read; sharpit does not record WebSocket routes as a coverage limit either. |
 | contract | rule:SEC-PROXY-001 | partial | sharpit reports unrestricted proxy-header trust under its own id, SEC-FAPI-003; the BootUI pentest check PT-A05-044, which sharpit also ports, reports the middleware separately. |
 | contract | rule:RAPI-VALID-008 | n-a | The rule reads Kotlin constructor-parameter annotation targets. |
 | contract | rule:ARCH-CODE-020 | n-a | The rule reads CDI asynchronous observers. |
