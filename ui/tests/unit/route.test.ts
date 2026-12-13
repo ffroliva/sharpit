@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { href, parse } from '../../src/lib/route';
+import { canonicalHash, href, parse } from '../../src/lib/route';
 
 describe('parse', () => {
   it('reads the panel and the filter', () => {
     expect(parse('#/loggers?q=app.db')).toEqual({ panel: 'loggers', q: 'app.db' });
+  });
+  it('redirects the old vulnerabilities route to the Dependencies route', () => {
+    expect(parse('#/vulnerabilities?q=jinja')).toEqual({ panel: 'dependencies', q: 'jinja' });
+    expect(canonicalHash('#/vulnerabilities?q=jinja')).toBe('#/dependencies?q=jinja');
+    expect(href('vulnerabilities')).toBe('#/dependencies');
   });
   it('round-trips href', () => {
     expect(parse(href('a b', 'x&y'))).toEqual({ panel: 'a b', q: 'x&y' });

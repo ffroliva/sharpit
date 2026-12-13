@@ -30,6 +30,77 @@ it('before the first scan: "Not scanned yet" and nothing is scanned on open', as
   expect(button(/^(Scan|Run REST API checks)/).disabled).toBe(false);
 });
 
+it('shows the exposure inventory without reconstructing endpoint paths', async () => {
+  const masked = '/api/users/{id}/••••';
+  h.route((url) => url === 'api/rest-api' ? json(200, {
+    ...report('SCANNED'),
+    exposure: {
+      status: 'PARTIAL', source: 'DECLARED', message: 'Authentication is unknown for some endpoints.',
+      undocumentedCount: 1, unauthenticatedMutationCount: 0, unclassifiedRoutes: 1, truncated: false,
+      endpoints: [
+        { method: 'GET', path: masked, documentation: 'DOCUMENTED', authentication: 'UNKNOWN', undocumented: false, unauthenticatedMutation: false },
+        { method: 'POST', path: '/api/admin', documentation: 'UNDOCUMENTED', authentication: 'RESTRICTED', undocumented: true, unauthenticatedMutation: false },
+      ],
+    },
+  }) : undefined);
+  h.mount(RestApi, { panel: panel('rest-api') });
+  await until(() => expect(text()).toContain('API exposure inventory'));
+  expect(text()).toContain('Partial');
+  expect(text()).toContain('Declared application routes');
+  expect(text()).toContain(masked);
+  expect(text()).toContain('Unknown');
+  expect(h.target.querySelector(`a[href*="${encodeURIComponent(masked)}"]`)).toBeNull();
+  expect(h.target.querySelectorAll('a[href^="http"]')).toHaveLength(0);
+  expect(text().indexOf('API exposure inventory')).toBeLessThan(text().indexOf('RAPI-NAME-001'));
+  const filter = h.target.querySelector<HTMLSelectElement>('select[aria-label="Filter API exposure endpoints"]')!;
+  filter.value = 'unknown';
+  filter.dispatchEvent(new Event('change', { bubbles: true }));
+  await until(() => expect(h.target.querySelector('[aria-label="API exposure endpoints"]')?.textContent).toContain(masked));
+  expect(h.target.querySelector('[aria-label="API exposure endpoints"]')?.textContent).not.toContain('/api/admin');
+});
+
+it('does not present unavailable exposure evidence as a clean inventory', async () => {
+  h.route((url) => url === 'api/rest-api' ? json(200, {
+    ...report('SCANNED'), exposure: {
+      status: 'UNAVAILABLE', source: 'UNKNOWN', message: 'Application route mappings are not available.',
+      undocumentedCount: null, unauthenticatedMutationCount: null, unclassifiedRoutes: null, truncated: null, endpoints: null,
+    },
+  }) : undefined);
+  h.mount(RestApi, { panel: panel('rest-api') });
+  await until(() => expect(text()).toContain('Application route mappings are not available.'));
+  expect(text()).toContain('Unavailable');
+  expect(text()).not.toContain('0 undocumented');
+  expect(text()).not.toContain('No application endpoints were identified.');
+});
+
+it('labels a missing exposure DTO as unavailable', async () => {
+  h.route((url) => url === 'api/rest-api' ? json(200, { ...report('SCANNED'), exposure: null }) : undefined);
+  h.mount(RestApi, { panel: panel('rest-api') });
+  await until(() => expect(text()).toContain('Exposure evidence is unavailable.'));
+  expect(text()).toContain('Unknown');
+  expect(text()).not.toContain('No application endpoints were identified.');
+});
+
+it('does not call missing endpoint rows an empty inventory', async () => {
+  h.route((url) => url === 'api/rest-api' ? json(200, { ...report('SCANNED'), exposure: {
+    status: 'AVAILABLE', source: 'DECLARED', message: '', undocumentedCount: null,
+    unauthenticatedMutationCount: null, unclassifiedRoutes: null, truncated: null, endpoints: null,
+  } }) : undefined);
+  h.mount(RestApi, { panel: panel('rest-api') });
+  await until(() => expect(text()).toContain('Endpoint evidence is unavailable.'));
+  expect(text()).not.toContain('No application endpoints were identified.');
+});
+
+it('does not call an empty partial inventory a complete route set', async () => {
+  h.route((url) => url === 'api/rest-api' ? json(200, { ...report('SCANNED'), exposure: {
+    status: 'PARTIAL', source: 'DECLARED', message: 'Some route evidence is unknown.', undocumentedCount: 0,
+    unauthenticatedMutationCount: 0, unclassifiedRoutes: 1, truncated: false, endpoints: [],
+  } }) : undefined);
+  h.mount(RestApi, { panel: panel('rest-api') });
+  await until(() => expect(text()).toContain('No endpoint rows are available in the partial evidence.'));
+  expect(text()).not.toContain('No application endpoints were identified.');
+});
+
 it('Scan posts rest-api/scan and shows the findings with the score', async () => {
   h.route((url, init) => {
     if (url === 'api/rest-api') return json(200, report('NOT_SCANNED'));

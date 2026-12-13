@@ -71,7 +71,8 @@
   loadPanels();
 
   const usable = (p: Panel) => p.available && p.enabled;
-  const current = $derived(panels?.find((p) => p.id === $route.panel) ?? null);
+  const current = $derived(panels?.find((p) => p.id === ($route.panel === 'dependencies' ? 'vulnerabilities' : $route.panel)) ?? null);
+  const selected = (p: Panel) => p.id === $route.panel || (p.id === 'vulnerabilities' && $route.panel === 'dependencies');
 
   function authenticated() {
     epoch++;
@@ -144,7 +145,7 @@
               <a
                 href={href(p.id)}
                 class:muted={!usable(p) || p.readOnly}
-                aria-current={p.id === $route.panel ? 'page' : undefined}
+                aria-current={selected(p) ? 'page' : undefined}
                 aria-describedby={navState ? `why-${p.id}` : undefined}
               >
                 {p.title}

@@ -23,8 +23,10 @@ const inventory = (): VulnReport => {
 
 function scanned(dismissed = false): VulnReport {
   const r = inventory();
-  r.scan = { ...r.scan, status: 'SCANNED', message: 'Scan completed against OSV.dev.', scannedAt: 1761811200000 };
+  r.scan = { ...r.scan, status: 'SCANNED', message: 'Scan completed against OSV.dev.', scannedAt: 1761811200000,
+    packagesScanned: 1, packagesSkipped: 0, vulnerabilitiesFound: dismissed ? 0 : 1 };
   r.vulnerable = dismissed ? 0 : 1;
+  r.total = 1;
   r.dependencies = [
     {
       packageName: 'jinja2', version: '3.1.2', vulnerabilityCount: dismissed ? 0 : 1, highestSeverity: dismissed ? 'NONE' : 'HIGH',
@@ -32,8 +34,12 @@ function scanned(dismissed = false): VulnReport {
         { id: 'GHSA-h5c8-rqwp-cp95', summary: 'Jinja sandbox breakout', severity: 'HIGH', score: 8.8, aliases: [],
           references: [], fixedVersions: ['3.1.3'], fixAvailable: true, dismissed },
       ],
+      assessment: { queryComplete: true, detailAssessmentComplete: true, unassessedAdvisoryIds: [], unassessedAdvisoryCount: 0 },
     },
   ];
+  r.evidence = { usable: true, coverageComplete: true, limitations: [] };
+  r.coverage = { status: 'COMPLETE', archivesFound: r.total, archivesIdentified: r.total, archivesUnidentified: 0,
+    unidentifiedArchives: [], unidentifiedArchivesTruncated: false, archivesFirstParty: 0, firstPartyArchives: [], firstPartyArchivesTruncated: false };
   return r;
 }
 
@@ -261,7 +267,17 @@ describe('Vulnerabilities copy and next steps', () => {
 
   it('a clean result still lists what was scanned', async () => {
     const clean = scanned(true);
-    fetchMock.mockResolvedValue(json(200, { ...clean, dependencies: inventory().dependencies }));
+    const dependencies = inventory().dependencies.map((dep) => ({
+      ...dep,
+      assessment: { queryComplete: true, detailAssessmentComplete: true, unassessedAdvisoryIds: [], unassessedAdvisoryCount: 0 },
+    }));
+    clean.total = dependencies.length;
+    clean.scan.packagesScanned = dependencies.length;
+    clean.coverage = {
+      ...clean.coverage!, status: 'COMPLETE', archivesFound: dependencies.length,
+      archivesIdentified: dependencies.length, archivesUnidentified: 0,
+    };
+    fetchMock.mockResolvedValue(json(200, { ...clean, dependencies }));
     render();
     await until(() => expect(phase()).toBe('results'));
     expect(text()).toContain('No known vulnerabilities');
@@ -385,7 +401,7 @@ describe('Vulnerabilities copy and next steps', () => {
     expect(summaryText()).not.toContain('No known vulnerabilities');
   });
 
-  it('summary keeps No known vulnerabilities for PARTIAL with 0 candidates', async () => {
+  it('summary stays incomplete for PARTIAL with no candidates', async () => {
     const r = scanned(true);
     r.vulnerable = 0;
     r.scan = { ...r.scan, status: 'PARTIAL', message: 'Scan completed against OSV.dev, but 1 package was skipped.' };
@@ -407,8 +423,8 @@ describe('Vulnerabilities copy and next steps', () => {
     fetchMock.mockResolvedValue(json(200, r));
     render();
     await until(() => expect(phase()).toBe('results'));
-    expect(summaryText()).toContain('No known vulnerabilities');
-    expect(summaryText()).not.toContain('Assessment incomplete');
+    expect(summaryText()).toContain('Assessment incomplete');
+    expect(summaryText()).not.toContain('No known vulnerabilities');
     expect(summaryText()).not.toContain('Not assessed');
   });
 
@@ -436,5 +452,129 @@ describe('Vulnerabilities copy and next steps', () => {
     expect(summaryText()).toContain('No known vulnerabilities');
     expect(summaryText()).not.toContain('Assessment incomplete');
     expect(summaryText()).not.toContain('Not assessed');
+  });
+});
+
+describe('Dependencies licence and VEX evidence', () => {
+  it('shows licence evidence and filters packages by licence category', async () => {
+    const r = scanned();
+    r.dependencies[0]!.license = {
+      entries: [{ value: 'MIT', spdxId: 'MIT', category: 'PERMISSIVE', source: 'License-Expression' }],
+      incomplete: false,
+    };
+    r.dependencies.push({
+      packageName: 'other', version: '1.0', vulnerabilityCount: 0, highestSeverity: 'NONE', vulnerabilities: [],
+      license: { entries: [{ value: 'GNU GPLv3', spdxId: 'GPL-3.0-only', category: 'STRONG_COPYLEFT', source: 'License' }], incomplete: false },
+    });
+    fetchMock.mockResolvedValue(json(200, r));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+
+    expect(text()).toContain('MIT');
+    expect(text()).toContain('Permissive');
+    const filter = target.querySelector<HTMLSelectElement>('select[aria-label="Filter by licence category"]')!;
+    filter.value = 'STRONG_COPYLEFT';
+    filter.dispatchEvent(new Event('change', { bubbles: true }));
+    await until(() => expect(text()).toContain('other'));
+    expect(target.querySelectorAll('table').item(target.querySelectorAll('table').length - 1)?.textContent).not.toContain('jinja2');
+  });
+
+  it('keeps missing licence and incomplete scan evidence unknown', async () => {
+    const r = scanned(true);
+    r.scan.status = 'PARTIAL';
+    r.dependencies[0]!.assessment = { queryComplete: false, detailAssessmentComplete: false };
+    r.dependencies[0]!.license = { entries: [], incomplete: true };
+    fetchMock.mockResolvedValue(json(200, r));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    expect(text()).toContain('Unknown');
+    expect(text()).toContain('Evidence incomplete');
+    expect(text()).not.toContain('PERMISSIVE');
+    expect(text()).not.toContain('No known vulnerabilities');
+  });
+
+  it('writes triage only after an explicit save and preserves the server reason on failure', async () => {
+    const r = scanned();
+    r.dependencies[0]!.license = { entries: [], incomplete: false };
+    r.dependencies[0]!.vulnerabilities[0]!.triage = { state: 'CONFIRMED', vexState: 'exploitable', justification: null };
+    fetchMock.mockImplementation(async (_input, init) => {
+      if (init?.method === 'POST') return json(400, { error: 'A valid vulnerability triage state is required.' });
+      return json(200, r);
+    });
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    expect(fetchMock.mock.calls.filter(([, init]) => ['POST', 'DELETE'].includes(init?.method ?? '')).length).toBe(0);
+    expect([...target.querySelectorAll('button')].some((b) => /triage/i.test(b.textContent ?? ''))).toBe(true);
+    button(/triage/i).click();
+    await until(() => expect(target.querySelector('form[aria-label="Vulnerability triage"]')).not.toBeNull());
+    const decision = target.querySelector<HTMLSelectElement>('form select')!;
+    decision.value = 'CONFIRMED';
+    decision.dispatchEvent(new Event('change', { bubbles: true }));
+    button(/Save decision/).click();
+    await until(() => expect(target.querySelector('[role="alert"]')?.textContent).toContain('A valid vulnerability triage state is required.'));
+    expect(text()).toContain('Confirmed');
+    const [saveUrl, saveRequest] = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')!;
+    expect(saveUrl).toBe('api/vulnerabilities/triage');
+    expect(JSON.parse(String(saveRequest?.body))).toEqual({
+      key: 'GHSA-h5c8-rqwp-cp95::pypi:jinja2', state: 'CONFIRMED', justification: null,
+    });
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(0);
+  });
+
+  it('disables triage writes on read-only panels and explains VEX', async () => {
+    const r = scanned();
+    r.dependencies[0]!.vulnerabilities[0]!.triage = { state: 'CONFIRMED', vexState: 'exploitable', justification: null };
+    fetchMock.mockResolvedValue(json(200, r));
+    render({ ...panel, readOnly: true, readOnlyReason: 'Read-only panel' });
+    await until(() => expect(phase()).toBe('results'));
+    const edit = [...target.querySelectorAll('button')].find((b) => /triage/i.test(b.textContent ?? ''));
+    expect(edit).toBeDefined();
+    expect(edit!.disabled).toBe(true);
+    expect(text()).toContain('VEX (Vulnerability Exploitability eXchange)');
+    expect(fetchMock.mock.calls.filter(([, init]) => ['POST', 'DELETE'].includes(init?.method ?? '')).length).toBe(0);
+  });
+
+  it('clears saved triage only when Clear triage is pressed', async () => {
+    const r = scanned();
+    r.dependencies[0]!.vulnerabilities[0]!.triage = { state: 'CONFIRMED', vexState: 'exploitable', justification: null };
+    fetchMock.mockImplementation(async (_input, init) => init?.method === 'DELETE'
+      ? new Response(null, { status: 204 }) : json(200, r));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    const edit = [...target.querySelectorAll('button')].find((b) => /Edit triage/.test(b.textContent ?? ''));
+    expect(edit).toBeDefined();
+    edit!.click();
+    await until(() => expect(button(/Clear triage/)).toBeTruthy());
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(0);
+    button(/Clear triage/).click();
+    await until(() => expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(1));
+    const [url, init] = fetchMock.mock.calls.find(([, request]) => request?.method === 'DELETE')!;
+    expect(url).toBe('api/vulnerabilities/triage');
+    expect(JSON.parse(String(init?.body))).toEqual({ key: 'GHSA-h5c8-rqwp-cp95::pypi:jinja2' });
+  });
+
+  it('renders nullable and missing fields without treating the report as complete', async () => {
+    const r = scanned(true);
+    r.evidence = undefined;
+    r.coverage = null;
+    r.dependencies[0]!.license = null;
+    fetchMock.mockResolvedValue(json(200, r));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    expect(text()).toContain('Assessment incomplete');
+    expect(text()).toContain('Unknown');
+  });
+
+  it('keeps missing advisory identifiers and fix evidence unknown', async () => {
+    const r = scanned() as unknown as { dependencies: { vulnerabilities: { id: string | null; fixedVersions: string[] | null }[] }[] };
+    r.dependencies[0]!.vulnerabilities[0]!.id = null;
+    r.dependencies[0]!.vulnerabilities[0]!.fixedVersions = null;
+    fetchMock.mockResolvedValue(json(200, r));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    expect(text()).toContain('Advisory ID unavailable');
+    expect(text()).toContain('Fix information unavailable');
+    expect(text()).not.toContain('No known vulnerabilities');
+    expect(target.querySelector('a[href="https://osv.dev/vulnerability/null"]')).toBeNull();
   });
 });

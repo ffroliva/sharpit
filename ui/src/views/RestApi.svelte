@@ -2,13 +2,29 @@
   import AdvisorPanel from '../components/AdvisorPanel.svelte';
   import { del, errorText, get, post } from '../lib/api';
   import { scannedWhen } from '../lib/format';
-  import type { AdvisorReport, Panel, ViolationsPage } from '../lib/types';
+  import type { Panel, RestApiExposure, RestApiExposureEndpoint, RestApiReport, ViolationsPage } from '../lib/types';
 
   let { panel }: { panel: Panel } = $props();
 
-  type RestApiReport = AdvisorReport & { handlersAnalyzed: number; disclaimer: string };
   let report = $state<RestApiReport | null>(null);
   let loadError = $state<string | null>(null);
+  let exposureFilter = $state('all');
+
+  const exposureEndpoints = $derived((Array.isArray(report?.exposure?.endpoints) ? report.exposure.endpoints : []).filter((endpoint) => {
+    if (!endpoint || typeof endpoint !== 'object') return false;
+    if (exposureFilter === 'undocumented') return endpoint.undocumented === true;
+    if (exposureFilter === 'unauthenticated') return endpoint.unauthenticatedMutation === true;
+    if (exposureFilter === 'unknown') return ['UNKNOWN', 'UNAVAILABLE'].includes(endpoint.documentation ?? '') || (endpoint.authentication ?? 'UNKNOWN') === 'UNKNOWN';
+    return true;
+  }));
+  const exposureStatus = (value: string | null | undefined) =>
+    ({ NOT_SCANNED: 'Not scanned', UNAVAILABLE: 'Unavailable', PARTIAL: 'Partial', AVAILABLE: 'Available' }[value ?? ''] ?? 'Unknown');
+  const exposureSource = (value: string | null | undefined) =>
+    ({ LIVE: 'Runtime mappings', DECLARED: 'Declared application routes' }[value ?? ''] ?? 'Unknown source');
+  const documentationLabel = (value: string | null | undefined) =>
+    ({ DOCUMENTED: 'Documented', UNDOCUMENTED: 'Undocumented', UNAVAILABLE: 'Not available', UNKNOWN: 'Unknown' }[value ?? ''] ?? 'Unknown');
+  const authenticationLabel = (value: string | null | undefined) =>
+    ({ PUBLIC: 'No authentication observed', RESTRICTED: 'Restricted', UNKNOWN: 'Unknown' }[value ?? ''] ?? 'Unknown');
 
   // GET returns the last scan (or NOT_SCANNED); only the button scans
   async function load() {
@@ -30,6 +46,7 @@
   {panel}
   {report}
   {loadError}
+  before={exposureInventory}
   onretry={load}
   scanLabel={(phase) => (phase === 'scanning' ? 'Scanning…' : phase === 'results' || phase === 'failed' ? 'Scan again' : 'Run REST API checks')}
   onScan={async () => void (report = await post<RestApiReport>('rest-api/scan'))}
@@ -46,3 +63,60 @@
     {/if}
   {/snippet}
 </AdvisorPanel>
+
+{#snippet exposureInventory()}
+  {@const exposure: RestApiExposure | null | undefined = report?.exposure}
+  {#if report}
+    <section class="exposure" aria-labelledby="api-exposure-heading">
+      <header><div><h2 id="api-exposure-heading">API exposure inventory</h2><p class="muted">Routes, OpenAPI documentation and authentication evidence from the last scan.</p></div><span class="tag muted">{exposureStatus(exposure?.status)}</span></header>
+      {#if !exposure}
+        <p role="status">Exposure evidence is unavailable.</p>
+      {:else if exposure.status === 'NOT_SCANNED'}
+        <p>Run REST API checks to inspect API exposure.</p>
+      {:else if exposure.status === 'UNAVAILABLE'}
+        <p role="status">{exposure.message || 'Application route mappings are not available.'}</p>
+      {:else if !['AVAILABLE', 'PARTIAL'].includes(exposure.status)}
+        <p role="status">Exposure evidence status is unknown.</p>
+      {:else}
+        <p><strong>{exposureSource(exposure.source)}.</strong> {exposure.message || 'Evidence is incomplete.'}</p>
+        <p>{typeof exposure.undocumentedCount === 'number' ? exposure.undocumentedCount : 'Unknown'} undocumented and {typeof exposure.unauthenticatedMutationCount === 'number' ? exposure.unauthenticatedMutationCount : 'Unknown'} state-changing without authentication in the available evidence. These observations do not affect the advisor score.</p>
+        {#if typeof exposure.unclassifiedRoutes === 'number' && exposure.unclassifiedRoutes > 0}<p>{exposure.unclassifiedRoutes} route(s) could not be classified as application endpoints.</p>{/if}
+        {#if exposure.truncated === true}<p role="status">The inventory reached its inspection or display limit and is incomplete.</p>{/if}
+        {#if !Array.isArray(exposure.endpoints)}
+          <p role="status">Endpoint evidence is unavailable.</p>
+        {:else if exposure.endpoints.length}
+          <label>Show endpoints
+            <select aria-label="Filter API exposure endpoints" value={exposureFilter} onchange={(event) => (exposureFilter = event.currentTarget.value)}>
+              <option value="all">All endpoints</option><option value="undocumented">Undocumented</option>
+              <option value="unauthenticated">State-changing without authentication</option><option value="unknown">Unknown or unavailable evidence</option>
+            </select>
+          </label>
+          {#if exposureEndpoints.length}
+            <div class="table-wrap" role="region" aria-label="API exposure endpoints">
+              <table><thead><tr><th>Method</th><th>Path</th><th>OpenAPI</th><th>Authentication</th><th>Observations</th></tr></thead>
+                <tbody>{#each exposureEndpoints as endpoint: RestApiExposureEndpoint, index (`${index}-${endpoint.method}-${endpoint.path}`)}
+                  <tr><td><code>{endpoint.method || 'Unknown'}</code></td><td><code>{endpoint.path || 'Unknown'}</code></td><td>{documentationLabel(endpoint.documentation)}</td><td>{authenticationLabel(endpoint.authentication)}</td>
+                    <td>{#if endpoint.undocumented === true}Undocumented{/if}{#if endpoint.undocumented === true && endpoint.unauthenticatedMutation === true} · {/if}{#if endpoint.unauthenticatedMutation === true}State-changing without authentication{/if}{#if endpoint.undocumented !== true && endpoint.unauthenticatedMutation !== true}—{/if}</td></tr>
+                {/each}</tbody>
+              </table>
+            </div>
+          {:else}<p>No endpoints match this filter.</p>{/if}
+        {:else if exposure.status === 'PARTIAL'}
+          <p>No endpoint rows are available in the partial evidence.</p>
+        {:else}
+          <p>No application endpoints were identified.</p>
+        {/if}
+      {/if}
+    </section>
+  {/if}
+{/snippet}
+
+<style>
+  .exposure { padding: var(--s3) var(--s4); border-top: 1px solid var(--line); }
+  .exposure header { display: flex; justify-content: space-between; gap: var(--s3); }
+  .exposure h2 { margin: 0 0 var(--s1); }
+  .exposure p { margin: var(--s2) 0; }
+  .exposure label { display: block; margin: var(--s2) 0; }
+  .exposure select { margin-left: var(--s2); }
+  .table-wrap { max-height: 24rem; overflow: auto; }
+</style>

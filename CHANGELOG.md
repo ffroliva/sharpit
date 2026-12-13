@@ -11,12 +11,14 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 - REST API advisor reports a bounded exposure inventory after an explicit scan. It records documentation and conservative authentication evidence, masks route paths at capture, and marks unsupported or unknown evidence as partial or unavailable.
 - Vulnerability findings can be triaged through guarded `POST` and `DELETE /vulnerabilities/triage` actions. Decisions
-  persist in a bounded CycloneDX 1.6 VEX file configured by `SHARPIT_VULNERABILITIES_VEX_FILE`; the UI does not yet
-  provide triage controls.
+  persist in a bounded CycloneDX 1.6 VEX file configured by `SHARPIT_VULNERABILITIES_VEX_FILE`; the Dependencies view
+  provides explicit save and clear controls and preserves the server's reason when an action fails.
 - Dependency vulnerability reports include locally read licence evidence from installed Python distribution metadata,
-  with SPDX identifiers, categories, fixed source labels and an incomplete flag. MCP and CLI dependency queries match
-  licence values, SPDX identifiers and categories; compact tool results keep one entry per dependency and preview two
-  unassessed advisory IDs. The UI does not yet render licence evidence.
+  with SPDX identifiers, categories, fixed source labels and an incomplete flag. The Dependencies view displays and
+  filters this evidence, keeping unknown or incomplete evidence distinct from a permissive licence.
+- The Dependencies route is canonical at `#/dependencies`; `#/vulnerabilities` redirects while the panel id and API
+  paths remain `vulnerabilities`. The overview links to Dependencies, and the REST API view renders its masked-path
+  exposure inventory with documentation and authentication evidence.
 - Database advisor rule DB-POOL-006 (medium) reports a PostgreSQL, MySQL or MariaDB datasource whose engine uses
   `NullPool`, so connection pooling is disabled. The finding can be dismissed when an external pooler such as PgBouncer
   multiplexes the connections.

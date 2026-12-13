@@ -173,7 +173,7 @@ the panels below; trust `/panels` over this table if they ever disagree:
 | Mappings | `GET {api}/mappings/flat` | every route of the host app |
 | Loggers | `GET {api}/loggers`, `POST {api}/loggers/{name}` | change a level at runtime (write action) |
 | Beans | `GET {api}/beans` | dependency providers and their `dependencies` |
-| Dependencies | `GET {api}/vulnerabilities`, `POST {api}/vulnerabilities/scan` | installed distributions against OSV, scored with EPSS; the panel id, routes, CLI commands and settings retain `vulnerabilities` names |
+| Dependencies | `GET {api}/vulnerabilities`, `POST {api}/vulnerabilities/scan`, `POST` and `DELETE {api}/vulnerabilities/triage` | installed distributions against OSV, scored with EPSS; the UI route is `/dependencies`, while the panel id, API routes, CLI commands and settings retain `vulnerabilities` names |
 | Live Memory | `GET {api}/live-memory/footprint`, `POST {api}/live-memory/footprint` (`{"enabled": bool}`) | inspect or pause sharpit's capture hooks; status is available over MCP and CLI, while enable/disable are CLI and route actions only |
 | MCP server | `GET {api}/mcp-server`, `POST {api}/mcp` | MCP for agents: the read tools and `pentest_scan` |
 | CLI | `GET {api}/cli`, `POST {api}/cli/tools/{tool}` | the whole tool catalogue, including the 22 action tools (see Actions below; MCP serves one of them), over plain HTTP. The `sharpit` command-line client runs against this endpoint: it supports the advertised tools plus `tools` and `mcp status|enable|disable` (see Command-line client below; `sharpit --help` for usage) |
@@ -189,7 +189,8 @@ The REST API advisor's explicit scan includes a bounded exposure inventory from 
 documentation and conservative authentication evidence; unsupported or unknown evidence is partial or unavailable.
 The Dependencies report can include local licence evidence from installed distribution metadata. Licence values,
 SPDX identifiers and categories can be queried, and that evidence does not change vulnerability scores. Triage
-decisions are guarded actions saved as CycloneDX 1.6 VEX statements; `CONFIRMED` stays active and `ACCEPTED_RISK`
+decisions are guarded UI actions saved as CycloneDX 1.6 VEX statements; the UI displays licence sources and incomplete
+evidence, and filters the inventory by category. `CONFIRMED` stays active and `ACCEPTED_RISK`
 projects to `exploitable` with `will_not_fix`. The Security advisor marks WebSocket origin policy coverage incomplete
 when WebSocket routes are present; it does not assess custom interceptors, authentication or handshake acceptance.
 

@@ -86,6 +86,25 @@ export interface Vulnerability {
   fixedVersions: string[];
   fixAvailable: boolean;
   dismissed: boolean;
+  details?: string | null;
+  triage?: { state: string; vexState: string | null; justification: string | null } | null;
+  epssScore?: number | null;
+  epssPercentile?: number | null;
+  advisorySymbols?: string[];
+  advisorySymbolSource?: string | null;
+  runtimeReach?: Record<string, unknown> | null;
+}
+
+export interface DependencyLicenseEntry {
+  value: string;
+  spdxId: string | null;
+  category: string;
+  source: string;
+}
+
+export interface DependencyLicense {
+  entries: DependencyLicenseEntry[];
+  incomplete: boolean;
 }
 
 export interface DependencyAssessment {
@@ -102,6 +121,11 @@ export interface Dependency {
   highestSeverity: string;
   vulnerabilities: Vulnerability[];
   assessment?: DependencyAssessment;
+  license?: DependencyLicense | null;
+  groupId?: string;
+  artifactId?: string;
+  source?: string;
+  runtimeReach?: Record<string, unknown> | null;
 }
 
 export interface VulnReport {
@@ -119,6 +143,19 @@ export interface VulnReport {
     vulnerabilitiesFound: number;
   };
   dependencies: Dependency[];
+  evidence?: { usable: boolean; coverageComplete: boolean; limitations: string[] } | null;
+  coverage?: {
+    status: string;
+    archivesFound: number;
+    archivesIdentified: number;
+    archivesUnidentified: number;
+    unidentifiedArchives: string[];
+    unidentifiedArchivesTruncated: boolean;
+    archivesFirstParty: number;
+    firstPartyArchives: string[];
+    firstPartyArchivesTruncated: boolean;
+  } | null;
+  runtimeReach?: Record<string, unknown> | null;
 }
 
 export interface ToolInfo {
@@ -379,6 +416,58 @@ export interface AdvisorReport {
   evidence?: { usable: boolean; coverageComplete: boolean; limitations: string[] };
   results?: AdvisorRule[];
   violationDetails?: { scanId: string | null };
+  exposure?: RestApiExposure | null;
+}
+
+export interface RestApiExposureEndpoint {
+  method: string;
+  path: string;
+  documentation: string;
+  authentication: string;
+  undocumented: boolean;
+  unauthenticatedMutation: boolean;
+}
+
+export interface RestApiExposure {
+  status: string;
+  source: string;
+  message: string;
+  undocumentedCount: number | null;
+  unauthenticatedMutationCount: number | null;
+  unclassifiedRoutes: number | null;
+  truncated: boolean | null;
+  endpoints: RestApiExposureEndpoint[] | null;
+}
+export interface RestApiReport extends AdvisorReport {
+  localOnly: boolean;
+  disclaimer: string;
+  basePackages: string[];
+  controllersAnalyzed: number;
+  handlersAnalyzed: number;
+  rulesEvaluated: number;
+  violationsFound: number;
+  scan: {
+    analyzer: string;
+    status: string;
+    message: string;
+    scannedAt: number | null;
+    rulesEvaluated: number;
+    controllersAnalyzed: number;
+    handlersAnalyzed: number;
+    violationsFound: number;
+  };
+  evidence: { usable: boolean; coverageComplete: boolean; limitations: string[] };
+  results: AdvisorRule[];
+  violationDetails: {
+    scanId: string | null;
+    total: number;
+    retained: number;
+    retentionLimit: number;
+    truncated: boolean;
+    locationNotes: string[];
+    changes: null;
+  };
+  exposure: RestApiExposure | null;
 }
 export interface ViolationsPage { violations: string[]; fingerprints?: string[]; page: { offset: number; returned: number; hasMore: boolean } }
 

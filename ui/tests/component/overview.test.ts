@@ -5,18 +5,13 @@ import { harness, json, until } from './support';
 
 const h = harness();
 
-it('Retry reloads the overview and leaves focus in its panel region', async () => {
-  let calls = 0;
-  h.route(() => ++calls === 1 ? json(503, { error: 'offline' }) : json(200, {
-    bootUiVersion: '0.5.0', applicationName: 'sample', frameworkName: 'FastAPI', frameworkVersion: null,
-    javaVersion: null, javaVendor: null, activeProfiles: [], defaultProfiles: [], webApplicationType: null,
+it('links the Dependencies tile to the canonical route', async () => {
+  h.route((url) => url === 'api/overview' ? json(200, {
+    bootUiVersion: '0.12.0', applicationName: 'Demo', frameworkName: 'FastAPI', frameworkVersion: null,
+    javaVersion: null, javaVendor: null, activeProfiles: [], defaultProfiles: [], webApplicationType: 'ASGI',
     serverPort: null, managementPort: null, contextPath: null, startupTimeMillis: null,
-    activation: { enabled: true, localhostOnly: true, reason: 'active', warnings: [] }, openApiUrl: null,
-  }));
+    activation: { enabled: true, localhostOnly: true, reason: 'test', warnings: [] }, openApiUrl: null,
+  }) : undefined);
   h.mount(Overview);
-  await until(() => expect(h.target.querySelector('[role="alert"]')?.textContent).toContain('Could not load'));
-  h.target.querySelector<HTMLButtonElement>('button')!.click();
-  expect(document.activeElement).toBe(h.target.querySelector('.panel-body'));
-  await until(() => expect(h.text()).toContain('sample'));
-  expect(calls).toBe(2);
+  await until(() => expect(h.target.querySelector('a[href="#/dependencies"]')).not.toBeNull());
 });

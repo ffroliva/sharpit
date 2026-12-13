@@ -18,7 +18,7 @@
    */
   let {
     title, panel = null, report, loadError = null, onScan, onDismiss, onRestore, onDismissFinding, loadViolations,
-    scanDisabledReason = null, vulnerabilities = false, loadDismissed, scanLabel, status, onretry, children, after,
+    scanDisabledReason = null, vulnerabilities = false, loadDismissed, scanLabel, status, onretry, children, before, after,
   }: {
     title: string;
     panel?: Panel | Partial<Panel> | null;
@@ -40,6 +40,7 @@
     vulnerabilities?: boolean;
     scanLabel?: (phase: Phase) => string;
     status?: Snippet<[Phase]>;
+    before?: Snippet;
     after?: Snippet;
     children?: Snippet<[{ phase: Phase; pending: string | null; toggle: (ruleId: string, dismissed: boolean) => void }]>;
   } = $props();
@@ -249,6 +250,7 @@
         </section>
       {/if}
 
+      {@render before?.()}
       {#if children}
         {@render children({ phase, pending, toggle })}
       {:else if phase === 'never-scanned' || phase === 'scanning'}

@@ -4,7 +4,7 @@
   import { scannedWhen, upgradeHint } from '../lib/format';
   import { panelActionReason } from '../lib/panelState';
   import { dependencyRisk } from '../lib/score';
-  import type { Dependency, Panel, Vulnerability, VulnReport } from '../lib/types';
+  import type { Dependency, DependencyLicenseEntry, Panel, Vulnerability, VulnReport } from '../lib/types';
 
   let { panel }: { panel: Panel } = $props();
 
@@ -12,20 +12,89 @@
 
   let report = $state<VulnReport | null>(null);
   let loadError = $state<string | null>(null);
+  let licenseFilter = $state('ALL');
+  let triageEditor = $state<{ key: string; state: string; justification: string; error: string | null } | null>(null);
+  let triageSaving = $state(false);
+
+  const licenseCategories = [
+    { value: 'PERMISSIVE', label: 'Permissive' },
+    { value: 'WEAK_COPYLEFT', label: 'Weak copyleft' },
+    { value: 'STRONG_COPYLEFT', label: 'Strong copyleft' },
+    { value: 'NETWORK_COPYLEFT', label: 'Network copyleft' },
+    { value: 'OTHER_UNKNOWN', label: 'Other / unknown' },
+  ];
+  const licenseEntries = (dep: Dependency): DependencyLicenseEntry[] =>
+    Array.isArray(dep?.license?.entries) ? dep.license.entries.filter((entry) => entry && typeof entry.value === 'string') : [];
+  const licenseCategory = (category: string | null | undefined) =>
+    licenseCategories.find((item) => item.value === category)?.label ?? 'Other / unknown';
+  const dependencyLicenseCategories = (dep: Dependency) => {
+    const entries = licenseEntries(dep);
+    const categories = new Set(entries.map((entry) =>
+      licenseCategories.some((item) => item.value === entry.category) ? entry.category : 'OTHER_UNKNOWN'));
+    if (!entries.length || dep.license?.incomplete) categories.add('OTHER_UNKNOWN');
+    return categories;
+  };
+  const visibleDependencies = $derived((report?.dependencies ?? []).filter((dep) =>
+    licenseFilter === 'ALL' || dependencyLicenseCategories(dep).has(licenseFilter)));
+
+  function normalizeReport(value: unknown): VulnReport {
+    const raw = value && typeof value === 'object' ? value as Record<string, any> : {};
+    const scan = raw.scan && typeof raw.scan === 'object' ? raw.scan as Record<string, any> : {};
+    const status = typeof scan.status === 'string' ? scan.status : 'UNKNOWN';
+    return {
+      ...raw,
+      scan: {
+        ...scan,
+        scanner: typeof scan.scanner === 'string' ? scan.scanner : 'Unknown',
+        status,
+        message: typeof scan.message === 'string' ? scan.message : 'Scan status is unavailable.',
+        scannedAt: typeof scan.scannedAt === 'number' ? scan.scannedAt : ['NOT_SCANNED', 'DISABLED'].includes(status) ? null : 0,
+        packagesScanned: typeof scan.packagesScanned === 'number' ? scan.packagesScanned : null,
+        packagesSkipped: typeof scan.packagesSkipped === 'number' ? scan.packagesSkipped : null,
+        vulnerabilitiesFound: typeof scan.vulnerabilitiesFound === 'number' ? scan.vulnerabilitiesFound : null,
+      },
+      severityCounts: Array.isArray(raw.severityCounts)
+        ? raw.severityCounts.filter((item: unknown) => item && typeof item === 'object' && typeof (item as any).severity === 'string' && typeof (item as any).count === 'number')
+        : [],
+      dependencies: Array.isArray(raw.dependencies)
+        ? raw.dependencies.filter((dep: unknown) => dep && typeof dep === 'object').map((dep: any) => ({
+          ...dep,
+          vulnerabilities: Array.isArray(dep.vulnerabilities) ? dep.vulnerabilities.filter(Boolean) : dep.vulnerabilities,
+        }))
+        : [],
+    } as VulnReport;
+  }
 
   const SEVERITY = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'UNKNOWN', 'NONE'];
   const rank = (severity: string) => (SEVERITY.indexOf(severity) + 7) % 7; // unknown words sort last
   // worst first, so the finding to fix next is at the top
   const findings = $derived(
     (report?.dependencies ?? [])
-      .flatMap((dep) => dep.vulnerabilities.map((v) => ({ dep, v })))
+      .flatMap((dep) => (Array.isArray(dep?.vulnerabilities) ? dep.vulnerabilities : []).filter(Boolean).map((v) => ({ dep, v })))
       .sort((a, b) => rank(a.v.severity) - rank(b.v.severity)),
   );
-  const active = $derived(report?.scan.vulnerabilitiesFound ?? 0);
+  const active = $derived(typeof report?.scan?.vulnerabilitiesFound === 'number' ? report.scan.vulnerabilitiesFound : null);
   const unassessedIds = (dep: Dependency) => dep.assessment?.unassessedAdvisoryIds ?? [];
   const unassessedCount = (dep: Dependency) => dep.assessment?.unassessedAdvisoryCount ?? 0;
+  const fixedVersions = (v: Vulnerability) => Array.isArray(v?.fixedVersions) ? v.fixedVersions : [];
+  const hasFixedVersionEvidence = (v: Vulnerability) => Array.isArray(v?.fixedVersions);
+  const hasFindingIdentity = (dep: Dependency, v: Vulnerability) =>
+    typeof dep?.packageName === 'string' && !!dep.packageName && typeof v?.id === 'string' && !!v.id;
   const totalUnassessedCandidates = $derived(
     (report?.dependencies ?? []).reduce((sum, dep) => sum + unassessedCount(dep), 0),
+  );
+  const assessmentComplete = $derived(
+    report?.scan?.status === 'SCANNED' && report.scan.packagesSkipped === 0 && typeof report.scan.packagesScanned === 'number' &&
+      report.scan.vulnerabilitiesFound === 0 && typeof report.total === 'number' && typeof report.vulnerable === 'number' &&
+      report.evidence?.usable === true && report.evidence.coverageComplete === true && Array.isArray(report.evidence.limitations) &&
+      report.evidence.limitations.length === 0 && report.coverage?.status === 'COMPLETE' && Array.isArray(report.dependencies) &&
+      report.total === report.dependencies.length && report.severityCounts.length > 0 &&
+      report.dependencies.every((dep) => typeof dep.vulnerabilityCount === 'number' && typeof dep.highestSeverity === 'string' &&
+        Array.isArray(dep.vulnerabilities) && dep.vulnerabilities.every((v) => typeof v?.id === 'string' && !!v.id &&
+          typeof v.severity === 'string' && typeof v.dismissed === 'boolean') &&
+        dep.assessment?.queryComplete === true && dep.assessment?.detailAssessmentComplete === true &&
+        Array.isArray(dep.assessment.unassessedAdvisoryIds) && typeof dep.assessment.unassessedAdvisoryCount === 'number' &&
+        unassessedCount(dep) === 0),
   );
 
   // sharpit's rule id (dismissals.py): `<vulnId>::pypi:<name>`
@@ -34,22 +103,53 @@
 
   async function load() {
     try {
-      report = await get<VulnReport>('vulnerabilities');
+      report = normalizeReport(await get<unknown>('vulnerabilities'));
       loadError = null;
     } catch (e) {
       loadError = errorText(e);
     }
   }
-  const reload = async () => void (report = await get<VulnReport>('vulnerabilities')); // a failed reload keeps the old report
+  const reload = async () => void (report = normalizeReport(await get<unknown>('vulnerabilities'))); // a failed reload keeps the old report
 
   const tone = (severity: string) =>
     severity === 'CRITICAL' || severity === 'HIGH' ? 'danger' : severity === 'MEDIUM' ? 'warn' : 'muted';
   const cvssTooltip = (v: Vulnerability) => {
-    if (v.score === null || !v.cvssVersion) return undefined;
+    if (typeof v?.score !== 'number' || !Number.isFinite(v.score) || typeof v.cvssVersion !== 'string' || !v.cvssVersion) return undefined;
     const versionLabel = `CVSS v${v.cvssVersion}`;
     const scoreSource = v.cvssVersion === '4.0' ? 'vector' : 'Base vector';
     return `Scored from ${versionLabel} ${scoreSource} (${v.score.toFixed(1)}).`;
   };
+
+  function openTriage(dep: Dependency, v: Vulnerability) {
+    if (panel.readOnly || triageSaving || !hasFindingIdentity(dep, v)) return;
+    triageEditor = {
+      key: ruleId(dep, v), state: v.triage?.state === 'DISMISSED' ? '' : v.triage?.state ?? '',
+      justification: v.triage?.justification ?? '', error: null,
+    };
+  }
+
+  async function mutateTriage(method: 'POST' | 'DELETE') {
+    const editor = triageEditor;
+    if (!editor || triageSaving || panel.readOnly) return;
+    triageSaving = true;
+    editor.error = null;
+    try {
+      if (method === 'POST') {
+        await post('vulnerabilities/triage', {
+          key: editor.key, state: editor.state,
+          justification: editor.state === 'NOT_AFFECTED' ? editor.justification : null,
+        });
+      } else {
+        await del('vulnerabilities/triage', undefined, { key: editor.key });
+      }
+      report = normalizeReport(await get<unknown>('vulnerabilities'));
+      triageEditor = null;
+    } catch (error) {
+      editor.error = errorText(error);
+    } finally {
+      triageSaving = false;
+    }
+  }
 
   load();
 </script>
@@ -63,7 +163,7 @@
   onretry={load}
   scanDisabledReason={report && !report.scanningEnabled ? report.scan.message : null}
   scanLabel={(phase) => (phase === 'scanning' ? 'Scanning…' : phase === 'results' || phase === 'failed' ? 'Scan again' : 'Scan with OSV.dev')}
-  onScan={async () => void (report = await post<VulnReport>('vulnerabilities/scan'))}
+  onScan={async () => void (report = normalizeReport(await post<unknown>('vulnerabilities/scan')))}
   onDismiss={async (rule) => { await post(path(rule)); await reload(); }}
   onRestore={async (rule) => { await del(path(rule)); await reload(); }}
 >
@@ -96,9 +196,9 @@
     {:else if phase === 'results' && report}
       <section class="block summary">
         <p>
-          {#if active === 0 && totalUnassessedCandidates === 0}
+          {#if active === 0 && totalUnassessedCandidates === 0 && assessmentComplete}
             <span class="ok">No known vulnerabilities</span> in {report.scan.packagesScanned} packages.
-          {:else if active === 0}
+          {:else if active === 0 || active === null}
             <span class="warn">Assessment incomplete</span> in {report.scan.packagesScanned} packages.
           {:else}
             <strong>{report.vulnerable}</strong> of {report.total} packages have {active} known
@@ -116,6 +216,7 @@
         {/if}
         {#if report.scan.status === 'PARTIAL'}<p class="warn">{report.scan.message}</p>{/if}
       </section>
+      <details class="vex-help"><summary>What is VEX?</summary><p>VEX (Vulnerability Exploitability eXchange) describes whether a known vulnerability affects a product and why.</p></details>
       {#if findings.length > 0}
         <table>
           <thead>
@@ -124,16 +225,17 @@
           <tbody>
             {#each findings as { dep, v } (ruleId(dep, v))}
               <tr class:dismissed={v.dismissed}>
-                <td class="mono">{dep.packageName} {dep.version}</td>
+                <td class="mono">{dep.packageName || 'Unknown package'} {dep.version || 'Unknown version'}</td>
                 <td>
-                  <a class="mono" href="https://osv.dev/vulnerability/{encodeURIComponent(v.id)}" target="_blank" rel="noreferrer">{v.id}</a>
-                  {#if v.aliases.length}<span class="mono muted sm"> {v.aliases.join(', ')}</span>{/if}
+                  {#if typeof v.id === 'string' && v.id}<a class="mono" href="https://osv.dev/vulnerability/{encodeURIComponent(v.id)}" target="_blank" rel="noreferrer">{v.id}</a>
+                  {:else}<span class="muted">Advisory ID unavailable</span>{/if}
+                  {#if Array.isArray(v.aliases) && v.aliases.length}<span class="mono muted sm"> {v.aliases.join(', ')}</span>{/if}
                   {#if v.summary}<span class="line muted">{v.summary}</span>{/if}
                 </td>
                 <td>
                   <span class={v.dismissed ? 'muted' : tone(v.severity)} title={cvssTooltip(v)}>
                     {v.severity}
-                    {#if v.score !== null}
+                    {#if typeof v.score === 'number' && Number.isFinite(v.score)}
                       <span class="muted"> · {v.score.toFixed(1)}</span>
                       {#if v.cvssVersion}<span class="tag muted"> · CVSS v{v.cvssVersion}</span>{/if}
                     {/if}
@@ -141,20 +243,63 @@
                   {#if v.dismissed}<span class="tag muted">dismissed</span>{/if}
                 </td>
                 <td>
-                  {#if upgradeHint(dep.packageName, v.fixedVersions)}
-                    <code class="hint">{upgradeHint(dep.packageName, v.fixedVersions)}</code>
-                  {:else if v.fixedVersions.length > 0}<span class="muted">No fix listed above your version</span>
+                  {#if upgradeHint(dep.packageName, fixedVersions(v))}
+                    <code class="hint">{upgradeHint(dep.packageName, fixedVersions(v))}</code>
+                  {:else if !hasFixedVersionEvidence(v)}<span class="muted">Fix information unavailable</span>
+                  {:else if fixedVersions(v).length > 0}<span class="muted">No fix listed above your version</span>
                   {:else}<span class="muted">No fixed version yet</span>{/if}
                 </td>
                 <td class="num">
                   <button
                     onclick={() => toggle(ruleId(dep, v), v.dismissed)}
-                    disabled={!!pending || !!actionReason}
+                    disabled={!!pending || !!actionReason || !hasFindingIdentity(dep, v)}
                     title={actionReason ?? undefined}
                     aria-label="{v.dismissed ? 'Restore' : 'Dismiss'} {v.id} in {dep.packageName}"
                   >
                     {v.dismissed ? 'Restore' : 'Dismiss'}
                   </button>
+                </td>
+              </tr>
+              <tr>
+                <td colspan="5">
+                  {#if v.triage}<span class="tag muted">{v.triage.state === 'CONFIRMED' ? 'Confirmed' : v.triage.state}</span>{/if}
+                  <button type="button" aria-label="{v.triage ? 'Edit triage' : 'Triage'} {v.id || 'advisory'} in {dep.packageName || 'unknown package'}" disabled={triageSaving || panel.readOnly || !!actionReason || !hasFindingIdentity(dep, v)} title={actionReason ?? undefined} onclick={() => openTriage(dep, v)}>
+                    {v.triage ? 'Edit triage' : 'Triage'}
+                  </button>
+                  {#if triageEditor?.key === ruleId(dep, v)}
+                    <form aria-label="Vulnerability triage" onsubmit={(event) => { event.preventDefault(); void mutateTriage('POST'); }}>
+                      {#if triageEditor.error}<p role="alert">{triageEditor.error}. Your draft is unchanged; try again.</p>{/if}
+                      <label>Decision
+                        <select required value={triageEditor.state} disabled={triageSaving || panel.readOnly} onchange={(event) => { if (triageEditor) triageEditor.state = event.currentTarget.value; }}>
+                          <option value="" disabled>Choose a decision</option>
+                          <option value="NOT_AFFECTED">Not affected</option>
+                          <option value="FALSE_POSITIVE">False positive</option>
+                          <option value="ACCEPTED_RISK">Accepted risk</option>
+                          <option value="CONFIRMED">Confirmed</option>
+                        </select>
+                      </label>
+                      {#if triageEditor.state === 'NOT_AFFECTED'}
+                        <label>VEX justification
+                          <select required value={triageEditor.justification} disabled={triageSaving || panel.readOnly} onchange={(event) => { if (triageEditor) triageEditor.justification = event.currentTarget.value; }}>
+                            <option value="" disabled>Choose a justification</option>
+                            <option value="code_not_present">Code not present</option>
+                            <option value="code_not_reachable">Code not reachable</option>
+                            <option value="requires_configuration">Requires configuration</option>
+                            <option value="requires_dependency">Requires dependency</option>
+                            <option value="requires_environment">Requires environment</option>
+                            <option value="protected_by_compiler">Protected by compiler</option>
+                            <option value="protected_at_runtime">Protected at runtime</option>
+                            <option value="protected_at_perimeter">Protected at perimeter</option>
+                            <option value="protected_by_mitigating_control">Protected by mitigating control</option>
+                          </select>
+                        </label>
+                        <details><summary>What is VEX?</summary><p>VEX (Vulnerability Exploitability eXchange) describes whether a known vulnerability affects a product and why.</p></details>
+                      {/if}
+                      <button type="submit" disabled={triageSaving || panel.readOnly || !triageEditor.state || (triageEditor.state === 'NOT_AFFECTED' && !triageEditor.justification)}>Save decision</button>
+                      {#if v.triage}<button type="button" disabled={triageSaving || panel.readOnly} onclick={() => void mutateTriage('DELETE')}>Clear triage</button>{/if}
+                      <button type="button" disabled={triageSaving} onclick={() => (triageEditor = null)}>Cancel</button>
+                    </form>
+                  {/if}
                 </td>
               </tr>
             {/each}
@@ -168,14 +313,26 @@
 </AdvisorPanel>
 
 {#snippet inventory(scanned = false)}
-  {#if report && report.dependencies.length > 0}
+  {#if report && Array.isArray(report.dependencies) && report.dependencies.length > 0}
+    <label>Filter by licence category
+      <select aria-label="Filter by licence category" value={licenseFilter} onchange={(event) => (licenseFilter = event.currentTarget.value)}>
+        <option value="ALL">Any licence category</option>
+        {#each licenseCategories as category}<option value={category.value}>{category.label}</option>{/each}
+      </select>
+    </label>
     <table>
-      <thead><tr><th>Package</th><th>Version</th>{#if scanned}<th>Result</th>{/if}</tr></thead>
+      <thead><tr><th>Package</th><th>Version</th><th>Licence</th>{#if scanned}<th>Result</th>{/if}</tr></thead>
       <tbody>
-        {#each report.dependencies as dep (dep.packageName + dep.version)}
+        {#each visibleDependencies as dep (dep.packageName + dep.version)}
           {@const open = dep.vulnerabilityCount}
           <tr>
             <td class="mono">{dep.packageName}</td><td class="mono">{dep.version}</td>
+            <td>
+              {#if licenseEntries(dep).length}
+                {#each licenseEntries(dep) as entry}<div>{entry.value}{#if entry.spdxId && entry.spdxId !== entry.value} ({entry.spdxId}){/if}<div class="muted sm">{licenseCategory(entry.category)} · {entry.source || 'Source unavailable'}</div></div>{/each}
+              {:else}<span class="muted">Unknown</span>{/if}
+              {#if dep.license?.incomplete}<div class="muted sm">Evidence incomplete</div>{/if}
+            </td>
             {#if scanned}
               {@const risk = dependencyRisk(dep, report.scan.status)}
               {@const candidates = unassessedIds(dep)}
@@ -183,7 +340,7 @@
               <td class={open ? tone(dep.highestSeverity) : 'muted'}>
                 {#if open}
                   {open} known {open === 1 ? 'vulnerability' : 'vulnerabilities'}
-                {:else if risk === 'Not assessed'}
+                {:else if risk === 'Not assessed' || !assessmentComplete}
                   Not assessed
                 {:else}
                   no known issues
@@ -217,5 +374,6 @@
   tr.dismissed td { color: var(--muted); }
   tr.dismissed .mono { text-decoration: line-through; }
   .line { display: block; }
+  .vex-help { padding: var(--s2) var(--s4); }
   .hint { user-select: all; white-space: nowrap; } /* one click selects the whole command */
 </style>
