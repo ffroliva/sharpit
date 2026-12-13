@@ -85,7 +85,7 @@ ROWS = [
     ("log-tail-stream", "GET", "/sharpit/api/log-tail/stream", 200, True),
     ("vulnerabilities", "GET", "/sharpit/api/vulnerabilities", 200, True),
     ("vulnerability-triage-post", "POST", "/sharpit/api/vulnerabilities/triage", 400, True),
-    ("vulnerability-triage-delete", "DELETE", "/sharpit/api/vulnerabilities/triage", 400, True),
+    ("vulnerability-triage-delete", "DELETE", "/sharpit/api/vulnerabilities/triage", 415, True),
     ("rest-api", "GET", "/sharpit/api/rest-api", 200, True),
     ("rest-api-violations", "GET", "/sharpit/api/rest-api/rules/RAPI-MAP-001/violations", 400, True),  # no scanId
     ("rest-api-error-contract", "GET", "/sharpit/api/rest-api/error-contract", 200, True),

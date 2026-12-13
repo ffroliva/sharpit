@@ -554,6 +554,9 @@ def _vulnerability_routes(ctx: SharpitContext) -> list[BaseRoute]:
 
 def _vulnerability_triage(ctx: SharpitContext) -> Callable[[Request], Any]:
     async def handle(request: Request) -> Response:
+        content_type = request.headers.get("content-type", "")
+        if content_type.partition(";")[0].strip().lower() != "application/json":
+            return error(415, "Unsupported Media Type")
         raw = await _read_capped(request, _VEX_TRIAGE_BODY_CAP)
         if raw is None:
             return error(413, _PAYLOAD_TOO_LARGE)

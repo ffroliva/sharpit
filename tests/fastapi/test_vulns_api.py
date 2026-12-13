@@ -230,7 +230,12 @@ def test_vulnerability_triage_routes_write_and_clear_legacy_dismissal(tmp_state_
 def test_vulnerability_triage_rejects_invalid_bodies(tmp_state_dir: Path, method: str, body: bytes):
     client = _client(tmp_state_dir, vulnerabilities_vex_file=str(tmp_state_dir / "vex.json"))
 
-    response = client.request(method, "/sharpit/api/vulnerabilities/triage", content=body)
+    response = client.request(
+        method,
+        "/sharpit/api/vulnerabilities/triage",
+        content=body,
+        headers={"content-type": "application/json"},
+    )
 
     assert response.status_code == 400
     assert "error" in response.json()
@@ -240,10 +245,27 @@ def test_vulnerability_triage_rejects_invalid_bodies(tmp_state_dir: Path, method
 def test_vulnerability_triage_bounds_request_body_before_parsing(tmp_state_dir: Path):
     client = _client(tmp_state_dir)
 
-    response = client.post("/sharpit/api/vulnerabilities/triage", content=b" " * 4097)
+    response = client.post(
+        "/sharpit/api/vulnerabilities/triage",
+        content=b" " * 4097,
+        headers={"content-type": "application/json"},
+    )
 
     assert response.status_code == 413
     assert response.json() == {"error": "Request payload exceeds limit"}
+
+
+def test_vulnerability_triage_requires_json_content_type(tmp_state_dir: Path):
+    client = _client(tmp_state_dir)
+
+    response = client.post(
+        "/sharpit/api/vulnerabilities/triage",
+        content=json.dumps({"key": RULE, "state": "CONFIRMED"}),
+        headers={"content-type": "text/plain"},
+    )
+
+    assert response.status_code == 415
+    assert response.json() == {"error": "Unsupported Media Type"}
 
 
 def test_vulnerability_triage_is_refused_by_read_only_panel(tmp_state_dir: Path):
