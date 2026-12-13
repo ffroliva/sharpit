@@ -91,9 +91,9 @@
         </div>
         {#if selectedName}<section class="detail" aria-label="Metric details" aria-busy={detailLoading}><h2>{selectedName}</h2>{#if detailError}<p role="alert" class="danger">{detailError}</p>{:else if detailLoading}<p role="status">Loading metric details…</p>{:else if detail}
           <p>{detail.description ?? 'No description available.'} · {detail.type} · {detail.baseUnit ?? 'Unit unavailable'}</p>
-          <h3>Measurements</h3>{#if detail.measurements.length}<dl>{#each detail.measurements as measurement}<div><dt>{measurement.statistic}</dt><dd>{number(measurement.value)}</dd></div>{/each}</dl>{:else}<p>Measurements unavailable.</p>{/if}
+          <h2 class="sub">Measurements</h2>{#if detail.measurements.length}<dl>{#each detail.measurements as measurement}<div><dt>{measurement.statistic}</dt><dd>{number(measurement.value)}</dd></div>{/each}</dl>{:else}<p>Measurements unavailable.</p>{/if}
           {#each detail.availableTags as tag (tag.key)}<fieldset><legend>{tag.key}</legend>{#each tag.values ?? [] as value}<button class:chosen={tags.includes(`${tag.key}:${value}`)} aria-pressed={tags.includes(`${tag.key}:${value}`)} onclick={() => toggleTag(tag.key, value)}>{value}</button>{/each}{#if tag.truncated}<span class="muted">Additional tag values omitted.</span>{/if}</fieldset>{/each}
-          <h3>Samples ({detail.samplePage.returned} of {detail.totalSamples}{detail.samplesTruncated ? ', truncated' : ''})</h3>{#if detail.samples.length}<div class="table-wrap"><table><thead><tr><th scope="col">Tags</th><th scope="col">Measurements</th></tr></thead><tbody>{#each detail.samples as sample}<tr><td>{sample.tags.map((tag) => `${tag.key}=${tag.value}`).join(', ') || 'No tags'}</td><td>{sample.measurements.map((item) => `${item.statistic}: ${number(item.value)}`).join(', ') || 'Unavailable'}</td></tr>{/each}</tbody></table></div>{:else}<p>No samples are available for this tag selection.</p>{/if}
+          <h2 class="sub">Samples ({detail.samplePage.returned} of {detail.totalSamples}{detail.samplesTruncated ? ', truncated' : ''})</h2>{#if detail.samples.length}<div class="table-wrap"><table><thead><tr><th scope="col">Tags</th><th scope="col">Measurements</th></tr></thead><tbody>{#each detail.samples as sample}<tr><td>{sample.tags.map((tag) => `${tag.key}=${tag.value}`).join(', ') || 'No tags'}</td><td>{sample.measurements.map((item) => `${item.statistic}: ${number(item.value)}`).join(', ') || 'Unavailable'}</td></tr>{/each}</tbody></table></div>{:else}<p>No samples are available for this tag selection.</p>{/if}
           <div class="paging"><button disabled={sampleOffset === 0 || detailLoading} onclick={() => void loadDetail(Math.max(0, sampleOffset - detail.samplePage.limit))}>Previous samples</button><span>{detail.samplePage.returned ? sampleOffset + 1 : 0}–{sampleOffset + detail.samplePage.returned} of {detail.totalSamples}</span><button disabled={!detail.samplePage.hasMore || detailLoading} onclick={() => void loadDetail(sampleOffset + detail.samplePage.limit)}>Next samples</button></div>
         {/if}</section>{/if}
       </div>
@@ -104,7 +104,7 @@
 <style>
   .groups, .filters, .detail { padding: var(--s3) 0; border-bottom: 1px solid var(--line); }
   h2 { font-size: 14.5px; font-weight: 600; margin: 0 0 var(--s2); }
-  h3 { font-size: 13px; font-weight: 600; margin: var(--s3) 0 var(--s1); }
+  h2.sub { font-size: 13px; font-weight: 600; margin: var(--s3) 0 var(--s1); }
   .groups button, fieldset button { margin: 0 var(--s1) var(--s1) 0; }
   .groups .selected, .chosen { background: var(--sel); }
   .groups p { margin: var(--s1) 0 0; }
