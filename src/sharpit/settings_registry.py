@@ -133,6 +133,14 @@ def _agent_sensors(raw: object) -> tuple[str, ...]:
     return values
 
 
+def _rest_api_action_words(raw: object) -> tuple[str, ...]:
+    """BootUI RestApiActionVocabulary: bounded path-segment tokens, normalized and unique."""
+    values = tuple(dict.fromkeys(value.lower() for value in _items(raw)))
+    if any(not _REST_API_ACTION_WORD.fullmatch(value) for value in values) or len(values) > 200:
+        raise ValueError(raw)
+    return values
+
+
 def _duration(raw: object) -> float:
     if isinstance(raw, (int, float)) and not isinstance(raw, bool):
         seconds = float(raw)
@@ -154,6 +162,7 @@ def _jfr_max_duration(raw: object) -> float:
 
 
 _MODULE_NAME = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*")
+_REST_API_ACTION_WORD = re.compile(r"[a-z0-9][a-z0-9_.~-]{0,63}")
 
 
 def _module_name(raw: object) -> str:
@@ -298,6 +307,8 @@ SPECS: dict[str, tuple[_Parser, Any]] = {
     "runtime_journal_queue_capacity": (_int, 10_000),
     "runtime_journal_sources": (_journal_sources, None),
     "agent_sensors": (_agent_sensors, None),
+    "rest_api_naming_extra_action_words": (_rest_api_action_words, None),
+    "rest_api_naming_ignored_words": (_rest_api_action_words, None),
     "agent_security_sinks_request_values": (parse_bool, False),
     "runtime_insights_ai_token_threshold": (_int, None),
     "resources_jfr_max_duration": (_jfr_max_duration, None),
@@ -448,6 +459,8 @@ _NON_CREDENTIAL_FIELDS = {
     "runtime_journal_queue_capacity": "Journal queue count limit, not a credential.",
     "runtime_journal_sources": "Journal source names, not credentials.",
     "agent_sensors": "Agent sensor ids, not credentials.",
+    "rest_api_naming_extra_action_words": "REST API action path words, not credentials.",
+    "rest_api_naming_ignored_words": "REST API resource path words, not credentials.",
     "agent_security_sinks_request_values": _FLAG,
     "runtime_insights_ai_token_threshold": "Token count threshold, not a credential.",
     "resources_jfr_max_duration": "Profiling duration limit, not a credential.",

@@ -38,6 +38,8 @@ The request id response header is enabled by default when the `http-exchanges` p
 | `SHARPIT_VULNERABILITIES_EPSS_BASE_URI` | `vulnerabilities_epss_base_uri` | `https://api.first.org` | EPSS endpoint, `http` or `https` only |
 | `SHARPIT_VULNERABILITIES_REQUEST_TIMEOUT` | `vulnerabilities_request_timeout` | `10s` | per-request timeout |
 | `SHARPIT_VULNERABILITIES_SCAN_TIMEOUT` | `vulnerabilities_scan_timeout` | `60s` | whole vulnerability scan deadline; durations accept `Ns`, `Nms` or bare seconds; invalid values use the fail-safe 60 s and record a warning. When it expires, the scan reports `PARTIAL` with results read so far |
+| `SHARPIT_REST_API_NAMING_EXTRA_ACTION_WORDS` | `rest_api_naming_extra_action_words` | empty | comma-separated action words recognized by RAPI-NAME-001; invalid entries use the empty list and mark the scan partial |
+| `SHARPIT_REST_API_NAMING_IGNORED_WORDS` | `rest_api_naming_ignored_words` | empty | comma-separated resource words that take precedence over action words; invalid entries use the empty list and mark the scan partial |
 | `SHARPIT_VULNERABILITIES_MAX_PACKAGES` | `vulnerabilities_max_packages` | `500` | packages sent to OSV |
 | `SHARPIT_VULNERABILITIES_MAX_ADVISORIES` | `vulnerabilities_max_advisories` | `200` | advisories kept per scan |
 | `SHARPIT_MCP_ENABLED` | `mcp_enabled` | `OFF` | `ON` enables the MCP endpoint |

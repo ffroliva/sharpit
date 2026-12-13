@@ -563,16 +563,15 @@ def test_rapi_ver_001_fires_on_inconsistent_versioning_ignoring_api_docs() -> No
 
 
 @pytest.mark.bootui("rule:RAPI-VER-001")
-def test_rapi_ver_001_fires_when_no_handler_is_versioned() -> None:
-    # ported: RestApiRulesTests.versioningRulesFlagWildcardAndMissingVersion
+def test_rapi_ver_001_passes_when_no_handler_is_versioned() -> None:
+    # ported: RestApiRulesTests.versioningRulesFlagWildcardAndUnevenVersioningOnly
     app = _app()
 
     @app.get("/orders", summary="s", tags=["t"])
     def list_orders(limit: int = 10) -> list[Payload]:
         return []
 
-    finding = _one(app, "RAPI-VER-001", "INFO")
-    assert finding.target == "application"
+    assert _findings(app, "RAPI-VER-001") == []
 
 
 # Guard, not a port: BootUI has no case for a path with no fixed segment; it must stay an API handler.

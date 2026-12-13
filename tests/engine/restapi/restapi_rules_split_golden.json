@@ -6,8 +6,8 @@
   },
   {
     "ruleId": "RAPI-NAME-001",
-    "message": "app.pets:read_pets [GET /v1/get-pets] \u2014 verb in path",
-    "location": "GET /v1/get-pets app.pets:read_pets"
+    "message": "app.pets:read_pets [GET /v1/get] \u2014 verb-like path segment 'get'",
+    "location": "GET /v1/get app.pets:read_pets"
   },
   {
     "ruleId": "RAPI-NAME-003",
@@ -56,7 +56,7 @@
   },
   {
     "ruleId": "RAPI-NAME-001",
-    "message": "app.pets:read_pets [GET /v1/getPets] \u2014 verb in path",
+    "message": "app.pets:read_pets [GET /v1/getPets] \u2014 verb-like path segment 'getPets'",
     "location": "GET /v1/getPets app.pets:read_pets"
   },
   {
@@ -106,7 +106,7 @@
   },
   {
     "ruleId": "RAPI-VER-001",
-    "message": "No API version signal (no /vN path, version header/param, or versioned media type) was detected across 1 handler(s).",
+    "message": "Versioning is applied inconsistently: 1 of 2 API handler(s) have no version signal while others do. Unversioned example(s): app.pets:read_pets [GET /pets]",
     "location": "application"
   },
   {

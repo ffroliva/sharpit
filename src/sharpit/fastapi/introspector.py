@@ -8,17 +8,14 @@ import re
 import sys
 import sysconfig
 import types
-import typing
 from collections.abc import Iterator
 from dataclasses import replace
-from enum import Enum
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, cast
 
 from starlette.applications import Starlette
 from starlette.middleware.authentication import AuthenticationMiddleware
-from starlette.responses import Response
 from starlette.routing import BaseRoute, Host, Mount, Route, WebSocketRoute, compile_path
 
 from sharpit.engine.spi import (
@@ -36,6 +33,7 @@ from sharpit.engine.spi import (
     SecurityScheme,
     opaque_mount_limitation,
 )
+from sharpit.fastapi.api_introspection import api_route, query_parameter_bound
 from sharpit.fastapi.capture_exceptions import WrappingHandlers
 from sharpit.fastapi.introspection_common import (
     MAX_DEPTH,
@@ -65,6 +63,9 @@ from sharpit.fastapi.introspection_security import (
 from sharpit.fastapi.introspection_security import (
     scheme_urls as _scheme_urls,
 )
+
+_api_route = api_route
+_query_parameter_bound = query_parameter_bound  # compatibility for existing test imports
 
 
 class _FastAPIClasses(NamedTuple):
@@ -218,56 +219,6 @@ def _produces(route: object) -> str | None:
 def _consumes(route: object) -> str | None:
     media_type = getattr(getattr(_attrs(route).get("body_field"), "field_info", None), "media_type", None)
     return media_type if isinstance(media_type, str) else None
-
-
-def _return_annotation(endpoint: object) -> object | None:
-    """The resolved return annotation: None when there is none, ``type(None)`` for ``-> None``."""
-    try:
-        return typing.get_type_hints(endpoint, include_extras=True).get("return")
-    except Exception:  # noqa: BLE001 - an unresolvable forward reference: fall back to the raw annotation
-        try:
-            raw = inspect.signature(endpoint).return_annotation  # pyright: ignore[reportArgumentType]
-        except (TypeError, ValueError):
-            return None
-        if raw is inspect.Signature.empty:
-            return None
-        return type(None) if raw is None else raw
-
-
-def _query_params(dependant: object, depth: int = 0) -> tuple[str, ...]:
-    """Query parameter names of the route and its sub-dependencies (signature metadata only; nothing is called)."""
-    params: Any = getattr(dependant, "query_params", None) or ()
-    names = [str(getattr(p, "alias", None) or getattr(p, "name", "")) for p in params]
-    if depth < MAX_DEPTH:
-        for sub in getattr(dependant, "dependencies", None) or ():
-            names.extend(_query_params(sub, depth + 1))
-    return tuple(names)
-
-
-def _api_route(info: RouteInfo, route: object) -> ApiRouteInfo:
-    values = _attrs(route)  # a user APIRoute subclass's properties are never run
-    endpoint: Any = values.get("endpoint")
-    annotation: object = _return_annotation(endpoint)
-    dependant = values.get("dependant")
-    returns_response = isinstance(annotation, type) and issubclass(annotation, Response)
-    status_code = values.get("status_code")
-    summary = values.get("summary")
-    description = values.get("description")
-    tags: Any = values.get("tags") or ()
-    return ApiRouteInfo(
-        methods=info.methods,
-        path=info.path,
-        handler=info.handler,
-        status_code=status_code if isinstance(status_code, int) else None,
-        response_model=values.get("response_model"),
-        return_annotation=cast(object, annotation),
-        dynamic_response=returns_response or bool(getattr(dependant, "response_param_name", None)),
-        has_body=values.get("body_field") is not None,
-        query_params=_query_params(dependant),
-        summary=summary if isinstance(summary, str) else None,
-        description=description if isinstance(description, str) else None,
-        tags=tuple(str(t.value if isinstance(t, Enum) else t) for t in tags),
-    )
 
 
 def _framework(handler: str) -> bool:

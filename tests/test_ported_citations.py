@@ -99,7 +99,6 @@ UNRESOLVED_CITATION_ITEMS = {
     ("PostgresTestDataSources", "QueryKind"),
     ("RestApiScanner", "applyDismissals"),
     ("RestApiScanner", "evaluate"),
-    ("RestApiScanner", "java"),
     ("RestApiScannerTests", "noControllersIsConfirmedEmpty"),
     ("RuntimeInsightsService", "java"),
     ("RuntimeInsightsService", "sqlCapture"),
@@ -211,7 +210,6 @@ UNRESOLVED_LABELS = frozenset(
         "testMcpValidatesJsonrpc",
         "the candidate remembers whether a literal there sits in a predicate",
         "toolCallRejectsNonObject...",
-        "versioningRulesFlagWildcardAndMissingVersion",
     }
 )
 

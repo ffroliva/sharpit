@@ -206,7 +206,7 @@ def test_rapi_id_accepted_quote_space_slash_refused(tmp_path: Path):
     ("rule_id", "panel"),
     [
         ("RAPI-MAP-001", "rest-api"),
-        ("RAPI-DOC-002", "rest-api"),
+        ("RAPI-NAME-003", "rest-api"),
         ("RAPI-MAP-004", None),  # documented by BootUI, not ported (T10)
         ("RAPI-NOPE-1", None),
         (A, "vulnerabilities"),
@@ -324,7 +324,7 @@ def test_partial_dismissal_refills_samples_beyond_the_first_ten():
 # --- dismissedFindings (BootUI 2.2.0 DismissedFindingsStoreTests) ----------------------------------------------------
 
 RULE = "RAPI-MAP-001"
-OTHER_RULE = "RAPI-DOC-002"
+OTHER_RULE = "RAPI-NAME-003"
 IDENTITY = "v1:route=GET:/owners/{id}"
 OTHER = "v1:route=POST:/pets"
 HEADER = "# sharpit configuration (developer-local; safe to delete).\n"
@@ -473,17 +473,17 @@ TARGET = "GET /items app.main:list_items"  # a REST API finding has no identity 
 
 def test_dismissed_pairs_accepts_a_real_rest_api_target(tmp_path: Path):
     file = tmp_path / FILE_NAME
-    file.write_text(f"dismissedFindings:\n  - RAPI-DOC-001 {TARGET} n=b2s\n", encoding="utf-8")
+    file.write_text(f"dismissedFindings:\n  - RAPI-MAP-005 {TARGET} n=b2s\n", encoding="utf-8")
     store = DismissalStore(tmp_path)
-    assert store.dismissed_pairs() == {("RAPI-DOC-001", TARGET)}
-    store.restore_finding("RAPI-DOC-001", TARGET)
-    store.dismiss_finding("RAPI-DOC-001", TARGET, None)
-    assert ("RAPI-DOC-001", TARGET) in store.dismissed_pairs()
-    store.dismiss_finding("RAPI-DOC-001", TARGET, "why")
+    assert store.dismissed_pairs() == {("RAPI-MAP-005", TARGET)}
+    store.restore_finding("RAPI-MAP-005", TARGET)
+    store.dismiss_finding("RAPI-MAP-005", TARGET, None)
+    assert ("RAPI-MAP-005", TARGET) in store.dismissed_pairs()
+    store.dismiss_finding("RAPI-MAP-005", TARGET, "why")
     written = file.read_bytes()
-    store.dismiss_finding("RAPI-DOC-001", TARGET, "why")
+    store.dismiss_finding("RAPI-MAP-005", TARGET, "why")
     assert file.read_bytes() == written
-    assert DismissalStore(tmp_path).list_findings().dismissed == [DismissedFinding("RAPI-DOC-001", TARGET, "why")]
+    assert DismissalStore(tmp_path).list_findings().dismissed == [DismissedFinding("RAPI-MAP-005", TARGET, "why")]
 
 
 def test_two_stores_sharing_a_state_dir_keep_each_others_dismissals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

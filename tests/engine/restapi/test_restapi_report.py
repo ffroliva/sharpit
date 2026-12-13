@@ -7,6 +7,7 @@ import pytest
 
 from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.advisors.retention import AdvisorViolationError
+from sharpit.engine.collectors.restapi import rules as rules_module
 from sharpit.engine.collectors.restapi.report import DISCLAIMER, NOT_SCANNED_MESSAGE
 from sharpit.engine.collectors.restapi.service import OPERATION, RestApiService
 from sharpit.engine.masking import MASK, Exposure, Masker
@@ -49,9 +50,9 @@ def _route(path: str, name: str, module: str = "app.pets", **kw: object) -> ApiR
 
 
 ROUTES = (
-    _route("/v1/get-pets", "read_pets"),  # NAME-001 (INFO)
+    _route("/v1/get", "read_pets"),  # NAME-001 (INFO)
     _route("/v1/petTypes", "read_types", "app.types"),  # NAME-003 (INFO)
-    _route("/v1/owners", "read_owners", "other.owners", tags=()),  # DOC-002 (INFO)
+    _route("/v1/owners", "read_owners", "other.owners", tags=()),
     _route("/v1/owners/{id}", "delete_owner", "other.owners"),  # MAP-003 (LOW)
     _route("/v1/a", "read_a"),
 )
@@ -88,39 +89,6 @@ def test_get_before_scan_not_scanned(tmp_path: Path):
     assert report["violationDetails"]["scanId"] is None
 
 
-def test_err011_is_a_skipped_result_not_an_evaluated_rule(tmp_path: Path):
-    # ported: RestApiScanner.java:326 passes results.size(); ExceptionHandlersDoNotExposeStackTracesRule skipped(...)
-    service = _service(tmp_path)
-    done = service._run(None)  # pyright: ignore[reportPrivateUsage]
-    assert set(getattr(done, "skipped", ())) == {
-        "RAPI-ERR-011",
-        "RAPI-NAME-002",
-        "RAPI-DOC-001",
-        "RAPI-DOC-002",
-    }
-    assert "RAPI-ERR-011" not in done.evaluated
-
-
-def test_retired_rapi_rules_are_skipped_and_not_evaluated(tmp_path: Path):
-    done = _service(tmp_path)._run(None)  # pyright: ignore[reportPrivateUsage]
-
-    assert {"RAPI-NAME-002", "RAPI-DOC-001", "RAPI-DOC-002"}.issubset(done.skipped)
-    assert {"RAPI-NAME-002", "RAPI-DOC-001", "RAPI-DOC-002"}.isdisjoint(done.evaluated)
-
-
-def test_retired_rapi_skips_keep_bootui_reasons(tmp_path: Path):
-    done = _service(tmp_path)._run(None)  # pyright: ignore[reportPrivateUsage]
-
-    assert getattr(done.detail, "skip_reasons", {}) == {
-        "RAPI-NAME-002": "Retired heuristic: English plural-suffix heuristics cannot establish resource"
-        " cardinality or naming defects.",
-        "RAPI-DOC-001": "Retired heuristic: OpenAPI generators derive operations from controller signatures"
-        " without requiring explicit @Operation annotations.",
-        "RAPI-DOC-002": "Retired heuristic: OpenAPI generators group operations automatically without requiring"
-        " explicit @Tag annotations.",
-    }
-
-
 def test_shape_keys_match_bootui(tmp_path: Path):
     # ported: RestApiReport and RestApiScanStatusDto components (+ RESULT_KEYS for RestApiRuleResultDto)
     report = _service(tmp_path).scan()
@@ -133,7 +101,7 @@ def test_shape_keys_match_bootui(tmp_path: Path):
         3,
         5,
     )
-    assert report["rulesEvaluated"] == report["scan"]["rulesEvaluated"] == 27
+    assert report["rulesEvaluated"] == report["scan"]["rulesEvaluated"] == 25
     assert report["scan"]["status"] == "SCANNED"
     assert isinstance(report["scan"]["scannedAt"], int)
     assert report["scan"]["message"] == (
@@ -197,7 +165,10 @@ def test_violation_paging(tmp_path: Path):
     service = _service(tmp_path)
     scan_id = service.scan()["violationDetails"]["scanId"]
     page = service.violations("RAPI-NAME-001", scan_id, 0, 10, 1000)
-    assert (page["violationCount"], page["violations"]) == (1, ["app.pets:read_pets [GET /v1/get-pets] — verb in path"])
+    assert (page["violationCount"], page["violations"]) == (
+        1,
+        ["app.pets:read_pets [GET /v1/get] — verb-like path segment 'get'"],
+    )
     with pytest.raises(AdvisorViolationError) as missing:
         service.violations("RAPI-MAP-001", scan_id, None, None, 1000)
     assert missing.value.status == 404
@@ -292,3 +263,10 @@ def test_rest_api_golden_parity_after_drift(tmp_path: Path):
     assert by_id["RAPI-RESP-011"]["sampleLocations"] == [], "sharpit keeps no source locations (handoff decision)"
     assert_parity("rest-api", "captured", report)
     assert_enum_values("rest-api", "captured", report)
+
+
+def test_retired_rest_rules_are_neither_evaluated_nor_reported_skipped(tmp_path: Path):
+    # ported: RestApiRuleAccuracyTests.retiredSignalsAreExcludedFromTheActiveRegistry
+    done = _service(tmp_path)._run(None)  # pyright: ignore[reportPrivateUsage]
+    assert set(done.skipped) == set()
+    assert getattr(rules_module, "RETIRED_RULE_IDS", frozenset({"missing"})).isdisjoint(done.evaluated)

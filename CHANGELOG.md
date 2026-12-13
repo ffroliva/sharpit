@@ -36,6 +36,20 @@ and the project uses [Semantic Versioning](https://semver.org/).
   Retired session-cookie check IDs remain reserved, and A01 plus unmatched A07 coverage hands off to the Security
   panel.
 
+### Changed
+
+- REST API advisor: `rest_api_naming_extra_action_words` and `rest_api_naming_ignored_words` refine RAPI-NAME-001;
+  invalid values use the fail-safe vocabulary and make the scan partial.
+- REST API advisor: RAPI-VER-001 reports uneven version signals; APIs that consistently omit versioning pass.
+- REST API advisor: RAPI-NAME-001 uses the local action lexicon to distinguish action paths from noun-shaped segments, as BootUI 2.7.0 does, so a hyphenated segment such as `get-pets` is no longer reported.
+- REST API advisor: collection reads with numeric `size`, `pageSize` or `limit` query parameters and no readable upper
+  bound are reported; unreadable constraints remain unknown.
+- REST API advisor: HTTP QUERY handlers without a declared request body are reported; QUERY counts as a read only for
+  RAPI-PAGE-005.
+- REST API advisor: the retired rules `RAPI-ERR-011`, `RAPI-NAME-002`, `RAPI-DOC-001` and `RAPI-DOC-002` leave the
+  catalogue and are no longer reported as skipped, so the rules evaluated count falls by two, from 27 to 25. All 15 retired
+  `RAPI-` ids stay reserved and are never registered again, to match BootUI 2.7.0.
+
 ### Fixed
 
 - Database advisor DB-SERVER-001 passes on PostgreSQL 17+ when `transaction_timeout` is positive, and reports an

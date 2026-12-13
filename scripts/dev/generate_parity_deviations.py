@@ -89,6 +89,7 @@ FRAGMENTS_0_12_0 = [
     ("contract", "0.12.0-contract.tsv"),
     ("agents", "agent-specialists.tsv"),
     ("pentest", "0.12.0-pentest.tsv"),
+    ("rest-api", "0.12.0-rest-api.tsv"),
     ("database", "0.12.0-database.tsv"),
     ("websocket", "0.12.0-websocket.tsv"),
 ]

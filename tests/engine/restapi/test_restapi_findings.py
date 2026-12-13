@@ -15,11 +15,11 @@ import pytest
 
 from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.advisors.findings import severity_counts_of
-from sharpit.engine.collectors.restapi.rules import RETIRED_RULES, RULES, evaluate, violations
+from sharpit.engine.collectors.restapi.rules import RULES, evaluate, violations
 from sharpit.engine.collectors.restapi.service import RestApiService, assess
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.singleflight import SingleFlight
-from sharpit.engine.spi import ApiModel, ApiRouteInfo
+from sharpit.engine.spi import ApiModel, ApiQueryParameterBound, ApiRouteInfo
 
 APP_HANDLER = ("app.errors:on_error",)
 LIMITATION = "Mounted application at /legacy has no inspectable routes."
@@ -73,6 +73,7 @@ CASES: dict[str, tuple[list[ApiRouteInfo], tuple[str, ...], list[str]]] = {
         APP_HANDLER,
         ["GET /v1/a/{a}/b/{b}/c/{c}/d/{d} app.pets:read_pets"],
     ),
+    "RAPI-MAP-014": ([route(methods=("QUERY",), has_body=False)], APP_HANDLER, ["QUERY /v1/pets app.pets:read_pets"]),
     "RAPI-NAME-001": ([route("/v1/getPets")], APP_HANDLER, ["GET /v1/getPets app.pets:read_pets"]),
     "RAPI-NAME-003": ([route("/v1/petTypes")], APP_HANDLER, ["GET /v1/petTypes app.pets:read_pets"]),
     "RAPI-RESP-001": (
@@ -94,7 +95,18 @@ CASES: dict[str, tuple[list[ApiRouteInfo], tuple[str, ...], list[str]]] = {
     "RAPI-DTO-001": ([route(response_model=PetTable)], APP_HANDLER, ["GET /v1/pets app.pets:read_pets"]),
     "RAPI-DTO-002": ([route(return_annotation=None)], APP_HANDLER, ["GET /v1/pets app.pets:read_pets"]),
     "RAPI-PAGE-001": ([route(return_annotation=list[Pet])], APP_HANDLER, ["GET /v1/pets app.pets:read_pets"]),
-    "RAPI-VER-001": ([route("/pets")], APP_HANDLER, ["application"]),
+    "RAPI-PAGE-005": (
+        [
+            route(
+                return_annotation=list[Pet],
+                query_params=("size",),
+                query_param_bounds=(ApiQueryParameterBound("size", True, False),),
+            )
+        ],
+        APP_HANDLER,
+        ["GET /v1/pets app.pets:read_pets"],
+    ),
+    "RAPI-VER-001": ([route("/v1/pets"), route("/pets")], APP_HANDLER, ["application"]),
     "RAPI-ERR-001": ([route()], (), ["application"]),
 }
 
@@ -112,18 +124,26 @@ FROZEN_TEXT: dict[str, list[str]] = {
     "RAPI-MAP-007": ["app.pets:read_pets [DELETE /v1/pets] — request body on DELETE"],
     "RAPI-MAP-010": ["app.pets:read_pets [GET /v1/files/{rest:path}] — catch-all path parameter"],
     "RAPI-MAP-011": ["app.pets:read_pets [GET /v1/a/{a}/b/{b}/c/{c}/d/{d}] — 4 levels of collection/{id} nesting"],
-    "RAPI-NAME-001": ["app.pets:read_pets [GET /v1/getPets] — verb in path"],
+    "RAPI-MAP-014": [
+        "app.pets:read_pets [QUERY /v1/pets] — QUERY handler declares no request body; use GET when no request payload "
+        "is needed"
+    ],
+    "RAPI-NAME-001": ["app.pets:read_pets [GET /v1/getPets] — verb-like path segment 'getPets'"],
     "RAPI-NAME-003": ["app.pets:read_pets [GET /v1/petTypes] — segment 'petTypes' is not lowercase kebab-case"],
     "RAPI-PAGE-001": [
         "app.pets:read_pets [GET /v1/pets] — collection response without limit/offset/page/cursor parameters"
+    ],
+    "RAPI-PAGE-005": [
+        "app.pets:read_pets [GET /v1/pets] — unbounded page-size query parameter(s) [size] declare no Query(le=...) "
+        "or equivalent upper bound"
     ],
     "RAPI-RESP-001": ["app.pets:create_pet [POST /v1/pets] — creation-like POST with the default 200 status"],
     "RAPI-RESP-002": ["app.pets:read_pets [DELETE /v1/pets] — DELETE with the default 200 status and no response body"],
     "RAPI-RESP-006": ["app.pets:read_pets [GET /v1/pets] — 204 declared with a content-capable return type"],
     "RAPI-RESP-011": ["app.pets:read_pets [GET /v1/pets] — Optional return served as 200 with a null body"],
     "RAPI-VER-001": [
-        "No API version signal (no /vN path, version header/param, or versioned media type) was "
-        "detected across 1 handler(s)."
+        "Versioning is applied inconsistently: 1 of 2 API handler(s) have no version signal while others do."
+        " Unversioned example(s): app.pets:read_pets [GET /pets]"
     ],
 }
 
@@ -139,9 +159,11 @@ FROZEN_FINGERPRINTS: dict[str, str] = {
     "RAPI-MAP-007": "rest-api:RAPI-MAP-007:d84547e332ffcb7e",
     "RAPI-MAP-010": "rest-api:RAPI-MAP-010:9efaa8fc6c0f72be",
     "RAPI-MAP-011": "rest-api:RAPI-MAP-011:ebe7ae3204846926",
+    "RAPI-MAP-014": "rest-api:RAPI-MAP-014:91b390de25755f87",
     "RAPI-NAME-001": "rest-api:RAPI-NAME-001:96687824dfd45c71",
     "RAPI-NAME-003": "rest-api:RAPI-NAME-003:0e0bc354b50c31da",
     "RAPI-PAGE-001": "rest-api:RAPI-PAGE-001:e04d3c8b317cbb82",
+    "RAPI-PAGE-005": "rest-api:RAPI-PAGE-005:1749a4a4ce2e9256",
     "RAPI-RESP-001": "rest-api:RAPI-RESP-001:40e1bd988af5aa98",
     "RAPI-RESP-002": "rest-api:RAPI-RESP-002:311078b48490c174",
     "RAPI-RESP-006": "rest-api:RAPI-RESP-006:727e9bcc02d4b9e2",
@@ -166,13 +188,12 @@ ERROR_CONTRACT_RULES = {
     "RAPI-ERR-007",
     "RAPI-ERR-008",
     "RAPI-ERR-010",
-    "RAPI-ERR-011",
 }
 
 
 def test_cases_cover_every_rule():
     # Route-level and app-wide rules; error-contract rules are covered in test_rules_errors.py
-    assert set(CASES) == {r.id for r in RULES if r.id not in ERROR_CONTRACT_RULES | RETIRED_RULES}
+    assert set(CASES) == {r.id for r in RULES if r.id not in ERROR_CONTRACT_RULES}
 
 
 @pytest.mark.parametrize("rule_id", sorted(CASES))
@@ -265,11 +286,10 @@ def test_dismissed_set_marks_rule_and_fingerprint():
 # --- the service (single-flight, cached) -----------------------------------------------------------------------
 
 PETS = (
-    route("/v1/get-pets", name="read_pets"),  # NAME-001 (INFO)
-    route("/v1/get-owners", name="read_owners"),  # NAME-001 (INFO)
+    route("/v1/get", name="read_pets"),  # NAME-001 (INFO)
+    route("/v1/create", name="read_owners"),  # NAME-001 (INFO)
     route("/v1/petTypes", name="read_types"),  # NAME-003 (INFO)
     route("/v1/owners/{id}", name="delete_owner"),  # MAP-003 (LOW)
-    route("/v1/a", name="read_a", tags=()),  # DOC-002 (INFO)
 )
 
 
@@ -372,7 +392,7 @@ def test_panel_and_report_severity_counts_equal(tmp_path: Path):
     """5.6: the panel's ``severityCounts`` and the report's agree for the same app and dismissals."""
     service = _service(tmp_path)
     service.dismissals.add(_page(service, "RAPI-NAME-001")["fingerprints"][0])
-    service.dismissals.add("RAPI-DOC-002")
+    service.dismissals.add("RAPI-NAME-003")
     run = assess(_model(PETS), _masker(), dismissed=service.dismissals.list())
     assert service.report()["severityCounts"] == severity_counts_of(run.findings)
 

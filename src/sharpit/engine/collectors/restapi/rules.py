@@ -109,6 +109,18 @@ RULES: tuple[RuleDefinition, ...] = (
         REST_GUIDELINES,
     ),
     RuleDefinition(
+        "RAPI-MAP-014",
+        "QUERY handlers should declare a request body",
+        ROUTING,
+        "MEDIUM",
+        "An HTTP QUERY handler declares no request-body parameter. RFC 10008 defines QUERY specifically for safe,"
+        " idempotent read operations carrying a request payload; a QUERY mapping without a request payload has no"
+        " advantage over GET.",
+        "Declare a request body on the QUERY handler (a Pydantic model or a Body() parameter), "
+        "or map the endpoint to GET instead.",
+        "https://www.rfc-editor.org/rfc/rfc10008.html",
+    ),
+    RuleDefinition(
         "RAPI-NAME-001",
         "Consider noun-oriented resource paths",
         NAMING,
@@ -116,16 +128,6 @@ RULES: tuple[RuleDefinition, ...] = (
         "Verb-like paths may duplicate the HTTP method under a noun-oriented URL convention. This is optional design"
         " guidance; action endpoints can be legitimate.",
         "Consider resource nouns (/users, /orders) where they fit the API's design.",
-        REST_GUIDELINES,
-    ),
-    RuleDefinition(
-        "RAPI-NAME-002",
-        "Consider plural collection names",
-        NAMING,
-        "INFO",
-        "Retired heuristic: an English-language suffix check on the last path segment cannot distinguish resource"
-        " collections from sub-resource filters, streams, version segments, or uncountable nouns.",
-        "Choose collection and sub-resource path names according to the API's domain vocabulary.",
         REST_GUIDELINES,
     ),
     RuleDefinition(
@@ -210,14 +212,25 @@ RULES: tuple[RuleDefinition, ...] = (
         _FASTAPI + "query-params/",
     ),
     RuleDefinition(
+        "RAPI-PAGE-005",
+        "Raw page-size parameters should declare an upper bound",
+        PAGINATION,
+        "LOW",
+        "A collection-returning GET or QUERY handler takes an explicit scalar numeric size, pageSize, or"
+        " limit query parameter without a readable upper bound, so a client can request an unbounded page.",
+        "Bound the parameter with Query(le=...), for example Query(le=100), or an equivalent Pydantic constraint.",
+        _FASTAPI + "query-params/",
+    ),
+    RuleDefinition(
         "RAPI-VER-001",
-        "Review absent or uneven version signals",
+        "Review uneven version signals",
         VERSIONING,
         "INFO",
-        "No /vN path segment was found, or only some handlers are versioned, which makes breaking changes hard to roll"
-        " out consistently.",
-        "Review the API's compatibility policy; versioning is optional. If needed, choose a documented path, header,"
-        " query or media-type strategy.",
+        "Some API handlers declare a version signal (/vN path segment, version header/param,"
+        " versioned media type, or framework version condition) while others in the same application do not."
+        " Unversioned APIs that intentionally omit version signals everywhere are not reported.",
+        "Apply the chosen versioning strategy consistently across API handlers, or remove accidental partial version"
+        " markers if the API is intentionally unversioned.",
         _FASTAPI + "bigger-applications/",
     ),
     RuleDefinition(
@@ -286,75 +299,31 @@ RULES: tuple[RuleDefinition, ...] = (
         " adoption is optional.",
         PROBLEM_DETAIL_DOCS,
     ),
-    RuleDefinition(
-        "RAPI-ERR-011",
-        "Exception handlers do not expose stack traces",
-        ERRORS_DOCS,
-        "HIGH",
-        "Retired heuristic: stack-trace access or printing does not establish response exposure without data flow.",
-        "Log the failure with a correlation identifier through the logging framework and return only a stable,"
-        " non-revealing error representation to the client.",
-        PROBLEM_DETAIL_DOCS,
-    ),
-    RuleDefinition(
-        "RAPI-DOC-001",
-        "Consider explicit operation documentation",
-        ERRORS_DOCS,
-        "INFO",
-        "Retired heuristic: OpenAPI generators derive operations from controller signatures without requiring"
-        " explicit @Operation annotations.",
-        "Consider @Operation summaries/descriptions only where they add information beyond generated documentation.",
-        _FASTAPI + "path-operation-configuration/",
-    ),
-    RuleDefinition(
-        "RAPI-DOC-002",
-        "Consider explicit operation grouping",
-        ERRORS_DOCS,
-        "INFO",
-        "Retired heuristic: OpenAPI generators group operations by controller or resource automatically without"
-        " requiring explicit @Tag annotations.",
-        "Consider explicit tags only when custom grouping is needed beyond the generator's default.",
-        _FASTAPI + "path-operation-configuration/#tags",
-    ),
 )
 
 _SPRING = "Reads Spring or JAX-RS annotation metadata that FastAPI routes do not have."
 _DEEP = "Needs body, schema or error-contract analysis beyond declared route metadata; not ported to sharpit."
 SKIPPED_RULES: Mapping[str, str] = {
-    "RAPI-MAP-004": "Retired heuristic: class-level base paths are a code-layout preference, not an HTTP contract"
-    " requirement.",
     "RAPI-MAP-006": _SPRING,
-    "RAPI-MAP-008": _DEEP,
     "RAPI-MAP-009": "FastAPI refuses duplicate path parameter names when the route is built.",
-    "RAPI-NAME-004": _DEEP,
     "RAPI-RESP-003": _SPRING,
-    "RAPI-RESP-004": "Retired heuristic: scalar GET responses are valid HTTP representations.",
     "RAPI-RESP-005": _DEEP,
     "RAPI-RESP-007": _SPRING,
-    "RAPI-RESP-008": "Retired heuristic: @ResponseStatus(CREATED) declarations cannot express response headers on"
-    " Spring, and Location is not universally required by RFC 9110.",
     "RAPI-RESP-009": "Starlette serves HEAD from the GET handler; there are no dedicated HEAD handlers to review.",
     "RAPI-VALID-001": "Pydantic validates nested request models by default.",
     "RAPI-VALID-002": _DEEP,
     "RAPI-VALID-003": _SPRING,
     "RAPI-VALID-004": _DEEP,
-    "RAPI-VALID-005": _DEEP,
-    "RAPI-DTO-004": _DEEP,
+    "RAPI-VALID-008": "Kotlin constructor parameter annotations; not applicable to Python.",
     "RAPI-DTO-005": "A Java type rule (java.time); not applicable to Python.",
     "RAPI-PAGE-002": _SPRING,
     "RAPI-PAGE-003": _DEEP,
-    "RAPI-VER-002": "Retired heuristic: omitting mapping-level consumes on standard JSON endpoints is idiomatic and"
-    " still constrained by framework message converters.",
     "RAPI-VER-003": _SPRING,
     "RAPI-VER-004": _DEEP,
-    "RAPI-VER-005": "Retired heuristic: method-specific produces declarations on specialized endpoints do not require"
-    " redundant produces attributes on sibling handlers.",
     "RAPI-VER-006": _DEEP,
-    "RAPI-ERR-002": "A Java throws-declaration rule; Python has no checked exceptions.",
     "RAPI-ERR-003": _SPRING,
     "RAPI-ERR-006": _SPRING,
     "RAPI-ERR-009": _DEEP,
-    "RAPI-DOC-003": _DEEP,
     # BootUI 2.2.0
     "RAPI-RESP-010": "Spring's @ResponseStatus reason discards the body; FastAPI has no such attribute.",
     "RAPI-VALID-006": "FastAPI embeds several body parameters in one JSON object; a second body binds normally.",
@@ -362,15 +331,27 @@ SKIPPED_RULES: Mapping[str, str] = {
     " Content-Type (a body on GET/HEAD/DELETE is RAPI-MAP-007).",
 }
 RULE_IDS = frozenset(r.id for r in RULES)
-RETIRED_RULES = frozenset({"RAPI-ERR-011", "RAPI-NAME-002", "RAPI-DOC-001", "RAPI-DOC-002"})
-RETIRED_RULE_REASONS: Mapping[str, str] = {
-    "RAPI-NAME-002": "Retired heuristic: English plural-suffix heuristics cannot establish resource cardinality or"
-    " naming defects.",
-    "RAPI-DOC-001": "Retired heuristic: OpenAPI generators derive operations from controller signatures without"
-    " requiring explicit @Operation annotations.",
-    "RAPI-DOC-002": "Retired heuristic: OpenAPI generators group operations automatically without requiring explicit"
-    " @Tag annotations.",
-}
+# Ids BootUI retired from the catalogue (``RestApiRuleRegistry.RETIRED_RULE_IDS``): reserved, never registered again, so
+# a stored dismissal can never apply to a different check.
+RETIRED_RULE_IDS = frozenset(
+    {
+        "RAPI-MAP-004",
+        "RAPI-MAP-008",
+        "RAPI-NAME-002",
+        "RAPI-NAME-004",
+        "RAPI-RESP-004",
+        "RAPI-RESP-008",
+        "RAPI-VALID-005",
+        "RAPI-DTO-004",
+        "RAPI-VER-002",
+        "RAPI-VER-005",
+        "RAPI-ERR-002",
+        "RAPI-ERR-011",
+        "RAPI-DOC-001",
+        "RAPI-DOC-002",
+        "RAPI-DOC-003",
+    }
+)
 
 # --- heuristics (RestApiRules constants) ----------------------------------------------------------------------------
 
@@ -397,18 +378,19 @@ def evaluate(
     exception_handlers: Sequence[str],
     *,
     error_contract: Sequence[ErrorContractEntry] = (),
+    extra_action_words: Sequence[str] = (),
+    ignored_words: Sequence[str] = (),
 ) -> tuple[dict[str, list[Violation]], set[str]]:
     """Every ported rule's violations in ``RULES`` order, and ids that raised (BootUI ``evaluate``)."""
     own = application_routes(routes)
     found: dict[str, list[Violation]] = {}
     errored: set[str] = set()
     for rule in RULES:
-        if rule.id in RETIRED_RULES:
-            found[rule.id] = []
-            continue
         try:
             if rule.id in rules_errors.CHECKS:
                 found[rule.id] = rules_errors.CHECKS[rule.id](own, exception_handlers, error_contract=error_contract)
+            elif rule.id == "RAPI-NAME-001":
+                found[rule.id] = rules_naming.check_name001(own, extra_action_words, ignored_words)
             else:
                 found[rule.id] = _CHECKS[rule.id](own, exception_handlers)
         except Exception:  # a broken model fails its rule, never the scan
@@ -422,6 +404,8 @@ def violations(
     exception_handlers: Sequence[str],
     *,
     error_contract: Sequence[ErrorContractEntry] = (),
+    extra_action_words: Sequence[str] = (),
+    ignored_words: Sequence[str] = (),
 ) -> dict[str, list[str]]:
     """Every ported rule's violations in ``RULES`` order.
 
@@ -429,7 +413,13 @@ def violations(
     """
     return {
         rule_id: [v.message for v in items]
-        for rule_id, items in evaluate(routes, exception_handlers, error_contract=error_contract)[0].items()
+        for rule_id, items in evaluate(
+            routes,
+            exception_handlers,
+            error_contract=error_contract,
+            extra_action_words=extra_action_words,
+            ignored_words=ignored_words,
+        )[0].items()
     }
 
 
@@ -438,14 +428,17 @@ def scan(
     exception_handlers: Sequence[str],
     *,
     error_contract: Sequence[ErrorContractEntry] = (),
+    extra_action_words: Sequence[str] = (),
+    ignored_words: Sequence[str] = (),
 ) -> list[RuleResult]:
-    found = violations(routes, exception_handlers, error_contract=error_contract)
-    return [
-        RuleResult.skipped(rule, RETIRED_RULE_REASONS.get(rule.id))
-        if rule.id in RETIRED_RULES
-        else RuleResult.evaluate(rule, found[rule.id])
-        for rule in RULES
-    ]
+    found = violations(
+        routes,
+        exception_handlers,
+        error_contract=error_contract,
+        extra_action_words=extra_action_words,
+        ignored_words=ignored_words,
+    )
+    return [RuleResult.evaluate(rule, found[rule.id]) for rule in RULES]
 
 
 FASTAPI_ERR_001 = RuleDefinition(

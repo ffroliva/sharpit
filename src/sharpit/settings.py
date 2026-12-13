@@ -182,6 +182,8 @@ class SharpitSettings:
     email_dev_trap: bool = False
     email_mask_content: bool = False
     email_max_body_length: int = 200_000
+    rest_api_naming_extra_action_words: tuple[str, ...] = ()
+    rest_api_naming_ignored_words: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
 
 

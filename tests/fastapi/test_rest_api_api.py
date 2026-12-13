@@ -9,11 +9,12 @@ from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
-from fastapi import APIRouter, FastAPI, Request, Response
+from fastapi import APIRouter, FastAPI, Query, Request, Response
 from sharpit import install
 from sharpit.engine.collectors.restapi.service import OPERATION
 from sharpit.engine.singleflight import SingleFlight
 from sharpit.engine.tools import CallContext, ToolCallError, call_tool
+from sharpit.fastapi.introspector import FastApiIntrospector
 
 LOCAL = ("127.0.0.1", 50000)
 API = "/sharpit/api/rest-api"
@@ -92,6 +93,16 @@ def test_scan_finds_fastapi_violations(tmp_state_dir: Path):
     assert client.get(API).json()["scan"]["status"] == "SCANNED"  # cached
 
 
+def test_invalid_rest_api_naming_config_makes_scan_partial(tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch):
+    # derived: invalid sharpit settings fail safe and must not be presented as a complete naming assessment.
+    monkeypatch.setenv("SHARPIT_REST_API_NAMING_IGNORED_WORDS", "not a word")
+    client, _ = _client(tmp_state_dir)
+
+    report = client.post(f"{API}/scan").json()
+
+    assert report["scan"]["status"] == "PARTIAL"
+
+
 def test_generic_types_unwrapped(tmp_state_dir: Path):
     client, _ = _client(tmp_state_dir)
     report = client.post(f"{API}/scan").json()
@@ -100,6 +111,36 @@ def test_generic_types_unwrapped(tmp_state_dir: Path):
     assert any("read_row " in v for v in dto["sampleViolations"])
     page = next(r for r in report["results"] if r["id"] == "RAPI-PAGE-001")
     assert any("read_pets" in v for v in page["sampleViolations"])
+
+
+def test_query_parameter_upper_bound_metadata_is_read_from_fastapi_routes(tmp_state_dir: Path):
+    # derived: BootUI reads Spring/JAX-RS constraints; FastAPI exposes numeric bounds through Query metadata.
+    app = FastAPI()
+
+    @app.get("/items")
+    def list_items(size: int = Query(ge=0), pageSize: int = Query(le=100)) -> list[int]:
+        return [size, pageSize]
+
+    route = next(route for route in FastApiIntrospector(app).api_model().routes if route.path == "/items")
+    bounds = getattr(route, "query_param_bounds", ())
+
+    assert [(bound.name, bound.numeric, bound.has_upper_bound) for bound in bounds] == [
+        ("size", True, False),
+        ("pageSize", True, True),
+    ]
+    client, _ = _client(tmp_state_dir, app)
+    report = client.post(f"{API}/scan").json()
+    page = next(result for result in report["results"] if result["id"] == "RAPI-PAGE-005")
+    assert page["violationCount"] == 1
+    assert any("[size]" in item for item in page["sampleViolations"])
+
+
+def test_unreadable_query_metadata_stays_unknown():
+    # derived: a missing or unreadable framework field must not be mistaken for a known unbounded parameter.
+    from sharpit.engine.spi import ApiQueryParameterBound
+    from sharpit.fastapi.introspector import _query_parameter_bound
+
+    assert _query_parameter_bound(object(), "size") == ApiQueryParameterBound("size", None, None)
 
 
 def test_openapi_never_called(tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch):
