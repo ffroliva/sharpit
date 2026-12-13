@@ -215,3 +215,16 @@ def test_vex_path_setting_is_absolute_at_load_time(tmp_path, monkeypatch):
 def test_confirmed_is_the_only_non_suppressing_triage_state():
     assert VulnerabilityTriage("ACCEPTED_RISK").suppresses is True
     assert VulnerabilityTriage("CONFIRMED").suppresses is False
+
+
+@pytest.mark.parametrize("control", ["\u0080", "\u009f"])
+def test_validate_key_rejects_all_iso_control_characters(control: str):
+    error = None
+
+    try:
+        CycloneDxVexFile("unused.json").set(f"CVE-1{control}::pypi:x", VulnerabilityTriage("CONFIRMED"))
+    except VexError as exc:
+        error = exc
+
+    assert error is not None
+    assert error.status == 400

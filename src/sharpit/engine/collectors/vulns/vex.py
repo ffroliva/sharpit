@@ -94,7 +94,7 @@ def validate_key(key: object) -> tuple[str, str]:
         or key.find("::", sep + 2) >= 0
         or not package.startswith("pypi:")
         or not package[5:]
-        or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in key)
+        or any(c.isspace() or ord(c) < 32 or 0x7F <= ord(c) <= 0x9F for c in key)
     ):
         raise VexError("Vulnerability triage key must identify an advisory and package.", 400)
     return key[:sep], package[5:]
