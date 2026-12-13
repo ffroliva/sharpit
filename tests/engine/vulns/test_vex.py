@@ -66,6 +66,55 @@ def test_malformed_analysis_is_ignored_without_crashing_reads(tmp_path, analysis
     assert CycloneDxVexFile(path).decisions() == {}
 
 
+# ported: VulnerabilityTriageTests.statementsBootUiCannotMapAreNeitherAppliedNorOverwritten
+@pytest.mark.parametrize(
+    "ref,extra",
+    [
+        ("pkg:pypi/requests", ',"versions":["2.0.0"]'),
+        ("pkg:pypi/requests@2.0.0", ""),
+        ("pkg:pypi/requests?qualifier=x", ""),
+        ("pkg:pypi/requests#subpath=x", ""),
+    ],
+)
+def test_conflicting_vex_statement_is_neither_applied_nor_edited(tmp_path, ref, extra):
+    path = tmp_path / "vex.json"
+    initial = (
+        '{"bomFormat":"CycloneDX","vulnerabilities":[{"id":"GHSA-1",'
+        '"analysis":{"state":"not_affected","justification":"code_not_reachable"},'
+        f'"affects":[{{"ref":"{ref}"{extra}}}]}}]}}'
+    )
+    path.write_text(initial, encoding="utf-8")
+    store = CycloneDxVexFile(path)
+    key = "GHSA-1::pypi:requests"
+
+    assert store.decisions() == {}
+    with pytest.raises(VexError, match="cannot be edited"):
+        store.set(key, VulnerabilityTriage("CONFIRMED"))
+    assert path.read_text(encoding="utf-8") == initial
+    with pytest.raises(VexError, match="cannot be edited"):
+        store.clear(key)
+    assert path.read_text(encoding="utf-8") == initial
+
+
+def test_noncanonical_purl_is_not_managed_or_edited(tmp_path):
+    path = tmp_path / "vex.json"
+    initial = (
+        '{"bomFormat":"CycloneDX","vulnerabilities":[{"id":"GHSA-1",'
+        '"analysis":{"state":"not_affected","justification":"code_not_reachable"},'
+        '"affects":[{"ref":"pkg:pypi/%72equests"}]}]}'
+    )
+    path.write_text(initial, encoding="utf-8")
+    store = CycloneDxVexFile(path)
+    key = "GHSA-1::pypi:requests"
+
+    assert store.decisions() == {}
+    with pytest.raises(VexError, match="cannot be edited"):
+        store.set(key, VulnerabilityTriage("CONFIRMED"))
+    with pytest.raises(VexError, match="cannot be edited"):
+        store.clear(key)
+    assert path.read_text(encoding="utf-8") == initial
+
+
 # ported: VulnerabilityTriageTests.triageReplacesLegacyDismissalsAndClearingNeverCreatesTheFile
 def test_decisions_for_missing_file_create_neither_file_nor_parent(tmp_path):
     path = tmp_path / "missing" / "vex.json"

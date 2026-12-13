@@ -142,8 +142,10 @@ class CycloneDxVexFile:
         with _VEX_LOCK:
             root = self._load_for_write()
             matches = [(i, s) for i, s in enumerate(root["vulnerabilities"]) if _statement_key(s, root) == key]
-            if len(matches) > 1:
-                raise VexError("The VEX document has conflicting statements; it was left unchanged.")
+            if len(matches) > 1 or any(
+                _mentions_key(s, root, key) and _statement_key(s, root) != key for s in root["vulnerabilities"]
+            ):
+                raise VexError("The VEX document has a statement for this vulnerability that cannot be edited; it was left unchanged.")
             if not matches:
                 return False
             index, statement = matches[0]
@@ -271,13 +273,27 @@ def _component_purls(root: dict[str, Any]) -> dict[str, str]:
     return result
 
 
-def _key_from_ref(ref: Any, root: dict[str, Any]) -> str | None:
+def _key_from_ref(ref: Any, root: dict[str, Any], *, exact: bool = False) -> str | None:
     if not isinstance(ref, str):
         return None
     purl = _component_purls(root).get(ref, ref)
-    if not purl.startswith("pkg:pypi/"):
+    prefix = "pkg:pypi/"
+    if len(purl) < len(prefix) or (purl[: len(prefix)] != prefix if exact else purl[: len(prefix)].lower() != prefix):
         return None
-    name = unquote(purl[9:].split("?", 1)[0].split("#", 1)[0])
+    rest = purl[len(prefix) :]
+    end = len(rest)
+    for delimiter in "@?#":
+        index = rest.find(delimiter)
+        if index >= 0:
+            if exact:
+                return None
+            end = min(end, index)
+    parts = rest[:end].split("/")
+    if len(parts) != 1 or not parts[0]:
+        return None
+    name = unquote(parts[0])
+    if exact and _purl(name) != purl:
+        return None
     return f"pypi:{name}" if name else None
 
 
@@ -319,7 +335,10 @@ def _statement_key(statement: Any, root: dict[str, Any]) -> str | None:
     affects = cast(list[Any], affects)
     if len(affects) != 1 or not isinstance(affects[0], dict):
         return None
-    package = _key_from_ref(cast(dict[str, Any], affects[0]).get("ref"), root)
+    target = cast(dict[str, Any], affects[0])
+    if set(target) != {"ref"}:
+        return None
+    package = _key_from_ref(target.get("ref"), root, exact=True)
     if package is None:
         return None
     try:
