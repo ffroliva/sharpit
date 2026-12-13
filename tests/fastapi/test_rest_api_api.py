@@ -443,3 +443,23 @@ def test_exposure_is_unknown_when_an_override_matches_by_equality(
     assert TestClient(app).post("/equal").status_code == 200
 
     assert _authentication(tmp_state_dir, app) == {"/equal": "UNKNOWN"}
+
+
+def test_exposure_marks_each_method_of_a_path_against_the_cached_schema(
+    tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # ported: RestApiExposureService keys the documented set by method and path
+    app = FastAPI()
+
+    @app.api_route("/items", methods=["GET", "POST"])
+    def items_route() -> dict[str, bool]:
+        return {"ok": True}
+
+    app.openapi_schema = {"paths": {"/items": {"get": {}}}}
+    monkeypatch.setattr(app, "openapi", lambda: pytest.fail("scan must not build the OpenAPI schema"))
+    client, _ = _client(tmp_state_dir, app)
+
+    inventory = client.post(f"{API}/scan").json()["exposure"]
+    documentation = {item["method"]: item["documentation"] for item in inventory["endpoints"]}
+
+    assert documentation == {"GET": "DOCUMENTED", "POST": "UNDOCUMENTED"}

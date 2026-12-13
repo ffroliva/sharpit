@@ -120,7 +120,7 @@ def _capture_route(
             continue
         # Mask at capture, before the cached report can be returned by any transport.
         path = masker.mask_request_path(route.path)
-        documentation = _documentation(model.documentation_available, route)
+        documentation = _documentation(model.documentation_available, route, method)
         authentication = "RESTRICTED" if route.authentication_auto_error is True else "UNKNOWN"
         endpoints[key] = Endpoint(
             method,
@@ -158,10 +158,13 @@ def _inventory(
     )
 
 
-def _documentation(available: bool | None, route: ApiRouteInfo) -> str:
+def _documentation(available: bool | None, route: ApiRouteInfo, method: str) -> str:
     if available is False:
         return "UNAVAILABLE"
-    documented = route.documented if route.documented is not None else route.include_in_schema
+    if route.documented_methods is not None:
+        documented = method in route.documented_methods
+    else:
+        documented = route.documented if route.documented is not None else route.include_in_schema
     if documented is True:
         return "DOCUMENTED"
     if available is True and documented is False:

@@ -138,16 +138,17 @@ def _openapi_state(app_values: dict[str, object]) -> tuple[bool, bool | None, se
     return False, None, None
 
 
-def _documented(
-    route: ApiRouteInfo,
-    schema_present: bool,
-    documentation_available: bool | None,
-    cached_operations: set[tuple[str, str]] | None,
-) -> bool | None:
+def _listed_methods(route: ApiRouteInfo, cached_operations: set[tuple[str, str]] | None) -> frozenset[str] | None:
+    """The route's methods the cached schema lists, or None without a readable cached schema."""
+    if cached_operations is None:
+        return None
+    return frozenset(method.upper() for method in route.methods if (method, route.path) in cached_operations)
+
+
+def _documented(route: ApiRouteInfo, schema_present: bool, documentation_available: bool | None) -> bool | None:
+    """The route-level flag, for when no cached schema lists the operations one by one."""
     if schema_present:
-        if cached_operations is None:
-            return None
-        return any((method, route.path) in cached_operations for method in route.methods)
+        return None
     if documentation_available is True:
         return route.include_in_schema
     return route.documented
@@ -502,8 +503,9 @@ class FastApiIntrospector:
                     limitations.append(opaque_mount_limitation(base))
             elif not issubclass(type(route), WebSocketRoute) and _attrs(route).get("endpoint") is not None:
                 api_info = _api_route(info, route, overridden)
-                documented = _documented(api_info, schema_present, documentation_available, cached_operations)
-                routes.append(replace(api_info, documented=documented))
+                documented = _documented(api_info, schema_present, documentation_available)
+                listed = _listed_methods(api_info, cached_operations)
+                routes.append(replace(api_info, documented=documented, documented_methods=listed))
         handlers: Any = _attrs(self.app).get("exception_handlers")
         handler_map = cast(dict[object, object], handlers)
         names = (

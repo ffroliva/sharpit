@@ -62,6 +62,7 @@ class ApiRouteInfo:
     query_param_bounds: tuple[ApiQueryParameterBound, ...] = ()
     include_in_schema: bool | None = None
     documented: bool | None = None
+    documented_methods: frozenset[str] | None = None  # the methods a cached schema lists; None: no schema to compare
     authentication_auto_error: bool | None = None
 
 
