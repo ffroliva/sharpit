@@ -217,6 +217,27 @@ def test_vulnerability_triage_routes_write_and_clear_legacy_dismissal(tmp_state_
     assert client.get("/sharpit/api/vulnerabilities").json()["vulnerable"] == 1
 
 
+def test_clear_triage_removes_legacy_dismissal_directly(tmp_state_dir: Path):
+    vex_file = tmp_state_dir / "project.vex.json"
+    client = _client(tmp_state_dir, vulnerabilities_vex_file=str(vex_file))
+    assert client.post("/sharpit/api/vulnerabilities/scan").status_code == 200
+    assert client.post(f"/sharpit/api/dismissed-rules/{quote(RULE, safe='')}").status_code == 200
+    dismissed_report = client.get("/sharpit/api/vulnerabilities").json()
+    assert dismissed_report["vulnerable"] == 0
+    assert dismissed_report["dependencies"][0]["vulnerabilities"][0]["dismissed"] is True
+    assert dismissed_report["dependencies"][0]["vulnerabilities"][0]["triage"]["state"] == "DISMISSED"
+
+    response = client.request("DELETE", "/sharpit/api/vulnerabilities/triage", json={"key": RULE})
+
+    assert response.status_code == 204
+    assert client.get("/sharpit/api/dismissed-rules").json() == {"dismissed": []}
+    restored_report = client.get("/sharpit/api/vulnerabilities").json()
+    assert restored_report["vulnerable"] == 1
+    assert restored_report["dependencies"][0]["vulnerabilities"][0]["dismissed"] is False
+    assert restored_report["dependencies"][0]["vulnerabilities"][0]["triage"] is None
+    assert not vex_file.exists()
+
+
 # ported: VulnerabilityTriageControllerTests.mvcRejectsMalformedRequests
 @pytest.mark.parametrize(
     "method,body",

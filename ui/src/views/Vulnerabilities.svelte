@@ -10,6 +10,7 @@
   let { panel }: { panel: Panel } = $props();
 
   const actionReason = $derived(panelActionReason(panel));
+  const triageDisabled = $derived(panel.readOnly || !!actionReason);
 
   let report = $state<VulnReport | null>(null);
   let loadError = $state<string | null>(null);
@@ -119,17 +120,20 @@
   // sharpit's rule id (dismissals.py): `<vulnId>::pypi:<name>`
   const ruleId = (dep: Dependency, v: Vulnerability) => `${v.id}::pypi:${dep.packageName}`;
   const triageRow = (dep: Dependency, v: Vulnerability) => `${ruleId(dep, v)}::${dep.version}`;
-  const triageLabel = (state: string) => ({
-    NOT_AFFECTED: 'Not affected', FALSE_POSITIVE: 'False positive', ACCEPTED_RISK: 'Accepted risk',
-    CONFIRMED: 'Confirmed', DISMISSED: 'Dismissed',
-  }[state] ?? state);
+  const triageLabel = (v: Vulnerability) => {
+    const state = v.triage?.state || (v.dismissed ? 'DISMISSED' : null);
+    if (!state) return null;
+    return ({
+      NOT_AFFECTED: 'Not affected', FALSE_POSITIVE: 'False positive', ACCEPTED_RISK: 'Accepted risk',
+      CONFIRMED: 'Confirmed', DISMISSED: 'Dismissed',
+    }[state] ?? state);
+  };
   const unassessedIds = (dep: Dependency) => dep.assessment?.unassessedAdvisoryIds ?? [];
   const licenseSourceDetail = (source: string) => ({
     'License-Expression': 'Declared in installed distribution metadata under License-Expression.',
     License: 'Declared in installed distribution metadata under License.',
     'License ::': 'Declared in installed distribution metadata under a License :: classifier.',
   }[source] ?? 'Further source details are unavailable.');
-  const path = (rule: string) => `dismissed-rules/${encodeURIComponent(rule)}`;
 
   async function load() {
     try {
@@ -139,7 +143,6 @@
       loadError = errorText(e);
     }
   }
-  const reload = async () => void (report = normalizeReport(await get<unknown>('vulnerabilities'))); // a failed reload keeps the old report
 
   const tone = (severity: string) =>
     severity === 'CRITICAL' || severity === 'HIGH' ? 'danger' : severity === 'MEDIUM' ? 'warn' : 'muted';
@@ -151,13 +154,10 @@
   };
 
   async function openTriage(dep: Dependency, v: Vulnerability, event: MouseEvent) {
-    if (panel.readOnly || triageSaving || !hasFindingIdentity(dep, v)) return;
+    if (triageDisabled || triageSaving || !hasFindingIdentity(dep, v)) return;
     const row = triageRow(dep, v);
     if (triageEditor?.row === row) {
-      triageEditor = null;
-      await tick();
-      if (triageTrigger?.isConnected) triageTrigger.focus();
-      triageTrigger = null;
+      await closeTriage();
       return;
     }
     triageTrigger = event.currentTarget as HTMLButtonElement;
@@ -178,7 +178,7 @@
 
   async function mutateTriage(method: 'POST' | 'DELETE') {
     const editor = triageEditor;
-    if (!editor || triageSaving || panel.readOnly) return;
+    if (!editor || triageSaving || triageDisabled) return;
     triageSaving = true;
     editor.error = null;
     try {
@@ -213,8 +213,6 @@
   scanDisabledReason={report && !report.scanningEnabled ? report.scan.message : null}
   scanLabel={(phase) => (phase === 'scanning' ? 'Scanning…' : phase === 'results' || phase === 'failed' ? 'Scan again' : 'Scan with OSV.dev')}
   onScan={async () => void (report = normalizeReport(await post<unknown>('vulnerabilities/scan')))}
-  onDismiss={async (rule) => { await post(path(rule)); await reload(); }}
-  onRestore={async (rule) => { await del(path(rule)); await reload(); }}
 >
   {#snippet status(phase)}
     {#if phase === 'scanning'}
@@ -225,7 +223,7 @@
       {report.total} packages
     {/if}
   {/snippet}
-  {#snippet children({ phase, pending, toggle })}
+  {#snippet children({ phase })}
     {#if phase === 'never-scanned' || phase === 'scanning'}
       <div class="empty">
         <p class="lead">{phase === 'scanning' ? 'Scanning…' : 'Not scanned yet'}</p>
@@ -269,10 +267,13 @@
       {#if findings.length > 0}
         <table>
           <thead>
-            <tr><th>Package</th><th>Advisory</th><th>Severity</th><th>Fix</th><th><span class="visually-hidden">Action</span></th></tr>
+            <tr><th>Package</th><th>Advisory</th><th>Severity</th><th>Fix</th><th><span class="visually-hidden">Triage</span></th></tr>
           </thead>
           <tbody>
             {#each findings as { dep, v } (triageRow(dep, v))}
+              {@const label = triageLabel(v)}
+              {@const row = triageRow(dep, v)}
+              {@const open = triageEditor?.row === row}
               <tr class:dismissed={v.dismissed}>
                 <td class="mono">{dep.packageName || 'Unknown package'} {dep.version || 'Unknown version'}</td>
                 <td>
@@ -289,7 +290,6 @@
                       {#if v.cvssVersion}<span class="tag muted"> · CVSS v{v.cvssVersion}</span>{/if}
                     {/if}
                   </span>
-                  {#if v.dismissed}<span class="tag muted">dismissed</span>{/if}
                 </td>
                 <td>
                   {#if upgradeHint(dep.packageName, fixedVersions(v))}
@@ -299,27 +299,25 @@
                   {:else}<span class="muted">No fixed version yet</span>{/if}
                 </td>
                 <td class="num">
+                  {#if label}<span class="tag {v.triage?.state === 'CONFIRMED' ? 'danger' : 'muted'}">{label}</span>{/if}
                   <button
-                    onclick={() => toggle(ruleId(dep, v), v.dismissed)}
-                    disabled={!!pending || !!actionReason || !hasFindingIdentity(dep, v)}
+                    type="button"
+                    aria-label="{label ? 'Edit triage' : 'Triage'} {v.id || 'advisory'} in {dep.packageName || 'unknown package'}"
+                    aria-expanded={open}
+                    aria-controls={open ? `triage-${encodeURIComponent(row)}` : undefined}
+                    disabled={triageSaving || triageDisabled || !hasFindingIdentity(dep, v)}
                     title={actionReason ?? undefined}
-                    aria-label="{v.dismissed ? 'Restore' : 'Dismiss'} {v.id} in {dep.packageName}"
-                  >
-                    {v.dismissed ? 'Restore' : 'Dismiss'}
-                  </button>
+                    onclick={(event) => void openTriage(dep, v, event)}
+                  >{label ? 'Edit triage' : 'Triage'}</button>
                 </td>
               </tr>
-              <tr>
-                <td colspan="5">
-                  {#if v.triage}<span class="tag muted">{triageLabel(v.triage.state)}</span>{/if}
-                  <button type="button" aria-label="{v.triage ? 'Edit triage' : 'Triage'} {v.id || 'advisory'} in {dep.packageName || 'unknown package'}" disabled={triageSaving || panel.readOnly || !!actionReason || !hasFindingIdentity(dep, v)} title={actionReason ?? undefined} onclick={(event) => void openTriage(dep, v, event)}>
-                    {v.triage ? 'Edit triage' : 'Triage'}
-                  </button>
-                  {#if triageEditor?.row === triageRow(dep, v)}
-                    <form id="triage-{encodeURIComponent(triageRow(dep, v))}" aria-label="Vulnerability triage" onsubmit={(event) => { event.preventDefault(); void mutateTriage('POST'); }}>
+              {#if open && triageEditor}
+                <tr>
+                  <td colspan="5">
+                    <form id="triage-{encodeURIComponent(row)}" aria-label="Vulnerability triage" onsubmit={(event) => { event.preventDefault(); void mutateTriage('POST'); }}>
                       {#if triageEditor.error}<p role="alert">{triageEditor.error}. Your draft is unchanged; try again.</p>{/if}
                       <label>Decision
-                        <select required value={triageEditor.state} disabled={triageSaving || panel.readOnly} onchange={(event) => { if (triageEditor) triageEditor.state = event.currentTarget.value; }}>
+                        <select required value={triageEditor.state} disabled={triageSaving || triageDisabled} onchange={(event) => { if (triageEditor) triageEditor.state = event.currentTarget.value; }}>
                           <option value="" disabled>Choose a decision</option>
                           <option value="NOT_AFFECTED">Not affected</option>
                           <option value="FALSE_POSITIVE">False positive</option>
@@ -329,28 +327,28 @@
                       </label>
                       {#if triageEditor.state === 'NOT_AFFECTED'}
                         <label>VEX justification
-                          <select required value={triageEditor.justification} disabled={triageSaving || panel.readOnly} onchange={(event) => { if (triageEditor) triageEditor.justification = event.currentTarget.value; }}>
+                          <select required value={triageEditor.justification} disabled={triageSaving || triageDisabled} onchange={(event) => { if (triageEditor) triageEditor.justification = event.currentTarget.value; }}>
                             <option value="" disabled>Choose a justification</option>
-                        <option value="code_not_present">Code not present (code_not_present)</option>
-                        <option value="code_not_reachable">Code not reachable (code_not_reachable)</option>
-                        <option value="requires_configuration">Requires configuration (requires_configuration)</option>
-                        <option value="requires_dependency">Requires dependency (requires_dependency)</option>
-                        <option value="requires_environment">Requires environment (requires_environment)</option>
-                        <option value="protected_by_compiler">Protected by compiler (protected_by_compiler)</option>
-                        <option value="protected_at_runtime">Protected at runtime (protected_at_runtime)</option>
-                        <option value="protected_at_perimeter">Protected at perimeter (protected_at_perimeter)</option>
-                        <option value="protected_by_mitigating_control">Protected by mitigating control (protected_by_mitigating_control)</option>
+                            <option value="code_not_present">Code not present (code_not_present)</option>
+                            <option value="code_not_reachable">Code not reachable (code_not_reachable)</option>
+                            <option value="requires_configuration">Requires configuration (requires_configuration)</option>
+                            <option value="requires_dependency">Requires dependency (requires_dependency)</option>
+                            <option value="requires_environment">Requires environment (requires_environment)</option>
+                            <option value="protected_by_compiler">Protected by compiler (protected_by_compiler)</option>
+                            <option value="protected_at_runtime">Protected at runtime (protected_at_runtime)</option>
+                            <option value="protected_at_perimeter">Protected at perimeter (protected_at_perimeter)</option>
+                            <option value="protected_by_mitigating_control">Protected by mitigating control (protected_by_mitigating_control)</option>
                           </select>
                         </label>
                         <details><summary>What is VEX?</summary><p>VEX (Vulnerability Exploitability eXchange) describes whether a known vulnerability affects a product and why.</p></details>
                       {/if}
-                      <button type="submit" disabled={triageSaving || panel.readOnly || !triageEditor.state || (triageEditor.state === 'NOT_AFFECTED' && !triageEditor.justification)}>Save decision</button>
-                      {#if v.triage}<button type="button" disabled={triageSaving || panel.readOnly} onclick={() => void mutateTriage('DELETE')}>Clear triage</button>{/if}
+                      <button type="submit" disabled={triageSaving || triageDisabled || !triageEditor.state || (triageEditor.state === 'NOT_AFFECTED' && !triageEditor.justification)}>Save decision</button>
+                      {#if label}<button type="button" disabled={triageSaving || triageDisabled} onclick={() => void mutateTriage('DELETE')}>Clear triage</button>{/if}
                       <button type="button" disabled={triageSaving} onclick={() => void closeTriage()}>Cancel</button>
                     </form>
-                  {/if}
-                </td>
-              </tr>
+                  </td>
+                </tr>
+              {/if}
             {/each}
           </tbody>
         </table>

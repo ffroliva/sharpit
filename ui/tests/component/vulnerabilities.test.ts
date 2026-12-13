@@ -31,7 +31,7 @@ function scanned(dismissed = false): VulnReport {
     {
       packageName: 'jinja2', version: '3.1.2', vulnerabilityCount: dismissed ? 0 : 1, highestSeverity: dismissed ? 'NONE' : 'HIGH',
       vulnerabilities: [
-        { id: 'GHSA-h5c8-rqwp-cp95', summary: 'Jinja sandbox breakout', severity: 'HIGH', score: 8.8, aliases: [],
+        { id: 'GHSA-h5c8-rqwp-cp95', summary: 'Jinja sandbox breakout', severity: 'HIGH', score: 8.8, cvssVersion: null, aliases: [],
           references: [], fixedVersions: ['3.1.3'], fixAvailable: true, dismissed },
       ],
       assessment: { queryComplete: true, detailAssessmentComplete: true, unassessedAdvisoryIds: [], unassessedAdvisoryCount: 0 },
@@ -51,7 +51,7 @@ function render(p: Panel = panel) {
   flushSync();
 }
 const phase = () => target.querySelector('[data-phase]')?.getAttribute('data-phase');
-const button = (name: RegExp) => [...target.querySelectorAll('button')].find((b) => name.test(b.textContent ?? ''))!;
+const button = (name: RegExp) => [...target.querySelectorAll('button')].find((b) => name.test((b.textContent ?? '').trim()))!;
 const text = () => target.textContent!.replace(/\s+/g, ' ');
 const summaryText = () => target.querySelector('.summary')!.textContent!.replace(/\s+/g, ' ').trim();
 const until = (fn: () => void) => vi.waitFor(fn, { timeout: 1000, interval: 5 });
@@ -104,7 +104,8 @@ describe('Vulnerabilities state machine', () => {
     await until(() => expect(phase()).toBe('results'));
     expect(target.textContent).toContain('GHSA-h5c8-rqwp-cp95');
     expect(target.textContent).toContain('HIGH');
-    expect(button(/Dismiss/)).toBeTruthy();
+    expect(button(/^Triage$/)).toBeTruthy();
+    expect(button(/^(Dismiss|Restore)$/)).toBeUndefined();
   });
 
   it('Vulnerabilities renders no rule search', async () => {
@@ -119,7 +120,7 @@ describe('Vulnerabilities state machine', () => {
     r.scan.vulnerabilitiesFound = 1;
     r.dependencies[0]!.vulnerabilityCount = 1;
     r.dependencies[0]!.vulnerabilities.push({
-      id: 'GHSA-alias', summary: 'Same CVE', severity: 'HIGH', score: 8.8,
+      id: 'GHSA-alias', summary: 'Same CVE', severity: 'HIGH', score: 8.8, cvssVersion: null,
       aliases: ['CVE-2026-1234'], references: [], fixedVersions: [], fixAvailable: false, dismissed: false,
     });
     r.dependencies[0]!.vulnerabilities[0]!.aliases = ['CVE-2026-1234'];
@@ -169,34 +170,60 @@ describe('Vulnerabilities state machine', () => {
     expect(target.textContent).toContain('OSV.dev could not be reached.');
   });
 
-  it('dismissed: Dismiss posts the rule id, reloads, and the row shows dismissed with Restore', async () => {
+  it('triage: saving a suppressing decision posts to triage, reloads, and Clear triage restores it', async () => {
+    const suppressed = scanned(true);
+    suppressed.dependencies[0]!.vulnerabilities[0]!.triage = {
+      state: 'FALSE_POSITIVE', vexState: 'false_positive', justification: null,
+    };
     fetchMock
       .mockResolvedValueOnce(json(200, scanned()))
-      .mockResolvedValueOnce(json(200, { dismissed: ['GHSA-h5c8-rqwp-cp95::pypi:jinja2'] }))
-      .mockResolvedValueOnce(json(200, scanned(true)))
-      .mockResolvedValueOnce(json(200, { dismissed: [] }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(json(200, suppressed))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
       .mockResolvedValueOnce(json(200, scanned()));
     render();
     await until(() => expect(phase()).toBe('results'));
-    button(/Dismiss/).click();
-    await until(() => expect(target.textContent).toContain('dismissed'));
-    expect(fetchMock.mock.calls[1]![0]).toBe('api/dismissed-rules/GHSA-h5c8-rqwp-cp95%3A%3Apypi%3Ajinja2');
+    expect(button(/^(Dismiss|Restore)$/)).toBeUndefined();
+    button(/^Triage$/).click();
+    await until(() => expect(target.querySelector('form[aria-label="Vulnerability triage"]')).not.toBeNull());
+    const decision = target.querySelector<HTMLSelectElement>('form select')!;
+    decision.value = 'FALSE_POSITIVE';
+    decision.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+    button(/^Save decision$/).click();
+    await until(() => expect(target.querySelector('tbody .tag')?.textContent).toBe('False positive'));
+    expect(target.querySelector('form[aria-label="Vulnerability triage"]')).toBeNull();
+    expect(fetchMock.mock.calls[1]![0]).toBe('api/vulnerabilities/triage');
     expect(fetchMock.mock.calls[1]![1]?.method).toBe('POST');
+    expect(JSON.parse(String(fetchMock.mock.calls[1]![1]?.body))).toEqual({
+      key: 'GHSA-h5c8-rqwp-cp95::pypi:jinja2', state: 'FALSE_POSITIVE', justification: null,
+    });
     expect(fetchMock.mock.calls[2]![0]).toBe('api/vulnerabilities');
     expect(target.textContent).toContain('No known vulnerabilities');
-    button(/Restore/).click();
-    await until(() => expect(button(/Dismiss/)).toBeTruthy());
+    expect(target.querySelector('tbody tr')?.classList.contains('dismissed')).toBe(true);
+    expect(button(/^(Dismiss|Restore)$/)).toBeUndefined();
+    button(/^Edit triage$/).click();
+    await until(() => expect(button(/^Clear triage$/)).toBeTruthy());
+    button(/^Clear triage$/).click();
+    await until(() => expect(button(/^Triage$/)).toBeTruthy());
+    expect(fetchMock.mock.calls[3]![0]).toBe('api/vulnerabilities/triage');
     expect(fetchMock.mock.calls[3]![1]?.method).toBe('DELETE');
+    expect(JSON.parse(String(fetchMock.mock.calls[3]![1]?.body))).toEqual({
+      key: 'GHSA-h5c8-rqwp-cp95::pypi:jinja2',
+    });
+    expect(target.querySelector('tbody tr')?.classList.contains('dismissed')).toBe(false);
+    expect(target.textContent).toContain('1 known vulnerability');
   });
 
-  it('read-only: Scan and Dismiss are disabled and the reason is shown', async () => {
+  it('read-only: Scan and Triage are disabled and the reason is shown', async () => {
     fetchMock.mockResolvedValue(json(200, scanned()));
     const reason = 'Panel is read-only via SHARPIT_PANELS_VULNERABILITIES_READ_ONLY=true';
     render({ ...panel, readOnly: true, readOnlyReason: reason });
     await until(() => expect(phase()).toBe('results'));
     expect(target.textContent).toContain(reason);
     expect(button(/Scan/).disabled).toBe(true);
-    expect(button(/Dismiss/).disabled).toBe(true);
+    expect(button(/^Triage$/).disabled).toBe(true);
+    expect(button(/^(Dismiss|Restore)$/)).toBeUndefined();
   });
 
   it('scanning disabled by configuration shows the server message', async () => {
@@ -218,17 +245,24 @@ describe('Vulnerabilities state machine', () => {
     await until(() => expect(phase()).toBe('results'));
   });
 
-  it('a failed reload after Dismiss keeps the report and reports the action error', async () => {
+  it('a failed reload after saving triage keeps the report and reports the action error', async () => {
     fetchMock
       .mockResolvedValueOnce(json(200, scanned()))
-      .mockResolvedValueOnce(json(200, { dismissed: ['GHSA-h5c8-rqwp-cp95::pypi:jinja2'] }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
       .mockResolvedValueOnce(json(500, { error: 'Internal Server Error' }));
     render();
     await until(() => expect(phase()).toBe('results'));
-    button(/Dismiss/).click();
+    button(/^Triage$/).click();
+    await until(() => expect(target.querySelector('form[aria-label="Vulnerability triage"]')).not.toBeNull());
+    const decision = target.querySelector<HTMLSelectElement>('form select')!;
+    decision.value = 'FALSE_POSITIVE';
+    decision.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+    button(/^Save decision$/).click();
     await until(() => expect(target.querySelector('[role="alert"]')?.textContent).toContain('Internal Server Error'));
     expect(phase()).toBe('results');
     expect(target.textContent).toContain('GHSA-h5c8-rqwp-cp95');
+    expect(target.querySelector<HTMLSelectElement>('form select')!.value).toBe('FALSE_POSITIVE');
   });
 });
 
@@ -243,7 +277,7 @@ describe('Vulnerabilities copy and next steps', () => {
         vulnerabilityCount: 0,
         highestSeverity: 'NONE',
         vulnerabilities: [],
-        assessment: { queryComplete: false, detailAssessmentComplete: false },
+        assessment: { queryComplete: false, detailAssessmentComplete: false, unassessedAdvisoryIds: [], unassessedAdvisoryCount: 0 },
       },
     ];
     fetchMock.mockResolvedValue(json(200, r));
@@ -304,7 +338,7 @@ describe('Vulnerabilities copy and next steps', () => {
     fetchMock.mockResolvedValue(json(200, r));
     render();
     await until(() => expect(phase()).toBe('results'));
-    const severityBadge = target.querySelector('table tbody tr td:nth-child(3) span')!;
+    const severityBadge = target.querySelector<HTMLElement>('table tbody tr td:nth-child(3) span')!;
     expect(severityBadge.textContent?.replace(/\s+/g, ' ')).toContain('· CVSS v4.0');
     expect(severityBadge.title).toBe('Scored from CVSS v4.0 vector (8.8).');
   });
@@ -320,7 +354,7 @@ describe('Vulnerabilities copy and next steps', () => {
     expect(text()).not.toContain('pip install');
   });
 
-  it('shows Not assessed and candidate details without Dismiss or No known vulnerabilities', async () => {
+  it('shows Not assessed and candidate details without triage actions or No known vulnerabilities', async () => {
     const r = scanned(true);
     r.vulnerable = 0;
     r.scan = { ...r.scan, status: 'PARTIAL', message: 'Scan completed against OSV.dev, but 3 advisory fetches failed.' };
@@ -557,7 +591,7 @@ describe('Dependencies licence and VEX evidence', () => {
   it('keeps missing licence and incomplete scan evidence unknown', async () => {
     const r = scanned(true);
     r.scan.status = 'PARTIAL';
-    r.dependencies[0]!.assessment = { queryComplete: false, detailAssessmentComplete: false };
+    r.dependencies[0]!.assessment = { queryComplete: false, detailAssessmentComplete: false, unassessedAdvisoryIds: [], unassessedAdvisoryCount: 0 };
     r.dependencies[0]!.license = { entries: [], incomplete: true };
     fetchMock.mockResolvedValue(json(200, r));
     render();
@@ -731,6 +765,47 @@ describe('Dependencies licence and VEX evidence', () => {
     await until(() => expect(phase()).toBe('results'));
     expect(text()).toContain('Assessment incomplete');
     expect(text()).toContain('Unknown');
+  });
+
+  it('clears a legacy dismissed finding through Clear triage even without a triage payload', async () => {
+    const legacyOnlyDismissed = scanned(true);
+    delete legacyOnlyDismissed.dependencies[0]!.vulnerabilities[0]!.triage;
+    fetchMock
+      .mockResolvedValueOnce(json(200, legacyOnlyDismissed))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(json(200, scanned()));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    expect(button(/^(Dismiss|Restore)$/)).toBeUndefined();
+    expect(target.querySelector('tbody tr')?.classList.contains('dismissed')).toBe(true);
+    expect(target.querySelector('tbody .tag')?.textContent).toBe('Dismissed');
+    const edit = button(/^Edit triage$/);
+    expect(edit).toBeTruthy();
+    edit.click();
+    await until(() => expect(button(/^Clear triage$/)).toBeTruthy());
+    button(/^Clear triage$/).click();
+    await until(() => expect(button(/^Triage$/)).toBeTruthy());
+    const [url, init] = fetchMock.mock.calls.find(([, request]) => request?.method === 'DELETE')!;
+    expect(url).toBe('api/vulnerabilities/triage');
+    expect(JSON.parse(String(init?.body))).toEqual({ key: 'GHSA-h5c8-rqwp-cp95::pypi:jinja2' });
+    expect(target.querySelector('tbody tr')?.classList.contains('dismissed')).toBe(false);
+    expect(target.textContent).toContain('1 known vulnerability');
+  });
+
+  it('offers no Dismiss or Restore button alongside confirmed or suppressed triage decisions', async () => {
+    const r = scanned();
+    r.dependencies[0]!.vulnerabilities[0]!.triage = { state: 'CONFIRMED', vexState: 'exploitable', justification: null };
+    r.dependencies[0]!.vulnerabilities.push({
+      id: 'GHSA-fp', summary: 'False positive advisory', severity: 'MEDIUM', score: 5.0, cvssVersion: '3.1',
+      aliases: [], references: [], fixedVersions: [], fixAvailable: false, dismissed: true,
+      triage: { state: 'FALSE_POSITIVE', vexState: 'false_positive', justification: null },
+    });
+    fetchMock.mockResolvedValue(json(200, r));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    expect(button(/^(Dismiss|Restore)$/)).toBeUndefined();
+    const editButtons = [...target.querySelectorAll('tbody button')].map((b) => b.textContent?.trim());
+    expect(editButtons).toEqual(['Edit triage', 'Edit triage']);
   });
 
   it('keeps missing advisory identifiers and fix evidence unknown', async () => {
