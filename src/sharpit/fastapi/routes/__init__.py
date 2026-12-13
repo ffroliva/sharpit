@@ -75,7 +75,7 @@ def _strict_json_object(raw: bytes) -> dict[str, Any] | None:
             object_pairs_hook=pairs,
             parse_constant=reject_constant,
         )
-    except ValueError:
+    except (ValueError, RecursionError):  # deep nesting raises RecursionError (3.12.0 inside the body cap)
         return None
     return cast(dict[str, Any], value) if isinstance(value, dict) else None
 
