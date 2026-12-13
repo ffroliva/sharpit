@@ -250,6 +250,13 @@ def rest_api_source_index(ctx: SharpitContext) -> appsource.SourceIndex | None:
     return appsource.build_index(root) if root is not None else None
 
 
+def pentesting_source_index(ctx: SharpitContext) -> appsource.SourceIndex | None:
+    """Build the host's source index only when the explicit Pentesting scan requests it."""
+    app = getattr(ctx.introspector, "app", None)
+    root = appsource.resolve_app_root(app, sys.modules, app_package=ctx.settings.app_package)
+    return appsource.build_index(root) if root is not None else None
+
+
 _REST_API_NAMING_WARNING_PREFIXES = (
     "Ignoring invalid SHARPIT_REST_API_NAMING_EXTRA_ACTION_WORDS value",
     "Ignoring invalid SHARPIT_REST_API_NAMING_IGNORED_WORDS value",

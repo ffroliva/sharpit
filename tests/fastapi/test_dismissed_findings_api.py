@@ -1,5 +1,6 @@
 """``{api}/dismissed-findings`` (BootUI 2.2.0 ``DismissedFindingsController``): global read-only only, fixed errors."""
 
+import importlib
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,8 @@ from fastapi.testclient import TestClient
 from fastapi import FastAPI
 from sharpit import install
 from sharpit.engine.advisors.dismissals import FILE_NAME, MAX_FINDINGS
+from sharpit.engine.collectors.pentesting.report import RULE_ORDER as PENTESTING_RULE_ORDER
+from sharpit.engine.guard import PANEL_ACCESS_DENIED
 from sharpit.fastapi import adapter
 
 LOCAL = ("127.0.0.1", 50000)
@@ -154,6 +157,46 @@ def test_finding_mutations_need_the_owning_panel_enabled_and_writable(tmp_state_
     vuln = {"ruleId": "GHSA-aaaa-bbbb-cccc::pypi:jinja2", "identity": "x"}
     assert _send(read_only, "POST", vuln).status_code == 200  # another advisor's finding is unaffected
     assert disabled.get(PATH).status_code == 200  # the list is a read
+
+
+def test_advisor_dismissals_use_the_reporting_panel_and_suppress_only_that_rule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    source = tmp_path / "deser_app"
+    source.mkdir()
+    (source / "__init__.py").write_text("", encoding="utf-8")
+    (source / "main.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n", encoding="utf-8")
+    (source / "deserialize.py").write_text("import pickle\npickle.loads(data)\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    app = importlib.import_module("deser_app.main").app
+    install(
+        app,
+        enabled="ON",
+        show_banner=False,
+        state_dir=str(tmp_path / "state"),
+        app_package="deser_app",
+        panels={"security": {"read_only": True}},
+    )
+    client = TestClient(app, base_url="http://localhost", client=LOCAL, follow_redirects=False)
+
+    refused = client.post("/sharpit/api/dismissed-rules/QS-AUTH-004")
+    assert refused.status_code == 403
+    assert refused.json()["error"] == PANEL_ACCESS_DENIED
+
+    scanned = client.post("/sharpit/api/pentesting/scan")
+    assert scanned.status_code == 200
+    before = client.get("/sharpit/api/pentesting").json()["findings"]
+    assert any(item["id"] == "PT-A08-001" and not item["dismissed"] for item in before)
+    assert scanned.json()["findingsFound"] == sum(not item["dismissed"] for item in before)
+    assert [item["id"] for item in before] == sorted((item["id"] for item in before), key=PENTESTING_RULE_ORDER.index)
+
+    accepted = client.post("/sharpit/api/dismissed-rules/PT-A08-001")
+    assert accepted.status_code == 200
+    after_report = client.get("/sharpit/api/pentesting").json()
+    after = after_report["findings"]
+    assert any(item["id"] == "PT-A08-001" and item["dismissed"] for item in after)
+    assert any(item["id"] != "PT-A08-001" and not item["dismissed"] for item in after)
+    assert after_report["findingsFound"] == sum(not item["dismissed"] for item in after)
 
 
 def test_test_runtime_findings_are_refused_with_the_no_panel_message(tmp_state_dir: Path):

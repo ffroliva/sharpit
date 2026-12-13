@@ -344,66 +344,6 @@ def _tls_hostname_verification(inputs: Inputs) -> list[Violation]:
     return found
 
 
-_DESERIALIZERS = {
-    "pickle": frozenset({"load", "loads"}),
-    "dill": frozenset({"load", "loads"}),
-    "jsonpickle": frozenset({"decode", "loads"}),
-}
-
-
-def _deserialization_call(node: ast.Call, aliases: dict[str, tuple[set[str], dict[str, str]]]) -> bool:
-    for name, names in _DESERIALIZERS.items():
-        modules, members = aliases[name]
-        if _called_imported(node.func, modules, members, names):
-            return True
-    return False
-
-
-def _yaml_call_name(func: ast.expr, modules: set[str], members: dict[str, str]) -> str | None:
-    if isinstance(func, ast.Name):
-        return members.get(func.id)
-    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id in modules:
-        return func.attr
-    return None
-
-
-def _unsafe_yaml_call(node: ast.Call, modules: set[str], members: dict[str, str]) -> bool:
-    call_name = _yaml_call_name(node.func, modules, members)
-    if call_name == "full_load":
-        return True
-    if call_name != "load" or any(keyword.arg is None for keyword in node.keywords):
-        return False
-    loader = _keyword(node, "Loader")
-    if loader is None:
-        return len(node.args) <= 1
-    if isinstance(loader, ast.Name):
-        return members.get(loader.id) not in {"SafeLoader", "CSafeLoader", None} and members.get(loader.id) in {
-            "Loader",
-            "UnsafeLoader",
-            "CLoader",
-        }
-    return (
-        isinstance(loader, ast.Attribute)
-        and isinstance(loader.value, ast.Name)
-        and loader.value.id in modules
-        and loader.attr in {"Loader", "UnsafeLoader", "CLoader"}
-    )
-
-
-def _unsafe_deserialization(inputs: Inputs) -> list[Violation]:
-    found: list[Violation] = []
-    for module in source_modules(inputs):
-        where = source_file(module)
-        aliases = {name: _import_names(module.tree, name) for name in (*_DESERIALIZERS, "yaml")}
-        yaml_modules, yaml_members = aliases["yaml"]
-        for node in ast.walk(module.tree):
-            if not isinstance(node, ast.Call):
-                continue
-            if _deserialization_call(node, aliases) or _unsafe_yaml_call(node, yaml_modules, yaml_members):
-                found.append(source_violation(where, node.lineno, "Unsafe Python deserialization sink is used."))
-    return found
-
-
 def _decode_lacks_issuer(node: ast.Call) -> bool:
     """Whether a ``jwt.decode`` call provably expects no issuer. Anything not literal reads as verified."""
     if any(keyword.arg is None for keyword in node.keywords):
@@ -470,20 +410,6 @@ RULES: tuple[SecurityRule, ...] = (
             "https://docs.python.org/3/library/ssl.html#ssl.SSLContext.check_hostname",
         ),
         _tls_hostname_verification,
-        needs_source=True,
-    ),
-    SecurityRule(
-        rule(
-            "PT-A08-001",
-            "Unsafe Python deserialization sink",
-            "A08:2025",
-            "HIGH",
-            "The source uses pickle, dill, jsonpickle, or an unsafe PyYAML loader. The scan cannot establish whether "
-            "the input is trusted.",
-            "Use a data-only format such as JSON, or use yaml.safe_load with a safe loader for YAML.",
-            "https://owasp.org/www-project-top-ten/",
-        ),
-        _unsafe_deserialization,
         needs_source=True,
     ),
     SecurityRule(

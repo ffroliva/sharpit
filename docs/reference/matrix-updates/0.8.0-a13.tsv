@@ -20,5 +20,5 @@ pentesting:exposure-management-port	n-a	PT-A05-043. Reason: there is no separate
 pentesting:exposure-spring-security	n-a	PT-A07-001, PT-A07-002, PT-A07-003, PT-A07-004, PT-A07-005, PT-A01-001. Reason: Spring Security is not ported.
 pentesting:exposure-oauth2-issuer	adapted	PT-A07-006 is covered by the security advisor's SEC-OAUTH-004 and SEC-OAUTH-006, which exempt loopback hosts and are production-only; BootUI flags any http:// issuer. Reason: the scheme-URL facts already exist in the security advisor; no pentesting finding is added.
 pentesting:exposure-oauth2-grant	n-a	PT-A07-007. Reason: the OAuth2 flow type is not captured by the introspector.
-pentesting:exposure-jvm	n-a	PT-A08-001. Reason: JVM serialization.
+pentesting:exposure-jvm	adapted	PT-A08-001 checks recognized Python source sinks; JVM default typing and ObjectInputFilter have no Python runtime equivalent.
 pentesting:exposure-flask	pending	Flask documentation routes and the Werkzeug debugger are not checked. Reason: the pentesting scan as a whole is wired to the FastAPI adapter only.

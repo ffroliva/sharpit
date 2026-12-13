@@ -262,17 +262,6 @@ def test_tls_imports_inside_functions_and_dotted_imports_fire(run_rule: RuleRun,
     assert _targets(found) == ["shop/aliases.py:2", "shop/tls.py:3", "shop/tls.py:5", "shop/tls.py:6", "shop/tls.py:14"]
 
 
-def test_deserialization_import_inside_try_fires(run_rule: RuleRun, tmp_path: Path):
-    package = _package(tmp_path)
-    (package / "serialization.py").write_text(
-        "try:\n    import pickle as serializer\nexcept ImportError:\n    serializer = None\n"
-        "if serializer:\n    serializer.loads(payload)\n",
-        encoding="utf-8",
-    )
-
-    assert _targets(run_rule("PT-A08-001", FastAPI(), source=package)) == ["shop/serialization.py:6"]
-
-
 def test_tls_hostname_checks_fire_tls005(run_rule: RuleRun, tmp_path: Path):
     # ported: QuarkusSecurityScannerTest.disabledTlsHostnameVerificationFlagsTls005
     package = _package(tmp_path)
@@ -301,48 +290,6 @@ def test_tls_unrelated_verify_false_and_verified_clients_stay_quiet(run_rule: Ru
     )
 
     assert run_rule("QS-TLS-003", FastAPI(), source=package) == []
-
-
-def test_unsafe_deserialization_sinks_fire_pt_a08_001(run_rule: RuleRun, tmp_path: Path):
-    # ported: PentestingScannerTests.unsafeDeserializationConfigCheckFlagsDefaultTypingAndRootWildcardSerialFilterOnly
-    package = _package(tmp_path)
-    (package / "deserialize.py").write_text(
-        "import pickle as p\nfrom dill import loads as decode_dill\nimport dill as d\n"
-        "import jsonpickle\nimport yaml as y\n"
-        "p.loads(data)\np.load(stream)\ndecode_dill(data)\nd.load(stream)\n"
-        "jsonpickle.decode(data)\njsonpickle.loads(data)\ny.load(data)\ny.full_load(data)\n",
-        encoding="utf-8",
-    )
-
-    found = run_rule("PT-A08-001", FastAPI(), source=package)
-
-    assert [target for target, _ in found] == [
-        "shop/deserialize.py:6",
-        "shop/deserialize.py:7",
-        "shop/deserialize.py:8",
-        "shop/deserialize.py:9",
-        "shop/deserialize.py:10",
-        "shop/deserialize.py:11",
-        "shop/deserialize.py:12",
-        "shop/deserialize.py:13",
-    ]
-    definition = next(item.definition for item in SECURITY_RULES if item.definition.id == "PT-A08-001")
-    assert definition.severity == "HIGH"
-
-
-def test_safe_yaml_loaders_and_unrelated_decode_stay_quiet(run_rule: RuleRun, tmp_path: Path):
-    # ported: PentestingScannerTests.unsafeDeserializationConfigCheckFlagsDefaultTypingAndRootWildcardSerialFilterOnly
-    assert "PT-A08-001" in {rule.definition.id for rule in SECURITY_RULES}
-    package = _package(tmp_path)
-    (package / "deserialize.py").write_text(
-        "import yaml\nfrom yaml import SafeLoader as Loader\n"
-        "yaml.safe_load(data)\nyaml.load(data, Loader=Loader)\n"
-        "yaml.load(data, Loader=yaml.CSafeLoader)\nyaml.load(data, Loader=loader)\n"
-        "yaml.load(data, **kwargs)\nother.decode(data)\n",
-        encoding="utf-8",
-    )
-
-    assert run_rule("PT-A08-001", FastAPI(), source=package) == []
 
 
 def test_jwt_decode_without_issuer_fires_qs_auth_004(run_rule: RuleRun, tmp_path: Path):

@@ -7,8 +7,14 @@ from pathlib import Path
 import pytest
 
 from sharpit.engine.advisors.dismissals import BadRequest, DismissalStore, owning_panel
+from sharpit.engine.advisors.http_security import RULE_IDS as HTTP_SECURITY_RULE_IDS
 from sharpit.engine.advisors.registry import ADVISORS, advisor_for
+from sharpit.engine.collectors.architecture.rules import RULES as ARCHITECTURE_RULES
+from sharpit.engine.collectors.database_advisor import RULES as DATABASE_RULES
+from sharpit.engine.collectors.fastapi_advisor.report import RULES as FASTAPI_RULES
+from sharpit.engine.collectors.pentesting.report import RULE_ORDER as PENTESTING_RULE_ORDER
 from sharpit.engine.collectors.restapi.rules import RULE_IDS
+from sharpit.engine.collectors.security.report import RULES as SECURITY_RULES
 from sharpit.engine.panels04 import IMPLEMENTED
 
 _FP = "{advisor}:{rule}:0123456789abcdef"
@@ -103,3 +109,26 @@ def test_pentesting_checks_are_not_owned_by_the_security_advisor():
     # PT-A05-041 and PT-A05-044 belong to the pentesting panel; SEC-FAPI-002 and -003 stay the security advisor's
     assert [_owner(rule) for rule in ("PT-A05-041", "PT-A05-044")] == ["pentesting", "pentesting"]
     assert [_owner(rule) for rule in ("SEC-FAPI-002", "SEC-FAPI-003")] == ["security", "security"]
+
+
+def test_each_reportable_rule_id_and_fingerprint_resolves_to_its_reporting_advisor():
+    reportable = {
+        "rest-api": RULE_IDS,
+        "security": tuple(rule.definition.id for rule in SECURITY_RULES),
+        "pentesting": PENTESTING_RULE_ORDER,
+        "http-security": HTTP_SECURITY_RULE_IDS,
+        "database-advisor": tuple(rule.definition.id for rule in DATABASE_RULES),
+        "architecture": tuple(rule.id for rule in ARCHITECTURE_RULES),
+        "fastapi": tuple(rule.id for rule in FASTAPI_RULES),
+        "vulnerabilities": ("GHSA-aaaa-bbbb-cccc::pypi:jinja2",),
+        "test-runtime": ("sharpit.n-plus-one",),
+    }
+
+    for advisor, rule_ids in reportable.items():
+        spec = next(spec for spec in ADVISORS if spec.id == advisor)
+        for rule_id in rule_ids:
+            assert _owner(rule_id) == advisor
+            if spec.fingerprint is not None:
+                fingerprint_owner = advisor_for(f"{advisor}:{rule_id}:0123456789abcdef")
+                assert fingerprint_owner is not None
+                assert fingerprint_owner.id == advisor

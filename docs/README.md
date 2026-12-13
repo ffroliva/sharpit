@@ -13,6 +13,8 @@
 | [development/workflow.md](development/workflow.md) | How a change goes from idea to release with the `/sharpit:*` skills |
 | [development/ci.md](development/ci.md) | Every CI job, what it guards, and the exact command to run it locally |
 | [development/overhead-budgets.md](development/overhead-budgets.md) | How the overhead budget tests measure and how to read a failure |
+| [security-advisor-checks.md](security-advisor-checks.md) | Security advisor rules and their Python triggers |
+| [pentesting-checks.md](pentesting-checks.md) | Local Pentesting checks, including the explicit source scan |
 | [reference/BOOTUI-CONTRACT-MVP.md](reference/BOOTUI-CONTRACT-MVP.md) | The BootUI HTTP contract the MVP must match: DTOs, error strings, activation reasons |
 | [reference/BOOTUI-2.5.0-DELTA.md](reference/BOOTUI-2.5.0-DELTA.md) | Static fixture changes from BootUI 2.4.0 to 2.5.0 |
 | [reference/BOOTUI-PYTHON-MAPPING.md](reference/BOOTUI-PYTHON-MAPPING.md) | How BootUI's Spring concepts map to Python/FastAPI |

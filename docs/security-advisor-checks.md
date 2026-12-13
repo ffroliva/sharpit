@@ -87,7 +87,6 @@ Titles of P rows are BootUI's, verbatim.
 | QS-AUTH-004 | JWT verification without an expected issuer | OAuth2 / JWT | MEDIUM | P | a PyJWT `decode` call in the app source that verifies the issuer of nothing: `verify_iss` is off or no `issuer` is passed |
 | QS-TLS-003 | TLS certificate validation disabled | Transport | HIGH | P | a `requests` or `httpx` call with `verify=False`, or `ssl._create_unverified_context` |
 | QS-TLS-005 | TLS hostname verification disabled | Transport | HIGH | P | an `SSLContext` with `check_hostname = False` or `verify_mode = ssl.CERT_NONE` |
-| PT-A08-001 | Unsafe Python deserialization sink | A08:2025 | HIGH | P | a `pickle`, `dill` or `jsonpickle` load, or a PyYAML load with an unsafe loader |
 
 BootUI's 26 reactive rules (`SEC-RXF-*`) and the Quarkus rules (`QS-*`) are [JVM] twins of the servlet rules above and
 have no rows.
