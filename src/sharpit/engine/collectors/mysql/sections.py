@@ -10,11 +10,15 @@ from typing import Any, cast
 from sharpit.engine.collectors.mysql.limits import ReadBudget, RowLimits, read_one_past
 from sharpit.engine.collectors.mysql.queries import (
     CAPABILITIES_SQL,
+    CONSUMERS_SQL,
     CURATED_SETTINGS,
     DATABASE_SQL,
     INDEXES_SQL,
+    INSTRUMENTS_SQL,
     LOCK_WAITS_MARIADB_SQL,
     LOCK_WAITS_SQL,
+    MAX_OBJECT_RULES,
+    OBJECT_RULES_SQL,
     REPLICATION_PFS_SQL,
     SESSIONS_FALLBACK_SQL,
     SESSIONS_PFS_SQL,
@@ -61,6 +65,60 @@ class DataSourceData:
     settings: list[Dto] = field(default_factory=lambda: [])
     diagnostics: list[Dto] = field(default_factory=lambda: [])
     truncated: bool = False
+    object_instrumentation: ObjectInstrumentation | None = None
+
+
+@dataclass(frozen=True)
+class _InstrumentationState:
+    collection: str
+    timing: str
+
+
+class ObjectInstrumentation:
+    """BootUI's exact object, schema wildcard, global wildcard lookup with completeness tracking."""
+
+    def __init__(self, schema: str | None, rows: list[Row] | None, truncated: bool = False) -> None:
+        self.schema = schema
+        self.rules: dict[tuple[str, str], _InstrumentationState] = {}
+        self.complete = schema is not None and rows is not None and not truncated
+        for row in rows or []:
+            rule_schema = row.get("schema_name")
+            object_name = row.get("object_name")
+            if rule_schema is None or object_name is None:
+                self.complete = False
+                continue
+            key = (str(rule_schema), str(object_name))
+            state = _InstrumentationState(_flag(row.get("enabled")), _flag(row.get("timed")))
+            previous = self.rules.get(key)
+            if previous is not None and previous != state:
+                self.rules[key] = _InstrumentationState("UNKNOWN", "UNKNOWN")
+                self.complete = False
+            else:
+                self.rules[key] = state
+
+    def for_object(self, object_name: str | None) -> tuple[str, str]:
+        if self.schema is None or object_name is None:
+            return "UNKNOWN", "UNKNOWN"
+        exact = self.rules.get((self.schema, object_name))
+        if exact is not None:
+            collection = exact.collection
+            return collection, _combine(collection, exact.timing)
+        if not self.complete:
+            return "UNKNOWN", "UNKNOWN"
+        schema_rule = self.rules.get((self.schema, "%"))
+        state = schema_rule or self.rules.get(("%", "%")) or _InstrumentationState("DISABLED", "DISABLED")
+        collection = state.collection
+        return collection, _combine(collection, state.timing)
+
+
+def _flag(value: Any) -> str:
+    return "ENABLED" if value == "YES" else "DISABLED" if value == "NO" else "UNKNOWN"
+
+
+def _combine(first: str, second: str) -> str:
+    if "DISABLED" in (first, second):
+        return "DISABLED"
+    return "ENABLED" if first == second == "ENABLED" else "UNKNOWN"
 
 
 def _diagnostic(source: str, level: str, message: str | None) -> Dto:
@@ -76,9 +134,10 @@ def _reason(masker: Masker, exc: Exception) -> str:
     return error_text(masker, exc, Dialect.MYSQL_FAMILY, known=True) or type(exc).__name__
 
 
-def _rows(conn: Any, sql: str) -> list[Row]:
+def _rows(conn: Any, sql: str, parameters: tuple[Any, ...] = ()) -> list[Row]:
     with conn.begin_nested():
-        return [dict(r) for r in conn.exec_driver_sql(sql).mappings()]
+        result = conn.exec_driver_sql(sql, parameters) if parameters else conn.exec_driver_sql(sql)
+        return [dict(r) for r in result.mappings()]
 
 
 def _read_section(
@@ -105,24 +164,31 @@ def _bounded(sql: str, limit: int) -> str:
 
 
 def collect_capabilities(conn: Any, data: DataSourceData) -> Dto:
-    """Capability probe: @@version, @@version_comment, @@performance_schema."""
+    """Probe source and instrumentation states without changing Performance Schema configuration."""
     version = ""
     version_comment = ""
-    pfs_raw: Any = 1
+    pfs_raw: Any = None
+    pfs_readability = "UNKNOWN"
     try:
         cap_rows = list(conn.exec_driver_sql(CAPABILITIES_SQL).mappings())
         row: dict[str, Any] = dict(cap_rows[0]) if cap_rows else {}
         version = str(row.get("version") or "")
         version_comment = str(row.get("version_comment") or "")
-        pfs_raw = row.get("performance_schema", 1)
-    except Exception:
+        pfs_raw = row.get("performance_schema")
+        pfs_readability = "READABLE" if pfs_raw is not None else "UNKNOWN"
+    except Exception as exc:
         # Fallback to individual selects if composite select fails
         with contextlib.suppress(Exception):
             version = str(conn.exec_driver_sql("SELECT @@version").scalar() or "")
         with contextlib.suppress(Exception):
             version_comment = str(conn.exec_driver_sql("SELECT @@version_comment").scalar() or "")
-        with contextlib.suppress(Exception):
+        try:
             pfs_raw = conn.exec_driver_sql("SELECT @@performance_schema").scalar()
+            pfs_readability = "READABLE" if pfs_raw is not None else "UNKNOWN"
+        except Exception as pfs_exc:
+            pfs_readability = _readability(pfs_exc)
+        if pfs_readability == "UNKNOWN":
+            pfs_readability = _readability(exc)
 
     dialect = getattr(conn, "dialect", None)
     is_mariadb = (
@@ -132,17 +198,24 @@ def collect_capabilities(conn: Any, data: DataSourceData) -> Dto:
         or "mariadb" in version_comment.lower()
     )
 
-    pfs_enabled = str(pfs_raw).strip().lower() in ("1", "on", "true") or pfs_raw == 1
+    pfs_enabled = None if pfs_raw is None else str(pfs_raw).strip().lower() in ("1", "on", "true") or pfs_raw == 1
 
     caps: Dto = {
         "serverVersion": version,
         "serverComment": version_comment,
         "isMariaDb": is_mariadb,
         "performanceSchema": pfs_enabled,
+        "sourceStates": {
+            "performance-schema": {
+                "readability": pfs_readability,
+                "collection": "ENABLED" if pfs_enabled is True else "DISABLED" if pfs_enabled is False else "UNKNOWN",
+                "timing": "NOT_APPLICABLE",
+            }
+        },
     }
     data.capabilities = caps
 
-    if not pfs_enabled:
+    if pfs_enabled is False:
         msg = (
             "performance_schema is disabled on this server. Statements and performance statistics "
             "require performance_schema."
@@ -156,7 +229,115 @@ def collect_capabilities(conn: Any, data: DataSourceData) -> Dto:
     except Exception:
         data.database_name = None
 
+    source_states = caps["sourceStates"]
+    if pfs_enabled is False:
+        for source in ("statement-digest", "table-io", "metadata-locks", "object-rules"):
+            source_states[source] = {
+                "readability": "NOT_APPLICABLE",
+                "collection": "DISABLED" if source != "object-rules" else "NOT_APPLICABLE",
+                "timing": "NOT_APPLICABLE",
+                "completeness": "NOT_APPLICABLE" if source == "object-rules" else None,
+            }
+        data.object_instrumentation = ObjectInstrumentation(data.database_name, None)
+        return caps
+
+    consumers: dict[str, str] = {}
+    consumers_readability = "UNKNOWN"
+    try:
+        consumer_rows = _rows(conn, CONSUMERS_SQL)
+        consumers = {str(r["name"]): str(r["enabled"]) for r in consumer_rows if r.get("name") is not None}
+        consumers_readability = "READABLE"
+    except Exception as exc:  # noqa: BLE001 - preserve denied versus unread capability evidence
+        consumers_readability = _readability(exc)
+
+    global_instrumentation = _flag(consumers.get("global_instrumentation"))
+    digest_consumer = _flag(consumers.get("statements_digest"))
+    statement_collection = _combine(global_instrumentation, digest_consumer)
+    if consumers_readability == "DENIED":
+        statement_collection = "UNKNOWN"
+    statement_readability = consumers_readability if consumers_readability != "READABLE" else "READABLE"
+
+    instrument_rows: list[Row] = []
+    instrument_readability = "UNKNOWN"
+    try:
+        instrument_rows = _rows(conn, INSTRUMENTS_SQL)
+        instrument_readability = "READABLE"
+    except Exception as exc:  # noqa: BLE001 - preserve denied versus unread capability evidence
+        instrument_readability = _readability(exc)
+    instrument_by_category = {str(r.get("category")): r for r in instrument_rows}
+
+    def aggregate(category: str, collection_parent: str = "ENABLED") -> tuple[str, str]:
+        row = instrument_by_category.get(category)
+        if row is None:
+            return "UNKNOWN", "UNKNOWN"
+        collection = _instrument_state(row, "enabled")
+        timing = _instrument_state(row, "timed")
+        if category == "statement" and collection != "ENABLED":
+            collection = "UNKNOWN"
+        collection = _combine(collection_parent, collection)
+        return collection, _combine(collection, timing)
+
+    statement_timing_collection, statement_timing = aggregate("statement")
+    if consumers_readability == "DENIED" or instrument_readability == "DENIED":
+        statement_timing_collection = "UNKNOWN"
+        statement_timing = "UNKNOWN"
+    source_states["statement-digest"] = {
+        "readability": statement_readability if instrument_readability == "READABLE" else instrument_readability,
+        "collection": _combine(statement_collection, statement_timing_collection),
+        "timing": statement_timing,
+    }
+    table_collection, table_timing = aggregate("table", global_instrumentation)
+    if instrument_readability == "DENIED" or consumers_readability == "DENIED":
+        table_collection = "UNKNOWN"
+        table_timing = "UNKNOWN"
+    source_states["table-io"] = {
+        "readability": instrument_readability if consumers_readability == "READABLE" else consumers_readability,
+        "collection": table_collection,
+        "timing": table_timing,
+    }
+    metadata_collection, metadata_timing = aggregate("metadata-lock", global_instrumentation)
+    if instrument_readability == "DENIED" or consumers_readability == "DENIED":
+        metadata_collection = "UNKNOWN"
+        metadata_timing = "UNKNOWN"
+    source_states["metadata-locks"] = {
+        "readability": instrument_readability if consumers_readability == "READABLE" else consumers_readability,
+        "collection": metadata_collection,
+        "timing": metadata_timing,
+    }
+    object_rows: list[Row] | None = None
+    object_truncated = False
+    object_readability = "UNKNOWN"
+    if data.database_name is not None:
+        try:
+            raw_rules = _rows(conn, OBJECT_RULES_SQL, (data.database_name,))
+            object_rows, object_truncated = read_one_past(raw_rules, MAX_OBJECT_RULES)
+            object_readability = "READABLE"
+        except Exception as exc:  # noqa: BLE001 - object-rule denial leaves per-object state unknown
+            object_readability = _readability(exc)
+    data.object_instrumentation = ObjectInstrumentation(data.database_name, object_rows, object_truncated)
+    source_states["object-rules"] = {
+        "readability": object_readability,
+        "collection": "NOT_APPLICABLE",
+        "timing": "NOT_APPLICABLE",
+        "completeness": "COMPLETE" if data.object_instrumentation.complete else "UNKNOWN",
+    }
+
     return caps
+
+
+def _readability(exc: Exception) -> str:
+    message = str(exc).lower()
+    return "DENIED" if "access denied" in message or "permission denied" in message else "UNKNOWN"
+
+
+def _instrument_state(row: Row, column: str) -> str:
+    count = row.get(column)
+    instruments = row.get("instruments")
+    if count == 0 or count == "0":
+        return "DISABLED"
+    if count is not None and instruments is not None and str(count) == str(instruments):
+        return "ENABLED"
+    return "UNKNOWN"
 
 
 def collect_sessions(conn: Any, masker: Masker, limits: RowLimits, data: DataSourceData) -> Dto:

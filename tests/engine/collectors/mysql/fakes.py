@@ -17,6 +17,9 @@ def kind_of(sql: str) -> str:
         ("SHOW GLOBAL STATUS", "STATUS"),
         ("SHOW GLOBAL VARIABLES", "VARIABLES"),
         ("performance_schema.threads", "SESSIONS"),
+        ("performance_schema.setup_consumers", "CONSUMERS"),
+        ("performance_schema.setup_instruments", "INSTRUMENTS"),
+        ("performance_schema.setup_objects", "OBJECTS"),
         ("information_schema.PROCESSLIST", "SESSIONS"),
         ("events_statements_summary_by_digest", "STATEMENTS"),
         ("information_schema.STATISTICS", "INDEXES"),
@@ -43,6 +46,9 @@ def default_rows(kind: str) -> list[Row]:
                 "performance_schema": 1,
             }
         ],
+        "CONSUMERS": [],
+        "INSTRUMENTS": [],
+        "OBJECTS": [],
         "DATABASE": [{"current_database": "app"}],
         "STATUS": [
             {"Variable_name": "Threads_connected", "Value": "10"},
@@ -165,7 +171,7 @@ class FakeMySqlConnection:
     def get_execution_options(self) -> dict[str, Any]:
         return self.options
 
-    def exec_driver_sql(self, sql: str) -> _Result:
+    def exec_driver_sql(self, sql: str, parameters: tuple[Any, ...] = ()) -> _Result:
         self.sql.append(sql)
         if sql.startswith("SET "):
             return _Result([])
