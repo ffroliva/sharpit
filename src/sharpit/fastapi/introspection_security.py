@@ -301,7 +301,7 @@ def authentication_auto_error(dependant: object, overridden: frozenset[tuple[int
                 return True
             if depth < MAX_DEPTH:
                 pending.extend((child, depth + 1) for child in as_objects(getattr(node, "dependencies", None)))
-    except Exception:  # noqa: BLE001 - framework drift is unknown evidence, never a failed host request
+    except Exception:  # noqa: BLE001 - framework drift is unknown evidence and never fails a host request
         return None
     return None
 

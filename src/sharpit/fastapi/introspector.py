@@ -138,22 +138,19 @@ def _openapi_state(app_values: dict[str, object]) -> tuple[bool, bool | None, se
     return False, None, None
 
 
-def _document_route(
+def _documented(
     route: ApiRouteInfo,
     schema_present: bool,
     documentation_available: bool | None,
     cached_operations: set[tuple[str, str]] | None,
-) -> ApiRouteInfo:
+) -> bool | None:
     if schema_present:
-        documented = (
-            any((method, route.path) in cached_operations for method in route.methods)
-            if cached_operations is not None
-            else None
-        )
-        return replace(route, documented=documented)
+        if cached_operations is None:
+            return None
+        return any((method, route.path) in cached_operations for method in route.methods)
     if documentation_available is True:
-        return replace(route, documented=route.include_in_schema)
-    return route
+        return route.include_in_schema
+    return route.documented
 
 
 def _qualified(obj: object) -> str:
@@ -505,7 +502,8 @@ class FastApiIntrospector:
                     limitations.append(opaque_mount_limitation(base))
             elif not issubclass(type(route), WebSocketRoute) and _attrs(route).get("endpoint") is not None:
                 api_info = _api_route(info, route, overridden)
-                routes.append(_document_route(api_info, schema_present, documentation_available, cached_operations))
+                documented = _documented(api_info, schema_present, documentation_available, cached_operations)
+                routes.append(replace(api_info, documented=documented))
         handlers: Any = _attrs(self.app).get("exception_handlers")
         handler_map = cast(dict[object, object], handlers)
         names = (
