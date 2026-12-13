@@ -6,10 +6,11 @@ from pathlib import Path
 from typing import Annotated, Any, cast
 
 import pytest
+from annotated_types import Le
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBearer
 from fastapi.testclient import TestClient
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from sharpit import install
@@ -189,6 +190,24 @@ def test_query_parameter_upper_bound_metadata_is_read_from_fastapi_routes(tmp_st
     page = next(result for result in report["results"] if result["id"] == "RAPI-PAGE-005")
     assert page["violationCount"] == 1
     assert any("[size]" in item for item in page["sampleViolations"])
+
+
+@pytest.mark.parametrize(
+    "bounded", [Annotated[int, Field(le=100)], Annotated[int, Le(100)], Annotated[int, Query(lt=100)]]
+)
+def test_an_upper_bound_inside_an_optional_annotated_type_is_read(bounded: Any):
+    app = FastAPI()
+
+    def list_items(limit=None):  # pyright: ignore[reportUnknownParameterType,reportMissingParameterType]
+        return []
+
+    list_items.__annotations__ = {"limit": bounded | None, "return": list[int]}
+    app.get("/items")(list_items)  # pyright: ignore[reportUnknownArgumentType]
+    assert TestClient(app).get("/items?limit=101").status_code == 422  # FastAPI enforces it
+
+    route = next(route for route in FastApiIntrospector(app).api_model().routes if route.path == "/items")
+
+    assert [(bound.name, bound.has_upper_bound) for bound in route.query_param_bounds] == [("limit", True)]
 
 
 def test_unreadable_query_metadata_stays_unknown():
