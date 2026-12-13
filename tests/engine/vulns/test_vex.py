@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 import sharpit.engine.collectors.vulns as vulns
@@ -133,6 +135,22 @@ def test_oversized_vex_is_never_rewritten(tmp_path):
     with pytest.raises(VexError, match="unreadable"):
         CycloneDxVexFile(path).set("GHSA-example::pypi:demo", VulnerabilityTriage("CONFIRMED"))
     assert path.read_bytes() == contents
+
+
+def test_unmanaged_statement_count_does_not_make_vex_unreadable_or_block_write(tmp_path):
+    path = tmp_path / "vex.json"
+    statements = [{"id": f"OTHER-{index}", "affects": [{"ref": "pkg:maven/a/b"}]} for index in range(1001)]
+    path.write_text(json.dumps({"bomFormat": "CycloneDX", "vulnerabilities": statements}), encoding="utf-8")
+    store = CycloneDxVexFile(path)
+    error = None
+
+    try:
+        store.set("GHSA-example::pypi:demo", VulnerabilityTriage("CONFIRMED"))
+    except VexError as exc:
+        error = exc
+
+    assert error is None
+    assert len(json.loads(path.read_text(encoding="utf-8"))["vulnerabilities"]) == 1002
 
 
 def test_vex_errors_do_not_expose_path_or_os_error(tmp_path):

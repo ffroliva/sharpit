@@ -125,7 +125,7 @@ class CycloneDxVexFile:
                     "The VEX document has a statement for this vulnerability that cannot be edited; "
                     "it was left unchanged."
                 )
-            if not matches and len(statements) >= MAX_STATEMENTS:
+            if not matches and len(_managed(root)) >= MAX_STATEMENTS:
                 raise VexError("Too many vulnerability triage decisions: clear some first.")
             ref = _component_ref(root, package)
             if not matches:
@@ -407,8 +407,6 @@ def _validated_document(data: bytes) -> dict[str, Any]:
     if not isinstance(vulnerabilities_value, list):
         raise ValueError("invalid vulnerabilities")
     vulnerabilities = cast(list[Any], vulnerabilities_value)
-    if len(vulnerabilities) > MAX_STATEMENTS:
-        raise ValueError("invalid vulnerabilities")
     root["vulnerabilities"] = vulnerabilities
     return root
 
