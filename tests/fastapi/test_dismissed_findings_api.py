@@ -1,6 +1,7 @@
 """``{api}/dismissed-findings`` (BootUI 2.2.0 ``DismissedFindingsController``): global read-only only, fixed errors."""
 
 import importlib
+import sys
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -168,6 +169,10 @@ def test_advisor_dismissals_use_the_reporting_panel_and_suppress_only_that_rule(
     (source / "main.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n", encoding="utf-8")
     (source / "deserialize.py").write_text("import pickle\npickle.loads(data)\n", encoding="utf-8")
     monkeypatch.syspath_prepend(str(tmp_path))
+    # teardown removes both: the pytest plugin auto-detects a left-over app
+    for name in ("deser_app", "deser_app.main"):
+        monkeypatch.setitem(sys.modules, name, None)
+        del sys.modules[name]
     app = importlib.import_module("deser_app.main").app
     install(
         app,

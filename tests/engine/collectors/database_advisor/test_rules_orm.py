@@ -752,6 +752,10 @@ def test_hib_014_does_not_match_a_capitalised_schema_against_the_folded_one() ->
     assert isinstance(_sequence_outcome(sequence, "orders_id_seq"), str)
 
 
+def test_hib_014_reads_a_dot_as_a_schema_separator_in_a_name_declared_unquoted() -> None:
+    assert _sequence_outcome(sa.Sequence("Public.orders_id_seq", quote=False), "orders_id_seq") == []
+
+
 def test_hib_014_reads_a_dot_in_a_sequence_name_as_part_of_the_name() -> None:
     hit = _sequence_outcome(sa.Sequence("public.orders_id_seq"), "orders_id_seq")
     assert _targets(hit) == ["db/orders.id"]

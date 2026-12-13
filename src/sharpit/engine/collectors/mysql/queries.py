@@ -232,19 +232,6 @@ WHERE SCHEMA_NAME IS NULL AND DIGEST IS NULL
 LIMIT 1
 """
 
-INDEXES_SQL = """
-SELECT TABLE_SCHEMA AS table_schema,
-       TABLE_NAME AS table_name,
-       INDEX_NAME AS index_name,
-       NON_UNIQUE AS non_unique,
-       SEQ_IN_INDEX AS seq_in_index,
-       COLUMN_NAME AS column_name,
-       CARDINALITY AS cardinality,
-       INDEX_TYPE AS index_type
-FROM information_schema.STATISTICS
-WHERE TABLE_SCHEMA NOT IN ('information_schema', 'performance_schema', 'mysql', 'sys')
-ORDER BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX
-"""
 
 TABLES_EXACT_SQL = """
 SELECT TABLE_SCHEMA AS table_schema,

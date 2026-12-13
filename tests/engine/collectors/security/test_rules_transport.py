@@ -139,6 +139,8 @@ def test_dismissing_medium_session_occurrence_lowers_remaining_rule_severity(ser
 
     assert remaining["severity"] == "LOW"
     assert remaining["violationCount"] == 1
+    before, after = ({c["severity"]: c["count"] for c in r["severityCounts"]} for r in (scanned, report))
+    assert after == before | {"MEDIUM": before["MEDIUM"] - 1}  # the dismissed occurrence, and nothing else
 
 
 def test_session_secret_shorter_than_32_characters(run_rule: RuleRun):

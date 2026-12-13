@@ -25,7 +25,11 @@ def _sequence_dict(seq: Any) -> dict[str, Any] | None:
     if not isinstance(name, str):
         return None
     schema = getattr(seq, "schema", None)
-    return {"name": _stored(name), "schema": _stored(schema) if isinstance(schema, str) and schema.strip() else None}
+    stored = _stored(name)
+    stored_schema = _stored(schema) if isinstance(schema, str) and schema.strip() else None
+    if stored_schema is None and getattr(name, "quote", None) is False and "." in stored:
+        stored_schema, stored = stored.rsplit(".", 1)  # unquoted SQL reads the dot as the schema separator
+    return {"name": stored, "schema": stored_schema}
 
 
 def declared_sequence(column: Any) -> dict[str, Any] | None:
