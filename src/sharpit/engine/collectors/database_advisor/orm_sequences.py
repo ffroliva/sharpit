@@ -73,6 +73,12 @@ def _sequence_hit(source: Source, table: Table, column: dict[str, Any], raw_name
     )
 
 
+def _current_schema(source: Source) -> str | None:
+    """The schema the sequence inventory covers; known even when that inventory is empty."""
+    rows = cast("list[Table]", source.catalog.get("vendor", {}).get("currentSchema", {}).get("rows", []))
+    return str(rows[0]["schema"]) if rows and rows[0].get("schema") else None
+
+
 def _check_one_sequence(
     source: Source, declared: Table, column: dict[str, Any], observed: list[tuple[str | None, str]]
 ) -> tuple[int, Hit | None, str | None]:
@@ -84,7 +90,7 @@ def _check_one_sequence(
         return 1, _sequence_hit(source, declared, column, name, name), None
     if (schema, name) in observed:
         return 1, None, None
-    if all(found != schema for found, _name in observed):
+    if schema != _current_schema(source) and all(found != schema for found, _name in observed):
         return (
             0,
             None,
