@@ -81,6 +81,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The Dependencies panel no longer shows the legacy Dismiss/Restore button beside the VEX triage editor; findings dismissed earlier remain marked as dismissed and are restored through Clear triage.
 - An installed package whose `METADATA` file is not valid UTF-8 no longer makes the dependency report fail; it is
   listed, with its licence evidence marked incomplete.
 - The low-footprint toggle refuses an oversized request body with 413 and a deeply nested one with 400, instead of answering 500.

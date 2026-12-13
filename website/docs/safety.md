@@ -48,7 +48,7 @@ sharpit keeps its state in the process that serves the request. With `uvicorn --
   so a token printed by one worker is rejected by the others and a reload invalidates the browser session. Set
   `SHARPIT_AUTHENTICATION_TOKEN` to a fixed value in these setups.
 - **MCP switch, logger levels, scan cache.** The MCP on/off switch, the last scan result and logger levels changed in
-  the panel live in memory per process, so each worker has its own. Dismissed vulnerability rules are shared because
-  they live in `sharpit.yml`.
+  the panel live in memory per process, so each worker has its own. Dismissed advisor rules live in `sharpit.yml`, and
+  vulnerability triage decisions live in `sharpit-vex.cdx.json` (concurrent writes from multiple workers are unsupported).
 
 For a dev tool, the simplest setup is one worker.
