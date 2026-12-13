@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 CAPABILITIES_SQL = (
-    "SELECT @@version AS version, @@version_comment AS version_comment, @@performance_schema AS performance_schema"
+    "SELECT @@version AS version, @@version_comment AS version_comment, @@performance_schema AS performance_schema, "
+    "@@lower_case_table_names AS lower_case_table_names"
 )
 
 CONSUMERS_SQL = """
@@ -36,6 +37,23 @@ ORDER BY OBJECT_SCHEMA, OBJECT_NAME LIMIT 1025
 """
 
 MAX_OBJECT_RULES = 1024
+
+INDEX_USAGE_SQL = """
+SELECT OBJECT_SCHEMA AS table_schema,
+       OBJECT_NAME AS table_name,
+       INDEX_NAME AS index_name,
+       COUNT_READ AS read_ops,
+       COUNT_WRITE AS write_ops,
+       COUNT_FETCH AS fetches,
+       COUNT_INSERT AS inserts,
+       COUNT_UPDATE AS updates,
+       COUNT_DELETE AS deletes,
+       SUM_TIMER_WAIT AS time
+FROM performance_schema.table_io_waits_summary_by_index_usage
+WHERE OBJECT_SCHEMA=%s
+ORDER BY OBJECT_NAME, INDEX_NAME
+LIMIT %s
+"""
 
 DATABASE_SQL = "SELECT database() AS current_database"
 

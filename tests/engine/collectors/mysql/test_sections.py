@@ -8,6 +8,7 @@ from sharpit.engine.collectors.mysql.limits import RowLimits
 from sharpit.engine.collectors.mysql.sections import (
     DataSourceData,
     collect_capabilities,
+    collect_indexes,
     collect_sessions,
     collect_statements,
     collect_tables,
@@ -143,6 +144,101 @@ def test_performance_schema_off_is_a_diagnostic() -> None:
     assert data.capabilities["performanceSchema"] is False
     assert len(data.diagnostics) >= 1
     assert any("performance_schema" in d["message"].lower() for d in data.diagnostics)
+
+
+def test_indexes_include_handler_counters_and_timing_only_when_instrumented() -> None:
+    # ported: MySqlInstrumentationTests.unavailableTableInstrumentationNeverLooksLikeZeroActivityOrLatency
+    conn = (
+        FakeMySqlConnection()
+        .with_rows(
+            "CAPABILITIES",
+            {
+                "version": "8.4.0",
+                "version_comment": "MySQL Community Server",
+                "performance_schema": 1,
+                "lower_case_table_names": 2,
+            },
+        )
+        .with_rows("DATABASE", {"current_database": "app"})
+        .with_rows(
+            "CONSUMERS",
+            {"name": "global_instrumentation", "enabled": "YES"},
+            {"name": "statements_digest", "enabled": "YES"},
+        )
+        .with_rows(
+            "INSTRUMENTS",
+            {"category": "table", "instruments": 1, "enabled": 1, "timed": 0},
+        )
+        .with_rows(
+            "OBJECTS",
+            {"schema_name": "app", "object_name": "orders", "enabled": "YES", "timed": "YES"},
+        )
+        .with_rows(
+            "INDEX_USAGE",
+            {
+                "table_schema": "app",
+                "table_name": "Orders",
+                "index_name": "PRIMARY",
+                "read_ops": "18446744073709551615",
+                "write_ops": "2",
+                "fetches": "3",
+                "inserts": "4",
+                "updates": "5",
+                "deletes": "6",
+                "time": "1000000000",
+            },
+        )
+    )
+    data = DataSourceData("primary")
+    collect_capabilities(conn, data)
+
+    section = collect_indexes(conn, RowLimits(), data, MASKED)
+
+    assert section["status"] == "AVAILABLE"
+    assert data.indexes[0]["tableName"] == "Orders"
+    assert data.indexes[0].get("readOperations") == "18446744073709551615"
+    assert data.indexes[0].get("writeOperations") == "2"
+    assert data.indexes[0].get("fetchOperations") == "3"
+    assert data.indexes[0].get("insertOperations") == "4"
+    assert data.indexes[0].get("updateOperations") == "5"
+    assert data.indexes[0].get("deleteOperations") == "6"
+    assert data.indexes[0].get("totalTimeMs") is None
+
+    disabled = DataSourceData("primary", database_name="app")
+    disabled.capabilities = {
+        "performanceSchema": True,
+        "sourceStates": {"table-io": {"collection": "DISABLED", "timing": "DISABLED"}},
+    }
+    disabled_conn = FakeMySqlConnection().with_rows("INDEX_USAGE", conn.rows["INDEX_USAGE"][0])
+    collect_indexes(disabled_conn, RowLimits(), disabled, MASKED)
+    assert disabled.indexes[0].get("readOperations") is None
+    assert disabled.indexes[0].get("totalTimeMs") is None
+
+
+def test_index_usage_is_schema_scoped_bounded_and_keeps_catalog_identifiers() -> None:
+    # ported: MySqlInstrumentationTests.serverNormalizedKeysJoinCatalogAndIoEvidenceUnderFoldedIdentifierMode
+    conn = FakeMySqlConnection().with_rows(
+        "INDEX_USAGE",
+        {"table_schema": "app", "table_name": "customers", "index_name": "idx_c"},
+        {"table_schema": "other", "table_name": "ignored", "index_name": "idx_x"},
+        {"table_schema": "app", "table_name": "orders", "index_name": "PRIMARY"},
+        {"table_schema": "app", "table_name": "products", "index_name": "idx_p"},
+    )
+    data = DataSourceData("primary", database_name="app")
+    data.capabilities = {
+        "performanceSchema": True,
+        "sourceStates": {"table-io": {"collection": "ENABLED", "timing": "UNKNOWN"}},
+    }
+
+    section = collect_indexes(conn, RowLimits(max_indexes=2), data, MASKED)
+
+    assert [row["tableName"] for row in data.indexes] == ["customers", "orders"]
+    assert section["truncated"] is True
+    assert conn.parameters[-1] == ("app", 3)
+    sql = conn.sql[-1]
+    assert "WHERE OBJECT_SCHEMA=%s" in sql
+    assert "ORDER BY OBJECT_NAME, INDEX_NAME" in sql
+    assert "LIMIT %s" in sql
 
 
 def test_changes_between_reads() -> None:

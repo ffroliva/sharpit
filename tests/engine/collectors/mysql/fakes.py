@@ -20,6 +20,7 @@ def kind_of(sql: str) -> str:
         ("performance_schema.setup_consumers", "CONSUMERS"),
         ("performance_schema.setup_instruments", "INSTRUMENTS"),
         ("performance_schema.setup_objects", "OBJECTS"),
+        ("performance_schema.table_io_waits_summary_by_index_usage", "INDEX_USAGE"),
         ("information_schema.PROCESSLIST", "SESSIONS"),
         ("events_statements_summary_by_digest", "STATEMENTS"),
         ("information_schema.STATISTICS", "INDEXES"),
@@ -49,6 +50,7 @@ def default_rows(kind: str) -> list[Row]:
         "CONSUMERS": [],
         "INSTRUMENTS": [],
         "OBJECTS": [],
+        "INDEX_USAGE": [],
         "DATABASE": [{"current_database": "app"}],
         "STATUS": [
             {"Variable_name": "Threads_connected", "Value": "10"},
@@ -147,6 +149,7 @@ class FakeMySqlConnection:
         self.rows: dict[str, list[Row]] = {}
         self.failures: dict[str, str] = {}
         self.sql: list[str] = []
+        self.parameters: list[tuple[Any, ...]] = []
         self.options: dict[str, Any] = {}
         self.savepoints = 0
         self.rolled_back = 0
@@ -173,6 +176,7 @@ class FakeMySqlConnection:
 
     def exec_driver_sql(self, sql: str, parameters: tuple[Any, ...] = ()) -> _Result:
         self.sql.append(sql)
+        self.parameters.append(parameters)
         if sql.startswith("SET "):
             return _Result([])
         if sql == "SELECT @@version":
@@ -190,6 +194,10 @@ class FakeMySqlConnection:
         _check_shape(sql, mariadb=self.dialect.is_mariadb)
         rows = self.rows.get(kind, default_rows(kind))
         limit = _limit_of(sql)
+        if kind == "INDEX_USAGE" and parameters:
+            schema, bound_limit = parameters
+            rows = [r for r in rows if r.get("table_schema") == schema]
+            return _Result(rows[:bound_limit])
         return _Result(rows if limit is None else rows[:limit])
 
     @contextmanager

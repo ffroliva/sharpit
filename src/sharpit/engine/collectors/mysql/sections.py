@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from typing import Any, cast
 
 from sharpit.engine.collectors.mysql.limits import ReadBudget, RowLimits, read_one_past
@@ -13,7 +14,7 @@ from sharpit.engine.collectors.mysql.queries import (
     CONSUMERS_SQL,
     CURATED_SETTINGS,
     DATABASE_SQL,
-    INDEXES_SQL,
+    INDEX_USAGE_SQL,
     INSTRUMENTS_SQL,
     LOCK_WAITS_MARIADB_SQL,
     LOCK_WAITS_SQL,
@@ -53,6 +54,7 @@ _STRICT = Masker(Exposure.MASKED, True)
 class DataSourceData:
     name: str
     database_name: str | None = None
+    lower_case_table_names: int | None = None
     capabilities: Dto = field(default_factory=lambda: {})
     sections: list[Dto] = field(default_factory=lambda: [])
     sessions: list[Dto] = field(default_factory=lambda: [])
@@ -77,8 +79,15 @@ class _InstrumentationState:
 class ObjectInstrumentation:
     """BootUI's exact object, schema wildcard, global wildcard lookup with completeness tracking."""
 
-    def __init__(self, schema: str | None, rows: list[Row] | None, truncated: bool = False) -> None:
+    def __init__(
+        self,
+        schema: str | None,
+        rows: list[Row] | None,
+        truncated: bool = False,
+        lower_case_table_names: int | None = None,
+    ) -> None:
         self.schema = schema
+        self.lower_case_table_names = lower_case_table_names
         self.rules: dict[tuple[str, str], _InstrumentationState] = {}
         self.complete = schema is not None and rows is not None and not truncated
         for row in rows or []:
@@ -87,7 +96,7 @@ class ObjectInstrumentation:
             if rule_schema is None or object_name is None:
                 self.complete = False
                 continue
-            key = (str(rule_schema), str(object_name))
+            key = (str(rule_schema), self._object_name(str(object_name)))
             state = _InstrumentationState(_flag(row.get("enabled")), _flag(row.get("timed")))
             previous = self.rules.get(key)
             if previous is not None and previous != state:
@@ -99,7 +108,7 @@ class ObjectInstrumentation:
     def for_object(self, object_name: str | None) -> tuple[str, str]:
         if self.schema is None or object_name is None:
             return "UNKNOWN", "UNKNOWN"
-        exact = self.rules.get((self.schema, object_name))
+        exact = self.rules.get((self.schema, self._object_name(object_name)))
         if exact is not None:
             collection = exact.collection
             return collection, _combine(collection, exact.timing)
@@ -109,6 +118,9 @@ class ObjectInstrumentation:
         state = schema_rule or self.rules.get(("%", "%")) or _InstrumentationState("DISABLED", "DISABLED")
         collection = state.collection
         return collection, _combine(collection, state.timing)
+
+    def _object_name(self, value: str) -> str:
+        return value.lower() if self.lower_case_table_names not in (None, 0) else value
 
 
 def _flag(value: Any) -> str:
@@ -175,6 +187,7 @@ def collect_capabilities(conn: Any, data: DataSourceData) -> Dto:
         version = str(row.get("version") or "")
         version_comment = str(row.get("version_comment") or "")
         pfs_raw = row.get("performance_schema")
+        data.lower_case_table_names = _integer(row.get("lower_case_table_names"))
         pfs_readability = "READABLE" if pfs_raw is not None else "UNKNOWN"
     except Exception as exc:
         # Fallback to individual selects if composite select fails
@@ -238,7 +251,9 @@ def collect_capabilities(conn: Any, data: DataSourceData) -> Dto:
                 "timing": "NOT_APPLICABLE",
                 "completeness": "NOT_APPLICABLE" if source == "object-rules" else None,
             }
-        data.object_instrumentation = ObjectInstrumentation(data.database_name, None)
+        data.object_instrumentation = ObjectInstrumentation(
+            data.database_name, None, lower_case_table_names=data.lower_case_table_names
+        )
         return caps
 
     consumers: dict[str, str] = {}
@@ -314,7 +329,9 @@ def collect_capabilities(conn: Any, data: DataSourceData) -> Dto:
             object_readability = "READABLE"
         except Exception as exc:  # noqa: BLE001 - object-rule denial leaves per-object state unknown
             object_readability = _readability(exc)
-    data.object_instrumentation = ObjectInstrumentation(data.database_name, object_rows, object_truncated)
+    data.object_instrumentation = ObjectInstrumentation(
+        data.database_name, object_rows, object_truncated, data.lower_case_table_names
+    )
     source_states["object-rules"] = {
         "readability": object_readability,
         "collection": "NOT_APPLICABLE",
@@ -338,6 +355,13 @@ def _instrument_state(row: Row, column: str) -> str:
     if count is not None and instruments is not None and str(count) == str(instruments):
         return "ENABLED"
     return "UNKNOWN"
+
+
+def _integer(value: Any) -> int | None:
+    try:
+        return int(str(value))
+    except (TypeError, ValueError):
+        return None
 
 
 def collect_sessions(conn: Any, masker: Masker, limits: RowLimits, data: DataSourceData) -> Dto:
@@ -390,23 +414,75 @@ def collect_statements(conn: Any, masker: Masker, limits: RowLimits, data: DataS
 
 
 def collect_indexes(conn: Any, limits: RowLimits, data: DataSourceData, masker: Masker = _STRICT) -> Dto:
-    def build(rows: list[Row]) -> list[Dto]:
-        return [
-            {
-                "tableSchema": r.get("table_schema"),
-                "tableName": r.get("table_name"),
-                "indexName": r.get("index_name"),
-                "nonUnique": bool(r.get("non_unique")),
-                "seqInIndex": r.get("seq_in_index"),
-                "columnName": r.get("column_name"),
-                "cardinality": r.get("cardinality"),
-                "indexType": r.get("index_type"),
-            }
-            for r in rows
-        ]
-
+    if data.database_name is None:
+        return section_dto("indexes", "SKIPPED", "No selected schema is available for index I/O statistics.")
+    if data.capabilities.get("performanceSchema") is not True:
+        return section_dto("indexes", "SKIPPED", "Performance Schema availability is unknown or disabled.")
     limit = limits.max_indexes
-    return _read_section(conn, masker, data, "indexes", _bounded(INDEXES_SQL, limit), limit, build)
+    try:
+        rows = _rows(conn, INDEX_USAGE_SQL, (data.database_name, limit + 1))
+        retained, truncated = read_one_past(rows, limit)
+    except Exception as exc:  # noqa: BLE001 - driver errors become the section's masked reason
+        return section_dto("indexes", "FAILED", _reason(masker, exc))
+
+    state = data.capabilities.get("sourceStates", {}).get("table-io", {})
+    global_collection = state.get("collection", "UNKNOWN")
+    global_timing = state.get("timing", "UNKNOWN")
+    for row in retained:
+        local_collection, local_timing = (
+            data.object_instrumentation.for_object(row.get("table_name"))
+            if data.object_instrumentation is not None
+            else ("UNKNOWN", "UNKNOWN")
+        )
+        collection = _combine(global_collection, local_collection)
+        timing = _combine(global_timing, local_timing)
+        collected = collection == "ENABLED"
+        data.indexes.append(
+            {
+                "tableSchema": row.get("table_schema"),
+                "tableName": row.get("table_name"),
+                "indexName": row.get("index_name"),
+                "readOperations": _counter(row.get("read_ops")) if collected else None,
+                "writeOperations": _counter(row.get("write_ops")) if collected else None,
+                "fetchOperations": _counter(row.get("fetches")) if collected else None,
+                "insertOperations": _counter(row.get("inserts")) if collected else None,
+                "updateOperations": _counter(row.get("updates")) if collected else None,
+                "deleteOperations": _counter(row.get("deletes")) if collected else None,
+                "totalTimeMs": _milliseconds(row.get("time"), timing == "ENABLED"),
+            }
+        )
+    data.truncated = data.truncated or truncated
+    reason = None
+    if global_collection != "ENABLED":
+        reason = "Table I/O collection is disabled or unknown; affected operation counts are withheld."
+    elif global_timing != "ENABLED":
+        reason = "Table I/O timing is disabled or unknown; affected durations are withheld."
+    if data.object_instrumentation is not None and not data.object_instrumentation.complete:
+        rule_reason = "Object instrumentation rules are unread or truncated; unmatched object evidence is unknown."
+        reason = f"{reason} {rule_reason}" if reason is not None else rule_reason
+    return section_dto("indexes", "AVAILABLE", reason, rows=len(retained), truncated=truncated)
+
+
+def _counter(value: Any) -> str | None:
+    try:
+        parsed = int(str(value))
+    except (TypeError, ValueError):
+        return None
+    return str(parsed) if parsed >= 0 else None
+
+
+def _milliseconds(value: Any, timed: bool) -> float | None:
+    if not timed:
+        return None
+    try:
+        parsed = Decimal(str(value)) / Decimal(1_000_000_000)
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    try:
+        result = float(parsed)
+    except OverflowError:
+        return None
+    return result if parsed.is_finite() and parsed >= 0 and result < float("inf") else None
 
 
 def collect_tables(conn: Any, limits: RowLimits, data: DataSourceData, masker: Masker = _STRICT) -> Dto:
