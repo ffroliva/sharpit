@@ -91,13 +91,14 @@ def _core(
     done: Evaluation | None = None,
     scope: Scope | None = None,
     extra: dict[str, Any] | None = None,
+    rules: tuple[RuleDefinition, ...] = FAKE_RULES,
 ) -> AdvisorScan:
     evaluation = done or Evaluation(
         "SCANNED", "Fake rules completed.", ("ADV-1", "ADV-2"), tuple(map(_finding, range(5))), evidence(True, True, [])
     )
     return AdvisorScan(
         SPEC,
-        FAKE_RULES,
+        rules,
         lambda _request: evaluation,
         scope=lambda _done: scope or Scope({"basePackages": ["app"]}, {"classesAnalyzed": 1}),
         extra_sections=lambda _done: extra or {},
@@ -162,6 +163,24 @@ def test_advisor_core_masks_every_string(tmp_path: Path):
     assert "hunter2" not in json.dumps(report)
     assert "hunter2" not in json.dumps(core.report())
     assert "hunter2" not in json.dumps(page)
+
+
+def test_advisor_core_uses_highest_finding_severity(tmp_path: Path):
+    rule = RuleDefinition("ADV-MIXED", "Mixed", "Category", "MEDIUM", "d", "r", "https://example.invalid/mixed")
+    done = Evaluation(
+        "SCANNED",
+        "Fake rules completed.",
+        (rule.id,),
+        (
+            Finding(rule.id, "fake", "MEDIUM", "target 1", "medium finding"),
+            Finding(rule.id, "fake", "LOW", "target 2", "low finding"),
+        ),
+        evidence(True, True, []),
+    )
+
+    report = _core(tmp_path, done, rules=(rule,)).scan()
+
+    assert report["results"][0]["severity"] == "MEDIUM"
 
 
 # each 0.5.0 advisor's flag, a rule id it owns by prefix, and that id's finding fingerprint

@@ -88,6 +88,7 @@ FRAGMENTS_0_11_0 = [
 FRAGMENTS_0_12_0 = [
     ("contract", "0.12.0-contract.tsv"),
     ("agents", "agent-specialists.tsv"),
+    ("pentest", "0.12.0-pentest.tsv"),
     ("database", "0.12.0-database.tsv"),
 ]
 

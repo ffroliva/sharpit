@@ -214,7 +214,7 @@ def scan_evaluation(inputs: Inputs) -> Evaluation:
             continue
         evaluated.append(definition.id)
         findings.extend(
-            Finding(definition.id, ADVISOR, definition.severity, v.target, v.message, identity=v.identity)
+            Finding(definition.id, ADVISOR, v.severity or definition.severity, v.target, v.message, identity=v.identity)
             for v in found
         )
 

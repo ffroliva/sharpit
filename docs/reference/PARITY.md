@@ -589,7 +589,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 ## 0.12.0 against BootUI 2.7.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (67 entries):
+the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (72 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -602,8 +602,8 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (67 entries):
 | contract | dto:RestApiReport.exposure | missing | BootUI 2.7.0 adds an exposure inventory (RestApiExposureDto and RestApiExposureEndpointDto) to the REST API report; sharpit has none. |
 | contract | rule:RAPI-MAP-014 | missing | A QUERY handler without a request body applies to FastAPI routes; not ported. |
 | contract | rule:RAPI-PAGE-005 | missing | A page-size query parameter without an upper bound applies to FastAPI routes; not ported. |
-| contract | rule:PT-A02-009 | missing | A cross-origin Cross-Origin-Resource-Policy next to a session cookie applies to any HTTP response; not ported. |
-| contract | rule:PT-A04-001 | missing | A publicly cacheable authentication challenge applies to any HTTP response; not ported. |
+| contract | rule:PT-A02-009 | adapted | A cross-origin Cross-Origin-Resource-Policy next to a session cookie is reported; see pentest:cross-origin-session-cookie. |
+| contract | rule:PT-A04-001 | adapted | A publicly cacheable authentication response is reported; see pentest:cacheable-auth-challenge. |
 | contract | rule:SEC-WS-001 | missing | Starlette declares no WebSocket origin policy to read; sharpit does not record WebSocket routes as a coverage limit either. |
 | contract | rule:SEC-PROXY-001 | partial | sharpit reports unrestricted proxy-header trust under its own id, SEC-FAPI-003; the BootUI pentest check PT-A05-044, which sharpit also ports, reports the middleware separately. |
 | contract | rule:RAPI-VALID-008 | n-a | The rule reads Kotlin constructor-parameter annotation targets. |
@@ -624,7 +624,6 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (67 entries):
 | contract | rule:SEC-RXF-SESSION-003 | n-a | A rule of BootUI's reactive (WebFlux) Security advisor, which reads Spring reactive security beans and properties. |
 | contract | rule:SEC-RXF-SESSION-004 | n-a | A rule of BootUI's reactive (WebFlux) Security advisor, which reads Spring reactive security beans and properties. |
 | contract | rule:QA-DB-002 | n-a | BootUI 2.7.0 retires this Quarkus Agroal pooling rule in favour of DB-POOL-006; sharpit has no Quarkus advisor. |
-| contract | rules:pentest-retired | missing | BootUI 2.7.0 retires PT-A01-001, PT-A02-004, PT-A02-006, PT-A05-042, PT-A05-049, PT-A07-003, PT-A07-005, PT-A07-006 and PT-A07-007; sharpit still counts the 2.6.0 catalogue. |
 | contract | rules:rest-api-retired | missing | BootUI 2.7.0 removes 15 retired RAPI ids from scans and counts; sharpit still reports RAPI-ERR-011, RAPI-NAME-002, RAPI-DOC-001 and RAPI-DOC-002 as skipped rules. |
 | agents | docs:agent-core | adapted | BootUI's shared agent rules with sharpit's install(), SHARPIT_* activation, masking and MCP settings, default port 8000, the sharpit CLI and the /sharpit/api/cli endpoint. A Flask application has no running console, so the agents stop there. |
 | agents | docs:agent-core-action-routes | adapted | sharpit's MCP endpoint serves one action, pentest_scan, which needs the same approval as every action; every other action the rules allow runs through the CLI or the CLI endpoint. |
@@ -658,5 +657,11 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (67 entries):
 | agents | docs:playbook-python-performance-capture | adapted | BootUI's escalation table and artifact discipline with py-spy and tracemalloc in place of jcmd, JFR, HPROF and NMT, whose command recipes are dropped. |
 | agents | docs:thread-investigation | adapted | BootUI's runbook works from retained thread captures, observation sessions, lock owners and deadlock cycles; sharpit has live thread and asyncio task readings only and CPython reports no lock owner, so the runbook traces shared frames to source and proposes py-spy dump samples for what sharpit cannot show. |
 | agents | docs:runtime-recipes | adapted | BootUI's java-agent-and-recipes holds Java agent probes, which sharpit cannot run, and two recipes that are ported: database operational evidence (PostgreSQL added) and retained advisor violations, without structured source locations or a comparison between scans, which sharpit does not report. |
+| pentest | pentest:retired-session-cookie-findings | adapted | Retired PT-A02-004 and PT-A02-006 checks remain available through SEC-SESSION-002 and SEC-SESSION-004, evaluated from FastAPI SessionMiddleware facts. |
+| pentest | pentest:coverage-handoff | adapted | A01 and unmatched A07 coverage hands off to the Security panel because sharpit has no Spring Security metadata; a retained Basic or Digest challenge still produces a Pentesting A07 review finding. |
+| pentest | pentest:cross-origin-session-cookie | adapted | PT-A02-009 uses the shared Starlette session and authentication cookie-name list, including the Starlette session cookie, against the retained synthetic GET response. |
+| pentest | pentest:cacheable-auth-challenge | adapted | PT-A04-001 follows BootUI's public, s-maxage, no-store, private and no-cache decisions; evidence uses a closed Cache-Control directive summary to avoid exposing arbitrary directive arguments. |
+| pentest | pentest:browser-document-detection | adapted | HTML and SVG media types, HTML doctypes, and `<html>`/`<svg>` markers at the start of an untyped body identify browser documents; other typed media including JSON are rejected by the document allow-list. Spring whitelabel 404 detection has no FastAPI or Starlette equivalent. |
+| pentest | pentest:session-cookie-severity | adapted | SEC-SESSION-002 and SEC-SESSION-004 follow BootUI's levels for the Secure flag. Each mounted app's session cookie keeps its own severity where BootUI has one per rule: severityCounts counts each occurrence at its level, and dismissing one lowers the rule to the highest that remains. |
 | database | rule:DB-SERVER-009 | adapted | BootUI also judges Oracle (below 19c); The Oracle branch is not ported yet, because sharpit reads no Oracle catalog; it is planned with the Oracle advisor. The version is the one the SQLAlchemy dialect reports (server_version_info) instead of JDBC DatabaseMetaData, and an engine whose dialect is not PostgreSQL, MySQL or MariaDB is skipped. |
 | database | rule:DB-POOL-006 | adapted | BootUI judges Agroal pooling-enabled and background, foreground and borrow validation, and HikariCP validationTimeout and connectionTestQuery; SQLAlchemy has none of these, so the rule fires only for NullPool (pooling disabled) and leaves pool_pre_ping to DB-POOL-001. NullPool is deliberate behind an external pooler such as PgBouncer, which sharpit cannot detect (a URL value is never read), so the rule still reports it at MEDIUM and its text and recommendation say to dismiss the finding when an external pooler multiplexes the connections. SQLite is not judged, as in BootUI's server-datasource scope. |

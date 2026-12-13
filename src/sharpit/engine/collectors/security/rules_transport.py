@@ -8,6 +8,7 @@ from sharpit.engine.collectors.security import (
     Inputs,
     RuleOutcome,
     SecurityRule,
+    Severity,
     Unknown,
     Violation,
     outcome,
@@ -28,11 +29,13 @@ def _of(inputs: Inputs, kind: str) -> list[MiddlewareFacts]:
     return [m for m in inputs.facts.middleware if simple(m.name) == kind]
 
 
-def _at(m: MiddlewareFacts, kind: str, message: str) -> Violation:
+def _at(m: MiddlewareFacts, kind: str, message: str, severity: Severity | None = None) -> Violation:
     """The violation for one middleware; a mounted app's names its mount in the target and the message."""
     if m.mount is None:
-        return Violation(kind, message)
-    return Violation(f"{kind} at {m.mount}", message.replace(kind, f"{kind} on the app mounted at {m.mount}", 1))
+        return Violation(kind, message, severity=severity)
+    return Violation(
+        f"{kind} at {m.mount}", message.replace(kind, f"{kind} on the app mounted at {m.mount}", 1), severity=severity
+    )
 
 
 def _middleware_noted(inputs: Inputs, kind: str) -> bool:
@@ -44,12 +47,13 @@ def _flagged(
     test: Callable[[MiddlewareFacts], bool],
     unknown: Callable[[MiddlewareFacts], bool],
     message: str,
+    severity: Callable[[MiddlewareFacts], Severity | None] | None = None,
 ) -> Callable[[Inputs], RuleOutcome]:
     """One violation per ``kind`` middleware passing ``test``; unreadable options stay unknown when nothing matched."""
 
     def check(inputs: Inputs) -> RuleOutcome:
         entries = _of(inputs, kind)
-        found = [_at(m, kind, message) for m in entries if test(m)]
+        found = [_at(m, kind, message, severity(m) if severity else None) for m in entries if test(m)]
         return outcome(
             found,
             any(unknown(m) for m in entries),
@@ -60,7 +64,7 @@ def _flagged(
     return check
 
 
-_session_insecure = _production_only(
+_session_insecure_production = _production_only(
     _flagged(
         "SessionMiddleware",
         lambda m: "https_only" not in m.unreadable and "https_only" not in m.flags,
@@ -68,14 +72,43 @@ _session_insecure = _production_only(
         "SessionMiddleware sends the session cookie without the Secure flag (https_only is off).",
     )
 )
-
-
-_session_same_site = _flagged(
+_session_insecure_explicit = _flagged(
     "SessionMiddleware",
-    lambda m: "same_site_none" in m.flags,
-    lambda m: "same_site" in m.unreadable,
-    'SessionMiddleware sets SameSite=None on the session cookie (same_site="none").',
+    lambda m: "https_only_false" in m.flags,
+    lambda m: "https_only" in m.unreadable,
+    "SessionMiddleware sets https_only=False explicitly; set it to True before deploying over HTTPS.",
+    lambda _m: "LOW",
 )
+
+
+def _session_insecure(inputs: Inputs) -> RuleOutcome:
+    return _session_insecure_production(inputs) if inputs.view.production else _session_insecure_explicit(inputs)
+
+
+def _session_same_site(inputs: Inputs) -> RuleOutcome:
+    entries = _of(inputs, "SessionMiddleware")
+    found: list[Violation] = []
+    for middleware in entries:
+        if "same_site_none" not in middleware.flags:
+            continue
+        insecure = "https_only_false" in middleware.flags
+        message = (
+            'same_site="none" is paired with https_only=False; browsers reject SameSite=None cookies without Secure.'
+            if insecure
+            else (
+                'same_site="none" sends the session cookie on cross-site requests; confirm cross-site delivery '
+                "is intended."
+            )
+        )
+        found.append(_at(middleware, "SessionMiddleware", message, "MEDIUM" if insecure else "LOW"))
+    return outcome(
+        found,
+        any("same_site" in middleware.unreadable for middleware in entries),
+        "SessionMiddleware options could not be read.",
+        noted=_middleware_noted(inputs, "SessionMiddleware"),
+    )
+
+
 _session_short_secret = _flagged(
     "SessionMiddleware",
     lambda m: "short_secret" in m.flags,
@@ -163,7 +196,8 @@ RULES: tuple[SecurityRule, ...] = (
             "Session cookie should set the Secure flag",
             _SESSION_MANAGEMENT,
             "MEDIUM",
-            "SessionMiddleware without https_only=True sends the signed session cookie over plain HTTP too.",
+            "Reviews a production SessionMiddleware without https_only=True, which sends the signed session cookie "
+            "over plain HTTP too, and flags an explicit https_only=False at LOW outside production.",
             "Pass https_only=True to SessionMiddleware when the app is served over HTTPS.",
             _SESSIONS,
         ),
@@ -175,8 +209,10 @@ RULES: tuple[SecurityRule, ...] = (
             "Review SameSite=None on the session cookie",
             _SESSION_MANAGEMENT,
             "LOW",
-            'same_site="none" makes browsers send the session cookie on cross-site requests.',
-            'Keep the default same_site="lax" (or "strict") unless a cross-site flow needs the session.',
+            'Reviews explicit same_site="none", which lets browsers attach the session cookie to cross-site requests, '
+            "escalating to MEDIUM when paired with https_only=False. Unset, omitted, Lax and Strict are not findings.",
+            "Keep None only for intentional cross-site delivery (for example embedded or SAML POST flows) with Secure "
+            "and CSRF protection; otherwise use Lax or Strict.",
             _SESSIONS,
         ),
         _session_same_site,

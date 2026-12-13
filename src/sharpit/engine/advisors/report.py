@@ -7,7 +7,7 @@ import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import Any
 
-from sharpit.engine.advisors.rules import SAMPLE_LIMIT, SEVERITIES
+from sharpit.engine.advisors.rules import SAMPLE_LIMIT, SEVERITIES, Severity, severity_rank
 
 UNKNOWN_EVIDENCE = "Assessment evidence is unavailable."
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")  # Java \p{Cntrl}
@@ -28,47 +28,76 @@ def severity_counts(results: Iterable[tuple[str, int]], severities: Sequence[str
 def apply_dismissals(
     report: Mapping[str, Any],
     dismissed: Collection[str],
-    occurrences: Mapping[str, Sequence[tuple[str, str, str]]] | None = None,
+    occurrences: Mapping[str, Sequence[tuple[str, str, str, Severity]]] | None = None,
     dismissed_pairs: Collection[tuple[str, str]] = (),
 ) -> dict[str, Any]:
     """A copy of ``report`` with each result's ``dismissed`` set and ``violationsFound``, ``severityCounts`` and
     ``scan.violationsFound`` recomputed from the active failing rules. The input is never mutated.
 
-    ``occurrences`` maps a rule id to ``(fingerprint, text, identity_or_target)`` tuples in violation order. A dismissed
-    fingerprint or pair removes that occurrence from the rule's count; samples refill from the remaining ones, up to
-    ``SAMPLE_LIMIT``. A rule whose every occurrence is dismissed stays ``dismissed: false``, with count 0 and status
-    ``PASS`` (spec §5.6)."""
+    ``occurrences`` maps a rule id to ``(fingerprint, text, identity_or_target, severity)`` tuples in violation order.
+    A dismissed fingerprint or pair removes that occurrence from the rule's count; samples refill from the remaining
+    ones, up to ``SAMPLE_LIMIT``. A rule whose every occurrence is dismissed stays ``dismissed: false``, with count 0
+    and status ``PASS`` (spec §5.6)."""
     marked = [_mark(r, dismissed, (occurrences or {}).get(r["id"]), dismissed_pairs) for r in report["results"]]
     active = [r for r in marked if not r["dismissed"] and r["status"] == "VIOLATION"]
+
+    counted = [
+        entry
+        for result in active
+        for entry in _counted(result, (occurrences or {}).get(result["id"]), dismissed, dismissed_pairs)
+    ]
     return {
         **report,
         "violationsFound": len(active),
-        "severityCounts": severity_counts(((r["severity"], r["violationCount"]) for r in active), SEVERITIES),
+        "severityCounts": severity_counts(counted, SEVERITIES),
         "scan": {**report["scan"], "violationsFound": len(active)},
         "results": marked,
     }
 
 
+def _remaining(
+    rule_id: str,
+    occurrences: Sequence[tuple[str, str, str, Severity]],
+    dismissed: Collection[str],
+    dismissed_pairs: Collection[tuple[str, str]],
+) -> list[tuple[str, Severity]]:
+    """The ``(text, severity)`` of each occurrence that no dismissal covers."""
+    return [
+        (text, severity)
+        for fingerprint, text, identity_or_target, severity in occurrences
+        if fingerprint not in dismissed and (rule_id, identity_or_target) not in dismissed_pairs
+    ]
+
+
+def _counted(
+    result: dict[str, Any],
+    occurrences: Sequence[tuple[str, str, str, Severity]] | None,
+    dismissed: Collection[str],
+    dismissed_pairs: Collection[tuple[str, str]],
+) -> list[tuple[str, int]]:
+    if occurrences is None:
+        return [(result["severity"], result["violationCount"])]
+    return [(severity, 1) for _, severity in _remaining(result["id"], occurrences, dismissed, dismissed_pairs)]
+
+
 def _mark(
     result: dict[str, Any],
     dismissed: Collection[str],
-    occurrences: Sequence[tuple[str, str, str]] | None,
+    occurrences: Sequence[tuple[str, str, str, Severity]] | None,
     dismissed_pairs: Collection[tuple[str, str]],
 ) -> dict[str, Any]:
     if result["id"] in dismissed:
         return {**result, "dismissed": True}
-    remaining: list[str] = []
-    for fingerprint, text, identity_or_target in occurrences or ():
-        if fingerprint not in dismissed and (result["id"], identity_or_target) not in dismissed_pairs:
-            remaining.append(text)
+    remaining = _remaining(result["id"], occurrences or (), dismissed, dismissed_pairs)
     if len(remaining) == len(occurrences or ()):
         return {**result, "dismissed": False}
     return {
         **result,
         "dismissed": False,  # only a dismissed rule id is restorable by the rule's Restore
+        "severity": min((severity for _, severity in remaining), key=severity_rank, default=result["severity"]),
         "status": result["status"] if remaining else "PASS",  # nothing left to fail on
         "violationCount": len(remaining),
-        "sampleViolations": remaining[:SAMPLE_LIMIT],
+        "sampleViolations": [text for text, _ in remaining[:SAMPLE_LIMIT]],
     }
 
 

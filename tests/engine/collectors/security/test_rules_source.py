@@ -244,7 +244,7 @@ def test_source_finding_target_and_fingerprint_are_unchanged(inputs_of, service_
     package = _shopapp(tmp_path, {"crypto.py": PLAINTEXT_CONTEXT, "tokens.py": PLAINTEXT_CONTEXT})
     service = service_for(lambda: inputs_of(FastAPI(), source=package))
     occurrences = service._scan_once(None).occurrences["SEC-AUTH-001"]
-    assert [(fingerprint, message, identity) for fingerprint, message, identity in occurrences] == [
+    assert [(fingerprint, message, identity) for fingerprint, message, identity, _ in occurrences] == [
         (
             "security:SEC-AUTH-001:719f7214e56b8204",
             "shopapp/crypto.py line 2: a CryptContext lists a plaintext scheme.",
