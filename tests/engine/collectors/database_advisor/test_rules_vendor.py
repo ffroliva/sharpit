@@ -273,7 +273,7 @@ def test_pg_vendor_rules_on_a_leased_server() -> None:
         assert "db/sharpit_dbadv2_cache" in _targets(_check("DB-PG-005", source))
         assert "db/sharpit_dbadv2_orders.sharpit_dbadv2_total" in _targets(_check("DB-PG-003", source))
         assert "db/sharpit_dbadv2_seq" in _targets(_check("DB-PG-002", source))
-        assert isinstance(_check("DB-SERVER-002", source), list)
+        assert "DB-SERVER-002" not in {rule.definition.id for rule in rules_vendor.RULES}  # retired in BootUI 2.5.0
     finally:
         _ddl(PG_URL, "DROP TABLE IF EXISTS sharpit_dbadv2_cache", "DROP TABLE IF EXISTS sharpit_dbadv2_orders",
              "DROP SEQUENCE IF EXISTS sharpit_dbadv2_seq")  # fmt: skip

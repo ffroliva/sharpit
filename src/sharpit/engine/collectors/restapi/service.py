@@ -18,11 +18,9 @@ from sharpit.engine.advisors.report import evidence
 from sharpit.engine.advisors.rules import Severity
 from sharpit.engine.advisors.scan import AdvisorScan, Evaluation, ScanSpec, Scope, mask
 from sharpit.engine.appsource import SourceIndex
-from sharpit.engine.collectors.restapi import report
+from sharpit.engine.collectors.restapi import exposure, report
 from sharpit.engine.collectors.restapi.error_contract import entries
 from sharpit.engine.collectors.restapi.rules import (
-    RETIRED_RULE_REASONS,
-    RETIRED_RULES,
     RULES,
     application_routes,
     evaluate,
@@ -51,21 +49,37 @@ class _Evaluation:
     skip_reasons: Mapping[str, str]
     skipped: tuple[str, ...] = ()  # ids counted as SKIPPED results
     blocking: tuple[str, ...] = ()  # sharpit could not read the app or a rule threw: the gate cannot tell a clean run
+    exposure: dict[str, Any] | None = None
 
 
-def _evaluate(model: ApiModel, masker: Masker, index: SourceIndex | None = None) -> _Evaluation:
+def _evaluate(
+    model: ApiModel,
+    masker: Masker,
+    index: SourceIndex | None = None,
+    *,
+    extra_action_words: tuple[str, ...] = (),
+    ignored_words: tuple[str, ...] = (),
+    naming_configuration_warnings: tuple[str, ...] = (),
+) -> _Evaluation:
     routes = application_routes(model.routes)
     limitations = [mask(masker, item) for item in model.limitations]
+    limitations.extend(mask(masker, warning) for warning in naming_configuration_warnings)
     modules = sorted({r.handler.partition(":")[0] for r in routes})
     findings: list[Finding] = []
     evaluated: list[str] = []
     errored: set[str] = set()
     if routes:  # BootUI: no controllers -> no rule is evaluated
         contract = entries(model, index) if model.error_handlers else ()
-        raw, errored = evaluate(routes, model.exception_handlers, error_contract=contract)
+        raw, errored = evaluate(
+            routes,
+            model.exception_handlers,
+            error_contract=contract,
+            extra_action_words=extra_action_words,
+            ignored_words=ignored_words,
+        )
         for rule in RULES:
-            if rule.id in errored or rule.id in RETIRED_RULES:
-                continue  # a retired rule is reported SKIPPED, below
+            if rule.id in errored:
+                continue
             evaluated.append(rule.id)
             findings.extend(
                 Finding(rule.id, ADVISOR, rule.severity, mask(masker, v.target), mask(masker, v.message))
@@ -83,8 +97,8 @@ def _evaluate(model: ApiModel, masker: Masker, index: SourceIndex | None = None)
         tuple(evaluated),
         tuple(findings),
         evidence(bool(routes), not limitations, limitations),  # no routes and no limitation: confirmed empty
-        RETIRED_RULE_REASONS if routes else {},
-        tuple(sorted(RETIRED_RULES)) if routes else (),
+        {},
+        (),
         tuple(blocking),
     )
 
@@ -137,9 +151,20 @@ def assess(
     dismissed_pairs: Collection[tuple[str, str]] = (),
     baseline: Mapping[str, int | None] | None = None,
     index: SourceIndex | None = None,
+    extra_action_words: tuple[str, ...] = (),
+    ignored_words: tuple[str, ...] = (),
+    naming_configuration_warnings: tuple[str, ...] = (),
 ) -> AdvisorRun:
     """Pure: the REST API rules over ``model`` as an ``AdvisorRun`` (no lock, no cache; used by the pytest plugin)."""
-    return _run(_evaluate(model, masker, index), dismissed, fail_on, app, dismissed_pairs, baseline)
+    done = _evaluate(
+        model,
+        masker,
+        index,
+        extra_action_words=extra_action_words,
+        ignored_words=ignored_words,
+        naming_configuration_warnings=naming_configuration_warnings,
+    )
+    return _run(done, dismissed, fail_on, app, dismissed_pairs, baseline)
 
 
 def _scope(done: Evaluation | None) -> Scope:
@@ -151,8 +176,23 @@ def _scope(done: Evaluation | None) -> Scope:
     )
 
 
-def _scan_evaluation(model: ApiModel, masker: Masker, index: SourceIndex | None) -> Evaluation:
-    done = _evaluate(model, masker, index)
+def _scan_evaluation(
+    model: ApiModel,
+    masker: Masker,
+    index: SourceIndex | None,
+    extra_action_words: tuple[str, ...] = (),
+    ignored_words: tuple[str, ...] = (),
+    naming_configuration_warnings: tuple[str, ...] = (),
+) -> Evaluation:
+    done = _evaluate(
+        model,
+        masker,
+        index,
+        extra_action_words=extra_action_words,
+        ignored_words=ignored_words,
+        naming_configuration_warnings=naming_configuration_warnings,
+    )
+    done = replace(done, exposure=exposure.collect(model).to_dto())
     if done.limitations:
         message = report.incomplete_message(done.limitations)
     elif done.routes:
@@ -163,6 +203,12 @@ def _scan_evaluation(model: ApiModel, masker: Masker, index: SourceIndex | None)
 
 
 SPEC = ScanSpec(ADVISOR, report.ANALYZER, report.DISCLAIMER, report.NOT_SCANNED_MESSAGE)
+
+
+def _extra_sections(done: Evaluation | None) -> Mapping[str, Any]:
+    detail = done.detail if done is not None else None
+    inventory = detail.exposure if isinstance(detail, _Evaluation) else None
+    return {"exposure": inventory if inventory is not None else exposure.not_scanned()}
 
 
 class RestApiService(AdvisorScan):
@@ -177,12 +223,23 @@ class RestApiService(AdvisorScan):
         *,
         max_retained: int,
         index: Callable[[], SourceIndex | None] = lambda: None,
+        extra_action_words: tuple[str, ...] = (),
+        ignored_words: tuple[str, ...] = (),
+        naming_configuration_warnings: tuple[str, ...] = (),
     ) -> None:
         super().__init__(
             SPEC,
             RULES,
-            lambda _request: _scan_evaluation(model(), masker, index()),
+            lambda _request: _scan_evaluation(
+                model(),
+                masker,
+                index(),
+                extra_action_words,
+                ignored_words,
+                naming_configuration_warnings,
+            ),
             scope=_scope,
+            extra_sections=_extra_sections,
             dismissals=dismissals,
             masker=masker,
             single_flight=single_flight,

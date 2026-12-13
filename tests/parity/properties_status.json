@@ -750,15 +750,13 @@
     },
     {
       "name": "bootui.rest-api.naming.extra-action-words",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for rest_api_naming_extra_action_words",
-      "reason": "BootUI 2.7.0 lets a project extend the action words that RAPI-NAME-001 judges path segments with; sharpit has no configurable action vocabulary."
+      "status": "partial",
+      "difference": "default differs: BootUI=None; sharpit=()"
     },
     {
       "name": "bootui.rest-api.naming.ignored-words",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for rest_api_naming_ignored_words",
-      "reason": "BootUI 2.7.0 lets a project name resource words that RAPI-NAME-001 never reports as actions; sharpit has no configurable action vocabulary."
+      "status": "partial",
+      "difference": "default differs: BootUI=None; sharpit=()"
     },
     {
       "name": "bootui.rest-client-trace.capture-call-site",
@@ -1087,9 +1085,8 @@
     },
     {
       "name": "bootui.vulnerabilities.vex-file",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for vulnerabilities_vex_file",
-      "reason": "BootUI 2.7.0 stores vulnerability triage decisions in a CycloneDX VEX file; sharpit has no vulnerability triage."
+      "status": "partial",
+      "difference": "BootUI uses 'bootui-vex.cdx.json'; sharpit uses 'sharpit-vex.cdx.json' and resolves the path to an absolute path when settings load."
     },
     {
       "name": "bootui.websockets.capturing",

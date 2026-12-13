@@ -4,11 +4,13 @@ import json
 import threading
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from conftest import SideEffectGuard
 from fastapi import FastAPI
 from sharpit import install
+from sharpit.fastapi import adapter
 from sharpit.fastapi.capture import wiring_of
 
 
@@ -231,3 +233,21 @@ def test_low_footprint_routes_work_with_cli_disabled() -> None:
         enabled = client.post("/sharpit/api/live-memory/footprint", json={"enabled": True})
         assert enabled.status_code == 200
         assert enabled.json()["active"] is True
+
+
+def _toggle_status(body: bytes) -> int:
+    app = FastAPI()
+    install(app, enabled="ON", show_banner=False, config_scan=False)
+    client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000), raise_server_exceptions=False)
+    csrf = client.get("/sharpit/api/live-memory/footprint").cookies.get("sharpit-csrf")
+    headers = {"content-type": "application/json", **({"X-Sharpit-CSRF": csrf} if csrf else {})}
+    return client.post("/sharpit/api/live-memory/footprint", content=body, headers=headers).status_code
+
+
+def test_an_oversized_toggle_body_is_refused_before_parsing() -> None:
+    assert _toggle_status(b'{"enabled": true, "pad": "' + b"x" * 5_000 + b'"}') == 413
+
+
+def test_a_toggle_body_nested_past_the_parser_limit_is_refused_not_raised(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(adapter, "_SMALL_BODY_CAP", 1_000_000)
+    assert _toggle_status(b"[" * 200_000) == 400

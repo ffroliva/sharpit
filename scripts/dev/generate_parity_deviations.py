@@ -88,7 +88,16 @@ FRAGMENTS_0_11_0 = [
 FRAGMENTS_0_12_0 = [
     ("contract", "0.12.0-contract.tsv"),
     ("agents", "agent-specialists.tsv"),
+    ("pentest", "0.12.0-pentest.tsv"),
+    ("rest-api", "0.12.0-rest-api.tsv"),
+    ("exposure", "0.12.0-exposure.tsv"),
+    ("dependencies", "0.12.0-dependencies.tsv"),
+    ("licences", "0.12.0-licences.tsv"),
     ("database", "0.12.0-database.tsv"),
+    ("websocket", "0.12.0-websocket.tsv"),
+    ("vex", "0.12.0-vex.tsv"),
+    ("ui", "0.12.0-ui.tsv"),
+    ("orm-rules", "0.12.0-orm-rules.tsv"),
 ]
 
 SECTION_HEADING_0_7_0 = "## 0.7.0 against BootUI 2.4.0: deviations"

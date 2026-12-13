@@ -6,7 +6,7 @@
   import { describeLoadError } from './lib/loadError';
   import { groupPanels, notBuilt } from './lib/nav';
   import { routePanelState } from './lib/panelState';
-  import { href, route } from './lib/route';
+  import { href, panelId, route } from './lib/route';
   import { applyTheme, loadTheme, nextTheme, type Theme } from './lib/theme';
   import type { Panel } from './lib/types';
   import Activity from './views/Activity.svelte';
@@ -20,11 +20,16 @@
   import HttpProbe from './views/HttpProbe.svelte';
   import Loggers from './views/Loggers.svelte';
   import LogTail from './views/LogTail.svelte';
+  import Metrics from './views/Metrics.svelte';
   import Mappings from './views/Mappings.svelte';
   import Overview from './views/Overview.svelte';
   import RestApi from './views/RestApi.svelte';
+  import RuntimeInsights from './views/RuntimeInsights.svelte';
   import ServerStatus from './views/ServerStatus.svelte';
+  import Scheduled from './views/Scheduled.svelte';
   import SqlTrace from './views/SqlTrace.svelte';
+  import Startup from './views/Startup.svelte';
+  import Pentesting from './views/Pentesting.svelte';
   import Threads from './views/Threads.svelte';
   import Vulnerabilities from './views/Vulnerabilities.svelte';
   // 0.4 placeholders: each routes only while its lib/panels04 flag is true; the owning lane replaces the view file
@@ -66,7 +71,8 @@
   loadPanels();
 
   const usable = (p: Panel) => p.available && p.enabled;
-  const current = $derived(panels?.find((p) => p.id === $route.panel) ?? null);
+  const current = $derived(panels?.find((p) => p.id === panelId($route.panel)) ?? null);
+  const selected = (p: Panel) => p.id === panelId($route.panel);
 
   function authenticated() {
     epoch++;
@@ -96,7 +102,7 @@
   }
 
   $effect(() => {
-    if (!panels?.some((panel) => panel.id === $route.panel)) return;
+    if (!panels?.some((panel) => panel.id === panelId($route.panel))) return;
     tick().then(() => {
       const currentLink = document.querySelector<HTMLElement>('nav.rail a[aria-current="page"]');
       if (currentLink) {
@@ -139,7 +145,7 @@
               <a
                 href={href(p.id)}
                 class:muted={!usable(p) || p.readOnly}
-                aria-current={p.id === $route.panel ? 'page' : undefined}
+                aria-current={selected(p) ? 'page' : undefined}
                 aria-describedby={navState ? `why-${p.id}` : undefined}
               >
                 {p.title}
@@ -182,7 +188,7 @@
         </div>
       {:else}
         {#key `${current.id}|${$route.q}|${epoch}`}
-          {#if current.id === 'overview'}<Overview />
+          {#if current.id === 'overview'}<Overview {panels} />
           {:else if current.id === 'config'}<Config q={$route.q} />
           {:else if current.id === 'mappings'}<Mappings q={$route.q} />
           {:else if current.id === 'loggers'}<Loggers panel={current} q={$route.q} />
@@ -193,6 +199,11 @@
           {:else if current.id === 'exceptions'}<Exceptions panel={current} />
           {:else if current.id === 'log-tail'}<LogTail />
           {:else if current.id === 'threads'}<Threads />
+          {:else if current.id === 'startup'}<Startup />
+          {:else if current.id === 'scheduled'}<Scheduled />
+          {:else if current.id === 'metrics'}<Metrics panel={current} />
+          {:else if current.id === 'runtime-insights'}<RuntimeInsights panel={current} />
+          {:else if current.id === 'pentesting'}<Pentesting panel={current} />
           {:else if current.id === 'health'}<Health panel={current} />
           {:else if current.id === 'http-probe'}<HttpProbe panel={current} q={$route.q} />
           {:else if current.id === 'sql-trace'}<SqlTrace panel={current} />

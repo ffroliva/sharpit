@@ -19,32 +19,32 @@
     {
       "name": "get_rest_api_report",
       "status": "partial",
-      "reason": "BootUI 2.7.0 adds the API exposure inventory to the description; sharpit's report has no exposure inventory."
+      "reason": "Sharpit reports a bounded FastAPI exposure inventory; BootUI additionally describes Java source-location details that this report does not provide."
     },
     {
       "name": "rest_api_scan",
       "status": "partial",
-      "reason": "BootUI 2.7.0 rewords the summary and description and adds the API exposure inventory; sharpit keeps its own text and captures no inventory."
+      "reason": "The description identifies the bounded FastAPI route inventory; BootUI's REST controller and compact scan-summary details are framework-specific."
     },
     {
       "name": "get_security_report",
       "status": "partial",
-      "reason": "BootUI 2.7.0 adds a passive review of declared WebSocket wildcard origins (SEC-WS-001) to the description; sharpit has no WebSocket origin review."
+      "reason": "Sharpit marks WebSocket origin-policy coverage incomplete and does not assess custom interceptors, authentication, or handshake acceptance."
     },
     {
       "name": "security_scan",
       "status": "partial",
-      "reason": "BootUI 2.7.0 adds a passive review of declared WebSocket wildcard origins (SEC-WS-001) to the description; sharpit has no WebSocket origin review."
+      "reason": "Sharpit marks WebSocket origin-policy coverage incomplete and does not assess custom interceptors, authentication, or handshake acceptance."
     },
     {
       "name": "get_vulnerabilities_report",
       "status": "partial",
-      "reason": "BootUI 2.7.0 renames the advisor to Dependencies and adds advisory triage saved as CycloneDX VEX and local licence evidence, with licence query terms in queryHelp; sharpit has neither."
+      "reason": "Sharpit describes VEX triage and local licence evidence but does not report JVM runtime reachability; licence terms are included in query guidance."
     },
     {
       "name": "vulnerabilities_scan",
       "status": "partial",
-      "reason": "BootUI 2.7.0 rewords the summary and description for the Dependencies advisor name; sharpit keeps the Vulnerabilities name."
+      "reason": "Sharpit names the Dependencies advisor and documents its OSV and EPSS scan; BootUI-specific compact summary fields are not returned by this tool."
     }
   ]
 }

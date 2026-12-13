@@ -30,7 +30,7 @@ def arm_sensors(
         ctx.settings.agent_sensors,
         journal,
         ctx.masker.mask_path,
-        own=(ctx.settings.state_dir,),
+        own=(ctx.settings.state_dir, ctx.settings.vulnerabilities_vex_file),
         request_values=ctx.settings.agent_security_sinks_request_values,
         context_id=ctx.context_id,
         owner=owner,

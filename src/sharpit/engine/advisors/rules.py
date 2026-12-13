@@ -39,10 +39,12 @@ class RuleResult(RuleDefinition):
     sample_locations: tuple[dict[str, Any], ...] = ()  # BootUI ``sampleLocations``; an advisor fills it
 
     @classmethod
-    def evaluate(cls, rule: RuleDefinition, violations: Sequence[str]) -> RuleResult:
+    def evaluate(cls, rule: RuleDefinition, violations: Sequence[str], severity: Severity | None = None) -> RuleResult:
         status: Status = "VIOLATION" if violations else "PASS"
+        definition = _definition(rule)
+        definition["severity"] = rule.severity if severity is None else severity
         return cls(
-            **_definition(rule),
+            **definition,
             status=status,
             violation_count=len(violations),
             sample_violations=tuple(violations[:SAMPLE_LIMIT]),

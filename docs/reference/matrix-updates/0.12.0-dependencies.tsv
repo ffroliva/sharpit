@@ -1,0 +1,2 @@
+vulnerability:raw-alias-clustering	adapted	Sharpit retains raw OSV aliases on each finding for cached count recomputation; cluster keys use advisory IDs and raw aliases while display aliases may still include upstream IDs.
+ui.vulnerabilities.partial-evidence	adapted	The Dependencies summary states that no known vulnerabilities were found only for a complete scan with complete inventory and per-package assessment evidence. Partial, skipped, unknown or incomplete evidence reads as Assessment incomplete; BootUI's summary uses active counts alone.

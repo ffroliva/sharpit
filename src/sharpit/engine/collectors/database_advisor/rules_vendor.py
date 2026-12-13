@@ -33,8 +33,9 @@ _PG_SQL = {
     "JOIN pg_namespace n ON n.oid = t.relnamespace WHERE n.nspname = current_schema() AND t.relkind <> 'p' "
     "AND NOT (i.indisvalid AND i.indisready AND i.indislive) "
     "AND NOT EXISTS (SELECT 1 FROM pg_stat_progress_create_index p WHERE p.index_relid = i.indexrelid) ORDER BY 1, 2",
-    "sequences": "SELECT sequencename AS seq, last_value, min_value, max_value, increment_by FROM pg_sequences "
-    "WHERE schemaname = current_schema() ORDER BY 1",
+    "currentSchema": "SELECT current_schema() AS schema",
+    "sequences": "SELECT schemaname AS schema, sequencename AS seq, last_value, min_value, max_value, increment_by "
+    "FROM pg_sequences WHERE schemaname = current_schema() ORDER BY 1, 2",
     "replicaIdentity": "SELECT DISTINCT c.relname AS tbl, c.relreplident::text AS identity, "
     "EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisprimary) AS has_pk, "
     "EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisreplident AND i.indisvalid) AS has_index "

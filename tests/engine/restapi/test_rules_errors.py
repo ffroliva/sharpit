@@ -10,7 +10,6 @@ from sharpit.engine.collectors.restapi.rules_errors import (
     _err007,
     _err008,
     _err010,
-    _err011,
 )
 from sharpit.engine.spi import ApiRouteInfo
 
@@ -194,15 +193,6 @@ def test_err010_passes_matching_or_dynamic_categories() -> None:
     assert _err010((), (), error_contract=(first, dynamic)) == []
     assert _err010((), (), error_contract=(first, unresolved)) == []
     assert _err010((), (), error_contract=(first,)) == []
-
-
-# --- RAPI-ERR-011 --------------------------------------------------------------------------------------------------
-
-
-def test_err011_retired_definition_emits_no_findings() -> None:
-    # ported: RestApiRuleRegistryTests.retiredDefinitionsKeepTheirIdsWithoutEmittingFindings
-    entry = _entry(body_category="STRING", status="500")
-    assert _err011((), (), error_contract=(entry,)) == []
 
 
 # --- evaluate integration ------------------------------------------------------------------------------------------

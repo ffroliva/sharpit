@@ -43,6 +43,7 @@ class Violation:
     target: str  # a route (``POST /items``), a middleware name or ``file:line``
     message: str
     identity: str | None = None  # a stable identity for the fingerprint, when the target is not one
+    severity: Severity | None = None  # None: use the rule's declared severity
 
 
 @dataclass(frozen=True)

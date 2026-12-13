@@ -80,11 +80,31 @@ export interface Vulnerability {
   summary: string | null;
   severity: string;
   score: number | null;
+  cvssVersion: string | null;
   aliases: string[];
   references: string[];
   fixedVersions: string[];
   fixAvailable: boolean;
   dismissed: boolean;
+  details?: string | null;
+  triage?: { state: string; vexState: string | null; justification: string | null } | null;
+  epssScore?: number | null;
+  epssPercentile?: number | null;
+  advisorySymbols?: string[];
+  advisorySymbolSource?: string | null;
+  runtimeReach?: Record<string, unknown> | null;
+}
+
+export interface DependencyLicenseEntry {
+  value: string;
+  spdxId: string | null;
+  category: string;
+  source: string;
+}
+
+export interface DependencyLicense {
+  entries: DependencyLicenseEntry[];
+  incomplete: boolean;
 }
 
 export interface DependencyAssessment {
@@ -101,6 +121,11 @@ export interface Dependency {
   highestSeverity: string;
   vulnerabilities: Vulnerability[];
   assessment?: DependencyAssessment;
+  license?: DependencyLicense | null;
+  groupId?: string;
+  artifactId?: string;
+  source?: string;
+  runtimeReach?: Record<string, unknown> | null;
 }
 
 export interface VulnReport {
@@ -118,6 +143,19 @@ export interface VulnReport {
     vulnerabilitiesFound: number;
   };
   dependencies: Dependency[];
+  evidence?: { usable: boolean; coverageComplete: boolean; limitations: string[] } | null;
+  coverage?: {
+    status: string;
+    archivesFound: number;
+    archivesIdentified: number;
+    archivesUnidentified: number;
+    unidentifiedArchives: string[];
+    unidentifiedArchivesTruncated: boolean;
+    archivesFirstParty: number;
+    firstPartyArchives: string[];
+    firstPartyArchivesTruncated: boolean;
+  } | null;
+  runtimeReach?: Record<string, unknown> | null;
 }
 
 export interface ToolInfo {
@@ -226,11 +264,54 @@ export interface RequestProfile {
 
 export interface LogLine { timestamp: number; level: string; logger: string; message: string; thread: string | null }
 
-export interface ThreadRow { id: number; name: string; state: string; daemon: boolean; stackTrace: string[] }
+export interface StartupTag { key: string; value: string }
+export interface StartupStep { id: number; parentId: number | null; name: string; durationMs: number; tags: StartupTag[] }
+export interface StartupReport { steps: StartupStep[] }
+
+export interface ScheduledTask { runnable: string | null; triggerType: string; expression: string | null; initialDelayMs: number | null; timeUnit: string | null }
+export interface ScheduledReport { schedulingPresent: boolean; total: number; tasks: ScheduledTask[] }
+
+export interface MetricTag { key: string; values?: string[]; value?: string; truncated?: boolean }
+export interface MetricMeasurement { statistic: string; value: number | null }
+export interface MetricMeter { name: string; description: string | null; baseUnit: string | null; type: string; availableTags: MetricTag[]; provenance: unknown }
+export interface MetricGroup { id: string; label: string; contributor: string | null; summary: string | null; interpretation: string | null; meterCount: number; describedMeterCount: number; families: string[]; commonTagKeys: string[]; baseUnits: string[] }
+export interface MetricPage { total: number; matched: number; offset: number; limit: number; returned: number; hasMore: boolean }
+export interface MetricsReport { metricsAvailable: boolean; total: number; meters: MetricMeter[]; availableTypes: string[]; page: MetricPage; groups: MetricGroup[]; catalogueVersion: string | null }
+export interface MetricSample { tags: { key: string; value: string }[]; measurements: MetricMeasurement[] }
+export interface MetricDetail { metricsAvailable: boolean; name: string; description: string | null; baseUnit: string | null; type: string; measurements: MetricMeasurement[]; availableTags: MetricTag[]; samples: MetricSample[]; totalSamples: number; samplePage: MetricPage; samplesTruncated: boolean; provenance: unknown }
+
+export interface RuntimeInsightCheck { kind: string; title: string; status: string; eligibleRequests: number; findings: number; reason: string | null }
+export interface RuntimeInsightObservation { id: string; kind: string; subject: string; status: string; sentence: string; eligible: number; affected: number; minimumTier: string; whatToCheck: string[]; exemplarRequestIds: string[]; evidenceRows: number; limitations: string[]; listed: boolean; unlistedReason: string | null }
+export interface RuntimeInsightCoverage { source: string; events: number; byRequestId: number; byExecutionId: number; byTraceId: number; unlinked: number; dropped: number }
+export interface RuntimeInsightWindow { runId: string | null; firstEventAt: number | null; lastEventAt: number | null; retainedEvents: number; requests: number; evictedEvents: number; droppedEvents: number }
+export interface RuntimeInsightsReport { available: boolean; unavailableReason: string | null; window: RuntimeInsightWindow | null; coverage: RuntimeInsightCoverage[]; checks: RuntimeInsightCheck[]; observations: RuntimeInsightObservation[]; limitations: string[]; notExercised: string[]; notExercisedOmitted: number }
+export interface RuntimeInsightEvidence { available: boolean; unavailableReason: string | null; observation: RuntimeInsightObservation | null; columns: string[]; rows: { cells: string[] }[]; truncated: boolean }
+
+export interface PentestingFinding { id: string; title: string; owaspCategory: string; severity: string; confidence: string; target: string; evidence: string; recommendation: string; learnMoreUrl: string | null; heuristic: boolean; dismissed: boolean }
+export interface PentestingReport { localOnly: boolean; disclaimer: string; checksRun: number; findingsFound: number; severityCounts: { severity: string; count: number }[]; scan: { scanner: string; status: string; message: string; scannedAt: number | null; checksRun: number; findingsFound: number }; coverage: { category: string; status: string; description: string }[]; findings: PentestingFinding[]; evidence: { usable: boolean; coverageComplete: boolean; limitations: string[] } }
+
+export interface ThreadRow {
+  id: number; name: string; state: string; priority: number; daemon: boolean; virtual: boolean;
+  cpuTimeMillis: number | null; userTimeMillis: number | null; blockedCount: number; waitedCount: number;
+  inNative: boolean; suspended: boolean; deadlocked: boolean; lockName: string | null;
+  lockOwnerId: number | null; lockOwnerName: string | null; stackTrace: string[];
+}
 export interface AsyncTask { name: string; coroutine: string | null; state: string; stackTrace: string[]; request: { method: string; path: string; ageMs: number } | null }
 export interface ThreadReport {
+  available: boolean;
+  unavailableReason: string | null;
+  capturedAt: number | null;
+  totalThreads: number;
+  daemonThreads: number;
+  peakThreads: number;
+  startedThreadCount: number;
+  virtualThreadsSupported: boolean;
+  cpuTimeSupported: boolean;
+  deadlockDetected: boolean;
+  deadlockedThreadIds: number[];
   stateCounts: { state: string; count: number }[];
   threads: ThreadRow[];
+  page: { total: number; matched: number; offset: number; limit: number; returned: number; hasMore: boolean };
   tasks: AsyncTask[];
   taskCount: number;
   warnings: string[];
@@ -335,6 +416,58 @@ export interface AdvisorReport {
   evidence?: { usable: boolean; coverageComplete: boolean; limitations: string[] };
   results?: AdvisorRule[];
   violationDetails?: { scanId: string | null };
+  exposure?: RestApiExposure | null;
+}
+
+export interface RestApiExposureEndpoint {
+  method: string;
+  path: string;
+  documentation: string;
+  authentication: string;
+  undocumented: boolean;
+  unauthenticatedMutation: boolean;
+}
+
+export interface RestApiExposure {
+  status: string;
+  source: string;
+  message: string;
+  undocumentedCount: number | null;
+  unauthenticatedMutationCount: number | null;
+  unclassifiedRoutes: number | null;
+  truncated: boolean | null;
+  endpoints: RestApiExposureEndpoint[] | null;
+}
+export interface RestApiReport extends AdvisorReport {
+  localOnly: boolean;
+  disclaimer: string;
+  basePackages: string[];
+  controllersAnalyzed: number;
+  handlersAnalyzed: number;
+  rulesEvaluated: number;
+  violationsFound: number;
+  scan: {
+    analyzer: string;
+    status: string;
+    message: string;
+    scannedAt: number | null;
+    rulesEvaluated: number;
+    controllersAnalyzed: number;
+    handlersAnalyzed: number;
+    violationsFound: number;
+  };
+  evidence: { usable: boolean; coverageComplete: boolean; limitations: string[] };
+  results: AdvisorRule[];
+  violationDetails: {
+    scanId: string | null;
+    total: number;
+    retained: number;
+    retentionLimit: number;
+    truncated: boolean;
+    locationNotes: string[];
+    changes: null;
+  };
+  exposure: RestApiExposure | null;
 }
 export interface ViolationsPage { violations: string[]; fingerprints?: string[]; page: { offset: number; returned: number; hasMore: boolean } }
 

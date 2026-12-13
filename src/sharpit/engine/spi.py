@@ -35,6 +35,15 @@ class RouteInfo:
 
 
 @dataclass(frozen=True)
+class ApiQueryParameterBound:
+    """Safe, static evidence for whether a query parameter is numeric and upper-bounded."""
+
+    name: str
+    numeric: bool | None  # None when the adapter cannot read the declared type
+    has_upper_bound: bool | None  # None when the adapter cannot read the declared constraints
+
+
+@dataclass(frozen=True)
 class ApiRouteInfo:
     """One route handler as the REST API advisor reads it (declared metadata only; nothing is called)."""
 
@@ -50,6 +59,11 @@ class ApiRouteInfo:
     summary: str | None = None
     description: str | None = None  # an explicit description or the endpoint's docstring
     tags: tuple[str, ...] = ()
+    query_param_bounds: tuple[ApiQueryParameterBound, ...] = ()
+    include_in_schema: bool | None = None
+    documented: bool | None = None
+    documented_methods: frozenset[str] | None = None  # the methods a cached schema lists; None: no schema to compare
+    authentication_auto_error: bool | None = None
 
 
 _OPAQUE_MOUNT_HEAD = "Mounted application at "
@@ -71,6 +85,8 @@ class ApiModel:
     exception_handlers: tuple[str, ...]  # ``module.qualname`` of each registered exception handler
     limitations: tuple[str, ...]  # what could not be inspected (an opaque mounted app)
     error_handlers: tuple[ErrorHandlerInfo, ...] = ()
+    documentation_available: bool | None = None
+    exposure_available: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -178,3 +194,4 @@ class SecurityFacts:
     middleware: tuple[MiddlewareFacts, ...]  # the app's own ``user_middleware``, outermost first, then mounted apps'
     scheme_urls: tuple[SchemeUrl, ...]
     limitations: tuple[str, ...] = ()
+    websocket_routes_present: bool = False

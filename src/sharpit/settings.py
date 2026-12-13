@@ -64,6 +64,7 @@ class SharpitSettings:
     vulnerabilities_scan_timeout: float = 60.0
     vulnerabilities_max_packages: int = 500
     vulnerabilities_max_advisories: int = 200
+    vulnerabilities_vex_file: str = "sharpit-vex.cdx.json"
     vulnerabilities_osv_base_uri: str = "https://api.osv.dev"
     vulnerabilities_epss_enabled: bool = True
     vulnerabilities_epss_base_uri: str = "https://api.first.org"
@@ -182,6 +183,8 @@ class SharpitSettings:
     email_dev_trap: bool = False
     email_mask_content: bool = False
     email_max_body_length: int = 200_000
+    rest_api_naming_extra_action_words: tuple[str, ...] = ()
+    rest_api_naming_ignored_words: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
 
 
@@ -306,6 +309,11 @@ def load_settings(kwargs: Mapping[str, object], environ: Mapping[str, str]) -> S
     if not api_path.startswith(path + "/") or not rest or not all(rest.split("/")):
         raise ValueError(f"api_path must be '{path}/' followed by one or more segments: {api_path!r}")
     values["path"], values["api_path"] = path, api_path
+    from pathlib import Path
+
+    values["vulnerabilities_vex_file"] = str(
+        Path(values.get("vulnerabilities_vex_file", "sharpit-vex.cdx.json")).absolute()
+    )
 
     if "overrides_file" not in values:
         values["overrides_file"] = f"{values.get('state_dir', _DEFAULTS.state_dir)}/overrides.env"

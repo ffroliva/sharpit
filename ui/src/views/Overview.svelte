@@ -3,7 +3,10 @@
   import { describeLoadError } from '../lib/loadError';
   import { linkable } from '../lib/links';
   import { focusRegion, scrollable } from '../lib/scrollable';
-  import type { Overview } from '../lib/types';
+  import { href } from '../lib/route';
+  import type { Overview, Panel } from '../lib/types';
+
+  let { panels = [] }: { panels?: Panel[] } = $props();
 
   let data = $state<Overview | null>(null);
   let error = $state<string | null>(null);
@@ -19,6 +22,7 @@
   load();
 
   const list = (xs: string[]) => (xs.length ? xs.join(', ') : 'none');
+  const dependenciesAvailable = $derived(panels.some((panel) => panel.id === 'vulnerabilities' && panel.available && panel.enabled));
 </script>
 
 <div class="panel">
@@ -49,6 +53,10 @@
         </dl>
       </section>
       <section class="block">
+        <h2>Advisors</h2>
+        {#if dependenciesAvailable}<a class="advisor-tile" href={href('vulnerabilities')}><span>Dependencies</span><span aria-hidden="true">→</span></a>{/if}
+      </section>
+      <section class="block">
         <h2>sharpit</h2>
         <dl class="facts">
           <dt>Status</dt>
@@ -62,3 +70,8 @@
     {/if}
   </div>
 </div>
+
+<style>
+  .advisor-tile { display: flex; justify-content: space-between; padding: var(--s2) var(--s4); color: inherit; text-decoration: none; border: 1px solid var(--line); }
+  .advisor-tile:hover { background: var(--sel); }
+</style>

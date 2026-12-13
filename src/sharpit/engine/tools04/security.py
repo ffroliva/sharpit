@@ -71,7 +71,11 @@ TOOLS = (
     Tool(
         "get_security_report",
         "Return the last completed Security advisor report without starting a new configuration scan. Use this "
-        "cached evidence before deciding whether an active security_scan is necessary." + _GUIDANCE,
+        "cached evidence before deciding whether an active security_scan is necessary. The report checks FastAPI "
+        "middleware and security configuration; it does not assess runtime behavior. "
+        "When the application registers a WebSocket route, WebSocket origin policy coverage is incomplete: "
+        "Starlette exposes no readable origin policy, so none is inspected; custom interceptors, "
+        "authentication and handshake acceptance are not assessed." + _GUIDANCE,
         _NONE,
         "security",
         False,
@@ -92,7 +96,11 @@ TOOLS = (
     ),
     Tool(
         "security_scan",
-        "Actively review application security configuration and return prioritized findings. Treat results as "
+        "Actively review FastAPI middleware and security configuration, returning prioritized findings. "
+        "When the application registers a WebSocket route, WebSocket origin policy coverage is incomplete: "
+        "Starlette exposes no readable origin policy, so none is inspected; custom interceptors, "
+        "authentication and handshake acceptance are not assessed. "
+        "Treat results as "
         "review evidence and verify exploitability before proposing a fix." + _GUIDANCE,
         _NONE,
         "security",

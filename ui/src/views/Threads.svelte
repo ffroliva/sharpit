@@ -48,6 +48,12 @@
   {/snippet}
   {#if report.data}
     {@const r = report.data}
+    {#if typeof r.totalThreads === 'number' && typeof r.daemonThreads === 'number'}
+      <p class="sm muted summary">
+        {#if typeof r.capturedAt === 'number'}Captured <time datetime={new Date(r.capturedAt).toISOString()}>{new Date(r.capturedAt).toLocaleString()}</time> · {/if}
+        {r.totalThreads} threads · {r.daemonThreads} daemon
+      </p>
+    {/if}
     <div role="tablist" class="tabs" aria-label="View">
       <button role="tab" id="threads-tab" aria-controls="threads-panel" aria-selected={tab === 'threads'} onclick={() => (tab = 'threads')}>Threads ({r.threads.length})</button>
       <button role="tab" id="tasks-tab" aria-controls="threads-panel" aria-selected={tab === 'tasks'} onclick={() => (tab = 'tasks')}>Tasks ({r.taskCount})</button>
@@ -67,6 +73,8 @@
             <button class="link mono" aria-expanded={open === `t${t.id}`} onclick={() => toggle(`t${t.id}`)}>{t.name}</button>
             <span class="tag {t.state === 'WAITING' ? 'muted' : 'ok'}">{t.state}</span>
             {#if t.daemon}<span class="sm muted">daemon</span>{/if}
+            {#if typeof t.cpuTimeMillis === 'number'}<span class="sm muted">{t.cpuTimeMillis} ms CPU</span>{/if}
+            {#if typeof t.userTimeMillis === 'number'}<span class="sm muted">{t.userTimeMillis} ms user</span>{/if}
             {#if open === `t${t.id}`}{@render stack(t.stackTrace)}{/if}
           </li>
         {/each}
@@ -96,6 +104,7 @@
   .chips { display: flex; gap: var(--s2); padding: var(--s2) var(--s4) 0; margin: 0; }
   .chips button.active { border-color: var(--accent); background: var(--sel); }
   .help { margin: 0; padding: var(--s1) var(--s4); }
+  .summary { margin: 0; padding: var(--s2) var(--s4) 0; }
   .rows { list-style: none; margin: 0; padding: 0; }
   .rows li { padding: var(--s1) var(--s4); border-bottom: 1px solid var(--line); }
   .frames { margin: var(--s1) 0 0; padding-left: var(--s6); color: var(--muted); }

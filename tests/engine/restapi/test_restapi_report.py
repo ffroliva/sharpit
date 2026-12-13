@@ -1,14 +1,17 @@
 """REST API report and service (port of BootUI ``RestApiScanner`` report building, ``applyDismissals`` and the
 ``RestApiReport`` shape). The service reads an ``ApiModel`` callable: no FastAPI here."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.advisors.retention import AdvisorViolationError
+from sharpit.engine.collectors.restapi import exposure as exposure_module
+from sharpit.engine.collectors.restapi import rules as rules_module
 from sharpit.engine.collectors.restapi.report import DISCLAIMER, NOT_SCANNED_MESSAGE
-from sharpit.engine.collectors.restapi.service import OPERATION, RestApiService
+from sharpit.engine.collectors.restapi.service import OPERATION, RestApiService, assess
 from sharpit.engine.masking import MASK, Exposure, Masker
 from sharpit.engine.singleflight import ActionBusy, SingleFlight
 from sharpit.engine.spi import ApiModel, ApiRouteInfo
@@ -26,6 +29,7 @@ REPORT_KEYS = {
     "results",
     "evidence",
     "violationDetails",
+    "exposure",
 }
 SCAN_KEYS = {
     "analyzer",
@@ -49,9 +53,9 @@ def _route(path: str, name: str, module: str = "app.pets", **kw: object) -> ApiR
 
 
 ROUTES = (
-    _route("/v1/get-pets", "read_pets"),  # NAME-001 (INFO)
+    _route("/v1/get", "read_pets"),  # NAME-001 (INFO)
     _route("/v1/petTypes", "read_types", "app.types"),  # NAME-003 (INFO)
-    _route("/v1/owners", "read_owners", "other.owners", tags=()),  # DOC-002 (INFO)
+    _route("/v1/owners", "read_owners", "other.owners", tags=()),
     _route("/v1/owners/{id}", "delete_owner", "other.owners"),  # MAP-003 (LOW)
     _route("/v1/a", "read_a"),
 )
@@ -86,39 +90,72 @@ def test_get_before_scan_not_scanned(tmp_path: Path):
         "limitations": ["Assessment evidence is unavailable."],
     }
     assert report["violationDetails"]["scanId"] is None
-
-
-def test_err011_is_a_skipped_result_not_an_evaluated_rule(tmp_path: Path):
-    # ported: RestApiScanner.java:326 passes results.size(); ExceptionHandlersDoNotExposeStackTracesRule skipped(...)
-    service = _service(tmp_path)
-    done = service._run(None)  # pyright: ignore[reportPrivateUsage]
-    assert set(getattr(done, "skipped", ())) == {
-        "RAPI-ERR-011",
-        "RAPI-NAME-002",
-        "RAPI-DOC-001",
-        "RAPI-DOC-002",
+    assert report["exposure"] == {
+        "status": "NOT_SCANNED",
+        "source": "UNKNOWN",
+        "message": "Run REST API checks to inspect API exposure.",
+        "undocumentedCount": 0,
+        "unauthenticatedMutationCount": 0,
+        "unclassifiedRoutes": 0,
+        "truncated": False,
+        "endpoints": [],
     }
-    assert "RAPI-ERR-011" not in done.evaluated
 
 
-def test_retired_rapi_rules_are_skipped_and_not_evaluated(tmp_path: Path):
-    done = _service(tmp_path)._run(None)  # pyright: ignore[reportPrivateUsage]
+def test_scan_captures_bounded_masked_routes_without_claiming_authentication(tmp_path: Path):
+    secret = _route("/items/token=hunter2", "list_items")
+    report = _service(tmp_path, (secret,)).scan()
 
-    assert {"RAPI-NAME-002", "RAPI-DOC-001", "RAPI-DOC-002"}.issubset(done.skipped)
-    assert {"RAPI-NAME-002", "RAPI-DOC-001", "RAPI-DOC-002"}.isdisjoint(done.evaluated)
+    assert report["exposure"]["status"] == "PARTIAL"
+    assert report["exposure"]["source"] == "DECLARED"
+    assert report["exposure"]["unauthenticatedMutationCount"] == 0
+    assert report["exposure"]["endpoints"] == [
+        {
+            "method": "GET",
+            "path": "/items/token=******",
+            "documentation": "UNKNOWN",
+            "authentication": "UNKNOWN",
+            "undocumented": False,
+            "unauthenticatedMutation": False,
+        }
+    ]
+    assert "hunter2" not in str(report["exposure"])
 
 
-def test_retired_rapi_skips_keep_bootui_reasons(tmp_path: Path):
-    done = _service(tmp_path)._run(None)  # pyright: ignore[reportPrivateUsage]
+def test_exposure_caps_routes_and_counts_unclassifiable_paths(tmp_path: Path):
+    routes = tuple(_route(f"/items/{index}", f"read_{index}") for index in range(1001)) + (
+        _route("/" + "x" * 2048, "read_long"),
+    )
 
-    assert getattr(done.detail, "skip_reasons", {}) == {
-        "RAPI-NAME-002": "Retired heuristic: English plural-suffix heuristics cannot establish resource"
-        " cardinality or naming defects.",
-        "RAPI-DOC-001": "Retired heuristic: OpenAPI generators derive operations from controller signatures"
-        " without requiring explicit @Operation annotations.",
-        "RAPI-DOC-002": "Retired heuristic: OpenAPI generators group operations automatically without requiring"
-        " explicit @Tag annotations.",
-    }
+    inventory = _service(tmp_path, routes).scan()["exposure"]
+
+    assert len(inventory["endpoints"]) == 1000
+    assert inventory["truncated"] is True
+    assert inventory["unclassifiedRoutes"] == 1
+
+
+# new: BootUI classifies one operation at a time; a route here carries several methods, so each is classified alone
+def test_exposure_keeps_the_known_methods_of_a_route_that_also_serves_an_unknown_one(tmp_path: Path):
+    route = replace(_route("/search", "search"), methods=("GET", "QUERY"))
+
+    exposure = _service(tmp_path, (route,)).scan()["exposure"]
+
+    assert [endpoint["method"] for endpoint in exposure["endpoints"]] == ["GET"]
+    assert exposure["unclassifiedRoutes"] == 1
+
+
+def test_exposure_is_not_collected_by_the_pytest_assess_path(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(exposure_module, "collect", lambda _model: pytest.fail("assess must not collect exposure"))
+
+    assess(ApiModel((), (), ()), Masker(Exposure.MASKED, True))
+
+
+def test_unavailable_framework_exposure_has_an_explicit_unavailable_status():
+    inventory = exposure_module.collect(ApiModel((), (), (), exposure_available=False)).to_dto()
+
+    assert inventory["status"] == "UNAVAILABLE"
+    assert inventory["source"] == "UNKNOWN"
+    assert inventory["endpoints"] == []
 
 
 def test_shape_keys_match_bootui(tmp_path: Path):
@@ -133,7 +170,7 @@ def test_shape_keys_match_bootui(tmp_path: Path):
         3,
         5,
     )
-    assert report["rulesEvaluated"] == report["scan"]["rulesEvaluated"] == 27
+    assert report["rulesEvaluated"] == report["scan"]["rulesEvaluated"] == 25
     assert report["scan"]["status"] == "SCANNED"
     assert isinstance(report["scan"]["scannedAt"], int)
     assert report["scan"]["message"] == (
@@ -197,7 +234,10 @@ def test_violation_paging(tmp_path: Path):
     service = _service(tmp_path)
     scan_id = service.scan()["violationDetails"]["scanId"]
     page = service.violations("RAPI-NAME-001", scan_id, 0, 10, 1000)
-    assert (page["violationCount"], page["violations"]) == (1, ["app.pets:read_pets [GET /v1/get-pets] — verb in path"])
+    assert (page["violationCount"], page["violations"]) == (
+        1,
+        ["app.pets:read_pets [GET /v1/get] — verb-like path segment 'get'"],
+    )
     with pytest.raises(AdvisorViolationError) as missing:
         service.violations("RAPI-MAP-001", scan_id, None, None, 1000)
     assert missing.value.status == 404
@@ -292,3 +332,10 @@ def test_rest_api_golden_parity_after_drift(tmp_path: Path):
     assert by_id["RAPI-RESP-011"]["sampleLocations"] == [], "sharpit keeps no source locations (handoff decision)"
     assert_parity("rest-api", "captured", report)
     assert_enum_values("rest-api", "captured", report)
+
+
+def test_retired_rest_rules_are_neither_evaluated_nor_reported_skipped(tmp_path: Path):
+    # ported: RestApiRuleAccuracyTests.retiredSignalsAreExcludedFromTheActiveRegistry
+    done = _service(tmp_path)._run(None)  # pyright: ignore[reportPrivateUsage]
+    assert set(done.skipped) == set()
+    assert getattr(rules_module, "RETIRED_RULE_IDS", frozenset({"missing"})).isdisjoint(done.evaluated)

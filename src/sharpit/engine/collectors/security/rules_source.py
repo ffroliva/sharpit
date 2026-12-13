@@ -227,7 +227,191 @@ def _jwt_audience(inputs: Inputs) -> list[Violation]:
     return found
 
 
+def _import_names(tree: ast.Module, module: str) -> tuple[set[str], dict[str, str]]:
+    modules: set[str] = set()
+    members: dict[str, str] = {}
+    for statement in ast.walk(tree):
+        if isinstance(statement, ast.Import):
+            modules.update(
+                alias.asname or alias.name.split(".")[0]
+                for alias in statement.names
+                if alias.name == module or (alias.asname is None and alias.name.startswith(f"{module}."))
+            )
+        elif isinstance(statement, ast.ImportFrom) and statement.level == 0 and statement.module == module:
+            members.update((alias.asname or alias.name, alias.name) for alias in statement.names)
+    return modules, members
+
+
+_HTTP_REQUESTS = frozenset({"get", "post", "put", "patch", "delete", "head", "options", "request"})
+
+
+def _called_imported(func: ast.expr, modules: set[str], members: dict[str, str], names: frozenset[str]) -> bool:
+    if isinstance(func, ast.Name):
+        return members.get(func.id) in names
+    return (
+        isinstance(func, ast.Attribute)
+        and func.attr in names
+        and isinstance(func.value, ast.Name)
+        and func.value.id in modules
+    )
+
+
+def _tls_verification(inputs: Inputs) -> list[Violation]:
+    found: list[Violation] = []
+    for module in source_modules(inputs):
+        where = source_file(module)
+        requests_modules, requests_members = _import_names(module.tree, "requests")
+        httpx_modules, httpx_members = _import_names(module.tree, "httpx")
+        ssl_modules, ssl_members = _import_names(module.tree, "ssl")
+        tls_calls = _HTTP_REQUESTS | {"Client", "AsyncClient", "Session"}
+        for node in ast.walk(module.tree):
+            if not isinstance(node, ast.Call):
+                continue
+            request_call = _called_imported(
+                node.func, requests_modules, requests_members, tls_calls
+            ) or _called_imported(node.func, httpx_modules, httpx_members, tls_calls)
+            ssl_call = _called_imported(node.func, ssl_modules, ssl_members, frozenset({"_create_unverified_context"}))
+            verify = _keyword(node, "verify")
+            if (request_call and isinstance(verify, ast.Constant) and verify.value is False) or ssl_call:
+                found.append(source_violation(where, node.lineno, "TLS certificate validation is disabled."))
+    return found
+
+
+def _ssl_context_names(tree: ast.Module, modules: set[str], members: dict[str, str]) -> set[str]:
+    names: set[str] = set()
+    constructors = frozenset({"SSLContext", "create_default_context"})
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Assign | ast.AnnAssign)
+            and isinstance(node.value, ast.Call)
+            and _called_imported(node.value.func, modules, members, constructors)
+        ):
+            names.update(_target_names(node))
+    return names
+
+
+def _assigned_targets(node: ast.Assign | ast.AnnAssign) -> list[ast.expr]:
+    return node.targets if isinstance(node, ast.Assign) else [node.target]
+
+
+def _disables_hostname(node: ast.AST, contexts: set[str]) -> bool:
+    if not isinstance(node, ast.Assign | ast.AnnAssign):
+        return False
+    if not isinstance(node.value, ast.Constant) or node.value.value is not False:
+        return False
+    return any(
+        isinstance(target, ast.Attribute)
+        and target.attr == "check_hostname"
+        and isinstance(target.value, ast.Name)
+        and target.value.id in contexts
+        for target in _assigned_targets(node)
+    )
+
+
+def _sets_cert_none(node: ast.AST, contexts: set[str], ssl_modules: set[str], cert_none_names: set[str]) -> bool:
+    if not isinstance(node, ast.Assign | ast.AnnAssign):
+        return False
+    value = node.value
+    is_cert_none = (
+        isinstance(value, ast.Attribute)
+        and value.attr == "CERT_NONE"
+        and isinstance(value.value, ast.Name)
+        and value.value.id in ssl_modules
+    ) or (isinstance(value, ast.Name) and value.id in cert_none_names)
+    return is_cert_none and any(
+        isinstance(target, ast.Attribute)
+        and target.attr == "verify_mode"
+        and isinstance(target.value, ast.Name)
+        and target.value.id in contexts
+        for target in _assigned_targets(node)
+    )
+
+
+def _tls_hostname_verification(inputs: Inputs) -> list[Violation]:
+    found: list[Violation] = []
+    for module in source_modules(inputs):
+        where = source_file(module)
+        ssl_modules, ssl_members = _import_names(module.tree, "ssl")
+        context_names = _ssl_context_names(module.tree, ssl_modules, ssl_members)
+        cert_none_names = {alias for alias, imported in ssl_members.items() if imported == "CERT_NONE"}
+        for node in ast.walk(module.tree):
+            if not isinstance(node, ast.Assign | ast.AnnAssign):
+                continue
+            if _disables_hostname(node, context_names):
+                found.append(source_violation(where, node.lineno, "TLS hostname verification is disabled."))
+            if _sets_cert_none(node, context_names, ssl_modules, cert_none_names):
+                found.append(source_violation(where, node.lineno, "TLS certificate validation is disabled."))
+    return found
+
+
+def _decode_lacks_issuer(node: ast.Call) -> bool:
+    """Whether a ``jwt.decode`` call provably expects no issuer. Anything not literal reads as verified."""
+    if any(keyword.arg is None for keyword in node.keywords):
+        return False
+    issuer = _keyword(node, "issuer")
+    if issuer is not None and not isinstance(issuer, ast.Constant):
+        return False
+    options = _keyword(node, "options")
+    if options is not None and (not isinstance(options, ast.Dict) or None in options.keys):
+        return False
+    return issuer is None or issuer.value is None or _option_disabled(options, "verify_iss") is True
+
+
+def _jwt_issuer(inputs: Inputs) -> list[Violation]:
+    found: list[Violation] = []
+    for module in source_modules(inputs):
+        where = source_file(module)
+        module_aliases, decode_aliases = _jwt_aliases(module.tree)
+        for node in ast.walk(module.tree):
+            if not isinstance(node, ast.Call) or not _is_jwt_decode(node.func, module_aliases, decode_aliases):
+                continue
+            if _decode_lacks_issuer(node):
+                message = "JWT issuer verification is disabled or has no expected issuer."
+                found.append(source_violation(where, node.lineno, message))
+    return found
+
+
 RULES: tuple[SecurityRule, ...] = (
+    SecurityRule(
+        rule(
+            "QS-AUTH-004",
+            "JWT verification without an expected issuer",
+            "OAuth2 / JWT",
+            "MEDIUM",
+            "A recognized PyJWT decode call does not establish an expected issuer, or disables issuer verification.",
+            "Pass the expected issuer to jwt.decode and leave verify_iss enabled.",
+            "https://pyjwt.readthedocs.io/en/stable/api.html#jwt.decode",
+        ),
+        _jwt_issuer,
+        needs_source=True,
+    ),
+    SecurityRule(
+        rule(
+            "QS-TLS-003",
+            "TLS certificate validation disabled",
+            "Transport",
+            "HIGH",
+            "A recognized Python TLS client call disables certificate-chain validation, or creates an unverified "
+            "SSL context.",
+            "Keep certificate verification enabled for requests, httpx clients, and SSL contexts.",
+            "https://docs.python.org/3/library/ssl.html#ssl.create_default_context",
+        ),
+        _tls_verification,
+        needs_source=True,
+    ),
+    SecurityRule(
+        rule(
+            "QS-TLS-005",
+            "TLS hostname verification disabled",
+            "Transport",
+            "HIGH",
+            "A recognized SSLContext disables hostname verification or uses CERT_NONE for certificate validation.",
+            "Keep SSLContext.check_hostname enabled and use CERT_REQUIRED for peer verification.",
+            "https://docs.python.org/3/library/ssl.html#ssl.SSLContext.check_hostname",
+        ),
+        _tls_hostname_verification,
+        needs_source=True,
+    ),
     SecurityRule(
         rule(
             "SEC-AUTH-001",

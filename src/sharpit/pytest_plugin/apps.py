@@ -395,6 +395,22 @@ def _assessment_options(state: Any) -> dict[str, Any]:
     baseline: dict[str, int | None] | None = getattr(state, "baseline_observed", None)
     if baseline is not None:
         options["baseline"] = baseline
+    settings = getattr(state, "settings", None)
+    if settings is not None:
+        options.update(
+            extra_action_words=settings.rest_api_naming_extra_action_words,
+            ignored_words=settings.rest_api_naming_ignored_words,
+            naming_configuration_warnings=tuple(
+                warning
+                for warning in settings.warnings
+                if warning.startswith(
+                    (
+                        "Ignoring invalid SHARPIT_REST_API_NAMING_EXTRA_ACTION_WORDS value",
+                        "Ignoring invalid SHARPIT_REST_API_NAMING_IGNORED_WORDS value",
+                    )
+                )
+            ),
+        )
     return options
 
 

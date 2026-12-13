@@ -1,14 +1,14 @@
-"""CVSS v3.0/v3.1 Base Score and severity buckets (port of BootUI ``CvssV3BaseScore`` and the severity helpers of
-``DependencyReports``).
+"""CVSS scoring and severity buckets (ported from BootUI's CVSS v3/v4 scorers and ``DependencyReports``).
 
-Only the mandatory Base metric group is scored; Temporal and Environmental metrics are validated but ignored. CVSS v4.0
-has no closed-form Base equation and v2 vectors carry no ``CVSS:3.x/`` prefix, so both score as ``None`` and callers
-fall back to the advisory's ``database_specific.severity`` label.
+CVSS v3 scores use the Base metrics; CVSS v4 vectors are scored as supplied, including Threat and Environmental
+metrics. v2 vectors carry no supported prefix and callers fall back to the advisory's ``database_specific.severity``.
 """
 
 from __future__ import annotations
 
 import math
+
+from sharpit.engine.collectors.vulns.cvss_v4 import score as cvss4_score
 
 _ATTACK_VECTOR = {"N": 0.85, "A": 0.62, "L": 0.55, "P": 0.2}
 _ATTACK_COMPLEXITY = {"L": 0.77, "H": 0.44}
@@ -90,11 +90,17 @@ def _round_up(value: float) -> float:
     return (math.floor(scaled / 10000.0) + 1) / 10.0
 
 
-def parse_score(kind: str | None, value: str | None) -> float | None:
-    """Base Score of an OSV ``severity[]`` entry: only ``CVSS_V3`` entries carrying a v3 vector are scored."""
-    if kind != "CVSS_V3" or value is None:
-        return None
-    return cvss3_base_score(value)
+def parse_cvss(kind: str | None, value: str | None) -> tuple[float, str] | None:
+    """Score a supported typed OSV vector and return its canonical CVSS version."""
+    if kind == "CVSS_V3":
+        score = cvss3_base_score(value)
+        if score is None or value is None:
+            return None
+        return score, "3.1" if value.startswith("CVSS:3.1/") else "3.0"
+    if kind == "CVSS_V4":
+        score = cvss4_score(value)
+        return None if score is None else (score, "4.0")
+    return None
 
 
 def severity_for(score: float | None) -> str:

@@ -63,6 +63,10 @@ NOT_SCANNED_MESSAGE = (
 
 DISABLED_MESSAGE = "No FastAPI application was found to inspect."
 PARTIAL_TAIL = " Unsupported or incomplete evidence remains unknown; skipped checks are not security passes."
+WEBSOCKET_ORIGIN_LIMITATION = (
+    "WebSocket origin policy coverage is incomplete: only supported, already-held native declarations are inspected; "
+    "unexposed policies, custom interceptors, authentication and actual handshake acceptance are not assessed."
+)
 FRAMEWORK_LOGGERS = ("fastapi", "starlette", "uvicorn", "sqlalchemy.engine")
 
 RULES: tuple[SecurityRule, ...] = (*rules_source.RULES, *rules_auth.RULES, *rules_transport.RULES, *rules_config.RULES)
@@ -107,6 +111,8 @@ def _extra(done: Evaluation | None) -> Mapping[str, Any]:
 
 def _limitations(inputs: Inputs) -> list[str]:
     found = [*inputs.model.limitations, *inputs.facts.limitations]
+    if inputs.facts.websocket_routes_present:
+        found.append(WEBSOCKET_ORIGIN_LIMITATION)
     source = [*inputs.limitations, *(inputs.source.limitations if inputs.source is not None else ())]
     if inputs.source is None and not source:
         source = ["not read"]
@@ -214,7 +220,7 @@ def scan_evaluation(inputs: Inputs) -> Evaluation:
             continue
         evaluated.append(definition.id)
         findings.extend(
-            Finding(definition.id, ADVISOR, definition.severity, v.target, v.message, identity=v.identity)
+            Finding(definition.id, ADVISOR, v.severity or definition.severity, v.target, v.message, identity=v.identity)
             for v in found
         )
 

@@ -633,7 +633,7 @@
       "panel": "rest-api",
       "action": false,
       "summary": "Return the last completed REST API advisor report without starting a new endpoint scan.",
-      "description": "Return the last completed REST API advisor report without starting a new endpoint scan. Use this cached evidence before deciding whether an active rest_api_scan is necessary. sampleViolations are bounded previews (up to 10), not the full violationCount. Use violationDetails.scanId with get_rest_api_rule_violations to page cached retained details without scanning again. Check truncated for missing details, including retention overflow; a terminal page does not guarantee completeness when truncated. Verify each finding before changing code.",
+      "description": "Return the last completed REST API advisor report without starting a new endpoint scan. Use this cached evidence before deciding whether an active rest_api_scan is necessary. Its exposure inventory reports documentation and conservative authentication evidence for routes; unsupported or unknown evidence is marked partial or unavailable. sampleViolations are bounded previews (up to 10), not the full violationCount. Use violationDetails.scanId with get_rest_api_rule_violations to page cached retained details without scanning again. Check truncated for missing details, including retention overflow; a terminal page does not guarantee completeness when truncated. Verify each finding before changing code.",
       "example": "sharpit rest-api report",
       "arguments": [],
       "required": []
@@ -645,7 +645,7 @@
       "panel": "rest-api",
       "action": true,
       "summary": "Actively inspect this application's routes and API design for correctness and maintainability risks.",
-      "description": "Actively inspect this application's routes and API design for correctness and maintainability risks. Verify recommendations against the public API contract. sampleViolations are bounded previews (up to 10), not the full violationCount. Use violationDetails.scanId with get_rest_api_rule_violations to page cached retained details without scanning again. Check truncated for missing details, including retention overflow; a terminal page does not guarantee completeness when truncated. Verify each finding before changing code.",
+      "description": "Actively inspect this application's routes and API design for correctness and maintainability risks. Capture the bounded API exposure inventory from FastAPI route metadata without making network requests. Read get_rest_api_report for details and verify recommendations against the public API contract. sampleViolations are bounded previews (up to 10), not the full violationCount. Use violationDetails.scanId with get_rest_api_rule_violations to page cached retained details without scanning again. Check truncated for missing details, including retention overflow; a terminal page does not guarantee completeness when truncated. Verify each finding before changing code.",
       "example": "sharpit rest-api scan",
       "arguments": [],
       "required": []
@@ -703,7 +703,7 @@
       "panel": "security",
       "action": false,
       "summary": "Return the last completed Security advisor report without starting a new configuration scan.",
-      "description": "Return the last completed Security advisor report without starting a new configuration scan. Use this cached evidence before deciding whether an active security_scan is necessary. sampleViolations are bounded previews (up to 10), not the full violationCount. Use violationDetails.scanId with get_security_rule_violations to page cached retained details without scanning again. Check truncated for missing details, including retention overflow; a terminal page does not guarantee completeness when truncated. Verify each finding before changing code.",
+      "description": "Return the last completed Security advisor report without starting a new configuration scan. Use this cached evidence before deciding whether an active security_scan is necessary. The report checks FastAPI middleware and security configuration; it does not assess runtime behavior. When the application registers a WebSocket route, WebSocket origin policy coverage is incomplete: Starlette exposes no readable origin policy, so none is inspected; custom interceptors, authentication and handshake acceptance are not assessed. sampleViolations are bounded previews (up to 10), not the full violationCount. Use violationDetails.scanId with get_security_rule_violations to page cached retained details without scanning again. Check truncated for missing details, including retention overflow; a terminal page does not guarantee completeness when truncated. Verify each finding before changing code.",
       "example": "sharpit security report",
       "arguments": [],
       "required": []
@@ -714,8 +714,8 @@
       "schema": "NONE",
       "panel": "security",
       "action": true,
-      "summary": "Actively review application security configuration and return prioritized findings.",
-      "description": "Actively review application security configuration and return prioritized findings. Treat results as review evidence and verify exploitability before proposing a fix. sampleViolations are bounded previews (up to 10), not the full violationCount. Use violationDetails.scanId with get_security_rule_violations to page cached retained details without scanning again. Check truncated for missing details, including retention overflow; a terminal page does not guarantee completeness when truncated. Verify each finding before changing code.",
+      "summary": "Actively review FastAPI middleware and security configuration, returning prioritized findings.",
+      "description": "Actively review FastAPI middleware and security configuration, returning prioritized findings. When the application registers a WebSocket route, WebSocket origin policy coverage is incomplete: Starlette exposes no readable origin policy, so none is inspected; custom interceptors, authentication and handshake acceptance are not assessed. Treat results as review evidence and verify exploitability before proposing a fix. sampleViolations are bounded previews (up to 10), not the full violationCount. Use violationDetails.scanId with get_security_rule_violations to page cached retained details without scanning again. Check truncated for missing details, including retention overflow; a terminal page does not guarantee completeness when truncated. Verify each finding before changing code.",
       "example": "sharpit security scan",
       "arguments": [],
       "required": []
@@ -982,8 +982,8 @@
       "schema": "QUERY_LIMIT",
       "panel": "vulnerabilities",
       "action": false,
-      "summary": "Return the cached vulnerability report, or the local dependency inventory before the first scan, without contacting OSV.dev or any other network service.",
-      "description": "Return the cached vulnerability report, or the local dependency inventory before the first scan, without contacting OSV.dev or any other network service. Inspect `scan.status`, `scan.message`, `coverage` and `scan.packagesSkipped` before interpreting absent findings. Partial results retain available evidence; UNKNOWN severity is not zero risk. Coverage describes the inventory provider's accounting, not shaded-library discovery or exploitability. Lists dependencies with findings or unassessed candidates unless `query` is given (default limit 10), at most 5 advisories each.",
+      "summary": "Return the Dependencies advisor's cached vulnerability report, or the local dependency inventory before the first scan, without contacting OSV.dev or any other network service.",
+      "description": "Return the Dependencies advisor's cached vulnerability report, or the local dependency inventory before the first scan, without contacting OSV.dev or any other network service. Inspect `scan.status`, `scan.message`, `coverage` and `scan.packagesSkipped` before interpreting absent findings. Partial results retain available evidence; UNKNOWN severity is not zero risk. Coverage describes the inventory provider's accounting, not shaded-library discovery or exploitability. Triage decisions are CycloneDX VEX statements: CONFIRMED stays active; ACCEPTED_RISK is not resolved and projects to VEX exploitable with will_not_fix; legacy DISMISSED has no inferred VEX state. Local licence evidence is informational and does not change vulnerability scoring; an empty or incomplete preview is not clearance. Each dependency retains at most one licence entry in this compact view. Lists dependencies with findings or unassessed candidates unless `query` is given (default limit 10), at most 5 advisories each. Query matches package names, versions, advisory IDs and aliases, licence values, SPDX identifiers, and categories.",
       "example": "sharpit vulnerabilities report",
       "arguments": [
         "query",
@@ -997,8 +997,8 @@
       "schema": "NONE",
       "panel": "vulnerabilities",
       "action": true,
-      "summary": "Actively query OSV.dev for known vulnerabilities in this application's dependencies and return severity-ranked findings.",
-      "description": "Actively query OSV.dev for known vulnerabilities in this application's dependencies and return severity-ranked findings. This sends package names/versions to OSV and, when enabled, CVE ids to FIRST for optional EPSS enrichment; run only with approval. Check `scan.status`, `scan.message`, `coverage` and `scan.packagesSkipped`: partial or unknown evidence is not a clean result, and inventory coverage does not prove reachability. Fixed versions are supported affected-interval candidates, not verified installable upgrades. Verify compatibility before changing a dependency. EPSS is the highest available per-CVE probability, not a combined probability or severity; optional enrichment failure retains OSV findings.",
+      "summary": "Run the Dependencies advisor's explicit OSV.dev scan for known vulnerabilities in this application's dependencies and return severity-ranked findings.",
+      "description": "Run the Dependencies advisor's explicit OSV.dev scan for known vulnerabilities in this application's dependencies and return severity-ranked findings. This sends package names/versions to OSV and, when enabled, CVE ids to FIRST for optional EPSS enrichment; run only with approval. Check `scan.status`, `scan.message`, `coverage` and `scan.packagesSkipped`: partial or unknown evidence is not a clean result, and inventory coverage does not prove reachability. Fixed versions are supported affected-interval candidates, not verified installable upgrades. Verify compatibility before changing a dependency. EPSS is the highest available per-CVE probability, not a combined probability or severity; optional enrichment failure retains OSV findings. Read the cached report with get_vulnerabilities_report without scanning again.",
       "example": "sharpit vulnerabilities scan",
       "arguments": [],
       "required": []

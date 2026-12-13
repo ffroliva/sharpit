@@ -291,6 +291,26 @@ def test_reconcile_keeps_a_skipped_run_that_is_not_a_placeholder() -> None:
     assert run in part.advisor_runs
 
 
+def test_assessment_options_include_rest_api_naming_configuration_and_warnings() -> None:
+    from types import SimpleNamespace
+
+    from sharpit.pytest_plugin.apps import _assessment_options
+
+    state = SimpleNamespace(
+        settings=SimpleNamespace(
+            rest_api_naming_extra_action_words=("escalate",),
+            rest_api_naming_ignored_words=("archive",),
+            warnings=("Ignoring invalid SHARPIT_REST_API_NAMING_IGNORED_WORDS value",),
+        )
+    )
+
+    assert _assessment_options(state) == {
+        "extra_action_words": ("escalate",),
+        "ignored_words": ("archive",),
+        "naming_configuration_warnings": ("Ignoring invalid SHARPIT_REST_API_NAMING_IGNORED_WORDS value",),
+    }
+
+
 def test_autodetect_matches_framework_classes_by_identity(monkeypatch: pytest.MonkeyPatch) -> None:
     import sys
     from types import ModuleType

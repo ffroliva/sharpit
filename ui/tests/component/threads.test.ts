@@ -58,3 +58,25 @@ it('filtering by a state chip asks the server for that state', async () => {
   [...h.target.querySelectorAll('button')].find((b) => b.textContent?.startsWith('WAITING'))!.click();
   await until(() => expect(h.calls('GET').at(-1)).toContain('state=WAITING'));
 });
+
+it('shows capture and daemon counts and only available per-thread CPU while preserving tasks and hiding placeholder findings', async () => {
+  const rows = [
+    { ...thread(1, 'MainThread', 'RUNNABLE'), cpuTimeMillis: 12.5, userTimeMillis: 5 },
+    { ...thread(2, 'worker', 'WAITING'), cpuTimeMillis: null, userTimeMillis: null, lockName: null, lockOwnerName: null, deadlocked: false },
+  ];
+  h.route((url) => (url.startsWith('api/threads') ? json(200, {
+    ...report(rows, [{ name: 'Task-9', coroutine: 'serve', state: 'PENDING', stackTrace: [], request: null }]),
+    capturedAt: 1_700_000_000_000, totalThreads: 2, daemonThreads: 1, deadlockDetected: false,
+  }) : undefined));
+  h.mount(Threads);
+  await until(() => expect(h.text()).toContain('MainThread'));
+  expect(h.text()).toContain('Captured');
+  expect(h.text()).toContain('2 threads · 1 daemon');
+  expect(h.text()).toContain('12.5 ms CPU');
+  expect(h.text()).toContain('5 ms user');
+  expect(h.text()).not.toContain('CPU unavailable');
+  expect(h.text()).not.toContain('deadlock');
+  expect(h.text()).not.toContain('lock owner');
+  tab('Tasks').click();
+  await until(() => expect(h.text()).toContain('Task-9'));
+});

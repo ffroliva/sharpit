@@ -1,5 +1,7 @@
+import ast
 import logging
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -129,3 +131,18 @@ def test_empty_name_rejected():
     with pytest.raises(BadRequest) as exc:
         set_level("", "DEBUG")
     assert str(exc.value) == "'name' must be provided"
+
+
+def test_no_sharpit_module_names_a_logger_after_itself():
+    """``getLogger(__name__)`` creates loggers under ``sharpit.``, which the panel then has to hide and refuse."""
+    source = Path(__file__).parents[2] / "src" / "sharpit"
+    offenders = [
+        f"{path.relative_to(source).as_posix()}:{node.lineno}"
+        for path in sorted(source.rglob("*.py"))
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Call)
+        and getattr(node.func, "attr", getattr(node.func, "id", "")) == "getLogger"
+        and any(isinstance(arg, ast.Name) and arg.id == "__name__" for arg in node.args)
+    ]
+
+    assert offenders == []

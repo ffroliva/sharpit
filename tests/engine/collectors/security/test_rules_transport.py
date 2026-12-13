@@ -12,10 +12,12 @@ from fastapi.security import OAuth2AuthorizationCodeBearer, OpenIdConnect
 from pydantic import AnyHttpUrl
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.routing import Mount
 from starlette.types import ASGIApp, Receive, Scope, Send
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from fastapi import Depends, FastAPI
+from sharpit.engine.collectors.pentesting import report as pentesting_report
 from sharpit.engine.collectors.security import Inputs, View
 from sharpit.engine.collectors.security.report import scan_evaluation
 from sharpit.engine.spi import SecuredRoute, SecurityFacts, SecurityModel
@@ -53,8 +55,10 @@ def _targets(found: list[tuple[str, str]]) -> list[str]:
 def test_session_cookie_without_https_only(run_rule: RuleRun):
     # ported: SecurityRulesTests.sessionCookieSecureReviewsProductionWithoutDirectTls
     plain = _app((SessionMiddleware, {"secret_key": LONG_SECRET}))
+    explicitly_insecure = _app((SessionMiddleware, {"secret_key": LONG_SECRET, "https_only": False}))
     secure = _app((SessionMiddleware, {"secret_key": LONG_SECRET, "https_only": True}))
     assert _targets(run_rule("SEC-SESSION-002", plain)) == []
+    assert _targets(run_rule("SEC-SESSION-002", explicitly_insecure)) == ["SessionMiddleware"]
     found = [_targets(run_rule("SEC-SESSION-002", app, view=View(production=True))) for app in (plain, secure)]
     assert found == [["SessionMiddleware"], []]
 
@@ -64,6 +68,79 @@ def test_session_cookie_same_site_none(run_rule: RuleRun):
     lax = _app((SessionMiddleware, {"secret_key": LONG_SECRET}))
     found = [_targets(run_rule("SEC-SESSION-004", app)) for app in (none, lax)]
     assert found == [["SessionMiddleware"], []]
+
+
+def test_session_cookie_same_site_none_escalates_when_secure_is_explicitly_disabled(check_rule: RuleEval):
+    # ported: SecurityRulesTests.sameSiteNoneIsLowByDefaultAndMediumWhenPairedWithSecureFalse
+    none = check_rule("SEC-SESSION-004", _app((SessionMiddleware, {"secret_key": LONG_SECRET, "same_site": "none"})))
+    insecure = check_rule(
+        "SEC-SESSION-004",
+        _app((SessionMiddleware, {"secret_key": LONG_SECRET, "same_site": "none", "https_only": False})),
+    )
+
+    assert [finding.severity for finding in none.evaluation.findings if finding.rule_id == "SEC-SESSION-004"] == ["LOW"]
+    assert [finding.severity for finding in insecure.evaluation.findings if finding.rule_id == "SEC-SESSION-004"] == [
+        "MEDIUM"
+    ]
+
+
+def test_low_same_site_finding_uses_bootui_low_wording(service_for, inputs_of):
+    # derived: BootUI 2.7.0 SessionCookieSameSiteRule
+    app = _app((SessionMiddleware, {"secret_key": LONG_SECRET, "same_site": "none"}))
+    report = service_for(lambda: inputs_of(app)).scan()
+    result = next(row for row in report["results"] if row["id"] == "SEC-SESSION-004")
+
+    assert result["severity"] == "LOW"
+    assert result["description"] == (
+        'Reviews explicit same_site="none", which lets browsers attach the session cookie to cross-site requests, '
+        "escalating to MEDIUM when paired with https_only=False. Unset, omitted, Lax and Strict are not findings."
+    )
+    assert result["recommendation"] == (
+        "Keep None only for intentional cross-site delivery (for example embedded or SAML POST flows) with Secure "
+        "and CSRF protection; otherwise use Lax or Strict."
+    )
+    assert result["sampleViolations"] == [
+        'same_site="none" sends the session cookie on cross-site requests; confirm cross-site delivery is intended.'
+    ]
+
+
+def test_retired_session_cookie_checks_remain_covered_by_security_rules(run_rule: RuleRun):
+    # derived: retired PT-A02-004 maps to SEC-SESSION-002 and PT-A02-006 maps to SEC-SESSION-004
+    assert {"PT-A02-004", "PT-A02-006"}.isdisjoint(pentesting_report.RULE_ORDER)
+
+    insecure = _app((SessionMiddleware, {"secret_key": LONG_SECRET, "https_only": False, "same_site": "none"}))
+    assert _targets(run_rule("SEC-SESSION-002", insecure, view=View(production=True))) == ["SessionMiddleware"]
+    assert _targets(run_rule("SEC-SESSION-004", insecure)) == ["SessionMiddleware"]
+
+
+def test_session_severity_overrides_reach_report(service_for, inputs_of):
+    insecure = _app((SessionMiddleware, {"secret_key": LONG_SECRET, "https_only": False, "same_site": "none"}))
+    report = service_for(lambda: inputs_of(insecure)).scan()
+    results = {result["id"]: result for result in report["results"]}
+
+    assert results["SEC-SESSION-002"]["severity"] == "LOW"
+    assert results["SEC-SESSION-004"]["severity"] == "MEDIUM"
+
+
+def test_dismissing_medium_session_occurrence_lowers_remaining_rule_severity(service_for, inputs_of):
+    sub = _app((SessionMiddleware, {"secret_key": LONG_SECRET, "https_only": False, "same_site": "none"}))
+    app = _app((SessionMiddleware, {"secret_key": LONG_SECRET, "same_site": "none"}))
+    app.router.routes.append(Mount("/api", app=sub))
+    service = service_for(lambda: inputs_of(app))
+
+    scanned = service.scan()
+    result = next(row for row in scanned["results"] if row["id"] == "SEC-SESSION-004")
+    assert result["severity"] == "MEDIUM"
+    assert result["violationCount"] == 2
+
+    service.dismissals.dismiss_finding("SEC-SESSION-004", "SessionMiddleware at /api")
+    report = service.report()
+    remaining = next(row for row in report["results"] if row["id"] == "SEC-SESSION-004")
+
+    assert remaining["severity"] == "LOW"
+    assert remaining["violationCount"] == 1
+    before, after = ({c["severity"]: c["count"] for c in r["severityCounts"]} for r in (scanned, report))
+    assert after == before | {"MEDIUM": before["MEDIUM"] - 1}  # the dismissed occurrence, and nothing else
 
 
 def test_session_secret_shorter_than_32_characters(run_rule: RuleRun):
@@ -356,3 +433,14 @@ def test_sec_fapi_001_unread_middleware_stack_is_skipped_with_reason():
     assert [item for item in evaluation.evidence["limitations"] if "Middleware stack" in item] == [
         "Middleware stack could not be read."
     ]
+
+
+def test_explicit_insecure_cookie_outside_production_has_its_own_low_wording(service_for, inputs_of):
+    # derived: BootUI 2.7.0 SessionCookieSecureRule
+    app = _app((SessionMiddleware, {"secret_key": LONG_SECRET, "https_only": False}))
+    report = service_for(lambda: inputs_of(app)).scan()
+    result = next(row for row in report["results"] if row["id"] == "SEC-SESSION-002")
+
+    assert result["severity"] == "LOW"
+    wording = "SessionMiddleware sets https_only=False explicitly; set it to True before deploying over HTTPS."
+    assert [wording in sample for sample in result["sampleViolations"]] == [True]
