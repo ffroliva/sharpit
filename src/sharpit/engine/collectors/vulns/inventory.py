@@ -7,6 +7,7 @@ sharpit itself.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from importlib.metadata import Distribution, distributions
@@ -57,7 +58,7 @@ _LICENSE_CATEGORIES = {
     ),
     "SSPL-1.0": "NETWORK_COPYLEFT",
 }
-# URLs are listed without their scheme: ``_license_key`` drops it before the lookup.
+# URLs are listed as ``//host/path``: ``_license_key`` turns an http or https value into that form.
 _LICENSE_ALIASES = {
     alias: spdx_id
     for spdx_id, aliases in {
@@ -67,28 +68,28 @@ _LICENSE_ALIASES = {
             "apache license version 2.0",
             "apache 2",
             "apache 2.0",
-            "www.apache.org/licenses/license-2.0",
-            "www.apache.org/licenses/license-2.0.txt",
+            "//www.apache.org/licenses/license-2.0",
+            "//www.apache.org/licenses/license-2.0.txt",
         ),
         "MIT": (
             "mit license",
             "the mit license",
-            "opensource.org/license/mit",
-            "opensource.org/licenses/mit",
+            "//opensource.org/license/mit",
+            "//opensource.org/licenses/mit",
         ),
         "BSD-2-Clause": (
             "bsd 2-clause license",
             "the bsd 2-clause license",
-            "opensource.org/licenses/bsd-2-clause",
+            "//opensource.org/licenses/bsd-2-clause",
         ),
         "BSD-3-Clause": (
             "bsd 3-clause license",
             "the bsd 3-clause license",
-            "opensource.org/licenses/bsd-3-clause",
+            "//opensource.org/licenses/bsd-3-clause",
             "edl 1.0",
             "eclipse distribution license v. 1.0",
             "eclipse distribution license - v 1.0",
-            "www.eclipse.org/org/documents/edl-v10.php",
+            "//www.eclipse.org/org/documents/edl-v10.php",
         ),
         "ISC": ("isc license",),
         "Zlib": ("zlib license",),
@@ -103,8 +104,8 @@ _LICENSE_ALIASES = {
             "eclipse public license v. 2.0",
             "eclipse public license 2.0",
             "epl 2.0",
-            "www.eclipse.org/legal/epl-v20.html",
-            "www.eclipse.org/legal/epl-2.0",
+            "//www.eclipse.org/legal/epl-v20.html",
+            "//www.eclipse.org/legal/epl-2.0",
         ),
         "EPL-1.0": (
             "eclipse public license - v 1.0",
@@ -134,9 +135,9 @@ _LICENSE_FAMILY_CATEGORIES = {
             "gnu lesser general public license",
             "gnu lesser general public licence",
             "lgpl",
-            "www.gnu.org/licenses/old-licenses/lgpl-2.1.html",
+            "//www.gnu.org/licenses/old-licenses/lgpl-2.1.html",
             "gpl2 w/ cpe",
-            "www.gnu.org/software/classpath/license.html",
+            "//www.gnu.org/software/classpath/license.html",
         ),
         "WEAK_COPYLEFT",
     ),
@@ -238,7 +239,10 @@ def _license_entry(source: str, raw: str, expression: bool) -> tuple[dict[str, s
 
 
 def _license_key(value: str) -> str:
-    return value.casefold().removeprefix("https://").removeprefix("http://")
+    key = value.casefold()
+    if key.startswith("//"):  # only http and https values are read as URLs
+        return ""
+    return re.sub(r"\Ahttps?:(?=//)", "", key)
 
 
 def _classify_license(value: str, expression: bool) -> tuple[str | None, str]:

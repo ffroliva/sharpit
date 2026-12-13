@@ -198,3 +198,18 @@ def test_license_url_is_recognised_with_either_scheme(scheme: str):
     package = inventory(lambda: [FakeDist("example", "1.0", metadata={"License": url})])[0]
 
     assert package.license["entries"][0]["spdxId"] == "Apache-2.0"
+
+
+# new: only an http or https value is read as a licence URL
+@pytest.mark.parametrize(
+    "value",
+    [
+        "www.apache.org/licenses/license-2.0.txt",
+        "//www.apache.org/licenses/license-2.0.txt",
+        "www.gnu.org/software/classpath/license.html",
+    ],
+)
+def test_license_url_without_a_scheme_is_not_recognised(value: str):
+    (package,) = inventory(lambda: [FakeDist("demo", "1.0", metadata={"License": value})])
+
+    assert [(entry["spdxId"], entry["category"]) for entry in package.license["entries"]] == [(None, "OTHER_UNKNOWN")]
