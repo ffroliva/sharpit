@@ -589,7 +589,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 ## 0.12.0 against BootUI 2.7.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (95 entries):
+the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (96 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -688,3 +688,4 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (95 entries):
 | ui | runtime-insights:change-impact | missing | Sharpit has no change or run comparison data for impact analysis. |
 | ui | runtime-insights:resource-profile | partial | Resource profile status and action routes return an unavailable floor response because sharpit has no resource sampler; the view omits this action. |
 | ui | pentesting:probe-scope | adapted | Sharpit's bounded local scan runs at most one synthetic in-process GET and one OPTIONS request, excludes sharpit paths, and exposes no BootUI framework metadata claims. |
+| ui | ui:overview-run-all | adapted | The Overview exposes the Dependencies link only when the vulnerabilities panel is available and enabled. It has no scanner tiles, severity counts, score or scan button, so BootUI's scanner scorecards and run-all action have no Overview counterpart. |

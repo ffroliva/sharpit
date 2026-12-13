@@ -6,6 +6,9 @@ export interface Route {
   q: string;
 }
 
+/** Server panel id for a canonical route, including the Dependencies rename. */
+export const panelId = (panel: string): string => panel === 'dependencies' ? 'vulnerabilities' : panel;
+
 export function parse(hash: string): Route {
   const [path = '', query = ''] = hash.replace(/^#\/?/, '').split('?', 2);
   const panel = decode(path) || 'overview';

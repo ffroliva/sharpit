@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import App from '../../src/App.svelte';
 import { groupPanels } from '../../src/lib/nav';
 import { harness, json, until } from './support';
@@ -8,6 +8,25 @@ const h = harness();
 const panels = ['startup', 'scheduled', 'threads', 'metrics', 'runtime-insights', 'pentesting', 'live-memory', 'code-paths'].map((id) => ({
   id, title: id, available: true, unavailableReason: null, enabled: true, readOnly: false, readOnlyReason: null,
 }));
+
+it('selects and scrolls the vulnerabilities nav link for the Dependencies route', async () => {
+  const scroll = vi.fn();
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scroll });
+  const appPanels = [
+    { id: 'overview', title: 'Overview', available: true, unavailableReason: null, enabled: true, readOnly: false, readOnlyReason: null },
+    { id: 'vulnerabilities', title: 'Dependencies', available: true, unavailableReason: null, enabled: true, readOnly: false, readOnlyReason: null },
+  ];
+  h.route((url) => {
+    if (url === 'api/panels') return json(200, { panels: appPanels });
+    if (url === 'api/vulnerabilities') return json(200, { scanningEnabled: false, scan: { status: 'NOT_SCANNED', scannedAt: null }, total: 0, vulnerable: 0, dependencies: [], severityCounts: [] });
+    return undefined;
+  });
+  location.hash = '#/dependencies';
+  window.dispatchEvent(new Event('hashchange'));
+  h.mount(App);
+  await until(() => expect(h.target.querySelector('nav.rail a[aria-current="page"]')?.getAttribute('href')).toBe('#/dependencies'));
+  await until(() => expect(scroll).toHaveBeenCalled());
+});
 
 it('routes every implemented panel once and leaves dropped panels without a screen', async () => {
   Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: () => {} });

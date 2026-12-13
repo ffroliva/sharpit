@@ -6,7 +6,7 @@
   import { describeLoadError } from './lib/loadError';
   import { groupPanels, notBuilt } from './lib/nav';
   import { routePanelState } from './lib/panelState';
-  import { href, route } from './lib/route';
+  import { href, panelId, route } from './lib/route';
   import { applyTheme, loadTheme, nextTheme, type Theme } from './lib/theme';
   import type { Panel } from './lib/types';
   import Activity from './views/Activity.svelte';
@@ -71,8 +71,8 @@
   loadPanels();
 
   const usable = (p: Panel) => p.available && p.enabled;
-  const current = $derived(panels?.find((p) => p.id === ($route.panel === 'dependencies' ? 'vulnerabilities' : $route.panel)) ?? null);
-  const selected = (p: Panel) => p.id === $route.panel || (p.id === 'vulnerabilities' && $route.panel === 'dependencies');
+  const current = $derived(panels?.find((p) => p.id === panelId($route.panel)) ?? null);
+  const selected = (p: Panel) => p.id === panelId($route.panel);
 
   function authenticated() {
     epoch++;
@@ -102,7 +102,7 @@
   }
 
   $effect(() => {
-    if (!panels?.some((panel) => panel.id === $route.panel)) return;
+    if (!panels?.some((panel) => panel.id === panelId($route.panel))) return;
     tick().then(() => {
       const currentLink = document.querySelector<HTMLElement>('nav.rail a[aria-current="page"]');
       if (currentLink) {
@@ -188,7 +188,7 @@
         </div>
       {:else}
         {#key `${current.id}|${$route.q}|${epoch}`}
-          {#if current.id === 'overview'}<Overview />
+          {#if current.id === 'overview'}<Overview {panels} />
           {:else if current.id === 'config'}<Config q={$route.q} />
           {:else if current.id === 'mappings'}<Mappings q={$route.q} />
           {:else if current.id === 'loggers'}<Loggers panel={current} q={$route.q} />

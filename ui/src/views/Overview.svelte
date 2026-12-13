@@ -4,7 +4,9 @@
   import { linkable } from '../lib/links';
   import { focusRegion, scrollable } from '../lib/scrollable';
   import { href } from '../lib/route';
-  import type { Overview } from '../lib/types';
+  import type { Overview, Panel } from '../lib/types';
+
+  let { panels = [] }: { panels?: Panel[] } = $props();
 
   let data = $state<Overview | null>(null);
   let error = $state<string | null>(null);
@@ -20,6 +22,7 @@
   load();
 
   const list = (xs: string[]) => (xs.length ? xs.join(', ') : 'none');
+  const dependenciesAvailable = $derived(panels.some((panel) => panel.id === 'vulnerabilities' && panel.available && panel.enabled));
 </script>
 
 <div class="panel">
@@ -51,7 +54,7 @@
       </section>
       <section class="block">
         <h2>Advisors</h2>
-        <a class="advisor-tile" href={href('vulnerabilities')}><span>Dependencies</span><span aria-hidden="true">→</span></a>
+        {#if dependenciesAvailable}<a class="advisor-tile" href={href('vulnerabilities')}><span>Dependencies</span><span aria-hidden="true">→</span></a>{/if}
       </section>
       <section class="block">
         <h2>sharpit</h2>

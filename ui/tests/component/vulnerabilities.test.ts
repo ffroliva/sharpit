@@ -456,6 +456,53 @@ describe('Vulnerabilities copy and next steps', () => {
 });
 
 describe('Dependencies licence and VEX evidence', () => {
+  it('names the VEX storage file and setting', async () => {
+    fetchMock.mockResolvedValue(json(200, scanned()));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    expect(text()).toContain('sharpit-vex.cdx.json');
+    expect(text()).toContain('SHARPIT_VULNERABILITIES_VEX_FILE');
+  });
+
+  it('shows the licence disclaimer and counts dependencies in every category', async () => {
+    const r = scanned();
+    r.dependencies[0]!.license = { entries: [{ value: 'MIT', spdxId: 'MIT', category: 'PERMISSIVE', source: 'License-Expression' }], incomplete: false };
+    fetchMock.mockResolvedValue(json(200, r));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    expect(text()).toContain('Categories are informational, not legal advice.');
+    expect(text()).toContain('Permissive');
+    expect(text()).toContain('Other / unknown');
+    expect(target.querySelector('dl')?.textContent).toMatch(/Permissive\s*1/);
+  });
+
+  it('provides source details for installed licence metadata fields', async () => {
+    const r = scanned();
+    r.dependencies[0]!.license = { entries: [
+      { value: 'MIT', spdxId: 'MIT', category: 'PERMISSIVE', source: 'License-Expression' },
+      { value: 'Apache', spdxId: 'Apache-2.0', category: 'PERMISSIVE', source: 'License' },
+      { value: 'Classifier', spdxId: null, category: 'OTHER_UNKNOWN', source: 'License ::' },
+    ], incomplete: false };
+    fetchMock.mockResolvedValue(json(200, r));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    expect([...target.querySelectorAll('[title]')].map((el) => el.getAttribute('title')).join(' ')).toContain('License-Expression');
+    expect([...target.querySelectorAll('[title]')].map((el) => el.getAttribute('title')).join(' ')).toContain('License ::');
+  });
+
+  it('filters dependencies by license text and reports the filtered count', async () => {
+    const r = scanned();
+    r.dependencies.push({ packageName: 'other', version: '1', vulnerabilityCount: 0, highestSeverity: 'NONE', vulnerabilities: [], license: { entries: [{ value: 'MIT', spdxId: 'MIT', category: 'PERMISSIVE', source: 'License' }], incomplete: false } });
+    r.total = 2;
+    fetchMock.mockResolvedValue(json(200, r));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    const filter = target.querySelector<HTMLInputElement>('input[aria-label="Filter runtime dependencies"]')!;
+    filter.value = 'jinja'; filter.dispatchEvent(new Event('input', { bubbles: true }));
+    await until(() => expect(text()).toContain('1 of 2 dependencies'));
+    expect(text()).not.toContain('other1');
+  });
+
   it('reports a completed clean dependency as assessed beside a vulnerable package', async () => {
     const r = scanned();
     const clean = {
@@ -470,6 +517,17 @@ describe('Dependencies licence and VEX evidence', () => {
     await until(() => expect(phase()).toBe('results'));
     const row = [...target.querySelectorAll('tbody tr')].find((tr) => tr.textContent?.includes('clean-package'));
     expect(row?.textContent).toContain('None found in the assessed evidence');
+  });
+
+  it('keeps a package with missing severity unassessed', async () => {
+    const r = scanned(true);
+    delete (r.dependencies[0] as Partial<typeof r.dependencies[number]>).highestSeverity;
+    fetchMock.mockResolvedValue(json(200, r));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    const inventoryTable = target.querySelectorAll('table').item(target.querySelectorAll('table').length - 1);
+    const row = inventoryTable.querySelector('tbody tr');
+    expect(row?.textContent).toContain('Not assessed');
   });
 
   it('shows licence evidence and filters packages by licence category', async () => {
@@ -527,7 +585,7 @@ describe('Dependencies licence and VEX evidence', () => {
     decision.value = 'CONFIRMED';
     decision.dispatchEvent(new Event('change', { bubbles: true }));
     button(/Save decision/).click();
-    await until(() => expect(target.querySelector('[role="alert"]')?.textContent).toContain('A valid vulnerability triage state is required.'));
+    await until(() => expect(target.querySelector('[role="alert"]')?.textContent).toContain('Unable to save triage: A valid vulnerability triage state is required.'));
     expect(text()).toContain('Confirmed');
     const [saveUrl, saveRequest] = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')!;
     expect(saveUrl).toBe('api/vulnerabilities/triage');
@@ -535,6 +593,70 @@ describe('Dependencies licence and VEX evidence', () => {
       key: 'GHSA-h5c8-rqwp-cp95::pypi:jinja2', state: 'CONFIRMED', justification: null,
     });
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(0);
+  });
+
+  it('labels dismissed triage, focuses its editor and toggles closed with focus restored', async () => {
+    const r = scanned();
+    r.dependencies[0]!.vulnerabilities[0]!.triage = { state: 'DISMISSED', vexState: null, justification: null };
+    fetchMock.mockResolvedValue(json(200, r));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    expect(text()).toContain('Dismissed');
+    const edit = button(/Edit triage/);
+    edit.click();
+    await until(() => expect(document.activeElement?.tagName).toBe('SELECT'));
+    edit.click();
+    await until(() => expect(target.querySelector('form[aria-label="Vulnerability triage"]')).toBeNull());
+    expect(document.activeElement).toBe(edit);
+  });
+
+  it('renders justification labels with their submitted values', async () => {
+    const r = scanned();
+    fetchMock.mockResolvedValue(json(200, r));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    button(/triage/i).click();
+    await until(() => expect(target.querySelector('form select')).not.toBeNull());
+    const decision = target.querySelector<HTMLSelectElement>('form select')!;
+    decision.value = 'NOT_AFFECTED'; decision.dispatchEvent(new Event('change', { bubbles: true }));
+    await until(() => expect([...target.querySelectorAll('option')].some((option) => option.textContent === 'Code not present (code_not_present)')).toBe(true));
+  });
+
+  it('sorts dismissed findings last, then by severity and advisory id', async () => {
+    const r = scanned();
+    const dep = r.dependencies[0]!;
+    dep.vulnerabilities.push(
+      { ...dep.vulnerabilities[0]!, id: 'B-ADVISORY', severity: 'CRITICAL' },
+      { ...dep.vulnerabilities[0]!, id: 'A-ADVISORY', severity: 'CRITICAL', dismissed: true },
+      { ...dep.vulnerabilities[0]!, id: 'A-CRITICAL', severity: 'CRITICAL' },
+    );
+    fetchMock.mockResolvedValue(json(200, r));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    const ids = [...target.querySelectorAll('table tbody tr td:nth-child(2) a')].map((a) => a.textContent);
+    expect(ids).toEqual(['A-CRITICAL', 'B-ADVISORY', 'GHSA-h5c8-rqwp-cp95', 'A-ADVISORY']);
+  });
+
+  it('keeps same-advisory versions as distinct rows with only one editor open', async () => {
+    const r = scanned();
+    r.dependencies.push({ ...structuredClone(r.dependencies[0]!), version: '3.0.0' });
+    r.total = 2;
+    fetchMock.mockResolvedValue(json(200, r));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    const triageButtons = [...target.querySelectorAll('button')].filter((b) => /triage/i.test(b.textContent ?? ''));
+    expect(triageButtons).toHaveLength(2);
+    triageButtons[0]!.click();
+    await until(() => expect(target.querySelectorAll('form[aria-label="Vulnerability triage"]')).toHaveLength(1));
+  });
+
+  it('leaves a missing scan timestamp null', async () => {
+    const r = scanned();
+    delete (r.scan as Partial<typeof r.scan>).scannedAt;
+    fetchMock.mockResolvedValue(json(200, r));
+    render();
+    await until(() => expect(phase()).not.toBe('loading'));
+    expect(text()).not.toContain('1970');
   });
 
   it('disables triage writes on read-only panels and explains VEX', async () => {
@@ -564,6 +686,8 @@ describe('Dependencies licence and VEX evidence', () => {
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(0);
     button(/Clear triage/).click();
     await until(() => expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(1));
+    await until(() => expect(target.querySelector('[role="status"]')?.textContent).toBe('Triage cleared; the finding is active.'));
+    expect(target.querySelector('[role="status"]')?.getAttribute('aria-live')).toBe('polite');
     const [url, init] = fetchMock.mock.calls.find(([, request]) => request?.method === 'DELETE')!;
     expect(url).toBe('api/vulnerabilities/triage');
     expect(JSON.parse(String(init?.body))).toEqual({ key: 'GHSA-h5c8-rqwp-cp95::pypi:jinja2' });

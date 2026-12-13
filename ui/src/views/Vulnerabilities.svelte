@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import AdvisorPanel from '../components/AdvisorPanel.svelte';
   import { del, errorText, get, post } from '../lib/api';
   import { scannedWhen, upgradeHint } from '../lib/format';
@@ -13,8 +14,11 @@
   let report = $state<VulnReport | null>(null);
   let loadError = $state<string | null>(null);
   let licenseFilter = $state('ALL');
-  let triageEditor = $state<{ key: string; state: string; justification: string; error: string | null } | null>(null);
+  let triageEditor = $state<{ key: string; row: string; state: string; justification: string; error: string | null } | null>(null);
   let triageSaving = $state(false);
+  let triageTrigger: HTMLButtonElement | null = null;
+  let search = $state('');
+  let announcement = $state('');
 
   const licenseCategories = [
     { value: 'PERMISSIVE', label: 'Permissive' },
@@ -34,8 +38,13 @@
     if (!entries.length || dep.license?.incomplete) categories.add('OTHER_UNKNOWN');
     return categories;
   };
-  const visibleDependencies = $derived((report?.dependencies ?? []).filter((dep) =>
-    licenseFilter === 'ALL' || dependencyLicenseCategories(dep).has(licenseFilter)));
+  const visibleDependencies = $derived((report?.dependencies ?? []).filter((dep) => {
+    const query = search.trim().toLowerCase();
+    const matchesSearch = !query || [dep.packageName, dep.version,
+      ...licenseEntries(dep).flatMap((entry) => [entry.value, entry.spdxId, licenseCategory(entry.category)]),
+      ...unassessedIds(dep)].some((value) => value?.toLowerCase().includes(query));
+    return matchesSearch && (licenseFilter === 'ALL' || dependencyLicenseCategories(dep).has(licenseFilter));
+  }));
 
   function normalizeReport(value: unknown): VulnReport {
     const raw = value && typeof value === 'object' ? value as Record<string, any> : {};
@@ -48,7 +57,7 @@
         scanner: typeof scan.scanner === 'string' ? scan.scanner : 'Unknown',
         status,
         message: typeof scan.message === 'string' ? scan.message : 'Scan status is unavailable.',
-        scannedAt: typeof scan.scannedAt === 'number' ? scan.scannedAt : ['NOT_SCANNED', 'DISABLED'].includes(status) ? null : 0,
+        scannedAt: typeof scan.scannedAt === 'number' ? scan.scannedAt : null,
         packagesScanned: typeof scan.packagesScanned === 'number' ? scan.packagesScanned : null,
         packagesSkipped: typeof scan.packagesSkipped === 'number' ? scan.packagesSkipped : null,
         vulnerabilitiesFound: typeof scan.vulnerabilitiesFound === 'number' ? scan.vulnerabilitiesFound : null,
@@ -67,14 +76,24 @@
 
   const SEVERITY = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'UNKNOWN', 'NONE'];
   const rank = (severity: string) => (SEVERITY.indexOf(severity) + 7) % 7; // unknown words sort last
+  const compareText = (left: unknown, right: unknown) => {
+    const a = String(left ?? '');
+    const b = String(right ?? '');
+    const normalizedA = a.toLowerCase();
+    const normalizedB = b.toLowerCase();
+    if (normalizedA < normalizedB) return -1;
+    if (normalizedA > normalizedB) return 1;
+    if (a < b) return -1;
+    if (a > b) return 1;
+    return 0;
+  };
   // worst first, so the finding to fix next is at the top
   const findings = $derived(
     (report?.dependencies ?? [])
       .flatMap((dep) => (Array.isArray(dep?.vulnerabilities) ? dep.vulnerabilities : []).filter(Boolean).map((v) => ({ dep, v })))
-      .sort((a, b) => rank(a.v.severity) - rank(b.v.severity)),
+      .sort((a, b) => Number(a.v.dismissed) - Number(b.v.dismissed) || rank(a.v.severity) - rank(b.v.severity) || compareText(a.v.id, b.v.id)),
   );
   const active = $derived(typeof report?.scan?.vulnerabilitiesFound === 'number' ? report.scan.vulnerabilitiesFound : null);
-  const unassessedIds = (dep: Dependency) => dep.assessment?.unassessedAdvisoryIds ?? [];
   const unassessedCount = (dep: Dependency) => dep.assessment?.unassessedAdvisoryCount ?? 0;
   const fixedVersions = (v: Vulnerability) => Array.isArray(v?.fixedVersions) ? v.fixedVersions : [];
   const hasFixedVersionEvidence = (v: Vulnerability) => Array.isArray(v?.fixedVersions);
@@ -99,6 +118,17 @@
 
   // sharpit's rule id (dismissals.py): `<vulnId>::pypi:<name>`
   const ruleId = (dep: Dependency, v: Vulnerability) => `${v.id}::pypi:${dep.packageName}`;
+  const triageRow = (dep: Dependency, v: Vulnerability) => `${ruleId(dep, v)}::${dep.version}`;
+  const triageLabel = (state: string) => ({
+    NOT_AFFECTED: 'Not affected', FALSE_POSITIVE: 'False positive', ACCEPTED_RISK: 'Accepted risk',
+    CONFIRMED: 'Confirmed', DISMISSED: 'Dismissed',
+  }[state] ?? state);
+  const unassessedIds = (dep: Dependency) => dep.assessment?.unassessedAdvisoryIds ?? [];
+  const licenseSourceDetail = (source: string) => ({
+    'License-Expression': 'Declared in installed distribution metadata under License-Expression.',
+    License: 'Declared in installed distribution metadata under License.',
+    'License ::': 'Declared in installed distribution metadata under a License :: classifier.',
+  }[source] ?? 'Further source details are unavailable.');
   const path = (rule: string) => `dismissed-rules/${encodeURIComponent(rule)}`;
 
   async function load() {
@@ -120,12 +150,30 @@
     return `Scored from ${versionLabel} ${scoreSource} (${v.score.toFixed(1)}).`;
   };
 
-  function openTriage(dep: Dependency, v: Vulnerability) {
+  async function openTriage(dep: Dependency, v: Vulnerability, event: MouseEvent) {
     if (panel.readOnly || triageSaving || !hasFindingIdentity(dep, v)) return;
+    const row = triageRow(dep, v);
+    if (triageEditor?.row === row) {
+      triageEditor = null;
+      await tick();
+      if (triageTrigger?.isConnected) triageTrigger.focus();
+      triageTrigger = null;
+      return;
+    }
+    triageTrigger = event.currentTarget as HTMLButtonElement;
     triageEditor = {
-      key: ruleId(dep, v), state: v.triage?.state === 'DISMISSED' ? '' : v.triage?.state ?? '',
+      key: ruleId(dep, v), row, state: v.triage?.state === 'DISMISSED' ? '' : v.triage?.state ?? '',
       justification: v.triage?.justification ?? '', error: null,
     };
+    await tick();
+    document.getElementById(`triage-${encodeURIComponent(row)}`)?.querySelector('select')?.focus();
+  }
+
+  async function closeTriage() {
+    triageEditor = null;
+    await tick();
+    if (triageTrigger?.isConnected) triageTrigger.focus();
+    triageTrigger = null;
   }
 
   async function mutateTriage(method: 'POST' | 'DELETE') {
@@ -143,9 +191,10 @@
         await del('vulnerabilities/triage', undefined, { key: editor.key });
       }
       report = normalizeReport(await get<unknown>('vulnerabilities'));
-      triageEditor = null;
+      announcement = method === 'DELETE' ? 'Triage cleared; the finding is active.' : 'Triage saved.';
+      await closeTriage();
     } catch (error) {
-      editor.error = errorText(error);
+      editor.error = `${method === 'DELETE' ? 'Unable to clear triage' : 'Unable to save triage'}: ${errorText(error)}`;
     } finally {
       triageSaving = false;
     }
@@ -153,6 +202,8 @@
 
   load();
 </script>
+
+{#if announcement}<p class="visually-hidden" role="status" aria-live="polite">{announcement}</p>{/if}
 
 <AdvisorPanel
   title="Dependencies"
@@ -223,7 +274,7 @@
             <tr><th>Package</th><th>Advisory</th><th>Severity</th><th>Fix</th><th><span class="visually-hidden">Action</span></th></tr>
           </thead>
           <tbody>
-            {#each findings as { dep, v } (ruleId(dep, v))}
+            {#each findings as { dep, v } (triageRow(dep, v))}
               <tr class:dismissed={v.dismissed}>
                 <td class="mono">{dep.packageName || 'Unknown package'} {dep.version || 'Unknown version'}</td>
                 <td>
@@ -262,12 +313,12 @@
               </tr>
               <tr>
                 <td colspan="5">
-                  {#if v.triage}<span class="tag muted">{v.triage.state === 'CONFIRMED' ? 'Confirmed' : v.triage.state}</span>{/if}
-                  <button type="button" aria-label="{v.triage ? 'Edit triage' : 'Triage'} {v.id || 'advisory'} in {dep.packageName || 'unknown package'}" disabled={triageSaving || panel.readOnly || !!actionReason || !hasFindingIdentity(dep, v)} title={actionReason ?? undefined} onclick={() => openTriage(dep, v)}>
+                  {#if v.triage}<span class="tag muted">{triageLabel(v.triage.state)}</span>{/if}
+                  <button type="button" aria-label="{v.triage ? 'Edit triage' : 'Triage'} {v.id || 'advisory'} in {dep.packageName || 'unknown package'}" disabled={triageSaving || panel.readOnly || !!actionReason || !hasFindingIdentity(dep, v)} title={actionReason ?? undefined} onclick={(event) => void openTriage(dep, v, event)}>
                     {v.triage ? 'Edit triage' : 'Triage'}
                   </button>
-                  {#if triageEditor?.key === ruleId(dep, v)}
-                    <form aria-label="Vulnerability triage" onsubmit={(event) => { event.preventDefault(); void mutateTriage('POST'); }}>
+                  {#if triageEditor?.row === triageRow(dep, v)}
+                    <form id="triage-{encodeURIComponent(triageRow(dep, v))}" aria-label="Vulnerability triage" onsubmit={(event) => { event.preventDefault(); void mutateTriage('POST'); }}>
                       {#if triageEditor.error}<p role="alert">{triageEditor.error}. Your draft is unchanged; try again.</p>{/if}
                       <label>Decision
                         <select required value={triageEditor.state} disabled={triageSaving || panel.readOnly} onchange={(event) => { if (triageEditor) triageEditor.state = event.currentTarget.value; }}>
@@ -282,22 +333,22 @@
                         <label>VEX justification
                           <select required value={triageEditor.justification} disabled={triageSaving || panel.readOnly} onchange={(event) => { if (triageEditor) triageEditor.justification = event.currentTarget.value; }}>
                             <option value="" disabled>Choose a justification</option>
-                            <option value="code_not_present">Code not present</option>
-                            <option value="code_not_reachable">Code not reachable</option>
-                            <option value="requires_configuration">Requires configuration</option>
-                            <option value="requires_dependency">Requires dependency</option>
-                            <option value="requires_environment">Requires environment</option>
-                            <option value="protected_by_compiler">Protected by compiler</option>
-                            <option value="protected_at_runtime">Protected at runtime</option>
-                            <option value="protected_at_perimeter">Protected at perimeter</option>
-                            <option value="protected_by_mitigating_control">Protected by mitigating control</option>
+                        <option value="code_not_present">Code not present (code_not_present)</option>
+                        <option value="code_not_reachable">Code not reachable (code_not_reachable)</option>
+                        <option value="requires_configuration">Requires configuration (requires_configuration)</option>
+                        <option value="requires_dependency">Requires dependency (requires_dependency)</option>
+                        <option value="requires_environment">Requires environment (requires_environment)</option>
+                        <option value="protected_by_compiler">Protected by compiler (protected_by_compiler)</option>
+                        <option value="protected_at_runtime">Protected at runtime (protected_at_runtime)</option>
+                        <option value="protected_at_perimeter">Protected at perimeter (protected_at_perimeter)</option>
+                        <option value="protected_by_mitigating_control">Protected by mitigating control (protected_by_mitigating_control)</option>
                           </select>
                         </label>
                         <details><summary>What is VEX?</summary><p>VEX (Vulnerability Exploitability eXchange) describes whether a known vulnerability affects a product and why.</p></details>
                       {/if}
                       <button type="submit" disabled={triageSaving || panel.readOnly || !triageEditor.state || (triageEditor.state === 'NOT_AFFECTED' && !triageEditor.justification)}>Save decision</button>
                       {#if v.triage}<button type="button" disabled={triageSaving || panel.readOnly} onclick={() => void mutateTriage('DELETE')}>Clear triage</button>{/if}
-                      <button type="button" disabled={triageSaving} onclick={() => (triageEditor = null)}>Cancel</button>
+                      <button type="button" disabled={triageSaving} onclick={() => void closeTriage()}>Cancel</button>
                     </form>
                   {/if}
                 </td>
@@ -314,6 +365,14 @@
 
 {#snippet inventory(scanned = false)}
   {#if report && Array.isArray(report.dependencies) && report.dependencies.length > 0}
+    <section class="block">
+      <h2>Licence evidence</h2>
+      <p class="muted sm">Categories are informational, not legal advice. Evidence comes from installed distribution metadata and may be incomplete. Dependencies with multiple or incomplete entries can appear in more than one category. Other / unknown includes unrecognized licences and missing or unreadable installed distribution metadata.</p>
+      <dl>{#each licenseCategories as category}<div><dt>{category.label}</dt><dd>{(report.dependencies.filter((dep) => dependencyLicenseCategories(dep).has(category.value))).length}</dd></div>{/each}</dl>
+    </section>
+    <p><strong>Triage storage.</strong> Saved decisions are stored in the CycloneDX 1.6 VEX file <code>sharpit-vex.cdx.json</code> by default. Set <code>SHARPIT_VULNERABILITIES_VEX_FILE</code> to choose another path; commit the file to share these decisions.</p>
+    <label>Filter runtime dependencies <input aria-label="Filter runtime dependencies" bind:value={search} /></label>
+    <p class="muted sm">{visibleDependencies.length} of {report.total} dependencies</p>
     <label>Filter by licence category
       <select aria-label="Filter by licence category" value={licenseFilter} onchange={(event) => (licenseFilter = event.currentTarget.value)}>
         <option value="ALL">Any licence category</option>
@@ -329,7 +388,7 @@
             <td class="mono">{dep.packageName}</td><td class="mono">{dep.version}</td>
             <td>
               {#if licenseEntries(dep).length}
-                {#each licenseEntries(dep) as entry}<div>{entry.value}{#if entry.spdxId && entry.spdxId !== entry.value} ({entry.spdxId}){/if}<div class="muted sm">{licenseCategory(entry.category)} · {entry.source || 'Source unavailable'}</div></div>{/each}
+                {#each licenseEntries(dep) as entry}<div><span title={licenseSourceDetail(entry.source)}>{entry.value}</span>{#if entry.spdxId && entry.spdxId !== entry.value} ({entry.spdxId}){/if}<div class="muted sm">{licenseCategory(entry.category)} · <span title={licenseSourceDetail(entry.source)}>{entry.source || 'Source unavailable'}</span></div></div>{/each}
               {:else}<span class="muted">Unknown</span>{/if}
               {#if dep.license?.incomplete}<div class="muted sm">Evidence incomplete</div>{/if}
             </td>
@@ -342,10 +401,10 @@
                   {open} known {open === 1 ? 'vulnerability' : 'vulnerabilities'}
                 {:else if risk === 'Not assessed'}
                   Not assessed
-                {:else if dep.assessment?.queryComplete === true && dep.assessment.detailAssessmentComplete === true && Array.isArray(dep.vulnerabilities) && dep.vulnerabilities.length === 0}
+                {:else if dep.highestSeverity === 'NONE' && dep.assessment?.queryComplete === true && dep.assessment.detailAssessmentComplete === true && Array.isArray(dep.vulnerabilities) && dep.vulnerabilities.length === 0}
                   None found in the assessed evidence
                 {:else}
-                  no known issues
+                  Not assessed
                 {/if}
                 {#if candidateCount > 0}
                   <div class="sm unassessed-candidates">
