@@ -42,16 +42,16 @@ def declared_sequence(column: Any) -> dict[str, Any] | None:
 
 def _observed_sequences(source: Source) -> list[tuple[str | None, str]] | str:
     raw_vendor = source.catalog.get("vendor")
-    vendor = cast("dict[str, Any]", raw_vendor) if isinstance(raw_vendor, dict) else {}
+    vendor = cast(Table, raw_vendor) if isinstance(raw_vendor, dict) else {}
     entry = vendor.get("sequences")
     if not isinstance(entry, dict):
         return _SEQUENCES_NOT_READ
-    entry_dict = cast("dict[str, Any]", entry)
+    entry_dict = cast(Table, entry)
     if "error" in entry_dict:
         return f"The sequences catalog read failed: {entry_dict['error']}"
     if entry_dict.get("truncated"):
         return _SEQUENCES_CUT
-    rows = cast("list[dict[str, Any]]", entry_dict.get("rows") or [])
+    rows = cast("list[Table]", entry_dict.get("rows") or [])
     result: list[tuple[str | None, str]] = []
     for row in rows:
         name = row.get("seq")
@@ -76,7 +76,7 @@ def _sequence_hit(source: Source, table: Table, column: dict[str, Any], raw_name
 def _check_one_sequence(
     source: Source, declared: Table, column: dict[str, Any], observed: list[tuple[str | None, str]]
 ) -> tuple[int, Hit | None, str | None]:
-    sequence = cast("dict[str, Any]", column["sequence"])
+    sequence = cast(Table, column["sequence"])
     name, schema = str(sequence["name"]), cast("str | None", sequence["schema"])
     if schema is None:
         if any(found == name for _schema, found in observed):

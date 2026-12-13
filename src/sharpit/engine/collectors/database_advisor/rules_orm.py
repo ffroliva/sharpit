@@ -225,7 +225,7 @@ def _declared_index_part(expr: Any) -> dict[str, Any] | None:
 
 def _is_specialized_declared_index(item: Any) -> bool:
     raw_options: Any = getattr(item, "dialect_options", None)
-    dialect_options = cast("dict[str, Any]", raw_options) if isinstance(raw_options, dict) else {}
+    dialect_options = cast(Table, raw_options) if isinstance(raw_options, dict) else {}
     for opts in dialect_options.values():
         if not hasattr(opts, "get"):
             continue
@@ -507,12 +507,12 @@ def _owned_by_unique_constraint(declared: Table, declared_ix: dict[str, Any]) ->
 
 def _vendor_dict(source: Source) -> dict[str, Any]:
     raw = source.catalog.get("vendor")
-    return cast("dict[str, Any]", raw) if isinstance(raw, dict) else {}
+    return cast(Table, raw) if isinstance(raw, dict) else {}
 
 
 def _index_options(ix: dict[str, Any]) -> dict[str, Any]:
     raw = ix.get("options")
-    return cast("dict[str, Any]", raw) if isinstance(raw, dict) else {}
+    return cast(Table, raw) if isinstance(raw, dict) else {}
 
 
 def _broken_or_invisible_names(source: Source, table_name: str) -> set[str]:
@@ -523,7 +523,7 @@ def _broken_or_invisible_names(source: Source, table_name: str) -> set[str]:
         entry = vendor.get(fact)
         if not isinstance(entry, dict) or "error" in entry:
             continue
-        rows = cast("list[dict[str, Any]]", cast("dict[str, Any]", entry).get("rows") or [])
+        rows = cast("list[Table]", cast(Table, entry).get("rows") or [])
         for row in rows:
             if str(row.get("tbl", "")).lower() == target and row.get("idx"):
                 names.add(str(row["idx"]).lower())
@@ -553,16 +553,28 @@ def _mysql_column_direction(source: Source, table_name: str, index_name: str | N
     if not isinstance(entry, dict) or "error" in entry:
         return None
     tbl_low, idx_low, col_low = table_name.lower(), index_name.lower(), col_name.lower()
-    rows = cast("list[dict[str, Any]]", cast("dict[str, Any]", entry).get("rows") or [])
+    rows = cast("list[Table]", cast(Table, entry).get("rows") or [])
     for raw in rows:
         row = {str(k).lower(): v for k, v in raw.items()}
-        if (
-            str(row.get("table_name", "")).lower() == tbl_low
-            and str(row.get("index_name", "")).lower() == idx_low
-            and str(row.get("column_name", "")).lower() == col_low
-        ):
-            collation = str(row.get("collation") or "").strip().upper()
-            return True if collation == "A" else False if collation == "D" else None
+        if _mysql_row_matches(row, tbl_low, idx_low, col_low):
+            return _mysql_direction(row)
+    return None
+
+
+def _mysql_row_matches(row: dict[str, Any], table: str, index: str, column: str) -> bool:
+    return (
+        str(row.get("table_name", "")).lower() == table
+        and str(row.get("index_name", "")).lower() == index
+        and str(row.get("column_name", "")).lower() == column
+    )
+
+
+def _mysql_direction(row: dict[str, Any]) -> bool | None:
+    collation = str(row.get("collation") or "").strip().upper()
+    if collation == "A":
+        return True
+    if collation == "D":
+        return False
     return None
 
 
@@ -662,7 +674,9 @@ def _index_hit(source: Source, table: Table, declared_ix: dict[str, Any], resolv
         extra.append("unique=true")
     for col, dcol in zip(resolved, declared_ix["columns"], strict=True):
         asc = dcol["ascending"]
-        suffix = "" if asc is None else (":asc" if asc else ":desc")
+        suffix = ""
+        if asc is not None:
+            suffix = ":asc" if asc else ":desc"
         extra.append(f"indexcolumn={col}{suffix}")
     return (
         f"{source.name}/{where}",
@@ -708,27 +722,40 @@ def _missing_declared_index(source: Source) -> Outcome:
     eligible = 0
     unknown: str | None = None
     for declared, observed in pairs:
-        candidates = [
-            ix for ix in declared.get("indexes", ()) if ix["columns"] and not _owned_by_unique_constraint(declared, ix)
-        ]
-        if not candidates:
-            continue
-        if observed["truncated"]:
-            unknown = unknown or CUT
-            continue
-        broken = _broken_or_invisible_names(source, observed["name"])
-        for declared_ix in candidates:
-            counted, hit, reason = _check_one_declared_index(source, declared, observed, declared_ix, broken)
-            eligible += counted
-            if hit is not None:
-                hits.append(hit)
-            if reason is not None:
-                unknown = unknown or reason
+        pair_hits, pair_eligible, reason = _check_declared_table_indexes(source, declared, observed)
+        hits.extend(pair_hits)
+        eligible += pair_eligible
+        if reason is not None:
+            unknown = unknown or reason
     if hits:
         return hits
     if eligible == 0:
         return unknown or _NO_DECLARED_INDEXES
     return []
+
+
+def _check_declared_table_indexes(
+    source: Source, declared: Table, observed: Table
+) -> tuple[list[Hit], int, str | None]:
+    candidates = [
+        ix for ix in declared.get("indexes", ()) if ix["columns"] and not _owned_by_unique_constraint(declared, ix)
+    ]
+    if not candidates:
+        return [], 0, None
+    if observed["truncated"]:
+        return [], 0, CUT
+    broken = _broken_or_invisible_names(source, observed["name"])
+    hits: list[Hit] = []
+    eligible = 0
+    unknown: str | None = None
+    for declared_ix in candidates:
+        counted, hit, reason = _check_one_declared_index(source, declared, observed, declared_ix, broken)
+        eligible += counted
+        if hit is not None:
+            hits.append(hit)
+        if reason is not None:
+            unknown = unknown or reason
+    return hits, eligible, unknown
 
 
 def _join_nullability_hit(source: Source, table: Table, item: dict[str, Any], col_name: str) -> Hit:
@@ -749,24 +776,38 @@ def _join_column_nullability(source: Source) -> Outcome:
     eligible = 0
     unknown: str | None = None
     for declared, observed in pairs:
-        by_name = {c["name"].lower(): c for c in observed["columns"]}
-        for item in declared.get("joinNullabilities", ()):
-            for col_name in item["columns"]:
-                physical = by_name.get(col_name.lower())
-                if physical is None:
-                    unknown = unknown or f"Table `{declared['name']}`: join column `{col_name}` was not observed."
-                    continue
-                if physical.get("nullable") is None:
-                    unknown = unknown or f"Table `{declared['name']}`: physical join-column nullability is unknown."
-                    continue
-                eligible += 1
-                if physical["nullable"] is True:
-                    hits.append(_join_nullability_hit(source, declared, item, col_name))
+        pair_hits, pair_eligible, reason = _check_table_join_nullabilities(source, declared, observed)
+        hits.extend(pair_hits)
+        eligible += pair_eligible
+        if reason is not None:
+            unknown = unknown or reason
     if hits:
         return hits
     if eligible == 0:
         return unknown or _NO_JOIN_NULLABILITIES
     return []
+
+
+def _check_table_join_nullabilities(
+    source: Source, declared: Table, observed: Table
+) -> tuple[list[Hit], int, str | None]:
+    by_name = {c["name"].lower(): c for c in observed["columns"]}
+    hits: list[Hit] = []
+    eligible = 0
+    unknown: str | None = None
+    for item in declared.get("joinNullabilities", ()):
+        for col_name in item["columns"]:
+            physical = by_name.get(col_name.lower())
+            if physical is None:
+                unknown = unknown or f"Table `{declared['name']}`: join column `{col_name}` was not observed."
+                continue
+            if physical.get("nullable") is None:
+                unknown = unknown or f"Table `{declared['name']}`: physical join-column nullability is unknown."
+                continue
+            eligible += 1
+            if physical["nullable"] is True:
+                hits.append(_join_nullability_hit(source, declared, item, col_name))
+    return hits, eligible, unknown
 
 
 def _bounded_char_length(type_text: str) -> int | None:
@@ -812,21 +853,33 @@ def _enum_value_length(source: Source) -> Outcome:
     eligible = 0
     unknown: str | None = None
     for declared, observed in pairs:
-        by_name = {c["name"].lower(): c for c in observed["columns"]}
-        for column in declared["columns"]:
-            if not column.get("enumUnreadable") and column.get("enumMaxLength") is None:
-                continue
-            counted, hit, reason = _check_one_enum_column(source, declared, column, by_name.get(column["name"].lower()))
-            eligible += counted
-            if hit is not None:
-                hits.append(hit)
-            if reason is not None:
-                unknown = unknown or reason
+        pair_hits, pair_eligible, reason = _check_table_enum_values(source, declared, observed)
+        hits.extend(pair_hits)
+        eligible += pair_eligible
+        if reason is not None:
+            unknown = unknown or reason
     if hits:
         return hits
     if eligible == 0:
         return unknown or _NO_ENUM_COLUMNS
     return []
+
+
+def _check_table_enum_values(source: Source, declared: Table, observed: Table) -> tuple[list[Hit], int, str | None]:
+    by_name = {c["name"].lower(): c for c in observed["columns"]}
+    hits: list[Hit] = []
+    eligible = 0
+    unknown: str | None = None
+    for column in declared["columns"]:
+        if not column.get("enumUnreadable") and column.get("enumMaxLength") is None:
+            continue
+        counted, hit, reason = _check_one_enum_column(source, declared, column, by_name.get(column["name"].lower()))
+        eligible += counted
+        if hit is not None:
+            hits.append(hit)
+        if reason is not None:
+            unknown = unknown or reason
+    return hits, eligible, unknown
 
 
 def _missing_sequence(source: Source) -> Outcome:
