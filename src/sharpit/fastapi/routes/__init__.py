@@ -567,13 +567,13 @@ def _vulnerability_triage(ctx: SharpitContext) -> Callable[[Request], Any]:
             validate_key(body["key"])
             service = tools.vulnerability_service(ctx)
             if request.method == "DELETE":
-                service.clear_triage(body["key"])
+                await run_in_threadpool(service.clear_triage, body["key"])
             else:
                 state = body.get("state")
                 justification = body.get("justification")
                 if not isinstance(state, str) or (justification is not None and not isinstance(justification, str)):
                     return error(400, _INVALID_TRIAGE_BODY)
-                service.set_triage(body["key"], VulnerabilityTriage(state, justification))
+                await run_in_threadpool(service.set_triage, body["key"], VulnerabilityTriage(state, justification))
         except VexError as exc:
             return error(exc.status, str(exc))
         return Response(status_code=204, headers=dict(security_headers("api")))
