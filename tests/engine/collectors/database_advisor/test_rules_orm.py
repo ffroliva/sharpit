@@ -6,6 +6,7 @@ dicts in ``sqla.inspect.catalog``'s shape.
 
 from __future__ import annotations
 
+import enum
 import gc
 from collections.abc import Iterator
 from typing import Any
@@ -55,7 +56,8 @@ def _source(models: tuple[object, ...], *tables: dict[str, Any], dialect: str = 
 
 
 def _check(rule_id: str, source: Source) -> Outcome:
-    rule = next(r for r in rules_orm.RULES if r.definition.id == rule_id)
+    rule = next((r for r in rules_orm.RULES if r.definition.id == rule_id), None)
+    assert rule is not None, f"rule {rule_id} not registered"
     return rule.check(source)
 
 
@@ -99,7 +101,8 @@ def test_unconfigured_registry_skips_orm_rules() -> None:
     outcomes = {rule.definition.id: rule.check(source) for rule in rules_orm.RULES}
 
     assert set(outcomes) == {"DB-HIB-002", "DB-HIB-003", "DB-HIB-004", "DB-HIB-005", "DB-HIB-006", "DB-HIB-007",
-                             "DB-HIB-009", "DB-HIB-010", "DB-SQLA-001"}  # fmt: skip
+                             "DB-HIB-009", "DB-HIB-010", "DB-HIB-011", "DB-HIB-012", "DB-HIB-013", "DB-HIB-014",
+                             "DB-SQLA-001"}  # fmt: skip
     assert all(isinstance(o, str) and "not configured" in o for o in outcomes.values())
 
 
@@ -351,6 +354,407 @@ def test_hib_010_unconstrained_numeric_is_not_compared() -> None:
     source = _source((reg,), _table("users", ID, _column("price", "NUMERIC")))
 
     assert _check("DB-HIB-010", source) == []
+
+
+def _orders_with_index(*indexes: Any, customer_index: bool = False) -> Any:
+    reg = orm.registry()
+    table = sa.Table(
+        "orders",
+        reg.metadata,
+        sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column("customer_id", sa.Integer, index=customer_index),
+        sa.Column("created_at", sa.String(32)),
+        *indexes,
+    )
+    reg.map_imperatively(type("Order", (), {}), table)
+    reg.configure()
+    return reg
+
+
+def test_hib_011_missing_declared_index_and_direction_matching() -> None:
+    # ported: DatabaseAdvisorHibernateRulesTests.declaredJpaIndexReportsViolationWhenMissingAndPassesWhenLeadingIndexAndDirectionMatch  # noqa: E501
+    reg = _orders_with_index(sa.Index("ix_orders_customer_created", "customer_id", sa.desc("created_at")))
+    cols = (ID, _column("customer_id"), _column("created_at", "TIMESTAMP"))
+
+    missing = _check("DB-HIB-011", _source((reg,), _table("orders", *cols)))
+    assert isinstance(missing, list)
+    assert len(missing) == 1
+    assert missing[0][0] == "db/orders(customer_id, created_at)"
+    assert "ix_orders_customer_created" in missing[0][1]
+    assert "orders(customer_id, created_at)" in missing[0][1]
+
+    matching = {
+        "name": "idx_physical",
+        "columns": ["customer_id", "created_at"],
+        "unique": False,
+        "column_sorting": {"created_at": "('desc',)"},
+        "options": {},
+    }
+    assert _check("DB-HIB-011", _source((reg,), _table("orders", *cols, indexes=(matching,)))) == []
+
+    wrong_dir = {
+        "name": "idx_wrong_dir",
+        "columns": ["customer_id", "created_at"],
+        "unique": False,
+        "column_sorting": {"created_at": "('asc',)"},
+        "options": {},
+    }
+    assert _targets(_check("DB-HIB-011", _source((reg,), _table("orders", *cols, indexes=(wrong_dir,))))) == [
+        "db/orders(customer_id, created_at)"
+    ]
+
+    partial = {
+        "name": "ix_partial",
+        "columns": ["customer_id", "created_at"],
+        "unique": False,
+        "column_sorting": {"created_at": "('desc',)"},
+        "options": {"postgresql_where": "customer_id > 0"},
+    }
+    assert _targets(_check("DB-HIB-011", _source((reg,), _table("orders", *cols, indexes=(partial,))))) == [
+        "db/orders(customer_id, created_at)"
+    ]
+
+
+def test_hib_011_column_index_true_and_standalone_unique_index() -> None:
+    # ported: DatabaseAdvisorHibernateRulesTests.declaredJpaIndexReportsViolationWhenMissingAndPassesWhenLeadingIndexAndDirectionMatch  # noqa: E501
+    cols = (ID, _column("customer_id"), _column("created_at", "TIMESTAMP"))
+
+    reg_col_index = _orders_with_index(customer_index=True)
+    assert _targets(_check("DB-HIB-011", _source((reg_col_index,), _table("orders", *cols)))) == [
+        "db/orders(customer_id)"
+    ]
+
+    reg_unique = _orders_with_index(sa.Index("uk_orders_customer", "customer_id", unique=True))
+    non_unique = {"name": "idx_non_unique", "columns": ["customer_id"], "unique": False, "options": {}}
+    assert _targets(_check("DB-HIB-011", _source((reg_unique,), _table("orders", *cols, indexes=(non_unique,))))) == [
+        "db/orders(customer_id)"
+    ]
+    unique_ix = {"name": "idx_unique", "columns": ["customer_id"], "unique": True, "options": {}}
+    assert _check("DB-HIB-011", _source((reg_unique,), _table("orders", *cols, indexes=(unique_ix,)))) == []
+
+
+def test_hib_011_skips_when_no_declared_index_or_inventory_truncated() -> None:
+    # ported: DatabaseAdvisorHibernateRulesTests.declaredJpaIndexReportsViolationWhenMissingAndPassesWhenLeadingIndexAndDirectionMatch  # noqa: E501
+    cols = (ID, _column("customer_id"), _column("created_at", "TIMESTAMP"))
+    assert isinstance(_check("DB-HIB-011", _source((_users(),), _table("users", ID))), str)
+
+    reg = _orders_with_index(customer_index=True)
+    truncated_table = _table("orders", *cols)
+    truncated_table["truncated"] = True
+    assert isinstance(_check("DB-HIB-011", _source((reg,), truncated_table)), str)
+
+
+def test_hib_011_broken_or_invalid_index_is_not_double_reported() -> None:
+    # ported: DatabaseAdvisorHibernateRulesTests.declaredJpaIndexReportsViolationWhenMissingAndPassesWhenLeadingIndexAndDirectionMatch  # noqa: E501
+    reg = _orders_with_index(customer_index=True)
+    cols = (ID, _column("customer_id"), _column("created_at", "TIMESTAMP"))
+    invalid_ix = {
+        "name": "ix_orders_customer_id",
+        "columns": ["customer_id"],
+        "unique": False,
+        "options": {"postgresql_invalid": "True"},
+    }
+    vendor = {"invalidIndexes": {"rows": [{"tbl": "orders", "idx": "ix_orders_customer_id"}], "truncated": False}}
+    assert _check("DB-HIB-011", _source((reg,), _table("orders", *cols, indexes=(invalid_ix,)), vendor=vendor)) == []
+
+
+def _order_customer_registry(*, fk_nullable: bool = False, innerjoin: bool = False) -> Any:
+    reg = orm.registry()
+    customers = sa.Table("customers", reg.metadata, sa.Column("id", sa.Integer, primary_key=True))
+    orders = sa.Table(
+        "orders",
+        reg.metadata,
+        sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column("customer_id", sa.Integer, sa.ForeignKey("customers.id"), nullable=fk_nullable),
+    )
+    customer_cls = type("Customer", (), {})
+    order_cls = type("Order", (), {})
+    reg.map_imperatively(customer_cls, customers)
+    reg.map_imperatively(
+        order_cls, orders, properties={"customer": orm.relationship(customer_cls, innerjoin=innerjoin)}
+    )
+    reg.configure()
+    return reg
+
+
+def test_hib_012_non_nullable_join_column_allows_null_and_passes_when_not_null() -> None:
+    # ported: DatabaseAdvisorHibernateRulesTests.nonNullableJoinColumnBackedByNullablePhysicalColumnIsReported
+    reg = _order_customer_registry(fk_nullable=False)
+    nullable_source = _source(
+        (reg,), _table("orders", ID, _column("customer_id", nullable=True)), _table("customers", ID)
+    )
+
+    violation = _check("DB-HIB-012", nullable_source)
+    assert isinstance(violation, list)
+    assert len(violation) == 1
+    assert violation[0][0] == "db/orders.customer_id"
+    assert "Order.customer" in violation[0][1]
+    assert "orders.customer_id" in violation[0][1]
+    assert "allows NULL" in violation[0][1]
+    # BootUI routes owning to-one join columns to DB-HIB-012 instead of DB-HIB-003, avoiding duplicate reports.
+    assert _check("DB-HIB-003", nullable_source) == []
+
+    not_null_source = _source(
+        (reg,), _table("orders", ID, _column("customer_id", nullable=False)), _table("customers", ID)
+    )
+    assert _check("DB-HIB-012", not_null_source) == []
+
+
+def test_hib_012_innerjoin_true_on_nullable_fk_column_reports_mismatch() -> None:
+    # ported: DatabaseAdvisorHibernateRulesTests.nonNullableJoinColumnBackedByNullablePhysicalColumnIsReported
+    reg = _order_customer_registry(fk_nullable=True, innerjoin=True)
+    nullable_source = _source(
+        (reg,), _table("orders", ID, _column("customer_id", nullable=True)), _table("customers", ID)
+    )
+    assert _targets(_check("DB-HIB-012", nullable_source)) == ["db/orders.customer_id"]
+
+    not_null_source = _source(
+        (reg,), _table("orders", ID, _column("customer_id", nullable=False)), _table("customers", ID)
+    )
+    assert _check("DB-HIB-012", not_null_source) == []
+
+
+def test_hib_012_skips_nullable_associations_scalar_fks_and_inheritance() -> None:
+    # ported: DatabaseAdvisorHibernateRulesTests.nonNullableJoinColumnBackedByNullablePhysicalColumnIsReported
+    nullable_rel = _order_customer_registry(fk_nullable=True, innerjoin=False)
+    assert isinstance(
+        _check(
+            "DB-HIB-012",
+            _source((nullable_rel,), _table("orders", ID, _column("customer_id")), _table("customers", ID)),
+        ),
+        str,
+    )
+
+    # A non-nullable FK column without an owning to-one relationship remains owned by DB-HIB-003.
+    reg_no_rel = orm.registry()
+    sa.Table("customers", reg_no_rel.metadata, sa.Column("id", sa.Integer, primary_key=True))
+    orders_no_rel = sa.Table(
+        "orders",
+        reg_no_rel.metadata,
+        sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column("customer_id", sa.Integer, sa.ForeignKey("customers.id"), nullable=False),
+    )
+    reg_no_rel.map_imperatively(type("Order", (), {}), orders_no_rel)
+    reg_no_rel.configure()
+    no_rel_source = _source((reg_no_rel,), _table("orders", ID, _column("customer_id", nullable=True)))
+    assert isinstance(_check("DB-HIB-012", no_rel_source), str)
+    assert _targets(_check("DB-HIB-003", no_rel_source)) == ["db/orders.customer_id"]
+
+    # Inheritance hierarchies are excluded, matching BootUI.
+    reg_inh = orm.registry()
+    customers = sa.Table("customers", reg_inh.metadata, sa.Column("id", sa.Integer, primary_key=True))
+    orders = sa.Table(
+        "orders",
+        reg_inh.metadata,
+        sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column("kind", sa.String(20)),
+        sa.Column("customer_id", sa.Integer, sa.ForeignKey("customers.id"), nullable=False),
+    )
+    customer_cls = type("Customer", (), {})
+    base_cls = type("BaseOrder", (), {})
+    sub_cls = type("SubOrder", (base_cls,), {})
+    reg_inh.map_imperatively(customer_cls, customers)
+    reg_inh.map_imperatively(
+        base_cls,
+        orders,
+        polymorphic_on=orders.c.kind,
+        polymorphic_identity="base",
+        properties={"customer": orm.relationship(customer_cls)},
+    )
+    reg_inh.map_imperatively(sub_cls, inherits=base_cls, polymorphic_identity="sub")
+    reg_inh.configure()
+    inh_source = _source(
+        (reg_inh,), _table("orders", ID, _column("customer_id", nullable=True)), _table("customers", ID)
+    )
+    assert isinstance(_check("DB-HIB-012", inh_source), str)
+
+
+def test_hib_013_enum_constant_exceeds_bounded_column_and_passes_when_wide_enough() -> None:
+    # ported: DatabaseAdvisorHibernateRulesTests.enumConstantLongerThanPhysicalCharacterColumnIsHighSeverityViolation
+    class OrderStatus(enum.Enum):
+        OPEN = "o"
+        AWAITING_MANUAL_APPROVAL = "a"
+
+    reg = _users(status=sa.Column("status", sa.Enum(OrderStatus)))
+    narrow = _source((reg,), _table("users", ID, _column("status", "VARCHAR(16)")))
+    violation = _check("DB-HIB-013", narrow)
+    assert isinstance(violation, list)
+    assert len(violation) == 1
+    assert violation[0][0] == "db/users.status"
+    assert "AWAITING_MANUAL_APPROVAL" in violation[0][1]
+    assert "length 24" in violation[0][1]
+    assert "VARCHAR(16)" in violation[0][1]
+    assert "AWAITING_MANUAL_APPROVAL" not in violation[0][2]
+
+    rule = next(r for r in rules_orm.RULES if r.definition.id == "DB-HIB-013")
+    assert rule.definition.severity == "HIGH"
+
+    wide = _source((reg,), _table("users", ID, _column("status", "VARCHAR(24)")))
+    assert _check("DB-HIB-013", wide) == []
+
+    for excluded_type in ("TEXT", "VARCHAR", "VARCHAR(2147483647)", "ENUM('OPEN', 'AWAITING_MANUAL_APPROVAL')"):
+        excluded = _source((reg,), _table("users", ID, _column("status", excluded_type)))
+        assert isinstance(_check("DB-HIB-013", excluded), str)
+
+
+def test_hib_013_honours_values_callable_without_calling_host_code() -> None:
+    # ported: DatabaseAdvisorHibernateRulesTests.enumConstantLongerThanPhysicalCharacterColumnIsHighSeverityViolation
+    class CodedStatus(enum.Enum):
+        OPEN = "open"
+        ARCHIVED = "archived_with_long_audit_tag"
+
+    calls = 0
+
+    def values_callable(cls: type[CodedStatus]) -> list[str]:
+        nonlocal calls
+        calls += 1
+        return [member.value for member in cls]
+
+    reg = _users(status=sa.Column("status", sa.Enum(CodedStatus, values_callable=values_callable)))
+    assert calls == 1
+
+    narrow = _source((reg,), _table("users", ID, _column("status", "VARCHAR(16)")))
+    violation = _check("DB-HIB-013", narrow)
+    assert calls == 1
+    assert isinstance(violation, list)
+    assert len(violation) == 1
+    assert "archived_with_long_audit_tag" in violation[0][1]
+    assert "length 28" in violation[0][1]
+
+    class DecoratedEnum(sa.TypeDecorator[Any]):
+        impl = sa.Enum(CodedStatus)
+        cache_ok = True
+
+    reg_dec = _users(status=sa.Column("status", DecoratedEnum()))
+    assert isinstance(
+        _check("DB-HIB-013", _source((reg_dec,), _table("users", ID, _column("status", "VARCHAR(4)")))), str
+    )
+
+
+def test_hib_013_skips_without_enum_columns_or_when_values_unreadable() -> None:
+    # ported: DatabaseAdvisorHibernateRulesTests.enumConstantLongerThanPhysicalCharacterColumnIsHighSeverityViolation
+    assert isinstance(_check("DB-HIB-013", _source((_users(),), _table("users", ID))), str)
+
+    class EmptyEnum(enum.Enum):
+        pass
+
+    reg = _users(status=sa.Column("status", sa.Enum(EmptyEnum)))
+    source = _source((reg,), _table("users", ID, _column("status", "VARCHAR(8)")))
+    assert isinstance(_check("DB-HIB-013", source), str)
+
+
+def _orders_with_sequence(seq: Any, *, as_server_default: bool = False) -> Any:
+    reg = orm.registry()
+    if as_server_default:
+        id_col = sa.Column("id", sa.Integer, server_default=seq.next_value(), primary_key=True)
+    else:
+        id_col = sa.Column("id", sa.Integer, seq, primary_key=True)
+    table = sa.Table("orders", reg.metadata, id_col)
+    reg.map_imperatively(type("Order", (), {}), table)
+    reg.configure()
+    return reg
+
+
+def test_hib_014_missing_sequence_in_postgres_inventory_and_passes_when_present() -> None:
+    # ported: DatabaseAdvisorHibernateRulesTests.missingDeclaredSequenceGeneratorInPostgresAndOracleInventoriesIsReported  # noqa: E501
+    reg = _orders_with_sequence(sa.Sequence("orders_id_seq"))
+    empty_vendor = {"sequences": {"rows": [], "truncated": False}}
+    missing = _check("DB-HIB-014", _source((reg,), _table("orders", ID), vendor=empty_vendor))
+    assert isinstance(missing, list)
+    assert len(missing) == 1
+    assert missing[0][0] == "db/orders.id"
+    assert "orders_id_seq" in missing[0][1]
+    assert "sequence=orders_id_seq" in missing[0][2]
+
+    rule = next(r for r in rules_orm.RULES if r.definition.id == "DB-HIB-014")
+    assert rule.definition.severity == "HIGH"
+
+    present_vendor = {"sequences": {"rows": [{"seq": "orders_id_seq", "schema": "public"}], "truncated": False}}
+    assert _check("DB-HIB-014", _source((reg,), _table("orders", ID), vendor=present_vendor)) == []
+
+    # A schema given as SQLAlchemy takes it resolves against the observed inventory.
+    reg_schema = _orders_with_sequence(sa.Sequence("orders_id_seq", schema="public"))
+    assert _check("DB-HIB-014", _source((reg_schema,), _table("orders", ID), vendor=present_vendor)) == []
+
+    # Sequence.next_value() in server_default is also recognized.
+    reg_sd = _orders_with_sequence(sa.Sequence("orders_id_seq"), as_server_default=True)
+    assert _targets(_check("DB-HIB-014", _source((reg_sd,), _table("orders", ID), vendor=empty_vendor))) == [
+        "db/orders.id"
+    ]
+    assert _check("DB-HIB-014", _source((reg_sd,), _table("orders", ID), vendor=present_vendor)) == []
+
+
+def test_hib_014_skips_unsupported_dialect_truncated_denied_cross_schema_and_callable_default() -> None:
+    # ported: DatabaseAdvisorHibernateRulesTests.missingDeclaredSequenceGeneratorInPostgresAndOracleInventoriesIsReported  # noqa: E501
+    reg = _orders_with_sequence(sa.Sequence("orders_id_seq"))
+    empty_vendor = {"sequences": {"rows": [], "truncated": False}}
+
+    for dialect in ("mysql", "mariadb", "sqlite"):
+        assert isinstance(_check("DB-HIB-014", _source((reg,), _table("orders", ID), dialect=dialect)), str)
+
+    assert isinstance(_check("DB-HIB-014", _source((reg,), _table("orders", ID), vendor=None)), str)
+    assert isinstance(_check("DB-HIB-014", _source((reg,), _table("orders", ID), vendor={})), str)
+    assert isinstance(
+        _check(
+            "DB-HIB-014",
+            _source((reg,), _table("orders", ID), vendor={"sequences": {"rows": [], "truncated": True}}),
+        ),
+        str,
+    )
+    assert isinstance(
+        _check(
+            "DB-HIB-014",
+            _source((reg,), _table("orders", ID), vendor={"sequences": {"error": "permission denied"}}),
+        ),
+        str,
+    )
+
+    # Sequence targeting a schema outside the current_schema()-scoped inventory skips instead of false HIGH.
+    reg_other_schema = _orders_with_sequence(sa.Sequence("orders_id_seq", schema="sales"))
+    present_public = {"sequences": {"rows": [{"seq": "orders_id_seq", "schema": "public"}], "truncated": False}}
+    assert isinstance(
+        _check("DB-HIB-014", _source((reg_other_schema,), _table("orders", ID), vendor=present_public)), str
+    )
+
+    # Optional sequences are ignored on PostgreSQL, and callable defaults are never invoked.
+    reg_optional = _orders_with_sequence(sa.Sequence("orders_id_seq", optional=True))
+    assert isinstance(_check("DB-HIB-014", _source((reg_optional,), _table("orders", ID), vendor=empty_vendor)), str)
+
+    called = False
+
+    def host_default() -> int:
+        nonlocal called
+        called = True
+        return 1
+
+    reg_callable = _users(code=sa.Column("code", sa.Integer, default=host_default))
+    assert isinstance(_check("DB-HIB-014", _source((reg_callable,), _table("users", ID), vendor=empty_vendor)), str)
+    assert called is False
+
+
+def _sequence_outcome(sequence: Any, observed: str, schema: str = "public") -> Outcome:
+    vendor = {"sequences": {"rows": [{"seq": observed, "schema": schema}], "truncated": False}}
+    reg = _orders_with_sequence(sequence)
+    return _check("DB-HIB-014", _source((reg,), _table("orders", ID), vendor=vendor))
+
+
+def test_hib_014_matches_a_capitalised_name_exactly_as_sqlalchemy_quotes_it() -> None:
+    assert _targets(_sequence_outcome(sa.Sequence("OrdersSeq"), "ordersseq")) == ["db/orders.id"]
+    assert _sequence_outcome(sa.Sequence("OrdersSeq"), "OrdersSeq") == []
+
+
+def test_hib_014_folds_a_name_declared_unquoted() -> None:
+    assert _sequence_outcome(sa.Sequence("OrdersSeq", quote=False), "ordersseq") == []
+
+
+def test_hib_014_does_not_match_a_capitalised_schema_against_the_folded_one() -> None:
+    sequence = sa.Sequence("orders_id_seq", schema="Public")
+    assert isinstance(_sequence_outcome(sequence, "orders_id_seq"), str)
+
+
+def test_hib_014_reads_a_dot_in_a_sequence_name_as_part_of_the_name() -> None:
+    hit = _sequence_outcome(sa.Sequence("public.orders_id_seq"), "orders_id_seq")
+    assert _targets(hit) == ["db/orders.id"]
 
 
 def test_scan_leaves_a_configurable_registry_unconfigured() -> None:

@@ -22,6 +22,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - The MySQL panel reports, on an explicit read, instrumentation readability, index and table I/O counters, qualified
   statement digests, status-counter changes between reads, sessions with their InnoDB transactions, row-lock and
   metadata-lock waits, InnoDB counters, replication channels and a fixed list of server settings.
+- Database advisor ORM mapping rules DB-HIB-011 (medium), DB-HIB-012 (medium), DB-HIB-013 (high) and DB-HIB-014 (high)
+  detect declared SQLAlchemy `Table.indexes`/`Column(index=True)` indexes absent from the observed schema, non-nullable
+  owning to-one `relationship()` join columns backed by nullable database columns, `sqlalchemy.Enum` stored values
+  exceeding bounded character column lengths, and `Sequence` declarations absent from the observed PostgreSQL sequence
+  inventory.
 - Database advisor rule DB-POOL-006 (medium) reports a PostgreSQL, MySQL or MariaDB datasource whose engine uses
   `NullPool`, so connection pooling is disabled. The finding can be dismissed when an external pooler such as PgBouncer
   multiplexes the connections.
