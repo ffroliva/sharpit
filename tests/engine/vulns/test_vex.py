@@ -357,7 +357,7 @@ def test_unreadable_document_is_logged_once(tmp_path, caplog):
     path.write_text("{not json", encoding="utf-8")
     store = CycloneDxVexFile(path)
 
-    with caplog.at_level("WARNING", logger="sharpit.engine.collectors.vulns.vex"):
+    with caplog.at_level("WARNING", logger="sharpit"):
         store.decisions()
         store.decisions()
 

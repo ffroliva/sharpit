@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import quote, unquote
 
-_LOG = logging.getLogger(__name__)
+_LOG = logging.getLogger("sharpit")
 
 MAX_BYTES = 4 * 1024 * 1024
 MAX_STATEMENTS = 1000
