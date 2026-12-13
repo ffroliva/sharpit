@@ -8,7 +8,7 @@
 
   // BootUI 2.2.0 MySqlInsightReport (contract §6); only the fields this view reads are typed.
   interface Section { id: string; title: string; status: string; reason: string | null; hint: string | null; rowCount: number; truncated: boolean }
-  interface Change { metric: string; previous: string; current: string; direction: string }
+  interface Change { metric: string; scope: string; unit: string; delta: string; previousReadAt: number; readAt: number; qualification: string | null }
   interface Metric { id: string; label: string; value: number | null; unit: string; scope: string; source: string }
   interface Capabilities { serverVersion: string | null; serverComment: string | null; isMariaDb: boolean; performanceSchema: boolean }
   type Row = Record<string, unknown>;
@@ -57,6 +57,7 @@
       ['Settings', ds.settings],
     ] as [string, Row[]][]).filter(([, rows]) => rows.length > 0);
   const cell = (v: unknown) => (v === null || v === undefined ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v));
+  const clock = (ms: number) => new Date(ms).toLocaleTimeString();
   const statusClass = (s: string) => (s === 'FAILED' || s === 'ERROR' ? 'danger' : s === 'SKIPPED' || s === 'PARTIAL' ? 'warn' : s === 'AVAILABLE' || s === 'READ' ? 'ok' : 'muted');
 </script>
 
@@ -101,7 +102,10 @@
           <h2>Since the previous read</h2>
           <ul class="sm">
             {#each ds.changes as c (c.metric)}
-              <li>{c.metric}: <span class="mono">{c.previous} → {c.current}</span> <span class="tag muted">{c.direction}</span></li>
+              <li>
+                {c.metric}: <span class="mono">{c.delta} {c.unit}</span> · {c.scope} · {clock(c.previousReadAt)}–{clock(c.readAt)}
+                {#if c.qualification}<span class="muted"> · {c.qualification}</span>{/if}
+              </li>
             {/each}
           </ul>
         {/if}
