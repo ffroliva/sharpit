@@ -30,7 +30,10 @@ from sharpit.engine.collectors.mysql.queries import (
     STATEMENTS_TIMED_SQL,
     STATUS_SHOW_SQL,
     STATUS_SQL,
-    TABLES_SQL,
+    TABLES_EXACT_SQL,
+    TABLES_FOLDED_SQL,
+    TABLE_IO_EXACT_SQL,
+    TABLE_IO_FOLDED_SQL,
     TRANSACTIONS_SQL,
 )
 from sharpit.engine.collectors.mysql.querytext import mysql_query_text
@@ -628,24 +631,88 @@ def _milliseconds(value: Any, timed: bool) -> float | None:
 
 
 def collect_tables(conn: Any, limits: RowLimits, data: DataSourceData, masker: Masker = _STRICT) -> Dto:
-    def build(rows: list[Row]) -> list[Dto]:
-        return [
-            {
-                "tableSchema": r.get("table_schema"),
-                "tableName": r.get("table_name"),
-                "tableType": r.get("table_type"),
-                "engine": r.get("engine"),
-                "tableRows": r.get("table_rows"),
-                "avgRowLength": r.get("avg_row_length"),
-                "dataLength": r.get("data_length"),
-                "indexLength": r.get("index_length"),
-                "dataFree": r.get("data_free"),
-            }
-            for r in rows
-        ]
+    if data.database_name is None:
+        return section_dto("tables", "SKIPPED", "No selected schema is available for table I/O statistics.")
 
     limit = limits.max_tables
-    return _read_section(conn, masker, data, "tables", _bounded(TABLES_SQL, limit), limit, build)
+    folded = data.lower_case_table_names not in (None, 0)
+    catalog_sql = TABLES_FOLDED_SQL if folded else TABLES_EXACT_SQL
+    try:
+        catalog_rows, truncated = read_one_past(
+            _rows(conn, catalog_sql, (data.database_name, data.database_name, limit + 1)), limit
+        )
+    except Exception as exc:  # noqa: BLE001 - a catalog failure makes this section unavailable
+        return section_dto("tables", "FAILED", _reason(masker, exc))
+
+    io_rows: list[Row] = []
+    reasons: list[str] = []
+    source = data.capabilities.get("sourceStates", {}).get("table-io", {})
+    collection = source.get("collection", "UNKNOWN")
+    timing = source.get("timing", "UNKNOWN")
+    if collection == "ENABLED":
+        io_sql = TABLE_IO_FOLDED_SQL if folded else TABLE_IO_EXACT_SQL
+        try:
+            io_rows, io_truncated = read_one_past(_rows(conn, io_sql, (data.database_name, limit + 1)), limit)
+            truncated = truncated or io_truncated
+        except Exception as exc:  # noqa: BLE001 - retain catalog facts when independent I/O evidence is unread
+            collection = "UNKNOWN"
+            timing = "UNKNOWN"
+            reasons.append(f"Table I/O could not be read: {_reason(masker, exc)}")
+    elif collection != "ENABLED":
+        reasons.append("Table I/O collection is disabled or unknown; operation counts are withheld.")
+
+    if timing != "ENABLED":
+        reasons.append("Table I/O timing is disabled or unknown; durations are withheld.")
+    if data.object_instrumentation is not None and not data.object_instrumentation.complete:
+        reasons.append("Object instrumentation rules are unread or truncated; unmatched object evidence is unknown.")
+
+    usage_by_object = {row.get("instrumentation_name"): row for row in io_rows}
+    collections: list[str] = []
+    timings: list[str] = []
+    for row in catalog_rows:
+        key = row.get("instrumentation_name")
+        local_collection, local_timing = (
+            data.object_instrumentation.for_object(row.get("table_name"))
+            if data.object_instrumentation is not None
+            else ("UNKNOWN", "UNKNOWN")
+        )
+        effective_collection = _combine(collection, local_collection)
+        effective_timing = _combine(timing, local_timing)
+        collections.append(effective_collection)
+        timings.append(effective_timing)
+        collected = effective_collection == "ENABLED"
+        timed = effective_timing == "ENABLED"
+        usage = usage_by_object.get(key, {})
+        data.tables.append(
+            {
+                "tableSchema": row.get("table_schema"),
+                "tableName": row.get("table_name"),
+                "tableType": row.get("table_type"),
+                "engine": row.get("engine"),
+                "tableRows": _counter(row.get("table_rows")),
+                "avgRowLength": _counter(row.get("avg_row_length")),
+                "dataLength": _counter(row.get("data_length")),
+                "indexLength": _counter(row.get("index_length")),
+                "dataFree": _counter(row.get("data_free")),
+                "readOperations": _counter(usage.get("read_ops")) if collected else None,
+                "writeOperations": _counter(usage.get("write_ops")) if collected else None,
+                "totalTimeMs": _milliseconds(usage.get("time"), timed),
+            }
+        )
+    collection = collections[0] if collections and len(set(collections)) == 1 else "UNKNOWN" if collections else collection
+    timing = timings[0] if timings and len(set(timings)) == 1 else "UNKNOWN" if timings else timing
+    if collection != "ENABLED" and not any("collection" in reason for reason in reasons):
+        reasons.append("Table I/O collection is disabled or unknown for retained objects; operation counts are withheld.")
+    if timing != "ENABLED" and not any("timing" in reason for reason in reasons):
+        reasons.append("Table I/O timing is disabled or unknown for retained objects; durations are withheld.")
+    data.capabilities.setdefault("sourceStates", {})["table-io"] = {
+        **source,
+        "collection": collection,
+        "timing": timing,
+        "reason": " ".join(reasons) or None,
+    }
+    data.truncated = data.truncated or truncated
+    return section_dto("tables", "AVAILABLE", " ".join(reasons) or None, len(catalog_rows), truncated)
 
 
 def collect_lock_waits(conn: Any, masker: Masker, limits: RowLimits, data: DataSourceData) -> Dto:

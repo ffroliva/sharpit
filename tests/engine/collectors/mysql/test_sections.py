@@ -317,7 +317,7 @@ def test_row_limits_truncate_and_flag() -> None:
             "data_free": 0,
         },
     )
-    data = DataSourceData("primary")
+    data = DataSourceData("primary", database_name="app")
     section = collect_tables(conn, RowLimits(max_tables=2), data)
     assert section["status"] == "AVAILABLE"
     assert section["rowCount"] == 2
@@ -494,3 +494,61 @@ def test_vital_signs_keep_allow_list_labels_units_and_unsigned_counter_precision
     assert by_id["Innodb_buffer_pool_pages_total"]["unit"] == "pages"
     assert by_id["Connections"]["scope"] == "SERVER"
     assert by_id["Connections"]["source"] == "global_status"
+
+
+def test_tables_join_schema_scoped_io_counts_and_timing_with_catalog_estimates() -> None:
+    # ported: MySqlInstrumentationTests.serverNormalizedKeysJoinCatalogAndIoEvidenceUnderFoldedIdentifierMode
+    conn = (
+        FakeMySqlConnection()
+        .with_rows("CAPABILITIES", {"version": "8.4.0", "version_comment": "MySQL Community Server", "performance_schema": 1})
+        .with_rows("DATABASE", {"current_database": "app"})
+        .with_rows(
+            "TABLES",
+            {"table_schema": "app", "table_name": "orders", "instrumentation_name": "orders", "table_type": "BASE TABLE", "engine": "InnoDB", "table_rows": "5", "data_length": "256", "index_length": "128"},
+        )
+        .with_rows(
+            "TABLE_IO",
+            {"object_schema": "app", "table_name": "orders", "instrumentation_name": "orders", "read_ops": "9", "write_ops": "3", "time": "2500000000"},
+        )
+    )
+    data = DataSourceData("primary")
+    collect_capabilities(conn, data)
+
+    section = collect_tables(conn, RowLimits(max_tables=2), data)
+
+    assert section["status"] == "AVAILABLE"
+    assert data.tables[0]["tableRows"] == "5"
+    assert data.tables[0]["dataLength"] == "256"
+    assert data.tables[0].get("readOperations") == "9"
+    assert data.tables[0].get("writeOperations") == "3"
+    assert data.tables[0].get("totalTimeMs") == 2.5
+    io_sql = next(sql for sql in conn.sql if "table_io_waits_summary_by_table" in sql)
+    assert "WHERE OBJECT_SCHEMA=%s" in io_sql
+    assert "ORDER BY OBJECT_NAME" in io_sql
+    assert conn.parameters[conn.sql.index(io_sql)] == ("app", 3)
+
+
+def test_table_io_rows_and_instrumentation_rules_are_bounded() -> None:
+    conn = (
+        FakeMySqlConnection()
+        .with_rows("CAPABILITIES", {"version": "8.4.0", "version_comment": "MySQL Community Server", "performance_schema": 1})
+        .with_rows("DATABASE", {"current_database": "app"})
+        .with_rows(
+            "TABLES",
+            {"table_schema": "app", "table_name": "a", "instrumentation_name": "a", "table_type": "BASE TABLE", "engine": "InnoDB"},
+            {"table_schema": "app", "table_name": "b", "instrumentation_name": "b", "table_type": "BASE TABLE", "engine": "InnoDB"},
+        )
+        .with_rows("TABLE_IO", {"object_schema": "app", "table_name": "a", "instrumentation_name": "a", "read_ops": "0", "write_ops": "2", "time": "0"})
+        .with_rows("INSTRUMENTS", {"category": "table", "instruments": 1, "enabled": 1, "timed": 0})
+    )
+    data = DataSourceData("primary")
+    collect_capabilities(conn, data)
+
+    section = collect_tables(conn, RowLimits(max_tables=1), data)
+
+    assert len(data.tables) == 1
+    assert section["truncated"] is True
+    assert data.tables[0].get("readOperations") == "0"
+    assert data.tables[0].get("writeOperations") == "2"
+    assert data.tables[0].get("totalTimeMs") is None
+    assert "LIMIT %s" in next(sql for sql in conn.sql if "table_io_waits_summary_by_table" in sql)

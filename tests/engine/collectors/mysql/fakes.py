@@ -23,6 +23,7 @@ def kind_of(sql: str) -> str:
         ("performance_schema.setup_instruments", "INSTRUMENTS"),
         ("performance_schema.setup_objects", "OBJECTS"),
         ("performance_schema.table_io_waits_summary_by_index_usage", "INDEX_USAGE"),
+        ("performance_schema.table_io_waits_summary_by_table", "TABLE_IO"),
         ("information_schema.innodb_trx", "TRANSACTIONS"),
         ("WHERE SCHEMA_NAME IS NULL AND DIGEST IS NULL", "DIGEST_OVERFLOW"),
         ("information_schema.PROCESSLIST", "SESSIONS"),
@@ -63,6 +64,7 @@ def default_rows(kind: str) -> list[Row]:
         ],
         "OBJECTS": [{"schema_name": "app", "object_name": "%", "enabled": "YES", "timed": "YES"}],
         "INDEX_USAGE": [],
+        "TABLE_IO": [],
         "DATABASE": [{"current_database": "app", "connection_id": 999}],
         "STATUS": [
             {"Variable_name": "Threads_connected", "Value": "10"},
@@ -256,9 +258,11 @@ class FakeMySqlConnection:
 def _filter_rows(kind: str, rows: list[Row], parameters: tuple[Any, ...], limit: int | None) -> list[Row]:
     if not parameters:
         return rows if limit is None else rows[:limit]
-    if kind in ("INDEX_USAGE", "STATEMENTS"):
-        column = "table_schema" if kind == "INDEX_USAGE" else "schema_name"
+    if kind in ("INDEX_USAGE", "TABLE_IO", "STATEMENTS"):
+        column = "table_schema" if kind == "INDEX_USAGE" else "schema_name" if kind == "STATEMENTS" else "object_schema"
         rows = [row for row in rows if row.get(column) == parameters[0]]
+    elif kind == "TABLES":
+        rows = [row for row in rows if row.get("table_schema") == parameters[0]]
     elif kind == "SESSIONS":
         schema, own_connection, _bound_limit = parameters
         rows = [row for row in rows if row.get("db") == schema and str(row.get("connection_id")) != str(own_connection)]
@@ -270,7 +274,7 @@ def _filter_rows(kind: str, rows: list[Row], parameters: tuple[Any, ...], limit:
         schema = parameters[0]
         rows = [row for row in rows if row.get("schema_name") in (schema, "%")]
         return rows if limit is None else rows[:limit]
-    bound_limit = parameters[1] if kind in ("INDEX_USAGE", "STATEMENTS") else parameters[-1]
+    bound_limit = parameters[1] if kind in ("INDEX_USAGE", "TABLE_IO", "STATEMENTS") else parameters[-1]
     return rows[:bound_limit]
 
 

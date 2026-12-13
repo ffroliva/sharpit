@@ -204,9 +204,10 @@ WHERE TABLE_SCHEMA NOT IN ('information_schema', 'performance_schema', 'mysql', 
 ORDER BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX
 """
 
-TABLES_SQL = """
+TABLES_EXACT_SQL = """
 SELECT TABLE_SCHEMA AS table_schema,
        TABLE_NAME AS table_name,
+       CONVERT(TABLE_NAME USING utf8mb4) COLLATE utf8mb4_bin AS instrumentation_name,
        TABLE_TYPE AS table_type,
        ENGINE AS engine,
        TABLE_ROWS AS table_rows,
@@ -215,9 +216,37 @@ SELECT TABLE_SCHEMA AS table_schema,
        INDEX_LENGTH AS index_length,
        DATA_FREE AS data_free
 FROM information_schema.TABLES
-WHERE TABLE_SCHEMA NOT IN ('information_schema', 'performance_schema', 'mysql', 'sys')
-ORDER BY (COALESCE(DATA_LENGTH, 0) + COALESCE(INDEX_LENGTH, 0)) DESC
+WHERE TABLE_SCHEMA=%s AND CONVERT(TABLE_SCHEMA USING utf8mb4) COLLATE utf8mb4_bin=%s
+  AND TABLE_TYPE='BASE TABLE'
+ORDER BY TABLE_NAME
+LIMIT %s
 """
+
+TABLES_FOLDED_SQL = TABLES_EXACT_SQL.replace(
+    "CONVERT(TABLE_NAME USING utf8mb4) COLLATE utf8mb4_bin",
+    "LOWER(CONVERT(TABLE_NAME USING utf8mb4) COLLATE utf8mb4_bin)",
+).replace(
+    "CONVERT(TABLE_SCHEMA USING utf8mb4) COLLATE utf8mb4_bin",
+    "LOWER(CONVERT(TABLE_SCHEMA USING utf8mb4) COLLATE utf8mb4_bin)",
+)
+
+TABLE_IO_EXACT_SQL = """
+SELECT OBJECT_SCHEMA AS object_schema,
+       OBJECT_NAME AS table_name,
+       CONVERT(OBJECT_NAME USING utf8mb4) COLLATE utf8mb4_bin AS instrumentation_name,
+       COUNT_READ AS read_ops,
+       COUNT_WRITE AS write_ops,
+       SUM_TIMER_WAIT AS time
+FROM performance_schema.table_io_waits_summary_by_table
+WHERE OBJECT_SCHEMA=%s
+ORDER BY OBJECT_NAME
+LIMIT %s
+"""
+
+TABLE_IO_FOLDED_SQL = TABLE_IO_EXACT_SQL.replace(
+    "CONVERT(OBJECT_NAME USING utf8mb4) COLLATE utf8mb4_bin",
+    "LOWER(CONVERT(OBJECT_NAME USING utf8mb4) COLLATE utf8mb4_bin)",
+)
 
 # MySQL 8.0+: performance_schema.data_lock_waits (information_schema.INNODB_LOCK_WAITS was removed in 8.0).
 LOCK_WAITS_SQL = """
