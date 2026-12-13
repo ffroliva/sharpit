@@ -38,3 +38,9 @@ def test_one_matrix_key_has_one_row():
     keys = [key for key, _, _ in _rows()]
 
     assert sorted({key for key in keys if keys.count(key) > 1}) == []
+
+
+def test_a_matrix_status_is_a_known_word():
+    known = {"matched", "adapted", "partial", "missing", "n-a"}
+
+    assert [(key, status) for key, status, _ in _rows() if status not in known] == []
