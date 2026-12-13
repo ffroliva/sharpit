@@ -9,7 +9,7 @@ import threading
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import quote, unquote
 
 MAX_BYTES = 4 * 1024 * 1024
@@ -82,8 +82,10 @@ class VulnerabilityTriage:
         return {"state": self.state, "vexState": self.vex_state, "justification": self.justification}
 
 
-def validate_key(key: str) -> tuple[str, str]:
-    sep = key.find("::") if isinstance(key, str) else -1
+def validate_key(key: object) -> tuple[str, str]:
+    if not isinstance(key, str):
+        raise VexError("Vulnerability triage key must identify an advisory and package.", 400)
+    sep = key.find("::")
     package = key[sep + 2 :] if sep >= 0 else ""
     if (
         sep <= 0
@@ -188,18 +190,26 @@ class CycloneDxVexFile:
         if len(data) > MAX_BYTES:
             raise VexError("The configured VEX document exceeds the 4 MiB limit.")
         try:
-            root = _parse(data.decode("utf-8"))
+            parsed = _parse(data.decode("utf-8"))
         except (UnicodeError, _SyntaxError, RecursionError, ValueError):
             raise VexError("The configured VEX document is not readable CycloneDX JSON.") from None
-        if not isinstance(root, dict) or root.get("bomFormat") != "CycloneDX":
+        if not isinstance(parsed, dict):
+            raise VexError("The configured VEX document is not readable CycloneDX JSON.")
+        root: dict[str, Any] = cast(dict[str, Any], parsed)
+        if root.get("bomFormat") != "CycloneDX":
             raise VexError("The configured VEX document is not readable CycloneDX JSON.")
         for field in ("components",):
             if field in root and not isinstance(root[field], list):
                 raise VexError("The configured VEX document is not readable CycloneDX JSON.")
         if "vulnerabilities" not in root:
             root["vulnerabilities"] = []
-        if not isinstance(root["vulnerabilities"], list) or len(root["vulnerabilities"]) > MAX_STATEMENTS:
+        vulnerabilities_value = cast(object, root["vulnerabilities"])
+        if not isinstance(vulnerabilities_value, list):
             raise VexError("The configured VEX document is not readable CycloneDX JSON.")
+        vulnerabilities = cast(list[Any], vulnerabilities_value)
+        if len(vulnerabilities) > MAX_STATEMENTS:
+            raise VexError("The configured VEX document is not readable CycloneDX JSON.")
+        root["vulnerabilities"] = vulnerabilities
         return root
 
     def _save(self, root: dict[str, Any]) -> None:
@@ -235,7 +245,9 @@ def _write_analysis(analysis: dict[str, Any], triage: VulnerabilityTriage) -> No
     else:
         analysis["justification"] = triage.justification
     current = analysis.get("response")
-    responses = [item for item in current if item != _WILL_NOT_FIX] if isinstance(current, list) else []
+    responses: list[Any] = []
+    if isinstance(current, list):
+        responses = [item for item in cast(list[Any], current) if item != _WILL_NOT_FIX]
     if triage.state == "ACCEPTED_RISK":
         responses.append(_WILL_NOT_FIX)
     if responses:
@@ -251,12 +263,15 @@ def _purl(name: str) -> str:
 
 def _component_ref(root: dict[str, Any], name: str) -> str:
     purl = _purl(name)
-    components = root.setdefault("components", [])
-    if not isinstance(components, list):
+    components_value = root.setdefault("components", [])
+    if not isinstance(components_value, list):
         raise VexError("The configured VEX document has an invalid components field.")
+    components = cast(list[Any], components_value)
     for component in components:
-        if isinstance(component, dict) and component.get("purl") == purl and isinstance(component.get("bom-ref"), str):
-            return component["bom-ref"]
+        if isinstance(component, dict):
+            component_map = cast(dict[str, Any], component)
+            if component_map.get("purl") == purl and isinstance(component_map.get("bom-ref"), str):
+                return component_map["bom-ref"]
     ref = f"urn:uuid:{uuid.uuid4()}"
     components.append({"type": "library", "bom-ref": ref, "name": name, "purl": purl})
     return ref
@@ -264,13 +279,13 @@ def _component_ref(root: dict[str, Any], name: str) -> str:
 
 def _component_purls(root: dict[str, Any]) -> dict[str, str]:
     result: dict[str, str] = {}
-    for component in root.get("components", []):
-        if (
-            isinstance(component, dict)
-            and isinstance(component.get("bom-ref"), str)
-            and isinstance(component.get("purl"), str)
-        ):
-            result[component["bom-ref"]] = component["purl"]
+    components = cast(list[Any], root.get("components", []))
+    for component in components:
+        if isinstance(component, dict):
+            component_map = cast(dict[str, Any], component)
+            ref, purl = component_map.get("bom-ref"), component_map.get("purl")
+            if isinstance(ref, str) and isinstance(purl, str):
+                result[ref] = purl
     return result
 
 
@@ -285,17 +300,21 @@ def _key_from_ref(ref: Any, root: dict[str, Any]) -> str | None:
 
 
 def _read_triage(analysis: Any) -> VulnerabilityTriage | None:
-    if not isinstance(analysis, dict) or not isinstance(analysis.get("state"), str):
+    if not isinstance(analysis, dict):
         return None
-    justification = analysis.get("justification")
+    node = cast(dict[str, Any], analysis)
+    if not isinstance(node.get("state"), str):
+        return None
+    justification = node.get("justification")
     if justification is not None and not isinstance(justification, str):
         return None
-    response = analysis.get("response", [])
-    if not isinstance(response, list) or not all(isinstance(item, str) for item in response):
+    response = node.get("response", [])
+    if not isinstance(response, list) or not all(isinstance(item, str) for item in cast(list[Any], response)):
         return None
+    response = cast(list[Any], response)
     state_map = {"not_affected": "NOT_AFFECTED", "false_positive": "FALSE_POSITIVE", "exploitable": "CONFIRMED"}
-    state = state_map.get(analysis["state"])
-    if _WILL_NOT_FIX in response and analysis["state"] == "exploitable":
+    state = state_map.get(node["state"])
+    if _WILL_NOT_FIX in response and node["state"] == "exploitable":
         state = "ACCEPTED_RISK"
     if state is None:
         return None
@@ -306,31 +325,39 @@ def _read_triage(analysis: Any) -> VulnerabilityTriage | None:
 
 
 def _statement_key(statement: Any, root: dict[str, Any]) -> str | None:
-    if not isinstance(statement, dict) or not isinstance(statement.get("id"), str):
+    if not isinstance(statement, dict):
         return None
-    triage = _read_triage(statement.get("analysis"))
-    affects = statement.get("affects")
-    if triage is None or not isinstance(affects, list) or len(affects) != 1 or not isinstance(affects[0], dict):
+    node = cast(dict[str, Any], statement)
+    if not isinstance(node.get("id"), str):
         return None
-    package = _key_from_ref(affects[0].get("ref"), root)
+    triage = _read_triage(node.get("analysis"))
+    affects = node.get("affects")
+    if triage is None or not isinstance(affects, list):
+        return None
+    affects = cast(list[Any], affects)
+    if len(affects) != 1 or not isinstance(affects[0], dict):
+        return None
+    package = _key_from_ref(cast(dict[str, Any], affects[0]).get("ref"), root)
     if package is None:
         return None
     try:
-        validate_key(f"{statement['id']}::{package}")
+        validate_key(f"{node['id']}::{package}")
     except VexError:
         return None
-    return f"{statement['id']}::{package}"
+    return f"{node['id']}::{package}"
 
 
 def _mentions_key(statement: Any, root: dict[str, Any], key: str) -> bool:
-    if (
-        not isinstance(statement, dict)
-        or not isinstance(statement.get("id"), str)
-        or not isinstance(statement.get("affects"), list)
-    ):
+    if not isinstance(statement, dict):
         return False
-    for affect in statement["affects"]:
-        if isinstance(affect, dict) and f"{statement['id']}::{_key_from_ref(affect.get('ref'), root)}" == key:
+    node = cast(dict[str, Any], statement)
+    if not isinstance(node.get("id"), str) or not isinstance(node.get("affects"), list):
+        return False
+    for affect in cast(list[Any], node["affects"]):
+        if (
+            isinstance(affect, dict)
+            and f"{node['id']}::{_key_from_ref(cast(dict[str, Any], affect).get('ref'), root)}" == key
+        ):
             return True
     return False
 
@@ -338,20 +365,23 @@ def _mentions_key(statement: Any, root: dict[str, Any], key: str) -> bool:
 def _managed(root: dict[str, Any]) -> dict[str, VulnerabilityTriage]:
     decisions: dict[str, VulnerabilityTriage] = {}
     conflicts: set[str] = set()
-    for statement in root["vulnerabilities"]:
+    for statement in cast(list[Any], root["vulnerabilities"]):
         key = _statement_key(statement, root)
         if key is not None:
             if key in decisions:
                 conflicts.add(key)
             else:
-                decisions[key] = _read_triage(statement["analysis"])  # type: ignore[assignment]
-        elif isinstance(statement, dict) and isinstance(statement.get("id"), str):
-            for affect in statement.get("affects", []):
+                decisions[key] = cast(
+                    VulnerabilityTriage, _read_triage(cast(dict[str, Any], statement).get("analysis"))
+                )
+        elif isinstance(statement, dict) and isinstance(cast(dict[str, Any], statement).get("id"), str):
+            node = cast(dict[str, Any], statement)
+            for affect in cast(list[Any], node.get("affects", [])):
                 if isinstance(affect, dict):
-                    package = _key_from_ref(affect.get("ref"), root)
+                    package = _key_from_ref(cast(dict[str, Any], affect).get("ref"), root)
                     if package:
-                        conflicts.add(f"{statement['id']}::{package}")
-    return {key: value for key, value in decisions.items() if key not in conflicts and value is not None}
+                        conflicts.add(f"{node['id']}::{package}")
+    return {key: value for key, value in decisions.items() if key not in conflicts}
 
 
 def _parse(text: str) -> Any:
@@ -424,7 +454,7 @@ class _Parser:
 
     def array(self, depth: int) -> list[Any]:
         self.i += 1
-        result = []
+        result: list[Any] = []
         self.ws()
         if self.take("]"):
             return result
@@ -470,17 +500,19 @@ def _write(value: Any, indent: int = 0) -> str:
     if value is None or isinstance(value, (str, bool)):
         return json.dumps(value, ensure_ascii=True)
     if isinstance(value, dict):
-        if not value:
+        mapping = cast(dict[str, Any], value)
+        if not mapping:
             return "{}"
         parts = [
             "  " * (indent + 1) + json.dumps(k, ensure_ascii=True) + ": " + _write(v, indent + 1)
-            for k, v in value.items()
+            for k, v in mapping.items()
         ]
         return "{\n" + ",\n".join(parts) + "\n" + "  " * indent + "}"
     if isinstance(value, list):
-        if not value:
+        values = cast(list[Any], value)
+        if not values:
             return "[]"
         return (
-            "[\n" + ",\n".join("  " * (indent + 1) + _write(v, indent + 1) for v in value) + "\n" + "  " * indent + "]"
+            "[\n" + ",\n".join("  " * (indent + 1) + _write(v, indent + 1) for v in values) + "\n" + "  " * indent + "]"
         )
     raise TypeError("unsupported JSON value")

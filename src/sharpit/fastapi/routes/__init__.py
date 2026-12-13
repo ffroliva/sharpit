@@ -70,14 +70,14 @@ def _strict_json_object(raw: bytes) -> dict[str, Any] | None:
         raise ValueError("non-finite number")
 
     try:
-        value = json.loads(
+        value: object = json.loads(
             raw.decode("utf-8"),
             object_pairs_hook=pairs,
             parse_constant=reject_constant,
         )
     except (UnicodeError, ValueError, json.JSONDecodeError):
         return None
-    return value if isinstance(value, dict) else None
+    return cast(dict[str, Any], value) if isinstance(value, dict) else None
 
 
 def _page(request: Request) -> tuple[int | None, int | None]:
