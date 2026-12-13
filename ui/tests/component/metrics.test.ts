@@ -1,0 +1,33 @@
+// @vitest-environment jsdom
+import { expect, it } from 'vitest';
+import { harness, json, until } from './support';
+
+const h = harness();
+
+it('renders grouped meters and server paging, then loads measurements and samples for a selected meter', async () => {
+  const views = import.meta.glob('../../src/views/*.svelte', { eager: true });
+  const component = (views['../../src/views/Metrics.svelte'] as { default: Parameters<typeof h.mount>[0] }).default;
+  h.route((url) => {
+    if (url.startsWith('api/metrics/detail?')) return json(200, { metricsAvailable: true, name: 'requests.total', description: 'Requests', baseUnit: 'count', type: 'COUNTER', measurements: [{ statistic: 'COUNT', value: 7 }], availableTags: [{ key: 'route', values: ['/health'], truncated: false }], samples: [{ tags: [{ key: 'route', value: '/health' }], measurements: [{ statistic: 'COUNT', value: 7 }] }], totalSamples: 1, samplePage: { total: 1, matched: 1, offset: 0, limit: 100, returned: 1, hasMore: false }, samplesTruncated: false, provenance: null });
+    if (url.startsWith('api/metrics?')) return json(200, { metricsAvailable: true, total: 1, meters: [{ name: 'requests.total', description: 'Requests', baseUnit: 'count', type: 'COUNTER', availableTags: [], provenance: null }], availableTypes: ['COUNTER'], page: { total: 1, matched: 1, offset: 0, limit: 200, returned: 1, hasMore: false }, groups: [{ id: 'web', label: 'Web', contributor: 'fastapi', summary: 'HTTP', interpretation: 'Host requests', meterCount: 1, describedMeterCount: 1, families: [], commonTagKeys: [], baseUnits: ['count'] }], catalogueVersion: '2026.1' });
+    return undefined;
+  });
+  h.mount(component);
+  await until(() => expect(h.text()).toContain('requests.total'));
+  expect(h.text()).toContain('Web');
+  h.target.querySelector<HTMLButtonElement>('button.meter')?.click();
+  await until(() => expect(h.text()).toContain('/health'));
+  expect(h.text()).toContain('7');
+  expect(h.calls('GET')).toHaveLength(2);
+  expect(h.calls('GET').every((url) => url.startsWith('api/metrics'))).toBe(true);
+});
+
+it('shows unavailable metrics without describing an empty registry as zero meters', async () => {
+  const views = import.meta.glob('../../src/views/*.svelte', { eager: true });
+  const component = (views['../../src/views/Metrics.svelte'] as { default: Parameters<typeof h.mount>[0] }).default;
+  h.route((url) => url.startsWith('api/metrics?') ? json(200, { metricsAvailable: false, total: 0, meters: [], availableTypes: [], page: { total: 0, matched: 0, offset: 0, limit: 200, returned: 0, hasMore: false }, groups: [], catalogueVersion: null }) : undefined);
+  h.mount(component);
+  await until(() => expect(h.text()).toMatch(/unavailable|not available/i));
+  expect(h.text()).not.toContain('0 meters');
+  expect(h.calls('GET')).toEqual(['api/metrics?offset=0&limit=200']);
+});
