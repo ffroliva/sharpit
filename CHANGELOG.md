@@ -26,8 +26,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - The local pentest scan reports publicly cacheable authentication challenges and cross-origin embedding of responses
   that set session cookies. HTML and SVG content types, HTML doctypes, and `<html` or `<svg` markers at the start of an
   untyped body identify browser documents; JSON content types remain outside browser-header checks.
-- Security scans identify disabled Python TLS verification, unsafe deserialization sinks, JWT decodes without an
-  expected issuer, and unauthenticated mounted operations and metrics routes from source and route metadata.
+- Security scans identify disabled Python TLS verification, JWT decodes without an expected issuer, and
+  unauthenticated mounted operations and metrics routes from source and route metadata.
+- Pentesting scans identify unsafe Python deserialization calls (`PT-A08-001`) from application source. A scan that
+  cannot read all of the source is reported as `PARTIAL`.
 
 ### Changed
 

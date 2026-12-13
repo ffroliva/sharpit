@@ -35,6 +35,7 @@ from hypothesis import settings
 
 import sharpit.settings as sharpit_settings
 from sharpit.engine import sqla
+from sharpit.engine.appsource import SourceIndex
 from sharpit.engine.capture import transactions
 from sharpit.engine.sources import sqlite
 from sharpit.engine.sqltext.identity import load_key
@@ -602,3 +603,9 @@ def _logging_unchanged(request: pytest.FixtureRequest) -> Iterator[None]:
     after = _logging_snapshot()
     changed = sorted(name for name in before if after.get(name) != before[name])
     assert changed == [], "test leaked logging state (use the restore_logging fixture)"
+
+
+@pytest.fixture
+def readable_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """For apps built inside a test function: no module holds them, so their source would count as not evaluated."""
+    monkeypatch.setattr("sharpit.engine.tools.pentesting_source_index", lambda _ctx: SourceIndex())
