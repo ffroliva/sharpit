@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from sharpit.engine.masking import Masker
+from sharpit.engine.sqltext import Dialect, error_text
 
 Dto = dict[str, Any]
 Row = dict[str, Any]
@@ -82,23 +83,8 @@ def diagnostic(source: str, level: str, message: str | None) -> Dto:
     return {"source": source, "level": level, "message": message}
 
 
-_DENIED_CODES = frozenset({1044, 1142, 1227})
-_TIMEOUT_CODES = frozenset({1205, 1969, 3024})
-_LOST_CODES = frozenset({2006, 2013})
-
-
-def error_reason(exc: Exception) -> str:
-    """BootUI ``MySqlQuery.reason``: a fixed sentence per failure class, never the driver's text or the SQL."""
-    driver = getattr(exc, "orig", None) or exc
-    code = getattr(driver, "errno", None) or next(iter(driver.args), None)
-    state = str(getattr(driver, "sqlstate", None) or "")
-    if code in _TIMEOUT_CODES or state == "HYT00":
-        return "Time budget or server SELECT/metadata-lock timeout reached; missing rows are unknown."
-    if code in _DENIED_CODES:
-        return "The connected account cannot read this source; check table-specific SELECT or optional PROCESS."
-    if code in _LOST_CODES or state.startswith("08"):
-        return "The database connection became unusable; missing rows are unknown."
-    return "The source could not be read on this server. No raw database error or SQL is exposed."
+def reason(masker: Masker, exc: Exception) -> str:
+    return error_text(masker, exc, Dialect.MYSQL_FAMILY, known=True) or type(exc).__name__
 
 
 def rows(conn: Any, sql: str, parameters: tuple[Any, ...] = ()) -> list[Row]:

@@ -285,8 +285,7 @@ class FakeMySqlConnection:
         }
         failure_kind = failure_aliases.get(kind, kind) if failure_aliases.get(kind) in self.failures else kind
         if failure_kind in self.failures:
-            failure = self.failures[failure_kind]
-            raise failure if isinstance(failure, Exception) else RuntimeError(failure)
+            raise RuntimeError(self.failures[failure_kind])
         _check_shape(sql, mariadb=self.dialect.is_mariadb)
         if kind == "STATUS_PFS":
             rows = self.rows.get(kind, self.rows.get("STATUS", default_rows(kind)))
