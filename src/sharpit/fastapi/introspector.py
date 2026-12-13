@@ -94,6 +94,7 @@ def _version(dist: str) -> str | None:
 
 
 _MOUNT_SUFFIX = "/{path}"
+_CONVERTER = re.compile(r":[A-Za-z_]\w*(?=\})")  # the schema writes "{name:path}" as "{name}"
 _UNEXPANDED_ROUTER = "<unexpanded include_router>"
 _ANY_PATH = "(any)"
 
@@ -138,11 +139,14 @@ def _openapi_state(app_values: dict[str, object]) -> tuple[bool, bool | None, se
     return False, None, None
 
 
-def _listed_methods(route: ApiRouteInfo, cached_operations: set[tuple[str, str]] | None) -> frozenset[str] | None:
-    """The route's methods the cached schema lists, or None without a readable cached schema."""
+def _listed_methods(
+    methods: tuple[str, ...], path: str, cached_operations: set[tuple[str, str]] | None
+) -> frozenset[str] | None:
+    """The methods of ``path`` the cached schema lists, or None without a readable cached schema."""
     if cached_operations is None:
         return None
-    return frozenset(method.upper() for method in route.methods if (method, route.path) in cached_operations)
+    schema_path = _CONVERTER.sub("", path)
+    return frozenset(method.upper() for method in methods if (method, schema_path) in cached_operations)
 
 
 def _documented(route: ApiRouteInfo, schema_present: bool, documentation_available: bool | None) -> bool | None:
@@ -487,11 +491,23 @@ class FastApiIntrospector:
         # added after install show up.
         return [info for info, _ in self._entries()]
 
+    def _documentation_of(
+        self, info: RouteInfo, route: ApiRouteInfo, root_schema: tuple[bool, bool | None, set[tuple[str, str]] | None]
+    ) -> tuple[bool | None, frozenset[str] | None]:
+        """The documented flag and listed methods, from the schema of the app that serves the route."""
+        schema, path = root_schema, route.path
+        owner = self._mount_owners.get(id(info))
+        if owner is not None:
+            app, base = owner
+            schema, path = _openapi_state(_attrs(app)), path.removeprefix(base.rstrip("/"))
+        present, available, operations = schema
+        return _documented(route, present, available), _listed_methods(route.methods, path, operations)
+
     def api_model(self) -> ApiModel:
         """Route metadata for the REST API advisor: ``APIRoute`` attributes only, never ``app.openapi()``."""
         routes: list[ApiRouteInfo] = []
         limitations: list[str] = []
-        schema_present, documentation_available, cached_operations = _openapi_state(_attrs(self.app))
+        root_schema = _openapi_state(_attrs(self.app))
         entries = list(self._entries())  # the walk is complete before any route's overrides are judged
         overridden = overridden_calls(self._walked_apps)
         for info, route in entries:
@@ -503,8 +519,7 @@ class FastApiIntrospector:
                     limitations.append(opaque_mount_limitation(base))
             elif not issubclass(type(route), WebSocketRoute) and _attrs(route).get("endpoint") is not None:
                 api_info = _api_route(info, route, overridden)
-                documented = _documented(api_info, schema_present, documentation_available)
-                listed = _listed_methods(api_info, cached_operations)
+                documented, listed = self._documentation_of(info, api_info, root_schema)
                 routes.append(replace(api_info, documented=documented, documented_methods=listed))
         handlers: Any = _attrs(self.app).get("exception_handlers")
         handler_map = cast(dict[object, object], handlers)
@@ -514,13 +529,12 @@ class FastApiIntrospector:
             else ()
         )
         error_handlers, error_limitations = error_handler_infos(self.app, self.exclude_mount)
-        return ApiModel(
-            tuple(routes), names, (*limitations, *error_limitations), error_handlers, documentation_available, True
-        )
+        return ApiModel(tuple(routes), names, (*limitations, *error_limitations), error_handlers, root_schema[1], True)
 
     def _entries(self) -> Iterator[tuple[RouteInfo, object | None]]:
         routes = _route_list(self.app)
         self._mounts_by_route: dict[int, tuple[tuple[int, str | None], ...]] = {}
+        self._mount_owners: dict[int, tuple[object, str]] = {}  # row id to (innermost mounted app, its prefix)
         self._walked_apps: list[object] = [self.app]  # whose dependency_overrides can replace a route's
         self._included_dependencies_by_route: dict[int, tuple[object, ...]] = {}
         self._fastapi_routes: set[int] = set()  # routes whose enclosing app is FastAPI: dependencies classify
@@ -652,7 +666,7 @@ class FastApiIntrospector:
             issubclass(app_type, _fastapi_classes().apps) or not issubclass(app_type, Starlette)
         )
         if children and app_id not in path_apps and depth < MAX_DEPTH:
-            yield from self._walk(
+            for row, leaf in self._walk(
                 children,
                 base,
                 inner_host,
@@ -660,7 +674,9 @@ class FastApiIntrospector:
                 depth + 1,
                 mounts=nested_mounts,
                 in_fastapi=child_fastapi,
-            )
+            ):
+                self._mount_owners.setdefault(id(row), (base_app, base))  # the innermost mount sets it first
+                yield row, leaf
         else:
             route_name = values.get("name")
             info = RouteInfo(
