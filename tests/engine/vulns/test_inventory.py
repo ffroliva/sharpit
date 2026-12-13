@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from dataclasses import FrozenInstanceError
+from importlib.metadata import distributions
 from pathlib import Path
 
 import pytest
@@ -213,3 +214,24 @@ def test_license_url_without_a_scheme_is_not_recognised(value: str):
     (package,) = inventory(lambda: [FakeDist("demo", "1.0", metadata={"License": value})])
 
     assert [(entry["spdxId"], entry["category"]) for entry in package.license["entries"]] == [(None, "OTHER_UNKNOWN")]
+
+
+def test_a_metadata_file_that_is_not_utf8_is_listed_with_incomplete_license_evidence(tmp_path: Path):
+    for name, extra in (("bad", b"License: MIT\nAuthor: Jos\xe9\n"), ("good", b"License-Expression: MIT\n")):
+        info = tmp_path / f"{name}-1.0.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_bytes(b"Metadata-Version: 2.1\nName: %b\nVersion: 1.0\n" % name.encode() + extra)
+
+    packages, raised = [], ""
+    try:
+        packages = inventory(lambda: distributions(path=[str(tmp_path)]))
+    except UnicodeDecodeError as error:
+        raised = str(error)
+    assert raised == "", "one undecodable METADATA file stops the whole inventory"
+    found = {package.name: package for package in packages}
+
+    assert sorted(found) == ["bad", "good"]
+    assert found["bad"].version == "1.0"
+    assert found["bad"].license["incomplete"] is True
+    assert [entry["spdxId"] for entry in found["bad"].license["entries"]] == ["MIT"]
+    assert found["good"].license["incomplete"] is False
