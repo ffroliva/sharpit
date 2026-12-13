@@ -612,7 +612,7 @@ describe('Dependencies licence and VEX evidence', () => {
     });
     render();
     await until(() => expect(phase()).toBe('results'));
-    expect(fetchMock.mock.calls.filter(([, init]) => ['POST', 'DELETE'].includes(init?.method ?? '')).length).toBe(0);
+    expect(fetchMock.mock.calls.filter(([, init]) => ['POST', 'DELETE'].includes(init?.method ?? ''))).toHaveLength(0);
     expect([...target.querySelectorAll('button')].some((b) => /triage/i.test(b.textContent ?? ''))).toBe(true);
     button(/triage/i).click();
     await until(() => expect(target.querySelector('form[aria-label="Vulnerability triage"]')).not.toBeNull());
@@ -749,7 +749,7 @@ describe('Dependencies licence and VEX evidence', () => {
     expect(edit).toBeDefined();
     expect(edit!.disabled).toBe(true);
     expect(text()).toContain('VEX (Vulnerability Exploitability eXchange)');
-    expect(fetchMock.mock.calls.filter(([, init]) => ['POST', 'DELETE'].includes(init?.method ?? '')).length).toBe(0);
+    expect(fetchMock.mock.calls.filter(([, init]) => ['POST', 'DELETE'].includes(init?.method ?? ''))).toHaveLength(0);
   });
 
   it('clears saved triage only when Clear triage is pressed', async () => {
