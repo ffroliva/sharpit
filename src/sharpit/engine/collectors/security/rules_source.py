@@ -230,10 +230,12 @@ def _jwt_audience(inputs: Inputs) -> list[Violation]:
 def _import_names(tree: ast.Module, module: str) -> tuple[set[str], dict[str, str]]:
     modules: set[str] = set()
     members: dict[str, str] = {}
-    for statement in tree.body:
+    for statement in ast.walk(tree):
         if isinstance(statement, ast.Import):
             modules.update(
-                alias.asname or alias.name.split(".")[0] for alias in statement.names if alias.name == module
+                alias.asname or alias.name.split(".")[0]
+                for alias in statement.names
+                if alias.name == module or (alias.asname is None and alias.name.startswith(f"{module}."))
             )
         elif isinstance(statement, ast.ImportFrom) and statement.level == 0 and statement.module == module:
             members.update((alias.asname or alias.name, alias.name) for alias in statement.names)

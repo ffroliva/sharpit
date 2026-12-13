@@ -229,6 +229,50 @@ def test_tls_unverified_calls_fire_tls003(run_rule: RuleRun, tmp_path: Path):
     assert definition.severity == "HIGH"
 
 
+def test_tls_imports_inside_functions_and_dotted_imports_fire(run_rule: RuleRun, tmp_path: Path):
+    package = _package(tmp_path)
+    (package / "tls.py").write_text(
+        "def fetch(url):\n"
+        "    import requests.adapters\n"
+        "    requests.get(url, verify=False)\n"
+        "    import requests as req\n"
+        "    req.get(url, verify=False)\n"
+        "    requests.get(url, verify=False)\n"
+        "    import requests.adapters as adapters\n"
+        "    adapters.get(url, verify=False)\n"
+        "try:\n"
+        "    import httpx as client\n"
+        "except ImportError:\n"
+        "    client = None\n"
+        "if client:\n"
+        "    client.get(url, verify=False)\n",
+        encoding="utf-8",
+    )
+    (package / "aliases.py").write_text(
+        "import requests as req\n"
+        "req.get(url, verify=False)\n"
+        "requests.get(url, verify=False)\n"
+        "import requests.adapters as adapters\n"
+        "adapters.get(url, verify=False)\n",
+        encoding="utf-8",
+    )
+
+    found = run_rule("QS-TLS-003", FastAPI(), source=package)
+
+    assert _targets(found) == ["shop/aliases.py:2", "shop/tls.py:3", "shop/tls.py:5", "shop/tls.py:6", "shop/tls.py:14"]
+
+
+def test_deserialization_import_inside_try_fires(run_rule: RuleRun, tmp_path: Path):
+    package = _package(tmp_path)
+    (package / "serialization.py").write_text(
+        "try:\n    import pickle as serializer\nexcept ImportError:\n    serializer = None\n"
+        "if serializer:\n    serializer.loads(payload)\n",
+        encoding="utf-8",
+    )
+
+    assert _targets(run_rule("PT-A08-001", FastAPI(), source=package)) == ["shop/serialization.py:6"]
+
+
 def test_tls_hostname_checks_fire_tls005(run_rule: RuleRun, tmp_path: Path):
     # ported: QuarkusSecurityScannerTest.disabledTlsHostnameVerificationFlagsTls005
     package = _package(tmp_path)
