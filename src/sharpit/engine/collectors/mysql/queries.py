@@ -4,7 +4,7 @@ from __future__ import annotations
 
 CAPABILITIES_SQL = (
     "SELECT @@version AS version, @@version_comment AS version_comment, @@performance_schema AS performance_schema, "
-    "@@lower_case_table_names AS lower_case_table_names"
+    "@@lower_case_table_names AS lower_case_table_names, CURRENT_USER() AS account LIMIT 1"
 )
 
 CONSUMERS_SQL = """
@@ -96,41 +96,69 @@ ORDER BY NAME LIMIT 2
 
 SERVER_ID_SQL = "SELECT @@server_uuid AS server_id LIMIT 1"
 
-SETTINGS_SQL = "SHOW GLOBAL VARIABLES"
-
-CURATED_SETTINGS: tuple[str, ...] = (
-    "autocommit",
-    "binlog_format",
-    "character_set_server",
-    "collation_server",
-    "connect_timeout",
-    "default_authentication_plugin",
-    "innodb_buffer_pool_instances",
+MYSQL_SETTINGS: tuple[str, ...] = (
+    "max_connections",
     "innodb_buffer_pool_size",
     "innodb_flush_log_at_trx_commit",
-    "innodb_lock_wait_timeout",
-    "innodb_log_file_size",
-    "interactive_timeout",
-    "lock_wait_timeout",
-    "log_queries_not_using_indexes",
-    "long_query_time",
-    "max_connections",
-    "max_execution_time",
-    "max_heap_table_size",
-    "read_only",
-    "slow_query_log",
-    "sql_mode",
-    "super_read_only",
     "sync_binlog",
-    "table_open_cache",
-    "thread_cache_size",
-    "tmp_table_size",
+    "log_bin",
+    "read_only",
+    "super_read_only",
     "transaction_isolation",
-    "version",
-    "version_comment",
-    "version_compile_os",
-    "wait_timeout",
+    "transaction_read_only",
+    "innodb_lock_wait_timeout",
+    "performance_schema",
+    "performance_schema_digests_size",
+    "performance_schema_max_digest_length",
+    "max_digest_length",
+    "information_schema_stats_expiry",
+    "tmp_table_size",
+    "sql_mode",
 )
+
+MARIADB_SETTINGS: tuple[str, ...] = tuple(
+    name for name in MYSQL_SETTINGS if name not in ("super_read_only", "information_schema_stats_expiry")
+)
+
+MYSQL_SETTINGS_SQL = """
+SELECT 'max_connections' AS name, CAST(@@global.max_connections AS CHAR) AS value
+UNION ALL SELECT 'innodb_buffer_pool_size', CAST(@@global.innodb_buffer_pool_size AS CHAR)
+UNION ALL SELECT 'innodb_flush_log_at_trx_commit', CAST(@@global.innodb_flush_log_at_trx_commit AS CHAR)
+UNION ALL SELECT 'sync_binlog', CAST(@@global.sync_binlog AS CHAR)
+UNION ALL SELECT 'log_bin', CAST(@@global.log_bin AS CHAR)
+UNION ALL SELECT 'read_only', CAST(@@global.read_only AS CHAR)
+UNION ALL SELECT 'super_read_only', CAST(@@global.super_read_only AS CHAR)
+UNION ALL SELECT 'transaction_isolation', CAST(@@global.transaction_isolation AS CHAR)
+UNION ALL SELECT 'transaction_read_only', CAST(@@global.transaction_read_only AS CHAR)
+UNION ALL SELECT 'innodb_lock_wait_timeout', CAST(@@global.innodb_lock_wait_timeout AS CHAR)
+UNION ALL SELECT 'performance_schema', CAST(@@global.performance_schema AS CHAR)
+UNION ALL SELECT 'performance_schema_digests_size', CAST(@@global.performance_schema_digests_size AS CHAR)
+UNION ALL SELECT 'performance_schema_max_digest_length', CAST(@@global.performance_schema_max_digest_length AS CHAR)
+UNION ALL SELECT 'max_digest_length', CAST(@@global.max_digest_length AS CHAR)
+UNION ALL SELECT 'information_schema_stats_expiry', CAST(@@global.information_schema_stats_expiry AS CHAR)
+UNION ALL SELECT 'tmp_table_size', CAST(@@global.tmp_table_size AS CHAR)
+UNION ALL SELECT 'sql_mode', CAST(@@global.sql_mode AS CHAR)
+LIMIT %s
+"""
+
+MARIADB_SETTINGS_SQL = """
+SELECT 'max_connections' AS name, CAST(@@global.max_connections AS CHAR) AS value
+UNION ALL SELECT 'innodb_buffer_pool_size', CAST(@@global.innodb_buffer_pool_size AS CHAR)
+UNION ALL SELECT 'innodb_flush_log_at_trx_commit', CAST(@@global.innodb_flush_log_at_trx_commit AS CHAR)
+UNION ALL SELECT 'sync_binlog', CAST(@@global.sync_binlog AS CHAR)
+UNION ALL SELECT 'log_bin', CAST(@@global.log_bin AS CHAR)
+UNION ALL SELECT 'read_only', CAST(@@global.read_only AS CHAR)
+UNION ALL SELECT 'transaction_isolation', CAST(@@global.transaction_isolation AS CHAR)
+UNION ALL SELECT 'transaction_read_only', CAST(@@global.transaction_read_only AS CHAR)
+UNION ALL SELECT 'innodb_lock_wait_timeout', CAST(@@global.innodb_lock_wait_timeout AS CHAR)
+UNION ALL SELECT 'performance_schema', CAST(@@global.performance_schema AS CHAR)
+UNION ALL SELECT 'performance_schema_digests_size', CAST(@@global.performance_schema_digests_size AS CHAR)
+UNION ALL SELECT 'performance_schema_max_digest_length', CAST(@@global.performance_schema_max_digest_length AS CHAR)
+UNION ALL SELECT 'max_digest_length', CAST(@@global.max_digest_length AS CHAR)
+UNION ALL SELECT 'tmp_table_size', CAST(@@global.tmp_table_size AS CHAR)
+UNION ALL SELECT 'sql_mode', CAST(@@global.sql_mode AS CHAR)
+LIMIT %s
+"""
 
 SESSIONS_SQL = """
 SELECT THREAD_ID AS thread_id,

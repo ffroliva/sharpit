@@ -14,6 +14,7 @@ from sharpit.engine.collectors.mysql.sections import (
     collect_metrics,
     collect_replication,
     collect_sessions,
+    collect_settings,
     collect_statements,
     collect_tables,
 )
@@ -582,19 +583,92 @@ def test_mariadb_replication_keeps_receiver_unknown_and_empty_channels_complete(
     assert empty_section["reason"] is None
 
 
+def test_settings_are_the_fixed_mysql_and_mariadb_allow_lists() -> None:
+    mysql_names = (
+        "max_connections",
+        "innodb_buffer_pool_size",
+        "innodb_flush_log_at_trx_commit",
+        "sync_binlog",
+        "log_bin",
+        "read_only",
+        "super_read_only",
+        "transaction_isolation",
+        "transaction_read_only",
+        "innodb_lock_wait_timeout",
+        "performance_schema",
+        "performance_schema_digests_size",
+        "performance_schema_max_digest_length",
+        "max_digest_length",
+        "information_schema_stats_expiry",
+        "tmp_table_size",
+        "sql_mode",
+    )
+    maria_names = tuple(
+        name for name in mysql_names if name not in ("super_read_only", "information_schema_stats_expiry")
+    )
+    mysql_conn = FakeMySqlConnection().with_rows(
+        "SETTINGS",
+        *({"name": name, "value": "1"} for name in reversed(mysql_names) if name != "sql_mode"),
+    )
+    mysql_data = DataSourceData("mysql")
+
+    collect_settings(mysql_conn, RowLimits(max_settings=40), mysql_data, MASKED)
+
+    expected_mysql = tuple(name for name in mysql_names if name != "sql_mode")
+    assert tuple(row["name"] for row in mysql_data.settings) == expected_mysql
+    assert all(row["scope"] == "GLOBAL" for row in mysql_data.settings)
+    assert all(row["source"] == "global-system-variables" for row in mysql_data.settings)
+    mysql_sql = next(sql for sql in mysql_conn.sql if "@@global.max_connections" in sql)
+    assert "SHOW GLOBAL VARIABLES" not in mysql_sql
+    assert "LIMIT %s" in mysql_sql
+    assert tuple(name for name in mysql_names if f"@@global.{name}" in mysql_sql) == mysql_names
+    assert mysql_conn.parameters[mysql_conn.sql.index(mysql_sql)] == (40,)
+
+    maria_conn = FakeMySqlConnection("mariadb", (10, 11, 0)).with_rows(
+        "SETTINGS", *({"name": name, "value": "1"} for name in reversed(maria_names))
+    )
+    maria_data = DataSourceData("mariadb")
+
+    collect_capabilities(maria_conn, maria_data)
+    collect_settings(maria_conn, RowLimits(max_settings=15), maria_data, MASKED)
+
+    assert tuple(row["name"] for row in maria_data.settings) == maria_names
+    maria_sql = next(sql for sql in maria_conn.sql if "@@global.max_connections" in sql)
+    assert "@@global.super_read_only" not in maria_sql
+    assert "@@global.information_schema_stats_expiry" not in maria_sql
+
+
 def test_tables_join_schema_scoped_io_counts_and_timing_with_catalog_estimates() -> None:
     # ported: MySqlInstrumentationTests.serverNormalizedKeysJoinCatalogAndIoEvidenceUnderFoldedIdentifierMode
     conn = (
         FakeMySqlConnection()
-        .with_rows("CAPABILITIES", {"version": "8.4.0", "version_comment": "MySQL Community Server", "performance_schema": 1})
+        .with_rows(
+            "CAPABILITIES", {"version": "8.4.0", "version_comment": "MySQL Community Server", "performance_schema": 1}
+        )
         .with_rows("DATABASE", {"current_database": "app"})
         .with_rows(
             "TABLES",
-            {"table_schema": "app", "table_name": "orders", "instrumentation_name": "orders", "table_type": "BASE TABLE", "engine": "InnoDB", "table_rows": "5", "data_length": "256", "index_length": "128"},
+            {
+                "table_schema": "app",
+                "table_name": "orders",
+                "instrumentation_name": "orders",
+                "table_type": "BASE TABLE",
+                "engine": "InnoDB",
+                "table_rows": "5",
+                "data_length": "256",
+                "index_length": "128",
+            },
         )
         .with_rows(
             "TABLE_IO",
-            {"object_schema": "app", "table_name": "orders", "instrumentation_name": "orders", "read_ops": "9", "write_ops": "3", "time": "2500000000"},
+            {
+                "object_schema": "app",
+                "table_name": "orders",
+                "instrumentation_name": "orders",
+                "read_ops": "9",
+                "write_ops": "3",
+                "time": "2500000000",
+            },
         )
     )
     data = DataSourceData("primary")
@@ -617,14 +691,38 @@ def test_tables_join_schema_scoped_io_counts_and_timing_with_catalog_estimates()
 def test_table_io_rows_and_instrumentation_rules_are_bounded() -> None:
     conn = (
         FakeMySqlConnection()
-        .with_rows("CAPABILITIES", {"version": "8.4.0", "version_comment": "MySQL Community Server", "performance_schema": 1})
+        .with_rows(
+            "CAPABILITIES", {"version": "8.4.0", "version_comment": "MySQL Community Server", "performance_schema": 1}
+        )
         .with_rows("DATABASE", {"current_database": "app"})
         .with_rows(
             "TABLES",
-            {"table_schema": "app", "table_name": "a", "instrumentation_name": "a", "table_type": "BASE TABLE", "engine": "InnoDB"},
-            {"table_schema": "app", "table_name": "b", "instrumentation_name": "b", "table_type": "BASE TABLE", "engine": "InnoDB"},
+            {
+                "table_schema": "app",
+                "table_name": "a",
+                "instrumentation_name": "a",
+                "table_type": "BASE TABLE",
+                "engine": "InnoDB",
+            },
+            {
+                "table_schema": "app",
+                "table_name": "b",
+                "instrumentation_name": "b",
+                "table_type": "BASE TABLE",
+                "engine": "InnoDB",
+            },
         )
-        .with_rows("TABLE_IO", {"object_schema": "app", "table_name": "a", "instrumentation_name": "a", "read_ops": "0", "write_ops": "2", "time": "0"})
+        .with_rows(
+            "TABLE_IO",
+            {
+                "object_schema": "app",
+                "table_name": "a",
+                "instrumentation_name": "a",
+                "read_ops": "0",
+                "write_ops": "2",
+                "time": "0",
+            },
+        )
         .with_rows("INSTRUMENTS", {"category": "table", "instruments": 1, "enabled": 1, "timed": 0})
     )
     data = DataSourceData("primary")
@@ -645,11 +743,24 @@ def test_metadata_lock_rows_are_schema_scoped_and_combined_lock_cap_is_shared() 
         FakeMySqlConnection()
         .with_rows(
             "ROW_LOCKS",
-            {"requesting_thread": "10", "blocking_thread": "20", "schema_name": "app", "object_name": "orders", "index_name": "PRIMARY", "requested_mode": "X", "blocking_mode": "S"},
+            {
+                "requesting_thread": "10",
+                "blocking_thread": "20",
+                "schema_name": "app",
+                "object_name": "orders",
+                "index_name": "PRIMARY",
+                "requested_mode": "X",
+                "blocking_mode": "S",
+            },
         )
         .with_rows(
             "METADATA_LOCKS",
-            {"requesting_thread": "11", "schema_name": "app", "object_name": "customers", "requested_mode": "EXCLUSIVE"},
+            {
+                "requesting_thread": "11",
+                "schema_name": "app",
+                "object_name": "customers",
+                "requested_mode": "EXCLUSIVE",
+            },
             {"requesting_thread": "12", "schema_name": "app", "object_name": "invoices", "requested_mode": "SHARED"},
         )
     )
@@ -678,10 +789,33 @@ def test_metadata_lock_rows_are_schema_scoped_and_combined_lock_cap_is_shared() 
 def test_unavailable_metadata_instrumentation_preserves_sessions_and_row_locks() -> None:
     conn = (
         FakeMySqlConnection()
-        .with_rows("CAPABILITIES", {"version": "8.4.0", "version_comment": "MySQL Community Server", "performance_schema": 1})
+        .with_rows(
+            "CAPABILITIES", {"version": "8.4.0", "version_comment": "MySQL Community Server", "performance_schema": 1}
+        )
         .with_rows("DATABASE", {"current_database": "app", "connection_id": 999})
-        .with_rows("SESSIONS", {"thread_id": "10", "connection_id": "11", "user": "app", "host": "localhost", "db": "app", "command": "Query", "state": "executing"})
-        .with_rows("ROW_LOCKS", {"requesting_thread": "10", "blocking_thread": "20", "schema_name": "app", "object_name": "orders", "requested_mode": "X", "blocking_mode": "S"})
+        .with_rows(
+            "SESSIONS",
+            {
+                "thread_id": "10",
+                "connection_id": "11",
+                "user": "app",
+                "host": "localhost",
+                "db": "app",
+                "command": "Query",
+                "state": "executing",
+            },
+        )
+        .with_rows(
+            "ROW_LOCKS",
+            {
+                "requesting_thread": "10",
+                "blocking_thread": "20",
+                "schema_name": "app",
+                "object_name": "orders",
+                "requested_mode": "X",
+                "blocking_mode": "S",
+            },
+        )
         .fail("INSTRUMENTS", "Access denied for setup_instruments")
     )
     data = DataSourceData("primary")

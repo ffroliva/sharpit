@@ -263,9 +263,15 @@ def _status(data: DataSourceData) -> str:
 def _datasource(name: str, data: DataSourceData, changes: list[Dto]) -> Dto:
     return {
         "name": name,
+        "schemaName": data.database_name,
+        "serverVersion": data.server_version,
+        "serverFlavor": data.server_flavor,
+        "account": data.account,
         "databaseName": data.database_name,
         "status": _status(data),
         "message": None,
+        "readStartedAt": data.read_started_at,
+        "readAt": data.read_at,
         "capabilities": data.capabilities
         or {
             "serverVersion": None,
@@ -280,7 +286,9 @@ def _datasource(name: str, data: DataSourceData, changes: list[Dto]) -> Dto:
         "tables": data.tables,
         "lockWaits": data.lock_waits,
         "replicationChannels": data.replication_channels,
+        "replication": data.replication_channels,
         "metrics": data.metrics,
+        "vitalSigns": data.metrics,
         "innodb": data.innodb,
         "settings": data.settings,
         "changes": changes,

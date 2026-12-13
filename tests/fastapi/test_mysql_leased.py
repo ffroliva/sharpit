@@ -76,7 +76,7 @@ def test_full_read_against_mysql_84() -> None:
         states = ds["capabilities"]["sourceStates"]
         unread = [name for name, state in states.items() if state["readability"] == "UNKNOWN"]
         assert unread == []  # a statement that fails to run is reported as unknown, not as an error
-        assert len(ds["sections"]) == 7
+        assert len(ds["sections"]) == 9
         assert client.get("/sharpit/api/mysql").json() == report
     finally:
         engine.dispose()

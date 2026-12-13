@@ -6,3 +6,5 @@ mysql:table-io-dto	adapted	The table report retains sharpit's existing catalog f
 mysql:lock-wait-dto	adapted	The lock list adopts BootUI's bounded thread and object projection; query text and transaction identifiers from the earlier DTO are omitted, and an unknown metadata blocker remains null.
 mysql:replication-section-id	adapted	BootUI uses the replication section id; sharpit retains its existing replication-channels id in the panel report.
 mysql:replication-extra-fields	adapted	BootUI's channel DTO contains the merged channel states, worker counts, error counts and error number; sharpit also retains its existing channelName, serviceState, sourceUuid and masked receiver error text and timestamp fields.
+mysql:lock-waits-section	adapted	BootUI includes lock waits in its associated sessions section; sharpit retains a separate SELECTED_SCHEMA lock-waits section in its panel report.
+mysql:report-compatibility-aliases	adapted	Sharpit emits BootUI's schemaName, vitalSigns and replication fields while retaining databaseName, metrics and replicationChannels for its existing UI consumers.

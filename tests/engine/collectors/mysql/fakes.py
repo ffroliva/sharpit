@@ -18,6 +18,7 @@ def kind_of(sql: str) -> str:
         ("SHOW GLOBAL STATUS", "STATUS"),
         ("performance_schema.global_status", "STATUS_PFS"),
         ("SHOW GLOBAL VARIABLES", "VARIABLES"),
+        ("@@global.max_connections", "SETTINGS"),
         ("information_schema.innodb_lock_waits", "ROW_LOCKS"),
         ("performance_schema.threads", "SESSIONS"),
         ("performance_schema.setup_consumers", "CONSUMERS"),
@@ -57,6 +58,7 @@ def default_rows(kind: str) -> list[Row]:
                 "version": "8.4.0",
                 "version_comment": "MySQL Community Server - GPL",
                 "performance_schema": 1,
+                "account": "app@localhost",
             }
         ],
         "CONSUMERS": [
@@ -68,6 +70,10 @@ def default_rows(kind: str) -> list[Row]:
             {"category": "statement", "instruments": 1, "enabled": 1, "timed": 1},
             {"category": "table", "instruments": 1, "enabled": 1, "timed": 1},
             {"category": "metadata-lock", "instruments": 1, "enabled": 1, "timed": 1},
+        ],
+        "INNODB_METRICS": [
+            {"name": "lock_deadlocks", "value": "0", "status": "enabled"},
+            {"name": "trx_rseg_history_len", "value": "0", "status": "enabled"},
         ],
         "OBJECTS": [{"schema_name": "app", "object_name": "%", "enabled": "YES", "timed": "YES"}],
         "INDEX_USAGE": [],
@@ -110,6 +116,28 @@ def default_rows(kind: str) -> list[Row]:
             {"Variable_name": "max_connections", "Value": "151"},
             {"Variable_name": "version", "Value": "8.4.0"},
             {"Variable_name": "autocommit", "Value": "ON"},
+        ],
+        "SETTINGS": [
+            {"name": name, "value": "1"}
+            for name in (
+                "max_connections",
+                "innodb_buffer_pool_size",
+                "innodb_flush_log_at_trx_commit",
+                "sync_binlog",
+                "log_bin",
+                "read_only",
+                "super_read_only",
+                "transaction_isolation",
+                "transaction_read_only",
+                "innodb_lock_wait_timeout",
+                "performance_schema",
+                "performance_schema_digests_size",
+                "performance_schema_max_digest_length",
+                "max_digest_length",
+                "information_schema_stats_expiry",
+                "tmp_table_size",
+                "sql_mode",
+            )
         ],
         "SESSIONS": [
             {
@@ -246,10 +274,16 @@ class FakeMySqlConnection:
         if "@@SESSION.transaction_read_only" in sql or "@@SESSION.tx_read_only" in sql:
             ro_count = sum(1 for s in self.sql if "transaction_read_only" in s or "tx_read_only" in s)
             return _Result([{"read_only": 0 if ro_count <= 1 else 1}])
-        if any(v in sql for v in ("max_execution_time", "max_statement_time", "innodb_lock_wait_timeout")):
+        if sql.startswith("SELECT @@SESSION.") and any(
+            v in sql for v in ("max_execution_time", "max_statement_time", "innodb_lock_wait_timeout")
+        ):
             return _Result([{"timeout": 0}])
         kind = kind_of(sql)
-        failure_kind = "REPLICATION" if kind == "REPLICATION_RECEIVER" and "REPLICATION" in self.failures else kind
+        failure_aliases = {
+            "REPLICATION_RECEIVER": "REPLICATION",
+            "SETTINGS": "VARIABLES",
+        }
+        failure_kind = failure_aliases.get(kind, kind) if failure_aliases.get(kind) in self.failures else kind
         if failure_kind in self.failures:
             raise RuntimeError(self.failures[failure_kind])
         _check_shape(sql, mariadb=self.dialect.is_mariadb)
@@ -257,6 +291,8 @@ class FakeMySqlConnection:
             rows = self.rows.get(kind, self.rows.get("STATUS", default_rows(kind)))
         elif kind == "REPLICATION_RECEIVER":
             rows = self.rows.get(kind, self.rows.get("REPLICATION", default_rows(kind)))
+        elif kind == "SETTINGS":
+            rows = self.rows.get(kind, self.rows.get("VARIABLES", default_rows(kind)))
         else:
             rows = self.rows.get(kind, default_rows(kind))
         return _Result(_filter_rows(kind, rows, parameters, _limit_of(sql)))
@@ -349,7 +385,7 @@ def _limit_of(sql: str) -> int | None:
     return None
 
 
-_SCHEMAS = {"performance_schema", "information_schema", "sys", "mysql"}
+_SCHEMAS = {"performance_schema", "information_schema", "sys", "mysql", "global"}
 _DECLARED = re.compile(r"\b(?:FROM|JOIN)\s+[\w.]+\s+(?:AS\s+)?(\w+)", re.IGNORECASE)
 _QUALIFIER = re.compile(r"\b([A-Za-z_]\w*)\.[A-Za-z_]")
 # MySQL 8.0 removed information_schema.INNODB_LOCK_WAITS; MariaDB has no performance_schema.data_lock_waits.

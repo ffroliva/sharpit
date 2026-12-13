@@ -5,15 +5,42 @@ from __future__ import annotations
 import contextlib
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any, cast
 
+from sharpit.engine.collectors.mysql.common import (
+    SECTIONS,
+    DataSourceData,
+    Dto,
+    Row,
+    section_dto,
+)
+from sharpit.engine.collectors.mysql.common import (
+    counter as _counter,
+)
+from sharpit.engine.collectors.mysql.common import (
+    diagnostic as _diagnostic,
+)
+from sharpit.engine.collectors.mysql.common import (
+    integer as _integer,
+)
+from sharpit.engine.collectors.mysql.common import (
+    mask_text as _mask_text,
+)
+from sharpit.engine.collectors.mysql.common import (
+    masked_value as _masked_value,
+)
+from sharpit.engine.collectors.mysql.common import (
+    reason as _reason,
+)
+from sharpit.engine.collectors.mysql.common import (
+    rows as _rows,
+)
 from sharpit.engine.collectors.mysql.limits import ReadBudget, RowLimits, read_one_past
 from sharpit.engine.collectors.mysql.queries import (
     CAPABILITIES_SQL,
     CONSUMERS_SQL,
-    CURATED_SETTINGS,
     DATABASE_SQL,
     DIGEST_OVERFLOW_SQL,
     INDEX_USAGE_SQL,
@@ -23,16 +50,11 @@ from sharpit.engine.collectors.mysql.queries import (
     MAX_OBJECT_RULES,
     METADATA_LOCKS_SQL,
     OBJECT_RULES_SQL,
-    REPLICATION_APPLIER_SQL,
-    REPLICATION_COORDINATOR_SQL,
-    REPLICATION_RECEIVER_SQL,
-    REPLICATION_WORKER_SQL,
     ROW_LOCK_WAITS_MARIADB_EXACT_SQL,
     ROW_LOCK_WAITS_MARIADB_SQL,
     ROW_LOCK_WAITS_SQL,
     SERVER_ID_SQL,
     SESSIONS_SQL,
-    SETTINGS_SQL,
     STATEMENTS_COUNT_SQL,
     STATEMENTS_TIMED_SQL,
     STATUS_SHOW_SQL,
@@ -44,52 +66,12 @@ from sharpit.engine.collectors.mysql.queries import (
     TRANSACTIONS_SQL,
 )
 from sharpit.engine.collectors.mysql.querytext import mysql_query_text
+from sharpit.engine.collectors.mysql.replication import collect_replication
+from sharpit.engine.collectors.mysql.settings import collect_settings
 from sharpit.engine.masking import Exposure, Masker
-from sharpit.engine.sqltext import Dialect, error_text
 
-Dto = dict[str, Any]
-Row = dict[str, Any]
-
-# One title per section, for read and skipped sections alike.
-SECTIONS = (
-    ("vital-signs", "Vital signs"),
-    ("sessions", "Active sessions"),
-    ("statements", "Top normalized statements"),
-    ("indexes", "Index usage and efficiency"),
-    ("tables", "Largest tables"),
-    ("innodb", "InnoDB"),
-    ("lock-waits", "Lock waits"),
-    ("replication-channels", "Replication channels"),
-    ("settings", "Notable configuration"),
-)
-_TITLES = dict(SECTIONS)
 # A collector called without the context's masker still masks (fails closed).
 _STRICT = Masker(Exposure.MASKED, True)
-
-
-@dataclass
-class DataSourceData:
-    name: str
-    database_name: str | None = None
-    connection_id: str | None = None
-    lower_case_table_names: int | None = None
-    server_id: str | None = None
-    metrics_started_at: int | None = None
-    metrics_observed_at: int | None = None
-    capabilities: Dto = field(default_factory=lambda: {})
-    sections: list[Dto] = field(default_factory=lambda: [])
-    sessions: list[Dto] = field(default_factory=lambda: [])
-    statements: list[Dto] = field(default_factory=lambda: [])
-    indexes: list[Dto] = field(default_factory=lambda: [])
-    tables: list[Dto] = field(default_factory=lambda: [])
-    lock_waits: list[Dto] = field(default_factory=lambda: [])
-    replication_channels: list[Dto] = field(default_factory=lambda: [])
-    metrics: list[Dto] = field(default_factory=lambda: [])
-    innodb: list[Dto] = field(default_factory=lambda: [])
-    settings: list[Dto] = field(default_factory=lambda: [])
-    diagnostics: list[Dto] = field(default_factory=lambda: [])
-    truncated: bool = False
-    object_instrumentation: ObjectInstrumentation | None = None
 
 
 @dataclass(frozen=True)
@@ -155,52 +137,12 @@ def _combine(first: str, second: str) -> str:
     return "ENABLED" if first == second == "ENABLED" else "UNKNOWN"
 
 
-def _diagnostic(source: str, level: str, message: str | None) -> Dto:
-    return {"source": source, "level": level, "message": message}
-
-
-def section_dto(section_id: str, status: str, reason: str | None = None, rows: int = 0, truncated: bool = False) -> Dto:
-    return {"id": section_id, "title": _TITLES[section_id], "status": status, "reason": reason, "hint": None,
-            "rowCount": rows, "truncated": truncated}  # fmt: skip
-
-
-def _reason(masker: Masker, exc: Exception) -> str:
-    return error_text(masker, exc, Dialect.MYSQL_FAMILY, known=True) or type(exc).__name__
-
-
-def _rows(conn: Any, sql: str, parameters: tuple[Any, ...] = ()) -> list[Row]:
-    with conn.begin_nested():
-        result = conn.exec_driver_sql(sql, parameters) if parameters else conn.exec_driver_sql(sql)
-        return [dict(r) for r in result.mappings()]
-
-
-def _read_section(
-    conn: Any,
-    masker: Masker,
-    data: DataSourceData,
-    section_id: str,
-    sql: str,
-    limit: int,
-    build: Callable[[list[Row]], list[Dto]],
-) -> Dto:
-    """Run one section's query; a failure is ``FAILED`` with the masked driver error, never an empty success."""
-    try:
-        retained, truncated = read_one_past(build(_rows(conn, sql)), limit)
-    except Exception as exc:  # noqa: BLE001 - every driver error becomes the section's reason
-        return section_dto(section_id, "FAILED", _reason(masker, exc))
-    setattr(data, section_id.replace("-", "_"), retained)
-    data.truncated = data.truncated or truncated
-    return section_dto(section_id, "AVAILABLE", rows=len(retained), truncated=truncated)
-
-
-def _bounded(sql: str, limit: int) -> str:
-    return f"{sql.strip()} LIMIT {limit + 1}"
-
-
-def collect_capabilities(conn: Any, data: DataSourceData) -> Dto:
+def collect_capabilities(conn: Any, data: DataSourceData, masker: Masker = _STRICT) -> Dto:
     """Probe source and instrumentation states without changing Performance Schema configuration."""
-    version, comment, raw_pfs, pfs_readability = _probe_identity(conn, data)
+    version, comment, raw_pfs, pfs_readability = _probe_identity(conn, data, masker)
     is_mariadb = _is_mariadb(conn, version, comment)
+    data.server_version = version or None
+    data.server_flavor = "MARIADB" if is_mariadb else "ORACLE_MYSQL" if version else None
     pfs_enabled = _performance_schema_state(raw_pfs)
     source_states = {
         "performance-schema": {
@@ -224,7 +166,7 @@ def collect_capabilities(conn: Any, data: DataSourceData) -> Dto:
     return data.capabilities
 
 
-def _probe_identity(conn: Any, data: DataSourceData) -> tuple[str, str, Any, str]:
+def _probe_identity(conn: Any, data: DataSourceData, masker: Masker) -> tuple[str, str, Any, str]:
     version = ""
     comment = ""
     raw_pfs: Any = None
@@ -234,6 +176,7 @@ def _probe_identity(conn: Any, data: DataSourceData) -> tuple[str, str, Any, str
         row: dict[str, Any] = dict(rows[0]) if rows else {}
         version = str(row.get("version") or "")
         comment = str(row.get("version_comment") or "")
+        data.account = _masked_value(masker, "mysql.account", row.get("account"))
         raw_pfs = row.get("performance_schema")
         data.lower_case_table_names = _integer(row.get("lower_case_table_names"))
         readability = "READABLE" if raw_pfs is not None else "UNKNOWN"
@@ -397,13 +340,6 @@ def _instrument_state(row: Row, column: str) -> str:
     return "UNKNOWN"
 
 
-def _integer(value: Any) -> int | None:
-    try:
-        return int(str(value))
-    except (TypeError, ValueError):
-        return None
-
-
 def collect_sessions(conn: Any, masker: Masker, limits: RowLimits, data: DataSourceData) -> Dto:
     if data.database_name is None:
         return section_dto("sessions", "SKIPPED", "No selected schema is available for session association.")
@@ -472,17 +408,6 @@ def collect_sessions(conn: Any, masker: Masker, limits: RowLimits, data: DataSou
         )
     data.truncated = data.truncated or truncated
     return section_dto("sessions", "AVAILABLE", " ".join(reasons) or None, len(retained), truncated)
-
-
-def _masked_value(masker: Masker, key: str, value: Any) -> str | None:
-    if value is None:
-        return None
-    shown, _masked = masker.mask(key, value)
-    return _mask_text(masker, shown)
-
-
-def _mask_text(masker: Masker, value: Any) -> str | None:
-    return masker.mask_text(str(value)) if value is not None else None
 
 
 def _number(value: Any) -> float | None:
@@ -618,14 +543,6 @@ def collect_indexes(conn: Any, limits: RowLimits, data: DataSourceData, masker: 
     return section_dto("indexes", "AVAILABLE", reason, rows=len(retained), truncated=truncated)
 
 
-def _counter(value: Any) -> str | None:
-    try:
-        parsed = int(str(value))
-    except (TypeError, ValueError):
-        return None
-    return str(parsed) if parsed >= 0 else None
-
-
 def _milliseconds(value: Any, timed: bool) -> float | None:
     if not timed:
         return None
@@ -638,6 +555,34 @@ def _milliseconds(value: Any, timed: bool) -> float | None:
     except OverflowError:
         return None
     return result if parsed.is_finite() and parsed >= 0 and result < float("inf") else None
+
+
+def _read_table_usage(
+    conn: Any,
+    data: DataSourceData,
+    folded: bool,
+    limit: int,
+    collection: str,
+    timing: str,
+    masker: Masker,
+) -> tuple[list[Row], str, str, bool, list[str]]:
+    io_rows: list[Row] = []
+    reasons: list[str] = []
+    truncated = False
+    if collection == "ENABLED":
+        io_sql = TABLE_IO_FOLDED_SQL if folded else TABLE_IO_EXACT_SQL
+        try:
+            io_rows, truncated = read_one_past(_rows(conn, io_sql, (data.database_name, limit + 1)), limit)
+        except Exception as exc:  # noqa: BLE001 - retain catalog facts when independent I/O evidence is unread
+            collection = timing = "UNKNOWN"
+            reasons.append(f"Table I/O could not be read: {_reason(masker, exc)}")
+    else:
+        reasons.append("Table I/O collection is disabled or unknown; operation counts are withheld.")
+    if timing != "ENABLED":
+        reasons.append("Table I/O timing is disabled or unknown; durations are withheld.")
+    if data.object_instrumentation is not None and not data.object_instrumentation.complete:
+        reasons.append("Object instrumentation rules are unread or truncated; unmatched object evidence is unknown.")
+    return io_rows, collection, timing, truncated, reasons
 
 
 def collect_tables(conn: Any, limits: RowLimits, data: DataSourceData, masker: Masker = _STRICT) -> Dto:
@@ -654,27 +599,13 @@ def collect_tables(conn: Any, limits: RowLimits, data: DataSourceData, masker: M
     except Exception as exc:  # noqa: BLE001 - a catalog failure makes this section unavailable
         return section_dto("tables", "FAILED", _reason(masker, exc))
 
-    io_rows: list[Row] = []
-    reasons: list[str] = []
     source = data.capabilities.get("sourceStates", {}).get("table-io", {})
     collection = source.get("collection", "UNKNOWN")
     timing = source.get("timing", "UNKNOWN")
-    if collection == "ENABLED":
-        io_sql = TABLE_IO_FOLDED_SQL if folded else TABLE_IO_EXACT_SQL
-        try:
-            io_rows, io_truncated = read_one_past(_rows(conn, io_sql, (data.database_name, limit + 1)), limit)
-            truncated = truncated or io_truncated
-        except Exception as exc:  # noqa: BLE001 - retain catalog facts when independent I/O evidence is unread
-            collection = "UNKNOWN"
-            timing = "UNKNOWN"
-            reasons.append(f"Table I/O could not be read: {_reason(masker, exc)}")
-    elif collection != "ENABLED":
-        reasons.append("Table I/O collection is disabled or unknown; operation counts are withheld.")
-
-    if timing != "ENABLED":
-        reasons.append("Table I/O timing is disabled or unknown; durations are withheld.")
-    if data.object_instrumentation is not None and not data.object_instrumentation.complete:
-        reasons.append("Object instrumentation rules are unread or truncated; unmatched object evidence is unknown.")
+    io_rows, collection, timing, io_truncated, reasons = _read_table_usage(
+        conn, data, folded, limit, collection, timing, masker
+    )
+    truncated = truncated or io_truncated
 
     usage_by_object = {row.get("instrumentation_name"): row for row in io_rows}
     collections: list[str] = []
@@ -709,10 +640,14 @@ def collect_tables(conn: Any, limits: RowLimits, data: DataSourceData, masker: M
                 "totalTimeMs": _milliseconds(usage.get("time"), timed),
             }
         )
-    collection = collections[0] if collections and len(set(collections)) == 1 else "UNKNOWN" if collections else collection
+    collection = (
+        collections[0] if collections and len(set(collections)) == 1 else "UNKNOWN" if collections else collection
+    )
     timing = timings[0] if timings and len(set(timings)) == 1 else "UNKNOWN" if timings else timing
     if collection != "ENABLED" and not any("collection" in reason for reason in reasons):
-        reasons.append("Table I/O collection is disabled or unknown for retained objects; operation counts are withheld.")
+        reasons.append(
+            "Table I/O collection is disabled or unknown for retained objects; operation counts are withheld."
+        )
     if timing != "ENABLED" and not any("timing" in reason for reason in reasons):
         reasons.append("Table I/O timing is disabled or unknown for retained objects; durations are withheld.")
     data.capabilities.setdefault("sourceStates", {})["table-io"] = {
@@ -806,7 +741,8 @@ def collect_lock_waits(conn: Any, masker: Masker, limits: RowLimits, data: DataS
             errors.append(f"Metadata locks could not be read: {_reason(masker, exc)}")
     else:
         errors.append(
-            f"Metadata-lock instrumentation is {metadata_collection.lower()}; an empty metadata-lock list does not establish absence."
+            f"Metadata-lock instrumentation is {metadata_collection.lower()}; an empty metadata-lock list does not "
+            "establish absence."
         )
     source_states["metadata-locks"] = {
         **metadata,
@@ -848,110 +784,6 @@ def _locked_object(lock_table: Any) -> str | None:
     return names[1] if len(names) == 2 else None
 
 
-def collect_replication(conn: Any, limits: RowLimits, data: DataSourceData, masker: Masker = _STRICT) -> Dto:
-    limit = limits.max_replication_channels
-    is_mariadb = bool(data.capabilities.get("isMariaDb"))
-    reasons: list[str] = []
-    readable = 0
-
-    def read_source(source: str, sql: str) -> list[Row] | None:
-        nonlocal readable
-        try:
-            rows = _rows(conn, sql, (limit,))
-        except Exception as exc:  # noqa: BLE001 - each source remains independently useful
-            reasons.append(f"{source}: {_reason(masker, exc)}")
-            return None
-        readable += 1
-        return rows
-
-    receivers = None if is_mariadb else read_source("replication_connection_status", REPLICATION_RECEIVER_SQL)
-    appliers = read_source("replication_applier_status", REPLICATION_APPLIER_SQL)
-    coordinators = read_source("replication_applier_status_by_coordinator", REPLICATION_COORDINATOR_SQL)
-    workers = read_source("replication_applier_status_by_worker", REPLICATION_WORKER_SQL)
-
-    def by_channel(rows: list[Row] | None) -> dict[str, Row]:
-        return {
-            str(row.get("channel", row.get("channel_name"))): row
-            for row in rows or []
-            if row.get("channel", row.get("channel_name")) is not None
-        }
-
-    receiver_map = by_channel(receivers)
-    applier_map = by_channel(appliers)
-    coordinator_map = by_channel(coordinators)
-    worker_map = by_channel(workers)
-    names = sorted(receiver_map.keys() | applier_map.keys() | coordinator_map.keys() | worker_map.keys())
-    truncated = len(names) > limit
-    if truncated:
-        data.truncated = True
-        names = names[:limit]
-    if is_mariadb and names:
-        reasons.append(
-            "MariaDB has no performance_schema.replication_connection_status: receiver (I/O thread) state and "
-            "receiver errors are unknown, so no channel error is reported."
-        )
-
-    data.replication_channels = []
-    for channel_name in names:
-        receiver = receiver_map.get(channel_name, {})
-        applier = applier_map.get(channel_name, {})
-        coordinator = coordinator_map.get(channel_name, {})
-        worker = worker_map.get(channel_name, {})
-        observed_errors = [
-            number
-            for number in (
-                _integer(receiver.get("error", receiver.get("last_error_number"))),
-                _integer(coordinator.get("error")),
-                _integer(worker.get("error")),
-            )
-            if number is not None and number >= 0
-        ]
-        last_error = max(observed_errors) if observed_errors else None
-        zero_is_confirmed = (
-            not is_mariadb
-            and receivers is not None
-            and coordinators is not None
-            and workers is not None
-        )
-        if last_error == 0 and not zero_is_confirmed:
-            last_error = None
-        message = receiver.get("last_error_message")
-        data.replication_channels.append(
-            {
-                "channel": channel_name,
-                "receiverState": receiver.get("state", receiver.get("service_state")),
-                "applierState": applier.get("state"),
-                "workerCount": _counter(worker.get("workers")),
-                "errorCount": _counter(worker.get("errors")),
-                "lastErrorNumber": last_error,
-                "channelName": channel_name,
-                "serviceState": receiver.get("state", receiver.get("service_state")),
-                "sourceUuid": receiver.get("source_uuid"),
-                "lastErrorMessage": (
-                    None if message is None else error_text(masker, message, dialect=Dialect.MYSQL_FAMILY, known=True)
-                ),
-                "lastErrorTimestamp": receiver.get("last_error_timestamp"),
-            }
-        )
-    status = "AVAILABLE" if readable else "FAILED"
-    return section_dto("replication-channels", status, " ".join(reasons) or None,
-                       rows=len(data.replication_channels), truncated=truncated)  # fmt: skip
-
-
-def collect_settings(conn: Any, limits: RowLimits, data: DataSourceData, masker: Masker = _STRICT) -> Dto:
-    def build(rows: list[Row]) -> list[Dto]:
-        found = {
-            str(r["Variable_name"]).lower(): str(r["Value"]) for r in rows if "Variable_name" in r and "Value" in r
-        }
-        return [
-            {"name": name, "value": found[name.lower()], "scope": "GLOBAL", "source": "SERVER"}
-            for name in sorted(CURATED_SETTINGS)
-            if name.lower() in found
-        ]
-
-    return _read_section(conn, masker, data, "settings", SETTINGS_SQL, limits.max_settings, build)
-
-
 _METRIC_LABELS = {
     "lock_deadlocks": "InnoDB deadlocks",
     "trx_rseg_history_len": "InnoDB history-list length",
@@ -973,6 +805,7 @@ _METRIC_LABELS = {
     "Innodb_row_lock_time": "Cumulative row-lock wait time",
     "Innodb_log_waits": "Redo log buffer waits",
 }
+_STATUS_METRIC_COUNT = 17
 
 
 def _metric(metric_id: str, value: str | None) -> Dto:
@@ -1019,7 +852,7 @@ def collect_metrics(conn: Any, data: DataSourceData, masker: Masker = _STRICT) -
         if r.get("name", r.get("Variable_name")) is not None
     }
     metrics = [_metric(name, _counter(status[name])) for name in _METRIC_LABELS if name in status]
-    if len(status) != len(_METRIC_LABELS):
+    if len(status) != _STATUS_METRIC_COUNT:
         data.diagnostics.append(
             _diagnostic(
                 f"{data.name}/metrics",
@@ -1075,7 +908,8 @@ def collect_all(
     budget: ReadBudget,
     data: DataSourceData,
 ) -> DataSourceData:
-    collect_capabilities(conn, data)
+    data.read_started_at = time.time_ns() // 1_000_000
+    collect_capabilities(conn, data, masker)
     collect_metrics(conn, data, masker)
     metric_diagnostics = [d for d in data.diagnostics if d["source"] == f"{data.name}/metrics"]
     metric_reason = " ".join(str(d["message"]) for d in metric_diagnostics if d["message"] is not None) or None
@@ -1099,4 +933,5 @@ def collect_all(
         data.sections.append(
             section_dto(section_id, "SKIPPED", BUDGET_SKIPPED) if exhausted else collectors[section_id]()
         )
+    data.read_at = time.time_ns() // 1_000_000
     return data
