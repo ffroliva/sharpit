@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
@@ -21,10 +22,12 @@ from sharpit.engine.collectors.mysql.queries import (
     MAX_OBJECT_RULES,
     OBJECT_RULES_SQL,
     REPLICATION_PFS_SQL,
+    SERVER_ID_SQL,
     SESSIONS_FALLBACK_SQL,
     SESSIONS_PFS_SQL,
     SETTINGS_SQL,
     STATEMENTS_SQL,
+    STATUS_SHOW_SQL,
     STATUS_SQL,
     TABLES_SQL,
 )
@@ -55,6 +58,9 @@ class DataSourceData:
     name: str
     database_name: str | None = None
     lower_case_table_names: int | None = None
+    server_id: str | None = None
+    metrics_started_at: int | None = None
+    metrics_observed_at: int | None = None
     capabilities: Dto = field(default_factory=lambda: {})
     sections: list[Dto] = field(default_factory=lambda: [])
     sessions: list[Dto] = field(default_factory=lambda: [])
@@ -241,6 +247,9 @@ def collect_capabilities(conn: Any, data: DataSourceData) -> Dto:
         data.database_name = cast("str | None", db_row.get("current_database"))
     except Exception:
         data.database_name = None
+    if not is_mariadb:
+        with contextlib.suppress(Exception):
+            data.server_id = str(conn.exec_driver_sql(SERVER_ID_SQL).scalar() or "") or None
 
     source_states = caps["sourceStates"]
     if pfs_enabled is False:
@@ -568,70 +577,81 @@ def collect_settings(conn: Any, limits: RowLimits, data: DataSourceData, masker:
     return _read_section(conn, masker, data, "settings", SETTINGS_SQL, limits.max_settings, build)
 
 
-_METRICS = (
-    ("Threads_connected", "Threads connected", None),
-    ("Uptime", "Uptime", "seconds"),
-    ("Queries", "Queries", None),
-    ("Slow_queries", "Slow queries", None),
-)
+_METRIC_LABELS = {
+    "Uptime": "Server uptime",
+    "Threads_connected": "Connected clients",
+    "Threads_running": "Non-sleeping threads",
+    "Max_used_connections": "Peak simultaneous connections",
+    "Connections": "Connection attempts",
+    "Aborted_connects": "Failed connection attempts",
+    "Innodb_buffer_pool_reads": "Buffer-pool disk reads",
+    "Innodb_buffer_pool_read_requests": "Buffer-pool logical read requests",
+    "Innodb_buffer_pool_pages_total": "Total buffer-pool pages",
+    "Innodb_buffer_pool_pages_data": "Buffer-pool data pages",
+    "Innodb_buffer_pool_pages_dirty": "Dirty buffer-pool pages",
+    "Innodb_buffer_pool_pages_free": "Free buffer-pool pages",
+    "Innodb_buffer_pool_wait_free": "Buffer-pool free-page waits",
+    "Innodb_row_lock_current_waits": "Current row-lock waits",
+    "Innodb_row_lock_waits": "Cumulative row-lock waits",
+    "Innodb_row_lock_time": "Cumulative row-lock wait time",
+    "Innodb_log_waits": "Redo log buffer waits",
+}
 
 
-def _number(raw: str | None) -> float | None:
-    try:
-        return None if raw is None else float(raw)
-    except ValueError:
-        return None
-
-
-def _metric(metric_id: str, label: str, value: float, unit: str | None) -> Dto:
-    shown = int(value) if value.is_integer() else value
-    return {"id": metric_id, "label": label, "value": shown, "unit": unit, "scope": "GLOBAL", "source": "STATUS"}
+def _metric(metric_id: str, value: str | None) -> Dto:
+    unit = (
+        "seconds"
+        if metric_id == "Uptime"
+        else "milliseconds"
+        if metric_id == "Innodb_row_lock_time"
+        else "pages"
+        if "pages_" in metric_id.lower()
+        else "count"
+    )
+    return {
+        "id": metric_id,
+        "label": _METRIC_LABELS[metric_id],
+        "value": value,
+        "unit": unit,
+        "scope": "SERVER",
+        "source": "global_status",
+    }
 
 
 def collect_metrics(conn: Any, data: DataSourceData, masker: Masker = _STRICT) -> list[Dto]:
-    """SHOW GLOBAL STATUS counters; a failure is an ERROR diagnostic, never a silent empty list."""
+    """Read BootUI's fixed status inventory and preserve exact unsigned counter values."""
+    started_at = time.time_ns() // 1_000_000
+    rows: list[Row]
     try:
-        rows = _rows(conn, STATUS_SQL)
-    except Exception as exc:  # noqa: BLE001 - the driver error becomes the diagnostic
-        data.diagnostics.append(_diagnostic(f"{data.name}/metrics", "ERROR", _reason(masker, exc)))
-        return []
-    status = {str(r["Variable_name"]): str(r["Value"]) for r in rows if "Variable_name" in r and "Value" in r}
-    metrics = [
-        _metric(var, label, value, unit)
-        for var, label, unit in _METRICS
-        if (value := _number(status.get(var))) is not None
-    ]
-    reads = _number(status.get("Innodb_buffer_pool_reads"))
-    requests = _number(status.get("Innodb_buffer_pool_read_requests"))
-    if reads is not None and requests is not None and requests > 0:
-        ratio = round((1.0 - reads / requests) * 100, 1)
-        metrics.append(_metric("innodb_buffer_pool_hit_ratio", "Buffer pool hit ratio", ratio, "%"))
+        if data.capabilities.get("performanceSchema") is False:
+            rows = _rows(conn, STATUS_SHOW_SQL)
+        else:
+            rows = _rows(conn, STATUS_SQL)
+    except Exception as pfs_exc:  # noqa: BLE001 - SHOW is the bounded BootUI fallback
+        try:
+            rows = _rows(conn, STATUS_SHOW_SQL)
+        except Exception as exc:  # noqa: BLE001 - both independent status reads failed
+            data.diagnostics.append(_diagnostic(f"{data.name}/metrics", "ERROR", _reason(masker, exc)))
+            return []
+        data.diagnostics.append(_diagnostic(f"{data.name}/metrics", "INFO", _reason(masker, pfs_exc)))
+    data.metrics_started_at = started_at
+    data.metrics_observed_at = time.time_ns() // 1_000_000
+    status = {
+        str(r.get("name", r.get("Variable_name"))): r.get("value", r.get("Value"))
+        for r in rows
+        if r.get("name", r.get("Variable_name")) is not None
+    }
+    metrics = [_metric(name, _counter(status[name])) for name in _METRIC_LABELS if name in status]
+    if len(status) != len(_METRIC_LABELS):
+        data.diagnostics.append(
+            _diagnostic(
+                f"{data.name}/metrics",
+                "WARNING",
+                "Some requested server status variables are absent; absent does not mean zero.",
+            )
+        )
     data.metrics = metrics
     return metrics
-
-
-def compare_changes(previous: dict[str, Any] | None, current: dict[str, Any]) -> list[Dto]:
-    if previous is None:
-        return []
-    changes: list[Dto] = []
-    for metric, now in current.items():
-        earlier = previous.get(metric)
-        if earlier is None:
-            continue
-        earlier_val = earlier.get("value")
-        now_val = now.get("value")
-        if earlier_val is None or now_val is None or earlier_val == now_val:
-            continue
-        direction = "UP" if now_val > earlier_val else "DOWN"
-        changes.append(
-            {
-                "metric": metric,
-                "previous": str(earlier.get("rendered", earlier_val)),
-                "current": str(now.get("rendered", now_val)),
-                "direction": direction,
-            }
-        )
-    return changes
 
 
 BUDGET_SKIPPED = "The read budget ran out before this section was read."

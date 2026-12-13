@@ -45,7 +45,7 @@ def test_failed_section_reason_says_why(kind: str) -> None:
 
 
 def test_failed_metrics_is_an_error_diagnostic() -> None:
-    data = _collect(FakeMySqlConnection().fail("STATUS", SECRET_ERROR))
+    data = _collect(FakeMySqlConnection().fail("STATUS_PFS", SECRET_ERROR).fail("STATUS", SECRET_ERROR))
     assert any(d["source"] == "primary/metrics" and d["level"] == "ERROR" for d in data.diagnostics)
 
 

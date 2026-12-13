@@ -57,7 +57,30 @@ LIMIT %s
 
 DATABASE_SQL = "SELECT database() AS current_database"
 
-STATUS_SQL = "SHOW GLOBAL STATUS"
+STATUS_SQL = """
+SELECT VARIABLE_NAME AS name, VARIABLE_VALUE AS value
+FROM performance_schema.global_status
+WHERE VARIABLE_NAME IN (
+    'Uptime','Threads_connected','Threads_running','Max_used_connections','Connections','Aborted_connects',
+    'Innodb_buffer_pool_reads','Innodb_buffer_pool_read_requests','Innodb_buffer_pool_pages_total',
+    'Innodb_buffer_pool_pages_data','Innodb_buffer_pool_pages_dirty','Innodb_buffer_pool_pages_free',
+    'Innodb_buffer_pool_wait_free','Innodb_row_lock_current_waits','Innodb_row_lock_waits',
+    'Innodb_row_lock_time','Innodb_log_waits'
+)
+ORDER BY VARIABLE_NAME LIMIT 17
+"""
+
+STATUS_SHOW_SQL = """
+SHOW GLOBAL STATUS WHERE Variable_name IN (
+    'Uptime','Threads_connected','Threads_running','Max_used_connections','Connections','Aborted_connects',
+    'Innodb_buffer_pool_reads','Innodb_buffer_pool_read_requests','Innodb_buffer_pool_pages_total',
+    'Innodb_buffer_pool_pages_data','Innodb_buffer_pool_pages_dirty','Innodb_buffer_pool_pages_free',
+    'Innodb_buffer_pool_wait_free','Innodb_row_lock_current_waits','Innodb_row_lock_waits',
+    'Innodb_row_lock_time','Innodb_log_waits'
+)
+"""
+
+SERVER_ID_SQL = "SELECT @@server_uuid AS server_id LIMIT 1"
 
 SETTINGS_SQL = "SHOW GLOBAL VARIABLES"
 

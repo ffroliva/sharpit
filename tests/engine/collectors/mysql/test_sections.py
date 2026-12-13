@@ -9,10 +9,10 @@ from sharpit.engine.collectors.mysql.sections import (
     DataSourceData,
     collect_capabilities,
     collect_indexes,
+    collect_metrics,
     collect_sessions,
     collect_statements,
     collect_tables,
-    compare_changes,
 )
 from sharpit.engine.masking import Exposure, Masker
 
@@ -241,17 +241,44 @@ def test_index_usage_is_schema_scoped_bounded_and_keeps_catalog_identifiers() ->
     assert "LIMIT %s" in sql
 
 
-def test_changes_between_reads() -> None:
-    # ported: MySqlComparisonTests.changesBetweenReads
-    first = {"Threads connected": {"value": 10, "rendered": "10"}}
-    second = {"Threads connected": {"value": 25, "rendered": "25"}}
-    first_changes = compare_changes(None, first)
-    assert first_changes == []
-    second_changes = compare_changes(first, second)
-    assert len(second_changes) == 1
-    assert second_changes[0] == {
-        "metric": "Threads connected",
-        "previous": "10",
-        "current": "25",
-        "direction": "UP",
-    }
+def test_vital_signs_keep_allow_list_labels_units_and_unsigned_counter_precision() -> None:
+    # ported: MySqlCollectorsTests.metricLabelsExplainTheObservationWithoutChangingIdsValuesUnitsOrScopes
+    names = (
+        "Uptime",
+        "Threads_connected",
+        "Threads_running",
+        "Max_used_connections",
+        "Connections",
+        "Aborted_connects",
+        "Innodb_buffer_pool_reads",
+        "Innodb_buffer_pool_read_requests",
+        "Innodb_buffer_pool_pages_total",
+        "Innodb_buffer_pool_pages_data",
+        "Innodb_buffer_pool_pages_dirty",
+        "Innodb_buffer_pool_pages_free",
+        "Innodb_buffer_pool_wait_free",
+        "Innodb_row_lock_current_waits",
+        "Innodb_row_lock_waits",
+        "Innodb_row_lock_time",
+        "Innodb_log_waits",
+    )
+    conn = FakeMySqlConnection().with_rows(
+        "STATUS_PFS",
+        *({"name": name, "value": "9007199254740993" if name == "Connections" else "0"} for name in names[:-1]),
+        {"name": "Threads_running", "value": "invalid"},
+    )
+    data = DataSourceData("primary")
+
+    metrics = collect_metrics(conn, data, MASKED)
+
+    assert {metric["id"] for metric in metrics} == set(names[:-1])
+    by_id = {metric["id"]: metric for metric in metrics}
+    assert by_id["Connections"]["value"] == "9007199254740993"
+    assert by_id["Threads_running"]["value"] is None
+    assert by_id["Connections"]["label"] == "Connection attempts"
+    assert by_id["Uptime"]["label"] == "Server uptime"
+    assert by_id["Uptime"]["unit"] == "seconds"
+    assert by_id["Innodb_row_lock_time"]["unit"] == "milliseconds"
+    assert by_id["Innodb_buffer_pool_pages_total"]["unit"] == "pages"
+    assert by_id["Connections"]["scope"] == "SERVER"
+    assert by_id["Connections"]["source"] == "global_status"

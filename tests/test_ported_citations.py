@@ -71,7 +71,6 @@ UNRESOLVED_CITATION_ITEMS = {
     ("McpScanSummaries", "postgresql"),
     ("McpToolCatalog", "Entry"),
     ("McpToolDescriptions", "COMMON"),
-    ("MySqlComparisonTests", "changesBetweenReads"),
     ("MySqlDataSourceDetectionTests", "nonMySqlSkipped"),
     ("MySqlMariaDbTests", "mariaDbCapabilitiesDiffer"),
     ("MySqlRowLimitsTests", "rowLimitsTruncateAndFlag"),

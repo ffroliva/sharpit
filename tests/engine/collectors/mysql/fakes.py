@@ -13,8 +13,10 @@ Row = dict[str, Any]
 def kind_of(sql: str) -> str:
     checks = (
         ("@@version", "CAPABILITIES"),
+        ("@@server_uuid", "SERVER_ID"),
         ("database()", "DATABASE"),
         ("SHOW GLOBAL STATUS", "STATUS"),
+        ("performance_schema.global_status", "STATUS_PFS"),
         ("SHOW GLOBAL VARIABLES", "VARIABLES"),
         ("performance_schema.threads", "SESSIONS"),
         ("performance_schema.setup_consumers", "CONSUMERS"),
@@ -60,6 +62,29 @@ def default_rows(kind: str) -> list[Row]:
             {"Variable_name": "Innodb_buffer_pool_reads", "Value": "5"},
             {"Variable_name": "Innodb_buffer_pool_read_requests", "Value": "95"},
         ],
+        "STATUS_PFS": [
+            {"name": name, "value": "100" if name == "Uptime" else "0"}
+            for name in (
+                "Uptime",
+                "Threads_connected",
+                "Threads_running",
+                "Max_used_connections",
+                "Connections",
+                "Aborted_connects",
+                "Innodb_buffer_pool_reads",
+                "Innodb_buffer_pool_read_requests",
+                "Innodb_buffer_pool_pages_total",
+                "Innodb_buffer_pool_pages_data",
+                "Innodb_buffer_pool_pages_dirty",
+                "Innodb_buffer_pool_pages_free",
+                "Innodb_buffer_pool_wait_free",
+                "Innodb_row_lock_current_waits",
+                "Innodb_row_lock_waits",
+                "Innodb_row_lock_time",
+                "Innodb_log_waits",
+            )
+        ],
+        "SERVER_ID": [{"server_id": "server-1"}],
         "VARIABLES": [
             {"Variable_name": "max_connections", "Value": "151"},
             {"Variable_name": "version", "Value": "8.4.0"},
@@ -192,7 +217,10 @@ class FakeMySqlConnection:
         if kind in self.failures:
             raise RuntimeError(self.failures[kind])
         _check_shape(sql, mariadb=self.dialect.is_mariadb)
-        rows = self.rows.get(kind, default_rows(kind))
+        if kind == "STATUS_PFS":
+            rows = self.rows.get(kind, self.rows.get("STATUS", default_rows(kind)))
+        else:
+            rows = self.rows.get(kind, default_rows(kind))
         limit = _limit_of(sql)
         if kind == "INDEX_USAGE" and parameters:
             schema, bound_limit = parameters
