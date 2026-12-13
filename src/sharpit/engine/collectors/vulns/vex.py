@@ -314,7 +314,7 @@ def _key_from_purl(purl: str | None, *, exact: bool) -> str | None:
                 return None
             end = min(end, index)
     parts = rest[:end].split("/")
-    if len(parts) != 1 or not parts[0]:
+    if len(parts) != 1 or not parts[0] or any(0xD800 <= ord(c) <= 0xDFFF for c in parts[0]):
         return None
     name = unquote(parts[0])
     if exact and _purl(name) != purl:
