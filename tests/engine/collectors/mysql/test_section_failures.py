@@ -44,11 +44,13 @@ def test_failed_section_reason_says_why(kind: str) -> None:
         conn.fail("METADATA_LOCKS", SECRET_ERROR)
     data = _collect(conn)
     assert any("could not read" in str(s["reason"]) for s in data.sections)
+    assert PASSWORD not in str((data.sections, data.diagnostics))
 
 
 def test_failed_metrics_is_an_error_diagnostic() -> None:
     data = _collect(FakeMySqlConnection().fail("STATUS_PFS", SECRET_ERROR).fail("STATUS", SECRET_ERROR))
     assert any(d["source"] == "primary/metrics" and d["level"] == "ERROR" for d in data.diagnostics)
+    assert PASSWORD not in str((data.sections, data.diagnostics))
 
 
 def test_failed_vital_signs_make_data_source_partial() -> None:
