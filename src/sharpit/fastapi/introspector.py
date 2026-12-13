@@ -635,6 +635,13 @@ class FastApiIntrospector:
         else:
             yield RouteInfo((), base or "/", _UNEXPANDED_ROUTER, host, None, None, None), None
 
+    def _owned(
+        self, rows: Iterator[tuple[RouteInfo, object | None]], owner: tuple[object, str]
+    ) -> Iterator[tuple[RouteInfo, object | None]]:
+        for row, leaf in rows:
+            self._mount_owners.setdefault(id(row), owner)  # the innermost mount sets it first
+            yield row, leaf
+
     def _walk_mounted(
         self,
         route: object,
@@ -666,7 +673,7 @@ class FastApiIntrospector:
             issubclass(app_type, _fastapi_classes().apps) or not issubclass(app_type, Starlette)
         )
         if children and app_id not in path_apps and depth < MAX_DEPTH:
-            for row, leaf in self._walk(
+            rows = self._walk(
                 children,
                 base,
                 inner_host,
@@ -674,9 +681,8 @@ class FastApiIntrospector:
                 depth + 1,
                 mounts=nested_mounts,
                 in_fastapi=child_fastapi,
-            ):
-                self._mount_owners.setdefault(id(row), (base_app, base))  # the innermost mount sets it first
-                yield row, leaf
+            )
+            yield from self._owned(rows, (base_app, base))
         else:
             route_name = values.get("name")
             info = RouteInfo(
