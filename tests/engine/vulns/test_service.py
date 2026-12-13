@@ -53,7 +53,7 @@ VULN_KEYS = {
 ADDED_2_2_0: dict[str, set[str]] = {
     "report": {"runtimeReach"},
     "coverage": {"archivesFirstParty", "firstPartyArchives", "firstPartyArchivesTruncated"},
-    "dependency": {"runtimeReach"},
+    "dependency": {"runtimeReach", "license"},
 }
 
 
@@ -229,6 +229,7 @@ def test_not_scanned_shape_matches_golden_keys(tmp_state_dir: Path):
         "vulnerabilities": [],
         "assessment": None,
         "runtimeReach": None,
+        "license": {"entries": [], "incomplete": False},
     }
 
 

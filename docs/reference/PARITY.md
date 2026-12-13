@@ -589,14 +589,13 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 ## 0.12.0 against BootUI 2.7.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (79 entries):
+the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (81 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
 | contract | route:POST /vulnerabilities/triage | missing | BootUI 2.7.0 saves a triage decision from a body of key, state and optional justification; sharpit has no vulnerability triage. |
 | contract | route:DELETE /vulnerabilities/triage | missing | BootUI 2.7.0 clears a triage decision from a body of key; sharpit has no vulnerability triage. |
 | contract | panel:vulnerabilities:title | missing | BootUI 2.7.0 titles the panel Dependencies; sharpit titles it Vulnerabilities. |
-| contract | dto:DependencyDto.license | missing | BootUI 2.7.0 reports local licence evidence for each dependency; sharpit reports no licence. |
 | contract | dto:DependencyVulnerabilityDto.triage | missing | BootUI 2.7.0 reports the triage state, VEX state and justification of each advisory; sharpit has no triage. |
 | contract | rule:RAPI-MAP-014 | adapted | A QUERY handler without a request body is reported from the declared body metadata of the route; see rule:rest-api-query. |
 | contract | rule:RAPI-PAGE-005 | adapted | A page-size query parameter without an upper bound is reported from the declared parameter bounds; see rule:rest-api-page-size-bounds. |
@@ -669,6 +668,9 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (79 entries):
 | exposure | provider:flask | adapted | The Flask adapter exposes a URL map but no documentation or authentication evidence provider, so the exposure inventory is UNAVAILABLE for Flask. |
 | exposure | view:rest-api-exposure | missing | The exposure inventory is present in REST, MCP and CLI report payloads; the UI view is out of scope. A UI port requires DTO/types, REST API view status and endpoint rendering, then a static bundle rebuild and UI drift and view tests. |
 | dependencies | vulnerability:raw-alias-clustering | adapted | Sharpit retains raw OSV aliases on each finding for cached count recomputation; cluster keys use advisory IDs and raw aliases while display aliases may still include upstream IDs. |
+| licences | vulnerabilities.license.evidence-source | adapted | BootUI reads bounded SBOM, Maven POM and JAR manifest evidence. sharpit reads only installed distribution metadata fields License-Expression, License and License :: classifiers; Package.location remains the installation location and is never used as the evidence source. POM, manifest and SBOM readers are intentionally not ported. |
+| licences | vulnerabilities.license.incomplete | adapted | sharpit sets incomplete for unknown, truncated, redacted or multiple entries. BootUI leaves some unrecognized or multiple reported values complete; sharpit marks them incomplete. Compound SPDX expressions remain visible as OTHER_UNKNOWN; exact known SPDX identifiers still map to their BootUI category. |
+| licences | ui.dependencies.license | missing | The dependency UI does not render the new license DTO. Bringing it into parity requires updating the UI dependency types and view, rendering the compact evidence and incomplete state, and adding UI coverage. |
 | database | rule:DB-SERVER-009 | adapted | BootUI also judges Oracle (below 19c); The Oracle branch is not ported yet, because sharpit reads no Oracle catalog; it is planned with the Oracle advisor. The version is the one the SQLAlchemy dialect reports (server_version_info) instead of JDBC DatabaseMetaData, and an engine whose dialect is not PostgreSQL, MySQL or MariaDB is skipped. |
 | database | rule:DB-POOL-006 | adapted | BootUI judges Agroal pooling-enabled and background, foreground and borrow validation, and HikariCP validationTimeout and connectionTestQuery; SQLAlchemy has none of these, so the rule fires only for NullPool (pooling disabled) and leaves pool_pre_ping to DB-POOL-001. NullPool is deliberate behind an external pooler such as PgBouncer, which sharpit cannot detect (a URL value is never read), so the rule still reports it at MEDIUM and its text and recommendation say to dismiss the finding when an external pooler multiplexes the connections. SQLite is not judged, as in BootUI's server-datasource scope. |
 | websocket | rule:SEC-WS-001 | adapted | BootUI inspects already-held native WebSocket origin declarations; Starlette exposes no readable origin policy, so sharpit emits no finding and marks coverage incomplete with BootUI's limitation whenever a WebSocket route is registered. It attempts no handshake and reads no HTTP CORS policy. |

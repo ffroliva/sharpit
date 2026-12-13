@@ -8,6 +8,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
 ### Added
 
 - REST API advisor reports a bounded exposure inventory after an explicit scan. It records documentation and conservative authentication evidence, masks route paths at capture, and marks unsupported or unknown evidence as partial or unavailable.
+- Dependency vulnerability reports include locally read licence evidence from installed Python distribution metadata,
+  with SPDX identifiers, categories, fixed source labels and an incomplete flag. MCP and CLI dependency queries match
+  licence values, SPDX identifiers and categories; compact tool results keep one entry per dependency and preview two
+  unassessed advisory IDs. The UI does not yet render licence evidence.
 - Database advisor rule DB-POOL-006 (medium) reports a PostgreSQL, MySQL or MariaDB datasource whose engine uses
   `NullPool`, so connection pooling is disabled. The finding can be dismissed when an external pooler such as PgBouncer
   multiplexes the connections.

@@ -364,6 +364,7 @@ def _log_tail_view(ctx: SharpitContext, query: str | None, limit: int) -> dict[s
 VULNERABILITIES_DEFAULT_LIMIT: Final[int] = 10  # McpAgentViews constants
 ADVISORIES_PER_DEPENDENCY: Final[int] = 5
 ADVISORY_LIST_ITEMS: Final[int] = 3
+CANDIDATE_PREVIEW_ITEMS: Final[int] = 2
 INVENTORY_DEFAULT_LIMIT: Final[int] = 25
 _EMPTY_ASSESSMENT: Mapping[str, Any] = {}
 
@@ -372,9 +373,14 @@ def _unassessed_count(dep: dict[str, Any]) -> int:
     return int(_assessment(dep).get("unassessedAdvisoryCount", 0))
 
 
+def _mapping(value: Any) -> Mapping[str, Any]:
+    """``value``, which the caller has already checked is a mapping, as a typed one."""
+    return cast("Mapping[str, Any]", value)
+
+
 def _assessment(dep: dict[str, Any]) -> Mapping[str, Any]:
     raw = dep.get("assessment")
-    return cast("Mapping[str, Any]", raw) if isinstance(raw, Mapping) else _EMPTY_ASSESSMENT
+    return _mapping(raw) if isinstance(raw, Mapping) else _EMPTY_ASSESSMENT
 
 
 def _vulnerability_sort_key(dep: dict[str, Any]) -> int:
@@ -390,7 +396,7 @@ def _compact_candidates(
     mask: Callable[[str | None], str | None],
 ) -> tuple[list[str], int, int]:
     ranked = sorted(ids, key=lambda cid: not (bool(needle) and needle in cid.lower()))
-    kept = [m for cid in ranked[:ADVISORY_LIST_ITEMS] if (m := mask(cid)) is not None]
+    kept = [m for cid in ranked[:CANDIDATE_PREVIEW_ITEMS] if (m := mask(cid)) is not None]
     return kept, len(kept), max(0, count - len(kept))
 
 
@@ -414,7 +420,7 @@ def _advisories_summary(
             f"{ADVISORIES_PER_DEPENDENCY}-advisory cap. unassessedCandidates counts candidate associations across "
             "the full report before filtering or paging, not findings. candidateIdsListed and "
             "candidateIdsOmitted describe the listed dependencies; each keeps at most "
-            f"{ADVISORY_LIST_ITEMS} candidate IDs, query matches first (dropped under METADATA_ONLY exposure). "
+            f"{CANDIDATE_PREVIEW_ITEMS} candidate IDs, query matches first (dropped under METADATA_ONLY exposure). "
             "Query a candidate ID to bring it into the preview."
         )
     )
@@ -466,7 +472,34 @@ def _dependency_text(dep: dict[str, Any]) -> list[str | None]:
     aliases = (a for v in vulns for a in v["aliases"])
     assessment = _assessment(dep)
     unassessed = cast("Sequence[str]", assessment.get("unassessedAdvisoryIds") or ())
-    return [dep["packageName"], dep.get("version"), *(v["id"] for v in vulns), *aliases, *unassessed]
+    return [
+        dep["packageName"],
+        dep.get("version"),
+        *(v["id"] for v in vulns),
+        *aliases,
+        *unassessed,
+        *_license_terms(dep),
+    ]
+
+
+def _license_terms(dep: Mapping[str, Any]) -> list[str | None]:
+    evidence = dep.get("license")
+    if not isinstance(evidence, Mapping):
+        return []
+    license_evidence = _mapping(evidence)
+    entries = license_evidence.get("entries", ())
+    if not isinstance(entries, Sequence):
+        return []
+    terms: list[str | None] = []
+    for raw_entry in cast("Sequence[Any]", entries):
+        if not isinstance(raw_entry, Mapping):
+            continue
+        entry = _mapping(raw_entry)
+        terms.extend((entry.get("value"), entry.get("spdxId")))
+        category = entry.get("category")
+        if isinstance(category, str):
+            terms.extend((category, category.replace("_", " ")))
+    return terms
 
 
 def _compact_dependency(
@@ -485,6 +518,9 @@ def _compact_dependency(
     ]
     summary = {"total": len(vulns), "returned": len(kept), "truncated": len(kept) < len(vulns)}
     result: dict[str, Any] = {**dep, "vulnerabilities": advisories, "advisories": summary}
+    evidence = dep.get("license")
+    if isinstance(evidence, Mapping):
+        result["license"] = _compact_license(_mapping(evidence), needle)
     assessment = _assessment(dep)
     c_listed = c_omitted = 0
     if assessment is not _EMPTY_ASSESSMENT:
@@ -493,6 +529,42 @@ def _compact_dependency(
         kept_ids, c_listed, c_omitted = _compact_candidates(ids, count, needle, mask)
         result["assessment"] = {**assessment, "unassessedAdvisoryIds": kept_ids}
     return result, len(kept), len(vulns) - len(kept), c_listed, c_omitted
+
+
+def _license_matches(entry: Mapping[str, Any], needle: str) -> bool:
+    category = entry.get("category")
+    return any(
+        isinstance(value, str) and needle in value.lower()
+        for value in (
+            entry.get("value"),
+            entry.get("spdxId"),
+            category,
+            category.replace("_", " ") if isinstance(category, str) else None,
+        )
+    )
+
+
+def _compact_license(evidence: Mapping[str, Any], needle: str) -> dict[str, Any]:
+    raw_entries = evidence.get("entries", ())
+    entries: list[Mapping[str, Any]] = []
+    if isinstance(raw_entries, Sequence) and not isinstance(raw_entries, (str, bytes)):
+        entries.extend(
+            _mapping(raw_entry) for raw_entry in cast("Sequence[Any]", raw_entries) if isinstance(raw_entry, Mapping)
+        )
+    matching = sorted(entries, key=lambda entry: not (bool(needle) and _license_matches(entry, needle)))
+    incomplete = bool(evidence.get("incomplete")) or len(matching) > 1
+    compacted: list[dict[str, Any]] = []
+    for entry in matching[:1]:
+        value = entry.get("value")
+        if isinstance(value, str) and len(value) > 40:
+            value = value[:40]
+            incomplete = True
+        spdx_id = entry.get("spdxId")
+        if isinstance(spdx_id, str) and len(spdx_id) > 40:
+            spdx_id = None
+            incomplete = True
+        compacted.append({**entry, "value": value, "spdxId": spdx_id})
+    return {"entries": compacted, "incomplete": incomplete}
 
 
 def log_tail_lines(ctx: SharpitContext) -> list[dict[str, Any]]:
@@ -719,7 +791,8 @@ _BASE_TOOLS: tuple[Tool, ...] = (
         "`coverage` and `scan.packagesSkipped` before interpreting absent findings. Partial results "
         "retain available evidence; UNKNOWN severity is not zero risk. Coverage describes the "
         "inventory provider's accounting, not shaded-library discovery or exploitability. Lists dependencies "
-        "with findings or unassessed candidates unless `query` is given (default limit 10), at most 5 advisories each.",
+        "with findings or unassessed candidates unless `query` is given (default limit 10), at most 5 advisories each. "
+        "A query also matches licence values, SPDX identifiers, and categories.",
         _QUERY_LIMIT,
         "vulnerabilities",
         False,

@@ -92,6 +92,7 @@ FRAGMENTS_0_12_0 = [
     ("rest-api", "0.12.0-rest-api.tsv"),
     ("exposure", "0.12.0-exposure.tsv"),
     ("dependencies", "0.12.0-dependencies.tsv"),
+    ("licences", "0.12.0-licences.tsv"),
     ("database", "0.12.0-database.tsv"),
     ("websocket", "0.12.0-websocket.tsv"),
 ]

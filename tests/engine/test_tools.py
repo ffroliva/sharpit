@@ -767,6 +767,35 @@ def test_mcp_vulnerabilities_query_includes_clean_dependencies(monkeypatch: pyte
     assert [d["packageName"] for d in out.get("dependencies", [])] == ["clean-1"]
 
 
+# new: licence evidence fields are queryable in the compact dependency report
+def test_mcp_vulnerabilities_query_matches_license_value_spdx_and_category(monkeypatch: pytest.MonkeyPatch):
+    from sharpit.engine import tools
+
+    report = _vuln_report(vulnerable=0, clean=1)
+    report["dependencies"][0]["license"] = {
+        "entries": [
+            {
+                "value": "GNU General Public License",
+                "spdxId": "GPL-3.0-only",
+                "category": "STRONG_COPYLEFT",
+                "source": "License",
+            }
+        ],
+        "incomplete": False,
+    }
+    monkeypatch.setattr(tools, "vulnerability_service", lambda _ctx: _FakeVulnService(report))
+
+    by_value = _call_or_error(_ctx(), "get_vulnerabilities_report", {"query": "General Public License"})
+    by_spdx = _call_or_error(_ctx(), "get_vulnerabilities_report", {"query": "GPL-3.0-only"})
+    by_category = _call_or_error(_ctx(), "get_vulnerabilities_report", {"query": "strong copyleft"})
+    by_cli = call_tool(_call(_ctx()), "get_vulnerabilities_report", {"query": "GPL-3.0-only"}, via="cli")
+
+    assert [dep["packageName"] for dep in by_value["dependencies"]] == ["clean-0"]
+    assert [dep["packageName"] for dep in by_spdx["dependencies"]] == ["clean-0"]
+    assert [dep["packageName"] for dep in by_category["dependencies"]] == ["clean-0"]
+    assert [dep["packageName"] for dep in by_cli["dependencies"]] == ["clean-0"]
+
+
 def test_mcp_vulnerabilities_whitespace_query_behaves_as_no_query(monkeypatch: pytest.MonkeyPatch):
     from sharpit.engine import tools
 
@@ -947,19 +976,19 @@ def test_mcp_candidate_totals_survive_paging_and_search_while_preview_is_shorten
     searched = _call_or_error(_ctx(), "get_vulnerabilities_report", {"query": "CANDIDATE-99-", "limit": 1})
     projected = searched["dependencies"][0]
     projected_ids = projected["assessment"]["unassessedAdvisoryIds"]
-    assert len(projected_ids) == 3
+    assert len(projected_ids) == 2
     assert projected_ids[0] == ids[99]
     assert projected["assessment"]["unassessedAdvisoryCount"] == 105
     assert projected["vulnerabilities"] == []
     searched_adv = searched.get("advisories", _MISSING_FIELD)
     assert isinstance(searched_adv, dict)
     assert searched_adv.get("unassessedCandidates") == 107
-    assert searched_adv.get("candidateIdsListed") == 3
-    assert searched_adv.get("candidateIdsOmitted") == 102
+    assert searched_adv.get("candidateIdsListed") == 2
+    assert searched_adv.get("candidateIdsOmitted") == 103
 
     named = _call_or_error(_ctx(), "get_vulnerabilities_report", {"query": "candidate", "limit": 1})
-    assert len(named["dependencies"][0]["assessment"]["unassessedAdvisoryIds"]) == 3
-    assert named.get("advisories", {}).get("candidateIdsOmitted") == 102
+    assert len(named["dependencies"][0]["assessment"]["unassessedAdvisoryIds"]) == 2
+    assert named.get("advisories", {}).get("candidateIdsOmitted") == 103
     assert len(cached["dependencies"][10]["assessment"]["unassessedAdvisoryIds"]) == 100
 
 
@@ -1022,7 +1051,7 @@ _EXPECTED_VULNERABILITIES_HINT = (
     "aliases, and unassessedAdvisoryIds (case-insensitive substring) across all dependencies without lifting "
     "the 5-advisory cap. unassessedCandidates counts candidate associations across the full report before "
     "filtering or paging, not findings. candidateIdsListed and candidateIdsOmitted describe the listed "
-    "dependencies; each keeps at most 3 candidate IDs, query matches first (dropped under METADATA_ONLY "
+    "dependencies; each keeps at most 2 candidate IDs, query matches first (dropped under METADATA_ONLY "
     "exposure). Query a candidate ID to bring it into the preview."
 )
 
