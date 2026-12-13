@@ -456,6 +456,22 @@ describe('Vulnerabilities copy and next steps', () => {
 });
 
 describe('Dependencies licence and VEX evidence', () => {
+  it('reports a completed clean dependency as assessed beside a vulnerable package', async () => {
+    const r = scanned();
+    const clean = {
+      packageName: 'clean-package', version: '2.0', vulnerabilityCount: 0, highestSeverity: 'NONE', vulnerabilities: [],
+      assessment: { queryComplete: true, detailAssessmentComplete: true, unassessedAdvisoryIds: [], unassessedAdvisoryCount: 0 },
+    };
+    r.dependencies.push(clean);
+    r.total = 2;
+    r.scan.packagesScanned = 2;
+    fetchMock.mockResolvedValue(json(200, r));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    const row = [...target.querySelectorAll('tbody tr')].find((tr) => tr.textContent?.includes('clean-package'));
+    expect(row?.textContent).toContain('None found in the assessed evidence');
+  });
+
   it('shows licence evidence and filters packages by licence category', async () => {
     const r = scanned();
     r.dependencies[0]!.license = {

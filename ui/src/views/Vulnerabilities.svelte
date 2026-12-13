@@ -340,8 +340,10 @@
               <td class={open ? tone(dep.highestSeverity) : 'muted'}>
                 {#if open}
                   {open} known {open === 1 ? 'vulnerability' : 'vulnerabilities'}
-                {:else if risk === 'Not assessed' || !assessmentComplete}
+                {:else if risk === 'Not assessed'}
                   Not assessed
+                {:else if dep.assessment?.queryComplete === true && dep.assessment.detailAssessmentComplete === true && Array.isArray(dep.vulnerabilities) && dep.vulnerabilities.length === 0}
+                  None found in the assessed evidence
                 {:else}
                   no known issues
                 {/if}
