@@ -272,11 +272,9 @@ def _component_ref(root: dict[str, Any], name: str, preferred: Any = None) -> st
     existing = next((ref for ref, value in purls.items() if value == purl), None)
     if existing is not None:
         return existing
-    components_value = root.setdefault("components", [])
-    if not isinstance(components_value, list):
-        raise VexError("The configured VEX document has an invalid components field.")
     ref = f"urn:uuid:{uuid.uuid4()}"
-    cast(list[Any], components_value).append({"type": "library", "bom-ref": ref, "name": name, "purl": purl})
+    components = cast(list[Any], root.setdefault("components", []))  # a non-list is refused at load
+    components.append({"type": "library", "bom-ref": ref, "name": name, "purl": purl})
     return ref
 
 

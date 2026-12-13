@@ -74,10 +74,7 @@ def has_forwarding_header(headers: Mapping[str, str]) -> bool:
 
 
 # port of BootUiGlobalWritePolicy
-_GLOBAL_WRITE_SUBJECTS = {
-    "/dismissed-rules": "dismissed-rules",
-    "/dismissed-findings": "dismissed-findings",
-}
+_GLOBAL_WRITE_SUBJECTS = {"/dismissed-rules": "dismissed-rules", "/dismissed-findings": "dismissed-findings"}
 _DISMISSALS = "/dismissed-rules/"
 _BEARER = "bearer "
 _JAVA_TRIM = "".join(chr(c) for c in range(0x21))  # Java String.trim() strips every char <= U+0020
