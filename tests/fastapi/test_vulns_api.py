@@ -268,6 +268,18 @@ def test_vulnerability_triage_requires_json_content_type(tmp_state_dir: Path):
     assert response.json() == {"error": "Unsupported Media Type"}
 
 
+def test_vulnerability_triage_validates_key_before_state(tmp_state_dir: Path):
+    client = _client(tmp_state_dir)
+
+    response = client.post(
+        "/sharpit/api/vulnerabilities/triage",
+        json={"key": "invalid", "state": "UNKNOWN"},
+    )
+
+    assert response.status_code == 400
+    assert response.json() == {"error": "Vulnerability triage key must identify an advisory and package."}
+
+
 def test_vulnerability_triage_is_refused_by_read_only_panel(tmp_state_dir: Path):
     client = _client(
         tmp_state_dir,

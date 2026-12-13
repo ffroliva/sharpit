@@ -33,7 +33,7 @@ from sharpit.engine.collectors.overview import overview_dto
 from sharpit.engine.collectors.restapi.error_contract import error_contract_report
 from sharpit.engine.collectors.threads import threads_report
 from sharpit.engine.collectors.vulns.service import VulnerabilityService
-from sharpit.engine.collectors.vulns.vex import VexError, VulnerabilityTriage
+from sharpit.engine.collectors.vulns.vex import VexError, VulnerabilityTriage, validate_key
 from sharpit.engine.context import SharpitContext, application_family
 from sharpit.engine.mcp import McpServer, payload_too_large
 from sharpit.engine.paging import BadRequest, parse_int_param
@@ -564,6 +564,7 @@ def _vulnerability_triage(ctx: SharpitContext) -> Callable[[Request], Any]:
         if body is None or not isinstance(body.get("key"), str):
             return error(400, _INVALID_TRIAGE_BODY)
         try:
+            validate_key(body["key"])
             service = tools.vulnerability_service(ctx)
             if request.method == "DELETE":
                 service.clear_triage(body["key"])
