@@ -589,7 +589,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 ## 0.12.0 against BootUI 2.7.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (72 entries):
+the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (71 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -600,8 +600,8 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (72 entries):
 | contract | dto:DependencyVulnerabilityDto.cvssVersion | missing | BootUI 2.7.0 reports the CVSS version behind each advisory score; sharpit emits no version. |
 | contract | dto:DependencyVulnerabilityDto.triage | missing | BootUI 2.7.0 reports the triage state, VEX state and justification of each advisory; sharpit has no triage. |
 | contract | dto:RestApiReport.exposure | missing | BootUI 2.7.0 adds an exposure inventory (RestApiExposureDto and RestApiExposureEndpointDto) to the REST API report; sharpit has none. |
-| contract | rule:RAPI-MAP-014 | missing | A QUERY handler without a request body applies to FastAPI routes; not ported. |
-| contract | rule:RAPI-PAGE-005 | missing | A page-size query parameter without an upper bound applies to FastAPI routes; not ported. |
+| contract | rule:RAPI-MAP-014 | adapted | A QUERY handler without a request body is reported from the declared body metadata of the route; see rule:rest-api-query. |
+| contract | rule:RAPI-PAGE-005 | adapted | A page-size query parameter without an upper bound is reported from the declared parameter bounds; see rule:rest-api-page-size-bounds. |
 | contract | rule:PT-A02-009 | missing | A cross-origin Cross-Origin-Resource-Policy next to a session cookie applies to any HTTP response; not ported. |
 | contract | rule:PT-A04-001 | missing | A publicly cacheable authentication challenge applies to any HTTP response; not ported. |
 | contract | rule:SEC-WS-001 | missing | Starlette declares no WebSocket origin policy to read; sharpit does not record WebSocket routes as a coverage limit either. |
@@ -625,7 +625,6 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (72 entries):
 | contract | rule:SEC-RXF-SESSION-004 | n-a | A rule of BootUI's reactive (WebFlux) Security advisor, which reads Spring reactive security beans and properties. |
 | contract | rule:QA-DB-002 | n-a | BootUI 2.7.0 retires this Quarkus Agroal pooling rule in favour of DB-POOL-006; sharpit has no Quarkus advisor. |
 | contract | rules:pentest-retired | missing | BootUI 2.7.0 retires PT-A01-001, PT-A02-004, PT-A02-006, PT-A05-042, PT-A05-049, PT-A07-003, PT-A07-005, PT-A07-006 and PT-A07-007; sharpit still counts the 2.6.0 catalogue. |
-| contract | rules:rest-api-retired | missing | BootUI 2.7.0 removes 15 retired RAPI ids from scans and counts; sharpit still reports RAPI-ERR-011, RAPI-NAME-002, RAPI-DOC-001 and RAPI-DOC-002 as skipped rules. |
 | agents | docs:agent-core | adapted | BootUI's shared agent rules with sharpit's install(), SHARPIT_* activation, masking and MCP settings, default port 8000, the sharpit CLI and the /sharpit/api/cli endpoint. A Flask application has no running console, so the agents stop there. |
 | agents | docs:agent-core-action-routes | adapted | sharpit's MCP endpoint serves one action, pentest_scan, which needs the same approval as every action; every other action the rules allow runs through the CLI or the CLI endpoint. |
 | agents | docs:agent-core-active-pentest | n-a | sharpit has no Glass-Box pentest tools, so the grant for active probes, the ARMED and READ_ONLY check, the safe-method-dml check and the DISPOSABLE_ENV tier are dropped. pentest_scan sends an in-process GET and OPTIONS and counts as a local advisor scan. |
