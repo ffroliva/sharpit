@@ -24,14 +24,14 @@ from sharpit.engine.collectors.mysql.queries import (
     OBJECT_RULES_SQL,
     REPLICATION_PFS_SQL,
     SERVER_ID_SQL,
-    SESSIONS_FALLBACK_SQL,
-    SESSIONS_PFS_SQL,
+    SESSIONS_SQL,
     SETTINGS_SQL,
     STATEMENTS_COUNT_SQL,
     STATEMENTS_TIMED_SQL,
     STATUS_SHOW_SQL,
     STATUS_SQL,
     TABLES_SQL,
+    TRANSACTIONS_SQL,
 )
 from sharpit.engine.collectors.mysql.querytext import mysql_query_text
 from sharpit.engine.masking import Exposure, Masker
@@ -59,6 +59,7 @@ _STRICT = Masker(Exposure.MASKED, True)
 class DataSourceData:
     name: str
     database_name: str | None = None
+    connection_id: str | None = None
     lower_case_table_names: int | None = None
     server_id: str | None = None
     metrics_started_at: int | None = None
@@ -185,172 +186,187 @@ def _bounded(sql: str, limit: int) -> str:
 
 def collect_capabilities(conn: Any, data: DataSourceData) -> Dto:
     """Probe source and instrumentation states without changing Performance Schema configuration."""
+    version, comment, raw_pfs, pfs_readability = _probe_identity(conn, data)
+    is_mariadb = _is_mariadb(conn, version, comment)
+    pfs_enabled = _performance_schema_state(raw_pfs)
+    source_states = {
+        "performance-schema": {
+            "readability": pfs_readability,
+            "collection": _enabled_state(pfs_enabled),
+            "timing": "NOT_APPLICABLE",
+        }
+    }
+    data.capabilities = {
+        "serverVersion": version,
+        "serverComment": comment,
+        "isMariaDb": is_mariadb,
+        "performanceSchema": pfs_enabled,
+        "sourceStates": source_states,
+    }
+    _read_connection_identity(conn, data, is_mariadb)
+    if pfs_enabled is False:
+        _disabled_source_states(data, source_states)
+    else:
+        source_states.update(_instrumentation_states(conn, data))
+    return data.capabilities
+
+
+def _probe_identity(conn: Any, data: DataSourceData) -> tuple[str, str, Any, str]:
     version = ""
-    version_comment = ""
-    pfs_raw: Any = None
-    pfs_readability = "UNKNOWN"
+    comment = ""
+    raw_pfs: Any = None
+    readability = "UNKNOWN"
     try:
-        cap_rows = list(conn.exec_driver_sql(CAPABILITIES_SQL).mappings())
-        row: dict[str, Any] = dict(cap_rows[0]) if cap_rows else {}
+        rows = list(conn.exec_driver_sql(CAPABILITIES_SQL).mappings())
+        row: dict[str, Any] = dict(rows[0]) if rows else {}
         version = str(row.get("version") or "")
-        version_comment = str(row.get("version_comment") or "")
-        pfs_raw = row.get("performance_schema")
+        comment = str(row.get("version_comment") or "")
+        raw_pfs = row.get("performance_schema")
         data.lower_case_table_names = _integer(row.get("lower_case_table_names"))
-        pfs_readability = "READABLE" if pfs_raw is not None else "UNKNOWN"
+        readability = "READABLE" if raw_pfs is not None else "UNKNOWN"
     except Exception as exc:
-        # Fallback to individual selects if composite select fails
         with contextlib.suppress(Exception):
             version = str(conn.exec_driver_sql("SELECT @@version").scalar() or "")
         with contextlib.suppress(Exception):
-            version_comment = str(conn.exec_driver_sql("SELECT @@version_comment").scalar() or "")
+            comment = str(conn.exec_driver_sql("SELECT @@version_comment").scalar() or "")
         try:
-            pfs_raw = conn.exec_driver_sql("SELECT @@performance_schema").scalar()
-            pfs_readability = "READABLE" if pfs_raw is not None else "UNKNOWN"
+            raw_pfs = conn.exec_driver_sql("SELECT @@performance_schema").scalar()
+            readability = "READABLE" if raw_pfs is not None else "UNKNOWN"
         except Exception as pfs_exc:
-            pfs_readability = _readability(pfs_exc)
-        if pfs_readability == "UNKNOWN":
-            pfs_readability = _readability(exc)
+            readability = _readability(pfs_exc)
+        if readability == "UNKNOWN":
+            readability = _readability(exc)
+    return version, comment, raw_pfs, readability
 
+
+def _is_mariadb(conn: Any, version: str, comment: str) -> bool:
     dialect = getattr(conn, "dialect", None)
-    is_mariadb = (
+    return (
         getattr(dialect, "is_mariadb", False)
         or "mariadb" in str(getattr(dialect, "name", "")).lower()
         or "-mariadb" in version.lower()
-        or "mariadb" in version_comment.lower()
+        or "mariadb" in comment.lower()
     )
 
-    pfs_enabled = None if pfs_raw is None else str(pfs_raw).strip().lower() in ("1", "on", "true") or pfs_raw == 1
 
-    caps: Dto = {
-        "serverVersion": version,
-        "serverComment": version_comment,
-        "isMariaDb": is_mariadb,
-        "performanceSchema": pfs_enabled,
-        "sourceStates": {
-            "performance-schema": {
-                "readability": pfs_readability,
-                "collection": "ENABLED" if pfs_enabled is True else "DISABLED" if pfs_enabled is False else "UNKNOWN",
-                "timing": "NOT_APPLICABLE",
-            }
-        },
-    }
-    data.capabilities = caps
+def _performance_schema_state(raw: Any) -> bool | None:
+    return None if raw is None else str(raw).strip().lower() in ("1", "on", "true") or raw == 1
 
-    if pfs_enabled is False:
-        msg = (
-            "performance_schema is disabled on this server. Statements and performance statistics "
-            "require performance_schema."
-        )
-        data.diagnostics.append(_diagnostic(f"{data.name}/capabilities", "WARNING", msg))
 
+def _enabled_state(enabled: bool | None) -> str:
+    return "ENABLED" if enabled is True else "DISABLED" if enabled is False else "UNKNOWN"
+
+
+def _read_connection_identity(conn: Any, data: DataSourceData, is_mariadb: bool) -> None:
     try:
-        db_rows = list(conn.exec_driver_sql(DATABASE_SQL).mappings())
-        db_row: dict[str, Any] = dict(db_rows[0]) if db_rows else {}
-        data.database_name = cast("str | None", db_row.get("current_database"))
+        rows = list(conn.exec_driver_sql(DATABASE_SQL).mappings())
+        row: dict[str, Any] = dict(rows[0]) if rows else {}
+        data.database_name = cast("str | None", row.get("current_database"))
+        data.connection_id = _counter(row.get("connection_id"))
     except Exception:
         data.database_name = None
     if not is_mariadb:
         with contextlib.suppress(Exception):
             data.server_id = str(conn.exec_driver_sql(SERVER_ID_SQL).scalar() or "") or None
 
-    source_states = caps["sourceStates"]
-    if pfs_enabled is False:
-        for source in ("statement-digest", "table-io", "metadata-locks", "object-rules"):
-            source_states[source] = {
-                "readability": "NOT_APPLICABLE",
-                "collection": "DISABLED" if source != "object-rules" else "NOT_APPLICABLE",
-                "timing": "NOT_APPLICABLE",
-                "completeness": "NOT_APPLICABLE" if source == "object-rules" else None,
-            }
-        data.object_instrumentation = ObjectInstrumentation(
-            data.database_name, None, lower_case_table_names=data.lower_case_table_names
-        )
-        return caps
 
-    consumers: dict[str, str] = {}
-    consumers_readability = "UNKNOWN"
-    try:
-        consumer_rows = _rows(conn, CONSUMERS_SQL)
-        consumers = {str(r["name"]): str(r["enabled"]) for r in consumer_rows if r.get("name") is not None}
-        consumers_readability = "READABLE"
-    except Exception as exc:  # noqa: BLE001 - preserve denied versus unread capability evidence
-        consumers_readability = _readability(exc)
-
-    global_instrumentation = _flag(consumers.get("global_instrumentation"))
-    digest_consumer = _flag(consumers.get("statements_digest"))
-    statement_collection = _combine(global_instrumentation, digest_consumer)
-    if consumers_readability == "DENIED":
-        statement_collection = "UNKNOWN"
-    statement_readability = consumers_readability if consumers_readability != "READABLE" else "READABLE"
-
-    instrument_rows: list[Row] = []
-    instrument_readability = "UNKNOWN"
-    try:
-        instrument_rows = _rows(conn, INSTRUMENTS_SQL)
-        instrument_readability = "READABLE"
-    except Exception as exc:  # noqa: BLE001 - preserve denied versus unread capability evidence
-        instrument_readability = _readability(exc)
-    instrument_by_category = {str(r.get("category")): r for r in instrument_rows}
-
-    def aggregate(category: str, collection_parent: str = "ENABLED") -> tuple[str, str]:
-        row = instrument_by_category.get(category)
-        if row is None:
-            return "UNKNOWN", "UNKNOWN"
-        collection = _instrument_state(row, "enabled")
-        timing = _instrument_state(row, "timed")
-        if category == "statement" and collection != "ENABLED":
-            collection = "UNKNOWN"
-        collection = _combine(collection_parent, collection)
-        return collection, _combine(collection, timing)
-
-    statement_timing_collection, statement_timing = aggregate("statement")
-    if consumers_readability == "DENIED" or instrument_readability == "DENIED":
-        statement_timing_collection = "UNKNOWN"
-        statement_timing = "UNKNOWN"
-    source_states["statement-digest"] = {
-        "readability": statement_readability if instrument_readability == "READABLE" else instrument_readability,
-        "collection": _combine(statement_collection, statement_timing_collection),
-        "timing": statement_timing,
-    }
-    table_collection, table_timing = aggregate("table", global_instrumentation)
-    if instrument_readability == "DENIED" or consumers_readability == "DENIED":
-        table_collection = "UNKNOWN"
-        table_timing = "UNKNOWN"
-    source_states["table-io"] = {
-        "readability": instrument_readability if consumers_readability == "READABLE" else consumers_readability,
-        "collection": table_collection,
-        "timing": table_timing,
-    }
-    metadata_collection, metadata_timing = aggregate("metadata-lock", global_instrumentation)
-    if instrument_readability == "DENIED" or consumers_readability == "DENIED":
-        metadata_collection = "UNKNOWN"
-        metadata_timing = "UNKNOWN"
-    source_states["metadata-locks"] = {
-        "readability": instrument_readability if consumers_readability == "READABLE" else consumers_readability,
-        "collection": metadata_collection,
-        "timing": metadata_timing,
-    }
-    object_rows: list[Row] | None = None
-    object_truncated = False
-    object_readability = "UNKNOWN"
-    if data.database_name is not None:
-        try:
-            raw_rules = _rows(conn, OBJECT_RULES_SQL, (data.database_name,))
-            object_rows, object_truncated = read_one_past(raw_rules, MAX_OBJECT_RULES)
-            object_readability = "READABLE"
-        except Exception as exc:  # noqa: BLE001 - object-rule denial leaves per-object state unknown
-            object_readability = _readability(exc)
-    data.object_instrumentation = ObjectInstrumentation(
-        data.database_name, object_rows, object_truncated, data.lower_case_table_names
+def _disabled_source_states(data: DataSourceData, states: Dto) -> None:
+    message = (
+        "performance_schema is disabled on this server. Statements and performance statistics "
+        "require performance_schema."
     )
-    source_states["object-rules"] = {
-        "readability": object_readability,
-        "collection": "NOT_APPLICABLE",
-        "timing": "NOT_APPLICABLE",
-        "completeness": "COMPLETE" if data.object_instrumentation.complete else "UNKNOWN",
+    data.diagnostics.append(_diagnostic(f"{data.name}/capabilities", "WARNING", message))
+    for source in ("statement-digest", "table-io", "metadata-locks", "object-rules"):
+        states[source] = {
+            "readability": "NOT_APPLICABLE",
+            "collection": "DISABLED" if source != "object-rules" else "NOT_APPLICABLE",
+            "timing": "NOT_APPLICABLE",
+            "completeness": "NOT_APPLICABLE" if source == "object-rules" else None,
+        }
+    data.object_instrumentation = ObjectInstrumentation(
+        data.database_name, None, lower_case_table_names=data.lower_case_table_names
+    )
+
+
+def _read_capability_rows(conn: Any, sql: str, parameters: tuple[Any, ...] = ()) -> tuple[list[Row], str]:
+    try:
+        return _rows(conn, sql, parameters), "READABLE"
+    except Exception as exc:  # noqa: BLE001 - preserve denied and unread evidence states
+        return [], _readability(exc)
+
+
+def _instrument_source_state(
+    rows: dict[str, Row], category: str, parent: str = "ENABLED", statement: bool = False
+) -> tuple[str, str]:
+    row = rows.get(category)
+    if row is None:
+        return "UNKNOWN", "UNKNOWN"
+    collection = _instrument_state(row, "enabled")
+    timing = _instrument_state(row, "timed")
+    if statement and collection != "ENABLED":
+        collection = "UNKNOWN"
+    collection = _combine(parent, collection)
+    return collection, _combine(collection, timing)
+
+
+def _source_readability(consumers: str, instruments: str) -> str:
+    return consumers if instruments == "READABLE" else instruments
+
+
+def _instrumentation_states(conn: Any, data: DataSourceData) -> Dto:
+    consumers, consumers_readability = _read_capability_rows(conn, CONSUMERS_SQL)
+    consumer_values = {str(row["name"]): str(row["enabled"]) for row in consumers if row.get("name") is not None}
+    global_state = _flag(consumer_values.get("global_instrumentation"))
+    digest_state = _combine(global_state, _flag(consumer_values.get("statements_digest")))
+    instruments, instrument_readability = _read_capability_rows(conn, INSTRUMENTS_SQL)
+    by_category = {str(row.get("category")): row for row in instruments}
+
+    statement_collection, statement_timing = _instrument_source_state(by_category, "statement", statement=True)
+    if "DENIED" in (consumers_readability, instrument_readability):
+        statement_collection = statement_timing = "UNKNOWN"
+    table_state = _instrument_source_state(by_category, "table", global_state)
+    metadata_state = _instrument_source_state(by_category, "metadata-lock", global_state)
+    if "DENIED" in (consumers_readability, instrument_readability):
+        table_state = metadata_state = ("UNKNOWN", "UNKNOWN")
+    object_state, data.object_instrumentation = _object_rule_state(conn, data)
+    return {
+        "statement-digest": {
+            "readability": _source_readability(consumers_readability, instrument_readability),
+            "collection": _combine(digest_state, statement_collection),
+            "timing": statement_timing,
+        },
+        "table-io": {
+            "readability": _source_readability(consumers_readability, instrument_readability),
+            "collection": table_state[0],
+            "timing": table_state[1],
+        },
+        "metadata-locks": {
+            "readability": _source_readability(consumers_readability, instrument_readability),
+            "collection": metadata_state[0],
+            "timing": metadata_state[1],
+        },
+        "object-rules": object_state,
     }
 
-    return caps
+
+def _object_rule_state(conn: Any, data: DataSourceData) -> tuple[Dto, ObjectInstrumentation]:
+    rows: list[Row] | None = None
+    truncated = False
+    readability = "UNKNOWN"
+    if data.database_name is not None:
+        found, readability = _read_capability_rows(conn, OBJECT_RULES_SQL, (data.database_name,))
+        if readability == "READABLE":
+            rows, truncated = read_one_past(found, MAX_OBJECT_RULES)
+    instrumentation = ObjectInstrumentation(data.database_name, rows, truncated, data.lower_case_table_names)
+    return (
+        {
+            "readability": readability,
+            "collection": "NOT_APPLICABLE",
+            "timing": "NOT_APPLICABLE",
+            "completeness": "COMPLETE" if instrumentation.complete else "UNKNOWN",
+        },
+        instrumentation,
+    )
 
 
 def _readability(exc: Exception) -> str:
@@ -376,26 +392,98 @@ def _integer(value: Any) -> int | None:
 
 
 def collect_sessions(conn: Any, masker: Masker, limits: RowLimits, data: DataSourceData) -> Dto:
-    sql = SESSIONS_PFS_SQL if data.capabilities.get("performanceSchema", True) else SESSIONS_FALLBACK_SQL
+    if data.database_name is None:
+        return section_dto("sessions", "SKIPPED", "No selected schema is available for session association.")
+    if data.connection_id is None:
+        return section_dto("sessions", "SKIPPED", "The current connection ID is unavailable for self-exclusion.")
+    if data.capabilities.get("performanceSchema") is not True:
+        return section_dto("sessions", "SKIPPED", "Performance Schema availability is unknown or disabled.")
+    limit = limits.max_sessions
+    try:
+        rows = _rows(conn, SESSIONS_SQL, (data.database_name, data.connection_id, limit + 1))
+        retained, truncated = read_one_past(rows, limit)
+    except Exception as exc:  # noqa: BLE001 - driver errors become the section's masked reason
+        return section_dto("sessions", "FAILED", _reason(masker, exc))
 
-    def build(rows: list[Row]) -> list[Dto]:
-        return [
-            {
-                "id": r.get("id"),
-                "user": r.get("user"),
-                "host": r.get("host"),
-                "db": r.get("db"),
-                "command": r.get("command"),
-                "time": r.get("time"),
-                "state": r.get("state"),
-                "info": mysql_query_text(masker, r.get("info")),
-                "currentStatement": mysql_query_text(masker, r.get("current_statement")),
+    connection_ids = [_counter(row.get("connection_id")) for row in retained]
+    valid_ids = [connection_id for connection_id in connection_ids if connection_id is not None]
+    transactions: dict[str, Row] = {}
+    reasons: list[str] = []
+    if len(valid_ids) != len(retained):
+        reasons.append("Some retained session IDs are unreadable; associated transaction facts are unknown.")
+    if valid_ids:
+        try:
+            tx_rows = _rows(conn, TRANSACTIONS_SQL, (",".join(valid_ids), limit + 1))
+            transactions = {
+                connection_id: row
+                for row in tx_rows
+                if (connection_id := _counter(row.get("connection_id"))) is not None
             }
-            for r in rows
-        ]
+            data.capabilities.setdefault("sourceStates", {})["innodb-transactions"] = {
+                "readability": "READABLE",
+                "collection": "ENABLED",
+                "timing": "NOT_APPLICABLE",
+                "scope": "SELECTED_SCHEMA",
+            }
+            if any(connection_id not in transactions for connection_id in valid_ids):
+                reasons.append(
+                    "Some session transaction facts did not match a readable transaction row; values are unknown."
+                )
+        except Exception as exc:  # noqa: BLE001 - preserve session rows when transaction details are denied
+            data.capabilities.setdefault("sourceStates", {})["innodb-transactions"] = {
+                "readability": _readability(exc),
+                "collection": "UNKNOWN",
+                "timing": "NOT_APPLICABLE",
+                "scope": "SELECTED_SCHEMA",
+            }
+            reasons.append(f"Transaction facts could not be read: {_reason(masker, exc)}")
 
-    return _read_section(conn, masker, data, "sessions", _bounded(sql, limits.max_sessions), limits.max_sessions,
-                         build)  # fmt: skip
+    for row in retained:
+        connection_id = _counter(row.get("connection_id"))
+        transaction = transactions.get(connection_id or "", {})
+        data.sessions.append(
+            {
+                "threadId": _counter(row.get("thread_id")),
+                "connectionId": connection_id,
+                "user": _masked_value(masker, "mysql.user", row.get("user")),
+                "host": _masked_value(masker, "mysql.host", row.get("host")),
+                "database": _mask_text(masker, row.get("db")),
+                "command": _mask_text(masker, row.get("command")),
+                "state": _mask_text(masker, row.get("state")),
+                "stateSeconds": _number(row.get("state_seconds")),
+                "transactionState": _mask_text(masker, transaction.get("state")),
+                "transactionAgeSeconds": _number(transaction.get("age_seconds")),
+                "rowsLocked": _counter(transaction.get("rows_locked")),
+                "rowsModified": _counter(transaction.get("rows_modified")),
+            }
+        )
+    data.truncated = data.truncated or truncated
+    return section_dto("sessions", "AVAILABLE", " ".join(reasons) or None, len(retained), truncated)
+
+
+def _masked_value(masker: Masker, key: str, value: Any) -> str | None:
+    if value is None:
+        return None
+    shown, _masked = masker.mask(key, value)
+    return _mask_text(masker, shown)
+
+
+def _mask_text(masker: Masker, value: Any) -> str | None:
+    return masker.mask_text(str(value)) if value is not None else None
+
+
+def _number(value: Any) -> float | None:
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    if not number.is_finite() or number < 0:
+        return None
+    try:
+        result = float(number)
+    except OverflowError:
+        return None
+    return result if result < float("inf") else None
 
 
 def collect_statements(conn: Any, masker: Masker, limits: RowLimits, data: DataSourceData) -> Dto:

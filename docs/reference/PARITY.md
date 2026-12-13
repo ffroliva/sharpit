@@ -589,7 +589,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 ## 0.12.0 against BootUI 2.7.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (68 entries):
+the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (69 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -661,3 +661,4 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (68 entries):
 | database | rule:DB-SERVER-009 | adapted | BootUI also judges Oracle (below 19c); The Oracle branch is not ported yet, because sharpit reads no Oracle catalog; it is planned with the Oracle advisor. The version is the one the SQLAlchemy dialect reports (server_version_info) instead of JDBC DatabaseMetaData, and an engine whose dialect is not PostgreSQL, MySQL or MariaDB is skipped. |
 | database | rule:DB-POOL-006 | adapted | BootUI judges Agroal pooling-enabled and background, foreground and borrow validation, and HikariCP validationTimeout and connectionTestQuery; SQLAlchemy has none of these, so the rule fires only for NullPool (pooling disabled) and leaves pool_pre_ping to DB-POOL-001. NullPool is deliberate behind an external pooler such as PgBouncer, which sharpit cannot detect (a URL value is never read), so the rule still reports it at MEDIUM and its text and recommendation say to dismiss the finding when an external pooler multiplexes the connections. SQLite is not judged, as in BootUI's server-datasource scope. |
 | database | mysql:dto:capability-states | adapted | The report retains sharpit's existing capability object and adds per-source readability, collection and timing states within it; BootUI exposes these states as a list of capability DTOs. |
+| database | mysql:session-transaction-id-filter | adapted | The transaction lookup uses one fixed FIND_IN_SET statement with the retained connection IDs in a bound, row-limited value; BootUI builds an IN placeholder for each ID. Only IDs from retained sessions are included. |

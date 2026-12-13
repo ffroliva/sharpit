@@ -14,7 +14,7 @@ def kind_of(sql: str) -> str:
     checks = (
         ("@@version", "CAPABILITIES"),
         ("@@server_uuid", "SERVER_ID"),
-        ("database()", "DATABASE"),
+        ("DATABASE()", "DATABASE"),
         ("SHOW GLOBAL STATUS", "STATUS"),
         ("performance_schema.global_status", "STATUS_PFS"),
         ("SHOW GLOBAL VARIABLES", "VARIABLES"),
@@ -23,6 +23,7 @@ def kind_of(sql: str) -> str:
         ("performance_schema.setup_instruments", "INSTRUMENTS"),
         ("performance_schema.setup_objects", "OBJECTS"),
         ("performance_schema.table_io_waits_summary_by_index_usage", "INDEX_USAGE"),
+        ("information_schema.innodb_trx", "TRANSACTIONS"),
         ("WHERE SCHEMA_NAME IS NULL AND DIGEST IS NULL", "DIGEST_OVERFLOW"),
         ("information_schema.PROCESSLIST", "SESSIONS"),
         ("events_statements_summary_by_digest", "STATEMENTS"),
@@ -50,11 +51,19 @@ def default_rows(kind: str) -> list[Row]:
                 "performance_schema": 1,
             }
         ],
-        "CONSUMERS": [],
-        "INSTRUMENTS": [],
-        "OBJECTS": [],
+        "CONSUMERS": [
+            {"name": "global_instrumentation", "enabled": "YES"},
+            {"name": "statements_digest", "enabled": "YES"},
+            {"name": "thread_instrumentation", "enabled": "NO"},
+        ],
+        "INSTRUMENTS": [
+            {"category": "statement", "instruments": 1, "enabled": 1, "timed": 1},
+            {"category": "table", "instruments": 1, "enabled": 1, "timed": 1},
+            {"category": "metadata-lock", "instruments": 1, "enabled": 1, "timed": 1},
+        ],
+        "OBJECTS": [{"schema_name": "app", "object_name": "%", "enabled": "YES", "timed": "YES"}],
         "INDEX_USAGE": [],
-        "DATABASE": [{"current_database": "app"}],
+        "DATABASE": [{"current_database": "app", "connection_id": 999}],
         "STATUS": [
             {"Variable_name": "Threads_connected", "Value": "10"},
             {"Variable_name": "Uptime", "Value": "3600"},
@@ -93,15 +102,23 @@ def default_rows(kind: str) -> list[Row]:
         ],
         "SESSIONS": [
             {
-                "id": 1,
+                "thread_id": 101,
+                "connection_id": 1,
                 "user": "app",
                 "host": "localhost",
                 "db": "app",
                 "command": "Query",
-                "time": 0,
+                "state_seconds": 0,
                 "state": "executing",
-                "info": "SELECT 1",
-                "current_statement": "SELECT 1",
+            }
+        ],
+        "TRANSACTIONS": [
+            {
+                "connection_id": 1,
+                "state": "RUNNING",
+                "age_seconds": 1,
+                "rows_locked": 0,
+                "rows_modified": 0,
             }
         ],
         "STATEMENTS": [
@@ -224,16 +241,7 @@ class FakeMySqlConnection:
             rows = self.rows.get(kind, self.rows.get("STATUS", default_rows(kind)))
         else:
             rows = self.rows.get(kind, default_rows(kind))
-        limit = _limit_of(sql)
-        if kind == "INDEX_USAGE" and parameters:
-            schema, bound_limit = parameters
-            rows = [r for r in rows if r.get("table_schema") == schema]
-            return _Result(rows[:bound_limit])
-        if kind == "STATEMENTS" and parameters:
-            schema, bound_limit = parameters
-            rows = [r for r in rows if r.get("schema_name") == schema]
-            return _Result(rows[:bound_limit])
-        return _Result(rows if limit is None else rows[:limit])
+        return _Result(_filter_rows(kind, rows, parameters, _limit_of(sql)))
 
     @contextmanager
     def begin_nested(self) -> Generator[None]:
@@ -243,6 +251,27 @@ class FakeMySqlConnection:
         except BaseException:
             # savepoint rollback
             raise
+
+
+def _filter_rows(kind: str, rows: list[Row], parameters: tuple[Any, ...], limit: int | None) -> list[Row]:
+    if not parameters:
+        return rows if limit is None else rows[:limit]
+    if kind in ("INDEX_USAGE", "STATEMENTS"):
+        column = "table_schema" if kind == "INDEX_USAGE" else "schema_name"
+        rows = [row for row in rows if row.get(column) == parameters[0]]
+    elif kind == "SESSIONS":
+        schema, own_connection, _bound_limit = parameters
+        rows = [row for row in rows if row.get("db") == schema and str(row.get("connection_id")) != str(own_connection)]
+    elif kind == "TRANSACTIONS":
+        ids, _bound_limit = parameters
+        ids_set = set(ids.split(","))
+        rows = [row for row in rows if str(row.get("connection_id")) in ids_set]
+    elif kind == "OBJECTS":
+        schema = parameters[0]
+        rows = [row for row in rows if row.get("schema_name") in (schema, "%")]
+        return rows if limit is None else rows[:limit]
+    bound_limit = parameters[1] if kind in ("INDEX_USAGE", "STATEMENTS") else parameters[-1]
+    return rows[:bound_limit]
 
 
 class FakeMySqlEngine:

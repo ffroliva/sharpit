@@ -143,27 +143,140 @@ def test_statement_digest_text_stays_masked_and_server_overflow_is_not_schema_tr
     assert data.truncated is False
 
 
-def test_session_current_statement_masked() -> None:
-    # ported: MySqlValuesTests.sessionCurrentStatementMasked
+def test_session_user_host_masking_and_nullable_transaction_facts() -> None:
+    # ported: MySqlCollectorsTests.noSelectedSchemaKeepsServerEvidenceAndSkipsOnlyAssociatedCollectors
     conn = FakeMySqlConnection().with_rows(
         "SESSIONS",
         {
-            "id": 42,
-            "user": "root",
-            "host": "localhost",
+            "thread_id": 42,
+            "connection_id": 43,
+            "user": "ghp_123456789012345678901234567890",
+            "host": "mysql://app:secret@localhost",
             "db": "app",
             "command": "Query",
-            "time": 2,
+            "state_seconds": 2,
             "state": "executing",
-            "info": "SELECT * FROM users WHERE password='x'",
-            "current_statement": "SELECT * FROM users WHERE password='x'",
         },
     )
     data = DataSourceData("primary")
-    collect_sessions(conn, MASKED, RowLimits(), data)
+    collect_capabilities(conn, data)
+    section = collect_sessions(conn, MASKED, RowLimits(), data)
     assert len(data.sessions) == 1
-    assert "password='x'" not in data.sessions[0]["info"]
-    assert data.sessions[0]["id"] == 42
+    assert "ghp_123456789012345678901234567890" not in str(data.sessions[0]["user"])
+    assert "secret" not in str(data.sessions[0]["host"])
+    assert data.sessions[0]["threadId"] == "42"
+    assert data.sessions[0]["connectionId"] == "43"
+    assert data.sessions[0]["transactionState"] is None
+    assert data.sessions[0]["transactionAgeSeconds"] is None
+    assert data.sessions[0]["rowsLocked"] is None
+    assert data.sessions[0]["rowsModified"] is None
+    assert section["reason"] is not None
+
+
+def test_sessions_join_innodb_transactions_by_bounded_connection_ids() -> None:
+    # ported: MySqlCollectorsTests.noSelectedSchemaKeepsServerEvidenceAndSkipsOnlyAssociatedCollectors
+    capabilities = {
+        "version": "8.4.0",
+        "version_comment": "MySQL Community Server",
+        "performance_schema": 1,
+    }
+    sessions = (
+        {
+            "thread_id": 500,
+            "connection_id": 42,
+            "user": "app",
+            "host": "localhost",
+            "db": "app",
+            "command": "Query",
+            "state": "executing",
+            "state_seconds": "3.5",
+        },
+        {
+            "thread_id": 501,
+            "connection_id": 43,
+            "user": "app",
+            "host": "localhost",
+            "db": "app",
+            "command": "Sleep",
+            "state": None,
+            "state_seconds": "0",
+        },
+    )
+    conn = (
+        FakeMySqlConnection()
+        .with_rows("CAPABILITIES", capabilities)
+        .with_rows("DATABASE", {"current_database": "app", "connection_id": 999})
+        .with_rows("SESSIONS", *sessions)
+        .with_rows(
+            "TRANSACTIONS",
+            {
+                "connection_id": 42,
+                "state": "RUNNING",
+                "age_seconds": "12.5",
+                "rows_locked": "3",
+                "rows_modified": "2",
+            },
+        )
+    )
+    data = DataSourceData("primary")
+    collect_capabilities(conn, data)
+
+    section = collect_sessions(conn, MASKED, RowLimits(max_sessions=2), data)
+
+    assert data.sessions[0].get("threadId") == "500"
+    assert data.sessions[0].get("connectionId") == "42"
+    assert data.sessions[0].get("transactionState") == "RUNNING"
+    assert data.sessions[0].get("transactionAgeSeconds") == 12.5
+    assert data.sessions[0].get("rowsLocked") == "3"
+    assert data.sessions[0].get("rowsModified") == "2"
+    assert data.sessions[1].get("transactionState") is None
+    assert data.sessions[1].get("rowsLocked") is None
+    assert section["reason"] is not None
+
+    session_position = next(i for i, sql in enumerate(conn.sql) if "performance_schema.threads" in sql)
+    transaction_position = next(i for i, sql in enumerate(conn.sql) if "information_schema.innodb_trx" in sql)
+    assert conn.parameters[session_position] == ("app", "999", 3)
+    assert conn.parameters[transaction_position] == ("42,43", 3)
+    assert "PROCESSLIST_ID<>%s" in conn.sql[session_position]
+    assert "FIND_IN_SET" in conn.sql[transaction_position]
+
+    denied = (
+        FakeMySqlConnection()
+        .with_rows("CAPABILITIES", capabilities)
+        .with_rows("DATABASE", {"current_database": "app", "connection_id": 999})
+        .with_rows("SESSIONS", sessions[0])
+        .fail("TRANSACTIONS", "Access denied for information_schema.innodb_trx")
+    )
+    denied_data = DataSourceData("primary")
+    collect_capabilities(denied, denied_data)
+    denied_section = collect_sessions(denied, MASKED, RowLimits(), denied_data)
+    assert denied_data.sessions[0].get("transactionState") is None
+    assert denied_data.sessions[0].get("transactionAgeSeconds") is None
+    assert denied_data.sessions[0].get("rowsLocked") is None
+    assert denied_data.sessions[0].get("rowsModified") is None
+    assert denied_section["reason"] is not None
+
+
+def test_no_selected_schema_skips_only_schema_associated_session_query() -> None:
+    # ported: MySqlCollectorsTests.noSelectedSchemaKeepsServerEvidenceAndSkipsOnlyAssociatedCollectors
+    conn = (
+        FakeMySqlConnection()
+        .with_rows(
+            "CAPABILITIES",
+            {"version": "8.4.0", "version_comment": "MySQL Community Server", "performance_schema": 1},
+        )
+        .with_rows("DATABASE", {"current_database": None, "connection_id": 999})
+    )
+    data = DataSourceData("primary")
+    collect_capabilities(conn, data)
+    collect_metrics(conn, data, MASKED)
+
+    section = collect_sessions(conn, MASKED, RowLimits(), data)
+
+    assert section["status"] == "SKIPPED"
+    assert data.metrics
+    assert not any("performance_schema.threads" in sql for sql in conn.sql)
+    assert not any("information_schema.innodb_trx" in sql for sql in conn.sql)
 
 
 def test_row_limits_truncate_and_flag() -> None:

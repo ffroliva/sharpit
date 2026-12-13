@@ -75,7 +75,6 @@ UNRESOLVED_CITATION_ITEMS = {
     ("MySqlMariaDbTests", "mariaDbCapabilitiesDiffer"),
     ("MySqlRowLimitsTests", "rowLimitsTruncateAndFlag"),
     ("MySqlValuesTests", "performanceSchemaOffIsADiagnostic"),
-    ("MySqlValuesTests", "sessionCurrentStatementMasked"),
     ("MySqlValuesTests", "statementTextMasked"),
     ("OsvVulnerabilityScanner", "fetchEpssChunk"),
     ("OsvVulnerabilityScanner", "fetchEpssPage"),

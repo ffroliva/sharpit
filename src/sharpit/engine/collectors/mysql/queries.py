@@ -55,7 +55,7 @@ ORDER BY OBJECT_NAME, INDEX_NAME
 LIMIT %s
 """
 
-DATABASE_SQL = "SELECT database() AS current_database"
+DATABASE_SQL = "SELECT DATABASE() AS current_database, CONNECTION_ID() AS connection_id LIMIT 1"
 
 STATUS_SQL = """
 SELECT VARIABLE_NAME AS name, VARIABLE_VALUE AS value
@@ -118,34 +118,31 @@ CURATED_SETTINGS: tuple[str, ...] = (
     "wait_timeout",
 )
 
-SESSIONS_PFS_SQL = """
-SELECT t.PROCESSLIST_ID AS id,
-       t.PROCESSLIST_USER AS user,
-       t.PROCESSLIST_HOST AS host,
-       t.PROCESSLIST_DB AS db,
-       t.PROCESSLIST_COMMAND AS command,
-       t.PROCESSLIST_TIME AS time,
-       t.PROCESSLIST_STATE AS state,
-       t.PROCESSLIST_INFO AS info,
-       s.SQL_TEXT AS current_statement
-FROM performance_schema.threads t
-LEFT JOIN performance_schema.events_statements_current s
-  ON s.THREAD_ID = t.THREAD_ID AND s.NESTING_EVENT_LEVEL = 0
-WHERE t.PROCESSLIST_ID IS NOT NULL
-ORDER BY t.PROCESSLIST_TIME DESC
+SESSIONS_SQL = """
+SELECT THREAD_ID AS thread_id,
+       PROCESSLIST_ID AS connection_id,
+       PROCESSLIST_USER AS user,
+       PROCESSLIST_HOST AS host,
+       PROCESSLIST_DB AS db,
+       PROCESSLIST_COMMAND AS command,
+       PROCESSLIST_STATE AS state,
+       PROCESSLIST_TIME AS state_seconds
+FROM performance_schema.threads
+WHERE TYPE='FOREGROUND' AND PROCESSLIST_DB=%s AND PROCESSLIST_ID<>%s
+ORDER BY (PROCESSLIST_COMMAND='Sleep'), PROCESSLIST_TIME DESC, THREAD_ID
+LIMIT %s
 """
 
-SESSIONS_FALLBACK_SQL = """
-SELECT ID AS id,
-       USER AS user,
-       HOST AS host,
-       DB AS db,
-       COMMAND AS command,
-       TIME AS time,
-       STATE AS state,
-       INFO AS info
-FROM information_schema.PROCESSLIST
-ORDER BY TIME DESC
+TRANSACTIONS_SQL = """
+SELECT TRX_MYSQL_THREAD_ID AS connection_id,
+       TRX_STATE AS state,
+       TIMESTAMPDIFF(SECOND, TRX_STARTED, NOW()) AS age_seconds,
+       TRX_ROWS_LOCKED AS rows_locked,
+       TRX_ROWS_MODIFIED AS rows_modified
+FROM information_schema.innodb_trx
+WHERE FIND_IN_SET(CAST(TRX_MYSQL_THREAD_ID AS CHAR), %s)>0
+ORDER BY TRX_MYSQL_THREAD_ID
+LIMIT %s
 """
 
 STATEMENTS_TIMED_SQL = """

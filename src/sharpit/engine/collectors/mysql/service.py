@@ -65,7 +65,7 @@ Dto = dict[str, Any]
 @dataclass
 class MySqlState:
     report: Dto | None = None
-    counter_baselines: dict[str, CounterBaseline] = field(default_factory=dict)
+    counter_baselines: dict[str, CounterBaseline] = field(default_factory=lambda: {})
 
 
 def mysql_report(ctx: SharpitContext) -> Dto:

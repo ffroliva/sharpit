@@ -39,7 +39,7 @@ class CounterBaseline:
     uptime: int
     earliest_boot: int
     latest_boot: int
-    metrics: dict[str, tuple[int, int]] = field(default_factory=dict)
+    metrics: dict[str, tuple[int, int]] = field(default_factory=lambda: {})
 
 
 def compare_counter_samples(
@@ -47,7 +47,7 @@ def compare_counter_samples(
 ) -> tuple[CounterBaseline | None, list[Dto]]:
     if server_id is None or sample.observed_at < sample.started_at:
         return previous, []
-    values = {str(metric.get("id")): _integer(metric.get("value")) for metric in sample.metrics}
+    values: dict[str, int | None] = {str(metric.get("id")): _integer(metric.get("value")) for metric in sample.metrics}
     uptime = values.get("Uptime")
     if uptime is None:
         return previous, []
@@ -56,17 +56,7 @@ def compare_counter_samples(
     elapsed = uptime * 1000
     earliest_boot = sample.started_at - elapsed - 999
     latest_boot = sample.observed_at - elapsed
-    reset = previous is None or identity != previous.identity or uptime < previous.uptime
-    if previous is not None and not reset:
-        reset = earliest_boot > previous.latest_boot + 3000 or latest_boot < previous.earliest_boot - 3000
-        if not reset:
-            reset = any(
-                metric in COUNTERS
-                and values.get(metric) is not None
-                and metric in previous.metrics
-                and values[metric] < previous.metrics[metric][0]
-                for metric in values
-            )
+    reset = _reset_detected(previous, identity, uptime, earliest_boot, latest_boot, values)
     baseline = CounterBaseline(identity, uptime, earliest_boot, latest_boot) if reset else previous
     if baseline is None:
         return previous, []
@@ -92,6 +82,25 @@ def compare_counter_samples(
         baseline.metrics[metric_id] = (current, sample.observed_at)
     baseline.uptime = uptime
     return baseline, changes
+
+
+def _reset_detected(
+    previous: CounterBaseline | None,
+    identity: str,
+    uptime: int,
+    earliest_boot: int,
+    latest_boot: int,
+    values: dict[str, int | None],
+) -> bool:
+    if previous is None or identity != previous.identity or uptime < previous.uptime:
+        return True
+    if earliest_boot > previous.latest_boot + 3000 or latest_boot < previous.earliest_boot - 3000:
+        return True
+    for metric, current in values.items():
+        old = previous.metrics.get(metric)
+        if metric in COUNTERS and current is not None and old is not None and current < old[0]:
+            return True
+    return False
 
 
 def _integer(value: Any) -> int | None:
