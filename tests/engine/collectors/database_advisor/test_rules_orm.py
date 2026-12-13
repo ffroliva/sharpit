@@ -55,7 +55,8 @@ def _source(models: tuple[object, ...], *tables: dict[str, Any], dialect: str = 
 
 
 def _check(rule_id: str, source: Source) -> Outcome:
-    rule = next(r for r in rules_orm.RULES if r.definition.id == rule_id)
+    rule = next((r for r in rules_orm.RULES if r.definition.id == rule_id), None)
+    assert rule is not None, f"rule {rule_id} not registered"
     return rule.check(source)
 
 
@@ -99,7 +100,7 @@ def test_unconfigured_registry_skips_orm_rules() -> None:
     outcomes = {rule.definition.id: rule.check(source) for rule in rules_orm.RULES}
 
     assert set(outcomes) == {"DB-HIB-002", "DB-HIB-003", "DB-HIB-004", "DB-HIB-005", "DB-HIB-006", "DB-HIB-007",
-                             "DB-HIB-009", "DB-HIB-010", "DB-SQLA-001"}  # fmt: skip
+                             "DB-HIB-009", "DB-HIB-010", "DB-HIB-011", "DB-SQLA-001"}  # fmt: skip
     assert all(isinstance(o, str) and "not configured" in o for o in outcomes.values())
 
 
@@ -351,6 +352,108 @@ def test_hib_010_unconstrained_numeric_is_not_compared() -> None:
     source = _source((reg,), _table("users", ID, _column("price", "NUMERIC")))
 
     assert _check("DB-HIB-010", source) == []
+
+
+def _orders_with_index(*indexes: Any, customer_index: bool = False) -> Any:
+    reg = orm.registry()
+    table = sa.Table(
+        "orders",
+        reg.metadata,
+        sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column("customer_id", sa.Integer, index=customer_index),
+        sa.Column("created_at", sa.String(32)),
+        *indexes,
+    )
+    reg.map_imperatively(type("Order", (), {}), table)
+    reg.configure()
+    return reg
+
+
+def test_hib_011_missing_declared_index_and_direction_matching() -> None:
+    # ported: DatabaseAdvisorHibernateRulesTests.declaredJpaIndexReportsViolationWhenMissingAndPassesWhenLeadingIndexAndDirectionMatch  # noqa: E501
+    reg = _orders_with_index(sa.Index("ix_orders_customer_created", "customer_id", sa.desc("created_at")))
+    cols = (ID, _column("customer_id"), _column("created_at", "TIMESTAMP"))
+
+    missing = _check("DB-HIB-011", _source((reg,), _table("orders", *cols)))
+    assert isinstance(missing, list)
+    assert len(missing) == 1
+    assert missing[0][0] == "db/orders(customer_id, created_at)"
+    assert "ix_orders_customer_created" in missing[0][1]
+    assert "orders(customer_id, created_at)" in missing[0][1]
+
+    matching = {
+        "name": "idx_physical",
+        "columns": ["customer_id", "created_at"],
+        "unique": False,
+        "column_sorting": {"created_at": "('desc',)"},
+        "options": {},
+    }
+    assert _check("DB-HIB-011", _source((reg,), _table("orders", *cols, indexes=(matching,)))) == []
+
+    wrong_dir = {
+        "name": "idx_wrong_dir",
+        "columns": ["customer_id", "created_at"],
+        "unique": False,
+        "column_sorting": {"created_at": "('asc',)"},
+        "options": {},
+    }
+    assert _targets(_check("DB-HIB-011", _source((reg,), _table("orders", *cols, indexes=(wrong_dir,))))) == [
+        "db/orders(customer_id, created_at)"
+    ]
+
+    partial = {
+        "name": "ix_partial",
+        "columns": ["customer_id", "created_at"],
+        "unique": False,
+        "column_sorting": {"created_at": "('desc',)"},
+        "options": {"postgresql_where": "customer_id > 0"},
+    }
+    assert _targets(_check("DB-HIB-011", _source((reg,), _table("orders", *cols, indexes=(partial,))))) == [
+        "db/orders(customer_id, created_at)"
+    ]
+
+
+def test_hib_011_column_index_true_and_standalone_unique_index() -> None:
+    # ported: DatabaseAdvisorHibernateRulesTests.declaredJpaIndexReportsViolationWhenMissingAndPassesWhenLeadingIndexAndDirectionMatch  # noqa: E501
+    cols = (ID, _column("customer_id"), _column("created_at", "TIMESTAMP"))
+
+    reg_col_index = _orders_with_index(customer_index=True)
+    assert _targets(_check("DB-HIB-011", _source((reg_col_index,), _table("orders", *cols)))) == [
+        "db/orders(customer_id)"
+    ]
+
+    reg_unique = _orders_with_index(sa.Index("uk_orders_customer", "customer_id", unique=True))
+    non_unique = {"name": "idx_non_unique", "columns": ["customer_id"], "unique": False, "options": {}}
+    assert _targets(_check("DB-HIB-011", _source((reg_unique,), _table("orders", *cols, indexes=(non_unique,))))) == [
+        "db/orders(customer_id)"
+    ]
+    unique_ix = {"name": "idx_unique", "columns": ["customer_id"], "unique": True, "options": {}}
+    assert _check("DB-HIB-011", _source((reg_unique,), _table("orders", *cols, indexes=(unique_ix,)))) == []
+
+
+def test_hib_011_skips_when_no_declared_index_or_inventory_truncated() -> None:
+    # ported: DatabaseAdvisorHibernateRulesTests.declaredJpaIndexReportsViolationWhenMissingAndPassesWhenLeadingIndexAndDirectionMatch  # noqa: E501
+    cols = (ID, _column("customer_id"), _column("created_at", "TIMESTAMP"))
+    assert isinstance(_check("DB-HIB-011", _source((_users(),), _table("users", ID))), str)
+
+    reg = _orders_with_index(customer_index=True)
+    truncated_table = _table("orders", *cols)
+    truncated_table["truncated"] = True
+    assert isinstance(_check("DB-HIB-011", _source((reg,), truncated_table)), str)
+
+
+def test_hib_011_broken_or_invalid_index_is_not_double_reported() -> None:
+    # ported: DatabaseAdvisorHibernateRulesTests.declaredJpaIndexReportsViolationWhenMissingAndPassesWhenLeadingIndexAndDirectionMatch  # noqa: E501
+    reg = _orders_with_index(customer_index=True)
+    cols = (ID, _column("customer_id"), _column("created_at", "TIMESTAMP"))
+    invalid_ix = {
+        "name": "ix_orders_customer_id",
+        "columns": ["customer_id"],
+        "unique": False,
+        "options": {"postgresql_invalid": "True"},
+    }
+    vendor = {"invalidIndexes": {"rows": [{"tbl": "orders", "idx": "ix_orders_customer_id"}], "truncated": False}}
+    assert _check("DB-HIB-011", _source((reg,), _table("orders", *cols, indexes=(invalid_ix,)), vendor=vendor)) == []
 
 
 def test_scan_leaves_a_configurable_registry_unconfigured() -> None:
