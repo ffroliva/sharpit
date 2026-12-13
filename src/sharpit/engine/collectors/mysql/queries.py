@@ -15,14 +15,14 @@ ORDER BY NAME LIMIT 3
 """
 
 INSTRUMENTS_SQL = """
-SELECT CASE WHEN NAME LIKE 'statement/sql/%' THEN 'statement'
+SELECT CASE WHEN NAME LIKE 'statement/sql/%%' THEN 'statement'
             WHEN NAME='wait/io/table/sql/handler' THEN 'table'
             ELSE 'metadata-lock' END AS category,
        COUNT(*) AS instruments,
        SUM(ENABLED='YES') AS enabled,
        SUM(TIMED='YES' AND ENABLED='YES') AS timed
 FROM performance_schema.setup_instruments
-WHERE NAME LIKE 'statement/sql/%'
+WHERE NAME LIKE 'statement/sql/%%'
    OR NAME IN ('wait/io/table/sql/handler', 'wait/lock/metadata/sql/mdl')
 GROUP BY category ORDER BY category LIMIT 3
 """
