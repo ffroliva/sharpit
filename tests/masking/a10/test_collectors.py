@@ -66,7 +66,7 @@ def test_mysql_section_error_route_fails_when_planted(tmp_path: Path) -> None:
     plant_fails(
         package,
         "tests/masking/a10/test_collectors.py::test_mysql_section_error_masks_a10_literal",
-        "engine/collectors/mysql/sections.py",
+        "engine/collectors/mysql/common.py",
         "return error_text(masker, exc, Dialect.MYSQL_FAMILY, known=True) or type(exc).__name__",
         "return str(exc)",
     )
