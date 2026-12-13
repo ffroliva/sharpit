@@ -101,7 +101,7 @@ def test_unconfigured_registry_skips_orm_rules() -> None:
     outcomes = {rule.definition.id: rule.check(source) for rule in rules_orm.RULES}
 
     assert set(outcomes) == {"DB-HIB-002", "DB-HIB-003", "DB-HIB-004", "DB-HIB-005", "DB-HIB-006", "DB-HIB-007",
-                             "DB-HIB-009", "DB-HIB-010", "DB-HIB-011", "DB-HIB-012", "DB-HIB-013",
+                             "DB-HIB-009", "DB-HIB-010", "DB-HIB-011", "DB-HIB-012", "DB-HIB-013", "DB-HIB-014",
                              "DB-SQLA-001"}  # fmt: skip
     assert all(isinstance(o, str) and "not configured" in o for o in outcomes.values())
 
@@ -641,6 +641,95 @@ def test_hib_013_skips_without_enum_columns_or_when_values_unreadable() -> None:
     reg = _users(status=sa.Column("status", sa.Enum(EmptyEnum)))
     source = _source((reg,), _table("users", ID, _column("status", "VARCHAR(8)")))
     assert isinstance(_check("DB-HIB-013", source), str)
+
+
+def _orders_with_sequence(seq: Any, *, as_server_default: bool = False) -> Any:
+    reg = orm.registry()
+    if as_server_default:
+        id_col = sa.Column("id", sa.Integer, server_default=seq.next_value(), primary_key=True)
+    else:
+        id_col = sa.Column("id", sa.Integer, seq, primary_key=True)
+    table = sa.Table("orders", reg.metadata, id_col)
+    reg.map_imperatively(type("Order", (), {}), table)
+    reg.configure()
+    return reg
+
+
+def test_hib_014_missing_sequence_in_postgres_inventory_and_passes_when_present() -> None:
+    # ported: DatabaseAdvisorHibernateRulesTests.missingDeclaredSequenceGeneratorInPostgresAndOracleInventoriesIsReported  # noqa: E501
+    reg = _orders_with_sequence(sa.Sequence("orders_id_seq"))
+    empty_vendor = {"sequences": {"rows": [], "truncated": False}}
+    missing = _check("DB-HIB-014", _source((reg,), _table("orders", ID), vendor=empty_vendor))
+    assert isinstance(missing, list)
+    assert len(missing) == 1
+    assert missing[0][0] == "db/orders.id"
+    assert "orders_id_seq" in missing[0][1]
+    assert "sequence=orders_id_seq" in missing[0][2]
+
+    rule = next(r for r in rules_orm.RULES if r.definition.id == "DB-HIB-014")
+    assert rule.definition.severity == "HIGH"
+
+    present_vendor = {"sequences": {"rows": [{"seq": "orders_id_seq", "schema": "public"}], "truncated": False}}
+    assert _check("DB-HIB-014", _source((reg,), _table("orders", ID), vendor=present_vendor)) == []
+
+    # Quoted qualified sequence name resolves cleanly when schema matches the observed inventory.
+    reg_quoted = _orders_with_sequence(sa.Sequence('"public"."orders_id_seq"'))
+    assert _check("DB-HIB-014", _source((reg_quoted,), _table("orders", ID), vendor=present_vendor)) == []
+
+    # Sequence.next_value() in server_default is also recognized.
+    reg_sd = _orders_with_sequence(sa.Sequence("orders_id_seq"), as_server_default=True)
+    assert _targets(_check("DB-HIB-014", _source((reg_sd,), _table("orders", ID), vendor=empty_vendor))) == [
+        "db/orders.id"
+    ]
+    assert _check("DB-HIB-014", _source((reg_sd,), _table("orders", ID), vendor=present_vendor)) == []
+
+
+def test_hib_014_skips_unsupported_dialect_truncated_denied_cross_schema_and_callable_default() -> None:
+    # ported: DatabaseAdvisorHibernateRulesTests.missingDeclaredSequenceGeneratorInPostgresAndOracleInventoriesIsReported  # noqa: E501
+    reg = _orders_with_sequence(sa.Sequence("orders_id_seq"))
+    empty_vendor = {"sequences": {"rows": [], "truncated": False}}
+
+    for dialect in ("mysql", "mariadb", "sqlite"):
+        assert isinstance(_check("DB-HIB-014", _source((reg,), _table("orders", ID), dialect=dialect)), str)
+
+    assert isinstance(_check("DB-HIB-014", _source((reg,), _table("orders", ID), vendor=None)), str)
+    assert isinstance(_check("DB-HIB-014", _source((reg,), _table("orders", ID), vendor={})), str)
+    assert isinstance(
+        _check(
+            "DB-HIB-014",
+            _source((reg,), _table("orders", ID), vendor={"sequences": {"rows": [], "truncated": True}}),
+        ),
+        str,
+    )
+    assert isinstance(
+        _check(
+            "DB-HIB-014",
+            _source((reg,), _table("orders", ID), vendor={"sequences": {"error": "permission denied"}}),
+        ),
+        str,
+    )
+
+    # Sequence targeting a schema outside the current_schema()-scoped inventory skips instead of false HIGH.
+    reg_other_schema = _orders_with_sequence(sa.Sequence("orders_id_seq", schema="sales"))
+    present_public = {"sequences": {"rows": [{"seq": "orders_id_seq", "schema": "public"}], "truncated": False}}
+    assert isinstance(
+        _check("DB-HIB-014", _source((reg_other_schema,), _table("orders", ID), vendor=present_public)), str
+    )
+
+    # Optional sequences are ignored on PostgreSQL, and callable defaults are never invoked.
+    reg_optional = _orders_with_sequence(sa.Sequence("orders_id_seq", optional=True))
+    assert isinstance(_check("DB-HIB-014", _source((reg_optional,), _table("orders", ID), vendor=empty_vendor)), str)
+
+    called = False
+
+    def host_default() -> int:
+        nonlocal called
+        called = True
+        return 1
+
+    reg_callable = _users(code=sa.Column("code", sa.Integer, default=host_default))
+    assert isinstance(_check("DB-HIB-014", _source((reg_callable,), _table("users", ID), vendor=empty_vendor)), str)
+    assert called is False
 
 
 def test_scan_leaves_a_configurable_registry_unconfigured() -> None:

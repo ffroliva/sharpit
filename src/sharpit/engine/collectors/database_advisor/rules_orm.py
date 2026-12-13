@@ -1,4 +1,4 @@
-"""ORM mapping rules DB-HIB-002..013 and DB-SQLA-001 on SQLAlchemy models.
+"""ORM mapping rules DB-HIB-002..014 and DB-SQLA-001 on SQLAlchemy models.
 
 ``facts(models)`` reads the tables behind ``install(models=...)`` once, through ``engine/models.py``'s configured-gate:
 an unconfigured registry yields a skip reason and no mapper attribute that would configure it is touched (sharpit
@@ -15,6 +15,7 @@ from typing import Any, cast
 from sharpit.engine.advisors.rules import RuleDefinition, Severity
 from sharpit.engine.collectors.database_advisor.catalog import Hit, Outcome, Rule, Source, unreadable
 from sharpit.engine.collectors.database_advisor.enforcement import fk_enforcement
+from sharpit.engine.collectors.database_advisor.orm_sequences import declared_sequence, missing_sequence
 from sharpit.engine.models import lazy_strategy, mappers_configured, qualified, registries
 
 ORM = "ORM mapping"
@@ -200,6 +201,7 @@ def _declared_column(column: Any) -> dict[str, Any]:
         "enumMaxValue": enum_max_value,
         "enumMaxLength": enum_max_length,
         "enumUnreadable": enum_unreadable,
+        "sequence": declared_sequence(column),
     }
 
 
@@ -827,6 +829,11 @@ def _enum_value_length(source: Source) -> Outcome:
     return []
 
 
+def _missing_sequence(source: Source) -> Outcome:
+    pairs = _pairs(source)
+    return pairs if isinstance(pairs, str) else missing_sequence(source, pairs)
+
+
 def _joined_collections(source: Source) -> Outcome:
     if (reason := unreadable(source)) is not None:
         return reason
@@ -917,6 +924,12 @@ RULES = (
           _enum_value_length,
           "Widen the physical character column so every enum value representation fits, or shorten/convert the enum "
           "representation. Persisting an enum value longer than the column fails or truncates at runtime."),
+    _rule("DB-HIB-014", "Declared sequence name not found in the observed schema", "HIGH",
+          "Cross-references explicit Sequence declarations on mapped columns targeting the connected schema against "
+          "a complete observed PostgreSQL sequence inventory.",
+          _missing_sequence,
+          "Verify the effective physical naming strategy and schema, then create the missing sequence in a migration "
+          "or align the Sequence declaration with the existing sequence."),
     _rule("DB-SQLA-001", "Joined eager loading of a collection should stay bounded", "MEDIUM",
           'Detects SQLAlchemy relationship() collections mapped with lazy="joined" (or lazy=False). Default queries '
           "of the parent join the collection and can load all of its members, multiplying result rows. This is a "
