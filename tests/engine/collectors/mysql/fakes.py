@@ -18,12 +18,15 @@ def kind_of(sql: str) -> str:
         ("SHOW GLOBAL STATUS", "STATUS"),
         ("performance_schema.global_status", "STATUS_PFS"),
         ("SHOW GLOBAL VARIABLES", "VARIABLES"),
+        ("information_schema.innodb_lock_waits", "ROW_LOCKS"),
         ("performance_schema.threads", "SESSIONS"),
         ("performance_schema.setup_consumers", "CONSUMERS"),
         ("performance_schema.setup_instruments", "INSTRUMENTS"),
         ("performance_schema.setup_objects", "OBJECTS"),
         ("performance_schema.table_io_waits_summary_by_index_usage", "INDEX_USAGE"),
         ("performance_schema.table_io_waits_summary_by_table", "TABLE_IO"),
+        ("SELECT w.ENGINE, w.REQUESTING_THREAD_ID", "ROW_LOCKS"),
+        ("performance_schema.metadata_locks", "METADATA_LOCKS"),
         ("information_schema.innodb_trx", "TRANSACTIONS"),
         ("WHERE SCHEMA_NAME IS NULL AND DIGEST IS NULL", "DIGEST_OVERFLOW"),
         ("information_schema.PROCESSLIST", "SESSIONS"),
@@ -65,6 +68,8 @@ def default_rows(kind: str) -> list[Row]:
         "OBJECTS": [{"schema_name": "app", "object_name": "%", "enabled": "YES", "timed": "YES"}],
         "INDEX_USAGE": [],
         "TABLE_IO": [],
+        "ROW_LOCKS": [],
+        "METADATA_LOCKS": [],
         "DATABASE": [{"current_database": "app", "connection_id": 999}],
         "STATUS": [
             {"Variable_name": "Threads_connected", "Value": "10"},
@@ -261,6 +266,9 @@ def _filter_rows(kind: str, rows: list[Row], parameters: tuple[Any, ...], limit:
     if kind in ("INDEX_USAGE", "TABLE_IO", "STATEMENTS"):
         column = "table_schema" if kind == "INDEX_USAGE" else "schema_name" if kind == "STATEMENTS" else "object_schema"
         rows = [row for row in rows if row.get(column) == parameters[0]]
+    elif kind in ("ROW_LOCKS", "METADATA_LOCKS"):
+        if kind == "METADATA_LOCKS" or (rows and "schema_name" in rows[0]):
+            rows = [row for row in rows if row.get("schema_name") == parameters[0]]
     elif kind == "TABLES":
         rows = [row for row in rows if row.get("table_schema") == parameters[0]]
     elif kind == "SESSIONS":
@@ -340,6 +348,8 @@ _MISSING = {False: "information_schema.INNODB_LOCK_WAITS", True: "performance_sc
 def _check_shape(sql: str, *, mariadb: bool) -> None:
     """Reject what a real server would: an undeclared table alias, or a table this server does not have."""
     declared = {m.lower() for m in _DECLARED.findall(sql)}
+    if ") e" in sql:
+        declared.add("e")
     unknown = {q for q in _QUALIFIER.findall(sql) if q.lower() not in _SCHEMAS | declared}
     if unknown:
         raise RuntimeError(f"Unknown table '{min(unknown)}'")

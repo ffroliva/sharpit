@@ -18,11 +18,13 @@ from sharpit.engine.collectors.mysql.queries import (
     DIGEST_OVERFLOW_SQL,
     INDEX_USAGE_SQL,
     INSTRUMENTS_SQL,
-    LOCK_WAITS_MARIADB_SQL,
-    LOCK_WAITS_SQL,
+    METADATA_LOCKS_SQL,
     MAX_OBJECT_RULES,
     OBJECT_RULES_SQL,
     REPLICATION_PFS_SQL,
+    ROW_LOCK_WAITS_MARIADB_EXACT_SQL,
+    ROW_LOCK_WAITS_MARIADB_SQL,
+    ROW_LOCK_WAITS_SQL,
     SERVER_ID_SQL,
     SESSIONS_SQL,
     SETTINGS_SQL,
@@ -716,23 +718,126 @@ def collect_tables(conn: Any, limits: RowLimits, data: DataSourceData, masker: M
 
 
 def collect_lock_waits(conn: Any, masker: Masker, limits: RowLimits, data: DataSourceData) -> Dto:
-    sql = LOCK_WAITS_MARIADB_SQL if data.capabilities.get("isMariaDb") else LOCK_WAITS_SQL
-
-    def build(rows: list[Row]) -> list[Dto]:
-        return [
-            {
-                "waitingTrxId": r.get("waiting_trx_id"),
-                "waitingPid": r.get("waiting_pid"),
-                "waitingQuery": mysql_query_text(masker, r.get("waiting_query")),
-                "blockingTrxId": r.get("blocking_trx_id"),
-                "blockingPid": r.get("blocking_pid"),
-                "blockingQuery": mysql_query_text(masker, r.get("blocking_query")),
-            }
-            for r in rows
-        ]
+    if data.database_name is None:
+        return section_dto("lock-waits", "SKIPPED", "No selected schema is available for lock-wait evidence.")
+    if data.capabilities.get("performanceSchema") is not True:
+        return section_dto("lock-waits", "SKIPPED", "Performance Schema availability is unknown or disabled.")
 
     limit = limits.max_lock_waits
-    return _read_section(conn, masker, data, "lock-waits", _bounded(sql, limit), limit, build)
+    errors: list[str] = []
+    locks: list[Dto] = []
+    row_source: Dto = {"readability": "READABLE", "collection": "ENABLED", "timing": "NOT_APPLICABLE"}
+    try:
+        if data.capabilities.get("isMariaDb"):
+            prefix = f"`{data.database_name.replace('`', '``')}`."
+            sql = (
+                ROW_LOCK_WAITS_MARIADB_SQL
+                if data.lower_case_table_names not in (None, 0)
+                else ROW_LOCK_WAITS_MARIADB_EXACT_SQL
+            )
+            parameters = (len(prefix), prefix, limit + 1)
+        else:
+            sql = ROW_LOCK_WAITS_SQL
+            parameters = (data.database_name, limit + 1, limit + 1)
+        rows, row_truncated = read_one_past(_rows(conn, sql, parameters), limit)
+        for row in rows:
+            if data.capabilities.get("isMariaDb"):
+                row = {
+                    **row,
+                    "schema_name": data.database_name,
+                    "object_name": _locked_object(row.get("lock_table")),
+                    "index_name": row.get("index_name"),
+                }
+            locks.append(
+                {
+                    "kind": "ROW",
+                    "requestingThreadId": _counter(row.get("requesting_thread")),
+                    "blockingThreadId": _counter(row.get("blocking_thread")),
+                    "schemaName": row.get("schema_name"),
+                    "objectName": row.get("object_name"),
+                    "indexName": row.get("index_name"),
+                    "requestedMode": row.get("requested_mode"),
+                    "blockingMode": row.get("blocking_mode"),
+                    "status": "WAITING",
+                }
+            )
+    except Exception as exc:  # noqa: BLE001 - metadata evidence remains independently readable
+        row_source = {"readability": _readability(exc), "collection": "UNKNOWN", "timing": "NOT_APPLICABLE"}
+        row_truncated = False
+        errors.append(f"Row-lock waits could not be read: {_reason(masker, exc)}")
+
+    source_states = data.capabilities.setdefault("sourceStates", {})
+    source_states["row-lock-waits"] = row_source
+    metadata = source_states.get("metadata-locks", {})
+    metadata_collection = metadata.get("collection", "UNKNOWN")
+    metadata_readability = metadata.get("readability", "UNKNOWN")
+    truncated = row_truncated
+    if metadata_collection == "ENABLED":
+        remaining = limit - len(locks)
+        try:
+            metadata_rows = _rows(conn, METADATA_LOCKS_SQL, (data.database_name, max(1, remaining + 1)))
+            retained, metadata_truncated = read_one_past(metadata_rows, remaining)
+            truncated = truncated or metadata_truncated
+            locks.extend(
+                {
+                    "kind": "METADATA",
+                    "requestingThreadId": _counter(row.get("requesting_thread")),
+                    "blockingThreadId": None,
+                    "schemaName": row.get("schema_name"),
+                    "objectName": row.get("object_name"),
+                    "indexName": None,
+                    "requestedMode": row.get("requested_mode"),
+                    "blockingMode": None,
+                    "status": "PENDING",
+                }
+                for row in retained
+            )
+        except Exception as exc:  # noqa: BLE001 - preserve row-lock records on metadata privilege failures
+            metadata_readability = _readability(exc)
+            metadata_collection = "UNKNOWN"
+            errors.append(f"Metadata locks could not be read: {_reason(masker, exc)}")
+    else:
+        errors.append(
+            f"Metadata-lock instrumentation is {metadata_collection.lower()}; an empty metadata-lock list does not establish absence."
+        )
+    source_states["metadata-locks"] = {
+        **metadata,
+        "readability": metadata_readability,
+        "collection": metadata_collection,
+        "timing": metadata.get("timing", "NOT_APPLICABLE"),
+    }
+    data.lock_waits.extend(locks)
+    data.truncated = data.truncated or truncated
+    if not locks and errors and row_source["collection"] != "ENABLED" and metadata_collection != "ENABLED":
+        return section_dto("lock-waits", "FAILED", " ".join(errors), truncated=truncated)
+    return section_dto("lock-waits", "AVAILABLE", " ".join(errors) or None, len(locks), truncated)
+
+
+def _locked_object(lock_table: Any) -> str | None:
+    if not isinstance(lock_table, str):
+        return None
+    position = 0
+    names: list[str] = []
+    for expected in ("`", ".`", ""):
+        if expected:
+            if not lock_table.startswith(expected, position):
+                return None
+            position += len(expected)
+        if expected == "":
+            break
+        name: list[str] = []
+        while position < len(lock_table):
+            char = lock_table[position]
+            position += 1
+            if char != "`":
+                name.append(char)
+            elif position < len(lock_table) and lock_table[position] == "`":
+                name.append("`")
+                position += 1
+            else:
+                break
+        names.append("".join(name))
+    return names[1] if len(names) == 2 else None
 
 
 def collect_replication(conn: Any, limits: RowLimits, data: DataSourceData, masker: Masker = _STRICT) -> Dto:

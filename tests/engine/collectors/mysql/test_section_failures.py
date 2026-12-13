@@ -31,16 +31,22 @@ def _section(data: DataSourceData, section_id: str) -> dict[str, object]:
 
 
 @pytest.mark.parametrize(
-    ("kind", "section_id"), [("LOCK_WAITS", "lock-waits"), ("REPLICATION", "replication-channels")]
+    ("kind", "section_id"), [("ROW_LOCKS", "lock-waits"), ("REPLICATION", "replication-channels")]
 )
 def test_failed_section_is_failed(kind: str, section_id: str) -> None:
-    data = _collect(FakeMySqlConnection().fail(kind, SECRET_ERROR))
+    conn = FakeMySqlConnection().fail(kind, SECRET_ERROR)
+    if section_id == "lock-waits":
+        conn.fail("METADATA_LOCKS", SECRET_ERROR)
+    data = _collect(conn)
     assert _section(data, section_id).get("status") == "FAILED"
 
 
-@pytest.mark.parametrize("kind", ["LOCK_WAITS", "REPLICATION"])
+@pytest.mark.parametrize("kind", ["ROW_LOCKS", "REPLICATION"])
 def test_failed_section_reason_says_why(kind: str) -> None:
-    data = _collect(FakeMySqlConnection().fail(kind, SECRET_ERROR))
+    conn = FakeMySqlConnection().fail(kind, SECRET_ERROR)
+    if kind == "ROW_LOCKS":
+        conn.fail("METADATA_LOCKS", SECRET_ERROR)
+    data = _collect(conn)
     assert any("could not read" in str(s["reason"]) for s in data.sections)
 
 
@@ -71,5 +77,25 @@ def test_replica_missing_last_error_stays_null() -> None:
 @pytest.mark.parametrize("dialect", ["mysql", "mariadb"])
 def test_lock_wait_rows_are_read(dialect: str) -> None:
     # The fake rejects an undeclared alias and a lock table the server does not have, as the server does.
-    data = _collect(FakeMySqlConnection(dialect).with_rows("LOCK_WAITS", LOCK_WAIT))
+    row = (
+        {
+            "requesting_thread": "10",
+            "blocking_thread": "20",
+            "schema_name": "app",
+            "object_name": "orders",
+            "index_name": "PRIMARY",
+            "requested_mode": "X",
+            "blocking_mode": "S",
+        }
+        if dialect == "mysql"
+        else {
+            "requesting_thread": "10",
+            "blocking_thread": "20",
+            "lock_table": "`app`.`orders`",
+            "index_name": "PRIMARY",
+            "requested_mode": "X",
+            "blocking_mode": "S",
+        }
+    )
+    data = _collect(FakeMySqlConnection(dialect).with_rows("ROW_LOCKS", row))
     assert len(data.lock_waits) == 1

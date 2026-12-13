@@ -248,32 +248,55 @@ TABLE_IO_FOLDED_SQL = TABLE_IO_EXACT_SQL.replace(
     "LOWER(CONVERT(OBJECT_NAME USING utf8mb4) COLLATE utf8mb4_bin)",
 )
 
-# MySQL 8.0+: performance_schema.data_lock_waits (information_schema.INNODB_LOCK_WAITS was removed in 8.0).
-LOCK_WAITS_SQL = """
-SELECT w.REQUESTING_ENGINE_TRANSACTION_ID AS waiting_trx_id,
-       rt.trx_mysql_thread_id AS waiting_pid,
-       rt.trx_query AS waiting_query,
-       w.BLOCKING_ENGINE_TRANSACTION_ID AS blocking_trx_id,
-       bt.trx_mysql_thread_id AS blocking_pid,
-       bt.trx_query AS blocking_query
-FROM performance_schema.data_lock_waits w
-JOIN information_schema.INNODB_TRX rt ON rt.trx_id = w.REQUESTING_ENGINE_TRANSACTION_ID
-JOIN information_schema.INNODB_TRX bt ON bt.trx_id = w.BLOCKING_ENGINE_TRANSACTION_ID
-ORDER BY rt.trx_wait_started
+ROW_LOCK_WAITS_SQL = """
+SELECT e.REQUESTING_THREAD_ID AS requesting_thread, e.BLOCKING_THREAD_ID AS blocking_thread,
+       e.OBJECT_SCHEMA AS schema_name, e.OBJECT_NAME AS object_name, e.INDEX_NAME AS index_name,
+       e.LOCK_MODE AS requested_mode, b.LOCK_MODE AS blocking_mode
+FROM (
+    SELECT w.ENGINE, w.REQUESTING_THREAD_ID, w.BLOCKING_THREAD_ID,
+           w.BLOCKING_ENGINE_LOCK_ID, w.REQUESTING_ENGINE_LOCK_ID,
+           r.OBJECT_SCHEMA, r.OBJECT_NAME, r.INDEX_NAME, r.LOCK_MODE
+    FROM performance_schema.data_lock_waits w
+    JOIN performance_schema.data_locks r
+      ON r.ENGINE=w.ENGINE AND r.ENGINE_LOCK_ID=w.REQUESTING_ENGINE_LOCK_ID
+    WHERE r.OBJECT_SCHEMA=%s
+    ORDER BY w.REQUESTING_THREAD_ID,w.BLOCKING_THREAD_ID,w.REQUESTING_ENGINE_LOCK_ID
+    LIMIT %s
+) e
+LEFT JOIN performance_schema.data_locks b
+  ON b.ENGINE=e.ENGINE AND b.ENGINE_LOCK_ID=e.BLOCKING_ENGINE_LOCK_ID
+ORDER BY e.REQUESTING_THREAD_ID,e.BLOCKING_THREAD_ID,e.REQUESTING_ENGINE_LOCK_ID
+LIMIT %s
 """
 
-# MariaDB has no performance_schema.data_lock_waits; it keeps information_schema.INNODB_LOCK_WAITS.
-LOCK_WAITS_MARIADB_SQL = """
-SELECT w.requesting_trx_id AS waiting_trx_id,
-       rt.trx_mysql_thread_id AS waiting_pid,
-       rt.trx_query AS waiting_query,
-       w.blocking_trx_id AS blocking_trx_id,
-       bt.trx_mysql_thread_id AS blocking_pid,
-       bt.trx_query AS blocking_query
-FROM information_schema.INNODB_LOCK_WAITS w
-JOIN information_schema.INNODB_TRX rt ON rt.trx_id = w.requesting_trx_id
-JOIN information_schema.INNODB_TRX bt ON bt.trx_id = w.blocking_trx_id
-ORDER BY rt.trx_wait_started
+ROW_LOCK_WAITS_MARIADB_SQL = """
+SELECT rt.THREAD_ID AS requesting_thread, bt.THREAD_ID AS blocking_thread,
+       r.LOCK_TABLE AS lock_table, r.LOCK_INDEX AS index_name, r.LOCK_MODE AS requested_mode,
+       b.LOCK_MODE AS blocking_mode
+FROM information_schema.innodb_lock_waits w
+JOIN information_schema.innodb_locks r ON r.LOCK_ID=w.REQUESTED_LOCK_ID
+LEFT JOIN information_schema.innodb_locks b ON b.LOCK_ID=w.BLOCKING_LOCK_ID
+LEFT JOIN information_schema.innodb_trx rx ON rx.TRX_ID=w.REQUESTING_TRX_ID
+LEFT JOIN information_schema.innodb_trx bx ON bx.TRX_ID=w.BLOCKING_TRX_ID
+LEFT JOIN performance_schema.threads rt ON rt.PROCESSLIST_ID=rx.TRX_MYSQL_THREAD_ID
+LEFT JOIN performance_schema.threads bt ON bt.PROCESSLIST_ID=bx.TRX_MYSQL_THREAD_ID
+WHERE LEFT(LOWER(CONVERT(r.LOCK_TABLE USING utf8mb4) COLLATE utf8mb4_bin),%s)=LOWER(%s)
+ORDER BY rt.THREAD_ID,bt.THREAD_ID,w.REQUESTED_LOCK_ID
+LIMIT %s
+"""
+
+ROW_LOCK_WAITS_MARIADB_EXACT_SQL = ROW_LOCK_WAITS_MARIADB_SQL.replace(
+    "LEFT(LOWER(CONVERT(r.LOCK_TABLE USING utf8mb4) COLLATE utf8mb4_bin),%s)=LOWER(%s)",
+    "LEFT(CONVERT(r.LOCK_TABLE USING utf8mb4) COLLATE utf8mb4_bin,%s)=%s",
+)
+
+METADATA_LOCKS_SQL = """
+SELECT OWNER_THREAD_ID AS requesting_thread, OBJECT_SCHEMA AS schema_name,
+       OBJECT_NAME AS object_name, LOCK_TYPE AS requested_mode
+FROM performance_schema.metadata_locks
+WHERE OBJECT_SCHEMA=%s AND LOCK_STATUS='PENDING'
+ORDER BY OWNER_THREAD_ID,OBJECT_NAME,LOCK_TYPE
+LIMIT %s
 """
 
 REPLICATION_PFS_SQL = """

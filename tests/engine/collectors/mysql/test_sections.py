@@ -9,6 +9,7 @@ from sharpit.engine.collectors.mysql.sections import (
     DataSourceData,
     collect_capabilities,
     collect_indexes,
+    collect_lock_waits,
     collect_metrics,
     collect_sessions,
     collect_statements,
@@ -552,3 +553,60 @@ def test_table_io_rows_and_instrumentation_rules_are_bounded() -> None:
     assert data.tables[0].get("writeOperations") == "2"
     assert data.tables[0].get("totalTimeMs") is None
     assert "LIMIT %s" in next(sql for sql in conn.sql if "table_io_waits_summary_by_table" in sql)
+
+
+def test_metadata_lock_rows_are_schema_scoped_and_combined_lock_cap_is_shared() -> None:
+    conn = (
+        FakeMySqlConnection()
+        .with_rows(
+            "ROW_LOCKS",
+            {"requesting_thread": "10", "blocking_thread": "20", "schema_name": "app", "object_name": "orders", "index_name": "PRIMARY", "requested_mode": "X", "blocking_mode": "S"},
+        )
+        .with_rows(
+            "METADATA_LOCKS",
+            {"requesting_thread": "11", "schema_name": "app", "object_name": "customers", "requested_mode": "EXCLUSIVE"},
+            {"requesting_thread": "12", "schema_name": "app", "object_name": "invoices", "requested_mode": "SHARED"},
+        )
+    )
+    data = DataSourceData("primary", database_name="app")
+    data.capabilities = {
+        "performanceSchema": True,
+        "isMariaDb": False,
+        "sourceStates": {"metadata-locks": {"collection": "ENABLED", "timing": "NOT_APPLICABLE"}},
+    }
+
+    section = collect_lock_waits(conn, MASKED, RowLimits(max_lock_waits=2), data)
+
+    assert [row.get("kind") for row in data.lock_waits] == ["ROW", "METADATA"]
+    assert data.lock_waits[0].get("schemaName") == "app"
+    assert data.lock_waits[0].get("objectName") == "orders"
+    assert data.lock_waits[0].get("blockingThreadId") == "20"
+    assert data.lock_waits[1].get("requestingThreadId") == "11"
+    assert data.lock_waits[1].get("blockingThreadId") is None
+    assert section["truncated"] is True
+    metadata_sql = next(sql for sql in conn.sql if "performance_schema.metadata_locks" in sql)
+    assert "OBJECT_SCHEMA=%s" in metadata_sql
+    assert "LOCK_STATUS='PENDING'" in metadata_sql
+    assert conn.parameters[conn.sql.index(metadata_sql)] == ("app", 2)
+
+
+def test_unavailable_metadata_instrumentation_preserves_sessions_and_row_locks() -> None:
+    conn = (
+        FakeMySqlConnection()
+        .with_rows("CAPABILITIES", {"version": "8.4.0", "version_comment": "MySQL Community Server", "performance_schema": 1})
+        .with_rows("DATABASE", {"current_database": "app", "connection_id": 999})
+        .with_rows("SESSIONS", {"thread_id": "10", "connection_id": "11", "user": "app", "host": "localhost", "db": "app", "command": "Query", "state": "executing"})
+        .with_rows("ROW_LOCKS", {"requesting_thread": "10", "blocking_thread": "20", "schema_name": "app", "object_name": "orders", "requested_mode": "X", "blocking_mode": "S"})
+        .fail("INSTRUMENTS", "Access denied for setup_instruments")
+    )
+    data = DataSourceData("primary")
+    collect_capabilities(conn, data)
+    collect_sessions(conn, MASKED, RowLimits(), data)
+
+    section = collect_lock_waits(conn, MASKED, RowLimits(), data)
+
+    assert len(data.sessions) == 1
+    assert len(data.lock_waits) == 1
+    assert data.lock_waits[0].get("kind") == "ROW"
+    assert "unknown" in (section["reason"] or "").lower()
+    assert not any("performance_schema.metadata_locks" in sql for sql in conn.sql)
