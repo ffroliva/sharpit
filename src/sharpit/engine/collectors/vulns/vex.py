@@ -58,7 +58,9 @@ class VulnerabilityTriage:
     def __post_init__(self) -> None:
         if self.state not in {"NOT_AFFECTED", "FALSE_POSITIVE", "ACCEPTED_RISK", "CONFIRMED"}:
             raise VexError("A valid vulnerability triage state is required.", 400)
-        justification = self.justification.strip() if self.justification else None
+        justification = self.justification
+        if justification is not None and not justification.strip():
+            justification = None
         if self.state == "NOT_AFFECTED":
             if justification not in _JUSTIFICATIONS:
                 raise VexError("A valid VEX justification is required only for a not-affected decision.", 400)

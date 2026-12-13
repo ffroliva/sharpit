@@ -30,6 +30,18 @@ def test_set_writes_cyclonedx_vex_and_round_trips_pypi_name(tmp_path):
     assert store.decisions() == {}
 
 
+def test_nonblank_vex_justification_is_not_trimmed_before_validation():
+    error = None
+
+    try:
+        VulnerabilityTriage("NOT_AFFECTED", " code_not_reachable ")
+    except VexError as exc:
+        error = exc
+
+    assert error is not None
+    assert error.status == 400
+
+
 # ported: VulnerabilityTriageTests.unreadableVexIoDoesNotBreakReportsOrBlockClearingLegacyDismissals
 @pytest.mark.parametrize(
     "contents",
