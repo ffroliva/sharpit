@@ -1,4 +1,4 @@
-"""ORM mapping rules DB-HIB-002..012 and DB-SQLA-001 on SQLAlchemy models.
+"""ORM mapping rules DB-HIB-002..013 and DB-SQLA-001 on SQLAlchemy models.
 
 ``facts(models)`` reads the tables behind ``install(models=...)`` once, through ``engine/models.py``'s configured-gate:
 an unconfigured registry yields a skip reason and no mapper attribute that would configure it is touched (sharpit
@@ -32,6 +32,8 @@ _DECIMAL = re.compile(r"^(?:NUMERIC|DECIMAL)\((\d+)(?:,\s*(\d+))?\)")
 _ORDINARY_METHODS = frozenset({"btree", "b-tree", "normal", "clustered"})
 _NO_DECLARED_INDEXES = "No declared table index was found on the mapped models."
 _NO_JOIN_NULLABILITIES = "No non-nullable owning to-one relationship join column was found on the mapped models."
+_NO_ENUM_COLUMNS = "No bounded character column backed by a declared Enum was found."
+_MAX_INT32 = 2_147_483_647
 
 Table = dict[str, Any]
 
@@ -166,10 +168,27 @@ def _is_numeric(column_type: Any) -> bool:
     return "Numeric" in names and "Float" not in names
 
 
+def _enum_facts(column_type: Any) -> tuple[str | None, int | None, bool]:
+    names = {c.__name__ for c in type(column_type).__mro__}
+    if "Enum" not in names or "TypeDecorator" in names:
+        return None, None, False
+    raw: Any = getattr(column_type, "enums", None)
+    if not isinstance(raw, (list, tuple)):
+        return None, None, True
+    values = cast("list[object] | tuple[object, ...]", raw)
+    if not values:
+        return None, None, False
+    if not all(isinstance(v, str) for v in values):
+        return None, None, True
+    longest = max(cast("list[str]", list(values)), key=len)
+    return (longest, len(longest), False) if longest else (None, None, False)
+
+
 def _declared_column(column: Any) -> dict[str, Any]:
     kind = column.type
     numeric = _is_numeric(kind)
     length = getattr(kind, "length", None)
+    enum_max_value, enum_max_length, enum_unreadable = _enum_facts(kind)
     return {
         "name": column.name,
         "nullable": bool(column.nullable),
@@ -178,6 +197,9 @@ def _declared_column(column: Any) -> dict[str, Any]:
         "precision": kind.precision if numeric and isinstance(kind.precision, int) else None,
         "scale": (kind.scale or 0) if numeric else None,
         "identity": column.identity is not None or column.autoincrement is True,
+        "enumMaxValue": enum_max_value,
+        "enumMaxLength": enum_max_length,
+        "enumUnreadable": enum_unreadable,
     }
 
 
@@ -745,6 +767,66 @@ def _join_column_nullability(source: Source) -> Outcome:
     return []
 
 
+def _bounded_char_length(type_text: str) -> int | None:
+    upper = type_text.strip().upper()
+    if any(token in upper for token in ("TEXT", "CLOB", "MAX")):
+        return None
+    if upper in ("ENUM", "SET") or upper.startswith(("ENUM(", "SET(")):
+        return None
+    match = _CHAR_SIZE.search(upper)
+    if match is None:
+        return None
+    size = int(match.group(1))
+    return None if size == _MAX_INT32 else size
+
+
+def _check_one_enum_column(
+    source: Source, declared: Table, column: dict[str, Any], physical: dict[str, Any] | None
+) -> tuple[int, Hit | None, str | None]:
+    if physical is None:
+        return 0, None, f"Table `{declared['name']}`: enum column `{column['name']}` was not observed."
+    size = _bounded_char_length(str(physical["type"]))
+    if size is None:
+        return 0, None, None
+    if size <= 0:
+        return 0, None, f"Table `{declared['name']}`: no positively bounded character-column size is known."
+    if column.get("enumUnreadable"):
+        return 0, None, f"Table `{declared['name']}`: enum stored values for `{column['name']}` could not be read."
+    max_len = int(column["enumMaxLength"])
+    if size < max_len:
+        msg = (
+            f"is Enum with value `{column['enumMaxValue']}` (length {max_len}), which exceeds physical column "
+            f"({physical['type']}); persisting that value will fail or truncate."
+        )
+        return 1, _column_hit(source, declared, column, msg), None
+    return 1, None, None
+
+
+def _enum_value_length(source: Source) -> Outcome:
+    pairs = _pairs(source)
+    if isinstance(pairs, str):
+        return pairs
+    hits: list[Hit] = []
+    eligible = 0
+    unknown: str | None = None
+    for declared, observed in pairs:
+        by_name = {c["name"].lower(): c for c in observed["columns"]}
+        for column in declared["columns"]:
+            if not column.get("enumUnreadable") and column.get("enumMaxLength") is None:
+                continue
+            counted, hit, reason = _check_one_enum_column(source, declared, column, by_name.get(column["name"].lower()))
+            eligible += counted
+            if hit is not None:
+                hits.append(hit)
+            if reason is not None:
+                unknown = unknown or reason
+    if hits:
+        return hits
+    if eligible == 0:
+        return unknown or _NO_ENUM_COLUMNS
+    return []
+
+
 def _joined_collections(source: Source) -> Outcome:
     if (reason := unreadable(source)) is not None:
         return reason
@@ -828,6 +910,13 @@ RULES = (
           "Align the association mapping and physical schema: either add a NOT NULL constraint to the join column "
           "after verifying that no NULL rows exist, or relax nullable=False / innerjoin=True so the ORM does not "
           "assume an INNER JOIN is safe."),
+    _rule("DB-HIB-013", "Enum constant name exceeds observed character column length", "HIGH",
+          "Compares the longest stored string value of a sqlalchemy.Enum column (member names by default, or the "
+          "values already computed by values_callable) against bounded physical VARCHAR/CHAR column lengths. "
+          "TypeDecorator converters, native ENUM/SET columns and unbounded text columns are excluded.",
+          _enum_value_length,
+          "Widen the physical character column so every enum value representation fits, or shorten/convert the enum "
+          "representation. Persisting an enum value longer than the column fails or truncates at runtime."),
     _rule("DB-SQLA-001", "Joined eager loading of a collection should stay bounded", "MEDIUM",
           'Detects SQLAlchemy relationship() collections mapped with lazy="joined" (or lazy=False). Default queries '
           "of the parent join the collection and can load all of its members, multiplying result rows. This is a "

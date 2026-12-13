@@ -6,6 +6,7 @@ dicts in ``sqla.inspect.catalog``'s shape.
 
 from __future__ import annotations
 
+import enum
 import gc
 from collections.abc import Iterator
 from typing import Any
@@ -100,7 +101,8 @@ def test_unconfigured_registry_skips_orm_rules() -> None:
     outcomes = {rule.definition.id: rule.check(source) for rule in rules_orm.RULES}
 
     assert set(outcomes) == {"DB-HIB-002", "DB-HIB-003", "DB-HIB-004", "DB-HIB-005", "DB-HIB-006", "DB-HIB-007",
-                             "DB-HIB-009", "DB-HIB-010", "DB-HIB-011", "DB-HIB-012", "DB-SQLA-001"}  # fmt: skip
+                             "DB-HIB-009", "DB-HIB-010", "DB-HIB-011", "DB-HIB-012", "DB-HIB-013",
+                             "DB-SQLA-001"}  # fmt: skip
     assert all(isinstance(o, str) and "not configured" in o for o in outcomes.values())
 
 
@@ -565,6 +567,80 @@ def test_hib_012_skips_nullable_associations_scalar_fks_and_inheritance() -> Non
         (reg_inh,), _table("orders", ID, _column("customer_id", nullable=True)), _table("customers", ID)
     )
     assert isinstance(_check("DB-HIB-012", inh_source), str)
+
+
+def test_hib_013_enum_constant_exceeds_bounded_column_and_passes_when_wide_enough() -> None:
+    # ported: DatabaseAdvisorHibernateRulesTests.enumConstantLongerThanPhysicalCharacterColumnIsHighSeverityViolation
+    class OrderStatus(enum.Enum):
+        OPEN = "o"
+        AWAITING_MANUAL_APPROVAL = "a"
+
+    reg = _users(status=sa.Column("status", sa.Enum(OrderStatus)))
+    narrow = _source((reg,), _table("users", ID, _column("status", "VARCHAR(16)")))
+    violation = _check("DB-HIB-013", narrow)
+    assert isinstance(violation, list)
+    assert len(violation) == 1
+    assert violation[0][0] == "db/users.status"
+    assert "AWAITING_MANUAL_APPROVAL" in violation[0][1]
+    assert "length 24" in violation[0][1]
+    assert "VARCHAR(16)" in violation[0][1]
+    assert "AWAITING_MANUAL_APPROVAL" not in violation[0][2]
+
+    rule = next(r for r in rules_orm.RULES if r.definition.id == "DB-HIB-013")
+    assert rule.definition.severity == "HIGH"
+
+    wide = _source((reg,), _table("users", ID, _column("status", "VARCHAR(24)")))
+    assert _check("DB-HIB-013", wide) == []
+
+    for excluded_type in ("TEXT", "VARCHAR", "VARCHAR(2147483647)", "ENUM('OPEN', 'AWAITING_MANUAL_APPROVAL')"):
+        excluded = _source((reg,), _table("users", ID, _column("status", excluded_type)))
+        assert isinstance(_check("DB-HIB-013", excluded), str)
+
+
+def test_hib_013_honours_values_callable_without_calling_host_code() -> None:
+    # ported: DatabaseAdvisorHibernateRulesTests.enumConstantLongerThanPhysicalCharacterColumnIsHighSeverityViolation
+    class CodedStatus(enum.Enum):
+        OPEN = "open"
+        ARCHIVED = "archived_with_long_audit_tag"
+
+    calls = 0
+
+    def values_callable(cls: type[CodedStatus]) -> list[str]:
+        nonlocal calls
+        calls += 1
+        return [member.value for member in cls]
+
+    reg = _users(status=sa.Column("status", sa.Enum(CodedStatus, values_callable=values_callable)))
+    assert calls == 1
+
+    narrow = _source((reg,), _table("users", ID, _column("status", "VARCHAR(16)")))
+    violation = _check("DB-HIB-013", narrow)
+    assert calls == 1
+    assert isinstance(violation, list)
+    assert len(violation) == 1
+    assert "archived_with_long_audit_tag" in violation[0][1]
+    assert "length 28" in violation[0][1]
+
+    class DecoratedEnum(sa.TypeDecorator[Any]):
+        impl = sa.Enum(CodedStatus)
+        cache_ok = True
+
+    reg_dec = _users(status=sa.Column("status", DecoratedEnum()))
+    assert isinstance(
+        _check("DB-HIB-013", _source((reg_dec,), _table("users", ID, _column("status", "VARCHAR(4)")))), str
+    )
+
+
+def test_hib_013_skips_without_enum_columns_or_when_values_unreadable() -> None:
+    # ported: DatabaseAdvisorHibernateRulesTests.enumConstantLongerThanPhysicalCharacterColumnIsHighSeverityViolation
+    assert isinstance(_check("DB-HIB-013", _source((_users(),), _table("users", ID))), str)
+
+    class EmptyEnum(enum.Enum):
+        pass
+
+    reg = _users(status=sa.Column("status", sa.Enum(EmptyEnum)))
+    source = _source((reg,), _table("users", ID, _column("status", "VARCHAR(8)")))
+    assert isinstance(_check("DB-HIB-013", source), str)
 
 
 def test_scan_leaves_a_configurable_registry_unconfigured() -> None:
