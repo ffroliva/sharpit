@@ -192,7 +192,7 @@ def inventory(source: Callable[[], Iterable[Distribution]] = distributions) -> l
 def _lossy_metadata(dist: Distribution) -> Any:
     """The metadata of a distribution whose file is not UTF-8, with replacement characters; empty if unreadable."""
     root = getattr(dist, "_path", None)  # PathDistribution keeps its metadata directory private
-    for filename in ("METADATA", "PKG-INFO"):
+    for filename in ("METADATA", "PKG-INFO", ""):  # "" is a single-file .egg-info, as importlib reads it
         if root is None:
             break
         try:

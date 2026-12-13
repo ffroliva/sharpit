@@ -1,6 +1,7 @@
 """Installed-distribution inventory (spec 8 Vulnerabilities: dedupe/skip rules)."""
 
-from collections.abc import Iterator
+import zipfile
+from collections.abc import Callable, Iterator
 from dataclasses import FrozenInstanceError
 from importlib.metadata import distributions
 from pathlib import Path
@@ -235,3 +236,27 @@ def test_a_metadata_file_that_is_not_utf8_is_listed_with_incomplete_license_evid
     assert found["bad"].license["incomplete"] is True
     assert [entry["spdxId"] for entry in found["bad"].license["entries"]] == ["MIT"]
     assert found["good"].license["incomplete"] is False
+
+
+_LATIN1 = b"Metadata-Version: 2.1\nName: bad\nVersion: 1.0\nAuthor: Jos\xe9\n"
+
+
+def _egg_info_file(tmp_path: Path) -> str:
+    (tmp_path / "bad-1.0.egg-info").write_bytes(_LATIN1)  # distutils installs write one file, not a directory
+    return str(tmp_path)
+
+
+def _zipped(tmp_path: Path) -> str:
+    archive = tmp_path / "bad.zip"
+    with zipfile.ZipFile(archive, "w") as packed:
+        packed.writestr("bad-1.0.dist-info/METADATA", _LATIN1)
+    return str(archive)
+
+
+@pytest.mark.parametrize("layout", [_egg_info_file, _zipped])
+def test_an_undecodable_distribution_is_listed_in_every_layout(tmp_path: Path, layout: Callable[[Path], str]):
+    entry = layout(tmp_path)
+
+    names = [package.name for package in inventory(lambda: distributions(path=[entry]))]
+
+    assert names == ["bad"]
