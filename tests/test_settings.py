@@ -7,6 +7,7 @@ BootUI properties (``bootui.*`` -> ``SHARPIT_*``).
 from __future__ import annotations
 
 import dataclasses
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -18,7 +19,11 @@ from sharpit.settings_registry import JOURNAL_SOURCES
 
 def test_defaults():
     s = load_settings({"state_dir": ".sharpit"}, {})
-    assert s == SharpitSettings(state_dir=".sharpit", panels=s.panels)
+    assert s == SharpitSettings(
+        state_dir=".sharpit",
+        panels=s.panels,
+        vulnerabilities_vex_file=str(Path("sharpit-vex.cdx.json").absolute()),
+    )
     assert s.enabled == "AUTO"
     assert s.enabled_profiles == ("dev", "local", "development")
     assert s.disabled_profiles == ("prod", "production")
@@ -300,6 +305,7 @@ PROPERTIES = {
     "bootui.vulnerabilities.scan-timeout": ("vulnerabilities_scan_timeout", "2s"),
     "bootui.vulnerabilities.max-packages": ("vulnerabilities_max_packages", "7"),
     "bootui.vulnerabilities.max-advisories": ("vulnerabilities_max_advisories", "8"),
+    "bootui.vulnerabilities.vex-file": ("vulnerabilities_vex_file", "custom-vex.cdx.json"),
     "bootui.vulnerabilities.osv-base-uri": ("vulnerabilities_osv_base_uri", "http://osv.test"),
     "bootui.vulnerabilities.epss-enabled": ("vulnerabilities_epss_enabled", "false"),
     "bootui.vulnerabilities.epss-base-uri": ("vulnerabilities_epss_base_uri", "http://epss.test"),
