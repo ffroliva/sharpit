@@ -1,6 +1,7 @@
 """REST API report and service (port of BootUI ``RestApiScanner`` report building, ``applyDismissals`` and the
 ``RestApiReport`` shape). The service reads an ``ApiModel`` callable: no FastAPI here."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -131,6 +132,16 @@ def test_exposure_caps_routes_and_counts_unclassifiable_paths(tmp_path: Path):
     assert len(inventory["endpoints"]) == 1000
     assert inventory["truncated"] is True
     assert inventory["unclassifiedRoutes"] == 1
+
+
+# new: BootUI classifies one operation at a time; a route here carries several methods, so each is classified alone
+def test_exposure_keeps_the_known_methods_of_a_route_that_also_serves_an_unknown_one(tmp_path: Path):
+    route = replace(_route("/search", "search"), methods=("GET", "QUERY"))
+
+    exposure = _service(tmp_path, (route,)).scan()["exposure"]
+
+    assert [endpoint["method"] for endpoint in exposure["endpoints"]] == ["GET"]
+    assert exposure["unclassifiedRoutes"] == 1
 
 
 def test_exposure_is_not_collected_by_the_pytest_assess_path(monkeypatch: pytest.MonkeyPatch):

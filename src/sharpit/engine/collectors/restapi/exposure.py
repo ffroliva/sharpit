@@ -99,6 +99,7 @@ def _capture_routes(model: ApiModel) -> tuple[dict[tuple[str, str], Endpoint], i
         if not _valid(route):
             unclassified += 1
             continue
+        unclassified += sum(not _known(method) for method in route.methods)
         truncated |= _capture_route(route, model, endpoints, path_masker)
     return endpoints, unclassified, truncated
 
@@ -110,8 +111,7 @@ def _capture_route(
     masker: Masker,
 ) -> bool:
     truncated = False
-    for method in route.methods:
-        method = method.upper()
+    for method in (value.upper() for value in route.methods if _known(value)):
         key = method, route.path
         if key in endpoints:
             continue
@@ -189,5 +189,8 @@ def _valid(route: ApiRouteInfo) -> bool:
         and "\n" not in route.path
         and "\r" not in route.path
         and bool(route.methods)
-        and all(type(method) is str and method.upper() in METHODS for method in route.methods)
     )
+
+
+def _known(method: str) -> bool:
+    return type(method) is str and method.upper() in METHODS
