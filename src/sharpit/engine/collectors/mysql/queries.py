@@ -148,21 +148,49 @@ FROM information_schema.PROCESSLIST
 ORDER BY TIME DESC
 """
 
-STATEMENTS_SQL = """
-SELECT SCHEMA_NAME AS schema_name,
-       DIGEST AS digest,
-       DIGEST_TEXT AS digest_text,
-       COUNT_STAR AS count_star,
-       SUM_TIMER_WAIT AS sum_timer_wait,
-       AVG_TIMER_WAIT AS avg_timer_wait,
-       MAX_TIMER_WAIT AS max_timer_wait,
-       SUM_ROWS_AFFECTED AS sum_rows_affected,
-       SUM_ROWS_SENT AS sum_rows_sent,
-       SUM_ROWS_EXAMINED AS sum_rows_examined,
-       SUM_NO_INDEX_USED AS sum_no_index_used
+STATEMENTS_TIMED_SQL = """
+SELECT DIGEST AS digest,
+       SCHEMA_NAME AS schema_name,
+       LEFT(DIGEST_TEXT, 400) AS digest_text,
+       COUNT_STAR AS calls,
+       SUM_TIMER_WAIT AS total_time,
+       AVG_TIMER_WAIT AS average_time,
+       MAX_TIMER_WAIT AS max_time,
+       SUM_ROWS_EXAMINED AS rows_examined,
+       SUM_ROWS_SENT AS rows_sent,
+       SUM_ERRORS AS errors,
+       SUM_CREATED_TMP_TABLES AS temporary_tables,
+       SUM_CREATED_TMP_DISK_TABLES AS temporary_disk_tables
 FROM performance_schema.events_statements_summary_by_digest
-WHERE SCHEMA_NAME IS NOT NULL
-ORDER BY SUM_TIMER_WAIT DESC
+WHERE SCHEMA_NAME=%s AND DIGEST IS NOT NULL
+ORDER BY SUM_TIMER_WAIT DESC, DIGEST
+LIMIT %s
+"""
+
+STATEMENTS_COUNT_SQL = """
+SELECT DIGEST AS digest,
+       SCHEMA_NAME AS schema_name,
+       LEFT(DIGEST_TEXT, 400) AS digest_text,
+       COUNT_STAR AS calls,
+       SUM_TIMER_WAIT AS total_time,
+       AVG_TIMER_WAIT AS average_time,
+       MAX_TIMER_WAIT AS max_time,
+       SUM_ROWS_EXAMINED AS rows_examined,
+       SUM_ROWS_SENT AS rows_sent,
+       SUM_ERRORS AS errors,
+       SUM_CREATED_TMP_TABLES AS temporary_tables,
+       SUM_CREATED_TMP_DISK_TABLES AS temporary_disk_tables
+FROM performance_schema.events_statements_summary_by_digest
+WHERE SCHEMA_NAME=%s AND DIGEST IS NOT NULL
+ORDER BY COUNT_STAR DESC, DIGEST
+LIMIT %s
+"""
+
+DIGEST_OVERFLOW_SQL = """
+SELECT COUNT_STAR AS calls
+FROM performance_schema.events_statements_summary_by_digest
+WHERE SCHEMA_NAME IS NULL AND DIGEST IS NULL
+LIMIT 1
 """
 
 INDEXES_SQL = """

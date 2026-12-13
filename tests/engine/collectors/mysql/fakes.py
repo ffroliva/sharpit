@@ -23,6 +23,7 @@ def kind_of(sql: str) -> str:
         ("performance_schema.setup_instruments", "INSTRUMENTS"),
         ("performance_schema.setup_objects", "OBJECTS"),
         ("performance_schema.table_io_waits_summary_by_index_usage", "INDEX_USAGE"),
+        ("WHERE SCHEMA_NAME IS NULL AND DIGEST IS NULL", "DIGEST_OVERFLOW"),
         ("information_schema.PROCESSLIST", "SESSIONS"),
         ("events_statements_summary_by_digest", "STATEMENTS"),
         ("information_schema.STATISTICS", "INDEXES"),
@@ -108,16 +109,18 @@ def default_rows(kind: str) -> list[Row]:
                 "schema_name": "app",
                 "digest": "abc123",
                 "digest_text": "SELECT * FROM users WHERE id = ?",
-                "count_star": 10,
-                "sum_timer_wait": 10000000000,
-                "avg_timer_wait": 1000000000,
-                "max_timer_wait": 2000000000,
-                "sum_rows_affected": 0,
-                "sum_rows_sent": 10,
-                "sum_rows_examined": 10,
-                "sum_no_index_used": 0,
+                "calls": 10,
+                "total_time": 10000000000,
+                "average_time": 1000000000,
+                "max_time": 2000000000,
+                "rows_sent": 10,
+                "rows_examined": 10,
+                "errors": 0,
+                "temporary_tables": 0,
+                "temporary_disk_tables": 0,
             }
         ],
+        "DIGEST_OVERFLOW": [],
         "INDEXES": [
             {
                 "table_schema": "app",
@@ -225,6 +228,10 @@ class FakeMySqlConnection:
         if kind == "INDEX_USAGE" and parameters:
             schema, bound_limit = parameters
             rows = [r for r in rows if r.get("table_schema") == schema]
+            return _Result(rows[:bound_limit])
+        if kind == "STATEMENTS" and parameters:
+            schema, bound_limit = parameters
+            rows = [r for r in rows if r.get("schema_name") == schema]
             return _Result(rows[:bound_limit])
         return _Result(rows if limit is None else rows[:limit])
 

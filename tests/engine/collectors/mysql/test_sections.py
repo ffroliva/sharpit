@@ -38,10 +38,109 @@ def test_statement_text_masked() -> None:
         },
     )
     data = DataSourceData("primary")
+    collect_capabilities(conn, data)
     collect_statements(conn, MASKED, RowLimits(), data)
     assert len(data.statements) == 1
     assert "super-secret-key-123" not in data.statements[0]["digestText"]
     assert "SELECT" in data.statements[0]["digestText"]
+
+
+def test_statements_match_v27_fields_and_choose_timing_or_call_count_order() -> None:
+    # ported: MySqlCollectorsTests.globalDigestCollectionDoesNotDependOnThreadInstrumentation
+    row = {
+        "schema_name": "app",
+        "digest": "digest-1",
+        "digest_text": "SELECT * FROM orders WHERE id = ?",
+        "calls": "12",
+        "total_time": "10000000000",
+        "average_time": "1000000000",
+        "max_time": "2000000000",
+        "rows_examined": "30",
+        "rows_sent": "20",
+        "errors": "2",
+        "temporary_tables": "3",
+        "temporary_disk_tables": "4",
+    }
+    timed = (
+        FakeMySqlConnection()
+        .with_rows(
+            "CAPABILITIES",
+            {"version": "8.4.0", "version_comment": "MySQL Community Server", "performance_schema": 1},
+        )
+        .with_rows("DATABASE", {"current_database": "app"})
+        .with_rows(
+            "CONSUMERS",
+            {"name": "global_instrumentation", "enabled": "YES"},
+            {"name": "statements_digest", "enabled": "YES"},
+            {"name": "thread_instrumentation", "enabled": "NO"},
+        )
+        .with_rows(
+            "INSTRUMENTS",
+            {"category": "statement", "instruments": 1, "enabled": 1, "timed": 1},
+        )
+        .with_rows("STATEMENTS", row)
+    )
+    timed_data = DataSourceData("primary")
+    collect_capabilities(timed, timed_data)
+    section = collect_statements(timed, MASKED, RowLimits(max_statements=2), timed_data)
+    assert timed_data.statements[0].get("schema") == "app"
+    assert timed_data.statements[0].get("calls") == "12"
+    assert timed_data.statements[0].get("totalTimeMs") == 10.0
+    assert timed_data.statements[0].get("averageTimeMs") == 1.0
+    assert timed_data.statements[0].get("maxTimeMs") == 2.0
+    assert timed_data.statements[0].get("errors") == "2"
+    assert timed_data.statements[0].get("temporaryTables") == "3"
+    assert timed_data.statements[0].get("temporaryDiskTables") == "4"
+    assert section["status"] == "AVAILABLE"
+    timed_sql = next(sql for sql in timed.sql if "events_statements_summary_by_digest" in sql)
+    assert "SUM_TIMER_WAIT DESC" in timed_sql
+    assert timed.parameters[-2] == ("app", 3)
+
+    untimed = FakeMySqlConnection().with_rows("STATEMENTS", row)
+    untimed_data = DataSourceData("primary", database_name="app")
+    untimed_data.capabilities = {
+        "performanceSchema": True,
+        "sourceStates": {"statement-digest": {"collection": "ENABLED", "timing": "DISABLED"}},
+    }
+    collect_statements(untimed, MASKED, RowLimits(), untimed_data)
+    untimed_sql = next(sql for sql in untimed.sql if "events_statements_summary_by_digest" in sql)
+    assert "COUNT_STAR DESC" in untimed_sql
+    assert untimed_data.statements[0].get("totalTimeMs") is None
+    assert untimed_data.statements[0].get("calls") == "12"
+
+
+def test_statement_digest_text_stays_masked_and_server_overflow_is_not_schema_truncation() -> None:
+    # ported: MySqlCollectorsTests.serverOverflowIsNotAttributedToSchemaAndDoesNotSetBootuiTruncation
+    row = {
+        "schema_name": "app",
+        "digest": "digest-1",
+        "digest_text": "SELECT * FROM users WHERE password = 'super-secret-key-123'",
+        "calls": "1",
+        "total_time": "1000000000",
+        "average_time": "1000000000",
+        "max_time": "1000000000",
+        "rows_examined": "1",
+        "rows_sent": "1",
+        "errors": "0",
+        "temporary_tables": "0",
+        "temporary_disk_tables": "0",
+    }
+    conn = (
+        FakeMySqlConnection().with_rows("STATEMENTS", row).with_rows("DIGEST_OVERFLOW", {"calls": "9007199254740993"})
+    )
+    data = DataSourceData("primary", database_name="app")
+    data.capabilities = {
+        "performanceSchema": True,
+        "sourceStates": {"statement-digest": {"collection": "ENABLED", "timing": "ENABLED"}},
+    }
+
+    section = collect_statements(conn, MASKED, RowLimits(max_statements=1), data)
+
+    assert "super-secret-key-123" not in data.statements[0].get("digestText", "")
+    assert "server-wide" in (section.get("reason") or "")
+    assert "separate from BootUI row caps" in (section.get("reason") or "")
+    assert section["truncated"] is False
+    assert data.truncated is False
 
 
 def test_session_current_statement_masked() -> None:

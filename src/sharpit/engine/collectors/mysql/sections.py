@@ -15,6 +15,7 @@ from sharpit.engine.collectors.mysql.queries import (
     CONSUMERS_SQL,
     CURATED_SETTINGS,
     DATABASE_SQL,
+    DIGEST_OVERFLOW_SQL,
     INDEX_USAGE_SQL,
     INSTRUMENTS_SQL,
     LOCK_WAITS_MARIADB_SQL,
@@ -26,7 +27,8 @@ from sharpit.engine.collectors.mysql.queries import (
     SESSIONS_FALLBACK_SQL,
     SESSIONS_PFS_SQL,
     SETTINGS_SQL,
-    STATEMENTS_SQL,
+    STATEMENTS_COUNT_SQL,
+    STATEMENTS_TIMED_SQL,
     STATUS_SHOW_SQL,
     STATUS_SQL,
     TABLES_SQL,
@@ -397,29 +399,72 @@ def collect_sessions(conn: Any, masker: Masker, limits: RowLimits, data: DataSou
 
 
 def collect_statements(conn: Any, masker: Masker, limits: RowLimits, data: DataSourceData) -> Dto:
-    if not data.capabilities.get("performanceSchema", True):
-        return section_dto("statements", "SKIPPED", "performance_schema is disabled on this server.")
-
-    def build(rows: list[Row]) -> list[Dto]:
-        return [
-            {
-                "schema": r.get("schema_name"),
-                "digest": r.get("digest"),
-                "digestText": mysql_query_text(masker, r.get("digest_text")),
-                "countStar": r.get("count_star"),
-                "sumTimerWait": r.get("sum_timer_wait"),
-                "avgTimerWait": r.get("avg_timer_wait"),
-                "maxTimerWait": r.get("max_timer_wait"),
-                "sumRowsAffected": r.get("sum_rows_affected"),
-                "sumRowsSent": r.get("sum_rows_sent"),
-                "sumRowsExamined": r.get("sum_rows_examined"),
-                "sumNoIndexUsed": r.get("sum_no_index_used"),
-            }
-            for r in rows
-        ]
-
+    if data.database_name is None:
+        return section_dto("statements", "SKIPPED", "No selected schema is available for statement digests.")
+    if data.capabilities.get("performanceSchema") is not True:
+        return section_dto("statements", "SKIPPED", "Performance Schema availability is unknown or disabled.")
+    state = data.capabilities.get("sourceStates", {}).get("statement-digest", {})
+    collection = state.get("collection", "UNKNOWN")
+    if collection == "DISABLED":
+        reason = "Statement digest collection is disabled; no empty-workload conclusion is possible."
+        return section_dto("statements", "SKIPPED", reason)
+    timed = state.get("timing") == "ENABLED"
     limit = limits.max_statements
-    return _read_section(conn, masker, data, "statements", _bounded(STATEMENTS_SQL, limit), limit, build)
+    sql = STATEMENTS_TIMED_SQL if timed else STATEMENTS_COUNT_SQL
+    try:
+        rows = _rows(conn, sql, (data.database_name, limit + 1))
+        retained, truncated = read_one_past(rows, limit)
+    except Exception as exc:  # noqa: BLE001 - driver errors become the section's masked reason
+        return section_dto("statements", "FAILED", _reason(masker, exc))
+
+    for row in retained:
+        data.statements.append(
+            {
+                "digest": row.get("digest"),
+                "schema": row.get("schema_name"),
+                "digestText": mysql_query_text(masker, row.get("digest_text")),
+                "calls": _counter(row.get("calls")),
+                "totalTimeMs": _milliseconds(row.get("total_time"), timed),
+                "averageTimeMs": _milliseconds(row.get("average_time"), timed),
+                "maxTimeMs": _milliseconds(row.get("max_time"), timed),
+                "rowsExamined": _counter(row.get("rows_examined")),
+                "rowsSent": _counter(row.get("rows_sent")),
+                "errors": _counter(row.get("errors")),
+                "temporaryTables": _counter(row.get("temporary_tables")),
+                "temporaryDiskTables": _counter(row.get("temporary_disk_tables")),
+            }
+        )
+    data.truncated = data.truncated or truncated
+    reasons: list[str] = []
+    if collection != "ENABLED" or not timed:
+        reasons.append(
+            "Digest collection or timing coverage is incomplete or unknown. Unknown timing is not zero; "
+            "ranking uses call count when timing is unavailable."
+        )
+    try:
+        overflow_rows = _rows(conn, DIGEST_OVERFLOW_SQL)
+        overflow_calls = _counter(overflow_rows[0].get("calls")) if overflow_rows else None
+        overflow_state = {
+            "readability": "READABLE",
+            "collection": "ENABLED" if not overflow_rows or overflow_calls is not None else "UNKNOWN",
+            "timing": "NOT_APPLICABLE",
+            "scope": "SERVER",
+        }
+        if overflow_calls is not None and int(overflow_calls) > 0:
+            reasons.append(
+                "MySQL's server-wide null-digest overflow bucket contains calls. "
+                "These cannot be attributed to this schema and are separate from BootUI row caps."
+            )
+    except Exception as exc:  # noqa: BLE001 - the section survives an independent overflow probe failure
+        overflow_state = {
+            "readability": _readability(exc),
+            "collection": "UNKNOWN",
+            "timing": "NOT_APPLICABLE",
+            "scope": "SERVER",
+        }
+        reasons.append(f"Server-wide digest overflow could not be read: {_reason(masker, exc)}")
+    data.capabilities.setdefault("sourceStates", {})["digest-overflow"] = overflow_state
+    return section_dto("statements", "AVAILABLE", " ".join(reasons) or None, len(retained), truncated)
 
 
 def collect_indexes(conn: Any, limits: RowLimits, data: DataSourceData, masker: Masker = _STRICT) -> Dto:
