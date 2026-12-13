@@ -21,6 +21,7 @@ from sharpit.engine.collectors.vulns.epss import EpssClient
 from sharpit.engine.collectors.vulns.inventory import Package
 from sharpit.engine.collectors.vulns.osv import OsvClient
 from sharpit.engine.collectors.vulns.service import OPERATION, VulnerabilityService
+from sharpit.fastapi.routes import _strict_json_object  # pyright: ignore[reportPrivateUsage]
 from state_files import state_files
 
 LOCAL = ("127.0.0.1", 50000)
@@ -339,3 +340,14 @@ def test_default_service_never_networks_on_get(no_side_effects: SideEffectGuard,
     assert body["dependencies"][0]["source"] == "importlib.metadata"
     assert client.get("/sharpit/api/dismissed-rules").json() == {"dismissed": []}
     assert not (no_side_effects.state_dir / "sharpit.yml").exists()  # the guard checks the whole state dir too
+
+
+def test_a_triage_body_nested_past_the_parser_limit_is_refused_not_raised():
+    # Python 3.12.0 raises RecursionError inside the 4096-byte cap; 100 000 levels does so on every interpreter.
+    try:
+        parsed, raised = _strict_json_object(b"[" * 100_000), ""
+    except RecursionError:
+        parsed, raised = None, "RecursionError"
+
+    assert raised == ""
+    assert parsed is None
