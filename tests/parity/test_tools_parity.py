@@ -473,3 +473,12 @@ def test_adopted_tool_descriptions_contain_2_4_0_changes(name: str) -> None:
         for sentence in _added_sentences(name):
             adapted = sentence.replace("BootUI", "sharpit").replace("bootui", "sharpit")
             assert adapted in description
+
+
+@pytest.mark.parametrize("name", ["get_security_report", "security_scan"])
+def test_websocket_origin_wording_claims_no_inspection(name):
+    # Starlette exposes no readable origin policy: sharpit inspects none, and only a WebSocket route makes a gap.
+    description = SHARPIT[name].description
+
+    assert "When the application registers a WebSocket route" in description
+    assert "are inspected" not in description
