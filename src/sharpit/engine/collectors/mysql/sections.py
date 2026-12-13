@@ -14,6 +14,7 @@ from sharpit.engine.collectors.mysql.common import (
     DataSourceData,
     Dto,
     Row,
+    error_reason,
     section_dto,
 )
 from sharpit.engine.collectors.mysql.common import (
@@ -30,9 +31,6 @@ from sharpit.engine.collectors.mysql.common import (
 )
 from sharpit.engine.collectors.mysql.common import (
     masked_value as _masked_value,
-)
-from sharpit.engine.collectors.mysql.common import (
-    reason as _reason,
 )
 from sharpit.engine.collectors.mysql.common import (
     rows as _rows,
@@ -352,7 +350,7 @@ def collect_sessions(conn: Any, masker: Masker, limits: RowLimits, data: DataSou
         rows = _rows(conn, SESSIONS_SQL, (data.database_name, data.connection_id, limit + 1))
         retained, truncated = read_one_past(rows, limit)
     except Exception as exc:  # noqa: BLE001 - driver errors become the section's masked reason
-        return section_dto("sessions", "FAILED", _reason(masker, exc))
+        return section_dto("sessions", "FAILED", error_reason(exc))
 
     connection_ids = [_counter(row.get("connection_id")) for row in retained]
     valid_ids = [connection_id for connection_id in connection_ids if connection_id is not None]
@@ -385,7 +383,7 @@ def collect_sessions(conn: Any, masker: Masker, limits: RowLimits, data: DataSou
                 "timing": "NOT_APPLICABLE",
                 "scope": "SELECTED_SCHEMA",
             }
-            reasons.append(f"Transaction facts could not be read: {_reason(masker, exc)}")
+            reasons.append(f"Transaction facts could not be read: {error_reason(exc)}")
 
     for row in retained:
         connection_id = _counter(row.get("connection_id"))
@@ -441,7 +439,7 @@ def collect_statements(conn: Any, masker: Masker, limits: RowLimits, data: DataS
         rows = _rows(conn, sql, (data.database_name, limit + 1))
         retained, truncated = read_one_past(rows, limit)
     except Exception as exc:  # noqa: BLE001 - driver errors become the section's masked reason
-        return section_dto("statements", "FAILED", _reason(masker, exc))
+        return section_dto("statements", "FAILED", error_reason(exc))
 
     for row in retained:
         data.statements.append(
@@ -488,7 +486,7 @@ def collect_statements(conn: Any, masker: Masker, limits: RowLimits, data: DataS
             "timing": "NOT_APPLICABLE",
             "scope": "SERVER",
         }
-        reasons.append(f"Server-wide digest overflow could not be read: {_reason(masker, exc)}")
+        reasons.append(f"Server-wide digest overflow could not be read: {error_reason(exc)}")
     data.capabilities.setdefault("sourceStates", {})["digest-overflow"] = overflow_state
     return section_dto("statements", "AVAILABLE", " ".join(reasons) or None, len(retained), truncated)
 
@@ -503,7 +501,7 @@ def collect_indexes(conn: Any, limits: RowLimits, data: DataSourceData, masker: 
         rows = _rows(conn, INDEX_USAGE_SQL, (data.database_name, limit + 1))
         retained, truncated = read_one_past(rows, limit)
     except Exception as exc:  # noqa: BLE001 - driver errors become the section's masked reason
-        return section_dto("indexes", "FAILED", _reason(masker, exc))
+        return section_dto("indexes", "FAILED", error_reason(exc))
 
     state = data.capabilities.get("sourceStates", {}).get("table-io", {})
     global_collection = state.get("collection", "UNKNOWN")
@@ -575,7 +573,7 @@ def _read_table_usage(
             io_rows, truncated = read_one_past(_rows(conn, io_sql, (data.database_name, limit + 1)), limit)
         except Exception as exc:  # noqa: BLE001 - retain catalog facts when independent I/O evidence is unread
             collection = timing = "UNKNOWN"
-            reasons.append(f"Table I/O could not be read: {_reason(masker, exc)}")
+            reasons.append(f"Table I/O could not be read: {error_reason(exc)}")
     else:
         reasons.append("Table I/O collection is disabled or unknown; operation counts are withheld.")
     if timing != "ENABLED":
@@ -597,7 +595,7 @@ def collect_tables(conn: Any, limits: RowLimits, data: DataSourceData, masker: M
             _rows(conn, catalog_sql, (data.database_name, data.database_name, limit + 1)), limit
         )
     except Exception as exc:  # noqa: BLE001 - a catalog failure makes this section unavailable
-        return section_dto("tables", "FAILED", _reason(masker, exc))
+        return section_dto("tables", "FAILED", error_reason(exc))
 
     source = data.capabilities.get("sourceStates", {}).get("table-io", {})
     collection = source.get("collection", "UNKNOWN")
@@ -707,7 +705,7 @@ def collect_lock_waits(conn: Any, masker: Masker, limits: RowLimits, data: DataS
     except Exception as exc:  # noqa: BLE001 - metadata evidence remains independently readable
         row_source = {"readability": _readability(exc), "collection": "UNKNOWN", "timing": "NOT_APPLICABLE"}
         row_truncated = False
-        errors.append(f"Row-lock waits could not be read: {_reason(masker, exc)}")
+        errors.append(f"Row-lock waits could not be read: {error_reason(exc)}")
 
     source_states = data.capabilities.setdefault("sourceStates", {})
     source_states["row-lock-waits"] = row_source
@@ -738,7 +736,7 @@ def collect_lock_waits(conn: Any, masker: Masker, limits: RowLimits, data: DataS
         except Exception as exc:  # noqa: BLE001 - preserve row-lock records on metadata privilege failures
             metadata_readability = _readability(exc)
             metadata_collection = "UNKNOWN"
-            errors.append(f"Metadata locks could not be read: {_reason(masker, exc)}")
+            errors.append(f"Metadata locks could not be read: {error_reason(exc)}")
     else:
         errors.append(
             f"Metadata-lock instrumentation is {metadata_collection.lower()}; an empty metadata-lock list does not "
@@ -841,9 +839,9 @@ def collect_metrics(conn: Any, data: DataSourceData, masker: Masker = _STRICT) -
         try:
             rows = _rows(conn, STATUS_SHOW_SQL)
         except Exception as exc:  # noqa: BLE001 - both independent status reads failed
-            data.diagnostics.append(_diagnostic(f"{data.name}/metrics", "ERROR", _reason(masker, exc)))
+            data.diagnostics.append(_diagnostic(f"{data.name}/metrics", "ERROR", error_reason(exc)))
             return []
-        data.diagnostics.append(_diagnostic(f"{data.name}/metrics", "INFO", _reason(masker, pfs_exc)))
+        data.diagnostics.append(_diagnostic(f"{data.name}/metrics", "INFO", error_reason(pfs_exc)))
     data.metrics_started_at = started_at
     data.metrics_observed_at = time.time_ns() // 1_000_000
     status = {
@@ -873,7 +871,7 @@ def collect_innodb(conn: Any, data: DataSourceData, masker: Masker = _STRICT) ->
     try:
         rows = _rows(conn, sql)
     except Exception as exc:  # noqa: BLE001 - keep mapped status metrics when only this source is denied
-        reason = _reason(masker, exc)
+        reason = error_reason(exc)
         reasons.append(f"Could not read allow-listed InnoDB counters: {reason}")
         return section_dto("innodb", status, " ".join(reasons), rows=len(data.innodb))
 

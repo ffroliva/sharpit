@@ -589,7 +589,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 ## 0.12.0 against BootUI 2.7.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (75 entries):
+the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (76 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -668,3 +668,4 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (75 entries):
 | database | mysql:replication-extra-fields | adapted | BootUI's channel DTO contains the merged channel states, worker counts, error counts and error number; sharpit also retains its existing channelName, serviceState, sourceUuid and masked receiver error text and timestamp fields. |
 | database | mysql:lock-waits-section | adapted | BootUI includes lock waits in its associated sessions section; sharpit retains a separate SELECTED_SCHEMA lock-waits section in its panel report. |
 | database | mysql:report-compatibility-aliases | adapted | Sharpit emits BootUI's schemaName, vitalSigns and replication fields while retaining databaseName, metrics and replicationChannels for its existing UI consumers. |
+| database | mysql:connection-lost-reason | adapted | BootUI states that the remaining sections are not queried after the connection becomes unusable; sharpit queries each section independently, so its reason states only that missing rows are unknown. |

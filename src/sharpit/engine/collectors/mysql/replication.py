@@ -9,8 +9,8 @@ from sharpit.engine.collectors.mysql.common import (
     Dto,
     Row,
     counter,
+    error_reason,
     integer,
-    reason,
     rows,
     section_dto,
 )
@@ -38,7 +38,7 @@ def collect_replication(conn: Any, limits: RowLimits, data: DataSourceData, mask
         try:
             result = rows(conn, sql, (limit,))
         except Exception as exc:  # noqa: BLE001 - each source remains independently useful
-            reasons.append(f"{source}: {reason(masker, exc)}")
+            reasons.append(f"{source}: {error_reason(exc)}")
             return None
         readable += 1
         return result

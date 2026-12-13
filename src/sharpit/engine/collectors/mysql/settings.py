@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sharpit.engine.collectors.mysql.common import DataSourceData, masked_value, reason, rows, section_dto
+from sharpit.engine.collectors.mysql.common import DataSourceData, error_reason, masked_value, rows, section_dto
 from sharpit.engine.collectors.mysql.limits import RowLimits
 from sharpit.engine.collectors.mysql.queries import (
     MARIADB_SETTINGS,
@@ -25,7 +25,7 @@ def collect_settings(conn: Any, limits: RowLimits, data: DataSourceData, masker:
     try:
         selected = rows(conn, sql, (limits.max_settings,))
     except Exception as exc:  # noqa: BLE001 - a failed fixed source stays a failed section
-        return section_dto("settings", "FAILED", reason(masker, exc))
+        return section_dto("settings", "FAILED", error_reason(exc))
     found = {str(row["name"]): row.get("value") for row in selected if row.get("name") is not None}
     names = allowed[: limits.max_settings]
     settings = [

@@ -8,3 +8,4 @@ mysql:replication-section-id	adapted	BootUI uses the replication section id; sha
 mysql:replication-extra-fields	adapted	BootUI's channel DTO contains the merged channel states, worker counts, error counts and error number; sharpit also retains its existing channelName, serviceState, sourceUuid and masked receiver error text and timestamp fields.
 mysql:lock-waits-section	adapted	BootUI includes lock waits in its associated sessions section; sharpit retains a separate SELECTED_SCHEMA lock-waits section in its panel report.
 mysql:report-compatibility-aliases	adapted	Sharpit emits BootUI's schemaName, vitalSigns and replication fields while retaining databaseName, metrics and replicationChannels for its existing UI consumers.
+mysql:connection-lost-reason	adapted	BootUI states that the remaining sections are not queried after the connection becomes unusable; sharpit queries each section independently, so its reason states only that missing rows are unknown.

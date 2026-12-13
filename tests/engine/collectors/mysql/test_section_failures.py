@@ -13,6 +13,10 @@ from sharpit.engine.masking import Exposure, Masker
 MASKED = Masker(Exposure.MASKED, True)
 PASSWORD = "hunter2-secret-pw"
 SECRET_ERROR = f"could not read: mysql://app:{PASSWORD}@db:3306/app"
+DENIED = "The connected account cannot read this source; check table-specific SELECT or optional PROCESS."
+TIMED_OUT = "Time budget or server SELECT/metadata-lock timeout reached; missing rows are unknown."
+LOST = "The database connection became unusable; missing rows are unknown."
+UNREADABLE = "The source could not be read on this server. No raw database error or SQL is exposed."
 LOCK_WAIT = {
     "waiting_trx_id": "421",
     "waiting_pid": 12,
@@ -43,7 +47,44 @@ def test_failed_section_reason_says_why(kind: str) -> None:
     if kind == "ROW_LOCKS":
         conn.fail("METADATA_LOCKS", SECRET_ERROR)
     data = _collect(conn)
-    assert any("could not read" in str(s["reason"]) for s in data.sections)
+    assert any(UNREADABLE in str(s["reason"]) for s in data.sections)
+
+
+class _WrappedError(Exception):
+    """The shape SQLAlchemy raises: the driver's error, with its code, under ``orig``."""
+
+    def __init__(self, code: int | None, sqlstate: str | None = None) -> None:
+        super().__init__("[SQL: SELECT vendor_secret] command denied to user 'app'@'10.0.0.1'")
+        self.orig = Exception(code, "vendor_secret")
+        self.orig.sqlstate = sqlstate  # type: ignore[attr-defined]
+
+
+# ported: MySqlQueryTests.errorsNeverExposeVendorMessages
+@pytest.mark.parametrize(
+    ("code", "sqlstate", "expected"),
+    [
+        (1142, None, DENIED),
+        (1227, None, DENIED),
+        (1044, None, DENIED),
+        (3024, None, TIMED_OUT),
+        (1969, None, TIMED_OUT),
+        (1205, None, TIMED_OUT),
+        (None, "HYT00", TIMED_OUT),
+        (2006, None, LOST),
+        (2013, None, LOST),
+        (None, "08001", LOST),
+        (1064, "42000", UNREADABLE),
+    ],
+)
+def test_reason_is_a_fixed_sentence(code: int | None, sqlstate: str | None, expected: str) -> None:
+    conn = FakeMySqlConnection()
+    for kind in ("ROW_LOCKS", "METADATA_LOCKS", "INNODB_METRICS", "STATUS_PFS"):
+        conn.fail(kind, _WrappedError(code, sqlstate))
+    data = _collect(conn)
+    assert expected in str(_section(data, "lock-waits")["reason"])
+    assert expected in str(_section(data, "innodb")["reason"])
+    output = str((data.sections, data.diagnostics))
+    assert "vendor_secret" not in output
 
 
 def test_failed_metrics_is_an_error_diagnostic() -> None:
