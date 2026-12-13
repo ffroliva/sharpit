@@ -327,3 +327,63 @@ def test_vulnerability_fingerprint_is_refused(tmp_state_dir: Path):
     client, _ = _client(tmp_state_dir)
     resp = client.post("/sharpit/api/dismissed-rules/vulnerabilities:GHSA-1::pypi:jinja2:0123456789abcdef")
     assert resp.status_code == 400
+
+
+class _NeverRejects(HTTPBearer):
+    async def __call__(self, request: Request) -> None:
+        return None
+
+
+def _authentication(tmp_state_dir: Path, app: FastAPI) -> dict[str, str]:
+    client, _ = _client(tmp_state_dir, app)
+    endpoints = client.post(f"{API}/scan").json()["exposure"]["endpoints"]
+    return {endpoint["path"]: endpoint["authentication"] for endpoint in endpoints}
+
+
+# new: a scheme that the application replaces, or that never rejects, is not evidence of authentication
+def test_exposure_is_unknown_when_the_declared_scheme_does_not_run(tmp_state_dir: Path):
+    scheme, wrapped, mounted, routed = HTTPBearer(), HTTPBearer(), HTTPBearer(), HTTPBearer()
+
+    class Users:
+        def current(self, _token: Annotated[Any, Depends(wrapped)]) -> None:
+            return None
+
+    users = Users()
+    app, sub = FastAPI(), FastAPI()
+    included = APIRouter()
+
+    @app.post("/overridden")
+    def overridden(_t: Annotated[Any, Depends(scheme)]) -> None: ...
+
+    @app.post("/overridden-parent")
+    def overridden_parent(_u: Annotated[Any, Depends(users.current)]) -> None: ...
+
+    @app.post("/custom")
+    def custom(_t: Annotated[Any, Depends(_NeverRejects())]) -> None: ...
+
+    @app.post("/kept")
+    def kept(_t: Annotated[Any, Depends(HTTPBearer())]) -> None: ...
+
+    @included.post("/routed")
+    def in_router(_t: Annotated[Any, Depends(routed)]) -> None: ...
+
+    @sub.post("/inner")
+    def inner(_t: Annotated[Any, Depends(mounted)]) -> None: ...
+
+    app.include_router(included)
+    app.mount("/sub", sub)
+    app.dependency_overrides[scheme] = lambda: None
+    app.dependency_overrides[users.current] = lambda: None
+    app.dependency_overrides[routed] = lambda: None
+    sub.dependency_overrides[mounted] = lambda: None
+
+    found = _authentication(tmp_state_dir, app)
+
+    assert found == {
+        "/overridden": "UNKNOWN",
+        "/overridden-parent": "UNKNOWN",
+        "/custom": "UNKNOWN",
+        "/kept": "RESTRICTED",
+        "/routed": "UNKNOWN",
+        "/sub/inner": "UNKNOWN",
+    }

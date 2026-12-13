@@ -135,7 +135,7 @@ def _query_param_bounds(dependant: object, depth: int = 0) -> tuple[ApiQueryPara
     return tuple(found)
 
 
-def api_route(info: RouteInfo, route: object) -> ApiRouteInfo:
+def api_route(info: RouteInfo, route: object, overridden: frozenset[tuple[int, int]] | None) -> ApiRouteInfo:
     values = _attrs(route)  # a user APIRoute subclass's properties are never run
     endpoint: Any = values.get("endpoint")
     annotation: object = _return_annotation(endpoint)
@@ -161,5 +161,5 @@ def api_route(info: RouteInfo, route: object) -> ApiRouteInfo:
         description=description if isinstance(description, str) else None,
         tags=tuple(str(t.value if isinstance(t, Enum) else t) for t in tags),
         include_in_schema=include_in_schema if type(include_in_schema) is bool else None,
-        authentication_auto_error=authentication_auto_error(dependant) if dependant is not None else None,
+        authentication_auto_error=authentication_auto_error(dependant, overridden) if dependant is not None else None,
     )

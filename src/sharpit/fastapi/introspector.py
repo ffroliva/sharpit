@@ -57,6 +57,7 @@ from sharpit.fastapi.introspection_security import (
 from sharpit.fastapi.introspection_security import (
     middleware_instance_fact as _middleware_instance_fact,
 )
+from sharpit.fastapi.introspection_security import overridden_calls
 from sharpit.fastapi.introspection_security import (
     scheme_objects as _scheme_objects,
 )
@@ -493,7 +494,9 @@ class FastApiIntrospector:
         routes: list[ApiRouteInfo] = []
         limitations: list[str] = []
         schema_present, documentation_available, cached_operations = _openapi_state(_attrs(self.app))
-        for info, route in self._entries():
+        entries = list(self._entries())  # the walk is complete before any route's overrides are judged
+        overridden = overridden_calls(self._walked_apps)
+        for info, route in entries:
             if route is None:
                 if info.handler == _UNEXPANDED_ROUTER:
                     limitations.append(f"Included router at {info.path} could not be expanded.")
@@ -501,7 +504,7 @@ class FastApiIntrospector:
                     base = info.path.removesuffix(_MOUNT_SUFFIX) or "/"
                     limitations.append(opaque_mount_limitation(base))
             elif not issubclass(type(route), WebSocketRoute) and _attrs(route).get("endpoint") is not None:
-                api_info = _api_route(info, route)
+                api_info = _api_route(info, route, overridden)
                 routes.append(_document_route(api_info, schema_present, documentation_available, cached_operations))
         handlers: Any = _attrs(self.app).get("exception_handlers")
         handler_map = cast(dict[object, object], handlers)
@@ -518,6 +521,7 @@ class FastApiIntrospector:
     def _entries(self) -> Iterator[tuple[RouteInfo, object | None]]:
         routes = _route_list(self.app)
         self._mounts_by_route: dict[int, tuple[tuple[int, str | None], ...]] = {}
+        self._walked_apps: list[object] = [self.app]  # whose dependency_overrides can replace a route's
         self._included_dependencies_by_route: dict[int, tuple[object, ...]] = {}
         self._fastapi_routes: set[int] = set()  # routes whose enclosing app is FastAPI: dependencies classify
         # opaque mount rows by id(RouteInfo), as each row is made: (enclosing mounts, own mount, served as is)
@@ -638,6 +642,7 @@ class FastApiIntrospector:
         if child_app is None:
             return
         app_id = id(child_app)
+        self._walked_apps.append(base_app)
         pattern = values.get("path_regex")
         regex = cast(re.Pattern[str], pattern).pattern if is_mount and isinstance(pattern, re.Pattern) else None
         nested_mounts = (*mounts, (id(route), regex))
