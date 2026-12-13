@@ -7,6 +7,7 @@ sharpit itself.
 
 from __future__ import annotations
 
+import email
 import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
@@ -170,16 +171,36 @@ def inventory(source: Callable[[], Iterable[Distribution]] = distributions) -> l
     packages: list[Package] = []
     seen: set[tuple[str, str]] = set()
     for dist in source():
-        raw_name = dist.metadata.get("Name")  # a missing key via [] is deprecated (KeyError in a future Python)
-        version: str | None = dist.version
+        try:
+            metadata, version, lossy = dist.metadata, dist.version, False
+        except UnicodeDecodeError:
+            metadata, lossy = _lossy_metadata(dist), True
+            version = metadata.get("Version")
+        raw_name = metadata.get("Name")  # a missing key via [] is deprecated (KeyError in a future Python)
         if not raw_name or not version:
             continue
         name = canonicalize_name(raw_name)
         if name == _OWN or (name, version) in seen:
             continue
         seen.add((name, version))
-        packages.append(Package(name, version, _location(dist), _license_evidence(dist.metadata)))
+        license_evidence = _license_evidence(metadata)
+        license_evidence["incomplete"] |= lossy
+        packages.append(Package(name, version, _location(dist), license_evidence))
     return packages
+
+
+def _lossy_metadata(dist: Distribution) -> Any:
+    """The metadata of a distribution whose file is not UTF-8, with replacement characters; empty if unreadable."""
+    root = getattr(dist, "_path", None)  # PathDistribution keeps its metadata directory private
+    for filename in ("METADATA", "PKG-INFO", ""):  # "" is a single-file .egg-info, as importlib reads it
+        if root is None:
+            break
+        try:
+            raw = root.joinpath(filename).read_bytes()
+        except (OSError, KeyError):
+            continue
+        return email.message_from_string(raw.decode("utf-8", errors="replace"))
+    return email.message_from_string("")
 
 
 def _license_evidence(metadata: Any) -> dict[str, Any]:

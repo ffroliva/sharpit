@@ -71,6 +71,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- An installed package whose `METADATA` file is not valid UTF-8 no longer makes the dependency report fail; it is
+  listed, with its licence evidence marked incomplete.
 - Database advisor DB-SERVER-001 passes on PostgreSQL 17+ when `transaction_timeout` is positive, and reports an
   unreadable `transaction_timeout` as a gap.
 - The MCP instructions and prompts name `pentest_scan`, the one action served over MCP, and require approval for it.
