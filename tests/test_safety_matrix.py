@@ -84,6 +84,8 @@ ROWS = [
     ("log-tail", "GET", "/sharpit/api/log-tail/recent", 200, True),
     ("log-tail-stream", "GET", "/sharpit/api/log-tail/stream", 200, True),
     ("vulnerabilities", "GET", "/sharpit/api/vulnerabilities", 200, True),
+    ("vulnerability-triage-post", "POST", "/sharpit/api/vulnerabilities/triage", 400, True),
+    ("vulnerability-triage-delete", "DELETE", "/sharpit/api/vulnerabilities/triage", 400, True),
     ("rest-api", "GET", "/sharpit/api/rest-api", 200, True),
     ("rest-api-violations", "GET", "/sharpit/api/rest-api/rules/RAPI-MAP-001/violations", 400, True),  # no scanId
     ("rest-api-error-contract", "GET", "/sharpit/api/rest-api/error-contract", 200, True),
@@ -320,6 +322,13 @@ WRITES = [
     ("config", "DELETE", "/sharpit/api/config/overrides/sharpit.matrix", None),
     ("loggers", "POST", "/sharpit/api/loggers/sharpit.matrix", {"level": "DEBUG"}),
     ("vulnerabilities", "POST", "/sharpit/api/vulnerabilities/scan", None),
+    (
+        "vulnerabilities",
+        "POST",
+        "/sharpit/api/vulnerabilities/triage",
+        {"key": "CVE-2026-0001::pypi:requests", "state": "CONFIRMED"},
+    ),
+    ("vulnerabilities", "DELETE", "/sharpit/api/vulnerabilities/triage", {"key": "CVE-2026-0001::pypi:requests"}),
     ("mcp-server", "POST", "/sharpit/api/mcp-server/toggle", {"enabled": True}),
     ("exceptions", "DELETE", "/sharpit/api/exceptions", None),
     ("exceptions", "POST", f"/sharpit/api/exceptions/{GROUP_ID}/status", {"status": "RESOLVED"}),
