@@ -10,4 +10,3 @@ metrics:meter-catalogue	partial	Sharpit reports only an already registered prome
 runtime-insights:change-impact	missing	Sharpit has no change or run comparison data for impact analysis.
 runtime-insights:resource-profile	partial	Resource profile status and action routes return an unavailable floor response because sharpit has no resource sampler; the view omits this action.
 pentesting:probe-scope	adapted	Sharpit's bounded local scan runs at most one synthetic in-process GET and one OPTIONS request, excludes sharpit paths, and exposes no BootUI framework metadata claims.
-pentesting:dismissals	adapted	Pentesting dismiss and restore use sharpit's POST/DELETE api/dismissed-findings with ruleId and target identity, rather than the BootUI-style dismissed-rules path.
