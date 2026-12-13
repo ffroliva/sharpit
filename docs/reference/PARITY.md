@@ -589,7 +589,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 ## 0.12.0 against BootUI 2.7.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (84 entries):
+the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (92 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -677,3 +677,11 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (84 entries):
 | vex | vulnerabilities.vex.errors | adapted | sharpit uses path-free, operating-system-independent error messages and rewords the VEX validation and storage messages. BootUI includes the VEX file path and, for read failures, the underlying message. A write failure answers 409; BootUI raises an unhandled server error. A state that is not a string is refused after the key is validated; BootUI reads it before the key. |
 | vex | vulnerabilities.vex.concurrent-processes | adapted | Concurrent writes by multiple server workers or processes are unsupported and can lose updates; the in-process lock does not coordinate them. |
 | vex | ui.vulnerabilities.triage | missing | The REST actions and report fields are available. The UI has no triage controls; adding them requires wiring decision state, justification selection, save and clear actions, and report refresh behavior. |
+| ui | startup:nested-steps | partial | The ASGI adapter records one root lifespan duration; it does not collect import, handler, nested-step or process-start measurements. |
+| ui | scheduled:run-history | missing | Sharpit reports scheduled task definitions only; scheduled run events and history have no API DTO. |
+| ui | threads:download | missing | Sharpit has no thread-dump download action or route. |
+| ui | threads:per-thread-cpu | partial | CPU and user time are available only for the calling thread, not for every host thread. |
+| ui | threads:deadlock-and-lock-metadata | n-a | Python's public threading API provides no lock owner or waiter graph; the corresponding report fields are fixed null or false placeholders. |
+| ui | live-memory:report | missing | Sharpit has no memory report DTO or GET api/live-memory route. |
+| ui | code-paths:runtime-tree | missing | The code-path routes return an unavailable floor response rather than collected runtime trees. |
+| ui | scheduled:empty-text | adapted | The empty state reads "No scheduling detected."; BootUI names the classpath, which a Python application does not have. |

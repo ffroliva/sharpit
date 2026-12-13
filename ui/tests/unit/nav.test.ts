@@ -7,7 +7,7 @@ const PANEL_04_IDS = ALL_PANEL_04_IDS.filter((id) => !ALL_PANEL_04_IMPLEMENTED[i
 const PANEL_04_IMPLEMENTED = Object.fromEntries(PANEL_04_IDS.map((id) => [id, false]));
 
 const ALL = [
-  'overview', 'activity', 'health', 'threads', 'log-tail', 'exceptions', 'http-exchanges', 'http-probe', 'sql-trace',
+  'overview', 'activity', 'health', 'threads', 'startup', 'scheduled', 'log-tail', 'exceptions', 'http-exchanges', 'http-probe', 'sql-trace',
   'database-connection-pools', 'alembic', 'config', 'loggers', 'mappings', 'beans', 'mcp-server', 'cli', 'rest-api',
   'vulnerabilities',
   'data', 'transactions', 'postgresql', 'mysql', 'traces', 'security', 'security-logs', 'database-advisor',
@@ -23,7 +23,7 @@ it('every panel id sits in exactly one group', () => {
 it('keeps the spec groups in order', () => {
   expect(NAV.map((g) => g.title)).toEqual(['Overview', 'Runtime', 'Database', 'Configuration', 'Advisors']);
   expect(NAV[1]!.ids).toEqual([
-    'health', 'threads', 'log-tail', 'exceptions', 'http-exchanges', 'http-probe', 'traces', 'security-logs',
+    'health', 'threads', 'startup', 'scheduled', 'log-tail', 'exceptions', 'http-exchanges', 'http-probe', 'traces', 'security-logs',
   ]);
 });
 

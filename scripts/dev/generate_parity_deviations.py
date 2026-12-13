@@ -96,6 +96,7 @@ FRAGMENTS_0_12_0 = [
     ("database", "0.12.0-database.tsv"),
     ("websocket", "0.12.0-websocket.tsv"),
     ("vex", "0.12.0-vex.tsv"),
+    ("ui", "0.12.0-ui.tsv"),
 ]
 
 SECTION_HEADING_0_7_0 = "## 0.7.0 against BootUI 2.4.0: deviations"

@@ -227,11 +227,35 @@ export interface RequestProfile {
 
 export interface LogLine { timestamp: number; level: string; logger: string; message: string; thread: string | null }
 
-export interface ThreadRow { id: number; name: string; state: string; daemon: boolean; stackTrace: string[] }
+export interface StartupTag { key: string; value: string }
+export interface StartupStep { id: number; parentId: number | null; name: string; durationMs: number; tags: StartupTag[] }
+export interface StartupReport { steps: StartupStep[] }
+
+export interface ScheduledTask { runnable: string | null; triggerType: string; expression: string | null; initialDelayMs: number | null; timeUnit: string | null }
+export interface ScheduledReport { schedulingPresent: boolean; total: number; tasks: ScheduledTask[] }
+
+export interface ThreadRow {
+  id: number; name: string; state: string; priority: number; daemon: boolean; virtual: boolean;
+  cpuTimeMillis: number | null; userTimeMillis: number | null; blockedCount: number; waitedCount: number;
+  inNative: boolean; suspended: boolean; deadlocked: boolean; lockName: string | null;
+  lockOwnerId: number | null; lockOwnerName: string | null; stackTrace: string[];
+}
 export interface AsyncTask { name: string; coroutine: string | null; state: string; stackTrace: string[]; request: { method: string; path: string; ageMs: number } | null }
 export interface ThreadReport {
+  available: boolean;
+  unavailableReason: string | null;
+  capturedAt: number | null;
+  totalThreads: number;
+  daemonThreads: number;
+  peakThreads: number;
+  startedThreadCount: number;
+  virtualThreadsSupported: boolean;
+  cpuTimeSupported: boolean;
+  deadlockDetected: boolean;
+  deadlockedThreadIds: number[];
   stateCounts: { state: string; count: number }[];
   threads: ThreadRow[];
+  page: { total: number; matched: number; offset: number; limit: number; returned: number; hasMore: boolean };
   tasks: AsyncTask[];
   taskCount: number;
   warnings: string[];
