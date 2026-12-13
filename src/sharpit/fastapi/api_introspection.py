@@ -14,6 +14,7 @@ from starlette.responses import Response
 from sharpit.engine.spi import ApiQueryParameterBound, ApiRouteInfo, RouteInfo
 from sharpit.fastapi.introspection_common import MAX_DEPTH
 from sharpit.fastapi.introspection_common import attrs as _attrs
+from sharpit.fastapi.introspection_security import authentication_auto_error
 
 
 def _return_annotation(endpoint: object) -> object | None:
@@ -134,7 +135,7 @@ def _query_param_bounds(dependant: object, depth: int = 0) -> tuple[ApiQueryPara
     return tuple(found)
 
 
-def api_route(info: RouteInfo, route: object) -> ApiRouteInfo:
+def api_route(info: RouteInfo, route: object, overridden: frozenset[tuple[int, int]] | None) -> ApiRouteInfo:
     values = _attrs(route)  # a user APIRoute subclass's properties are never run
     endpoint: Any = values.get("endpoint")
     annotation: object = _return_annotation(endpoint)
@@ -144,6 +145,7 @@ def api_route(info: RouteInfo, route: object) -> ApiRouteInfo:
     summary = values.get("summary")
     description = values.get("description")
     tags: Any = values.get("tags") or ()
+    include_in_schema = values.get("include_in_schema")
     return ApiRouteInfo(
         methods=info.methods,
         path=info.path,
@@ -158,4 +160,6 @@ def api_route(info: RouteInfo, route: object) -> ApiRouteInfo:
         summary=summary if isinstance(summary, str) else None,
         description=description if isinstance(description, str) else None,
         tags=tuple(str(t.value if isinstance(t, Enum) else t) for t in tags),
+        include_in_schema=include_in_schema if type(include_in_schema) is bool else None,
+        authentication_auto_error=authentication_auto_error(dependant, overridden) if dependant is not None else None,
     )

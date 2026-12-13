@@ -7,6 +7,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- REST API advisor reports a bounded exposure inventory after an explicit scan. It records documentation and conservative authentication evidence, masks route paths at capture, and marks unsupported or unknown evidence as partial or unavailable.
 - Database advisor rule DB-POOL-006 (medium) reports a PostgreSQL, MySQL or MariaDB datasource whose engine uses
   `NullPool`, so connection pooling is disabled. The finding can be dismissed when an external pooler such as PgBouncer
   multiplexes the connections.

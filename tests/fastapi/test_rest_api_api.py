@@ -1,15 +1,17 @@
 """REST API advisor endpoints and tools against a real FastAPI app (spec §7.10, §13.2). Route metadata is read from
 ``APIRoute`` attributes only: ``app.openapi()`` is never called."""
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, cast
 
 import pytest
 from fastapi.responses import JSONResponse
+from fastapi.security import HTTPBearer
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
-from fastapi import APIRouter, FastAPI, Query, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from sharpit import install
 from sharpit.engine.collectors.restapi.service import OPERATION
 from sharpit.engine.singleflight import SingleFlight
@@ -78,6 +80,7 @@ def test_get_before_scan_not_scanned(tmp_state_dir: Path):
     client, _ = _client(tmp_state_dir)
     report = client.get(API).json()
     assert (report["scan"]["status"], report["results"]) == ("NOT_SCANNED", [])
+    assert report["exposure"]["status"] == "NOT_SCANNED"
 
 
 def test_scan_finds_fastapi_violations(tmp_state_dir: Path):
@@ -91,6 +94,59 @@ def test_scan_finds_fastapi_violations(tmp_state_dir: Path):
     dto = next(r for r in report["results"] if r["id"] == "RAPI-DTO-001")
     assert dto["violationCount"] == 2
     assert client.get(API).json()["scan"]["status"] == "SCANNED"  # cached
+
+
+def test_exposure_uses_declared_route_evidence_without_building_openapi(
+    tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    app = FastAPI()
+    required = HTTPBearer(auto_error=True)
+    optional = HTTPBearer(auto_error=False)
+
+    @app.post("/required")
+    def required_route(_token: Annotated[Any, Depends(required)]) -> dict[str, bool]:
+        return {"ok": True}
+
+    @app.post("/optional")
+    def optional_route(_token: Annotated[Any, Depends(optional)]) -> dict[str, bool]:
+        return {"ok": True}
+
+    @app.post("/hidden", include_in_schema=False)
+    def hidden_route() -> dict[str, bool]:
+        return {"ok": True}
+
+    monkeypatch.setattr(app, "openapi", lambda: pytest.fail("scan must not build the OpenAPI schema"))
+    client, _ = _client(tmp_state_dir, app)
+
+    inventory = client.post(f"{API}/scan").json()["exposure"]
+    endpoints = {endpoint["path"]: endpoint for endpoint in inventory["endpoints"]}
+
+    assert endpoints["/required"]["authentication"] == "RESTRICTED"
+    assert endpoints["/optional"]["authentication"] == "UNKNOWN"
+    assert endpoints["/hidden"]["documentation"] == "UNDOCUMENTED"
+    assert endpoints["/optional"]["documentation"] == "DOCUMENTED"
+    assert inventory["unauthenticatedMutationCount"] == 0
+    assert inventory["status"] == "PARTIAL"
+    assert all(endpoint["authentication"] != "PUBLIC" for endpoint in endpoints.values())
+    assert all(endpoint["path"] != "/sharpit/api/rest-api/scan" for endpoint in endpoints.values())
+
+
+def test_exposure_prefers_an_existing_openapi_cache(tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch):
+    app = FastAPI()
+
+    @app.get("/cached")
+    def cached_route() -> dict[str, bool]:
+        return {"ok": True}
+
+    app.openapi_schema = {"paths": {"/somewhere-else": {"get": {}}}}
+    monkeypatch.setattr(app, "openapi", lambda: pytest.fail("scan must not build the OpenAPI schema"))
+    client, _ = _client(tmp_state_dir, app)
+
+    inventory = client.post(f"{API}/scan").json()["exposure"]
+    endpoint = next(item for item in inventory["endpoints"] if item["path"] == "/cached")
+
+    assert endpoint["documentation"] == "UNDOCUMENTED"
+    assert inventory["undocumentedCount"] == 1
 
 
 def test_invalid_rest_api_naming_config_makes_scan_partial(tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch):
@@ -247,12 +303,17 @@ def test_dismiss_restore_changes_counts(tmp_state_dir: Path):
 def test_get_rest_api_report_mcp_never_scans(tmp_state_dir: Path):
     client, ctx = _client(tmp_state_dir)
     call = CallContext(ctx, {})
-    assert call_tool(call, "get_rest_api_report", {}, via="mcp")["scan"]["status"] == "NOT_SCANNED"
+    before = call_tool(call, "get_rest_api_report", {}, via="mcp")
+    assert before["scan"]["status"] == "NOT_SCANNED"
+    assert before["exposure"]["status"] == "NOT_SCANNED"
     with pytest.raises(ToolCallError) as stale:
         call_tool(call, "get_rest_api_rule_violations", {"id": "RAPI-DTO-001", "scanId": "x"}, via="mcp")
     assert stale.value.status == 409
     assert call_tool(call, "get_rest_api_report", {}, via="mcp")["scan"]["status"] == "NOT_SCANNED"  # still
-    scan_id = call_tool(call, "rest_api_scan", {}, via="cli")["violationDetails"]["scanId"]
+    scanned = call_tool(call, "rest_api_scan", {}, via="cli")
+    scan_id = scanned["violationDetails"]["scanId"]
+    assert "exposure" in scanned
+    assert "exposure" in call_tool(call, "get_rest_api_report", {}, via="cli")
     page = call_tool(
         call, "get_rest_api_rule_violations", {"id": "RAPI-DTO-001", "scanId": scan_id, "limit": 1}, via="mcp"
     )
@@ -267,3 +328,118 @@ def test_vulnerability_fingerprint_is_refused(tmp_state_dir: Path):
     client, _ = _client(tmp_state_dir)
     resp = client.post("/sharpit/api/dismissed-rules/vulnerabilities:GHSA-1::pypi:jinja2:0123456789abcdef")
     assert resp.status_code == 400
+
+
+class _NeverRejects(HTTPBearer):
+    async def __call__(self, request: Request) -> None:
+        return None
+
+
+def _authentication(tmp_state_dir: Path, app: FastAPI) -> dict[str, str]:
+    client, _ = _client(tmp_state_dir, app)
+    endpoints = client.post(f"{API}/scan").json()["exposure"]["endpoints"]
+    return {endpoint["path"]: endpoint["authentication"] for endpoint in endpoints}
+
+
+# new: a scheme that the application replaces, or that never rejects, is not evidence of authentication
+def test_exposure_is_unknown_when_the_declared_scheme_does_not_run(tmp_state_dir: Path):
+    scheme, wrapped, mounted, routed = HTTPBearer(), HTTPBearer(), HTTPBearer(), HTTPBearer()
+
+    class Users:
+        def current(self, _token: Annotated[Any, Depends(wrapped)]) -> None:
+            return None
+
+    users = Users()
+    app, sub = FastAPI(), FastAPI()
+    included = APIRouter()
+
+    @app.post("/overridden")
+    def overridden(_t: Annotated[Any, Depends(scheme)]) -> None: ...
+
+    @app.post("/overridden-parent")
+    def overridden_parent(_u: Annotated[Any, Depends(users.current)]) -> None: ...
+
+    @app.post("/custom")
+    def custom(_t: Annotated[Any, Depends(_NeverRejects())]) -> None: ...
+
+    @app.post("/kept")
+    def kept(_t: Annotated[Any, Depends(HTTPBearer())]) -> None: ...
+
+    @included.post("/routed")
+    def in_router(_t: Annotated[Any, Depends(routed)]) -> None: ...
+
+    @sub.post("/inner")
+    def inner(_t: Annotated[Any, Depends(mounted)]) -> None: ...
+
+    app.include_router(included)
+    app.mount("/sub", sub)
+    app.dependency_overrides[scheme] = lambda: None
+    app.dependency_overrides[users.current] = lambda: None
+    app.dependency_overrides[routed] = lambda: None
+    sub.dependency_overrides[mounted] = lambda: None
+
+    found = _authentication(tmp_state_dir, app)
+
+    assert found == {
+        "/overridden": "UNKNOWN",
+        "/overridden-parent": "UNKNOWN",
+        "/custom": "UNKNOWN",
+        "/kept": "RESTRICTED",
+        "/routed": "UNKNOWN",
+        "/sub/inner": "UNKNOWN",
+    }
+
+
+class _AnswersTo(HTTPBearer):
+    """Compares equal to ``key``, so FastAPI's override lookup finds ``key`` when it looks this scheme up."""
+
+    def __init__(self, key: object) -> None:
+        super().__init__()
+        self.key = key
+
+    def __eq__(self, other: object) -> bool:
+        return other is self.key
+
+    def __hash__(self) -> int:
+        return hash(self.key)
+
+
+class _StandIn:
+    """An override key that compares equal to ``target`` without being it."""
+
+    def __init__(self, target: object) -> None:
+        self.target = target
+
+    def __eq__(self, other: object) -> bool:
+        return other is self.target
+
+    def __hash__(self) -> int:
+        return hash(self.target)
+
+
+def _scheme_compares_by_value() -> tuple[object, object]:
+    def marker() -> None: ...
+
+    return _AnswersTo(marker), marker
+
+
+def _override_key_compares_by_value() -> tuple[object, object]:
+    scheme = HTTPBearer()
+    return scheme, _StandIn(scheme)
+
+
+# new: FastAPI matches an override by equality, so a value that compares by value proves nothing
+@pytest.mark.parametrize("build", [_scheme_compares_by_value, _override_key_compares_by_value])
+def test_exposure_is_unknown_when_an_override_matches_by_equality(
+    tmp_state_dir: Path, build: Callable[[], tuple[Any, object]]
+):
+    scheme, key = build()
+    app = FastAPI()
+
+    @app.post("/equal")
+    def equal(_t: Annotated[Any, Depends(scheme)]) -> None: ...
+
+    app.dependency_overrides[cast("Any", key)] = lambda: None
+    assert TestClient(app).post("/equal").status_code == 200
+
+    assert _authentication(tmp_state_dir, app) == {"/equal": "UNKNOWN"}

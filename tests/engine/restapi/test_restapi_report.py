@@ -7,9 +7,10 @@ import pytest
 
 from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.advisors.retention import AdvisorViolationError
+from sharpit.engine.collectors.restapi import exposure as exposure_module
 from sharpit.engine.collectors.restapi import rules as rules_module
 from sharpit.engine.collectors.restapi.report import DISCLAIMER, NOT_SCANNED_MESSAGE
-from sharpit.engine.collectors.restapi.service import OPERATION, RestApiService
+from sharpit.engine.collectors.restapi.service import OPERATION, RestApiService, assess
 from sharpit.engine.masking import MASK, Exposure, Masker
 from sharpit.engine.singleflight import ActionBusy, SingleFlight
 from sharpit.engine.spi import ApiModel, ApiRouteInfo
@@ -27,6 +28,7 @@ REPORT_KEYS = {
     "results",
     "evidence",
     "violationDetails",
+    "exposure",
 }
 SCAN_KEYS = {
     "analyzer",
@@ -87,6 +89,62 @@ def test_get_before_scan_not_scanned(tmp_path: Path):
         "limitations": ["Assessment evidence is unavailable."],
     }
     assert report["violationDetails"]["scanId"] is None
+    assert report["exposure"] == {
+        "status": "NOT_SCANNED",
+        "source": "UNKNOWN",
+        "message": "Run REST API checks to inspect API exposure.",
+        "undocumentedCount": 0,
+        "unauthenticatedMutationCount": 0,
+        "unclassifiedRoutes": 0,
+        "truncated": False,
+        "endpoints": [],
+    }
+
+
+def test_scan_captures_bounded_masked_routes_without_claiming_authentication(tmp_path: Path):
+    secret = _route("/items/token=hunter2", "list_items")
+    report = _service(tmp_path, (secret,)).scan()
+
+    assert report["exposure"]["status"] == "PARTIAL"
+    assert report["exposure"]["source"] == "DECLARED"
+    assert report["exposure"]["unauthenticatedMutationCount"] == 0
+    assert report["exposure"]["endpoints"] == [
+        {
+            "method": "GET",
+            "path": "/items/token=******",
+            "documentation": "UNKNOWN",
+            "authentication": "UNKNOWN",
+            "undocumented": False,
+            "unauthenticatedMutation": False,
+        }
+    ]
+    assert "hunter2" not in str(report["exposure"])
+
+
+def test_exposure_caps_routes_and_counts_unclassifiable_paths(tmp_path: Path):
+    routes = tuple(_route(f"/items/{index}", f"read_{index}") for index in range(1001)) + (
+        _route("/" + "x" * 2048, "read_long"),
+    )
+
+    inventory = _service(tmp_path, routes).scan()["exposure"]
+
+    assert len(inventory["endpoints"]) == 1000
+    assert inventory["truncated"] is True
+    assert inventory["unclassifiedRoutes"] == 1
+
+
+def test_exposure_is_not_collected_by_the_pytest_assess_path(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(exposure_module, "collect", lambda _model: pytest.fail("assess must not collect exposure"))
+
+    assess(ApiModel((), (), ()), Masker(Exposure.MASKED, True))
+
+
+def test_unavailable_framework_exposure_has_an_explicit_unavailable_status():
+    inventory = exposure_module.collect(ApiModel((), (), (), exposure_available=False)).to_dto()
+
+    assert inventory["status"] == "UNAVAILABLE"
+    assert inventory["source"] == "UNKNOWN"
+    assert inventory["endpoints"] == []
 
 
 def test_shape_keys_match_bootui(tmp_path: Path):

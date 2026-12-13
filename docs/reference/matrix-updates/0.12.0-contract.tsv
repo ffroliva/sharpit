@@ -4,7 +4,7 @@ panel:vulnerabilities:title	missing	BootUI 2.7.0 titles the panel Dependencies; 
 dto:DependencyDto.license	missing	BootUI 2.7.0 reports local licence evidence for each dependency; sharpit reports no licence.
 dto:DependencyVulnerabilityDto.cvssVersion	missing	BootUI 2.7.0 reports the CVSS version behind each advisory score; sharpit emits no version.
 dto:DependencyVulnerabilityDto.triage	missing	BootUI 2.7.0 reports the triage state, VEX state and justification of each advisory; sharpit has no triage.
-dto:RestApiReport.exposure	missing	BootUI 2.7.0 adds an exposure inventory (RestApiExposureDto and RestApiExposureEndpointDto) to the REST API report; sharpit has none.
+dto:RestApiReport.exposure	matched	BootUI 2.7.0 adds an exposure inventory (RestApiExposureDto and RestApiExposureEndpointDto) to the REST API report; sharpit implements its DTO shape in the exposure lane.
 rule:RAPI-MAP-014	adapted	A QUERY handler without a request body is reported from the declared body metadata of the route; see rule:rest-api-query.
 rule:RAPI-PAGE-005	adapted	A page-size query parameter without an upper bound is reported from the declared parameter bounds; see rule:rest-api-page-size-bounds.
 rule:PT-A02-009	adapted	A cross-origin Cross-Origin-Resource-Policy next to a session cookie is reported; see pentest:cross-origin-session-cookie.

@@ -57,6 +57,7 @@ from sharpit.fastapi.introspection_security import (
 from sharpit.fastapi.introspection_security import (
     middleware_instance_fact as _middleware_instance_fact,
 )
+from sharpit.fastapi.introspection_security import overridden_calls
 from sharpit.fastapi.introspection_security import (
     scheme_objects as _scheme_objects,
 )
@@ -102,6 +103,54 @@ def _known_routes() -> tuple[type, ...]:
     """The route classes the mappings classify, and subclasses: a route_class stays classified."""
     fastapi = _fastapi_classes()
     return (*fastapi.routes, *fastapi.websocket_routes, WebSocketRoute, Route)
+
+
+def _cached_openapi_operations(schema: object) -> set[tuple[str, str]] | None:
+    if type(schema) is not dict:
+        return None
+    paths = cast(dict[object, object], schema).get("paths")
+    if type(paths) is not dict:
+        return None
+    operations: set[tuple[str, str]] = set()
+    methods = ("get", "head", "post", "put", "patch", "delete", "options", "trace")
+    for path, item in cast(dict[object, object], paths).items():
+        if type(path) is not str or type(item) is not dict:
+            return None
+        values = cast(dict[object, object], item)
+        for method in methods:
+            if method in values:
+                if type(values[method]) is not dict:
+                    return None
+                operations.add((method.upper(), path))
+    return operations
+
+
+def _openapi_state(app_values: dict[str, object]) -> tuple[bool, bool | None, set[tuple[str, str]] | None]:
+    schema = app_values.get("openapi_schema")
+    if schema is not None:
+        operations = _cached_openapi_operations(schema)
+        return True, operations is not None, operations
+    openapi_url = app_values.get("openapi_url")
+    if type(openapi_url) is str:
+        return False, bool(openapi_url), None
+    if openapi_url is None and "openapi_url" in app_values:
+        return False, False, None
+    return False, None, None
+
+
+def _documented(
+    route: ApiRouteInfo,
+    schema_present: bool,
+    documentation_available: bool | None,
+    cached_operations: set[tuple[str, str]] | None,
+) -> bool | None:
+    if schema_present:
+        if cached_operations is None:
+            return None
+        return any((method, route.path) in cached_operations for method in route.methods)
+    if documentation_available is True:
+        return route.include_in_schema
+    return route.documented
 
 
 def _qualified(obj: object) -> str:
@@ -441,7 +490,10 @@ class FastApiIntrospector:
         """Route metadata for the REST API advisor: ``APIRoute`` attributes only, never ``app.openapi()``."""
         routes: list[ApiRouteInfo] = []
         limitations: list[str] = []
-        for info, route in self._entries():
+        schema_present, documentation_available, cached_operations = _openapi_state(_attrs(self.app))
+        entries = list(self._entries())  # the walk is complete before any route's overrides are judged
+        overridden = overridden_calls(self._walked_apps)
+        for info, route in entries:
             if route is None:
                 if info.handler == _UNEXPANDED_ROUTER:
                     limitations.append(f"Included router at {info.path} could not be expanded.")
@@ -449,7 +501,9 @@ class FastApiIntrospector:
                     base = info.path.removesuffix(_MOUNT_SUFFIX) or "/"
                     limitations.append(opaque_mount_limitation(base))
             elif not issubclass(type(route), WebSocketRoute) and _attrs(route).get("endpoint") is not None:
-                routes.append(_api_route(info, route))
+                api_info = _api_route(info, route, overridden)
+                documented = _documented(api_info, schema_present, documentation_available, cached_operations)
+                routes.append(replace(api_info, documented=documented))
         handlers: Any = _attrs(self.app).get("exception_handlers")
         handler_map = cast(dict[object, object], handlers)
         names = (
@@ -458,11 +512,14 @@ class FastApiIntrospector:
             else ()
         )
         error_handlers, error_limitations = error_handler_infos(self.app, self.exclude_mount)
-        return ApiModel(tuple(routes), names, (*limitations, *error_limitations), error_handlers)
+        return ApiModel(
+            tuple(routes), names, (*limitations, *error_limitations), error_handlers, documentation_available, True
+        )
 
     def _entries(self) -> Iterator[tuple[RouteInfo, object | None]]:
         routes = _route_list(self.app)
         self._mounts_by_route: dict[int, tuple[tuple[int, str | None], ...]] = {}
+        self._walked_apps: list[object] = [self.app]  # whose dependency_overrides can replace a route's
         self._included_dependencies_by_route: dict[int, tuple[object, ...]] = {}
         self._fastapi_routes: set[int] = set()  # routes whose enclosing app is FastAPI: dependencies classify
         # opaque mount rows by id(RouteInfo), as each row is made: (enclosing mounts, own mount, served as is)
@@ -583,6 +640,7 @@ class FastApiIntrospector:
         if child_app is None:
             return
         app_id = id(child_app)
+        self._walked_apps.append(base_app)
         pattern = values.get("path_regex")
         regex = cast(re.Pattern[str], pattern).pattern if is_mount and isinstance(pattern, re.Pattern) else None
         nested_mounts = (*mounts, (id(route), regex))

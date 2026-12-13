@@ -307,7 +307,7 @@ def test_scan_counts_match_assess(tmp_path: Path):
     assert _service(tmp_path).scan()["violationsFound"] == len({f.rule_id for f in run.findings})
 
 
-def test_panel_dto_shape_unchanged(tmp_path: Path):
+def test_panel_dto_shape_includes_exposure_inventory(tmp_path: Path):
     report = _service(tmp_path).scan()
     assert list(report) == [
         "localOnly",
@@ -322,6 +322,7 @@ def test_panel_dto_shape_unchanged(tmp_path: Path):
         "results",
         "evidence",
         "violationDetails",
+        "exposure",
     ]
     assert list(report["results"][0]) == [
         "id",

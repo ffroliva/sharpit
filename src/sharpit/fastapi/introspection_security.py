@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import inspect
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from types import MethodType
 from typing import Any, cast
 from urllib.parse import urlsplit
 
@@ -239,6 +240,70 @@ def scheme_objects(node: object, depth: int, base: type, out: dict[int, object])
     if depth < MAX_DEPTH:
         for sub in as_objects(getattr(node, "dependencies", None)):
             scheme_objects(sub, depth + 1, base, out)
+
+
+def _identity(call: object) -> tuple[int, int]:
+    if type(call) is MethodType:  # ``users.current`` is a new object on every access
+        return id(call.__func__), id(call.__self__)
+    return id(call), 0
+
+
+def _matches_by_identity(value: object) -> bool:
+    """Whether FastAPI's override lookup, a dict lookup, can match ``value`` only to itself."""
+    kind = type(value)
+    if kind is MethodType:  # a method compares equal to no other kind of callable
+        return True
+    return all(inspect.getattr_static(kind, name) is getattr(object, name) for name in ("__eq__", "__hash__"))
+
+
+def overridden_calls(apps: Iterable[object]) -> frozenset[tuple[int, int]] | None:
+    """Every callable one of ``apps`` replaces through ``dependency_overrides``; None when one cannot be read."""
+    found: set[tuple[int, int]] = set()
+    for app in apps:
+        overrides = attrs(app).get("dependency_overrides")
+        if overrides is None:
+            continue
+        if type(overrides) is not dict:
+            return None
+        keys = list(cast("dict[object, object]", overrides))
+        if not all(map(_matches_by_identity, keys)):  # comparing it would run host code, so nothing is known
+            return None
+        found.update(map(_identity, keys))
+    return frozenset(found)
+
+
+def _rejects_without_credentials(call: object) -> bool:
+    """An ``auto_error=True`` scheme whose ``__call__`` is FastAPI's own; a replaced one may never reject."""
+    from fastapi.security.base import SecurityBase  # noqa: PLC0415 - FastAPI is optional
+
+    if not issubclass(type(call), SecurityBase) or inspect.getattr_static(call, "auto_error", None) is not True:
+        return False
+    method = inspect.getattr_static(type(call), "__call__", None)
+    return str(getattr(method, "__module__", "")).startswith("fastapi.security.")
+
+
+def authentication_auto_error(dependant: object, overridden: frozenset[tuple[int, int]] | None) -> bool | None:
+    """Required authentication only when an existing FastAPI dependency node proves ``auto_error=True``."""
+    if overridden is None:
+        return None
+    try:
+        pending = [(dependant, 0)]
+        visited: set[int] = set()
+        while pending and len(visited) < 10000:
+            node, depth = pending.pop()
+            if id(node) in visited:
+                continue
+            visited.add(id(node))
+            call = getattr(node, "call", None)
+            if call is not None and overridden and (_identity(call) in overridden or not _matches_by_identity(call)):
+                continue  # neither it nor what it declares is known to run
+            if call is not None and _rejects_without_credentials(call):
+                return True
+            if depth < MAX_DEPTH:
+                pending.extend((child, depth + 1) for child in as_objects(getattr(node, "dependencies", None)))
+    except Exception:  # noqa: BLE001 - framework drift is unknown evidence and never fails a host request
+        return None
+    return None
 
 
 def _insecure_url(value: object) -> bool:
