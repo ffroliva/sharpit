@@ -589,7 +589,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 ## 0.12.0 against BootUI 2.7.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (96 entries):
+the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (97 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -664,6 +664,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (96 entries):
 | exposure | provider:flask | adapted | The Flask adapter exposes a URL map but no documentation or authentication evidence provider, so the exposure inventory is UNAVAILABLE for Flask. |
 | exposure | view:rest-api-exposure-partial-empty | adapted | A partial inventory with no endpoint rows states that the available evidence contains no rows; missing endpoint data is unavailable. BootUI's empty state says that no application endpoints were identified, which could imply complete coverage. |
 | exposure | view:rest-api-exposure-source-label | adapted | The DECLARED source label reads "Declared application routes" because FastAPI route declarations are available from the running application; BootUI's label refers to build-time declarations. |
+| exposure | view:rest-api-exposure-unknown-auth | adapted | The view states that state-changing endpoints without authentication cannot be counted while any route's authentication evidence is incomplete. BootUI prints the count; sharpit never infers PUBLIC, so its count is zero even when nothing is known. |
 | dependencies | vulnerability:raw-alias-clustering | adapted | Sharpit retains raw OSV aliases on each finding for cached count recomputation; cluster keys use advisory IDs and raw aliases while display aliases may still include upstream IDs. |
 | dependencies | ui.vulnerabilities.partial-evidence | adapted | The Dependencies summary states that no known vulnerabilities were found only for a complete scan with complete inventory and per-package assessment evidence. Partial, skipped, unknown or incomplete evidence reads as Assessment incomplete; BootUI's summary uses active counts alone. |
 | licences | vulnerabilities.license.evidence-source | adapted | BootUI reads bounded SBOM, Maven POM and JAR manifest evidence. sharpit reads only installed distribution metadata fields License-Expression, License and License :: classifiers; Package.location remains the installation location and is never used as the evidence source. POM, manifest and SBOM readers are intentionally not ported. |

@@ -203,8 +203,6 @@
   load();
 </script>
 
-{#if announcement}<p class="visually-hidden" role="status" aria-live="polite">{announcement}</p>{/if}
-
 <AdvisorPanel
   title="Dependencies"
   {panel}
@@ -363,6 +361,8 @@
   {/snippet}
 </AdvisorPanel>
 
+<p class="visually-hidden" role="status" aria-live="polite">{announcement}</p>
+
 {#snippet inventory(scanned = false)}
   {#if report && Array.isArray(report.dependencies) && report.dependencies.length > 0}
     <section class="block">
@@ -382,7 +382,7 @@
     <table>
       <thead><tr><th>Package</th><th>Version</th><th>Licence</th>{#if scanned}<th>Result</th>{/if}</tr></thead>
       <tbody>
-        {#each visibleDependencies as dep (dep.packageName + dep.version)}
+        {#each visibleDependencies as dep (JSON.stringify([dep.packageName, dep.version]))}
           {@const open = dep.vulnerabilityCount}
           <tr>
             <td class="mono">{dep.packageName}</td><td class="mono">{dep.version}</td>

@@ -256,3 +256,27 @@ it('remembers dismissed findings after reopening the drawer', async () => {
   button(/^View violations for RAPI-NAME-001/).click(); // reopen
   await until(() => expect(button(/^Restore finding/)).toBeTruthy());
 });
+
+const exposureWith = (authentication: string, count = 0) => ({
+  ...report('SCANNED'),
+  exposure: {
+    status: authentication === 'UNKNOWN' ? 'PARTIAL' : 'AVAILABLE', source: 'DECLARED', message: '',
+    undocumentedCount: 0, unauthenticatedMutationCount: count, unclassifiedRoutes: 0, truncated: false,
+    endpoints: [{ method: 'POST', path: '/api/orders', documentation: 'DOCUMENTED', authentication, undocumented: false, unauthenticatedMutation: false }],
+  },
+});
+
+it('does not report a zero unauthenticated count while authentication is unknown', async () => {
+  h.route((url) => (url === 'api/rest-api' ? json(200, exposureWith('UNKNOWN')) : undefined));
+  h.mount(RestApi, { panel: panel('rest-api') });
+  await until(() => expect(text()).toContain('API exposure inventory'));
+  expect(text()).not.toContain('0 state-changing without authentication');
+  expect(text()).toContain('State-changing endpoints without authentication cannot be counted');
+});
+
+it('reports the unauthenticated count when every endpoint has authentication evidence', async () => {
+  h.route((url) => (url === 'api/rest-api' ? json(200, exposureWith('RESTRICTED')) : undefined));
+  h.mount(RestApi, { panel: panel('rest-api') });
+  await until(() => expect(text()).toContain('0 state-changing without authentication'));
+  expect(text()).not.toContain('cannot be counted');
+});

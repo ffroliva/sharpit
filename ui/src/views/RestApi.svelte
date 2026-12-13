@@ -17,6 +17,11 @@
     if (exposureFilter === 'unknown') return ['UNKNOWN', 'UNAVAILABLE'].includes(endpoint.documentation ?? '') || (endpoint.authentication ?? 'UNKNOWN') === 'UNKNOWN';
     return true;
   }));
+  // A zero is a result only when every listed route has authentication evidence; sharpit never infers PUBLIC.
+  const unauthenticatedCounted = (exposure: RestApiExposure) =>
+    typeof exposure.unauthenticatedMutationCount === 'number' && (exposure.unauthenticatedMutationCount > 0 ||
+      (exposure.truncated === false && exposure.unclassifiedRoutes === 0 && Array.isArray(exposure.endpoints) &&
+        exposure.endpoints.every((endpoint) => ['RESTRICTED', 'PUBLIC'].includes(endpoint?.authentication))));
   const exposureStatus = (value: string | null | undefined) =>
     ({ NOT_SCANNED: 'Not scanned', UNAVAILABLE: 'Unavailable', PARTIAL: 'Partial', AVAILABLE: 'Available' }[value ?? ''] ?? 'Unknown');
   const exposureSource = (value: string | null | undefined) =>
@@ -79,7 +84,8 @@
         <p role="status">Exposure evidence status is unknown.</p>
       {:else}
         <p><strong>{exposureSource(exposure.source)}.</strong> {exposure.message || 'Evidence is incomplete.'}</p>
-        <p>{typeof exposure.undocumentedCount === 'number' ? exposure.undocumentedCount : 'Unknown'} undocumented and {typeof exposure.unauthenticatedMutationCount === 'number' ? exposure.unauthenticatedMutationCount : 'Unknown'} state-changing without authentication in the available evidence. These observations do not affect the advisor score.</p>
+        {@const undocumented = typeof exposure.undocumentedCount === 'number' ? exposure.undocumentedCount : 'Unknown'}
+        <p>{#if unauthenticatedCounted(exposure)}{undocumented} undocumented and {exposure.unauthenticatedMutationCount} state-changing without authentication in the available evidence.{:else}{undocumented} undocumented in the available evidence. State-changing endpoints without authentication cannot be counted, because the authentication evidence is incomplete.{/if} These observations do not affect the advisor score.</p>
         {#if typeof exposure.unclassifiedRoutes === 'number' && exposure.unclassifiedRoutes > 0}<p>{exposure.unclassifiedRoutes} route(s) could not be classified as application endpoints.</p>{/if}
         {#if exposure.truncated === true}<p role="status">The inventory reached its inspection or display limit and is incomplete.</p>{/if}
         {#if !Array.isArray(exposure.endpoints)}

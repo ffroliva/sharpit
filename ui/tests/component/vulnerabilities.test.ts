@@ -583,17 +583,36 @@ describe('Dependencies licence and VEX evidence', () => {
     button(/triage/i).click();
     await until(() => expect(target.querySelector('form[aria-label="Vulnerability triage"]')).not.toBeNull());
     const decision = target.querySelector<HTMLSelectElement>('form select')!;
-    decision.value = 'CONFIRMED';
+    decision.value = 'ACCEPTED_RISK';
     decision.dispatchEvent(new Event('change', { bubbles: true }));
     button(/Save decision/).click();
     await until(() => expect(target.querySelector('[role="alert"]')?.textContent).toContain('Unable to save triage: A valid vulnerability triage state is required.'));
-    expect(text()).toContain('Confirmed');
+    expect(target.querySelector<HTMLSelectElement>('form select')!.value).toBe('ACCEPTED_RISK');
+    expect(target.querySelector('tbody .tag')?.textContent).toBe('Confirmed');
     const [saveUrl, saveRequest] = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')!;
     expect(saveUrl).toBe('api/vulnerabilities/triage');
     expect(JSON.parse(String(saveRequest?.body))).toEqual({
-      key: 'GHSA-h5c8-rqwp-cp95::pypi:jinja2', state: 'CONFIRMED', justification: null,
+      key: 'GHSA-h5c8-rqwp-cp95::pypi:jinja2', state: 'ACCEPTED_RISK', justification: null,
     });
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(0);
+  });
+
+  it('lists packages whose name and version concatenate to the same text', async () => {
+    const r = scanned();
+    const clean = (packageName: string, version: string) => ({ ...r.dependencies[0]!, packageName, version, vulnerabilityCount: 0, highestSeverity: 'NONE', vulnerabilities: [] });
+    r.dependencies = [clean('jinja2', '1'), clean('jinja', '21')];
+    r.total = 2;
+    r.scan.vulnerabilitiesFound = 0;
+    fetchMock.mockResolvedValue(json(200, r));
+    render();
+    await until(() => expect(text()).toContain('2 of 2 dependencies'));
+  });
+
+  it('keeps the announcement region in the page before there is anything to announce', async () => {
+    fetchMock.mockResolvedValue(json(200, scanned()));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    expect(target.querySelector('p.visually-hidden[aria-live="polite"]')?.textContent).toBe('');
   });
 
   it('labels dismissed triage without exposing the raw enum', async () => {
