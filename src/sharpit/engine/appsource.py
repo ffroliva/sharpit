@@ -21,6 +21,7 @@ from types import ModuleType
 from typing import cast
 
 MAX_FILES = 2000
+WALL_BUDGET_S = 10.0
 MAX_FILE_BYTES = 524_288
 _SKIP_DIRS = frozenset({".venv", "venv", "node_modules", "__pycache__", "site-packages"})
 _TEST_SEGMENTS = frozenset({"tests", "test", "testing"})
@@ -434,7 +435,7 @@ def build_index(
     *,
     max_files: int = MAX_FILES,
     max_file_bytes: int = MAX_FILE_BYTES,
-    wall_budget_s: float = 10.0,
+    wall_budget_s: float = WALL_BUDGET_S,
     thread: bool = True,
 ) -> SourceIndex:
     """Index ``root`` (a package directory or one ``.py`` file) in a worker thread under a wall budget.
