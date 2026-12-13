@@ -281,6 +281,7 @@ class FakeMySqlConnection:
         kind = kind_of(sql)
         failure_aliases = {
             "REPLICATION_RECEIVER": "REPLICATION",
+            "STATUS_PFS": "STATUS",
             "SETTINGS": "VARIABLES",
         }
         failure_kind = failure_aliases.get(kind, kind) if failure_aliases.get(kind) in self.failures else kind
