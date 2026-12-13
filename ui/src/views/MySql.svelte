@@ -15,7 +15,7 @@
   interface DataSource {
     name: string; databaseName: string | null; status: string; message: string | null;
     capabilities: Capabilities; sections: Section[]; changes: Change[]; metrics: Metric[];
-    sessions: Row[]; statements: Row[]; indexes: Row[]; tables: Row[]; lockWaits: Row[];
+    sessions: Row[]; statements: Row[]; indexes: Row[]; tables: Row[]; lockWaits: Row[]; innodb: Row[];
     replicationChannels: Row[]; settings: Row[]; truncated: boolean;
   }
   interface Diagnostic { source: string; level: string; message: string | null }
@@ -53,9 +53,9 @@
   const rowLists = (ds: DataSource): [string, Row[]][] =>
     ([
       ['Sessions', ds.sessions], ['Statements', ds.statements], ['Indexes', ds.indexes],
-      ['Tables', ds.tables], ['Lock waits', ds.lockWaits], ['Replication channels', ds.replicationChannels],
+      ['Tables', ds.tables], ['InnoDB', ds.innodb], ['Lock waits', ds.lockWaits], ['Replication channels', ds.replicationChannels],
       ['Settings', ds.settings],
-    ] as [string, Row[]][]).filter(([, rows]) => rows.length > 0);
+    ] as [string, Row[]][]).filter(([, rows]) => rows?.length);
   const cell = (v: unknown) => (v === null || v === undefined ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v));
   const clock = (ms: number) => new Date(ms).toLocaleTimeString();
   const statusClass = (s: string) => (s === 'FAILED' || s === 'ERROR' ? 'danger' : s === 'SKIPPED' || s === 'PARTIAL' ? 'warn' : s === 'AVAILABLE' || s === 'READ' ? 'ok' : 'muted');

@@ -7,6 +7,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The MySQL panel reports, on an explicit read, instrumentation readability, index and table I/O counters, qualified
+  statement digests, status-counter changes between reads, sessions with their InnoDB transactions, row-lock and
+  metadata-lock waits, InnoDB counters, replication channels and a fixed list of server settings.
 - Database advisor rule DB-POOL-006 (medium) reports a PostgreSQL, MySQL or MariaDB datasource whose engine uses
   `NullPool`, so connection pooling is disabled. The finding can be dismissed when an external pooler such as PgBouncer
   multiplexes the connections.

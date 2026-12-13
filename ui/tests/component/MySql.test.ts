@@ -54,6 +54,7 @@ const dataSource = (changes: object[]) => ({
   replicationChannels: [],
   metrics: [{ id: 'threads_connected', label: 'Threads connected', value: 5, unit: '', scope: 'GLOBAL', source: 'STATUS' }],
   settings: [],
+  innodb: [{ id: 'Innodb_buffer_pool_reads', label: 'Buffer-pool disk reads', value: '7', unit: 'count', scope: 'SERVER', source: 'global_status' }],
   changes,
   truncated: false,
 });
@@ -115,6 +116,7 @@ it('changes render only when the read carries them (the second read)', async () 
   expect(text()).toContain('Threads connected: 3 count · SERVER');
   expect(text()).toContain('Status-query observation times.');
   expect(text()).not.toContain('undefined');
+  expect(text()).toContain('Buffer-pool disk reads');
 });
 
 it('read-only disables the read button with reason and says why', async () => {
