@@ -119,9 +119,10 @@ class CycloneDxVexFile:
         with _VEX_LOCK:
             root = self._load_for_write()
             statements = root["vulnerabilities"]
-            matches = [(i, s) for i, s in enumerate(statements) if _statement_key(s, root) == key]
+            purls = _component_purls(root)
+            matches = [(i, s) for i, s in enumerate(statements) if _statement_key(s, purls) == key]
             if len(matches) > 1 or any(
-                _mentions_key(s, root, key) and _statement_key(s, root) != key for s in statements
+                _mentions_key(s, purls, key) and _statement_key(s, purls) != key for s in statements
             ):
                 raise VexError(
                     "The VEX document has a statement for this vulnerability that cannot be edited; "
@@ -143,9 +144,10 @@ class CycloneDxVexFile:
         validate_key(key)
         with _VEX_LOCK:
             root = self._load_for_write()
-            matches = [(i, s) for i, s in enumerate(root["vulnerabilities"]) if _statement_key(s, root) == key]
+            purls = _component_purls(root)
+            matches = [(i, s) for i, s in enumerate(root["vulnerabilities"]) if _statement_key(s, purls) == key]
             if len(matches) > 1 or any(
-                _mentions_key(s, root, key) and _statement_key(s, root) != key for s in root["vulnerabilities"]
+                _mentions_key(s, purls, key) and _statement_key(s, purls) != key for s in root["vulnerabilities"]
             ):
                 raise VexError(
                     "The VEX document has a statement for this vulnerability that cannot be edited; "
@@ -278,10 +280,10 @@ def _component_purls(root: dict[str, Any]) -> dict[str, str]:
     return result
 
 
-def _key_from_ref(ref: Any, root: dict[str, Any], *, exact: bool = False) -> str | None:
+def _key_from_ref(ref: Any, purls: dict[str, str], *, exact: bool = False) -> str | None:
     if not isinstance(ref, str):
         return None
-    purl = _component_purls(root).get(ref, ref)
+    purl = purls.get(ref, ref)
     prefix = "pkg:pypi/"
     if len(purl) < len(prefix) or (purl[: len(prefix)] != prefix if exact else purl[: len(prefix)].lower() != prefix):
         return None
@@ -327,7 +329,7 @@ def _read_triage(analysis: Any) -> VulnerabilityTriage | None:
         return None
 
 
-def _statement_key(statement: Any, root: dict[str, Any]) -> str | None:
+def _statement_key(statement: Any, purls: dict[str, str]) -> str | None:
     if not isinstance(statement, dict):
         return None
     node = cast(dict[str, Any], statement)
@@ -343,7 +345,7 @@ def _statement_key(statement: Any, root: dict[str, Any]) -> str | None:
     target = cast(dict[str, Any], affects[0])
     if set(target) != {"ref"}:
         return None
-    package = _key_from_ref(target.get("ref"), root, exact=True)
+    package = _key_from_ref(target.get("ref"), purls, exact=True)
     if package is None:
         return None
     try:
@@ -353,7 +355,7 @@ def _statement_key(statement: Any, root: dict[str, Any]) -> str | None:
     return f"{node['id']}::{package}"
 
 
-def _mentions_key(statement: Any, root: dict[str, Any], key: str) -> bool:
+def _mentions_key(statement: Any, purls: dict[str, str], key: str) -> bool:
     if not isinstance(statement, dict):
         return False
     node = cast(dict[str, Any], statement)
@@ -362,7 +364,7 @@ def _mentions_key(statement: Any, root: dict[str, Any], key: str) -> bool:
     for affect in cast(list[Any], node["affects"]):
         if (
             isinstance(affect, dict)
-            and f"{node['id']}::{_key_from_ref(cast(dict[str, Any], affect).get('ref'), root)}" == key
+            and f"{node['id']}::{_key_from_ref(cast(dict[str, Any], affect).get('ref'), purls)}" == key
         ):
             return True
     return False
@@ -371,8 +373,9 @@ def _mentions_key(statement: Any, root: dict[str, Any], key: str) -> bool:
 def _managed(root: dict[str, Any]) -> dict[str, VulnerabilityTriage]:
     decisions: dict[str, VulnerabilityTriage] = {}
     conflicts: set[str] = set()
+    purls = _component_purls(root)
     for statement in cast(list[Any], root["vulnerabilities"]):
-        key = _statement_key(statement, root)
+        key = _statement_key(statement, purls)
         if key is not None:
             if key in decisions:
                 conflicts.add(key)
@@ -384,7 +387,7 @@ def _managed(root: dict[str, Any]) -> dict[str, VulnerabilityTriage]:
             node = cast(dict[str, Any], statement)
             for affect in cast(list[Any], node.get("affects", [])):
                 if isinstance(affect, dict):
-                    package = _key_from_ref(cast(dict[str, Any], affect).get("ref"), root)
+                    package = _key_from_ref(cast(dict[str, Any], affect).get("ref"), purls)
                     if package:
                         conflicts.add(f"{node['id']}::{package}")
     return {key: value for key, value in decisions.items() if key not in conflicts}

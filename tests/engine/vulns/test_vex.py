@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from sharpit.engine.collectors.vulns import vex
 from sharpit.engine.collectors.vulns.vex import CycloneDxVexFile, VexError, VulnerabilityTriage
 from sharpit.settings import load_settings
 
@@ -228,3 +229,23 @@ def test_validate_key_rejects_all_iso_control_characters(control: str):
 
     assert error is not None
     assert error.status == 400
+
+
+def test_component_map_is_built_once_per_document_not_per_statement(tmp_path, monkeypatch):
+    path = tmp_path / "vex.json"
+    components = [{"bom-ref": f"c{index}", "purl": f"pkg:pypi/p{index}"} for index in range(50)]
+    statements = [{"id": f"OTHER-{index}", "affects": [{"ref": f"c{index}"}]} for index in range(50)]
+    document = {"bomFormat": "CycloneDX", "components": components, "vulnerabilities": statements}
+    path.write_text(json.dumps(document), encoding="utf-8")
+    built = []
+    real = vex._component_purls
+    monkeypatch.setattr(vex, "_component_purls", lambda root: built.append(1) or real(root))
+    store = CycloneDxVexFile(path)
+
+    store.decisions()
+    reading = len(built)
+    store.set("GHSA-example::pypi:demo", VulnerabilityTriage("CONFIRMED"))
+    writing = len(built) - reading
+
+    assert reading <= 2
+    assert writing <= 4
