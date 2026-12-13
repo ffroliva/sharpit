@@ -233,6 +233,25 @@ export interface StartupReport { steps: StartupStep[] }
 export interface ScheduledTask { runnable: string | null; triggerType: string; expression: string | null; initialDelayMs: number | null; timeUnit: string | null }
 export interface ScheduledReport { schedulingPresent: boolean; total: number; tasks: ScheduledTask[] }
 
+export interface MetricTag { key: string; values?: string[]; value?: string; truncated?: boolean }
+export interface MetricMeasurement { statistic: string; value: number | null }
+export interface MetricMeter { name: string; description: string | null; baseUnit: string | null; type: string; availableTags: MetricTag[]; provenance: unknown }
+export interface MetricGroup { id: string; label: string; contributor: string | null; summary: string | null; interpretation: string | null; meterCount: number; describedMeterCount: number; families: string[]; commonTagKeys: string[]; baseUnits: string[] }
+export interface MetricPage { total: number; matched: number; offset: number; limit: number; returned: number; hasMore: boolean }
+export interface MetricsReport { metricsAvailable: boolean; total: number; meters: MetricMeter[]; availableTypes: string[]; page: MetricPage; groups: MetricGroup[]; catalogueVersion: string | null }
+export interface MetricSample { tags: { key: string; value: string }[]; measurements: MetricMeasurement[] }
+export interface MetricDetail { metricsAvailable: boolean; name: string; description: string | null; baseUnit: string | null; type: string; measurements: MetricMeasurement[]; availableTags: MetricTag[]; samples: MetricSample[]; totalSamples: number; samplePage: MetricPage; samplesTruncated: boolean; provenance: unknown }
+
+export interface RuntimeInsightCheck { kind: string; title: string; status: string; eligibleRequests: number; findings: number; reason: string | null }
+export interface RuntimeInsightObservation { id: string; kind: string; subject: string; status: string; sentence: string; eligible: number; affected: number; minimumTier: string; whatToCheck: string[]; exemplarRequestIds: string[]; evidenceRows: number; limitations: string[]; listed: boolean; unlistedReason: string | null }
+export interface RuntimeInsightCoverage { source: string; events: number; byRequestId: number; byExecutionId: number; byTraceId: number; unlinked: number; dropped: number }
+export interface RuntimeInsightWindow { runId: string | null; firstEventAt: number | null; lastEventAt: number | null; retainedEvents: number; requests: number; evictedEvents: number; droppedEvents: number }
+export interface RuntimeInsightsReport { available: boolean; unavailableReason: string | null; window: RuntimeInsightWindow | null; coverage: RuntimeInsightCoverage[]; checks: RuntimeInsightCheck[]; observations: RuntimeInsightObservation[]; limitations: string[]; notExercised: string[]; notExercisedOmitted: number }
+export interface RuntimeInsightEvidence { available: boolean; unavailableReason: string | null; observation: RuntimeInsightObservation | null; columns: string[]; rows: { cells: string[] }[]; truncated: boolean }
+
+export interface PentestingFinding { id: string; title: string; owaspCategory: string; severity: string; confidence: string; target: string; evidence: string; recommendation: string; learnMoreUrl: string | null; heuristic: boolean; dismissed: boolean }
+export interface PentestingReport { localOnly: boolean; disclaimer: string; checksRun: number; findingsFound: number; severityCounts: { severity: string; count: number }[]; scan: { scanner: string; status: string; message: string; scannedAt: number | null; checksRun: number; findingsFound: number }; coverage: { category: string; status: string; description: string }[]; findings: PentestingFinding[]; evidence: { usable: boolean; coverageComplete: boolean; limitations: string[] } }
+
 export interface ThreadRow {
   id: number; name: string; state: string; priority: number; daemon: boolean; virtual: boolean;
   cpuTimeMillis: number | null; userTimeMillis: number | null; blockedCount: number; waitedCount: number;

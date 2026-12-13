@@ -20,13 +20,16 @@
   import HttpProbe from './views/HttpProbe.svelte';
   import Loggers from './views/Loggers.svelte';
   import LogTail from './views/LogTail.svelte';
+  import Metrics from './views/Metrics.svelte';
   import Mappings from './views/Mappings.svelte';
   import Overview from './views/Overview.svelte';
   import RestApi from './views/RestApi.svelte';
+  import RuntimeInsights from './views/RuntimeInsights.svelte';
   import ServerStatus from './views/ServerStatus.svelte';
   import Scheduled from './views/Scheduled.svelte';
   import SqlTrace from './views/SqlTrace.svelte';
   import Startup from './views/Startup.svelte';
+  import Pentesting from './views/Pentesting.svelte';
   import Threads from './views/Threads.svelte';
   import Vulnerabilities from './views/Vulnerabilities.svelte';
   // 0.4 placeholders: each routes only while its lib/panels04 flag is true; the owning lane replaces the view file
@@ -197,6 +200,9 @@
           {:else if current.id === 'threads'}<Threads />
           {:else if current.id === 'startup'}<Startup />
           {:else if current.id === 'scheduled'}<Scheduled />
+          {:else if current.id === 'metrics'}<Metrics panel={current} />
+          {:else if current.id === 'runtime-insights'}<RuntimeInsights panel={current} />
+          {:else if current.id === 'pentesting'}<Pentesting panel={current} />
           {:else if current.id === 'health'}<Health panel={current} />
           {:else if current.id === 'http-probe'}<HttpProbe panel={current} q={$route.q} />
           {:else if current.id === 'sql-trace'}<SqlTrace panel={current} />

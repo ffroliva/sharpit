@@ -2,27 +2,22 @@
   import PanelShell from '../components/PanelShell.svelte';
   import { get } from '../lib/api';
   import { loader } from '../lib/load.svelte';
-  import type { Panel } from '../lib/types';
-
-  type Check = { kind: string; title: string; status: string; eligibleRequests: number; findings: number; reason: string | null };
-  type Observation = { id: string; kind: string; subject: string; status: string; sentence: string; eligible: number; affected: number; minimumTier: string; whatToCheck: string[]; exemplarRequestIds: string[]; evidenceRows: number; limitations: string[]; listed: boolean; unlistedReason: string | null };
-  type Report = { available: boolean; unavailableReason: string | null; window: { runId: string | null; firstEventAt: number | null; lastEventAt: number | null; retainedEvents: number; requests: number; evictedEvents: number; droppedEvents: number } | null; coverage: { source: string; events: number; byRequestId: number; byExecutionId: number; byTraceId: number; unlinked: number; dropped: number }[]; checks: Check[]; observations: Observation[]; limitations: string[]; notExercised: string[]; notExercisedOmitted: number };
-  type Evidence = { available: boolean; unavailableReason: string | null; observation: Observation | null; columns: string[]; rows: { cells: string[] }[]; truncated: boolean };
+  import type { Panel, RuntimeInsightEvidence, RuntimeInsightObservation, RuntimeInsightsReport } from '../lib/types';
   let { panel }: { panel?: Panel } = $props();
   let query = $state('');
   let kind = $state('');
-  let selected = $state<Observation | null>(null);
-  let detail = $state<Evidence | null>(null);
+  let selected = $state<RuntimeInsightObservation | null>(null);
+  let detail = $state<RuntimeInsightEvidence | null>(null);
   let detailError = $state<string | null>(null);
   let detailLoading = $state(false);
-  const report = loader<Report>(() => get('runtime-insights'));
+  const report = loader<RuntimeInsightsReport>(() => get('runtime-insights'));
   $effect(() => { void report.reload(); });
   const visible = $derived((report.data?.observations ?? []).filter((item) => (!kind || item.kind === kind) && (!query.trim() || `${item.kind} ${item.subject} ${item.sentence} ${item.status}`.toLowerCase().includes(query.trim().toLowerCase()))));
   const kinds = $derived([...new Set((report.data?.observations ?? []).map((item) => item.kind))].sort());
   const count = (value: number | null | undefined) => value == null ? 'Unavailable' : value.toLocaleString();
-  async function select(item: Observation) {
+  async function select(item: RuntimeInsightObservation) {
     selected = item; detail = null; detailError = null; detailLoading = true;
-    try { detail = await get<Evidence>(`runtime-insights/insights/${encodeURIComponent(item.id)}`); }
+    try { detail = await get<RuntimeInsightEvidence>(`runtime-insights/insights/${encodeURIComponent(item.id)}`); }
     catch (e) { detailError = e instanceof Error ? e.message : 'Unable to load observation evidence'; }
     finally { detailLoading = false; }
   }

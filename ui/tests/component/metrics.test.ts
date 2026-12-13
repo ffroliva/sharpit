@@ -31,3 +31,27 @@ it('shows unavailable metrics without describing an empty registry as zero meter
   expect(h.text()).not.toContain('0 meters');
   expect(h.calls('GET')).toEqual(['api/metrics?offset=0&limit=200']);
 });
+
+it('uses server filters and offsets for the meter catalogue', async () => {
+  const views = import.meta.glob('../../src/views/*.svelte', { eager: true });
+  const component = (views['../../src/views/Metrics.svelte'] as { default: Parameters<typeof h.mount>[0] }).default;
+  h.route((url) => url.startsWith('api/metrics?') ? json(200, { metricsAvailable: true, total: 201, meters: [{ name: url.includes('offset=1') ? 'requests.more' : 'requests.total', description: null, baseUnit: 'count', type: 'COUNTER', availableTags: [], provenance: null }], availableTypes: ['COUNTER'], page: { total: 201, matched: 201, offset: 0, limit: 200, returned: 1, hasMore: true }, groups: [{ id: 'web', label: 'Web', contributor: null, summary: null, interpretation: null, meterCount: 201, describedMeterCount: 0, families: [], commonTagKeys: [], baseUnits: [] }], catalogueVersion: null }) : undefined);
+  h.mount(component);
+  await until(() => expect(h.text()).toContain('requests.total'));
+  h.target.querySelector<HTMLButtonElement>('button[aria-label="Web, 201 meters"]')!.click();
+  await until(() => expect(h.calls('GET')).toHaveLength(2));
+  expect(h.calls('GET')[1]).toContain('group=web');
+  const search = h.target.querySelector<HTMLInputElement>('input[aria-label="Search metrics"]')!;
+  search.value = 'requests';
+  search.dispatchEvent(new Event('input', { bubbles: true }));
+  await until(() => expect(h.calls('GET')).toHaveLength(3));
+  expect(h.calls('GET')[2]).toContain('q=requests');
+  const type = h.target.querySelector<HTMLSelectElement>('select[aria-label="Filter by type"]')!;
+  type.value = 'COUNTER';
+  type.dispatchEvent(new Event('change', { bubbles: true }));
+  await until(() => expect(h.calls('GET')).toHaveLength(4));
+  expect(h.calls('GET')[3]).toContain('type=COUNTER');
+  [...h.target.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.includes('Load more meters'))!.click();
+  await until(() => expect(h.calls('GET').at(-1)).toContain('offset=1'));
+  await until(() => expect(h.text()).toContain('requests.more'));
+});

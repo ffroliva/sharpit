@@ -2,14 +2,7 @@
   import PanelShell from '../components/PanelShell.svelte';
   import { get } from '../lib/api';
   import { loader } from '../lib/load.svelte';
-  import type { Panel } from '../lib/types';
-
-  type Measurement = { statistic: string; value: number | null };
-  type Tag = { key: string; values?: string[]; value?: string; truncated?: boolean };
-  type Meter = { name: string; description: string | null; baseUnit: string | null; type: string; availableTags: Tag[]; provenance: unknown };
-  type Group = { id: string; label: string; summary: string | null; meterCount: number; describedMeterCount: number };
-  type MetricsReport = { metricsAvailable: boolean; total: number; meters: Meter[]; availableTypes: string[]; page: { matched: number; offset: number; limit: number; hasMore: boolean }; groups: Group[]; catalogueVersion: string | null };
-  type Detail = { metricsAvailable: boolean; name: string; description: string | null; baseUnit: string | null; type: string; measurements: Measurement[]; availableTags: Tag[]; samples: { tags: {key: string; value: string}[]; measurements: Measurement[] }[]; totalSamples: number; samplePage: { offset: number; limit: number; returned: number; hasMore: boolean }; samplesTruncated: boolean; provenance: unknown };
+  import type { MetricDetail, MetricMeter, MetricsReport, Panel } from '../lib/types';
 
   let { panel }: { panel?: Panel } = $props();
   let q = $state('');
@@ -19,15 +12,24 @@
   let explanation = $state('');
   let selectedName = $state('');
   let tags = $state<string[]>([]);
-  let detail = $state<Detail | null>(null);
+  let detail = $state<MetricDetail | null>(null);
   let detailError = $state<string | null>(null);
+  let meterError = $state<string | null>(null);
   let detailLoading = $state(false);
   let sampleOffset = $state(0);
-  let additionalMeters = $state<Meter[]>([]);
+  let additionalMeters = $state<MetricMeter[]>([]);
+  let additionalHasMore = $state(false);
+  let filterKey = '';
   let report = loader<MetricsReport>(() => get('metrics', { q, type, group, provenance, explanation, offset: 0, limit: 200 }));
-  $effect(() => { void report.reload(); });
+  $effect(() => {
+    const nextKey = JSON.stringify([q, type, group, provenance, explanation]);
+    if (filterKey && filterKey !== nextKey) { additionalMeters = []; additionalHasMore = false; clearSelection(); }
+    filterKey = nextKey;
+    void report.reload();
+  });
 
   const meters = $derived([...(report.data?.meters ?? []), ...additionalMeters]);
+  const hasMoreMeters = $derived(additionalMeters.length ? additionalHasMore : report.data?.page.hasMore ?? false);
   const clearSelection = () => { selectedName = ''; detail = null; tags = []; sampleOffset = 0; detailError = null; };
   async function loadDetail(offset = 0) {
     if (!selectedName) return;
@@ -35,15 +37,16 @@
     try {
       const params = new URLSearchParams({ name: selectedName, offset: String(offset), limit: '100' });
       for (const tag of tags) params.append('tag', tag);
-      detail = await get<Detail>(`metrics/detail?${params}`);
+      detail = await get<MetricDetail>(`metrics/detail?${params}`);
       sampleOffset = detail.samplePage?.offset ?? offset;
     } catch (e) { detailError = e instanceof Error ? e.message : 'Unable to load metric details'; }
     finally { detailLoading = false; }
   }
-  function selectMeter(meter: Meter) { selectedName = meter.name; tags = []; sampleOffset = 0; void loadDetail(); }
+  function selectMeter(meter: MetricMeter) { selectedName = meter.name; tags = []; sampleOffset = 0; void loadDetail(); }
   async function loadMoreMeters() {
-    try { const next = await get<MetricsReport>('metrics', { q, type, group, provenance, explanation, offset: meters.length, limit: 200 }); additionalMeters = [...additionalMeters, ...next.meters]; }
-    catch (e) { detailError = e instanceof Error ? e.message : 'Unable to load more metrics'; }
+    meterError = null;
+    try { const next = await get<MetricsReport>('metrics', { q, type, group, provenance, explanation, offset: meters.length, limit: 200 }); additionalMeters = [...additionalMeters, ...next.meters]; additionalHasMore = next.page.hasMore; }
+    catch (e) { meterError = e instanceof Error ? e.message : 'Unable to load more metrics'; }
   }
   function toggleTag(key: string, value: string) {
     const tag = `${key}:${value}`;
@@ -59,7 +62,6 @@
     <input id="metrics-q" class="panel-filter" type="search" aria-label="Search metrics" placeholder="Search meters…" bind:value={q} />
     <label class="visually-hidden" for="metrics-type">Filter by type</label>
     <select id="metrics-type" aria-label="Filter by type" bind:value={type}><option value="">All types</option>{#each report.data?.availableTypes ?? [] as item}<option value={item}>{item}</option>{/each}</select>
-    <button onclick={() => { clearSelection(); additionalMeters = []; void report.reload(); }}>Apply filters</button>
   {/snippet}
   {#if report.data && !report.data.metricsAvailable}
     <div class="empty" role="status"><p class="lead">Metrics are unavailable.</p><p>No metrics registry is currently available from the host application.</p></div>
@@ -68,7 +70,8 @@
       <section class="groups" aria-label="Meter groups">
         <h2>Meter groups</h2>
         {#each report.data.groups as item (item.id)}
-          <button class:selected={group === item.id} aria-pressed={group === item.id} aria-label={`${item.label}, ${item.meterCount} meters`} onclick={() => { group = group === item.id ? '' : item.id; additionalMeters = []; clearSelection(); void report.reload(); }}>{item.label} <span>{item.meterCount}</span></button>
+          <button class:selected={group === item.id} aria-pressed={group === item.id} aria-label={`${item.label}, ${item.meterCount} meters`} onclick={() => { group = group === item.id ? '' : item.id; }}>{item.label} <span>{item.meterCount}</span></button>
+          {#if item.summary}<span class="muted">{item.summary}</span>{/if}
         {/each}
         {#if report.data.catalogueVersion}<p class="muted">Catalogue {report.data.catalogueVersion}</p>{/if}
       </section>
@@ -76,14 +79,15 @@
     <div class="filters">
       <label for="metrics-provenance">Provenance</label><input id="metrics-provenance" aria-label="Filter by provenance" bind:value={provenance} />
       <label for="metrics-explanation">Explanation</label><input id="metrics-explanation" aria-label="Filter by explanation" bind:value={explanation} />
-      <button onclick={() => { q = ''; type = ''; group = ''; provenance = ''; explanation = ''; additionalMeters = []; clearSelection(); void report.reload(); }}>Clear filters</button>
+      <button onclick={() => { q = ''; type = ''; group = ''; provenance = ''; explanation = ''; additionalMeters = []; additionalHasMore = false; clearSelection(); }}>Clear filters</button>
     </div>
     {#if meters.length}
       <div class="layout">
         <div class="table-wrap"><table><thead><tr><th scope="col">Meter</th><th scope="col">Type</th><th scope="col">Unit</th><th scope="col">Tags</th></tr></thead><tbody>
           {#each meters as meter (meter.name)}<tr class:chosen={selectedName === meter.name}><td><button class="meter" aria-pressed={selectedName === meter.name} onclick={() => selectMeter(meter)}>{meter.name}</button>{#if meter.description}<div class="muted">{meter.description}</div>{/if}</td><td>{meter.type}</td><td>{meter.baseUnit ?? 'Unavailable'}</td><td>{meter.availableTags.length}</td></tr>{/each}
         </tbody></table>
-          {#if report.data.page.hasMore}<button onclick={loadMoreMeters}>Load more meters</button>{/if}
+          {#if meterError}<p class="danger" role="alert">{meterError}</p>{/if}
+          {#if hasMoreMeters}<button onclick={loadMoreMeters}>Load more meters</button>{/if}
         </div>
         {#if selectedName}<section class="detail" aria-label="Metric details" aria-busy={detailLoading}><h2>{selectedName}</h2>{#if detailError}<p role="alert" class="danger">{detailError}</p>{:else if detailLoading}<p role="status">Loading metric details…</p>{:else if detail}
           <p>{detail.description ?? 'No description available.'} · {detail.type} · {detail.baseUnit ?? 'Unit unavailable'}</p>

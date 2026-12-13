@@ -5,22 +5,25 @@ import { groupPanels } from '../../src/lib/nav';
 import { harness, json, until } from './support';
 
 const h = harness();
-const panels = ['startup', 'scheduled', 'threads', 'live-memory', 'code-paths'].map((id) => ({
+const panels = ['startup', 'scheduled', 'threads', 'metrics', 'runtime-insights', 'pentesting', 'live-memory', 'code-paths'].map((id) => ({
   id, title: id, available: true, unavailableReason: null, enabled: true, readOnly: false, readOnlyReason: null,
 }));
 
-it('routes only Startup, Scheduled Tasks and Threads, and lists each once in navigation', async () => {
+it('routes every implemented panel once and leaves dropped panels without a screen', async () => {
   Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: () => {} });
   h.route((url) => {
     if (url === 'api/panels') return json(200, { panels });
     if (url === 'api/startup') return json(200, { steps: [{ id: 1, parentId: null, name: 'asgi.lifespan.startup', durationMs: 3, tags: [] }] });
     if (url === 'api/scheduled') return json(200, { schedulingPresent: false, total: 0, tasks: [] });
     if (url.startsWith('api/threads')) return json(200, { available: true, unavailableReason: null, capturedAt: null, totalThreads: 0, daemonThreads: 0, stateCounts: [], threads: [], page: { hasMore: false }, tasks: [], taskCount: 0, warnings: [] });
+    if (url.startsWith('api/metrics?')) return json(200, { metricsAvailable: false, total: 0, meters: [], availableTypes: [], page: { hasMore: false }, groups: [], catalogueVersion: null });
+    if (url === 'api/runtime-insights') return json(200, { available: false, unavailableReason: 'Capture is disabled.', coverage: [], checks: [], observations: [], limitations: [], notExercised: [], notExercisedOmitted: 0, window: null });
+    if (url === 'api/pentesting') return json(200, { localOnly: true, disclaimer: 'Local checks only.', checksRun: 0, findingsFound: 0, severityCounts: [], scan: { scanner: 'sharpit', status: 'NOT_SCANNED', message: 'Not run.', scannedAt: null, checksRun: 0, findingsFound: 0 }, coverage: [], findings: [], evidence: { usable: false, coverageComplete: false, limitations: [] } });
     return undefined;
   });
   h.mount(App);
 
-  for (const [id, marker] of [['startup', 'asgi.lifespan.startup'], ['scheduled', 'No scheduling detected'], ['threads', '0 threads, 0 tasks']] as const) {
+  for (const [id, marker] of [['startup', 'asgi.lifespan.startup'], ['scheduled', 'No scheduling detected'], ['threads', '0 threads, 0 tasks'], ['metrics', 'Metrics are unavailable'], ['runtime-insights', 'Capture is disabled.'], ['pentesting', 'Local checks only.']] as const) {
     location.hash = `#/${id}`;
     window.dispatchEvent(new Event('hashchange'));
     await until(() => expect(h.text()).toContain(marker));
@@ -28,7 +31,7 @@ it('routes only Startup, Scheduled Tasks and Threads, and lists each once in nav
   }
 
   const grouped = groupPanels(panels);
-  for (const id of ['startup', 'scheduled', 'threads']) {
+  for (const id of ['startup', 'scheduled', 'threads', 'metrics', 'runtime-insights', 'pentesting']) {
     expect(grouped.flatMap((group) => group.panels).filter((panel) => panel.id === id)).toHaveLength(1);
   }
   expect(grouped.flatMap((group) => group.panels).some((panel) => panel.id === 'live-memory')).toBe(true);
@@ -38,6 +41,6 @@ it('routes only Startup, Scheduled Tasks and Threads, and lists each once in nav
     window.dispatchEvent(new Event('hashchange'));
     await until(() => expect(h.text()).toContain('no view for this panel yet'));
   }
-  expect(h.calls('GET')).toEqual(['api/panels', 'api/startup', 'api/scheduled', 'api/threads?limit=1000']);
+  expect(h.calls('GET')).toEqual(['api/panels', 'api/startup', 'api/scheduled', 'api/threads?limit=1000', 'api/metrics?offset=0&limit=200', 'api/runtime-insights', 'api/pentesting']);
   expect(h.calls('POST')).toEqual([]);
 });
