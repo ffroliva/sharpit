@@ -7,6 +7,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The Dependencies title appears in the advisor and pentesting A03 handoff; tool guidance describes supported exposure inventory, VEX triage, licence evidence, and incomplete WebSocket coverage.
+
 - REST API advisor reports a bounded exposure inventory after an explicit scan. It records documentation and conservative authentication evidence, masks route paths at capture, and marks unsupported or unknown evidence as partial or unavailable.
 - Vulnerability findings can be triaged through guarded `POST` and `DELETE /vulnerabilities/triage` actions. Decisions
   persist in a bounded CycloneDX 1.6 VEX file configured by `SHARPIT_VULNERABILITIES_VEX_FILE`; the UI does not yet

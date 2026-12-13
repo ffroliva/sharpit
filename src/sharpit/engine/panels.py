@@ -30,7 +30,7 @@ PANELS: tuple[Panel, ...] = (
     Panel("mappings", "Mappings", False, "/mappings"),
     Panel("loggers", "Loggers", True, "/loggers"),
     Panel("beans", "Beans", False, "/beans"),
-    Panel("vulnerabilities", "Vulnerabilities", True, "/vulnerabilities"),
+    Panel("vulnerabilities", "Dependencies", True, "/vulnerabilities"),
     Panel("mcp-server", "MCP Server", True, "/mcp-server"),
     Panel("cli", "CLI", None, None),
     # 0.2.0 (spec §13.1); actionCapable departs from BootUI for health (true), threads and activity (false)

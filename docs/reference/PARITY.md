@@ -589,11 +589,10 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 ## 0.12.0 against BootUI 2.7.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (96 entries):
+the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (95 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
-| contract | panel:vulnerabilities:title | missing | BootUI 2.7.0 titles the panel Dependencies; sharpit titles it Vulnerabilities. |
 | contract | rule:RAPI-MAP-014 | adapted | A QUERY handler without a request body is reported from the declared body metadata of the route; see rule:rest-api-query. |
 | contract | rule:RAPI-PAGE-005 | adapted | A page-size query parameter without an upper bound is reported from the declared parameter bounds; see rule:rest-api-page-size-bounds. |
 | contract | rule:PT-A02-009 | adapted | A cross-origin Cross-Origin-Resource-Policy next to a session cookie is reported; see pentest:cross-origin-session-cookie. |

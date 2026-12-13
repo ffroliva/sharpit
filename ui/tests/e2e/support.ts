@@ -27,7 +27,7 @@ export const PANELS = [
   { id: 'mcp-server', title: 'MCP Server' },
   { id: 'cli', title: 'CLI' },
   { id: 'rest-api', title: 'REST API' },
-  { id: 'vulnerabilities', title: 'Vulnerabilities' },
+  { id: 'vulnerabilities', title: 'Dependencies' },
 ] as const;
 
 /** Open a panel by its hash route and wait until its data has rendered. */

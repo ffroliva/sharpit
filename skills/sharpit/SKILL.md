@@ -173,7 +173,7 @@ the panels below; trust `/panels` over this table if they ever disagree:
 | Mappings | `GET {api}/mappings/flat` | every route of the host app |
 | Loggers | `GET {api}/loggers`, `POST {api}/loggers/{name}` | change a level at runtime (write action) |
 | Beans | `GET {api}/beans` | dependency providers and their `dependencies` |
-| Vulnerabilities | `GET {api}/vulnerabilities`, `POST {api}/vulnerabilities/scan` | installed distributions against OSV, scored with EPSS |
+| Dependencies | `GET {api}/vulnerabilities`, `POST {api}/vulnerabilities/scan` | installed distributions against OSV, scored with EPSS; the panel id, routes, CLI commands and settings retain `vulnerabilities` names |
 | Live Memory | `GET {api}/live-memory/footprint`, `POST {api}/live-memory/footprint` (`{"enabled": bool}`) | inspect or pause sharpit's capture hooks; status is available over MCP and CLI, while enable/disable are CLI and route actions only |
 | MCP server | `GET {api}/mcp-server`, `POST {api}/mcp` | MCP for agents: the read tools and `pentest_scan` |
 | CLI | `GET {api}/cli`, `POST {api}/cli/tools/{tool}` | the whole tool catalogue, including the 22 action tools (see Actions below; MCP serves one of them), over plain HTTP. The `sharpit` command-line client runs against this endpoint: it supports the advertised tools plus `tools` and `mcp status|enable|disable` (see Command-line client below; `sharpit --help` for usage) |
@@ -184,6 +184,14 @@ the panels below; trust `/panels` over this table if they ever disagree:
 | AI Framework | `GET {api}/ai/overview`, `GET {api}/ai/chats`, `GET {api}/ai/chats/{spanId}`, `GET {api}/ai/tokens` | GenAI usage from the app's OpenTelemetry span ring. Prompt/completion content is hidden unless `SHARPIT_EXPOSE_VALUES=FULL`. MCP: `get_ai_overview`; CLI: `ai overview` |
 | Email | `GET {api}/email`, `GET {api}/email/{id}`, `GET {api}/email/{id}/eml`, `DELETE {api}/email` | outgoing mail captured at `smtplib`/`aiosmtplib` `sendmail`, bounded; secret-shaped text masked unless `SHARPIT_EXPOSE_VALUES=FULL`; DELETE clears (refused on a read-only panel). `SHARPIT_EMAIL_DEV_TRAP=true` captures without connecting or sending. MCP: `get_emails`; CLI: `mail` |
 | Pentesting | `GET {api}/pentesting`, `POST {api}/pentesting/scan` | HTTP security headers and CORS preflight checks on in-process ASGI app without opening sockets. MCP: `get_pentest_report`; CLI: `pentest` |
+
+The REST API advisor's explicit scan includes a bounded exposure inventory from FastAPI route metadata. It reports
+documentation and conservative authentication evidence; unsupported or unknown evidence is partial or unavailable.
+The Dependencies report can include local licence evidence from installed distribution metadata. Licence values,
+SPDX identifiers and categories can be queried, and that evidence does not change vulnerability scores. Triage
+decisions are guarded actions saved as CycloneDX 1.6 VEX statements; `CONFIRMED` stays active and `ACCEPTED_RISK`
+projects to `exploitable` with `will_not_fix`. The Security advisor marks WebSocket origin policy coverage incomplete
+when WebSocket routes are present; it does not assess custom interceptors, authentication or handshake acceptance.
 
 The `sqlalchemy-statistics` panel (BootUI's `hibernate-statistics`; `GET {api}/sqlalchemy-statistics`, MCP
 `get_sqlalchemy_statistics`) shows statement counts from SQL Trace's lifetime totals, the slowest statement and N+1

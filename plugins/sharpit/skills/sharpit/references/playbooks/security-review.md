@@ -26,7 +26,7 @@ the scope they delegated.
 | `get_security_rule_violations` | `sharpit security violations <id> --scan-id <scan-id> --json` | Retained violations of one rule; take the rule id and `violationDetails.scanId` from the report |
 | `get_fastapi_security` | `sharpit fastapi-security --json` | Middleware stacks, security schemes, and per-route rules, read statically; it authenticates nothing |
 | `get_pentest_report` | `sharpit pentest report --json` | Cached Pentesting advisor results; reading it sends no probe |
-| `get_vulnerabilities_report` | `sharpit vulnerabilities report --json` | Cached dependency advisories, or the local inventory before the first scan, with coverage and skipped packages |
+| `get_vulnerabilities_report` | `sharpit vulnerabilities report --json` | Dependencies advisor report with advisory triage and available local licence evidence, or the local inventory before the first scan |
 | `get_security_logs` | `sharpit security logs --limit 25 --json` | Recent authentication and authorization audit events |
 | `get_live_activity` | `sharpit activity --limit 25 --json` | Requests, SQL, and exceptions correlated by request id |
 | `get_runtime_insights` | `sharpit insights list --query security --json` | Security observations and the checks that could not run |
@@ -40,6 +40,12 @@ reports how many observations it `omitted`.
 sharpit observes no authorization decision, and a request without a principal is not proof of anonymous access:
 Runtime Insights reports its anonymous-access checks as not applicable. Confirm authentication and authorization gaps
 against the source and `get_fastapi_security`, not from traffic alone.
+
+The REST API report includes bounded exposure evidence from FastAPI route metadata. Unsupported or unknown evidence is
+partial or unavailable. Dependency licence evidence comes from installed distribution metadata, is informational, and
+does not change vulnerability scoring. Triage decisions are saved as CycloneDX 1.6 VEX statements. Security reports
+mark WebSocket origin policy coverage incomplete when WebSocket routes are present; they do not assess custom
+interceptors, authentication, or actual handshake acceptance.
 
 ### Scans run one at a time, with approval or within the delegated scope
 

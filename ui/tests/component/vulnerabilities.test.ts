@@ -7,7 +7,7 @@ import golden from '../../../tests/fixtures/bootui/vulnerabilities.json';
 
 const fetchMock = vi.fn<typeof fetch>();
 const panel: Panel = {
-  id: 'vulnerabilities', title: 'Vulnerabilities', available: true, unavailableReason: null,
+  id: 'vulnerabilities', title: 'Dependencies', available: true, unavailableReason: null,
   enabled: true, readOnly: false, readOnlyReason: null,
 };
 
@@ -64,6 +64,12 @@ afterEach(() => {
 });
 
 describe('Vulnerabilities state machine', () => {
+  it('uses the Dependencies advisor title', () => {
+    render();
+
+    expect(target.querySelector('h1')?.textContent).toBe('Dependencies');
+  });
+
   it('loading, then never-scanned when scannedAt is null; nothing is scanned on render', async () => {
     fetchMock.mockResolvedValue(json(200, inventory()));
     render();

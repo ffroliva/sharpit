@@ -151,6 +151,20 @@ _QUERY_LIMIT: dict[str, Any] = {
     },
     "additionalProperties": False,
 }
+_VULNERABILITIES_QUERY_LIMIT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "query": {
+            "type": "string",
+            "description": (
+                "Optional case-insensitive filter for package names, versions, advisory IDs, aliases, licence values, "
+                "SPDX identifiers, and licence categories."
+            ),
+        },
+        "limit": _LIMIT,
+    },
+    "additionalProperties": False,
+}
 _QUERY: dict[str, Any] = {
     "type": "object",
     "properties": {"query": _QUERY_LIMIT["properties"]["query"]},
@@ -786,14 +800,18 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         "get_vulnerabilities_report",
-        "Return the cached vulnerability report, or the local dependency inventory before the first scan, "
-        "without contacting OSV.dev or any other network service. Inspect `scan.status`, `scan.message`, "
-        "`coverage` and `scan.packagesSkipped` before interpreting absent findings. Partial results "
-        "retain available evidence; UNKNOWN severity is not zero risk. Coverage describes the "
-        "inventory provider's accounting, not shaded-library discovery or exploitability. Lists dependencies "
-        "with findings or unassessed candidates unless `query` is given (default limit 10), at most 5 advisories each. "
-        "A query also matches licence values, SPDX identifiers, and categories.",
-        _QUERY_LIMIT,
+        "Return the Dependencies advisor's cached vulnerability report, or the local dependency inventory before "
+        "the first scan, without contacting OSV.dev or any other network service. Inspect `scan.status`, "
+        "`scan.message`, `coverage` and `scan.packagesSkipped` before interpreting absent findings. Partial results "
+        "retain available evidence; UNKNOWN severity is not zero risk. Coverage describes the inventory provider's "
+        "accounting, not shaded-library discovery or exploitability. Triage decisions are CycloneDX VEX statements: "
+        "CONFIRMED stays active; ACCEPTED_RISK is not resolved and projects to VEX exploitable with will_not_fix; "
+        "legacy DISMISSED has no inferred VEX state. Local licence evidence is informational and does not change "
+        "vulnerability scoring; an empty or incomplete preview is not clearance. Each dependency retains at most "
+        "one licence entry in this compact view. Lists dependencies with findings or unassessed candidates unless "
+        "`query` is given (default limit 10), at most 5 advisories each. Query matches package names, versions, "
+        "advisory IDs and aliases, licence values, SPDX identifiers, and categories.",
+        _VULNERABILITIES_QUERY_LIMIT,
         "vulnerabilities",
         False,
         lambda c, a: _vulnerabilities_view(c.ctx, a["query"], a["limit"]),
@@ -801,14 +819,14 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         "vulnerabilities_scan",
-        "Actively query OSV.dev for known vulnerabilities in this application's dependencies and return "
-        "severity-ranked findings. This sends package names/versions to OSV and, when enabled, CVE "
-        "ids to FIRST for optional EPSS enrichment; run only with approval. Check `scan.status`, "
-        "`scan.message`, `coverage` and `scan.packagesSkipped`: partial or unknown evidence is "
-        "not a clean result, and inventory coverage does not prove reachability. Fixed versions are "
-        "supported affected-interval candidates, not verified installable upgrades. Verify compatibility "
-        "before changing a dependency. EPSS is the highest available per-CVE probability, not a combined "
-        "probability or severity; optional enrichment failure retains OSV findings.",
+        "Run the Dependencies advisor's explicit OSV.dev scan for known vulnerabilities in this application's "
+        "dependencies and return severity-ranked findings. This sends package names/versions to OSV and, when "
+        "enabled, CVE ids to FIRST for optional EPSS enrichment; run only with approval. Check `scan.status`, "
+        "`scan.message`, `coverage` and `scan.packagesSkipped`: partial or unknown evidence is not a clean result, "
+        "and inventory coverage does not prove reachability. Fixed versions are supported affected-interval "
+        "candidates, not verified installable upgrades. Verify compatibility before changing a dependency. EPSS is "
+        "the highest available per-CVE probability, not a combined probability or severity; optional enrichment "
+        "failure retains OSV findings. Read the cached report with get_vulnerabilities_report without scanning again.",
         _NONE,
         "vulnerabilities",
         True,
@@ -817,7 +835,9 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     Tool(
         "get_rest_api_report",
         "Return the last completed REST API advisor report without starting a new endpoint scan. Use this cached "
-        "evidence before deciding whether an active rest_api_scan is necessary." + _ADVISOR_GUIDANCE,
+        "evidence before deciding whether an active rest_api_scan is necessary. Its exposure inventory reports "
+        "documentation and conservative authentication evidence for routes; unsupported or unknown evidence is "
+        "marked partial or unavailable." + _ADVISOR_GUIDANCE,
         _NONE,
         "rest-api",
         False,
@@ -840,7 +860,9 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     Tool(
         "rest_api_scan",
         "Actively inspect this application's routes and API design for correctness and maintainability risks. "
-        "Verify recommendations against the public API contract." + _ADVISOR_GUIDANCE,
+        "Capture the bounded API exposure inventory from FastAPI route metadata without making network requests. "
+        "Read get_rest_api_report for details and verify recommendations against the public API contract."
+        + _ADVISOR_GUIDANCE,
         _NONE,
         "rest-api",
         True,

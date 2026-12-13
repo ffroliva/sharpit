@@ -55,7 +55,7 @@
 </script>
 
 <AdvisorPanel
-  title="Vulnerabilities"
+  title="Dependencies"
   {panel}
   {report}
   {loadError}

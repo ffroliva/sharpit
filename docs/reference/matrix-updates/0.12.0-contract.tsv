@@ -1,6 +1,6 @@
 route:POST /vulnerabilities/triage	matched	Sharpit accepts a bounded JSON request with key, state and optional justification and returns no content after saving the decision.
 route:DELETE /vulnerabilities/triage	matched	Sharpit accepts a bounded JSON request with key and returns no content after clearing the decision.
-panel:vulnerabilities:title	missing	BootUI 2.7.0 titles the panel Dependencies; sharpit titles it Vulnerabilities.
+panel:vulnerabilities:title	matched	BootUI 2.7.0 and sharpit title this panel Dependencies while retaining the vulnerabilities identifier and API prefix.
 dto:DependencyDto.license	matched	Sharpit reports the licence of each dependency from installed distribution metadata; the evidence differences are listed in the vulnerabilities.license rows.
 dto:DependencyVulnerabilityDto.triage	matched	Sharpit reports triage state, VEX state and justification for each advisory, including null when no decision applies.
 dto:RestApiReport.exposure	matched	BootUI 2.7.0 adds an exposure inventory (RestApiExposureDto and RestApiExposureEndpointDto) to the REST API report; sharpit implements its DTO shape in the exposure lane.

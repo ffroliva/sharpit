@@ -410,6 +410,30 @@ def test_tool_status_records_the_current_fixture_and_reasons() -> None:
     assert all(row["reason"].strip() for row in _TOOL_STATUS["tools"] if row["status"] != "matched")
 
 
+def test_advisor_descriptions_match_sharpit_capabilities():
+    # Query guidance names only behavior implemented by sharpit; WebSocket coverage remains explicitly incomplete.
+    rest_api = SHARPIT["get_rest_api_report"].description
+    rest_api_scan = SHARPIT["rest_api_scan"].description
+    security = SHARPIT["get_security_report"].description
+    security_scan = SHARPIT["security_scan"].description
+    dependencies = SHARPIT["get_vulnerabilities_report"].description
+    dependency_scan = SHARPIT["vulnerabilities_scan"].description
+    query_help = SHARPIT["get_vulnerabilities_report"].input_schema["properties"]["query"]["description"]
+
+    assert "exposure inventory" in rest_api
+    assert "exposure inventory" in rest_api_scan
+    assert "FastAPI middleware and security configuration" in security
+    assert "FastAPI middleware and security configuration" in security_scan
+    assert "local analyzer declarations" not in security
+    assert "WebSocket origin policy coverage is incomplete" in security
+    assert "WebSocket origin policy coverage is incomplete" in security_scan
+    assert "CycloneDX VEX" in dependencies
+    assert "Local licence evidence" in dependencies
+    assert "licence values, SPDX identifiers, and licence categories" in query_help
+    assert "Dependencies advisor" in dependency_scan
+    assert "Vulnerabilities advisor" not in dependencies
+
+
 def test_matched_tools_ratchet() -> None:
     """Pinned count a lane raises when it closes a row; lowering a pin needs its reason in the PR body."""
     assert len(MATCHED_TOOLS) == MATCHED_TOOLS_PIN

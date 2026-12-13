@@ -64,6 +64,19 @@ QUERY_LIMIT_SCHEMA: dict[str, Any] = {
     },
     "additionalProperties": False,
 }
+VULNERABILITIES_QUERY_LIMIT_SCHEMA = {
+    **QUERY_LIMIT_SCHEMA,
+    "properties": {
+        **QUERY_LIMIT_SCHEMA["properties"],
+        "query": {
+            "type": "string",
+            "description": (
+                "Optional case-insensitive filter for package names, versions, advisory IDs, aliases, licence values, "
+                "SPDX identifiers, and licence categories."
+            ),
+        },
+    },
+}
 
 LIMIT_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -118,7 +131,7 @@ SCHEMAS_2_2_0 = {
     "get_log_tail": QUERY_LIMIT_SCHEMA,
     "get_sql_traces": QUERY_LIMIT_SCHEMA,
     "get_live_activity": QUERY_LIMIT_SCHEMA,
-    "get_vulnerabilities_report": QUERY_LIMIT_SCHEMA,  # contract 0.4 drift §7 (lane D4)
+    "get_vulnerabilities_report": VULNERABILITIES_QUERY_LIMIT_SCHEMA,  # licence terms are searchable
 }
 
 
@@ -191,7 +204,7 @@ def test_catalogue_names_panels_actions_and_schemas():
         ("get_health", "health", False, NONE_SCHEMA),
         ("get_database_connection_pools", "database-connection-pools", False, NONE_SCHEMA),
         ("get_threads", "threads", False, QUERY_LIMIT_SCHEMA),
-        ("get_vulnerabilities_report", "vulnerabilities", False, QUERY_LIMIT_SCHEMA),
+        ("get_vulnerabilities_report", "vulnerabilities", False, VULNERABILITIES_QUERY_LIMIT_SCHEMA),
         ("vulnerabilities_scan", "vulnerabilities", True, NONE_SCHEMA),
         ("get_rest_api_report", "rest-api", False, NONE_SCHEMA),
         ("get_rest_api_rule_violations", "rest-api", False, RULE_VIOLATIONS_SCHEMA),
@@ -256,10 +269,12 @@ def test_descriptions_ported_with_names_substituted():
         "sharpit status. Use this before interpreting other results."
     )
     assert by_name["get_loggers"].startswith("Search configured loggers by case-insensitive name")
-    assert by_name["get_vulnerabilities_report"].startswith("Return the cached vulnerability report")
+    assert by_name["get_vulnerabilities_report"].startswith(
+        "Return the Dependencies advisor's cached vulnerability report"
+    )
     assert "findings or unassessed candidates" in by_name["get_vulnerabilities_report"]
     assert "Lists vulnerable dependencies only" not in by_name["get_vulnerabilities_report"]
-    assert by_name["vulnerabilities_scan"].startswith("Actively query OSV.dev for known vulnerabilities")
+    assert by_name["vulnerabilities_scan"].startswith("Run the Dependencies advisor's explicit OSV.dev scan")
     assert by_name["get_rest_api_report"].startswith("Return the last completed REST API advisor report")
     assert by_name["get_rest_api_rule_violations"].startswith("Read one page of retained violations")
     assert by_name["rest_api_scan"].startswith("Actively inspect this application's routes")
