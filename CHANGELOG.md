@@ -29,6 +29,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The MySQL panel no longer fails with a server error once a replica records an error: the error time is
+  reported as text.
 - Database advisor DB-SERVER-001 passes on PostgreSQL 17+ when `transaction_timeout` is positive, and reports an
   unreadable `transaction_timeout` as a gap.
 - The MCP instructions and prompts name `pentest_scan`, the one action served over MCP, and require approval for it.
