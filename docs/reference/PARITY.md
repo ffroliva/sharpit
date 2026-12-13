@@ -589,14 +589,11 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 ## 0.12.0 against BootUI 2.7.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (81 entries):
+the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (84 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
-| contract | route:POST /vulnerabilities/triage | missing | BootUI 2.7.0 saves a triage decision from a body of key, state and optional justification; sharpit has no vulnerability triage. |
-| contract | route:DELETE /vulnerabilities/triage | missing | BootUI 2.7.0 clears a triage decision from a body of key; sharpit has no vulnerability triage. |
 | contract | panel:vulnerabilities:title | missing | BootUI 2.7.0 titles the panel Dependencies; sharpit titles it Vulnerabilities. |
-| contract | dto:DependencyVulnerabilityDto.triage | missing | BootUI 2.7.0 reports the triage state, VEX state and justification of each advisory; sharpit has no triage. |
 | contract | rule:RAPI-MAP-014 | adapted | A QUERY handler without a request body is reported from the declared body metadata of the route; see rule:rest-api-query. |
 | contract | rule:RAPI-PAGE-005 | adapted | A page-size query parameter without an upper bound is reported from the declared parameter bounds; see rule:rest-api-page-size-bounds. |
 | contract | rule:PT-A02-009 | adapted | A cross-origin Cross-Origin-Resource-Policy next to a session cookie is reported; see pentest:cross-origin-session-cookie. |
@@ -674,3 +671,9 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (81 entries):
 | database | rule:DB-SERVER-009 | adapted | BootUI also judges Oracle (below 19c); The Oracle branch is not ported yet, because sharpit reads no Oracle catalog; it is planned with the Oracle advisor. The version is the one the SQLAlchemy dialect reports (server_version_info) instead of JDBC DatabaseMetaData, and an engine whose dialect is not PostgreSQL, MySQL or MariaDB is skipped. |
 | database | rule:DB-POOL-006 | adapted | BootUI judges Agroal pooling-enabled and background, foreground and borrow validation, and HikariCP validationTimeout and connectionTestQuery; SQLAlchemy has none of these, so the rule fires only for NullPool (pooling disabled) and leaves pool_pre_ping to DB-POOL-001. NullPool is deliberate behind an external pooler such as PgBouncer, which sharpit cannot detect (a URL value is never read), so the rule still reports it at MEDIUM and its text and recommendation say to dismiss the finding when an external pooler multiplexes the connections. SQLite is not judged, as in BootUI's server-datasource scope. |
 | websocket | rule:SEC-WS-001 | adapted | BootUI inspects already-held native WebSocket origin declarations; Starlette exposes no readable origin policy, so sharpit emits no finding and marks coverage incomplete with BootUI's limitation whenever a WebSocket route is registered. It attempts no handshake and reads no HTTP CORS policy. |
+| vex | vulnerabilities.triage.request-body | adapted | sharpit caps each POST or DELETE JSON body at 4 KiB and rejects duplicate object keys and non-finite numbers before applying triage. BootUI binds the request through Jackson without this explicit limit. |
+| vex | vulnerabilities.vex.path | adapted | The setting is SHARPIT_VULNERABILITIES_VEX_FILE. sharpit defaults to sharpit-vex.cdx.json and resolves relative paths against the working directory once when settings load; BootUI defaults to bootui-vex.cdx.json and keeps the configured Path. |
+| vex | vulnerabilities.vex.package-coordinate | adapted | Triage keys retain the report identity <advisory-id>::pypi:<distribution-name> and CycloneDX components use pkg:pypi/<percent-encoded-name>. BootUI uses Maven group and artifact coordinates. Names are matched as the report spells them, so a third-party statement that uses a different PEP 503 spelling is not applied. |
+| vex | vulnerabilities.vex.errors | adapted | sharpit uses path-free, operating-system-independent error messages and rewords the VEX validation and storage messages. BootUI includes the VEX file path and, for read failures, the underlying message. A write failure answers 409; BootUI raises an unhandled server error. A state that is not a string is refused after the key is validated; BootUI reads it before the key. |
+| vex | vulnerabilities.vex.concurrent-processes | adapted | Concurrent writes by multiple server workers or processes are unsupported and can lose updates; the in-process lock does not coordinate them. |
+| vex | ui.vulnerabilities.triage | missing | The REST actions and report fields are available. The UI has no triage controls; adding them requires wiring decision state, justification selection, save and clear actions, and report refresh behavior. |

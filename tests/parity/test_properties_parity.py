@@ -219,6 +219,11 @@ def _classification(item: dict[str, Any], row: dict[str, Any], settings: Any) ->
     key = item["name"]
     field = _field(key)
     expected = _bootui_default(item, row)
+    if field == "vulnerabilities_vex_file":
+        return "partial", (
+            "BootUI uses 'bootui-vex.cdx.json'; sharpit uses 'sharpit-vex.cdx.json' and resolves the path to "
+            "an absolute path when settings load."
+        )
     if field in {"path", "api_path"}:
         actual = getattr(settings, field)
     elif field not in SPECS or field not in vars(settings):

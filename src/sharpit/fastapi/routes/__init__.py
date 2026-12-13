@@ -33,6 +33,7 @@ from sharpit.engine.collectors.overview import overview_dto
 from sharpit.engine.collectors.restapi.error_contract import error_contract_report
 from sharpit.engine.collectors.threads import threads_report
 from sharpit.engine.collectors.vulns.service import VulnerabilityService
+from sharpit.engine.collectors.vulns.vex import VexError, VulnerabilityTriage, validate_key
 from sharpit.engine.context import SharpitContext, application_family
 from sharpit.engine.mcp import McpServer, payload_too_large
 from sharpit.engine.paging import BadRequest, parse_int_param
@@ -44,6 +45,8 @@ from sharpit.fastapi.sse import sse_response
 _adapter = cast(Any, import_module("sharpit.fastapi.adapter"))
 _PAYLOAD_TOO_LARGE = "Request payload exceeds limit"
 _ALEMBIC_BODY_CAP = 4096  # {beanName, confirm}
+_VEX_TRIAGE_BODY_CAP = 4096  # small fixed cap: key, state, optional justification
+_INVALID_TRIAGE_BODY = "Vulnerability triage requires a JSON object with string fields."
 
 
 async def _read_capped(request: Request, cap: int) -> bytes | None:
@@ -52,6 +55,29 @@ async def _read_capped(request: Request, cap: int) -> bytes | None:
 
 def _json_or_none(raw: bytes) -> object:
     return _adapter._json_or_none(raw)
+
+
+def _strict_json_object(raw: bytes) -> dict[str, Any] | None:
+    def pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError("duplicate key")
+            result[key] = value
+        return result
+
+    def reject_constant(_value: str) -> None:
+        raise ValueError("non-finite number")
+
+    try:
+        value: object = json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=pairs,
+            parse_constant=reject_constant,
+        )
+    except ValueError:
+        return None
+    return cast(dict[str, Any], value) if isinstance(value, dict) else None
 
 
 def _page(request: Request) -> tuple[int | None, int | None]:
@@ -522,7 +548,37 @@ def _vulnerability_routes(ctx: SharpitContext) -> list[BaseRoute]:
     return [
         Route(f"{api}/vulnerabilities", vulnerabilities, methods=["GET"]),
         Route(f"{api}/vulnerabilities/scan", vulnerabilities_scan, methods=["POST"]),
+        Route(f"{api}/vulnerabilities/triage", _vulnerability_triage(ctx), methods=["POST", "DELETE"]),
     ]
+
+
+def _vulnerability_triage(ctx: SharpitContext) -> Callable[[Request], Any]:
+    async def handle(request: Request) -> Response:
+        content_type = request.headers.get("content-type", "")
+        if content_type.partition(";")[0].strip().lower() != "application/json":
+            return error(415, "Unsupported Media Type")
+        raw = await _read_capped(request, _VEX_TRIAGE_BODY_CAP)
+        if raw is None:
+            return error(413, _PAYLOAD_TOO_LARGE)
+        body = _strict_json_object(raw)
+        if body is None or not isinstance(body.get("key"), str):
+            return error(400, _INVALID_TRIAGE_BODY)
+        try:
+            validate_key(body["key"])
+            service = tools.vulnerability_service(ctx)
+            if request.method == "DELETE":
+                service.clear_triage(body["key"])
+            else:
+                state = body.get("state")
+                justification = body.get("justification")
+                if not isinstance(state, str) or (justification is not None and not isinstance(justification, str)):
+                    return error(400, _INVALID_TRIAGE_BODY)
+                service.set_triage(body["key"], VulnerabilityTriage(state, justification))
+        except VexError as exc:
+            return error(exc.status, str(exc))
+        return Response(status_code=204, headers=dict(security_headers("api")))
+
+    return handle
 
 
 def _rest_api_routes(ctx: SharpitContext) -> list[BaseRoute]:

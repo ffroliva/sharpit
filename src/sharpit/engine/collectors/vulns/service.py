@@ -35,6 +35,7 @@ from sharpit.engine.collectors.vulns.epss import EpssClient, canonical_cve_id
 from sharpit.engine.collectors.vulns.interpreter import Finding, compare_versions, interpret
 from sharpit.engine.collectors.vulns.inventory import Package
 from sharpit.engine.collectors.vulns.osv import OsvClient, OsvError, QueryResult
+from sharpit.engine.collectors.vulns.vex import CycloneDxVexFile, VexError, VulnerabilityTriage
 from sharpit.engine.singleflight import SingleFlight
 from sharpit.settings import SharpitSettings
 
@@ -91,6 +92,7 @@ class VulnerabilityService:
         self._epss = epss
         self._inventory = inventory
         self.dismissals = dismissals
+        self.vex = CycloneDxVexFile(settings.vulnerabilities_vex_file)
         self._single_flight = single_flight
         self._cached: _Scan | None = None
         self._packages: list[Package] | None = None  # inventory for NOT_SCANNED reports; every scan re-reads it
@@ -102,7 +104,7 @@ class VulnerabilityService:
             cached = self._inventory_only(
                 "NOT_SCANNED", NOT_SCANNED_MESSAGE, self._settings.vulnerabilities_osv_enabled
             )
-        return _render(cached, set(self.dismissals.list()))
+        return _render(cached, set(self.dismissals.list()), self.vex.decisions())
 
     def scan(self) -> dict[str, Any]:
         """Scan OSV.dev (single-flight ``ActionBusy``); DISABLED is returned but never cached."""
@@ -110,7 +112,22 @@ class VulnerabilityService:
             result = self._inventory_only("DISABLED", DISABLED_MESSAGE, False, refresh=True)
         else:
             result = self._single_flight.run(OPERATION, self._scan_and_cache)
-        return _render(result, set(self.dismissals.list()))
+        return _render(result, set(self.dismissals.list()), self.vex.decisions())
+
+    def set_triage(self, key: str, triage: VulnerabilityTriage) -> None:
+        self.vex.set(key, triage)
+        if key in self.dismissals.list():
+            self.dismissals.remove(key)
+
+    def clear_triage(self, key: str) -> None:
+        legacy = key in self.dismissals.list()
+        try:
+            self.vex.clear(key)
+        except VexError as exc:
+            if exc.status != 409 or not legacy or key in self.vex.decisions():
+                raise
+        if key in self.dismissals.list():
+            self.dismissals.remove(key)
 
     def _inventory_only(self, status: str, message: str, enabled: bool, refresh: bool = False) -> _Scan:
         packages = self._packages
@@ -387,14 +404,27 @@ def _find_cluster_root(parent: list[int], index: int) -> int:
     return index
 
 
-def _render(scan: _Scan, dismissed: set[str]) -> dict[str, Any]:
+def _render(scan: _Scan, dismissed: set[str], triage: dict[str, VulnerabilityTriage] | None = None) -> dict[str, Any]:
+    decisions = triage or {}
     rows: list[tuple[Package, str, list[Finding], int, dict[str, Any]]] = []
     active_severities: list[str] = []
     for dep in scan.dependencies:
         name = dep.package.name
-        marked = sorted(
-            (replace(f, dismissed=rule_id(f.id, name) in dismissed) for f in dep.findings), key=_vulnerability_order
-        )
+
+        def project(finding: Finding, package_name: str = name):
+            key = rule_id(finding.id, package_name)
+            decision = decisions.get(key)
+            if decision is not None:
+                return replace(finding, dismissed=decision.suppresses, triage=decision.to_dto())
+            if key in dismissed:
+                return replace(
+                    finding,
+                    dismissed=True,
+                    triage={"state": "DISMISSED", "vexState": None, "justification": None},
+                )
+            return replace(finding, dismissed=False, triage=None)
+
+        marked = sorted((project(f) for f in dep.findings), key=_vulnerability_order)
         active = [f for f in marked if not f.dismissed]
         cluster_severities = _cluster_severities(marked)
         active_severities.extend(cluster_severities)

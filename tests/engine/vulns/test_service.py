@@ -25,6 +25,7 @@ from sharpit.engine.collectors.vulns.epss import EpssClient
 from sharpit.engine.collectors.vulns.inventory import Package
 from sharpit.engine.collectors.vulns.osv import ADVISORY_MAX_BYTES, OsvClient
 from sharpit.engine.collectors.vulns.service import OPERATION, VulnerabilityService, _valid_withdrawal  # pyright: ignore[reportPrivateUsage]
+from sharpit.engine.collectors.vulns.vex import CycloneDxVexFile, VulnerabilityTriage
 from sharpit.engine.singleflight import ActionBusy, SingleFlight
 from sharpit.settings import SharpitSettings
 
@@ -45,6 +46,7 @@ VULN_KEYS = {
     "epssScore",
     "epssPercentile",
     "dismissed",
+    "triage",
     "advisorySymbols",  # BootUI 2.2.0 additions (contract 0.4 drift §7)
     "advisorySymbolSource",
     "runtimeReach",
@@ -191,6 +193,66 @@ def test_get_never_network(no_side_effects: SideEffectGuard, tmp_state_dir: Path
     assert report["scan"]["status"] == "NOT_SCANNED"
     assert svc.report() == report
     assert osv.opener.requests == []
+
+
+# ported: DependencyReportsTests.applyDismissalsMarksTheMatchingVulnerabilityAndRecomputesEveryDependentCount
+def test_vex_triage_overrides_legacy_dismissal_and_recomputes_counts(tmp_state_dir: Path):
+    key = "V-known::pypi:jinja2"
+    vex_path = tmp_state_dir / "vex.json"
+    osv = FakeOsv(ids={"jinja2": ["V-known"]}, docs={"V-known": advisory("V-known", JINJA)})
+    svc = service(
+        osv, [JINJA], tmp_state_dir, vulnerabilities_vex_file=str(vex_path), vulnerabilities_epss_enabled=False
+    )
+    svc.scan()
+    svc.dismissals.add(key)
+
+    legacy = svc.report()["dependencies"][0]["vulnerabilities"][0]
+    assert legacy.get("triage", {}).get("state") == "DISMISSED"
+    assert legacy["dismissed"] is True
+
+    CycloneDxVexFile(vex_path).set(key, VulnerabilityTriage("FALSE_POSITIVE"))
+    suppressed = svc.report()
+    finding = suppressed["dependencies"][0]["vulnerabilities"][0]
+    assert finding.get("triage", {}).get("state") == "FALSE_POSITIVE"
+    assert finding["dismissed"] is True
+    assert suppressed["dependencies"][0]["vulnerabilityCount"] == 0
+    assert suppressed["scan"]["vulnerabilitiesFound"] == 0
+
+    CycloneDxVexFile(vex_path).set(key, VulnerabilityTriage("CONFIRMED"))
+    confirmed = svc.report()
+    finding = confirmed["dependencies"][0]["vulnerabilities"][0]
+    assert finding.get("triage", {}).get("state") == "CONFIRMED"
+    assert finding["dismissed"] is False
+    assert confirmed["dependencies"][0]["vulnerabilityCount"] == 1
+
+
+@pytest.mark.parametrize("key", ["GHSA-ab/cd::pypi:x"])
+def test_triage_keys_accepted_by_vex_do_not_fail_legacy_dismissal_cleanup(tmp_state_dir: Path, key: str):
+    svc = service(
+        FakeOsv(),
+        [],
+        tmp_state_dir,
+        vulnerabilities_epss_enabled=False,
+        vulnerabilities_vex_file=str(tmp_state_dir / "triage.vex.json"),
+    )
+    set_error = None
+
+    try:
+        svc.set_triage(key, VulnerabilityTriage("CONFIRMED"))
+    except Exception as exc:  # turn the historical cleanup exception into a behavioural assertion
+        set_error = exc
+
+    assert set_error is None
+    assert key in svc.vex.decisions()
+    clear_error = None
+
+    try:
+        svc.clear_triage(key)
+    except Exception as exc:
+        clear_error = exc
+
+    assert clear_error is None
+    assert key not in svc.vex.decisions()
 
 
 def test_not_scanned_shape_matches_golden_keys(tmp_state_dir: Path):
@@ -677,6 +739,11 @@ def test_dismissed_applied_to_report(tmp_state_dir: Path):
     report = svc.report()
     jinja = dep(report, "jinja2")
     assert [v["dismissed"] for v in jinja["vulnerabilities"]] == [True]
+    assert jinja["vulnerabilities"][0]["triage"] == {
+        "state": "DISMISSED",
+        "vexState": None,
+        "justification": None,
+    }
     assert (jinja["vulnerabilityCount"], jinja["highestSeverity"]) == (0, "NONE")
     assert report["vulnerable"] == 0
     assert report["scan"]["vulnerabilitiesFound"] == 0

@@ -33,6 +33,7 @@ The request id response header is enabled by default when the `http-exchanges` p
 | `SHARPIT_CONFIG_SCAN` | `config_scan` | `true` | `true` scans your top-level package for `os.getenv` keys, `false` disables, or a list of package names |
 | `SHARPIT_APP_PACKAGE` | `app_package` | unset | the dotted package the advisors and the Config scan read; resolved through `sys.modules` only, never imported. Unset: sharpit infers it from the app |
 | `SHARPIT_VULNERABILITIES_OSV_ENABLED` | `vulnerabilities_osv_enabled` | `true` | allow the OSV scan |
+| `SHARPIT_VULNERABILITIES_VEX_FILE` | `vulnerabilities_vex_file` | `sharpit-vex.cdx.json` | CycloneDX VEX file for triage decisions; relative paths resolve from the working directory and become absolute when settings load. Concurrent writes by multiple server workers or processes are unsupported and can lose updates; the in-process lock does not coordinate them |
 | `SHARPIT_VULNERABILITIES_OSV_BASE_URI` | `vulnerabilities_osv_base_uri` | `https://api.osv.dev` | OSV endpoint, `http` or `https` only |
 | `SHARPIT_VULNERABILITIES_EPSS_ENABLED` | `vulnerabilities_epss_enabled` | `true` | enrich findings with EPSS scores |
 | `SHARPIT_VULNERABILITIES_EPSS_BASE_URI` | `vulnerabilities_epss_base_uri` | `https://api.first.org` | EPSS endpoint, `http` or `https` only |

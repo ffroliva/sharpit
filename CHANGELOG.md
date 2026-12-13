@@ -8,6 +8,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 ### Added
 
 - REST API advisor reports a bounded exposure inventory after an explicit scan. It records documentation and conservative authentication evidence, masks route paths at capture, and marks unsupported or unknown evidence as partial or unavailable.
+- Vulnerability findings can be triaged through guarded `POST` and `DELETE /vulnerabilities/triage` actions. Decisions
+  persist in a bounded CycloneDX 1.6 VEX file configured by `SHARPIT_VULNERABILITIES_VEX_FILE`; the UI does not yet
+  provide triage controls.
 - Dependency vulnerability reports include locally read licence evidence from installed Python distribution metadata,
   with SPDX identifiers, categories, fixed source labels and an incomplete flag. MCP and CLI dependency queries match
   licence values, SPDX identifiers and categories; compact tool results keep one entry per dependency and preview two

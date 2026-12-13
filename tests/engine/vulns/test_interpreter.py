@@ -401,6 +401,7 @@ def test_recorded_advisory_with_a_fix():
         "epssScore": None,
         "epssPercentile": None,
         "dismissed": False,
+        "triage": None,
         "advisorySymbols": [],
         "advisorySymbolSource": "NONE",
         "runtimeReach": None,

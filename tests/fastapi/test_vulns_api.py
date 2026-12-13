@@ -81,6 +81,7 @@ def test_get_report_not_scanned_without_network(no_side_effects: SideEffectGuard
     assert resp.headers["cache-control"] == "no-store, must-revalidate"
     assert resp.json()["scan"]["status"] == "NOT_SCANNED"
     assert opener.calls == 0
+    assert not (Path.cwd() / "sharpit-vex.cdx.json").exists()
 
 
 def test_scan_then_get_returns_cached(tmp_state_dir: Path):
@@ -183,6 +184,141 @@ def test_vulnerabilities_read_only_panel_blocks_scan(tmp_state_dir: Path):
     assert resp.status_code == 403
     assert resp.json()["reason"] == "Panel is read-only via SHARPIT_PANELS_VULNERABILITIES_READ_ONLY=true"
     assert state_files(tmp_state_dir) == installed
+
+
+# ported: VulnerabilityTriageControllerTests.mvcAndWebFluxHonorReadOnlyAndDisabledPanelPolicy
+def test_vulnerability_triage_routes_write_and_clear_legacy_dismissal(tmp_state_dir: Path):
+    vex_file = tmp_state_dir / "project.vex.json"
+    client = _client(tmp_state_dir, vulnerabilities_vex_file=str(vex_file))
+    assert client.post("/sharpit/api/vulnerabilities/scan").status_code == 200
+    client.post(f"/sharpit/api/dismissed-rules/{quote(RULE, safe='')}")
+
+    response = client.post(
+        "/sharpit/api/vulnerabilities/triage",
+        json={"key": RULE, "state": "NOT_AFFECTED", "justification": "code_not_reachable"},
+    )
+
+    assert response.status_code == 204
+    assert response.content == b""
+    assert client.get("/sharpit/api/dismissed-rules").json() == {"dismissed": []}
+    report = client.get("/sharpit/api/vulnerabilities").json()
+    finding = report["dependencies"][0]["vulnerabilities"][0]
+    assert finding["triage"] == {
+        "state": "NOT_AFFECTED",
+        "vexState": "not_affected",
+        "justification": "code_not_reachable",
+    }
+    assert finding["dismissed"] is True
+    assert report["vulnerable"] == 0
+
+    response = client.request("DELETE", "/sharpit/api/vulnerabilities/triage", json={"key": RULE})
+    assert response.status_code == 204
+    assert client.get("/sharpit/api/vulnerabilities").json()["vulnerable"] == 1
+
+
+# ported: VulnerabilityTriageControllerTests.mvcRejectsMalformedRequests
+@pytest.mark.parametrize(
+    "method,body",
+    [
+        ("POST", b"not json"),
+        ("POST", b"[]"),
+        ("POST", b'{"key":"V-1::pypi:widget","state":"unknown"}'),
+        ("POST", b'{"key":"V-1::pypi:widget","state":"CONFIRMED","state":"FALSE_POSITIVE"}'),
+        ("DELETE", b"{}"),
+    ],
+)
+def test_vulnerability_triage_rejects_invalid_bodies(tmp_state_dir: Path, method: str, body: bytes):
+    client = _client(tmp_state_dir, vulnerabilities_vex_file=str(tmp_state_dir / "vex.json"))
+
+    response = client.request(
+        method,
+        "/sharpit/api/vulnerabilities/triage",
+        content=body,
+        headers={"content-type": "application/json"},
+    )
+
+    assert response.status_code == 400
+    assert "error" in response.json()
+
+
+# new: sharpit rejects an oversized triage body before parsing it
+def test_vulnerability_triage_bounds_request_body_before_parsing(tmp_state_dir: Path):
+    client = _client(tmp_state_dir)
+
+    response = client.post(
+        "/sharpit/api/vulnerabilities/triage",
+        content=b" " * 4097,
+        headers={"content-type": "application/json"},
+    )
+
+    assert response.status_code == 413
+    assert response.json() == {"error": "Request payload exceeds limit"}
+
+
+def test_vulnerability_triage_requires_json_content_type(tmp_state_dir: Path):
+    client = _client(tmp_state_dir)
+
+    response = client.post(
+        "/sharpit/api/vulnerabilities/triage",
+        content=json.dumps({"key": RULE, "state": "CONFIRMED"}),
+        headers={"content-type": "text/plain"},
+    )
+
+    assert response.status_code == 415
+    assert response.json() == {"error": "Unsupported Media Type"}
+
+
+def test_vulnerability_triage_validates_key_before_state(tmp_state_dir: Path):
+    client = _client(tmp_state_dir)
+
+    response = client.post(
+        "/sharpit/api/vulnerabilities/triage",
+        json={"key": "invalid", "state": "UNKNOWN"},
+    )
+
+    assert response.status_code == 400
+    assert response.json() == {"error": "Vulnerability triage key must identify an advisory and package."}
+
+
+def test_vulnerability_triage_is_refused_by_read_only_panel(tmp_state_dir: Path):
+    client = _client(
+        tmp_state_dir,
+        panels={"vulnerabilities": {"read_only": True}},
+        vulnerabilities_vex_file=str(tmp_state_dir / "vex.json"),
+    )
+
+    post = client.post("/sharpit/api/vulnerabilities/triage", json={"key": RULE, "state": "CONFIRMED"})
+    delete = client.request("DELETE", "/sharpit/api/vulnerabilities/triage", json={"key": RULE})
+
+    assert post.status_code == 403
+    assert delete.status_code == 403
+    assert not (tmp_state_dir / "vex.json").exists()
+
+
+def test_vulnerability_triage_does_not_echo_unreadable_file_path(tmp_state_dir: Path):
+    vex_file = tmp_state_dir / "private-location" / "vex.json"
+    vex_file.parent.mkdir()
+    vex_file.write_text("not JSON", encoding="utf-8")
+    client = _client(tmp_state_dir, vulnerabilities_vex_file=str(vex_file))
+
+    response = client.post("/sharpit/api/vulnerabilities/triage", json={"key": RULE, "state": "CONFIRMED"})
+
+    assert response.status_code == 409
+    assert str(vex_file) not in response.text
+    assert "[Errno" not in response.text
+    assert vex_file.read_text(encoding="utf-8") == "not JSON"
+
+
+def test_vulnerability_triage_obeys_global_read_only(tmp_state_dir: Path):
+    client = _client(tmp_state_dir, read_only=True, vulnerabilities_vex_file=str(tmp_state_dir / "vex.json"))
+
+    post = client.post("/sharpit/api/vulnerabilities/triage", json={"key": RULE, "state": "CONFIRMED"})
+    delete = client.request("DELETE", "/sharpit/api/vulnerabilities/triage", json={"key": RULE})
+
+    assert post.status_code == 403
+    assert delete.status_code == 403
+    assert post.json()["panel"] == "vulnerabilities"
+    assert not (tmp_state_dir / "vex.json").exists()
 
 
 def test_default_service_never_networks_on_get(no_side_effects: SideEffectGuard, monkeypatch: pytest.MonkeyPatch):
