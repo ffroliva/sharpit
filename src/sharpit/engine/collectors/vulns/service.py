@@ -352,6 +352,41 @@ def _known(finding: Finding) -> bool:
     return finding.severity in SEVERITIES and finding.severity != "UNKNOWN"
 
 
+def _cluster_severities(findings: list[Finding]) -> list[str]:
+    parent = list(range(len(findings)))
+    first_by_alias: dict[str, int] = {}
+    for index, finding in enumerate(findings):
+        for value in (finding.id, *finding.raw_aliases):
+            key = value.strip().upper()
+            if key:
+                _link_alias(key, index, first_by_alias, parent)
+    highest_by_cluster: dict[int, str] = {}
+    for index, finding in enumerate(findings):
+        if finding.dismissed:
+            continue
+        root = _find_cluster_root(parent, index)
+        current = highest_by_cluster.get(root)
+        if current is None or _rank(finding.severity) < _rank(current):
+            highest_by_cluster[root] = finding.severity
+    return list(highest_by_cluster.values())
+
+
+def _link_alias(key: str, index: int, first_by_alias: dict[str, int], parent: list[int]) -> None:
+    existing = first_by_alias.setdefault(key, index)
+    if existing != index:
+        left = _find_cluster_root(parent, existing)
+        right = _find_cluster_root(parent, index)
+        if left != right:
+            parent[right] = left
+
+
+def _find_cluster_root(parent: list[int], index: int) -> int:
+    while parent[index] != index:
+        parent[index] = parent[parent[index]]
+        index = parent[index]
+    return index
+
+
 def _render(scan: _Scan, dismissed: set[str]) -> dict[str, Any]:
     rows: list[tuple[Package, str, list[Finding], int, dict[str, Any]]] = []
     active_severities: list[str] = []
@@ -361,9 +396,10 @@ def _render(scan: _Scan, dismissed: set[str]) -> dict[str, Any]:
             (replace(f, dismissed=rule_id(f.id, name) in dismissed) for f in dep.findings), key=_vulnerability_order
         )
         active = [f for f in marked if not f.dismissed]
-        active_severities.extend(f.severity for f in active)
+        cluster_severities = _cluster_severities(marked)
+        active_severities.extend(cluster_severities)
         assessment = make_assessment(dep.query_complete, dep.detail_complete, dep.unassessed_ids)
-        rows.append((dep.package, _highest(active), marked, len(active), assessment))
+        rows.append((dep.package, _highest(active), marked, len(cluster_severities), assessment))
     version_key = functools.cmp_to_key(compare_versions)
     rows.sort(key=lambda r: (_rank(r[1]), r[0].name.lower(), r[0].name, version_key(r[0].version)))
     total = len(rows)

@@ -51,6 +51,13 @@ and the project uses [Semantic Versioning](https://semver.org/).
   catalogue and are no longer reported as skipped, so the rules evaluated count falls by two, from 27 to 25. All 15 retired
   `RAPI-` ids stay reserved and are never registered again, to match BootUI 2.7.0.
 
+### Changed
+
+- Dependency vulnerability totals use clustered advisory counts and can drop when multiple advisories share an alias.
+  The CLI `--fail-on` gate reads the report's severity counts, so its result can change with the revised counts.
+- When valid CVSS v4.0 and v3 scores are both available, severity now uses CVSS v4.0. This can change severity counts
+  and `--fail-on` results. Each score badge identifies the selected CVSS version.
+
 ### Fixed
 
 - Database advisor DB-SERVER-001 passes on PostgreSQL 17+ when `transaction_timeout` is positive, and reports an

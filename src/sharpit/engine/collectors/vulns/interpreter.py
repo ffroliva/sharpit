@@ -27,7 +27,7 @@ from typing import Any, cast
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
-from sharpit.engine.collectors.vulns.cvss import parse_score, severity_for, severity_from_text
+from sharpit.engine.collectors.vulns.cvss import parse_cvss, severity_for, severity_from_text
 from sharpit.engine.collectors.vulns.inventory import Package
 from sharpit.engine.collectors.vulns.osv import ECOSYSTEM
 from sharpit.engine.collectors.vulns.osv import text_field as _text
@@ -35,6 +35,7 @@ from sharpit.engine.collectors.vulns.osv import text_field as _text
 _EVENT_TYPES = ("introduced", "fixed", "last_affected", "limit")
 _REFERENCE_PRIORITY = ("ADVISORY", "FIX")
 _MAX_ALIASES = 20
+_MAX_RAW_ALIASES = 500
 _MAX_REFERENCES = 20
 _MAX_FIXED_VERSIONS = 10
 _CVE_ID = re.compile(r"CVE-\d{4}-\d{4,}", re.IGNORECASE | re.ASCII)
@@ -49,10 +50,12 @@ class Finding:
     details: str | None
     severity: str
     score: float | None
+    cvss_version: str | None
     aliases: list[str]
     references: list[str]
     fixed_versions: list[str]
     fix_available: bool
+    raw_aliases: tuple[str, ...] = ()
     epss_score: float | None = None
     epss_percentile: float | None = None
     dismissed: bool = False
@@ -69,6 +72,7 @@ class Finding:
             "details": self.details,
             "severity": self.severity,
             "score": self.score,
+            "cvssVersion": self.cvss_version,
             "aliases": list(self.aliases),
             "references": list(self.references),
             "fixedVersions": list(self.fixed_versions),
@@ -90,17 +94,19 @@ def interpret(advisory: Any, pkg: Package, requested_id: str) -> Finding | None:
     vuln_id = _text(doc, "id")
     if vuln_id is None or vuln_id != requested_id or _text(doc, "withdrawn") is not None:
         return None
-    severity, score, fixed, unresolved = _evaluate(doc, pkg)
+    severity, score, cvss_version, fixed, unresolved = _evaluate(doc, pkg)
     return Finding(
         id=requested_id,
         summary=_text(doc, "summary"),
         details=_text(doc, "details"),
         severity=severity,
         score=score,
+        cvss_version=cvss_version,
         aliases=_aliases(doc, vuln_id),
         references=_references(doc.get("references")),
         fixed_versions=fixed,
         fix_available=fix_available(pkg.version, fixed),
+        raw_aliases=_raw_aliases(doc, vuln_id),
         unresolved=unresolved,
     )
 
@@ -314,13 +320,13 @@ class _Entry:
         return (_Applicability.UNRESOLVED if unresolved else _Applicability.NOT_MATCHED), unresolved
 
 
-def _evaluate(doc: dict[str, Any], pkg: Package) -> tuple[str, float | None, list[str], bool]:
+def _evaluate(doc: dict[str, Any], pkg: Package) -> tuple[str, float | None, str | None, list[str], bool]:
     matching, unknown_identity = _matching_entries(doc, pkg)
 
     applicable = False
     unresolved = unknown_identity
     package_severity_supplied = False
-    score: float | None = None
+    package_severity: list[_Severity | None] = []
     candidate_streams: list[list[str]] = []
     bounded_branch = False
     for entry in matching:
@@ -329,17 +335,16 @@ def _evaluate(doc: dict[str, Any], pkg: Package) -> tuple[str, float | None, lis
         if applicability is _Applicability.MATCHED:
             applicable = True
             package_severity_supplied |= bool(entry.affected.severity)
-            score = _maximum(score, _highest_score(entry.affected.severity))
+            package_severity.extend(entry.affected.severity)
             bounded_branch |= _collect_closing_fixes(entry, pkg.version, candidate_streams)
     unresolved |= not applicable
-    if not package_severity_supplied:
-        score = _highest_score(_severities(doc))
+    score, cvss_version = _highest_score(package_severity if package_severity_supplied else _severities(doc))
 
     verified = _verify_candidates(pkg.version, matching, unknown_identity, candidate_streams)
     if not verified and bounded_branch:
         verified = _verify_candidates(pkg.version, matching, unknown_identity, _cross_branch_streams(matching, pkg))
     severity = severity_from_text(_database_severity(doc)) if score is None else severity_for(score)
-    return severity, score, _order_fixed_versions(verified), unresolved
+    return severity, score, cvss_version, _order_fixed_versions(verified), unresolved
 
 
 def _collect_closing_fixes(entry: _Entry, version: str, streams: list[list[str]]) -> bool:
@@ -401,18 +406,24 @@ def _database_severity(doc: dict[str, Any]) -> str | None:
     return _text(cast(dict[str, Any], specific), "severity") if isinstance(specific, dict) else None
 
 
-def _highest_score(severity: list[_Severity | None]) -> float | None:
-    score: float | None = None
+def _highest_score(severity: list[_Severity | None]) -> tuple[float | None, str | None]:
+    version_scores: dict[str, float] = {}
     for assessment in severity:
         if assessment is not None:
-            score = _maximum(score, parse_score(assessment.kind, assessment.score))
-    return score
-
-
-def _maximum(left: float | None, right: float | None) -> float | None:
-    if left is None:
-        return right
-    return left if right is None else max(left, right)
+            parsed = parse_cvss(assessment.kind, assessment.score)
+            if parsed is not None:
+                score, version = parsed
+                version_scores[version] = max(version_scores.get(version, score), score)
+    if "4.0" in version_scores:
+        version = "4.0"
+    elif "3.0" in version_scores or "3.1" in version_scores:
+        version = max(
+            ("3.0", "3.1"),
+            key=lambda candidate: (version_scores.get(candidate, -1.0), candidate),
+        )
+    else:
+        return None, None
+    return version_scores[version], version
 
 
 def _order_fixed_versions(versions: list[str]) -> list[str]:
@@ -458,6 +469,12 @@ def _aliases(doc: dict[str, Any], own_id: str) -> list[str]:
     )
     aliases = [alias for alias in aliases if alias != own_id]
     return sorted(aliases, key=_alias_priority)[:_MAX_ALIASES]
+
+
+def _raw_aliases(doc: dict[str, Any], own_id: str) -> tuple[str, ...]:
+    aliases = [alias.strip() for alias in _strings(doc.get("aliases")) if alias.strip()]
+    aliases = [alias for alias in aliases if alias.casefold() != own_id.casefold()]
+    return tuple(sorted(aliases, key=_alias_priority)[:_MAX_RAW_ALIASES])
 
 
 def _alias_priority(alias: str) -> int:

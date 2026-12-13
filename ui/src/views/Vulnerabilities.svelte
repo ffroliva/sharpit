@@ -21,7 +21,7 @@
       .flatMap((dep) => dep.vulnerabilities.map((v) => ({ dep, v })))
       .sort((a, b) => rank(a.v.severity) - rank(b.v.severity)),
   );
-  const active = $derived(findings.filter((f) => !f.v.dismissed).length);
+  const active = $derived(report?.scan.vulnerabilitiesFound ?? 0);
   const unassessedIds = (dep: Dependency) => dep.assessment?.unassessedAdvisoryIds ?? [];
   const unassessedCount = (dep: Dependency) => dep.assessment?.unassessedAdvisoryCount ?? 0;
   const totalUnassessedCandidates = $derived(
@@ -44,6 +44,12 @@
 
   const tone = (severity: string) =>
     severity === 'CRITICAL' || severity === 'HIGH' ? 'danger' : severity === 'MEDIUM' ? 'warn' : 'muted';
+  const cvssTooltip = (v: Vulnerability) => {
+    if (v.score === null || !v.cvssVersion) return undefined;
+    const versionLabel = `CVSS v${v.cvssVersion}`;
+    const scoreSource = v.cvssVersion === '4.0' ? 'vector' : 'Base vector';
+    return `Scored from ${versionLabel} ${scoreSource} (${v.score.toFixed(1)}).`;
+  };
 
   load();
 </script>
@@ -125,8 +131,13 @@
                   {#if v.summary}<span class="line muted">{v.summary}</span>{/if}
                 </td>
                 <td>
-                  <span class={v.dismissed ? 'muted' : tone(v.severity)}>{v.severity}</span>
-                  {#if v.score !== null}<span class="muted"> {v.score.toFixed(1)}</span>{/if}
+                  <span class={v.dismissed ? 'muted' : tone(v.severity)} title={cvssTooltip(v)}>
+                    {v.severity}
+                    {#if v.score !== null}
+                      <span class="muted"> · {v.score.toFixed(1)}</span>
+                      {#if v.cvssVersion}<span class="tag muted"> · CVSS v{v.cvssVersion}</span>{/if}
+                    {/if}
+                  </span>
                   {#if v.dismissed}<span class="tag muted">dismissed</span>{/if}
                 </td>
                 <td>
@@ -162,7 +173,7 @@
       <thead><tr><th>Package</th><th>Version</th>{#if scanned}<th>Result</th>{/if}</tr></thead>
       <tbody>
         {#each report.dependencies as dep (dep.packageName + dep.version)}
-          {@const open = dep.vulnerabilities.filter((v) => !v.dismissed).length}
+          {@const open = dep.vulnerabilityCount}
           <tr>
             <td class="mono">{dep.packageName}</td><td class="mono">{dep.version}</td>
             {#if scanned}

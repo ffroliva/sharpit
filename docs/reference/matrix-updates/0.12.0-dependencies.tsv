@@ -1,0 +1,1 @@
+vulnerability:raw-alias-clustering	adapted	Sharpit retains raw OSV aliases on each finding for cached count recomputation; cluster keys use advisory IDs and raw aliases while display aliases may still include upstream IDs.

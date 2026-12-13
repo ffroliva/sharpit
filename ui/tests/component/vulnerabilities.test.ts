@@ -102,6 +102,23 @@ describe('Vulnerabilities state machine', () => {
     expect(target.querySelector('input[type="search"]')).toBeNull();
   });
 
+  it('counts clustered vulnerabilities instead of advisory rows', async () => {
+    const r = scanned();
+    r.scan.vulnerabilitiesFound = 1;
+    r.dependencies[0]!.vulnerabilityCount = 1;
+    r.dependencies[0]!.vulnerabilities.push({
+      id: 'GHSA-alias', summary: 'Same CVE', severity: 'HIGH', score: 8.8,
+      aliases: ['CVE-2026-1234'], references: [], fixedVersions: [], fixAvailable: false, dismissed: false,
+    });
+    r.dependencies[0]!.vulnerabilities[0]!.aliases = ['CVE-2026-1234'];
+    fetchMock.mockResolvedValueOnce(json(200, r));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    expect(summaryText()).toContain('1 known vulnerability.');
+    const packageRow = [...target.querySelectorAll('table')].at(-1)?.querySelector('tbody tr');
+    expect(packageRow?.textContent).toContain('1 known vulnerability');
+  });
+
   it('busy (409) shows the server text next to the button and keeps the previous state', async () => {
     fetchMock
       .mockResolvedValueOnce(json(200, inventory()))
@@ -257,6 +274,17 @@ describe('Vulnerabilities copy and next steps', () => {
     expect(text()).toContain('CVE-2024-22195');
     expect(text()).toContain('8.8');
     expect(text()).toContain('pip install "jinja2>=3.1.3"');
+  });
+
+  it('shows the CVSS version in the severity badge with BootUI scoring guidance', async () => {
+    const r = scanned();
+    r.dependencies[0]!.vulnerabilities[0]!.cvssVersion = '4.0';
+    fetchMock.mockResolvedValue(json(200, r));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    const severityBadge = target.querySelector('table tbody tr td:nth-child(3) span')!;
+    expect(severityBadge.textContent?.replace(/\s+/g, ' ')).toContain('· CVSS v4.0');
+    expect(severityBadge.title).toBe('Scored from CVSS v4.0 vector (8.8).');
   });
 
   // the server sends only fixed versions above the installed one, so the hint is refused only for unsafe text

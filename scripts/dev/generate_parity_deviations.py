@@ -91,6 +91,7 @@ FRAGMENTS_0_12_0 = [
     ("pentest", "0.12.0-pentest.tsv"),
     ("rest-api", "0.12.0-rest-api.tsv"),
     ("exposure", "0.12.0-exposure.tsv"),
+    ("dependencies", "0.12.0-dependencies.tsv"),
     ("database", "0.12.0-database.tsv"),
     ("websocket", "0.12.0-websocket.tsv"),
 ]
