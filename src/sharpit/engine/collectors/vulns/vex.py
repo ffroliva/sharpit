@@ -73,11 +73,7 @@ class VulnerabilityTriage:
 
     @property
     def vex_state(self) -> str:
-        return (
-            "not_affected"
-            if self.state == "NOT_AFFECTED"
-            else ("false_positive" if self.state == "FALSE_POSITIVE" else "exploitable")
-        )
+        return {"NOT_AFFECTED": "not_affected", "FALSE_POSITIVE": "false_positive"}.get(self.state, "exploitable")
 
     @property
     def suppresses(self) -> bool:
@@ -131,7 +127,7 @@ class CycloneDxVexFile:
             purls = _component_purls(root)
             matches = [(i, s) for i, s in enumerate(statements) if _statement_key(s, purls) == key]
             if len(matches) > 1 or any(
-                _mentions_key(s, purls, key) and _statement_key(s, purls) != key for s in statements
+                key in _mentioned_keys(s, purls) and _statement_key(s, purls) != key for s in statements
             ):
                 raise VexError(
                     "The VEX document has a statement for this vulnerability that cannot be edited; "
@@ -159,7 +155,7 @@ class CycloneDxVexFile:
             purls = _component_purls(root)
             matches = [(i, s) for i, s in enumerate(root["vulnerabilities"]) if _statement_key(s, purls) == key]
             if len(matches) > 1 or any(
-                _mentions_key(s, purls, key) and _statement_key(s, purls) != key for s in root["vulnerabilities"]
+                key in _mentioned_keys(s, purls) and _statement_key(s, purls) != key for s in root["vulnerabilities"]
             ):
                 raise VexError(
                     "The VEX document has a statement for this vulnerability that cannot be edited; "
@@ -168,19 +164,7 @@ class CycloneDxVexFile:
             if not matches:
                 return False
             index, statement = matches[0]
-            if set(statement) != {"id", "analysis", "affects"} or set(statement["analysis"]) - {
-                "state",
-                "justification",
-                "response",
-            }:
-                raise VexError(
-                    "The VEX document has fields on this statement that are not managed; it was left unchanged."
-                )
-            if statement["analysis"].get("response", [_WILL_NOT_FIX]) != [_WILL_NOT_FIX]:
-                raise VexError(
-                    "The VEX document has fields on this statement that are not managed; it was left unchanged."
-                )
-            if len(statement["affects"]) != 1 or set(statement["affects"][0]) != {"ref"}:
+            if not _has_only_managed_fields(statement):
                 raise VexError(
                     "The VEX document has fields on this statement that are not managed; it was left unchanged."
                 )
@@ -212,7 +196,7 @@ class CycloneDxVexFile:
             raise VexError("The configured VEX document exceeds the 4 MiB limit.")
         try:
             return _validated_document(data)
-        except (UnicodeError, _SyntaxError, RecursionError, ValueError):
+        except (RecursionError, ValueError):
             raise VexError("The configured VEX document is not readable CycloneDX JSON.") from None
 
     def _save(self, root: dict[str, Any]) -> None:
@@ -319,9 +303,7 @@ def _key_from_ref(ref: Any, purls: dict[str, str], *, exact: bool = False) -> st
 
 def _key_from_purl(purl: str | None, *, exact: bool) -> str | None:
     prefix = "pkg:pypi/"
-    if purl is None or len(purl) < len(prefix):
-        return None
-    if purl[: len(prefix)] != prefix if exact else purl[: len(prefix)].lower() != prefix:
+    if purl is None or not (purl if exact else purl.lower()).startswith(prefix):
         return None
     rest = purl[len(prefix) :]
     end = len(rest)
@@ -395,19 +377,29 @@ def _statement_key(statement: Any, purls: dict[str, str]) -> str | None:
     return f"{node['id']}::{package}"
 
 
-def _mentions_key(statement: Any, purls: dict[str, str], key: str) -> bool:
+def _has_only_managed_fields(statement: dict[str, Any]) -> bool:
+    """Whether removing this statement loses nothing sharpit did not write; ``statement`` has a readable decision."""
+    if set(statement) != {"id", "analysis", "affects"}:
+        return False
+    analysis, affects = statement["analysis"], statement["affects"]
+    if set(analysis) - {"state", "justification", "response"}:
+        return False
+    if analysis.get("response", [_WILL_NOT_FIX]) != [_WILL_NOT_FIX]:
+        return False
+    return len(affects) == 1 and set(affects[0]) == {"ref"}
+
+
+def _mentioned_keys(statement: Any, purls: dict[str, str]) -> set[str]:
+    """Every triage key a statement's ``affects`` names, whether or not sharpit can edit it."""
     if not isinstance(statement, dict):
-        return False
+        return set()
     node = cast(dict[str, Any], statement)
-    if not isinstance(node.get("id"), str) or not isinstance(node.get("affects"), list):
-        return False
-    for affect in cast(list[Any], node["affects"]):
-        if (
-            isinstance(affect, dict)
-            and f"{node['id']}::{_key_from_ref(cast(dict[str, Any], affect).get('ref'), purls)}" == key
-        ):
-            return True
-    return False
+    vuln_id, affects = node.get("id"), node.get("affects")
+    if not isinstance(vuln_id, str) or not isinstance(affects, list):
+        return set()
+    targets = (cast(dict[str, Any], affect) for affect in cast(list[Any], affects) if isinstance(affect, dict))
+    packages = (_key_from_ref(target.get("ref"), purls) for target in targets)
+    return {f"{vuln_id}::{package}" for package in packages if package}
 
 
 def _managed(root: dict[str, Any]) -> dict[str, VulnerabilityTriage]:
@@ -416,21 +408,12 @@ def _managed(root: dict[str, Any]) -> dict[str, VulnerabilityTriage]:
     purls = _component_purls(root)
     for statement in cast(list[Any], root["vulnerabilities"]):
         key = _statement_key(statement, purls)
-        if key is not None:
-            if key in decisions:
-                conflicts.add(key)
-            else:
-                decisions[key] = cast(
-                    VulnerabilityTriage, _read_triage(cast(dict[str, Any], statement).get("analysis"))
-                )
-        elif isinstance(statement, dict) and isinstance(cast(dict[str, Any], statement).get("id"), str):
-            node = cast(dict[str, Any], statement)
-            affects = node.get("affects")
-            for affect in cast(list[Any], affects) if isinstance(affects, list) else []:
-                if isinstance(affect, dict):
-                    package = _key_from_ref(cast(dict[str, Any], affect).get("ref"), purls)
-                    if package:
-                        conflicts.add(f"{node['id']}::{package}")
+        if key is None:
+            conflicts |= _mentioned_keys(statement, purls)
+        elif key in decisions:
+            conflicts.add(key)
+        else:
+            decisions[key] = cast(VulnerabilityTriage, _read_triage(cast(dict[str, Any], statement).get("analysis")))
     return {key: value for key, value in decisions.items() if key not in conflicts}
 
 

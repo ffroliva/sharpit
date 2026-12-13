@@ -140,8 +140,9 @@ def test_oversized_vex_is_never_rewritten(tmp_path):
     path.write_bytes(contents)
 
     assert CycloneDxVexFile(path).decisions() == {}
+    store, triage = CycloneDxVexFile(path), VulnerabilityTriage("CONFIRMED")
     with pytest.raises(VexError, match="unreadable"):
-        CycloneDxVexFile(path).set("GHSA-example::pypi:demo", VulnerabilityTriage("CONFIRMED"))
+        store.set("GHSA-example::pypi:demo", triage)
     assert path.read_bytes() == contents
 
 

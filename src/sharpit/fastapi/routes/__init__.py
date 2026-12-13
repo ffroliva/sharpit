@@ -75,7 +75,7 @@ def _strict_json_object(raw: bytes) -> dict[str, Any] | None:
             object_pairs_hook=pairs,
             parse_constant=reject_constant,
         )
-    except (UnicodeError, ValueError, json.JSONDecodeError):
+    except ValueError:
         return None
     return cast(dict[str, Any], value) if isinstance(value, dict) else None
 

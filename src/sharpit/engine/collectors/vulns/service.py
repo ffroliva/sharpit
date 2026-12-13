@@ -411,7 +411,7 @@ def _render(scan: _Scan, dismissed: set[str], triage: dict[str, VulnerabilityTri
     for dep in scan.dependencies:
         name = dep.package.name
 
-        def project(finding: Finding, package_name: str = name) -> Finding:
+        def project(finding: Finding, package_name: str = name):
             key = rule_id(finding.id, package_name)
             decision = decisions.get(key)
             if decision is not None:
