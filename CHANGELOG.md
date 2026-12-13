@@ -40,6 +40,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
   untyped body identify browser documents; JSON content types remain outside browser-header checks.
 - The Security advisor marks coverage incomplete when a WebSocket route has no readable origin policy. It does not
   attempt a handshake or emit a WebSocket finding.
+- Security scans identify disabled Python TLS verification, unsafe deserialization sinks, JWT decodes without an
+  expected issuer, and unauthenticated mounted operations and metrics routes from source and route metadata.
 
 ### Changed
 

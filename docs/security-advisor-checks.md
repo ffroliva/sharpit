@@ -84,6 +84,10 @@ Titles of P rows are BootUI's, verbatim.
 | SEC-FAPI-005 | A route should not mix authentication schemes | Authentication | INFO | N | a route that requires schemes of more than one kind (e.g. `HTTPBasic` and `OAuth2PasswordBearer`) |
 | SEC-SRC-001 | Source code should not hold literal secret values | Configuration | HIGH | N | a string literal in the app source that the masker's value detectors flag (JWT, PEM key, AWS key, vendor token, URL credentials), or a literal bound to a secret-like name (assignment, keyword argument, dict key, parameter default, `Field(default=...)`) |
 | SEC-STATIC-001 | No local static security analysis declared | Static analysis | INFO | P | no recognized static security analyzer (Bandit, Semgrep, CodeQL, a `sonar-project.properties` file, or Ruff with `S` selected) declared in bounded local project files |
+| QS-AUTH-004 | JWT verification without an expected issuer | OAuth2 / JWT | MEDIUM | P | a PyJWT `decode` call in the app source that verifies the issuer of nothing: `verify_iss` is off or no `issuer` is passed |
+| QS-TLS-003 | TLS certificate validation disabled | Transport | HIGH | P | a `requests` or `httpx` call with `verify=False`, or `ssl._create_unverified_context` |
+| QS-TLS-005 | TLS hostname verification disabled | Transport | HIGH | P | an `SSLContext` with `check_hostname = False` or `verify_mode = ssl.CERT_NONE` |
+| PT-A08-001 | Unsafe Python deserialization sink | A08:2025 | HIGH | P | a `pickle`, `dill` or `jsonpickle` load, or a PyYAML load with an unsafe loader |
 
 BootUI's 26 reactive rules (`SEC-RXF-*`) and the Quarkus rules (`QS-*`) are [JVM] twins of the servlet rules above and
 have no rows.

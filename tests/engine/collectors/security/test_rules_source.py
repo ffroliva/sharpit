@@ -213,6 +213,166 @@ def test_unrelated_decode_does_not_fire(run_rule: RuleRun, tmp_path: Path):
     assert run_rule("SEC-OAUTH-002", FastAPI(), source=package) == []
 
 
+def test_tls_unverified_calls_fire_tls003(run_rule: RuleRun, tmp_path: Path):
+    # ported: QuarkusSecurityScannerTest.trustAllFlagsTls003AndDowngradesUnreferencedNamedBucketsToMedium
+    package = _package(tmp_path)
+    (package / "tls.py").write_text(
+        "import requests\nimport httpx\nimport ssl\n"
+        "requests.get(url, verify=False)\nhttpx.Client(verify=False)\nssl._create_unverified_context()\n",
+        encoding="utf-8",
+    )
+
+    found = run_rule("QS-TLS-003", FastAPI(), source=package)
+
+    assert [target for target, _ in found] == ["shop/tls.py:4", "shop/tls.py:5", "shop/tls.py:6"]
+    definition = next(item.definition for item in SECURITY_RULES if item.definition.id == "QS-TLS-003")
+    assert definition.severity == "HIGH"
+
+
+def test_tls_imports_inside_functions_and_dotted_imports_fire(run_rule: RuleRun, tmp_path: Path):
+    package = _package(tmp_path)
+    (package / "tls.py").write_text(
+        "def fetch(url):\n"
+        "    import requests.adapters\n"
+        "    requests.get(url, verify=False)\n"
+        "    import requests as req\n"
+        "    req.get(url, verify=False)\n"
+        "    requests.get(url, verify=False)\n"
+        "    import requests.adapters as adapters\n"
+        "    adapters.get(url, verify=False)\n"
+        "try:\n"
+        "    import httpx as client\n"
+        "except ImportError:\n"
+        "    client = None\n"
+        "if client:\n"
+        "    client.get(url, verify=False)\n",
+        encoding="utf-8",
+    )
+    (package / "aliases.py").write_text(
+        "import requests as req\n"
+        "req.get(url, verify=False)\n"
+        "requests.get(url, verify=False)\n"
+        "import requests.adapters as adapters\n"
+        "adapters.get(url, verify=False)\n",
+        encoding="utf-8",
+    )
+
+    found = run_rule("QS-TLS-003", FastAPI(), source=package)
+
+    assert _targets(found) == ["shop/aliases.py:2", "shop/tls.py:3", "shop/tls.py:5", "shop/tls.py:6", "shop/tls.py:14"]
+
+
+def test_deserialization_import_inside_try_fires(run_rule: RuleRun, tmp_path: Path):
+    package = _package(tmp_path)
+    (package / "serialization.py").write_text(
+        "try:\n    import pickle as serializer\nexcept ImportError:\n    serializer = None\n"
+        "if serializer:\n    serializer.loads(payload)\n",
+        encoding="utf-8",
+    )
+
+    assert _targets(run_rule("PT-A08-001", FastAPI(), source=package)) == ["shop/serialization.py:6"]
+
+
+def test_tls_hostname_checks_fire_tls005(run_rule: RuleRun, tmp_path: Path):
+    # ported: QuarkusSecurityScannerTest.disabledTlsHostnameVerificationFlagsTls005
+    package = _package(tmp_path)
+    (package / "tls.py").write_text(
+        "import ssl\ncontext = ssl.create_default_context()\n"
+        "context.check_hostname = False\ncontext.verify_mode = ssl.CERT_NONE\n"
+        "context.check_hostname = True\ncontext.verify_mode = ssl.CERT_REQUIRED\n"
+        "other.check_hostname = False\n",
+        encoding="utf-8",
+    )
+
+    found = run_rule("QS-TLS-005", FastAPI(), source=package)
+
+    assert [target for target, _ in found] == ["shop/tls.py:3", "shop/tls.py:4"]
+    definition = next(item.definition for item in SECURITY_RULES if item.definition.id == "QS-TLS-005")
+    assert definition.severity == "HIGH"
+
+
+def test_tls_unrelated_verify_false_and_verified_clients_stay_quiet(run_rule: RuleRun, tmp_path: Path):
+    # ported: QuarkusSecurityScannerTest.trustAllFlagsTls003AndDowngradesUnreferencedNamedBucketsToMedium
+    assert "QS-TLS-003" in {rule.definition.id for rule in SECURITY_RULES}
+    package = _package(tmp_path)
+    (package / "tls.py").write_text(
+        "import requests\nrequests.get(url, verify=True)\ncustom(verify=False)\nrequests.get(url, verify=verify_tls)\n",
+        encoding="utf-8",
+    )
+
+    assert run_rule("QS-TLS-003", FastAPI(), source=package) == []
+
+
+def test_unsafe_deserialization_sinks_fire_pt_a08_001(run_rule: RuleRun, tmp_path: Path):
+    # ported: PentestingScannerTests.unsafeDeserializationConfigCheckFlagsDefaultTypingAndRootWildcardSerialFilterOnly
+    package = _package(tmp_path)
+    (package / "deserialize.py").write_text(
+        "import pickle as p\nfrom dill import loads as decode_dill\nimport dill as d\n"
+        "import jsonpickle\nimport yaml as y\n"
+        "p.loads(data)\np.load(stream)\ndecode_dill(data)\nd.load(stream)\n"
+        "jsonpickle.decode(data)\njsonpickle.loads(data)\ny.load(data)\ny.full_load(data)\n",
+        encoding="utf-8",
+    )
+
+    found = run_rule("PT-A08-001", FastAPI(), source=package)
+
+    assert [target for target, _ in found] == [
+        "shop/deserialize.py:6",
+        "shop/deserialize.py:7",
+        "shop/deserialize.py:8",
+        "shop/deserialize.py:9",
+        "shop/deserialize.py:10",
+        "shop/deserialize.py:11",
+        "shop/deserialize.py:12",
+        "shop/deserialize.py:13",
+    ]
+    definition = next(item.definition for item in SECURITY_RULES if item.definition.id == "PT-A08-001")
+    assert definition.severity == "HIGH"
+
+
+def test_safe_yaml_loaders_and_unrelated_decode_stay_quiet(run_rule: RuleRun, tmp_path: Path):
+    # ported: PentestingScannerTests.unsafeDeserializationConfigCheckFlagsDefaultTypingAndRootWildcardSerialFilterOnly
+    assert "PT-A08-001" in {rule.definition.id for rule in SECURITY_RULES}
+    package = _package(tmp_path)
+    (package / "deserialize.py").write_text(
+        "import yaml\nfrom yaml import SafeLoader as Loader\n"
+        "yaml.safe_load(data)\nyaml.load(data, Loader=Loader)\n"
+        "yaml.load(data, Loader=yaml.CSafeLoader)\nyaml.load(data, Loader=loader)\n"
+        "yaml.load(data, **kwargs)\nother.decode(data)\n",
+        encoding="utf-8",
+    )
+
+    assert run_rule("PT-A08-001", FastAPI(), source=package) == []
+
+
+def test_jwt_decode_without_issuer_fires_qs_auth_004(run_rule: RuleRun, tmp_path: Path):
+    # ported: QuarkusSecurityScannerTest.jwtWithoutIssuerFlagsAuth004
+    package = _package(tmp_path)
+    (package / "auth.py").write_text(
+        "import jwt\njwt.decode(token, key)\njwt.decode(token, key, issuer=None)\n"
+        'jwt.decode(token, key, options={"verify_iss": False})\n',
+        encoding="utf-8",
+    )
+
+    found = run_rule("QS-AUTH-004", FastAPI(), source=package)
+
+    assert [target for target, _ in found] == ["shop/auth.py:2", "shop/auth.py:3", "shop/auth.py:4"]
+    definition = next(item.definition for item in SECURITY_RULES if item.definition.id == "QS-AUTH-004")
+    assert definition.severity == "MEDIUM"
+
+
+def test_jwt_decode_with_expected_issuer_stays_quiet(run_rule: RuleRun, tmp_path: Path):
+    # ported: QuarkusSecurityScannerTest.jwtWithIssuerDoesNotFlagAuth004
+    assert "QS-AUTH-004" in {rule.definition.id for rule in SECURITY_RULES}
+    package = _package(tmp_path)
+    (package / "auth.py").write_text(
+        'import jwt\njwt.decode(token, key, issuer="https://issuer.example")\njwt.decode(token, key, **kwargs)\n',
+        encoding="utf-8",
+    )
+
+    assert run_rule("QS-AUTH-004", FastAPI(), source=package) == []
+
+
 PLAINTEXT_CONTEXT = 'from passlib.context import CryptContext\npwd = CryptContext(schemes=["plaintext"])\n'
 
 

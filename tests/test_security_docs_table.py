@@ -66,7 +66,9 @@ BOOTUI_IDS = [
     "SEC-CONFIG-008",
     "SEC-CONFIG-009",
 ]
-_ROW = re.compile(r"^\| (SEC-[A-Z]+-\d+) \| (.+?) \| (.+?) \| (CRITICAL|HIGH|MEDIUM|LOW|INFO) \| ([PND]) \| (.*) \|$")
+_ROW = re.compile(
+    r"^\| ((?:SEC|QS|PT)-[A-Z0-9]+-\d+) \| (.+?) \| (.+?) \| (CRITICAL|HIGH|MEDIUM|LOW|INFO) \| ([PND]) \| (.*) \|$"
+)
 
 
 def _rows() -> dict[str, tuple[str, str, str, str, str]]:
