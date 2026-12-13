@@ -47,6 +47,7 @@ Row = dict[str, Any]
 
 # One title per section, for read and skipped sections alike.
 SECTIONS = (
+    ("vital-signs", "Vital signs"),
     ("sessions", "Active sessions"),
     ("statements", "Top normalized statements"),
     ("indexes", "Index usage and efficiency"),
@@ -971,6 +972,10 @@ def collect_all(
 ) -> DataSourceData:
     collect_capabilities(conn, data)
     collect_metrics(conn, data, masker)
+    metric_diagnostics = [d for d in data.diagnostics if d["source"] == f"{data.name}/metrics"]
+    metric_reason = " ".join(str(d["message"]) for d in metric_diagnostics if d["message"] is not None) or None
+    metric_status = "FAILED" if any(d["level"] == "ERROR" for d in metric_diagnostics) else "AVAILABLE"
+    data.sections.append(section_dto("vital-signs", metric_status, metric_reason, rows=len(data.metrics)))
 
     collectors: dict[str, Callable[[], Dto]] = {
         "sessions": lambda: collect_sessions(conn, masker, limits, data),
@@ -982,6 +987,8 @@ def collect_all(
         "settings": lambda: collect_settings(conn, limits, data, masker),
     }
     for section_id, _title in SECTIONS:
+        if section_id == "vital-signs":
+            continue
         exhausted = budget.exhausted()
         data.sections.append(
             section_dto(section_id, "SKIPPED", BUDGET_SKIPPED) if exhausted else collectors[section_id]()

@@ -6,6 +6,7 @@ import pytest
 from tests.engine.collectors.mysql.fakes import FakeMySqlConnection
 
 from sharpit.engine.collectors.mysql.limits import ReadBudget, RowLimits
+from sharpit.engine.collectors.mysql.service import _datasource
 from sharpit.engine.collectors.mysql.sections import DataSourceData, collect_all
 from sharpit.engine.masking import Exposure, Masker
 
@@ -53,6 +54,13 @@ def test_failed_section_reason_says_why(kind: str) -> None:
 def test_failed_metrics_is_an_error_diagnostic() -> None:
     data = _collect(FakeMySqlConnection().fail("STATUS_PFS", SECRET_ERROR).fail("STATUS", SECRET_ERROR))
     assert any(d["source"] == "primary/metrics" and d["level"] == "ERROR" for d in data.diagnostics)
+
+
+def test_failed_vital_signs_make_data_source_partial() -> None:
+    data = _collect(FakeMySqlConnection().fail("STATUS_PFS", SECRET_ERROR).fail("STATUS", SECRET_ERROR))
+    report = _datasource(data.name, data, [])
+    assert report["status"] == "PARTIAL"
+    assert next(s for s in report["sections"] if s["id"] == "vital-signs")["status"] == "FAILED"
 
 
 @pytest.mark.parametrize("kind", ["INDEXES", "TABLES", "VARIABLES"])
