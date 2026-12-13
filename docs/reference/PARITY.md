@@ -589,14 +589,13 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 ## 0.12.0 against BootUI 2.7.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (70 entries):
+the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (69 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
 | contract | route:POST /vulnerabilities/triage | missing | BootUI 2.7.0 saves a triage decision from a body of key, state and optional justification; sharpit has no vulnerability triage. |
 | contract | route:DELETE /vulnerabilities/triage | missing | BootUI 2.7.0 clears a triage decision from a body of key; sharpit has no vulnerability triage. |
 | contract | panel:vulnerabilities:title | missing | BootUI 2.7.0 titles the panel Dependencies; sharpit titles it Vulnerabilities. |
-| contract | dto:DependencyDto.license | missing | BootUI 2.7.0 reports local licence evidence for each dependency; sharpit reports no licence. |
 | contract | dto:DependencyVulnerabilityDto.triage | missing | BootUI 2.7.0 reports the triage state, VEX state and justification of each advisory; sharpit has no triage. |
 | contract | dto:RestApiReport.exposure | missing | BootUI 2.7.0 adds an exposure inventory (RestApiExposureDto and RestApiExposureEndpointDto) to the REST API report; sharpit has none. |
 | contract | rule:RAPI-MAP-014 | missing | A QUERY handler without a request body applies to FastAPI routes; not ported. |
