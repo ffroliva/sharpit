@@ -248,6 +248,14 @@ def _identity(call: object) -> tuple[int, int]:
     return id(call), 0
 
 
+def _matches_by_identity(value: object) -> bool:
+    """Whether FastAPI's override lookup, a dict lookup, can match ``value`` only to itself."""
+    kind = type(value)
+    if kind is MethodType:  # a method compares equal to no other kind of callable
+        return True
+    return all(inspect.getattr_static(kind, name) is getattr(object, name) for name in ("__eq__", "__hash__"))
+
+
 def overridden_calls(apps: Iterable[object]) -> frozenset[tuple[int, int]] | None:
     """Every callable one of ``apps`` replaces through ``dependency_overrides``; None when one cannot be read."""
     found: set[tuple[int, int]] = set()
@@ -257,7 +265,10 @@ def overridden_calls(apps: Iterable[object]) -> frozenset[tuple[int, int]] | Non
             continue
         if type(overrides) is not dict:
             return None
-        found.update(_identity(key) for key in list(cast("dict[object, object]", overrides)))
+        keys = list(cast("dict[object, object]", overrides))
+        if not all(map(_matches_by_identity, keys)):  # comparing it would run host code, so nothing is known
+            return None
+        found.update(map(_identity, keys))
     return frozenset(found)
 
 
@@ -284,8 +295,8 @@ def authentication_auto_error(dependant: object, overridden: frozenset[tuple[int
                 continue
             visited.add(id(node))
             call = getattr(node, "call", None)
-            if call is not None and _identity(call) in overridden:
-                continue  # neither it nor what it declares runs
+            if call is not None and overridden and (_identity(call) in overridden or not _matches_by_identity(call)):
+                continue  # neither it nor what it declares is known to run
             if call is not None and _rejects_without_credentials(call):
                 return True
             if depth < MAX_DEPTH:

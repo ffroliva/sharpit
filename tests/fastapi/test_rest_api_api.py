@@ -1,8 +1,9 @@
 """REST API advisor endpoints and tools against a real FastAPI app (spec §7.10, §13.2). Route metadata is read from
 ``APIRoute`` attributes only: ``app.openapi()`` is never called."""
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 
 import pytest
 from fastapi.responses import JSONResponse
@@ -387,3 +388,58 @@ def test_exposure_is_unknown_when_the_declared_scheme_does_not_run(tmp_state_dir
         "/routed": "UNKNOWN",
         "/sub/inner": "UNKNOWN",
     }
+
+
+class _AnswersTo(HTTPBearer):
+    """Compares equal to ``key``, so FastAPI's override lookup finds ``key`` when it looks this scheme up."""
+
+    def __init__(self, key: object) -> None:
+        super().__init__()
+        self.key = key
+
+    def __eq__(self, other: object) -> bool:
+        return other is self.key
+
+    def __hash__(self) -> int:
+        return hash(self.key)
+
+
+class _StandIn:
+    """An override key that compares equal to ``target`` without being it."""
+
+    def __init__(self, target: object) -> None:
+        self.target = target
+
+    def __eq__(self, other: object) -> bool:
+        return other is self.target
+
+    def __hash__(self) -> int:
+        return hash(self.target)
+
+
+def _scheme_compares_by_value() -> tuple[object, object]:
+    def marker() -> None: ...
+
+    return _AnswersTo(marker), marker
+
+
+def _override_key_compares_by_value() -> tuple[object, object]:
+    scheme = HTTPBearer()
+    return scheme, _StandIn(scheme)
+
+
+# new: FastAPI matches an override by equality, so a value that compares by value proves nothing
+@pytest.mark.parametrize("build", [_scheme_compares_by_value, _override_key_compares_by_value])
+def test_exposure_is_unknown_when_an_override_matches_by_equality(
+    tmp_state_dir: Path, build: Callable[[], tuple[Any, object]]
+):
+    scheme, key = build()
+    app = FastAPI()
+
+    @app.post("/equal")
+    def equal(_t: Annotated[Any, Depends(scheme)]) -> None: ...
+
+    app.dependency_overrides[cast("Any", key)] = lambda: None
+    assert TestClient(app).post("/equal").status_code == 200
+
+    assert _authentication(tmp_state_dir, app) == {"/equal": "UNKNOWN"}
