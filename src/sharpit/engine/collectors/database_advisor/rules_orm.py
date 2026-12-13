@@ -1,4 +1,4 @@
-"""ORM mapping rules DB-HIB-002..011 and DB-SQLA-001 on SQLAlchemy models.
+"""ORM mapping rules DB-HIB-002..012 and DB-SQLA-001 on SQLAlchemy models.
 
 ``facts(models)`` reads the tables behind ``install(models=...)`` once, through ``engine/models.py``'s configured-gate:
 an unconfigured registry yields a skip reason and no mapper attribute that would configure it is touched (sharpit
@@ -31,6 +31,7 @@ _CHAR_SIZE = re.compile(r"CHAR[A-Z ]*\((\d+)\)")
 _DECIMAL = re.compile(r"^(?:NUMERIC|DECIMAL)\((\d+)(?:,\s*(\d+))?\)")
 _ORDINARY_METHODS = frozenset({"btree", "b-tree", "normal", "clustered"})
 _NO_DECLARED_INDEXES = "No declared table index was found on the mapped models."
+_NO_JOIN_NULLABILITIES = "No non-nullable owning to-one relationship join column was found on the mapped models."
 
 Table = dict[str, Any]
 
@@ -69,19 +70,61 @@ def facts(models: tuple[object, ...]) -> dict[str, Any]:
     return {"tables": list(tables.values()), "relationships": relationships, "known_absent": False, "errors": errors}
 
 
+def _is_inheritance_mapper(mapper: Any, inherited_ids: set[int]) -> bool:
+    return (
+        mapper.inherits is not None
+        or id(mapper) in inherited_ids
+        or getattr(mapper, "polymorphic_on", None) is not None
+    )
+
+
+def _join_nullability_items(mapper: Any, table: Any) -> list[dict[str, Any]]:
+    cls = mapper.class_
+    items: list[dict[str, Any]] = []
+    for rel in mapper.relationships:
+        direction = getattr(getattr(rel, "direction", None), "name", None)
+        if rel.secondary is not None or direction != "MANYTOONE" or rel.uselist is not False:
+            continue
+        innerjoin = bool(getattr(rel, "innerjoin", False))
+        non_null = [
+            str(col.name)
+            for col in getattr(rel, "local_columns", ())
+            if getattr(col, "table", None) is table
+            and isinstance(getattr(col, "name", None), str)
+            and (innerjoin or not bool(col.nullable))
+        ]
+        if non_null:
+            items.append({"class": qualified(cls), "display": cls.__qualname__, "key": rel.key, "columns": non_null})
+    return items
+
+
+def _record_join_nullabilities(declared_table: Table, items: list[dict[str, Any]]) -> None:
+    if not items:
+        return
+    declared_table["joinNullabilities"].extend(items)
+    owned = {col.lower() for item in items for col in item["columns"]}
+    for column in declared_table["columns"]:
+        if column["name"].lower() in owned:
+            column["joinNullabilityOwned"] = True
+
+
 def _registry_facts(registry: Any) -> tuple[dict[int, Table], list[dict[str, Any]], list[str]] | None:
     mappers = list(registry.mappers)
     if not mappers_configured(registry, mappers):
         return None
+    inherited_ids = {id(mapper.inherits) for mapper in mappers if mapper.inherits is not None}
     tables: dict[int, Table] = {}
     relationships: list[dict[str, Any]] = []
     errors: list[str] = []
     for mapper in mappers:
         table = mapper.local_table
-        if type(table).__name__ == "Table" and id(table) not in tables:
+        is_table = type(table).__name__ == "Table"
+        if is_table and id(table) not in tables:
             tables[id(table)] = _declared(table)
         try:
             relationships.extend(_relationship_items(mapper))
+            if is_table and not _is_inheritance_mapper(mapper, inherited_ids):
+                _record_join_nullabilities(tables[id(table)], _join_nullability_items(mapper, table))
         except Exception as exc:  # noqa: BLE001 - one unreadable mapper does not hide other ORM facts
             errors.append(f"A mapper's relationships could not be read ({type(exc).__name__}).")
     return tables, relationships, errors
@@ -219,6 +262,7 @@ def _declared(table: Any) -> Table:
         "uniqueConstraints": unique_constraints,
         "indexes": _declared_indexes(table),
         "foreignKeys": foreign_keys,
+        "joinNullabilities": [],
     }
 
 
@@ -296,7 +340,7 @@ def _missing_table(source: Source) -> Outcome:
 
 
 def _nullability(column: dict[str, Any], physical: dict[str, Any]) -> str | None:
-    if column["primaryKey"] or column["nullable"] or not physical["nullable"]:
+    if column["primaryKey"] or column["nullable"] or column.get("joinNullabilityOwned") or not physical["nullable"]:
         return None
     return "is declared NOT NULL but the database allows NULL."
 
@@ -663,6 +707,44 @@ def _missing_declared_index(source: Source) -> Outcome:
     return []
 
 
+def _join_nullability_hit(source: Source, table: Table, item: dict[str, Any], col_name: str) -> Hit:
+    where = f"{table['name']}.{col_name}"
+    return (
+        f"{source.name}/{where}",
+        f"Datasource `{source.name}`: relationship `{item['display']}.{item['key']}` declares join column `{where}` "
+        "as non-nullable (nullable=False or innerjoin=True), while the observed column allows NULL.",
+        f"ds={source.name}|table={table['name']}|attribute={item['class']}.{item['key']}|column={col_name}",
+    )
+
+
+def _join_column_nullability(source: Source) -> Outcome:
+    pairs = _pairs(source)
+    if isinstance(pairs, str):
+        return pairs
+    hits: list[Hit] = []
+    eligible = 0
+    unknown: str | None = None
+    for declared, observed in pairs:
+        by_name = {c["name"].lower(): c for c in observed["columns"]}
+        for item in declared.get("joinNullabilities", ()):
+            for col_name in item["columns"]:
+                physical = by_name.get(col_name.lower())
+                if physical is None:
+                    unknown = unknown or f"Table `{declared['name']}`: join column `{col_name}` was not observed."
+                    continue
+                if physical.get("nullable") is None:
+                    unknown = unknown or f"Table `{declared['name']}`: physical join-column nullability is unknown."
+                    continue
+                eligible += 1
+                if physical["nullable"] is True:
+                    hits.append(_join_nullability_hit(source, declared, item, col_name))
+    if hits:
+        return hits
+    if eligible == 0:
+        return unknown or _NO_JOIN_NULLABILITIES
+    return []
+
+
 def _joined_collections(source: Source) -> Outcome:
     if (reason := unreadable(source)) is not None:
         return reason
@@ -738,6 +820,14 @@ RULES = (
           _missing_declared_index,
           "Confirm the effective physical column names and add the missing index in a schema migration, or remove the "
           "stale Index declaration from the model mapping."),
+    _rule("DB-HIB-012", "Non-nullable association join column allows NULL in the observed schema", "MEDIUM",
+          "Compares non-nullable owning to-one relationship() join columns (nullable=False or innerjoin=True) on "
+          "non-inheritance base tables with observed physical column nullability. Inheritance hierarchies are "
+          "excluded.",
+          _join_column_nullability,
+          "Align the association mapping and physical schema: either add a NOT NULL constraint to the join column "
+          "after verifying that no NULL rows exist, or relax nullable=False / innerjoin=True so the ORM does not "
+          "assume an INNER JOIN is safe."),
     _rule("DB-SQLA-001", "Joined eager loading of a collection should stay bounded", "MEDIUM",
           'Detects SQLAlchemy relationship() collections mapped with lazy="joined" (or lazy=False). Default queries '
           "of the parent join the collection and can load all of its members, multiplying result rows. This is a "

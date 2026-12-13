@@ -19,8 +19,8 @@ def test_docs_table_matches_registry() -> None:
     rows = _rows()
     implemented = sorted(rule_id for rule_id, *_rest, status, _reason in rows if status == "implemented")
 
-    assert len(rows) == 55
-    assert sum(1 for row in rows if row[3] == "P") == 40
+    assert len(rows) == 56
+    assert sum(1 for row in rows if row[3] == "P") == 41
     assert implemented == sorted(r.definition.id for r in RULES)
 
 

@@ -100,7 +100,7 @@ def test_unconfigured_registry_skips_orm_rules() -> None:
     outcomes = {rule.definition.id: rule.check(source) for rule in rules_orm.RULES}
 
     assert set(outcomes) == {"DB-HIB-002", "DB-HIB-003", "DB-HIB-004", "DB-HIB-005", "DB-HIB-006", "DB-HIB-007",
-                             "DB-HIB-009", "DB-HIB-010", "DB-HIB-011", "DB-SQLA-001"}  # fmt: skip
+                             "DB-HIB-009", "DB-HIB-010", "DB-HIB-011", "DB-HIB-012", "DB-SQLA-001"}  # fmt: skip
     assert all(isinstance(o, str) and "not configured" in o for o in outcomes.values())
 
 
@@ -454,6 +454,117 @@ def test_hib_011_broken_or_invalid_index_is_not_double_reported() -> None:
     }
     vendor = {"invalidIndexes": {"rows": [{"tbl": "orders", "idx": "ix_orders_customer_id"}], "truncated": False}}
     assert _check("DB-HIB-011", _source((reg,), _table("orders", *cols, indexes=(invalid_ix,)), vendor=vendor)) == []
+
+
+def _order_customer_registry(*, fk_nullable: bool = False, innerjoin: bool = False) -> Any:
+    reg = orm.registry()
+    customers = sa.Table("customers", reg.metadata, sa.Column("id", sa.Integer, primary_key=True))
+    orders = sa.Table(
+        "orders",
+        reg.metadata,
+        sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column("customer_id", sa.Integer, sa.ForeignKey("customers.id"), nullable=fk_nullable),
+    )
+    customer_cls = type("Customer", (), {})
+    order_cls = type("Order", (), {})
+    reg.map_imperatively(customer_cls, customers)
+    reg.map_imperatively(
+        order_cls, orders, properties={"customer": orm.relationship(customer_cls, innerjoin=innerjoin)}
+    )
+    reg.configure()
+    return reg
+
+
+def test_hib_012_non_nullable_join_column_allows_null_and_passes_when_not_null() -> None:
+    # ported: DatabaseAdvisorHibernateRulesTests.nonNullableJoinColumnBackedByNullablePhysicalColumnIsReported
+    reg = _order_customer_registry(fk_nullable=False)
+    nullable_source = _source(
+        (reg,), _table("orders", ID, _column("customer_id", nullable=True)), _table("customers", ID)
+    )
+
+    violation = _check("DB-HIB-012", nullable_source)
+    assert isinstance(violation, list)
+    assert len(violation) == 1
+    assert violation[0][0] == "db/orders.customer_id"
+    assert "Order.customer" in violation[0][1]
+    assert "orders.customer_id" in violation[0][1]
+    assert "allows NULL" in violation[0][1]
+    # BootUI routes owning to-one join columns to DB-HIB-012 instead of DB-HIB-003, avoiding duplicate reports.
+    assert _check("DB-HIB-003", nullable_source) == []
+
+    not_null_source = _source(
+        (reg,), _table("orders", ID, _column("customer_id", nullable=False)), _table("customers", ID)
+    )
+    assert _check("DB-HIB-012", not_null_source) == []
+
+
+def test_hib_012_innerjoin_true_on_nullable_fk_column_reports_mismatch() -> None:
+    # ported: DatabaseAdvisorHibernateRulesTests.nonNullableJoinColumnBackedByNullablePhysicalColumnIsReported
+    reg = _order_customer_registry(fk_nullable=True, innerjoin=True)
+    nullable_source = _source(
+        (reg,), _table("orders", ID, _column("customer_id", nullable=True)), _table("customers", ID)
+    )
+    assert _targets(_check("DB-HIB-012", nullable_source)) == ["db/orders.customer_id"]
+
+    not_null_source = _source(
+        (reg,), _table("orders", ID, _column("customer_id", nullable=False)), _table("customers", ID)
+    )
+    assert _check("DB-HIB-012", not_null_source) == []
+
+
+def test_hib_012_skips_nullable_associations_scalar_fks_and_inheritance() -> None:
+    # ported: DatabaseAdvisorHibernateRulesTests.nonNullableJoinColumnBackedByNullablePhysicalColumnIsReported
+    nullable_rel = _order_customer_registry(fk_nullable=True, innerjoin=False)
+    assert isinstance(
+        _check(
+            "DB-HIB-012",
+            _source((nullable_rel,), _table("orders", ID, _column("customer_id")), _table("customers", ID)),
+        ),
+        str,
+    )
+
+    # A non-nullable FK column without an owning to-one relationship remains owned by DB-HIB-003.
+    reg_no_rel = orm.registry()
+    sa.Table("customers", reg_no_rel.metadata, sa.Column("id", sa.Integer, primary_key=True))
+    orders_no_rel = sa.Table(
+        "orders",
+        reg_no_rel.metadata,
+        sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column("customer_id", sa.Integer, sa.ForeignKey("customers.id"), nullable=False),
+    )
+    reg_no_rel.map_imperatively(type("Order", (), {}), orders_no_rel)
+    reg_no_rel.configure()
+    no_rel_source = _source((reg_no_rel,), _table("orders", ID, _column("customer_id", nullable=True)))
+    assert isinstance(_check("DB-HIB-012", no_rel_source), str)
+    assert _targets(_check("DB-HIB-003", no_rel_source)) == ["db/orders.customer_id"]
+
+    # Inheritance hierarchies are excluded, matching BootUI.
+    reg_inh = orm.registry()
+    customers = sa.Table("customers", reg_inh.metadata, sa.Column("id", sa.Integer, primary_key=True))
+    orders = sa.Table(
+        "orders",
+        reg_inh.metadata,
+        sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column("kind", sa.String(20)),
+        sa.Column("customer_id", sa.Integer, sa.ForeignKey("customers.id"), nullable=False),
+    )
+    customer_cls = type("Customer", (), {})
+    base_cls = type("BaseOrder", (), {})
+    sub_cls = type("SubOrder", (base_cls,), {})
+    reg_inh.map_imperatively(customer_cls, customers)
+    reg_inh.map_imperatively(
+        base_cls,
+        orders,
+        polymorphic_on=orders.c.kind,
+        polymorphic_identity="base",
+        properties={"customer": orm.relationship(customer_cls)},
+    )
+    reg_inh.map_imperatively(sub_cls, inherits=base_cls, polymorphic_identity="sub")
+    reg_inh.configure()
+    inh_source = _source(
+        (reg_inh,), _table("orders", ID, _column("customer_id", nullable=True)), _table("customers", ID)
+    )
+    assert isinstance(_check("DB-HIB-012", inh_source), str)
 
 
 def test_scan_leaves_a_configurable_registry_unconfigured() -> None:

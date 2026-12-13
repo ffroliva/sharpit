@@ -24,7 +24,7 @@ MCP tool). `GET
 
 ## Rules
 
-BootUI registers 46 checks. `P` marks one of 40 BootUI checks sharpit ports or a sharpit original rule; the others
+BootUI registers 46 checks. `P` marks one of 41 BootUI checks sharpit ports or a sharpit original rule; the others
 are dropped with the reason shown.
 `Status` says which lane implements a ported check.
 
@@ -61,6 +61,7 @@ are dropped with the reason shown.
 | DB-HIB-009 | IDENTITY identifier column without database-side generation | ORM mapping | P | implemented | |
 | DB-HIB-010 | Declared numeric precision or scale exceeds the observed column | ORM mapping | P | implemented | |
 | DB-HIB-011 | Declared table index has no matching observed index | ORM mapping | P | implemented | |
+| DB-HIB-012 | Non-nullable association join column allows NULL in the observed schema | ORM mapping | P | implemented | |
 | DB-SQLA-001 | Joined eager loading of a collection should stay bounded | ORM mapping | P | implemented | |
 | DB-RUNTIME-001 | SQL text variations with predicate literals | Runtime SQL | P | implemented | |
 | DB-DRIVER-001 | PostgreSQL driver does not rewrite batched inserts | Driver | dropped | dropped | pgjdbc property; SQLAlchemy 2.0 batches inserts itself (insertmanyvalues) |
