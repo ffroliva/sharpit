@@ -238,7 +238,10 @@ def rest_api_source_index(ctx: SharpitContext) -> appsource.SourceIndex | None:
 
 def pentesting_source_index(ctx: SharpitContext) -> appsource.SourceIndex | None:
     """Build the host's source index only when the explicit Pentesting scan requests it."""
-    return rest_api_source_index(ctx)
+    index = rest_api_source_index(ctx)
+    if index is not None and not index.modules and not index.limitations:
+        index.limitations.append("no Python source files were read")  # e.g. a package shipped as .pyc only
+    return index
 
 
 def rest_api_service(ctx: SharpitContext) -> RestApiService:
