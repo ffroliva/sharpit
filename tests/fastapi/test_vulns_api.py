@@ -2,6 +2,7 @@
 ``DismissedRulesController`` wiring). The service is seeded through ``ctx.lazy`` with an OSV/EPSS opener that never
 opens a socket."""
 
+import asyncio
 import io
 import json
 import threading
@@ -240,6 +241,37 @@ def test_vulnerability_triage_rejects_invalid_bodies(tmp_state_dir: Path, method
 
     assert response.status_code == 400
     assert "error" in response.json()
+
+
+def test_vulnerability_triage_rejects_a_key_holding_a_lone_surrogate(tmp_state_dir: Path):
+    client = _client(tmp_state_dir, vulnerabilities_vex_file=str(tmp_state_dir / "vex.json"))
+    client = TestClient(client.app, base_url="http://localhost", client=LOCAL, raise_server_exceptions=False)
+
+    response = client.post(
+        "/sharpit/api/vulnerabilities/triage",
+        content=rb'{"key":"V-1::pypi:\ud800","state":"CONFIRMED"}',
+        headers={"content-type": "application/json"},
+    )
+
+    assert response.status_code == 400
+
+
+def test_vulnerability_triage_writes_the_vex_file_off_the_event_loop(
+    tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    on_loop: list[bool] = []
+
+    def record(_self: VulnerabilityService, *_args: object) -> None:
+        on_loop.append(asyncio._get_running_loop() is not None)  # pyright: ignore[reportPrivateUsage]
+
+    monkeypatch.setattr(VulnerabilityService, "set_triage", record)
+    monkeypatch.setattr(VulnerabilityService, "clear_triage", record)
+    client = _client(tmp_state_dir, vulnerabilities_vex_file=str(tmp_state_dir / "vex.json"))
+
+    client.post("/sharpit/api/vulnerabilities/triage", json={"key": RULE, "state": "CONFIRMED"})
+    client.request("DELETE", "/sharpit/api/vulnerabilities/triage", json={"key": RULE})
+
+    assert on_loop == [False, False]
 
 
 # new: sharpit rejects an oversized triage body before parsing it

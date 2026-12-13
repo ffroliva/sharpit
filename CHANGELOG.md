@@ -40,6 +40,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A vulnerability triage key holding an unpaired surrogate is refused with status 400 instead of a server error, and
+  the triage file is written off the event loop.
 - Database advisor DB-SERVER-001 passes on PostgreSQL 17+ when `transaction_timeout` is positive, and reports an
   unreadable `transaction_timeout` as a gap.
 - The MCP instructions and prompts name `pentest_scan`, the one action served over MCP, and require approval for it.
