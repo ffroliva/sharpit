@@ -36,7 +36,7 @@ def collect_replication(conn: Any, limits: RowLimits, data: DataSourceData, mask
     def read_source(source: str, sql: str) -> list[Row] | None:
         nonlocal readable
         try:
-            result = rows(conn, sql, (limit,))
+            result = rows(conn, sql, (limit + 1,))
         except Exception as exc:  # noqa: BLE001 - each source remains independently useful
             reasons.append(f"{source}: {reason(masker, exc)}")
             return None

@@ -829,3 +829,33 @@ def test_unavailable_metadata_instrumentation_preserves_sessions_and_row_locks()
     assert data.lock_waits[0].get("kind") == "ROW"
     assert "unknown" in (section["reason"] or "").lower()
     assert not any("performance_schema.metadata_locks" in sql for sql in conn.sql)
+
+
+def test_replication_channels_past_the_limit_are_reported_truncated() -> None:
+    channels = [{"channel": f"c{index}", "state": "ON"} for index in range(3)]
+    conn = FakeMySqlConnection()
+    for kind in ("REPLICATION_RECEIVER", "REPLICATION_APPLIER", "REPLICATION_COORDINATOR", "REPLICATION_WORKER"):
+        conn.with_rows(kind, *channels)
+    data = DataSourceData("primary")
+    collect_capabilities(conn, data)
+
+    section = collect_replication(conn, RowLimits(max_replication_channels=2), data, MASKED)
+
+    assert section["truncated"] is True
+    assert data.truncated is True
+    assert [channel["channel"] for channel in data.replication_channels] == ["c0", "c1"]
+
+
+def test_settings_past_the_limit_are_reported_truncated() -> None:
+    data = DataSourceData("primary")
+
+    section = collect_settings(FakeMySqlConnection(), RowLimits(max_settings=3), data, MASKED)
+
+    assert section["truncated"] is True
+    assert section["reason"] is None
+    assert data.truncated is True
+    assert [setting["name"] for setting in data.settings] == [
+        "max_connections",
+        "innodb_buffer_pool_size",
+        "innodb_flush_log_at_trx_commit",
+    ]

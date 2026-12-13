@@ -23,11 +23,12 @@ def collect_settings(conn: Any, limits: RowLimits, data: DataSourceData, masker:
     allowed = MARIADB_SETTINGS if is_mariadb else MYSQL_SETTINGS
     sql = MARIADB_SETTINGS_SQL if is_mariadb else MYSQL_SETTINGS_SQL
     try:
-        selected = rows(conn, sql, (limits.max_settings,))
+        selected = rows(conn, sql, (max(limits.max_settings, len(allowed)),))
     except Exception as exc:  # noqa: BLE001 - a failed fixed source stays a failed section
         return section_dto("settings", "FAILED", reason(masker, exc))
     found = {str(row["name"]): row.get("value") for row in selected if row.get("name") is not None}
     names = allowed[: limits.max_settings]
+    truncated = len(names) < len(allowed)
     settings = [
         {
             "name": name,
@@ -39,6 +40,7 @@ def collect_settings(conn: Any, limits: RowLimits, data: DataSourceData, masker:
         if name in found
     ]
     data.settings = settings
+    data.truncated = data.truncated or truncated
     missing = len(settings) != len(names)
     reason_text = "Some allow-listed global settings were not reported." if missing else None
-    return section_dto("settings", "AVAILABLE", reason_text, rows=len(settings))
+    return section_dto("settings", "AVAILABLE", reason_text, rows=len(settings), truncated=truncated)
