@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import gc
+import json
+from importlib import import_module
 from typing import Any, cast
 
 from starlette.requests import Request
@@ -31,9 +33,13 @@ def _panel_error(ctx: Any, *, action: bool = False) -> Response | None:
 
 
 async def _enabled(request: Request) -> bool | Response:
+    adapter = cast(Any, import_module("sharpit.fastapi.adapter"))  # resolved per call: tests patch the cap
+    raw = await adapter._read_capped(request, adapter._SMALL_BODY_CAP)
+    if raw is None:
+        return error(413, "Request payload exceeds limit")
     try:
-        raw_body = await request.json()
-    except ValueError:  # UnicodeDecodeError is a ValueError
+        raw_body: object = json.loads(raw)
+    except (ValueError, RecursionError):  # UnicodeDecodeError is a ValueError; deep nesting raises RecursionError
         return error(400, "Invalid request body")
     if not isinstance(raw_body, dict):
         return error(400, "enabled must be a boolean")
