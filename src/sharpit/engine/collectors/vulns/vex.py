@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import tempfile
 import threading
@@ -11,6 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import quote, unquote
+
+_LOG = logging.getLogger(__name__)
 
 MAX_BYTES = 4 * 1024 * 1024
 MAX_STATEMENTS = 1000
@@ -94,6 +97,7 @@ def validate_key(key: object) -> tuple[str, str]:
         or key.find("::", sep + 2) >= 0
         or not package.startswith("pypi:")
         or not package[5:]
+        or ":" in package[5:]
         or any(c.isspace() or ord(c) < 32 or 0x7F <= ord(c) <= 0x9F for c in key)
     ):
         raise VexError("Vulnerability triage key must identify an advisory and package.", 400)
@@ -105,13 +109,18 @@ class CycloneDxVexFile:
 
     def __init__(self, file: str | Path) -> None:
         self.file = Path(file)
+        self._last_warning: str | None = None
 
     def decisions(self) -> dict[str, VulnerabilityTriage]:
         with _VEX_LOCK:
             try:
                 root = self._load()
-            except VexError:
+            except VexError as exc:
+                if str(exc) != self._last_warning:
+                    self._last_warning = str(exc)
+                    _LOG.warning("%s", exc)
                 return {}
+            self._last_warning = None
             return _managed(root)
 
     def set(self, key: str, triage: VulnerabilityTriage) -> None:
@@ -130,7 +139,10 @@ class CycloneDxVexFile:
                 )
             if not matches and len(_managed(root)) >= MAX_STATEMENTS:
                 raise VexError("Too many vulnerability triage decisions: clear some first.")
-            ref = _component_ref(root, package)
+            preferred = matches[0][1]["affects"][0]["ref"] if matches else None
+            ref = _component_ref(root, package, preferred)
+            if matches and ref == preferred and _read_triage(matches[0][1].get("analysis")) == triage:
+                return
             if not matches:
                 statements.append({"id": vuln_id, "analysis": {}, "affects": [{"ref": ref}]})
                 analysis = statements[-1]["analysis"]
@@ -248,44 +260,70 @@ def _write_analysis(analysis: dict[str, Any], triage: VulnerabilityTriage) -> No
 
 
 def _purl(name: str) -> str:
-    # PyPI coordinates retain the installed distribution's spelling; PEP 503 aliases are handled at report lookup.
+    # PyPI coordinates keep the installed distribution's spelling; keys are matched exactly, without PEP 503 aliases.
     return "pkg:pypi/" + quote(name, safe=".-_~")
 
 
-def _component_ref(root: dict[str, Any], name: str) -> str:
+def _component_ref(root: dict[str, Any], name: str, preferred: Any = None) -> str:
     purl = _purl(name)
+    purls = _component_purls(root)
+    if isinstance(preferred, str) and purls.get(preferred) == purl:
+        return preferred
+    existing = next((ref for ref, value in purls.items() if value == purl), None)
+    if existing is not None:
+        return existing
     components_value = root.setdefault("components", [])
     if not isinstance(components_value, list):
         raise VexError("The configured VEX document has an invalid components field.")
-    components = cast(list[Any], components_value)
-    for component in components:
-        if isinstance(component, dict):
-            component_map = cast(dict[str, Any], component)
-            if component_map.get("purl") == purl and isinstance(component_map.get("bom-ref"), str):
-                return component_map["bom-ref"]
     ref = f"urn:uuid:{uuid.uuid4()}"
-    components.append({"type": "library", "bom-ref": ref, "name": name, "purl": purl})
+    cast(list[Any], components_value).append({"type": "library", "bom-ref": ref, "name": name, "purl": purl})
     return ref
 
 
 def _component_purls(root: dict[str, Any]) -> dict[str, str]:
-    result: dict[str, str] = {}
-    components = cast(list[Any], root.get("components", []))
-    for component in components:
-        if isinstance(component, dict):
-            component_map = cast(dict[str, Any], component)
-            ref, purl = component_map.get("bom-ref"), component_map.get("purl")
-            if isinstance(ref, str) and isinstance(purl, str):
-                result[ref] = purl
-    return result
+    """``bom-ref`` to ``purl`` for every component CycloneDX allows; a duplicated ``bom-ref`` names nothing."""
+    purls: dict[str, str] = {}
+    seen: set[str] = set()
+    duplicates: set[str] = set()
+    metadata = root.get("metadata")
+    nested = cast(dict[str, Any], metadata) if isinstance(metadata, dict) else {}
+    for value in (root.get("components"), root.get("services"), nested.get("component"), nested.get("tools")):
+        _collect_purls(value, purls, seen, duplicates)
+    for ref in duplicates:
+        purls.pop(ref, None)
+    return purls
+
+
+def _collect_purls(value: Any, purls: dict[str, str], seen: set[str], duplicates: set[str]) -> None:
+    if isinstance(value, list):
+        for item in cast(list[Any], value):
+            _collect_purls(item, purls, seen, duplicates)
+    elif isinstance(value, dict):
+        component = cast(dict[str, Any], value)
+        ref = component.get("bom-ref")
+        if isinstance(ref, str):
+            if ref in seen:
+                duplicates.add(ref)
+            else:
+                seen.add(ref)
+                purl = component.get("purl")
+                if isinstance(purl, str):
+                    purls[ref] = purl
+        _collect_purls(component.get("components"), purls, seen, duplicates)
+        _collect_purls(component.get("services"), purls, seen, duplicates)
 
 
 def _key_from_ref(ref: Any, purls: dict[str, str], *, exact: bool = False) -> str | None:
     if not isinstance(ref, str):
         return None
-    purl = purls.get(ref, ref)
+    return _key_from_purl(ref, exact=exact) or _key_from_purl(purls.get(ref), exact=exact)
+
+
+def _key_from_purl(purl: str | None, *, exact: bool) -> str | None:
     prefix = "pkg:pypi/"
-    if len(purl) < len(prefix) or (purl[: len(prefix)] != prefix if exact else purl[: len(prefix)].lower() != prefix):
+    if purl is None or len(purl) < len(prefix):
+        return None
+    if purl[: len(prefix)] != prefix if exact else purl[: len(prefix)].lower() != prefix:
         return None
     rest = purl[len(prefix) :]
     end = len(rest)
@@ -311,9 +349,13 @@ def _read_triage(analysis: Any) -> VulnerabilityTriage | None:
     if not isinstance(node.get("state"), str):
         return None
     justification = node.get("justification")
-    if justification is not None and not isinstance(justification, str):
+    if "justification" in node and not isinstance(justification, str):
         return None
-    response = node.get("response", [])
+    if justification is not None and node["state"] != "not_affected":
+        return None
+    response = node.get("response")
+    if response is None:
+        response = []
     if not isinstance(response, list) or not all(isinstance(item, str) for item in cast(list[Any], response)):
         return None
     response = cast(list[Any], response)
@@ -385,7 +427,8 @@ def _managed(root: dict[str, Any]) -> dict[str, VulnerabilityTriage]:
                 )
         elif isinstance(statement, dict) and isinstance(cast(dict[str, Any], statement).get("id"), str):
             node = cast(dict[str, Any], statement)
-            for affect in cast(list[Any], node.get("affects", [])):
+            affects = node.get("affects")
+            for affect in cast(list[Any], affects) if isinstance(affects, list) else []:
                 if isinstance(affect, dict):
                     package = _key_from_ref(cast(dict[str, Any], affect).get("ref"), purls)
                     if package:

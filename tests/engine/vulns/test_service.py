@@ -226,7 +226,7 @@ def test_vex_triage_overrides_legacy_dismissal_and_recomputes_counts(tmp_state_d
     assert confirmed["dependencies"][0]["vulnerabilityCount"] == 1
 
 
-@pytest.mark.parametrize("key", ["CVE-1::pypi:a:b", "GHSA-ab/cd::pypi:x"])
+@pytest.mark.parametrize("key", ["GHSA-ab/cd::pypi:x"])
 def test_triage_keys_accepted_by_vex_do_not_fail_legacy_dismissal_cleanup(tmp_state_dir: Path, key: str):
     svc = service(
         FakeOsv(),

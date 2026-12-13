@@ -249,3 +249,116 @@ def test_component_map_is_built_once_per_document_not_per_statement(tmp_path, mo
 
     assert reading <= 2
     assert writing <= 4
+
+
+def _document(tmp_path, statement_ref, **parts):
+    path = tmp_path / "vex.json"
+    statement = {"id": "GHSA-example", "analysis": {"state": "exploitable"}, "affects": [{"ref": statement_ref}]}
+    path.write_text(json.dumps({"bomFormat": "CycloneDX", "vulnerabilities": [statement], **parts}), encoding="utf-8")
+    return path
+
+
+# As CycloneDxVexFile.componentPurls in BootUI: a duplicated bom-ref names no package.
+def test_duplicated_component_ref_names_no_package(tmp_path):
+    components = [{"bom-ref": "x", "purl": "pkg:pypi/widget"}, {"bom-ref": "x", "purl": "pkg:pypi/other"}]
+
+    store = CycloneDxVexFile(_document(tmp_path, "x", components=components))
+
+    assert store.decisions() == {}
+
+
+# ported: VulnerabilityTriageTests.resolvesCycloneDxComponentBomRefs
+@pytest.mark.parametrize(
+    "parts",
+    [
+        {"components": [{"bom-ref": "app", "components": [{"bom-ref": "x", "purl": "pkg:pypi/widget"}]}]},
+        {"services": [{"bom-ref": "x", "purl": "pkg:pypi/widget"}]},
+        {"metadata": {"component": {"bom-ref": "x", "purl": "pkg:pypi/widget"}}},
+        {"metadata": {"tools": {"components": [{"bom-ref": "x", "purl": "pkg:pypi/widget"}]}}},
+    ],
+)
+def test_component_ref_is_resolved_wherever_cyclonedx_puts_the_component(tmp_path, parts):
+    store = CycloneDxVexFile(_document(tmp_path, "x", **parts))
+
+    assert list(store.decisions()) == ["GHSA-example::pypi:widget"]
+
+
+# As CycloneDxVexFile.packageName in BootUI: the reference itself is read before the component map.
+def test_direct_purl_reference_is_not_redirected_by_a_component_ref(tmp_path):
+    components = [{"bom-ref": "pkg:pypi/widget", "purl": "pkg:pypi/other"}]
+
+    store = CycloneDxVexFile(_document(tmp_path, "pkg:pypi/widget", components=components))
+
+    assert list(store.decisions()) == ["GHSA-example::pypi:widget"]
+
+
+def test_triage_key_with_a_colon_in_the_package_name_is_rejected(tmp_path):
+    store = CycloneDxVexFile(tmp_path / "vex.json")
+
+    with pytest.raises(VexError):
+        store.set("V-1::pypi:widget:private", VulnerabilityTriage("CONFIRMED"))
+
+
+def _statements(tmp_path, **statement):
+    path = tmp_path / "vex.json"
+    node = {"id": "GHSA-example", "affects": [{"ref": "pkg:pypi/widget"}], **statement}
+    path.write_text(json.dumps({"bomFormat": "CycloneDX", "vulnerabilities": [node]}), encoding="utf-8")
+    return path
+
+
+# ported: VulnerabilityTriageTests.statementsBootUiCannotMapAreNeitherAppliedNorOverwritten
+@pytest.mark.parametrize(
+    "analysis",
+    [
+        {"state": "false_positive", "justification": ""},
+        {"state": "false_positive", "justification": " "},
+        {"state": "exploitable", "justification": "", "response": ["will_not_fix"]},
+        {"state": "exploitable", "justification": " "},
+        {"state": "false_positive", "justification": None},
+    ],
+)
+def test_statement_with_a_justification_its_state_forbids_is_not_applied(tmp_path, analysis):
+    store = CycloneDxVexFile(_statements(tmp_path, analysis=analysis))
+
+    assert store.decisions() == {}
+
+
+# As CycloneDxVexFile.Statements in BootUI: an affects value that is not a list is skipped.
+@pytest.mark.parametrize("affects", [5, "widget", None])
+def test_statement_whose_affects_is_not_a_list_is_skipped(tmp_path, affects):
+    store = CycloneDxVexFile(_statements(tmp_path, analysis={"state": "exploitable"}, affects=affects))
+    error = None
+
+    try:
+        found = store.decisions()
+    except TypeError as exc:
+        error, found = exc, None
+
+    assert error is None
+    assert found == {}
+
+
+# As CycloneDxVexFile.set in BootUI: an unchanged decision writes nothing.
+def test_repeating_a_decision_leaves_the_file_untouched(tmp_path):
+    path = tmp_path / "vex.json"
+    store = CycloneDxVexFile(path)
+    key = "GHSA-example::pypi:widget"
+    store.set(key, VulnerabilityTriage("CONFIRMED"))
+    before = path.read_bytes()
+
+    store.set(key, VulnerabilityTriage("CONFIRMED"))
+
+    assert path.read_bytes() == before
+
+
+# As CycloneDxVexFile.decisions in BootUI: an unreadable document is logged once.
+def test_unreadable_document_is_logged_once(tmp_path, caplog):
+    path = tmp_path / "vex.json"
+    path.write_text("{not json", encoding="utf-8")
+    store = CycloneDxVexFile(path)
+
+    with caplog.at_level("WARNING", logger="sharpit.engine.collectors.vulns.vex"):
+        store.decisions()
+        store.decisions()
+
+    assert len(caplog.records) == 1
