@@ -4,10 +4,10 @@ import { panelImplemented } from './panels04';
 /** The rail's groups (spec 13.1); every panel id is in exactly one. `layout.ts` is the graph layout, not this. */
 export const NAV: readonly { title: string; ids: readonly string[] }[] = [
   { title: 'Overview', ids: ['overview', 'activity'] },
-  { title: 'Runtime', ids: ['health', 'threads', 'startup', 'scheduled', 'log-tail', 'exceptions', 'http-exchanges', 'http-probe', 'traces', 'security-logs'] },
+  { title: 'Runtime', ids: ['health', 'threads', 'startup', 'scheduled', 'metrics', 'log-tail', 'exceptions', 'http-exchanges', 'http-probe', 'traces', 'security-logs'] },
   { title: 'Database', ids: ['sql-trace', 'database-connection-pools', 'alembic', 'data', 'transactions', 'postgresql', 'mysql', 'database-advisor', 'sqlalchemy-statistics'] },
   { title: 'Configuration', ids: ['config', 'mappings', 'loggers', 'beans', 'mcp-server', 'cli'] },
-  { title: 'Advisors', ids: ['rest-api', 'vulnerabilities', 'security', 'architecture', 'fastapi-security', 'fastapi'] },
+  { title: 'Advisors', ids: ['rest-api', 'vulnerabilities', 'pentesting', 'runtime-insights', 'security', 'architecture', 'fastapi-security', 'fastapi'] },
 ];
 
 /** A panel the server lists but has not built yet is not shown at all. */
