@@ -49,8 +49,7 @@ def _map003(route: ApiRouteInfo) -> str | None:
     prefixes = STATE_CHANGING_PREFIXES - {"post", "put", "patch"}
     if shared_first_word(name) not in prefixes:
         return None
-    method = "QUERY" if "QUERY" in route.methods and "GET" not in route.methods else "GET"
-    return f"mutation-like name on {method}"
+    return "mutation-like name on GET"
 
 
 def _map005(route: ApiRouteInfo) -> str | None:

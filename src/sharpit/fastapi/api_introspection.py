@@ -70,6 +70,23 @@ def _numeric_type(value: object) -> bool | None:
     return value is int or value is float or value is Decimal
 
 
+def _annotated_constraints(value: object) -> list[object]:
+    """Constraints of ``Annotated`` types inside the declared type, e.g. ``PageSize | None``."""
+    origin = typing.get_origin(value)
+    if origin in (typing.Union, types.UnionType):
+        return [found for arg in typing.get_args(value) for found in _annotated_constraints(arg)]
+    if origin is not typing.Annotated:
+        return []
+    base, *extras = typing.get_args(value)
+    constraints = _annotated_constraints(base)
+    for extra in extras:
+        inner, readable = _static_value(extra, "metadata")
+        constraints.append(extra)
+        if readable and isinstance(inner, list | tuple):
+            constraints.extend(cast("list[object]", inner))
+    return constraints
+
+
 def _upper_bound_state(constraint: object, field_info: object) -> tuple[bool, bool]:
     has_bound = False
     unknown = False
@@ -106,6 +123,8 @@ def query_parameter_bound(parameter: object, name: str) -> ApiQueryParameterBoun
             constraints.extend(cast(list[object], metadata))
         elif isinstance(metadata, tuple):
             constraints.extend(cast(tuple[object, ...], metadata))
+        if type_readable:
+            constraints.extend(_annotated_constraints(annotation))
         unknown = not metadata_readable and not any(key in info_values for key in ("le", "lt"))
         for constraint in constraints:
             has_bound, constraint_unknown = _upper_bound_state(constraint, field_info)
