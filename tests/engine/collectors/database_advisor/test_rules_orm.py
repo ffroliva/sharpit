@@ -757,6 +757,16 @@ def test_hib_014_reads_a_dot_in_a_sequence_name_as_part_of_the_name() -> None:
     assert _targets(hit) == ["db/orders.id"]
 
 
+def test_hib_014_reports_a_missing_sequence_when_the_named_current_schema_has_none() -> None:
+    vendor = {
+        "sequences": {"rows": [], "truncated": False},
+        "currentSchema": {"rows": [{"schema": "public"}], "truncated": False},
+    }
+    reg = _orders_with_sequence(sa.Sequence("orders_id_seq", schema="public"))
+
+    assert _targets(_check("DB-HIB-014", _source((reg,), _table("orders", ID), vendor=vendor))) == ["db/orders.id"]
+
+
 def test_scan_leaves_a_configurable_registry_unconfigured() -> None:
     # a registry that configure_mappers() *could* configure: a scan that configured it would flip mapper.configured
     reg = orm.registry()
