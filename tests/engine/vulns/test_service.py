@@ -226,6 +226,35 @@ def test_vex_triage_overrides_legacy_dismissal_and_recomputes_counts(tmp_state_d
     assert confirmed["dependencies"][0]["vulnerabilityCount"] == 1
 
 
+@pytest.mark.parametrize("key", ["CVE-1::pypi:a:b", "GHSA-ab/cd::pypi:x"])
+def test_triage_keys_accepted_by_vex_do_not_fail_legacy_dismissal_cleanup(tmp_state_dir: Path, key: str):
+    svc = service(
+        FakeOsv(),
+        [],
+        tmp_state_dir,
+        vulnerabilities_epss_enabled=False,
+        vulnerabilities_vex_file=str(tmp_state_dir / "triage.vex.json"),
+    )
+    set_error = None
+
+    try:
+        svc.set_triage(key, VulnerabilityTriage("CONFIRMED"))
+    except Exception as exc:  # turn the historical cleanup exception into a behavioural assertion
+        set_error = exc
+
+    assert set_error is None
+    assert key in svc.vex.decisions()
+    clear_error = None
+
+    try:
+        svc.clear_triage(key)
+    except Exception as exc:
+        clear_error = exc
+
+    assert clear_error is None
+    assert key not in svc.vex.decisions()
+
+
 def test_not_scanned_shape_matches_golden_keys(tmp_state_dir: Path):
     expected = golden("vulnerabilities")
     report = service(FakeOsv(), [JINJA, FLASK], tmp_state_dir).report()

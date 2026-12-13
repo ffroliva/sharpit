@@ -116,7 +116,8 @@ class VulnerabilityService:
 
     def set_triage(self, key: str, triage: VulnerabilityTriage) -> None:
         self.vex.set(key, triage)
-        self.dismissals.remove(key)
+        if key in self.dismissals.list():
+            self.dismissals.remove(key)
 
     def clear_triage(self, key: str) -> None:
         legacy = key in self.dismissals.list()
@@ -125,7 +126,8 @@ class VulnerabilityService:
         except VexError as exc:
             if exc.status != 409 or not legacy or key in self.vex.decisions():
                 raise
-        self.dismissals.remove(key)
+        if key in self.dismissals.list():
+            self.dismissals.remove(key)
 
     def _inventory_only(self, status: str, message: str, enabled: bool, refresh: bool = False) -> _Scan:
         packages = self._packages
