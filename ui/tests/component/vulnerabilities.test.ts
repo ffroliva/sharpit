@@ -672,6 +672,24 @@ describe('Dependencies licence and VEX evidence', () => {
     expect(document.activeElement).toBe(edit);
   });
 
+  it('returns focus to the triage button after a saved decision', async () => {
+    fetchMock.mockImplementation(async (_url: unknown, init?: RequestInit) =>
+      init?.method === 'POST' ? new Response(null, { status: 204 }) : json(200, scanned()),
+    );
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    const edit = button(/triage/i);
+    edit.click();
+    await until(() => expect(target.querySelector('form select')).not.toBeNull());
+    const decision = target.querySelector<HTMLSelectElement>('form select')!;
+    decision.value = 'CONFIRMED';
+    decision.dispatchEvent(new Event('change', { bubbles: true }));
+    await until(() => expect(button(/save/i).disabled).toBe(false));
+    button(/save/i).click();
+    await until(() => expect(target.querySelector('form[aria-label="Vulnerability triage"]')).toBeNull());
+    await until(() => expect(document.activeElement).toBe(edit));
+  });
+
   it('renders justification labels with their submitted values', async () => {
     const r = scanned();
     fetchMock.mockResolvedValue(json(200, r));

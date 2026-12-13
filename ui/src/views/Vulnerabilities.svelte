@@ -192,6 +192,7 @@
       }
       report = normalizeReport(await get<unknown>('vulnerabilities'));
       announcement = method === 'DELETE' ? 'Triage cleared; the finding is active.' : 'Triage saved.';
+      triageSaving = false; // the trigger is disabled while saving, and a disabled button cannot take focus back
       await closeTriage();
     } catch (error) {
       editor.error = `${method === 'DELETE' ? 'Unable to clear triage' : 'Unable to save triage'}: ${errorText(error)}`;
