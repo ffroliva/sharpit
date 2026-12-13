@@ -589,7 +589,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 ## 0.12.0 against BootUI 2.7.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (72 entries):
+the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (78 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -663,5 +663,11 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (72 entries):
 | pentest | pentest:cacheable-auth-challenge | adapted | PT-A04-001 follows BootUI's public, s-maxage, no-store, private and no-cache decisions; evidence uses a closed Cache-Control directive summary to avoid exposing arbitrary directive arguments. |
 | pentest | pentest:browser-document-detection | adapted | HTML and SVG media types, HTML doctypes, and `<html>`/`<svg>` markers at the start of an untyped body identify browser documents; other typed media including JSON are rejected by the document allow-list. Spring whitelabel 404 detection has no FastAPI or Starlette equivalent. |
 | pentest | pentest:session-cookie-severity | adapted | SEC-SESSION-002 and SEC-SESSION-004 follow BootUI's levels for the Secure flag. Each mounted app's session cookie keeps its own severity where BootUI has one per rule: severityCounts counts each occurrence at its level, and dismissing one lowers the rule to the highest that remains. |
+| pentest | QS-TLS-003 | adapted | Retains the BootUI ID, HIGH severity and rule name; the description and recommendation identify Python requests/httpx calls and unverified SSL contexts because Python has no Quarkus TLS registry properties. |
+| pentest | QS-TLS-005 | adapted | Retains the BootUI ID, HIGH severity and rule name; the description and recommendation identify SSLContext hostname and certificate checks because Python has no Quarkus TLS registry properties. |
+| pentest | PT-A08-001 | adapted | Retains the BootUI ID and HIGH severity; the Python title, detail and recommendation cover pickle, dill, jsonpickle and unsafe PyYAML sinks because Jackson default typing and jdk.serialFilter do not exist in Python. |
+| pentest | QS-AUTH-004 | adapted | Retains the BootUI ID, MEDIUM severity and rule name; the detail and recommendation cover statically recognized PyJWT decode calls because Python has no mp.jwt.verify.issuer setting. |
+| pentest | PT-A05-016 | adapted | Retains the BootUI ID and MEDIUM severity; the Python title, detail and recommendation use mounted diagnostic routes and static FastAPI authentication metadata because Spring MVC actuator mappings and Spring Security filter chains do not exist in ASGI. |
+| pentest | PT-A05-040 | adapted | Retains the BootUI ID and INFO severity; the Python title, detail and recommendation identify mounted /metrics and /prometheus routes because BootUI's Spring /actuator/prometheus mapping has no direct ASGI route equivalent. |
 | database | rule:DB-SERVER-009 | adapted | BootUI also judges Oracle (below 19c); The Oracle branch is not ported yet, because sharpit reads no Oracle catalog; it is planned with the Oracle advisor. The version is the one the SQLAlchemy dialect reports (server_version_info) instead of JDBC DatabaseMetaData, and an engine whose dialect is not PostgreSQL, MySQL or MariaDB is skipped. |
 | database | rule:DB-POOL-006 | adapted | BootUI judges Agroal pooling-enabled and background, foreground and borrow validation, and HikariCP validationTimeout and connectionTestQuery; SQLAlchemy has none of these, so the rule fires only for NullPool (pooling disabled) and leaves pool_pre_ping to DB-POOL-001. NullPool is deliberate behind an external pooler such as PgBouncer, which sharpit cannot detect (a URL value is never read), so the rule still reports it at MEDIUM and its text and recommendation say to dismiss the finding when an external pooler multiplexes the connections. SQLite is not judged, as in BootUI's server-datasource scope. |
