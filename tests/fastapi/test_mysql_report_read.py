@@ -92,7 +92,7 @@ def test_mysql_report_emits_v27_fields_and_cached_get_runs_no_sql() -> None:
     )
     assert datasource["sections"][0]["id"] == "vital-signs"
     assert datasource["sections"][0]["scope"] == "SERVER"
-    assert {"id", "label", "value", "unit", "scope", "source"} == set(datasource["vitalSigns"][0])
+    assert set(datasource["vitalSigns"][0]) == {"id", "label", "value", "unit", "scope", "source"}
 
     sql_count = len(engine.conn.sql)
     cached = client.get("/sharpit/api/mysql")

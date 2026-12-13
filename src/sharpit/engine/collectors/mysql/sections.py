@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any, cast
@@ -72,6 +72,7 @@ from sharpit.engine.masking import Exposure, Masker
 
 # A collector called without the context's masker still masks (fails closed).
 _STRICT = Masker(Exposure.MASKED, True)
+_PERFORMANCE_SCHEMA_UNAVAILABLE = "Performance Schema availability is unknown or disabled."
 
 
 @dataclass(frozen=True)
@@ -128,7 +129,11 @@ class ObjectInstrumentation:
 
 
 def _flag(value: Any) -> str:
-    return "ENABLED" if value == "YES" else "DISABLED" if value == "NO" else "UNKNOWN"
+    if value == "YES":
+        return "ENABLED"
+    if value == "NO":
+        return "DISABLED"
+    return "UNKNOWN"
 
 
 def _combine(first: str, second: str) -> str:
@@ -142,7 +147,12 @@ def collect_capabilities(conn: Any, data: DataSourceData, masker: Masker = _STRI
     version, comment, raw_pfs, pfs_readability = _probe_identity(conn, data, masker)
     is_mariadb = _is_mariadb(conn, version, comment)
     data.server_version = version or None
-    data.server_flavor = "MARIADB" if is_mariadb else "ORACLE_MYSQL" if version else None
+    if is_mariadb:
+        data.server_flavor = "MARIADB"
+    elif version:
+        data.server_flavor = "ORACLE_MYSQL"
+    else:
+        data.server_flavor = None
     pfs_enabled = _performance_schema_state(raw_pfs)
     source_states = {
         "performance-schema": {
@@ -210,7 +220,11 @@ def _performance_schema_state(raw: Any) -> bool | None:
 
 
 def _enabled_state(enabled: bool | None) -> str:
-    return "ENABLED" if enabled is True else "DISABLED" if enabled is False else "UNKNOWN"
+    if enabled is True:
+        return "ENABLED"
+    if enabled is False:
+        return "DISABLED"
+    return "UNKNOWN"
 
 
 def _read_connection_identity(conn: Any, data: DataSourceData, is_mariadb: bool) -> None:
@@ -346,7 +360,7 @@ def collect_sessions(conn: Any, masker: Masker, limits: RowLimits, data: DataSou
     if data.connection_id is None:
         return section_dto("sessions", "SKIPPED", "The current connection ID is unavailable for self-exclusion.")
     if data.capabilities.get("performanceSchema") is not True:
-        return section_dto("sessions", "SKIPPED", "Performance Schema availability is unknown or disabled.")
+        return section_dto("sessions", "SKIPPED", _PERFORMANCE_SCHEMA_UNAVAILABLE)
     limit = limits.max_sessions
     try:
         rows = _rows(conn, SESSIONS_SQL, (data.database_name, data.connection_id, limit + 1))
@@ -424,11 +438,28 @@ def _number(value: Any) -> float | None:
     return result if result < float("inf") else None
 
 
+def _statement_row(row: Row, digest_text: str | None, timed: bool) -> Dto:
+    return {
+        "digest": row.get("digest"),
+        "schema": row.get("schema_name"),
+        "digestText": digest_text,
+        "calls": _counter(row.get("calls")),
+        "totalTimeMs": _milliseconds(row.get("total_time"), timed),
+        "averageTimeMs": _milliseconds(row.get("average_time"), timed),
+        "maxTimeMs": _milliseconds(row.get("max_time"), timed),
+        "rowsExamined": _counter(row.get("rows_examined")),
+        "rowsSent": _counter(row.get("rows_sent")),
+        "errors": _counter(row.get("errors")),
+        "temporaryTables": _counter(row.get("temporary_tables")),
+        "temporaryDiskTables": _counter(row.get("temporary_disk_tables")),
+    }
+
+
 def collect_statements(conn: Any, masker: Masker, limits: RowLimits, data: DataSourceData) -> Dto:
     if data.database_name is None:
         return section_dto("statements", "SKIPPED", "No selected schema is available for statement digests.")
     if data.capabilities.get("performanceSchema") is not True:
-        return section_dto("statements", "SKIPPED", "Performance Schema availability is unknown or disabled.")
+        return section_dto("statements", "SKIPPED", _PERFORMANCE_SCHEMA_UNAVAILABLE)
     state = data.capabilities.get("sourceStates", {}).get("statement-digest", {})
     collection = state.get("collection", "UNKNOWN")
     if collection == "DISABLED":
@@ -444,22 +475,8 @@ def collect_statements(conn: Any, masker: Masker, limits: RowLimits, data: DataS
         return section_dto("statements", "FAILED", _reason(masker, exc))
 
     for row in retained:
-        data.statements.append(
-            {
-                "digest": row.get("digest"),
-                "schema": row.get("schema_name"),
-                "digestText": mysql_query_text(masker, row.get("digest_text")),
-                "calls": _counter(row.get("calls")),
-                "totalTimeMs": _milliseconds(row.get("total_time"), timed),
-                "averageTimeMs": _milliseconds(row.get("average_time"), timed),
-                "maxTimeMs": _milliseconds(row.get("max_time"), timed),
-                "rowsExamined": _counter(row.get("rows_examined")),
-                "rowsSent": _counter(row.get("rows_sent")),
-                "errors": _counter(row.get("errors")),
-                "temporaryTables": _counter(row.get("temporary_tables")),
-                "temporaryDiskTables": _counter(row.get("temporary_disk_tables")),
-            }
-        )
+        digest_text = mysql_query_text(masker, row.get("digest_text"))
+        data.statements.append(_statement_row(row, digest_text, timed))
     data.truncated = data.truncated or truncated
     reasons: list[str] = []
     if collection != "ENABLED" or not timed:
@@ -493,11 +510,33 @@ def collect_statements(conn: Any, masker: Masker, limits: RowLimits, data: DataS
     return section_dto("statements", "AVAILABLE", " ".join(reasons) or None, len(retained), truncated)
 
 
+def _index_row(row: Row, data: DataSourceData, collection: str, timing: str) -> Dto:
+    if data.object_instrumentation is None:
+        local_collection, local_timing = "UNKNOWN", "UNKNOWN"
+    else:
+        local_collection, local_timing = data.object_instrumentation.for_object(row.get("table_name"))
+    effective_collection = _combine(collection, local_collection)
+    effective_timing = _combine(timing, local_timing)
+    collected = effective_collection == "ENABLED"
+    return {
+        "tableSchema": row.get("table_schema"),
+        "tableName": row.get("table_name"),
+        "indexName": row.get("index_name"),
+        "readOperations": _counter(row.get("read_ops")) if collected else None,
+        "writeOperations": _counter(row.get("write_ops")) if collected else None,
+        "fetchOperations": _counter(row.get("fetches")) if collected else None,
+        "insertOperations": _counter(row.get("inserts")) if collected else None,
+        "updateOperations": _counter(row.get("updates")) if collected else None,
+        "deleteOperations": _counter(row.get("deletes")) if collected else None,
+        "totalTimeMs": _milliseconds(row.get("time"), effective_timing == "ENABLED"),
+    }
+
+
 def collect_indexes(conn: Any, limits: RowLimits, data: DataSourceData, masker: Masker = _STRICT) -> Dto:
     if data.database_name is None:
         return section_dto("indexes", "SKIPPED", "No selected schema is available for index I/O statistics.")
     if data.capabilities.get("performanceSchema") is not True:
-        return section_dto("indexes", "SKIPPED", "Performance Schema availability is unknown or disabled.")
+        return section_dto("indexes", "SKIPPED", _PERFORMANCE_SCHEMA_UNAVAILABLE)
     limit = limits.max_indexes
     try:
         rows = _rows(conn, INDEX_USAGE_SQL, (data.database_name, limit + 1))
@@ -508,29 +547,7 @@ def collect_indexes(conn: Any, limits: RowLimits, data: DataSourceData, masker: 
     state = data.capabilities.get("sourceStates", {}).get("table-io", {})
     global_collection = state.get("collection", "UNKNOWN")
     global_timing = state.get("timing", "UNKNOWN")
-    for row in retained:
-        local_collection, local_timing = (
-            data.object_instrumentation.for_object(row.get("table_name"))
-            if data.object_instrumentation is not None
-            else ("UNKNOWN", "UNKNOWN")
-        )
-        collection = _combine(global_collection, local_collection)
-        timing = _combine(global_timing, local_timing)
-        collected = collection == "ENABLED"
-        data.indexes.append(
-            {
-                "tableSchema": row.get("table_schema"),
-                "tableName": row.get("table_name"),
-                "indexName": row.get("index_name"),
-                "readOperations": _counter(row.get("read_ops")) if collected else None,
-                "writeOperations": _counter(row.get("write_ops")) if collected else None,
-                "fetchOperations": _counter(row.get("fetches")) if collected else None,
-                "insertOperations": _counter(row.get("inserts")) if collected else None,
-                "updateOperations": _counter(row.get("updates")) if collected else None,
-                "deleteOperations": _counter(row.get("deletes")) if collected else None,
-                "totalTimeMs": _milliseconds(row.get("time"), timing == "ENABLED"),
-            }
-        )
+    data.indexes.extend(_index_row(row, data, global_collection, global_timing) for row in retained)
     data.truncated = data.truncated or truncated
     reason = None
     if global_collection != "ENABLED":
@@ -585,38 +602,21 @@ def _read_table_usage(
     return io_rows, collection, timing, truncated, reasons
 
 
-def collect_tables(conn: Any, limits: RowLimits, data: DataSourceData, masker: Masker = _STRICT) -> Dto:
-    if data.database_name is None:
-        return section_dto("tables", "SKIPPED", "No selected schema is available for table I/O statistics.")
-
-    limit = limits.max_tables
-    folded = data.lower_case_table_names not in (None, 0)
-    catalog_sql = TABLES_FOLDED_SQL if folded else TABLES_EXACT_SQL
-    try:
-        catalog_rows, truncated = read_one_past(
-            _rows(conn, catalog_sql, (data.database_name, data.database_name, limit + 1)), limit
-        )
-    except Exception as exc:  # noqa: BLE001 - a catalog failure makes this section unavailable
-        return section_dto("tables", "FAILED", _reason(masker, exc))
-
-    source = data.capabilities.get("sourceStates", {}).get("table-io", {})
-    collection = source.get("collection", "UNKNOWN")
-    timing = source.get("timing", "UNKNOWN")
-    io_rows, collection, timing, io_truncated, reasons = _read_table_usage(
-        conn, data, folded, limit, collection, timing, masker
-    )
-    truncated = truncated or io_truncated
-
-    usage_by_object = {row.get("instrumentation_name"): row for row in io_rows}
+def _table_rows(
+    catalog_rows: list[Row],
+    usage_by_object: dict[Any, Row],
+    data: DataSourceData,
+    collection: str,
+    timing: str,
+) -> tuple[list[str], list[str]]:
     collections: list[str] = []
     timings: list[str] = []
     for row in catalog_rows:
         key = row.get("instrumentation_name")
-        local_collection, local_timing = (
-            data.object_instrumentation.for_object(row.get("table_name"))
-            if data.object_instrumentation is not None
-            else ("UNKNOWN", "UNKNOWN")
-        )
+        if data.object_instrumentation is None:
+            local_collection, local_timing = "UNKNOWN", "UNKNOWN"
+        else:
+            local_collection, local_timing = data.object_instrumentation.for_object(row.get("table_name"))
         effective_collection = _combine(collection, local_collection)
         effective_timing = _combine(timing, local_timing)
         collections.append(effective_collection)
@@ -640,10 +640,43 @@ def collect_tables(conn: Any, limits: RowLimits, data: DataSourceData, masker: M
                 "totalTimeMs": _milliseconds(usage.get("time"), timed),
             }
         )
-    collection = (
-        collections[0] if collections and len(set(collections)) == 1 else "UNKNOWN" if collections else collection
+    return collections, timings
+
+
+def _uniform_state(values: list[str], fallback: str) -> str:
+    if not values:
+        return fallback
+    if len(set(values)) == 1:
+        return values[0]
+    return "UNKNOWN"
+
+
+def collect_tables(conn: Any, limits: RowLimits, data: DataSourceData, masker: Masker = _STRICT) -> Dto:
+    if data.database_name is None:
+        return section_dto("tables", "SKIPPED", "No selected schema is available for table I/O statistics.")
+
+    limit = limits.max_tables
+    folded = data.lower_case_table_names not in (None, 0)
+    catalog_sql = TABLES_FOLDED_SQL if folded else TABLES_EXACT_SQL
+    try:
+        catalog_rows, truncated = read_one_past(
+            _rows(conn, catalog_sql, (data.database_name, data.database_name, limit + 1)), limit
+        )
+    except Exception as exc:  # noqa: BLE001 - a catalog failure makes this section unavailable
+        return section_dto("tables", "FAILED", _reason(masker, exc))
+
+    source = data.capabilities.get("sourceStates", {}).get("table-io", {})
+    collection = source.get("collection", "UNKNOWN")
+    timing = source.get("timing", "UNKNOWN")
+    io_rows, collection, timing, io_truncated, reasons = _read_table_usage(
+        conn, data, folded, limit, collection, timing, masker
     )
-    timing = timings[0] if timings and len(set(timings)) == 1 else "UNKNOWN" if timings else timing
+    truncated = truncated or io_truncated
+
+    usage_by_object = {row.get("instrumentation_name"): row for row in io_rows}
+    collections, timings = _table_rows(catalog_rows, usage_by_object, data, collection, timing)
+    collection = _uniform_state(collections, collection)
+    timing = _uniform_state(timings, timing)
     if collection != "ENABLED" and not any("collection" in reason for reason in reasons):
         reasons.append(
             "Table I/O collection is disabled or unknown for retained objects; operation counts are withheld."
@@ -660,50 +693,70 @@ def collect_tables(conn: Any, limits: RowLimits, data: DataSourceData, masker: M
     return section_dto("tables", "AVAILABLE", " ".join(reasons) or None, len(catalog_rows), truncated)
 
 
+def _row_lock_query(data: DataSourceData, database_name: str, limit: int) -> tuple[str, tuple[Any, ...]]:
+    if data.capabilities.get("isMariaDb"):
+        prefix = f"`{database_name.replace('`', '``')}`."
+        if data.lower_case_table_names not in (None, 0):
+            sql = ROW_LOCK_WAITS_MARIADB_SQL
+        else:
+            sql = ROW_LOCK_WAITS_MARIADB_EXACT_SQL
+        return sql, (len(prefix), prefix, limit + 1)
+    return ROW_LOCK_WAITS_SQL, (database_name, limit + 1, limit + 1)
+
+
+def _row_lock_entries(rows: list[Row], data: DataSourceData, locks: list[Dto]) -> None:
+    for row in rows:
+        if data.capabilities.get("isMariaDb"):
+            row = {
+                **row,
+                "schema_name": data.database_name,
+                "object_name": _locked_object(row.get("lock_table")),
+                "index_name": row.get("index_name"),
+            }
+        locks.append(
+            {
+                "kind": "ROW",
+                "requestingThreadId": _counter(row.get("requesting_thread")),
+                "blockingThreadId": _counter(row.get("blocking_thread")),
+                "schemaName": row.get("schema_name"),
+                "objectName": row.get("object_name"),
+                "indexName": row.get("index_name"),
+                "requestedMode": row.get("requested_mode"),
+                "blockingMode": row.get("blocking_mode"),
+                "status": "WAITING",
+            }
+        )
+
+
+def _metadata_lock_entries(rows: list[Row]) -> Iterator[Dto]:
+    for row in rows:
+        yield {
+            "kind": "METADATA",
+            "requestingThreadId": _counter(row.get("requesting_thread")),
+            "blockingThreadId": None,
+            "schemaName": row.get("schema_name"),
+            "objectName": row.get("object_name"),
+            "indexName": None,
+            "requestedMode": row.get("requested_mode"),
+            "blockingMode": None,
+            "status": "PENDING",
+        }
+
+
 def collect_lock_waits(conn: Any, masker: Masker, limits: RowLimits, data: DataSourceData) -> Dto:
     if data.database_name is None:
         return section_dto("lock-waits", "SKIPPED", "No selected schema is available for lock-wait evidence.")
     if data.capabilities.get("performanceSchema") is not True:
-        return section_dto("lock-waits", "SKIPPED", "Performance Schema availability is unknown or disabled.")
+        return section_dto("lock-waits", "SKIPPED", _PERFORMANCE_SCHEMA_UNAVAILABLE)
 
     limit = limits.max_lock_waits
     errors: list[str] = []
     locks: list[Dto] = []
     row_source: Dto = {"readability": "READABLE", "collection": "ENABLED", "timing": "NOT_APPLICABLE"}
     try:
-        if data.capabilities.get("isMariaDb"):
-            prefix = f"`{data.database_name.replace('`', '``')}`."
-            sql = (
-                ROW_LOCK_WAITS_MARIADB_SQL
-                if data.lower_case_table_names not in (None, 0)
-                else ROW_LOCK_WAITS_MARIADB_EXACT_SQL
-            )
-            parameters = (len(prefix), prefix, limit + 1)
-        else:
-            sql = ROW_LOCK_WAITS_SQL
-            parameters = (data.database_name, limit + 1, limit + 1)
+        sql, parameters = _row_lock_query(data, data.database_name, limit)
         rows, row_truncated = read_one_past(_rows(conn, sql, parameters), limit)
-        for row in rows:
-            if data.capabilities.get("isMariaDb"):
-                row = {
-                    **row,
-                    "schema_name": data.database_name,
-                    "object_name": _locked_object(row.get("lock_table")),
-                    "index_name": row.get("index_name"),
-                }
-            locks.append(
-                {
-                    "kind": "ROW",
-                    "requestingThreadId": _counter(row.get("requesting_thread")),
-                    "blockingThreadId": _counter(row.get("blocking_thread")),
-                    "schemaName": row.get("schema_name"),
-                    "objectName": row.get("object_name"),
-                    "indexName": row.get("index_name"),
-                    "requestedMode": row.get("requested_mode"),
-                    "blockingMode": row.get("blocking_mode"),
-                    "status": "WAITING",
-                }
-            )
+        _row_lock_entries(rows, data, locks)
     except Exception as exc:  # noqa: BLE001 - metadata evidence remains independently readable
         row_source = {"readability": _readability(exc), "collection": "UNKNOWN", "timing": "NOT_APPLICABLE"}
         row_truncated = False
@@ -721,20 +774,7 @@ def collect_lock_waits(conn: Any, masker: Masker, limits: RowLimits, data: DataS
             metadata_rows = _rows(conn, METADATA_LOCKS_SQL, (data.database_name, max(1, remaining + 1)))
             retained, metadata_truncated = read_one_past(metadata_rows, remaining)
             truncated = truncated or metadata_truncated
-            locks.extend(
-                {
-                    "kind": "METADATA",
-                    "requestingThreadId": _counter(row.get("requesting_thread")),
-                    "blockingThreadId": None,
-                    "schemaName": row.get("schema_name"),
-                    "objectName": row.get("object_name"),
-                    "indexName": None,
-                    "requestedMode": row.get("requested_mode"),
-                    "blockingMode": None,
-                    "status": "PENDING",
-                }
-                for row in retained
-            )
+            locks.extend(_metadata_lock_entries(retained))
         except Exception as exc:  # noqa: BLE001 - preserve row-lock records on metadata privilege failures
             metadata_readability = _readability(exc)
             metadata_collection = "UNKNOWN"
@@ -757,31 +797,31 @@ def collect_lock_waits(conn: Any, masker: Masker, limits: RowLimits, data: DataS
     return section_dto("lock-waits", "AVAILABLE", " ".join(errors) or None, len(locks), truncated)
 
 
+def _quoted_name(lock_table: str, position: int) -> tuple[str, int]:
+    name: list[str] = []
+    while position < len(lock_table):
+        char = lock_table[position]
+        position += 1
+        if char != "`":
+            name.append(char)
+        elif position < len(lock_table) and lock_table[position] == "`":
+            name.append("`")
+            position += 1
+        else:
+            break
+    return "".join(name), position
+
+
 def _locked_object(lock_table: Any) -> str | None:
     if not isinstance(lock_table, str):
         return None
-    position = 0
-    names: list[str] = []
-    for expected in ("`", ".`", ""):
-        if expected:
-            if not lock_table.startswith(expected, position):
-                return None
-            position += len(expected)
-        if expected == "":
-            break
-        name: list[str] = []
-        while position < len(lock_table):
-            char = lock_table[position]
-            position += 1
-            if char != "`":
-                name.append(char)
-            elif position < len(lock_table) and lock_table[position] == "`":
-                name.append("`")
-                position += 1
-            else:
-                break
-        names.append("".join(name))
-    return names[1] if len(names) == 2 else None
+    if not lock_table.startswith("`", 0):
+        return None
+    _schema, position = _quoted_name(lock_table, 1)
+    if not lock_table.startswith(".`", position):
+        return None
+    table, _position = _quoted_name(lock_table, position + 2)
+    return table
 
 
 _METRIC_LABELS = {
@@ -808,21 +848,22 @@ _METRIC_LABELS = {
 _STATUS_METRIC_COUNT = 17
 
 
+def _metric_unit(metric_id: str) -> str:
+    if metric_id == "Uptime":
+        return "seconds"
+    if metric_id == "Innodb_row_lock_time":
+        return "milliseconds"
+    if "pages_" in metric_id.lower():
+        return "pages"
+    return "count"
+
+
 def _metric(metric_id: str, value: str | None) -> Dto:
-    unit = (
-        "seconds"
-        if metric_id == "Uptime"
-        else "milliseconds"
-        if metric_id == "Innodb_row_lock_time"
-        else "pages"
-        if "pages_" in metric_id.lower()
-        else "count"
-    )
     return {
         "id": metric_id,
         "label": _METRIC_LABELS[metric_id],
         "value": value,
-        "unit": unit,
+        "unit": _metric_unit(metric_id),
         "scope": "SERVER",
         "source": "global_status",
     }
