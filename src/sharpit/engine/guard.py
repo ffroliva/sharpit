@@ -77,7 +77,6 @@ def has_forwarding_header(headers: Mapping[str, str]) -> bool:
 _GLOBAL_WRITE_SUBJECTS = {
     "/dismissed-rules": "dismissed-rules",
     "/dismissed-findings": "dismissed-findings",
-    "/vulnerabilities/triage": "vulnerabilities",
 }
 _DISMISSALS = "/dismissed-rules/"
 _BEARER = "bearer "
