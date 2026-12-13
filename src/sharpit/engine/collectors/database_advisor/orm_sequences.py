@@ -1,4 +1,4 @@
-"""Sequence declaration parsing and PostgreSQL sequence inventory checks for DB-HIB-014."""
+"""Sequence declarations and PostgreSQL sequence inventory checks for DB-HIB-014."""
 
 from __future__ import annotations
 
@@ -13,6 +13,11 @@ _SEQUENCES_CUT = (
 )
 
 
+def _stored(identifier: str) -> str:
+    """The name PostgreSQL stores: SQLAlchemy quotes it, keeping its case, unless ``quote=False``."""
+    return identifier.lower() if getattr(identifier, "quote", None) is False else str(identifier)
+
+
 def _sequence_dict(seq: Any) -> dict[str, Any] | None:
     if type(seq).__name__ != "Sequence" or bool(getattr(seq, "optional", False)):
         return None
@@ -20,12 +25,7 @@ def _sequence_dict(seq: Any) -> dict[str, Any] | None:
     if not isinstance(name, str):
         return None
     schema = getattr(seq, "schema", None)
-    quote = getattr(seq, "quote", None)
-    return {
-        "name": name,
-        "schema": schema if isinstance(schema, str) and schema.strip() else None,
-        "quote": quote is True,
-    }
+    return {"name": _stored(name), "schema": _stored(schema) if isinstance(schema, str) and schema.strip() else None}
 
 
 def declared_sequence(column: Any) -> dict[str, Any] | None:
@@ -38,81 +38,6 @@ def declared_sequence(column: Any) -> dict[str, Any] | None:
     if type(arg).__name__ == "next_value":
         return _sequence_dict(getattr(arg, "sequence", None))
     return None
-
-
-def _consume_quoted(text: str, start: int, quote: str) -> tuple[str, int] | None:
-    buf: list[str] = [quote]
-    i = start + 1
-    while i < len(text):
-        ch = text[i]
-        buf.append(ch)
-        if ch == quote:
-            if i + 1 < len(text) and text[i + 1] == quote:
-                buf.append(quote)
-                i += 2
-                continue
-            return "".join(buf), i + 1
-        i += 1
-    return None
-
-
-def _split_qualified_identifier(text: str) -> list[str]:
-    parts: list[str] = []
-    buf: list[str] = []
-    i = 0
-    while i < len(text):
-        ch = text[i]
-        if ch in ('"', "`"):
-            if "".join(buf).strip():
-                return []
-            consumed = _consume_quoted(text, i, ch)
-            if consumed is None:
-                return []
-            token, i = consumed
-            buf.append(token)
-            continue
-        if ch == ".":
-            token = "".join(buf).strip()
-            if not token:
-                return []
-            parts.append(token)
-            buf.clear()
-        else:
-            buf.append(ch)
-        i += 1
-    tail = "".join(buf).strip()
-    if not tail:
-        return []
-    parts.append(tail)
-    return parts
-
-
-def _unquote_and_fold(identifier: str, *, force_quoted: bool = False) -> tuple[str, bool]:
-    if len(identifier) >= 2 and identifier[0] == identifier[-1] and identifier[0] in ('"', "`"):
-        quote = identifier[0]
-        return identifier[1:-1].replace(quote + quote, quote), True
-    if force_quoted:
-        return identifier, True
-    return identifier.lower(), False
-
-
-def _parse_sequence(seq: dict[str, Any]) -> tuple[str | None, str, bool] | None:
-    raw_name = str(seq.get("name") or "").strip()
-    if not raw_name:
-        return None
-    explicit_schema = seq.get("schema")
-    parts = _split_qualified_identifier(raw_name)
-    if not parts or len(parts) > 2:
-        return None
-    if len(parts) == 2:
-        if explicit_schema is not None:
-            return None
-        schema_name, _schema_quoted = _unquote_and_fold(parts[0])
-        seq_name, seq_quoted = _unquote_and_fold(parts[1], force_quoted=bool(seq.get("quote")))
-        return schema_name, seq_name, seq_quoted
-    schema_name = _unquote_and_fold(str(explicit_schema).strip())[0] if explicit_schema is not None else None
-    seq_name, seq_quoted = _unquote_and_fold(parts[0], force_quoted=bool(seq.get("quote")))
-    return schema_name, seq_name, seq_quoted
 
 
 def _observed_sequences(source: Source) -> list[tuple[str | None, str]] | str:
@@ -138,10 +63,6 @@ def _observed_sequences(source: Source) -> list[tuple[str | None, str]] | str:
     return result
 
 
-def _sequence_matches(observed_name: str, expected_name: str, *, quoted: bool) -> bool:
-    return observed_name == expected_name if quoted else observed_name.lower() == expected_name.lower()
-
-
 def _sequence_hit(source: Source, table: Table, column: dict[str, Any], raw_name: str, qualified_name: str) -> Hit:
     where = f"{table['name']}.{column['name']}"
     return (
@@ -153,38 +74,24 @@ def _sequence_hit(source: Source, table: Table, column: dict[str, Any], raw_name
 
 
 def _check_one_sequence(
-    source: Source,
-    declared: Table,
-    column: dict[str, Any],
-    observed: list[tuple[str | None, str]],
-    observed_schemas: set[str],
+    source: Source, declared: Table, column: dict[str, Any], observed: list[tuple[str | None, str]]
 ) -> tuple[int, Hit | None, str | None]:
-    seq = cast("dict[str, Any]", column["sequence"])
-    raw_name = str(seq["name"])
-    parsed = _parse_sequence(seq)
-    if parsed is None:
-        return 0, None, f"Column `{declared['name']}.{column['name']}`: Sequence qualification is malformed."
-    parsed_schema, resolved_name, quoted = parsed
-    if parsed_schema is not None:
-        if any(
-            obs_schema is not None
-            and obs_schema.lower() == parsed_schema.lower()
-            and _sequence_matches(obs_name, resolved_name, quoted=quoted)
-            for obs_schema, obs_name in observed
-        ):
+    sequence = cast("dict[str, Any]", column["sequence"])
+    name, schema = str(sequence["name"]), cast("str | None", sequence["schema"])
+    if schema is None:
+        if any(found == name for _schema, found in observed):
             return 1, None, None
-        if parsed_schema.lower() not in observed_schemas:
-            return (
-                0,
-                None,
-                f"Column `{declared['name']}.{column['name']}`: Sequence targets schema `{parsed_schema}`, outside the "
-                "current_schema()-scoped PostgreSQL sequence inventory.",
-            )
-        qualified_name = f"{parsed_schema}.{resolved_name}"
-        return 1, _sequence_hit(source, declared, column, raw_name, qualified_name), None
-    if any(_sequence_matches(obs_name, resolved_name, quoted=quoted) for _obs_schema, obs_name in observed):
+        return 1, _sequence_hit(source, declared, column, name, name), None
+    if (schema, name) in observed:
         return 1, None, None
-    return 1, _sequence_hit(source, declared, column, raw_name, resolved_name), None
+    if all(found != schema for found, _name in observed):
+        return (
+            0,
+            None,
+            f"Column `{declared['name']}.{column['name']}`: Sequence targets schema `{schema}`, outside the "
+            "current_schema()-scoped PostgreSQL sequence inventory.",
+        )
+    return 1, _sequence_hit(source, declared, column, name, f"{schema}.{name}"), None
 
 
 def missing_sequence(source: Source, pairs: list[tuple[Table, Table]]) -> Outcome:
@@ -202,12 +109,11 @@ def missing_sequence(source: Source, pairs: list[tuple[Table, Table]]) -> Outcom
     observed = _observed_sequences(source)
     if isinstance(observed, str):
         return observed
-    observed_schemas = {schema.lower() for schema, _name in observed if schema is not None}
     hits: list[Hit] = []
     eligible = 0
     unknown: str | None = None
     for declared, column in targets:
-        counted, hit, reason = _check_one_sequence(source, declared, column, observed, observed_schemas)
+        counted, hit, reason = _check_one_sequence(source, declared, column, observed)
         eligible += counted
         if hit is not None:
             hits.append(hit)

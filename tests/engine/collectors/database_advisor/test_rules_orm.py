@@ -672,9 +672,9 @@ def test_hib_014_missing_sequence_in_postgres_inventory_and_passes_when_present(
     present_vendor = {"sequences": {"rows": [{"seq": "orders_id_seq", "schema": "public"}], "truncated": False}}
     assert _check("DB-HIB-014", _source((reg,), _table("orders", ID), vendor=present_vendor)) == []
 
-    # Quoted qualified sequence name resolves cleanly when schema matches the observed inventory.
-    reg_quoted = _orders_with_sequence(sa.Sequence('"public"."orders_id_seq"'))
-    assert _check("DB-HIB-014", _source((reg_quoted,), _table("orders", ID), vendor=present_vendor)) == []
+    # A schema given as SQLAlchemy takes it resolves against the observed inventory.
+    reg_schema = _orders_with_sequence(sa.Sequence("orders_id_seq", schema="public"))
+    assert _check("DB-HIB-014", _source((reg_schema,), _table("orders", ID), vendor=present_vendor)) == []
 
     # Sequence.next_value() in server_default is also recognized.
     reg_sd = _orders_with_sequence(sa.Sequence("orders_id_seq"), as_server_default=True)
@@ -730,6 +730,31 @@ def test_hib_014_skips_unsupported_dialect_truncated_denied_cross_schema_and_cal
     reg_callable = _users(code=sa.Column("code", sa.Integer, default=host_default))
     assert isinstance(_check("DB-HIB-014", _source((reg_callable,), _table("users", ID), vendor=empty_vendor)), str)
     assert called is False
+
+
+def _sequence_outcome(sequence: Any, observed: str, schema: str = "public") -> Outcome:
+    vendor = {"sequences": {"rows": [{"seq": observed, "schema": schema}], "truncated": False}}
+    reg = _orders_with_sequence(sequence)
+    return _check("DB-HIB-014", _source((reg,), _table("orders", ID), vendor=vendor))
+
+
+def test_hib_014_matches_a_capitalised_name_exactly_as_sqlalchemy_quotes_it() -> None:
+    assert _targets(_sequence_outcome(sa.Sequence("OrdersSeq"), "ordersseq")) == ["db/orders.id"]
+    assert _sequence_outcome(sa.Sequence("OrdersSeq"), "OrdersSeq") == []
+
+
+def test_hib_014_folds_a_name_declared_unquoted() -> None:
+    assert _sequence_outcome(sa.Sequence("OrdersSeq", quote=False), "ordersseq") == []
+
+
+def test_hib_014_does_not_match_a_capitalised_schema_against_the_folded_one() -> None:
+    sequence = sa.Sequence("orders_id_seq", schema="Public")
+    assert isinstance(_sequence_outcome(sequence, "orders_id_seq"), str)
+
+
+def test_hib_014_reads_a_dot_in_a_sequence_name_as_part_of_the_name() -> None:
+    hit = _sequence_outcome(sa.Sequence("public.orders_id_seq"), "orders_id_seq")
+    assert _targets(hit) == ["db/orders.id"]
 
 
 def test_scan_leaves_a_configurable_registry_unconfigured() -> None:
