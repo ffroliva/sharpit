@@ -474,9 +474,9 @@ def collect_statements(conn: Any, masker: Masker, limits: RowLimits, data: DataS
     except Exception as exc:  # noqa: BLE001 - driver errors become the section's masked reason
         return section_dto("statements", "FAILED", _reason(masker, exc))
 
-    for row in retained:
-        digest_text = mysql_query_text(masker, row.get("digest_text"))
-        data.statements.append(_statement_row(row, digest_text, timed))
+    data.statements.extend(
+        _statement_row(row, mysql_query_text(masker, row.get("digest_text")), timed) for row in retained
+    )
     data.truncated = data.truncated or truncated
     reasons: list[str] = []
     if collection != "ENABLED" or not timed:
