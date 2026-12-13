@@ -545,7 +545,15 @@ def _vulnerability_routes(ctx: SharpitContext) -> list[BaseRoute]:
         except ActionBusy as exc:
             return json_response(exc.body(), 409)
 
-    async def vulnerability_triage(request: Request) -> Response:
+    return [
+        Route(f"{api}/vulnerabilities", vulnerabilities, methods=["GET"]),
+        Route(f"{api}/vulnerabilities/scan", vulnerabilities_scan, methods=["POST"]),
+        Route(f"{api}/vulnerabilities/triage", _vulnerability_triage(ctx), methods=["POST", "DELETE"]),
+    ]
+
+
+def _vulnerability_triage(ctx: SharpitContext) -> Callable[[Request], Any]:
+    async def handle(request: Request) -> Response:
         raw = await _read_capped(request, _VEX_TRIAGE_BODY_CAP)
         if raw is None:
             return error(413, _PAYLOAD_TOO_LARGE)
@@ -553,7 +561,7 @@ def _vulnerability_routes(ctx: SharpitContext) -> list[BaseRoute]:
         if body is None or not isinstance(body.get("key"), str):
             return error(400, _INVALID_TRIAGE_BODY)
         try:
-            service = vulnerability_service()
+            service = tools.vulnerability_service(ctx)
             if request.method == "DELETE":
                 service.clear_triage(body["key"])
             else:
@@ -566,11 +574,7 @@ def _vulnerability_routes(ctx: SharpitContext) -> list[BaseRoute]:
             return error(exc.status, str(exc))
         return Response(status_code=204, headers=dict(security_headers("api")))
 
-    return [
-        Route(f"{api}/vulnerabilities", vulnerabilities, methods=["GET"]),
-        Route(f"{api}/vulnerabilities/scan", vulnerabilities_scan, methods=["POST"]),
-        Route(f"{api}/vulnerabilities/triage", vulnerability_triage, methods=["POST", "DELETE"]),
-    ]
+    return handle
 
 
 def _rest_api_routes(ctx: SharpitContext) -> list[BaseRoute]:

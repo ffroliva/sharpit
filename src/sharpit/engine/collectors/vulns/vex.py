@@ -190,27 +190,9 @@ class CycloneDxVexFile:
         if len(data) > MAX_BYTES:
             raise VexError("The configured VEX document exceeds the 4 MiB limit.")
         try:
-            parsed = _parse(data.decode("utf-8"))
+            return _validated_document(data)
         except (UnicodeError, _SyntaxError, RecursionError, ValueError):
             raise VexError("The configured VEX document is not readable CycloneDX JSON.") from None
-        if not isinstance(parsed, dict):
-            raise VexError("The configured VEX document is not readable CycloneDX JSON.")
-        root: dict[str, Any] = cast(dict[str, Any], parsed)
-        if root.get("bomFormat") != "CycloneDX":
-            raise VexError("The configured VEX document is not readable CycloneDX JSON.")
-        for field in ("components",):
-            if field in root and not isinstance(root[field], list):
-                raise VexError("The configured VEX document is not readable CycloneDX JSON.")
-        if "vulnerabilities" not in root:
-            root["vulnerabilities"] = []
-        vulnerabilities_value = cast(object, root["vulnerabilities"])
-        if not isinstance(vulnerabilities_value, list):
-            raise VexError("The configured VEX document is not readable CycloneDX JSON.")
-        vulnerabilities = cast(list[Any], vulnerabilities_value)
-        if len(vulnerabilities) > MAX_STATEMENTS:
-            raise VexError("The configured VEX document is not readable CycloneDX JSON.")
-        root["vulnerabilities"] = vulnerabilities
-        return root
 
     def _save(self, root: dict[str, Any]) -> None:
         version = root.get("version")
@@ -393,6 +375,25 @@ def _parse(text: str) -> Any:
     return value
 
 
+def _validated_document(data: bytes) -> dict[str, Any]:
+    parsed = _parse(data.decode("utf-8"))
+    if not isinstance(parsed, dict):
+        raise ValueError("not an object")
+    root: dict[str, Any] = cast(dict[str, Any], parsed)
+    if root.get("bomFormat") != "CycloneDX":
+        raise ValueError("not CycloneDX")
+    if "components" in root and not isinstance(root["components"], list):
+        raise ValueError("invalid components")
+    vulnerabilities_value = cast(object, root.setdefault("vulnerabilities", []))
+    if not isinstance(vulnerabilities_value, list):
+        raise ValueError("invalid vulnerabilities")
+    vulnerabilities = cast(list[Any], vulnerabilities_value)
+    if len(vulnerabilities) > MAX_STATEMENTS:
+        raise ValueError("invalid vulnerabilities")
+    root["vulnerabilities"] = vulnerabilities
+    return root
+
+
 class _Parser:
     def __init__(self, text: str) -> None:
         self.text, self.i = text, 0
@@ -418,6 +419,9 @@ class _Parser:
             if self.text.startswith(token, self.i):
                 self.i += len(token)
                 return value
+        return self.number()
+
+    def number(self) -> JsonNumber:
         start = self.i
         while self.i < len(self.text) and self.text[self.i] in "-+0123456789.eE":
             self.i += 1
