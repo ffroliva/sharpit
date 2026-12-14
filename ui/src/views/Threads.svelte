@@ -68,7 +68,7 @@
       </p>
       <p class="sm muted help">State is inferred from the stack. Waits with no Python frame of their own (time.sleep, socket.recv) read as RUNNABLE: these are C-level waits.</p>
       <ul class="rows">
-        {#each r.threads as t (t.id)}
+        {#each r.threads as t, i (`${i}:${t.id}`)}
           <li>
             <button class="link mono" aria-expanded={open === `t${t.id}`} onclick={() => toggle(`t${t.id}`)}>{t.name}</button>
             <span class="tag {t.state === 'WAITING' ? 'muted' : 'ok'}">{t.state}</span>

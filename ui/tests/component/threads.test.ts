@@ -80,3 +80,10 @@ it('shows capture and daemon counts and only available per-thread CPU while pres
   tab('Tasks').click();
   await until(() => expect(h.text()).toContain('Task-9'));
 });
+
+it('lists two threads that have no identifier yet', async () => {
+  h.route((url) => (url.startsWith('api/threads') ? json(200, report([thread(0, 'starting-a', 'RUNNABLE'), thread(0, 'starting-b', 'RUNNABLE')])) : undefined));
+  h.mount(Threads);
+  await until(() => expect(h.text()).toContain('starting-a'));
+  expect(h.text()).toContain('starting-b');
+});

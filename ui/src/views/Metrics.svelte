@@ -88,7 +88,7 @@
     {#if meters.length}
       <div class="layout">
         <div class="table-wrap"><table><thead><tr><th scope="col">Meter</th><th scope="col">Type</th><th scope="col">Unit</th><th scope="col">Tags</th></tr></thead><tbody>
-          {#each meters as meter (meter.name)}<tr class:chosen={selectedName === meter.name}><td><button class="meter" aria-pressed={selectedName === meter.name} onclick={() => selectMeter(meter)}>{meter.name}</button>{#if meter.description}<div class="muted">{meter.description}</div>{/if}</td><td>{meter.type}</td><td>{meter.baseUnit ?? 'Unavailable'}</td><td>{meter.availableTags.length}</td></tr>{/each}
+          {#each meters as meter, i (`${i}:${meter.name}`)}<tr class:chosen={selectedName === meter.name}><td><button class="meter" aria-pressed={selectedName === meter.name} onclick={() => selectMeter(meter)}>{meter.name}</button>{#if meter.description}<div class="muted">{meter.description}</div>{/if}</td><td>{meter.type}</td><td>{meter.baseUnit ?? 'Unavailable'}</td><td>{meter.availableTags.length}</td></tr>{/each}
         </tbody></table>
           {#if meterError}<p class="danger" role="alert">{meterError}</p>{/if}
           {#if hasMoreMeters}<button onclick={loadMoreMeters}>Load more meters</button>{/if}
