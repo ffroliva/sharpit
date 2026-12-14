@@ -27,8 +27,8 @@ def _sequence_dict(seq: Any) -> dict[str, Any] | None:
     schema = getattr(seq, "schema", None)
     stored = _stored(name)
     stored_schema = _stored(schema) if isinstance(schema, str) and schema.strip() else None
-    if stored_schema is None and getattr(name, "quote", None) is False and "." in stored:
-        stored_schema, stored = stored.rsplit(".", 1)  # unquoted SQL reads the dot as the schema separator
+    if stored_schema is None and getattr(name, "quote", None) is False and stored.count(".") == 1 and '"' not in stored:
+        stored_schema, stored = stored.split(".")  # unquoted SQL reads the dot as the schema separator
     return {"name": stored, "schema": stored_schema}
 
 
@@ -131,4 +131,4 @@ def missing_sequence(source: Source, pairs: list[tuple[Table, Table]]) -> Outcom
             unknown = unknown or reason
     if hits:
         return hits
-    return unknown or _NO_SEQUENCES if eligible == 0 else []
+    return unknown or ([] if eligible else _NO_SEQUENCES)
