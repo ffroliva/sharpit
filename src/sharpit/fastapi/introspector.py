@@ -500,6 +500,8 @@ class FastApiIntrospector:
         if owner is not None:
             app, base = owner
             schema, path = _openapi_state(_attrs(app)), path.removeprefix(base.rstrip("/"))
+            if not issubclass(type(app), _fastapi_classes().apps):
+                schema = (False, False, None)  # only a FastAPI app serves a schema
         present, available, operations = schema
         listed = _listed_methods(route.methods, path, operations)
         return _documented(route, present, available), available, listed

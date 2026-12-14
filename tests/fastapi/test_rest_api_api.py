@@ -11,6 +11,8 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBearer
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, Field, conint
+from starlette.applications import Starlette
+from starlette.routing import Route, Router
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from sharpit import install
@@ -581,3 +583,17 @@ def test_exposure_reads_documentation_state_from_the_mounted_app(
     [endpoint] = inventory["endpoints"]
     assert endpoint["documentation"] == expected
     assert inventory["message"].removeprefix("Authentication is unknown for some endpoints.").strip() == message
+
+
+@pytest.mark.parametrize("mounted", [Starlette, Router])
+def test_exposure_reads_a_mounted_non_fastapi_app_as_serving_no_documentation(
+    tmp_state_dir: Path, mounted: type[Starlette] | type[Router]
+):
+    app = FastAPI()
+
+    def items(_request: Request) -> JSONResponse:
+        return JSONResponse([])
+
+    app.mount("/api", mounted(routes=[Route("/items", items)]))
+
+    assert _documentation_of_the_only_route(app, tmp_state_dir) == "UNAVAILABLE"
