@@ -41,7 +41,7 @@ Titles of P rows are BootUI's, verbatim.
 | SEC-SESSION-001 | Session fixation protection should be enabled | Session management | HIGH | D | [JVM] Starlette's signed-cookie sessions have no server-side session id to fix |
 | SEC-SESSION-002 | Session cookie should set the Secure flag | Session management | MEDIUM | P | production-like profile; `SessionMiddleware` without `https_only=True`. Elsewhere, an explicit `https_only=False` (LOW) |
 | SEC-SESSION-003 | Session cookie should set the HttpOnly flag | Session management | MEDIUM | D | Starlette always sets `HttpOnly` on the session cookie |
-| SEC-SESSION-004 | Review SameSite=None on the session cookie | Session management | LOW | P | `SessionMiddleware(same_site="none")` |
+| SEC-SESSION-004 | Review SameSite=None on the session cookie | Session management | LOW | P | `SessionMiddleware(same_site="none")`; MEDIUM when `https_only` is off (Starlette's default) |
 | SEC-SESSION-006 | Review bearer authentication saved in sessions | Session management | LOW | D | detecting an Authlib token response copied into `request.session` needs dataflow beyond the source scan's current local AST checks |
 | SEC-SESSION-007 | Consider configuring concurrent session control | Session management | INFO | D | Retired: concurrent-session limits are a product choice that can break normal multi-device logins; ID remains reserved. |
 | SEC-SESSION-008 | Remember-me signing key should be sufficiently long | Session management | MEDIUM | P | `SessionMiddleware` `secret_key` shorter than 32 characters (the length is read, never the value) |

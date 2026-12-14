@@ -86,6 +86,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `SEC-SESSION-004` reports `same_site="none"` with `https_only` omitted at MEDIUM: Starlette defaults it to off,
+  so browsers reject the cookie.
+- The Runtime Insights and Metrics views no longer replace the selected detail with the late answer for an earlier
+  selection.
 - The Dependencies panel no longer shows the legacy Dismiss/Restore button beside the VEX triage editor; findings dismissed earlier remain marked as dismissed and are restored through Clear triage.
 - An installed package whose `METADATA` file is not valid UTF-8 no longer makes the dependency report fail; it is
   listed, with its licence evidence marked incomplete.
