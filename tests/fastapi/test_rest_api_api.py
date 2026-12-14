@@ -6,11 +6,13 @@ from pathlib import Path
 from typing import Annotated, Any, cast
 
 import pytest
-from annotated_types import Le
+from annotated_types import Interval, Le, Lt
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBearer
 from fastapi.testclient import TestClient
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, conint
+from starlette.applications import Starlette
+from starlette.routing import Route, Router
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from sharpit import install
@@ -193,7 +195,15 @@ def test_query_parameter_upper_bound_metadata_is_read_from_fastapi_routes(tmp_st
 
 
 @pytest.mark.parametrize(
-    "bounded", [Annotated[int, Field(le=100)], Annotated[int, Le(100)], Annotated[int, Query(lt=100)]]
+    "bounded",
+    [
+        Annotated[int, Field(le=100)],
+        Annotated[int, Le(100)],
+        Annotated[int, Lt(101)],
+        Annotated[int, Interval(le=100)],
+        Annotated[int, Query(lt=100)],
+        conint(le=100),
+    ],
 )
 def test_an_upper_bound_inside_an_optional_annotated_type_is_read(bounded: Any):
     app = FastAPI()
@@ -208,6 +218,36 @@ def test_an_upper_bound_inside_an_optional_annotated_type_is_read(bounded: Any):
     route = next(route for route in FastApiIntrospector(app).api_model().routes if route.path == "/items")
 
     assert [(bound.name, bound.has_upper_bound) for bound in route.query_param_bounds] == [("limit", True)]
+
+
+class _HelpWithLe:
+    def __init__(self) -> None:
+        self.le = 100
+
+
+class _HelpWithMetadata:
+    def __init__(self) -> None:
+        self.metadata = [Le(100)]
+
+
+class _HelpWithClassLe:
+    le = 100
+
+
+@pytest.mark.parametrize("extra", [_HelpWithLe(), _HelpWithMetadata(), _HelpWithClassLe()])
+def test_a_hand_written_annotated_extra_is_not_an_upper_bound(extra: object):
+    app = FastAPI()
+
+    def list_items(limit=None):  # pyright: ignore[reportUnknownParameterType,reportMissingParameterType]
+        return []
+
+    list_items.__annotations__ = {"limit": Annotated[int, extra] | None, "return": list[int]}
+    app.get("/items")(list_items)  # pyright: ignore[reportUnknownArgumentType]
+    assert TestClient(app).get("/items?limit=1000000").status_code == 200  # FastAPI enforces nothing
+
+    route = next(route for route in FastApiIntrospector(app).api_model().routes if route.path == "/items")
+
+    assert [(bound.name, bound.has_upper_bound) for bound in route.query_param_bounds] == [("limit", False)]
 
 
 def test_unreadable_query_metadata_stays_unknown():
@@ -514,3 +554,73 @@ def test_exposure_matches_a_path_converter_route_to_its_schema_path(tmp_state_di
     app.openapi_schema = {"paths": {"/files/{file_path}": {"get": {}}}}
 
     assert _documentation_of_the_only_route(app, tmp_state_dir) == "DOCUMENTED"
+
+
+@pytest.mark.parametrize(
+    ("root_docs", "sub_docs", "listed", "expected", "message"),
+    [
+        (True, False, True, "UNAVAILABLE", "Documentation is unavailable."),
+        (False, True, True, "DOCUMENTED", ""),
+        (False, True, False, "UNDOCUMENTED", ""),
+    ],
+    ids=["sub-app-without-docs", "documented-sub-app", "hidden-route-of-documented-sub-app"],
+)
+def test_exposure_reads_documentation_state_from_the_mounted_app(
+    tmp_state_dir: Path, root_docs: bool, sub_docs: bool, listed: bool, expected: str, message: str
+):
+    app = FastAPI() if root_docs else FastAPI(openapi_url=None)
+    mounted = FastAPI() if sub_docs else FastAPI(openapi_url=None)
+
+    @mounted.get("/items", include_in_schema=listed)
+    def items() -> list[int]:
+        return []
+
+    app.mount("/api", mounted)
+    client, _ = _client(tmp_state_dir, app)
+
+    inventory = client.post(f"{API}/scan").json()["exposure"]
+
+    [endpoint] = inventory["endpoints"]
+    assert endpoint["documentation"] == expected
+    assert inventory["message"].removeprefix("Authentication is unknown for some endpoints.").strip() == message
+
+
+@pytest.mark.parametrize("mounted", [Starlette, Router])
+def test_exposure_reads_a_mounted_non_fastapi_app_as_serving_no_documentation(
+    tmp_state_dir: Path, mounted: type[Starlette] | type[Router]
+):
+    app = FastAPI()
+
+    def items(_request: Request) -> JSONResponse:
+        return JSONResponse([])
+
+    app.mount("/api", mounted(routes=[Route("/items", items)]))
+
+    assert _documentation_of_the_only_route(app, tmp_state_dir) == "UNAVAILABLE"
+
+
+def test_exposure_scopes_the_documentation_message_when_only_some_endpoints_have_none(tmp_state_dir: Path):
+    app = FastAPI()
+
+    @app.get("/pets")
+    def pets() -> list[str]:
+        return []
+
+    def items(_request: Request) -> JSONResponse:
+        return JSONResponse([])
+
+    app.mount("/api", Starlette(routes=[Route("/items", items)]))
+    client, _ = _client(tmp_state_dir, app)
+
+    message = client.post(f"{API}/scan").json()["exposure"]["message"]
+
+    assert message.endswith("Documentation is unavailable for some endpoints.")
+
+
+def test_exposure_reads_a_non_fastapi_root_app_as_serving_no_documentation(tmp_state_dir: Path):
+    def items(_request: Request) -> JSONResponse:
+        return JSONResponse([])
+
+    app = Starlette(routes=[Route("/items", items)])
+
+    assert _documentation_of_the_only_route(app, tmp_state_dir) == "UNAVAILABLE"

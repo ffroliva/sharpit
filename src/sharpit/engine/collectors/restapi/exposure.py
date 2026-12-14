@@ -80,7 +80,7 @@ def collect(model: ApiModel) -> Inventory:
         endpoint.documentation in {"UNKNOWN", "UNAVAILABLE"} or endpoint.authentication == "UNKNOWN"
         for endpoint in endpoints.values()
     )
-    return _inventory(model, endpoints, undocumented, unclassified, truncated, unknown)
+    return _inventory(endpoints, undocumented, unclassified, truncated, unknown)
 
 
 def _capture_routes(model: ApiModel) -> tuple[dict[tuple[str, str], Endpoint], int, bool]:
@@ -120,7 +120,8 @@ def _capture_route(
             continue
         # Mask at capture, before the cached report can be returned by any transport.
         path = masker.mask_request_path(route.path)
-        documentation = _documentation(model.documentation_available, route, method)
+        available = route.documentation_available
+        documentation = _documentation(model.documentation_available if available is None else available, route, method)
         authentication = "RESTRICTED" if route.authentication_auto_error is True else "UNKNOWN"
         endpoints[key] = Endpoint(
             method,
@@ -133,7 +134,6 @@ def _capture_route(
 
 
 def _inventory(
-    model: ApiModel,
     endpoints: dict[tuple[str, str], Endpoint],
     undocumented: int,
     unclassified: int,
@@ -144,8 +144,10 @@ def _inventory(
     message = ""
     if any(endpoint.authentication == "UNKNOWN" for endpoint in ordered):
         message = "Authentication is unknown for some endpoints."
-    if model.documentation_available is False:
-        message = f"{message} Documentation is unavailable.".strip()
+    documentation = {endpoint.documentation for endpoint in ordered}
+    if "UNAVAILABLE" in documentation:
+        scope = "" if documentation == {"UNAVAILABLE"} else " for some endpoints"
+        message = f"{message} Documentation is unavailable{scope}.".strip()
     return Inventory(
         "PARTIAL" if unknown or unclassified or truncated else "AVAILABLE",
         "DECLARED",

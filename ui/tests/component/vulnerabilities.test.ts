@@ -839,3 +839,14 @@ describe('Dependencies licence and VEX evidence', () => {
     expect(target.querySelector('a[href="https://osv.dev/vulnerability/null"]')).toBeNull();
   });
 });
+
+describe('Dependencies with every advisory triaged', () => {
+  it('reports no open vulnerabilities rather than an unassessed package', async () => {
+    fetchMock.mockResolvedValue(json(200, scanned(true)));
+    render();
+    await until(() => expect(phase()).toBe('results'));
+    const row = [...target.querySelectorAll('tbody tr')].find((tr) => tr.querySelector('td.mono')?.textContent === 'jinja2' && tr.textContent?.includes('Unknown'));
+    expect(row?.textContent).toContain('No open vulnerabilities');
+    expect(row?.textContent).not.toContain('Not assessed');
+  });
+});

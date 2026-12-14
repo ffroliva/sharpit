@@ -400,8 +400,8 @@
                   {open} known {open === 1 ? 'vulnerability' : 'vulnerabilities'}
                 {:else if risk === 'Not assessed'}
                   Not assessed
-                {:else if dep.highestSeverity === 'NONE' && dep.assessment?.queryComplete === true && dep.assessment.detailAssessmentComplete === true && Array.isArray(dep.vulnerabilities) && dep.vulnerabilities.length === 0}
-                  None found in the assessed evidence
+                {:else if dep.highestSeverity === 'NONE' && dep.assessment?.queryComplete === true && dep.assessment.detailAssessmentComplete === true && Array.isArray(dep.vulnerabilities) && dep.vulnerabilities.every((v) => v?.dismissed === true)}
+                  {dep.vulnerabilities.length ? 'No open vulnerabilities' : 'None found in the assessed evidence'}
                 {:else}
                   Not assessed
                 {/if}

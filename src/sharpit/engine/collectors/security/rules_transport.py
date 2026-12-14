@@ -91,7 +91,8 @@ def _session_same_site(inputs: Inputs) -> RuleOutcome:
     for middleware in entries:
         if "same_site_none" not in middleware.flags:
             continue
-        insecure = "https_only_false" in middleware.flags
+        # Starlette's default is https_only=False, so an omitted option is off.
+        insecure = "https_only" not in middleware.flags and "https_only" not in middleware.unreadable
         message = (
             'same_site="none" is paired with https_only=False; browsers reject SameSite=None cookies without Secure.'
             if insecure
@@ -210,7 +211,8 @@ RULES: tuple[SecurityRule, ...] = (
             _SESSION_MANAGEMENT,
             "LOW",
             'Reviews explicit same_site="none", which lets browsers attach the session cookie to cross-site requests, '
-            "escalating to MEDIUM when paired with https_only=False. Unset, omitted, Lax and Strict are not findings.",
+            "escalating to MEDIUM when https_only is off (False or omitted). An unset or omitted same_site, Lax and "
+            "Strict are not findings.",
             "Keep None only for intentional cross-site delivery (for example embedded or SAML POST flows) with Secure "
             "and CSRF protection; otherwise use Lax or Strict.",
             _SESSIONS,
