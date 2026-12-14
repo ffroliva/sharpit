@@ -84,6 +84,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A dot in a source file or folder name no longer puts a directory above the package into source findings.
+- Saving a triage decision is no longer recorded as an application side effect, and a VEX file setting that
+  names a directory falls back to the default.
+- `QS-AUTH-004` reports `verify_iss=False` when the issuer is not a literal, and the deserialization finding's
+  evidence is cut like other evidence.
+- The descriptions of `pentest_scan` state that it reads the application source.
 - A CLI or MCP tool argument that is not valid Unicode is refused instead of answering 500.
 - `sharpit.install` on an app that is not FastAPI or Starlette raises a `TypeError` that says so.
 - The Exceptions view no longer shows a late answer for a group that was closed.

@@ -144,7 +144,7 @@ def test_statement_digest_text_stays_masked_and_server_overflow_is_not_schema_tr
 
     assert "super-secret-key-123" not in data.statements[0].get("digestText", "")
     assert "server-wide" in (section.get("reason") or "")
-    assert "separate from BootUI row caps" in (section.get("reason") or "")
+    assert "separate from sharpit row caps" in (section.get("reason") or "")
     assert section["truncated"] is False
     assert data.truncated is False
 

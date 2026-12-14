@@ -55,7 +55,7 @@ through the `sharpit` CLI or `POST {api}/cli/tools/<tool>`. A read-only sharpit 
 | Action | What it does | Name before running |
 | --- | --- | --- |
 | `security_scan` / `sharpit security scan` | Re-runs the Security advisor's configuration and source rules locally | Local only; replaces the cached report |
-| `pentest_scan` / `sharpit pentest scan` | Sends one synthetic GET and one OPTIONS request through the application in process, then checks headers, CORS preflight, cookie flags, session middleware options, and registered documentation routes | The application handles the probes like any request, so they appear in Capture and may create log entries |
+| `pentest_scan` / `sharpit pentest scan` | Sends one synthetic GET and one OPTIONS request through the application in process, reads its source files, then checks headers, CORS preflight, cookie flags, session middleware options, and registered documentation routes | The application handles the probes like any request, so they appear in Capture and may create log entries |
 | `vulnerabilities_scan` / `sharpit vulnerabilities scan` | Sends package names and versions to OSV.dev and, when `SHARPIT_VULNERABILITIES_EPSS_ENABLED` is on (the default), CVE identifiers to FIRST for EPSS | Always outbound; needs explicit approval, or a delegated scope that permits outbound lookups |
 
 Run permitted scans sequentially and inspect partial results: UNKNOWN severity, skipped packages, and incomplete coverage

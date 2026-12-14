@@ -61,6 +61,7 @@ _PENDING = 64  # announced copy paths remembered, cleared when full (a copy that
 _COPYFILE = shutil.copyfile.__code__
 _COPY_DEPTH = 12  # frames from the sensor up to the copyfile that opened the file: dispatcher, sensor, a few more
 _DRIVE = re.compile(r"[A-Za-z]:/")
+OWN_TEMP_MARK = ".sharpit-tmp."
 _SYSTEM = (
     "/etc", "/usr", "/proc", "/sys", "/dev", "/bin", "/sbin", "/lib", "/var", "/boot", "/opt",
     "c:/windows", "c:/program files", "c:/programdata",
@@ -210,7 +211,9 @@ class FilesSensor:
             )
         )
         skipped = {sys.prefix, sys.base_prefix, sys.exec_prefix, *own}
-        self._skip = tuple(_fold(_slashes(os.path.abspath(path)).rstrip("/") + "/") for path in skipped if path)
+        roots = [_fold(_slashes(os.path.abspath(path)).rstrip("/")) for path in skipped if path]
+        # an own directory or file, and the temporary sharpit writes beside a file to replace it atomically
+        self._skip = tuple(root + tail for root in roots for tail in ("/", OWN_TEMP_MARK))
         self._system = tuple(_fold(prefix + "/") for prefix in _SYSTEM)
         self._seen: dict[
             str, tuple[str, str, int] | None

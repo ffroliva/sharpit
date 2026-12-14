@@ -122,7 +122,7 @@ Scans and reads that call out:
 - `fastapi_scan`: inspect route handlers and source for FastAPI risks.
 - `postgresql_read`: read PostgreSQL's own `pg_stat_*` and catalog views and record what the server reports.
 - `mysql_read`: read MySQL's `performance_schema` and `information_schema` views.
-- `pentest_scan`: send one bounded GET and one OPTIONS request to a synthetic missing-resource path of the host application, in process (no network), and refresh the pentesting report.
+- `pentest_scan`: send one bounded GET and one OPTIONS request to a synthetic missing-resource path of the host application, in process (no network), read its source files, and refresh the pentesting report.
 
 Buffers and recording, which only touch sharpit's own bounded in-memory capture:
 

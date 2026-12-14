@@ -5,14 +5,13 @@ from __future__ import annotations
 import ast
 from collections.abc import Callable, Iterator
 
-from sharpit.engine.appsource import called_imported, import_names
+from sharpit.engine.appsource import called_imported, import_names, source_file
 from sharpit.engine.collectors.security import (
     Inputs,
     SecurityRule,
     Violation,
     is_plain,
     rule,
-    source_file,
     source_modules,
     source_violation,
 )
@@ -324,12 +323,12 @@ def _decode_lacks_issuer(node: ast.Call) -> bool:
     if any(keyword.arg is None for keyword in node.keywords):
         return False
     issuer = _keyword(node, "issuer")
-    if issuer is not None and not isinstance(issuer, ast.Constant):
-        return False
     options = _keyword(node, "options")
     if options is not None and (not isinstance(options, ast.Dict) or None in options.keys):
         return False
-    return issuer is None or issuer.value is None or _option_disabled(options, "verify_iss") is True
+    if _option_disabled(options, "verify_iss") is True:
+        return True
+    return issuer is None or (isinstance(issuer, ast.Constant) and issuer.value is None)
 
 
 def _jwt_issuer(inputs: Inputs) -> list[Violation]:

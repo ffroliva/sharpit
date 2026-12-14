@@ -1050,3 +1050,10 @@ def test_rest_api_naming_vocabulary_settings_are_normalized_and_invalid_values_w
     assert any(
         "Ignoring invalid SHARPIT_REST_API_NAMING_EXTRA_ACTION_WORDS" in warning for warning in excessive.warnings
     )
+
+
+def test_a_vex_file_that_is_a_directory_takes_the_default(tmp_path):
+    loaded = load_settings({"vulnerabilities_vex_file": str(tmp_path)}, {})
+
+    assert loaded.vulnerabilities_vex_file == str(Path("sharpit-vex.cdx.json").absolute())
+    assert any("SHARPIT_VULNERABILITIES_VEX_FILE" in warning for warning in loaded.warnings)
