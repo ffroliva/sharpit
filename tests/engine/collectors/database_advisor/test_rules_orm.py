@@ -761,14 +761,13 @@ def test_hib_014_reads_a_dot_in_a_sequence_name_as_part_of_the_name() -> None:
     assert _targets(hit) == ["db/orders.id"]
 
 
-def test_hib_014_reports_a_missing_three_part_name_declared_unquoted() -> None:
-    outcome = _sequence_outcome(sa.Sequence("db.public.orders_id_seq", quote=False), "other_seq")
-    assert _targets(outcome) == ["db/orders.id"]
-
-
-def test_hib_014_does_not_split_quoted_sql_text_declared_unquoted() -> None:
-    outcome = _sequence_outcome(sa.Sequence('"Sales".orders_id_seq', quote=False), "other_seq")
-    assert _targets(outcome) == ["db/orders.id"]
+@pytest.mark.parametrize(
+    "name", ["db.public.orders_id_seq", '"Sales".orders_id_seq', '"OrdersSeq"'], ids=["three-part", "schema", "name"]
+)
+def test_hib_014_does_not_check_sql_text_it_cannot_resolve(name: str) -> None:
+    outcome = _sequence_outcome(sa.Sequence(name, quote=False), "other_seq")
+    assert isinstance(outcome, str)
+    assert "cannot be resolved" in outcome
 
 
 def _outcome_beside_a_present_sequence(sequence: Any) -> Outcome:
@@ -784,9 +783,9 @@ def _outcome_beside_a_present_sequence(sequence: Any) -> Outcome:
     return _check("DB-HIB-014", _source((reg,), _table("orders", ID, _column("number")), vendor=vendor))
 
 
-def test_hib_014_reports_a_missing_three_part_name_beside_a_present_sequence() -> None:
+def test_hib_014_does_not_pass_when_one_sequence_cannot_be_resolved() -> None:
     outcome = _outcome_beside_a_present_sequence(sa.Sequence("db.public.number_seq", quote=False))
-    assert _targets(outcome) == ["db/orders.number"]
+    assert isinstance(outcome, str)
 
 
 def test_hib_014_does_not_pass_when_one_sequence_is_outside_the_inventory() -> None:

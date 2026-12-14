@@ -27,8 +27,11 @@ def _sequence_dict(seq: Any) -> dict[str, Any] | None:
     schema = getattr(seq, "schema", None)
     stored = _stored(name)
     stored_schema = _stored(schema) if isinstance(schema, str) and schema.strip() else None
-    if stored_schema is None and getattr(name, "quote", None) is False and stored.count(".") == 1 and '"' not in stored:
-        stored_schema, stored = stored.split(".")  # unquoted SQL reads the dot as the schema separator
+    if getattr(name, "quote", None) is False:  # emitted as SQL text: the database reads its dots and quotes
+        if '"' in stored or stored.count(".") > 1:
+            return {"name": stored, "schema": stored_schema, "unresolved": True}
+        if stored_schema is None and "." in stored:
+            stored_schema, stored = stored.split(".")
     return {"name": stored, "schema": stored_schema}
 
 
@@ -88,6 +91,13 @@ def _check_one_sequence(
 ) -> tuple[int, Hit | None, str | None]:
     sequence = cast(Table, column["sequence"])
     name, schema = str(sequence["name"]), cast("str | None", sequence["schema"])
+    if sequence.get("unresolved"):
+        return (
+            0,
+            None,
+            f"Column `{declared['name']}.{column['name']}`: Sequence `{name}` is SQL text that cannot be resolved to "
+            "a schema and a name, so it was not checked.",
+        )
     if schema is None:
         if any(found == name for _schema, found in observed):
             return 1, None, None
