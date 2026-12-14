@@ -37,7 +37,7 @@ How each row is counted:
   5 match BootUI's shape and 37 have recorded differences. 14 applicable cases are missing. Of the 41 cases marked
   `n-a`, 10 are classified as JVM-only and 31 are served with fixtures that cannot establish parity.
   The increase from 33 to 41 reflects an inventory correction for existing routes. The sharpit 0.6.0 to 0.8.0
-  counts use the BootUI 2.3.0 inventory with 65 applicable cases. The 2.5.0 inventory used by sharpit 0.9.0 to
+  counts use the BootUI 2.3.0 inventory with 65 applicable cases. The inventory introduced against BootUI 2.5.0 and used by sharpit 0.9.0 to
   0.12.0 classifies 10 cases as JVM-only and adds the request journal case, leaving 56 applicable cases.
 
 ## The 8 insight kinds that evaluate in 0.6.0 and the 10 that evaluate in 0.7.0
@@ -123,6 +123,8 @@ Still deferred from 0.11.0 and 0.12.0 (`docs/reports/2026-12-11-0.11.0-decisions
 - **Masking follow-ups:** the masked exception message in swallowed-exception findings ([#253](https://github.com/ffroliva/sharpit/issues/253)), the bare `sk-` prefix in free
   text ([#401](https://github.com/ffroliva/sharpit/issues/401)) matrix-path masking ([#402](https://github.com/ffroliva/sharpit/issues/402)), and masking only the secret in a test identifier rather than the rest of the name.
 - **`paged-without-order`** ([#301](https://github.com/ffroliva/sharpit/issues/301)): needs SQL row-limit and shape analysis that holds under masking.
+- **BootUI 2.7.0 gaps:** scheduled run history, thread-dump download, the live memory report, code-path runtime trees,
+  change impact analysis and the Oracle branch of the Database advisor.
 
 ## After 0.7.0: Flask
 

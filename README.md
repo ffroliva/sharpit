@@ -350,7 +350,8 @@ sharpit ports BootUI feature by feature: 0.6.0 targets BootUI 2.3.0, 0.7.0 targe
 | Runtime insight kinds that evaluate | none | 8 of 28 registered | 10 of 28 registered | 11 of 29 registered | 11 of 29 registered | 11 of 29 registered | 12 of 29 registered | 12 of 29 registered | 28 | 28 | 29 |
 | Applicable BootUI GET fixture cases served | not measured | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 41 across 38 routes (5 shape-identical, 36 partial) | 42 across 39 routes (5 shape-identical, 37 partial) | 42 across 39 routes (5 shape-identical, 37 partial) | 65 | not captured | 56 |
 
-The sharpit 0.12.0 column describes the 0.12.0 release, counted against the BootUI 2.5.0 fixtures.
+The sharpit 0.12.0 column describes the 0.12.0 release, counted the same way as the 0.11.0 column: BootUI 2.5.0 tool names (unchanged in 2.7.0) and the route cases in
+`tests/parity/routes_status.json`.
 The increase from 33 to 41 in 0.10.0 reflects an inventory
 correction for existing routes. Most cases marked `n-a` are served with fixtures that cannot establish parity.
 
