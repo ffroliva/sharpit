@@ -14,7 +14,7 @@ and `skills/` the skill.
 
 The plugin also ships four read-only agents, `sharpit-operator`, `sharpit-performance`, `sharpit-database`, and
 `sharpit-security`: `agents/` for Claude Code and `com.github.copilot/agents/` for GitHub Copilot CLI. Each investigates
-a running application through one playbook and returns evidence with a ranked plan; they recommend and never edit, and
+a running application through one playbook and returns evidence with a ranked plan; they recommend and never edit (they have no file-editing tools, though shell access remains), and
 act only on your request. They need the application to have sharpit installed and active; enabling the MCP endpoint
 or using the `sharpit` CLI is recommended, and without either they use plain HTTP. See
 [sharpit agents](https://ffroliva.github.io/sharpit/ai-agents/#sharpit-agents) and its requirements.
