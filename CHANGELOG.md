@@ -55,7 +55,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- MySQL panel: with `performance_schema` off, the sessions, indexes and lock-wait sections
+- MySQL panel: with `performance_schema` off or unreadable, the sessions, indexes and lock-wait sections
   are reported as skipped, as in BootUI. 0.11.0 still read them in that case: sessions from
   `information_schema.PROCESSLIST`, index definitions from `information_schema`, and MariaDB lock waits.
 - `SEC-SESSION-004` reports `same_site="none"` at MEDIUM, up from LOW, when `https_only` is off, including when
