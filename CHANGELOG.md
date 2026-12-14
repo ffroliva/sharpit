@@ -89,7 +89,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
   names a directory falls back to the default.
 - `QS-AUTH-004` reports `verify_iss=False` when the issuer is not a literal, and the deserialization finding's
   evidence is cut like other evidence.
-- The descriptions of `pentest_scan` state that it reads the application source.
+- The MCP instructions, the `review_application` and `assess_application` prompts, the playbook, the skill, the MCP
+  page and the Pentesting panel disclaimer state that `pentest_scan` reads the application source.
 - A CLI or MCP tool argument that is not valid Unicode is refused instead of answering 500.
 - `sharpit.install` on an app that is not FastAPI or Starlette raises a `TypeError` that says so.
 - The Exceptions view no longer shows a late answer for a group that was closed.
