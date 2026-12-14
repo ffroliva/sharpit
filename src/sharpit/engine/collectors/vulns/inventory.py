@@ -92,19 +92,21 @@ _LICENSE_ALIASES = {
             "eclipse distribution license - v 1.0",
             "//www.eclipse.org/org/documents/edl-v10.php",
         ),
-        "ISC": ("isc license",),
-        "Zlib": ("zlib license",),
-        "Unlicense": ("the unlicense",),
+        "ISC": ("isc license", "isc license (iscl)"),
+        "Zlib": ("zlib license", "zlib/libpng license"),
+        "Unlicense": ("the unlicense", "the unlicense (unlicense)"),
         "MPL-2.0": (
             "mozilla public license 2.0",
             "mozilla public license version 2.0",
+            "mozilla public license 2.0 (mpl 2.0)",
         ),
-        "MPL-1.1": ("mozilla public license 1.1",),
+        "MPL-1.1": ("mozilla public license 1.1", "mozilla public license 1.1 (mpl 1.1)"),
         "EPL-2.0": (
             "eclipse public license - v 2.0",
             "eclipse public license v. 2.0",
             "eclipse public license 2.0",
             "epl 2.0",
+            "eclipse public license 2.0 (epl-2.0)",
             "//www.eclipse.org/legal/epl-v20.html",
             "//www.eclipse.org/legal/epl-2.0",
         ),
@@ -113,14 +115,31 @@ _LICENSE_ALIASES = {
             "eclipse public license v. 1.0",
             "eclipse public license 1.0",
             "epl 1.0",
+            "eclipse public license 1.0 (epl-1.0)",
         ),
-        "MIT-0": ("mit no attribution",),
+        "MIT-0": ("mit no attribution", "mit no attribution license (mit-0)"),
+        # Trove classifiers (``License ::`` headers) that name one SPDX identifier.
+        "0BSD": ("zero-clause bsd (0bsd)",),
+        "CC0-1.0": ("cc0 1.0 universal (cc0 1.0) public domain dedication",),
+        "CDDL-1.0": ("common development and distribution license 1.0 (cddl-1.0)",),
+        "GPL-2.0-or-later": ("gnu general public license v2 or later (gplv2+)",),
+        "GPL-3.0-or-later": ("gnu general public license v3 or later (gplv3+)",),
+        "LGPL-3.0-or-later": ("gnu lesser general public license v3 or later (lgplv3+)",),
+        "AGPL-3.0-or-later": ("gnu affero general public license v3 or later (agplv3+)",),
     }.items()
     for alias in aliases
 }
 _LICENSE_FAMILY_CATEGORIES = {
     **dict.fromkeys(
-        ("bsd", "the bsd license", "the bsd licence", "public domain, per creative commons cc0"), "PERMISSIVE"
+        (
+            "bsd",
+            "the bsd license",
+            "the bsd licence",
+            "public domain, per creative commons cc0",
+            "bsd license",  # this and the next are trove classifiers that name no version
+            "apache software license",
+        ),
+        "PERMISSIVE",
     ),
     **dict.fromkeys(
         (
@@ -128,6 +147,10 @@ _LICENSE_FAMILY_CATEGORIES = {
             "gnu general public licence",
             "gpl",
             "the gnu general public license, v2 with universal foss exception, v1.0",
+            # trove classifiers that name no "only" or "or later"
+            "gnu general public license (gpl)",
+            "gnu general public license v2 (gplv2)",
+            "gnu general public license v3 (gplv3)",
         ),
         "STRONG_COPYLEFT",
     ),
@@ -139,6 +162,12 @@ _LICENSE_FAMILY_CATEGORIES = {
             "//www.gnu.org/licenses/old-licenses/lgpl-2.1.html",
             "gpl2 w/ cpe",
             "//www.gnu.org/software/classpath/license.html",
+            # trove classifiers
+            "gnu lesser general public license v2 (lgplv2)",
+            "gnu lesser general public license v2 or later (lgplv2+)",
+            "gnu lesser general public license v3 (lgplv3)",
+            "gnu library or lesser general public license (lgpl)",
+            "mozilla public license 1.0 (mpl)",
         ),
         "WEAK_COPYLEFT",
     ),
@@ -146,6 +175,7 @@ _LICENSE_FAMILY_CATEGORIES = {
         (
             "gnu affero general public license",
             "gnu affero general public licence",
+            "gnu affero general public license v3",
             "agpl",
             "server side public license",
             "server side public licence",

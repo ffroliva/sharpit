@@ -589,7 +589,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 ## 0.12.0 against BootUI 2.7.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (116 entries):
+the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (117 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -676,6 +676,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (116 entries):
 | dependencies | ui.vulnerabilities.partial-evidence | adapted | The Dependencies summary states that no known vulnerabilities were found only for a complete scan with complete inventory and per-package assessment evidence. Partial, skipped, unknown or incomplete evidence reads as Assessment incomplete; BootUI's summary uses active counts alone. |
 | licences | vulnerabilities.license.evidence-source | adapted | BootUI reads bounded SBOM, Maven POM and JAR manifest evidence. sharpit reads only installed distribution metadata fields License-Expression, License and License :: classifiers; Package.location remains the installation location and is never used as the evidence source. POM, manifest and SBOM readers are intentionally not ported. |
 | licences | vulnerabilities.license.incomplete | adapted | sharpit sets incomplete for unknown, truncated, redacted or multiple entries. BootUI leaves some unrecognized or multiple reported values complete; sharpit marks them incomplete. Compound SPDX expressions remain visible as OTHER_UNKNOWN; exact known SPDX identifiers still map to their BootUI category. |
+| licences | vulnerabilities.license.classifiers | adapted | sharpit maps the License :: trove classifiers of installed distributions onto BootUI's licence categories. A classifier that names no version, or neither "only" nor "or later", keeps its category without an SPDX identifier. |
 | database | rule:DB-SERVER-009 | adapted | BootUI also judges Oracle (below 19c); The Oracle branch is not ported yet, because sharpit reads no Oracle catalog; it is planned with the Oracle advisor. The version is the one the SQLAlchemy dialect reports (server_version_info) instead of JDBC DatabaseMetaData, and an engine whose dialect is not PostgreSQL, MySQL or MariaDB is skipped. |
 | database | rule:DB-POOL-006 | adapted | BootUI judges Agroal pooling-enabled and background, foreground and borrow validation, and HikariCP validationTimeout and connectionTestQuery; SQLAlchemy has none of these, so the rule fires only for NullPool (pooling disabled) and leaves pool_pre_ping to DB-POOL-001. NullPool is deliberate behind an external pooler such as PgBouncer, which sharpit cannot detect (a URL value is never read), so the rule still reports it at MEDIUM and its text and recommendation say to dismiss the finding when an external pooler multiplexes the connections. SQLite is not judged, as in BootUI's server-datasource scope. |
 | database | mysql:dto:capability-states | adapted | The report retains sharpit's existing capability object and adds per-source readability, collection and timing states within it; BootUI exposes these states as a list of capability DTOs. |

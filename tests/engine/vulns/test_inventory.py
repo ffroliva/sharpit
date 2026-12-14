@@ -260,3 +260,42 @@ def test_an_undecodable_distribution_is_listed_in_every_layout(tmp_path: Path, l
     names = [package.name for package in inventory(lambda: distributions(path=[entry]))]
 
     assert names == ["bad"]
+
+
+@pytest.mark.parametrize(
+    ("classifier", "spdx_id", "category"),
+    [
+        ("BSD License", None, "PERMISSIVE"),
+        ("Apache Software License", None, "PERMISSIVE"),
+        ("ISC License (ISCL)", "ISC", "PERMISSIVE"),
+        ("MIT No Attribution License (MIT-0)", "MIT-0", "PERMISSIVE"),
+        ("Zero-Clause BSD (0BSD)", "0BSD", "PERMISSIVE"),
+        ("The Unlicense (Unlicense)", "Unlicense", "PERMISSIVE"),
+        ("zlib/libpng License", "Zlib", "PERMISSIVE"),
+        ("CC0 1.0 Universal (CC0 1.0) Public Domain Dedication", "CC0-1.0", "PERMISSIVE"),
+        ("Mozilla Public License 1.0 (MPL)", None, "WEAK_COPYLEFT"),
+        ("Mozilla Public License 1.1 (MPL 1.1)", "MPL-1.1", "WEAK_COPYLEFT"),
+        ("Mozilla Public License 2.0 (MPL 2.0)", "MPL-2.0", "WEAK_COPYLEFT"),
+        ("Eclipse Public License 1.0 (EPL-1.0)", "EPL-1.0", "WEAK_COPYLEFT"),
+        ("Eclipse Public License 2.0 (EPL-2.0)", "EPL-2.0", "WEAK_COPYLEFT"),
+        ("Common Development and Distribution License 1.0 (CDDL-1.0)", "CDDL-1.0", "WEAK_COPYLEFT"),
+        ("GNU Lesser General Public License v2 (LGPLv2)", None, "WEAK_COPYLEFT"),
+        ("GNU Lesser General Public License v2 or later (LGPLv2+)", None, "WEAK_COPYLEFT"),
+        ("GNU Lesser General Public License v3 (LGPLv3)", None, "WEAK_COPYLEFT"),
+        ("GNU Lesser General Public License v3 or later (LGPLv3+)", "LGPL-3.0-or-later", "WEAK_COPYLEFT"),
+        ("GNU Library or Lesser General Public License (LGPL)", None, "WEAK_COPYLEFT"),
+        ("GNU General Public License (GPL)", None, "STRONG_COPYLEFT"),
+        ("GNU General Public License v2 (GPLv2)", None, "STRONG_COPYLEFT"),
+        ("GNU General Public License v2 or later (GPLv2+)", "GPL-2.0-or-later", "STRONG_COPYLEFT"),
+        ("GNU General Public License v3 (GPLv3)", None, "STRONG_COPYLEFT"),
+        ("GNU General Public License v3 or later (GPLv3+)", "GPL-3.0-or-later", "STRONG_COPYLEFT"),
+        ("GNU Affero General Public License v3", None, "NETWORK_COPYLEFT"),
+        ("GNU Affero General Public License v3 or later (AGPLv3+)", "AGPL-3.0-or-later", "NETWORK_COPYLEFT"),
+    ],
+)
+def test_trove_license_classifiers_reach_their_category(classifier: str, spdx_id: str | None, category: str):
+    metadata = {"Classifier": f"License :: OSI Approved :: {classifier}"}
+
+    [entry] = inventory(lambda: [FakeDist("example", "1.0", metadata=metadata)])[0].license["entries"]
+
+    assert (entry["spdxId"], entry["category"]) == (spdx_id, category)
