@@ -589,7 +589,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 ## 0.12.0 against BootUI 2.7.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (115 entries):
+the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (116 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -660,6 +660,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (115 entries):
 | pentest | QS-AUTH-004 | adapted | Retains the BootUI ID, MEDIUM severity and rule name; the detail and recommendation cover statically recognized PyJWT decode calls because Python has no mp.jwt.verify.issuer setting. |
 | pentest | PT-A05-016 | adapted | Retains the BootUI ID and MEDIUM severity; the Python title, detail and recommendation use mounted diagnostic routes and static FastAPI authentication metadata because Spring MVC actuator mappings and Spring Security filter chains do not exist in ASGI. |
 | pentest | PT-A05-040 | adapted | Retains the BootUI ID and INFO severity; the Python title, detail and recommendation identify mounted /metrics and /prometheus routes because BootUI's Spring /actuator/prometheus mapping has no direct ASGI route equivalent. |
+| pentest | pentest:session-same-site-secure-default | adapted | SEC-SESSION-004 treats an omitted https_only as off, because Starlette defaults it to False, and reports the MEDIUM finding for a SameSite=None cookie without Secure. BootUI reports LOW when the Secure flag is left unset, because Spring decides it per request. |
 | rest-api | rule:rest-api-query | adapted | FastAPI exposes declared request bodies as route metadata (`has_body`), so RAPI-MAP-014 checks that flag in place of BootUI's framework-specific body and raw-stream parameter model. QUERY is a read method only for PAGE-005; MAP-003, PAGE-001 and RESP-011 remain GET-only, as in BootUI. Finding texts name FastAPI constructs where BootUI names Java annotations. |
 | rest-api | rule:rest-api-page-size-bounds | adapted | FastAPI exposes query types and bounds through Pydantic field metadata rather than Spring/JAX-RS constraints. The adapter carries a tri-state upper-bound and numeric result through the framework-free SPI; unreadable metadata stays unknown and produces no finding. Finding texts name FastAPI constructs where BootUI names Java annotations. |
 | rest-api | rule:rest-api-action-lexicon | adapted | FastAPI route methods and path templates are available as declared metadata, so the local action judgment applies BootUI's method-aware segment rules directly to `ApiRouteInfo` without Spring controller-model inspection. |

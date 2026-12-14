@@ -72,7 +72,10 @@ def test_session_cookie_same_site_none(run_rule: RuleRun):
 
 def test_session_cookie_same_site_none_escalates_when_secure_is_explicitly_disabled(check_rule: RuleEval):
     # ported: SecurityRulesTests.sameSiteNoneIsLowByDefaultAndMediumWhenPairedWithSecureFalse
-    none = check_rule("SEC-SESSION-004", _app((SessionMiddleware, {"secret_key": LONG_SECRET, "same_site": "none"})))
+    none = check_rule(
+        "SEC-SESSION-004",
+        _app((SessionMiddleware, {"secret_key": LONG_SECRET, "same_site": "none", "https_only": True})),
+    )
     insecure = check_rule(
         "SEC-SESSION-004",
         _app((SessionMiddleware, {"secret_key": LONG_SECRET, "same_site": "none", "https_only": False})),
@@ -84,9 +87,26 @@ def test_session_cookie_same_site_none_escalates_when_secure_is_explicitly_disab
     ]
 
 
+@pytest.mark.parametrize(
+    ("options", "severity", "rejected"),
+    [({}, "MEDIUM", True), ({"https_only": True}, "LOW", False), ({"https_only": object()}, "LOW", False)],
+    ids=["omitted", "secure", "unreadable"],
+)
+def test_same_site_none_counts_an_omitted_https_only_as_off(
+    check_rule: RuleEval, options: dict[str, Any], severity: str, rejected: bool
+):
+    app = _app((SessionMiddleware, {"secret_key": LONG_SECRET, "same_site": "none", **options}))
+
+    findings = check_rule("SEC-SESSION-004", app).evaluation.findings
+
+    [found] = [finding for finding in findings if finding.rule_id == "SEC-SESSION-004"]
+    assert found.severity == severity
+    assert ("browsers reject" in found.message) is rejected
+
+
 def test_low_same_site_finding_uses_bootui_low_wording(service_for, inputs_of):
     # derived: BootUI 2.7.0 SessionCookieSameSiteRule
-    app = _app((SessionMiddleware, {"secret_key": LONG_SECRET, "same_site": "none"}))
+    app = _app((SessionMiddleware, {"secret_key": LONG_SECRET, "same_site": "none", "https_only": True}))
     report = service_for(lambda: inputs_of(app)).scan()
     result = next(row for row in report["results"] if row["id"] == "SEC-SESSION-004")
 
@@ -124,7 +144,7 @@ def test_session_severity_overrides_reach_report(service_for, inputs_of):
 
 def test_dismissing_medium_session_occurrence_lowers_remaining_rule_severity(service_for, inputs_of):
     sub = _app((SessionMiddleware, {"secret_key": LONG_SECRET, "https_only": False, "same_site": "none"}))
-    app = _app((SessionMiddleware, {"secret_key": LONG_SECRET, "same_site": "none"}))
+    app = _app((SessionMiddleware, {"secret_key": LONG_SECRET, "same_site": "none", "https_only": True}))
     app.router.routes.append(Mount("/api", app=sub))
     service = service_for(lambda: inputs_of(app))
 

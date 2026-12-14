@@ -91,7 +91,8 @@ def _session_same_site(inputs: Inputs) -> RuleOutcome:
     for middleware in entries:
         if "same_site_none" not in middleware.flags:
             continue
-        insecure = "https_only_false" in middleware.flags
+        # Starlette's default is https_only=False, so an omitted option is off.
+        insecure = "https_only" not in middleware.flags and "https_only" not in middleware.unreadable
         message = (
             'same_site="none" is paired with https_only=False; browsers reject SameSite=None cookies without Secure.'
             if insecure
