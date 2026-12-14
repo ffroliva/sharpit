@@ -187,8 +187,15 @@ def _find_tool(catalogue: Sequence[Tool], name: object, via: Via, contracts: Any
     return tool
 
 
+def _is_unicode(text: str) -> bool:
+    """False for a lone surrogate, which no response can be encoded with."""
+    return not any("\ud800" <= char <= "\udfff" for char in text)
+
+
 def _checked_tool_arguments(tool: Tool, args: object, contracts: Any) -> dict[str, Any]:
     checked = _check_arguments(args)
+    if not all(_is_unicode(text) for pair in checked.items() for text in pair if isinstance(text, str)):
+        raise contracts.RpcError(contracts.INVALID_PARAMS, "Tool arguments must be valid Unicode text")
     unexpected = sorted(set(checked) - set(tool.input_schema["properties"]))
     if unexpected:
         plural = "" if len(unexpected) == 1 else "s"
