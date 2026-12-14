@@ -601,3 +601,11 @@ def test_single_module_root_matching_test_predicate_is_indexed_and_evaluated(tmp
     assert sorted(index.modules) == [stem]
     evaluation = fastapi_report.evaluate(app, [Endpoint("GET /run", ns["run"])], index)
     assert any("os.system" in f.message for f in evaluation.findings if f.rule_id == "FASTAPI-ASYNC-002")
+
+
+def test_import_resolution_helpers_have_one_definition() -> None:
+    for collector in ("security/rules_source.py", "pentesting/source_checks.py"):
+        tree = ast.parse((SRC / "engine" / "collectors" / collector).read_text(encoding="utf-8"))
+        defined = {node.name for node in tree.body if isinstance(node, ast.FunctionDef)}
+
+        assert defined & {"_import_names", "_called_imported"} == set(), collector

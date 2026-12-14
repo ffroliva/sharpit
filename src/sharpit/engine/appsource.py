@@ -308,6 +308,34 @@ def _imports(tree: ast.Module, package: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(found))
 
 
+def import_names(tree: ast.Module, module: str) -> tuple[set[str], dict[str, str]]:
+    """The local names bound to ``module``, and its ``from`` imports as local name to member name."""
+    modules: set[str] = set()
+    members: dict[str, str] = {}
+    for statement in ast.walk(tree):
+        if isinstance(statement, ast.Import):
+            modules.update(
+                alias.asname or alias.name.split(".")[0]
+                for alias in statement.names
+                if alias.name == module or (alias.asname is None and alias.name.startswith(f"{module}."))
+            )
+        elif isinstance(statement, ast.ImportFrom) and statement.level == 0 and statement.module == module:
+            members.update((alias.asname or alias.name, alias.name) for alias in statement.names)
+    return modules, members
+
+
+def called_imported(func: ast.expr, modules: set[str], members: dict[str, str], names: frozenset[str]) -> bool:
+    """Whether ``func`` is one of ``names``, called through the bindings ``import_names`` returned."""
+    if isinstance(func, ast.Name):
+        return members.get(func.id) in names
+    return (
+        isinstance(func, ast.Attribute)
+        and func.attr in names
+        and isinstance(func.value, ast.Name)
+        and func.value.id in modules
+    )
+
+
 def _parse(path: str, max_file_bytes: int) -> ast.Module | str:
     """The parsed module, or why it was skipped."""
     try:
