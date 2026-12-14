@@ -6,11 +6,11 @@ from pathlib import Path
 from typing import Annotated, Any, cast
 
 import pytest
-from annotated_types import Le
+from annotated_types import Interval, Le, Lt
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBearer
 from fastapi.testclient import TestClient
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, conint
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from sharpit import install
@@ -193,7 +193,15 @@ def test_query_parameter_upper_bound_metadata_is_read_from_fastapi_routes(tmp_st
 
 
 @pytest.mark.parametrize(
-    "bounded", [Annotated[int, Field(le=100)], Annotated[int, Le(100)], Annotated[int, Query(lt=100)]]
+    "bounded",
+    [
+        Annotated[int, Field(le=100)],
+        Annotated[int, Le(100)],
+        Annotated[int, Lt(101)],
+        Annotated[int, Interval(le=100)],
+        Annotated[int, Query(lt=100)],
+        conint(le=100),
+    ],
 )
 def test_an_upper_bound_inside_an_optional_annotated_type_is_read(bounded: Any):
     app = FastAPI()
@@ -208,6 +216,36 @@ def test_an_upper_bound_inside_an_optional_annotated_type_is_read(bounded: Any):
     route = next(route for route in FastApiIntrospector(app).api_model().routes if route.path == "/items")
 
     assert [(bound.name, bound.has_upper_bound) for bound in route.query_param_bounds] == [("limit", True)]
+
+
+class _HelpWithLe:
+    def __init__(self) -> None:
+        self.le = 100
+
+
+class _HelpWithMetadata:
+    def __init__(self) -> None:
+        self.metadata = [Le(100)]
+
+
+class _HelpWithClassLe:
+    le = 100
+
+
+@pytest.mark.parametrize("extra", [_HelpWithLe(), _HelpWithMetadata(), _HelpWithClassLe()])
+def test_a_hand_written_annotated_extra_is_not_an_upper_bound(extra: object):
+    app = FastAPI()
+
+    def list_items(limit=None):  # pyright: ignore[reportUnknownParameterType,reportMissingParameterType]
+        return []
+
+    list_items.__annotations__ = {"limit": Annotated[int, extra] | None, "return": list[int]}
+    app.get("/items")(list_items)  # pyright: ignore[reportUnknownArgumentType]
+    assert TestClient(app).get("/items?limit=1000000").status_code == 200  # FastAPI enforces nothing
+
+    route = next(route for route in FastApiIntrospector(app).api_model().routes if route.path == "/items")
+
+    assert [(bound.name, bound.has_upper_bound) for bound in route.query_param_bounds] == [("limit", False)]
 
 
 def test_unreadable_query_metadata_stays_unknown():

@@ -71,6 +71,22 @@ def _numeric_type(value: object) -> bool | None:
     return value is int or value is float or value is Decimal
 
 
+# Pydantic enforces a bound only from these; a hand-written extra with a ``le`` constrains nothing. Matched by
+# name, so neither library is imported: ``annotated_types`` comes with pydantic 2 only.
+_CONSTRAINT_BASES = frozenset(
+    {
+        ("annotated_types", "BaseMetadata"),
+        ("annotated_types", "GroupedMetadata"),
+        ("pydantic.fields", "FieldInfo"),
+        ("pydantic.v1.fields", "FieldInfo"),
+    }
+)
+
+
+def _is_constraint(value: object) -> bool:
+    return any((base.__module__, base.__name__) in _CONSTRAINT_BASES for base in type(value).__mro__)
+
+
 def _annotated_constraints(value: object) -> list[object]:
     """Constraints of ``Annotated`` types inside the declared type, e.g. ``PageSize | None``."""
     origin = typing.get_origin(value)
@@ -80,7 +96,7 @@ def _annotated_constraints(value: object) -> list[object]:
         return []
     base, *extras = typing.get_args(value)
     constraints = _annotated_constraints(base)
-    for extra in extras:
+    for extra in filter(_is_constraint, extras):
         inner, readable = _static_value(extra, "metadata")
         constraints.append(extra)
         if readable and isinstance(inner, list | tuple):
@@ -127,7 +143,7 @@ def query_parameter_bound(parameter: object, name: str) -> ApiQueryParameterBoun
         if type_readable:
             constraints.extend(_annotated_constraints(annotation))
         unknown = not metadata_readable and not any(key in info_values for key in ("le", "lt"))
-        for constraint in constraints:
+        for constraint in filter(_is_constraint, constraints):
             has_bound, constraint_unknown = _upper_bound_state(constraint, field_info)
             if has_bound:
                 return ApiQueryParameterBound(name, numeric, True)
