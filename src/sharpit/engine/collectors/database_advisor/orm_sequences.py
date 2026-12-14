@@ -27,8 +27,11 @@ def _sequence_dict(seq: Any) -> dict[str, Any] | None:
     schema = getattr(seq, "schema", None)
     stored = _stored(name)
     stored_schema = _stored(schema) if isinstance(schema, str) and schema.strip() else None
-    if stored_schema is None and getattr(name, "quote", None) is False and "." in stored:
-        stored_schema, stored = stored.rsplit(".", 1)  # unquoted SQL reads the dot as the schema separator
+    if getattr(name, "quote", None) is False:  # emitted as SQL text: the database reads its dots and quotes
+        if '"' in stored or stored.count(".") > (0 if stored_schema else 1):
+            return {"name": stored, "schema": stored_schema, "unresolved": True}
+        if stored_schema is None and "." in stored:
+            stored_schema, stored = stored.split(".")
     return {"name": stored, "schema": stored_schema}
 
 
@@ -85,23 +88,28 @@ def _current_schema(source: Source) -> str | None:
 
 def _check_one_sequence(
     source: Source, declared: Table, column: dict[str, Any], observed: list[tuple[str | None, str]]
-) -> tuple[int, Hit | None, str | None]:
+) -> tuple[Hit | None, str | None]:
     sequence = cast(Table, column["sequence"])
     name, schema = str(sequence["name"]), cast("str | None", sequence["schema"])
+    if sequence.get("unresolved"):
+        return (
+            None,
+            f"Column `{declared['name']}.{column['name']}`: Sequence `{name}` is SQL text that cannot be resolved to "
+            "a schema and a name, so it was not checked.",
+        )
     if schema is None:
         if any(found == name for _schema, found in observed):
-            return 1, None, None
-        return 1, _sequence_hit(source, declared, column, name, name), None
+            return None, None
+        return _sequence_hit(source, declared, column, name, name), None
     if (schema, name) in observed:
-        return 1, None, None
+        return None, None
     if schema != _current_schema(source) and all(found != schema for found, _name in observed):
         return (
-            0,
             None,
             f"Column `{declared['name']}.{column['name']}`: Sequence targets schema `{schema}`, outside the "
             "current_schema()-scoped PostgreSQL sequence inventory.",
         )
-    return 1, _sequence_hit(source, declared, column, name, f"{schema}.{name}"), None
+    return _sequence_hit(source, declared, column, name, f"{schema}.{name}"), None
 
 
 def missing_sequence(source: Source, pairs: list[tuple[Table, Table]]) -> Outcome:
@@ -120,15 +128,11 @@ def missing_sequence(source: Source, pairs: list[tuple[Table, Table]]) -> Outcom
     if isinstance(observed, str):
         return observed
     hits: list[Hit] = []
-    eligible = 0
     unknown: str | None = None
     for declared, column in targets:
-        counted, hit, reason = _check_one_sequence(source, declared, column, observed)
-        eligible += counted
+        hit, reason = _check_one_sequence(source, declared, column, observed)
         if hit is not None:
             hits.append(hit)
         if reason is not None:
             unknown = unknown or reason
-    if hits:
-        return hits
-    return unknown or _NO_SEQUENCES if eligible == 0 else []
+    return hits or unknown or []

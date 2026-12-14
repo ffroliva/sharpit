@@ -761,6 +761,46 @@ def test_hib_014_reads_a_dot_in_a_sequence_name_as_part_of_the_name() -> None:
     assert _targets(hit) == ["db/orders.id"]
 
 
+@pytest.mark.parametrize(
+    "name", ["db.public.orders_id_seq", '"Sales".orders_id_seq', '"OrdersSeq"'], ids=["three-part", "schema", "name"]
+)
+def test_hib_014_does_not_check_sql_text_it_cannot_resolve(name: str) -> None:
+    outcome = _sequence_outcome(sa.Sequence(name, quote=False), "other_seq")
+    assert isinstance(outcome, str)
+    assert "cannot be resolved" in outcome
+
+
+def _outcome_beside_a_present_sequence(sequence: Any) -> Outcome:
+    reg = orm.registry()
+    columns = [
+        sa.Column("id", sa.Integer, sa.Sequence("orders_id_seq"), primary_key=True),
+        sa.Column("number", sa.Integer, sequence),
+    ]
+    table = sa.Table("orders", reg.metadata, *columns)
+    reg.map_imperatively(type("Order", (), {}), table)
+    reg.configure()
+    vendor = {"sequences": {"rows": [{"seq": "orders_id_seq", "schema": "public"}], "truncated": False}}
+    return _check("DB-HIB-014", _source((reg,), _table("orders", ID, _column("number")), vendor=vendor))
+
+
+def test_hib_014_does_not_check_a_dotted_unquoted_name_beside_a_schema() -> None:
+    outcome = _sequence_outcome(sa.Sequence("a.orders_id_seq", schema="public", quote=False), "other_seq")
+    assert isinstance(outcome, str)
+    assert "cannot be resolved" in outcome
+
+
+def test_hib_014_does_not_pass_when_one_sequence_cannot_be_resolved() -> None:
+    outcome = _outcome_beside_a_present_sequence(sa.Sequence("db.public.number_seq", quote=False))
+    assert isinstance(outcome, str)
+    assert "cannot be resolved" in outcome
+
+
+def test_hib_014_does_not_pass_when_one_sequence_is_outside_the_inventory() -> None:
+    outcome = _outcome_beside_a_present_sequence(sa.Sequence("number_seq", schema="sales"))
+    assert isinstance(outcome, str)
+    assert "targets schema `sales`" in outcome
+
+
 def test_hib_014_reports_a_missing_sequence_when_the_named_current_schema_has_none() -> None:
     vendor = {
         "sequences": {"rows": [], "truncated": False},
