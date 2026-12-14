@@ -193,7 +193,6 @@ def test_cli_body_is_bounded():
         ("get_exception_detail", rb'{"id": "\ud800"}'),
         ("get_live_activity", rb'{"query": "\udfff"}'),
         ("get_overview", rb'{"\ud800": "x"}'),
-        ("%ED%A0%80", b"{}"),
     ],
 )
 def test_cli_refuses_text_that_is_not_valid_unicode(tool: str, body: bytes):
@@ -201,4 +200,4 @@ def test_cli_refuses_text_that_is_not_valid_unicode(tool: str, body: bytes):
 
     resp = client.post(f"/sharpit/api/cli/tools/{tool}", content=body, headers={"content-type": "application/json"})
 
-    assert resp.status_code in {400, 404}
+    assert resp.status_code == 400

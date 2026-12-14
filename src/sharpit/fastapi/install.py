@@ -296,7 +296,9 @@ def install(
     caller_module: str | None = sys._getframe(1).f_globals.get("__name__")  # pyright: ignore[reportPrivateUsage]
     router = getattr(app, "router", None)
     if router is None:
-        raise TypeError("sharpit.install needs a FastAPI or Starlette app; there is no Flask console")
+        raise TypeError(
+            "sharpit.install needs a FastAPI or Starlette app itself; Flask and wrapped apps are not supported"
+        )
     if (existing := _existing_handle(router, sharpit_mount_type)) is not None:
         return existing
     app_settings = _app_settings(settings)

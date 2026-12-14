@@ -8,7 +8,6 @@ import { parse } from 'svelte/compiler';
 import { expect, it } from 'vitest';
 
 const SRC = fileURLToPath(new URL('../../src', import.meta.url));
-const SAFE = /^(i|index|\w+(\.\w+)*\.id)$|\$\{(i|index)\}/;
 const FIXED = 'a set the server or the view defines, or the keys of one object';
 const UNIQUE = 'the server removes repeats (dependency and advisory ids, meter tags)';
 // Older than this test and not checked. Prefix the index when you touch one; do not add to this group.
@@ -41,7 +40,6 @@ const ALLOWED: Record<string, string> = {
   "views/ConnectionPools.svelte p.poolName": UNCHECKED,
   "views/Data.svelte m.name": UNCHECKED,
   "views/Data.svelte rel.name": UNCHECKED,
-  "views/Data.svelte w": UNCHECKED,
   "views/DatabaseAdvisor.svelte source.name": UNCHECKED,
   "views/FastapiSecurity.svelte chain.order": UNCHECKED,
   "views/FastapiSecurity.svelte r": UNCHECKED,
@@ -62,11 +60,22 @@ const ALLOWED: Record<string, string> = {
   "views/Traces.svelte t.traceId": UNCHECKED,
 };
 
-function keys(node: unknown, source: string, found: string[]): string[] {
+type Each = { type?: string; key?: { start: number; end: number }; index?: string; context?: { name?: string } };
+
+// Safe: the block's own index is in the key, or the key is the `id` of the row itself.
+function safe(key: string, { index, context }: Each): boolean {
+  if (index && (key === index || key.includes(`\${${index}}`))) return true;
+  return !!context?.name && new RegExp(`^${context.name}(\\.\\w+)*\\.id$`).test(key);
+}
+
+function unsafeKeys(node: unknown, source: string, found: string[]): string[] {
   if (!node || typeof node !== 'object') return found;
-  const { type, key } = node as { type?: string; key?: { start: number; end: number } };
-  if (type === 'EachBlock' && key) found.push(source.slice(key.start, key.end));
-  for (const child of Object.values(node)) keys(child, source, found);
+  const each = node as Each;
+  if (each.type === 'EachBlock' && each.key) {
+    const key = source.slice(each.key.start, each.key.end);
+    if (!safe(key, each)) found.push(key);
+  }
+  for (const child of Object.values(node)) unsafeKeys(child, source, found);
   return found;
 }
 
@@ -76,9 +85,7 @@ it('keys every list on something that cannot repeat', () => {
     if (!name.endsWith('.svelte')) continue;
     const source = readFileSync(join(SRC, name), 'utf-8');
     const file = relative(SRC, join(SRC, name)).replaceAll('\\', '/');
-    for (const key of keys(parse(source, { modern: true }), source, [])) {
-      if (!SAFE.test(key)) unsafe.add(`${file} ${key}`);
-    }
+    for (const key of unsafeKeys(parse(source, { modern: true }), source, [])) unsafe.add(`${file} ${key}`);
   }
   expect([...unsafe].sort()).toEqual(Object.keys(ALLOWED).sort());
 });
