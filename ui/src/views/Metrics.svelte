@@ -20,6 +20,7 @@
   let additionalMeters = $state<MetricMeter[]>([]);
   let additionalHasMore = $state(false);
   let filterKey = '';
+  let detailRequest = 0; // only the latest detail request may write
   let report = loader<MetricsReport>(() => get('metrics', { q, type, group, provenance, explanation, offset: 0, limit: 200 }));
   $effect(() => {
     const nextKey = JSON.stringify([q, type, group, provenance, explanation]);
@@ -33,14 +34,17 @@
   const clearSelection = () => { selectedName = ''; detail = null; tags = []; sampleOffset = 0; detailError = null; };
   async function loadDetail(offset = 0) {
     if (!selectedName) return;
+    const mine = ++detailRequest;
     detailLoading = true; detailError = null;
     try {
       const params = new URLSearchParams({ name: selectedName, offset: String(offset), limit: '100' });
       for (const tag of tags) params.append('tag', tag);
-      detail = await get<MetricDetail>(`metrics/detail?${params}`);
+      const next = await get<MetricDetail>(`metrics/detail?${params}`);
+      if (mine !== detailRequest) return;
+      detail = next;
       sampleOffset = detail.samplePage?.offset ?? offset;
-    } catch (e) { detailError = e instanceof Error ? e.message : 'Unable to load metric details'; }
-    finally { detailLoading = false; }
+    } catch (e) { if (mine === detailRequest) detailError = e instanceof Error ? e.message : 'Unable to load metric details'; }
+    finally { if (mine === detailRequest) detailLoading = false; }
   }
   function selectMeter(meter: MetricMeter) { selectedName = meter.name; tags = []; sampleOffset = 0; void loadDetail(); }
   async function loadMoreMeters() {

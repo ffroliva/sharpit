@@ -15,11 +15,16 @@
   const visible = $derived((report.data?.observations ?? []).filter((item) => (!kind || item.kind === kind) && (!query.trim() || `${item.kind} ${item.subject} ${item.sentence} ${item.status}`.toLowerCase().includes(query.trim().toLowerCase()))));
   const kinds = $derived([...new Set((report.data?.observations ?? []).map((item) => item.kind))].sort());
   const count = (value: number | null | undefined) => value == null ? 'Unavailable' : value.toLocaleString();
+  let selection = 0; // only the latest selection's answer may write
   async function select(item: RuntimeInsightObservation) {
+    const mine = ++selection;
     selected = item; detail = null; detailError = null; detailLoading = true;
-    try { detail = await get<RuntimeInsightEvidence>(`runtime-insights/insights/${encodeURIComponent(item.id)}`); }
-    catch (e) { detailError = e instanceof Error ? e.message : 'Unable to load observation evidence'; }
-    finally { detailLoading = false; }
+    try {
+      const next = await get<RuntimeInsightEvidence>(`runtime-insights/insights/${encodeURIComponent(item.id)}`);
+      if (mine === selection) detail = next;
+    }
+    catch (e) { if (mine === selection) detailError = e instanceof Error ? e.message : 'Unable to load observation evidence'; }
+    finally { if (mine === selection) detailLoading = false; }
   }
 </script>
 

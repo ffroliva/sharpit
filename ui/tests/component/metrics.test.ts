@@ -55,3 +55,27 @@ it('uses server filters and offsets for the meter catalogue', async () => {
   await until(() => expect(h.calls('GET').at(-1)).toContain('offset=1'));
   await until(() => expect(h.text()).toContain('requests.more'));
 });
+
+it('keeps the detail of the meter selected last when an earlier answer arrives late', async () => {
+  const views = import.meta.glob('../../src/views/*.svelte', { eager: true });
+  const component = (views['../../src/views/Metrics.svelte'] as { default: Parameters<typeof h.mount>[0] }).default;
+  const meter = (name: string) => ({ name, description: null, baseUnit: 'count', type: 'COUNTER', availableTags: [], provenance: null });
+  const detail = (name: string) => json(200, { metricsAvailable: true, name, description: `About ${name}`, baseUnit: 'count', type: 'COUNTER', measurements: [], availableTags: [], samples: [], totalSamples: 0, samplePage: { total: 0, matched: 0, offset: 0, limit: 100, returned: 0, hasMore: false }, samplesTruncated: false, provenance: null });
+  let answerFirst!: (response: Response) => void;
+  h.fetchMock.mockImplementation((input) => {
+    const url = String(input);
+    if (url.includes('name=first.meter')) return new Promise<Response>((resolve) => { answerFirst = resolve; });
+    if (url.includes('name=second.meter')) return Promise.resolve(detail('second.meter'));
+    return Promise.resolve(json(200, { metricsAvailable: true, total: 2, meters: [meter('first.meter'), meter('second.meter')], availableTypes: ['COUNTER'], page: { total: 2, matched: 2, offset: 0, limit: 200, returned: 2, hasMore: false }, groups: [], catalogueVersion: null }));
+  });
+  h.mount(component);
+  await until(() => expect(h.target.querySelectorAll('button.meter')).toHaveLength(2));
+  const [first, second] = h.target.querySelectorAll<HTMLButtonElement>('button.meter');
+  first!.click();
+  second!.click();
+  await until(() => expect(h.text()).toContain('About second.meter'));
+  answerFirst(detail('first.meter'));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(h.text()).toContain('About second.meter');
+  expect(h.text()).not.toContain('About first.meter');
+});

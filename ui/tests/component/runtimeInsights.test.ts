@@ -30,3 +30,27 @@ it('states an unavailable report without presenting an empty list as a clean res
   expect(h.text()).not.toMatch(/no issues|no findings/i);
   expect(h.calls('GET')).toEqual(['api/runtime-insights']);
 });
+
+it('keeps the evidence of the observation selected last when an earlier answer arrives late', async () => {
+  const views = import.meta.glob('../../src/views/*.svelte', { eager: true });
+  const component = (views['../../src/views/RuntimeInsights.svelte'] as { default: Parameters<typeof h.mount>[0] }).default;
+  const [base] = report.observations;
+  const observations = [{ ...base, id: 'first', sentence: 'First observation' }, { ...base, id: 'second', sentence: 'Second observation' }];
+  const evidence = (cell: string) => json(200, { available: true, unavailableReason: null, observation: base, columns: ['sql'], rows: [{ cells: [cell] }], truncated: false });
+  let answerFirst!: (response: Response) => void;
+  h.fetchMock.mockImplementation((input) => {
+    const url = String(input);
+    if (url.endsWith('insights/first')) return new Promise<Response>((resolve) => { answerFirst = resolve; });
+    if (url.endsWith('insights/second')) return Promise.resolve(evidence('select second'));
+    return Promise.resolve(json(200, { ...report, observations }));
+  });
+  h.mount(component);
+  await until(() => expect(h.text()).toContain('Second observation'));
+  h.target.querySelector<HTMLButtonElement>('button[aria-label*="First observation"]')!.click();
+  h.target.querySelector<HTMLButtonElement>('button[aria-label*="Second observation"]')!.click();
+  await until(() => expect(h.text()).toContain('select second'));
+  answerFirst(evidence('select first'));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(h.text()).toContain('select second');
+  expect(h.text()).not.toContain('select first');
+});
