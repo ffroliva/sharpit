@@ -80,7 +80,7 @@ def collect(model: ApiModel) -> Inventory:
         endpoint.documentation in {"UNKNOWN", "UNAVAILABLE"} or endpoint.authentication == "UNKNOWN"
         for endpoint in endpoints.values()
     )
-    return _inventory(model, endpoints, undocumented, unclassified, truncated, unknown)
+    return _inventory(endpoints, undocumented, unclassified, truncated, unknown)
 
 
 def _capture_routes(model: ApiModel) -> tuple[dict[tuple[str, str], Endpoint], int, bool]:
@@ -134,7 +134,6 @@ def _capture_route(
 
 
 def _inventory(
-    model: ApiModel,
     endpoints: dict[tuple[str, str], Endpoint],
     undocumented: int,
     unclassified: int,
