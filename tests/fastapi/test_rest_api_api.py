@@ -552,3 +552,32 @@ def test_exposure_matches_a_path_converter_route_to_its_schema_path(tmp_state_di
     app.openapi_schema = {"paths": {"/files/{file_path}": {"get": {}}}}
 
     assert _documentation_of_the_only_route(app, tmp_state_dir) == "DOCUMENTED"
+
+
+@pytest.mark.parametrize(
+    ("root_docs", "sub_docs", "listed", "expected", "message"),
+    [
+        (True, False, True, "UNAVAILABLE", "Documentation is unavailable."),
+        (False, True, True, "DOCUMENTED", ""),
+        (False, True, False, "UNDOCUMENTED", ""),
+    ],
+    ids=["sub-app-without-docs", "documented-sub-app", "hidden-route-of-documented-sub-app"],
+)
+def test_exposure_reads_documentation_state_from_the_mounted_app(
+    tmp_state_dir: Path, root_docs: bool, sub_docs: bool, listed: bool, expected: str, message: str
+):
+    app = FastAPI() if root_docs else FastAPI(openapi_url=None)
+    mounted = FastAPI() if sub_docs else FastAPI(openapi_url=None)
+
+    @mounted.get("/items", include_in_schema=listed)
+    def items() -> list[int]:
+        return []
+
+    app.mount("/api", mounted)
+    client, _ = _client(tmp_state_dir, app)
+
+    inventory = client.post(f"{API}/scan").json()["exposure"]
+
+    [endpoint] = inventory["endpoints"]
+    assert endpoint["documentation"] == expected
+    assert inventory["message"].removeprefix("Authentication is unknown for some endpoints.").strip() == message

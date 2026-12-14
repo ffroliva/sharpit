@@ -493,15 +493,16 @@ class FastApiIntrospector:
 
     def _documentation_of(
         self, info: RouteInfo, route: ApiRouteInfo, root_schema: tuple[bool, bool | None, set[tuple[str, str]] | None]
-    ) -> tuple[bool | None, frozenset[str] | None]:
-        """The documented flag and listed methods, from the schema of the app that serves the route."""
+    ) -> tuple[bool | None, bool | None, frozenset[str] | None]:
+        """The documented flag, availability and listed methods, from the app that serves the route."""
         schema, path = root_schema, route.path
         owner = self._mount_owners.get(id(info))
         if owner is not None:
             app, base = owner
             schema, path = _openapi_state(_attrs(app)), path.removeprefix(base.rstrip("/"))
         present, available, operations = schema
-        return _documented(route, present, available), _listed_methods(route.methods, path, operations)
+        listed = _listed_methods(route.methods, path, operations)
+        return _documented(route, present, available), available, listed
 
     def api_model(self) -> ApiModel:
         """Route metadata for the REST API advisor: ``APIRoute`` attributes only, never ``app.openapi()``."""
@@ -519,8 +520,12 @@ class FastApiIntrospector:
                     limitations.append(opaque_mount_limitation(base))
             elif not issubclass(type(route), WebSocketRoute) and _attrs(route).get("endpoint") is not None:
                 api_info = _api_route(info, route, overridden)
-                documented, listed = self._documentation_of(info, api_info, root_schema)
-                routes.append(replace(api_info, documented=documented, documented_methods=listed))
+                documented, available, listed = self._documentation_of(info, api_info, root_schema)
+                routes.append(
+                    replace(
+                        api_info, documented=documented, documentation_available=available, documented_methods=listed
+                    )
+                )
         handlers: Any = _attrs(self.app).get("exception_handlers")
         handler_map = cast(dict[object, object], handlers)
         names = (

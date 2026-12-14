@@ -120,7 +120,8 @@ def _capture_route(
             continue
         # Mask at capture, before the cached report can be returned by any transport.
         path = masker.mask_request_path(route.path)
-        documentation = _documentation(model.documentation_available, route, method)
+        available = route.documentation_available
+        documentation = _documentation(model.documentation_available if available is None else available, route, method)
         authentication = "RESTRICTED" if route.authentication_auto_error is True else "UNKNOWN"
         endpoints[key] = Endpoint(
             method,
@@ -144,7 +145,7 @@ def _inventory(
     message = ""
     if any(endpoint.authentication == "UNKNOWN" for endpoint in ordered):
         message = "Authentication is unknown for some endpoints."
-    if model.documentation_available is False:
+    if any(endpoint.documentation == "UNAVAILABLE" for endpoint in ordered):
         message = f"{message} Documentation is unavailable.".strip()
     return Inventory(
         "PARTIAL" if unknown or unclassified or truncated else "AVAILABLE",
