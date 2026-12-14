@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import difflib
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -314,7 +315,9 @@ def load_settings(kwargs: Mapping[str, object], environ: Mapping[str, str]) -> S
         raise ValueError(f"api_path must be '{path}/' followed by one or more segments: {api_path!r}")
     values["path"], values["api_path"] = path, api_path
     vex_file = Path(values.get("vulnerabilities_vex_file", _VEX_FILE)).absolute()
-    if vex_file.is_dir():  # a directory here would hide every file event under it from the files sensor
+    if os.path.isdir(
+        vex_file
+    ):  # never raises; a directory here would hide every file event under it from the files sensor
         warnings.append("SHARPIT_VULNERABILITIES_VEX_FILE is a directory; using " + _VEX_FILE)
         vex_file = Path(_VEX_FILE).absolute()
     values["vulnerabilities_vex_file"] = str(vex_file)

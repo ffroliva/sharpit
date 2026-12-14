@@ -339,7 +339,7 @@ def called_imported(func: ast.expr, modules: set[str], members: dict[str, str], 
 def source_file(module: ModuleInfo) -> str:
     """The module's path from its top package's parent (shop/settings.py)."""
     parts = module.path.parts
-    for depth in range(1, len(parts)):
+    for depth in range(1, len(parts) + 1):
         names = [*parts[-depth:-1], parts[-1].removesuffix(".py")]
         if len(names) > 1 and names[-1] == "__init__":
             names.pop()
