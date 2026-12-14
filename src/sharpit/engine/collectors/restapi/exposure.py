@@ -145,8 +145,10 @@ def _inventory(
     message = ""
     if any(endpoint.authentication == "UNKNOWN" for endpoint in ordered):
         message = "Authentication is unknown for some endpoints."
-    if any(endpoint.documentation == "UNAVAILABLE" for endpoint in ordered):
-        message = f"{message} Documentation is unavailable.".strip()
+    documentation = {endpoint.documentation for endpoint in ordered}
+    if "UNAVAILABLE" in documentation:
+        scope = "" if documentation == {"UNAVAILABLE"} else " for some endpoints"
+        message = f"{message} Documentation is unavailable{scope}.".strip()
     return Inventory(
         "PARTIAL" if unknown or unclassified or truncated else "AVAILABLE",
         "DECLARED",

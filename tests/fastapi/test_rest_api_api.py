@@ -597,3 +597,21 @@ def test_exposure_reads_a_mounted_non_fastapi_app_as_serving_no_documentation(
     app.mount("/api", mounted(routes=[Route("/items", items)]))
 
     assert _documentation_of_the_only_route(app, tmp_state_dir) == "UNAVAILABLE"
+
+
+def test_exposure_scopes_the_documentation_message_when_only_some_endpoints_have_none(tmp_state_dir: Path):
+    app = FastAPI()
+
+    @app.get("/pets")
+    def pets() -> list[str]:
+        return []
+
+    def items(_request: Request) -> JSONResponse:
+        return JSONResponse([])
+
+    app.mount("/api", Starlette(routes=[Route("/items", items)]))
+    client, _ = _client(tmp_state_dir, app)
+
+    message = client.post(f"{API}/scan").json()["exposure"]["message"]
+
+    assert message.endswith("Documentation is unavailable for some endpoints.")
