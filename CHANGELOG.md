@@ -55,9 +55,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- MySQL panel: with `performance_schema` off (the MariaDB default), the sessions, indexes and lock-wait sections
+- MySQL panel: with `performance_schema` off, the sessions, indexes and lock-wait sections
   are reported as skipped, as in BootUI. 0.11.0 still read them in that case: sessions from
   `information_schema.PROCESSLIST`, index definitions from `information_schema`, and MariaDB lock waits.
+- `SEC-SESSION-004` reports `same_site="none"` at MEDIUM, up from LOW, when `https_only` is off, including when
+  it is omitted (Starlette's default): browsers reject such a cookie.
 - The Security advisor preserves per-finding severity overrides in its results and severity counts. Explicit
   `SessionMiddleware(https_only=False)` is reported at LOW outside production; production behavior is unchanged.
   Retired session-cookie check IDs remain reserved, and A01 plus unmatched A07 coverage hands off to the Security
@@ -86,10 +88,6 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- `SEC-SESSION-004` reports `same_site="none"` with `https_only` omitted at MEDIUM: Starlette defaults it to off,
-  so browsers reject the cookie.
-- The Runtime Insights and Metrics views no longer replace the selected detail with the late answer for an earlier
-  selection.
 - The Dependencies panel no longer shows the legacy Dismiss/Restore button beside the VEX triage editor; findings dismissed earlier remain marked as dismissed and are restored through Clear triage.
 - An installed package whose `METADATA` file is not valid UTF-8 no longer makes the dependency report fail; it is
   listed, with its licence evidence marked incomplete.
