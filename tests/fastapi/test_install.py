@@ -690,3 +690,11 @@ def test_app_root_path_prefixes_the_advertised_endpoints():
     client = _client(app)
     assert client.get("/proxy/sharpit/api/cli").json()["endpoint"] == "/proxy/sharpit/api/cli"
     assert client.get("/proxy/sharpit/api/mcp-server").json()["endpoint"] == "/proxy/sharpit/api/mcp"
+
+
+def test_install_on_an_app_without_a_router_says_what_it_needs():
+    with pytest.raises((AttributeError, TypeError)) as raised:
+        install(object())
+
+    assert type(raised.value) is TypeError, raised.value
+    assert "FastAPI or Starlette app" in str(raised.value)

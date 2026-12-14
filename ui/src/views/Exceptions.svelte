@@ -17,8 +17,10 @@
 
   async function loadDetail(id: string) {
     try {
-      detail = await get<ExceptionDetail>(`exceptions/${encodeURIComponent(id)}`);
+      const answer = await get<ExceptionDetail>(`exceptions/${encodeURIComponent(id)}`);
+      if (selected === id) detail = answer;
     } catch (e) {
+      if (selected !== id) return; // a later group is open
       failure = errorText(e);
       selected = null; // gone or evicted: do not leave the open detail on Loading…
     }

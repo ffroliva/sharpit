@@ -185,3 +185,19 @@ def test_cli_body_is_bounded():
     # new: review ruling (bounded read; the CLI has no cap of its own, so the MCP payload cap applies)
     status, body = _post(_client(mcp_max_payload_bytes=16), "get_config", {"query": "x" * 100})
     assert (status, body) == (413, {"error": "Request payload exceeds limit"})
+
+
+@pytest.mark.parametrize(
+    ("tool", "body"),
+    [
+        ("get_exception_detail", rb'{"id": "\ud800"}'),
+        ("get_live_activity", rb'{"query": "\udfff"}'),
+        ("get_overview", rb'{"\ud800": "x"}'),
+    ],
+)
+def test_cli_refuses_text_that_is_not_valid_unicode(tool: str, body: bytes):
+    client = TestClient(_client().app, base_url="http://localhost", client=LOCAL, raise_server_exceptions=False)
+
+    resp = client.post(f"/sharpit/api/cli/tools/{tool}", content=body, headers={"content-type": "application/json"})
+
+    assert resp.status_code == 400

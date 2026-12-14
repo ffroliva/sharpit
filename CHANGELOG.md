@@ -64,9 +64,6 @@ and the project uses [Semantic Versioning](https://semver.org/).
   `SessionMiddleware(https_only=False)` is reported at LOW outside production; production behavior is unchanged.
   Retired session-cookie check IDs remain reserved, and A01 plus unmatched A07 coverage hands off to the Security
   panel.
-
-### Changed
-
 - REST API advisor: `rest_api_naming_extra_action_words` and `rest_api_naming_ignored_words` refine RAPI-NAME-001;
   invalid values use the fail-safe vocabulary and make the scan partial.
 - REST API advisor: RAPI-VER-001 reports uneven version signals; APIs that consistently omit versioning pass.
@@ -78,9 +75,6 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - REST API advisor: the retired rules `RAPI-ERR-011`, `RAPI-NAME-002`, `RAPI-DOC-001` and `RAPI-DOC-002` leave the
   catalogue and are no longer reported as skipped, so the rules evaluated count falls by two, from 27 to 25. All 15 retired
   `RAPI-` ids stay reserved and are never registered again, to match BootUI 2.7.0.
-
-### Changed
-
 - Dependency vulnerability totals use clustered advisory counts and can drop when multiple advisories share an alias.
   The CLI `--fail-on` gate reads the report's severity counts, so its result can change with the revised counts.
 - When valid CVSS v4.0 and v3 scores are both available, severity now uses CVSS v4.0. This can change severity counts
@@ -88,6 +82,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A CLI or MCP tool argument that is not valid Unicode is refused instead of answering 500.
+- `sharpit.install` on an app that is not FastAPI or Starlette raises a `TypeError` that says so.
+- The Exceptions view no longer shows a late answer for a group that was closed.
 - The Dependencies panel no longer shows the legacy Dismiss/Restore button beside the VEX triage editor; findings dismissed earlier remain marked as dismissed and are restored through Clear triage.
 - An installed package whose `METADATA` file is not valid UTF-8 no longer makes the dependency report fail; it is
   listed, with its licence evidence marked incomplete.

@@ -678,3 +678,19 @@ def test_mcp_progress_token_in_meta_is_accepted():
     body = _post(server, request)[1] or {}
     assert body.get("result", {}).get("structuredContent") == {"ok": True}
     assert server.status().get("progressDropped") == 0
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        rb'{"jsonrpc": "2.0", "id": "\ud800", "method": "ping"}',
+        rb'{"jsonrpc": "2.0", "id": 1, "method": "\ud800"}',
+        rb'{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "\udfff"}}',
+        rb'{"jsonrpc": "2.0", "id": 1, "method": "prompts/get", "params": {"name": "\ud800"}}',
+    ],
+)
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_request_that_is_not_valid_unicode_is_a_parse_error(body: bytes, enabled: bool):
+    status, payload = _post(_server(enabled=enabled), body)
+
+    assert (status, payload) == (400, _err(None, -32700, "Invalid JSON-RPC request"))

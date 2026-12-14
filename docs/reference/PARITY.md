@@ -589,7 +589,7 @@ the 0.11.0 lane fragments in `docs/reference/matrix-updates/` (155 entries):
 ## 0.12.0 against BootUI 2.7.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (117 entries):
+the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -710,3 +710,4 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (117 entries):
 | orm-rules | rule:DB-HIB-012 | adapted | Compares SQLAlchemy owning to-one relationship() join columns declared nullable=False or innerjoin=True (SQLAlchemy's analogue of JPA optional=false) on non-inheritance base tables. Matching BootUI's separation between DB-HIB-003 and DB-HIB-012, owning to-one relationship join columns checked by DB-HIB-012 are excluded from DB-HIB-003 so the same column is not reported twice; plain non-nullable columns and ForeignKey columns without an owning to-one relationship remain in DB-HIB-003. |
 | orm-rules | rule:DB-HIB-013 | adapted | Reads the stored string values SQLAlchemy already computed on sqlalchemy.Enum.enums (member names by default, or values_callable output without invoking host code) instead of reflecting JPA @Enumerated(STRING) or @EnumeratedValue annotations. TypeDecorator subclasses are excluded as converters, and unbounded text, bare VARCHAR and native ENUM/SET columns are excluded. |
 | orm-rules | rule:DB-HIB-014 | adapted | Compares SQLAlchemy Sequence declarations on mapped columns (column.default and server_default=Sequence.next_value(), excluding optional=True sequences) against PostgreSQL's current_schema()-scoped pg_sequences inventory. BootUI also evaluates Oracle and reads every non-system PostgreSQL schema; Oracle is not evaluated because sharpit reads no Oracle catalog, and sequences targeting a schema outside current_schema() skip rather than report missing. BootUI splits a qualified sequenceName and applies the database's identifier folding; sharpit takes SQLAlchemy's name and schema as given, matches them exactly unless quote=False, and reads a dot in a name as part of it, except that a quote=False name with no schema, exactly one dot and no quote character is read as schema and name. A quote=False name with a quote character, more than one dot, or a dot beside a schema is SQL text the rule cannot resolve, and is reported as not checked. |
+| release | mcp:invalid-unicode | adapted | An MCP request holding a lone surrogate is a parse error, and a CLI tool argument holding one is refused with 400: Python cannot encode it into a response. |
