@@ -609,3 +609,15 @@ def test_import_resolution_helpers_have_one_definition() -> None:
         defined = {node.name for node in tree.body if isinstance(node, ast.FunctionDef)}
 
         assert defined & {"_import_names", "_called_imported"} == set(), collector
+
+
+@pytest.mark.parametrize(
+    ("name", "path", "shown"),
+    [
+        ("shop.settings", "shop/settings.py", "shop/settings.py"),
+        ("shop", "shop/__init__.py", "shop/__init__.py"),
+        ("shop.config.prod", "shop/config.prod.py", "shop/config.prod.py"),
+    ],
+)
+def test_the_source_file_of_a_module_under_a_relative_root_keeps_its_folder(name: str, path: str, shown: str):
+    assert appsource.source_file(appsource.ModuleInfo(name, Path(path), ast.parse(""), (), ())) == shown

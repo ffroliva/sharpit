@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import dataclasses
 import difflib
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, cast
 
 from sharpit import settings_registry as _registry
@@ -28,6 +30,9 @@ _UNSET = _registry.UNSET
 _bool = _registry.parse_bool
 parse_mode = _registry.parse_mode
 del _registry
+
+
+_VEX_FILE = "sharpit-vex.cdx.json"
 
 
 @dataclass(frozen=True)
@@ -309,11 +314,13 @@ def load_settings(kwargs: Mapping[str, object], environ: Mapping[str, str]) -> S
     if not api_path.startswith(path + "/") or not rest or not all(rest.split("/")):
         raise ValueError(f"api_path must be '{path}/' followed by one or more segments: {api_path!r}")
     values["path"], values["api_path"] = path, api_path
-    from pathlib import Path
-
-    values["vulnerabilities_vex_file"] = str(
-        Path(values.get("vulnerabilities_vex_file", "sharpit-vex.cdx.json")).absolute()
-    )
+    vex_file = Path(values.get("vulnerabilities_vex_file", _VEX_FILE)).absolute()
+    if os.path.isdir(
+        vex_file
+    ):  # never raises; a directory here would hide every file event under it from the files sensor
+        warnings.append("SHARPIT_VULNERABILITIES_VEX_FILE is a directory; using " + _VEX_FILE)
+        vex_file = Path(_VEX_FILE).absolute()
+    values["vulnerabilities_vex_file"] = str(vex_file)
 
     if "overrides_file" not in values:
         values["overrides_file"] = f"{values.get('state_dir', _DEFAULTS.state_dir)}/overrides.env"

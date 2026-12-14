@@ -336,6 +336,18 @@ def called_imported(func: ast.expr, modules: set[str], members: dict[str, str], 
     )
 
 
+def source_file(module: ModuleInfo) -> str:
+    """The module's path from its top package's parent (shop/settings.py)."""
+    parts = module.path.parts
+    for depth in range(1, len(parts) + 1):
+        names = [*parts[-depth:-1], parts[-1].removesuffix(".py")]
+        if len(names) > 1 and names[-1] == "__init__":
+            names.pop()
+        if ".".join(names) == module.name:
+            return "/".join(parts[-depth:])
+    return parts[-1]
+
+
 def _parse(path: str, max_file_bytes: int) -> ast.Module | str:
     """The parsed module, or why it was skipped."""
     try:

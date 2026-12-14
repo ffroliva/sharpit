@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import quote, unquote
 
+from sharpit.engine.sensors.files import OWN_TEMP_MARK
+
 _LOG = logging.getLogger("sharpit")
 
 MAX_BYTES = 4 * 1024 * 1024
@@ -210,7 +212,7 @@ class CycloneDxVexFile:
         temp: str | None = None
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            fd, temp = tempfile.mkstemp(prefix=".sharpit-vex-", suffix=".tmp", dir=target.parent)
+            fd, temp = tempfile.mkstemp(prefix=target.name + OWN_TEMP_MARK, dir=target.parent)
             with os.fdopen(fd, "wb") as handle:
                 handle.write(data)
                 handle.flush()

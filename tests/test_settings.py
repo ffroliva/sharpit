@@ -7,6 +7,7 @@ BootUI properties (``bootui.*`` -> ``SHARPIT_*``).
 from __future__ import annotations
 
 import dataclasses
+import os
 from pathlib import Path
 from typing import Any
 
@@ -1050,3 +1051,25 @@ def test_rest_api_naming_vocabulary_settings_are_normalized_and_invalid_values_w
     assert any(
         "Ignoring invalid SHARPIT_REST_API_NAMING_EXTRA_ACTION_WORDS" in warning for warning in excessive.warnings
     )
+
+
+def test_a_vex_file_that_is_a_directory_takes_the_default(tmp_path):
+    loaded = load_settings({"vulnerabilities_vex_file": str(tmp_path)}, {})
+
+    assert loaded.vulnerabilities_vex_file == str(Path("sharpit-vex.cdx.json").absolute())
+    assert any("SHARPIT_VULNERABILITIES_VEX_FILE" in warning for warning in loaded.warnings)
+
+
+def test_a_vex_file_location_that_cannot_be_read_does_not_stop_the_host(monkeypatch):
+    real = os.stat
+
+    def refuse(path, *args, **kwargs):
+        if "locked" in str(path):
+            raise PermissionError(13, "Permission denied")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", refuse)
+
+    loaded = load_settings({"vulnerabilities_vex_file": "locked/vex.json"}, {})
+
+    assert loaded.vulnerabilities_vex_file == str(Path("locked/vex.json").absolute())

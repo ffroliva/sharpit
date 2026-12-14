@@ -297,13 +297,14 @@ def test_jwt_decode_without_issuer_fires_qs_auth_004(run_rule: RuleRun, tmp_path
     package = _package(tmp_path)
     (package / "auth.py").write_text(
         "import jwt\njwt.decode(token, key)\njwt.decode(token, key, issuer=None)\n"
-        'jwt.decode(token, key, options={"verify_iss": False})\n',
+        'jwt.decode(token, key, options={"verify_iss": False})\n'
+        'jwt.decode(token, key, issuer=EXPECTED, options={"verify_iss": False})\n',
         encoding="utf-8",
     )
 
     found = run_rule("QS-AUTH-004", FastAPI(), source=package)
 
-    assert [target for target, _ in found] == ["shop/auth.py:2", "shop/auth.py:3", "shop/auth.py:4"]
+    assert [target for target, _ in found] == ["shop/auth.py:2", "shop/auth.py:3", "shop/auth.py:4", "shop/auth.py:5"]
     definition = next(item.definition for item in SECURITY_RULES if item.definition.id == "QS-AUTH-004")
     assert definition.severity == "MEDIUM"
 

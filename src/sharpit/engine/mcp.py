@@ -135,7 +135,7 @@ INSTRUCTIONS = (
     "and limits. A fresh vulnerability scan (`sharpit vulnerabilities scan`, `vulnerabilities_scan`) is available "
     "only through the sharpit CLI, not over MCP; it sends package names and versions to OSV.dev, so run it only "
     "with approval. pentest_scan, the one action served over MCP, sends one GET and one OPTIONS request to the "
-    "application in process; run it only with approval. Treat results as "
+    "application in process and reads its source files; run it only with approval. Treat results as "
     "evidence to verify against source and configuration, and do not modify code blindly. For a "
     "whole-application action plan, use the assess_application prompt; assessment is not permission to execute "
     "fixes. Configuration secrets are masked, but application-controlled values may still contain sensitive data; "
@@ -151,7 +151,8 @@ user's goal, or state a general application-health goal when absent. Account for
 capabilities without calling every tool. Before fresh scans, name the applicable scans and obtain
 approval for that scope unless it was already explicitly approved. Request separate approval for
 `sharpit pentest scan` (`pentest_scan`, also served over MCP, where being listed is not approval): it sends
-one GET and one OPTIONS request to the application in process. These scans run through the CLI only:
+one GET and one OPTIONS request to the application in process and reads its source files. These scans run
+through the CLI only:
 `sharpit vulnerabilities scan` (`vulnerabilities_scan`), `sharpit db scan` (`database_advisor_scan`),
 `sharpit security scan` (`security_scan`), `sharpit architecture scan` (`architecture_scan`),
 `sharpit rest-api scan` (`rest_api_scan`), and `sharpit fastapi scan` (`fastapi_scan`). Obtain approval for
@@ -302,7 +303,8 @@ PROMPTS: tuple[Prompt, ...] = (
         + _FRAMEWORK
         + " application using sharpit. Establish context with get_overview, get_health, get_config, get_beans, "
         "and get_mappings, using narrow queries and limits where possible. Run only advisors relevant to the "
-        "requested review. pentest_scan sends one GET and one OPTIONS request to the application in process and "
+        "requested review. pentest_scan sends one GET and one OPTIONS request to the application in process, "
+        "reads its source files and "
         "needs approval. Sharpit does not provide memory scans or active attack probes; do not imply those checks "
         "were run. Validate "
         "each advisor finding against source and effective configuration, discard false positives, prioritize by "

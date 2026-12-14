@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sharpit.engine.appsource import getenv_findings
+from sharpit.engine.appsource import getenv_findings, source_file
 from sharpit.engine.collectors.security import (
     Inputs,
     RuleOutcome,
@@ -12,7 +12,6 @@ from sharpit.engine.collectors.security import (
     chain_has,
     is_plain,
     rule,
-    source_file,
     source_modules,
     source_violation,
 )

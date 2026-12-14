@@ -496,7 +496,7 @@ def collect_statements(conn: Any, masker: Masker, limits: RowLimits, data: DataS
         if overflow_calls is not None and int(overflow_calls) > 0:
             reasons.append(
                 "MySQL's server-wide null-digest overflow bucket contains calls. "
-                "These cannot be attributed to this schema and are separate from BootUI row caps."
+                "These cannot be attributed to this schema and are separate from sharpit row caps."
             )
     except Exception as exc:  # noqa: BLE001 - the section survives an independent overflow probe failure
         overflow_state = {

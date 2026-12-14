@@ -113,9 +113,3 @@ _PLAIN_NAME = re.compile(r"[\w.-]+", re.ASCII)
 def is_plain(name: str) -> bool:
     """An application-supplied name that holds only word characters, dots and hyphens: safe to show beside a path."""
     return _PLAIN_NAME.fullmatch(name) is not None
-
-
-def source_file(module: ModuleInfo) -> str:
-    """The module's path from its top package's parent (shop/settings.py), as appsource names it."""
-    depth = len(module.name.split(".")) + (module.path.name == "__init__.py")
-    return module.path.relative_to(module.path.parents[depth - 1]).as_posix()
