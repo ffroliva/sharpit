@@ -71,8 +71,9 @@ def _numeric_type(value: object) -> bool | None:
     return value is int or value is float or value is Decimal
 
 
-# Pydantic enforces a bound only from these; a hand-written extra with a ``le`` constrains nothing. Matched by
-# name, so neither library is imported: ``annotated_types`` comes with pydantic 2 only.
+# Pydantic enforces a bound only from these or from an extra that builds its own core schema; a plain extra with a
+# ``le`` constrains nothing. A schema hook that ignores its ``le`` is still counted. Matched by name, so neither
+# library is imported: ``annotated_types`` comes with pydantic 2 only.
 _CONSTRAINT_BASES = frozenset(
     {
         ("annotated_types", "BaseMetadata"),
@@ -84,6 +85,8 @@ _CONSTRAINT_BASES = frozenset(
 
 
 def _is_constraint(value: object) -> bool:
+    if hasattr(type(value), "__get_pydantic_core_schema__"):  # it can enforce what it declares
+        return True
     return any((base.__module__, base.__name__) in _CONSTRAINT_BASES for base in type(value).__mro__)
 
 

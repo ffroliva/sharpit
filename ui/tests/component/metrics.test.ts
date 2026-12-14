@@ -79,3 +79,13 @@ it('keeps the detail of the meter selected last when an earlier answer arrives l
   expect(h.text()).toContain('About second.meter');
   expect(h.text()).not.toContain('About first.meter');
 });
+
+it('lists meters whose names are equal after masking', async () => {
+  const views = import.meta.glob('../../src/views/*.svelte', { eager: true });
+  const component = (views['../../src/views/Metrics.svelte'] as { default: Parameters<typeof h.mount>[0] }).default;
+  const meter = (description: string) => ({ name: '******', description, baseUnit: 'count', type: 'COUNTER', availableTags: [], provenance: null });
+  h.route((url) => url.startsWith('api/metrics?') ? json(200, { metricsAvailable: true, total: 2, meters: [meter('first meter'), meter('second meter')], availableTypes: ['COUNTER'], page: { total: 2, matched: 2, offset: 0, limit: 200, returned: 2, hasMore: false }, groups: [], catalogueVersion: '2026.1' }) : undefined);
+  h.mount(component);
+  await until(() => expect(h.text()).toContain('first meter'));
+  expect(h.text()).toContain('second meter');
+});

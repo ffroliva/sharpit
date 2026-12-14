@@ -88,3 +88,13 @@ it('shows the error state', async () => {
   h.mount(SqlTrace, { panel: panel('sql-trace') });
   await until(() => expect(h.target.querySelector('[role="alert"]')?.textContent).toContain('Could not load'));
 });
+
+it('lists two statement groups that show the same text', async () => {
+  const group = (executions: number) => ({ sql: 'SELECT ? FROM t', category: 'SELECT', executions, totalDurationMillis: 18, maxDurationMillis: 4, potentialNPlusOne: false, callSites: [`app:owners:${executions}`] });
+  h.route((url) => (url === 'api/sql-trace' ? json(200, report({ topStatements: [group(61), group(62)] })) : undefined));
+  h.mount(SqlTrace, { panel: panel('sql-trace') });
+  await until(() => expect(tab('Top statements')).toBeTruthy());
+  tab('Top statements').click();
+  await until(() => expect(h.text()).toContain('61'));
+  expect(h.text()).toContain('62');
+});

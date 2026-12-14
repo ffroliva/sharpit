@@ -1,6 +1,7 @@
 """REST API advisor endpoints and tools against a real FastAPI app (spec §7.10, §13.2). Route metadata is read from
 ``APIRoute`` attributes only: ``app.openapi()`` is never called."""
 
+import dataclasses
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Any, cast
@@ -624,3 +625,34 @@ def test_exposure_reads_a_non_fastapi_root_app_as_serving_no_documentation(tmp_s
     app = Starlette(routes=[Route("/items", items)])
 
     assert _documentation_of_the_only_route(app, tmp_state_dir) == "UNAVAILABLE"
+
+
+@dataclasses.dataclass(frozen=True)
+class _AtMost:
+    le: int
+
+    def __get_pydantic_core_schema__(self, source: Any, handler: Any) -> Any:
+        return handler(source) | {"le": self.le}
+
+
+def test_a_bound_pydantic_enforces_through_a_custom_core_schema_counts():
+    app = FastAPI()
+
+    def list_items(limit: Annotated[int, _AtMost(100)] = 10):
+        return []
+
+    app.get("/items")(list_items)
+    assert TestClient(app).get("/items?limit=101").status_code == 422
+
+    route = next(route for route in FastApiIntrospector(app).api_model().routes if route.path == "/items")
+
+    assert [(bound.name, bound.has_upper_bound) for bound in route.query_param_bounds] == [("limit", True)]
+
+
+def test_exposure_says_documentation_is_unavailable_for_an_app_with_no_endpoints(tmp_state_dir: Path):
+    client, _ = _client(tmp_state_dir, FastAPI(openapi_url=None))
+
+    inventory = client.post(f"{API}/scan").json()["exposure"]
+
+    assert inventory["endpoints"] == []
+    assert inventory["message"] == "Documentation is unavailable."

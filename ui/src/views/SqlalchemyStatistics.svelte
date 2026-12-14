@@ -64,7 +64,7 @@
           <table>
             <thead><tr><th>Route</th><th class="num">Executions per request</th><th class="num">Requests</th><th>Statement</th></tr></thead>
             <tbody>
-              {#each s.nPlusOne as n (n.method + ':' + n.route + ':' + n.sql)}
+              {#each s.nPlusOne as n, i (`${i}:${n.method}:${n.route}:${n.sql}`)}
                 <tr>
                   <td>
                     {#if n.route}

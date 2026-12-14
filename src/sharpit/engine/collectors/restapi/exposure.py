@@ -80,7 +80,8 @@ def collect(model: ApiModel) -> Inventory:
         endpoint.documentation in {"UNKNOWN", "UNAVAILABLE"} or endpoint.authentication == "UNKNOWN"
         for endpoint in endpoints.values()
     )
-    return _inventory(endpoints, undocumented, unclassified, truncated, unknown)
+    no_documentation = not endpoints and model.documentation_available is False
+    return _inventory(endpoints, undocumented, unclassified, truncated, unknown, no_documentation)
 
 
 def _capture_routes(model: ApiModel) -> tuple[dict[tuple[str, str], Endpoint], int, bool]:
@@ -139,12 +140,15 @@ def _inventory(
     unclassified: int,
     truncated: bool,
     unknown: bool,
+    no_documentation: bool,
 ) -> Inventory:
     ordered = tuple(sorted(endpoints.values(), key=lambda endpoint: (endpoint.path, endpoint.method)))
     message = ""
     if any(endpoint.authentication == "UNKNOWN" for endpoint in ordered):
         message = "Authentication is unknown for some endpoints."
     documentation = {endpoint.documentation for endpoint in ordered}
+    if no_documentation:
+        documentation.add("UNAVAILABLE")
     if "UNAVAILABLE" in documentation:
         scope = "" if documentation == {"UNAVAILABLE"} else " for some endpoints"
         message = f"{message} Documentation is unavailable{scope}.".strip()
