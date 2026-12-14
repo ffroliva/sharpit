@@ -139,6 +139,13 @@ def _openapi_state(app_values: dict[str, object]) -> tuple[bool, bool | None, se
     return False, None, None
 
 
+def _schema_of(app: object) -> tuple[bool, bool | None, set[tuple[str, str]] | None]:
+    """The OpenAPI state of an app: only a FastAPI app serves a schema."""
+    if not issubclass(type(app), _fastapi_classes().apps):
+        return False, False, None
+    return _openapi_state(_attrs(app))
+
+
 def _listed_methods(
     methods: tuple[str, ...], path: str, cached_operations: set[tuple[str, str]] | None
 ) -> frozenset[str] | None:
@@ -499,9 +506,7 @@ class FastApiIntrospector:
         owner = self._mount_owners.get(id(info))
         if owner is not None:
             app, base = owner
-            schema, path = _openapi_state(_attrs(app)), path.removeprefix(base.rstrip("/"))
-            if not issubclass(type(app), _fastapi_classes().apps):
-                schema = (False, False, None)  # only a FastAPI app serves a schema
+            schema, path = _schema_of(app), path.removeprefix(base.rstrip("/"))
         present, available, operations = schema
         listed = _listed_methods(route.methods, path, operations)
         return _documented(route, present, available), available, listed
@@ -510,7 +515,7 @@ class FastApiIntrospector:
         """Route metadata for the REST API advisor: ``APIRoute`` attributes only, never ``app.openapi()``."""
         routes: list[ApiRouteInfo] = []
         limitations: list[str] = []
-        root_schema = _openapi_state(_attrs(self.app))
+        root_schema = _schema_of(self.app)
         entries = list(self._entries())  # the walk is complete before any route's overrides are judged
         overridden = overridden_calls(self._walked_apps)
         for info, route in entries:

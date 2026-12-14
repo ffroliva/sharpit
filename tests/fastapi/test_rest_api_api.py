@@ -615,3 +615,12 @@ def test_exposure_scopes_the_documentation_message_when_only_some_endpoints_have
     message = client.post(f"{API}/scan").json()["exposure"]["message"]
 
     assert message.endswith("Documentation is unavailable for some endpoints.")
+
+
+def test_exposure_reads_a_non_fastapi_root_app_as_serving_no_documentation(tmp_state_dir: Path):
+    def items(_request: Request) -> JSONResponse:
+        return JSONResponse([])
+
+    app = Starlette(routes=[Route("/items", items)])
+
+    assert _documentation_of_the_only_route(app, tmp_state_dir) == "UNAVAILABLE"
