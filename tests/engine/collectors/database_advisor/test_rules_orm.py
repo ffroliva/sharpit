@@ -783,14 +783,22 @@ def _outcome_beside_a_present_sequence(sequence: Any) -> Outcome:
     return _check("DB-HIB-014", _source((reg,), _table("orders", ID, _column("number")), vendor=vendor))
 
 
+def test_hib_014_does_not_check_a_dotted_unquoted_name_beside_a_schema() -> None:
+    outcome = _sequence_outcome(sa.Sequence("a.orders_id_seq", schema="public", quote=False), "other_seq")
+    assert isinstance(outcome, str)
+    assert "cannot be resolved" in outcome
+
+
 def test_hib_014_does_not_pass_when_one_sequence_cannot_be_resolved() -> None:
     outcome = _outcome_beside_a_present_sequence(sa.Sequence("db.public.number_seq", quote=False))
     assert isinstance(outcome, str)
+    assert "cannot be resolved" in outcome
 
 
 def test_hib_014_does_not_pass_when_one_sequence_is_outside_the_inventory() -> None:
     outcome = _outcome_beside_a_present_sequence(sa.Sequence("number_seq", schema="sales"))
     assert isinstance(outcome, str)
+    assert "targets schema `sales`" in outcome
 
 
 def test_hib_014_reports_a_missing_sequence_when_the_named_current_schema_has_none() -> None:
