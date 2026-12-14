@@ -55,6 +55,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- MySQL panel: with `performance_schema` off (the MariaDB default), the sessions, indexes and lock-wait sections
+  are reported as skipped, as in BootUI. 0.11.0 still read them in that case: sessions from
+  `information_schema.PROCESSLIST`, index definitions from `information_schema`, and MariaDB lock waits.
 - The Security advisor preserves per-finding severity overrides in its results and severity counts. Explicit
   `SessionMiddleware(https_only=False)` is reported at LOW outside production; production behavior is unchanged.
   Retired session-cookie check IDs remain reserved, and A01 plus unmatched A07 coverage hands off to the Security
