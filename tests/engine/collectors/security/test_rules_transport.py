@@ -113,7 +113,8 @@ def test_low_same_site_finding_uses_bootui_low_wording(service_for, inputs_of):
     assert result["severity"] == "LOW"
     assert result["description"] == (
         'Reviews explicit same_site="none", which lets browsers attach the session cookie to cross-site requests, '
-        "escalating to MEDIUM when paired with https_only=False. Unset, omitted, Lax and Strict are not findings."
+        "escalating to MEDIUM when https_only is off (False or omitted). An unset or omitted same_site, Lax and "
+        "Strict are not findings."
     )
     assert result["recommendation"] == (
         "Keep None only for intentional cross-site delivery (for example embedded or SAML POST flows) with Secure "

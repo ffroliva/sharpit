@@ -582,13 +582,18 @@ def test_sec_session_002_cookie_secure_flag():
 def test_sec_session_004_same_site_none():
     # ported: SecurityRulesTests.sameSiteNoneIsReviewedButUnsetLaxAndPentestOwnedCombinationAreNot
     app = FastAPI()
-    app.add_middleware(SessionMiddleware, secret_key="a" * 32, same_site="none")
+    app.add_middleware(SessionMiddleware, secret_key="a" * 32, same_site="none", https_only=True)
     evaluation = _evaluate(app)
     findings = _findings(evaluation, "SEC-SESSION-004")
     assert len(findings) == 1
     assert findings[0].rule_id == "SEC-SESSION-004"
     assert findings[0].severity == "LOW"
     assert findings[0].target == "SessionMiddleware"
+
+    # adapted: pentest:session-same-site-secure-default, Starlette's https_only defaults to False
+    omitted = FastAPI()
+    omitted.add_middleware(SessionMiddleware, secret_key="a" * 32, same_site="none")
+    assert [f.severity for f in _findings(_evaluate(omitted), "SEC-SESSION-004")] == ["MEDIUM"]
 
     app2 = FastAPI()
     app2.add_middleware(SessionMiddleware, secret_key="a" * 32, same_site="lax")
