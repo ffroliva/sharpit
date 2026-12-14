@@ -727,11 +727,7 @@ def _missing_declared_index(source: Source) -> Outcome:
         eligible += pair_eligible
         if reason is not None:
             unknown = unknown or reason
-    if hits:
-        return hits
-    if eligible == 0:
-        return unknown or _NO_DECLARED_INDEXES
-    return []
+    return hits or unknown or ([] if eligible else _NO_DECLARED_INDEXES)
 
 
 def _check_declared_table_indexes(
@@ -781,11 +777,7 @@ def _join_column_nullability(source: Source) -> Outcome:
         eligible += pair_eligible
         if reason is not None:
             unknown = unknown or reason
-    if hits:
-        return hits
-    if eligible == 0:
-        return unknown or _NO_JOIN_NULLABILITIES
-    return []
+    return hits or unknown or ([] if eligible else _NO_JOIN_NULLABILITIES)
 
 
 def _check_table_join_nullabilities(
@@ -858,11 +850,7 @@ def _enum_value_length(source: Source) -> Outcome:
         eligible += pair_eligible
         if reason is not None:
             unknown = unknown or reason
-    if hits:
-        return hits
-    if eligible == 0:
-        return unknown or _NO_ENUM_COLUMNS
-    return []
+    return hits or unknown or ([] if eligible else _NO_ENUM_COLUMNS)
 
 
 def _check_table_enum_values(source: Source, declared: Table, observed: Table) -> tuple[list[Hit], int, str | None]:

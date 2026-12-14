@@ -1045,3 +1045,48 @@ def test_source_scoped_rules_keep_repeated_identities(monkeypatch: pytest.Monkey
     first = _source((), _table("parents", ID))
     result = report.evaluate([first])
     assert sum(f.rule_id == definition.id for f in result.findings) == 2
+
+
+def test_hib_011_keeps_the_skip_reason_beside_a_covered_index() -> None:
+    reg = _orders_with_index(sa.Index("ix_created", "created_at"), customer_index=True)
+    covering = {"name": "ix_customer", "columns": ["customer_id"], "unique": False, "options": {}}
+    table = _table("orders", ID, _column("customer_id"), indexes=(covering,))
+
+    outcome = _check("DB-HIB-011", _source((reg,), table))
+
+    assert outcome == "Table `orders`: declared index column was not found in the observed columns."
+
+
+def test_hib_012_keeps_the_skip_reason_beside_a_matching_join_column() -> None:
+    reg = orm.registry()
+    customers = sa.Table("customers", reg.metadata, sa.Column("id", sa.Integer, primary_key=True))
+    orders = sa.Table(
+        "orders",
+        reg.metadata,
+        sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column("buyer_id", sa.Integer, sa.ForeignKey("customers.id"), nullable=False),
+        sa.Column("seller_id", sa.Integer, sa.ForeignKey("customers.id"), nullable=False),
+    )
+    customer_cls, order_cls = type("Customer", (), {}), type("Order", (), {})
+    reg.map_imperatively(customer_cls, customers)
+    relations = {
+        name: orm.relationship(customer_cls, foreign_keys=[orders.c[f"{name}_id"]]) for name in ("buyer", "seller")
+    }
+    reg.map_imperatively(order_cls, orders, properties=relations)
+    reg.configure()
+    observed = _table("orders", ID, _column("buyer_id", nullable=False))
+
+    outcome = _check("DB-HIB-012", _source((reg,), observed, _table("customers", ID)))
+
+    assert outcome == "Table `orders`: join column `seller_id` was not observed."
+
+
+def test_hib_013_keeps_the_skip_reason_beside_a_wide_enough_enum_column() -> None:
+    class State(enum.Enum):
+        OPEN = "open"
+
+    reg = _users(status=sa.Column("status", sa.Enum(State)), kind=sa.Column("kind", sa.Enum(State, name="kind")))
+
+    outcome = _check("DB-HIB-013", _source((reg,), _table("users", ID, _column("status", "VARCHAR(16)"))))
+
+    assert outcome == "Table `users`: enum column `kind` was not observed."
