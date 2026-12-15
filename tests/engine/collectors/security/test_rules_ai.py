@@ -65,7 +65,7 @@ def _app(*routes: str, **kwargs: Any) -> FastAPI:
 
 
 def test_definition_is_bootui_sec_ai_001():
-    # ported: AgenticSecurityRules.NAME_PUBLIC_ENDPOINT, SEVERITY_PUBLIC_ENDPOINT and LEARN_MORE
+    # derived: AgenticSecurityRules.NAME_PUBLIC_ENDPOINT, SEVERITY_PUBLIC_ENDPOINT and LEARN_MORE
     found = {d.id: d for d in RULE_DEFINITIONS}.get(RULE)
     assert found is not None
     assert (found.name, found.category, found.severity, found.learn_more_url) == (
@@ -86,7 +86,7 @@ def test_public_ai_and_mcp_routes_are_flagged(run_rule: RuleRun):
 
 
 def test_finding_carries_the_rule_severity(check_rule: RuleEval):
-    # ported: AgenticSecurityRules.SEVERITY_PUBLIC_ENDPOINT
+    # derived: AgenticSecurityRules.SEVERITY_PUBLIC_ENDPOINT
     found = [f for f in check_rule(RULE, _app("POST /mcp")).evaluation.findings if f.rule_id == RULE]
     assert [f.severity for f in found] == ["HIGH"]
 
@@ -118,7 +118,7 @@ def test_finding_carries_the_rule_severity(check_rule: RuleEval):
     ],
 )
 def test_route_classification(run_rule: RuleRun, path: str, kind: str | None):
-    # ported: SpringAgenticSecurityCollector.classifyAiRoute
+    # derived: SpringAgenticSecurityCollector.classifyAiRoute
     found = run_rule(RULE, _app(f"POST {path}"))
     assert [m for _, m in found] == ([] if kind is None else [f"POST {path} ({kind}) permits unauthenticated access."])
 
@@ -181,7 +181,7 @@ def test_a_finding_survives_an_unknown_route(check_rule: RuleEval):
 
 
 def test_the_console_own_mcp_route_is_not_reported(check_rule: RuleEval, tmp_path: Path):
-    # ported: SpringAgenticSecurityCollector.isBootUiRoute (the console's own routes are excluded)
+    # derived: SpringAgenticSecurityCollector.isBootUiRoute (the console's own routes are excluded)
     app = FastAPI()
     install(app, enabled="ON", show_banner=False, config_scan=False, state_dir=str(tmp_path), mcp_enabled="ON")
     result = check_rule(RULE, app)
