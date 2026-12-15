@@ -52,10 +52,6 @@ tool.
 - `get_postgresql_report`: the last completed PostgreSQL runtime view. Before the first read its `status` is `NOT_READ`, which means nothing has been looked at. Does not query the server.
 - `get_mysql_report`: the same for MySQL and MariaDB.
 
-### GitHub
-
-- `get_github_dashboard` (`github` on the CLI endpoint): local repository identity and the last cached dashboard report. This passive read never calls GitHub.
-
 ### Runtime
 
 - `get_health`: the cached health tree (database pings and your own checks). Never runs a check.

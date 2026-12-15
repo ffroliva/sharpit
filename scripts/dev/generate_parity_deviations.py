@@ -72,7 +72,6 @@ FRAGMENTS_0_10_0 = [
 FRAGMENTS_0_11_0 = [
     ("guard", "0.11.0-guard.tsv"),
     ("activation", "0.11.0-activation.tsv"),
-    ("github", "0.11.0-github.tsv"),
     ("vulns", "0.11.0-vulns.tsv"),
     ("rules", "0.11.0-rules.tsv"),
     ("insights", "0.11.0-insights.tsv"),

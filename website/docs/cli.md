@@ -137,7 +137,6 @@ Additional database utilities:
 - `sharpit mail`: Captured outbound emails from `smtplib` and `aiosmtplib` (dev trap).
 - `sharpit metrics`: Local application meters and Prometheus metric gauges.
 - `sharpit scheduled`: In-memory APScheduler jobs, Celery beat schedules, and arq cron entries.
-- `sharpit github`: Local Git repository identity and cached GitHub summary.
 - `sharpit data repositories`: SQLAlchemy models passed to `install(models=...)`.
 - `sharpit fastapi-security`: Security dependencies and authentication filter chains.
 - `sharpit sessions claude`: Claude Code integration session status.
