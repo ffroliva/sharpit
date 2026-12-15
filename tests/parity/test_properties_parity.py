@@ -1,4 +1,4 @@
-"""Sharpit settings parity against the BootUI 2.7.0 property fixture."""
+"""Sharpit settings parity against the BootUI 2.8.0 property fixture."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from sharpit.engine.masking import Exposure
 from sharpit.settings import load_settings
 from sharpit.settings_registry import SPECS, UNSET
 
-_FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "bootui" / "2.7.0" / "properties.json"
+_FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "bootui" / "2.8.0" / "properties.json"
 _STATUS = Path(__file__).with_name("properties_status.json")
 
 pytestmark = [
@@ -29,23 +29,10 @@ pytestmark = [
     pytest.mark.bootui("prop:bootui.allow-non-localhost"),
     pytest.mark.bootui("prop:bootui.allowed-hosts"),
     pytest.mark.bootui("prop:bootui.authentication.token"),
-    pytest.mark.bootui("prop:bootui.claude-code.allow-raw-reveal"),
-    pytest.mark.bootui("prop:bootui.claude-code.enabled"),
-    pytest.mark.bootui("prop:bootui.claude-code.max-events-per-session"),
-    pytest.mark.bootui("prop:bootui.claude-code.max-parsed-sessions"),
-    pytest.mark.bootui("prop:bootui.claude-code.max-sessions"),
-    pytest.mark.bootui("prop:bootui.claude-code.session-state-dir"),
-    pytest.mark.bootui("prop:bootui.claude-code.stream-debounce"),
     pytest.mark.bootui("prop:bootui.cli.enabled"),
     pytest.mark.bootui("prop:bootui.cli.execution-timeout"),
     pytest.mark.bootui("prop:bootui.cli.max-concurrent-calls"),
     pytest.mark.bootui("prop:bootui.cli.max-results"),
-    pytest.mark.bootui("prop:bootui.copilot.enabled"),
-    pytest.mark.bootui("prop:bootui.copilot.max-events-per-session"),
-    pytest.mark.bootui("prop:bootui.copilot.max-parsed-sessions"),
-    pytest.mark.bootui("prop:bootui.copilot.max-sessions"),
-    pytest.mark.bootui("prop:bootui.copilot.session-state-dir"),
-    pytest.mark.bootui("prop:bootui.copilot.stream-debounce"),
     pytest.mark.bootui("prop:bootui.dev-services.restart-enabled"),
     pytest.mark.bootui("prop:bootui.disabled-profiles"),
     pytest.mark.bootui("prop:bootui.email.dev-trap"),
@@ -58,15 +45,6 @@ pytestmark = [
     pytest.mark.bootui("prop:bootui.exceptions.max-stack-frames"),
     pytest.mark.bootui("prop:bootui.expose-values"),
     pytest.mark.bootui("prop:bootui.free-on-idle.enabled"),
-    pytest.mark.bootui("prop:bootui.github.allowed-api-hosts"),
-    pytest.mark.bootui("prop:bootui.github.api-enabled"),
-    pytest.mark.bootui("prop:bootui.github.max-api-calls"),
-    pytest.mark.bootui("prop:bootui.github.max-issues"),
-    pytest.mark.bootui("prop:bootui.github.max-pull-requests"),
-    pytest.mark.bootui("prop:bootui.github.max-security-alerts"),
-    pytest.mark.bootui("prop:bootui.github.max-workflow-runs"),
-    pytest.mark.bootui("prop:bootui.github.quota-safety-threshold"),
-    pytest.mark.bootui("prop:bootui.github.request-timeout"),
     pytest.mark.bootui("prop:bootui.http-exchanges.max-exchanges"),
     pytest.mark.bootui("prop:bootui.http-exchanges.expose-request-id-header"),
     pytest.mark.bootui("prop:bootui.mask-secrets"),
@@ -117,7 +95,6 @@ pytestmark = [
     pytest.mark.bootui("prop:bootui.trust-container-gateway"),
     pytest.mark.bootui("prop:bootui.trusted-proxies"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.epss-base-uri"),
-    pytest.mark.bootui("prop:bootui.vulnerabilities.epss-enabled"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.max-advisories"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.max-packages"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.osv-base-uri"),

@@ -101,12 +101,16 @@ FRAGMENTS_0_12_0 = [
     ("release", "0.12.0-release.tsv"),
 ]
 
+FRAGMENTS_0_13_0 = [
+    ("contract", "0.13.0-contract.tsv"),
+]
 SECTION_HEADING_0_7_0 = "## 0.7.0 against BootUI 2.4.0: deviations"
 SECTION_HEADING_0_8_0 = "## 0.8.0 against BootUI 2.5.0: deviations"
 SECTION_HEADING_0_9_0 = "## 0.9.0 against BootUI 2.5.0: deviations"
 SECTION_HEADING_0_10_0 = "## 0.10.0 against BootUI 2.5.0: deviations"
 SECTION_HEADING_0_11_0 = "## 0.11.0 against BootUI 2.6.0: deviations"
 SECTION_HEADING_0_12_0 = "## 0.12.0 against BootUI 2.7.0: deviations"
+SECTION_HEADING_0_13_0 = "## 0.13.0 against BootUI 2.8.0: deviations"
 _RELEASES = {
     "0.7.0": (SECTION_HEADING_0_7_0, FRAGMENTS_0_7_0),
     "0.8.0": (SECTION_HEADING_0_8_0, FRAGMENTS_0_8_0),
@@ -114,6 +118,7 @@ _RELEASES = {
     "0.10.0": (SECTION_HEADING_0_10_0, FRAGMENTS_0_10_0),
     "0.11.0": (SECTION_HEADING_0_11_0, FRAGMENTS_0_11_0),
     "0.12.0": (SECTION_HEADING_0_12_0, FRAGMENTS_0_12_0),
+    "0.13.0": (SECTION_HEADING_0_13_0, FRAGMENTS_0_13_0),
 }
 
 

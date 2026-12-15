@@ -711,3 +711,29 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 | orm-rules | rule:DB-HIB-013 | adapted | Reads the stored string values SQLAlchemy already computed on sqlalchemy.Enum.enums (member names by default, or values_callable output without invoking host code) instead of reflecting JPA @Enumerated(STRING) or @EnumeratedValue annotations. TypeDecorator subclasses are excluded as converters, and unbounded text, bare VARCHAR and native ENUM/SET columns are excluded. |
 | orm-rules | rule:DB-HIB-014 | adapted | Compares SQLAlchemy Sequence declarations on mapped columns (column.default and server_default=Sequence.next_value(), excluding optional=True sequences) against PostgreSQL's current_schema()-scoped pg_sequences inventory. BootUI also evaluates Oracle and reads every non-system PostgreSQL schema; Oracle is not evaluated because sharpit reads no Oracle catalog, and sequences targeting a schema outside current_schema() skip rather than report missing. BootUI splits a qualified sequenceName and applies the database's identifier folding; sharpit takes SQLAlchemy's name and schema as given, matches them exactly unless quote=False, and reads a dot in a name as part of it, except that a quote=False name with no schema, exactly one dot and no quote character is read as schema and name. A quote=False name with a quote character, more than one dot, or a dot beside a schema is SQL text the rule cannot resolve, and is reported as not checked. |
 | release | mcp:invalid-unicode | adapted | An MCP request holding a lone surrogate is a parse error, and a CLI tool argument holding one is refused with 400: Python cannot encode it into a response. |
+
+## 0.13.0 against BootUI 2.8.0: deviations
+
+Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (18 entries):
+
+| Lane | Key | Status | Reason |
+|---|---|---|---|
+| contract | tool:get_jvm_tuning_advisor | n-a | The tool reports JVM start-up and garbage collector settings; a Python process has neither. |
+| contract | tool:get_startup_check | n-a | The tool reports JVM start-up and garbage collector settings; a Python process has neither. |
+| contract | tool:compare_code_paths | n-a | The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither. |
+| contract | tool:pin_code_paths_baseline | n-a | The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither. |
+| contract | tool:clear_code_paths_baseline | n-a | The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither. |
+| contract | tool:get_resource_profile | n-a | The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither. |
+| contract | tool:start_resource_profile | n-a | The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither. |
+| contract | tool:stop_resource_profile | n-a | The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither. |
+| contract | tool:pin_resource_profile_baseline | n-a | The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither. |
+| contract | tool:clear_resource_profile_baseline | n-a | The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither. |
+| contract | route:GET /jvm-tuning/advisor | n-a | The tool reports JVM start-up and garbage collector settings; a Python process has neither. |
+| contract | route:GET /jvm-tuning/startup-check | n-a | The tool reports JVM start-up and garbage collector settings; a Python process has neither. |
+| contract | route:POST /code-paths/baseline | n-a | The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither. |
+| contract | route:DELETE /code-paths/baseline | n-a | The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither. |
+| contract | route:POST /runtime-insights/resource-profile/baseline | n-a | The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither. |
+| contract | route:DELETE /runtime-insights/resource-profile/baseline | n-a | The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither. |
+| contract | route:POST /devtools/livereload | n-a | BootUI 2.8.0 removes the Spring DevTools LiveReload controls; sharpit has no DevTools panel. |
+| contract | tool:trigger_devtools_livereload | n-a | BootUI 2.8.0 removes the Spring DevTools LiveReload controls; sharpit has no DevTools panel. |

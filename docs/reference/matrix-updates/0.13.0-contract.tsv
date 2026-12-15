@@ -1,0 +1,18 @@
+tool:get_jvm_tuning_advisor	n-a	The tool reports JVM start-up and garbage collector settings; a Python process has neither.
+tool:get_startup_check	n-a	The tool reports JVM start-up and garbage collector settings; a Python process has neither.
+tool:compare_code_paths	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
+tool:pin_code_paths_baseline	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
+tool:clear_code_paths_baseline	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
+tool:get_resource_profile	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
+tool:start_resource_profile	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
+tool:stop_resource_profile	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
+tool:pin_resource_profile_baseline	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
+tool:clear_resource_profile_baseline	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
+route:GET /jvm-tuning/advisor	n-a	The tool reports JVM start-up and garbage collector settings; a Python process has neither.
+route:GET /jvm-tuning/startup-check	n-a	The tool reports JVM start-up and garbage collector settings; a Python process has neither.
+route:POST /code-paths/baseline	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
+route:DELETE /code-paths/baseline	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
+route:POST /runtime-insights/resource-profile/baseline	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
+route:DELETE /runtime-insights/resource-profile/baseline	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
+route:POST /devtools/livereload	n-a	BootUI 2.8.0 removes the Spring DevTools LiveReload controls; sharpit has no DevTools panel.
+tool:trigger_devtools_livereload	n-a	BootUI 2.8.0 removes the Spring DevTools LiveReload controls; sharpit has no DevTools panel.
