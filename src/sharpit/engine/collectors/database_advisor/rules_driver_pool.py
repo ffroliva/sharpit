@@ -242,6 +242,19 @@ def _acquisition_timeout(source: Source) -> Outcome:
     return []
 
 
+def _pooling_disabled(source: Source) -> Outcome:
+    """DB-POOL-006: the engine's pool is ``NullPool``. Validation (``pool_pre_ping``) is DB-POOL-001's."""
+    if (reason := _applies(source)) is not None or source.pool is None:
+        return reason or ""
+    if source.pool.kind != "NullPool":
+        return []
+    text = (
+        f"Datasource `{source.name}`: connection pooling is disabled (NullPool), opening a physical connection per "
+        "operation, unless an external pooler (PgBouncer, RDS Proxy, ProxySQL) multiplexes them. Evidence: effective."
+    )
+    return [(source.name, text, f"ds={source.name}|pool=validation")]
+
+
 RULES = (
     Rule(
         RuleDefinition(
@@ -341,5 +354,22 @@ RULES = (
             "https://docs.sqlalchemy.org/en/20/core/pooling.html#sqlalchemy.pool.QueuePool.params.timeout",
         ),
         _acquisition_timeout,
+    ),
+    Rule(
+        RuleDefinition(
+            "DB-POOL-006",
+            "Connection pool or connection validation is disabled",
+            POOL,
+            "MEDIUM",
+            "Detects a PostgreSQL, MySQL or MariaDB datasource whose connection pooling is disabled: the engine uses "
+            "NullPool, which opens a physical connection for every checkout and closes it on release. SQLAlchemy has "
+            "no pool-level validation settings to misconfigure; pool_pre_ping is judged by DB-POOL-001. NullPool is "
+            "deliberate behind an external pooler (PgBouncer, RDS Proxy, ProxySQL), which is not visible from here.",
+            "Use QueuePool (the default) so connections are reused, and keep pool_pre_ping on or pool_recycle below "
+            "the server's idle limit so stale connections are validated. If an external connection pooler "
+            "multiplexes the connections and NullPool is deliberate, dismiss this finding for the datasource.",
+            "https://docs.sqlalchemy.org/en/20/core/pooling.html#switching-pool-implementations",
+        ),
+        _pooling_disabled,
     ),
 )

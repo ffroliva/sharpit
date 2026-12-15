@@ -1,5 +1,5 @@
 {
-  "fixture": "tests/fixtures/bootui/2.6.0/tools.json",
+  "fixture": "tests/fixtures/bootui/2.7.0/tools.json",
   "tools": [
     {
       "name": "get_live_activity",
@@ -15,6 +15,36 @@
       "name": "get_spring_data_repositories",
       "status": "missing",
       "reason": "Task 0.1 records Spring Data repository metadata as n-a because sharpit has no Spring Data runtime."
+    },
+    {
+      "name": "get_rest_api_report",
+      "status": "partial",
+      "reason": "Sharpit reports a bounded FastAPI exposure inventory; BootUI additionally describes Java source-location details that this report does not provide."
+    },
+    {
+      "name": "rest_api_scan",
+      "status": "partial",
+      "reason": "The description identifies the bounded FastAPI route inventory; BootUI's REST controller and compact scan-summary details are framework-specific."
+    },
+    {
+      "name": "get_security_report",
+      "status": "partial",
+      "reason": "Sharpit marks WebSocket origin-policy coverage incomplete and does not assess custom interceptors, authentication, or handshake acceptance."
+    },
+    {
+      "name": "security_scan",
+      "status": "partial",
+      "reason": "Sharpit marks WebSocket origin-policy coverage incomplete and does not assess custom interceptors, authentication, or handshake acceptance."
+    },
+    {
+      "name": "get_vulnerabilities_report",
+      "status": "partial",
+      "reason": "Sharpit describes VEX triage and local licence evidence but does not report JVM runtime reachability; licence terms are included in query guidance."
+    },
+    {
+      "name": "vulnerabilities_scan",
+      "status": "partial",
+      "reason": "Sharpit names the Dependencies advisor and documents its OSV and EPSS scan; BootUI-specific compact summary fields are not returned by this tool."
     }
   ]
 }

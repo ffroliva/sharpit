@@ -29,17 +29,9 @@ def _is_api(route: ApiRouteInfo) -> bool:
 def _ver001(routes: Sequence[ApiRouteInfo], _handlers: Sequence[str]) -> list[Violation]:
     api = [r for r in routes if _is_api(r)]
     unversioned = [r for r in api if not any(VERSION.fullmatch(s) for s in shared_segments(r.path))]
-    if not unversioned:
+    if not unversioned or len(unversioned) == len(api):
         return []
-    if len(unversioned) == len(api):
-        return [
-            Violation(
-                APPLICATION,
-                "No API version signal (no /vN path, version header/param, or versioned media type) was detected"
-                f" across {len(api)} handler(s).",
-            )
-        ]
-    examples = ", ".join(shared_describe(r) for r in unversioned[:5])
+    examples = "; ".join(shared_describe(r) for r in unversioned[:5])
     return [
         Violation(
             APPLICATION,

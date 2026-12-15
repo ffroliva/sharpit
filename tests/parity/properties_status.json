@@ -1,5 +1,5 @@
 {
-  "fixture": "tests/fixtures/bootui/2.6.0/properties.json",
+  "fixture": "tests/fixtures/bootui/2.7.0/properties.json",
   "panel_map_rule": "bootui.panels is the sole fixture entry for panel configuration; bootui.panels.* keys are map members, not property rows, and are not synthesized from the settings registry.",
   "properties": [
     {
@@ -749,6 +749,16 @@
       "difference": "No sharpit setting field/parser for resources_sample_interval"
     },
     {
+      "name": "bootui.rest-api.naming.extra-action-words",
+      "status": "partial",
+      "difference": "default differs: BootUI=None; sharpit=()"
+    },
+    {
+      "name": "bootui.rest-api.naming.ignored-words",
+      "status": "partial",
+      "difference": "default differs: BootUI=None; sharpit=()"
+    },
+    {
       "name": "bootui.rest-client-trace.capture-call-site",
       "status": "missing",
       "difference": "No sharpit setting field/parser for rest_client_trace_capture_call_site"
@@ -1072,6 +1082,11 @@
       "name": "bootui.vulnerabilities.scan-timeout",
       "status": "matched",
       "difference": null
+    },
+    {
+      "name": "bootui.vulnerabilities.vex-file",
+      "status": "partial",
+      "difference": "BootUI uses 'bootui-vex.cdx.json'; sharpit uses 'sharpit-vex.cdx.json' and resolves the path to an absolute path when settings load."
     },
     {
       "name": "bootui.websockets.capturing",

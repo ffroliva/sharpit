@@ -12,7 +12,7 @@ def test_registry_rows_0_2_0():
         ("mappings", "Mappings", False, "/mappings"),
         ("loggers", "Loggers", True, "/loggers"),
         ("beans", "Beans", False, "/beans"),
-        ("vulnerabilities", "Vulnerabilities", True, "/vulnerabilities"),
+        ("vulnerabilities", "Dependencies", True, "/vulnerabilities"),
         ("mcp-server", "MCP Server", True, "/mcp-server"),
         ("cli", "CLI", None, None),
         ("activity", "Live Activity", False, "/activity"),
@@ -89,6 +89,14 @@ def test_dismissed_rules_prefix_unchanged():
 def test_overview_panel_title_is_scorecard():
     titles = {panel["id"]: panel["title"] for panel in panels_report(True, {}, {})["panels"]}
     assert titles["overview"] == "Scorecard"
+
+
+def test_vulnerabilities_panel_is_titled_dependencies_without_changing_its_route():
+    # BootUI 2.7.0 keeps the vulnerabilities panel identifier and API prefix while changing its title.
+    panel = next(panel for panel in PANELS if panel.id == "vulnerabilities")
+
+    assert panel.title == "Dependencies"
+    assert panel.api_prefix == "/vulnerabilities"
 
 
 def test_w5b_wave1_panel_rows_match_bootui(no_side_effects: SideEffectGuard):

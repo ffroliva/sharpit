@@ -23,7 +23,7 @@ from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.advisors.findings import Finding
 from sharpit.engine.advisors.report import apply_dismissals, evidence, severity_counts
 from sharpit.engine.advisors.retention import MAX_PAGE_LIMIT, ViolationRetention
-from sharpit.engine.advisors.rules import SEVERITIES, RuleDefinition, RuleResult, severity_rank
+from sharpit.engine.advisors.rules import SEVERITIES, RuleDefinition, RuleResult, Severity, severity_rank
 from sharpit.engine.masking import Masker
 from sharpit.engine.singleflight import SingleFlight
 
@@ -130,7 +130,7 @@ def build_report(
 @dataclass(frozen=True)
 class _Scan:
     report: dict[str, Any]  # as built, before dismissals
-    occurrences: dict[str, list[tuple[str, str, str]]]  # (fingerprint, text, identity or target)
+    occurrences: dict[str, list[tuple[str, str, str, Severity]]]  # (fingerprint, text, identity or target, severity)
 
 
 class AdvisorScan:
@@ -186,7 +186,7 @@ class AdvisorScan:
         return self._retention.page(scan_id, rule_id, offset, limit, max_results)
 
     def _dismiss(
-        self, report: dict[str, Any], occurrences: dict[str, list[tuple[str, str, str]]] | None
+        self, report: dict[str, Any], occurrences: dict[str, list[tuple[str, str, str, Severity]]] | None
     ) -> dict[str, Any]:
         return apply_dismissals(report, set(self.dismissals.list()), occurrences, self.dismissals.dismissed_pairs())
 
@@ -227,11 +227,13 @@ class AdvisorScan:
             for f in done.findings
         ]
         found: dict[str, list[str]] = {rule_id: [] for rule_id in done.evaluated}
-        occurrences: dict[str, list[tuple[str, str, str]]] = {}
+        finding_severities: dict[str, list[Severity]] = {}
+        occurrences: dict[str, list[tuple[str, str, str, Severity]]] = {}
         for finding in findings:
             found.setdefault(finding.rule_id, []).append(finding.message)
+            finding_severities.setdefault(finding.rule_id, []).append(finding.severity)
             occurrences.setdefault(finding.rule_id, []).append(
-                (finding.fingerprint, finding.message, finding.identity or finding.target)
+                (finding.fingerprint, finding.message, finding.identity or finding.target, finding.severity)
             )
         skip_reasons = getattr(done.detail, "skip_reasons", {})
         results = [
@@ -241,7 +243,11 @@ class AdvisorScan:
                 else RuleResult.skipped(rule)
             )
             if rule.id in done.skipped
-            else RuleResult.evaluate(rule, found[rule.id])
+            else RuleResult.evaluate(
+                rule,
+                found[rule.id],
+                min(finding_severities.get(rule.id, (rule.severity,)), key=severity_rank),
+            )
             for rule in self.rules
             if rule.id in found or rule.id in done.skipped
         ]
@@ -250,7 +256,7 @@ class AdvisorScan:
         with self._swap:  # build first: a failed build must leave retention and cache as they were
             self._retention.store(
                 found,
-                {rule: [fp for fp, _, _ in pairs] for rule, pairs in occurrences.items()},
+                {rule: [fp for fp, _, _, _ in pairs] for rule, pairs in occurrences.items()},
                 skipped=done.skipped,
             )
             result["violationDetails"] = self._details()

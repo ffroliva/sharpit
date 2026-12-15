@@ -23,12 +23,13 @@ from opentelemetry.trace import SpanContext, TraceFlags
 from conftest import SideEffectGuard
 from fastapi import FastAPI
 from golden import assert_parity, bootui_ids
+from sharpit import install
 from sharpit.engine.capture.traces import span_buffer
 from sharpit.engine.collectors.vulns.osv import OsvClient
 
 _API = "/sharpit/api"
 _FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "bootui" / "2.3.0"
-_BOOTUI_26 = _FIXTURES_DIR.with_name("2.6.0")
+_BOOTUI_27 = _FIXTURES_DIR.with_name("2.7.0")
 _STATUS_FILE = Path(__file__).with_name("routes_status.json")
 _TRACE_ID = 1
 
@@ -243,7 +244,7 @@ def _route_template(path: str) -> str:
 
 @pytest.fixture(scope="module")
 def bootui_route_catalog() -> dict[str, Any]:
-    return json.loads((_BOOTUI_26 / "routes.json").read_text(encoding="utf-8"))
+    return json.loads((_BOOTUI_27 / "routes.json").read_text(encoding="utf-8"))
 
 
 def test_inventory_uses_canonical_paths(bootui_route_catalog: dict[str, Any]) -> None:
@@ -265,6 +266,26 @@ def test_github_route_status_records_repository_context_parity() -> None:
     assert row["status"] == "partial"
     assert "repositoryContext" in row["reason"]
     assert "2.6.0" in row["reason"]
+
+
+def test_vex_triage_action_routes_match_bootui_27(tmp_path: Path) -> None:
+    declared = json.loads((_BOOTUI_27 / "routes.json").read_text(encoding="utf-8"))["actions"]
+    expected = {(row["method"], f"{_API}{row['path']}") for row in declared if row["path"] == "/vulnerabilities/triage"}
+    status = json.loads(_STATUS_FILE.read_text(encoding="utf-8"))["actionRoutes"]
+    actual = {(row["method"], row["route"]) for row in status if row["status"] == "implemented"}
+    assert actual == expected
+    installed = {(method, route) for route, methods in _installed_routes(tmp_path).items() for method in methods}
+    assert expected <= installed
+
+
+def _installed_routes(state_dir: Path) -> dict[str, set[str]]:
+    app = FastAPI()
+    handle = install(app, enabled="ON", show_banner=False, state_dir=str(state_dir))
+    try:
+        mount = next(route for route in app.routes if getattr(route, "path", None) == "/sharpit")
+        return {"/sharpit" + route.path: set(route.methods or ()) for route in mount.app.routes}
+    finally:
+        handle.uninstall_capture()
 
 
 def test_bootui_25_starter_declares_143_api_get_routes(bootui_route_catalog: dict[str, Any]) -> None:

@@ -85,18 +85,35 @@ FRAGMENTS_0_11_0 = [
     ("sarif", "0.11.0-sarif.tsv"),
     ("ui", "0.11.0-ui.tsv"),
 ]
+FRAGMENTS_0_12_0 = [
+    ("contract", "0.12.0-contract.tsv"),
+    ("agents", "agent-specialists.tsv"),
+    ("pentest", "0.12.0-pentest.tsv"),
+    ("rest-api", "0.12.0-rest-api.tsv"),
+    ("exposure", "0.12.0-exposure.tsv"),
+    ("dependencies", "0.12.0-dependencies.tsv"),
+    ("licences", "0.12.0-licences.tsv"),
+    ("database", "0.12.0-database.tsv"),
+    ("websocket", "0.12.0-websocket.tsv"),
+    ("vex", "0.12.0-vex.tsv"),
+    ("ui", "0.12.0-ui.tsv"),
+    ("orm-rules", "0.12.0-orm-rules.tsv"),
+    ("release", "0.12.0-release.tsv"),
+]
 
 SECTION_HEADING_0_7_0 = "## 0.7.0 against BootUI 2.4.0: deviations"
 SECTION_HEADING_0_8_0 = "## 0.8.0 against BootUI 2.5.0: deviations"
 SECTION_HEADING_0_9_0 = "## 0.9.0 against BootUI 2.5.0: deviations"
 SECTION_HEADING_0_10_0 = "## 0.10.0 against BootUI 2.5.0: deviations"
 SECTION_HEADING_0_11_0 = "## 0.11.0 against BootUI 2.6.0: deviations"
+SECTION_HEADING_0_12_0 = "## 0.12.0 against BootUI 2.7.0: deviations"
 _RELEASES = {
     "0.7.0": (SECTION_HEADING_0_7_0, FRAGMENTS_0_7_0),
     "0.8.0": (SECTION_HEADING_0_8_0, FRAGMENTS_0_8_0),
     "0.9.0": (SECTION_HEADING_0_9_0, FRAGMENTS_0_9_0),
     "0.10.0": (SECTION_HEADING_0_10_0, FRAGMENTS_0_10_0),
     "0.11.0": (SECTION_HEADING_0_11_0, FRAGMENTS_0_11_0),
+    "0.12.0": (SECTION_HEADING_0_12_0, FRAGMENTS_0_12_0),
 }
 
 

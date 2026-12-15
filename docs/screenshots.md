@@ -173,7 +173,7 @@ Dependency providers, middleware and lifespan, with their dependencies; the Grap
 
 ### MCP Server
 
-Status and switch for the read-only MCP endpoint (here made read-only by `SHARPIT_PANELS_MCP_SERVER_READ_ONLY=true`).
+Status and switch for the MCP endpoint (here made read-only by `SHARPIT_PANELS_MCP_SERVER_READ_ONLY=true`).
 
 | Light | Dark |
 |---|---|

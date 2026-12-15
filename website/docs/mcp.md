@@ -1,8 +1,8 @@
 # MCP for AI agents
 
 sharpit can serve the same data as its panels to an AI agent over [MCP](https://modelcontextprotocol.io), the protocol
-coding agents use to call tools. The MCP endpoint serves read tools only, and the same guard chain and masking apply
-as in the UI.
+coding agents use to call tools. The MCP endpoint serves the read tools and one action, `pentest_scan`, and the same
+guard chain and masking apply as in the UI.
 
 ## Turn it on
 
@@ -106,9 +106,9 @@ Each advisor has a cached report tool and a tool that pages the retained violati
 
 ## Actions
 
-22 action tools change state, send data off the machine, or start a scan. **They are not served over MCP**: the
-`tools/list` answer holds the 52 read tools above and nothing else. They are listed here because each is part of the
-tool catalogue. Actions are available through the CLI endpoint,
+22 action tools change state, send data off the machine, or start a scan. **One is served over MCP**, `pentest_scan`,
+as BootUI serves it: the `tools/list` answer holds the 52 read tools above and `pentest_scan`. The other 21 are listed
+here because each is part of the tool catalogue. All 22 are available through the CLI endpoint,
 `POST /sharpit/api/cli/tools/<tool>` (`SHARPIT_CLI_ENABLED`, on by default), behind the same guard chain.
 An action is refused when sharpit is read-only (`SHARPIT_READ_ONLY=true`: "sharpit is read-only via SHARPIT_READ_ONLY=true") or its panel is read-only (`SHARPIT_PANELS_<ID>_READ_ONLY=true`: "Panel is read-only via SHARPIT_PANELS_<ID>_READ_ONLY=true"), and when its panel is disabled; a read tool still answers on a read-only panel.
 
@@ -122,7 +122,7 @@ Scans and reads that call out:
 - `fastapi_scan`: inspect route handlers and source for FastAPI risks.
 - `postgresql_read`: read PostgreSQL's own `pg_stat_*` and catalog views and record what the server reports.
 - `mysql_read`: read MySQL's `performance_schema` and `information_schema` views.
-- `pentest_scan`: send one bounded GET and one OPTIONS request to a synthetic missing-resource path of the host application, in process (no network), and refresh the pentesting report.
+- `pentest_scan`: send one bounded GET and one OPTIONS request to a synthetic missing-resource path of the host application, in process (no network), read its source files, and refresh the pentesting report.
 
 Buffers and recording, which only touch sharpit's own bounded in-memory capture:
 

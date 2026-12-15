@@ -1,6 +1,9 @@
 """Installed-distribution inventory (spec 8 Vulnerabilities: dedupe/skip rules)."""
 
+import zipfile
+from collections.abc import Callable, Iterator
 from dataclasses import FrozenInstanceError
+from importlib.metadata import distributions
 from pathlib import Path
 
 import pytest
@@ -9,8 +12,14 @@ from sharpit.engine.collectors.vulns.inventory import Package, inventory
 
 
 class FakeDist:
-    def __init__(self, name: str | None, version: str | None, where: str | None = "/site") -> None:
-        self.metadata = {"Name": name} if name is not None else {}
+    def __init__(
+        self,
+        name: str | None,
+        version: str | None,
+        where: str | None = "/site",
+        metadata: dict[str, str] | None = None,
+    ) -> None:
+        self.metadata = {"Name": name, **(metadata or {})} if name is not None else {}
         self.version = version
         self._where = where
 
@@ -72,3 +81,221 @@ def test_default_source_is_importlib_metadata():
     assert all(p.name and p.version for p in found)
     assert "sharpit" not in {p.name for p in found}
     assert len({(p.name, p.version) for p in found}) == len(found)
+
+
+# ported: LocalLicenseEvidenceTests.normalizesOnlyKnownNamesAndKeepsExpressionsAndUnknownIds
+def test_inventory_collects_license_metadata_in_contract_order():
+    dist = FakeDist(
+        "example",
+        "1.0",
+        metadata={
+            "License-Expression": "MIT OR Apache-2.0",
+            "License": "UNKNOWN",
+            "Classifier": "License :: OSI Approved :: MIT License",
+        },
+    )
+
+    package = inventory(lambda: [dist])[0]
+
+    assert package.license == {
+        "entries": [
+            {"value": "MIT OR Apache-2.0", "spdxId": None, "category": "OTHER_UNKNOWN", "source": "License-Expression"},
+            {"value": "UNKNOWN", "spdxId": None, "category": "OTHER_UNKNOWN", "source": "License"},
+            {"value": "MIT License", "spdxId": "MIT", "category": "PERMISSIVE", "source": "License ::"},
+        ],
+        "incomplete": True,
+    }
+
+
+# new: source labels stay fixed and credential masking precedes licence value processing
+def test_inventory_masks_and_bounds_license_values_without_using_location_as_source():
+    dist = FakeDist("example", "1.0", metadata={"License": "password=hunter2 " + "x" * 200})
+
+    package = inventory(lambda: [dist])[0]
+
+    assert package.location == str(Path("/site"))
+    assert package.license["entries"][0]["source"] == "License"
+    assert len(package.license["entries"][0]["value"]) <= 160
+    assert "hunter2" not in package.license["entries"][0]["value"]
+    assert package.license["incomplete"] is True
+
+
+# ported: LocalLicenseEvidenceTests.recognizesLicenceNamesAndUrlsSeenInTheSpringSample
+@pytest.mark.parametrize(
+    ("value", "spdx_id", "category"),
+    [
+        ("EPL 2.0", "EPL-2.0", "WEAK_COPYLEFT"),
+        ("EDL 1.0", "BSD-3-Clause", "PERMISSIVE"),
+        ("GPL-3.0-or-later", "GPL-3.0-or-later", "STRONG_COPYLEFT"),
+        ("AGPL-3.0-only", "AGPL-3.0-only", "NETWORK_COPYLEFT"),
+        ("GPL", None, "STRONG_COPYLEFT"),
+        ("SSPL", None, "NETWORK_COPYLEFT"),
+        ("BSD", None, "PERMISSIVE"),
+        ("UNKNOWN", None, "OTHER_UNKNOWN"),
+    ],
+)
+def test_license_classifier_maps_known_values_without_promoting_unknown(value: str, spdx_id: str | None, category: str):
+    package = inventory(lambda: [FakeDist("example", "1.0", metadata={"License": value})])[0]
+
+    assert package.license["entries"][0]["spdxId"] == spdx_id
+    assert package.license["entries"][0]["category"] == category
+
+
+# new: the classifier umbrella is not evidence by itself
+def test_bare_osi_approved_classifier_produces_no_license_entry():
+    package = inventory(lambda: [FakeDist("example", "1.0", metadata={"Classifier": "License :: OSI Approved"})])[0]
+
+    assert package.license == {"entries": [], "incomplete": False}
+
+
+# new: SPDX expression metadata preserves a known single identifier but does not parse compound expressions
+def test_license_expression_maps_single_identifier_and_marks_compound_unknown():
+    single = inventory(lambda: [FakeDist("one", "1", metadata={"License-Expression": "MIT"})])[0].license
+    compound = inventory(lambda: [FakeDist("two", "1", metadata={"License-Expression": "MIT OR Apache-2.0"})])[
+        0
+    ].license
+
+    assert single["entries"][0]["spdxId"] == "MIT"
+    assert single["incomplete"] is False
+    assert compound["entries"][0]["spdxId"] is None
+    assert compound["entries"][0]["category"] == "OTHER_UNKNOWN"
+    assert compound["incomplete"] is True
+
+
+# new: a cut value stays bounded and signals incomplete evidence
+def test_license_value_is_cut_to_160_characters():
+    package = inventory(lambda: [FakeDist("example", "1.0", metadata={"License": "x" * 161})])[0]
+
+    assert len(package.license["entries"][0]["value"]) == 160
+    assert package.license["incomplete"] is True
+
+
+# new: metadata too large to mask safely is not evidence; cutting it first could split a secret
+def test_oversized_license_field_is_dropped_and_incomplete():
+    package = inventory(lambda: [FakeDist("example", "1.0", metadata={"License": "x" * 65_537})])[0]
+
+    assert package.license == {"entries": [], "incomplete": True}
+
+
+# new: the classifier headers read are bounded
+def test_license_classifiers_are_read_only_up_to_the_entry_limit():
+    class Headers(dict[str, str]):
+        def get_all(self, name: str, default: object = None) -> Iterator[str]:
+            for index in range(10):
+                yield f"License :: Example {index}"
+            raise AssertionError("read past the limit")
+
+    dist = FakeDist("example", "1.0")
+    dist.metadata = Headers(Name="example")
+    package = inventory(lambda: [dist])[0]
+
+    assert len(package.license["entries"]) == 8
+    assert package.license["incomplete"] is True
+
+
+# new: a licence URL is recognised with either scheme
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_license_url_is_recognised_with_either_scheme(scheme: str):
+    url = f"{scheme}://www.apache.org/licenses/LICENSE-2.0.txt"
+    package = inventory(lambda: [FakeDist("example", "1.0", metadata={"License": url})])[0]
+
+    assert package.license["entries"][0]["spdxId"] == "Apache-2.0"
+
+
+# new: only an http or https value is read as a licence URL
+@pytest.mark.parametrize(
+    "value",
+    [
+        "www.apache.org/licenses/license-2.0.txt",
+        "//www.apache.org/licenses/license-2.0.txt",
+        "www.gnu.org/software/classpath/license.html",
+    ],
+)
+def test_license_url_without_a_scheme_is_not_recognised(value: str):
+    (package,) = inventory(lambda: [FakeDist("demo", "1.0", metadata={"License": value})])
+
+    assert [(entry["spdxId"], entry["category"]) for entry in package.license["entries"]] == [(None, "OTHER_UNKNOWN")]
+
+
+def test_a_metadata_file_that_is_not_utf8_is_listed_with_incomplete_license_evidence(tmp_path: Path):
+    for name, extra in (("bad", b"License: MIT\nAuthor: Jos\xe9\n"), ("good", b"License-Expression: MIT\n")):
+        info = tmp_path / f"{name}-1.0.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_bytes(b"Metadata-Version: 2.1\nName: %b\nVersion: 1.0\n" % name.encode() + extra)
+
+    packages, raised = [], ""
+    try:
+        packages = inventory(lambda: distributions(path=[str(tmp_path)]))
+    except UnicodeDecodeError as error:
+        raised = str(error)
+    assert raised == "", "one undecodable METADATA file stops the whole inventory"
+    found = {package.name: package for package in packages}
+
+    assert sorted(found) == ["bad", "good"]
+    assert found["bad"].version == "1.0"
+    assert found["bad"].license["incomplete"] is True
+    assert [entry["spdxId"] for entry in found["bad"].license["entries"]] == ["MIT"]
+    assert found["good"].license["incomplete"] is False
+
+
+_LATIN1 = b"Metadata-Version: 2.1\nName: bad\nVersion: 1.0\nAuthor: Jos\xe9\n"
+
+
+def _egg_info_file(tmp_path: Path) -> str:
+    (tmp_path / "bad-1.0.egg-info").write_bytes(_LATIN1)  # distutils installs write one file, not a directory
+    return str(tmp_path)
+
+
+def _zipped(tmp_path: Path) -> str:
+    archive = tmp_path / "bad.zip"
+    with zipfile.ZipFile(archive, "w") as packed:
+        packed.writestr("bad-1.0.dist-info/METADATA", _LATIN1)
+    return str(archive)
+
+
+@pytest.mark.parametrize("layout", [_egg_info_file, _zipped])
+def test_an_undecodable_distribution_is_listed_in_every_layout(tmp_path: Path, layout: Callable[[Path], str]):
+    entry = layout(tmp_path)
+
+    names = [package.name for package in inventory(lambda: distributions(path=[entry]))]
+
+    assert names == ["bad"]
+
+
+@pytest.mark.parametrize(
+    ("classifier", "spdx_id", "category"),
+    [
+        ("BSD License", None, "PERMISSIVE"),
+        ("Apache Software License", None, "PERMISSIVE"),
+        ("ISC License (ISCL)", "ISC", "PERMISSIVE"),
+        ("MIT No Attribution License (MIT-0)", "MIT-0", "PERMISSIVE"),
+        ("Zero-Clause BSD (0BSD)", "0BSD", "PERMISSIVE"),
+        ("The Unlicense (Unlicense)", "Unlicense", "PERMISSIVE"),
+        ("zlib/libpng License", "Zlib", "PERMISSIVE"),
+        ("CC0 1.0 Universal (CC0 1.0) Public Domain Dedication", "CC0-1.0", "PERMISSIVE"),
+        ("Mozilla Public License 1.0 (MPL)", None, "WEAK_COPYLEFT"),
+        ("Mozilla Public License 1.1 (MPL 1.1)", "MPL-1.1", "WEAK_COPYLEFT"),
+        ("Mozilla Public License 2.0 (MPL 2.0)", "MPL-2.0", "WEAK_COPYLEFT"),
+        ("Eclipse Public License 1.0 (EPL-1.0)", "EPL-1.0", "WEAK_COPYLEFT"),
+        ("Eclipse Public License 2.0 (EPL-2.0)", "EPL-2.0", "WEAK_COPYLEFT"),
+        ("Common Development and Distribution License 1.0 (CDDL-1.0)", "CDDL-1.0", "WEAK_COPYLEFT"),
+        ("GNU Lesser General Public License v2 (LGPLv2)", None, "WEAK_COPYLEFT"),
+        ("GNU Lesser General Public License v2 or later (LGPLv2+)", None, "WEAK_COPYLEFT"),
+        ("GNU Lesser General Public License v3 (LGPLv3)", None, "WEAK_COPYLEFT"),
+        ("GNU Lesser General Public License v3 or later (LGPLv3+)", "LGPL-3.0-or-later", "WEAK_COPYLEFT"),
+        ("GNU Library or Lesser General Public License (LGPL)", None, "WEAK_COPYLEFT"),
+        ("GNU General Public License (GPL)", None, "STRONG_COPYLEFT"),
+        ("GNU General Public License v2 (GPLv2)", None, "STRONG_COPYLEFT"),
+        ("GNU General Public License v2 or later (GPLv2+)", "GPL-2.0-or-later", "STRONG_COPYLEFT"),
+        ("GNU General Public License v3 (GPLv3)", None, "STRONG_COPYLEFT"),
+        ("GNU General Public License v3 or later (GPLv3+)", "GPL-3.0-or-later", "STRONG_COPYLEFT"),
+        ("GNU Affero General Public License v3", None, "NETWORK_COPYLEFT"),
+        ("GNU Affero General Public License v3 or later (AGPLv3+)", "AGPL-3.0-or-later", "NETWORK_COPYLEFT"),
+    ],
+)
+def test_trove_license_classifiers_reach_their_category(classifier: str, spdx_id: str | None, category: str):
+    metadata = {"Classifier": f"License :: OSI Approved :: {classifier}"}
+
+    [entry] = inventory(lambda: [FakeDist("example", "1.0", metadata=metadata)])[0].license["entries"]
+
+    assert (entry["spdxId"], entry["category"]) == (spdx_id, category)

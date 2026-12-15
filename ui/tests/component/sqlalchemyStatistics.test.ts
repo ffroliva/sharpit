@@ -48,3 +48,11 @@ it('a paused-recording warning is shown', async () => {
   await until(() => expect(text()).toContain('SELECT statements'));
   expect(text()).toContain(warning);
 });
+
+it('lists two N+1 findings that show the same statement on one route', async () => {
+  const hit = (executionsPerRequest: number) => ({ method: 'GET', route: 'app:list_pets', routePath: '/pets', routeReason: null, sql: 'SELECT ? FROM t', executionsPerRequest, requests: 1, threshold: 5 });
+  h.route((url) => (url === 'api/sqlalchemy-statistics' ? json(200, report({ statistics: stats({ nPlusOne: [hit(61), hit(62)] }) })) : undefined));
+  mount();
+  await until(() => expect(text()).toContain('61'));
+  expect(text()).toContain('62');
+});

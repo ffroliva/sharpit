@@ -1,0 +1,1 @@
+mcp:invalid-unicode	adapted	An MCP request holding a lone surrogate is a parse error, and a CLI tool argument holding one is refused with 400: Python cannot encode it into a response.

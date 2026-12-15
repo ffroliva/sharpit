@@ -294,7 +294,11 @@ def install(
     _json_http_error = adapter._json_http_error
     _not_found = adapter._not_found
     caller_module: str | None = sys._getframe(1).f_globals.get("__name__")  # pyright: ignore[reportPrivateUsage]
-    router = app.router
+    router = getattr(app, "router", None)
+    if router is None:
+        raise TypeError(
+            "sharpit.install needs a FastAPI or Starlette app itself; Flask and wrapped apps are not supported"
+        )
     if (existing := _existing_handle(router, sharpit_mount_type)) is not None:
         return existing
     app_settings = _app_settings(settings)

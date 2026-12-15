@@ -21,6 +21,7 @@ from types import ModuleType
 from typing import cast
 
 MAX_FILES = 2000
+WALL_BUDGET_S = 10.0
 MAX_FILE_BYTES = 524_288
 _SKIP_DIRS = frozenset({".venv", "venv", "node_modules", "__pycache__", "site-packages"})
 _TEST_SEGMENTS = frozenset({"tests", "test", "testing"})
@@ -307,6 +308,46 @@ def _imports(tree: ast.Module, package: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(found))
 
 
+def import_names(tree: ast.Module, module: str) -> tuple[set[str], dict[str, str]]:
+    """The local names bound to ``module``, and its ``from`` imports as local name to member name."""
+    modules: set[str] = set()
+    members: dict[str, str] = {}
+    for statement in ast.walk(tree):
+        if isinstance(statement, ast.Import):
+            modules.update(
+                alias.asname or alias.name.split(".")[0]
+                for alias in statement.names
+                if alias.name == module or (alias.asname is None and alias.name.startswith(f"{module}."))
+            )
+        elif isinstance(statement, ast.ImportFrom) and statement.level == 0 and statement.module == module:
+            members.update((alias.asname or alias.name, alias.name) for alias in statement.names)
+    return modules, members
+
+
+def called_imported(func: ast.expr, modules: set[str], members: dict[str, str], names: frozenset[str]) -> bool:
+    """Whether ``func`` is one of ``names``, called through the bindings ``import_names`` returned."""
+    if isinstance(func, ast.Name):
+        return members.get(func.id) in names
+    return (
+        isinstance(func, ast.Attribute)
+        and func.attr in names
+        and isinstance(func.value, ast.Name)
+        and func.value.id in modules
+    )
+
+
+def source_file(module: ModuleInfo) -> str:
+    """The module's path from its top package's parent (shop/settings.py)."""
+    parts = module.path.parts
+    for depth in range(1, len(parts) + 1):
+        names = [*parts[-depth:-1], parts[-1].removesuffix(".py")]
+        if len(names) > 1 and names[-1] == "__init__":
+            names.pop()
+        if ".".join(names) == module.name:
+            return "/".join(parts[-depth:])
+    return parts[-1]
+
+
 def _parse(path: str, max_file_bytes: int) -> ast.Module | str:
     """The parsed module, or why it was skipped."""
     try:
@@ -434,7 +475,7 @@ def build_index(
     *,
     max_files: int = MAX_FILES,
     max_file_bytes: int = MAX_FILE_BYTES,
-    wall_budget_s: float = 10.0,
+    wall_budget_s: float = WALL_BUDGET_S,
     thread: bool = True,
 ) -> SourceIndex:
     """Index ``root`` (a package directory or one ``.py`` file) in a worker thread under a wall budget.

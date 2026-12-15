@@ -12,8 +12,8 @@ from sharpit import install
 from sharpit.engine.tools import COMMANDS, TOOLS
 
 ROOT = Path(__file__).parents[1]
-FIXTURE_CURRENT = ROOT / "fixtures" / "bootui" / "2.6.0" / "tools.json"
-# The gap set compares 2.4.0 with 2.6.0; every 2.5.0 description change is in DESCRIPTION_MATCHED.
+FIXTURE_CURRENT = ROOT / "fixtures" / "bootui" / "2.7.0" / "tools.json"
+# The gap set compares 2.4.0 with 2.7.0; every 2.5.0 description change is in DESCRIPTION_MATCHED.
 FIXTURE_PREVIOUS = ROOT / "fixtures" / "bootui" / "2.4.0" / "tools.json"
 FIXTURE_OLD = ROOT / "fixtures" / "bootui" / "2.3.0" / "tools.json"
 BOOTUI_TOOLS = json.loads(FIXTURE_CURRENT.read_text("utf-8"))["tools"]
@@ -371,7 +371,7 @@ DESCRIPTION_MATCHED = (
     "get_request_profile",
 )
 _TOOL_STATUS = json.loads(Path(__file__).with_name("tools_status.json").read_text(encoding="utf-8"))
-DESCRIPTION_GAPS_26 = {row["name"] for row in _TOOL_STATUS["tools"] if row["status"] != "matched"}
+DESCRIPTION_GAPS_27 = {row["name"] for row in _TOOL_STATUS["tools"] if row["status"] != "matched"}
 # Tools whose 2.4.0 description changes sharpit adopted.
 DESCRIPTION_ADOPTED_24: tuple[str, ...] = (
     "get_exceptions",
@@ -393,7 +393,7 @@ def test_description_matched_is_complete() -> None:
     assert set(DESCRIPTION_MATCHED) == byte_equal
 
 
-def test_description_gaps_are_recorded_for_bootui_2_6_0() -> None:
+def test_description_gaps_are_recorded_for_bootui_2_7_0() -> None:
     previous = {tool["name"]: tool for tool in BOOTUI_TOOLS_PREVIOUS}
     changed = {
         name
@@ -401,13 +401,37 @@ def test_description_gaps_are_recorded_for_bootui_2_6_0() -> None:
         if name not in previous
         or (tool["description"], tool.get("summary")) != (previous[name]["description"], previous[name].get("summary"))
     }
-    assert set(DESCRIPTION_GAPS_26) == changed - set(DESCRIPTION_MATCHED)
+    assert set(DESCRIPTION_GAPS_27) == changed - set(DESCRIPTION_MATCHED)
     assert all(row["status"] in {"matched", "partial", "missing"} for row in _TOOL_STATUS["tools"])
 
 
 def test_tool_status_records_the_current_fixture_and_reasons() -> None:
     assert _TOOL_STATUS["fixture"] == FIXTURE_CURRENT.relative_to(ROOT.parent).as_posix()
     assert all(row["reason"].strip() for row in _TOOL_STATUS["tools"] if row["status"] != "matched")
+
+
+def test_advisor_descriptions_match_sharpit_capabilities():
+    # Query guidance names only behavior implemented by sharpit; WebSocket coverage remains explicitly incomplete.
+    rest_api = SHARPIT["get_rest_api_report"].description
+    rest_api_scan = SHARPIT["rest_api_scan"].description
+    security = SHARPIT["get_security_report"].description
+    security_scan = SHARPIT["security_scan"].description
+    dependencies = SHARPIT["get_vulnerabilities_report"].description
+    dependency_scan = SHARPIT["vulnerabilities_scan"].description
+    query_help = SHARPIT["get_vulnerabilities_report"].input_schema["properties"]["query"]["description"]
+
+    assert "exposure inventory" in rest_api
+    assert "exposure inventory" in rest_api_scan
+    assert "FastAPI middleware and security configuration" in security
+    assert "FastAPI middleware and security configuration" in security_scan
+    assert "local analyzer declarations" not in security
+    assert "WebSocket origin policy coverage is incomplete" in security
+    assert "WebSocket origin policy coverage is incomplete" in security_scan
+    assert "CycloneDX VEX" in dependencies
+    assert "Local licence evidence" in dependencies
+    assert "licence values, SPDX identifiers, and licence categories" in query_help
+    assert "Dependencies advisor" in dependency_scan
+    assert "Vulnerabilities advisor" not in dependencies
 
 
 def test_matched_tools_ratchet() -> None:
@@ -449,3 +473,12 @@ def test_adopted_tool_descriptions_contain_2_4_0_changes(name: str) -> None:
         for sentence in _added_sentences(name):
             adapted = sentence.replace("BootUI", "sharpit").replace("bootui", "sharpit")
             assert adapted in description
+
+
+@pytest.mark.parametrize("name", ["get_security_report", "security_scan"])
+def test_websocket_origin_wording_claims_no_inspection(name):
+    # Starlette exposes no readable origin policy: sharpit inspects none, and only a WebSocket route makes a gap.
+    description = SHARPIT[name].description
+
+    assert "When the application registers a WebSocket route" in description
+    assert "are inspected" not in description

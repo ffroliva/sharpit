@@ -96,3 +96,23 @@ it('a detail that cannot be loaded does not stay on Loading', async () => {
   await until(() => expect(h.target.querySelector('[role="alert"]')).not.toBeNull());
   expect(h.text()).not.toContain('Loading…');
 });
+
+it('keeps the detail of the group opened last when an earlier answer arrives late', async () => {
+  let answerFirst!: (response: Response) => void;
+  const other = { ...group, id: 'g2', exceptionClassName: 'app.errors.Bang' };
+  h.fetchMock.mockImplementation((input) => {
+    const url = String(input);
+    if (url === 'api/exceptions/g1') return new Promise<Response>((resolve) => { answerFirst = resolve; });
+    if (url === 'api/exceptions/g2') return Promise.resolve(json(200, { ...detail, group: other, causes: [{ exceptionClassName: 'builtins.KeyError', message: 'second cause', frames: [], commonFrames: 0 }] }));
+    return Promise.resolve(json(200, report([group, other])));
+  });
+  h.mount(Exceptions, { panel: panel('exceptions') });
+  await until(() => expect(h.target.querySelectorAll('button.title')).toHaveLength(2));
+  const [first, second] = h.target.querySelectorAll<HTMLButtonElement>('button.title');
+  first!.click();
+  second!.click();
+  await until(() => expect(h.text()).toContain('second cause'));
+  answerFirst(json(200, detail));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(h.text()).toContain('second cause');
+});

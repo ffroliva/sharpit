@@ -1,5 +1,5 @@
 {
-  "fixture": "tests/fixtures/bootui/2.6.0",
+  "fixture": "tests/fixtures/bootui/2.7.0",
   "counts": {
     "matched": 5,
     "partial": 37,
@@ -7,6 +7,20 @@
     "n-a": 41,
     "total": 97
   },
+  "actionRoutes": [
+    {
+      "method": "POST",
+      "route": "/sharpit/api/vulnerabilities/triage",
+      "status": "implemented",
+      "bootui": "2.7.0"
+    },
+    {
+      "method": "DELETE",
+      "route": "/sharpit/api/vulnerabilities/triage",
+      "status": "implemented",
+      "bootui": "2.7.0"
+    }
+  ],
   "routes": [
     {
       "golden": "activity/captured.json",

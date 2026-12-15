@@ -43,7 +43,7 @@ export class ApiError extends Error {
 
 export const get = <T>(path: string, params?: Params) => request<T>('GET', path, params);
 export const post = <T>(path: string, body?: unknown) => request<T>('POST', path, undefined, body);
-export const del = <T>(path: string, params?: Params) => request<T>('DELETE', path, params);
+export const del = <T>(path: string, params?: Params, body?: unknown) => request<T>('DELETE', path, params, body);
 
 /** The token prompt: `auth/session` checks the bearer token and, for an untrusted source, sets the session cookie. */
 export const session = (token: string) =>

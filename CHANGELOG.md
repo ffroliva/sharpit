@@ -5,6 +5,111 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-14
+
+### Added
+
+- The Dependencies title appears in the advisor and pentesting A03 handoff; tool guidance describes supported exposure inventory, VEX triage, licence evidence, and incomplete WebSocket coverage.
+
+- REST API advisor reports a bounded exposure inventory after an explicit scan. It records documentation and conservative authentication evidence, masks route paths at capture, and marks unsupported or unknown evidence as partial or unavailable.
+- Vulnerability findings can be triaged through guarded `POST` and `DELETE /vulnerabilities/triage` actions. Decisions
+  persist in a bounded CycloneDX 1.6 VEX file configured by `SHARPIT_VULNERABILITIES_VEX_FILE`; the Dependencies view
+  provides explicit save and clear controls and preserves the server's reason when an action fails.
+- Dependency vulnerability reports include locally read licence evidence from installed Python distribution metadata,
+  with SPDX identifiers, categories, fixed source labels and an incomplete flag. The Dependencies view displays and
+  filters this evidence, keeping unknown or incomplete evidence distinct from a permissive licence.
+- The Dependencies route is canonical at `#/dependencies`; `#/vulnerabilities` redirects while the panel id and API
+  paths remain `vulnerabilities`. The overview links to Dependencies, and the REST API view renders its masked-path
+  exposure inventory with documentation and authentication evidence.
+- The MySQL panel reports, on an explicit read, instrumentation readability, index and table I/O counters, qualified
+  statement digests, status-counter changes between reads, sessions with their InnoDB transactions, row-lock and
+  metadata-lock waits, InnoDB counters, replication channels and a fixed list of server settings.
+- Database advisor ORM mapping rules DB-HIB-011 (medium), DB-HIB-012 (medium), DB-HIB-013 (high) and DB-HIB-014 (high)
+  detect declared SQLAlchemy `Table.indexes`/`Column(index=True)` indexes absent from the observed schema, non-nullable
+  owning to-one `relationship()` join columns backed by nullable database columns, `sqlalchemy.Enum` stored values
+  exceeding bounded character column lengths, and `Sequence` declarations absent from the observed PostgreSQL sequence
+  inventory.
+- Database advisor rule DB-POOL-006 (medium) reports a PostgreSQL, MySQL or MariaDB datasource whose engine uses
+  `NullPool`, so connection pooling is disabled. The finding can be dismissed when an external pooler such as PgBouncer
+  multiplexes the connections.
+- Database advisor rule DB-SERVER-009 (low) reports a PostgreSQL, MySQL or MariaDB server whose major version has
+  reached end of life, from the version the driver reports; it runs no statement.
+- The sharpit agents ship with the plugin for Claude Code and GitHub Copilot CLI: `sharpit-operator`,
+  `sharpit-performance`, `sharpit-database`, and `sharpit-security`. Each recommends and never edits, runs one playbook
+  against a running application, and returns evidence with a ranked plan. Scans run only within the scope the user
+  delegated. They share one set of rules in the skill, `references/agent-core.md`
+  ([AI agents](website/docs/ai-agents.md#sharpit-agents)).
+- Start-up performance playbook: measures start-up without sharpit, over repeated runs with a behavior check, and
+  ranks options cheapest first: server command, workers and preloading, compiled bytecode, deferred imports and lazy
+  clients, lifespan work, container image, and Python version. The application checkup includes a start-up step.
+- Security review playbook: ranks Security advisor, FastAPI security, pentest, and dependency findings by real
+  exposure; every scan needs approval or a delegated scope.
+- The MCP instructions name the skill and the agents, and `sharpit --help` names `sharpit-operator`.
+- The local pentest scan reports publicly cacheable authentication challenges and cross-origin embedding of responses
+  that set session cookies. HTML and SVG content types, HTML doctypes, and `<html` or `<svg` markers at the start of an
+  untyped body identify browser documents; JSON content types remain outside browser-header checks.
+- The Security advisor marks coverage incomplete when a WebSocket route has no readable origin policy. It does not
+  attempt a handshake or emit a WebSocket finding.
+- Security scans identify disabled Python TLS verification, JWT decodes without an expected issuer, and
+  unauthenticated mounted operations and metrics routes from source and route metadata.
+- Pentesting scans identify unsafe Python deserialization calls (`PT-A08-001`) from application source. A scan that
+  cannot read all of the source is reported as `PARTIAL`.
+
+### Changed
+
+- MySQL panel: with `performance_schema` off or unreadable, the sessions, indexes and lock-wait sections
+  are reported as skipped, as in BootUI. 0.11.0 still read them in that case: sessions from
+  `information_schema.PROCESSLIST`, index definitions from `information_schema`, and MariaDB lock waits.
+- `SEC-SESSION-004` reports `same_site="none"` at MEDIUM, up from LOW, when `https_only` is off, including when
+  it is omitted (Starlette's default): browsers reject such a cookie.
+- The Security advisor preserves per-finding severity overrides in its results and severity counts. Explicit
+  `SessionMiddleware(https_only=False)` is reported at LOW outside production; production behavior is unchanged.
+  Retired session-cookie check IDs remain reserved, and A01 plus unmatched A07 coverage hands off to the Security
+  panel.
+- REST API advisor: `rest_api_naming_extra_action_words` and `rest_api_naming_ignored_words` refine RAPI-NAME-001;
+  invalid values use the fail-safe vocabulary and make the scan partial.
+- REST API advisor: RAPI-VER-001 reports uneven version signals; APIs that consistently omit versioning pass.
+- REST API advisor: RAPI-NAME-001 uses the local action lexicon to distinguish action paths from noun-shaped segments, as BootUI 2.7.0 does, so a hyphenated segment such as `get-pets` is no longer reported.
+- REST API advisor: collection reads with numeric `size`, `pageSize` or `limit` query parameters and no readable upper
+  bound are reported; unreadable constraints remain unknown.
+- REST API advisor: HTTP QUERY handlers without a declared request body are reported; QUERY counts as a read only for
+  RAPI-PAGE-005.
+- REST API advisor: the retired rules `RAPI-ERR-011`, `RAPI-NAME-002`, `RAPI-DOC-001` and `RAPI-DOC-002` leave the
+  catalogue and are no longer reported as skipped, so the rules evaluated count falls by two, from 27 to 25. All 15 retired
+  `RAPI-` ids stay reserved and are never registered again, to match BootUI 2.7.0.
+- Dependency vulnerability totals use clustered advisory counts and can drop when multiple advisories share an alias.
+  The CLI `--fail-on` gate reads the report's severity counts, so its result can change with the revised counts.
+- When valid CVSS v4.0 and v3 scores are both available, severity now uses CVSS v4.0. This can change severity counts
+  and `--fail-on` results. Each score badge identifies the selected CVSS version.
+
+### Fixed
+
+- A dot in a source file or folder name no longer puts a directory above the package into source findings.
+- Saving a triage decision is no longer recorded as an application side effect, and a VEX file setting that
+  names a directory falls back to the default.
+- `QS-AUTH-004` reports `verify_iss=False` when the issuer is not a literal, and the deserialization finding's
+  evidence is cut like other evidence.
+- The MCP instructions, the `review_application` and `assess_application` prompts, the playbook, the skill, the MCP
+  page and the Pentesting panel disclaimer state that `pentest_scan` reads the application source.
+- A CLI or MCP tool argument that is not valid Unicode is refused instead of answering 500.
+- `sharpit.install` on an app that is not FastAPI or Starlette raises a `TypeError` that says so.
+- The Exceptions view no longer shows a late answer for a group that was closed.
+- The Dependencies panel no longer shows the legacy Dismiss/Restore button beside the VEX triage editor; findings dismissed earlier remain marked as dismissed and are restored through Clear triage.
+- An installed package whose `METADATA` file is not valid UTF-8 no longer makes the dependency report fail; it is
+  listed, with its licence evidence marked incomplete.
+- The low-footprint toggle refuses an oversized request body with 413 and a deeply nested one with 400, instead of answering 500.
+- The REST API exposure inventory keeps the known methods of a route that also serves a method it does not
+  classify, such as `GET` beside `QUERY`; only the unknown method is counted as unclassified.
+- The MySQL panel no longer fails with a server error once a replica records an error: the error time is
+  reported as text.
+- A vulnerability triage key holding an unpaired surrogate is refused with status 400 instead of a server error, and
+  the triage file is written off the event loop.
+- A hand-edited VEX file holding an unpaired surrogate in a package URL no longer makes the dependency report fail.
+- Advisor ownership now matches the findings reported: Security owns its `QS-*` rules, and Pentesting reports and gates `PT-A08-001` from application source during an explicit scan.
+- Database advisor DB-SERVER-001 passes on PostgreSQL 17+ when `transaction_timeout` is positive, and reports an
+  unreadable `transaction_timeout` as a gap.
+- The MCP instructions and prompts name `pentest_scan`, the one action served over MCP, and require approval for it.
+
 ## [0.11.0] - 2026-12-12
 
 ### Added
@@ -617,7 +722,8 @@ Listed in section 14 of the design spec. The main ones:
 - Behind a TLS-terminating proxy, uvicorn needs `--proxy-headers` for the Origin check to pass.
 - Masking is name- and shape-based: vendor-prefixed tokens under harmless names (`sk_live_...`, `ghp_...`) can show.
 
-[Unreleased]: https://github.com/ffroliva/sharpit/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/ffroliva/sharpit/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/ffroliva/sharpit/releases/tag/v0.12.0
 [0.11.0]: https://github.com/ffroliva/sharpit/releases/tag/v0.11.0
 [0.10.0]: https://github.com/ffroliva/sharpit/releases/tag/v0.10.0
 [0.9.0]: https://github.com/ffroliva/sharpit/releases/tag/v0.9.0

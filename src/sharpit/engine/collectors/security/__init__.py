@@ -43,6 +43,7 @@ class Violation:
     target: str  # a route (``POST /items``), a middleware name or ``file:line``
     message: str
     identity: str | None = None  # a stable identity for the fingerprint, when the target is not one
+    severity: Severity | None = None  # None: use the rule's declared severity
 
 
 @dataclass(frozen=True)
@@ -112,9 +113,3 @@ _PLAIN_NAME = re.compile(r"[\w.-]+", re.ASCII)
 def is_plain(name: str) -> bool:
     """An application-supplied name that holds only word characters, dots and hyphens: safe to show beside a path."""
     return _PLAIN_NAME.fullmatch(name) is not None
-
-
-def source_file(module: ModuleInfo) -> str:
-    """The module's path from its top package's parent (shop/settings.py), as appsource names it."""
-    depth = len(module.name.split(".")) + (module.path.name == "__init__.py")
-    return module.path.relative_to(module.path.parents[depth - 1]).as_posix()

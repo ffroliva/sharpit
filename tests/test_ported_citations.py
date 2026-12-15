@@ -1,6 +1,8 @@
 """BootUI test citations stay resolvable against the pinned source inventories.
 
-A citation resolves in the pinned release (2.5.0) or in the next one (2.6.0), whose ports start before the pin moves.
+A citation resolves in the pinned release (2.5.0), in a later one (2.6.0, 2.7.0), whose ports start before the pin
+moves, or at the untagged commit 9beed8ce0, the source of the agents. That inventory holds the cited classes only: the
+output of ``_capture_tests`` in ``scripts/capture_bootui.py`` over a tree with those classes' sources from the commit.
 """
 
 from __future__ import annotations
@@ -11,7 +13,9 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).parents[1]
-FIXTURES = tuple(ROOT / "tests" / "fixtures" / "bootui" / v / "bootui-tests.json" for v in ("2.5.0", "2.6.0"))
+FIXTURES = tuple(
+    ROOT / "tests" / "fixtures" / "bootui" / v / "bootui-tests.json" for v in ("2.5.0", "2.6.0", "2.7.0", "9beed8ce0")
+)
 CITATION = re.compile(r"#\s*ported:\s*([\w$]+)\.([\w$]+)")
 MARKER = re.compile(r"#\s*ported:")
 UNRESOLVED_CITATION_ITEMS = {
@@ -67,12 +71,10 @@ UNRESOLVED_CITATION_ITEMS = {
     ("McpScanSummaries", "postgresql"),
     ("McpToolCatalog", "Entry"),
     ("McpToolDescriptions", "COMMON"),
-    ("MySqlComparisonTests", "changesBetweenReads"),
     ("MySqlDataSourceDetectionTests", "nonMySqlSkipped"),
     ("MySqlMariaDbTests", "mariaDbCapabilitiesDiffer"),
     ("MySqlRowLimitsTests", "rowLimitsTruncateAndFlag"),
     ("MySqlValuesTests", "performanceSchemaOffIsADiagnostic"),
-    ("MySqlValuesTests", "sessionCurrentStatementMasked"),
     ("MySqlValuesTests", "statementTextMasked"),
     ("OsvVulnerabilityScanner", "fetchEpssChunk"),
     ("OsvVulnerabilityScanner", "fetchEpssPage"),
@@ -95,7 +97,6 @@ UNRESOLVED_CITATION_ITEMS = {
     ("PostgresTestDataSources", "QueryKind"),
     ("RestApiScanner", "applyDismissals"),
     ("RestApiScanner", "evaluate"),
-    ("RestApiScanner", "java"),
     ("RestApiScannerTests", "noControllersIsConfirmedEmpty"),
     ("RuntimeInsightsService", "java"),
     ("RuntimeInsightsService", "sqlCapture"),
@@ -207,9 +208,18 @@ UNRESOLVED_LABELS = frozenset(
         "testMcpValidatesJsonrpc",
         "the candidate remembers whether a literal there sits in a predicate",
         "toolCallRejectsNonObject...",
-        "versioningRulesFlagWildcardAndMissingVersion",
     }
 )
+
+
+def _without_mirrors(inventory: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Drop a ``quarkus4`` test class whose ``quarkus`` twin is listed: BootUI 2.7.0 mirrors it, so a simple
+    name cited once would otherwise be ambiguous."""
+    return {
+        name: methods
+        for name, methods in inventory.items()
+        if ".quarkus4." not in name or name.replace(".quarkus4.", ".quarkus.") not in inventory
+    }
 
 
 def _unresolved(citations: list[tuple[str, str]], inventory: dict[str, list[str]]) -> list[str]:
@@ -257,7 +267,7 @@ def test_ported_citations_resolve_in_bootui_test_inventory() -> None:
                 citations.extend(match.groups() for match in matches)
             else:
                 labels.add(line[marker.end() :].strip())
-    unresolved = set(_unresolved(citations, inventory))
+    unresolved = set(_unresolved(citations, _without_mirrors(inventory)))
     assert not _allowlist_errors(unresolved, UNRESOLVED_CITATION_ITEMS)
     assert labels == UNRESOLVED_LABELS
     assert len(UNRESOLVED_CITATION_ITEMS) == len(UNRESOLVED_CITATIONS)
@@ -289,6 +299,15 @@ def test_duplicate_simple_class_name_is_ambiguous() -> None:
             "io.bootui.quarkus.sqltrace.SqlTraceSerializationTests": ["onlyInQuarkus"],
         },
     ) == ["SqlTraceSerializationTests.onlyInQuarkus (ambiguous class name)"]
+
+
+def test_only_a_quarkus4_class_with_a_quarkus_twin_is_a_mirror() -> None:
+    inventory = {
+        "a.quarkus.TwinTests": ["shared"],
+        "a.quarkus4.TwinTests": ["shared", "onlyInQuarkus4"],
+        "a.quarkus4.LoneTests": ["present"],
+    }
+    assert _without_mirrors(inventory) == {"a.quarkus.TwinTests": ["shared"], "a.quarkus4.LoneTests": ["present"]}
 
 
 def test_unresolved_citation_names_the_missing_method() -> None:

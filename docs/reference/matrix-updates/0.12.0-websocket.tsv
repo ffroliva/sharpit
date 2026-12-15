@@ -1,0 +1,1 @@
+rule:SEC-WS-001	adapted	BootUI inspects already-held native WebSocket origin declarations; Starlette exposes no readable origin policy, so sharpit emits no finding and marks coverage incomplete with BootUI's limitation whenever a WebSocket route is registered. It attempts no handshake and reads no HTTP CORS policy.

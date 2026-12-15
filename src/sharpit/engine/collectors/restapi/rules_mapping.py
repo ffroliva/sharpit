@@ -9,6 +9,7 @@ from sharpit.engine.collectors.restapi.rules_common import (
     CATCH_ALL,
     DOUBLE_SLASH,
     MUTATING,
+    READ_METHODS,
     STATE_CHANGING_PREFIXES,
     Check,
     Violation,
@@ -43,10 +44,12 @@ def _map002(routes: Sequence[ApiRouteInfo], _handlers: Sequence[str]) -> list[Vi
 
 def _map003(route: ApiRouteInfo) -> str | None:
     name = shared_function(route)
-    if "GET" not in route.methods:
+    if not READ_METHODS.intersection(route.methods):
         return None
     prefixes = STATE_CHANGING_PREFIXES - {"post", "put", "patch"}
-    return "mutation-like name on GET" if shared_first_word(name) in prefixes else None
+    if shared_first_word(name) not in prefixes:
+        return None
+    return "mutation-like name on GET"
 
 
 def _map005(route: ApiRouteInfo) -> str | None:
@@ -73,6 +76,14 @@ def _map011(route: ApiRouteInfo) -> str | None:
     return f"{depth} levels of collection/{{id}} nesting" if depth > 3 else None
 
 
+def _map014(route: ApiRouteInfo) -> str | None:
+    return (
+        "QUERY handler declares no request body; use GET when no request payload is needed"
+        if "QUERY" in route.methods and not route.has_body
+        else None
+    )
+
+
 CHECKS: dict[str, Check] = {
     "RAPI-MAP-001": each(_map001),
     "RAPI-MAP-002": _map002,
@@ -81,4 +92,5 @@ CHECKS: dict[str, Check] = {
     "RAPI-MAP-007": each(_map007),
     "RAPI-MAP-010": each(_map010),
     "RAPI-MAP-011": each(_map011),
+    "RAPI-MAP-014": each(_map014),
 }

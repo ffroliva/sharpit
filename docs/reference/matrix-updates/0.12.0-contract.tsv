@@ -1,0 +1,31 @@
+route:POST /vulnerabilities/triage	matched	Sharpit accepts a bounded JSON request with key, state and optional justification and returns no content after saving the decision.
+route:DELETE /vulnerabilities/triage	matched	Sharpit accepts a bounded JSON request with key and returns no content after clearing the decision.
+panel:vulnerabilities:title	matched	BootUI 2.7.0 and sharpit title this panel Dependencies while retaining the vulnerabilities identifier and API prefix.
+dto:DependencyDto.license	matched	Sharpit reports the licence of each dependency from installed distribution metadata; the evidence differences are listed in the vulnerabilities.license rows.
+dto:DependencyVulnerabilityDto.triage	matched	Sharpit reports triage state, VEX state and justification for each advisory, including null when no decision applies.
+dto:RestApiReport.exposure	matched	BootUI 2.7.0 adds an exposure inventory (RestApiExposureDto and RestApiExposureEndpointDto) to the REST API report; sharpit implements its DTO shape in the exposure lane.
+rule:RAPI-MAP-014	adapted	A QUERY handler without a request body is reported from the declared body metadata of the route; see rule:rest-api-query.
+rule:RAPI-PAGE-005	adapted	A page-size query parameter without an upper bound is reported from the declared parameter bounds; see rule:rest-api-page-size-bounds.
+rule:PT-A02-009	adapted	A cross-origin Cross-Origin-Resource-Policy next to a session cookie is reported; see pentest:cross-origin-session-cookie.
+rule:PT-A04-001	adapted	A publicly cacheable authentication response is reported; see pentest:cacheable-auth-challenge.
+rule:SEC-PROXY-001	partial	sharpit reports unrestricted proxy-header trust under its own id, SEC-FAPI-003; the BootUI pentest check PT-A05-044, which sharpit also ports, reports the middleware separately.
+rule:RAPI-VALID-008	n-a	The rule reads Kotlin constructor-parameter annotation targets.
+rule:ARCH-CODE-020	n-a	The rule reads CDI asynchronous observers.
+rule:ARCH-SPRING-033	n-a	The rule reads a Spring bean that configures Jackson.
+rule:HIB-CONFIG-022	n-a	The rule reads Hibernate dialect configuration.
+rule:HIB-MAP-028	n-a	The rule reads a Hibernate annotation.
+rule:DB-POOL-007	n-a	The rule reads Quarkus Agroal transaction settings.
+rule:MEM-GC-010	n-a	The rule reads JVM memory flags, and sharpit has no JVM memory advisor.
+rule:QA-PERF-006	n-a	The rule reads Quarkus event-loop dispatch.
+rule:QS-OIDC-007	n-a	The rule reads Quarkus OIDC configuration.
+rule:SPRING-PERF-012	n-a	The rule reads the HikariCP version under Java virtual threads.
+rule:SEC-RXF-AUTH-004	n-a	A rule of BootUI's reactive (WebFlux) Security advisor, which reads Spring reactive security beans and properties.
+rule:SEC-RXF-AUTH-005	n-a	A rule of BootUI's reactive (WebFlux) Security advisor, which reads Spring reactive security beans and properties.
+rule:SEC-RXF-AUTHZ-006	n-a	A rule of BootUI's reactive (WebFlux) Security advisor, which reads Spring reactive security beans and properties.
+rule:SEC-RXF-PROXY-001	n-a	A rule of BootUI's reactive (WebFlux) Security advisor, which reads Spring reactive security beans and properties.
+rule:SEC-RXF-SESSION-002	n-a	A rule of BootUI's reactive (WebFlux) Security advisor, which reads Spring reactive security beans and properties.
+rule:SEC-RXF-SESSION-003	n-a	A rule of BootUI's reactive (WebFlux) Security advisor, which reads Spring reactive security beans and properties.
+rule:SEC-RXF-SESSION-004	n-a	A rule of BootUI's reactive (WebFlux) Security advisor, which reads Spring reactive security beans and properties.
+rule:QA-DB-002	n-a	BootUI 2.7.0 retires this Quarkus Agroal pooling rule in favour of DB-POOL-006; sharpit has no Quarkus advisor.
+rules:pentest-retired	matched	The retired pentest ids are excluded from the catalogue and its counts.
+rules:rest-api-retired	matched	The 15 retired RAPI ids are reserved and absent from scans and counts.

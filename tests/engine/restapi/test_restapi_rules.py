@@ -54,31 +54,71 @@ def test_clean_routes_pass_every_rule():
         route("/v1/pets", ("POST",), "create_pet", status_code=201, has_body=True, response_model=Pet),
         route("/v1/pets/{pet_id}", ("DELETE",), "delete_pet", status_code=204, return_annotation=type(None)),
     ]
-    assert {r.id: r.status for r in scan(routes, APP_HANDLER)} == {
-        rule.id: "SKIPPED" if rule.id in {"RAPI-ERR-011", "RAPI-NAME-002", "RAPI-DOC-001", "RAPI-DOC-002"} else "PASS"
-        for rule in scan([], APP_HANDLER)
-    }
+    assert {r.id: r.status for r in scan(routes, APP_HANDLER)} == {rule.id: "PASS" for rule in scan([], APP_HANDLER)}
 
 
-def test_retired_rapi_rules_are_skipped_with_bootui_reasons():
-    results = {
-        result.id: result
-        for result in scan([route("/v1/pet", return_annotation=list[Pet], summary=None, tags=())], APP_HANDLER)
-    }
-
-    assert results["RAPI-NAME-002"].status == "SKIPPED"
-    assert results["RAPI-NAME-002"].sample_violations == (
-        "Retired heuristic: English plural-suffix heuristics cannot establish resource cardinality or naming defects.",
+def test_query_without_body_is_reported_and_query_with_body_passes():
+    # ported: RestApiContractDefectRulesTests.rfc10008QueryHandlersRequireRequestBodyAndFlagDefaultVoidSpringQuery
+    bodyless = {result.id: result for result in scan([route(methods=("QUERY",))], APP_HANDLER)}.get("RAPI-MAP-014")
+    with_body = {result.id: result for result in scan([route(methods=("QUERY",), has_body=True)], APP_HANDLER)}.get(
+        "RAPI-MAP-014"
     )
-    assert results["RAPI-DOC-001"].status == "SKIPPED"
-    assert results["RAPI-DOC-001"].sample_violations == (
-        "Retired heuristic: OpenAPI generators derive operations from controller signatures without requiring explicit"
-        " @Operation annotations.",
+
+    assert bodyless is not None
+    assert bodyless.status == "VIOLATION"
+    assert bodyless.severity == "MEDIUM"
+    assert bodyless.violation_count == 1
+    assert with_body is not None
+    assert with_body.status == "PASS"
+
+
+def test_query_is_not_a_get_method_for_get_only_rules():
+    query = route(methods=("QUERY",), name="delete_pets", return_annotation=list[Pet])
+
+    assert len(found("RAPI-MAP-003", [query])) == 0
+    assert len(found("RAPI-PAGE-001", [query])) == 0
+    assert len(found("RAPI-RESP-011", [route(methods=("QUERY",), return_annotation=Pet | None)])) == 0
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "expected"),
+    [
+        ("POST", "/v1/invoices/{invoice}/mark_uncollectible", True),
+        ("POST", "/v1/orders/{id}/markAsPaid", True),
+        ("POST", "/v1/payment_records/report_payment", True),
+        ("POST", "/v1/subscriptions/{id}/force-cancel", True),
+        ("POST", "/v1/invoices/{invoice}/send", True),
+        ("GET", "/v1/invoices/{invoice}/send", False),
+        ("POST", "/v1/files/upload-url", False),
+        ("DELETE", "/v1/documents/{id}/archive", False),
+        ("GET", "/v1/accounts/delete-request", False),
+        ("POST", "/v1/accounts/{id}/delete-request", True),
+        ("GET", "/v1/add-ons", False),
+    ],
+)
+def test_name001_uses_local_action_judgments(method: str, path: str, expected: bool):
+    # ported: RestApiNamingJudgmentsTests.localJudgeFindsCompoundAndShapedActionsButNotNouns
+    assert bool(found("RAPI-NAME-001", [route(path, (method,))])) is expected
+
+
+def test_name001_configured_words_take_precedence_ignored_first():
+    routes = [
+        route("/tickets/escalate_now"),
+        route("/refunds/{id}/approve", methods=("POST",)),
+    ]
+
+    results = scan(
+        routes,
+        APP_HANDLER,
+        extra_action_words=("escalate", "approve"),
+        ignored_words=("approve",),
     )
-    assert results["RAPI-DOC-002"].status == "SKIPPED"
-    assert results["RAPI-DOC-002"].sample_violations == (
-        "Retired heuristic: OpenAPI generators group operations automatically without requiring explicit @Tag"
-        " annotations.",
+    naming = next(result for result in results if result.id == "RAPI-NAME-001")
+
+    assert naming.status == "VIOLATION"
+    assert naming.violation_count == 1
+    assert naming.sample_violations == (
+        "app.pets:read_pets [GET /tickets/escalate_now] — verb-like path segment 'escalate_now'",
     )
 
 
@@ -198,12 +238,9 @@ def test_state_changing_get_rule_does_not_flag_post_put_or_patch_domain_noun_pre
 
 
 def test_versioning_rules():
-    # ported: versioningRulesFlagWildcardAndMissingVersion
+    # ported: RestApiRulesTests.versioningRulesFlagWildcardAndUnevenVersioningOnly
     unversioned = [route("/pets"), route("/owners")]
-    assert found("RAPI-VER-001", unversioned) == [
-        "No API version signal (no /vN path, version header/param, or versioned media type) was detected across"
-        " 2 handler(s)."
-    ]
+    assert found("RAPI-VER-001", unversioned) == []
     mixed = [route("/v1/pets"), route("/owners"), route("/health")]  # /health is not an API path
     assert found("RAPI-VER-001", mixed) == [
         "Versioning is applied inconsistently: 1 of 2 API handler(s) have no version signal while others do."

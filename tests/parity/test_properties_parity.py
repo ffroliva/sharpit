@@ -1,4 +1,4 @@
-"""Sharpit settings parity against the BootUI 2.6.0 property fixture."""
+"""Sharpit settings parity against the BootUI 2.7.0 property fixture."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from sharpit.engine.masking import Exposure
 from sharpit.settings import load_settings
 from sharpit.settings_registry import SPECS, UNSET
 
-_FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "bootui" / "2.6.0" / "properties.json"
+_FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "bootui" / "2.7.0" / "properties.json"
 _STATUS = Path(__file__).with_name("properties_status.json")
 
 pytestmark = [
@@ -219,6 +219,11 @@ def _classification(item: dict[str, Any], row: dict[str, Any], settings: Any) ->
     key = item["name"]
     field = _field(key)
     expected = _bootui_default(item, row)
+    if field == "vulnerabilities_vex_file":
+        return "partial", (
+            "BootUI uses 'bootui-vex.cdx.json'; sharpit uses 'sharpit-vex.cdx.json' and resolves the path to "
+            "an absolute path when settings load."
+        )
     if field in {"path", "api_path"}:
         actual = getattr(settings, field)
     elif field not in SPECS or field not in vars(settings):

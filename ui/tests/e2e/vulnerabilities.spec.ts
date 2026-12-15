@@ -3,21 +3,46 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { dataRows, openPanel } from './support';
 
+type Triage = { state: string; vexState: string | null; justification: string | null };
+
+type Assessment = {
+  queryComplete: boolean;
+  detailAssessmentComplete: boolean;
+  unassessedAdvisoryIds: string[];
+  unassessedAdvisoryCount: number;
+};
+
 type Report = {
   scanningEnabled: boolean;
   total: number;
   vulnerable: number;
   severityCounts: { severity: string; count: number }[];
   scan: Record<string, unknown>;
+  coverage: Record<string, unknown>;
   evidence: { usable: boolean; coverageComplete: boolean; limitations: string[] };
-  dependencies: { packageName: string; vulnerabilityCount: number; highestSeverity: string; vulnerabilities: unknown[] }[];
+  dependencies: {
+    packageName: string;
+    vulnerabilityCount: number;
+    highestSeverity: string;
+    vulnerabilities: unknown[];
+    assessment: Assessment;
+  }[];
 };
 
 const ADVISORY = 'GHSA-e2e0-0000-0001';
 
 /** The server's never-scanned report turned into a finished scan with one HIGH finding on its first package. */
-function scanned(base: Report, dismissed: boolean): Report {
+function scanned(base: Report, triage: Triage | null = null): Report {
   const report = structuredClone(base);
+  const suppressed = triage !== null && triage.state !== 'CONFIRMED';
+  for (const dependency of report.dependencies) {
+    dependency.assessment = {
+      queryComplete: true,
+      detailAssessmentComplete: true,
+      unassessedAdvisoryIds: [],
+      unassessedAdvisoryCount: 0,
+    };
+  }
   const dep = report.dependencies[0]!;
   dep.vulnerabilities = [
     {
@@ -26,19 +51,24 @@ function scanned(base: Report, dismissed: boolean): Report {
       details: null,
       severity: 'HIGH',
       score: 7.5,
+      cvssVersion: '3.1',
       aliases: ['CVE-2099-0001'],
       references: [`https://osv.dev/vulnerability/${ADVISORY}`],
       fixedVersions: ['99.0.0'],
       fixAvailable: true,
       epssScore: null,
       epssPercentile: null,
-      dismissed,
+      dismissed: suppressed,
+      triage,
+      advisorySymbols: [],
+      advisorySymbolSource: 'NONE',
+      runtimeReach: null,
     },
   ];
-  dep.vulnerabilityCount = dismissed ? 0 : 1;
-  dep.highestSeverity = dismissed ? 'NONE' : 'HIGH';
-  report.vulnerable = dismissed ? 0 : 1;
-  report.severityCounts = report.severityCounts.map((c) => ({ ...c, count: !dismissed && c.severity === 'HIGH' ? 1 : 0 }));
+  dep.vulnerabilityCount = suppressed ? 0 : 1;
+  dep.highestSeverity = suppressed ? 'NONE' : 'HIGH';
+  report.vulnerable = suppressed ? 0 : 1;
+  report.severityCounts = report.severityCounts.map((c) => ({ ...c, count: !suppressed && c.severity === 'HIGH' ? 1 : 0 }));
   report.scan = {
     ...report.scan,
     status: 'SCANNED',
@@ -46,7 +76,7 @@ function scanned(base: Report, dismissed: boolean): Report {
     scannedAt: Date.now(),
     packagesScanned: report.total,
     packagesSkipped: 0,
-    vulnerabilitiesFound: dismissed ? 0 : 1,
+    vulnerabilitiesFound: suppressed ? 0 : 1,
   };
   report.evidence = { usable: true, coverageComplete: true, limitations: [] };
   return report;
@@ -88,7 +118,7 @@ test.describe('§10.6 vulnerabilities states', () => {
     const held = new Promise<void>((resolve) => (release = resolve));
     await page.route('**/api/vulnerabilities/scan', async (route: Route) => {
       await held;
-      await route.fulfill({ json: scanned(base, false) });
+      await route.fulfill({ json: scanned(base, null) });
     });
     await openPanel(page, 'vulnerabilities');
     await scanButton(page).click();
@@ -113,7 +143,7 @@ test.describe('§10.6 vulnerabilities states', () => {
     await page.route('**/api/vulnerabilities/scan', (route) => route.fulfill({ status: 409, json: busy }));
     await openPanel(page, 'vulnerabilities');
     await scanButton(page).click();
-    await expect(page.getByRole('status')).toHaveText(busy.message);
+    await expect(panel(page).locator('header').getByRole('status')).toHaveText(busy.message);
     await expect(panel(page)).toHaveAttribute('data-phase', 'never-scanned');
   });
 
@@ -132,30 +162,77 @@ test.describe('§10.6 vulnerabilities states', () => {
     await expect(scanButton(page)).toHaveText('Scan again');
   });
 
-  test('results, dismissed, restored', async ({ page }) => {
-    let dismissed = false;
-    const calls: string[] = [];
-    await stubReport(page, (base) => scanned(base, dismissed));
-    await page.route('**/api/dismissed-rules/**', async (route) => {
-      const rule = decodeURIComponent(new URL(route.request().url()).pathname.split('/dismissed-rules/')[1]!);
-      calls.push(`${route.request().method()} ${rule}`);
-      dismissed = route.request().method() === 'POST';
-      await route.fulfill({ json: { dismissed: dismissed ? [rule] : [] } });
+  test('results, triaged, cleared', async ({ page }) => {
+    let triage: Triage | null = null;
+    const calls: { method: string; body: Record<string, unknown> }[] = [];
+    await stubReport(page, (base) => scanned(base, triage));
+    await page.route('**/api/vulnerabilities/triage', async (route) => {
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      calls.push({ method: route.request().method(), body });
+      if (route.request().method() === 'POST') {
+        const state = String(body.state);
+        triage = {
+          state,
+          vexState: state === 'FALSE_POSITIVE' ? 'false_positive' : state === 'NOT_AFFECTED' ? 'not_affected' : 'exploitable',
+          justification: typeof body.justification === 'string' ? body.justification : null,
+        };
+      } else {
+        triage = null;
+      }
+      await route.fulfill({ status: 204 });
     });
     await openPanel(page, 'vulnerabilities');
     await expect(panel(page)).toHaveAttribute('data-phase', 'results');
     const row = page.locator('main tbody tr', { hasText: ADVISORY });
+    await expect(row.getByRole('button', { name: /^(Dismiss|Restore)\b/ })).toHaveCount(0);
 
-    await row.getByRole('button', { name: new RegExp(`^Dismiss ${ADVISORY} in `) }).click();
+    await row.getByRole('button', { name: new RegExp(`^Triage ${ADVISORY} in `) }).click();
+    const form = page.getByRole('form', { name: 'Vulnerability triage' });
+    await form.getByLabel('Decision').selectOption('FALSE_POSITIVE');
+    await form.getByRole('button', { name: 'Save decision' }).click();
+
     await expect(row).toHaveClass(/dismissed/);
-    await expect(row.locator('.tag', { hasText: 'dismissed' })).toBeVisible();
+    await expect(row.locator('.tag', { hasText: 'False positive' })).toBeVisible();
+    await expect(row.getByRole('button', { name: /^(Dismiss|Restore)\b/ })).toHaveCount(0);
     const pkg = (await serverReport(page)).dependencies[0]!.packageName;
-    expect(calls).toEqual([`POST ${ADVISORY}::pypi:${pkg}`]);
+    expect(calls).toEqual([
+      { method: 'POST', body: { key: `${ADVISORY}::pypi:${pkg}`, state: 'FALSE_POSITIVE', justification: null } },
+    ]);
     await expect(page.locator('main')).toContainText('No known vulnerabilities');
 
-    await row.getByRole('button', { name: new RegExp(`^Restore ${ADVISORY} in `) }).click();
+    await row.getByRole('button', { name: new RegExp(`^Edit triage ${ADVISORY} in `) }).click();
+    await page.getByRole('form', { name: 'Vulnerability triage' }).getByRole('button', { name: 'Clear triage' }).click();
     await expect(row).not.toHaveClass(/dismissed/);
     await expect(page.locator('main')).toContainText('have 1 known vulnerability');
-    expect(calls).toEqual([`POST ${ADVISORY}::pypi:${pkg}`, `DELETE ${ADVISORY}::pypi:${pkg}`]);
+    expect(calls).toEqual([
+      { method: 'POST', body: { key: `${ADVISORY}::pypi:${pkg}`, state: 'FALSE_POSITIVE', justification: null } },
+      { method: 'DELETE', body: { key: `${ADVISORY}::pypi:${pkg}` } },
+    ]);
+  });
+
+  test('legacy dismissed finding is restored through Clear triage', async ({ page }) => {
+    let triage: Triage | null = { state: 'DISMISSED', vexState: null, justification: null };
+    const calls: { method: string; body: Record<string, unknown> }[] = [];
+    await stubReport(page, (base) => scanned(base, triage));
+    await page.route('**/api/vulnerabilities/triage', async (route) => {
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      calls.push({ method: route.request().method(), body });
+      triage = null;
+      await route.fulfill({ status: 204 });
+    });
+    await openPanel(page, 'vulnerabilities');
+    await expect(panel(page)).toHaveAttribute('data-phase', 'results');
+    const row = page.locator('main tbody tr', { hasText: ADVISORY });
+    await expect(row).toHaveClass(/dismissed/);
+    await expect(row.locator('.tag', { hasText: 'Dismissed' })).toBeVisible();
+    await expect(row.getByRole('button', { name: /^(Dismiss|Restore)\b/ })).toHaveCount(0);
+    await expect(page.locator('main')).toContainText('No known vulnerabilities');
+
+    await row.getByRole('button', { name: new RegExp(`^Edit triage ${ADVISORY} in `) }).click();
+    await page.getByRole('form', { name: 'Vulnerability triage' }).getByRole('button', { name: 'Clear triage' }).click();
+    await expect(row).not.toHaveClass(/dismissed/);
+    await expect(page.locator('main')).toContainText('have 1 known vulnerability');
+    const pkg = (await serverReport(page)).dependencies[0]!.packageName;
+    expect(calls).toEqual([{ method: 'DELETE', body: { key: `${ADVISORY}::pypi:${pkg}` } }]);
   });
 });

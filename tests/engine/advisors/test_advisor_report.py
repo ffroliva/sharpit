@@ -25,10 +25,10 @@ def test_severity_counts_every_severity_zero_included():
 def test_dismissed_pair_matches_identity_with_spaces() -> None:
     occurrences = {
         "RAPI-A": [
-            ("fp1", "one", "identity with spaces"),
-            ("fp2", "two", "another identity"),
-            ("fp3", "three", "third identity"),
-            ("fp4", "four", "fourth identity"),
+            ("fp1", "one", "identity with spaces", "HIGH"),
+            ("fp2", "two", "another identity", "HIGH"),
+            ("fp3", "three", "third identity", "HIGH"),
+            ("fp4", "four", "fourth identity", "HIGH"),
         ]
     }
     result = apply_dismissals(_report(), set(), occurrences, {("RAPI-A", "identity with spaces")})
@@ -69,6 +69,23 @@ def test_dismissal_recomputes_counts():
     assert applied["evidence"] == report["evidence"]  # dismissals never change evidence
     assert report == _report()  # the cached report is never mutated
     assert apply_dismissals(report, set()) == report
+
+
+def test_severity_counts_each_occurrence_at_its_own_severity():
+    occurrences = {
+        "RAPI-A": [
+            ("fp1", "one", "one", "MEDIUM"),
+            ("fp2", "two", "two", "LOW"),
+        ]
+    }
+
+    report = _report()
+    report["results"] = [report["results"][0]]
+    result = apply_dismissals(report, set(), occurrences)
+    counts = {count["severity"]: count["count"] for count in result["severityCounts"]}
+
+    assert counts["MEDIUM"] == 1
+    assert counts["LOW"] == 1
 
 
 # ported: AdvisorEvidenceDtoTests.limitationsAreImmutableBoundedAndControlCharactersAreRemoved

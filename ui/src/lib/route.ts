@@ -6,9 +6,13 @@ export interface Route {
   q: string;
 }
 
+/** Server panel id for a canonical route, including the Dependencies rename. */
+export const panelId = (panel: string): string => panel === 'dependencies' ? 'vulnerabilities' : panel;
+
 export function parse(hash: string): Route {
   const [path = '', query = ''] = hash.replace(/^#\/?/, '').split('?', 2);
-  return { panel: decode(path) || 'overview', q: new URLSearchParams(query).get('q') ?? '' };
+  const panel = decode(path) || 'overview';
+  return { panel: panel === 'vulnerabilities' ? 'dependencies' : panel, q: new URLSearchParams(query).get('q') ?? '' };
 }
 
 /** A malformed escape (a lone `%`) is kept as typed instead of throwing out of routing. */
@@ -21,12 +25,24 @@ function decode(text: string): string {
 }
 
 export function href(panel: string, q = ''): string {
+  if (panel === 'vulnerabilities') panel = 'dependencies';
   const search = q ? `?${new URLSearchParams({ q })}` : '';
   return `#/${encodeURIComponent(panel)}${search}`;
 }
 
-export const route = readable(parse(location.hash), (set) => {
-  const update = () => set(parse(location.hash));
+export function canonicalHash(hash: string): string {
+  const rawPanel = decode(hash.replace(/^#\/?/, '').split('?', 1)[0] ?? '');
+  return rawPanel === 'vulnerabilities' ? href('dependencies', parse(hash).q) : hash;
+}
+
+function currentRoute(): Route {
+  const canonical = canonicalHash(location.hash);
+  if (canonical !== location.hash) history.replaceState(null, '', `${location.pathname}${location.search}${canonical}`);
+  return parse(canonical);
+}
+
+export const route = readable(currentRoute(), (set) => {
+  const update = () => set(currentRoute());
   addEventListener('hashchange', update);
   return () => removeEventListener('hashchange', update);
 });

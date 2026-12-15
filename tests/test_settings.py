@@ -7,6 +7,8 @@ BootUI properties (``bootui.*`` -> ``SHARPIT_*``).
 from __future__ import annotations
 
 import dataclasses
+import os
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -18,7 +20,11 @@ from sharpit.settings_registry import JOURNAL_SOURCES
 
 def test_defaults():
     s = load_settings({"state_dir": ".sharpit"}, {})
-    assert s == SharpitSettings(state_dir=".sharpit", panels=s.panels)
+    assert s == SharpitSettings(
+        state_dir=".sharpit",
+        panels=s.panels,
+        vulnerabilities_vex_file=str(Path("sharpit-vex.cdx.json").absolute()),
+    )
     assert s.enabled == "AUTO"
     assert s.enabled_profiles == ("dev", "local", "development")
     assert s.disabled_profiles == ("prod", "production")
@@ -300,6 +306,7 @@ PROPERTIES = {
     "bootui.vulnerabilities.scan-timeout": ("vulnerabilities_scan_timeout", "2s"),
     "bootui.vulnerabilities.max-packages": ("vulnerabilities_max_packages", "7"),
     "bootui.vulnerabilities.max-advisories": ("vulnerabilities_max_advisories", "8"),
+    "bootui.vulnerabilities.vex-file": ("vulnerabilities_vex_file", "custom-vex.cdx.json"),
     "bootui.vulnerabilities.osv-base-uri": ("vulnerabilities_osv_base_uri", "http://osv.test"),
     "bootui.vulnerabilities.epss-enabled": ("vulnerabilities_epss_enabled", "false"),
     "bootui.vulnerabilities.epss-base-uri": ("vulnerabilities_epss_base_uri", "http://epss.test"),
@@ -349,6 +356,8 @@ PROPERTIES = {
     "bootui.runtime-journal.queue-capacity": ("runtime_journal_queue_capacity", "40"),
     "bootui.runtime-journal.sources": ("runtime_journal_sources", "SQL,http"),
     "bootui.agent.sensors": ("agent_sensors", "Processes,files"),  # W6 S3
+    "bootui.rest-api.naming.extra-action-words": ("rest_api_naming_extra_action_words", "Escalate,approve"),
+    "bootui.rest-api.naming.ignored-words": ("rest_api_naming_ignored_words", "refund"),
     "bootui.agent.security-sinks.request-values": ("agent_security_sinks_request_values", "true"),
     "bootui.runtime-insights.ai-token-threshold": ("runtime_insights_ai_token_threshold", "9000"),
     "bootui.resources.jfr.max-duration": ("resources_jfr_max_duration", "45s"),
@@ -1021,3 +1030,46 @@ def test_invalid_email_mask_content_fails_safe_to_masking():
 def test_invalid_email_mask_content_warning():
     settings = load_settings({}, {"SHARPIT_EMAIL_MASK_CONTENT": "not-a-bool"})
     assert any("Ignoring invalid SHARPIT_EMAIL_MASK_CONTENT value" in warning for warning in settings.warnings)
+
+
+def test_rest_api_naming_vocabulary_settings_are_normalized_and_invalid_values_warn():
+    settings = load_settings(
+        {},
+        {
+            "SHARPIT_REST_API_NAMING_EXTRA_ACTION_WORDS": "Escalate, approve, APPROVE",
+            "SHARPIT_REST_API_NAMING_IGNORED_WORDS": "refund",
+        },
+    )
+
+    assert getattr(settings, "rest_api_naming_extra_action_words", None) == ("escalate", "approve")
+    assert getattr(settings, "rest_api_naming_ignored_words", None) == ("refund",)
+    invalid = load_settings({}, {"SHARPIT_REST_API_NAMING_IGNORED_WORDS": "not a word"})
+    assert getattr(invalid, "rest_api_naming_ignored_words", None) == ()
+    assert "Ignoring invalid SHARPIT_REST_API_NAMING_IGNORED_WORDS value 'not a word'" in invalid.warnings
+    excessive = load_settings({"rest_api_naming_extra_action_words": tuple(f"action{i}" for i in range(201))}, {})
+    assert excessive.rest_api_naming_extra_action_words == ()
+    assert any(
+        "Ignoring invalid SHARPIT_REST_API_NAMING_EXTRA_ACTION_WORDS" in warning for warning in excessive.warnings
+    )
+
+
+def test_a_vex_file_that_is_a_directory_takes_the_default(tmp_path):
+    loaded = load_settings({"vulnerabilities_vex_file": str(tmp_path)}, {})
+
+    assert loaded.vulnerabilities_vex_file == str(Path("sharpit-vex.cdx.json").absolute())
+    assert any("SHARPIT_VULNERABILITIES_VEX_FILE" in warning for warning in loaded.warnings)
+
+
+def test_a_vex_file_location_that_cannot_be_read_does_not_stop_the_host(monkeypatch):
+    real = os.stat
+
+    def refuse(path, *args, **kwargs):
+        if "locked" in str(path):
+            raise PermissionError(13, "Permission denied")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", refuse)
+
+    loaded = load_settings({"vulnerabilities_vex_file": "locked/vex.json"}, {})
+
+    assert loaded.vulnerabilities_vex_file == str(Path("locked/vex.json").absolute())

@@ -18,7 +18,7 @@
    */
   let {
     title, panel = null, report, loadError = null, onScan, onDismiss, onRestore, onDismissFinding, loadViolations,
-    scanDisabledReason = null, vulnerabilities = false, loadDismissed, scanLabel, status, onretry, children, after,
+    scanDisabledReason = null, vulnerabilities = false, loadDismissed, scanLabel, status, onretry, children, before, after,
   }: {
     title: string;
     panel?: Panel | Partial<Panel> | null;
@@ -27,8 +27,8 @@
     /** Runs the scan and stores the new report; a thrown 409 shows as busy, anything else as a failed scan. */
     onScan: () => Promise<void>;
     /** Dismiss or restore and reload the report; a throw keeps the old report and shows the action error. */
-    onDismiss: (ruleId: string) => Promise<void>;
-    onRestore: (ruleId: string) => Promise<void>;
+    onDismiss?: (ruleId: string) => Promise<void>;
+    onRestore?: (ruleId: string) => Promise<void>;
     /** Dismiss one finding by its fingerprint and reload the report; offered on a violation row that has one. */
     onDismissFinding?: (fingerprint: string) => Promise<void>;
     loadViolations?: (ruleId: string, offset: number) => Promise<ViolationsPage>;
@@ -40,6 +40,7 @@
     vulnerabilities?: boolean;
     scanLabel?: (phase: Phase) => string;
     status?: Snippet<[Phase]>;
+    before?: Snippet;
     after?: Snippet;
     children?: Snippet<[{ phase: Phase; pending: string | null; toggle: (ruleId: string, dismissed: boolean) => void }]>;
   } = $props();
@@ -109,11 +110,12 @@
   }
 
   async function toggle(ruleId: string, dismissed: boolean) {
-    if (pending || why) return;
+    const handler = dismissed ? onRestore : onDismiss;
+    if (pending || why || !handler) return;
     pending = ruleId;
     actionError = null;
     try {
-      await (dismissed ? onRestore(ruleId) : onDismiss(ruleId));
+      await handler(ruleId);
     } catch (e) {
       actionError = `${dismissed ? 'Restore' : 'Dismiss'} failed: ${errorText(e)}`;
     } finally {
@@ -187,7 +189,7 @@
   }
 
   async function restoreFinding(fingerprint: string) {
-    if (pending || why) return;
+    if (!onRestore || pending || why) return;
     pending = fingerprint;
     actionError = null;
     try {
@@ -249,6 +251,7 @@
         </section>
       {/if}
 
+      {@render before?.()}
       {#if children}
         {@render children({ phase, pending, toggle })}
       {:else if phase === 'never-scanned' || phase === 'scanning'}

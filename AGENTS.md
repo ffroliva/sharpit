@@ -6,7 +6,7 @@ Single source of truth for every agent working in this repo (Claude Code, Codex,
 ## What sharpit is
 
 An embedded, local-only developer console for Python web apps: a Python port of BootUI (Spring Boot). It is at
-**0.11.0.** It targets FastAPI. One call mounts it:
+**0.12.0.** It targets FastAPI. One call mounts it:
 
 ```python
 import sharpit
@@ -15,6 +15,8 @@ sharpit.install(app)  # mounts /sharpit, API at /sharpit/api; returns a SharpitH
 ```
 
 Design: `docs/superpowers/specs/2026-10-30-sharpit-mvp-design.md` (deviation log §14, owner's open calls §15).
+The plugin's agents, their shared rules (`skills/sharpit/references/agent-core.md`) and the start-up and security
+playbooks are ported from BootUI commit `9beed8ce0` (BootUI #1869); no release tag holds it.
 Implementation plan: `docs/superpowers/plans/2026-10-30-sharpit-mvp.md`. BootUI contract:
 `docs/reference/BOOTUI-CONTRACT-MVP.md`. Docs index: `docs/README.md`.
 

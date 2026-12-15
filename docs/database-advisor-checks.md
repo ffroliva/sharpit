@@ -24,7 +24,7 @@ MCP tool). `GET
 
 ## Rules
 
-BootUI registers 46 checks. `P` marks one of 37 BootUI checks sharpit ports or a sharpit original rule; the others
+BootUI registers 46 checks. `P` marks one of 43 BootUI checks sharpit ports or a sharpit original rule; the others
 are dropped with the reason shown.
 `Status` says which lane implements a ported check.
 
@@ -60,6 +60,10 @@ are dropped with the reason shown.
 | DB-HIB-007 | Declared association has no matching observed foreign key | ORM mapping | P | implemented | PostgreSQL catalog evidence is limited to the connection's current schema; BootUI reads every non-system schema. If one matching FK is enforced and another is unknown with no finding, sharpit skips where BootUI passes with a diagnostic (stricter, fails closed). The no-eligible-FK skip reason differs while retaining the same status. |
 | DB-HIB-009 | IDENTITY identifier column without database-side generation | ORM mapping | P | implemented | |
 | DB-HIB-010 | Declared numeric precision or scale exceeds the observed column | ORM mapping | P | implemented | |
+| DB-HIB-011 | Declared table index has no matching observed index | ORM mapping | P | implemented | |
+| DB-HIB-012 | Non-nullable association join column allows NULL in the observed schema | ORM mapping | P | implemented | |
+| DB-HIB-013 | Enum constant name exceeds observed character column length | ORM mapping | P | implemented | |
+| DB-HIB-014 | Declared sequence name not found in the observed schema | ORM mapping | P | implemented | PostgreSQL catalog evidence is limited to the connection's current schema; Oracle is not evaluated because sharpit reads no Oracle catalog. |
 | DB-SQLA-001 | Joined eager loading of a collection should stay bounded | ORM mapping | P | implemented | |
 | DB-RUNTIME-001 | SQL text variations with predicate literals | Runtime SQL | P | implemented | |
 | DB-DRIVER-001 | PostgreSQL driver does not rewrite batched inserts | Driver | dropped | dropped | pgjdbc property; SQLAlchemy 2.0 batches inserts itself (insertmanyvalues) |
@@ -75,6 +79,7 @@ are dropped with the reason shown.
 | DB-POOL-002 | Connection pool is larger than the server's connection limit | Connection pool | P | implemented | |
 | DB-POOL-003 | Connection pool has no maximum connection lifetime | Connection pool | P | implemented | |
 | DB-POOL-005 | Connection pool has a disabled or excessive acquisition timeout | Connection pool | P | implemented | |
+| DB-POOL-006 | Connection pool or connection validation is disabled | Connection pool | P | implemented | |
 | DB-SERVER-001 | PostgreSQL does not end sessions that are idle in a transaction | Server | P | implemented | |
 | DB-SERVER-003 | PostgreSQL autovacuum is disabled | Server | dropped | dropped | server-wide maintenance setting, not this application's use of the server; the postgresql panel shows it |
 | DB-SERVER-004 | PostgreSQL `pg_stat_statements` is not available | Server | dropped | dropped | server observability, not this application's use of the server; the postgresql panel reports it |
@@ -82,6 +87,7 @@ are dropped with the reason shown.
 | DB-SERVER-006 | PostgreSQL does not log slow statements | Server | dropped | dropped | server logging policy; sharpit's SQL Trace measures the application's own statements |
 | DB-SERVER-007 | MySQL Performance Schema is disabled | Server | dropped | dropped | server observability; the mysql panel reports it |
 | DB-SERVER-008 | MySQL/MariaDB strict transactional SQL mode is disabled | Server | P | implemented | |
+| DB-SERVER-009 | Database server major version has reached end of life | Server | P | implemented | |
 
 ## How sharpit differs from BootUI
 

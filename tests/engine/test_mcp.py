@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 
 from sharpit import __version__
+from sharpit.engine import mcp
 from sharpit.engine.activation import ActivationStatus
 from sharpit.engine.context import SharpitContext
 from sharpit.engine.mcp import DISABLED_MESSAGE, INSTRUCTIONS, PROMPTS, PROTOCOL_VERSION, McpServer
@@ -429,6 +430,26 @@ def test_guidance_names_only_sharpit_tools(no_side_effects):
     assert "OSV" in INSTRUCTIONS
 
 
+def test_guidance_names_every_action_mcp_serves_and_asks_approval(no_side_effects):
+    # derived: Tool.on_mcp; McpGuidance.java at BootUI 9beed8ce0 names pentest_scan in the instructions and prompts
+    served = [tool.name for tool in TOOLS if tool.action and tool.on_mcp]
+    assert served
+    texts = dict(zip(["instructions", *(prompt.name for prompt in PROMPTS)], _guidance_texts(), strict=True))
+    for surface in ("instructions", "review_application", "assess_application"):
+        sentences = re.split(r"(?<=\.)\s+", " ".join(texts[surface].split()))
+        for name in served:
+            assert any(name in sentence and "approval" in sentence for sentence in sentences), (surface, name)
+
+
+def test_guidance_does_not_deny_the_actions_mcp_serves():
+    # derived: Tool.on_mcp is true for an action, so neither the module nor a served text may say otherwise
+    texts = [mcp.__doc__ or "", INSTRUCTIONS, *(prompt.text for prompt in PROMPTS)]
+    denial = re.compile(
+        r"read-only MCP|action scans are CLI-only|penetration probes?, or|or penetration probes", re.IGNORECASE
+    )
+    assert [claim[0] for text in texts for claim in denial.finditer(" ".join(text.split()))] == []
+
+
 def test_guidance_is_python_not_jvm(no_side_effects):
     # new: review ruling (FastAPI wording, no JVM vocabulary)
     for text in _guidance_texts():
@@ -657,3 +678,19 @@ def test_mcp_progress_token_in_meta_is_accepted():
     body = _post(server, request)[1] or {}
     assert body.get("result", {}).get("structuredContent") == {"ok": True}
     assert server.status().get("progressDropped") == 0
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        rb'{"jsonrpc": "2.0", "id": "\ud800", "method": "ping"}',
+        rb'{"jsonrpc": "2.0", "id": 1, "method": "\ud800"}',
+        rb'{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "\udfff"}}',
+        rb'{"jsonrpc": "2.0", "id": 1, "method": "prompts/get", "params": {"name": "\ud800"}}',
+    ],
+)
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_request_that_is_not_valid_unicode_is_a_parse_error(body: bytes, enabled: bool):
+    status, payload = _post(_server(enabled=enabled), body)
+
+    assert (status, payload) == (400, _err(None, -32700, "Invalid JSON-RPC request"))

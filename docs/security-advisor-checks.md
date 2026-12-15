@@ -39,9 +39,9 @@ Titles of P rows are BootUI's, verbatim.
 | SEC-CSRF-001 | CSRF protection should stay on for browser-automatic credentials | CSRF | HIGH | P | an unsafe-method route reads `APIKeyCookie` or runs under `SessionMiddleware`, and its stack has no CSRF middleware |
 | SEC-CSRF-002 | CSRF protection should stay on for HTTP Basic authentication | CSRF | MEDIUM | P | an unsafe-method route requires `HTTPBasic` and its stack has no CSRF middleware |
 | SEC-SESSION-001 | Session fixation protection should be enabled | Session management | HIGH | D | [JVM] Starlette's signed-cookie sessions have no server-side session id to fix |
-| SEC-SESSION-002 | Session cookie should set the Secure flag | Session management | MEDIUM | P | production-like profile; `SessionMiddleware` without `https_only=True` |
+| SEC-SESSION-002 | Session cookie should set the Secure flag | Session management | MEDIUM | P | production-like profile; `SessionMiddleware` without `https_only=True`. Elsewhere, an explicit `https_only=False` (LOW) |
 | SEC-SESSION-003 | Session cookie should set the HttpOnly flag | Session management | MEDIUM | D | Starlette always sets `HttpOnly` on the session cookie |
-| SEC-SESSION-004 | Review SameSite=None on the session cookie | Session management | LOW | P | `SessionMiddleware(same_site="none")` |
+| SEC-SESSION-004 | Review SameSite=None on the session cookie | Session management | LOW | P | `SessionMiddleware(same_site="none")`; MEDIUM when `https_only` is off (Starlette's default) |
 | SEC-SESSION-006 | Review bearer authentication saved in sessions | Session management | LOW | D | detecting an Authlib token response copied into `request.session` needs dataflow beyond the source scan's current local AST checks |
 | SEC-SESSION-007 | Consider configuring concurrent session control | Session management | INFO | D | Retired: concurrent-session limits are a product choice that can break normal multi-device logins; ID remains reserved. |
 | SEC-SESSION-008 | Remember-me signing key should be sufficiently long | Session management | MEDIUM | P | `SessionMiddleware` `secret_key` shorter than 32 characters (the length is read, never the value) |
@@ -84,9 +84,15 @@ Titles of P rows are BootUI's, verbatim.
 | SEC-FAPI-005 | A route should not mix authentication schemes | Authentication | INFO | N | a route that requires schemes of more than one kind (e.g. `HTTPBasic` and `OAuth2PasswordBearer`) |
 | SEC-SRC-001 | Source code should not hold literal secret values | Configuration | HIGH | N | a string literal in the app source that the masker's value detectors flag (JWT, PEM key, AWS key, vendor token, URL credentials), or a literal bound to a secret-like name (assignment, keyword argument, dict key, parameter default, `Field(default=...)`) |
 | SEC-STATIC-001 | No local static security analysis declared | Static analysis | INFO | P | no recognized static security analyzer (Bandit, Semgrep, CodeQL, a `sonar-project.properties` file, or Ruff with `S` selected) declared in bounded local project files |
+| QS-AUTH-004 | JWT verification without an expected issuer | OAuth2 / JWT | MEDIUM | P | a PyJWT `decode` call in the app source that verifies the issuer of nothing: `verify_iss` is off or no `issuer` is passed |
+| QS-TLS-003 | TLS certificate validation disabled | Transport | HIGH | P | a `requests` or `httpx` call with `verify=False`, or `ssl._create_unverified_context` |
+| QS-TLS-005 | TLS hostname verification disabled | Transport | HIGH | P | an `SSLContext` with `check_hostname = False` or `verify_mode = ssl.CERT_NONE` |
 
 BootUI's 26 reactive rules (`SEC-RXF-*`) and the Quarkus rules (`QS-*`) are [JVM] twins of the servlet rules above and
 have no rows.
+
+BootUI's `SEC-WS-001` has no finding in sharpit: Starlette exposes no readable WebSocket origin policy. A registered
+WebSocket route marks coverage incomplete with BootUI's limitation; no handshake is attempted.
 
 ## HTTP security observer (pytest)
 

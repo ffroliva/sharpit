@@ -1,0 +1,103 @@
+{
+  "testClasses": {
+    "io.github.jdubois.bootui.cli.BootUiCliTests": [
+      "aBootUiOutageIsNotDisablementEvenWhenTheErrorClaimsItIs",
+      "aCommandGroupWithoutASubcommandFailsRatherThanSucceedingSilently",
+      "aCustomApiPathIsHonouredEverywhere",
+      "aDisabledEndpointSaysWhichPropertyTurnsItOn",
+      "aForbiddenAnswerFromSomethingOtherThanBootUiIsNotAPolicyRefusal",
+      "aGlobalFlagWorksAfterTheCommandToo",
+      "aNonPositiveTimeoutIsRejectedRatherThanInterpreted",
+      "aPanelLookupThatFailsStillLeavesTheRealFailureReported",
+      "aPositionalIdBecomesTheIdArgument",
+      "aReadOnlyPanelStillRefusesAnActionWithThePolicyExitCode",
+      "aRefusedToolExitsDistinctlyFromAFailedRequest",
+      "aRejectedTokenIsAFailedRequestRatherThanAPolicyRefusal",
+      "aToolCommandPostsToItsToolAndPrintsThePayload",
+      "aToolMissingBecauseItsPanelIsUnavailableSaysWhyRatherThanGuessing",
+      "aToolMissingFromThisApplicationSaysWhichStacksHaveIt",
+      "aWrongTargetWithAGenericJsonCatalogCannotTurnA403IntoAPolicySkip",
+      "anInconsistentDisabledCatalogCannotTurnAnOutageIntoAPolicySkip",
+      "anInvalidArgumentIsAnErrorRatherThanARefusal",
+      "anUnknownCommandIsAUsageErrorNotACall",
+      "anUnreachableApplicationFailsWithAMessageNamingTheFlagThatFixesIt",
+      "anUnrelatedUnavailableServerIsAnErrorNotAConfigurationSkip",
+      "argumentsAreSentOnlyWhenGivenSoTheEndpointDoesNotRefuseTheCall",
+      "commandHelpNamesTheMcpToolItProjects",
+      "commandHelpShowsItsExampleAndWhereItsIdComesFrom",
+      "directMcpAuthenticationRefusalsKeepTheirGuidance",
+      "directMcpCommandsAcceptTheActualStatusIncludingUnknownFields",
+      "directMcpCommandsRejectMissingOrUnrecognizedReports",
+      "directMcpPanelRefusalsPreserveTheirReasonAndExistingErrorExit",
+      "groupHelpListsOnlyTheGroupsCommandsInFull",
+      "helpNeedsNoRunningApplication",
+      "jsonModePrintsTheServerBodyVerbatim",
+      "mcpDisableSendsTheOppositeState",
+      "mcpEnableTogglesThePanelRatherThanReachingPastIt",
+      "missingSuccessfulToolJsonIsAnErrorWithoutStdout",
+      "opaqueSuccessfulToolJsonIsStillPrintedVerbatim",
+      "outputIsJsonWhenNothingLooksLikeATerminal",
+      "pausedJsonStaysByteIdenticalAndRefusedResumesExitOne",
+      "removedArchiveCommandsFailWithoutContactingAnApplication",
+      "requestProfileIsATopLevelCommandTakingTheActivityEntryId",
+      "rootHelpListsEveryCommandWithItsArgumentsAndOneExample",
+      "theEnvironmentSuppliesTheTokenWhenTheFlagIsAbsent",
+      "theTokenFlagIsSentAsABearerHeader",
+      "toolsAcceptsADisabledOneTwentyCatalogAndPreservesExtraFieldsInJson",
+      "toolsAcceptsUnknownToolsAndTheirEvolvingMetadata",
+      "toolsReadsWhatThisApplicationAdvertises",
+      "toolsRejectsAnInvalidCatalogInBothRenderingModes",
+      "toolsReportsATooltheApplicationWouldRefuse",
+      "transactionJsonPreservesObservedAndLegacyBoundaryLabels"
+    ],
+    "io.github.jdubois.bootui.engine.mcp.McpGuidanceTests": [
+      "advertisesAssessmentWithoutReplacingFocusedWorkflows",
+      "assessmentCarriesPlanApprovalAndReassessmentContract",
+      "assessmentRequiresBoundedCollectionAndSeparateScanApproval",
+      "assessmentTreatsRuntimeTextAsUntrustedAndDisclosesModelBoundary",
+      "diagnosisFollowsAProfileableRequestToItsProfile",
+      "diagnosisNamesTheHandlersMethodsOfASlowRouteThroughCodePaths",
+      "diagnosisWordsReachAndVerbatimMatchesAsChecksNotVerdicts",
+      "everyPromptDeclaresOnlyOptionalArgumentsThatFocusItAndRendersWithoutThem",
+      "instructionsCheckTheAgentFirstAndNeverReadAnAgentGatedNotApplicableAsHealthy",
+      "jdkSecuritySinkFactsRequireVerificationAndDoNotRequireRequestValueMatching",
+      "requestInputInSinkIsACheckToPerformAndItsSensorIsOptIn",
+      "runtimeInsightsComeFirstAndVerifyingAChangeStopsAtTheComparison",
+      "sendsInvestigationsToTheSkillAndAgents",
+      "verificationNamesAMethodProbeAsTheNextStepWhenTheEditedMethodStillDidNotRun",
+      "verificationStartsFromTheChangedMethodsOfCodeInventory"
+    ],
+    "io.github.jdubois.bootui.engine.mcp.PluginAgentPayloadTests": [
+      "aDisabledMcpServerFallsBackToTheCliInsteadOfStopping",
+      "agentInstructionsNameOnlyRealCatalogTools",
+      "agentsRunScansOnlyWithinTheScopeTheUserDelegated",
+      "claudeCodeAgentsCannotEditButKeepTheBootUiMcpTools",
+      "claudeCodeAndCopilotShipTheSameAgents",
+      "copilotAgentsMirrorClaudeCodeAndAllowNoEditTools",
+      "everyAgentFollowsTheSharedCoreAndReferencesExistingSkillFiles",
+      "theSkillRoutesInvestigationsToEveryAgent"
+    ]
+  },
+  "simpleNameIndex": {
+    "BootUiCliTests": {
+      "classes": [
+        "io.github.jdubois.bootui.cli.BootUiCliTests"
+      ],
+      "ambiguous": false
+    },
+    "McpGuidanceTests": {
+      "classes": [
+        "io.github.jdubois.bootui.engine.mcp.McpGuidanceTests"
+      ],
+      "ambiguous": false
+    },
+    "PluginAgentPayloadTests": {
+      "classes": [
+        "io.github.jdubois.bootui.engine.mcp.PluginAgentPayloadTests"
+      ],
+      "ambiguous": false
+    }
+  },
+  "totalClasses": 3,
+  "totalMethods": 71
+}

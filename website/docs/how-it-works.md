@@ -137,7 +137,7 @@ token):
 | Mappings | Every route: method, path, handler `module:function`, including mounts and included routers | Walks the router tree |
 | Loggers | Every logger with its configured and effective level; you can change a level at runtime | The `logging` module; changes are in memory only |
 | Dependency graph | Providers: your `Depends(...)` functions, lifespans and middleware, labelled app or framework | Walks FastAPI's dependency tree |
-| Vulnerabilities | Known advisories for every installed package, with severity, EPSS exploit probability and the fixed version | Queries [OSV.dev](https://osv.dev) and FIRST EPSS on demand; you can dismiss findings (kept in a local file) |
+| Dependencies | Known advisories and licence evidence for every installed package, with severity, EPSS exploit probability and the fixed version | Queries [OSV.dev](https://osv.dev) and FIRST EPSS on demand; you can triage findings (saved in a CycloneDX 1.6 VEX file) |
 | HTTP Exchanges | Ring buffer of recent HTTP requests with duration, headers, status code, and client info | ASGI capture middleware |
 | Exceptions | Unhandled errors grouped by exception class and innermost application frame, with status management | Middleware, wrapped exception handlers, and `exc_info` log records |
 | SQL Trace | Executed SQL statements, execution durations, slow query alerts, and live SSE feed | SQLAlchemy cursor event listeners |
@@ -177,7 +177,7 @@ Its 18 tools are read-only: `get_overview`, `get_config`, `get_mappings`, `get_l
 `get_http_exchanges`, `get_log_tail`, `get_exceptions`, `get_exception_detail`, `get_sql_traces`,
 `get_live_activity`, `get_alembic_migrations`, `get_health`, `get_database_connection_pools`, `get_threads`,
 `get_vulnerabilities_report`, `get_rest_api_report`, and `get_rest_api_rule_violations`.
-Action tools (such as starting a vulnerability or REST API scan) can only be called from the CLI endpoint or the UI.
+Action tools (such as starting a vulnerability or REST API scan) are called from the CLI endpoint or the UI; MCP serves only one, `pentest_scan`.
 The tools never execute arbitrary code or evaluate expressions.
 
 ## How it was tested

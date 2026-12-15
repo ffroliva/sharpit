@@ -200,7 +200,7 @@
           <table>
             <thead><tr><th>Normalised statement</th><th class="num">Executions</th><th class="num">Total</th><th class="num">Max</th><th>Call sites</th></tr></thead>
             <tbody>
-              {#each r.topStatements as g (g.sql)}
+              {#each r.topStatements as g, i (`${i}:${g.sql}`)}
                 <tr>
                   <td>
                     <span class="mono sql">{g.sql}</span>
