@@ -221,6 +221,31 @@ def test_an_upper_bound_inside_an_optional_annotated_type_is_read(bounded: Any):
     assert [(bound.name, bound.has_upper_bound) for bound in route.query_param_bounds] == [("limit", True)]
 
 
+def test_reading_query_metadata_never_runs_a_metaclass_hook():
+    calls: list[str] = []
+
+    class Meta(type):
+        def __getattr__(cls, name: str) -> object:
+            calls.append(name)
+            raise AttributeError(name)
+
+    class Marker(metaclass=Meta):
+        pass
+
+    app = FastAPI()
+
+    @app.get("/items")
+    def list_items(limit: Annotated[int, Marker()] = 10) -> int:  # pyright: ignore[reportUnusedFunction]
+        return limit
+
+    calls.clear()  # building the application runs the hook; only sharpit's reading is under test
+
+    route = next(route for route in FastApiIntrospector(app).api_model().routes if route.path == "/items")
+
+    assert calls == []
+    assert [(bound.name, bound.has_upper_bound) for bound in route.query_param_bounds] == [("limit", False)]
+
+
 class _HelpWithLe:
     def __init__(self) -> None:
         self.le = 100

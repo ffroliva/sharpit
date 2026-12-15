@@ -85,7 +85,8 @@ _CONSTRAINT_BASES = frozenset(
 
 
 def _is_constraint(value: object) -> bool:
-    if hasattr(type(value), "__get_pydantic_core_schema__"):  # it can enforce what it declares
+    # it can enforce what it declares; looked up statically, so no application metaclass hook runs
+    if inspect.getattr_static(type(value), "__get_pydantic_core_schema__", None) is not None:
         return True
     return any((base.__module__, base.__name__) in _CONSTRAINT_BASES for base in type(value).__mro__)
 
