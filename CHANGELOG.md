@@ -5,6 +5,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Security advisor rule SEC-AI-001 (high) reports an AI chat or MCP route that no security scheme guards. The rule
+  reads route paths and the security model only; a mounted app, a custom or optional dependency, or an authentication
+  middleware leaves the route unknown, and an application without such a route does not evaluate the rule.
+
 ## [0.12.0] - 2026-12-14
 
 ### Added
