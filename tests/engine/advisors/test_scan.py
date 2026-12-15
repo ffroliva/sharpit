@@ -69,7 +69,14 @@ FAKE_RULES = (
     RuleDefinition("ADV-1", "One", "Category", "HIGH", "d", "r", "https://example.invalid/1"),
     RuleDefinition("ADV-2", "Two", "Category", "LOW", "d", "r", "https://example.invalid/2"),
 )
-_SUPPRESSION = {"suppressedFindings": 0, "incompleteRules": [], "findings": [], "omitted": 0}
+_SUPPRESSION = {
+    "suppressedFindings": 0,
+    "incompleteRules": [],
+    "findings": [],
+    "omitted": 0,
+    "withoutNote": 0,
+    "noteRequired": False,
+}
 # each 0.5.0 advisor's scope keys (lists, counts) and extra sections, as its pre-scan golden has them
 GOLDEN_SCOPES: dict[str, tuple[Scope, dict[str, Any]]] = {
     "security": (Scope({"filterChains": []}, {"filterChainsAnalyzed": 0}), {"analysisErrors": []}),

@@ -3,6 +3,7 @@
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from conftest import SideEffectGuard
@@ -19,15 +20,21 @@ def _client(state_dir: Path, **options: Any) -> TestClient:
     return TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000), follow_redirects=False)
 
 
-def test_get_dismissed_findings_has_no_side_effects(no_side_effects: SideEffectGuard):
+@pytest.mark.parametrize("required", [False, True])
+def test_get_dismissed_findings_has_no_side_effects(no_side_effects: SideEffectGuard, required: bool):
     (no_side_effects.state_dir / "sharpit.yml").write_text(STORED, "utf-8")
     no_side_effects.rebaseline()
     no_side_effects.unblock_network()  # TestClient's Windows Proactor loop connects a self-pipe socketpair once
-    with _client(no_side_effects.state_dir) as client:
+    with _client(no_side_effects.state_dir, advisors_require_dismissal_note=required) as client:
         no_side_effects.block_network()
         resp = client.get(PATH)
     assert resp.status_code == 200
-    assert resp.json() == {"dismissed": [{"ruleId": "RAPI-MAP-001", "identity": "v1:x", "note": None}], "ignored": 0}
+    assert resp.json() == {
+        "dismissed": [{"ruleId": "RAPI-MAP-001", "identity": "v1:x", "note": None}],
+        "ignored": 0,
+        "withoutNote": 1,
+        "noteRequired": required,
+    }
     assert no_side_effects.violations == []
 
 

@@ -327,3 +327,14 @@ def test_a_required_note_applies_when_the_architecture_panel_creates_the_store_f
     assert client.get("/sharpit/api/architecture").status_code == 200  # the shared store is built here first
     refused = _send(client, "POST", {"ruleId": RULE, "identity": IDENTITY})
     assert (refused.status_code, refused.json()) == (400, {"error": NOTE_REQUIRED})
+
+
+def test_a_read_only_panel_still_refuses_the_dismissal_before_the_note_is_checked(
+    tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv(REQUIRE_NOTE, "true")
+    client = _client(tmp_state_dir, panels={"rest-api": {"read_only": True}})
+    refused = _send(client, "POST", {"ruleId": RULE, "identity": IDENTITY})
+    assert refused.status_code == 403
+    assert refused.json()["panel"] == "dismissed-findings"
+    assert not (tmp_state_dir / FILE_NAME).exists()

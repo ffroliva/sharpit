@@ -5,7 +5,6 @@ from __future__ import annotations
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from sharpit.engine import appsource
@@ -171,7 +170,7 @@ def architecture_service(ctx: SharpitContext, host_app: Any = None) -> Architect
         "architecture",
         lambda: ArchitectureService(
             default_base_packages,
-            ctx.lazy("dismissals", lambda: DismissalStore(Path(ctx.settings.state_dir))),
+            ctx.lazy("dismissals", lambda: DismissalStore.for_settings(ctx.settings)),
             ctx.masker,
             ctx.lazy("singleflight:architecture-scan", SingleFlight),
             max_retained=ctx.settings.advisors_max_retained_violations,

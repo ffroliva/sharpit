@@ -15,7 +15,6 @@ import asyncio
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Final, Literal, cast
 
 from sharpit.engine import appsource, sqla
@@ -237,7 +236,7 @@ def vulnerability_service(ctx: SharpitContext) -> VulnerabilityService:
 
 def dismissal_store(ctx: SharpitContext) -> DismissalStore:
     """The one per-install store every advisor and the dismissed-rules routes share."""
-    return ctx.lazy("dismissals", lambda: DismissalStore(Path(ctx.settings.state_dir)))
+    return ctx.lazy("dismissals", lambda: DismissalStore.for_settings(ctx.settings))
 
 
 _NO_ROUTE_MODEL = ApiModel((), (), ("This framework adapter does not expose route details.",), exposure_available=False)

@@ -13,8 +13,11 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, cast
 
 from sharpit.engine import sqla
+from sharpit.engine.advisors.dismissals import count_without_note
 from sharpit.engine.advisors.findings import Finding
+from sharpit.engine.advisors.registry import advisor_for
 from sharpit.engine.advisors.report import evidence
+from sharpit.engine.advisors.rules import Severity
 from sharpit.engine.advisors.scan import AdvisorScan, Evaluation, ScanSpec, Scope
 from sharpit.engine.collectors.database_advisor import RULES, rules_orm, rules_runtime
 from sharpit.engine.collectors.database_advisor.catalog import LABELS, Source, read_sources
@@ -226,7 +229,19 @@ def _extra(done: Evaluation | None) -> dict[str, Any]:
         "rulesErrored": detail.errored,
         "truncated": any(s.catalog.get("truncated") for s in detail.sources),
         "diagnostics": list(detail.diagnostics),
-        "suppression": {"suppressedFindings": 0, "incompleteRules": [], "findings": [], "omitted": 0},
+        "suppression": _suppression(0, note_required=False),
+    }
+
+
+def _suppression(without_note: int, *, note_required: bool) -> dict[str, Any]:
+    """``AdvisorSuppressionDto``: sharpit projects no dismissal onto the report, so only the note policy varies."""
+    return {
+        "suppressedFindings": 0,
+        "incompleteRules": [],
+        "findings": [],
+        "omitted": 0,
+        "withoutNote": without_note,
+        "noteRequired": note_required,
     }
 
 
@@ -245,6 +260,15 @@ class DatabaseAdvisorService(AdvisorScan):
             single_flight=SingleFlight(),  # uncontended: run_scan already holds the scan's own flight
             max_retained=max_retained,
         )
+
+    def _dismiss(
+        self, report: dict[str, Any], occurrences: dict[str, list[tuple[str, str, str, Severity]]] | None
+    ) -> dict[str, Any]:
+        """The cached report holds a neutral suppression; the note policy and unnoted count are read per render."""
+        dismissed = super()._dismiss(report, occurrences)
+        listed = self.dismissals.list_findings()
+        ours = [f for f in listed.dismissed if (owner := advisor_for(f.rule_id)) is not None and owner.id == ADVISOR]
+        return {**dismissed, "suppression": _suppression(count_without_note(ours), note_required=listed.note_required)}
 
 
 def _with_app_facts(ctx: SharpitContext, sources: list[Source]) -> list[Source]:

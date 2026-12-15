@@ -715,7 +715,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (18 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (20 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -737,3 +737,5 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (18 entries):
 | contract | route:DELETE /runtime-insights/resource-profile/baseline | n-a | The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither. |
 | contract | route:POST /devtools/livereload | n-a | BootUI 2.8.0 removes the Spring DevTools LiveReload controls; sharpit has no DevTools panel. |
 | contract | tool:trigger_devtools_livereload | n-a | BootUI 2.8.0 removes the Spring DevTools LiveReload controls; sharpit has no DevTools panel. |
+| l8a | dto:AdvisorSuppressionDto.withoutNote | partial | Sharpit counts the dismissed findings of the database advisor that carry no note, but projects no dismissal onto the report, so findings and omitted stay empty while the count can exceed zero. |
+| l8a | route:POST /dismissed-findings | adapted | The refusal of a blank note names the environment variable SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE where BootUI names bootui.advisors.require-dismissal-note. |
