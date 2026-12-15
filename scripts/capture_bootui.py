@@ -619,6 +619,12 @@ def _build_rule_exclusions(
         if rid in {"SHA-256", "SHA-512"}:
             reason = f"{rid} is a digest algorithm label in Java code, not a rule identifier."
             source = reviewer_java[rid]
+        elif rid.startswith("CWE-"):
+            source = reviewer_java[rid]
+            reason = (
+                f"{rid} is the weakness label on a verified pentest finding in the engine's pentest provers, "
+                "not an advisor rule identifier."
+            )
         elif rid.startswith("BOOTUI-COMPAT-"):
             source = reviewer_java[rid]
             reason = (
@@ -1105,6 +1111,7 @@ _CAPTURE_VERSIONS = {
     "2.5.0": ("v2.5.0", "c4458db8dd18c08074119f22a79dda3e714abbda", "2026-11-20"),
     "2.6.0": ("v2.6.0", "6efc78d31c08baae0fca7d33b00d464e9970bed6", "2026-11-27"),
     "2.7.0": ("v2.7.0", "6cd83afda435fc70a769301601b992badd781175", "2026-12-08"),
+    "2.8.0": ("v2.8.0", "d4cfbe913ab59f86f3d3ba93aca61bae2c794a08", "2026-12-14"),
 }
 
 
