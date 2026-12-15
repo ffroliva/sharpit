@@ -69,6 +69,7 @@ class SecurityRule:
     definition: RuleDefinition
     check: Callable[[Inputs], RuleOutcome]
     needs_source: bool = False  # not evaluated when the source is unavailable
+    applies: Callable[[Inputs], bool] | None = None  # False: not applicable, neither evaluated nor skipped
 
 
 def simple(name: str) -> str:

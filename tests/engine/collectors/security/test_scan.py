@@ -25,6 +25,7 @@ from sharpit.settings import load_settings
 ServiceFor = Callable[[Callable[[], Inputs]], SecurityService]
 InputsOf = Callable[..., Inputs]
 SOURCE_RULES = 9  # six existing source rules plus the three remaining S1 source rules
+UNCONDITIONAL_RULES = sum(rule.applies is None for rule in report.RULES)  # SEC-AI-001 needs an AI route
 FRAMEWORK_LOGGERS = ("fastapi", "starlette", "uvicorn", "sqlalchemy.engine")
 PARTIAL_TAIL = " Unsupported or incomplete evidence remains unknown; skipped checks are not security passes."
 
@@ -60,7 +61,7 @@ def test_scan_reports_violating_rules(service_for: ServiceFor, inputs_of: Inputs
     scanned = service_for(lambda: inputs_of(_violating_app(), tmp_path / "app.py")).scan()
     ids = [r["id"] for r in scanned["results"]]
     assert ids == ["SEC-AUTHZ-002", "SEC-CORS-002", "SEC-FAPI-001"]
-    assert scanned["rulesEvaluated"] == len(report.RULES)
+    assert scanned["rulesEvaluated"] == UNCONDITIONAL_RULES
 
 
 def test_missing_inventory_makes_scan_partial(service_for: ServiceFor, inputs_of: InputsOf, tmp_path: Path):
@@ -98,8 +99,27 @@ def test_unreadable_source_is_a_limitation(service_for: ServiceFor, inputs_of: I
     reason = "the application is defined in __main__ (a script run directly): not scanned; set app_package"
     scanned = service_for(lambda: replace(inputs_of(_violating_app()), limitations=(reason,))).scan()
     assert sum(rule.needs_source for rule in report.RULES) == SOURCE_RULES
-    assert scanned["rulesEvaluated"] == len(report.RULES) - sum(rule.needs_source for rule in report.RULES)
+    assert scanned["rulesEvaluated"] == UNCONDITIONAL_RULES - sum(rule.needs_source for rule in report.RULES)
     assert scanned["evidence"]["limitations"] == [f"application source: {reason}"]
+    assert scanned["scan"]["status"] == "PARTIAL"
+
+
+def test_an_unreadable_applicability_is_evaluated_and_fails_as_an_analysis_error(
+    service_for: ServiceFor, inputs_of: InputsOf, monkeypatch: pytest.MonkeyPatch
+):
+    # derived: SecurityScannerTests.ruleEvaluationWrapsRuntimeExceptionAsErrorResult (a rule that cannot decide fails)
+    def no_answer(_inputs: Inputs) -> bool:
+        raise RuntimeError("applicability failed")
+
+    def boom(_inputs: Inputs) -> list[Violation]:
+        raise RuntimeError("rule failed")
+
+    rules = tuple(
+        replace(r, applies=no_answer, check=boom) if r.definition.id == "SEC-AI-001" else r for r in report.RULES
+    )
+    monkeypatch.setattr(report, "RULES", rules)
+    scanned = service_for(lambda: inputs_of(_violating_app())).scan()
+    assert [(r["id"], r["status"]) for r in scanned["analysisErrors"]] == [("SEC-AI-001", "ERROR")]
     assert scanned["scan"]["status"] == "PARTIAL"
 
 
@@ -226,7 +246,7 @@ def test_positional_cors_options_bind_defaults_and_report_readable_findings(
 
     scanned = service_for(lambda: inputs).scan()
     assert scanned["scan"]["status"] == "SCANNED"
-    assert scanned["rulesEvaluated"] == len(report.RULES)
+    assert scanned["rulesEvaluated"] == UNCONDITIONAL_RULES
 
 
 def test_skipped_rule_in_later_scan_does_not_close_earlier_retained_finding(

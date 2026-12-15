@@ -68,7 +68,7 @@ def test_definition_is_bootui_sec_ai_001():
     # ported: AgenticSecurityRules.NAME_PUBLIC_ENDPOINT, SEVERITY_PUBLIC_ENDPOINT and LEARN_MORE
     found = {d.id: d for d in RULE_DEFINITIONS}.get(RULE)
     assert found is not None
-    assert (found.name, found.category, found.severity, found.url) == (
+    assert (found.name, found.category, found.severity, found.learn_more_url) == (
         "Publicly accessible AI or MCP endpoint",
         "AI & Agentic Security",
         "HIGH",
