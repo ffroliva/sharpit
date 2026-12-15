@@ -110,6 +110,7 @@ class SharpitSettings:
     health_timeout: float = 5.0
     threads_max_stack_frames: int = 64
     advisors_max_retained_violations: int = 10000
+    advisors_require_dismissal_note: bool = False
     stream_max_seconds: float = 3.0
     ai_token_series_minutes: int = 60
     ai_max_recent_chats: int = 100
