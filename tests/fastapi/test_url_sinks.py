@@ -482,33 +482,20 @@ def test_real_addaudithook_in_child_process_records_one_row_per_urlopen(tmp_path
     assert out["target"] == f"{out['base']}/p/{{q}}?t"
 
 
-def test_b6_internal_osv_epss_and_github_sends_are_never_checked(tmp_path: Path, live_audit: list[Any]) -> None:
+def test_b6_internal_osv_and_epss_sends_are_never_checked(tmp_path: Path, live_audit: list[Any]) -> None:
     del live_audit
-    from sharpit.engine.collectors.github.client import GitHubApiClient
     from sharpit.engine.collectors.vulns.epss import EpssClient
     from sharpit.engine.collectors.vulns.osv import OsvClient
 
-    class _LocalHttpsHandler(urllib.request.HTTPSHandler):
-        def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
-            return self.do_open(http.client.HTTPConnection, req)
-
     app, handle = _setup(tmp_path)
     plain_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    https_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _LocalHttpsHandler())
 
     with _local_server() as (base, _bodies, paths):
-        port = int(base.rsplit(":", 1)[1])
 
         @app.get("/internal-calls")
         def run_internal_calls(q: str) -> str:
             OsvClient(base_uri=f"{base}/osv/", timeout=5.0, opener=plain_opener).vuln(q)
             EpssClient(base_uri=f"{base}/epss/", timeout=5.0, opener=plain_opener).scores([q])
-            GitHubApiClient(
-                handle.context.settings,
-                lambda _host, _timeout: None,
-                opener=https_opener,
-                scrub=lambda text: text,
-            ).send(f"https://127.0.0.1:{port}/repos/{q}", "repository", "2022-11-28", None, 5.0)
             return "ok"
 
         try:
@@ -518,7 +505,7 @@ def test_b6_internal_osv_epss_and_github_sends_are_never_checked(tmp_path: Path,
         finally:
             handle.uninstall_capture()
 
-    assert len(paths) == 3
+    assert len(paths) == 2
     assert rows == []
 
 
@@ -561,9 +548,8 @@ def test_b11_refused_connection_checks_urllib_but_not_requests(tmp_path: Path, l
     assert rows[0]["target"] == f"{closed_base}/u/{{q}}"
 
 
-def test_b6_osv_epss_and_github_with_redirect_and_error_produce_no_rows(tmp_path: Path, live_audit: list[Any]) -> None:
+def test_b6_osv_and_epss_with_redirect_and_error_produce_no_rows(tmp_path: Path, live_audit: list[Any]) -> None:
     del live_audit
-    from sharpit.engine.collectors.github.client import GitHubApiClient
     from sharpit.engine.collectors.vulns.epss import EpssClient
     from sharpit.engine.collectors.vulns.osv import OsvClient, OsvError
 
@@ -590,10 +576,6 @@ def test_b6_osv_epss_and_github_with_redirect_and_error_produce_no_rows(tmp_path
         def log_message(self, format: str, *args: Any) -> None:
             del format, args
 
-    class _LocalHttpsHandler(urllib.request.HTTPSHandler):
-        def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
-            return self.do_open(http.client.HTTPConnection, req)
-
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _RedirectAndErrorHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -602,7 +584,6 @@ def test_b6_osv_epss_and_github_with_redirect_and_error_produce_no_rows(tmp_path
 
     app, handle = _setup(tmp_path)
     plain_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    https_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _LocalHttpsHandler())
 
     try:
 
@@ -614,32 +595,11 @@ def test_b6_osv_epss_and_github_with_redirect_and_error_produce_no_rows(tmp_path
                 OsvClient(base_uri=f"{base}/error/", timeout=5.0, opener=plain_opener).vuln(q)
             EpssClient(base_uri=f"{base}/redirect/", timeout=5.0, opener=plain_opener).scores([q])
             EpssClient(base_uri=f"{base}/error/", timeout=5.0, opener=plain_opener).scores([q])
-            gh = GitHubApiClient(
-                handle.context.settings,
-                lambda _host, _timeout: None,
-                opener=https_opener,
-                scrub=lambda text: text,
-            )
-            gh.send(f"https://127.0.0.1:{port}/redirect/{q}", "repository", "2022-11-28", None, 5.0)
-            gh.send(f"https://127.0.0.1:{port}/error/{q}", "repository", "2022-11-28", None, 5.0)
             return "ok"
 
         with _client(app) as client:
             assert client.get("/internal-edge?q=CVE-2025-88888").status_code == 200
             rows = _sensor(client, handle)["rows"]
-
-        gh_bad = GitHubApiClient(
-            handle.context.settings,
-            lambda _host, _timeout: None,
-            opener=https_opener,
-            scrub=lambda text: text,
-        )
-        caught: type[BaseException] | None = None
-        try:
-            gh_bad.send("https://[bad", "repository", "2022-11-28", None, 5.0)
-        except BaseException as exc:  # noqa: BLE001
-            caught = type(exc)
-        assert caught is ValueError
     finally:
         handle.uninstall_capture()
         server.shutdown()

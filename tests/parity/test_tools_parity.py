@@ -189,7 +189,6 @@ FLOOR_TOOLS = ("get_agent_status", "enable_agent_sensor", "disable_agent_sensor"
 RETIRED_BY_BOOTUI_2_8_0 = (
     "get_copilot_sessions",
     "get_claude_code_sessions",
-    "get_github_dashboard",
 )
 SHARPIT_ONLY = (
     *RETIRED_BY_BOOTUI_2_8_0,

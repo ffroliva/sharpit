@@ -372,18 +372,6 @@
       "required": []
     },
     {
-      "name": "get_github_dashboard",
-      "command": "github",
-      "schema": "NONE",
-      "panel": "github",
-      "action": false,
-      "summary": "Return local repository identity plus the last cached GitHub dashboard report.",
-      "description": "Return local repository identity plus the last cached GitHub dashboard report. This passive read never calls GitHub; only the panel's explicit refresh action can use the network.",
-      "example": "sharpit github",
-      "arguments": [],
-      "required": []
-    },
-    {
       "name": "get_health",
       "command": "health",
       "schema": "NONE",

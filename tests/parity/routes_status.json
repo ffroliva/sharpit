@@ -2,10 +2,10 @@
   "fixture": "tests/fixtures/bootui/2.8.0",
   "counts": {
     "matched": 5,
-    "partial": 37,
+    "partial": 36,
     "missing": 14,
     "n-a": 41,
-    "total": 97
+    "total": 96
   },
   "actionRoutes": [
     {
@@ -349,14 +349,6 @@
       "route": "/sharpit/api/fault-tolerance",
       "status": "missing",
       "difference": "sharpit has no route at /sharpit/api/fault-tolerance (HTTP 404)"
-    },
-    {
-      "golden": "github/captured.json",
-      "panel": "github",
-      "route": "/sharpit/api/github",
-      "status": "partial",
-      "difference": "github/captured.json parity: unavailableReason: null in payload, golden has string; not listed in nullable.json",
-      "reason": "BootUI 2.6.0 repositoryContext is emitted on every GitHub report; status remains partial against the 2.3.0 golden because the test workspace is a git checkout (unavailableReason is null) and the 2.3.0 golden predates repositoryContext."
     },
     {
       "golden": "graalvm/captured.json",

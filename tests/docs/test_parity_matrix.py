@@ -76,7 +76,7 @@ def test_roadmap_matrix_matches_the_code_and_the_bootui_fixtures():
 
 def test_applicable_route_fixture_count_stays_pinned() -> None:
     routes, _ = _route_counts()
-    assert routes["total"] - routes["n-a"] == 56
+    assert routes["total"] - routes["n-a"] == 55
 
 
 def test_roadmap_explains_route_fixture_counts() -> None:

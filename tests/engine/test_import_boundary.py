@@ -9,8 +9,8 @@
    Insights collector the same holds per kind: a module under ``insights/kinds/`` never imports another kind.
 4. Gatekeepers: Flask, an optional dependency or a network client is imported only by its named gatekeeper file or
    package, so the rest of the package works without it (CI's ``no-sqlalchemy`` job). ``urllib.request`` is limited to
-   ``engine/collectors/vulns/osv.py``, ``engine/collectors/vulns/epss.py``, ``engine/collectors/github/client.py``
-   and ``cli/client.py``; ``http.client`` is limited to the same files except EPSS. The CLI imports only the named
+   ``engine/collectors/vulns/osv.py``, ``engine/collectors/vulns/epss.py`` and ``cli/client.py``; ``http.client`` is
+   limited to the same files except EPSS. The CLI imports only the named
    standard-library modules in ``CLI_STDLIB`` below.
 5. Interpreter state (0.5.0 spec §4.4, §9): calls that change it (``tracemalloc.start``, ``gc.callbacks`` mutation,
    ``sys.settrace``/``setprofile``, ``sys.monitoring.use_tool_id``, ...) only in the test-session modules. Call
@@ -47,16 +47,13 @@ GATEKEEPERS: dict[str, set[str]] = {
     "urllib.request": {
         "sharpit/engine/collectors/vulns/osv.py",
         "sharpit/engine/collectors/vulns/epss.py",
-        "sharpit/engine/collectors/github/client.py",
         "sharpit/cli/client.py",
     },
     "http.client": {
         "sharpit/engine/collectors/vulns/osv.py",
-        "sharpit/engine/collectors/github/client.py",
         "sharpit/cli/client.py",
     },
     "subprocess": {
-        "sharpit/engine/collectors/github/token.py",  # gh auth token, the GitHub refresh action only
         "sharpit/engine/collectors/alembic_cli.py",  # python -m alembic, the Alembic migrate action only (W8 M1)
     },
     "socket": set(),
@@ -605,18 +602,6 @@ def test_opentelemetry_import_is_confined_to_engine_otel(tmp_path: Path, monkeyp
     ]
 
 
-def test_subprocess_import_is_confined_to_github_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    github = tmp_path / "src" / "sharpit" / "engine" / "collectors" / "github"
-    github.mkdir(parents=True)
-    (github / "token.py").write_text("import subprocess\n", encoding="utf-8")
-    (github / "dashboard.py").write_text("from subprocess import run\n", encoding="utf-8")
-    monkeypatch.setattr(sys.modules[__name__], "SRC", tmp_path / "src")
-
-    assert [v.split(": only")[0] for v in gatekeeper_violations()] == [
-        "sharpit/engine/collectors/github/dashboard.py imports subprocess"
-    ]
-
-
 def test_subprocess_import_is_confined_to_the_alembic_runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     collectors = tmp_path / "src" / "sharpit" / "engine" / "collectors"
     collectors.mkdir(parents=True)
@@ -629,17 +614,19 @@ def test_subprocess_import_is_confined_to_the_alembic_runner(tmp_path: Path, mon
     ]
 
 
-def test_github_network_imports_are_confined_to_github_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    github = tmp_path / "src" / "sharpit" / "engine" / "collectors" / "github"
-    github.mkdir(parents=True)
-    (github / "client.py").write_text("import http.client\nimport urllib.request\n", encoding="utf-8")
-    (github / "dashboard.py").write_text("import urllib.request\n", encoding="utf-8")
-    (github / "token.py").write_text("from http import client\n", encoding="utf-8")
+def test_network_imports_are_confined_to_the_vulnerability_clients(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vulns = tmp_path / "src" / "sharpit" / "engine" / "collectors" / "vulns"
+    vulns.mkdir(parents=True)
+    (vulns / "osv.py").write_text("import http.client\nimport urllib.request\n", encoding="utf-8")
+    (vulns / "epss.py").write_text("import http.client\nimport urllib.request\n", encoding="utf-8")
+    (vulns / "report.py").write_text("import urllib.request\n", encoding="utf-8")
     monkeypatch.setattr(sys.modules[__name__], "SRC", tmp_path / "src")
 
     assert [v.split(": only")[0] for v in gatekeeper_violations()] == [
-        "sharpit/engine/collectors/github/dashboard.py imports urllib.request",
-        "sharpit/engine/collectors/github/token.py imports http.client",
+        "sharpit/engine/collectors/vulns/epss.py imports http.client",
+        "sharpit/engine/collectors/vulns/report.py imports urllib.request",
     ]
 
 

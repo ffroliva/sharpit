@@ -242,7 +242,6 @@ where BootUI has the same tool; the descriptions are in `website/docs/mcp.md`.
   `get_exceptions`, `get_exception_detail`, `get_log_tail`, `get_security_logs`.
 - Database: `get_sql_traces`, `get_sql_trace_insights`, `get_sqlalchemy_statistics`, `get_transactions`,
   `get_database_connection_pools`, `get_alembic_migrations`, `get_postgresql_report`, `get_mysql_report`.
-- GitHub: `get_github_dashboard` (`github` on the CLI endpoint; local repository identity and cached data; the read never calls GitHub).
 - Runtime: `get_health`, `get_threads`, `get_startup_timeline`, `get_scheduled_tasks`, `get_traces`, `get_low_footprint`, `get_metrics`, `get_runtime_insights`, `get_runtime_insight`.
 - Agent sessions: `get_copilot_sessions`, `get_claude_code_sessions`.
 - AI Framework: `get_ai_overview` (CLI: `ai overview`).

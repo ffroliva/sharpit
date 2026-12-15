@@ -24,7 +24,6 @@ ALL_PANEL_IDS = {
     "scheduled",
     "copilot",
     "claude-code",
-    "github",
     "ai",
     "java-agent",
     "code-inventory",
