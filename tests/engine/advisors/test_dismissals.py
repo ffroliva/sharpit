@@ -465,6 +465,8 @@ def test_findings_dto_emits_every_key():
             {"ruleId": OTHER_RULE, "identity": OTHER, "note": "why"},
         ],
         "ignored": 2,
+        "withoutNote": 1,
+        "noteRequired": False,
     }
 
 

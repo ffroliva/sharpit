@@ -1073,3 +1073,15 @@ def test_a_vex_file_location_that_cannot_be_read_does_not_stop_the_host(monkeypa
     loaded = load_settings({"vulnerabilities_vex_file": "locked/vex.json"}, {})
 
     assert loaded.vulnerabilities_vex_file == str(Path("locked/vex.json").absolute())
+
+
+def test_advisors_require_dismissal_note_is_off_by_default_and_fails_safe_when_invalid():
+    env = "SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE"
+    assert getattr(load_settings({}, {}), "advisors_require_dismissal_note", None) is False
+    assert getattr(load_settings({}, {env: "true"}), "advisors_require_dismissal_note", None) is True
+    assert getattr(
+        load_settings({"advisors_require_dismissal_note": True}, {}), "advisors_require_dismissal_note", None
+    )
+    invalid = load_settings({}, {env: "maybe"})
+    assert getattr(invalid, "advisors_require_dismissal_note", None) is False
+    assert f"Ignoring invalid {env} value 'maybe'" in invalid.warnings

@@ -8,6 +8,7 @@ reads every registered engine through ``run_db_read(read_only=True)`` and evalua
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -65,6 +66,38 @@ def test_report_golden_parity() -> None:
 
     golden.assert_parity("database-advisor", "report", report)
     golden.assert_enum_values("database-advisor", "report", report)
+
+
+DISMISSED = "/sharpit/api/dismissed-findings"
+
+
+def _dismiss(client: TestClient, rule_id: str, identity: str, note: str | None = None) -> None:
+    body = {"ruleId": rule_id, "identity": identity, **({} if note is None else {"note": note})}
+    assert (
+        client.post(DISMISSED, content=json.dumps(body), headers={"content-type": "application/json"}).status_code
+        == 200
+    )
+
+
+# ported: DismissedFindingsControllerTests.requireDismissalNoteRefusesBlankNotesOnMvcAndWebFluxAndCountsExistingOnes
+def test_suppression_counts_this_advisors_unnoted_dismissals_and_reports_the_note_policy(
+    tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _ = _client(state_dir=str(tmp_state_dir))
+    _dismiss(client, "DB-HIB-002", "v1:one")
+    _dismiss(client, "DB-HIB-003", "v1:two", "Accepted: batch job")
+    _dismiss(client, "RAPI-MAP-001", "v1:other-advisor")  # another advisor's unnoted dismissal is not counted here
+
+    suppression = _ok(client.get(URL))["suppression"]
+
+    assert suppression.get("withoutNote") == 1
+    assert suppression.get("noteRequired") is False
+    monkeypatch.setenv("SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE", "true")
+    required, _ = _client(state_dir=str(tmp_state_dir))
+    policy = _ok(required.get(URL))["suppression"]
+    assert policy.get("withoutNote") == 1
+    assert policy.get("noteRequired") is True
+    assert policy["suppressedFindings"] == 0
 
 
 def test_post_scan_golden_parity() -> None:

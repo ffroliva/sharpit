@@ -42,10 +42,15 @@ def test_mvc_dismisses_lists_and_restores_a_finding_with_its_note(tmp_state_dir:
     client = _client(tmp_state_dir)
     posted = _send(client, "POST", BODY)
     assert posted.status_code == 200
-    assert posted.json() == {"dismissed": [{"ruleId": RULE, "identity": IDENTITY, "note": "Intentional"}], "ignored": 0}
+    assert posted.json() == {
+        "dismissed": [{"ruleId": RULE, "identity": IDENTITY, "note": "Intentional"}],
+        "ignored": 0,
+        "withoutNote": 0,
+        "noteRequired": False,
+    }
     assert client.get(PATH).json() == posted.json()
     restored = _send(client, "DELETE", {"ruleId": RULE, "identity": IDENTITY})
-    assert restored.json() == {"dismissed": [], "ignored": 0}
+    assert restored.json() == {"dismissed": [], "ignored": 0, "withoutNote": 0, "noteRequired": False}
 
 
 # ported: DismissedFindingsControllerTests.mvcRefusesBadBodiesWithAFixedMessageThatNeverQuotesTheNote
@@ -68,7 +73,7 @@ def test_mvc_refuses_bad_bodies_with_a_fixed_message_that_never_quotes_the_note(
             assert _send(client, "DELETE", body).status_code == 400
     assert _send(client, "POST", "{}").json() == {"error": INVALID}
     assert client.post(PATH, content=b"{}", headers={"Content-Type": "text/plain"}).status_code == 415
-    assert client.get(PATH).json() == {"dismissed": [], "ignored": 0}
+    assert client.get(PATH).json() == {"dismissed": [], "ignored": 0, "withoutNote": 0, "noteRequired": False}
 
 
 # ported: DismissedFindingsControllerTests.mvcGlobalReadOnlyBlocksTheMutationsButNotTheList
@@ -227,9 +232,12 @@ def test_a_full_fingerprint_is_not_a_finding_rule_id(tmp_state_dir: Path):
 def test_restoring_a_finding_whose_rule_no_advisor_owns_still_removes_its_line(tmp_state_dir: Path):
     (tmp_state_dir / FILE_NAME).write_text("dismissedFindings:\n  - RAPI-GONE-999 v1:x n=b2s\n", encoding="utf-8")
     client = _client(tmp_state_dir)
-    assert client.get(PATH).json() == {"dismissed": [], "ignored": 1}
+    assert client.get(PATH).json() == {"dismissed": [], "ignored": 1, "withoutNote": 0, "noteRequired": False}
     restored = _send(client, "DELETE", {"ruleId": "RAPI-GONE-999", "identity": "v1:x"})
-    assert (restored.status_code, restored.json()) == (200, {"dismissed": [], "ignored": 0})
+    assert (restored.status_code, restored.json()) == (
+        200,
+        {"dismissed": [], "ignored": 0, "withoutNote": 0, "noteRequired": False},
+    )
     assert "RAPI-GONE-999" not in (tmp_state_dir / FILE_NAME).read_text(encoding="utf-8")
     unowned = _send(client, "POST", {"ruleId": "RAPI-GONE-999", "identity": "v1:x"})
     assert unowned.status_code == 400  # dismissing still needs an owner
@@ -246,3 +254,76 @@ def test_finding_routes_are_appended_when_the_dismissed_rules_anchor_is_absent(
         install(app, enabled="ON", show_banner=False, state_dir=str(tmp_state_dir))
     client = TestClient(app, base_url="http://localhost", client=LOCAL, raise_server_exceptions=False)
     assert client.get(PATH).status_code == 200
+
+
+REQUIRE_NOTE = "SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE"
+NOTE_REQUIRED = (
+    f"A dismissal note is required because {REQUIRE_NOTE}=true: name the control or constraint that makes this "
+    "finding acceptable and where it is enforced (at most 200 characters)."
+)
+OTHER_RULE = "RAPI-MAP-002"
+OTHER_IDENTITY = "v1:route=POST:/owners"
+BLANK_NOTES = (None, "", "   ", "\u00a0\u202f", "\t\n")
+
+
+# ported: DismissedFindingsControllerTests.requireDismissalNoteRefusesBlankNotesOnMvcAndWebFluxAndCountsExistingOnes
+def test_a_blank_note_is_accepted_and_counted_while_the_note_is_not_required(tmp_state_dir: Path):
+    client = _client(tmp_state_dir)
+    posted = _send(client, "POST", {"ruleId": RULE, "identity": IDENTITY})
+    assert posted.status_code == 200
+    assert posted.json().get("withoutNote") == 1
+    assert posted.json().get("noteRequired") is False
+    assert (
+        _send(client, "POST", {**BODY, "ruleId": OTHER_RULE, "identity": OTHER_IDENTITY}).json().get("withoutNote") == 1
+    )
+    assert client.get(PATH).json().get("withoutNote") == 1
+
+
+# ported: DismissedFindingsStoreTests.requireDismissalNoteRefusesBlankNotesWhileKeepingExistingUnnotedEntriesValidAndCounted  # noqa: E501
+def test_a_required_note_refuses_every_blank_form_with_the_contract_400(
+    tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _send(_client(tmp_state_dir), "POST", {"ruleId": RULE, "identity": IDENTITY})  # recorded while the note is optional
+    monkeypatch.setenv(REQUIRE_NOTE, "true")
+    client = _client(tmp_state_dir)
+    before = (tmp_state_dir / FILE_NAME).read_bytes()
+    for blank in BLANK_NOTES:
+        body = {"ruleId": OTHER_RULE, "identity": OTHER_IDENTITY} | ({} if blank is None else {"note": blank})
+        refused = _send(client, "POST", body)
+        assert refused.status_code == 400
+        assert refused.json() == {"error": NOTE_REQUIRED}
+    assert (tmp_state_dir / FILE_NAME).read_bytes() == before
+
+
+# ported: DismissedFindingsStoreTests.requireDismissalNoteRefusesBlankNotesWhileKeepingExistingUnnotedEntriesValidAndCounted  # noqa: E501
+def test_a_required_note_keeps_existing_unnoted_entries_valid_counted_and_restorable(
+    tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _send(_client(tmp_state_dir), "POST", {"ruleId": RULE, "identity": IDENTITY})
+    monkeypatch.setenv(REQUIRE_NOTE, "true")
+    client = _client(tmp_state_dir)
+    listed = client.get(PATH).json()
+    assert listed["dismissed"] == [{"ruleId": RULE, "identity": IDENTITY, "note": None}]
+    assert listed.get("withoutNote") == 1
+    assert listed.get("noteRequired") is True
+    noted = _send(client, "POST", {"ruleId": OTHER_RULE, "identity": OTHER_IDENTITY, "note": "Gateway enforces it"})
+    assert noted.status_code == 200
+    assert noted.json().get("withoutNote") == 1
+    cleared = _send(client, "POST", {"ruleId": OTHER_RULE, "identity": OTHER_IDENTITY, "note": "   "})
+    assert (cleared.status_code, cleared.json()) == (400, {"error": NOTE_REQUIRED})
+    kept = {(f["identity"], f["note"]) for f in client.get(PATH).json()["dismissed"]}
+    assert (OTHER_IDENTITY, "Gateway enforces it") in kept
+    restored = _send(client, "DELETE", {"ruleId": RULE, "identity": IDENTITY})
+    assert restored.status_code == 200
+    assert restored.json().get("withoutNote") == 0
+    assert restored.json().get("noteRequired") is True
+
+
+def test_a_required_note_applies_when_the_architecture_panel_creates_the_store_first(
+    tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv(REQUIRE_NOTE, "true")
+    client = _client(tmp_state_dir)
+    assert client.get("/sharpit/api/architecture").status_code == 200  # the shared store is built here first
+    refused = _send(client, "POST", {"ruleId": RULE, "identity": IDENTITY})
+    assert (refused.status_code, refused.json()) == (400, {"error": NOTE_REQUIRED})
