@@ -219,3 +219,19 @@ it('says a rule is expanded and names the panel error when its violations failed
   click(/^Copy for AI: SEC-AUTHZ-002$/);
   expect(document_()).toContain('- Presentation: expanded');
 });
+
+const exported = (name: string, text: string) =>
+  advisorFindingsMarkdown(null, [{ rule: rule('SEC-X-001', 'LOW', { name }) as never, rows: [{ text }], page: null }]).markdown;
+
+it('keeps captured values inside the document structure', () => {
+  expect(exported('1. *bold* <x> [l] a\\b', 'x')).toContain('— 1\\. \\*bold\\* \\<x\\> \\[l\\] a\\\\b');
+  expect(exported('# heading', 'x')).toContain('— \\# heading');
+  expect(exported('n', '````\n## not a heading')).toContain('`````\n````\n## not a heading\n`````');
+});
+
+it('drops the trailing newlines of a captured finding in linear time', () => {
+  const started = performance.now();
+  const document_ = exported('n', `${'\n'.repeat(80_000)}x\n\n`);
+  expect(performance.now() - started).toBeLessThan(500);
+  expect(document_).toContain('x\n```');
+});

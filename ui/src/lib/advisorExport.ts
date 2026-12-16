@@ -27,7 +27,9 @@ export interface ExportContext {
 const INTRO =
   'Exported from sharpit, a local developer console. Values appear exactly as the panel showed them, masked values included.';
 
-const oneLine = (value: unknown) => String(value ?? '').replace(/\r\n?|\n/g, ' ');
+type Scalar = string | number | boolean | null | undefined;
+
+const oneLine = (value: Scalar) => String(value ?? '').replace(/\r\n?|\n/g, ' ');
 
 function longestRun(text: string, character: string): number {
   let longest = 0;
@@ -39,12 +41,12 @@ function longestRun(text: string, character: string): number {
   return longest;
 }
 
-function escapeMarkdown(value: unknown): string {
-  const text = oneLine(value).trimStart().replace(/[\\`*_[\]<>|~&]/g, '\\$&');
-  return text.replace(/^([-+#>=])/, '\\$1').replace(/^(\d+)([.)])/, '$1\\$2');
+function escapeMarkdown(value: Scalar): string {
+  const text = oneLine(value).trimStart().replace(/[\\`*_[\]<>|~&]/g, String.raw`\$&`);
+  return text.replace(/^([-+#>=])/, String.raw`\$1`).replace(/^(\d+)([.)])/, String.raw`$1\$2`);
 }
 
-function inlineCode(value: unknown): string {
+function inlineCode(value: Scalar): string {
   const text = oneLine(value);
   if (!text) return '';
   const fence = '`'.repeat(longestRun(text, '`') + 1);
@@ -52,13 +54,20 @@ function inlineCode(value: unknown): string {
   return `${fence}${pad}${text}${pad}${fence}`;
 }
 
-function codeBlock(value: unknown, language = ''): string {
-  const text = String(value ?? '').replace(/\r\n?/g, '\n').replace(/\n+$/, '');
+// A loop, not /\n+$/: that pattern backtracks quadratically over a long run of newlines in a captured value.
+function withoutTrailingNewlines(text: string): string {
+  let end = text.length;
+  while (end > 0 && text[end - 1] === '\n') end -= 1;
+  return text.slice(0, end);
+}
+
+function codeBlock(value: string, language = ''): string {
+  const text = withoutTrailingNewlines(value.replace(/\r\n?/g, '\n'));
   const fence = '`'.repeat(Math.max(3, longestRun(text, '`') + 1));
   return `${fence}${language}\n${text}\n${fence}`;
 }
 
-const known = (value: unknown) => (value === undefined || value === null ? 'unknown' : String(value));
+const known = (value: Scalar) => (value === undefined || value === null ? 'unknown' : String(value));
 
 type Report = AdvisorReport & Record<string, any>;
 
