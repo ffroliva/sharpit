@@ -90,6 +90,7 @@
   const dismissedRules = $derived(allRules.filter((r) => r.dismissed));
   const rowEvidence = (r: AdvisorRule) => (openRule === r.id ? violations : undefined);
   const matchingActive = $derived(activeRules.filter((r) => matchesAdvisorRule(r, search, severity, rowEvidence(r))));
+  const exportable = $derived(matchingActive.filter((r) => r.violationCount > 0));
   const activeFindingsCount = $derived(matchingActive.reduce((sum, r) => sum + r.violationCount, 0));
   const label = $derived(
     scanLabel?.(phase) ?? (phase === 'scanning' ? 'Scanning…' : phase === 'results' || phase === 'failed' ? 'Scan again' : 'Scan'),
@@ -213,23 +214,27 @@
   let returnFocus: HTMLElement | null = null;
 
   function exportEntry(r: AdvisorRule): ExportEntry {
-    if (openRule !== r.id || !lastPage) {
-      return { rule: r, rows: r.sampleViolations.map((text) => ({ text })), page: null, error: openRule === r.id ? violationError : null, loading: openRule === r.id && paging };
-    }
-    const rows = violations.map((text, i) => ({ text, dismissed: fingerprints[i] ? dismissedFindings.includes(fingerprints[i]) : undefined }));
-    const page = { ...lastPage, page: { ...lastPage.page, offset: 0, returned: violations.length, hasMore } };
-    return { rule: r, rows, page, error: violationError, loading: paging, expanded: true };
+    const open = openRule === r.id;
+    const state = { rule: r, expanded: open, error: open ? violationError : null, loading: open && paging };
+    if (!open || !lastPage) return { ...state, rows: r.sampleViolations.map((text) => ({ text })), page: null };
+    const dismissed = (fingerprint: string | null | undefined) => !!fingerprint && dismissedFindings.includes(fingerprint);
+    const rows = violations.map((text, i) => ({ text, dismissed: dismissed(fingerprints[i]) }));
+    const page = { ...lastPage, page: { ...lastPage.page, offset: 0, returned: violations.length } };
+    return { ...state, rows, page, stale: lastPage.scanId !== report?.violationDetails?.scanId };
   }
   function showExport(rules: AdvisorRule[], event: Event) {
     returnFocus = event.currentTarget as HTMLElement;
+    const panelError = actionError ?? busy ?? scanError ?? loadError;
+    const matching = { matchingRules: matchingActive.length, availableRules: activeRules.length };
     preview = advisorFindingsMarkdown(report, rules.map(exportEntry), {
-      panel: title, search, severity, matchingRules: matchingActive.length, availableRules: activeRules.length,
-      scanInProgress: scanning, panelError: scanError ?? loadError,
+      panel: title, search, severity, ...matching, scanInProgress: scanning, panelError,
     });
   }
+  // BootUI closePreview: back to the button that opened it, else (gone or disabled) to the search field.
   function closeExport() {
     preview = null;
-    if (returnFocus?.isConnected) returnFocus.focus();
+    if (returnFocus?.isConnected && !returnFocus.matches(':disabled')) returnFocus.focus();
+    else document.getElementById(`${uid}-search`)?.focus();
   }
 
   const tone = (severity: string) =>
@@ -303,7 +308,7 @@
                 {#each ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'] as level}<option>{level}</option>{/each}
               </select>
             </div>
-            <button disabled={matchingActive.length === 0} onclick={(e) => showExport(matchingActive, e)}>Copy visible findings</button>
+            <button disabled={exportable.length === 0} onclick={(e) => showExport(exportable, e)}>Copy visible findings</button>
           </div>
           <p class="sm muted filter-note">
             {matchingActive.length} of {activeRules.length} active rules match · {activeFindingsCount} active findings.
@@ -348,7 +353,7 @@
         {#if loadViolations}
           <button class="link" aria-expanded={openRule === r.id} aria-label="View violations for {r.id}" onclick={() => view(r.id)}>View violations</button>
         {/if}
-        <button aria-label="Copy for AI: {r.id}" onclick={(e) => showExport([r], e)}>Copy for AI</button>
+        {#if !r.dismissed}<button aria-label="Copy for AI: {r.id}" onclick={(e) => showExport([r], e)}>Copy for AI</button>{/if}
         <button
           onclick={() => toggle(r.id, r.dismissed)}
           disabled={!!pending || !!why}

@@ -3,6 +3,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import AdvisorPanel from '../../src/components/AdvisorPanel.svelte';
 import { advisorFindingsMarkdown } from '../../src/lib/advisorExport';
+import { reactive } from './reactive.svelte';
 import { until } from './support';
 
 const rule = (id: string, severity: string, over: object = {}) => ({
@@ -24,15 +25,14 @@ let writeText: ReturnType<typeof vi.fn>;
 let onScan: ReturnType<typeof vi.fn>;
 let loadViolations: ReturnType<typeof vi.fn>;
 
-function render() {
+let props: Record<string, any>;
+function render(over: Record<string, unknown> = {}) {
   onScan = vi.fn(async () => {});
   loadViolations = vi.fn(async () => ({
-    violations: ['loaded row A', 'loaded row B'], fingerprints: ['f1', 'f2'], page: { hasMore: true, offset: 0, returned: 2 },
+    scanId: 'abc', violations: ['loaded row A', 'loaded row B'], fingerprints: ['f1', 'f2'], page: { hasMore: true, offset: 0, returned: 2 },
   }));
-  component = mount(AdvisorPanel, {
-    target,
-    props: { title: 'Security', report: report(), onScan, onDismiss: vi.fn(async () => {}), loadViolations },
-  });
+  props = reactive({ title: 'Security', report: report(), onScan, onDismiss: vi.fn(async () => {}), loadViolations, ...over });
+  component = mount(AdvisorPanel, { target, props: props as never });
   flushSync();
 }
 const button = (name: RegExp) =>
@@ -136,5 +136,86 @@ it('moves focus to the preview again when another rule is exported', () => {
 it('says when dismissal markers are unknown, as for cached samples', () => {
   render();
   click(/^Copy for AI: SEC-AUTHZ-002$/);
-  expect(document_()).toContain('per-finding dismissal markers are unavailable');
+  expect(document_()).toContain('an unmarked finding may still be dismissed');
+  expect(document_()).not.toMatch(/suppress|pre-dismissal/i);
+});
+
+const openViolations = async () => {
+  click(/^View violations for SEC-AUTHZ-002$/);
+  await until(() => expect(target.textContent).toContain('loaded row B'));
+};
+
+it('marks only the findings the panel knows to be dismissed', async () => {
+  render({ onDismissFinding: vi.fn(async () => {}), loadDismissed: vi.fn(async () => ['f2']) });
+  await openViolations();
+  await until(() => expect(target.textContent).toContain('Restore this finding'));
+  click(/^Copy for AI: SEC-AUTHZ-002$/);
+  expect(document_().match(/dismissed, not counted in score/g)).toHaveLength(1);
+});
+
+it('marks rows of a replaced scan as stale', async () => {
+  render();
+  await openViolations();
+  props.report = { ...report(), violationDetails: { ...report().violationDetails, scanId: 'NEWSCAN' } };
+  flushSync();
+  click(/^Copy for AI: SEC-AUTHZ-002$/);
+  expect(document_()).toContain('stale snapshot');
+  props.report = report();
+  flushSync();
+  click(/^Back$/);
+  click(/^Copy for AI: SEC-AUTHZ-002$/);
+  expect(document_()).not.toContain('stale snapshot');
+});
+
+it('returns focus to the export button, or to the search when that button is disabled', () => {
+  render();
+  click(/^Copy for AI: SEC-AUTHZ-002$/);
+  click(/^Back$/);
+  expect(document.activeElement).toBe(button(/^Copy for AI: SEC-AUTHZ-002$/));
+
+  click(/^Copy visible findings$/);
+  const search = target.querySelector<HTMLInputElement>('input[type=search]')!;
+  search.value = 'no such rule';
+  search.dispatchEvent(new Event('input'));
+  flushSync();
+  click(/^Back$/);
+  expect(document.activeElement).toBe(search);
+});
+
+it('drops the preview when a new scan starts', async () => {
+  render();
+  click(/^Copy visible findings$/);
+  click(/^Scan again$/);
+  await until(() => expect(target.querySelector('[data-phase=results]')).not.toBeNull());
+  expect(target.querySelector('textarea')).toBeNull();
+});
+
+it('lists what is left out without a disclosure, and resets "Copied" when a later copy is denied', async () => {
+  render();
+  click(/^Copy for AI: SEC-AUTHZ-002$/);
+  expect(target.querySelector('.ai-export details')).toBeNull();
+  expect(target.querySelectorAll('.ai-export li').length).toBeGreaterThan(0);
+  click(/^Copy Markdown$/);
+  await until(() => expect(button(/^Copied$/)).toBeDefined());
+  writeText.mockRejectedValue(new Error('denied'));
+  click(/^Copied$/);
+  await until(() => expect(target.textContent).toContain('blocked clipboard access'));
+  expect(button(/^Copied$/)).toBeUndefined();
+});
+
+it('offers no export on a dismissed rule and leaves rules without active findings out of the visible export', () => {
+  const base = report();
+  render({ report: { ...base, results: [rule('SEC-AUTHZ-002', 'HIGH', { dismissed: true }), rule('SEC-FAPI-001', 'MEDIUM'), rule('SEC-X-001', 'LOW', { violationCount: 0 })] } });
+  expect(button(/^Copy for AI: SEC-AUTHZ-002$/)).toBeUndefined();
+  click(/^Copy visible findings$/);
+  expect(document_()).toContain('exported rules: 1.');
+});
+
+it('says a rule is expanded and names the panel error when its violations failed to load', async () => {
+  render();
+  loadViolations.mockRejectedValue(new Error('page failed'));
+  click(/^View violations for SEC-AUTHZ-002$/);
+  await until(() => expect(target.textContent).toContain('The application is not responding.'));
+  click(/^Copy for AI: SEC-AUTHZ-002$/);
+  expect(document_()).toContain('- Presentation: expanded');
 });
