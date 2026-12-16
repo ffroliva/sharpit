@@ -1,9 +1,9 @@
 """The credentials of an engine URL never reach the surfaces that describe the engine.
 
-The pool report and health print the engine's URL with the user and password removed. These tests pin that for
-every surface that can carry it, in its HTTP and MCP forms, for a password in the URL's userinfo and for one in its
+Health, the connection pool report and the SQL trace report name each engine by its URL with the user and password
+removed. These tests pin that for their HTTP and MCP forms, for a password in the URL's userinfo and for one in its
 query string. A secret that is absent from the output proves nothing unless it was present in the input and the
-surface did describe the engine, so each case checks both.
+surface did describe the engine, so the engines are checked for the secrets and each case for both database names.
 """
 
 from __future__ import annotations
@@ -27,33 +27,26 @@ QS_PASSWORD = "qs-hunter3-pw"
 QS_USER = "qsuser"
 SECRETS = (PASSWORD, USER, QS_PASSWORD, QS_USER)
 
+DATABASES = ("userinfo_db", "querystring_db")
 URLS = (
-    f"postgresql+psycopg://{USER}:{PASSWORD}@localhost:5432/appdb",
-    f"postgresql+psycopg://localhost:5432/appdb2?user={QS_USER}&password={QS_PASSWORD}",
+    f"postgresql+psycopg://{USER}:{PASSWORD}@localhost:5432/{DATABASES[0]}",
+    f"postgresql+psycopg://localhost:5432/{DATABASES[1]}?user={QS_USER}&password={QS_PASSWORD}",
 )
 
 HTTP_SURFACES = (
-    "/sharpit/api/overview",
-    "/sharpit/api/config",
     "/sharpit/api/health",
     "/sharpit/api/database-connection-pools/pools",
-    "/sharpit/api/startup",
     "/sharpit/api/sql-trace",
-    "/sharpit/api/transactions",
 )
 
 MCP_TOOLS = (
-    "get_overview",
-    "get_config",
     "get_health",
     "get_database_connection_pools",
-    "get_startup_timeline",
     "get_sql_traces",
-    "get_transactions",
 )
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture  # per test: the SQL trace hook does not outlive the test that installed it
 def client() -> TestClient:
     engines = [sa.create_engine(url) for url in URLS]
     # Positive control: the secrets are in the engines, so their absence below is evidence.
@@ -69,11 +62,16 @@ def _mcp(client: TestClient, tool: str) -> Any:
     return client.post("/sharpit/api/mcp", json=call)
 
 
+def _assert_describes_both_engines_without_credentials(text: str) -> None:
+    assert all(database in text for database in DATABASES)
+    assert not [s for s in SECRETS if s in text]
+
+
 @pytest.mark.parametrize("path", HTTP_SURFACES)
 def test_http_surface_carries_no_engine_credentials(client: TestClient, path: str) -> None:
     resp = client.get(path)
     assert resp.status_code == 200
-    assert not [s for s in SECRETS if s in resp.text]
+    _assert_describes_both_engines_without_credentials(resp.text)
 
 
 @pytest.mark.parametrize("tool", MCP_TOOLS)
@@ -81,11 +79,4 @@ def test_mcp_tool_carries_no_engine_credentials(client: TestClient, tool: str) -
     resp = _mcp(client, tool)
     assert resp.status_code == 200
     assert "error" not in resp.json()
-    assert not [s for s in SECRETS if s in resp.text]
-
-
-def test_pool_report_describes_the_engines_without_their_credentials(client: TestClient) -> None:
-    body = client.get("/sharpit/api/database-connection-pools/pools").text
-    assert "appdb" in body  # the surface did describe both engines
-    assert "appdb2" in body
-    assert not [s for s in SECRETS if s in body]
+    _assert_describes_both_engines_without_credentials(resp.text)
