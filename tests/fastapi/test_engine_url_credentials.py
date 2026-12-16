@@ -2,8 +2,11 @@
 
 Health, the connection pool report and the SQL trace report name each engine by its URL with the user and password
 removed. These tests pin that for their HTTP and MCP forms, for a password in the URL's userinfo and for one in its
-query string. A secret that is absent from the output proves nothing unless it was present in the input and the
-surface did describe the engine, so the engines are checked for the secrets and each case for both database names.
+query string, under the default exposure and masking settings. A secret that is absent from the output proves nothing
+unless it was present in the input and the surface did describe the engine, so the engines are checked for the secrets
+and each case for both database names.
+
+The app has connected to nothing: what a failed health check or a traced statement reports is not covered here.
 """
 
 from __future__ import annotations
@@ -47,11 +50,14 @@ MCP_TOOLS = (
 
 
 @pytest.fixture  # per test: the SQL trace hook does not outlive the test that installed it
-def client() -> TestClient:
+def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    # These variables override install(), and FULL shows the user name by design.
+    monkeypatch.delenv("SHARPIT_EXPOSE_VALUES", raising=False)
+    monkeypatch.delenv("SHARPIT_MASK_SECRETS", raising=False)
     engines = [sa.create_engine(url) for url in URLS]
     # Positive control: the secrets are in the engines, so their absence below is evidence.
     rendered = " ".join(e.url.render_as_string(hide_password=False) for e in engines)
-    assert all(secret in rendered for secret in SECRETS)
+    assert [s for s in SECRETS if s not in rendered] == []
     app = FastAPI()
     install(app, enabled="ON", show_banner=False, mcp_enabled="ON", engines=engines)
     return TestClient(app, base_url="http://localhost", client=LOCAL, follow_redirects=False)
@@ -63,8 +69,8 @@ def _mcp(client: TestClient, tool: str) -> Any:
 
 
 def _assert_describes_both_engines_without_credentials(text: str) -> None:
-    assert all(database in text for database in DATABASES)
-    assert not [s for s in SECRETS if s in text]
+    assert [d for d in DATABASES if d not in text] == []
+    assert [s for s in SECRETS if s in text] == []
 
 
 @pytest.mark.parametrize("path", HTTP_SURFACES)
@@ -78,5 +84,5 @@ def test_http_surface_carries_no_engine_credentials(client: TestClient, path: st
 def test_mcp_tool_carries_no_engine_credentials(client: TestClient, tool: str) -> None:
     resp = _mcp(client, tool)
     assert resp.status_code == 200
-    assert "error" not in resp.json()
+    assert resp.json()["result"]["isError"] is False
     _assert_describes_both_engines_without_credentials(resp.text)
