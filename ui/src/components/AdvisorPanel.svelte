@@ -10,6 +10,8 @@
   import { advisorAssessment, scoreBandTone } from '../lib/score';
   import { focusRegion, scrollable } from '../lib/scrollable';
   import type { AdvisorReport, AdvisorRule, Panel, ViolationsPage } from '../lib/types';
+  import { advisorFindingsMarkdown, type ExportEntry } from '../lib/advisorExport';
+  import AiExportPreview from './AiExportPreview.svelte';
 
   /**
    * The shared advisor layout (spec 8): scan button with busy and failed states, score ring, severity counts, and a rule
@@ -88,6 +90,7 @@
   const dismissedRules = $derived(allRules.filter((r) => r.dismissed));
   const rowEvidence = (r: AdvisorRule) => (openRule === r.id ? violations : undefined);
   const matchingActive = $derived(activeRules.filter((r) => matchesAdvisorRule(r, search, severity, rowEvidence(r))));
+  const exportable = $derived(matchingActive.filter((r) => r.violationCount > 0));
   const activeFindingsCount = $derived(matchingActive.reduce((sum, r) => sum + r.violationCount, 0));
   const label = $derived(
     scanLabel?.(phase) ?? (phase === 'scanning' ? 'Scanning…' : phase === 'results' || phase === 'failed' ? 'Scan again' : 'Scan'),
@@ -97,6 +100,7 @@
     if (scanning || scanBlocked) return;
     scanning = true;
     closeViolations(); // the open rule's rows belong to the old scan
+    preview = null;
     busy = null;
     scanError = null;
     try {
@@ -131,6 +135,7 @@
   let hasMore = $state(false);
   let violationError = $state<string | null>(null);
   let paging = $state(false);
+  let lastPage = $state<ViolationsPage | null>(null);
   let seq = 0; // a page whose request is no longer the latest (closed, reopened, rescanned) is dropped
   async function more(ruleId: string, offset: number) {
     if (!loadViolations || paging) return;
@@ -140,6 +145,8 @@
     try {
       const page = await loadViolations(ruleId, offset);
       if (mine !== seq) return;
+      // Appended rows keep the first page's scan: a later scan's rows mixed into them must still read as stale.
+      lastPage = offset ? { ...page, scanId: lastPage?.scanId } : page;
       violations = [...violations, ...page.violations];
       const added = page.violations.map((_, i) => page.fingerprints?.[i] ?? null);
       fingerprints = [...fingerprints, ...added];
@@ -163,6 +170,7 @@
     dismissedFindings = [];
     hasMore = false;
     paging = false;
+    lastPage = null;
     violationError = null;
   }
   function view(ruleId: string) {
@@ -200,6 +208,34 @@
     } finally {
       pending = null;
     }
+  }
+
+  // "Copy for AI" (BootUI AdvisorRuleResults.showExport): a snapshot of the rules and the rows already on screen.
+  let preview = $state<{ markdown: string; omissions: string[] } | null>(null);
+  let returnFocus: HTMLElement | null = null;
+
+  function exportEntry(r: AdvisorRule): ExportEntry {
+    const open = openRule === r.id;
+    const state = { rule: r, expanded: open, error: open ? violationError : null, loading: open && paging };
+    if (!open || !lastPage) return { ...state, rows: r.sampleViolations.map((text) => ({ text })), page: null };
+    const dismissed = (fingerprint: string | null | undefined) => !!fingerprint && dismissedFindings.includes(fingerprint);
+    const rows = violations.map((text, i) => ({ text, dismissed: dismissed(fingerprints[i]) }));
+    const page = { ...lastPage, page: { ...lastPage.page, offset: 0, returned: violations.length } };
+    return { ...state, rows, page, stale: lastPage.scanId !== report?.violationDetails?.scanId };
+  }
+  function showExport(rules: AdvisorRule[], event: Event) {
+    returnFocus = event.currentTarget as HTMLElement;
+    const panelError = actionError ?? busy ?? scanError ?? loadError;
+    const matching = { matchingRules: matchingActive.length, availableRules: activeRules.length };
+    preview = advisorFindingsMarkdown(report, rules.map(exportEntry), {
+      panel: title, search, severity, ...matching, scanInProgress: scanning, panelError,
+    });
+  }
+  // BootUI closePreview: back to the button that opened it, else (gone or disabled) to the search field.
+  function closeExport() {
+    preview = null;
+    if (returnFocus?.isConnected && !returnFocus.matches(':disabled')) returnFocus.focus();
+    else document.getElementById(`${uid}-search`)?.focus();
   }
 
   const tone = (severity: string) =>
@@ -273,13 +309,17 @@
                 {#each ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'] as level}<option>{level}</option>{/each}
               </select>
             </div>
+            <button disabled={exportable.length === 0} onclick={(e) => showExport(exportable, e)}>Copy visible findings</button>
           </div>
           <p class="sm muted filter-note">
             {matchingActive.length} of {activeRules.length} active rules match · {activeFindingsCount} active findings.
             Search covers rule text and loaded samples/current pages only, not unloaded violations. Filters select rules,
-            not individual occurrences.
+            not individual occurrences. Copy includes these rules and their cached samples or current loaded page.
           </p>
         </div>
+        {#if preview}
+          {#key preview}<AiExportPreview markdown={preview.markdown} omissions={preview.omissions} onclose={closeExport} />{/key}
+        {/if}
         {#if activeRules.length === 0}
           <div class="empty"><p class="lead ok">No active findings</p><p class="muted">{report.scan.message}</p></div>
         {:else if matchingActive.length === 0}
@@ -314,6 +354,7 @@
         {#if loadViolations}
           <button class="link" aria-expanded={openRule === r.id} aria-label="View violations for {r.id}" onclick={() => view(r.id)}>View violations</button>
         {/if}
+        {#if !r.dismissed && r.violationCount > 0}<button aria-label="Copy for AI: {r.id}" onclick={(e) => showExport([r], e)}>Copy for AI</button>{/if}
         <button
           onclick={() => toggle(r.id, r.dismissed)}
           disabled={!!pending || !!why}
