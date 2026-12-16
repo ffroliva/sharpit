@@ -1,4 +1,4 @@
-// The Markdown behind "Copy for AI" and "Copy visible findings", ported from BootUI 2.7.0
+// The Markdown behind "Copy for AI" and "Copy visible findings", ported from BootUI 2.8.0
 // utils/markdownExport.js (advisorFindingsMarkdown). Pure: it reads only what the panel already holds, so it never
 // contains anything the panel does not show. Captured text is escaped or fenced so that it cannot break the document.
 // Adapted: violations are plain strings here (no locations), there is no linked rule, one rule is open at a time, and

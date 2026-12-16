@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The "Copy for AI" preview (BootUI 2.7.0 AiExportPreview.vue): the exact document the clipboard receives, what it
+  // The "Copy for AI" preview (BootUI 2.8.0 AiExportPreview.vue): the exact document the clipboard receives, what it
   // leaves out, and the copy action. Copying sends nothing; if the browser denies the clipboard it stays selectable.
   import { onDestroy, onMount } from 'svelte';
 
