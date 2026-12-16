@@ -5,6 +5,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Rule-based advisor panels (not Dependencies) have "Copy for AI" on each rule and "Copy visible findings" beside the severity filter, ported from BootUI. Both open a preview of the Markdown, list what it leaves out, and copy it to the clipboard. The export is built in the browser from what the panel already shows; no request is made.
+
 ## [0.12.0] - 2026-12-14
 
 ### Added
