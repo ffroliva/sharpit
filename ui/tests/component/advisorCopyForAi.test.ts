@@ -194,6 +194,7 @@ it('lists what is left out without a disclosure, and resets "Copied" when a late
   render();
   click(/^Copy for AI: SEC-AUTHZ-002$/);
   expect(target.querySelector('.ai-export details')).toBeNull();
+  expect(target.querySelector('.ai-export button.primary')).toBeNull();
   expect(target.querySelectorAll('.ai-export li').length).toBeGreaterThan(0);
   click(/^Copy Markdown$/);
   await until(() => expect(button(/^Copied$/)).toBeDefined());
@@ -207,6 +208,7 @@ it('offers no export on a dismissed rule and leaves rules without active finding
   const base = report();
   render({ report: { ...base, results: [rule('SEC-AUTHZ-002', 'HIGH', { dismissed: true }), rule('SEC-FAPI-001', 'MEDIUM'), rule('SEC-X-001', 'LOW', { violationCount: 0 })] } });
   expect(button(/^Copy for AI: SEC-AUTHZ-002$/)).toBeUndefined();
+  expect(button(/^Copy for AI: SEC-X-001$/)).toBeUndefined();
   click(/^Copy visible findings$/);
   expect(document_()).toContain('exported rules: 1.');
 });
@@ -218,6 +220,7 @@ it('says a rule is expanded and names the panel error when its violations failed
   await until(() => expect(target.textContent).toContain('The application is not responding.'));
   click(/^Copy for AI: SEC-AUTHZ-002$/);
   expect(document_()).toContain('- Presentation: expanded');
+  expect(document_()).toContain('SEC-AUTHZ-002: The application is not responding.');
 });
 
 const exported = (name: string, text: string) =>
@@ -234,4 +237,32 @@ it('drops the trailing newlines of a captured finding in linear time', () => {
   const document_ = exported('n', `${'\n'.repeat(80_000)}x\n\n`);
   expect(performance.now() - started).toBeLessThan(500);
   expect(document_).toContain('x\n```');
+});
+
+it('marks rows stale when Load more appends a newer scan to them', async () => {
+  render();
+  await openViolations();
+  props.report = { ...report(), violationDetails: { ...report().violationDetails, scanId: 'NEWSCAN' } };
+  flushSync();
+  loadViolations.mockResolvedValue({ scanId: 'NEWSCAN', violations: ['new scan row'], page: { hasMore: false, offset: 2, returned: 1 } });
+  click(/^Load more/);
+  await until(() => expect(target.textContent).toContain('new scan row'));
+  click(/^Copy for AI: SEC-AUTHZ-002$/);
+  expect(document_()).toContain('stale snapshot');
+});
+
+it('ignores a clipboard denial that arrives after the preview was closed', async () => {
+  const errors: unknown[] = [];
+  const note = (reason: unknown) => errors.push(reason);
+  process.on('unhandledRejection', note);
+  let deny!: (reason: Error) => void;
+  writeText.mockReturnValue(new Promise<void>((_, reject) => (deny = reject)));
+  render();
+  click(/^Copy for AI: SEC-AUTHZ-002$/);
+  click(/^Copy Markdown$/);
+  click(/^Back$/);
+  deny(new Error('denied'));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  process.off('unhandledRejection', note);
+  expect(errors).toEqual([]);
 });

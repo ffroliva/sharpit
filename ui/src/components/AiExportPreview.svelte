@@ -26,8 +26,8 @@
       reset = setTimeout(() => (copied = false), 2000);
     } catch {
       failed = true;
-      area.focus();
-      area.select();
+      area?.focus(); // gone when Back was pressed while the write was pending
+      area?.select();
     }
   }
 </script>
@@ -35,7 +35,7 @@
 <section class="ai-export" aria-labelledby="{uid}-heading">
   <header>
     <h2 id="{uid}-heading" tabindex="-1" bind:this={heading}>Copy for AI</h2>
-    <button class="primary" onclick={copy}>{copied ? 'Copied' : 'Copy Markdown'}</button>
+    <button onclick={copy}>{copied ? 'Copied' : 'Copy Markdown'}</button>
     <button onclick={onclose}>Back</button>
   </header>
   <p class="sm muted">A Markdown document built from what sharpit already shows, ready to paste into an agent. Nothing is sent and no state changes.</p>

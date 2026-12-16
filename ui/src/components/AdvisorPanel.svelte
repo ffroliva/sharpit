@@ -145,7 +145,8 @@
     try {
       const page = await loadViolations(ruleId, offset);
       if (mine !== seq) return;
-      lastPage = page;
+      // Appended rows keep the first page's scan: a later scan's rows mixed into them must still read as stale.
+      lastPage = offset ? { ...page, scanId: lastPage?.scanId } : page;
       violations = [...violations, ...page.violations];
       const added = page.violations.map((_, i) => page.fingerprints?.[i] ?? null);
       fingerprints = [...fingerprints, ...added];
@@ -353,7 +354,7 @@
         {#if loadViolations}
           <button class="link" aria-expanded={openRule === r.id} aria-label="View violations for {r.id}" onclick={() => view(r.id)}>View violations</button>
         {/if}
-        {#if !r.dismissed}<button aria-label="Copy for AI: {r.id}" onclick={(e) => showExport([r], e)}>Copy for AI</button>{/if}
+        {#if !r.dismissed && r.violationCount > 0}<button aria-label="Copy for AI: {r.id}" onclick={(e) => showExport([r], e)}>Copy for AI</button>{/if}
         <button
           onclick={() => toggle(r.id, r.dismissed)}
           disabled={!!pending || !!why}
