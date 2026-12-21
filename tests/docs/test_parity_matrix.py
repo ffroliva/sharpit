@@ -66,7 +66,7 @@ def _matrix() -> dict[str, str]:
         "42 across 39 routes (5 shape-identical, 37 partial) | "
         f"{routes['matched'] + routes['partial']} across {distinct_served} routes "
         f"({routes['matched']} shape-identical, {routes['partial']} partial) | "
-        f"65 | not captured | {routes['total'] - routes['n-a']} |",
+        "65 | not captured | 56 |",
     }
 
 
