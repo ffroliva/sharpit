@@ -10,6 +10,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - Security advisor rule SEC-AI-001 (high) reports an AI chat or MCP route that no security scheme guards. The rule
   reads route paths and the security model only; a mounted app, a custom or optional dependency, or an authentication
   middleware leaves the route unknown, and an application without such a route does not evaluate the rule.
+- Rule-based advisor panels (not Dependencies) have "Copy for AI" on each rule and "Copy visible findings" beside the severity filter, ported from BootUI. Both open a preview of the Markdown, list what it leaves out, and copy it to the clipboard. The export is built in the browser from what the panel already shows; no request is made.
 
 ## [0.12.0] - 2026-12-14
 
