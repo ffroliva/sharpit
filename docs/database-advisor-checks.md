@@ -100,8 +100,8 @@ are dropped with the reason shown.
   `pool_pre_ping` the check that replaces a connection the server closed (it settles DB-POOL-001 as covered).
   SQLAlchemy pools have no idle timeout and no keepalive.
 - `dataSources[].identifierCase` is always `null`: the inspector does not report the server's identifier folding.
-- Rule results carry the shared advisor core's `sampleLocations` and no `suppressedCount`; `suppression` projects no
-  dismissal onto the report, so `suppressedFindings`, `incompleteRules`, `findings` and `omitted` stay empty. Its
+- Rule results carry the shared advisor core's `sampleLocations` and no `suppressedCount`; dismissals apply to the results and counts, but
+  `suppression` does not list them: `suppressedFindings`, `incompleteRules`, `findings` and `omitted` stay empty. Its
   `withoutNote` counts the dismissed findings of this advisor that carry no note, and `noteRequired` mirrors
   `SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE`; a report can therefore show `withoutNote` above zero while `findings` is empty.
 - The scan is an HTTP CLI action (`POST {api}/cli/tools/database_advisor_scan`), not an MCP tool (spec §14).

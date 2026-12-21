@@ -1,5 +1,6 @@
 dto:DismissedFindingsDto.withoutNote	matched	Sharpit counts the dismissed findings that carry no note and emits the count with every list, dismissal and restoration.
 dto:DismissedFindingsDto.noteRequired	matched	Sharpit emits whether SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE currently requires a note.
-dto:AdvisorSuppressionDto.withoutNote	partial	Sharpit counts the dismissed findings of the database advisor that carry no note, but projects no dismissal onto the report, so findings and omitted stay empty while the count can exceed zero.
+dto:AdvisorSuppressionDto.withoutNote	partial	Sharpit counts the dismissed findings of the database advisor that carry no note, and applies dismissals to the results, but does not list them in the suppression block, so findings and omitted stay empty while the count can exceed zero.
 dto:AdvisorSuppressionDto.noteRequired	matched	Sharpit emits whether SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE currently requires a note.
 route:POST /dismissed-findings	adapted	The refusal of a blank note names the environment variable SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE where BootUI names bootui.advisors.require-dismissal-note.
+route:POST /dismissed-rules/{ruleId}	partial	The console note input of BootUI AdvisorRuleViolations.vue and AdvisorDismissedFindings.vue is not yet ported, so while SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE is true the route refuses the finding fingerprint the console sends and the console cannot dismiss a single finding.

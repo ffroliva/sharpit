@@ -81,6 +81,7 @@ The request id response header is enabled by default when the `http-exchanges` p
 | `SHARPIT_HEALTH_TIMEOUT` | `health_timeout` | `5s` | timeout per health check |
 | `SHARPIT_THREADS_MAX_STACK_FRAMES` | `threads_max_stack_frames` | `64` | max stack frames per thread or task |
 | `SHARPIT_ADVISORS_MAX_RETAINED_VIOLATIONS` | `advisors_max_retained_violations` | `10000` | max retained violations per advisor scan |
+| `SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE` | `advisors_require_dismissal_note` | `false` | refuse a finding dismissal without a note; whole-rule dismissal is unchanged, and the console cannot yet enter a note, so it cannot dismiss a single finding while this is on |
 | `SHARPIT_STREAM_MAX_SECONDS` | `stream_max_seconds` | `3s` | duration before closing and rotating SSE streams |
 | `SHARPIT_AI_TOKEN_SERIES_MINUTES` | `ai_token_series_minutes` | `60` | default AI token-series window in minutes |
 | `SHARPIT_AI_MAX_RECENT_CHATS` | `ai_max_recent_chats` | `100` | maximum recent chats in the AI overview |

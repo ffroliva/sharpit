@@ -234,7 +234,7 @@ def _extra(done: Evaluation | None) -> dict[str, Any]:
 
 
 def _suppression(without_note: int, *, note_required: bool) -> dict[str, Any]:
-    """``AdvisorSuppressionDto``: sharpit projects no dismissal onto the report, so only the note policy varies."""
+    """``AdvisorSuppressionDto``: dismissals apply to the results but are not listed here; only the note fields vary."""
     return {
         "suppressedFindings": 0,
         "incompleteRules": [],
