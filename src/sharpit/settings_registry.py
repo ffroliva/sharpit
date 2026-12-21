@@ -359,6 +359,35 @@ NEVER_ECHOED = {
     "vulnerabilities_epss_base_uri",
 }
 
+RETIRED_PANELS_0_13_0: frozenset[str] = frozenset({"claude-code", "copilot", "github"})
+RETIRED_SETTINGS_0_13_0: frozenset[str] = frozenset(
+    {
+        "claude_code_allow_raw_reveal",
+        "claude_code_enabled",
+        "claude_code_max_events_per_session",
+        "claude_code_max_parsed_sessions",
+        "claude_code_max_sessions",
+        "claude_code_session_state_dir",
+        "claude_code_stream_debounce",
+        "copilot_allow_raw_reveal",
+        "copilot_enabled",
+        "copilot_max_events_per_session",
+        "copilot_max_parsed_sessions",
+        "copilot_max_sessions",
+        "copilot_session_state_dir",
+        "copilot_stream_debounce",
+        "github_allowed_api_hosts",
+        "github_api_enabled",
+        "github_max_api_calls",
+        "github_max_issues",
+        "github_max_pull_requests",
+        "github_max_security_alerts",
+        "github_max_workflow_runs",
+        "github_quota_safety_threshold",
+        "github_request_timeout",
+    }
+)
+
 _FLAG = "Boolean feature flag, not a credential."
 _ENTRY_LIMIT = "Entry count limit, not a credential."
 _INDEX_LIMIT = "Index count limit, not a credential."
