@@ -31,9 +31,6 @@ _API = "/sharpit/api"
 _FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "bootui" / "2.3.0"
 _BOOTUI_28 = _FIXTURES_DIR.with_name("2.8.0")
 _STATUS_FILE = Path(__file__).with_name("routes_status.json")
-# BootUI 2.8.0 removed these panels (PR #1853); sharpit deletes the routes and their goldens in the lane that
-# removes the panels, and this set goes with them.
-_RETIRED_BY_BOOTUI_2_8_0 = frozenset({"claude-code/dashboard.captured.json", "copilot/dashboard.captured.json"})
 _TRACE_ID = 1
 
 _ROUTE_ADAPTATIONS = {
@@ -228,7 +225,7 @@ def test_every_golden_file_is_classified() -> None:
             continue
         golden_files.append(p.relative_to(_FIXTURES_DIR).as_posix())
 
-    assert len(golden_files) == 96
+    assert len(golden_files) == 94
     classified_goldens = [r["golden"] for r in _ROUTES]
     assert set(golden_files).issubset(set(classified_goldens))
     assert [g for g in classified_goldens if g in set(golden_files)] == golden_files
@@ -238,7 +235,7 @@ def test_every_golden_file_is_classified() -> None:
         status: sum(item["status"] == status for item in _ROUTES) for status in ("matched", "partial", "missing", "n-a")
     }
     assert _STATUS_DATA["counts"] == {**counts, "total": len(_ROUTES)}
-    assert len(_ROUTES) == 96
+    assert len(_ROUTES) == 94
 
 
 def _route_template(path: str) -> str:
@@ -256,8 +253,6 @@ def test_inventory_uses_canonical_paths(bootui_route_catalog: dict[str, Any]) ->
     paths.update(_route_template(row["path"]) for row in bootui_route_catalog["reads"] if row["method"] == "GET")
     unknown = {}
     for item in _ROUTES:
-        if item["golden"] in _RETIRED_BY_BOOTUI_2_8_0:
-            continue
         full_route = item["route"]
         route = full_route.removeprefix(_API)
         if route == full_route or _route_template(_ROUTE_ADAPTATIONS.get(route, route)) not in paths:

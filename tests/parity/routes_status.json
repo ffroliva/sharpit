@@ -4,8 +4,8 @@
     "matched": 5,
     "partial": 36,
     "missing": 14,
-    "n-a": 41,
-    "total": 96
+    "n-a": 39,
+    "total": 94
   },
   "actionRoutes": [
     {
@@ -123,13 +123,6 @@
       "difference": "sharpit has no route at /sharpit/api/cache (HTTP 404)"
     },
     {
-      "golden": "claude-code/dashboard.captured.json",
-      "panel": "claude-code",
-      "route": "/sharpit/api/claude-code/dashboard",
-      "status": "n-a",
-      "difference": "golden contains an empty list; item shape cannot establish matched parity"
-    },
-    {
       "golden": "cli/captured.json",
       "panel": "cli",
       "route": "/sharpit/api/cli",
@@ -205,13 +198,6 @@
       "route": "/sharpit/api/config",
       "status": "partial",
       "difference": "config/captured.json parity: activeProfiles: non-empty golden list requires a non-empty payload list"
-    },
-    {
-      "golden": "copilot/dashboard.captured.json",
-      "panel": "copilot",
-      "route": "/sharpit/api/copilot/dashboard",
-      "status": "n-a",
-      "difference": "golden contains an empty list; item shape cannot establish matched parity"
     },
     {
       "golden": "crac/captured.json",

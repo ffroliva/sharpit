@@ -22,8 +22,6 @@ ALL_PANEL_IDS = {
     "startup",
     "profile-diff",
     "scheduled",
-    "copilot",
-    "claude-code",
     "ai",
     "java-agent",
     "code-inventory",

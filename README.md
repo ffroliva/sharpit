@@ -76,7 +76,7 @@ or `SHARPIT_ENABLED=ON`. A plain `uvicorn app:app`, or `uvicorn.run(..., reload=
 
 ![sharpit overview](https://raw.githubusercontent.com/ffroliva/sharpit/main/ui/tests/e2e/screenshots/overview-light.png)
 
-**What you get:** 46 panels. Change a logger's level while the app runs, spot N+1 queries per route, and scan your
+**What you get:** 44 panels. Change a logger's level while the app runs, spot N+1 queries per route, and scan your
 installed packages for known vulnerabilities when you ask for it. Every panel in light and dark:
 [screenshot catalog](https://github.com/ffroliva/sharpit/blob/main/docs/screenshots.md).
 
@@ -344,9 +344,9 @@ sharpit ports BootUI feature by feature: 0.6.0 targets BootUI 2.3.0, 0.7.0 targe
 
 | | sharpit 0.5.0 | sharpit 0.6.0 | sharpit 0.7.0 | sharpit 0.8.0 | sharpit 0.9.0 | sharpit 0.10.0 | sharpit 0.11.0 | sharpit 0.12.0 | BootUI 2.3.0 | BootUI 2.4.0 | BootUI 2.5.0 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| MCP/CLI tools | 54 | 71 | 71 | 73 | 73 | 74 | 74 | 73 | 116 | 116 | 116 |
-| Tools under BootUI's exact names | 45 | 62 | 62 | 64 | 64 | 65 | 65 | 64 | - | - | - |
-| Panels | 31 | 48 (46 listed in the console) | 48 (46 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 48 (46 listed in the console) | 65 (Spring) | 65 (Spring) | 65 (Spring) |
+| MCP/CLI tools | 54 | 71 | 71 | 73 | 73 | 74 | 74 | 71 | 116 | 116 | 116 |
+| Tools under BootUI's exact names | 45 | 62 | 62 | 64 | 64 | 65 | 65 | 62 | - | - | - |
+| Panels | 31 | 48 (46 listed in the console) | 48 (46 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 46 (44 listed in the console) | 65 (Spring) | 65 (Spring) | 65 (Spring) |
 | Runtime insight kinds that evaluate | none | 8 of 28 registered | 10 of 28 registered | 11 of 29 registered | 11 of 29 registered | 11 of 29 registered | 12 of 29 registered | 12 of 29 registered | 28 | 28 | 29 |
 | Applicable BootUI GET fixture cases served | not measured | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 41 across 38 routes (5 shape-identical, 36 partial) | 42 across 39 routes (5 shape-identical, 37 partial) | 41 across 38 routes (5 shape-identical, 36 partial) | 65 | not captured | 55 |
 

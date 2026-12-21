@@ -194,17 +194,6 @@ def test_expose_metadata_only_no_warning():
     assert s.warnings == ()
 
 
-def test_session_dirs_isolated_in_tests():
-    import os
-    import tempfile
-    from pathlib import Path
-
-    for name in ("SHARPIT_COPILOT_SESSION_STATE_DIR", "SHARPIT_CLAUDE_CODE_SESSION_STATE_DIR"):
-        path = Path(os.environ.get(name, ""))
-        assert path.is_relative_to(tempfile.gettempdir())
-        assert not path.exists() or not list(path.iterdir())
-
-
 def test_path_must_start_with_slash():
     with pytest.raises(ValueError, match="path"):
         load_settings({"path": "sharpit"}, {})
@@ -368,22 +357,6 @@ PROPERTIES = {
     "bootui.startup.enabled": ("startup_enabled", "false"),
     "bootui.startup.capacity": ("startup_capacity", "17"),
     "bootui.app-package": ("app_package", "myapp"),
-    # 0.6.0 agent-sessions (Copilot)
-    "bootui.copilot.enabled": ("copilot_enabled", "OFF"),
-    "bootui.copilot.session-state-dir": ("copilot_session_state_dir", "/custom/copilot"),
-    "bootui.copilot.max-events-per-session": ("copilot_max_events_per_session", "500"),
-    "bootui.copilot.max-sessions": ("copilot_max_sessions", "50"),
-    "bootui.copilot.max-parsed-sessions": ("copilot_max_parsed_sessions", "50"),
-    "bootui.copilot.stream-debounce": ("copilot_stream_debounce", "0.5s"),
-    "bootui.copilot.allow-raw-reveal": ("copilot_allow_raw_reveal", "true"),
-    # 0.6.0 agent-sessions (Claude Code)
-    "bootui.claude-code.enabled": ("claude_code_enabled", "OFF"),
-    "bootui.claude-code.session-state-dir": ("claude_code_session_state_dir", "/custom/claude"),
-    "bootui.claude-code.max-events-per-session": ("claude_code_max_events_per_session", "500"),
-    "bootui.claude-code.max-sessions": ("claude_code_max_sessions", "50"),
-    "bootui.claude-code.max-parsed-sessions": ("claude_code_max_parsed_sessions", "50"),
-    "bootui.claude-code.stream-debounce": ("claude_code_stream_debounce", "0.5s"),
-    "bootui.claude-code.allow-raw-reveal": ("claude_code_allow_raw_reveal", "true"),
     # 0.6.0 W8 A0: the action gates (P:118,357,1009); alembic clean-enabled is sharpit-only (Q9, P-M2)
     "bootui.overrides-file": ("overrides_file", "/custom/overrides.env"),
     "bootui.alembic.clean-enabled": ("alembic_clean_enabled", "true"),
@@ -813,18 +786,6 @@ def test_invalid_settings_warning_order_matches_pre_split_registry():
         "STARTUP_ENABLED",
         "STARTUP_CAPACITY",
         "APP_PACKAGE",
-        "COPILOT_ENABLED",
-        "COPILOT_MAX_EVENTS_PER_SESSION",
-        "COPILOT_MAX_SESSIONS",
-        "COPILOT_MAX_PARSED_SESSIONS",
-        "COPILOT_STREAM_DEBOUNCE",
-        "COPILOT_ALLOW_RAW_REVEAL",
-        "CLAUDE_CODE_ENABLED",
-        "CLAUDE_CODE_MAX_EVENTS_PER_SESSION",
-        "CLAUDE_CODE_MAX_SESSIONS",
-        "CLAUDE_CODE_MAX_PARSED_SESSIONS",
-        "CLAUDE_CODE_STREAM_DEBOUNCE",
-        "CLAUDE_CODE_ALLOW_RAW_REVEAL",
         "ALEMBIC_CLEAN_ENABLED",
         "DEV_SERVICES_RESTART_ENABLED",
         "CACHE_CLEAR_ENABLED",

@@ -16,7 +16,7 @@ Then point a streamable-HTTP MCP client at `http://127.0.0.1:8000/sharpit/api/mc
 
 ## Tools
 
-52 read tools, grouped by what they answer. Search tools take a `query` and a `limit`; every result is capped by
+49 read tools, grouped by what they answer. Search tools take a `query` and a `limit`; every result is capped by
 `SHARPIT_MCP_MAX_RESULTS`. The names and the read or action split match BootUI 2.3.0 wherever BootUI has the same
 tool.
 
@@ -64,11 +64,6 @@ tool.
 - `get_runtime_insights`: what this run did that no single panel shows, compacted: coverage first, the checks that did not fully run, then at most `limit` (8) observations, each with an exemplar request id. Search by `query`.
 - `get_runtime_insight`: one observation by `id`, with every check to verify and at most 20 masked evidence rows.
 
-### Agent sessions
-
-- `get_copilot_sessions`: the bounded, sanitized Copilot CLI session inventory read from local session files; search by `query`, capped by `limit`. Raw prompts, tool arguments, command output and diffs are left out.
-- `get_claude_code_sessions`: the same for Claude Code sessions.
-
 ### AI Framework
 
 - `get_ai_overview`: GenAI usage from the app's recorded OpenTelemetry spans; CLI alias `ai overview`.
@@ -103,7 +98,7 @@ Each advisor has a cached report tool and a tool that pages the retained violati
 ## Actions
 
 22 action tools change state, send data off the machine, or start a scan. **One is served over MCP**, `pentest_scan`,
-as BootUI serves it: the `tools/list` answer holds the 52 read tools above and `pentest_scan`. The other 21 are listed
+as BootUI serves it: the `tools/list` answer holds the 49 read tools above and `pentest_scan`. The other 21 are listed
 here because each is part of the tool catalogue. All 22 are available through the CLI endpoint,
 `POST /sharpit/api/cli/tools/<tool>` (`SHARPIT_CLI_ENABLED`, on by default), behind the same guard chain.
 An action is refused when sharpit is read-only (`SHARPIT_READ_ONLY=true`: "sharpit is read-only via SHARPIT_READ_ONLY=true") or its panel is read-only (`SHARPIT_PANELS_<ID>_READ_ONLY=true`: "Panel is read-only via SHARPIT_PANELS_<ID>_READ_ONLY=true"), and when its panel is disabled; a read tool still answers on a read-only panel.

@@ -65,8 +65,6 @@ PANELS: tuple[Panel, ...] = (
     Panel("startup", "Startup Timeline", False, "/startup"),
     Panel("profile-diff", "Profile Diff", False, "/profile-diff"),
     Panel("scheduled", "Scheduled Tasks", False, "/scheduled"),
-    Panel("copilot", "Copilot", False, "/copilot"),
-    Panel("claude-code", "Claude Code", False, "/claude-code"),
     Panel("ai", "AI Framework", False, "/ai"),
     # 0.6.0 W6: the agent-sensor panels (engine/sensors/floor.py answers them until the sensors ship)
     Panel("java-agent", "Java Agent", True, "/java-agent"),
