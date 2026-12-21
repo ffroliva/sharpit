@@ -19,6 +19,7 @@ from fastapi import FastAPI
 from sharpit import install
 from sharpit.engine.context import SharpitContext
 from sharpit.engine.mcp import McpServer
+from sharpit.fastapi.adapter import SharpitMount
 from sharpit.settings import load_settings
 
 _API = "/sharpit/api"
@@ -68,6 +69,17 @@ def test_retired_panel_is_not_listed(panel: str, tmp_path: Path) -> None:
 def test_retired_route_answers_404(method: str, path: str, tmp_path: Path) -> None:
     response = _client(tmp_path).request(method, f"{_API}{path}", headers={"Origin": "http://localhost"})
     assert response.status_code == 404
+
+
+def test_no_api_route_template_belongs_to_a_retired_panel(tmp_path: Path) -> None:
+    # An unknown session already answers 404, so the request checks above cannot tell that a session route is gone.
+    app = FastAPI()
+    install(app, enabled="ON", show_banner=False, config_scan=False, **_opted_in(tmp_path))
+    mount = next(route for route in app.router.routes if isinstance(route, SharpitMount))
+    templates = [getattr(route, "path", "") for route in mount.routes]
+    assert "/api/panels" in templates
+    prefixes = tuple(f"/api/{panel}" for panel in RETIRED_PANELS)
+    assert [template for template in templates if template.startswith(prefixes)] == []
 
 
 def test_retired_tools_are_not_served_over_mcp(tmp_path: Path) -> None:
