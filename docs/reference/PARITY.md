@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (25 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (28 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -730,6 +730,9 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (25 entries):
 | contract | route:DELETE /runtime-insights/resource-profile/baseline | n-a | The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither. |
 | contract | route:POST /devtools/livereload | n-a | BootUI 2.8.0 removes the Spring DevTools LiveReload controls; sharpit has no DevTools panel. |
 | contract | tool:trigger_devtools_livereload | n-a | BootUI 2.8.0 removes the Spring DevTools LiveReload controls; sharpit has no DevTools panel. |
+| l8a | dto:AdvisorSuppressionDto.withoutNote | partial | Sharpit counts the dismissed findings of the database advisor that carry no note, and applies dismissals to the results, but does not list them in the suppression block, so findings and omitted stay empty while the count can exceed zero. |
+| l8a | route:POST /dismissed-findings | adapted | The refusal of a blank note names the environment variable SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE where BootUI names bootui.advisors.require-dismissal-note. |
+| l8a | route:POST /dismissed-rules/{ruleId} | partial | The console note input of BootUI AdvisorRuleViolations.vue and AdvisorDismissedFindings.vue is not yet ported, so while SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE is true the route refuses the finding fingerprint the console sends and the console cannot dismiss a single finding. |
 | rules | rule:SEC-AI-001 | adapted | BootUI 2.8.0 classifies mapped Spring routes and reads their effective authorization, while sharpit classifies route-table paths with the same patterns and reports a route only when no required security scheme, custom dependency, authentication middleware or opaque mount can guard it; it reports one finding per route rather than per HTTP method and does not consider the presence of an AI framework. |
 | rules | rule:SEC-AI-002 | n-a | BootUI inspects Spring AI and LangChain4j @Tool beans for persistence, HTTP client and mail fields, and a FastAPI application has no counterpart because Python tools are plain callables registered with a framework of the application's choice. |
 | rules | rule:SEC-AI-003 | n-a | BootUI reads the spring.ai.*.chat.* and quarkus.langchain4j.*.chat-model.* properties for an output-token bound, and a FastAPI application has no framework-level model configuration to read. |

@@ -102,6 +102,7 @@ FRAGMENTS_0_12_0 = [
 
 FRAGMENTS_0_13_0 = [
     ("contract", "0.13.0-contract.tsv"),
+    ("l8a", "0.13.0-l8a.tsv"),
     ("rules", "0.13.0-rules.tsv"),
     ("removals", "0.13.0-removals.tsv"),
 ]

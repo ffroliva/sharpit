@@ -310,6 +310,7 @@ PROPERTIES = {
     "bootui.health.timeout": ("health_timeout", "32s"),
     "bootui.threads.max-stack-frames": ("threads_max_stack_frames", "33"),
     "bootui.advisors.max-retained-violations": ("advisors_max_retained_violations", "34"),
+    "bootui.advisors.require-dismissal-note": ("advisors_require_dismissal_note", "true"),
     "bootui.stream.max-seconds": ("stream_max_seconds", "35s"),
     "bootui.ai.token-series-minutes": ("ai_token_series_minutes", "24"),
     "bootui.ai.max-recent-chats": ("ai_max_recent_chats", "12"),
@@ -469,6 +470,7 @@ NEW_FAIL_SAFE: list[tuple[str, str, str, Any]] = [
     ("health_timeout", "SHARPIT_HEALTH_TIMEOUT", "0s", 5.0),
     ("threads_max_stack_frames", "SHARPIT_THREADS_MAX_STACK_FRAMES", "x", 64),
     ("advisors_max_retained_violations", "SHARPIT_ADVISORS_MAX_RETAINED_VIOLATIONS", "x", 10000),
+    ("advisors_require_dismissal_note", "SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE", "maybe", False),
     ("stream_max_seconds", "SHARPIT_STREAM_MAX_SECONDS", "forever", 3.0),
     ("runtime_journal_enabled", "SHARPIT_RUNTIME_JOURNAL_ENABLED", "maybe", False),
     ("runtime_journal_max_events", "SHARPIT_RUNTIME_JOURNAL_MAX_EVENTS", "0", 50_000),
@@ -744,6 +746,7 @@ def test_invalid_settings_warning_order_matches_pre_split_registry():
         "HEALTH_TIMEOUT",
         "THREADS_MAX_STACK_FRAMES",
         "ADVISORS_MAX_RETAINED_VIOLATIONS",
+        "ADVISORS_REQUIRE_DISMISSAL_NOTE",
         "STREAM_MAX_SECONDS",
         "AI_TOKEN_SERIES_MINUTES",
         "AI_MAX_RECENT_CHATS",
@@ -992,3 +995,15 @@ def test_a_vex_file_location_that_cannot_be_read_does_not_stop_the_host(monkeypa
     loaded = load_settings({"vulnerabilities_vex_file": "locked/vex.json"}, {})
 
     assert loaded.vulnerabilities_vex_file == str(Path("locked/vex.json").absolute())
+
+
+def test_advisors_require_dismissal_note_is_off_by_default_and_fails_safe_when_invalid():
+    env = "SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE"
+    assert getattr(load_settings({}, {}), "advisors_require_dismissal_note", None) is False
+    assert getattr(load_settings({}, {env: "true"}), "advisors_require_dismissal_note", None) is True
+    assert getattr(
+        load_settings({"advisors_require_dismissal_note": True}, {}), "advisors_require_dismissal_note", None
+    )
+    invalid = load_settings({}, {env: "maybe"})
+    assert getattr(invalid, "advisors_require_dismissal_note", None) is False
+    assert f"Ignoring invalid {env} value 'maybe'" in invalid.warnings

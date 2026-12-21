@@ -13,7 +13,7 @@ ROUTES_MATCHED_PIN = 5
 # 83 = 106 less 22 matched rows BootUI 2.8.0 removed (copilot, claude-code and github panel properties) and the
 # vulnerabilities.epss-enabled row, which 2.8.0 makes a tri-state and which moves to partial until the dependency
 # provider lane ports it.
-PROPERTIES_MATCHED_PIN = 83
+PROPERTIES_MATCHED_PIN = 84
 
 
 def test_matched_routes_ratchet() -> None:

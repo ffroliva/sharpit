@@ -24,13 +24,17 @@ import os
 import re
 import tempfile
 import threading
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from sharpit.engine.advisors.registry import ADVISORS, advisor_for
 from sharpit.engine.advisors.retention import AdvisorViolationError
 from sharpit.engine.paging import BadRequest
+
+if TYPE_CHECKING:
+    from sharpit.settings import SharpitSettings
 
 FILE_NAME = "sharpit.yml"
 _KEY = "dismissedRules"
@@ -49,6 +53,11 @@ _INVALID_RULE = "Dismissed finding rule id is not a valid advisor rule id."
 
 MAX_FINDINGS: Final[int] = 1000
 MAX_NOTE_LENGTH: Final[int] = 200
+# BootUI ``DismissedRulesStore.NOTE_REQUIRED_MESSAGE``, with the property named by its environment variable
+NOTE_REQUIRED_MESSAGE: Final[str] = (
+    "A dismissal note is required because SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE=true: name the control or "
+    f"constraint that makes this finding acceptable and where it is enforced (at most {MAX_NOTE_LENGTH} characters)."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,13 +70,37 @@ class DismissedFinding:
         return {"ruleId": self.rule_id, "identity": self.identity, "note": self.note}
 
 
+def is_blank_note(note: str | None) -> bool:
+    """No note, or one of whitespace only (a note that carries no text counts as none).
+
+    Whitespace is what BootUI's ``isBlankNote`` accepts: ``str.isspace`` without U+0085. ECMAScript ``trim()`` differs:
+    it strips U+FEFF, which counts as text here, and keeps U+001C to U+001F, which count as blank here."""
+    return note is None or all(char.isspace() and char != "\x85" for char in note)
+
+
+def count_without_note(findings: Iterable[DismissedFinding]) -> int:
+    """How many dismissed findings carry no note (BootUI ``DismissedRulesStore.countWithoutNote``)."""
+    return sum(is_blank_note(finding.note) for finding in findings)
+
+
 @dataclass(frozen=True, slots=True)
 class Findings:
     dismissed: list[DismissedFinding]
     ignored: int
+    note_required: bool = False
+
+    @property
+    def without_note(self) -> int:
+        """Dismissals kept valid without a note, counted so a team can review them."""
+        return count_without_note(self.dismissed)
 
     def to_dto(self) -> dict[str, Any]:
-        return {"dismissed": [f.to_dto() for f in self.dismissed], "ignored": self.ignored}
+        return {
+            "dismissed": [f.to_dto() for f in self.dismissed],
+            "ignored": self.ignored,
+            "withoutNote": self.without_note,
+            "noteRequired": self.note_required,
+        }
 
 
 @dataclass
@@ -80,8 +113,8 @@ class _Contents:
     comments: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
     had_rules_key: bool = False
 
-    def view(self) -> Findings:
-        return Findings(list(self.findings.values()), len(self.ignored))
+    def view(self, note_required: bool) -> Findings:
+        return Findings(list(self.findings.values()), len(self.ignored), note_required)
 
 
 def rule_id(vuln_id: str, package_name: str) -> str:
@@ -97,19 +130,30 @@ def owning_panel(rule_id: str) -> str | None:
 
 
 class DismissalStore:
-    def __init__(self, state_dir: Path) -> None:
+    def __init__(self, state_dir: Path, require_note: Callable[[], bool] = lambda: False) -> None:
+        """``require_note`` is read on every dismissal and listing (BootUI's ``BooleanSupplier``)."""
         self._file = state_dir / FILE_NAME
+        self._require_note = require_note
         self._lock = threading.Lock()
         # parsed contents keyed on the file's (mtime_ns, size): report() polls list(), the file rarely changes
         self._stamp: tuple[int, int] | None = None
         self._contents = _Contents()
+
+    @classmethod
+    def for_settings(cls, settings: SharpitSettings) -> DismissalStore:
+        """The per-install store: under ``state_dir``, requiring a note when the setting says so."""
+        return cls(Path(settings.state_dir), lambda: settings.advisors_require_dismissal_note)
 
     def list(self) -> list[str]:
         with self._lock:
             return list(self._load().rules)
 
     def add(self, rule_id: str) -> list[str]:
+        """Dismisses a rule or one finding fingerprint; a fingerprint carries no note, so a required note refuses it."""
         _validate(rule_id)
+        spec = advisor_for(rule_id)
+        if spec and spec.fingerprint and spec.fingerprint.fullmatch(rule_id) and self._require_note():
+            raise AdvisorViolationError(400, NOTE_REQUIRED_MESSAGE)
         with self._lock:
             contents = self._load()
             if rule_id not in contents.rules:
@@ -128,12 +172,17 @@ class DismissalStore:
 
     def list_findings(self) -> Findings:
         with self._lock:
-            return self._load().view()
+            return self._load().view(self._require_note())
 
     def dismiss_finding(self, rule_id: str, identity: str, note: str | None = None) -> Findings:
-        """Dismisses one finding or replaces its note; a blank note means none. 400 when invalid, 409 at the cap."""
+        """Dismisses one finding or replaces its note; a blank note means none (400 when a note is required).
+
+        400 when invalid, 409 at the cap. The refusal is fixed text: it never quotes the note."""
         _validate_finding(rule_id, identity, owned=True)
-        normalized = None if note is None or not note.strip() else note
+        note_required = self._require_note()
+        normalized = None if is_blank_note(note) else note
+        if normalized is None and note_required:
+            raise AdvisorViolationError(400, NOTE_REQUIRED_MESSAGE)
         if normalized is not None:
             _encode_note(normalized)
         with self._lock:
@@ -146,7 +195,7 @@ class DismissalStore:
             if updated != existing:
                 contents.findings[key] = updated
                 self._save(contents)
-            return contents.view()
+            return contents.view(note_required)
 
     def restore_finding(self, rule_id: str, identity: str) -> Findings:
         _validate_finding(rule_id, identity, owned=False)  # a rule no advisor owns any more can still be restored
@@ -157,7 +206,7 @@ class DismissalStore:
             if contents.findings.pop(key, None) is not None or len(kept) != len(contents.ignored):
                 contents.ignored = kept
                 self._save(contents)
-            return contents.view()
+            return contents.view(self._require_note())
 
     def dismissed_pairs(self) -> set[tuple[str, str]]:
         """Per-finding dismissals as ``(rule_id, identity)`` pairs (R1: G1G2 matches findings against them)."""
@@ -319,7 +368,7 @@ def _decode_note(encoded: str) -> str | None:
         canonical = _encode_note(note) == encoded
     except (ValueError, AdvisorViolationError):
         return None
-    return note if canonical and note.strip() else None
+    return note if canonical and not is_blank_note(note) else None
 
 
 def _parse_finding(line: str, *, owned: bool = True) -> DismissedFinding | None:

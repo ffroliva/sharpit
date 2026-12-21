@@ -450,11 +450,13 @@ dismissedRules:
   SQLite a fingerprint depends on the key, so a shared baseline needs one `SHARPIT_IDENTITY_KEY` across CI and laptops.
 
 `GET/POST/DELETE {api}/dismissed-findings` keep per-finding dismissals in the same file under `dismissedFindings:`,
-next to `dismissedRules:`. POST and DELETE take `{"ruleId": "...", "identity": "...", "note": "optional, at most 200
+next to `dismissedRules:`. POST and DELETE take `{"ruleId": "...", "identity": "...", "note": "at most 200
 characters"}` as `application/json`; the identity may contain spaces, and the rule's owning panel must be enabled and
 writable. Notes are stored Base64URL-encoded and returned only by `GET` (no MCP tool or CLI command).
 `SHARPIT_READ_ONLY=true` refuses the mutations with 403; listing still works. At most 1000 dismissed findings (409
-beyond).
+beyond). The note is optional unless `SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE=true`. With that setting, a finding
+dismissal without a note is refused with 400, as is a finding fingerprint sent to `POST {api}/dismissed-rules/`;
+dismissing a whole rule needs no note, and earlier unnoted dismissals stay valid.
 
 A `sharpit.swallowed-exception` finding prints its identity at the end of its message,
 `<path>:<scope>:<ExceptionType>#<key>` (the key hashes the clause's `try` body and handler; byte-identical clauses of
