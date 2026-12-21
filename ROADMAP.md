@@ -26,7 +26,7 @@ How each row is counted:
   "Exact names" counts the sharpit tools whose name is also a BootUI tool name.
 - **Panels:** sharpit's panel registry, and the panels `GET /sharpit/api/panels` lists. BootUI's count is the Spring
   sample app's (the live capture fixture, `tests/fixtures/bootui/2.5.0/panels.json`; at BootUI's tags,
-  `bootui-conformance/.../expected-panels-spring.json`). Some BootUI panels are Java-only, so 48 of 65 is not a
+  `bootui-conformance/.../expected-panels-spring.json`). Some BootUI panels are Java-only, so 46 of 65 is not a
   percentage of the work left.
 - **Runtime insights:** sharpit registers all 28 of BootUI's insight kinds; 10 evaluate in 0.7.0; of the other 18, `proxy-bypass` and
   `event-loop-blocking` are recorded as not applicable (sharpit has no evidence source for them) and 16 are not
