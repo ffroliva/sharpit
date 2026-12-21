@@ -715,7 +715,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (20 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (26 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -739,3 +739,9 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (20 entries):
 | contract | tool:trigger_devtools_livereload | n-a | BootUI 2.8.0 removes the Spring DevTools LiveReload controls; sharpit has no DevTools panel. |
 | l8a | dto:AdvisorSuppressionDto.withoutNote | partial | Sharpit counts the dismissed findings of the database advisor that carry no note, but projects no dismissal onto the report, so findings and omitted stay empty while the count can exceed zero. |
 | l8a | route:POST /dismissed-findings | adapted | The refusal of a blank note names the environment variable SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE where BootUI names bootui.advisors.require-dismissal-note. |
+| rules | rule:SEC-AI-001 | adapted | BootUI 2.8.0 classifies mapped Spring routes and reads their effective authorization, while sharpit classifies route-table paths with the same patterns and reports a route only when no required security scheme, custom dependency, authentication middleware or opaque mount can guard it; it reports one finding per route rather than per HTTP method and does not consider the presence of an AI framework. |
+| rules | rule:SEC-AI-002 | n-a | BootUI inspects Spring AI and LangChain4j @Tool beans for persistence, HTTP client and mail fields, and a FastAPI application has no counterpart because Python tools are plain callables registered with a framework of the application's choice. |
+| rules | rule:SEC-AI-003 | n-a | BootUI reads the spring.ai.*.chat.* and quarkus.langchain4j.*.chat-model.* properties for an output-token bound, and a FastAPI application has no framework-level model configuration to read. |
+| rules | rule:SEC-AI-004 | n-a | BootUI matches a retained ai-usage-by-route observation whose subject names an anonymous caller, and sharpit observes no authorization decision, so anonymity cannot be proven from the runtime journal (see kind:anonymous-data-reach). |
+| rules | rule:SEC-STATIC-002 | n-a | BootUI compares a declared spotbugs-maven-plugin version with the Maven Java release, and a Python project has no SpotBugs, Maven or Java bytecode. |
+| rules | rule:PT-A05-074 | missing | Planned with the Glass-Box Pentesting port in 0.13.0. |

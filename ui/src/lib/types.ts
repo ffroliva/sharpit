@@ -469,7 +469,7 @@ export interface RestApiReport extends AdvisorReport {
   };
   exposure: RestApiExposure | null;
 }
-export interface ViolationsPage { violations: string[]; fingerprints?: string[]; page: { offset: number; returned: number; hasMore: boolean } }
+export interface ViolationsPage { scanId?: string; violations: string[]; fingerprints?: string[]; page: { offset: number; returned: number; hasMore: boolean } }
 
 export interface SideEffectsHook {
   id: string;

@@ -27,6 +27,7 @@ from sharpit.engine.collectors.security import (
     Unknown,
     View,
     Violation,
+    rules_ai,
     rules_auth,
     rules_config,
     rules_source,
@@ -69,7 +70,13 @@ WEBSOCKET_ORIGIN_LIMITATION = (
 )
 FRAMEWORK_LOGGERS = ("fastapi", "starlette", "uvicorn", "sqlalchemy.engine")
 
-RULES: tuple[SecurityRule, ...] = (*rules_source.RULES, *rules_auth.RULES, *rules_transport.RULES, *rules_config.RULES)
+RULES: tuple[SecurityRule, ...] = (
+    *rules_source.RULES,
+    *rules_auth.RULES,
+    *rules_transport.RULES,
+    *rules_config.RULES,
+    *rules_ai.RULES,
+)
 
 
 def check(rule_id: str, inputs: Inputs) -> list[Violation]:
@@ -190,6 +197,17 @@ def _note_unknown(limitations: list[str], found: Unknown) -> None:
         limitations.append(found.reason)
 
 
+def _in_scope(rule: SecurityRule, inputs: Inputs) -> bool:
+    """Whether the scan evaluates the rule; a rule that needs unreadable source (unknown, never a pass: the limitation
+    says why) or does not apply (BootUI leaves such a rule out of every count) is neither evaluated nor skipped."""
+    if rule.needs_source and inputs.source is None:
+        return False
+    try:
+        return rule.applies is None or rule.applies(inputs)
+    except Exception:  # noqa: BLE001 - unreadable applicability: evaluate, so the check reports its own failure
+        return True
+
+
 def scan_evaluation(inputs: Inputs) -> Evaluation:
     """Every rule over one scan's inputs (BootUI ``SecurityScanner.scan``): a rule that raises is an analysis error."""
     detector = StaticSecurityAnalysisDetector()
@@ -206,8 +224,8 @@ def scan_evaluation(inputs: Inputs) -> Evaluation:
     errors: list[RuleDefinition] = []
     for rule in RULES:
         definition = rule.definition
-        if rule.needs_source and inputs.source is None:
-            continue  # unknown, never a pass: the limitation says why
+        if not _in_scope(rule, inputs):
+            continue
         try:
             found = rule.check(inputs)
         except Exception:  # noqa: BLE001 - one rule's failure is an analysis error; never a failed scan
