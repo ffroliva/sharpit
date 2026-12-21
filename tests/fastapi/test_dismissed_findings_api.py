@@ -338,3 +338,27 @@ def test_a_read_only_panel_still_refuses_the_dismissal_before_the_note_is_checke
     assert refused.status_code == 403
     assert refused.json()["panel"] == "dismissed-findings"
     assert not (tmp_state_dir / FILE_NAME).exists()
+
+
+FINGERPRINT = "rest-api:RAPI-DTO-002:173b0f2a9c4d5e6f"
+
+
+def test_a_required_note_refuses_a_finding_fingerprint_on_the_dismissed_rules_route(
+    tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv(REQUIRE_NOTE, "true")
+    client = _client(tmp_state_dir)
+    refused = client.post(f"/sharpit/api/dismissed-rules/{FINGERPRINT}")
+    assert refused.status_code == 400
+    assert refused.json() == {"error": NOTE_REQUIRED}
+    assert client.get("/sharpit/api/dismissed-rules").json() == {"dismissed": []}
+
+
+def test_a_required_note_leaves_whole_rule_dismissal_and_fingerprint_restore_unchanged(
+    tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _client(tmp_state_dir).post(f"/sharpit/api/dismissed-rules/{FINGERPRINT}")  # recorded while the note is optional
+    monkeypatch.setenv(REQUIRE_NOTE, "true")
+    client = _client(tmp_state_dir)
+    assert client.post(f"/sharpit/api/dismissed-rules/{RULE}").status_code == 200
+    assert client.delete(f"/sharpit/api/dismissed-rules/{FINGERPRINT}").json() == {"dismissed": [RULE]}

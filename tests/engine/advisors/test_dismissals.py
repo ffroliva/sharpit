@@ -583,3 +583,9 @@ def test_these_notes_are_blank(blank: str | None):
 @pytest.mark.parametrize("text", ["x", " x ", "\x85", "\u200b", "0"])
 def test_these_notes_carry_text(text: str):
     assert not is_blank_note(text)
+
+
+def test_a_note_the_store_accepts_is_read_back_by_a_new_store(tmp_path: Path):
+    DismissalStore(tmp_path).dismiss_finding(RULE, IDENTITY, "\x85")
+    reloaded = DismissalStore(tmp_path).list_findings()
+    assert reloaded.dismissed == [DismissedFinding(RULE, IDENTITY, "\x85")]
