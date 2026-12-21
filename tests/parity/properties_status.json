@@ -125,9 +125,8 @@
     },
     {
       "name": "bootui.advisors.require-dismissal-note",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for advisors_require_dismissal_note",
-      "reason": "Dismissal notes (BootUI 2.8.0, PR #1869); sharpit ports the setting in 0.13.0."
+      "status": "matched",
+      "difference": null
     },
     {
       "name": "bootui.agent.allow-in-disabled-profiles",

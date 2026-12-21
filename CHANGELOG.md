@@ -7,6 +7,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE` (default `false`), ported from BootUI's `require-dismissal-note`, refuses a
+  finding dismissal without a note. Whole-rule dismissal is unchanged. The console has no note input, so with the
+  setting on it refuses to dismiss a single finding.
 - Security advisor rule SEC-AI-001 (high) reports an AI chat or MCP route that no security scheme guards. The rule
   reads route paths and the security model only; a mounted app, a custom or optional dependency, or an authentication
   middleware leaves the route unknown, and an application without such a route does not evaluate the rule.

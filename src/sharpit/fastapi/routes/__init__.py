@@ -636,7 +636,10 @@ def _dismissed_routes(ctx: SharpitContext) -> list[BaseRoute]:
     def dismissed_rule(request: Request) -> Response:
         store = tools.dismissal_store(ctx)
         rule: str = request.path_params["rule_id"]
-        ids = store.add(rule) if request.method == "POST" else store.remove(rule)
+        try:
+            ids = store.add(rule) if request.method == "POST" else store.remove(rule)
+        except AdvisorViolationError as exc:  # BootUI AdvisorViolationExceptionHandler
+            return error(exc.status, exc.message)
         return json_response({"dismissed": ids})
 
     return [
