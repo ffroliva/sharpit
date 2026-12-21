@@ -90,3 +90,25 @@ def test_an_unknown_setting_still_raises() -> None:
 def test_an_unknown_panel_still_raises() -> None:
     _, error = _load({"panels": {"not-a-panel": {"enabled": False}}})
     assert isinstance(error, ValueError)
+
+
+@pytest.mark.parametrize("panel", _RETIRED_PANELS)
+@pytest.mark.parametrize("suffix", ("ENABLED", "READ_ONLY"))
+def test_a_retired_panel_env_var_is_accepted_with_a_warning(panel: str, suffix: str) -> None:
+    env_name = f"SHARPIT_PANELS_{panel.upper().replace('-', '_')}_{suffix}"
+    settings = load_settings({}, {env_name: "false"})
+    assert panel not in settings.panels
+    assert _warning(env_name) in settings.warnings
+
+
+@pytest.mark.parametrize("name", RETIRED_SETTINGS)
+def test_a_retired_setting_env_var_is_accepted_with_a_warning(name: str) -> None:
+    env_name = f"SHARPIT_{name.upper()}"
+    settings = load_settings({}, {env_name: "OFF"})
+    assert not hasattr(settings, name)
+    assert _warning(env_name) in settings.warnings
+
+
+def test_a_blank_retired_env_var_is_treated_as_unset() -> None:
+    settings = load_settings({}, {"SHARPIT_GITHUB_API_ENABLED": "   ", "SHARPIT_PANELS_GITHUB_ENABLED": ""})
+    assert settings.warnings == ()
