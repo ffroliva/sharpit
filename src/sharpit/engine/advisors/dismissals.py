@@ -73,8 +73,8 @@ class DismissedFinding:
 def is_blank_note(note: str | None) -> bool:
     """No note, or one of whitespace only (a note that carries no text counts as none).
 
-    Whitespace is what BootUI's ``isBlankNote`` and ECMAScript ``trim()`` strip; ``str.isspace`` also accepts U+0085,
-    which neither does, so the server and the browser agree on what is blank."""
+    Whitespace is what BootUI's ``isBlankNote`` accepts: ``str.isspace`` without U+0085. ECMAScript ``trim()`` differs:
+    it strips U+FEFF, which counts as text here, and keeps U+001C to U+001F, which count as blank here."""
     return note is None or all(char.isspace() and char != "\x85" for char in note)
 
 
@@ -149,7 +149,11 @@ class DismissalStore:
             return list(self._load().rules)
 
     def add(self, rule_id: str) -> list[str]:
+        """Dismisses a rule or one finding fingerprint; a fingerprint carries no note, so a required note refuses it."""
         _validate(rule_id)
+        spec = advisor_for(rule_id)
+        if spec and spec.fingerprint and spec.fingerprint.fullmatch(rule_id) and self._require_note():
+            raise AdvisorViolationError(400, NOTE_REQUIRED_MESSAGE)
         with self._lock:
             contents = self._load()
             if rule_id not in contents.rules:
@@ -364,7 +368,7 @@ def _decode_note(encoded: str) -> str | None:
         canonical = _encode_note(note) == encoded
     except (ValueError, AdvisorViolationError):
         return None
-    return note if canonical and note.strip() else None
+    return note if canonical and not is_blank_note(note) else None
 
 
 def _parse_finding(line: str, *, owned: bool = True) -> DismissedFinding | None:
