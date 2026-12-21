@@ -96,20 +96,6 @@ The request id response header is enabled by default when the `http-exchanges` p
 | `SHARPIT_RESOURCES_JFR_MAX_DURATION` | `resources_jfr_max_duration` | `30s` | how long a Runtime Insights resource profile records once started, `1s` to `600s` (outside the range: the default, with a warning); sharpit has no sampler yet, so no profile starts |
 | `SHARPIT_STARTUP_ENABLED` | `startup_enabled` | `true` | record the host's startup timeline for the Startup panel |
 | `SHARPIT_STARTUP_CAPACITY` | `startup_capacity` | `4096` | startup steps the timeline retains |
-| `SHARPIT_COPILOT_ENABLED` | `copilot_enabled` | `AUTO` | Copilot panel; `AUTO` turns it on only when the session-state directory exists |
-| `SHARPIT_COPILOT_SESSION_STATE_DIR` | `copilot_session_state_dir` | `~/.copilot/session-state` | directory scanned for Copilot CLI sessions |
-| `SHARPIT_COPILOT_MAX_EVENTS_PER_SESSION` | `copilot_max_events_per_session` | `2000` | activity events retained per session |
-| `SHARPIT_COPILOT_MAX_SESSIONS` | `copilot_max_sessions` | `100` | recent sessions returned to the session explorer |
-| `SHARPIT_COPILOT_MAX_PARSED_SESSIONS` | `copilot_max_parsed_sessions` | `100` | recent session files parsed and kept in memory |
-| `SHARPIT_COPILOT_STREAM_DEBOUNCE` | `copilot_stream_debounce` | `400ms` | wait after a file change before refreshing sessions and notifying stream subscribers |
-| `SHARPIT_COPILOT_ALLOW_RAW_REVEAL` | `copilot_allow_raw_reveal` | `false` | serve the opt-in raw-event endpoint; `false` answers 404 |
-| `SHARPIT_CLAUDE_CODE_ENABLED` | `claude_code_enabled` | `AUTO` | Claude Code panel; `AUTO` turns it on only when the session directory exists |
-| `SHARPIT_CLAUDE_CODE_SESSION_STATE_DIR` | `claude_code_session_state_dir` | `~/.claude/projects` | directory scanned for Claude Code sessions |
-| `SHARPIT_CLAUDE_CODE_MAX_EVENTS_PER_SESSION` | `claude_code_max_events_per_session` | `2000` | activity events retained per session |
-| `SHARPIT_CLAUDE_CODE_MAX_SESSIONS` | `claude_code_max_sessions` | `100` | recent sessions returned to the session explorer |
-| `SHARPIT_CLAUDE_CODE_MAX_PARSED_SESSIONS` | `claude_code_max_parsed_sessions` | `100` | recent session files parsed and kept in memory |
-| `SHARPIT_CLAUDE_CODE_STREAM_DEBOUNCE` | `claude_code_stream_debounce` | `400ms` | wait after a file change before refreshing sessions and notifying stream subscribers |
-| `SHARPIT_CLAUDE_CODE_ALLOW_RAW_REVEAL` | `claude_code_allow_raw_reveal` | `false` | serve the opt-in raw-event endpoint; `false` answers 404 |
 | `SHARPIT_OVERRIDES_FILE` | `overrides_file` | `{state_dir}/overrides.env` | file the Configuration panel's runtime overrides persist to; never read by sharpit's own settings |
 | `SHARPIT_ALEMBIC_CLEAN_ENABLED` | `alembic_clean_enabled` | `false` | allow the Alembic panel's clean action (`downgrade base`); an invalid value keeps it off. The command cleans the database that Alembic's `env.py` / `sqlalchemy.url` resolves, while the answer names the registered engine |
 | `SHARPIT_DEV_SERVICES_RESTART_ENABLED` | `dev_services_restart_enabled` | `false` | allow restarting a dev-services container; an invalid value keeps it off |
@@ -153,3 +139,7 @@ The first Config load scans your package's source for `os.getenv` keys and cache
 that one-time scan can take several seconds. Set `SHARPIT_CONFIG_SCAN=false` to skip it, or narrow it to the smaller
 top-level packages that read settings (`SHARPIT_CONFIG_SCAN=billing_config,accounts`; a dotted name scans its whole
 top-level package).
+
+The 23 settings (`copilot_*`, `claude_code_*`, `github_*`), three panel ids (`copilot`, `claude-code`, `github`), and
+corresponding `SHARPIT_*` environment variables removed in 0.13.0 are accepted with a startup warning and ignored so
+applications upgrading from 0.12.0 continue to start.

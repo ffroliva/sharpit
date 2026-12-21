@@ -139,8 +139,6 @@ Additional database utilities:
 - `sharpit scheduled`: In-memory APScheduler jobs, Celery beat schedules, and arq cron entries.
 - `sharpit data repositories`: SQLAlchemy models passed to `install(models=...)`.
 - `sharpit fastapi-security`: Security dependencies and authentication filter chains.
-- `sharpit sessions claude`: Claude Code integration session status.
-- `sharpit sessions copilot`: GitHub Copilot integration session status.
 - `sharpit sqlalchemy-statistics list`: SQLAlchemy engine and pool execution totals.
 - `sharpit sqlalchemy-statistics enable`: Enable SQLAlchemy statistics collection (action).
 - `sharpit tools`: List tools advertised by the target application catalog.

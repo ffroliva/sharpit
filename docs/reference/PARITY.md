@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (24 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (25 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -736,3 +736,4 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (24 entries):
 | rules | rule:SEC-AI-004 | n-a | BootUI matches a retained ai-usage-by-route observation whose subject names an anonymous caller, and sharpit observes no authorization decision, so anonymity cannot be proven from the runtime journal (see kind:anonymous-data-reach). |
 | rules | rule:SEC-STATIC-002 | n-a | BootUI compares a declared spotbugs-maven-plugin version with the Maven Java release, and a Python project has no SpotBugs, Maven or Java bytecode. |
 | rules | rule:PT-A05-074 | missing | Planned with the Glass-Box Pentesting port in 0.13.0. |
+| removals | prop:retired-panel-settings | adapted | Python raises TypeError on unknown install() keyword arguments and ValueError on unknown panel ids, so sharpit accepts the 23 settings and three panel ids removed in BootUI 2.8.0 (copilot, claude-code, github) and their SHARPIT_* environment variables with a warning and ignores them instead of failing at startup. |

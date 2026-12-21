@@ -12,6 +12,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
   middleware leaves the route unknown, and an application without such a route does not evaluate the rule.
 - Rule-based advisor panels (not Dependencies) have "Copy for AI" on each rule and "Copy visible findings" beside the severity filter, ported from BootUI. Both open a preview of the Markdown, list what it leaves out, and copy it to the clipboard. The export is built in the browser from what the panel already shows; no request is made.
 
+### Removed
+
+- The Copilot, Claude Code and GitHub panels are removed, along with their 14 REST and SSE routes, three MCP/CLI tools (`get_copilot_sessions`, `get_claude_code_sessions`, `get_github_dashboard`), three CLI commands (`sessions copilot`, `sessions claude`, `github`), 23 `SHARPIT_*` settings, the GitHub REST client and the `gh auth token` lookup (BootUI 2.8.0 #1853).
+- Migration note: applications upgrading from 0.12.0 that still pass any of the 23 retired settings, the `copilot`, `claude-code` or `github` panel ids in `panels=`, or their `SHARPIT_*` environment variables continue to start with a startup warning while those values are ignored; remove the retired options from your configuration.
+
 ## [0.12.0] - 2026-12-14
 
 ### Added
@@ -134,7 +139,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - Live Activity uses the runtime journal while it records instead of the panel buffers. Under `SHARPIT_EXPOSE_VALUES=METADATA_ONLY`, journal entries are withheld and the feed falls back to buffers with a warning. Journal filters, counts and grouping operate on masked values and cover the newest 200 events, even when the ring retains more. A filtered MCP or CLI read reports when older retained entries may match; the REST API and UI do not show that sentence.
-- `GET /github` and `POST /github/refresh` accept `remote=origin|upstream`; MCP, CLI and Scorecard continue to use `origin`. A GitHub refresh follows alert pagination within a 30-second overall deadline.
+- `GET /github` and `POST /github/refresh` accept `remote=origin|upstream`; MCP and CLI continue to use `origin`. A GitHub refresh follows alert pagination within a 30-second overall deadline.
 - The pytest gate reports `unknown` when required capture is incomplete, including loss of SQL capture or an unavailable advisor input.
 - Cross-site checks require a serialized HTTP(S) origin. For API paths, a supplied `Origin` must match the request scheme, host and effective port even when `Sec-Fetch-Site` says `same-origin`; malformed or unreadable origins are refused. A previously accepted request can now receive 403.
 - Security and database advisor scans retain findings supported by readable evidence and report required unreadable or unsupported inputs as incomplete instead of treating them as clean.
