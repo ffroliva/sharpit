@@ -4,8 +4,7 @@ Runs only from the migrate action, never from a read. The caller builds a fixed 
 never request text); this module adds ``shell=False``, a closed stdin, one merged output pipe, a hard time cap and a
 tree kill on timeout. It returns raw output: masking and capping belong to the caller (``alembic.migrate``).
 
-Beyond the GitHub token module's job object (``github/token.py``, a different collector, so not importable here by
-rule 3): POSIX starts the child in its own process group and kills the group; Windows kills the tree with the system
+POSIX starts the child in its own process group and kills the group; Windows kills the tree with the system
 ``taskkill /T /F`` while the child is still alive, which is the timeout case. A grandchild orphaned earlier is not
 reached on Windows (shortcut: upgrade to a job object if Alembic's env.py is ever seen spawning detached workers).
 """

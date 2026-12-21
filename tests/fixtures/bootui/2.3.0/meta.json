@@ -490,17 +490,6 @@
       "events",
       "warnings"
     ],
-    "github/captured.json": [
-      "metrics",
-      "quotas",
-      "pullRequests",
-      "workflowRuns",
-      "workflows",
-      "issueBuckets",
-      "issues",
-      "securitySignals",
-      "warnings"
-    ],
     "graalvm/captured.json": [
       "findings",
       "dependencies",
@@ -671,15 +660,6 @@
       "analysisErrors",
       "violationDetails.locationNotes"
     ],
-    "claude-code/dashboard.captured.json": [
-      "categoryCounts",
-      "modelCounts",
-      "topTools",
-      "activityBuckets",
-      "dailyActivityBuckets",
-      "recentSessions",
-      "warnings"
-    ],
     "code-inventory/changes.captured.json": [
       "changes"
     ],
@@ -703,15 +683,6 @@
       "methods",
       "exemplarRequestIds",
       "limitations"
-    ],
-    "copilot/dashboard.captured.json": [
-      "categoryCounts",
-      "modelCounts",
-      "topTools",
-      "activityBuckets",
-      "dailyActivityBuckets",
-      "recentSessions",
-      "warnings"
     ],
     "data/repositories.captured.json": [
       "repositories"

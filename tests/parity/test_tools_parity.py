@@ -185,14 +185,7 @@ MISSING_TOOLS = (
 # W6 floor (DEFAULT TAKEN 2): registered with BootUI's schema, action flag and panel, but the matrix row stays partial
 # because sharpit has no agent sensors yet, so they carry no bootui mark
 FLOOR_TOOLS = ("get_agent_status", "enable_agent_sensor", "disable_agent_sensor", "get_side_effects")
-# BootUI 2.8.0 removed these tools; sharpit removes them in the lane that deletes their panels.
-RETIRED_BY_BOOTUI_2_8_0 = (
-    "get_copilot_sessions",
-    "get_claude_code_sessions",
-    "get_github_dashboard",
-)
 SHARPIT_ONLY = (
-    *RETIRED_BY_BOOTUI_2_8_0,
     "fastapi_scan",
     "get_data_repositories",
     "get_sqlalchemy_statistics",

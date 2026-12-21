@@ -372,18 +372,6 @@
       "required": []
     },
     {
-      "name": "get_github_dashboard",
-      "command": "github",
-      "schema": "NONE",
-      "panel": "github",
-      "action": false,
-      "summary": "Return local repository identity plus the last cached GitHub dashboard report.",
-      "description": "Return local repository identity plus the last cached GitHub dashboard report. This passive read never calls GitHub; only the panel's explicit refresh action can use the network.",
-      "example": "sharpit github",
-      "arguments": [],
-      "required": []
-    },
-    {
       "name": "get_health",
       "command": "health",
       "schema": "NONE",
@@ -739,36 +727,6 @@
         "id",
         "scanId"
       ]
-    },
-    {
-      "name": "get_claude_code_sessions",
-      "command": "sessions claude",
-      "schema": "QUERY_LIMIT",
-      "panel": "claude-code",
-      "action": false,
-      "summary": "Return the bounded, sanitized Claude Code session inventory parsed from local session files.",
-      "description": "Return the bounded, sanitized Claude Code session inventory parsed from local session files. Raw prompts, tool arguments, command output, diffs, and network calls are excluded. At most limit (10) sessions matching query (id, model, working directory, status, or last activity). The first read after startup parses the newest session files (SHARPIT_CLAUDE_CODE_MAX_PARSED_SESSIONS) and can take seconds on a large session directory; later reads answer from the cache an mtime/size check keeps current.",
-      "example": "sharpit sessions claude",
-      "arguments": [
-        "query",
-        "limit"
-      ],
-      "required": []
-    },
-    {
-      "name": "get_copilot_sessions",
-      "command": "sessions copilot",
-      "schema": "QUERY_LIMIT",
-      "panel": "copilot",
-      "action": false,
-      "summary": "Return the bounded, sanitized Copilot CLI session inventory parsed from local session files.",
-      "description": "Return the bounded, sanitized Copilot CLI session inventory parsed from local session files. Raw prompts, tool arguments, command output, diffs, and network calls are excluded. At most limit (10) sessions matching query (id, model, working directory, status, or last activity). The first read after startup parses the newest session files (SHARPIT_COPILOT_MAX_PARSED_SESSIONS) and can take seconds on a large session directory; later reads answer from the cache an mtime/size check keeps current.",
-      "example": "sharpit sessions copilot",
-      "arguments": [
-        "query",
-        "limit"
-      ],
-      "required": []
     },
     {
       "name": "get_side_effects",

@@ -41,31 +41,6 @@ def test_gateway_trust_default_off():
     assert load_settings({}, {}).trust_container_gateway == "OFF"
 
 
-def test_github_setting_defaults_and_parsers():
-    defaults = SharpitSettings()
-    assert getattr(defaults, "github_api_enabled", None) is True
-    assert getattr(defaults, "github_request_timeout", None) == 5.0
-    assert getattr(defaults, "github_max_pull_requests", None) == 10
-    assert getattr(defaults, "github_max_issues", None) == 25
-    assert getattr(defaults, "github_max_security_alerts", None) == 50
-    assert getattr(defaults, "github_max_workflow_runs", None) == 20
-    assert getattr(defaults, "github_quota_safety_threshold", None) == 10
-    assert getattr(defaults, "github_max_api_calls", None) == 17
-    assert getattr(defaults, "github_allowed_api_hosts", None) == ("api.github.com",)
-
-    loaded = load_settings(
-        {},
-        {
-            "SHARPIT_GITHUB_API_ENABLED": "false",
-            "SHARPIT_GITHUB_REQUEST_TIMEOUT": "2500ms",
-            "SHARPIT_GITHUB_ALLOWED_API_HOSTS": "API.GITHUB.COM, GHE.EXAMPLE.COM",
-        },
-    )
-    assert getattr(loaded, "github_api_enabled", None) is False
-    assert getattr(loaded, "github_request_timeout", None) == 2.5
-    assert getattr(loaded, "github_allowed_api_hosts", None) == ("api.github.com", "ghe.example.com")
-
-
 @pytest.mark.parametrize(("raw", "expected"), [("2s", 2.0), ("500ms", 0.5), ("2.5", 2.5)])
 def test_vulnerability_scan_timeout_parses_duration_env(raw: str, expected: float):
     loaded = load_settings({}, {"SHARPIT_VULNERABILITIES_SCAN_TIMEOUT": raw})
@@ -217,17 +192,6 @@ def test_expose_metadata_only_no_warning():
     s = load_settings({}, {"SHARPIT_EXPOSE_VALUES": "metadata_only"})
     assert s.expose_values is Exposure.METADATA_ONLY
     assert s.warnings == ()
-
-
-def test_session_dirs_isolated_in_tests():
-    import os
-    import tempfile
-    from pathlib import Path
-
-    for name in ("SHARPIT_COPILOT_SESSION_STATE_DIR", "SHARPIT_CLAUDE_CODE_SESSION_STATE_DIR"):
-        path = Path(os.environ.get(name, ""))
-        assert path.is_relative_to(tempfile.gettempdir())
-        assert not path.exists() or not list(path.iterdir())
 
 
 def test_path_must_start_with_slash():
@@ -393,32 +357,7 @@ PROPERTIES = {
     "bootui.architecture.max-file-bytes": ("architecture_max_file_bytes", "47"),
     "bootui.startup.enabled": ("startup_enabled", "false"),
     "bootui.startup.capacity": ("startup_capacity", "17"),
-    "bootui.github.api-enabled": ("github_api_enabled", "false"),
-    "bootui.github.request-timeout": ("github_request_timeout", "33s"),
-    "bootui.github.max-pull-requests": ("github_max_pull_requests", "11"),
-    "bootui.github.max-issues": ("github_max_issues", "26"),
-    "bootui.github.max-security-alerts": ("github_max_security_alerts", "51"),
-    "bootui.github.max-workflow-runs": ("github_max_workflow_runs", "21"),
-    "bootui.github.quota-safety-threshold": ("github_quota_safety_threshold", "11"),
-    "bootui.github.max-api-calls": ("github_max_api_calls", "18"),
-    "bootui.github.allowed-api-hosts": ("github_allowed_api_hosts", "GHE.EXAMPLE.COM,API.GITHUB.COM"),
     "bootui.app-package": ("app_package", "myapp"),
-    # 0.6.0 agent-sessions (Copilot)
-    "bootui.copilot.enabled": ("copilot_enabled", "OFF"),
-    "bootui.copilot.session-state-dir": ("copilot_session_state_dir", "/custom/copilot"),
-    "bootui.copilot.max-events-per-session": ("copilot_max_events_per_session", "500"),
-    "bootui.copilot.max-sessions": ("copilot_max_sessions", "50"),
-    "bootui.copilot.max-parsed-sessions": ("copilot_max_parsed_sessions", "50"),
-    "bootui.copilot.stream-debounce": ("copilot_stream_debounce", "0.5s"),
-    "bootui.copilot.allow-raw-reveal": ("copilot_allow_raw_reveal", "true"),
-    # 0.6.0 agent-sessions (Claude Code)
-    "bootui.claude-code.enabled": ("claude_code_enabled", "OFF"),
-    "bootui.claude-code.session-state-dir": ("claude_code_session_state_dir", "/custom/claude"),
-    "bootui.claude-code.max-events-per-session": ("claude_code_max_events_per_session", "500"),
-    "bootui.claude-code.max-sessions": ("claude_code_max_sessions", "50"),
-    "bootui.claude-code.max-parsed-sessions": ("claude_code_max_parsed_sessions", "50"),
-    "bootui.claude-code.stream-debounce": ("claude_code_stream_debounce", "0.5s"),
-    "bootui.claude-code.allow-raw-reveal": ("claude_code_allow_raw_reveal", "true"),
     # 0.6.0 W8 A0: the action gates (P:118,357,1009); alembic clean-enabled is sharpit-only (Q9, P-M2)
     "bootui.overrides-file": ("overrides_file", "/custom/overrides.env"),
     "bootui.alembic.clean-enabled": ("alembic_clean_enabled", "true"),
@@ -849,27 +788,7 @@ def test_invalid_settings_warning_order_matches_pre_split_registry():
         "ARCHITECTURE_MAX_FILE_BYTES",
         "STARTUP_ENABLED",
         "STARTUP_CAPACITY",
-        "GITHUB_API_ENABLED",
-        "GITHUB_REQUEST_TIMEOUT",
-        "GITHUB_MAX_PULL_REQUESTS",
-        "GITHUB_MAX_ISSUES",
-        "GITHUB_MAX_SECURITY_ALERTS",
-        "GITHUB_MAX_WORKFLOW_RUNS",
-        "GITHUB_QUOTA_SAFETY_THRESHOLD",
-        "GITHUB_MAX_API_CALLS",
         "APP_PACKAGE",
-        "COPILOT_ENABLED",
-        "COPILOT_MAX_EVENTS_PER_SESSION",
-        "COPILOT_MAX_SESSIONS",
-        "COPILOT_MAX_PARSED_SESSIONS",
-        "COPILOT_STREAM_DEBOUNCE",
-        "COPILOT_ALLOW_RAW_REVEAL",
-        "CLAUDE_CODE_ENABLED",
-        "CLAUDE_CODE_MAX_EVENTS_PER_SESSION",
-        "CLAUDE_CODE_MAX_SESSIONS",
-        "CLAUDE_CODE_MAX_PARSED_SESSIONS",
-        "CLAUDE_CODE_STREAM_DEBOUNCE",
-        "CLAUDE_CODE_ALLOW_RAW_REVEAL",
         "ALEMBIC_CLEAN_ENABLED",
         "DEV_SERVICES_RESTART_ENABLED",
         "CACHE_CLEAR_ENABLED",

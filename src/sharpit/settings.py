@@ -25,6 +25,8 @@ _NEVER_ECHOED = _registry.NEVER_ECHOED
 # The invalid SHARPIT_ENABLED warning: the inactive log reports it with a fixed text, so it is not counted.
 INVALID_ENABLED_WARNING_PREFIX = "Ignoring invalid SHARPIT_ENABLED value"
 _JOURNAL_SOURCES = _registry.JOURNAL_SOURCES
+_RETIRED_PANELS = _registry.RETIRED_PANELS_0_13_0
+_RETIRED_SETTINGS = _registry.RETIRED_SETTINGS_0_13_0
 _SPECS = _registry.SPECS
 _UNSET = _registry.UNSET
 _bool = _registry.parse_bool
@@ -155,30 +157,7 @@ class SharpitSettings:
     architecture_max_file_bytes: int = 524288
     startup_enabled: bool = True
     startup_capacity: int = 4096
-    github_api_enabled: bool = True
-    github_request_timeout: float = 5.0
-    github_max_pull_requests: int = 10
-    github_max_issues: int = 25
-    github_max_security_alerts: int = 50
-    github_max_workflow_runs: int = 20
-    github_quota_safety_threshold: int = 10
-    github_max_api_calls: int = 17
-    github_allowed_api_hosts: tuple[str, ...] = ("api.github.com",)
     app_package: str | None = None  # dotted name, resolved through sys.modules only (never imported)
-    copilot_enabled: str = "AUTO"
-    copilot_session_state_dir: str | None = None
-    copilot_max_events_per_session: int = 2000
-    copilot_max_sessions: int = 100
-    copilot_max_parsed_sessions: int = 100
-    copilot_stream_debounce: float = 0.4
-    copilot_allow_raw_reveal: bool = False
-    claude_code_enabled: str = "AUTO"
-    claude_code_session_state_dir: str | None = None
-    claude_code_max_events_per_session: int = 2000
-    claude_code_max_sessions: int = 100
-    claude_code_max_parsed_sessions: int = 100
-    claude_code_stream_debounce: float = 0.4
-    claude_code_allow_raw_reveal: bool = False
     # 0.6.0 W8 action gates (BootUI P:118,357,1009; alembic clean is sharpit-only, Q9)
     overrides_file: str = ".sharpit/overrides.env"  # load_settings derives it from state_dir when unset
     alembic_clean_enabled: bool = False
@@ -223,6 +202,30 @@ def _pick(environ: Mapping[str, str], env: str, kwargs: Mapping[str, object], ke
     return value
 
 
+def _retired_warning(name: str) -> str:
+    return f"{name} was removed in 0.13.0 and is ignored"
+
+
+def _warn_retired_settings(kwargs: Mapping[str, object], environ: Mapping[str, str], warnings: list[str]) -> None:
+    warnings.extend(_retired_warning(name) for name in sorted(set(kwargs) & _RETIRED_SETTINGS))
+    for name in sorted(_RETIRED_SETTINGS):
+        env = _env_name(name)
+        raw = environ.get(env)
+        if raw is not None and raw.strip():
+            warnings.append(_retired_warning(env))
+
+
+def _warn_retired_panels(given: Mapping[str, Any], environ: Mapping[str, str], warnings: list[str]) -> None:
+    warnings.extend(_retired_warning(pid) for pid in sorted(str(k) for k in given if k in _RETIRED_PANELS))
+    for pid in sorted(_RETIRED_PANELS):
+        prefix = f"SHARPIT_PANELS_{pid.upper().replace('-', '_')}_"
+        for suffix in ("ENABLED", "READ_ONLY"):
+            env = prefix + suffix
+            raw = environ.get(env)
+            if raw is not None and raw.strip():
+                warnings.append(_retired_warning(env))
+
+
 def _panels(kwargs: Mapping[str, object], environ: Mapping[str, str], warnings: list[str]) -> dict[str, PanelSettings]:
     raw_panels = kwargs.get("panels")
     if raw_panels is None:
@@ -232,9 +235,11 @@ def _panels(kwargs: Mapping[str, object], environ: Mapping[str, str], warnings: 
     given = cast("Mapping[str, Any]", raw_panels)
     known = [p.id for p in PANELS]
     accepted = [p.id for p in PANELS if p.implemented]  # an unimplemented 0.4 panel is as unknown as a typo
-    unknown = sorted(str(k) for k in given if k not in accepted)
+    recognised = set(accepted) | _RETIRED_PANELS
+    unknown = sorted(str(k) for k in given if k not in recognised)
     if unknown:
         raise ValueError(f"Unknown sharpit panel(s): {', '.join(unknown)}; known panels: {', '.join(accepted)}")
+    _warn_retired_panels(given, environ, warnings)
     out: dict[str, PanelSettings] = {}
     for pid in known:
         if pid not in accepted:  # unimplemented: defaults only; its SHARPIT_PANELS_<ID>_* env is ignored
@@ -270,11 +275,12 @@ def _panels(kwargs: Mapping[str, object], environ: Mapping[str, str], warnings: 
 
 
 def load_settings(kwargs: Mapping[str, object], environ: Mapping[str, str]) -> SharpitSettings:
-    unknown = sorted(set(kwargs) - _FIELDS)
+    unknown = sorted(set(kwargs) - _FIELDS - _RETIRED_SETTINGS)
     if unknown:
         raise TypeError(f"Unknown sharpit setting(s): {', '.join(_with_suggestion(name) for name in unknown)}")
 
     warnings: list[str] = []
+    _warn_retired_settings(kwargs, environ, warnings)
     values: dict[str, Any] = {}
     for name, (parse, failsafe) in _SPECS.items():
         env = _env_name(name)
