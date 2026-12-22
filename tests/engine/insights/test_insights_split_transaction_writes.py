@@ -606,7 +606,7 @@ def test_detached_read_then_write_across_transactions_is_reported() -> None:
     assert observation["status"] == "OBSERVED"
     assert "read `customer` in one transaction and updated it in a second transaction" in observation["sentence"]
     assert "3 of 3 requests that wrote" in observation["sentence"]
-    assert "@Version" in observation["whatToCheck"][0]
+    assert "version_id_col" in observation["whatToCheck"][0]
     (finding,) = run.evaluate().findings
     assert finding.listed is True
     assert finding.unlisted is None
@@ -670,7 +670,7 @@ def test_update_subquery_referencing_earlier_read_table_does_not_falsely_claim_t
     assert run.observations() == []
 
 
-def test_detached_read_then_write_skips_requests_with_ai_calls_or_mismatched_data_sources() -> None:
+def test_detached_read_then_write_skips_requests_with_ai_calls() -> None:
     run = Run()
     for _ in range(3):
         run.request(
@@ -682,6 +682,14 @@ def test_detached_read_then_write_skips_requests_with_ai_calls_or_mismatched_dat
             tx("Repo.save", start=160, end=220),
             sql("update customer set balance = ? where id = ?", 200, data_source="db"),
         )
+    assert run.observations() == []
+
+
+def test_detached_read_then_write_skips_two_named_data_sources() -> None:
+    """BootUI's guard for a producer that names the source. sharpit's SQL events carry none: the live two-database
+    case is in ``test_insights_read_then_write_live.py``."""
+    run = Run()
+    for _ in range(3):
         run.request(
             "POST",
             "/api/two-dbs",

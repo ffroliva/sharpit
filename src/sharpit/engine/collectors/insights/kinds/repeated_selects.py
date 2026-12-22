@@ -222,11 +222,12 @@ def _what_to_check(preceded: int, mixed: bool, top_call_site: str) -> list[str]:
             "of one row the first statement returned (a possible N+1), or runs independent lookups.",
             "If it does, load them with one statement, such as a join or an IN list, in SQL Trace's call site.",
         ]
-    loop_owner = f"`{top_call_site}`" if top_call_site else "the caller"
+    # last in the text: a call site that looks like a secret hides everything after it
+    call_site = f" Call site: `{top_call_site}`" if top_call_site else ""
     return [
-        f"No parent SQL query ran first, so this is a standalone query loop rather than a parent-query N+1; "
-        f"check whether {loop_owner} loops over request items or IDs and can batch into one "
-        "`WHERE ... IN (...)` or `findAllById` query.",
+        "No parent SQL query ran first, so this is a standalone query loop rather than a parent-query N+1; "
+        "check whether the caller loops over request items or IDs and can batch into one "
+        f"`WHERE ... IN (...)` query, such as `Model.id.in_(ids)`.{call_site}",
         "Open an exemplar request in Live Activity to verify whether the repeated reads use distinct "
         "keys or re-read the same row within one request.",
     ]
