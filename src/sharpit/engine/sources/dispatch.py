@@ -328,7 +328,8 @@ def _offer_to_journal(
 ) -> None:
     try:  # its own guard: a journal failure is never reported as the SQL hook's
         record, size, started = _journal_event(ctx, recorder, event, text, info, thread, site)
-        journal.offer_flat(record, size, started)
+        # SqlTraceRecorder.isFailedOrSlow; the event carries no flag (D-sqlslow)
+        journal.offer_flat(record, size, started, event.error is not None or recorder.slow_held(event.duration_ns))
     except Exception as exc:  # noqa: BLE001
         _context_failed(ctx, exc, "sql journal")
 

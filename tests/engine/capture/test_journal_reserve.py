@@ -13,6 +13,8 @@ import pytest
 
 from fastapi import Response
 from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.engine.capture.request_journal.dto import EVICTION_NOTE
+from sharpit.engine.capture.request_journal.profiles import RequestJournalProfiles
 
 SQL = frozenset({"sql"})
 
@@ -182,9 +184,9 @@ def test_a_reserved_request_whose_statements_were_evicted_is_reported_incomplete
     journal = RuntimeJournal(max_events=10)
     _offer(journal, {"source": "http", "requestId": "r0", "epochMillis": 1_000, "failedOrSlow": True})
     _offer(journal, *(_event(n, requestId="r0", epochMillis=1_001) for n in range(1, 31)))
-    _, _, horizon, _, _ = journal.request_profile_view("r0")
-    assert [event["requestId"] for event in journal.records("http")] == ["r0"]
-    assert horizon == 1_001
+    profile = RequestJournalProfiles(journal).profile("r0")
+    assert profile["available"] is True
+    assert EVICTION_NOTE in profile["notes"]
 
 
 World = tuple[Any, Any, Any]

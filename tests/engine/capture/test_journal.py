@@ -78,8 +78,8 @@ def test_request_routes_filters_outside_the_journal_lock() -> None:
             lock_states.append(journal._lock._is_owned())
             return super().get(key, default)
 
-    event, size, at, source = journal._events[0]
-    journal._events[0] = (LockCheckingEvent(event), size, at, source)
+    event, *stored = journal._events[0]
+    journal._events[0] = (LockCheckingEvent(event), *stored)
 
     routes = journal.request_routes({"r1"})
 

@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (153 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (156 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -865,3 +865,6 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (153 entries):
 | sql-reserve | dto:ConnectionEvent.statements:evicted-rows | adapted | sharpit counts the statements of a released connection from the SQL Trace rows. The count is unknown (-1) when a statement recorded since the checkout has left the buffer, which the reserves make possible before the buffer has turned over. |
 | sql-reserve | dto:TransactionEntryDto.sqlStatementCount:evicted-rows | adapted | BootUI 2.8.0 counts the statements of the transaction's thread once, at completion, from the rows still in the SQL Trace buffer, and never reports a loss. sharpit also counts once, at completion, but the statements of the transaction's connection, from the rows recorded since the begin. The count is null (unknown) when any of those rows, of any connection, has already left the buffer, or when SQL Trace recording was paused at any time during the transaction; later evictions, a later clear and a later pause leave it unchanged. Statements missed while SQL capture was suspended for an idle console are not detected when the transaction had none recorded before the suspension. An open transaction counts the statements so far. |
 | sql-reserve | ui:sql-trace.capture-retention | missing | Not yet ported: BootUI 2.8.0 shows a retention line in the SQL Trace panel (CaptureRetention.vue), with the capacity, the reserved slots and the evicted executions; sharpit returns the same values in retention, and its panel does not show them yet. |
+| journal-reserve | feature:runtime-journal-reserve-structure | adapted | BootUI 2.8.0 holds routine and reserved events in two queues and merges them by sequence on every read. sharpit keeps every event in one queue and moves a failed or slow event to a second one only when an eviction passes over it, so each read is one walk in order. The events retained and evicted are the same. |
+| journal-reserve | dto:RuntimeJournalStatusDto.reservedCapacity:queue | n-a | BootUI 2.8.0 also reserves the last tenth of the dispatcher's queue for failed and slow events. sharpit has no such queue: each event enters the journal in the thread that records it, and none is refused because a queue is full. |
+| journal-reserve | journal-source:sensors:reserve | n-a | The processes, files and security-sinks events have no BootUI counterpart and no outcome that BootUI would call failed or slow, so they are routine events and take no reserved slot. |

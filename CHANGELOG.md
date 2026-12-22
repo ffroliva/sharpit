@@ -91,6 +91,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - The `*_violations` tools refuse `offset: null` with "Argument 'offset' must be an integer", as every tool refuses
   `limit: null`.
 - SQL Trace no longer shows 18446744073709551615 as the affected rows of a streamed PyMySQL SELECT.
+- The runtime journal keeps the tenth of its capacity that its status reports as reserved, as in BootUI: when it is full,
+  the most recent failed and slow events stay while routine ones are evicted first. Until now it evicted strictly oldest
+  first and always reported `reservedEvents` as 0, so a burst of routine statements could remove a failed request before
+  its profile was read. A profile whose other events were evicted says so. `oldestRetainedAt` and the `firstEventAt` of
+  an insights report can now be the time of a reserved event, older than the events around it.
 - SQL text reads `in`, `values`, `like`, `ilike` and `array` as keywords only as whole words, as BootUI 2.8.0 does for
   `in`, `like` and `ilike`. `check_in(1, 2)` is shown as `check_in(?, ?)` instead of `check_in(?)`, its arguments no
   longer count as predicate literals for DB-RUNTIME-001, and on PostgreSQL a quoted name such as the column in
