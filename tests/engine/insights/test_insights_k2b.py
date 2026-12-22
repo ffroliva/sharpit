@@ -124,7 +124,8 @@ def test_exception_hotspots_seeded_case_and_counterexample() -> None:
         "It was recorded only behind 2xx and 4xx responses: Errors behind 2xx responses reports the 2xx ones."
     )
     counted = by_subject(evaluation.findings, "Behind 4xx responses")[0]
-    assert counted.listed is True
+    assert counted.listed is False
+    assert counted.unlisted == "The Exceptions panel lists the same exceptions and links here."
     assert counted.sentence == (
         "2 exception groups on 1 route were recorded only behind 4xx responses: 3 occurrences in 3 requests."
     )
@@ -175,7 +176,9 @@ def test_exception_hotspots_one_rejected_request_is_counted_behind_4xx() -> None
     run.request(400, exc("Taken", "email"), route=put)
     findings = run.evaluate(HOTSPOTS).findings
     assert by_subject(findings, put)[0].unlisted is not None
-    assert by_subject(findings, "Behind 4xx responses")[0].listed is True
+    counted = by_subject(findings, "Behind 4xx responses")[0]
+    assert counted.listed is False
+    assert counted.unlisted == "The Exceptions panel lists the same exceptions and links here."
 
 
 # ported: JournalFactObservationsTests.wellKnownFrameworkExceptionsCarryTheirSpecificCheckBeforeTheGenericOne
