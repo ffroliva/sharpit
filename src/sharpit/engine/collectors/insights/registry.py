@@ -21,7 +21,7 @@ TIERS = ("REQUEST_ID", "PROPAGATED", "TRACE_ID", "SERVING_THREAD", "TIME_WINDOW"
 
 _ORDER = (
     "route_time_breakdown", "route_latency_outliers", "exception_hotspots", "errors_behind_2xx",
-    "repeated_selects", "connections_per_request",
+    "repeated_selects", "connections_per_request", "pool_demand",
     "safe_method_dml", "proxy_bypass", "anonymous_data_reach", "anonymous_success_on_restricted_route",
     "split_transaction_writes", "unbatched_write_loop", "transactional_listener_skipped", "after_commit_writes",
     "orm_auto_flush", "large_persistence_context", "slow_flush", "connection_reacquisition",

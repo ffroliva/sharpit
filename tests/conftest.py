@@ -15,6 +15,7 @@ import sys
 import tempfile
 import tokenize
 import tracemalloc
+from collections import deque
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -605,3 +606,14 @@ def _logging_unchanged(request: pytest.FixtureRequest) -> Iterator[None]:
 def readable_source(monkeypatch: pytest.MonkeyPatch) -> None:
     """For apps built inside a test function: no module holds them, so their source would count as not evaluated."""
     monkeypatch.setattr("sharpit.engine.tools.pentesting_source_index", lambda _ctx: SourceIndex())
+
+
+@pytest.fixture
+def no_earlier_pools(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The connection pools of earlier tests are the process's: a finding lists them all."""
+    from sharpit.engine.sqla import leases
+
+    monkeypatch.setattr(leases, "_marks", {})
+    monkeypatch.setattr(leases, "_gone", deque())
+    monkeypatch.setattr(leases, "_left_out", False)
+    monkeypatch.setattr(leases, "_lost", False)

@@ -81,6 +81,7 @@ class CaptureState:
     ready_at_ms: int | None = None
     stream_slots: StreamSlots | None = None
     engine_registry: EngineRegistry | None = None
+    connections_interrupted: bool = False  # write-once: the pool events stopped routing here for a time
     raw_sqlite_seen: bool = False
     # write-once, per SQL source: a statement from it was routed to this context (a database in use here)
     sql_delivered: set[str] = field(default_factory=set[str])

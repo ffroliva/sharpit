@@ -91,7 +91,7 @@ M5 = (
     "threads-per-request",
     "request-input-in-sink",
 )
-UNREGISTERED_2_8_0 = frozenset({"pool-demand"})
+UNREGISTERED_2_8_0: frozenset[str] = frozenset()
 REPORTED = {kind: outcome.name for kind, outcome, _ in GOLDEN_2_8_0 if kind not in M5}
 
 

@@ -21,9 +21,18 @@ shortcut: with no ``sql`` journal source the SQL Trace count is not cross-checke
 a checkout undercounts it; upgrade with a pause generation on the recorder if that case needs to be exact.
 shortcut: a connection that is invalidated before its release (``checkin`` then gets no DBAPI connection) offers no
 event, since a checkout that failed after our listener looks the same; upgrade with a per-checkout flag.
-shortcut: a connection detached from the pool (``Connection.detach()``) never fires ``checkin``, so it offers no
-event; a state left by a listener gap is popped only at the next checkout made while the listener is on. Upgrade if a
-re-armed listener (``suspend_hook`` then resume) must not misattribute a release.
+shortcut: a connection detached from the pool (``Connection.detach()``, or an async one collected without close) fires
+``detach`` and never ``checkin``, so its lease ends and it offers no event; a state left by a listener gap is popped
+only at the next checkout made while the listener is on. Upgrade if a re-armed listener (``suspend_hook`` then resume)
+must not misattribute a release.
+
+A failed connect (BootUI ``failConnectionCheckout``, ``ConnectionFailurePayload``) is a ``connection`` event with
+``failed`` set and no hold: the exception's class and SQLState, never its message. ``waitNanos`` is null, since no
+event marks when the attempt began, and BootUI's ``startNanos`` is absent for the same reason. ``handle_error`` reports
+only an error of the dialect's DBAPI ``Error`` class raised while ``Engine.connect()`` connects. A pool timeout, any
+error of ``Engine.raw_connection()``, and a connect error of another class fire no event, so they are not recorded
+here. A connection refused to asyncpg is of another class (an ``OSError``), and so are asyncpg's own connect errors on
+SQLAlchemy 2.0.38, which does not translate them as 2.1.6 does, and a non-DBAPI error of a custom ``creator``.
 """
 
 # pyright: reportPrivateUsage=false
@@ -38,8 +47,11 @@ from typing import TYPE_CHECKING, Any
 
 from sharpit.engine import otel
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST, RequestInfo
+from sharpit.engine.capture.journal import SCALAR_BYTES
 from sharpit.engine.sources import dispatch  # the module, not its names: dispatch imports this package
+from sharpit.engine.sqla import leases
 from sharpit.engine.sqla import listeners as _listeners  # the module: listeners imports this one
+from sharpit.engine.sqltext import sql_state
 
 if TYPE_CHECKING:
     from sharpit.engine.context import SharpitContext
@@ -47,17 +59,32 @@ if TYPE_CHECKING:
 CHECKOUT_KEY = "sharpit_connection"
 SOURCE = "connection"
 UNKNOWN_STATEMENTS = -1  # an unknown count; BootUI defines -1 only for ``checkoutNanos``: see the module note
+_KEYS = (
+    "source", "epochMillis", "durationNanos", "traceId", "thread", "requestId", "failedOrSlow", "dataSource",
+    "waitNanos", "statements", "checkoutNanos",
+)  # fmt: skip
+# every key's length, the source's text and the six numbers: what the journal's ``_flat`` charges for each event
+_EVENT_BYTES = sum(map(len, _KEYS)) + len(SOURCE) + 6 * SCALAR_BYTES
+_MAX_CLASS_LENGTH = 256
 
 
 class Checkout:
     """One connection from checkout to release."""
 
-    __slots__ = ("contexts", "cursors", "epoch_ms", "obtained_ns", "pool", "request_id", "thread", "trace_id")
+    __slots__ = (
+        "connection_id", "contexts", "cursors", "epoch_ms", "marks", "obtained_ns", "proxy", "request_id", "thread",
+        "trace_id", "tracked",
+    )  # fmt: skip
 
-    def __init__(self, contexts: list[SharpitContext], pool: object, request: RequestInfo | None) -> None:
+    def __init__(
+        self, contexts: list[SharpitContext], marks: leases.PoolMarks, request: RequestInfo | None, connection_id: int
+    ) -> None:
         self.contexts = [weakref.ref(c) for c in contexts]  # a leaked connection must not keep an install alive
         self.cursors = _cursors(contexts)
-        self.pool = pool
+        self.marks = marks
+        self.connection_id = connection_id  # tells this lease from the record's next one
+        self.proxy: weakref.ref[Any] | None = None  # set, with ``tracked``, by ``leases.track``
+        self.tracked = True
         self.request_id = None if request is None else request.id  # not the request: a record's info outlives it
         self.epoch_ms = time.time_ns() // 1_000_000
         self.thread = threading.current_thread().name
@@ -91,15 +118,25 @@ def _count_statements(ctx: SharpitContext, state: Checkout, connection_id: str |
 
 def checkout(dbapi_connection: Any, record: Any, proxy: Any) -> None:
     """Start following the connection just obtained, when a journal that records the source will take it."""
-    del dbapi_connection
     try:
-        record.info.pop(CHECKOUT_KEY, None)  # left by a checkout whose checkin listener was gone: not ours
+        info = record.info
+        stale: Checkout | None = info.pop(CHECKOUT_KEY, None)
+        if stale is not None:  # left by a checkout whose checkin listener was gone: not ours
+            leases.release(stale, None)
+        pool = getattr(proxy, "_pool", None)
+        marks: leases.PoolMarks | None = info.get(leases.MARKS_KEY)
+        if marks is None:
+            marks = info[leases.MARKS_KEY] = leases.marks_of(pool)
+        marks.sample()  # before the next line: sharpit's own reads take a slot too
         if INTERNAL.get():
             return
-        pool = getattr(proxy, "_pool", None)
         targets = dispatch.connection_targets(pool, SOURCE)
         if targets:  # a source the journal does not record follows nothing and counts nothing, as BootUI's
-            record.info[CHECKOUT_KEY] = Checkout(targets, pool, REQUEST.get())
+            state = info[CHECKOUT_KEY] = Checkout(targets, marks, REQUEST.get(), id(dbapi_connection))
+            leases.track(state, proxy)
+            if not marks.names:  # learned now: the pool can be replaced before its first release
+                for ctx in targets:
+                    marks.name_for(ctx)
     except Exception as exc:  # noqa: BLE001 - a listener never changes the host's checkout
         dispatch.routing_failed(exc)
 
@@ -107,12 +144,18 @@ def checkout(dbapi_connection: Any, record: Any, proxy: Any) -> None:
 def checkin(dbapi_connection: Any, record: Any) -> None:
     """The application released the connection: offer its event once (a second checkin finds no state)."""
     try:
-        state: Checkout | None = record.info.pop(CHECKOUT_KEY, None)
+        released_ns = time.perf_counter_ns()  # first, so the hold ends before the bookkeeping below
+        info = record.info
+        marks: leases.PoolMarks | None = info.get(leases.MARKS_KEY)
+        if marks is not None:
+            marks.sample()  # the slot still counts as taken here
+        state: Checkout | None = info.pop(CHECKOUT_KEY, None)
         if state is None:
             return
+        leases.release(state, marks)
         if dbapi_connection is None:
             return  # an invalidated record: includes a checkout that failed after our listener, never the app's
-        held = max(0, time.perf_counter_ns() - state.obtained_ns)
+        held = max(0, released_ns - state.obtained_ns)
         connection_id = hex(id(dbapi_connection))
         for ref in state.contexts:
             ctx = ref()
@@ -122,6 +165,71 @@ def checkin(dbapi_connection: Any, record: Any) -> None:
         dispatch.routing_failed(exc)
 
 
+def detach(dbapi_connection: Any, record: Any) -> None:
+    """The connection left its pool: by ``Connection.detach()``, or an async one was collected without close.
+
+    SQLAlchemy returns the record to the pool before it fires this event, so another caller can already have taken it:
+    its ``info`` may be cleared, or hold that caller's lease. The lease is matched by its connection, and the record is
+    only read: its next checkout clears the ``info`` first."""
+    try:
+        connection_id = id(dbapi_connection)
+        state: Checkout | None = record.info.get(CHECKOUT_KEY)
+        if state is None or state.connection_id != connection_id:
+            # shortcut: a lease past the tracking cap is not found here; index leases by connection if that matters
+            state = leases.of_connection(connection_id)
+        marks: leases.PoolMarks | None = record.info.get(leases.MARKS_KEY)
+        if marks is None and state is not None:
+            marks = state.marks
+        if marks is not None:
+            marks.unproven = leases.DETACHED
+        if state is not None:
+            leases.release(state, marks)
+    except Exception as exc:  # noqa: BLE001 - a listener never changes the host's detach
+        dispatch.routing_failed(exc)
+
+
+def failed(exception_context: Any) -> None:
+    """A connect failed, so the application got no connection: offer the failure (``handle_error`` calls this)."""
+    engine = exception_context.engine
+    if engine is None or exception_context.is_pre_ping:  # a failed pre-ping reconnects: the checkout goes on
+        return
+    leases.marks_of(engine.pool).unproven = leases.CONNECT_FAILED  # its slot came back without a ``checkin``
+    if INTERNAL.get():
+        return
+    error = exception_context.sqlalchemy_exception or exception_context.original_exception
+    for ctx in dispatch.connection_targets(engine.pool, SOURCE):
+        if _listeners.routes_statements(ctx):
+            _offer_failure(ctx, engine.pool, error)
+
+
+def _offer_failure(ctx: SharpitContext, pool: object, error: BaseException) -> None:
+    journal = ctx.capture.journal
+    request = REQUEST.get()
+    if journal is None:
+        return
+    journal.offer_flat(
+        {
+            "source": SOURCE,
+            "epochMillis": time.time_ns() // 1_000_000,
+            "durationNanos": 0,  # no connection was held
+            "traceId": otel.current_trace_id(),
+            "thread": threading.current_thread().name,
+            "requestId": None if request is None else request.id,
+            "failedOrSlow": True,
+            "dataSource": leases.marks_of(pool).name_for(ctx),
+            "waitNanos": None,
+            "failed": True,
+            "exceptionClass": _class_name(error),
+            "sqlState": sql_state(error),
+        }
+    )
+
+
+def _class_name(error: BaseException) -> str:
+    kind = type(error)
+    return f"{kind.__module__}.{kind.__qualname__}"[:_MAX_CLASS_LENGTH]
+
+
 def _offer(ctx: SharpitContext, state: Checkout, held: int, connection_id: str) -> None:
     journal = ctx.capture.journal
     recorder = ctx.capture.sql_trace
@@ -129,7 +237,10 @@ def _offer(ctx: SharpitContext, state: Checkout, held: int, connection_id: str) 
     if journal is None or recorder is None or not _listeners.routes_statements(ctx):
         return
     try:  # the event is built inside the guard: a failure loses this event, never the host's release
-        registry = ctx.capture.engine_registry
+        name = state.marks.name_for(ctx)
+        size = _EVENT_BYTES + len(state.thread)
+        for text in (state.trace_id, state.request_id, name):
+            size += SCALAR_BYTES if text is None else len(text)
         journal.offer_flat(
             {
                 "source": SOURCE,
@@ -139,11 +250,12 @@ def _offer(ctx: SharpitContext, state: Checkout, held: int, connection_id: str) 
                 "thread": state.thread,
                 "requestId": state.request_id,  # checkout routed to its own request's context only
                 "failedOrSlow": recorder.slow_held(held),
-                "dataSource": registry.name_of_pool(state.pool) if registry is not None else None,
+                "dataSource": name,
                 "waitNanos": 0,
                 "statements": _count_statements(ctx, state, connection_id),
                 "checkoutNanos": state.obtained_ns,
             },
+            size,
             started=state.epoch_ms if state.request_id is not None or state.trace_id is not None else 0,
         )
     except Exception as exc:  # noqa: BLE001

@@ -114,6 +114,8 @@ FRAGMENTS_0_13_0 = [
     ("advisor-changes", "0.13.0-advisor-changes.tsv"),
     ("advisor-copy-for-ai", "0.13.0-advisor-copy-for-ai.tsv"),
     ("large-result-set", "0.13.0-large-result-set.tsv"),
+    ("connections", "0.13.0-connections.tsv"),
+    ("pool-demand", "0.13.0-pool-demand.tsv"),
     ("python-fields", "0.13.0-python-fields.tsv"),
     ("rest-api", "0.13.0-rest-api.tsv"),
     ("clear-recording", "0.13.0-clear-recording.tsv"),

@@ -35,6 +35,8 @@ from sharpit.engine.collectors.insights.sqlcapture import UNREADABLE as SQL_CAPT
 from sharpit.engine.collectors.insights.sqlcapture import for_context as sql_capture_for
 from sharpit.engine.collectors.insights.text import UNDER_DEFAULT_FLOOR, counted, stable_hash
 from sharpit.engine.spi import RouteInfo
+from sharpit.engine.sqla import leases
+from sharpit.engine.sqla.leases import OpenConnections, Pools
 
 if TYPE_CHECKING:
     from sharpit.engine.context import SharpitContext
@@ -349,6 +351,8 @@ class InsightsService:
         declared_routes: Callable[[], Sequence[RouteInfo] | None] | None = None,
         disabled_reason: DisabledReason | None = None,
         open_transactions: Callable[[], tuple[dict[str, object], ...]] | None = None,
+        open_connections: Callable[[], OpenConnections] | None = None,
+        pool_facts: Callable[[], Pools] | None = None,
     ) -> None:
         self.journal = journal
         self.declared_routes = declared_routes
@@ -357,6 +361,8 @@ class InsightsService:
         self.producing = producing  # None: every produced source's producer can run
         self.disabled_reason = disabled_reason
         self.open_transactions = open_transactions
+        self.open_connections = open_connections or OpenConnections  # default: none is known to be open
+        self.pool_facts = pool_facts or Pools  # default: no pool is known
         self.sql_capture = sql_capture or SqlCapture.capturing  # RuntimeInsightsService.sqlCapture, default capturing
         self.panel_enabled = panel_enabled  # None: every panel counts as enabled
         # BootUI rejects a non-positive threshold at startup; sharpit takes the default (settings fail-safe)
@@ -401,6 +407,7 @@ class InsightsService:
         if self.journal is None:
             return _report(False, DISABLED, None, [], [], [], []), {}, None
         open_tx = self.open_transactions() if self.open_transactions is not None else ()
+        open_connections = self.open_connections()  # before the journal: a lease that ends in between is in both
         snapshot = project(
             self.journal,
             self.ai_token_threshold,
@@ -410,6 +417,8 @@ class InsightsService:
             self.shared_pools,
             self.disabled_reason,
         )
+        # after the journal: a pool that fills in between then reads as full, never as proof that nobody waited
+        snapshot = replace(snapshot, open_connections=open_connections, pools=self._pools())
         capture = self._capture()
         snapshot = _with_capture(snapshot, capture, open_tx)
         checks: list[Row] = []
@@ -435,6 +444,14 @@ class InsightsService:
             {str(row["id"]): (row, finding) for row, finding in found},
             snapshot,
         )
+
+    def _pools(self) -> Pools:
+        """The pools are the host's objects: when one cannot be read, every wait is unknown and the report goes on."""
+        try:
+            return self.pool_facts()
+        except Exception as error:  # noqa: BLE001 - the report never fails over this question
+            logger.debug("the connection pools could not be read (%s)", type(error).__name__)
+            return Pools()
 
     def _capture(self) -> SqlCapture:
         """RuntimeInsightsService.sqlCapture: asked once per report; null is capturing, a failure is not recorded."""
@@ -566,5 +583,7 @@ def insights_service(ctx: SharpitContext) -> InsightsService:
             ctx.introspector.routes,
             disabled_reason,
             open_transactions,
+            lambda: leases.open_connections(ctx),
+            lambda: leases.pool_facts(ctx),
         ),
     )

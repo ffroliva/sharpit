@@ -532,6 +532,22 @@ def test_an_extension_created_but_not_preloaded_is_skipped_and_later_sections_st
     assert [s["id"] for s in data.sections if s["status"] != "AVAILABLE"] == ["statements"]
 
 
+class _WrappedStatementsNotPreloaded(FakePgConnection):
+    def exec_driver_sql(self, sql: str) -> Any:
+        if "pg_stat_statements s" in sql:
+            self.sql.append(sql)
+            self.aborted = True
+            raise RuntimeError("the read failed") from _DriverError("not preloaded", " 55000 ")
+        return super().exec_driver_sql(sql)
+
+
+def test_a_section_reads_the_sqlstate_of_a_cause_as_the_connection_journal_does() -> None:
+    data = collect(_WrappedStatementsNotPreloaded(), MASKED, RowLimits(), ReadBudget.start(15.0))
+    statements = data.section("statements")
+    assert statements is not None
+    assert statements["status"] == "SKIPPED"
+
+
 def test_an_extension_not_installed_is_skipped_with_a_reason_in_a_full_read() -> None:
     # derived: coordinator request: the not-installed case inside a whole read
     conn = FakePgConnection().with_rows("EXTENSION", {"relation": None, "exec_naming": 0})

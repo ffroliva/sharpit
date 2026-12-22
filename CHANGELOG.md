@@ -32,6 +32,18 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - Runtime Insights check `large-result-set`, ported from BootUI, reports a SELECT that returned 500 rows or more, or an
   unlimited one that returned 100 or more beside a page of the same table. It judges psycopg 3, asyncpg and PyMySQL
   results that are not streamed; a SELECT whose row count is not known is counted as not judged.
+- A failed database connect appears in the runtime journal and the request timeline with its exception class and
+  SQLState, ported from BootUI. The message, user and password are never stored; the data source name holds the host,
+  port and database. The time waited is reported as unknown, because SQLAlchemy does not report it. A connection refused
+  to asyncpg and a failed `Engine.raw_connection()` do not appear, because SQLAlchemy fires no event for them.
+- Runtime Insights check `pool-demand`, ported from BootUI, reports the connection checkouts that timed out and their
+  routes. BootUI names the data source; SQLAlchemy does not report which pool a timeout came from, so the finding lists
+  the pools known in the process, by name, with the limit, the pool timeout and the most connections sharpit saw checked
+  out at once of each, which is a lower bound. It also shows the share of hold time spent outside SQL per data source.
+  SQLAlchemy does not report how long a checkout waited, so a data source whose waits are not ruled out is reported as
+  undecided with the reason, such as a pool that was full at least once or a failed connect. For the others the check
+  states only what was recorded; a wait while connection attempts were failing is not seen. No larger pool size is
+  suggested.
 - `POST /sharpit/api/activity/journal/clear`, ported from BootUI's **Clear recording**, empties the runtime journal, the
   Side Effects rows and the retained HTTP exchanges. It needs the body `{"confirm": true}`; the counts since startup
   stay, and a running request that loses a recorded event to the clear is left out of Runtime Insights.

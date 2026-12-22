@@ -40,6 +40,7 @@ from sharpit.engine.sqltext.render import (
 from sharpit.engine.sqltext.row_limits import UNREADABLE_REASONS
 from sharpit.engine.sqltext.row_limits import Analysis as RowLimitFacts
 from sharpit.engine.sqltext.row_limits import analyze as row_limit_facts
+from sharpit.engine.sqltext.sqlstate import sql_state
 
 if TYPE_CHECKING:
     from sharpit.engine.masking import Masker
@@ -209,6 +210,7 @@ def is_select_fingerprint(fingerprint: str | None) -> bool:
 
 
 __all__ = [
+    "sql_state",
     "RowLimitFacts",
     "row_limit_facts",
     "LEXER",
