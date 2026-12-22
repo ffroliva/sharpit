@@ -39,6 +39,7 @@ BOOTUI_KINDS = (
     ("readonly-candidate-transaction", "Read-write transactions that only read", REQ,
      {"orm", "transaction", "sql"}, set()),
     ("paged-without-order", "Paged without ORDER BY", REQ, {"sql"}, set()),
+    ("large-result-set", "Large SQL result sets", REQ, {"sql"}, set()),
     ("transaction-across-remote-call", "Transactions open across remote calls", REQ, {"transaction"},
      {"connection", "rest-client", "ai"}),
     ("lazy-sql-after-handler", "SQL after the handler returned", REQ, {"http", "sql"}, {"transaction"}),
@@ -53,7 +54,7 @@ BOOTUI_KINDS = (
 )  # fmt: skip
 
 
-def test_insights_registry_lists_29_kinds_in_bootui_order() -> None:
+def test_insights_registry_lists_30_kinds_in_bootui_order() -> None:
     assert len(registry.KINDS) == len(BOOTUI_KINDS)
     assert [spec.kind for spec in registry.KINDS] == [row[0] for row in BOOTUI_KINDS]
 

@@ -52,6 +52,7 @@ MAX_CALL_SITES_PER_GROUP = 5
 MAX_PARAMETER_SETS = 5
 MAX_PARAMETERS_PER_SET = 5
 MAX_CALL_SITE_FRAMES = 64
+MAX_ROWCOUNT = 2**63 - 1  # Java's Long.MAX_VALUE: a driver reports this or more for "not known"
 PAUSED = "Recording is paused. Resume it to capture new queries."
 PARAMETERS_SHOWN = (
     "Bound parameter values are captured in clear text. Set SHARPIT_SQL_TRACE_CAPTURE_PARAMETERS=false to hide them."
@@ -165,6 +166,11 @@ def _truncate(text: str, limit: int) -> str:
 
 def _batch_size(parameters: object, batch_size: int | None) -> int:
     return batch_size if batch_size is not None else len(cast_sequence(parameters))
+
+
+def known_rowcount(rowcount: int) -> int | None:
+    """``rowcount`` when the driver knows it: not -1, nor the 2**64 - 1 of an unbuffered PyMySQL cursor."""
+    return rowcount if 0 <= rowcount < MAX_ROWCOUNT else None
 
 
 def _statement_output(masker: Masker, max_sql_length: int, sql: str, dialect: Dialect) -> tuple[Shape, str, str]:
@@ -341,7 +347,7 @@ class SqlTraceRecorder:
             "durationMillis": millis,
             "success": success and error is None,
             "errorMessage": error_message,
-            "affectedRows": rowcount if rowcount >= 0 and error is None else None,
+            "affectedRows": known_rowcount(rowcount) if error is None else None,
             "batchSize": _batch_size(parameters, batch_size) if executemany and has_parameters else 0,
             "connectionId": connection_id,
             "thread": thread,

@@ -323,6 +323,18 @@ def test_flags_slow_queries_by_threshold():
     assert _entries(off)[0]["slow"] is False
 
 
+@pytest.mark.parametrize(
+    ("rowcount", "shown"),
+    [(3, 3), (0, 0), (2**63 - 1, None), (2**64 - 1, None), (-1, None)],
+    ids=["exact", "none", "signed-sentinel", "unbuffered-pymysql", "unknown"],
+)
+def test_affected_rows_never_shows_a_driver_sentinel(rowcount: int, shown: int | None):
+    """PyMySQL's unbuffered cursor sets ``rowcount`` to 18446744073709551615 before its rows are read."""
+    recorder = _recorder()
+    _record(recorder, "select", rowcount=rowcount)
+    assert _entries(recorder)[0]["affectedRows"] == shown
+
+
 def test_computes_aggregate_stats():
     # ported: SqlTraceRecorderTests.computesAggregateStats
     recorder = _recorder()

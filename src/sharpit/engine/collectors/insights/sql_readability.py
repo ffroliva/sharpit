@@ -11,6 +11,9 @@ from sharpit.engine.sqltext import MASK, UNSUPPORTED_STATEMENT, is_select_finger
 
 UNREADABLE = frozenset({MASK, UNSUPPORTED_STATEMENT})
 SET_OPERATION = re.compile(r"\b(union|intersect|except)\b", re.IGNORECASE)
+# a quoted table name is masked to "?" in the journal, after its schema if that is not quoted
+MASKED_NAME = r"(?:[\w$]+\s*\.\s*)*\?"
+MASKED_READ = re.compile(rf"\b(?:from|join)\s+{MASKED_NAME}", re.IGNORECASE)
 WRITE = re.compile(r"\s*(insert|update|delete|merge|replace)\b", re.IGNORECASE)
 
 

@@ -16,7 +16,7 @@ from sharpit.engine.collectors.insights import listing
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
 from sharpit.engine.collectors.insights.requests import Request, ids_withheld, project_requests
 from sharpit.engine.collectors.insights.snapshot import Snapshot
-from sharpit.engine.collectors.insights.sql_readability import read_statement
+from sharpit.engine.collectors.insights.sql_readability import MASKED_NAME, MASKED_READ, read_statement
 from sharpit.engine.collectors.insights.text import counted, stable_hash, statement_ref, statement_text, unit
 from sharpit.engine.collectors.insights.transaction_windows import TransactionWindows, Window
 
@@ -30,10 +30,7 @@ IMPLEMENTED = True
 AUTOCOMMIT = "autocommit"
 MIN_READ_THEN_WRITE = 3
 _DETACHED_VERBS = frozenset({"update", "delete", "merge"})
-# a quoted table name is masked to "?" in the journal, after its schema if that is not quoted
-_MASKED_NAME = r"(?:[\w$]+\s*\.\s*)*\?"
-_MASKED_TARGET = re.compile(rf"\b(?:update|delete\s+from|merge\s+into)\s+{_MASKED_NAME}", re.IGNORECASE)
-_MASKED_READ = re.compile(rf"\b(?:from|join)\s+{_MASKED_NAME}", re.IGNORECASE)
+_MASKED_TARGET = re.compile(rf"\b(?:update|delete\s+from|merge\s+into)\s+{MASKED_NAME}", re.IGNORECASE)
 COLUMNS = ["Request", "Recorded groups", "Boundaries"]
 WHAT_TO_CHECK = [
     "If these writes must succeed together, verify which resources and transaction managers own "
@@ -234,7 +231,7 @@ def _matching_write(
 ) -> tuple[str, dict[str, object], bool] | None:
     """The first table ``read`` names that was written, its write, and whether both name one data source."""
     read_source = _data_source(read)
-    for table in sql_tables(_MASKED_READ.sub(" ", sql)):  # "from public.?" names no table
+    for table in sql_tables(MASKED_READ.sub(" ", sql)):  # "from public.?" names no table
         if (write := write_by_table.get(table)) is None:
             continue
         write_source = _data_source(write)
@@ -259,7 +256,7 @@ def _detached_read_then_write(
     sql_events = request.children["sql"]
     masked_read = False
     for event, sql, shape, read_boundary in _earlier_reads(sql_events, windows, write_boundary):
-        masked_read = masked_read or _MASKED_READ.search(sql) is not None
+        masked_read = masked_read or MASKED_READ.search(sql) is not None
         if (match := _matching_write(event, sql, write_by_table)) is None:
             continue
         table, write, sources_known = match

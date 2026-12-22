@@ -73,7 +73,7 @@ def test_get_returns_the_report_with_every_bootui_key() -> None:
     assert list(body) == REPORT_KEYS
     assert list(body["window"]) == WINDOW_KEYS
     assert body["available"] is True
-    assert len(body["checks"]) == 29
+    assert len(body["checks"]) == 30
 
 
 # ported: RuntimeInsightsControllerTests.sqlChecksAreUnavailableOnSpringMvcAndWebFluxWhenNoDataSourceIsTraced (disabled)
