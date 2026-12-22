@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import os
+import signal
+import subprocess
 import sys
 import threading
 import weakref
@@ -16,9 +19,10 @@ from typing import Any
 
 import pytest
 
+import sharpit
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo, internal
 from sharpit.engine.sensors.allocator import TOOL_IDS, MonitoringToolAllocator
-from sharpit.engine.sensors.audit import AuditHub
+from sharpit.engine.sensors.audit import BUSY, AuditHub
 from sharpit.engine.sensors.sinks.watch import IDS_TAKEN, Argument, Watch, WatchHub, find
 
 LIBRARY = "sharpit_test_library"
@@ -36,6 +40,21 @@ async def send(name):
 
 def each(name):
     yield name
+
+def feature(name, state):
+    return state
+
+def digest(name, *args, **kwargs):
+    return name
+
+def strict(name, *, usedforsecurity=True):
+    return name
+
+def seal(key, algorithm, mode):
+    return "sealed"
+
+def nested(name):
+    return new(name)
 
 class Cipher:
     def __init__(self, name):
@@ -116,7 +135,7 @@ class Recorder:
         self.values.append(watch.read(*values))
         self.callers.append(caller.f_code.co_name if caller is not None else None)
         if self._on_seen is not None:
-            self._on_seen(values[0])
+            self._on_seen(*values)
 
     def unread(self) -> None:
         self.skipped += 1
@@ -209,6 +228,120 @@ def test_sharpits_own_work_is_not_seen_and_the_hosts_is(hub: WatchHub, library: 
     assert recorder.values == ["host"]
 
 
+def _all(*values: Any) -> tuple[Any, ...]:
+    return values
+
+
+SECURITY = Argument("usedforsecurity", (bool, int), optional=True)
+
+
+def test_several_arguments_are_handed_over_in_order(hub: WatchHub, library: ModuleType) -> None:
+    recorder = Recorder(Watch(LIBRARY, "feature", _all, (Argument("name"), Argument("state", (bool, int)))))
+    hub.enable(recorder)
+    library.feature("external", True)
+    library.feature(state=0, name="external")
+    library.feature("external", object())
+    assert recorder.values == [("external", True), ("external", 0)]
+    assert recorder.skipped == 1
+
+
+@pytest.mark.parametrize("qualname", ["digest", "strict"], ids=["key", "parameter"])
+def test_an_optional_argument_is_read_as_a_key_or_as_a_parameter(
+    hub: WatchHub, library: ModuleType, qualname: str
+) -> None:
+    recorder = Recorder(Watch(LIBRARY, qualname, _all, (Argument("name"), SECURITY)))
+    hub.enable(recorder)
+    getattr(library, qualname)("md5", usedforsecurity=False)
+    getattr(library, qualname)("md5")
+    getattr(library, qualname)("md5", usedforsecurity="no")
+    assert recorder.values == [("md5", False), ("md5", None if qualname == "digest" else True)]
+    assert recorder.skipped == 1
+
+
+def test_hashlib_new_is_read_with_its_keyword(hub: WatchHub) -> None:
+    import hashlib
+
+    recorder = Recorder(Watch("hashlib", "new", _all, (Argument("name"), SECURITY)))
+    hub.enable(recorder)
+    hashlib.new("md5", b"text", usedforsecurity=False)
+    hashlib.new("sha256", b"text")
+    assert recorder.values == [("md5", False), ("sha256", None)]
+
+
+def test_a_keyword_lookup_runs_no_comparison_of_the_hosts(hub: WatchHub, library: ModuleType) -> None:
+    ran: list[str] = []
+
+    class Key(str):
+        def __hash__(self) -> int:
+            return str.__hash__(self)
+
+        def __eq__(self, other: object) -> bool:
+            ran.append("__eq__")
+            return str.__eq__(self, other)
+
+    options = {Key("usedforsecurity"): False}
+    recorder = Recorder(Watch(LIBRARY, "digest", _all, (Argument("name"), SECURITY)))
+    hub.enable(recorder)
+    library.digest("md5", **options)
+    assert ran == []
+    assert recorder.values == [("md5", None)]
+
+
+def test_the_name_of_a_type_is_read_and_the_object_is_not(hub: WatchHub, library: ModuleType) -> None:
+    ran: list[str] = []
+
+    class Loud(type):
+        @property
+        def __name__(cls) -> str:  # type: ignore[override]
+            ran.append("__name__")
+            return "Quiet"
+
+    class TripleDES(metaclass=Loud):
+        def __getattribute__(self, name: str) -> Any:
+            ran.append(name)
+            return object.__getattribute__(self, name)
+
+    class ECB:
+        pass
+
+    recorder = Recorder(Watch(LIBRARY, "seal", _all, (Argument("algorithm", None), Argument("mode", None))))
+    hub.enable(recorder)
+    library.seal(b"key", TripleDES(), ECB())
+    assert recorder.values == [("TripleDES", "ECB")]
+    assert ran == []
+
+
+def test_a_watch_without_arguments_reads_no_local(
+    hub: WatchHub, library: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Frame:
+        f_back = None
+
+        @property
+        def f_locals(self) -> dict[str, Any]:
+            read.append("f_locals")
+            return {}
+
+    read: list[str] = []
+    recorder = Recorder(Watch(LIBRARY, "seal", lambda: "DES"))
+    hub.enable(recorder)
+    library.seal(b"key", None, None)
+    hub._deliver(next(iter(hub._watched.values())), Frame())  # type: ignore[arg-type]
+    assert recorder.values == ["DES", "DES"]
+    assert read == []
+
+
+def test_a_call_from_the_watched_package_itself_can_be_left_out(hub: WatchHub, library: ModuleType) -> None:
+    arguments = (Argument("name"),)
+    outside, every = Recorder(Watch(LIBRARY, "new", _same, arguments, own_calls=False)), Recorder()
+    hub.enable(outside)
+    hub.enable(every)
+    library.nested("inside")
+    library.new("outside")
+    assert outside.values == ["outside"]
+    assert every.values == ["inside", "outside"]
+
+
 # ---- the host is never disturbed --------------------------------------------------------------------------------
 
 
@@ -283,6 +416,131 @@ def test_the_watched_calls_locals_are_freed_when_it_returns(hub: WatchHub, fails
         sys.modules.pop(LIBRARY, None)
     assert recorder.values == ["md5"]
     assert alive is None
+
+
+KEPT = """
+def plain(name, key, box):
+    alive = box(key)
+    key = None
+    return alive() is not None
+
+def closed(name, key, box):
+    held = lambda: (name, key)
+    alive = box(key)
+    key = None
+    return alive() is not None
+
+async def awaited(name, key, box):
+    alive = box(key)
+    key = None
+    return alive() is not None
+"""
+
+
+def _kept(module: ModuleType, qualname: str) -> bool:
+    """Whether the call's second argument outlives the variable that held it."""
+
+    class Key:
+        pass
+
+    held = [Key()]
+    made = getattr(module, qualname)("md5", held.pop(), weakref.ref)
+    if qualname != "awaited":
+        return made
+    try:
+        made.send(None)
+    except StopIteration as done:
+        return done.value
+    return True
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["read", "error"])
+@pytest.mark.parametrize("qualname", ["plain", "closed", "awaited"])
+def test_no_argument_is_kept_while_the_call_still_runs(hub: WatchHub, qualname: str, fails: bool) -> None:
+    module = _library(source=KEPT)
+    recorder = Recorder(watch(qualname), on_seen=(lambda _value: 1 / 0) if fails else None)
+    try:
+        unwatched = _kept(module, qualname)
+        hub.enable(recorder)
+        kept = _kept(module, qualname)
+    finally:
+        sys.modules.pop(LIBRARY, None)
+    assert recorder.values == ["md5"]
+    assert unwatched is False
+    assert kept is False
+
+
+def test_a_tool_that_kept_the_calls_locals_finds_them_unchanged(hub: WatchHub, library: ModuleType) -> None:
+    start, tool_id, kept = sys.monitoring.events.PY_START, sys.monitoring.PROFILER_ID, []
+    if sys.monitoring.get_tool(tool_id) is not None:
+        pytest.skip("the profiler's tool id is occupied")
+    hub.enable(recorder := Recorder())
+    sys.monitoring.use_tool_id(tool_id, "other")
+    try:
+        sys.monitoring.register_callback(tool_id, start, lambda *_event: kept.append(sys._getframe(1).f_locals))
+        sys.monitoring.set_local_events(tool_id, library.new.__code__, start)
+        library.new("md5", b"text")
+        seen = [dict(found) for found in kept]
+    finally:
+        sys.monitoring.set_local_events(tool_id, library.new.__code__, 0)
+        sys.monitoring.register_callback(tool_id, start, None)
+        sys.monitoring.free_tool_id(tool_id)
+    assert recorder.values == ["md5"]
+    assert seen[0]["name"] == "md5"
+
+
+# ---- exceptions that are not errors ---------------------------------------------------------------------------------
+
+
+def _own_reader(statement: str, **names: Any) -> Callable[[Any], None]:
+    """A reader whose code is one of sharpit's own files."""
+    filename = os.path.join(os.path.dirname(sharpit.__file__), "engine", "sensors", "sinks", "reader.py")
+    exec(compile(f"def read(_value):\n    {statement}\n", filename, "exec"), names)
+    return names["read"]
+
+
+@pytest.mark.parametrize("statement", ["raise SystemExit", "exit_now()", "raise KeyboardInterrupt"])
+def test_a_readers_own_exit_never_reaches_the_host(hub: WatchHub, library: ModuleType, statement: str) -> None:
+    recorder = Recorder(on_seen=_own_reader(statement, exit_now=sys.exit))
+    hub.enable(recorder)
+    escaped = ""
+    try:
+        library.new("md5")
+    except BaseException as error:
+        escaped = type(error).__name__
+    assert escaped == ""
+    assert recorder.errors == ["KeyboardInterrupt" if "Keyboard" in statement else "SystemExit"]
+
+
+def _stop(*_signal: object) -> None:
+    raise SystemExit(3)
+
+
+def _interrupt(*_signal: object) -> None:
+    raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize(
+    ("handler", "raised"),
+    [(signal.default_int_handler, "KeyboardInterrupt"), (_interrupt, "KeyboardInterrupt"), (_stop, "SystemExit")],
+    ids=["ctrl-c", "handler", "exit"],
+)
+def test_a_signal_during_the_callback_reaches_the_host(
+    hub: WatchHub, library: ModuleType, handler: Any, raised: str
+) -> None:
+    recorder = Recorder(on_seen=_own_reader("send(signal)", send=signal.raise_signal, signal=signal.SIGINT))
+    hub.enable(recorder)
+    before = signal.signal(signal.SIGINT, handler)
+    escaped = ""
+    try:
+        library.new("md5")
+    except BaseException as error:
+        escaped = type(error).__name__
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert escaped == raised
+    assert BUSY.active is False
+    assert recorder.errors == []
 
 
 # ---- one busy flag with the audit hub ----------------------------------------------------------------------------
@@ -468,10 +726,11 @@ def test_a_monitoring_failure_gives_a_reason_and_frees_the_id(
         (watch("Gone.__init__"), "{0}.Gone.__init__ was not found"),
         (watch(argument="algorithm"), "{0}.new has no parameter named algorithm"),
         (watch(argument="rest"), "{0}.new has no parameter named rest"),
+        (watch("closed", "on", optional=True), "{0}.closed has no parameter named on"),
         (watch("Cipher"), "{0}.Cipher is not a Python function, so its calls cannot be watched"),
         (watch("sqrt", "x", module="math"), "math.sqrt is not a Python function, so its calls cannot be watched"),
     ],
-    ids=["function", "class", "argument", "variadic", "class-object", "built-in"],
+    ids=["function", "class", "argument", "variadic", "optional", "class-object", "built-in"],
 )
 def test_what_cannot_be_watched_says_why(library: ModuleType, named: Watch, reason: str) -> None:
     import math
@@ -582,6 +841,30 @@ def test_a_resumable_function_is_refused_only_while_another_tool_handles_excepti
     assert plain.values == ["plain"]
 
 
+@pytest.mark.parametrize("beside", [False, True], ids=["watched", "refused"])
+def test_a_request_looks_again_only_when_something_changed(
+    hub: WatchHub,
+    library: ModuleType,
+    exception_tool: Callable[[bool], None],
+    monkeypatch: pytest.MonkeyPatch,
+    beside: bool,
+) -> None:
+    exception_tool(beside)
+    recorder = Recorder(watch("send"))
+    hub.enable(recorder)
+    looks: list[None] = []
+    settle = hub._settle
+    monkeypatch.setattr(hub, "_settle", lambda: looks.append(None) or settle())
+    hub.refresh()
+    hub.refresh()
+    unchanged = len(looks)
+    exception_tool(not beside)
+    hub.refresh()
+    hub.refresh()
+    assert unchanged == 0
+    assert len(looks) == 1
+
+
 # ---- nothing is kept alive -----------------------------------------------------------------------------------------
 
 
@@ -627,3 +910,42 @@ def test_a_spent_watcher_is_unwatched_at_the_next_refresh(hub: WatchHub, library
     hub.refresh()
     assert recorder.values == ["md5"]
     assert _ids() == [None, None]
+
+
+# ---- a forked child -------------------------------------------------------------------------------------------------
+
+FORKED = """
+import os, sys, threading, time, types
+from sharpit.engine.sensors.sinks.watch import Watch, hub
+
+module = types.ModuleType("forked_library")
+exec("def new(): pass", module.__dict__)
+sys.modules["forked_library"] = module
+
+class Watcher:
+    context_id, spent, watches = "app", False, (Watch("forked_library", "new", lambda: None),)
+    def settled(self, *_state): pass
+
+def hold():
+    with hub._lock:
+        held.set()
+        time.sleep(0.3)
+
+held = threading.Event()
+threading.Thread(target=hold).start()
+held.wait()
+child = os.fork()
+if child == 0:
+    import signal
+    signal.alarm(5)
+    watcher = Watcher()
+    hub.enable(watcher)
+    os._exit(0 if sys.monitoring.get_tool(3) == "sharpit" else 1)
+print(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no fork on Windows")
+def test_a_child_forked_during_a_switch_can_still_switch() -> None:
+    done = subprocess.run([sys.executable, "-c", FORKED], capture_output=True, text=True, timeout=30, check=False)
+    assert done.stdout.strip() == "0", done.stderr

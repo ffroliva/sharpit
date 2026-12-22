@@ -87,6 +87,24 @@ def test_the_sentences_name_who_asked_and_what_to_check() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("kind", "start"),
+    [
+        (
+            "weak digest",
+            "Weak algorithm MD5 requested by a caller no longer on the stack, through `asyncio.events:run`.",
+        ),
+        (
+            "XML parser with external entities",
+            "A caller no longer on the stack, through `asyncio.events:run`, created an XML parser from MD5 without",
+        ),
+    ],
+)
+def test_an_unknown_caller_is_not_worded_as_a_librarys(kind: str, start: str) -> None:
+    sentence = wording.check_detail(kind, "MD5", None, "unknown", "asyncio.events:run")
+    assert sentence[: len(start)] == start
+
+
 # ported: CheckWordingTests.aLibraryRowWhoseFrameWasNotKeptIsStillWordedAsALibrarys
 def test_a_library_row_whose_frame_was_not_kept_is_still_worded_as_a_librarys() -> None:
     assert wording.check_detail("weak digest", "MD5", None, "library", None).startswith(
@@ -116,6 +134,16 @@ def test_the_reason_names_the_check_groups_on_and_off_and_request_value_matching
         "Security checks: weak digests, XML parsers (waiting for lxml.etree); off: weak ciphers"
         f" (Cipher.new has no parameter named mode). {SINKS_OFF_REASON}"
     )
+
+
+def test_the_reason_says_that_a_watched_function_was_replaced() -> None:
+    group = GroupStatus("weak digests", None, ("late",), 0, 0, 0, ("hashlib.new",))
+    sensor, _ = _sinks({"digests": group})
+    start = (
+        "Security checks: weak digests (waiting for late; hashlib.new was replaced after it was first watched: a call"
+        " to the earlier or the new one can be missing, or listed as a library's). "
+    )
+    assert str(sensor["reason"])[: len(start)] == start
 
 
 # ported: SecuritySinksReasonTests.anAgentReportingNoGroupsRunsNone

@@ -18,7 +18,7 @@ CALLS = 2_000
 ROUNDS = 15
 WATCHED_CALL_BUDGET = 4.0e-6  # a watched call whose argument is nothing to report
 RECORDED_CALL_BUDGET = 40.0e-6  # a reported call: attribution, one row in the ring and in the journal
-REQUEST_START_BUDGET = 1.0e-6  # a host request while one group waits for a module nobody imported
+REQUEST_START_BUDGET = 1.0e-6  # a host request while one group waits, or while six coroutines are watched
 
 CHILD = """
 import json, sys, time, types
@@ -30,6 +30,8 @@ from sharpit.engine.sensors.sinks.watch import Argument, Watch
 CALLS, ROUNDS = @CALLS@, @ROUNDS@
 crypto = types.ModuleType("budget_crypto")
 exec("def digest(name): return name", crypto.__dict__)
+for position in range(6):
+    exec(f"async def send{position}(name): return name", crypto.__dict__)
 sys.modules["budget_crypto"] = crypto
 
 def reader(name):
@@ -74,8 +76,11 @@ weak = rounds(watched, lambda: calls("MD5"))
 recorded = watched.rows.drain("security-sinks")
 waiting = lane_for(group("budget_absent"))
 idle = rounds(waiting, lambda: starts(waiting))
-print(json.dumps({"strong": strong, "weak": weak, "idle": idle, "nothing": nothing, "recorded": len(recorded),
-                  "dropped": watched.rows.dropped("security-sinks")}))
+sends = tuple(Watch("budget_crypto", f"send{position}", reader, (Argument("name"),)) for position in range(6))
+coroutines = lane_for(checks.GroupSpec("sends", "sends", checks.WEAK_DIGEST, sends))
+watching = rounds(coroutines, lambda: starts(coroutines))
+print(json.dumps({"strong": strong, "weak": weak, "idle": idle, "watching": watching,
+                  "nothing": nothing, "recorded": len(recorded), "dropped": watched.rows.dropped("security-sinks")}))
 """.replace("@CALLS@", str(CALLS)).replace("@ROUNDS@", str(ROUNDS))
 
 
@@ -98,3 +103,8 @@ def test_recorded_check_overhead(measured: dict[str, Any]) -> None:
 
 def test_request_start_overhead_while_a_group_waits(measured: dict[str, Any]) -> None:
     check_budget("request start, one group waiting", Paired(*measured["idle"]), REQUEST_START_BUDGET, "us/start", 1e-6)
+
+
+def test_request_start_overhead_while_six_coroutines_are_watched(measured: dict[str, Any]) -> None:
+    result = Paired(*measured["watching"])
+    check_budget("request start, six coroutines watched", result, REQUEST_START_BUDGET, "us/start", 1e-6)

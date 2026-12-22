@@ -84,6 +84,7 @@ class GroupStatus:
     errors: int
     runtime_calls: int  # made by the standard library or by sharpit: counted, not listed
     unread: int  # an argument was not of a type the group reads
+    replaced: tuple[str, ...] = ()  # functions replaced after they were first watched, the earlier one still alive
 
 
 def algorithm_text(name: str) -> str:

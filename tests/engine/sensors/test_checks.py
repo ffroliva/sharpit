@@ -8,6 +8,7 @@ from __future__ import annotations
 import functools
 import os
 import sys
+import threading
 from collections.abc import Callable, Iterator
 from types import ModuleType
 from typing import Any
@@ -17,6 +18,7 @@ import pytest
 from sharpit.engine.capture import frames
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo
 from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.engine.sensors import rows
 from sharpit.engine.sensors.allocator import TOOL_IDS
 from sharpit.engine.sensors.audit import AuditHub
 from sharpit.engine.sensors.lane import SensorLane, build_lane
@@ -28,6 +30,7 @@ CRYPTO = "sharpit_test_crypto"
 STDLIB = os.path.dirname(os.__file__)
 PACKAGES = os.path.join(STDLIB, "site-packages")
 CALLER = """
+import asyncio
 import functools
 from concurrent.futures import ThreadPoolExecutor
 
@@ -43,6 +46,31 @@ def dispatched(crypto):
 def pooled(crypto):
     with ThreadPoolExecutor(1) as pool:
         return pool.submit(crypto.digest, "MD5").result()
+
+async def fetch(crypto):
+    return await crypto.send("MD5")
+
+async def looped(how, crypto, library):
+    loop = asyncio.get_running_loop()
+    if how == "gather":
+        await asyncio.gather(crypto.send("MD5"))
+    elif how == "create_task":
+        await asyncio.create_task(crypto.send("MD5"))
+    elif how == "call_soon":
+        loop.call_soon(crypto.digest, "MD5")
+        await asyncio.sleep(0)
+    elif how == "to_thread":
+        await asyncio.to_thread(crypto.digest, "MD5")
+    elif how == "library":
+        await asyncio.gather(library.fetch(crypto))
+    elif how == "wait_for":
+        await asyncio.wait_for(crypto.send("MD5"), 5)
+    elif how == "eager":
+        loop.set_task_factory(asyncio.eager_task_factory)
+        await asyncio.create_task(crypto.send("MD5"))
+
+def run(how, crypto, library):
+    asyncio.run(looped(how, crypto, library))
 """
 
 
@@ -50,6 +78,9 @@ def _module(name: str, filename: str, source: str) -> ModuleType:
     module = ModuleType(name)
     exec(compile(source, filename, "exec"), module.__dict__)
     return module
+
+
+NAME = (Argument("name"),)
 
 
 def _weak(name: str) -> str | None:
@@ -60,8 +91,9 @@ def _weak(name: str) -> str | None:
     return name if name.startswith(("MD5", "DES")) else None
 
 
-DIGESTS = GroupSpec("weak-digests", "weak digests", WEAK_DIGEST, (Watch(CRYPTO, "digest", _weak, (Argument("name"),)),))
-CIPHERS = GroupSpec("weak-ciphers", "weak ciphers", WEAK_CIPHER, (Watch(CRYPTO, "cipher", _weak, (Argument("name"),)),))
+DIGESTS = GroupSpec("weak-digests", "weak digests", WEAK_DIGEST, (Watch(CRYPTO, "digest", _weak, NAME),))
+SENDS = GroupSpec("sends", "sends", WEAK_DIGEST, (Watch(CRYPTO, "send", _weak, NAME),))
+CIPHERS = GroupSpec("weak-ciphers", "weak ciphers", WEAK_CIPHER, (Watch(CRYPTO, "cipher", _weak, NAME),))
 RENAMED = GroupSpec(
     "weak-digests", "weak digests", WEAK_DIGEST, (Watch(CRYPTO, "digest", _weak, (Argument("algorithm"),)),)
 )
@@ -70,6 +102,7 @@ RENAMED = GroupSpec(
 @pytest.fixture
 def crypto() -> Iterator[ModuleType]:
     source = "def digest(name):\n    return name\n\ndef cipher(name):\n    return name\n"
+    source += "\nasync def send(name):\n    return name\n"
     module = _module(CRYPTO, os.path.join(PACKAGES, "crypto.py"), source)
     sys.modules[CRYPTO] = module
     yield module
@@ -174,6 +207,7 @@ def test_an_immediate_caller_in_the_standard_library_is_counted_and_not_listed(
     shop.digest(crypto)
     assert before == []
     assert lane.status().runtime_calls == 1
+    assert lane.status().errors == 0
     assert [row["callSite"] for row in lane.rows()] == ["shop:digest"]
 
 
@@ -193,13 +227,43 @@ def test_a_function_handed_to_a_thread_pool_is_still_listed(
     lane = build(DIGESTS)
     shop.pooled(crypto)
     found = [(row["origin"], row["callSite"], row["location"].split(":")[0]) for row in lane.rows()]
-    assert found == [("library", None, "concurrent.futures.thread")]
+    assert found == [("unknown", None, "concurrent.futures.thread")]
+
+
+@pytest.mark.parametrize(
+    ("how", "origin", "call_site", "location"),
+    [
+        ("gather", "unknown", None, "asyncio.events:Handle._run"),
+        ("create_task", "unknown", None, "asyncio.events:Handle._run"),
+        ("call_soon", "unknown", None, "asyncio.events:Handle._run"),
+        ("to_thread", "unknown", None, "concurrent.futures.thread:_WorkItem.run"),
+        ("library", "library", None, "acme.digests:fetch"),
+        ("wait_for", "application", "shop:looped", None),
+        ("eager", "application", "shop:looped", None),
+    ],
+)
+def test_a_call_the_event_loop_makes_is_listed_and_never_blamed_on_who_runs_the_loop(
+    build: Callable[..., Lane],
+    crypto: ModuleType,
+    shop: ModuleType,
+    library: ModuleType,
+    how: str,
+    origin: str,
+    call_site: str | None,
+    location: str | None,
+) -> None:
+    lane = build(DIGESTS, SENDS)
+    shop.run(how, crypto, library)
+    found = [(row["origin"], row["callSite"], row["location"]) for row in lane.rows()]
+    assert found == [(origin, call_site, location)]
+    assert lane.status("sends").runtime_calls == 0
 
 
 @pytest.mark.parametrize(
     ("filename", "runtime", "hands_over"),
     [
         (functools.__file__, True, True),
+        (os.path.join(STDLIB, "asyncio", "tasks.py"), True, True),
         (os.path.join(STDLIB, "uuid.py"), True, False),
         ("<frozen importlib._bootstrap>", True, False),
         (frames.__file__, True, False),
@@ -207,7 +271,7 @@ def test_a_function_handed_to_a_thread_pool_is_still_listed(
         (os.path.join(os.getcwd(), "functools.py"), False, False),
         ("<string>", False, False),
     ],
-    ids=["functools", "standard-library", "frozen", "sharpit", "package", "application", "exec"],
+    ids=["functools", "asyncio", "standard-library", "frozen", "sharpit", "package", "application", "exec"],
 )
 def test_which_files_are_pythons_own(filename: str, runtime: bool, hands_over: bool) -> None:
     assert (frames.is_runtime_frame(filename), frames.is_hand_over_frame(filename)) == (runtime, hands_over)
@@ -258,6 +322,78 @@ def test_a_check_row_is_charged_and_ringed(build: Callable[..., Lane], crypto: M
     assert len(ringed) == 1
     assert kept == ringed
     assert lane.journal._bytes > sum(len(str(value)) for key, value in ringed[0].items() if isinstance(value, str))
+
+
+def test_a_watched_call_waits_for_no_lock_a_request_holds(
+    build: Callable[..., Lane], crypto: ModuleType, shop: ModuleType
+) -> None:
+    lane = build(DIGESTS)
+    with lane.journal._lock:
+        worker = threading.Thread(target=shop.digest, args=(crypto,), daemon=True)
+        worker.start()
+        worker.join(5)
+        stuck = worker.is_alive()
+    worker.join(5)
+    assert not stuck
+    assert len(lane.rows()) == 1
+
+
+READS: dict[str, Callable[[Lane], int]] = {
+    "ring": lambda lane: len(lane.rows()),
+    "records": lambda lane: len(lane.journal.records("security-sinks")),
+    "view": lambda lane: len(lane.journal.view(("security-sinks",))[1]["security-sinks"]),
+    "feed": lambda lane: len(lane.journal.feed_window({"security-sinks"}, 10).events),
+    "profile": lambda lane: len(lane.journal.request_profile_view("r1")[1].get("security-sinks", ())),
+    "status": lambda lane: lane.journal.status()["recorded"].get("security-sinks", 0),
+}
+
+
+@pytest.mark.parametrize("read", READS)
+def test_a_row_is_visible_at_once_to_every_reader(
+    build: Callable[..., Lane], crypto: ModuleType, shop: ModuleType, read: str
+) -> None:
+    lane = build(DIGESTS)
+    lane.journal.offer({"source": "http", "requestId": "r1", "at": 1})
+    token = REQUEST.set(RequestInfo("r1", "app", "GET", "/", None, 0, None))
+    try:
+        shop.digest(crypto)
+        seen = READS[read](lane)
+    finally:
+        REQUEST.reset(token)
+    assert seen == 1
+
+
+def test_a_request_end_moves_its_rows_to_the_journal(
+    build: Callable[..., Lane], crypto: ModuleType, shop: ModuleType
+) -> None:
+    lane = build(DIGESTS)
+    shop.digest(crypto)
+    lane.lane.request_ended("r1")
+    assert [event["source"] for event, *_ in lane.journal._events] == ["security-sinks"]
+
+
+@pytest.mark.parametrize("clears", [False, True], ids=["suspend", "discard"])
+def test_what_was_seen_before_the_journal_stops_belongs_to_the_time_before(
+    build: Callable[..., Lane], crypto: ModuleType, shop: ModuleType, clears: bool
+) -> None:
+    lane = build(DIGESTS)
+    shop.digest(crypto)
+    (lane.journal.discard if clears else lane.journal.suspend)()
+    kept, status = len(lane.journal.records("security-sinks")), lane.journal.status()
+    assert kept == (0 if clears else 1)
+    assert status["recorded"] == {"security-sinks": 1}
+    assert status["droppedEvents"] == 0
+
+
+def test_rows_past_the_bound_are_counted_as_dropped(
+    build: Callable[..., Lane], crypto: ModuleType, shop: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(rows, "RING_CAPACITY", 3)
+    lane = build(DIGESTS)
+    for _ in range(5):
+        shop.digest(crypto)
+    assert len(lane.rows()) == 3
+    assert lane.lane.rows.dropped("security-sinks") == 2
 
 
 # ---- groups ----
@@ -390,3 +526,64 @@ def test_every_way_of_stopping_the_sensor_frees_the_tool_id(
     assert during == ["sharpit", None]
     assert after == [None, None]
     assert lane.rows() == []
+
+
+@pytest.mark.parametrize("stop", ["pause", "switch", "detach"])
+def test_a_call_in_progress_publishes_nothing_once_the_sensor_is_off(
+    build: Callable[..., Lane], crypto: ModuleType, stop: str
+) -> None:
+    reading, off = threading.Event(), threading.Event()
+
+    def slow(name: str) -> str:
+        reading.set()
+        off.wait(5)
+        return name
+
+    lane = build(GroupSpec("weak-digests", "weak digests", WEAK_DIGEST, (Watch(CRYPTO, "digest", slow, NAME),)))
+    call = threading.Thread(target=crypto.digest, args=("MD5",), daemon=True)
+    call.start()
+    begun = reading.wait(5)
+    if stop == "detach":
+        lane.lane.detach()
+    elif stop == "pause":
+        lane.lane.pause("security-sinks")
+    else:
+        lane.lane.switch("security-sinks", False)
+    off.set()
+    call.join(5)
+    assert begun
+    assert lane.rows() == []
+    assert lane.journal.records("security-sinks") == ()
+
+
+# ---- a function replaced after it was first watched ----
+
+
+def _replaced(lane: Lane) -> tuple[str, ...]:
+    return lane.status().replaced
+
+
+@pytest.mark.parametrize("switched", [False, True], ids=["before-a-switch", "after-a-switch"])
+def test_a_reload_with_the_old_function_still_in_use_is_said(
+    build: Callable[..., Lane], crypto: ModuleType, switched: bool
+) -> None:
+    lane = build(DIGESTS)
+    before, old = _replaced(lane), [crypto.digest]
+    exec("def digest(name):\n    return name\n", crypto.__dict__)
+    if switched:
+        lane.lane.switch("security-sinks", False)
+        lane.lane.switch("security-sinks", True)
+    during = _replaced(lane)
+    old.clear()
+    if not switched:
+        lane.lane.request_started()
+    assert before == ()
+    assert during == (f"{CRYPTO}.digest",)
+    assert _replaced(lane) == ()
+
+
+@pytest.mark.parametrize("python", [True, False], ids=["function", "object"])
+def test_a_wrapper_installed_later_is_said(build: Callable[..., Lane], crypto: ModuleType, python: bool) -> None:
+    lane, inner = build(DIGESTS), crypto.digest
+    crypto.__dict__["digest"] = (lambda *args: inner(*args)) if python else functools.partial(inner)
+    assert _replaced(lane) == (f"{CRYPTO}.digest",)
