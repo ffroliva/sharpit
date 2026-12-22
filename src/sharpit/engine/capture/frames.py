@@ -21,7 +21,7 @@ _PACKAGE_DIRS = {"site-packages", "dist-packages"}
 _HAND_OVER = frozenset(
     directory + os.path.normcase(name)
     for directory in _STDLIB
-    for name in ("functools.py", "threading.py", "concurrent/futures/thread.py")
+    for name in ("functools.py", "threading.py", "concurrent/futures/thread.py", "multiprocessing/pool.py")
 )
 _ASYNCIO = tuple(directory + "asyncio" + os.sep for directory in _STDLIB)
 # where asyncio runs a callback or a task, and where a loop without Python frames (uvloop) is run from
@@ -51,16 +51,13 @@ def is_runtime_frame(filename: str) -> bool:
 
 
 @functools.lru_cache(maxsize=4096)
-def is_own_frame(filename: str) -> bool:
-    """True for sharpit's own code."""
-    return os.path.normcase(os.path.abspath(filename)).startswith(_SHARPIT)
-
-
-@functools.lru_cache(maxsize=4096)
 def is_hand_over_frame(filename: str) -> bool:
-    """True for the standard-library modules that call what they were handed: a frame there did not choose the call."""
+    """True for the standard-library modules, and anyio, that call what they were handed: a frame there did not choose
+    the call."""
     path = os.path.normcase(os.path.abspath(filename))
-    return path in _HAND_OVER or path.startswith(_ASYNCIO)
+    if path in _HAND_OVER or path.startswith(_ASYNCIO):
+        return True
+    return any(f"{os.sep}{directory}{os.sep}anyio{os.sep}" in path for directory in _PACKAGE_DIRS)
 
 
 @functools.lru_cache(maxsize=4096)

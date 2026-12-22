@@ -69,7 +69,7 @@ class CheckRow:
 
 @dataclass(frozen=True, slots=True)
 class GroupSpec:
-    """Watches that go on and off together, and the kind of row they record."""
+    """Watches that go on and off together, and the kind of row they record unless a watch names its own."""
 
     id: str
     label: str
@@ -119,9 +119,9 @@ def _application_above(frame: FrameType) -> FrameType | None:
 def attribute(caller: FrameType | None) -> tuple[str, str | None, str | None] | None:
     """``(origin, call site, location)`` of a watched call, or None when Python or sharpit itself made it.
 
-    Code that only calls what it was handed (a thread pool, ``functools``, ``asyncio``) is looked through: the check was
-    asked for by whoever handed the function over. When that caller has left the stack, as for a task the event loop
-    runs, the origin is unknown and the location names the code that made the call.
+    Code that only calls what it was handed (a thread pool, ``functools``, ``asyncio``, anyio) is looked through: the
+    check was asked for by whoever handed the function over. When that caller has left the stack, as for a task the
+    event loop runs, the origin is unknown and the location names the code that made the call.
     """
     frame = caller
     while frame is not None and is_hand_over_frame(filename := frame.f_code.co_filename):
@@ -202,7 +202,9 @@ class CheckGroup:
         if attribution is None:
             self._runtime_calls += 1
             return
-        self._rows.put(CheckRow(self._spec.kind, algorithm_text(target), *attribution).journal_row(request))
+        self._rows.put(
+            CheckRow(watch.kind or self._spec.kind, algorithm_text(target), *attribution).journal_row(request)
+        )
 
     def unread(self) -> None:
         self._unread += 1
@@ -261,7 +263,7 @@ class SecurityChecks:
             self._hub.refresh()
 
     def request_ended(self) -> None:
-        self._rows.flush()
+        self._rows.flush_some()
 
     def record(self, event: str, args: tuple[Any, ...]) -> tuple[Mapping[str, object], ...]:
         del event, args

@@ -6,9 +6,9 @@ their value when it is of an exact built-in type, or the name of their type. Cod
 The id is claimed when the first function is found and released, with every local event, when nothing is left to watch.
 
 The callback never raises an error of its own into the host, never returns ``DISABLE``, takes no lock, and shares the
-audit hub's busy flag, so neither can fire from inside the other. What a signal handler raises while the callback runs
-(a Ctrl+C) is the host's and passes through. Watchers, code objects and frames are never kept: a dropped application, a
-reloaded module and the watched call's arguments are freed as without a watch.
+audit hub's busy flag, so neither can fire from inside the other. What a signal handler or another thread raises while
+the callback runs (a Ctrl+C, a timeout) is the host's and passes through. Watchers, code objects and frames are never
+kept: a dropped application, a reloaded module and the watched call's arguments are freed as without a watch.
 
 Python 3.12 builds a dictionary of all the call's locals when a watch names an argument, and keeps it on the frame until
 the call returns; it is emptied before the callback ends. Python refills it before it runs a trace function or writes
@@ -30,7 +30,6 @@ from types import CodeType, FrameType, FunctionType, ModuleType
 from typing import Any, Protocol, cast
 
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST, RequestInfo
-from sharpit.engine.capture.frames import is_own_frame
 from sharpit.engine.sensors.allocator import MonitoringTool, MonitoringToolAllocator, allocator
 from sharpit.engine.sensors.audit import BUSY
 
@@ -40,6 +39,8 @@ _READABLE = (str, bytes, int, bool, float)
 _RESUMABLE = inspect.CO_GENERATOR | inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR
 _TOOL_IDS = range(6)
 _RAISE = opcode.opmap["RAISE_VARARGS"]
+_OWN = __file__.removesuffix(os.path.join("engine", "sensors", "sinks", os.path.basename(__file__)))  # sharpit/
+_PYTHON = (os.path.dirname(os.__file__) + os.sep, "<frozen ")
 _type_name = type.__dict__["__name__"].__get__  # a metaclass may define a ``__name__`` of its own
 _UNREAD = object()
 _UNSHARED = 3  # references to a frame's 3.12 locals dictionary while only this callback uses it
@@ -72,7 +73,8 @@ class Watch:
 
     ``read`` gets one value per argument, in their order, and answers what the watcher records, or None. It belongs to
     the watch, not to an application: the hub holds the watcher weakly, never the watch. With ``own_calls`` off, a call
-    made by the watched function's own top-level package is left out.
+    made by the watched function's own top-level package is left out. ``kind`` is what the watcher records it as, when
+    that differs from its other watches.
     """
 
     module: str
@@ -80,6 +82,7 @@ class Watch:
     read: Callable[..., Any]
     arguments: tuple[Argument, ...] = ()
     own_calls: bool = True
+    kind: str | None = None
 
     @property
     def name(self) -> str:
@@ -189,23 +192,6 @@ def _same_package(caller: FrameType | None, module: str) -> bool:
     return name is not None and name.partition(".")[0] == module.partition(".")[0]
 
 
-def _is_the_hosts(error: BaseException) -> bool:
-    """Whether a signal handler raised ``error`` while the callback ran, rather than the callback's own code.
-
-    A handler written in Python raises in a frame of its own, outside sharpit. Python's own handler of Ctrl+C has no
-    frame: its KeyboardInterrupt appears at an instruction that is not a ``raise``.
-    shortcut: an ``Exception`` raised by a handler is taken for the reader's; tell them apart when a host reports it.
-    """
-    if isinstance(error, Exception):
-        return False
-    trace = error.__traceback__
-    while trace is not None and trace.tb_next is not None:
-        trace = trace.tb_next
-    if trace is None or not is_own_frame((code := trace.tb_frame.f_code).co_filename):
-        return True
-    return isinstance(error, KeyboardInterrupt) and code.co_code[trace.tb_lasti] != _RAISE
-
-
 class WatchHub:
     def __init__(self, tools: MonitoringToolAllocator = allocator) -> None:
         self._tools = tools
@@ -241,7 +227,7 @@ class WatchHub:
         if self._beside is not None and self._beside is not self._exceptions_monitored():
             return True
         for name in self._pending:  # noqa: SIM110 - per request: no generator
-            if name in sys.modules:
+            if sys.modules.get(name) is not None:  # None is how an import is blocked
                 return True
         return False
 
@@ -363,46 +349,64 @@ class WatchHub:
             tool.listen_local(code, tool.monitoring.events.PY_START)
 
     def _started(self, code: CodeType, _offset: int) -> None:
-        try:  # a raising callback would surface in the host's call
-            watched = self._watched.get(id(code))
-            if watched is None or BUSY.active or INTERNAL.get():
-                return
-            BUSY.active = True
-            try:
-                self._deliver(watched, sys._getframe(1))  # pyright: ignore[reportPrivateUsage]
-            finally:
-                BUSY.active = False
-        except BaseException as error:
-            if _is_the_hosts(error):
-                raise
+        """Hand the call to every watcher of ``code``. An error passes into the host's call unless it is sharpit's own.
 
-    @staticmethod
-    def _deliver(watched: _Watched, frame: FrameType) -> None:
-        request = REQUEST.get()
-        caller = frame.f_back
-        local: Any = None
+        Own is a ``BaseException`` that ends at a ``raise`` in a file of sharpit, and an ``Exception`` whose traceback
+        names, after sharpit's last file, only the standard library, which a reader may call.
+        shortcut: an ``Exception`` without a frame of the host (thrown in by another thread, or raised by a handler
+        that is part of the standard library) is counted as the watcher's; nothing tells them apart.
+        """
+        watched = self._watched.get(id(code))
+        if watched is None or BUSY.active or INTERNAL.get():
+            return
+        failure: BaseException | None = None
+        BUSY.active = True
         try:
             for ref, position in watched.routes:
-                watcher = ref()
-                if watcher is None or watcher.spent:
+                if (watcher := ref()) is None:
                     continue
-                if request is not None and request.context_id != watcher.context_id:
-                    continue
-                try:
-                    watch = watcher.watches[position]
-                    if not watch.own_calls and _same_package(caller, watch.module):
-                        continue
-                    if watch.arguments and local is None:
-                        local = frame.f_locals
-                    values = tuple([_read(argument, watched, local) for argument in watch.arguments])
-                    if _UNREAD in values:
-                        watcher.unread()
-                    else:
-                        watcher.seen(watch, values, caller, request)
-                except BaseException as error:
-                    if _is_the_hosts(error):
-                        raise
-                    watcher.failed(error)  # one watcher's error is its own
+                while True:  # once, and once more to count an error: one watcher's error is its own
+                    try:
+                        if failure is None:
+                            self._deliver(watched, watcher, position, sys._getframe(1))  # pyright: ignore[reportPrivateUsage]
+                        else:
+                            watcher.failed(failure)
+                        break
+                    except BaseException as error:
+                        # decided without a call to Python code, which would itself raise at the recursion limit
+                        trace, last, offset, own, hosts = error.__traceback__, code, 0, False, False
+                        while trace is not None:
+                            last, offset, trace = trace.tb_frame.f_code, trace.tb_lasti, trace.tb_next
+                            name = last.co_filename
+                            own = name.startswith(_OWN)
+                            hosts = not own and (hosts or not name.startswith(_PYTHON) or "-packages" in name)
+                        if hosts if isinstance(error, Exception) else not own or last.co_code[offset] != _RAISE:
+                            raise
+                        if failure is not None:
+                            break  # not even counted
+                        failure = error
+                failure = None
+        finally:
+            failure = None  # its traceback holds this frame, and with it the host's
+            BUSY.active = False
+
+    @staticmethod
+    def _deliver(watched: _Watched, watcher: Watcher, position: int, frame: FrameType) -> None:
+        request = REQUEST.get()
+        if watcher.spent or (request is not None and request.context_id != watcher.context_id):
+            return
+        watch, caller = watcher.watches[position], frame.f_back
+        if not watch.own_calls and _same_package(caller, watch.module):
+            return
+        local: Any = None
+        try:
+            if watch.arguments:
+                local = frame.f_locals
+            values = tuple([_read(argument, watched, local) for argument in watch.arguments])
+            if _UNREAD in values:
+                watcher.unread()
+            else:
+                watcher.seen(watch, values, caller, request)
         finally:
             # 3.12 only; what another tool holds as well is left to it
             if type(local) is dict and sys.getrefcount(cast("object", local)) <= _UNSHARED:

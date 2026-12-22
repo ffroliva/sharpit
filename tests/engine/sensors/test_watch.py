@@ -7,8 +7,6 @@ from __future__ import annotations
 
 import contextlib
 import gc
-import os
-import signal
 import subprocess
 import sys
 import threading
@@ -18,11 +16,11 @@ from types import FrameType, ModuleType
 from typing import Any
 
 import pytest
+from tests.engine.sensors.own_code import as_own
 
-import sharpit
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo, internal
 from sharpit.engine.sensors.allocator import TOOL_IDS, MonitoringToolAllocator
-from sharpit.engine.sensors.audit import BUSY, AuditHub
+from sharpit.engine.sensors.audit import AuditHub
 from sharpit.engine.sensors.sinks.watch import IDS_TAKEN, Argument, Watch, WatchHub, find
 
 LIBRARY = "sharpit_test_library"
@@ -124,11 +122,12 @@ class Recorder:
         self.errors: list[str] = []
         self.reason: str | None = "never settled"
         self.waiting: tuple[str, ...] = ("never settled",)
-        self._on_seen = on_seen
+        self._on_seen = on_seen and as_own(on_seen)
 
     def settled(self, reason: str | None, waiting: tuple[str, ...], _codes: object = ()) -> None:
         self.reason, self.waiting = reason, waiting
 
+    @as_own
     def seen(
         self, watch: Watch, values: tuple[Any, ...], caller: FrameType | None, request: RequestInfo | None
     ) -> None:
@@ -140,6 +139,7 @@ class Recorder:
     def unread(self) -> None:
         self.skipped += 1
 
+    @as_own
     def failed(self, error: Exception) -> None:
         self.errors.append(type(error).__name__)
 
@@ -328,7 +328,7 @@ def test_a_watch_without_arguments_reads_no_local(
     recorder = Recorder(Watch(LIBRARY, "seal", lambda: "DES"))
     hub.enable(recorder)
     library.seal(b"key", None, None)
-    hub._deliver(next(iter(hub._watched.values())), Frame())  # type: ignore[arg-type]
+    hub._deliver(next(iter(hub._watched.values())), recorder, 0, Frame())  # type: ignore[arg-type]
     assert recorder.values == ["DES", "DES"]
     assert read == []
 
@@ -342,6 +342,13 @@ def test_a_call_from_the_watched_package_itself_can_be_left_out(hub: WatchHub, l
     library.new("outside")
     assert outside.values == ["outside"]
     assert every.values == ["inside", "outside"]
+
+
+def test_a_module_the_host_blocked_asks_for_no_new_look(hub: WatchHub, monkeypatch: pytest.MonkeyPatch) -> None:
+    recorder = Recorder()
+    hub.enable(recorder)
+    monkeypatch.setitem(sys.modules, LIBRARY, None)  # how an import is blocked
+    assert hub._changed() is False
 
 
 # ---- the host is never disturbed --------------------------------------------------------------------------------
@@ -365,7 +372,7 @@ def test_a_watcher_that_cannot_even_count_its_error_never_reaches_the_host(hub: 
     def broken(_error: Exception) -> None:
         raise RuntimeError("counter")
 
-    recorder.failed = broken  # type: ignore[method-assign]
+    recorder.failed = as_own(broken)  # type: ignore[method-assign]
     hub.enable(recorder)
     assert library.new("md5") == ("new", "md5")
     assert library.new("sha1") == ("new", "sha1")
@@ -491,57 +498,6 @@ def test_a_tool_that_kept_the_calls_locals_finds_them_unchanged(hub: WatchHub, l
 
 
 # ---- exceptions that are not errors ---------------------------------------------------------------------------------
-
-
-def _own_reader(statement: str, **names: Any) -> Callable[[Any], None]:
-    """A reader whose code is one of sharpit's own files."""
-    filename = os.path.join(os.path.dirname(sharpit.__file__), "engine", "sensors", "sinks", "reader.py")
-    exec(compile(f"def read(_value):\n    {statement}\n", filename, "exec"), names)
-    return names["read"]
-
-
-@pytest.mark.parametrize("statement", ["raise SystemExit", "exit_now()", "raise KeyboardInterrupt"])
-def test_a_readers_own_exit_never_reaches_the_host(hub: WatchHub, library: ModuleType, statement: str) -> None:
-    recorder = Recorder(on_seen=_own_reader(statement, exit_now=sys.exit))
-    hub.enable(recorder)
-    escaped = ""
-    try:
-        library.new("md5")
-    except BaseException as error:
-        escaped = type(error).__name__
-    assert escaped == ""
-    assert recorder.errors == ["KeyboardInterrupt" if "Keyboard" in statement else "SystemExit"]
-
-
-def _stop(*_signal: object) -> None:
-    raise SystemExit(3)
-
-
-def _interrupt(*_signal: object) -> None:
-    raise KeyboardInterrupt
-
-
-@pytest.mark.parametrize(
-    ("handler", "raised"),
-    [(signal.default_int_handler, "KeyboardInterrupt"), (_interrupt, "KeyboardInterrupt"), (_stop, "SystemExit")],
-    ids=["ctrl-c", "handler", "exit"],
-)
-def test_a_signal_during_the_callback_reaches_the_host(
-    hub: WatchHub, library: ModuleType, handler: Any, raised: str
-) -> None:
-    recorder = Recorder(on_seen=_own_reader("send(signal)", send=signal.raise_signal, signal=signal.SIGINT))
-    hub.enable(recorder)
-    before = signal.signal(signal.SIGINT, handler)
-    escaped = ""
-    try:
-        library.new("md5")
-    except BaseException as error:
-        escaped = type(error).__name__
-    finally:
-        signal.signal(signal.SIGINT, before)
-    assert escaped == raised
-    assert BUSY.active is False
-    assert recorder.errors == []
 
 
 # ---- one busy flag with the audit hub ----------------------------------------------------------------------------

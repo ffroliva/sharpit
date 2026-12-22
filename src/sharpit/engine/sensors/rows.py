@@ -14,6 +14,7 @@ from collections.abc import Callable
 from sharpit.engine.capture.journal import Event, JournalSink
 
 RING_CAPACITY = 10_000  # the store's MAX_PENDING (SideEffectsStore.java:46)
+REQUEST_ROWS = 100  # moved at one request end, under a millisecond; the rest at the next end or read
 RINGED = ("processes", "files", "security-sinks")
 
 
@@ -109,13 +110,17 @@ class TeeSink:
 class HandOver:
     """Rows a callback inside the host's own call leaves without a lock; the end of a request or a read publishes them.
 
-    ``close`` ends a recording exactly: what a call still in progress adds after it reaches nobody.
+    ``close`` ends a recording exactly: what a call still in progress adds after it reaches nobody. A row lost at the
+    bound is in the Side Effects count at once, and in the journal's, which takes a lock, from the next read on.
+    shortcut: a child forked while another thread publishes waits for ever at its first read, as it does for the
+    journal's own lock; register both at fork when a host forks while it serves.
     """
 
     def __init__(self, sink: TeeSink, rows: SensorRows) -> None:
         self._sink = sink
         self._counts = rows
         self._held: deque[dict[str, str | int | bool | None]] | None = None
+        self._lost = 0  # rows the journal has not counted yet
         self._publishing = threading.Lock()  # a reader waits for rows another one is moving; ``put`` never takes it
 
     def open(self) -> None:
@@ -126,18 +131,34 @@ class HandOver:
             return
         if len(held) == RING_CAPACITY:
             self._counts.count_dropped(row["source"])
+            self._lost += 1
         held.append(row)
 
     def flush(self) -> None:
-        self._publish(self._held)
+        with self._publishing:
+            self._publish(self._held)
+
+    def flush_some(self) -> None:
+        """At the end of a request: a bounded number of rows, and none while another thread moves them."""
+        if not self._held or not self._publishing.acquire(blocking=False):
+            return
+        try:
+            self._move(self._held, REQUEST_ROWS)
+        finally:
+            self._publishing.release()
 
     def close(self) -> None:
-        held, self._held = self._held, None
-        self._publish(held)
+        with self._publishing:  # swapped under it: a reader that waited finds nothing to publish
+            held, self._held = self._held, None
+            self._publish(held)
 
     def _publish(self, held: deque[dict[str, str | int | bool | None]] | None) -> None:
-        if held is None:
-            return
-        with self._publishing:
-            for _ in range(len(held)):  # not until it is empty: a busy host could keep adding
+        self._move(held, RING_CAPACITY)
+        lost, self._lost = self._lost, 0
+        for _ in range(lost):
+            self._sink.count_dropped("security-sinks")
+
+    def _move(self, held: deque[dict[str, str | int | bool | None]] | None, limit: int) -> None:
+        if held is not None:
+            for _ in range(min(len(held), limit)):  # not until it is empty: a busy host could keep adding
                 self._sink.offer_flat(held.popleft())
