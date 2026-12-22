@@ -138,7 +138,7 @@ Additional database utilities:
 - `sharpit metrics`: Local application meters and Prometheus metric gauges.
 - `sharpit scheduled`: In-memory APScheduler jobs, Celery beat schedules, and arq cron entries.
 - `sharpit data repositories`: SQLAlchemy models passed to `install(models=...)`.
-- `sharpit fastapi-security`: Security dependencies, authentication filter chains, and `authenticationMechanismFound` (the BootUI-named alias `springSecurityPresent` is deprecated and retained for compatibility).
+- `sharpit fastapi-security`: Security dependencies, authentication filter chains, and `authenticationMechanismFound` (`springSecurityPresent` is a separate field: whether a FastAPI application was found to inspect).
 - `sharpit sqlalchemy-statistics list`: SQLAlchemy engine and pool execution totals.
 - `sharpit sqlalchemy-statistics enable`: Enable SQLAlchemy statistics collection (action).
 - `sharpit tools`: List tools advertised by the target application catalog.

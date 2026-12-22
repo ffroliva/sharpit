@@ -9,6 +9,10 @@ from sharpit.engine.spi import SecuredRoute, SecurityChain, SecurityModel
 
 _SECURED = frozenset({"authenticated", "hasAuthority"})
 HIDDEN = "sharpit endpoints are hidden from this report"
+MECHANISM_NOT_FOUND = (
+    "No FastAPI security scheme or Starlette authentication backend was found. Authentication in a hand-written "
+    "dependency, another middleware or a handler is not detected, so its absence is not established."
+)
 _Mounts = tuple[tuple[int, str | None], ...]
 
 
@@ -63,10 +67,17 @@ def _chain(order: int, chain: SecurityChain) -> dict[str, Any]:
     }
 
 
-def _authentication_mechanism_found(model: SecurityModel | None) -> bool:
-    if model is None or not model.present:
-        return False
-    return bool(model.auth_backends) or any(r.schemes for r in model.routes)
+def _scheme_types(model: SecurityModel) -> set[str]:
+    return {s.type_name for r in model.routes for s in r.schemes} | set(model.websocket_schemes)
+
+
+def _mechanism(model: SecurityModel) -> dict[str, Any]:
+    """The keys both reports share: whether a mechanism was found, and what a ``False`` does not establish."""
+    found = bool(model.auth_backends or _scheme_types(model))
+    return {
+        "authenticationMechanismFound": found,
+        "limitations": [*model.limitations, *([] if found else [MECHANISM_NOT_FOUND])],
+    }
 
 
 def security_report(model: SecurityModel | None) -> dict[str, Any]:
@@ -79,18 +90,15 @@ def security_report(model: SecurityModel | None) -> dict[str, Any]:
             "auth": None,
             "limitations": limitations,
         }
-    schemes = {s.type_name for r in model.routes for s in r.schemes}
-    backends = set(model.auth_backends)
     return {
         "springSecurityPresent": True,
-        "authenticationMechanismFound": bool(schemes or backends),
+        **_mechanism(model),
         "chains": [_chain(i, c) for i, c in enumerate(model.chains)],
         "auth": {
-            "authenticationProviderTypes": sorted(schemes),
-            "userDetailsServiceTypes": sorted(backends),
+            "authenticationProviderTypes": sorted(_scheme_types(model)),
+            "userDetailsServiceTypes": sorted(set(model.auth_backends)),
             "configuredUsername": None,  # no FastAPI analogue of spring.security.user.name
         },
-        "limitations": limitations,
     }
 
 
@@ -137,11 +145,10 @@ def endpoints_report(model: SecurityModel | None) -> dict[str, Any]:
     rows.sort(key=lambda e: (e["pattern"], e["method"]))
     return {
         "springSecurityPresent": True,
-        "authenticationMechanismFound": _authentication_mechanism_found(model),
+        **_mechanism(model),
         "handlerMappingAvailable": True,
         "total": len(rows),
         "endpoints": rows,
-        "limitations": limitations,
     }
 
 

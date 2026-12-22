@@ -93,7 +93,7 @@ Each advisor has a cached report tool and a tool that pages the retained violati
 - `get_database_advisor_report`, `get_database_advisor_rule_violations`: the database advisor.
 - `get_architecture_report`, `get_architecture_rule_violations`: the architecture advisor.
 - `get_fastapi_report`, `get_fastapi_rule_violations`: the FastAPI advisor.
-- `get_fastapi_security`: the FastAPI security configuration: routes, their security dependencies and scopes, and `authenticationMechanismFound` (the BootUI-named alias `springSecurityPresent` is deprecated and retained for compatibility). Sends no request through any of them.
+- `get_fastapi_security`: the FastAPI security configuration: routes, their security dependencies and scopes, and `authenticationMechanismFound` (`springSecurityPresent` is a separate field: whether a FastAPI application was found to inspect). Sends no request through any of them.
 
 ## Actions
 

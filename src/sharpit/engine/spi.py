@@ -166,6 +166,9 @@ class SecurityModel:
     auth_backends: tuple[str, ...]  # ``module.qualname`` of each ``AuthenticationMiddleware`` backend
     routes: tuple[SecuredRoute, ...]  # route-table order (the order Starlette matches in)
     limitations: tuple[str, ...]
+    # ``type_name`` of each scheme on a WebSocket route: the route itself stays opaque, as whether the scheme rejects a
+    # handshake is not established
+    websocket_schemes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
