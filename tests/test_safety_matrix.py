@@ -330,6 +330,7 @@ WRITES = [
     ),
     ("vulnerabilities", "DELETE", "/sharpit/api/vulnerabilities/triage", {"key": "CVE-2026-0001::pypi:requests"}),
     ("mcp-server", "POST", "/sharpit/api/mcp-server/toggle", {"enabled": True}),
+    ("activity", "POST", "/sharpit/api/activity/journal/clear", {"confirm": True}),
     ("exceptions", "DELETE", "/sharpit/api/exceptions", None),
     ("exceptions", "POST", f"/sharpit/api/exceptions/{GROUP_ID}/status", {"status": "RESOLVED"}),
     ("sql-trace", "POST", "/sharpit/api/sql-trace/clear", None),
