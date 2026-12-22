@@ -201,10 +201,11 @@ To diagnose a specific request:
 
 Runtime Insights evaluates background heuristics across recent traffic:
 
-1. Call `get_runtime_insights` (`sharpit insights list --json`) to inspect high-confidence observations, evaluated
+1. Call `get_runtime_insights` (`sharpit insights list --json`) to inspect review-candidate observations, evaluated
    insight kinds, and coverage statistics.
-2. Use `--query all` (`sharpit insights list --query all --json`) to view all evaluated findings, including repeated
-   SELECTs that are omitted from the default view.
+2. Use `--query all` (`sharpit insights list --query all --json`) to view all evaluated findings, including routine
+   rows omitted from the default view (such as time breakdowns, 4xx exception summaries, non-growing AI totals, and
+   garbage collection and heap rows).
 3. Call `get_runtime_insight` (`sharpit insights show <id> --json`) with a specific observation ID to retrieve detailed
    evidence, affected route patterns, and suggested diagnostic tools.
 
