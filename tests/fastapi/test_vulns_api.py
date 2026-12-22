@@ -137,7 +137,24 @@ def test_provider_exception_is_an_error_report_without_its_text(
         assert "Broken SCA scan failed" in response.text, name
         assert "canary" not in response.text, name
     assert "canary" not in caplog.text
+    assert "sharpit vulnerability provider failed (RuntimeError)" in caplog.messages
+    assert all(record.exc_info is None for record in caplog.records)
     assert "canary" not in "".join(capfd.readouterr())
+
+
+def test_metadata_only_does_not_echo_the_provider_setting(tmp_state_dir: Path):
+    app = FastAPI()
+    options = {"expose_values": "METADATA_ONLY", "vulnerabilities_provider": "pasted-value"}
+    install(app, enabled="ON", show_banner=False, state_dir=str(tmp_state_dir), **options)
+    client = TestClient(app, base_url="http://localhost", client=LOCAL)
+    surfaces = {
+        "report": client.get("/sharpit/api/vulnerabilities"),
+        "scan": client.post("/sharpit/api/vulnerabilities/scan"),
+        "cli": client.post("/sharpit/api/cli/tools/vulnerabilities_scan", json={}),
+    }
+    for name, response in surfaces.items():
+        assert "Unknown SHARPIT_VULNERABILITIES_PROVIDER. Supported providers: osv." in response.text, name
+        assert "pasted-value" not in response.text, name
 
 
 def test_concurrent_scan_409(tmp_state_dir: Path):

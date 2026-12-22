@@ -37,6 +37,8 @@ PROVIDER = "SHARPIT_VULNERABILITIES_PROVIDER"
 ENABLED = "SHARPIT_VULNERABILITIES_ENABLED"
 OSV_ENABLED = "SHARPIT_VULNERABILITIES_OSV_ENABLED"
 EPSS_ENABLED = "SHARPIT_VULNERABILITIES_EPSS_ENABLED"
+OSV_BASE_URI = "SHARPIT_VULNERABILITIES_OSV_BASE_URI"
+EPSS_BASE_URI = "SHARPIT_VULNERABILITIES_EPSS_BASE_URI"
 UNAVAILABLE = [
     ("nexus-iq", "Sonatype Nexus IQ"),
     ("dependency-track", "OWASP Dependency-Track"),
@@ -126,6 +128,70 @@ def test_unknown_provider_value_is_masked_before_it_is_cut(pad: str, requests: l
     message = _installed(tmp_state_dir, {PROVIDER: raw}).scan()["scan"]["message"]
     assert message.startswith("Unknown SHARPIT_VULNERABILITIES_PROVIDER")
     assert "super-secret" not in message
+
+
+@pytest.mark.parametrize("key", ["correct horse battery staple plum pie", "plum pie " * 12 + "end"])
+def test_unknown_provider_value_never_shows_the_identity_key(
+    key: str, requests: list[str], tmp_state_dir: Path
+) -> None:
+    svc = _installed(tmp_state_dir, {PROVIDER: key, "SHARPIT_IDENTITY_KEY": key})
+    message = svc.scan()["scan"]["message"]
+    assert "plum" not in message
+    assert message == "Unknown SHARPIT_VULNERABILITIES_PROVIDER '******'. Supported providers: osv."
+
+
+@pytest.mark.parametrize("raw", ["osv.internal:8080", "https://user:pass@osv.internal", "https://osv.internal?key=1"])
+def test_invalid_osv_base_uri_disables_osv(
+    raw: str, requests: list[str], no_side_effects: SideEffectGuard, tmp_state_dir: Path
+) -> None:
+    svc = _installed(tmp_state_dir, {OSV_BASE_URI: raw})
+    unscanned = svc.report()
+    refused = svc.scan()
+    assert requests == []
+    reason = "OSV scanning is disabled because SHARPIT_VULNERABILITIES_OSV_BASE_URI is invalid."
+    assert unscanned["scanningEnabled"] is False
+    assert unscanned["scan"]["message"] == reason
+    assert refused["scanningEnabled"] is False
+    assert refused["scan"]["status"] == "DISABLED"
+    assert refused["scan"]["scanner"] == "OSV.dev"
+    assert refused["scan"]["message"] == reason
+    assert no_side_effects.violations == []
+
+
+def test_invalid_epss_base_uri_skips_enrichment(
+    requests: list[str], tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tools, "select_provider", lambda *_args: _with_cve())
+    svc = _installed(tmp_state_dir, {EPSS_BASE_URI: "epss.internal:8080", EPSS_ENABLED: "true"})
+    assert svc.report()["scan"]["status"] == "NOT_SCANNED"
+    scan = svc.scan()["scan"]
+    assert requests == []
+    assert scan["status"] == "SCANNED"
+    assert scan["message"] == (
+        "Scan completed. EPSS: enrichment skipped because SHARPIT_VULNERABILITIES_EPSS_BASE_URI is invalid."
+    )
+
+
+@pytest.mark.parametrize(
+    ("environ", "message"),
+    [
+        (
+            {ENABLED: "false"},
+            "OSV.dev scanning is disabled. Set SHARPIT_VULNERABILITIES_ENABLED=true to allow on-demand scans.",
+        ),
+        (
+            {OSV_ENABLED: "false"},
+            "OSV scanning is disabled. Set SHARPIT_VULNERABILITIES_OSV_ENABLED=true to allow on-demand scans.",
+        ),
+    ],
+)
+def test_report_says_why_scanning_is_disabled(
+    environ: dict[str, str], message: str, requests: list[str], tmp_state_dir: Path
+) -> None:
+    report = _installed(tmp_state_dir, environ).report()
+    assert report["scanningEnabled"] is False
+    assert report["scan"]["status"] == "NOT_SCANNED"
+    assert report["scan"]["message"] == message
 
 
 def test_non_text_provider_does_not_fall_back_to_osv(requests: list[str], tmp_state_dir: Path) -> None:
