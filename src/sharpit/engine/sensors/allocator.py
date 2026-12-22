@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 import weakref
 from collections.abc import Callable
+from functools import partial
 from threading import RLock
 from types import CodeType
 from typing import Any, cast
@@ -65,34 +66,24 @@ class MonitoringTool:
             if self.monitoring.get_tool(self.tool_id) != "sharpit":
                 self._claimed.discard(self.tool_id)
                 return
+            monitoring, tool_id = self.monitoring, self.tool_id
+            steps: list[Callable[[], object]] = [partial(monitoring.set_events, tool_id, 0)]
+            # below 3.14 freeing the id leaves local events set for its next owner
+            codes = [code for ref in list(self._local.values()) if (code := ref()) is not None]
+            steps += [partial(monitoring.set_local_events, tool_id, code, 0) for code in codes]
+            steps += [partial(monitoring.register_callback, tool_id, event, None) for event in self._events]
+            if (clear_tool_id := getattr(monitoring, "clear_tool_id", None)) is not None:
+                steps.append(partial(clear_tool_id, tool_id))
+            steps.append(partial(monitoring.free_tool_id, tool_id))
             errors: list[Exception] = []
             try:
-                self.monitoring.set_events(self.tool_id, 0)
-            except Exception as error:
-                errors.append(error)
-            for ref in self._local.values():  # below 3.14 freeing the id leaves them set for its next owner
-                if (code := ref()) is not None:
+                for step in steps:  # each one is tried, whatever the others did
                     try:
-                        self.monitoring.set_local_events(self.tool_id, code, 0)
+                        step()
                     except Exception as error:
                         errors.append(error)
-            for event in self._events:
-                try:
-                    self.monitoring.register_callback(self.tool_id, event, None)
-                except Exception as error:
-                    errors.append(error)
-            clear_tool_id = getattr(self.monitoring, "clear_tool_id", None)
-            if clear_tool_id is not None:
-                try:
-                    clear_tool_id(self.tool_id)
-                except Exception as error:
-                    errors.append(error)
-            try:
-                self.monitoring.free_tool_id(self.tool_id)
-            except Exception as error:
-                errors.append(error)
             finally:
-                self._claimed.discard(self.tool_id)
+                self._claimed.discard(tool_id)
             if errors:
                 raise errors[0]
 
