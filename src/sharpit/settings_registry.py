@@ -188,8 +188,13 @@ def _base_uri(raw: object) -> str:
     if not _BASE_URI.fullmatch(value):
         raise ValueError(raw)
     parts = urlsplit(value)
-    # urllib's default opener also reads file: and ftp:
-    if parts.scheme.lower() not in ("http", "https") or not parts.hostname or "@" in parts.netloc:
+    # urllib's default opener also reads file: and ftp:, and it decodes "%40" or "%3A" in the authority
+    if (
+        parts.scheme.lower() not in ("http", "https")
+        or not parts.hostname
+        or "@" in parts.netloc
+        or "%" in parts.netloc
+    ):
         raise ValueError(raw)
     _ = parts.port  # raises ValueError on a port that is not a number or is out of range
     return value
@@ -368,6 +373,7 @@ NEVER_ECHOED = {
     "identity_key",
     "vulnerabilities_osv_base_uri",
     "vulnerabilities_epss_base_uri",
+    "vulnerabilities_provider",
 }
 
 RETIRED_PANELS_0_13_0: frozenset[str] = frozenset({"claude-code", "copilot", "github"})
@@ -426,7 +432,6 @@ _NON_CREDENTIAL_FIELDS = {
     "free_on_idle_timeout": "Idle duration before capture is released, not a credential.",
     "config_scan": "Configuration scan selection, not credentials.",
     "vulnerabilities_enabled": _FLAG,
-    "vulnerabilities_provider": "Vulnerability provider id, not a credential.",
     "vulnerabilities_osv_enabled": _FLAG,
     "vulnerabilities_request_timeout": "Request timeout, not a credential.",
     "vulnerabilities_scan_timeout": "Whole scan deadline, not a credential.",
