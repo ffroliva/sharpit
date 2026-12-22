@@ -406,15 +406,6 @@ def test_listener_never_executes_sql() -> None:
         engine.dispose()
 
 
-def test_sql_counts_correlate_at_report_time() -> None:
-    cursors = iter((4, 6))  # SQL Trace's newest row at the begin and at the end
-    recorder = _recorder(sql_cursor=lambda: next(cursors))
-    entry_id = _begin(recorder, "db-1")
-    recorder.end(entry_id, "COMMITTED")
-    report = recorder.report([{"id": 6, "connectionId": "db-1"}, {"id": 5, "connectionId": "db-2"}])
-    assert report["entries"][0]["sqlStatementCount"] == 1, "matching SQL Trace rows must be correlated when reporting"
-
-
 @pytest.mark.asyncio
 async def test_subscriber_signalled() -> None:
     import asyncio

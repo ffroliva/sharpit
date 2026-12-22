@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from fastapi import FastAPI
 from sharpit import install
+from sharpit.engine.sqltext import Dialect
 
 LOCAL = ("127.0.0.1", 50000)
 
@@ -334,19 +335,97 @@ def test_the_count_of_a_request_transaction_stays_exact_after_a_background_flood
     assert _counts(app)[-1] == 3
 
 
-def test_a_statement_count_is_unknown_after_the_sql_trace_is_cleared(traced):
-    app, handle, run = traced
+def test_the_statements_are_counted_once_at_completion_outside_the_transaction_lock(traced, monkeypatch):
+    app, handle, _ = traced
+    trace, recorder = handle.context.capture.sql_trace, handle.context.capture.transactions
+    locked: list[bool] = []
+    count = trace.count_for_connection
+
+    def counted(connection_id: str | None, start_total: int) -> int | None:
+        locked.append(recorder._lock._is_owned())
+        return count(connection_id, start_total)
+
+    monkeypatch.setattr(trace, "count_for_connection", counted)
+    with app.state.engine.connect() as connection:
+        with connection.begin():
+            connection.exec_driver_sql("select 1")
+            trace.record("select 2", duration_ns=1, thread="job", connection_id="other", dialect=Dialect.SQLITE)
+        assert _counts(app) == [1]
+        assert locked == [False]
+
+
+def test_the_count_of_a_completed_transaction_never_changes(traced):
+    app, _, run = traced
     run(3)
-    handle.context.capture.sql_trace.clear()
-    assert _counts(app) == [None]
+    for _ in range(30):
+        run(1)
+    assert _counts(app)[-1] == 3
 
 
-def test_a_transaction_without_statements_counts_zero_after_the_sql_trace_is_cleared(traced):
+def test_the_count_of_a_completed_transaction_survives_a_clear_of_the_sql_trace(traced):
     app, handle, run = traced
     run(3)
     run(0)
     handle.context.capture.sql_trace.clear()
-    assert _counts(app) == [0, None]
+    assert _counts(app) == [0, 3]
+
+
+def test_a_statement_count_is_unknown_when_the_sql_trace_is_cleared_during_the_transaction(traced):
+    app, handle, _ = traced
+    with app.state.engine.begin() as connection:
+        connection.exec_driver_sql("select 1")
+        handle.context.capture.sql_trace.clear()
+        connection.exec_driver_sql("select 1")
+    assert _counts(app) == [None]
+
+
+@pytest.mark.parametrize(
+    "recording",
+    [(True, False, True), (False, True, True), (True, True, False), (False, False, False)],
+    ids=["paused and resumed", "resumed", "paused", "paused throughout"],
+)
+def test_a_statement_count_is_unknown_when_the_sql_trace_was_paused_during_the_transaction(traced, recording):
+    """``recording`` is the state at the begin, for the second statement and at the end."""
+    app, handle, _ = traced
+    trace = handle.context.capture.sql_trace
+    trace.set_recording(recording[0])
+    with app.state.engine.begin() as connection:
+        connection.exec_driver_sql("select 1")
+        trace.set_recording(recording[1])
+        connection.exec_driver_sql("select 1")
+        trace.set_recording(recording[2])
+    assert _counts(app) == [None]
+
+
+def test_a_statement_count_is_known_when_the_sql_trace_was_paused_before_the_transaction(traced):
+    app, handle, run = traced
+    trace = handle.context.capture.sql_trace
+    trace.set_recording(False)
+    trace.set_recording(True)
+    run(3)
+    assert _counts(app) == [3]
+
+
+class _Interleaved:
+    """A lock that runs ``action`` once, just before it is first taken."""
+
+    def __init__(self, lock: Any, action: Callable[[], None]) -> None:
+        self._lock, self._actions = lock, [action]
+
+    def __enter__(self) -> Any:
+        if self._actions:
+            self._actions.pop()()
+        return self._lock.__enter__()
+
+    def __exit__(self, *exc: object) -> None:
+        self._lock.__exit__(*exc)
+
+
+def test_a_transaction_that_completes_while_the_report_is_read_has_its_count(traced, monkeypatch):
+    app, handle, run = traced
+    recorder = handle.context.capture.transactions
+    monkeypatch.setattr(recorder, "_lock", _Interleaved(recorder._lock, lambda: run(3)))
+    assert _counts(app) == [3]
 
 
 def test_an_open_transaction_counts_the_statements_it_ran_so_far(traced):
