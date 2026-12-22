@@ -22,7 +22,7 @@ tool.
 
 ### The app
 
-- `get_overview`: app identity, Python and package versions, active profiles and sharpit's status. Call it first.
+- `get_overview`: app identity, Python and package versions (`sharpitVersion`, `pythonVersion`, `pythonImplementation`; the BootUI-named aliases `bootUiVersion`, `javaVersion` and `javaVendor` are deprecated and retained for compatibility), active profiles and sharpit's status. Call it first.
 - `get_config`: search the effective configuration by name or value, with the source each value came from. Secrets are masked.
 - `get_profile_diff`: compare configuration across active profiles using masked local data.
 - `get_mappings`: search routes and their handlers by path, HTTP method or handler name.
@@ -93,7 +93,7 @@ Each advisor has a cached report tool and a tool that pages the retained violati
 - `get_database_advisor_report`, `get_database_advisor_rule_violations`: the database advisor.
 - `get_architecture_report`, `get_architecture_rule_violations`: the architecture advisor.
 - `get_fastapi_report`, `get_fastapi_rule_violations`: the FastAPI advisor.
-- `get_fastapi_security`: the FastAPI security configuration: routes, their security dependencies and scopes. Sends no request through any of them.
+- `get_fastapi_security`: the FastAPI security configuration: routes, their security dependencies and scopes, and `authenticationMechanismFound` (the BootUI-named alias `springSecurityPresent` is deprecated and retained for compatibility). Sends no request through any of them.
 
 ## Actions
 

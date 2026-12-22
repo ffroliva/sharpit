@@ -29,3 +29,10 @@ and the [0.2.0 design spec](https://github.com/ffroliva/sharpit/blob/main/docs/s
 | `SecretValueDetector` patterns (JWT, PEM, AWS, URL userinfo, ...) | the same plus vendor token prefixes (§9 A4) | positional SQL parameters have no key name to mask by |
 | Report output follows the console's exposure setting (no BootUI equivalent) | report writers always use the default `MASKED` policy and warn when the env asks for more | a report leaves the machine as a CI artifact |
 | (none) | `tests[].findings` of a non-deciding rerun attempt may reference fingerprints absent from the flat `findings` list | only the last attempt decides; earlier attempts are history |
+
+## 0.13.0 deviations
+
+| BootUI | sharpit | Reason |
+|---|---|---|
+| `OverviewDto` fields `bootUiVersion`, `javaVersion`, `javaVendor` | emits `sharpitVersion`, `pythonVersion` and `pythonImplementation` with the same values alongside `bootUiVersion`, `javaVersion` and `javaVendor` | Python-native names for consumers of `/sharpit/api/overview`; the BootUI-named keys are deprecated aliases retained for contract compatibility |
+| `SpringSecurityReport` and `SpringSecurityEndpointsReport` field `springSecurityPresent` | emits `authenticationMechanismFound` (`true` when a FastAPI security dependency or Starlette authentication backend is configured, `false` otherwise) alongside `springSecurityPresent` | distinguishes an inspectable FastAPI application with no configured authentication from one with security schemes or authentication backends; `springSecurityPresent` is a deprecated alias kept unchanged for console compatibility |

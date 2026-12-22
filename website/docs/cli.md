@@ -72,7 +72,7 @@ The command hierarchy mirrors the sharpit tool catalog (`tools.json`). The clien
 
 ### Application Overview and Wiring
 
-- `sharpit overview`: Return stable application identity, active profiles, Python/package versions, and sharpit status.
+- `sharpit overview`: Return stable application identity, active profiles, Python/package versions (`sharpitVersion`, `pythonVersion`, `pythonImplementation`; the BootUI-named aliases `bootUiVersion`, `javaVersion`, and `javaVendor` are deprecated and retained for compatibility), and sharpit status.
 - `sharpit config [-q <query>]`: Search effective configuration values and their sources (secrets masked).
 - `sharpit beans [-q <query>]`: Search dependency providers, middleware, and lifespan handlers.
 - `sharpit mappings [-q <query>]`: Search registered route paths and handler functions.
@@ -138,7 +138,7 @@ Additional database utilities:
 - `sharpit metrics`: Local application meters and Prometheus metric gauges.
 - `sharpit scheduled`: In-memory APScheduler jobs, Celery beat schedules, and arq cron entries.
 - `sharpit data repositories`: SQLAlchemy models passed to `install(models=...)`.
-- `sharpit fastapi-security`: Security dependencies and authentication filter chains.
+- `sharpit fastapi-security`: Security dependencies, authentication filter chains, and `authenticationMechanismFound` (the BootUI-named alias `springSecurityPresent` is deprecated and retained for compatibility).
 - `sharpit sqlalchemy-statistics list`: SQLAlchemy engine and pool execution totals.
 - `sharpit sqlalchemy-statistics enable`: Enable SQLAlchemy statistics collection (action).
 - `sharpit tools`: List tools advertised by the target application catalog.
