@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (45 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (49 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -757,3 +757,7 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (45 entries):
 | triage | agent:code-inventory | n-a | BootUI 2.8.0 changes how its JVM bytecode agent records method entry for the class inventory; sharpit has a partial /code-inventory route that reports the inventory as unavailable and instruments no bytecode. |
 | triage | agent:task-propagation | n-a | BootUI 2.8.0 changes task context propagation in its JVM agent bridge; Python propagates context through contextvars. |
 | triage | telemetry:otlp-protobuf-decoder | n-a | BootUI 2.8.0 adds an OTLP protobuf decoder that replaces protobuf-java; it does not apply because sharpit has no OTLP receiver. |
+| vuln-provider | spi:VulnerabilityScanRequest.repositoryUrls-coverage | partial | ScanRequest omits BootUI's repositoryUrls and coverage fields until a provider consumes PURL repository provenance or archive coverage. |
+| vuln-provider | spi:VulnerabilityProvider | adapted | The vulnerability provider port is an internal engine protocol rather than a public install() extension point, so host code cannot redirect dependency inventory transmission to an arbitrary endpoint. |
+| vuln-provider | spi:VulnerabilityScanRequest.deadline | adapted | ScanRequest carries the whole-scan deadline, which BootUI's record does not, because EPSS enrichment runs in the shared service under the same budget. |
+| vuln-provider | spi:VulnerabilityScanOutcome.deadlineMessage | adapted | ScanOutcome carries a deadline_message, which BootUI's record does not, so that the shared service reports a deadline passing during EPSS enrichment in the provider's own wording. |
