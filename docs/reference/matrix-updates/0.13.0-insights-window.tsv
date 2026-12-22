@@ -1,0 +1,3 @@
+dto:RuntimeInsightsWindowDto.unsampledRequests	partial	Emitted as 0 because sharpit does not yet perform adaptive request sampling.
+dto:RuntimeInsightsReportDto.exercisedOwnerCounts	adapted	Emits SHA-256 digests of masked exercised HTTP routes and qualifying independent transactions, capped at 1024 and failing closed to an empty map on overflow or METADATA_ONLY exposure; non-HTTP executions and anon-owner digests are omitted because sharpit does not yet project non-HTTP units or capture authorization decisions.
+dto:RuntimeInsightsAgentReportDto.next	partial	Security observations do not yet suggest get_pentest_surface because Glass-Box pentest surface inspection is not yet available.

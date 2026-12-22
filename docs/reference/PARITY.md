@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (50 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (53 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -762,3 +762,6 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (50 entries):
 | vuln-provider | spi:VulnerabilityScanRequest.deadline | adapted | ScanRequest carries the whole-scan deadline, which BootUI's record does not, because EPSS enrichment runs in the shared service under the same budget. |
 | vuln-provider | spi:VulnerabilityScanOutcome.deadlineMessage | adapted | ScanOutcome carries a deadline_message, which BootUI's record does not, so that the shared service reports a deadline passing during EPSS enrichment in the provider's own wording. |
 | framework-overview | dto:OverviewDto.securityAdvisorStatus | adapted | Sharpit emits securityAdvisorStatus and securityAdvisorReason on the overview response to report Security advisor availability without running a scan. |
+| insights-window | dto:RuntimeInsightsWindowDto.unsampledRequests | partial | Emitted as 0 because sharpit does not yet perform adaptive request sampling. |
+| insights-window | dto:RuntimeInsightsReportDto.exercisedOwnerCounts | adapted | Emits SHA-256 digests of masked exercised HTTP routes and qualifying independent transactions, capped at 1024 and failing closed to an empty map on overflow or METADATA_ONLY exposure; non-HTTP executions and anon-owner digests are omitted because sharpit does not yet project non-HTTP units or capture authorization decisions. |
+| insights-window | dto:RuntimeInsightsAgentReportDto.next | partial | Security observations do not yet suggest get_pentest_surface because Glass-Box pentest surface inspection is not yet available. |
