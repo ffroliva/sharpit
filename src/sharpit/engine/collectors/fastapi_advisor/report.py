@@ -65,7 +65,7 @@ def _coverage(evaluated: Iterable[str], notes: Sequence[str], skipped: Sequence[
         for rule_id in evaluated
         if every_handler or rule_id in _APP_RULES or (every_module and rule_id in _INDEX_RULES)
     ]
-    return Coverage.of(concluded, notes)
+    return Coverage.of(concluded, notes, _APP_RULES)
 
 
 def evaluate(

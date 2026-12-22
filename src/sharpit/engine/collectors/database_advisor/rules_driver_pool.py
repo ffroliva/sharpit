@@ -14,7 +14,15 @@ import logging
 import math
 
 from sharpit.engine.advisors.rules import RuleDefinition
-from sharpit.engine.collectors.database_advisor.catalog import Hit, Outcome, Pool, Rule, Source, settled
+from sharpit.engine.collectors.database_advisor.catalog import (
+    Hit,
+    NotApplicable,
+    Outcome,
+    Pool,
+    Rule,
+    Source,
+    settled,
+)
 
 DRIVER = "Driver"
 POOL = "Connection pool"
@@ -72,7 +80,9 @@ def _echo(source: Source) -> Outcome:
 
 def _connect_timeout(source: Source) -> Outcome:
     if source.dialect != "postgresql" or source.driver not in _LIBPQ_STYLE:
-        return f"Datasource {source.name} uses {source.dialect}+{source.driver}, which this check does not judge."
+        return NotApplicable(
+            f"Datasource {source.name} uses {source.dialect}+{source.driver}, which this check does not judge."
+        )
     if "connect_timeout" in source.url_keys:
         return []
     text = (
@@ -92,7 +102,9 @@ def _int(value: str | None) -> int | None:
 def _applies(source: Source) -> str | None:
     """Why the pool rules cannot judge ``source``, else None."""
     if source.dialect not in _SERVERS:
-        return f"Datasource {source.name} ({source.dialect}) has no server connection limits to compare a pool with."
+        return NotApplicable(
+            f"Datasource {source.name} ({source.dialect}) has no server connection limits to compare a pool with."
+        )
     if source.pool is None:
         return f"The connection pool of datasource {source.name} could not be read."
     return None
@@ -183,7 +195,7 @@ def _fit(source: Source) -> tuple[int, int | None] | str:
     if usable is None:
         return f"The connection limit of datasource {source.name}'s server could not be read."
     if not source.pool.unbounded and source.pool.max_size is None:
-        return f"The {source.pool.kind} of datasource {source.name} has no fixed maximum size."
+        return NotApplicable(f"The {source.pool.kind} of datasource {source.name} has no fixed maximum size.")
     return usable, None if source.pool.unbounded else source.pool.max_size
 
 
@@ -222,7 +234,9 @@ def _acquisition_timeout(source: Source) -> Outcome:
     if (reason := _applies(source)) is not None or source.pool is None:
         return reason or ""
     if not source.pool.has_timeout:
-        return f"the pool ({source.pool.kind}) has no acquisition timeout to check, so it is not evaluated."
+        return NotApplicable(
+            f"the pool ({source.pool.kind}) has no acquisition timeout to check, so it is not evaluated."
+        )
     if not source.pool.timeout_readable:
         return "the pool's `pool_timeout` could not be read, so it is not evaluated."
     timeout = source.pool.timeout

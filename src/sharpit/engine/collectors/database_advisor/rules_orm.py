@@ -15,6 +15,7 @@ from typing import Any, cast
 from sharpit.engine.advisors.rules import RuleDefinition, Severity
 from sharpit.engine.collectors.database_advisor.catalog import (
     Hit,
+    NotApplicable,
     NoTargets,
     Outcome,
     Rule,
@@ -27,7 +28,9 @@ from sharpit.engine.collectors.database_advisor.orm_sequences import declared_se
 from sharpit.engine.models import lazy_strategy, mappers_configured, qualified, registries
 
 ORM = "ORM mapping"
-NO_MODELS = "No models were passed to sharpit.install(models=...), so the ORM rules have nothing to compare."
+NO_MODELS = NotApplicable(
+    "No models were passed to sharpit.install(models=...), so the ORM rules have nothing to compare."
+)
 NO_REGISTRY = "models= holds no declarative base or registry, so the ORM rules have nothing to compare."
 UNCONFIGURED = (
     "The SQLAlchemy mappers are not configured yet, so the ORM rules did not read them (sharpit never calls "
@@ -441,7 +444,7 @@ def _enforced(observed: Table, columns: list[str]) -> bool:
 
 def _missing_unique(source: Source) -> Outcome:
     if source.dialect == "sqlite":
-        return "The SQLite inspector does not list the indexes behind UNIQUE constraints."
+        return NotApplicable("The SQLite inspector does not list the indexes behind UNIQUE constraints.")
     pairs = _pairs(source)
     if isinstance(pairs, str):
         return pairs
@@ -504,7 +507,8 @@ def _missing_foreign_key(source: Source) -> Outcome:
 
 def _generated_identity(source: Source) -> Outcome:
     if source.dialect not in ("postgresql", "mysql", "mariadb"):
-        return f"Database-side generation is only read on PostgreSQL, MySQL and MariaDB, not {source.dialect}."
+        reason = f"Database-side generation is only read on PostgreSQL, MySQL and MariaDB, not {source.dialect}."
+        return NotApplicable(reason)
     return _per_column(source, _identity)
 
 

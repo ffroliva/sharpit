@@ -110,9 +110,13 @@ def _evaluate(
 
 def _concluded(evaluated: Sequence[str], contract: Sequence[ErrorContractEntry]) -> tuple[str, ...]:
     """The evaluated rules whose silence means there is nothing to find. An opaque mount is the app's shape and hides
-    no route that was read; an error handler whose source was not read leaves the error rules open."""
-    read = all(entry.body_category != "UNRESOLVED" for entry in contract)
-    return tuple(rule_id for rule_id in evaluated if read or rule_id not in rules_errors.CHECKS)
+    no route that was read; an error handler with an unknown status, body or headers leaves the error rules that
+    judge them open."""
+    return tuple(
+        rule_id
+        for rule_id in evaluated
+        if rule_id not in rules_errors.CHECKS or rules_errors.concludes(rule_id, contract)
+    )
 
 
 def _run(

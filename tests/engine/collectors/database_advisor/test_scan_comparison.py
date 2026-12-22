@@ -33,8 +33,14 @@ def _fk(name: str, column: str, table: str, **options: str) -> dict[str, Any]:
 
 def _source(name: str, *tables: dict[str, Any], dialect: str = "sqlite", **facts: Any) -> Source:
     catalog: dict[str, Any] = {"dialect": dialect, "tables": list(tables), "tableCount": len(tables)}
-    catalog |= {"truncated": False, "complete": True, "diagnostics": [], "server": {}} | facts
-    return Source(name, dialect, "driver", "AVAILABLE", None, catalog)
+    catalog |= {
+        "truncated": False,
+        "complete": True,
+        "diagnostics": [],
+        "server": {},
+        "orm": rules_orm.facts(()),
+    } | facts
+    return Source(name, dialect, "driver", "AVAILABLE", None, catalog, logger_level=30)
 
 
 def _declared(name: str, *columns: dict[str, Any], **parts: Any) -> dict[str, Any]:

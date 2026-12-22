@@ -8,7 +8,7 @@ the report with its retained details. A rule that could judge no datasource is `
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -22,6 +22,7 @@ from sharpit.engine.advisors.suppression import suppression
 from sharpit.engine.collectors.database_advisor import RULES, rules_orm, rules_runtime
 from sharpit.engine.collectors.database_advisor.catalog import (
     LABELS,
+    NotApplicable,
     NoTargets,
     Outcome,
     PartialHits,
@@ -120,28 +121,62 @@ def _concluded(rule_id: str, readable: Sequence[Source], outcomes: Sequence[Outc
     return {(rule_id, source.name) for source in sources if source.status == "AVAILABLE"}
 
 
-def _coverage_notes(sources: Sequence[Source]) -> list[str]:
+def _open_on(
+    rule_id: str,
+    readable: Sequence[Source],
+    outcomes: Sequence[Outcome],
+    concluded: set[tuple[str, str | None]],
+) -> list[str]:
+    """The datasources read in full on which the rule applies and did not conclude."""
+    if rule_id in _WINDOWED or (rule_id, None) in concluded:
+        return []
+    return [
+        source.name
+        for source, outcome in zip(readable, outcomes, strict=True)
+        if source.status == "AVAILABLE"
+        and not isinstance(outcome, NotApplicable)
+        and (rule_id, source.name) not in concluded
+    ]
+
+
+def _coverage(
+    sources: Sequence[Source],
+    concluded: set[tuple[str, str | None]],
+    open_rules: Mapping[str, Sequence[str]],
+    failed_rules: Sequence[str],
+) -> Coverage:
     texts = {"FAILED": "could not be read.", "PARTIAL": "was read only in part."}
-    return [f"Datasource {s.name} {texts[s.status]}" for s in sources if s.status in texts]
+    notes = [f"Datasource {s.name} {texts[s.status]}" for s in sources if s.status in texts]
+    if failed_rules:
+        notes.append(f"Rules that failed to evaluate: {', '.join(failed_rules)}.")
+    notes += [
+        f"Rules that could not read all of their evidence on datasource {name}: {', '.join(rules)}."
+        for name, rules in open_rules.items()
+    ]
+    return Coverage(frozenset(concluded), tuple(notes), scopes=frozenset(s.name for s in sources))
 
 
 def _run_rules(
-    readable: Sequence[Source],
-) -> tuple[list[str], list[Finding], int, int, list[dict[str, Any]], set[tuple[str, str | None]]]:
+    sources: Sequence[Source], readable: Sequence[Source]
+) -> tuple[list[str], list[Finding], int, int, list[dict[str, Any]], Coverage]:
     concluded: set[tuple[str, str | None]] = set()
+    open_rules: dict[str, list[str]] = {}
+    failed_rules: list[str] = []
     evaluated: list[str] = []
     findings: list[Finding] = []
-    skipped = errored = 0
+    skipped = 0
     diagnostics: list[dict[str, Any]] = []
     for rule in RULES:
         rule_id = rule.definition.id
         try:
             outcomes = [rule.check(s) for s in readable]
         except Exception as exc:  # noqa: BLE001 - one failing rule is an analysis error; never a failed scan
-            errored += 1
+            failed_rules.append(rule_id)
             diagnostics.append(_diagnostic(rule_id, "ERROR", f"The rule failed to evaluate ({type(exc).__name__})."))
             continue
         concluded |= _concluded(rule_id, readable, outcomes)
+        for name in _open_on(rule_id, readable, outcomes, concluded):
+            open_rules.setdefault(name, []).append(rule_id)
         reasons = [o for o in outcomes if isinstance(o, str)]
         if len(reasons) == len(outcomes):
             skipped += 1
@@ -159,7 +194,8 @@ def _run_rules(
                 seen.add(key)
                 scope = None
             findings.append(Finding(rule_id, ADVISOR, severity, target, text, identity=key, scope=scope))
-    return evaluated, findings, skipped, errored, diagnostics, concluded
+    coverage = _coverage(sources, concluded, open_rules, failed_rules)
+    return evaluated, findings, skipped, len(failed_rules), diagnostics, coverage
 
 
 def _message(
@@ -204,7 +240,7 @@ def evaluate(request: Sequence[Source] | str) -> Evaluation:
         detail = Detail(sources, 0, 0, tuple(diagnostics))
         return Evaluation("ERROR", NO_SCHEMA, (), (), evidence(False, False, unverified), detail)
     diagnostics.extend(_orm_diagnostics(readable))
-    evaluated, findings, skipped, errored, rule_diags, concluded = _run_rules(readable)
+    evaluated, findings, skipped, errored, rule_diags, coverage = _run_rules(sources, readable)
     diagnostics.extend(rule_diags)
     truncated = any(s.catalog.get("truncated") for s in readable)
     catalogs_complete = all(s.catalog.get("complete", True) for s in readable)
@@ -229,7 +265,7 @@ def evaluate(request: Sequence[Source] | str) -> Evaluation:
         tuple(findings),
         evidence(bool(evaluated), complete, problems),
         Detail(sources, skipped, errored, tuple(diagnostics)),
-        coverage=Coverage(frozenset(concluded), tuple(_coverage_notes(sources))),
+        coverage=coverage,
     )
 
 

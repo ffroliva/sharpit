@@ -15,7 +15,7 @@ from typing import Any
 
 from sharpit.engine import appsource
 from sharpit.engine.activation import active_profiles
-from sharpit.engine.advisors.changes import Coverage
+from sharpit.engine.advisors.changes import ALL_SCOPES, Coverage
 from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.advisors.findings import Finding
 from sharpit.engine.advisors.report import evidence
@@ -51,6 +51,7 @@ from sharpit.engine.spi import (
     SecurityChain,
     SecurityFacts,
     SecurityModel,
+    is_opaque_mount_limitation,
 )
 from sharpit.settings import SharpitSettings
 
@@ -197,7 +198,7 @@ def _non_present_model_evaluation(model: SecurityModel, inspection: Inspection) 
         _Done(()),
         analyzer=analyzer,
         disclaimer=disclaimer,
-        coverage=Coverage.of(evaluated, ev["limitations"]),
+        coverage=Coverage.of(evaluated, ev["limitations"], (RULE_ID,)),
     )
 
 
@@ -218,14 +219,20 @@ def _in_scope(rule: SecurityRule, inputs: Inputs) -> bool:
 
 
 def _coverage(inputs: Inputs, settled: Iterable[SecurityRule], static: bool, limitations: Iterable[str]) -> Coverage:
-    """The rules whose answer is complete: the model was read in full, and the source too for a rule that reads it."""
-    model_read = not inputs.model.limitations and not inputs.facts.limitations
+    """The rules whose answer is complete: the model was read in full, and the source too for a rule that reads it.
+    Beside a mounted application without readable routes, a middleware rule still concludes for the root application."""
     source_read = inputs.source is not None and not inputs.limitations and not inputs.source.limitations
-    concluded = [r.definition.id for r in settled if model_read and (source_read or not r.needs_source)]
+    settled_ids = [r.definition.id for r in settled if source_read or not r.needs_source]
+    concluded: set[tuple[str, str | None]] = set()
+    if not inputs.model.limitations and not inputs.facts.limitations:
+        concluded.update((rule_id, ALL_SCOPES) for rule_id in settled_ids)
+    elif not inputs.facts.limitations and all(map(is_opaque_mount_limitation, inputs.model.limitations)):
+        concluded.update((rule_id, None) for rule_id in settled_ids if rule_id in rules_transport.MIDDLEWARE_RULES)
     if static:
-        concluded.append(RULE_ID)
+        concluded.add((RULE_ID, ALL_SCOPES))
     # the standing WebSocket limitation names what no rule reports on, so it says nothing about a finding
-    return Coverage.of(concluded, [item for item in limitations if item != WEBSOCKET_ORIGIN_LIMITATION])
+    notes = tuple(item for item in limitations if item != WEBSOCKET_ORIGIN_LIMITATION)
+    return Coverage(frozenset(concluded), notes, frozenset({RULE_ID}))
 
 
 def scan_evaluation(inputs: Inputs) -> Evaluation:
@@ -260,7 +267,15 @@ def scan_evaluation(inputs: Inputs) -> Evaluation:
         evaluated.append(definition.id)
         settled += [] if isinstance(found, PartialViolations) else [rule]
         findings.extend(
-            Finding(definition.id, ADVISOR, v.severity or definition.severity, v.target, v.message, identity=v.identity)
+            Finding(
+                definition.id,
+                ADVISOR,
+                v.severity or definition.severity,
+                v.target,
+                v.message,
+                identity=v.identity,
+                scope=v.scope,
+            )
             for v in found
         )
 

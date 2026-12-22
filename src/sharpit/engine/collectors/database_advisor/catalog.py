@@ -91,6 +91,10 @@ class NoTargets(str):
     """Why a rule had nothing to judge on a source it read in full: a conclusive answer, unlike any other reason."""
 
 
+class NotApplicable(str):
+    """Why a rule has nothing to do with a source (another dialect or pool, no models): not evidence that is missing."""
+
+
 def settled(hits: list[Hit], unknown: str | None) -> Outcome:
     """``hits``, partial when something stayed ``unknown``; the reason itself when there is no finding to show."""
     if unknown is None:

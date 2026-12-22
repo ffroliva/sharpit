@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any
 
@@ -13,7 +14,6 @@ ORPHANED = "ORPHANED"  # the scan concluded the rule for the finding's scope and
 UNVERIFIED = "UNVERIFIED"  # the scan cannot tell whether the finding still exists
 UNKNOWN_RULE = "UNKNOWN_RULE"  # the advisor has no such rule
 MAX_LISTED = 100
-_SCOPE = "ds="
 
 
 def suppression(
@@ -34,7 +34,7 @@ def suppression(
             return UNKNOWN_RULE
         if finding.identity in reported.get(finding.rule_id, ()):
             return MATCHED
-        scopes = (None, _scope(finding.identity))
+        scopes = (None, _scope(finding.identity, coverage.scopes))
         return ORPHANED if any(coverage.concludes(finding.rule_id, scope) for scope in scopes) else UNVERIFIED
 
     pairs = {(finding.rule_id, finding.identity) for finding in dismissed}
@@ -63,6 +63,9 @@ def _listed(dismissed: Sequence[DismissedFinding]) -> Sequence[DismissedFinding]
     return sorted(dismissed, key=lambda finding: not is_blank_note(finding.note))[:MAX_LISTED]
 
 
-def _scope(identity: str) -> str | None:
-    """The datasource an identity names (``AdvisorFindingIdentity.scope``)."""
-    return identity.removeprefix(_SCOPE).partition("|")[0] if identity.startswith(_SCOPE) else None
+def _scope(identity: str, scopes: Collection[str]) -> str | None:
+    """The scanned datasource an identity names (``AdvisorFindingIdentity.scope``), None when there is none.
+
+    A name is stored as it is and may hold the separator, so it is matched whole and before a ``key=`` part."""
+    named = [scope for scope in scopes if re.match(rf"ds={re.escape(scope)}\|[\w-]+=", identity)]
+    return max(named, key=len, default=None)

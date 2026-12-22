@@ -108,5 +108,6 @@ are dropped with the reason shown.
   `incompleteRules` stays empty, because dismissals are matched against every finding, not only the retained ones.
 - `violationDetails.changes` compares a scan with the one before it, per datasource. A finding is resolved only when
   its rule was fully evaluated on its datasource; a datasource that failed, was read in part or is gone leaves its
-  findings unverified.
+  findings unverified. `complete` is false, with a note, when a datasource was not read in full, a rule failed, or a rule
+  could not read all of its evidence.
 - The scan is an HTTP CLI action (`POST {api}/cli/tools/database_advisor_scan`), not an MCP tool (spec §14).

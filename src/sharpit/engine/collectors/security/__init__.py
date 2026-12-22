@@ -44,6 +44,7 @@ class Violation:
     message: str
     identity: str | None = None  # a stable identity for the fingerprint, when the target is not one
     severity: Severity | None = None  # None: use the rule's declared severity
+    scope: str | None = None  # the mount whose middleware it is about; None: the root application
 
 
 @dataclass(frozen=True)

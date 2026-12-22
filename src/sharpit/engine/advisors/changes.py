@@ -32,15 +32,25 @@ FindingKey = tuple[str, str | None]  # (comparison key, scope)
 
 @dataclass(frozen=True)
 class Coverage:
-    """The ``(rule, scope)`` pairs a scan evaluated conclusively, and why the others were not."""
+    """The ``(rule, scope)`` pairs a scan evaluated conclusively, and why the others were not.
+
+    ``standing`` names the rules that conclude even when a scan could not read what it is for. ``scopes`` names every
+    scope the scan looked at, also one it could not read."""
 
     concluded: frozenset[tuple[str, str | None]] = frozenset()
     notes: tuple[str, ...] = ()
+    standing: frozenset[str] = frozenset()
+    scopes: frozenset[str] = frozenset()
 
     @classmethod
-    def of(cls, rules: Iterable[str], notes: Iterable[str] = ()) -> Coverage:
+    def of(cls, rules: Iterable[str], notes: Iterable[str] = (), standing: Iterable[str] = ()) -> Coverage:
         """Every rule in ``rules`` concluded for everything it can see."""
-        return cls(frozenset((rule, ALL_SCOPES) for rule in rules), tuple(notes))
+        return cls(frozenset((rule, ALL_SCOPES) for rule in rules), tuple(notes), frozenset(standing))
+
+    @property
+    def informative(self) -> bool:
+        """Whether the scan is worth comparing the next one with: a rule concluded that is not a standing one."""
+        return any(rule not in self.standing for rule, _scope in self.concluded)
 
     def concludes(self, rule_id: str, scope: str | None) -> bool:
         return (rule_id, scope) in self.concluded or (rule_id, ALL_SCOPES) in self.concluded

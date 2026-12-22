@@ -96,15 +96,15 @@ class ViolationRetention:
         return scan.scan_id
 
     def _compared(self, scan: ScanIndex, coverage: Coverage, *, evaluated: bool) -> ScanIndex:
-        """``scan`` with its changes since the baseline. A scan that concluded nothing never replaces a baseline that
-        concluded something, so the next complete scan is compared with real evidence."""
+        """``scan`` with its changes since the baseline. A scan that is not informative never replaces a baseline
+        that is, so the next complete scan is compared with real evidence."""
         baseline = self._baseline
         if not evaluated:
             return scan if baseline is None else replace(scan, changes=not_compared(baseline.scan_id, coverage))
         if baseline is not None:
             changes, rules = compare(baseline, scan)
             scan = replace(scan, changes=changes, rules=rules)
-        if baseline is None or coverage.concluded or not (baseline.coverage and baseline.coverage.concluded):
+        if coverage.informative or not (baseline and baseline.coverage and baseline.coverage.informative):
             self._baseline = scan
         return scan
 
