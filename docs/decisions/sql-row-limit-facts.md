@@ -15,8 +15,11 @@ unchanged: the `sql` journal event carries no `rowLimits` key, and the capture p
 insight sets `IMPLEMENTED = False`, so the registry reports the check as not implemented and no snapshot reads as
 checked and clean without a verdict.
 
-The `large-result-set` insight uses the same reader on the masked journal text, only when a report is read
-and only for a statement whose limit can change a finding, or a `WITH` statement; each analysis is cached by text. Capture adds one value to the `sql` event, `rowCount`: the rows a SELECT returned, for drivers that
+The `large-result-set` insight uses the same reader on the masked journal text, only when a report is read.
+A plain SELECT is analysed only when it is reported or compared with another read of its table; a statement that does
+not start with SELECT, such as `WITH`, is always analysed. Each analysis is cached by text.
+
+Capture adds one value to the `sql` event, `rowCount`: the rows a SELECT returned, for drivers that
 hold the whole result when the statement ends (psycopg 3, asyncpg, PyMySQL). It is `null` for every other driver, for a
 streamed result and for a failed statement, because such a driver can report 0 before the first fetch.
 
