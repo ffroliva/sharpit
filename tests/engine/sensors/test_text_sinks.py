@@ -136,6 +136,15 @@ def test_a_credential_name_gives_no_row(host: Host, name: str) -> None:
     assert [(row["target"], row["parameter"]) for row in host.rows()] == [("{q}", "q")]
 
 
+def test_a_credential_that_varies_does_not_confirm_another_parameter(host: Host) -> None:
+    for position, held in enumerate(("first", "other")):
+        source = f"'{held}' + 'alice'".encode()
+        host.fire(source, "<string>", query=f"token={held}&q=alice".encode(), request_id=f"r{position}")
+    first, second = host.rows()
+    assert first["rawHash"] != second["rawHash"]
+    assert first["parameterHash"] == second["parameterHash"]
+
+
 @pytest.mark.parametrize("name", ["keyword", "author", "sort_key", "key", "tokenizer", "secretary", "monkey"])
 def test_a_name_that_contains_part_of_a_credential_word_gives_a_row(host: Host, name: str) -> None:
     host.fire(b"'alice'", "<string>", query=f"{name}=alice".encode())

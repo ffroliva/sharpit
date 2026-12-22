@@ -23,6 +23,21 @@ _HAND_OVER = frozenset(
     for directory in _STDLIB
     for name in ("functools.py", "threading.py", "concurrent/futures/thread.py", "multiprocessing/pool.py")
 )
+# where the standard library compiles a source it wrote or a type annotation, under the file name ``<string>``
+_CODE_GENERATORS = frozenset(
+    directory + os.path.normcase(name)
+    for directory in _STDLIB
+    for name in (
+        "dataclasses.py",
+        "collections/__init__.py",
+        "typing.py",
+        "annotationlib.py",  # 3.14
+        "inspect.py",
+        "gettext.py",
+        "multiprocessing/managers.py",
+        "multiprocessing/sharedctypes.py",
+    )
+)
 _ASYNCIO = tuple(directory + "asyncio" + os.sep for directory in _STDLIB)
 # where asyncio runs a callback or a task, and where a loop without Python frames (uvloop) is run from
 _EVENT_LOOP = frozenset(directory + name for directory in _ASYNCIO for name in ("events.py", "runners.py"))
@@ -48,6 +63,12 @@ def is_runtime_frame(filename: str) -> bool:
     if path.startswith(_SHARPIT):
         return True
     return path.startswith(_STDLIB) and not _PACKAGE_DIRS & set(path.split(os.sep))
+
+
+@functools.lru_cache(maxsize=4096)
+def is_code_generator_frame(filename: str) -> bool:
+    """True for the standard-library modules that compile what they wrote: the application evaluates nothing there."""
+    return os.path.normcase(os.path.abspath(filename)) in _CODE_GENERATORS
 
 
 @functools.lru_cache(maxsize=4096)

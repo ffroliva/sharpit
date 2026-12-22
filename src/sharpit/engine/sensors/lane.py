@@ -215,6 +215,7 @@ def build_lane(
             owner=owner,
             masker=masker,
             publish=_publish_sink_row,
+            hand_over=hand_over.put,
         )
         if request_values
         else None

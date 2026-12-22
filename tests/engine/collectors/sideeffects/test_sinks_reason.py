@@ -12,28 +12,32 @@ from sharpit.engine.collectors.sideeffects.service import _sinks_reason
             True,
             True,
             "Checks SQL text where SQL Trace captures it and outbound URLs through audit events"
-            " (urllib, http.client, urllib3, requests); commands through the processes sensor;"
+            " (urllib, http.client, urllib3, requests); expressions given to eval, exec, and compile;"
+            " commands through the processes sensor;"
             " file paths through the files sensor.",
         ),
         (
             False,
             True,
             "Checks SQL text where SQL Trace captures it and outbound URLs through audit events"
-            " (urllib, http.client, urllib3, requests); not commands: the processes sensor is off;"
+            " (urllib, http.client, urllib3, requests); expressions given to eval, exec, and compile;"
+            " not commands: the processes sensor is off;"
             " file paths through the files sensor.",
         ),
         (
             True,
             False,
             "Checks SQL text where SQL Trace captures it and outbound URLs through audit events"
-            " (urllib, http.client, urllib3, requests); commands through the processes sensor;"
+            " (urllib, http.client, urllib3, requests); expressions given to eval, exec, and compile;"
+            " commands through the processes sensor;"
             " not file paths: the files sensor is off.",
         ),
         (
             False,
             False,
             "Checks SQL text where SQL Trace captures it and outbound URLs through audit events"
-            " (urllib, http.client, urllib3, requests); not commands: the processes sensor is off;"
+            " (urllib, http.client, urllib3, requests); expressions given to eval, exec, and compile;"
+            " not commands: the processes sensor is off;"
             " not file paths: the files sensor is off.",
         ),
     ],

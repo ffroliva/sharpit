@@ -77,7 +77,7 @@ SIDE_EFFECT_SENSORS = (
     (
         "security-sinks",
         "Security sinks",
-        "Request input reaching SQL text, commands, file paths, and outbound URLs",
+        "Request input reaching SQL text, commands, file paths, outbound URLs, and expressions",
     ),
 )
 # SideEffectsService.LIMITATION_SCOPE, _VALUES, _NETWORK: the minimisation the sensors will keep, BootUI -> sharpit

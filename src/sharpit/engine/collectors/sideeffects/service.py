@@ -42,7 +42,7 @@ _HOLDER_SKIPS = (
 
 SINKS_OFF_REASON = (
     "Request-value matching is off: set SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true and restart the application "
-    "to check whether request input reaches SQL text, a command, a file path, or an outbound URL."
+    "to check whether request input reaches SQL text, a command, a file path, an outbound URL, or an expression."
 )
 
 
@@ -50,7 +50,7 @@ def _sinks_reason(processes: bool, files: bool) -> str:
     """JavaAgentService.securitySinksCoverage (JavaAgentService.java:289-336), adapted to audit events."""
     base = (
         "Checks SQL text where SQL Trace captures it and outbound URLs through audit events"
-        " (urllib, http.client, urllib3, requests)"
+        " (urllib, http.client, urllib3, requests); expressions given to eval, exec, and compile"
     )
     proc = "; commands through the processes sensor" if processes else "; not commands: the processes sensor is off"
     fil = "; file paths through the files sensor." if files else "; not file paths: the files sensor is off."
@@ -266,15 +266,19 @@ class SideEffectsService:
             "SQL text is checked where SQL Trace captures a statement; a command where the processes sensor sees it "
             "start; a file path only with the files sensor; an outbound URL through audit events (urllib, http.client, "
             "urllib3, requests; not httpx or aiohttp; a body chunk shaped like an HTTP/1.x request line is also "
-            "read as one). Work the request hands "
+            "read as one); an expression where eval, exec, or compile with the file name <string> is given text, not "
+            "in code Python's standard library writes itself, under another file name, or in a parser that never calls "
+            "compile (simpleeval, numexpr); a credential-named parameter gives no such row. Work the request hands "
             "off, to a thread, a task, a background task, or a streamed body, is checked only while the request is "
             "live: work that runs after the response completes, or after 60 seconds, is not checked and its rows "
             "keep the raw text. Hand-off work publishes no security-sinks row: only the request's own endpoint and its "
             "dependencies do. A row's target is the redacted text, the value replaced by the parameter's name, and "
-            "SQL literals masked; when a text was scanned only in part, held more matches than could be redacted, "
-            "or exceeded a request's 64 KiB SQL-target masking budget, no text is kept. A value outside an SQL "
+            "SQL literals masked; an expression row holds the parameters' names only, none of its text; when a text "
+            "was scanned only in part, held more matches than could be redacted, or exceeded a "
+            "request's 64 KiB SQL-target masking budget, no text is kept. A value outside an SQL "
             "literal, made of digits only, or one whose place in the text is not known, is shown once a second "
-            "request confirms the text varies with it."
+            "request confirms the text varies with it. An expression row always waits for that second request, and is "
+            "never shown for a text over 16 KB or with more than 8 matches."
         )
         attribution = (
             "A row is attributed to its request's route as HTTP Exchanges names it, else to startup, or to its "
@@ -312,8 +316,8 @@ class SideEffectsService:
             noun = "match is" if unconfirmed == 1 else "matches are"
             lines.append(
                 f"{unconfirmed} security-sinks {noun} not shown yet: a value outside an SQL literal, a number, or "
-                "one whose place in the text is not known may be a word the text always holds, until a second request "
-                "confirms the text varies with it."
+                "one whose place in the text is not known, as in an expression, may be a word the text always holds, "
+                "until a second request confirms the text varies with it."
             )
         unobserved = tuple(client for client in ("httpx", "aiohttp") if client in sys.modules)
         if unobserved:

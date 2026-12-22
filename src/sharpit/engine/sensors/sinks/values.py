@@ -53,7 +53,7 @@ F_SEEN = 32
 FROM_REQUEST_INPUT = "(not kept: it held request input)"
 NOT_CHECKED = "(not kept: not checked for request input)"
 
-Kind = Literal["sql", "command", "file", "url"]
+Kind = Literal["sql", "command", "file", "url", "expression"]
 
 _HASH_KEY = os.urandom(32)
 _BAD_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
@@ -87,6 +87,7 @@ _KIND_SALTS: dict[Kind, int] = {
     "command": 0x62B2,
     "file": 0x73C3,
     "url": 0x84D4,
+    "expression": 0x95E5,
 }
 
 

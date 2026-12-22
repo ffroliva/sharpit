@@ -40,7 +40,7 @@ def _holder_line(handle: SharpitHandle) -> str | None:
 OFF_REASON = (
     "The sensor is off. Request-value matching is off:"
     " set SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true and restart the application "
-    "to check whether request input reaches SQL text, a command, a file path, or an outbound URL."
+    "to check whether request input reaches SQL text, a command, a file path, an outbound URL, or an expression."
 )
 
 
@@ -93,7 +93,8 @@ def test_the_security_sinks_sensor_on_names_the_sinks_it_checks(tmp_path: Path, 
     sensor = _sink_sensor(handle)
     assert sensor["reason"] == (
         "Security checks: none run. Checks SQL text where SQL Trace captures it and outbound URLs through audit events"
-        " (urllib, http.client, urllib3, requests); commands through the processes sensor;"
+        " (urllib, http.client, urllib3, requests); expressions given to eval, exec, and compile;"
+        " commands through the processes sensor;"
         " file paths through the files sensor."
     )
     assert sensor["state"] == "recording"
@@ -108,7 +109,8 @@ def test_the_security_sinks_sensor_names_a_sink_whose_sensor_is_off(
     reason = _sink_sensor(handle)["reason"]
     assert reason == (
         "Security checks: none run. Checks SQL text where SQL Trace captures it and outbound URLs through audit events"
-        " (urllib, http.client, urllib3, requests); commands through the processes sensor;"
+        " (urllib, http.client, urllib3, requests); expressions given to eval, exec, and compile;"
+        " commands through the processes sensor;"
         " not file paths: the files sensor is off."
     )
 

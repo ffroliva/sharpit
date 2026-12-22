@@ -200,7 +200,7 @@ def test_the_default_owns_publishes_nothing() -> None:
     sensor = SecuritySinksSensor(matcher)
     assert repr(sensor) == "SecuritySinksSensor()"
     assert sensor.name == "security-sinks"
-    assert sensor.events == ("urllib.Request", "http.client.send")
+    assert sensor.events == ("urllib.Request", "http.client.send", "compile")
     assert sensor.record("any", ()) == ()
     sensor.wipe()
     text = "/srv/report-q3.pdf"
@@ -475,7 +475,7 @@ def test_security_sinks_sensor_subscribes_to_url_events_and_dedupes_across_many_
     REQUEST.set(info("q=alice"))
     matcher = SinkMatcher("ctx", on=True, owner=lambda _scope: "app:fn")
     sensor = SecuritySinksSensor(matcher)
-    assert sensor.events == ("urllib.Request", "http.client.send")
+    assert sensor.events == ("urllib.Request", "http.client.send", "compile")
 
     # Exceed MATCHED_HASHES (8) so dedupe relies on the sensor's bounded seen-set too
     for idx in range(12):

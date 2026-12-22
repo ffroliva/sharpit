@@ -196,7 +196,9 @@ def seen(tmp_path_factory: pytest.TempPathFactory, secret: str) -> dict[str, Any
     command = [sys.executable, str(host), secret, str(host.with_name("state"))]
     done = subprocess.run(command, capture_output=True, text=True, timeout=90, check=False)
     assert done.returncode == 0, done.stderr[-4000:]
-    return json.loads(done.stdout.splitlines()[-1])
+    answer = json.loads(done.stdout.splitlines()[-1])
+    assert set(answer["statuses"]) == {200}
+    return answer
 
 
 def _rows(report: dict[str, Any], route: str) -> list[tuple[str, str, str]]:
@@ -212,10 +214,6 @@ def test_an_evaluated_request_value_gives_a_row(seen: dict[str, Any], route: str
     assert _rows(seen["second"], route) == [("expression", "{q}", "q")]
 
 
-def test_every_host_request_is_answered(seen: dict[str, Any]) -> None:
-    assert set(seen["statuses"]) == {200}
-
-
 def test_expression_needs_a_second_varied_request(seen: dict[str, Any]) -> None:
     held = [row for row in seen["journal"] if row["kind"] == "expression"]
     assert held != []
@@ -223,7 +221,6 @@ def test_expression_needs_a_second_varied_request(seen: dict[str, Any]) -> None:
 
 
 def test_the_expression_row_says_what_to_check(seen: dict[str, Any]) -> None:
-    # ported: SinkWording.detail
     details = {row["detail"] for row in seen["second"]["rows"] if row["attribution"] == "GET /eval"}
     assert details == {
         "Request input reached this expression unchanged: the value of `q` appeared in it. Check that untrusted input"

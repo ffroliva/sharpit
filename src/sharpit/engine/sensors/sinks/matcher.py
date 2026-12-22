@@ -18,6 +18,7 @@ from sharpit.engine.sensors.sinks.sql import (
     display_name,
     mask_sql,
 )
+from sharpit.engine.sensors.sinks.text import check_text, expression_text
 from sharpit.engine.sensors.sinks.url import SEPARATOR, Url, send_match_text, url_match_text
 from sharpit.engine.sensors.sinks.values import (
     F_BUSY,
@@ -46,6 +47,7 @@ _KIND_LABELS: dict[Kind, str] = {
     "command": "command",
     "sql": "SQL text",
     "url": "outbound URL",
+    "expression": "expression",
 }
 _LOCATION_LABELS = {
     POSITION_IN_LITERAL: "inside a literal",
@@ -118,6 +120,10 @@ def _build_row(
     }
 
 
+def _not_handed_over(row: dict[str, Any]) -> None:
+    del row
+
+
 def _no_owner(scope: Mapping[str, Any]) -> str | None:
     del scope
     return None
@@ -132,6 +138,7 @@ class SinkMatcher:
         owner: Callable[[Mapping[str, Any]], str | None] = _no_owner,
         masker: Masker | None = None,
         publish: Callable[[dict[str, Any]], object] | None = None,
+        hand_over: Callable[[dict[str, Any]], object] = _not_handed_over,
     ) -> None:
         self._context_id = context_id
         self.enabled = on
@@ -139,10 +146,15 @@ class SinkMatcher:
         self._owner = owner
         self._masker = masker
         self._publish = publish
+        self.hand_over = hand_over  # leaves a row without a lock, for a check inside the host's own call
 
     @property
     def context_id(self) -> str:
         return self._context_id
+
+    @property
+    def masker(self) -> Masker | None:
+        return self._masker
 
     def _resolve_request_and_owner(self, request: RequestInfo | None) -> tuple[RequestInfo, str] | None:
         if request is _UNSET:
@@ -317,7 +329,7 @@ _HTTP_SEND = "http.client.send"
 
 class SecuritySinksSensor:
     name = "security-sinks"
-    events: tuple[str, ...] = ("urllib.Request", _HTTP_SEND)
+    events: tuple[str, ...] = ("urllib.Request", _HTTP_SEND, "compile")
     matcher: SinkMatcher
 
     def __init__(self, matcher: SinkMatcher) -> None:
@@ -359,7 +371,7 @@ class SecuritySinksSensor:
         elif event == "urllib.Request" and args and type(args[0]) is str:
             text = url_match_text(args[0])
         else:
-            text = None
+            return self._record_expression(event, args, req)
         if text is None or len(text) < MIN_LENGTH:
             return ()
         if self._seen:
@@ -374,6 +386,12 @@ class SecuritySinksSensor:
         if seen_key is None:
             seen_key = _canonical_seen_key(req.id, text)
         return self._publish_url(event, args, req, text, seen_key, match)
+
+    def _record_expression(self, event: str, args: tuple[Any, ...], req: RequestInfo) -> tuple[Row, ...]:
+        """The rows are handed over, not returned: the hub would wait for the journal's lock."""
+        if event == "compile" and (source := expression_text(args)) is not None:
+            check_text(self.matcher, "expression", source, req)
+        return ()
 
     def _publish_url(
         self,
