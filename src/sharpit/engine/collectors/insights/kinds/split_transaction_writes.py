@@ -211,11 +211,9 @@ def _detached_read_then_write(
     write_boundary, write_by_table, write_source = target_info
     sql_events = request.children["sql"]
     merge_selects = {
-        shape
+        parsed[1]
         for event in sql_events
-        if (parsed := _placed_select_sql(event, windows)) is not None
-        and _boundary(windows, event) is write_boundary
-        and (shape := parsed[1]) is not None
+        if (parsed := _placed_select_sql(event, windows)) is not None and _boundary(windows, event) is write_boundary
     }
     for event in sql_events:
         if (parsed := _placed_select_sql(event, windows)) is None:
