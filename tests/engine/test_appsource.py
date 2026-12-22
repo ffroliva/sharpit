@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import functools
 import gc
 import importlib
 import itertools
@@ -18,7 +19,7 @@ from typing import Any
 
 import pytest
 
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from sharpit.engine import appsource, tools
 from sharpit.engine.activation import ActivationStatus
 from sharpit.engine.collectors.config import config_report
@@ -698,8 +699,8 @@ def test_pentesting_source_index_reports_launcher_base_package_limitation(
     assert index is not None
     assert _LAUNCHER_LIMITATION in index.limitations
 
-    clean_get = SyntheticResponse(status=404, headers=(("x-content-type-options", "nosniff"),))
-    clean_options = SyntheticResponse(status=204, headers=())
+    clean_get = SyntheticResponse(status=404, headers={"x-content-type-options": ("nosniff",)}, body="")
+    clean_options = SyntheticResponse(status=204, headers={}, body="")
     report = PentestingService().scan(
         clean_get,
         clean_options,
@@ -710,3 +711,190 @@ def test_pentesting_source_index_reports_launcher_base_package_limitation(
     assert report["scan"]["status"] == "PARTIAL"
     assert report["evidence"]["coverageComplete"] is False
     assert any(_LAUNCHER_LIMITATION in item for item in report["evidence"]["limitations"])
+
+
+def test_no_launcher_note_for_single_module_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seq = next(_LAUNCHER_COUNTER)
+    mod_name = f"solo_no_note_{seq}"
+    solo = _write(
+        tmp_path / f"{mod_name}.py",
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.get('/items')\ndef items() -> list[int]:\n    return []\n",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.invalidate_caches()
+    mod = importlib.import_module(mod_name)
+    try:
+        reasons: list[str] = []
+        root = appsource.resolve_package_root(mod.app, sys.modules, reasons=reasons)
+    finally:
+        sys.modules.pop(mod_name, None)
+
+    assert root == solo
+    assert reasons == []
+
+
+def test_no_launcher_note_for_python_dash_m_package(tmp_path: Path) -> None:
+    pkg = _write(tmp_path / "dash_m_pkg" / "__init__.py").parent
+    _write(pkg / "web.py", "def hello(): pass\n")
+    _write(pkg / "__main__.py", "def main_route(): pass\n")
+
+    def pkg_route() -> None:
+        pass
+
+    pkg_route.__module__ = "dash_m_pkg.web"
+
+    def main_route() -> None:
+        pass
+
+    main_route.__module__ = "__main__"
+
+    for endpoint in (pkg_route, main_route):
+        app = FastAPI()
+        app.get("/hello")(endpoint)
+        main_mod = _module("__main__", pkg / "__main__.py", app=app, __package__="dash_m_pkg")
+        modules: dict[str, object] = {
+            "dash_m_pkg": _module("dash_m_pkg", pkg / "__init__.py", pkg),
+            "dash_m_pkg.web": _module("dash_m_pkg.web", pkg / "web.py"),
+            "__main__": main_mod,
+        }
+        reasons: list[str] = []
+
+        root = appsource.resolve_package_root(app, modules, reasons=reasons)
+
+        assert root == pkg
+        assert reasons == []
+
+
+def test_no_launcher_note_when_app_package_is_set(
+    launcher_app_layout: tuple[FastAPI, str, Path, str],
+) -> None:
+    app, launcher_name, launcher_path, pkg_name = launcher_app_layout
+    for configured, expected_name in ((launcher_name, launcher_path.name), (pkg_name, pkg_name)):
+        reasons: list[str] = []
+        root = appsource.resolve_package_root(app, sys.modules, app_package=configured, reasons=reasons)
+
+        assert root is not None
+        assert root.name == expected_name
+        assert reasons == []
+
+
+def test_no_launcher_note_when_endpoints_come_only_from_third_party_router(tmp_path: Path) -> None:
+    host_file = _write(tmp_path / "host_app.py", "app = None\n")
+    ext_file = _write(tmp_path / "site-packages" / "thirdparty_pkg" / "router.py", "def ext(): pass\n")
+
+    def ext_endpoint() -> dict[str, bool]:
+        return {"ext": True}
+
+    ext_endpoint.__module__ = "thirdparty_pkg.router"
+    router = APIRouter()
+    router.get("/ext")(ext_endpoint)
+    app = FastAPI()
+    app.include_router(router)
+    modules: dict[str, object] = {
+        "host_app": _module("host_app", host_file, app=app),
+        "thirdparty_pkg": _module("thirdparty_pkg", ext_file.parent / "__init__.py", ext_file.parent),
+        "thirdparty_pkg.router": _module("thirdparty_pkg.router", ext_file),
+    }
+    reasons: list[str] = []
+
+    root = appsource.resolve_package_root(app, modules, reasons=reasons)
+
+    assert root == host_file
+    assert reasons == []
+
+
+def test_no_launcher_note_when_at_least_one_endpoint_is_in_detected_package(tmp_path: Path) -> None:
+    host_file = _write(tmp_path / "mixed_host.py", "app = None\n")
+    other_pkg = _write(tmp_path / "other_pkg" / "__init__.py").parent
+
+    def own_route() -> None:
+        pass
+
+    own_route.__module__ = "mixed_host"
+
+    def foreign_route() -> None:
+        pass
+
+    foreign_route.__module__ = "other_pkg.web"
+
+    app = FastAPI()
+    app.get("/own")(own_route)
+    app.get("/foreign")(foreign_route)
+    modules: dict[str, object] = {
+        "mixed_host": _module("mixed_host", host_file, app=app),
+        "other_pkg": _module("other_pkg", other_pkg / "__init__.py", other_pkg),
+    }
+    reasons: list[str] = []
+
+    root = appsource.resolve_package_root(app, modules, reasons=reasons)
+
+    assert root == host_file
+    assert reasons == []
+
+
+def test_launcher_note_inspects_mounted_subapp_and_explicit_endpoints(tmp_path: Path) -> None:
+    launcher_file = _write(tmp_path / "mount_launcher.py", "app = None\n")
+    other_pkg = _write(tmp_path / "mounted_pkg" / "__init__.py").parent
+
+    class CallableEndpoint:
+        __module__ = "mounted_pkg.api"
+
+        def __call__(self) -> None:
+            raise AssertionError("endpoint must never be called")
+
+    def target_fn(x: int) -> int:
+        return x
+
+    target_fn.__module__ = "mounted_pkg.api"
+    partial_endpoint = functools.partial(target_fn, 1)
+
+    sub = FastAPI()
+    sub.get("/sub")(partial_endpoint)
+    root_app = FastAPI()
+    root_app.mount("/api", sub)
+    modules: dict[str, object] = {
+        "mount_launcher": _module("mount_launcher", launcher_file, app=root_app),
+        "mounted_pkg": _module("mounted_pkg", other_pkg / "__init__.py", other_pkg),
+    }
+
+    mount_reasons: list[str] = []
+    explicit_reasons: list[str] = []
+    empty_explicit_reasons: list[str] = []
+
+    assert appsource.resolve_package_root(root_app, modules, reasons=mount_reasons) == launcher_file
+    assert mount_reasons == [_LAUNCHER_LIMITATION]
+
+    plain_app = object()
+    plain_modules: dict[str, object] = {
+        "mount_launcher": _module("mount_launcher", launcher_file, app=plain_app),
+        "mounted_pkg": _module("mounted_pkg", other_pkg / "__init__.py", other_pkg),
+    }
+    assert (
+        appsource.resolve_package_root(
+            plain_app, plain_modules, reasons=explicit_reasons, endpoints=[CallableEndpoint()]
+        )
+        == launcher_file
+    )
+    assert explicit_reasons == [_LAUNCHER_LIMITATION]
+
+    assert (
+        appsource.resolve_package_root(root_app, modules, reasons=empty_explicit_reasons, endpoints=[]) == launcher_file
+    )
+    assert empty_explicit_reasons == []
+
+
+def test_launcher_check_never_triggers_hostile_getattr(tmp_path: Path) -> None:
+    launcher_file = _write(tmp_path / "safe_host.py", "app = None\n")
+
+    class HostileApp:
+        def __getattr__(self, name: str) -> Any:
+            raise AssertionError(f"unexpected attribute access: {name}")
+
+    app = HostileApp()
+    modules: dict[str, object] = {"safe_host": _module("safe_host", launcher_file, app=app)}
+    reasons: list[str] = []
+
+    root = appsource.resolve_package_root(app, modules, reasons=reasons)
+
+    assert root == launcher_file
+    assert reasons == []

@@ -283,3 +283,49 @@ def test_architecture_scan_reports_launcher_base_package_limitation(
     assert report["evidence"]["coverageComplete"] is False
     assert _LAUNCHER_LIMITATION in report["evidence"]["limitations"]
     assert report["scan"]["status"] == "PARTIAL"
+
+
+def test_architecture_scan_clears_launcher_limitation_when_app_package_is_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seq = next(_ARCH_LAUNCHER_COUNTER)
+    pkg_name = f"arch_launcher_pkg_{seq}"
+    launcher_name = f"c_arch_{seq}"
+    pkg = tmp_path / pkg_name
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "web.py").write_text(
+        "from fastapi import FastAPI\n"
+        "def build() -> FastAPI:\n"
+        "    app = FastAPI()\n"
+        "    @app.get('/hello')\n"
+        "    def hello() -> dict[str, bool]:\n"
+        "        return {'ok': True}\n"
+        "    return app\n",
+        encoding="utf-8",
+    )
+    (tmp_path / f"{launcher_name}.py").write_text(
+        f"from {pkg_name}.web import build\napp = build()\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.invalidate_caches()
+    launcher_mod = importlib.import_module(launcher_name)
+    try:
+        service = ArchitectureService(
+            base_packages=lambda: [],
+            dismissals=DismissalStore(tmp_path / "state"),
+            masker=Masker(Exposure.MASKED, True),
+            single_flight=SingleFlight(),
+            max_retained=1000,
+            run_scan=lambda _request: scan_application(launcher_mod.app, app_package=pkg_name),
+        )
+        report = service.scan()
+    finally:
+        for key in [k for k in sys.modules if k in (launcher_name, pkg_name) or k.startswith(f"{pkg_name}.")]:
+            sys.modules.pop(key, None)
+
+    assert report["basePackages"] == [pkg_name]
+    assert report["evidence"]["coverageComplete"] is True
+    assert report["evidence"]["limitations"] == []
+    assert report["scan"]["status"] == "SCANNED"
