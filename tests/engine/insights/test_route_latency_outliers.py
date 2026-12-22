@@ -157,8 +157,14 @@ def test_route_latency_outliers_uses_warm_median_threshold_and_excludes_first_re
         assert row["exemplarRequestIds"] == [outlier, warm_ids[-1]]
         assert "+2 SQL executions" in row["sentence"]
         rows = run.cells(row)
-        assert [cells[0] for cells in rows] == ["Request", "Duration (ms)", "SQL executions", "Distinguishing SQL"]
-        assert rows[-1][1] == "select ?"
+        assert [cells[0] for cells in rows] == [
+            "Request",
+            "Duration (ms)",
+            "SQL executions",
+            "Distinguishing SQL",
+            "Unattributed gap (ms)",
+        ]
+        assert rows[-2][1] == "select ?"
     finally:
         run.close()
 
@@ -252,3 +258,59 @@ def test_route_latency_outliers_read_has_no_side_effects(no_side_effects: Any) -
     client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000), follow_redirects=False)
     assert client.get(API).status_code == 200
     assert no_side_effects.violations == []
+
+
+# ported: RouteLatencyOutliersTests.doesNotCompareARedirectWriteAgainstValidationError200RerendersAndCallsOutUnattributedHandlerGap  # noqa: E501
+def test_does_not_compare_redirect_write_against_200_rerenders_and_calls_out_unattributed_gap() -> None:
+    run = Run()
+    try:
+        reg = "POST /registration"
+        run.request(reg, 140, status=302)
+        for _ in range(5):
+            run.request(reg, 6, status=200)
+        run.request(reg, 128, (1, 3), (5, 2.9), status=302, text="insert into users (id, email) values (?, ?)")
+        assert _row(run) is None
+
+        cat = "GET /api/catalog/{id}"
+        run.request(cat, 300, status=200)
+        for _ in range(5):
+            run.request(cat, 15, (1, 2), status=200, text="select * from catalog where id = ?")
+        run.request(cat, 300, (1, 2), status=200, text="select * from catalog where id = ?")  # no child diff
+        cat_bcrypt = run.request(cat, 220, (1, 2), (4, 6), status=200, text="select * from catalog_audit where id = ?")
+
+        outlier = _row(run)
+        assert outlier is not None
+        assert outlier["subject"] == cat
+        assert outlier["exemplarRequestIds"][0] == cat_bcrypt
+        assert "slow request" in outlier["sentence"]
+        assert "outside recorded child calls" in outlier["sentence"]
+        assert len(outlier["whatToCheck"]) == 3
+        assert "handler CPU work" in outlier["whatToCheck"][-1]
+        assert any(cells[0] == "Unattributed gap (ms)" for cells in run.cells(outlier))
+    finally:
+        run.close()
+
+
+def test_post_write_request_is_not_compared_against_non_write_200_cohort_and_3xx_uses_3xx_cohort() -> None:
+    run = Run()
+    try:
+        submit = "POST /api/submit"
+        run.request(submit, 200, status=200)
+        for _ in range(5):
+            run.request(submit, 5, status=200)
+        run.request(submit, 150, (1, 2), status=200, text="insert into orders (id) values (?)")
+        assert _row(run) is None
+
+        redir = "GET /api/redirect"
+        run.request(redir, 300, status=302)
+        for _ in range(5):
+            run.request(redir, 15, (1, 2), status=302, text="select * from routes where id = ?")
+        run.request(redir, 200, (1, 50), (55, 50), (110, 50), status=302, text="select * from routes where id = ?")
+        outlier = _row(run)
+        assert outlier is not None
+        assert outlier["subject"] == redir
+        assert "warm 3xx requests" in outlier["sentence"]
+        assert "outside recorded child calls" not in outlier["sentence"]
+        assert len(outlier["whatToCheck"]) == 2
+    finally:
+        run.close()
