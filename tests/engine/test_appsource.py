@@ -1120,3 +1120,26 @@ def test_unreadable_routes_give_no_endpoints() -> None:
             raise RuntimeError("framework drift")
 
     assert endpoint_targets(Broken()) == ()
+
+
+_BROKEN_FILE_APP = (
+    "from fastapi import FastAPI, Request\napp = FastAPI()\n"
+    "@app.get('/items')\ndef items() -> list[int]:\n    return []\n"
+)
+_HOST_HANDLER = "@app.exception_handler(ValueError)\ndef refused(request: Request, exc: ValueError) -> None: ...\n"
+
+
+@pytest.mark.parametrize(
+    ("name", "handler", "noted"), [("clean_rest", "", False), ("handler_rest", _HOST_HANDLER, True)]
+)
+def test_rest_api_scan_notes_an_unread_file_only_when_it_judges_error_handlers(
+    import_files: Callable[..., types.ModuleType], tmp_path: Path, name: str, handler: str, noted: bool
+) -> None:
+    files = {f"{name}/__init__.py": "", f"{name}/main.py": _BROKEN_FILE_APP + handler, f"{name}/broken.py": "def (:\n"}
+    module = import_files(f"{name}.main", files)
+    settings = SharpitSettings(state_dir=str(tmp_path / "state"))
+
+    report = tools.rest_api_service(SharpitContext(settings, ACTIVATION, FastApiIntrospector(module.app))).scan()
+
+    assert any("broken.py" in item for item in report["evidence"]["limitations"]) is noted
+    assert report["scan"]["status"] == ("PARTIAL" if noted else "SCANNED")
