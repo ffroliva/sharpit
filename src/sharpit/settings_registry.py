@@ -178,12 +178,25 @@ def _str(raw: object) -> str:
     raise ValueError(raw)
 
 
-def _http_uri(raw: object) -> str:
+# The URI characters without ``?`` and ``#``: no query, fragment, blank, control character or stray percent sign
+_BASE_URI = re.compile(r"(?:[A-Za-z0-9\-._~:/@!$&'()*+,;=\[\]]|%[0-9A-Fa-f]{2})+")
+
+
+def _base_uri(raw: object) -> str:
+    """BootUI ``ScanDeadline.parseSafeBaseUri``: an absolute http(s) URI without user info, query or fragment."""
     value = _str(raw)
-    parts = urlsplit(value)
-    # urllib's default opener also reads file: and ftp:
-    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+    if not _BASE_URI.fullmatch(value):
         raise ValueError(raw)
+    parts = urlsplit(value)
+    # urllib's default opener also reads file: and ftp:, and it decodes "%40" or "%3A" in the authority
+    if (
+        parts.scheme.lower() not in ("http", "https")
+        or not parts.hostname
+        or "@" in parts.netloc
+        or "%" in parts.netloc
+    ):
+        raise ValueError(raw)
+    _ = parts.port  # raises ValueError on a port that is not a number or is out of range
     return value
 
 
@@ -253,15 +266,17 @@ SPECS: dict[str, tuple[_Parser, Any]] = {
     "free_on_idle_timeout": (_duration, 300.0),
     "state_dir": (_str, None),
     "config_scan": (_config_scan, None),
+    "vulnerabilities_enabled": (parse_bool, False),
+    "vulnerabilities_provider": (_str, "invalid"),  # an id no provider has: scanning stays disabled
     "vulnerabilities_osv_enabled": (parse_bool, False),
     "vulnerabilities_request_timeout": (_duration, None),
     "vulnerabilities_scan_timeout": (_duration, 60.0),
     "vulnerabilities_max_packages": (_int, None),
     "vulnerabilities_max_advisories": (_int, None),
     "vulnerabilities_vex_file": (_str, None),
-    "vulnerabilities_osv_base_uri": (_http_uri, None),
+    "vulnerabilities_osv_base_uri": (_base_uri, UNSET),  # never the public default: OSV is disabled
     "vulnerabilities_epss_enabled": (parse_bool, False),
-    "vulnerabilities_epss_base_uri": (_http_uri, None),
+    "vulnerabilities_epss_base_uri": (_base_uri, UNSET),  # never the public default: EPSS is skipped
     "mcp_enabled": (_mode, "OFF"),
     "mcp_max_results": (_int, None),
     "mcp_max_payload_bytes": (_int, None),
@@ -283,6 +298,7 @@ SPECS: dict[str, tuple[_Parser, Any]] = {
     "sql_trace_capture_parameters": (parse_bool, False),
     "sql_trace_capture_call_site": (parse_bool, None),
     "sql_trace_max_entries": (_int, None),
+    "sql_trace_reserved_share_percent": (_signed_int, None),
     "sql_trace_slow_query_threshold_millis": (_non_negative_int, None),
     "sql_trace_max_sql_length": (_int, None),
     "sql_trace_max_parameter_length": (_int, None),
@@ -358,6 +374,7 @@ NEVER_ECHOED = {
     "identity_key",
     "vulnerabilities_osv_base_uri",
     "vulnerabilities_epss_base_uri",
+    "vulnerabilities_provider",
 }
 
 RETIRED_PANELS_0_13_0: frozenset[str] = frozenset({"claude-code", "copilot", "github"})
@@ -415,6 +432,7 @@ _NON_CREDENTIAL_FIELDS = {
     "free_on_idle_enabled": "Boolean capture retention option, not a credential.",
     "free_on_idle_timeout": "Idle duration before capture is released, not a credential.",
     "config_scan": "Configuration scan selection, not credentials.",
+    "vulnerabilities_enabled": _FLAG,
     "vulnerabilities_osv_enabled": _FLAG,
     "vulnerabilities_request_timeout": "Request timeout, not a credential.",
     "vulnerabilities_scan_timeout": "Whole scan deadline, not a credential.",
@@ -443,6 +461,7 @@ _NON_CREDENTIAL_FIELDS = {
     "sql_trace_capture_parameters": "Boolean capture option, not a credential.",
     "sql_trace_capture_call_site": "Boolean capture option, not a credential.",
     "sql_trace_max_entries": _ENTRY_LIMIT,
+    "sql_trace_reserved_share_percent": "Buffer share in percent, not a credential.",
     "sql_trace_slow_query_threshold_millis": "Query duration threshold, not a credential.",
     "sql_trace_max_sql_length": "SQL text size limit, not a credential.",
     "sql_trace_max_parameter_length": "Parameter text size limit, not a credential.",

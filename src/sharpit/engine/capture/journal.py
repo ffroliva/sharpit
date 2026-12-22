@@ -55,6 +55,11 @@ DURABLE_STATUS_DEFAULTS: Mapping[str, int | bool] = MappingProxyType(
         "durableCaptureDropped": 0,
         "durableCaptureQuarantined": 0,
         "durableCaptureWatermark": 0,
+        # adaptive request sampling is not ported: every request is captured in full
+        "adaptiveSamplingActive": False,
+        "samplingThresholdPerSecond": 0,
+        "sampledRequests": 0,
+        "unsampledRequests": 0,
     }
 )
 
@@ -362,6 +367,7 @@ class RuntimeJournal:
         self._dropped: Counter[str] = Counter()
         self._evicted = 0
         self._clears = 0  # internal clear boundary; not part of RuntimeJournalStatusDto
+        self._cleared_events = False
         self._http_suspended = False
         self._loss_horizon: int | None = None  # EvidenceRing.lossHorizonMillis
         self._reentrant = 0  # a plain int, never a Counter key: a refusal during a read must not resize what it walks
@@ -578,6 +584,7 @@ class RuntimeJournal:
             if completeness is not None:
                 completeness["clears"] = self._clears
                 completeness["httpSuspended"] = int(self._http_suspended)
+                completeness["clearedEvents"] = int(self._cleared_events)
             horizon = self._loss_horizon
             newest = None
             for event, _, stamp, _ in self._events:  # one pass, whatever the number of sources read
@@ -642,6 +649,8 @@ class RuntimeJournal:
             with self._lock:
                 cleared, self._events, self._bytes = self._events, deque(), 0
                 self._clears += 1
+                if cleared:
+                    self._cleared_events = True
                 self._evicted_traces.clear()
             now = time.time_ns() // 1_000_000
             latest = 0  # a running max: no list of up to ``max_events`` starts is built

@@ -465,7 +465,7 @@ export interface RestApiReport extends AdvisorReport {
     retentionLimit: number;
     truncated: boolean;
     locationNotes: string[];
-    changes: null;
+    changes: Record<string, unknown> | null;
   };
   exposure: RestApiExposure | null;
 }

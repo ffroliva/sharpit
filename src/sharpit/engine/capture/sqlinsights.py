@@ -361,6 +361,14 @@ def insights_report(
             "Older executions have been dropped from the buffer, so totals and percentiles under-report work that "
             "has already aged out."
         )
+        reserved, requests = recorder.reserved_capacities
+        if reserved > 0:
+            notes.append(
+                "Failed and slow executions, and those run in an HTTP request, are kept longer than routine ones (up "
+                f"to {reserved} and {requests} of the buffer), so the window can over-represent them relative to the "
+                "traffic that produced them, and an older one can land in Unattributed once the request that issued "
+                "it has aged out."
+            )
     if not recorder.recording:
         notes.append("Recording is paused, so the window will not grow until it is resumed.")
     if truncated:

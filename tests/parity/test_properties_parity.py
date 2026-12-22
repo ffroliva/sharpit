@@ -85,6 +85,7 @@ pytestmark = [
     pytest.mark.bootui("prop:bootui.sql-trace.max-sql-length"),
     pytest.mark.bootui("prop:bootui.sql-trace.n-plus-one-threshold"),
     pytest.mark.bootui("prop:bootui.sql-trace.recording"),
+    pytest.mark.bootui("prop:bootui.sql-trace.reserved-share-percent"),
     pytest.mark.bootui("prop:bootui.sql-trace.slow-query-threshold-millis"),
     pytest.mark.bootui("prop:bootui.startup.capacity"),
     pytest.mark.bootui("prop:bootui.startup.enabled"),
@@ -95,11 +96,14 @@ pytestmark = [
     pytest.mark.bootui("prop:bootui.transactions.slow-transaction-threshold-millis"),
     pytest.mark.bootui("prop:bootui.trust-container-gateway"),
     pytest.mark.bootui("prop:bootui.trusted-proxies"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.enabled"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.epss-base-uri"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.epss-enabled"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.max-advisories"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.max-packages"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.osv-base-uri"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.osv-enabled"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.provider"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.request-timeout"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.scan-timeout"),
 ]
@@ -169,6 +173,10 @@ def _samples(default: Any, field: str) -> tuple[str, Any, str | None] | None:
         return "FULL", Exposure.FULL, "invalid-exposure"
     if field in {"vulnerabilities_osv_base_uri", "vulnerabilities_epss_base_uri"}:
         return "https://parity.test", "https://parity.test", "file:///invalid"
+    if field == "vulnerabilities_epss_enabled":  # a tri-state: unset follows the provider
+        return "true", True, "invalid-bool"
+    if field == "vulnerabilities_provider":
+        return "nexus-iq", "nexus-iq", None
     return None
 
 

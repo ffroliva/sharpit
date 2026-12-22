@@ -19,6 +19,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from sharpit.engine import guard, tools
 from sharpit.engine import probe as probe_engine
 from sharpit.engine.advisors.retention import MAX_PAGE_LIMIT, AdvisorViolationError, parse_integer
+from sharpit.engine.advisors.scan import mask
 from sharpit.engine.capture import activity
 from sharpit.engine.capture.exceptions import ExceptionStore, unknown_group
 from sharpit.engine.capture.sqltrace import SqlTraceRecorder
@@ -616,7 +617,9 @@ def _rest_api_routes(ctx: SharpitContext) -> list[BaseRoute]:
         introspector = cast(Any, ctx.introspector)
         index = tools.rest_api_source_index(ctx)
         model = getattr(introspector, "api_model")()  # noqa: B009 - the adapter model is duck-typed
-        return json_response(error_contract_report(model, index, params.get("q"), offset, limit))
+        report = error_contract_report(model, index, params.get("q"), offset, limit)
+        report["limitations"] = [mask(ctx.masker, item) for item in report["limitations"]]
+        return json_response(report)
 
     return [
         Route(f"{api}/rest-api", rest_api, methods=["GET"]),

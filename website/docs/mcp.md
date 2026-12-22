@@ -16,13 +16,13 @@ Then point a streamable-HTTP MCP client at `http://127.0.0.1:8000/sharpit/api/mc
 
 ## Tools
 
-49 read tools, grouped by what they answer. Search tools take a `query` and a `limit`; every result is capped by
-`SHARPIT_MCP_MAX_RESULTS`. The names and the read or action split match BootUI 2.3.0 wherever BootUI has the same
+49 read tools, grouped by what they answer. Search tools take a `query` and a `limit`, and `get_config`,
+`get_mappings`, `get_loggers` and `get_beans` also an `offset`; every result is capped by `SHARPIT_MCP_MAX_RESULTS`. The names and the read or action split match BootUI 2.3.0 wherever BootUI has the same
 tool.
 
 ### The app
 
-- `get_overview`: app identity, Python and package versions, active profiles and sharpit's status. Call it first.
+- `get_overview`: app identity, Python and package versions (`sharpitVersion`, `pythonVersion`, `pythonImplementation`; the BootUI-named aliases `bootUiVersion`, `javaVersion` and `javaVendor` are deprecated and retained for compatibility), active profiles and sharpit's status. Call it first.
 - `get_config`: search the effective configuration by name or value, with the source each value came from. Secrets are masked.
 - `get_profile_diff`: compare configuration across active profiles using masked local data.
 - `get_mappings`: search routes and their handlers by path, HTTP method or handler name.
@@ -93,7 +93,7 @@ Each advisor has a cached report tool and a tool that pages the retained violati
 - `get_database_advisor_report`, `get_database_advisor_rule_violations`: the database advisor.
 - `get_architecture_report`, `get_architecture_rule_violations`: the architecture advisor.
 - `get_fastapi_report`, `get_fastapi_rule_violations`: the FastAPI advisor.
-- `get_fastapi_security`: the FastAPI security configuration: routes, their security dependencies and scopes. Sends no request through any of them.
+- `get_fastapi_security`: the FastAPI security configuration: routes, their security dependencies and scopes, and `authenticationMechanismFound` (`springSecurityPresent` is a separate field: whether a FastAPI application was found to inspect). Sends no request through any of them.
 
 ## Actions
 
@@ -105,7 +105,7 @@ An action is refused when sharpit is read-only (`SHARPIT_READ_ONLY=true`: "sharp
 
 Scans and reads that call out:
 
-- `vulnerabilities_scan`: query OSV.dev (and FIRST for EPSS scores) for known vulnerabilities in the dependencies. Sends package names and versions off the machine.
+- `vulnerabilities_scan`: query the configured vulnerability provider (OSV.dev by default, and FIRST for EPSS scores) for known vulnerabilities in the dependencies. Sends package names and versions off the machine.
 - `rest_api_scan`: inspect the routes and API design.
 - `security_scan`: review the security configuration.
 - `database_advisor_scan`: introspect the schema of every registered engine through a verified read-only connection.

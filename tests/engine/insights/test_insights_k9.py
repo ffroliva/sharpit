@@ -19,6 +19,8 @@ from sharpit.engine.capture.correlation import REQUEST, RequestInfo
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.collectors.ai.recognizer import ai_journal_event
 from sharpit.engine.collectors.insights import snapshot as snapshot_module
+from sharpit.engine.collectors.insights.finding import Evaluation
+from sharpit.engine.collectors.insights.kinds import ai_usage_by_route
 from sharpit.engine.collectors.insights.service import InsightsService, insights_service
 from sharpit.engine.collectors.insights.snapshot import project
 from sharpit.engine.collectors.insights.text import unit
@@ -97,6 +99,9 @@ class Run:
         report = self.report(ai_token_threshold)
         return [o for o in report["observations"] if o["kind"] == KIND]  # type: ignore[attr-defined]
 
+    def evaluate(self, ai_token_threshold: int = 8000) -> Evaluation:
+        return ai_usage_by_route.evaluate(project(self.journal, ai_token_threshold=ai_token_threshold))
+
 
 # ported: AiUsageByRouteTests.aToolRoundTripWhoseInputBarelyGrewIsNotCalledGrowth
 def test_a_tool_round_trip_whose_input_barely_grew_is_not_called_growth() -> None:
@@ -109,6 +114,9 @@ def test_a_tool_round_trip_whose_input_barely_grew_is_not_called_growth() -> Non
     sentence = str(row["sentence"])
     assert "grew" not in sentence
     assert "1.0 times" not in sentence
+    (finding,) = run.evaluate().findings
+    assert finding.listed is False
+    assert finding.unlisted == "The AI panel lists the same calls with their tokens and links here."
     checks = row["whatToCheck"]
     assert not any("trim" in c for c in checks)  # type: ignore[attr-defined]
     assert "one tool call and its answer" in checks[0]  # type: ignore[index]
@@ -125,6 +133,9 @@ def test_ai_operations_are_linked_by_trace_id_with_agent_loops_growth_and_length
     assert len(rows) == 1
     row = rows[0]
     assert row["status"] == "OBSERVED"
+    (finding,) = run.evaluate().findings
+    assert finding.listed is True
+    assert finding.unlisted is None
     assert row["minimumTier"] == "TRACE_ID"
     assert row["sentence"] == (
         "`GET /api/assistant` made 5 AI operations in 2 of 2 requests: 4 model calls, up to 3 in one request, a median "
@@ -325,3 +336,32 @@ def test_http_ids_withheld_by_metadata_only_exposure_are_not_a_clean_nothing_fou
         "Request and trace ids are withheld at METADATA_ONLY exposure, so AI operations cannot be placed on a route "
         "(SHARPIT_EXPOSE_VALUES)."
     )
+
+
+def test_only_actionable_sufficient_ai_usage_rows_are_listed_by_default() -> None:
+    run = Run()
+    for i in range(3):
+        run.request("GET /api/routine", i + 1, chat(100, 10))
+    run.request("GET /api/failed-once", 10, chat(100, 10, failed=True))
+    run.request("GET /api/failed-enough", 11, chat(100, 10, failed=True), chat(100, 10))
+    run.request("GET /api/failed-enough", 12, chat(100, 10))
+    run.request("GET /api/growing", 13, chat(100, 10), chat(200, 10))
+    run.request("GET /api/growing", 14, chat(100, 10))
+    run.request("GET /api/length", 15, chat(100, 10, "length"))
+    run.request("GET /api/heavy", 16, chat(8001, 0))
+    run.request("GET /api/loop", 17, chat(100, 10), chat(100, 10), chat(100, 10))
+
+    by_route = {f.subject: f for f in run.evaluate().findings}
+    reason = "The AI panel lists the same calls with their tokens and links here."
+    for unlisted_route in ("GET /api/routine", "GET /api/failed-once"):
+        assert by_route[unlisted_route].listed is False
+        assert by_route[unlisted_route].unlisted == reason
+    for listed_route in (
+        "GET /api/failed-enough",
+        "GET /api/growing",
+        "GET /api/length",
+        "GET /api/heavy",
+        "GET /api/loop",
+    ):
+        assert by_route[listed_route].listed is True
+        assert by_route[listed_route].unlisted is None

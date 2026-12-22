@@ -12,12 +12,15 @@ from typing import Any, cast
 from sharpit.engine.advisors.rules import RuleDefinition
 from sharpit.engine.collectors.database_advisor.catalog import (
     Hit,
+    NoTargets,
     Outcome,
+    PartialHits,
     Rule,
     Source,
     Table,
     identity,
     pairs,
+    settled,
     unreadable,
     where,
 )
@@ -116,10 +119,13 @@ def _duplicate_index(source: Source) -> Outcome:
 
 def _fk_mismatches(
     source: Source, t: dict[str, Any], fk: dict[str, Any], position: int, own: dict[str, Any], referred: dict[str, Any]
-) -> list[Hit]:
+) -> tuple[list[Hit], bool]:
+    """The mismatches, and whether every column pair was read: an unread side is unknown, never a mismatch."""
     hits: list[Hit] = []
+    read = True
     for child, target in zip(fk["columns"], fk["referredColumns"], strict=False):
-        if child not in own or target not in referred:  # an unread side is unknown, never a mismatch
+        if child not in own or target not in referred:
+            read = False
             continue
         child_type = _comparable_type(own[child]["type"], source.dialect)
         target_type = _comparable_type(referred[target]["type"], source.dialect)
@@ -132,7 +138,7 @@ def _fk_mismatches(
                     identity(source, t, f"fk={_fk_label(fk, position)}", f"column={child}"),
                 )
             )
-    return hits
+    return hits, read
 
 
 def _comparable_type(type_name: str, dialect: str) -> str:
@@ -162,13 +168,16 @@ def _foreign_key_type_mismatch(source: Source) -> Outcome:
         return reason
     by_name = {t["name"]: t for t in source.tables}
     hits: list[Hit] = []
+    complete = True
     for t in source.tables:
         own = {c["name"]: c for c in t["columns"]}
         for position, fk in enumerate(t["foreignKeys"]):
             parent = by_name.get(fk["referredTable"]) if fk["referredSchema"] is None else None
             referred = {c["name"]: c for c in parent["columns"]} if parent else {}
-            hits += _fk_mismatches(source, t, fk, position, own, referred)
-    return hits
+            found, read = _fk_mismatches(source, t, fk, position, own, referred)
+            hits += found
+            complete = complete and read
+    return hits if complete else PartialHits(hits)
 
 
 def _unique_index_duplicating_primary_key(source: Source) -> Outcome:
@@ -303,13 +312,7 @@ def _foreign_key_set_null_on_not_null_column(source: Source) -> Outcome:
         eligible += table_eligible
         unknown = unknown or table_unknown
         inactive = inactive or table_inactive
-    if hits:
-        return hits
-    if unknown is not None:
-        return unknown
-    if eligible == 0 and inactive is not None:
-        return inactive
-    return []
+    return settled(hits, unknown) or (NoTargets(inactive) if eligible == 0 and inactive is not None else [])
 
 
 def _fk_set_null_table(source: Source, t: Table, hits: list[Hit]) -> tuple[int, str | None, str | None]:

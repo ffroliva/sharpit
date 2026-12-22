@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { expect, it } from 'vitest';
+import shared from '../../../tests/fixtures/insights/default_list.json';
+import type { RuntimeInsightObservation } from '../../src/lib/types';
 import { harness, json, until } from './support';
 
 const h = harness();
@@ -53,4 +55,59 @@ it('keeps the evidence of the observation selected last when an earlier answer a
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(h.text()).toContain('select second');
   expect(h.text()).not.toContain('select first');
+});
+
+/** Mounts the panel over `observations` and returns the subjects and sentences its table shows, in order. */
+async function shown(observations: RuntimeInsightObservation[]) {
+  const views = import.meta.glob('../../src/views/*.svelte', { eager: true });
+  const component = (views['../../src/views/RuntimeInsights.svelte'] as { default: Parameters<typeof h.mount>[0] }).default;
+  h.route((url) => url === 'api/runtime-insights' ? json(200, { ...report, observations }) : json(200, { available: true, unavailableReason: null, observation: null, columns: [], rows: [], truncated: false }));
+  h.mount(component);
+  await until(() => expect(h.text()).toContain('Observations'));
+  return () => [...h.target.querySelectorAll('button.select')].map((button) => `${button.nextElementSibling?.textContent}: ${button.textContent}`);
+}
+const line = (item: RuntimeInsightObservation) => `${item.subject}: ${item.sentence}`;
+const toggle = () => [...h.target.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.startsWith('Show all observations'));
+
+// The fixture is shared with tests/engine/insights/test_insights_listing.py, which expects the same ids of MCP and CLI.
+// ported: RuntimeInsights.test.js "leads with review candidates by default and reveals unlisted observations via Show all observations"
+it('shows the default list MCP and CLI show, and every observation on request', async () => {
+  const rows = await shown(shared.observations);
+  const total = shared.observations.length;
+  expect(rows()).toEqual(shared.defaultIds.map((id) => line(shared.observations.find((item) => item.id === id)!)));
+  expect(h.text()).toContain(`Showing ${shared.defaultIds.length} review candidates of ${total} observations.`);
+  expect(toggle()?.textContent).toBe(`Show all observations (${total})`);
+  expect(toggle()?.getAttribute('aria-pressed')).toBe('false');
+  toggle()!.click();
+  await until(() => expect(rows()).toEqual(shared.observations.map(line)));
+  expect(toggle()?.getAttribute('aria-pressed')).toBe('true');
+  expect(h.text()).toContain(`All ${total} observations. Nothing excluded.`);
+});
+
+// ported: runtimeInsights.test.js "leads with default review candidates while keeping unlisted observations reachable via all or search"
+it('finds an unlisted observation by search and keeps it while it is open', async () => {
+  const base = report.observations[0]!;
+  const fast = { ...base, id: 'fast', subject: 'GET /fast', sentence: 'Warm median 3 ms', listed: false, unlistedReason: 'Short.' };
+  const rows = await shown([base, fast]);
+  const search = h.target.querySelector<HTMLInputElement>('#insights-q')!;
+  const type = (value: string) => { search.value = value; search.dispatchEvent(new Event('input', { bubbles: true })); };
+  expect(rows()).toEqual([line(base)]);
+  type('/fast');
+  await until(() => expect(rows()).toEqual([line(fast)]));
+  h.target.querySelector<HTMLButtonElement>('button.select')!.click();
+  type('');
+  await until(() => expect(rows()).toEqual([line(base), line(fast)]));
+});
+
+it('says how many observations are left out when no review candidate is listed', async () => {
+  const base = report.observations[0]!;
+  const rows = await shown([{ ...base, listed: false, unlistedReason: 'Short.' }]);
+  expect(rows()).toEqual([]);
+  expect(h.text()).toContain('No review candidates in this window. 1 additional observation is recorded; select Show all observations above to inspect them.');
+});
+
+it('offers no toggle when every observation is a review candidate', async () => {
+  const rows = await shown(report.observations);
+  expect(rows()).toHaveLength(1);
+  expect(toggle()).toBeUndefined();
 });

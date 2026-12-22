@@ -15,7 +15,7 @@ from fastapi import FastAPI
 from sharpit import install
 from sharpit.engine.collectors.insights import profile
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
-from sharpit.engine.collectors.insights.service import InsightsService
+from sharpit.engine.collectors.insights.service import InsightsService, owner_digest
 from sharpit.engine.collectors.insights.sqlcapture import SqlCapture
 from sharpit.engine.guard import PANEL_ACCESS_DENIED
 
@@ -25,7 +25,11 @@ PROFILE = f"{API}/resource-profile"
 AI = {"source": "ai", "operation": "chat", "inputTokens": 5, "outputTokens": 7}
 REPORT_KEYS = [
     "available", "unavailableReason", "window", "coverage", "checks", "observations", "limitations", "notExercised",
-    "notExercisedOmitted",
+    "notExercisedOmitted", "exercisedOwnerCounts",
+]  # fmt: skip
+WINDOW_KEYS = [
+    "runId", "firstEventAt", "lastEventAt", "retainedEvents", "requests", "evictedEvents", "droppedEvents",
+    "recordingClears", "captureInterrupted", "unsampledRequests",
 ]  # fmt: skip
 
 
@@ -67,8 +71,9 @@ def test_get_returns_the_report_with_every_bootui_key() -> None:
     assert response.status_code == 200
     body = response.json()
     assert list(body) == REPORT_KEYS
+    assert list(body["window"]) == WINDOW_KEYS
     assert body["available"] is True
-    assert len(body["checks"]) == 29
+    assert len(body["checks"]) == 31
 
 
 # ported: RuntimeInsightsControllerTests.sqlChecksAreUnavailableOnSpringMvcAndWebFluxWhenNoDataSourceIsTraced (disabled)
@@ -317,3 +322,36 @@ def test_cli_get_runtime_insights_carries_integer_evidence_counters() -> None:
     assert isinstance(body["partial"], int)
     assert not isinstance(body["partial"], bool)
     assert len(body["observations"]) <= 2
+
+
+def test_mcp_and_cli_get_runtime_insights_emit_complete_window_evaluated_checks_and_all_only_owners() -> None:
+    client, ctx = _client(seeded=True, mcp_enabled="ON", cli_enabled=True)
+    ctx.capture.journal.offer(
+        {
+            "source": "http", "requestId": "r-1", "route": "GET /api/orders", "routeTemplate": "/api/orders",
+            "method": "GET", "path": "/api/orders", "status": 200, "durationNanos": 1_000_000,
+            "epochMillis": 1_700_000_000_000, "startNanos": 1_000,
+        }
+    )  # fmt: skip
+    expected_owners = {owner_digest("GET /api/orders"): 1}
+
+    http_report = client.get(API).json()
+    assert http_report["window"]["recordingClears"] == 0
+    assert http_report["window"]["captureInterrupted"] is False
+    assert http_report["window"]["unsampledRequests"] == 0
+    assert http_report["exercisedOwnerCounts"] == expected_owners
+
+    mcp_default = _mcp(client, "get_runtime_insights").get("structuredContent", {})
+    assert mcp_default.get("evaluatedChecks") == ["errors-behind-2xx"]
+    assert mcp_default.get("completeWindow") is True
+    assert mcp_default.get("exercisedOwnerCounts") == {}
+
+    mcp_all = _mcp(client, "get_runtime_insights", query="all").get("structuredContent", {})
+    assert mcp_all.get("evaluatedChecks") == ["errors-behind-2xx"]
+    assert mcp_all.get("completeWindow") is True
+    assert mcp_all.get("exercisedOwnerCounts") == expected_owners
+
+    cli_all = client.post("/sharpit/api/cli/tools/get_runtime_insights", json={"query": "all"}).json()
+    assert cli_all.get("evaluatedChecks") == ["errors-behind-2xx"]
+    assert cli_all.get("completeWindow") is True
+    assert cli_all.get("exercisedOwnerCounts") == expected_owners

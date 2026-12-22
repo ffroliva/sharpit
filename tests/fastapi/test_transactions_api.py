@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import time
+from collections.abc import Callable, Iterator
+from typing import Any
+
 import pytest
 from fastapi.testclient import TestClient
 
 from fastapi import FastAPI
 from sharpit import install
+from sharpit.engine.sqltext import Dialect
 
 LOCAL = ("127.0.0.1", 50000)
 
@@ -37,7 +42,7 @@ def test_transactions_capture_when_sql_trace_is_disabled() -> None:
     try:
         with engine.begin():
             pass
-        report = handle.context.capture.transactions.report(None)
+        report = handle.context.capture.transactions.report()
         assert report["totalCaptured"] == 1, "transactions must capture connection events while SQL Trace is off"
     finally:
         handle.uninstall_capture()
@@ -55,7 +60,7 @@ def test_real_sqlite_savepoint_rollback_then_outer_commit() -> None:
             nested = connection.begin_nested()
             nested.rollback()
             outer.commit()
-        report = handle.context.capture.transactions.report(None)
+        report = handle.context.capture.transactions.report()
         rows = report["entries"]
         outer_row = next(row for row in rows if row["parentId"] is None)
         child_row = next(row for row in rows if row["parentId"] is not None)
@@ -246,7 +251,7 @@ def test_transactions_capture_with_sql_trace_and_discovery_off() -> None:
     try:
         with engine.begin():
             pass
-        report = handle.context.capture.transactions.report(None)
+        report = handle.context.capture.transactions.report()
     finally:
         handle.uninstall_capture()
         engine.dispose()
@@ -271,3 +276,219 @@ def test_report_golden_parity() -> None:
         handle.uninstall_capture()
         engine.dispose()
     assert_parity("transactions", "captured", body)
+
+
+@pytest.fixture
+def traced() -> Iterator[tuple[Any, Any, Callable[..., None]]]:
+    """An app whose SQL Trace buffer holds 12 rows (3 in each reserve), its handle and a transaction runner."""
+    sa = pytest.importorskip("sqlalchemy")
+    engine = sa.create_engine("sqlite://")
+    app, handle = _app(engines=[engine], sql_trace_max_entries=12, mcp_enabled="ON")
+
+    def run(statements: int) -> None:
+        with engine.begin() as connection:
+            for _ in range(statements):
+                connection.execute(sa.text("select 1"))
+
+    app.get("/work")(lambda: run(3))
+    app.state.engine = engine
+    try:
+        yield app, handle, run
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
+def _counts(app: Any) -> list[int | None]:
+    """The statement count of each transaction, newest first."""
+    return [entry["sqlStatementCount"] for entry in _client(app).get("/sharpit/api/transactions").json()["entries"]]
+
+
+def test_a_statement_count_is_unknown_once_some_of_its_statements_left_the_buffer(traced):
+    app, _, run = traced
+    run(15)
+    run(3)
+    assert _counts(app) == [3, None]
+
+
+def test_an_unknown_statement_count_is_null_over_mcp_and_the_command_line(traced):
+    app, _, run = traced
+    run(15)
+    call = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "get_transactions", "arguments": {}},
+    }
+    client = _client(app)
+    mcp = client.post("/sharpit/api/mcp", json=call).json()["result"]["structuredContent"]
+    cli = client.post("/sharpit/api/cli/tools/get_transactions", json={}).json()
+    assert mcp["entries"][0]["sqlStatementCount"] is None
+    assert cli["entries"][0]["sqlStatementCount"] is None
+
+
+def test_the_count_of_a_request_transaction_stays_exact_after_a_background_flood(traced):
+    app, _, run = traced
+    assert _client(app).get("/work").status_code == 200
+    for _ in range(30):
+        run(1)
+    assert _counts(app)[-1] == 3
+
+
+def test_the_statements_are_counted_once_at_completion_outside_the_transaction_lock(traced, monkeypatch):
+    app, handle, _ = traced
+    trace, recorder = handle.context.capture.sql_trace, handle.context.capture.transactions
+    locked: list[bool] = []
+    count = trace.count_for_connection
+
+    def counted(connection_id: str | None, start_total: int) -> int | None:
+        locked.append(recorder._lock._is_owned())
+        return count(connection_id, start_total)
+
+    monkeypatch.setattr(trace, "count_for_connection", counted)
+    with app.state.engine.connect() as connection:
+        with connection.begin():
+            connection.exec_driver_sql("select 1")
+            trace.record("select 2", duration_ns=1, thread="job", connection_id="other", dialect=Dialect.SQLITE)
+        assert _counts(app) == [1]
+        assert locked == [False]
+
+
+def test_the_count_of_a_completed_transaction_never_changes(traced):
+    app, _, run = traced
+    run(3)
+    for _ in range(30):
+        run(1)
+    assert _counts(app)[-1] == 3
+
+
+def test_the_count_of_a_completed_transaction_survives_a_clear_of_the_sql_trace(traced):
+    app, handle, run = traced
+    run(3)
+    run(0)
+    handle.context.capture.sql_trace.clear()
+    assert _counts(app) == [0, 3]
+
+
+def test_a_statement_count_is_unknown_when_the_sql_trace_is_cleared_during_the_transaction(traced):
+    app, handle, _ = traced
+    with app.state.engine.begin() as connection:
+        connection.exec_driver_sql("select 1")
+        handle.context.capture.sql_trace.clear()
+        connection.exec_driver_sql("select 1")
+    assert _counts(app) == [None]
+
+
+@pytest.mark.parametrize(
+    "recording",
+    [(True, False, True), (False, True, True), (True, True, False), (False, False, False)],
+    ids=["paused and resumed", "resumed", "paused", "paused throughout"],
+)
+def test_a_statement_count_is_unknown_when_the_sql_trace_was_paused_during_the_transaction(traced, recording):
+    """``recording`` is the state at the begin, for the second statement and at the end."""
+    app, handle, _ = traced
+    trace = handle.context.capture.sql_trace
+    trace.set_recording(recording[0])
+    with app.state.engine.begin() as connection:
+        connection.exec_driver_sql("select 1")
+        trace.set_recording(recording[1])
+        connection.exec_driver_sql("select 1")
+        trace.set_recording(recording[2])
+    assert _counts(app) == [None]
+
+
+def test_a_statement_count_is_known_when_the_sql_trace_was_paused_before_the_transaction(traced):
+    app, handle, run = traced
+    trace = handle.context.capture.sql_trace
+    trace.set_recording(False)
+    trace.set_recording(True)
+    run(3)
+    assert _counts(app) == [3]
+
+
+def test_a_statement_count_is_known_once_a_sql_trace_that_started_paused_records() -> None:
+    sa = pytest.importorskip("sqlalchemy")
+    engine = sa.create_engine("sqlite://")
+    app, handle = _app(engines=[engine], sql_trace_recording=False)
+    try:
+        handle.context.capture.sql_trace.set_recording(True)
+        with engine.begin() as connection:
+            connection.exec_driver_sql("select 1")
+        assert _counts(app) == [1]
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
+def test_a_statement_stored_just_after_the_pause_does_not_make_a_skipped_one_count_as_none(traced, monkeypatch):
+    """Another connection's statement passes the recording check, then the pause and a whole transaction happen."""
+    app, handle, _ = traced
+    trace = handle.context.capture.sql_trace
+    output = trace._statement_output
+
+    with app.state.engine.connect() as connection:
+
+        def paused_meanwhile(sql: str, dialect: Dialect) -> Any:
+            monkeypatch.setattr(trace, "_statement_output", output)
+            trace.set_recording(False)
+            transaction.append(connection.begin())
+            return output(sql, dialect)
+
+        transaction: list[Any] = []
+        monkeypatch.setattr(trace, "_statement_output", paused_meanwhile)
+        trace.record("select 2", duration_ns=1, thread="job", connection_id="other", dialect=Dialect.SQLITE)
+        connection.exec_driver_sql("select 1")
+        transaction[0].commit()
+    assert _counts(app) == [None]
+
+
+class _Interleaved:
+    """A lock that runs ``action`` once, just before it is first taken."""
+
+    def __init__(self, lock: Any, action: Callable[[], None]) -> None:
+        self._lock, self._actions = lock, [action]
+
+    def __enter__(self) -> Any:
+        if self._actions:
+            self._actions.pop()()
+        return self._lock.__enter__()
+
+    def __exit__(self, *exc: object) -> None:
+        self._lock.__exit__(*exc)
+
+
+def test_a_transaction_that_completes_while_the_report_is_read_has_its_count(traced, monkeypatch):
+    app, handle, run = traced
+    recorder = handle.context.capture.transactions
+    monkeypatch.setattr(recorder, "_lock", _Interleaved(recorder._lock, lambda: run(3)))
+    assert _counts(app) == [3]
+
+
+def test_an_open_transaction_counts_the_statements_it_ran_so_far(traced):
+    sa = pytest.importorskip("sqlalchemy")
+    app, _, _ = traced
+    with app.state.engine.begin() as connection:
+        time.sleep(0.005)  # the statements fall in a later millisecond than the start
+        for _ in range(3):
+            connection.execute(sa.text("select 1"))
+        counts = _counts(app)
+    assert counts == [3]
+
+
+def test_a_transaction_that_ends_after_the_report_copied_it_has_only_its_own_statements(traced, monkeypatch):
+    app, handle, _ = traced
+    trace, recorder = handle.context.capture.sql_trace, handle.context.capture.transactions
+    count = trace.count_for_connection
+    with app.state.engine.connect() as connection:
+        transaction = connection.begin()
+        connection.exec_driver_sql("select 1")
+
+        def counted(connection_id: str | None, start_total: int) -> int | None:
+            monkeypatch.setattr(trace, "count_for_connection", count)
+            transaction.commit()
+            with connection.begin():
+                connection.exec_driver_sql("select 1")
+            return count(connection_id, start_total)
+
+        monkeypatch.setattr(trace, "count_for_connection", counted)
+        assert recorder.report()["entries"][0]["sqlStatementCount"] == 1

@@ -329,6 +329,7 @@ class EngineRegistry:
                 n += 1
                 unique = f"{name}#{n}"
             self._names[sync] = unique
+            self._pool_names.setdefault(sync.pool, unique)  # ``dispose()`` can replace it before anybody asks
             self.seen_any = True
             self._bases[sync] = name
             self._snapshot = tuple((weakref.ref(key), value) for key, value in self._names.items())

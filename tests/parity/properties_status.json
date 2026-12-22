@@ -913,8 +913,8 @@
     },
     {
       "name": "bootui.sql-trace.reserved-share-percent",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for sql_trace_reserved_share_percent"
+      "status": "matched",
+      "difference": null
     },
     {
       "name": "bootui.sql-trace.slow-query-threshold-millis",
@@ -1106,9 +1106,8 @@
     },
     {
       "name": "bootui.vulnerabilities.enabled",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for vulnerabilities_enabled",
-      "reason": "Dependency providers (BootUI 2.8.0, PR #1898); sharpit ports them in 0.13.0."
+      "status": "matched",
+      "difference": null
     },
     {
       "name": "bootui.vulnerabilities.epss-base-uri",
@@ -1117,8 +1116,8 @@
     },
     {
       "name": "bootui.vulnerabilities.epss-enabled",
-      "status": "partial",
-      "difference": "default differs: BootUI=None; sharpit=True"
+      "status": "matched",
+      "difference": null
     },
     {
       "name": "bootui.vulnerabilities.max-advisories",
@@ -1172,9 +1171,8 @@
     },
     {
       "name": "bootui.vulnerabilities.provider",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for vulnerabilities_provider",
-      "reason": "Dependency providers (BootUI 2.8.0, PR #1898); sharpit ports them in 0.13.0."
+      "status": "matched",
+      "difference": null
     },
     {
       "name": "bootui.vulnerabilities.request-timeout",

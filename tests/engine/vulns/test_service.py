@@ -594,8 +594,9 @@ def test_scan_releases_lock_after_unexpected_opener_exception(tmp_state_dir: Pat
     flight = SingleFlight()
     svc = service(osv, [JINJA], tmp_state_dir, flight)
     osv.opener.handler = lambda _request: RuntimeError("fake opener failure")
-    with pytest.raises(RuntimeError, match="fake opener failure"):
-        svc.scan()
+    failed = svc.scan()["scan"]
+    assert failed["status"] == "ERROR"
+    assert failed["message"] == "OSV.dev scan failed because of an unexpected provider error."
     assert flight.active == ""
     osv.opener.handler = osv.__call__
     assert svc.scan()["scan"]["status"] == "SCANNED"
@@ -719,6 +720,62 @@ def test_epss_deadline_keeps_earlier_scores_and_marks_only_expired_scan_partial(
     assert "enrichment was incomplete or unavailable." in report["scan"]["message"]
     assert any(finding["epssScore"] is not None for finding in dep(report, "jinja2")["vulnerabilities"])
     assert "The vulnerability scan did not complete within its configured limits." in report["evidence"]["limitations"]
+
+
+class _SteppedClock:
+    now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_epss_deadline_joins_the_other_limitations_in_one_sentence(
+    tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    clock = _SteppedClock()
+    monkeypatch.setattr(vuln_service, "ScanDeadline", lambda timeout: ScanDeadline(timeout, clock))
+    doc = {
+        "id": "V-1",
+        "aliases": ["CVE-2024-00001"],
+        "database_specific": {"severity": "HIGH"},
+        "affected": [{"package": {"ecosystem": "PyPI", "name": JINJA.name}, "versions": [JINJA.version]}],
+    }
+    osv = FakeOsv(ids={JINJA.name: ["V-1"]}, docs={"V-1": doc})
+    original = osv.__call__
+
+    def answer(request: urllib.request.Request) -> Reply:
+        if urllib.parse.urlsplit(request.full_url).path != "/data/v1/epss":
+            return original(request)
+        clock.now = 3.0
+        return 200, json.dumps({"data": []})
+
+    osv.opener.handler = answer
+    packages = [JINJA, Package("requests", "2.0.0", None)]
+    svc = service(osv, packages, tmp_state_dir, vulnerabilities_scan_timeout=2.0, vulnerabilities_max_packages=1)
+    message = svc.scan()["scan"]["message"]
+    assert message.startswith(
+        "Scan completed against OSV.dev, but configured package or advisory limits were applied; "
+        "the scan deadline was reached. EPSS: "
+    )
+
+
+def test_deadline_passing_between_the_provider_and_epss_is_partial(
+    tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    clock = _SteppedClock()
+    monkeypatch.setattr(vuln_service, "ScanDeadline", lambda timeout: ScanDeadline(timeout, clock))
+    svc = service(FakeOsv(), [JINJA], tmp_state_dir, vulnerabilities_scan_timeout=2.0)
+    provider_scan = svc.provider.scan
+
+    def scan_then_expire(request):
+        outcome = provider_scan(request)
+        clock.now = 3.0
+        return outcome
+
+    monkeypatch.setattr(svc.provider, "scan", scan_then_expire)
+    scan = svc.scan()["scan"]
+    assert scan["status"] == "PARTIAL"
+    assert scan["message"] == "Scan completed against OSV.dev, but the scan deadline was reached."
 
 
 def test_empty_inventory(tmp_state_dir: Path):

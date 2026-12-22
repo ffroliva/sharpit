@@ -4,12 +4,15 @@ The event fires once per connection RELEASE, not per statement, so its budget is
 listener, so the budget covers the whole path (checkout hook, routing, pool name, offer), not only the offer. Rounds
 alternate and the first side swaps every round, through tests/overhead.py; how to read a failure:
 docs/development/overhead-budgets.md.
+
+The engine is a file-backed ``QueuePool`` of one connection: its counters are read at every checkout and release.
 """
 
 from __future__ import annotations
 
 import time
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
@@ -20,7 +23,7 @@ from tests.overhead import check_budget, paired  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
 from sharpit import install  # noqa: E402
 from sharpit.engine import sqla  # noqa: E402
-from sharpit.engine.sqla import connections  # noqa: E402
+from sharpit.engine.sqla import connections, leases  # noqa: E402
 from sharpit.fastapi.adapter import SharpitHandle  # noqa: E402
 
 pytestmark = pytest.mark.needs_sqlalchemy
@@ -30,20 +33,22 @@ ROUNDS, PER_ROUND = 45, 100
 
 
 @pytest.fixture
-def handle() -> Iterator[SharpitHandle]:
+def handle(tmp_path: Path) -> Iterator[SharpitHandle]:
     sqla.detach_all()
+    engine = sa.create_engine(f"sqlite:///{tmp_path / 'pool.db'}", pool_size=1, max_overflow=0)
     installed = install(
         FastAPI(),
         enabled="ON",
         show_banner=False,
-        engines=[sa.create_engine("sqlite://")],
+        engines=[engine],
         runtime_journal_sources=("connection",),
     )
     yield installed
     installed.uninstall_capture()
+    engine.dispose()
 
 
-def test_connection_journal_event_overhead_budget(handle: SharpitHandle):
+def test_connection_journal_event_overhead_budget(handle: SharpitHandle, monkeypatch: pytest.MonkeyPatch):
     capture = handle.context.capture
     journal = capture.journal
     assert journal is not None
@@ -57,6 +62,20 @@ def test_connection_journal_event_overhead_budget(handle: SharpitHandle):
         return (time.perf_counter_ns() - started) // PER_ROUND
 
     run()  # warm the pool and the first-connect work
+    # the timed path reads the counters of a bounded queue pool at each checkout and release
+    marks, sampled = leases.marks_of(engine.pool), 0
+    sample = leases.PoolMarks.sample
+
+    def counted_sample(self: leases.PoolMarks) -> None:
+        nonlocal sampled
+        sample(self)
+        sampled += 1
+
+    with monkeypatch.context() as patch:
+        patch.setattr(leases.PoolMarks, "sample", counted_sample)
+        run()
+    assert (marks.maximum, marks.most) == (1, 1)
+    assert sampled == 2 * PER_ROUND
 
     def listen(armed: bool) -> None:
         for name, fn in (("checkout", connections.checkout), ("checkin", connections.checkin)):

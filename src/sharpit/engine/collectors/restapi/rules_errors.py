@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from sharpit.engine.collectors.restapi.error_contract import ErrorContractEntry
 from sharpit.engine.collectors.restapi.rules_common import (
@@ -16,6 +16,7 @@ from sharpit.engine.spi import ApiRouteInfo
 _BODY_RENDERING = frozenset({"CUSTOM_OBJECT", "STRING"})  # a problem-detail body carries its own status
 _SERVER_ERROR_CODES = frozenset(range(500, 600))
 _THROTTLING_STATUSES = frozenset({"429", "503"})
+_BROAD_EXCEPTIONS = ("Exception", "BaseException")
 
 
 def _err004(
@@ -54,7 +55,7 @@ def _err005(
     violations: list[Violation] = []
     for entry in error_contract:
         if (
-            entry.exception_simple_name in ("Exception", "BaseException")
+            entry.exception_simple_name in _BROAD_EXCEPTIONS
             and entry.body_category != "PROBLEM_DETAIL"
             and entry.status is not None
             and entry.status.isdigit()
@@ -162,3 +163,26 @@ CHECKS = {
     "RAPI-ERR-008": _err008,
     "RAPI-ERR-010": _err010,
 }
+
+
+def _body_known(entry: ErrorContractEntry) -> bool:
+    return entry.body_category not in ("DYNAMIC", "UNRESOLVED")
+
+
+def _status_known(entry: ErrorContractEntry) -> bool:
+    """A literal status of a handler whose source was read; a key's status alone does not say what is returned."""
+    return entry.status is not None and entry.body_category != "UNRESOLVED"
+
+
+_JUDGED: dict[str, Callable[[ErrorContractEntry], bool]] = {
+    "RAPI-ERR-004": lambda e: _status_known(e) or (_body_known(e) and e.status_source != "DYNAMIC"),
+    "RAPI-ERR-005": lambda e: _status_known(e) or e.exception_simple_name not in _BROAD_EXCEPTIONS,
+    "RAPI-ERR-007": lambda e: _status_known(e) and (e.status not in _THROTTLING_STATUSES or e.retry_after is not None),
+    "RAPI-ERR-008": _body_known,
+    "RAPI-ERR-010": _body_known,
+}
+
+
+def concludes(rule_id: str, error_contract: Sequence[ErrorContractEntry]) -> bool:
+    """Whether the rule could judge every handler, so that its silence means there is nothing to find."""
+    return all(_JUDGED[rule_id](entry) for entry in error_contract)

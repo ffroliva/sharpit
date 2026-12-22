@@ -120,7 +120,7 @@
     {
       "name": "get_beans",
       "command": "beans",
-      "schema": "QUERY_LIMIT",
+      "schema": "QUERY_LIMIT_OFFSET",
       "panel": "beans",
       "action": false,
       "summary": "Search FastAPI beans (dependency providers, middleware and the lifespan handler) by name or type and return a bounded result.",
@@ -128,14 +128,15 @@
       "example": "sharpit beans",
       "arguments": [
         "query",
-        "limit"
+        "limit",
+        "offset"
       ],
       "required": []
     },
     {
       "name": "get_config",
       "command": "config",
-      "schema": "QUERY_LIMIT",
+      "schema": "QUERY_LIMIT_OFFSET",
       "panel": "config",
       "action": false,
       "summary": "Search effective configuration by name or displayed value and return a bounded result.",
@@ -143,7 +144,8 @@
       "example": "sharpit config",
       "arguments": [
         "query",
-        "limit"
+        "limit",
+        "offset"
       ],
       "required": []
     },
@@ -418,7 +420,7 @@
       "panel": "runtime-insights",
       "action": false,
       "summary": "Return what this run did that no single panel shows, compacted: coverage first, the checks that did not fully run, then at most limit (8) observations with an id, status, one sentence, counts, an exemplar request id for get_request_profile, a verify line, and whether the default list shows it.",
-      "description": "Return what this run did that no single panel shows, compacted: coverage first, the checks that did not fully run, then at most limit (8) observations with an id, status, one sentence, counts, an exemplar request id for get_request_profile, a verify line, and whether the default list shows it. query is empty, all, new, security, diff, latency, an observation kind, or a route, table, bean, or class; past the limit, listed rows come first and every kind is listed once before any kind twice. The insufficient and partial counts cover every observation matching this query, including rows omitted by the limit. requests counts completed HTTP exchanges only: zero is not proof nothing ran when an observation names a request or execution, a non-HTTP limitation, or eviction says otherwise. A run-level observation with no exemplar does not. The empty query is the default list, which leaves several kinds out, for example time breakdowns, exception hotspots, repeated SELECTs, and garbage collection and heap rows; a limitation names each kind it left out with its count, and all, a kind, or a route lists them. An empty list means not exercised only when limitations say so. INSUFFICIENT, PARTIAL, NOT_APPLICABLE, and UNAVAILABLE are not successes. next names at most three follow-up calls, each a tool with its arguments and the equivalent sharpit command.",
+      "description": "Return what this run did that no single panel shows, compacted: coverage first, the checks that did not fully run, then at most limit (8) observations with an id, status, one sentence, counts, an exemplar request id for get_request_profile, a verify line, and whether the default list shows it. query is empty, all, new, security, diff, latency, an observation kind, or a route, table, bean, or class; past the limit, listed rows come first and every kind is listed once before any kind twice. The insufficient and partial counts cover every observation matching this query, including rows omitted by the limit. requests counts completed HTTP exchanges only: zero is not proof nothing ran when an observation names a request or execution, a non-HTTP limitation, or eviction says otherwise. A run-level observation with no exemplar does not. The empty query shares the panel's review-candidate default, which leaves routine time breakdowns, 4xx exception summaries, non-growing AI totals, and garbage collection and heap rows out; a limitation names each kind it left out with its count, and all, a kind, or a route lists them. An empty list means not exercised only when limitations say so. INSUFFICIENT, PARTIAL, NOT_APPLICABLE, and UNAVAILABLE are not successes. next names at most three follow-up calls, each a tool with its arguments and the equivalent sharpit command.",
       "example": "sharpit insights list",
       "arguments": [
         "query",
@@ -445,7 +447,7 @@
     {
       "name": "get_loggers",
       "command": "loggers",
-      "schema": "QUERY_LIMIT",
+      "schema": "QUERY_LIMIT_OFFSET",
       "panel": "loggers",
       "action": false,
       "summary": "Search configured loggers by case-insensitive name and return their configured and effective levels, bounded by limit.",
@@ -453,7 +455,8 @@
       "example": "sharpit loggers",
       "arguments": [
         "query",
-        "limit"
+        "limit",
+        "offset"
       ],
       "required": []
     },
@@ -523,7 +526,7 @@
     {
       "name": "get_mappings",
       "command": "mappings",
-      "schema": "QUERY_LIMIT",
+      "schema": "QUERY_LIMIT_OFFSET",
       "panel": "mappings",
       "action": false,
       "summary": "Search request routes and handlers and return a bounded result, including the application's effective `basePath` prefix when configured.",
@@ -531,7 +534,8 @@
       "example": "sharpit mappings",
       "arguments": [
         "query",
-        "limit"
+        "limit",
+        "offset"
       ],
       "required": []
     },
@@ -940,8 +944,8 @@
       "schema": "QUERY_LIMIT",
       "panel": "vulnerabilities",
       "action": false,
-      "summary": "Return the Dependencies advisor's cached vulnerability report, or the local dependency inventory before the first scan, without contacting OSV.dev or any other network service.",
-      "description": "Return the Dependencies advisor's cached vulnerability report, or the local dependency inventory before the first scan, without contacting OSV.dev or any other network service. Inspect `scan.status`, `scan.message`, `coverage` and `scan.packagesSkipped` before interpreting absent findings. Partial results retain available evidence; UNKNOWN severity is not zero risk. Coverage describes the inventory provider's accounting, not shaded-library discovery or exploitability. Triage decisions are CycloneDX VEX statements: CONFIRMED stays active; ACCEPTED_RISK is not resolved and projects to VEX exploitable with will_not_fix; legacy DISMISSED has no inferred VEX state. Local licence evidence is informational and does not change vulnerability scoring; an empty or incomplete preview is not clearance. Each dependency retains at most one licence entry in this compact view. Lists dependencies with findings or unassessed candidates unless `query` is given (default limit 10), at most 5 advisories each. Query matches package names, versions, advisory IDs and aliases, licence values, SPDX identifiers, and categories.",
+      "summary": "Return the Dependencies advisor's cached vulnerability report, or the local dependency inventory before the first scan, without contacting the configured vulnerability provider or any other network service.",
+      "description": "Return the Dependencies advisor's cached vulnerability report, or the local dependency inventory before the first scan, without contacting the configured vulnerability provider or any other network service. Inspect `scan.status`, `scan.message`, `coverage` and `scan.packagesSkipped` before interpreting absent findings. Partial results retain available evidence; UNKNOWN severity is not zero risk. Coverage describes the inventory provider's accounting, not shaded-library discovery or exploitability. Triage decisions are CycloneDX VEX statements: CONFIRMED stays active; ACCEPTED_RISK is not resolved and projects to VEX exploitable with will_not_fix; legacy DISMISSED has no inferred VEX state. Local licence evidence is informational and does not change vulnerability scoring; an empty or incomplete preview is not clearance. Each dependency retains at most one licence entry in this compact view. Lists dependencies with findings or unassessed candidates unless `query` is given (default limit 10), at most 5 advisories each. Query matches package names, versions, advisory IDs and aliases, licence values, SPDX identifiers, and categories.",
       "example": "sharpit vulnerabilities report",
       "arguments": [
         "query",
@@ -955,8 +959,8 @@
       "schema": "NONE",
       "panel": "vulnerabilities",
       "action": true,
-      "summary": "Run the Dependencies advisor's explicit OSV.dev scan for known vulnerabilities in this application's dependencies and return severity-ranked findings.",
-      "description": "Run the Dependencies advisor's explicit OSV.dev scan for known vulnerabilities in this application's dependencies and return severity-ranked findings. This sends package names/versions to OSV and, when enabled, CVE ids to FIRST for optional EPSS enrichment; run only with approval. Check `scan.status`, `scan.message`, `coverage` and `scan.packagesSkipped`: partial or unknown evidence is not a clean result, and inventory coverage does not prove reachability. Fixed versions are supported affected-interval candidates, not verified installable upgrades. Verify compatibility before changing a dependency. EPSS is the highest available per-CVE probability, not a combined probability or severity; optional enrichment failure retains OSV findings. Read the cached report with get_vulnerabilities_report without scanning again.",
+      "summary": "Run the Dependencies advisor's explicit vulnerability scan (OSV.dev by default) for known vulnerabilities in this application's dependencies and return severity-ranked findings.",
+      "description": "Run the Dependencies advisor's explicit vulnerability scan (OSV.dev by default) for known vulnerabilities in this application's dependencies and return severity-ranked findings. This sends package names/versions to the configured vulnerability provider and, when enabled, CVE ids to FIRST for optional EPSS enrichment; run only with approval. Check `scan.status`, `scan.message`, `coverage` and `scan.packagesSkipped`: partial or unknown evidence is not a clean result, and inventory coverage does not prove reachability. Fixed versions are supported affected-interval candidates, not verified installable upgrades. Verify compatibility before changing a dependency. EPSS is the highest available per-CVE probability, not a combined probability or severity; optional enrichment failure retains provider findings. Read the cached report with get_vulnerabilities_report without scanning again.",
       "example": "sharpit vulnerabilities scan",
       "arguments": [],
       "required": []

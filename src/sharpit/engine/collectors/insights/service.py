@@ -6,7 +6,9 @@ journal lock. Insight text is built only from journal fields, which are masked a
 
 from __future__ import annotations
 
+import hashlib
 import logging
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Protocol, cast
@@ -33,6 +35,8 @@ from sharpit.engine.collectors.insights.sqlcapture import UNREADABLE as SQL_CAPT
 from sharpit.engine.collectors.insights.sqlcapture import for_context as sql_capture_for
 from sharpit.engine.collectors.insights.text import UNDER_DEFAULT_FLOOR, counted, stable_hash
 from sharpit.engine.spi import RouteInfo
+from sharpit.engine.sqla import leases
+from sharpit.engine.sqla.leases import OpenConnections, Pools
 
 if TYPE_CHECKING:
     from sharpit.engine.context import SharpitContext
@@ -47,6 +51,7 @@ UNKNOWN_SUFFIX = " in this run's retained events: it may have been evicted or cl
 UNCOUNTED_WITHHELD = "Some recorded work was not counted; the detail is withheld under METADATA_ONLY exposure."
 TEXT_OMITTED = "The text of this observation is withheld under METADATA_ONLY exposure: counts, ids and statuses only."
 MAX_EXEMPLARS, MAX_EVIDENCE_ROWS = 3, 20  # RuntimeInsightsService.MAX_EXEMPLARS, MAX_EVIDENCE_ROWS
+MAX_EXERCISED_OWNERS = 1024  # RuntimeInsightsReportDto.MAX_EXERCISED_OWNERS
 
 Row = dict[str, object]
 Mask = Callable[[str], str | None]  # None: METADATA_ONLY shows no text
@@ -71,6 +76,11 @@ class Observation(Protocol):
 
 def id_of(kind: str, key: str) -> str:
     return f"{kind}:{stable_hash(key)}"
+
+
+def owner_digest(owner: str) -> str:
+    """SHA-256 digest of a masked route owner (``RuntimeInsightsService.ownerDigest``)."""
+    return hashlib.sha256(f"owner:{owner}".encode()).hexdigest()
 
 
 def _not_recorded(source: str) -> str:
@@ -229,13 +239,49 @@ def _coverage(snapshot: Snapshot) -> list[Row]:
     return rows
 
 
+def _capture_interrupted(snapshot: Snapshot) -> bool:
+    """Whether capture is paused, request capture is not armed, or any event was lost or cleared (BootUI
+    ``captureInterrupted``)."""
+    status = snapshot.status
+    return bool(
+        snapshot.http_suspended
+        or "http" in snapshot.unarmed
+        or snapshot.loss_horizon is not None
+        or snapshot.cleared_events
+        or int(status["evictedEvents"]) > 0
+        or int(status["droppedEvents"]) > 0
+    )
+
+
 def _window(snapshot: Snapshot) -> Row:
     status, left_out = snapshot.status, snapshot.request_index.left_out
     return {
         "runId": status["runId"], "firstEventAt": status["oldestRetainedAt"], "lastEventAt": snapshot.newest_at,
         "retainedEvents": status["retainedEvents"], "requests": len(snapshot.records.get("http", ())) - left_out,
         "evictedEvents": status["evictedEvents"], "droppedEvents": status["droppedEvents"],
+        "recordingClears": snapshot.clears, "captureInterrupted": _capture_interrupted(snapshot),
+        "unsampledRequests": 0,
     }  # fmt: skip
+
+
+def _exercised_owner_counts(snapshot: Snapshot, mask: Mask) -> dict[str, int]:
+    """SHA-256 digests of masked exercised routes mapped to retained request counts, each route masked once.
+
+    Fails closed to ``{}`` under METADATA_ONLY exposure or when distinct digests exceed ``MAX_EXERCISED_OWNERS``.
+    BootUI also counts a transaction that is read-only or did ORM work: the capture records neither, so none qualifies.
+    """
+    if mask("") is None:
+        return {}
+    counts: dict[str, int] = {}
+    for route, requests in Counter(request.route for request in snapshot.requests).items():
+        owner = mask(route) if route.strip() else None
+        if not owner or not owner.strip():
+            continue
+        digest = owner_digest(owner)
+        counts[digest] = counts.get(digest, 0) + requests  # two routes can mask to one owner
+        if len(counts) > MAX_EXERCISED_OWNERS:
+            return {}
+    return dict(sorted(counts.items()))
 
 
 def _left_out(units: int) -> str | None:
@@ -274,7 +320,7 @@ def _report(
     return {
         "available": available, "unavailableReason": reason, "window": window, "coverage": coverage,
         "checks": checks, "observations": observations, "limitations": limitations, "notExercised": [],
-        "notExercisedOmitted": 0,
+        "notExercisedOmitted": 0, "exercisedOwnerCounts": {},
     }  # fmt: skip
 
 
@@ -305,6 +351,8 @@ class InsightsService:
         declared_routes: Callable[[], Sequence[RouteInfo] | None] | None = None,
         disabled_reason: DisabledReason | None = None,
         open_transactions: Callable[[], tuple[dict[str, object], ...]] | None = None,
+        open_connections: Callable[[], OpenConnections] | None = None,
+        pool_facts: Callable[[], Pools] | None = None,
     ) -> None:
         self.journal = journal
         self.declared_routes = declared_routes
@@ -313,6 +361,8 @@ class InsightsService:
         self.producing = producing  # None: every produced source's producer can run
         self.disabled_reason = disabled_reason
         self.open_transactions = open_transactions
+        self.open_connections = open_connections or OpenConnections  # default: none is known to be open
+        self.pool_facts = pool_facts or Pools  # default: no pool is known
         self.sql_capture = sql_capture or SqlCapture.capturing  # RuntimeInsightsService.sqlCapture, default capturing
         self.panel_enabled = panel_enabled  # None: every panel counts as enabled
         # BootUI rejects a non-positive threshold at startup; sharpit takes the default (settings fail-safe)
@@ -323,7 +373,10 @@ class InsightsService:
 
     def report(self) -> Row:
         report, _, snapshot = self._build()
-        if snapshot is not None and self.declared_routes is not None:
+        if snapshot is None:
+            return report
+        report["exercisedOwnerCounts"] = _exercised_owner_counts(snapshot, self._mask)
+        if self.declared_routes is not None:
             missing = not_exercised.list_for(
                 snapshot,
                 self.declared_routes,
@@ -354,6 +407,7 @@ class InsightsService:
         if self.journal is None:
             return _report(False, DISABLED, None, [], [], [], []), {}, None
         open_tx = self.open_transactions() if self.open_transactions is not None else ()
+        open_connections = self.open_connections()  # before the journal: a lease that ends in between is in both
         snapshot = project(
             self.journal,
             self.ai_token_threshold,
@@ -363,6 +417,8 @@ class InsightsService:
             self.shared_pools,
             self.disabled_reason,
         )
+        # after the journal: a pool that fills in between then reads as full, never as proof that nobody waited
+        snapshot = replace(snapshot, open_connections=open_connections, pools=self._pools())
         capture = self._capture()
         snapshot = _with_capture(snapshot, capture, open_tx)
         checks: list[Row] = []
@@ -376,10 +432,26 @@ class InsightsService:
         )
         rows = [row for row, _ in found]
         return (
-            _report(True, None, _window(snapshot), _coverage(snapshot), checks, rows, _limitations(snapshot)),
+            _report(
+                True,
+                None,
+                _window(snapshot),
+                _coverage(snapshot),
+                checks,
+                rows,
+                _limitations(snapshot),
+            ),
             {str(row["id"]): (row, finding) for row, finding in found},
             snapshot,
         )
+
+    def _pools(self) -> Pools:
+        """The pools are the host's objects: when one cannot be read, every wait is unknown and the report goes on."""
+        try:
+            return self.pool_facts()
+        except Exception as error:  # noqa: BLE001 - the report never fails over this question
+            logger.debug("the connection pools could not be read (%s)", type(error).__name__)
+            return Pools()
 
     def _capture(self) -> SqlCapture:
         """RuntimeInsightsService.sqlCapture: asked once per report; null is capturing, a failure is not recorded."""
@@ -511,5 +583,7 @@ def insights_service(ctx: SharpitContext) -> InsightsService:
             ctx.introspector.routes,
             disabled_reason,
             open_transactions,
+            lambda: leases.open_connections(ctx),
+            lambda: leases.pool_facts(ctx),
         ),
     )

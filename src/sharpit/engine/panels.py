@@ -33,8 +33,8 @@ PANELS: tuple[Panel, ...] = (
     Panel("vulnerabilities", "Dependencies", True, "/vulnerabilities"),
     Panel("mcp-server", "MCP Server", True, "/mcp-server"),
     Panel("cli", "CLI", None, None),
-    # 0.2.0 (spec §13.1); actionCapable departs from BootUI for health (true), threads and activity (false)
-    Panel("activity", "Live Activity", False, "/activity"),
+    # 0.2.0 (spec §13.1); actionCapable departs from BootUI for health (true) and threads (false)
+    Panel("activity", "Live Activity", True, "/activity"),
     Panel("http-exchanges", "HTTP Exchanges", False, "/http-exchanges"),
     Panel("exceptions", "Exceptions", True, "/exceptions"),
     Panel("sql-trace", "SQL Trace", True, "/sql-trace"),

@@ -156,6 +156,7 @@ class SecuredRoute:
 
 
 NOT_FASTAPI = "FastAPI security dependencies are not available: the app is not a FastAPI app"
+SECURITY_ADVISOR_DISABLED_MESSAGE = "No FastAPI application was found to inspect."
 
 
 @dataclass(frozen=True)
@@ -165,6 +166,12 @@ class SecurityModel:
     auth_backends: tuple[str, ...]  # ``module.qualname`` of each ``AuthenticationMiddleware`` backend
     routes: tuple[SecuredRoute, ...]  # route-table order (the order Starlette matches in)
     limitations: tuple[str, ...]
+    # ``type_name`` of each scheme on a WebSocket route: the route itself stays opaque, as whether the scheme rejects a
+    # handshake is not established
+    websocket_schemes: tuple[str, ...] = ()
+    # ``auth_backends`` of an ``AuthenticationMiddleware`` wrapped around a mount: it guards that mount only, so no rule
+    # may read it as the application's
+    mount_backends: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

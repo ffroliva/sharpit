@@ -7,6 +7,15 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `sharpit config`, `mappings`, `beans`, and `loggers` accept `--offset <n>`, and `get_config`, `get_mappings`,
+  `get_beans`, and `get_loggers` accept `offset`, so results past the first page can be read. The plain-text output
+  names the next offset when more results remain.
+- `GET /sharpit/api/overview` (and `get_overview`) emits `sharpitVersion`, `pythonVersion`, and `pythonImplementation`
+  alongside the deprecated BootUI-named aliases `bootUiVersion`, `javaVersion`, and `javaVendor`.
+- `GET /sharpit/api/fastapi-security`, `GET /sharpit/api/fastapi-security/endpoints`, and `get_fastapi_security` emit
+  `authenticationMechanismFound`: `true` when a FastAPI security scheme (HTTP or WebSocket route) or a Starlette
+  authentication backend (application or mount) was found. A `false` carries a limitation: hand-written authentication
+  is not detected. `springSecurityPresent` is a separate field and still states whether a FastAPI application was found.
 - `SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE` (default `false`), ported from BootUI's `require-dismissal-note`, refuses a
   finding dismissal without a note. Whole-rule dismissal is unchanged. The console has no note input, so with the
   setting on it refuses to dismiss a single finding.
@@ -14,11 +23,74 @@ and the project uses [Semantic Versioning](https://semver.org/).
   reads route paths and the security model only; a mounted app, a custom or optional dependency, or an authentication
   middleware leaves the route unknown, and an application without such a route does not evaluate the rule.
 - Rule-based advisor panels (not Dependencies) have "Copy for AI" on each rule and "Copy visible findings" beside the severity filter, ported from BootUI. Both open a preview of the Markdown, list what it leaves out, and copy it to the clipboard. The export is built in the browser from what the panel already shows; no request is made.
+- Advisor reports compare each scan with the one before it, ported from BootUI: `violationDetails.changes` counts the
+  new, resolved, unchanged and unverified findings, per datasource for the database advisor. A rule that failed, was
+  skipped or lacked evidence leaves its findings unverified and never counts them as resolved.
+- The Pentesting report and the `pentest_scan` summary carry `violationDetails`.
+- The database advisor's `suppression` block lists the dismissed findings with their state in the last scan, those
+  without a note first when there are more than 100.
+- Runtime Insights check `large-result-set`, ported from BootUI, reports a SELECT that returned 500 rows or more, or an
+  unlimited one that returned 100 or more beside a page of the same table. It judges psycopg 3, asyncpg and PyMySQL
+  results that are not streamed; a SELECT whose row count is not known is counted as not judged.
+- A failed database connect appears in the runtime journal and the request timeline with its exception class and
+  SQLState, ported from BootUI. The message, user and password are never stored; the data source name holds the host,
+  port and database. The time waited is reported as unknown, because SQLAlchemy does not report it. A connection refused
+  to asyncpg and a failed `Engine.raw_connection()` do not appear, because SQLAlchemy fires no event for them.
+- Runtime Insights check `pool-demand`, ported from BootUI, reports the connection checkouts that timed out and their
+  routes. BootUI names the data source; SQLAlchemy does not report which pool a timeout came from, so the finding lists
+  the pools known in the process, by name, with the limit, the pool timeout and the most connections sharpit saw checked
+  out at once of each, which is a lower bound. It also shows the share of hold time spent outside SQL per data source.
+  SQLAlchemy does not report how long a checkout waited, so a data source whose waits are not ruled out is reported as
+  undecided with the reason, such as a pool that was full at least once or a failed connect. For the others the check
+  states only what was recorded; a wait while connection attempts were failing is not seen. No larger pool size is
+  suggested.
+- `POST /sharpit/api/activity/journal/clear`, ported from BootUI's **Clear recording**, empties the runtime journal, the
+  Side Effects rows and the retained HTTP exchanges. It needs the body `{"confirm": true}`; the counts since startup
+  stay, and a running request that loses a recorded event to the clear is left out of Runtime Insights.
+- `SHARPIT_SQL_TRACE_RESERVED_SHARE_PERCENT` (default `25`), ported from BootUI, reserves a share of the SQL Trace buffer
+  for the most recent failed and slow statements, and `retention` reports it. sharpit reserves the same share again for
+  the most recent other statements of HTTP requests, so a background job no longer evicts those, whether its own
+  statements are fast, slow or failed (#476). Above `50` the second share gets only what the first leaves, less one slot
+  for the newest statement: of 200 slots, `75` reserves 150 and 49, and `100` reserves 199 and none. `0` evicts strictly
+  oldest first.
+- A transaction's `sqlStatementCount` is taken once, when the transaction completes, as in BootUI, and no longer changes
+  as the SQL Trace buffer turns over. It is `null`, shown as a dash in the Transactions panel, when a statement recorded
+  while the transaction ran had already left the buffer, or when SQL Trace was paused at any time during the
+  transaction. Statements missed while SQL capture was suspended for an idle console are not detected when the
+  transaction had none recorded before the suspension. A transaction still open counts the statements it ran so far.
+
+### Changed
+
+- The Live Activity panel is action-capable, as in BootUI: `SHARPIT_READ_ONLY` and
+  `SHARPIT_PANELS_ACTIVITY_READ_ONLY` refuse its action, and `GET /sharpit/api/panels` reports it as read-only then.
+- The FastAPI advisor no longer evaluates its framework-neutral checks on an application that serves no FastAPI
+  route, such as a plain Starlette application: the scan reports `DISABLED`. A FastAPI application mounted inside a
+  Starlette application is still scanned.
+- `SHARPIT_VULNERABILITIES_PROVIDER` (default `osv`) and `SHARPIT_VULNERABILITIES_ENABLED` (default `true`), ported from
+  BootUI. OSV is the only provider available; any other value disables scanning and never falls back to OSV.
+- `SHARPIT_VULNERABILITIES_EPSS_ENABLED` is unset by default and follows the vulnerability provider: enrichment stays on
+  for OSV.
+- A vulnerability provider that fails unexpectedly gives an `ERROR` report with a fixed message instead of an error
+  response, and the exception type is logged.
+- An unscanned Dependencies report states why scanning is disabled instead of inviting a scan.
+
+### Security
+
+- An invalid `SHARPIT_VULNERABILITIES_OSV_BASE_URI` disables OSV scanning, and an invalid
+  `SHARPIT_VULNERABILITIES_EPSS_BASE_URI` skips EPSS enrichment. Both previously fell back to the public endpoint, so a
+  mistyped private mirror address sent the dependency inventory or CVE identifiers to a third party. A URI with user
+  info, a query or a fragment is now invalid. An unset or blank value still selects the public endpoint.
 
 ### Removed
 
 - The Copilot, Claude Code and GitHub panels are removed, along with their 14 REST and SSE routes, three MCP/CLI tools (`get_copilot_sessions`, `get_claude_code_sessions`, `get_github_dashboard`), three CLI commands (`sessions copilot`, `sessions claude`, `github`), 23 `SHARPIT_*` settings, the GitHub REST client and the `gh auth token` lookup (BootUI 2.8.0 #1853).
 - Migration note: applications upgrading from 0.12.0 that still pass any of the 23 retired settings, the `copilot`, `claude-code` or `github` panel ids in `panels=`, or their `SHARPIT_*` environment variables continue to start with a startup warning while those values are ignored; remove the retired options from your configuration.
+
+### Fixed
+
+- The `*_violations` tools refuse `offset: null` with "Argument 'offset' must be an integer", as every tool refuses
+  `limit: null`.
+- SQL Trace no longer shows 18446744073709551615 as the affected rows of a streamed PyMySQL SELECT.
 
 ## [0.12.0] - 2026-12-14
 

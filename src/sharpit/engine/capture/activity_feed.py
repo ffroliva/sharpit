@@ -21,6 +21,7 @@ from sharpit.engine.capture.activity_shape import kpis_from
 from sharpit.engine.capture.journal_events import text_or_none
 from sharpit.engine.capture.request_journal import AiCallOwners, has_text, panel_of
 from sharpit.engine.capture.routes import route_of
+from sharpit.engine.sqltext import is_select_fingerprint
 
 if TYPE_CHECKING:
     from sharpit.engine.capture.journal import FeedEvent, FeedWindow, RuntimeJournal
@@ -260,7 +261,7 @@ def _selects(decided: list[Decided], shown: ShownValues) -> dict[str, dict[str, 
             continue
         text = shown.text("sql", "sql", feed.event.get("sql"))
         key = None if text is None else " ".join(text.split())
-        if key is not None and key.lower().startswith("select"):
+        if key is not None and is_select_fingerprint(key):
             count_select(selects.setdefault(decision.request_id, {}), key)
     return selects
 

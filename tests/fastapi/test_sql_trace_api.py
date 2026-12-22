@@ -95,6 +95,32 @@ def test_request_statement_traced_with_request_id_and_call_site():
     assert report["topStatements"][0]["callSites"] == [entry["callSite"]]
 
 
+def _requests_then_flood(**options: Any) -> dict[str, Any]:
+    """Three requests that each run a statement, then 1,000 statements outside a request; the report after them."""
+    engine = sa.create_engine("sqlite://")
+    app = _db_app(engine)
+    _install(app, **options)
+    client = _client(app)
+    for _ in range(3):
+        client.get("/users")
+    with engine.connect() as conn:
+        for _ in range(1000):
+            conn.execute(sa.text("select 7 as job"))
+    return client.get(API).json()
+
+
+def test_request_statements_survive_a_flood_outside_a_request():
+    report = _requests_then_flood()
+    assert [e["id"] for e in report["entries"] if e["requestId"]] == [3, 2, 1]
+    assert report["retention"]["reservedCapacity"] == 50
+
+
+def test_the_reserved_share_setting_reaches_the_buffer():
+    report = _requests_then_flood(sql_trace_reserved_share_percent=1)
+    assert [e["id"] for e in report["entries"] if e["requestId"]] == [3, 2]
+    assert report["retention"]["reservedCapacity"] == 2
+
+
 def test_engine_created_after_install_traced():
     app = FastAPI()
     _install(app)

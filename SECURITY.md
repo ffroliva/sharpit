@@ -25,11 +25,12 @@ sharpit enforces strict safety invariants:
 - **Database panels and health checks**:
   - The health check (POST) pings configured database engines and runs user health callables.
   - Database panels run read-only SQL through the app's own engines.
-- **Vulnerability scan network egress**: Outbound network requests occur only during an explicit vulnerability scan (POST), which sends installed package names and versions (up to 500) to OSV and CVE IDs to FIRST EPSS:
+- **Vulnerability scan network egress**: Outbound network requests occur only during an explicit vulnerability scan (POST), which sends installed package names and versions (up to 500) to the configured vulnerability provider (OSV by default) and, when EPSS is enabled, CVE IDs to FIRST EPSS:
   - The OSV client in `src/sharpit/engine/collectors/vulns/osv.py` queries OSV;
   - The EPSS client in `src/sharpit/engine/collectors/vulns/epss.py` queries FIRST EPSS.
   - Destinations are configurable via `SHARPIT_VULNERABILITIES_OSV_BASE_URI` and `SHARPIT_VULNERABILITIES_EPSS_BASE_URI`.
-  - Network vulnerability scans can be disabled via `SHARPIT_VULNERABILITIES_OSV_ENABLED=false` and `SHARPIT_VULNERABILITIES_EPSS_ENABLED=false`.
+  - `SHARPIT_VULNERABILITIES_PROVIDER` selects the provider. OSV is the only one available; any other value disables scanning and never falls back to OSV.
+  - `SHARPIT_VULNERABILITIES_ENABLED=false` disables scans for every provider, `SHARPIT_VULNERABILITIES_OSV_ENABLED=false` disables OSV scans, and `SHARPIT_VULNERABILITIES_EPSS_ENABLED=false` disables EPSS enrichment. An invalid value of any of the three disables what it controls. An unset EPSS setting enables enrichment for OSV only.
 - Whole scans have a 60-second default deadline (`SHARPIT_VULNERABILITIES_SCAN_TIMEOUT`); each network request is capped by the remaining scan time.
 - **Fails closed**: If network requests to OSV or EPSS fail or time out, the scan reports the failure gracefully without compromising security or crashing the host application.
 - **Client address**: The trusted-source decision rests on the ASGI client address and the request's forwarding and client-address headers; the ASGI client address must be the real peer.

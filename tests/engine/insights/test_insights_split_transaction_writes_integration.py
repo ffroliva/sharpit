@@ -169,7 +169,7 @@ def test_panel_paused_still_feeds_the_insight(tmp_path: Path) -> None:
         recorder.set_recording(False)
 
         assert client.post("/split").status_code == 200
-        panel_report = recorder.report([])
+        panel_report = recorder.report()
         assert panel_report["capturing"] is False
         assert panel_report["totalCaptured"] == 0
         assert panel_report["entries"] == []

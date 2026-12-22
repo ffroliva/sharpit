@@ -26,3 +26,5 @@ class SharpitHandle:
         """Detach every capture hook, as lifespan shutdown does (for tests and apps run without lifespan)."""
         if (wiring := wiring_of(self.context)) is not None:
             wiring.detach(self.context)
+            if (journal := self.context.capture.journal) is not None:
+                journal.mark_http_suspended()  # later requests go unrecorded: the Insights window is incomplete

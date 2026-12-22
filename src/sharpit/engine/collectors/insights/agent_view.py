@@ -214,15 +214,46 @@ def _unlisted(observations: Sequence[Row]) -> str | None:
     )
 
 
+def _judged_gaps(reason: object) -> str | None:
+    if not isinstance(reason, str):
+        return None
+    left = re.sub(r"\s{2,}", " ", _JUDGED.sub("", reason)).strip()
+    return left or None
+
+
 def _checks_not_run(checks: Sequence[Row]) -> list[str]:
     rows: list[str] = []
     for check in checks:
         reason = check["reason"]
         if check["status"] != "EVALUATED":
             rows.append(f"{check['kind']}: {check['status']}" + (f", {reason}" if reason is not None else ""))
-        elif reason is not None and (gaps := re.sub(r"\s{2,}", " ", _JUDGED.sub("", reason)).strip()):
+        elif (gaps := _judged_gaps(reason)) is not None:
             rows.append(f"{check['kind']}: EVALUATED, partly: {gaps}")
     return rows
+
+
+def _evaluated_checks(checks: Sequence[Row]) -> list[str]:
+    return [
+        str(check["kind"])
+        for check in checks
+        if check["status"] == "EVALUATED" and _judged_gaps(check["reason"]) is None
+    ]
+
+
+def _is_zero(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value == 0
+
+
+def _complete_window(window: Row | None) -> bool:
+    if window is None:
+        return False
+    return (
+        _is_zero(window.get("evictedEvents"))
+        and _is_zero(window.get("droppedEvents"))
+        and _is_zero(window.get("unsampledRequests", 0))
+        and _is_zero(window.get("recordingClears", -1))
+        and window.get("captureInterrupted", True) is False
+    )
 
 
 def _route_path(subject: str | None) -> str | None:
@@ -321,6 +352,9 @@ def agent_list(report: Row, query: str | None, limit: int | None, steps: Steps) 
             [],
             unavailable.rows,
             incomplete=(0, 0),
+            evaluated_checks=[],
+            complete_window=None,
+            exercised_owner_counts={},
         )
     matching = [o for o in report["observations"] if _matches(o, asked)]
 
@@ -339,11 +373,15 @@ def agent_list(report: Row, query: str | None, limit: int | None, steps: Steps) 
     shown = min(MAX_NOT_EXERCISED, len(report["notExercised"]))
     steps_out = asks.then(follow) if asked.lower() == "diff" else follow.then(asks)
     counts = Counter(o["status"] for o in matching)
+    owners = dict(report.get("exercisedOwnerCounts") or {}) if asked.lower() == ALL else {}
     return _list(
         True, None, asked, requests, report["coverage"], _checks_not_run(report["checks"]),
         [_compact(o) for o in listed], len(matching) - len(listed), report["notExercised"][:shown],
         len(report["notExercised"]) - shown + report["notExercisedOmitted"], limitations, steps_out,
         incomplete=(counts["INSUFFICIENT"], counts["PARTIAL"]),
+        evaluated_checks=_evaluated_checks(report["checks"]),
+        complete_window=_complete_window(report["window"]),
+        exercised_owner_counts=owners,
     )  # fmt: skip
 
 
@@ -351,6 +389,7 @@ def _list(
     available: bool, reason: object, query: str, requests: int, coverage: list[Row], not_run: list[str],
     observations: list[Row], omitted: int, not_exercised: list[str], not_exercised_omitted: int,
     limitations: list[str], next_steps: list[Row], *, incomplete: tuple[int, int],
+    evaluated_checks: list[str], complete_window: bool | None, exercised_owner_counts: dict[str, int],
 ) -> Row:  # fmt: skip
     """``incomplete`` is (INSUFFICIENT, PARTIAL) over every matching observation, rows cut by the limit included."""
     insufficient, partial = incomplete
@@ -359,6 +398,8 @@ def _list(
         "coverage": coverage, "checksNotRun": not_run, "observations": observations, "omitted": omitted,
         "notExercised": not_exercised, "notExercisedOmitted": not_exercised_omitted, "limitations": limitations,
         "next": next_steps, "insufficient": insufficient, "partial": partial,
+        "evaluatedChecks": evaluated_checks, "completeWindow": complete_window,
+        "exercisedOwnerCounts": exercised_owner_counts,
     }  # fmt: skip
 
 

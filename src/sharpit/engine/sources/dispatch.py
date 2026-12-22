@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, NamedTuple, Protocol
 from sharpit.engine import otel
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST, TEST, RequestInfo
 from sharpit.engine.capture.journal import SCALAR_BYTES
-from sharpit.engine.capture.sqltrace import call_site
+from sharpit.engine.capture.sqltrace import call_site, category_of, known_rowcount
 from sharpit.engine.context import application_family
 from sharpit.engine.sqla.dialect_source import event_dialect
 from sharpit.engine.sqltext import Dialect
@@ -164,11 +164,24 @@ def recording(engine: object | None, source: str = "sqlalchemy") -> list[Sharpit
 
 _SQL_KEYS = (
     "source", "sql", "traceId", "requestId", "thread", "durationNanos", "startedAt", "dataSource", "failed", "phase",
-    "completedNanos", "codePathStamp", "provenance", "batchSize", "callSite",
+    "completedNanos", "codePathStamp", "provenance", "batchSize", "callSite", "rowCount",
 )  # fmt: skip
-# every key's length, the two constant texts ("sql", "EXECUTION") and the eight scalar fields (``phase`` is always
+# every key's length, the two constant texts ("sql", "EXECUTION") and the nine scalar fields (``phase`` is always
 # None): what ``_flat`` charges
-_SQL_EVENT_BYTES = sum(map(len, _SQL_KEYS)) + len("sql") + len("EXECUTION") + 8 * SCALAR_BYTES
+_SQL_EVENT_BYTES = sum(map(len, _SQL_KEYS)) + len("sql") + len("EXECUTION") + 9 * SCALAR_BYTES
+
+
+# the drivers that hold a SELECT's whole result when the statement ends, so ``rowcount`` is the rows it returned
+_BUFFERING_DRIVERS = frozenset({"asyncpg", "psycopg", "pymysql"})
+
+
+def _row_count(event: SqlEvent) -> int | None:
+    """``SqlPayload.rowCount`` for a SELECT; None when unknown, never 0 (another driver may say 0 before a fetch)."""
+    if getattr(getattr(event.engine, "dialect", None), "driver", None) not in _BUFFERING_DRIVERS:
+        return None
+    if event.error is not None or event.executemany or category_of(event.sql) != "SELECT":
+        return None
+    return known_rowcount(event.rowcount)
 
 
 def _batch(event: SqlEvent) -> int:
@@ -217,6 +230,7 @@ def _journal_event(
         "provenance": "EXECUTION",
         "batchSize": _batch(event),
         "callSite": site,
+        "rowCount": _row_count(event),
     }
     size = (
         _SQL_EVENT_BYTES

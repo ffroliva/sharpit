@@ -32,16 +32,18 @@ The request id response header is enabled by default when the `http-exchanges` p
 | `SHARPIT_IDENTITY_KEY` | `identity_key` | unset | optional shared key (at least 32 UTF-8 bytes) for stable SQLite statement identities, overriding `identity.key`, so CI and laptops share baselines; masked by value in every exposure, `FULL` included. One repeated character warns |
 | `SHARPIT_CONFIG_SCAN` | `config_scan` | `true` | `true` scans your top-level package for `os.getenv` keys, `false` disables, or a list of package names |
 | `SHARPIT_APP_PACKAGE` | `app_package` | unset | the dotted package the advisors and the Config scan read; resolved through `sys.modules` only, never imported. Unset: sharpit infers it from the app |
-| `SHARPIT_VULNERABILITIES_OSV_ENABLED` | `vulnerabilities_osv_enabled` | `true` | allow the OSV scan |
+| `SHARPIT_VULNERABILITIES_ENABLED` | `vulnerabilities_enabled` | `true` | allow on-demand vulnerability scans, whichever provider is selected; an invalid value disables them |
+| `SHARPIT_VULNERABILITIES_PROVIDER` | `vulnerabilities_provider` | `osv` | vulnerability provider; `osv` is the only one available. Any other value, `nexus-iq`, `dependency-track` and `snyk` included, disables scanning and never falls back to OSV |
+| `SHARPIT_VULNERABILITIES_OSV_ENABLED` | `vulnerabilities_osv_enabled` | `true` | allow the scan when the provider is `osv` |
 | `SHARPIT_VULNERABILITIES_VEX_FILE` | `vulnerabilities_vex_file` | `sharpit-vex.cdx.json` | CycloneDX VEX file for triage decisions; relative paths resolve from the working directory and become absolute when settings load. Concurrent writes by multiple server workers or processes are unsupported and can lose updates; the in-process lock does not coordinate them |
-| `SHARPIT_VULNERABILITIES_OSV_BASE_URI` | `vulnerabilities_osv_base_uri` | `https://api.osv.dev` | OSV endpoint, `http` or `https` only |
-| `SHARPIT_VULNERABILITIES_EPSS_ENABLED` | `vulnerabilities_epss_enabled` | `true` | enrich findings with EPSS scores |
-| `SHARPIT_VULNERABILITIES_EPSS_BASE_URI` | `vulnerabilities_epss_base_uri` | `https://api.first.org` | EPSS endpoint, `http` or `https` only |
+| `SHARPIT_VULNERABILITIES_OSV_BASE_URI` | `vulnerabilities_osv_base_uri` | `https://api.osv.dev` | OSV endpoint: an absolute `http` or `https` URI without user info, query or fragment. An invalid value disables OSV scanning and never falls back to the public endpoint |
+| `SHARPIT_VULNERABILITIES_EPSS_ENABLED` | `vulnerabilities_epss_enabled` | unset | enrich findings with EPSS scores, which sends their CVE identifiers to FIRST. Unset follows the provider: on for `osv`. An invalid value turns it off |
+| `SHARPIT_VULNERABILITIES_EPSS_BASE_URI` | `vulnerabilities_epss_base_uri` | `https://api.first.org` | EPSS endpoint, with the same rules. An invalid value skips enrichment and never falls back to the public endpoint |
 | `SHARPIT_VULNERABILITIES_REQUEST_TIMEOUT` | `vulnerabilities_request_timeout` | `10s` | per-request timeout |
 | `SHARPIT_VULNERABILITIES_SCAN_TIMEOUT` | `vulnerabilities_scan_timeout` | `60s` | whole vulnerability scan deadline; durations accept `Ns`, `Nms` or bare seconds; invalid values use the fail-safe 60 s and record a warning. When it expires, the scan reports `PARTIAL` with results read so far |
 | `SHARPIT_REST_API_NAMING_EXTRA_ACTION_WORDS` | `rest_api_naming_extra_action_words` | empty | comma-separated action words recognized by RAPI-NAME-001; invalid entries use the empty list and mark the scan partial |
 | `SHARPIT_REST_API_NAMING_IGNORED_WORDS` | `rest_api_naming_ignored_words` | empty | comma-separated resource words that take precedence over action words; invalid entries use the empty list and mark the scan partial |
-| `SHARPIT_VULNERABILITIES_MAX_PACKAGES` | `vulnerabilities_max_packages` | `500` | packages sent to OSV |
+| `SHARPIT_VULNERABILITIES_MAX_PACKAGES` | `vulnerabilities_max_packages` | `500` | packages sent to the vulnerability provider |
 | `SHARPIT_VULNERABILITIES_MAX_ADVISORIES` | `vulnerabilities_max_advisories` | `200` | advisories kept per scan |
 | `SHARPIT_MCP_ENABLED` | `mcp_enabled` | `OFF` | `ON` enables the MCP endpoint |
 | `SHARPIT_FREE_ON_IDLE_ENABLED` | `free_on_idle_enabled` | `true` | suspend capture hooks after API inactivity |
@@ -65,7 +67,8 @@ The request id response header is enabled by default when the `http-exchanges` p
 | `SHARPIT_SQL_TRACE_RECORDING` | `sql_trace_recording` | `true` | initial SQL trace recording state |
 | `SHARPIT_SQL_TRACE_CAPTURE_PARAMETERS` | `sql_trace_capture_parameters` | `false` | capture SQL bind parameters |
 | `SHARPIT_SQL_TRACE_CAPTURE_CALL_SITE` | `sql_trace_capture_call_site` | `true` | capture call-site stack frame |
-| `SHARPIT_SQL_TRACE_MAX_ENTRIES` | `sql_trace_max_entries` | `200` | SQL trace ring buffer size |
+| `SHARPIT_SQL_TRACE_MAX_ENTRIES` | `sql_trace_max_entries` | `200` | SQL trace buffer size |
+| `SHARPIT_SQL_TRACE_RESERVED_SHARE_PERCENT` | `sql_trace_reserved_share_percent` | `25` | percentage of the SQL trace buffer reserved for the most recent failed and slow statements, and the same again for the most recent other statements of HTTP requests; the remaining statements are evicted first (0 evicts strictly oldest first). Above 50 the second share gets only what the first leaves, less one slot for the newest statement: of 200 slots, 75 reserves 150 and 49, and 100 reserves 199 and none |
 | `SHARPIT_SQL_TRACE_SLOW_QUERY_THRESHOLD_MILLIS` | `sql_trace_slow_query_threshold_millis` | `100` | slow query threshold in milliseconds (0 disables) |
 | `SHARPIT_SQL_TRACE_MAX_SQL_LENGTH` | `sql_trace_max_sql_length` | `2000` | max character length of captured SQL |
 | `SHARPIT_SQL_TRACE_MAX_PARAMETER_LENGTH` | `sql_trace_max_parameter_length` | `200` | max character length of captured parameter values |

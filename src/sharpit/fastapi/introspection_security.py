@@ -327,3 +327,18 @@ def scheme_urls(scheme: object) -> list[SchemeUrl]:
         flow_values = attrs(flow)
         found.extend(SchemeUrl(name, f, _insecure_url(flow_values[f])) for f in _FLOW_FIELDS if f in flow_values)
     return found
+
+
+def wrapped_middleware(app: object) -> tuple[tuple[object, ...], object]:
+    """(types in a mounted middleware wrapper chain, the innermost app); only instance dictionaries are read."""
+    names: list[object] = []
+    current = app
+    seen: set[int] = set()
+    while id(current) not in seen:
+        seen.add(id(current))
+        inner = attrs(current).get("app")
+        if inner is None:
+            break
+        names.append(current)
+        current = inner
+    return tuple(names), current

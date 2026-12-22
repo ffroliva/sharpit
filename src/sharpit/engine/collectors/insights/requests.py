@@ -15,6 +15,7 @@ the caller says so rather than guess a route. The projection and each source's j
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 
 from sharpit.engine.collectors.insights.snapshot import LOSS_HORIZON_SLACK_MILLIS, Snapshot
@@ -30,6 +31,7 @@ class Request:
     duration_nanos: int | None = None
     started_at: int | None = None
     start_nanos: int | None = None
+    thread: str | None = None
     children: dict[str, list[dict[str, object]]] = field(default_factory=dict[str, list[dict[str, object]]])
 
 
@@ -43,6 +45,7 @@ class RequestIndex:
                 request_id, str(r.get("route") or ""), text_or_none(r.get("traceId")), text_or_none(r.get("method")),
                 count(r.get("status")), count(r.get("durationNanos")),
                 count(r.get("epochMillis", r.get("startedAt"))), count(r.get("startNanos")),
+                text_or_none(r.get("thread")),
             )
             for r in records
             if (request_id := text_or_none(r.get("requestId")))
@@ -121,6 +124,15 @@ def text_or_none(value: object) -> str | None:
 
 def count(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def most_at_once(spans: Iterable[tuple[int, int]]) -> int:
+    """The most spans open at once; at equal instants a release comes before a checkout (``maxHeldTogether``)."""
+    open_now = most = 0
+    for _, step in sorted(edge for start, end in spans for edge in ((start, 1), (end, -1))):
+        open_now += step
+        most = max(most, open_now)
+    return most
 
 
 def ids_withheld(snapshot: Snapshot, consequence: str) -> str | None:

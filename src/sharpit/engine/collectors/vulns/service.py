@@ -1,11 +1,11 @@
-"""Vulnerability scan service (port of BootUI ``VulnerabilitiesController`` and the scan half of
-``OsvVulnerabilityScanner``: ``scan``, ``fetchVulnerabilities``, ``validWithdrawal``, ``enrich``, ``applyEpss`` and
-``scanMessage``; plus ``DependencyReports`` ``report``, ``evidence``, ordering and ``applyDismissals``).
+"""Vulnerability scan service (port of BootUI ``VulnerabilityScanService``, ``VulnerabilitiesController``,
+``SpringVulnerabilityProviders``, and ``DependencyReports`` ``report``, ``evidence``, ordering, and
+``applyDismissals``).
 
 ``report()`` never touches the network: it renders the cached scan, or the bare inventory as ``NOT_SCANNED``. ``scan()``
-is the only path to OSV/EPSS; it runs under the single-flight lock and caches its result itself, so a scan whose
-caller stopped waiting (a ToolGate timeout) still lands in the cache. Dismissals are re-read and applied on every
-render; the cache itself is never mutated by them.
+is the only path to the vulnerability provider and EPSS; it runs under the single-flight lock and caches its result
+itself, so a scan whose caller stopped waiting (a ToolGate timeout) still lands in the cache. Dismissals and VEX
+decisions are re-read and applied on every render; the cache itself is never mutated by them.
 
 PyPI adaptations: ``groupId`` is ``"pypi"``, ``artifactId``/``packageName`` the PEP 503 name, ``source``
 ``"importlib.metadata"``, and the Maven-worded messages are reworded. Coverage is always ``COMPLETE`` over the
@@ -17,43 +17,80 @@ without the failure text.
 from __future__ import annotations
 
 import functools
-import re
+import logging
 import time
-from collections.abc import Callable, Iterable, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FutureTimeoutError
+from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
-from datetime import datetime
 from typing import Any, Final
 
 from sharpit.engine.advisors.dismissals import DismissalStore, rule_id
 from sharpit.engine.advisors.report import evidence, severity_counts
 from sharpit.engine.collectors.vulns.assessment import assessment as make_assessment
 from sharpit.engine.collectors.vulns.cvss import SEVERITIES
-from sharpit.engine.collectors.vulns.deadline import SCAN_DEADLINE_EXCEEDED, ScanDeadline
+from sharpit.engine.collectors.vulns.deadline import ScanDeadline
 from sharpit.engine.collectors.vulns.epss import EpssClient, canonical_cve_id
-from sharpit.engine.collectors.vulns.interpreter import Finding, compare_versions, interpret
+from sharpit.engine.collectors.vulns.interpreter import Finding, compare_versions
 from sharpit.engine.collectors.vulns.inventory import Package
-from sharpit.engine.collectors.vulns.osv import OsvClient, OsvError, QueryResult
+from sharpit.engine.collectors.vulns.osv import OsvClient
+from sharpit.engine.collectors.vulns.osv_provider import (
+    ADVISORY_FETCH_CONCURRENCY as ADVISORY_FETCH_CONCURRENCY,
+)
+from sharpit.engine.collectors.vulns.osv_provider import (
+    DISABLED_MESSAGE as DISABLED_MESSAGE,
+)
+from sharpit.engine.collectors.vulns.osv_provider import (
+    OsvVulnerabilityProvider,
+    valid_withdrawal,
+)
+from sharpit.engine.collectors.vulns.provider import (
+    DEFAULT_SCANNER,
+    OSV_ID,
+    DisabledProvider,
+    ScannedDependency,
+    ScanOutcome,
+    ScanRequest,
+    VulnerabilityProvider,
+    normalize_id,
+    unknown_provider,
+)
 from sharpit.engine.collectors.vulns.vex import CycloneDxVexFile, VexError, VulnerabilityTriage
+from sharpit.engine.masking import Masker
 from sharpit.engine.singleflight import SingleFlight
 from sharpit.settings import SharpitSettings
 
+_LOG = logging.getLogger("sharpit")
 OPERATION = "vulnerabilities-scan"
-NOT_SCANNED_MESSAGE = "Dependency inventory loaded. Click Scan with OSV.dev to check for known vulnerabilities."
-DISABLED_MESSAGE = "OSV scanning is disabled. Set SHARPIT_VULNERABILITIES_OSV_ENABLED=true to allow on-demand scans."
 EMPTY_MESSAGE = "No PyPI distributions were discovered to scan."
-ADVISORY_FETCH_CONCURRENCY = 10
 _SOURCE = "importlib.metadata"
+_valid_withdrawal = valid_withdrawal
+# BootUI's other built-in providers: recognized, not implemented here
+_UNAVAILABLE_PROVIDERS = {
+    "nexus-iq": "Sonatype Nexus IQ",
+    "dependency-track": "OWASP Dependency-Track",
+    "snyk": "Snyk",
+}
 
 
-@dataclass
-class _Dependency:
-    package: Package
-    findings: list[Finding]
-    query_complete: bool = False
-    detail_complete: bool = False
-    unassessed_ids: tuple[str, ...] = ()
+def select_provider(settings: SharpitSettings, masker: Masker) -> VulnerabilityProvider:
+    """BootUI ``SpringVulnerabilityProviders.create``: only an OSV id reaches OSV, any other value is disabled."""
+    configured = settings.vulnerabilities_provider
+    provider_id = normalize_id(configured)
+    if provider_id == OSV_ID:
+        base_uri = settings.vulnerabilities_osv_base_uri
+        if base_uri is None:
+            message = "OSV scanning is disabled because SHARPIT_VULNERABILITIES_OSV_BASE_URI is invalid."
+            return DisabledProvider(OSV_ID, DEFAULT_SCANNER, message)
+        return OsvVulnerabilityProvider(OsvClient(base_uri, settings.vulnerabilities_request_timeout))
+    name = _UNAVAILABLE_PROVIDERS.get(provider_id)
+    if name is None:
+        return unknown_provider(configured, masker)
+    return DisabledProvider(
+        provider_id,
+        name,
+        f"{name} scanning is not available in this version of sharpit. "
+        f"Set SHARPIT_VULNERABILITIES_PROVIDER={OSV_ID} to scan with {DEFAULT_SCANNER}.",
+    )
 
 
 @dataclass(frozen=True)
@@ -64,7 +101,9 @@ class _Scan:
     scanned_at: int | None
     packages_scanned: int
     packages_skipped: int
-    dependencies: list[_Dependency]
+    dependencies: list[ScannedDependency]
+    scanner: str = DEFAULT_SCANNER
+    raw_aliases: Mapping[str, AbstractSet[str]] | None = None
 
 
 # BootUI 2.2.0 ``RuntimeReachSummaryDto``: runtime reach comes from Code Inventory, which sharpit does not have
@@ -81,14 +120,22 @@ class VulnerabilityService:
     def __init__(
         self,
         settings: SharpitSettings,
-        osv: OsvClient,
-        epss: EpssClient,
+        provider: VulnerabilityProvider | OsvClient,
+        epss: EpssClient | None,  # None: its base URI is invalid, so enrichment is skipped
         inventory: Callable[[], list[Package]],
         dismissals: DismissalStore,
         single_flight: SingleFlight,
     ) -> None:
         self._settings = settings
-        self._osv = osv
+        if isinstance(provider, OsvClient):
+            self._provider: VulnerabilityProvider = OsvVulnerabilityProvider(
+                provider, fetch_concurrency=lambda: ADVISORY_FETCH_CONCURRENCY
+            )
+        else:
+            self._provider = provider
+        self._osv: OsvClient | None = (
+            self._provider.client if isinstance(self._provider, OsvVulnerabilityProvider) else None
+        )
         self._epss = epss
         self._inventory = inventory
         self.dismissals = dismissals
@@ -97,19 +144,39 @@ class VulnerabilityService:
         self._cached: _Scan | None = None
         self._packages: list[Package] | None = None  # inventory for NOT_SCANNED reports; every scan re-reads it
 
+    @property
+    def provider(self) -> VulnerabilityProvider:
+        return self._provider
+
+    def _scanner_name(self) -> str:
+        name = self._provider.display_name
+        return name.strip() if name and name.strip() else DEFAULT_SCANNER
+
+    def _disabled_reason(self) -> str | None:
+        """Why no scan can run (BootUI ``scanSettings``, then the provider), else None; ``OSV_ENABLED`` is for OSV."""
+        if not self._settings.vulnerabilities_enabled:
+            return (
+                f"{self._scanner_name()} scanning is disabled. "
+                "Set SHARPIT_VULNERABILITIES_ENABLED=true to allow on-demand scans."
+            )
+        if normalize_id(self._provider.id) == OSV_ID and not self._settings.vulnerabilities_osv_enabled:
+            return DISABLED_MESSAGE
+        return None if self._provider.enabled else self._provider.disabled_message
+
     def report(self) -> dict[str, Any]:
         """The cached scan, else the inventory as ``NOT_SCANNED``; dismissals applied. Never networks."""
         cached = self._cached
         if cached is None:
-            cached = self._inventory_only(
-                "NOT_SCANNED", NOT_SCANNED_MESSAGE, self._settings.vulnerabilities_osv_enabled
-            )
+            reason = self._disabled_reason()
+            message = _not_scanned_message(self._scanner_name()) if reason is None else reason
+            cached = self._inventory_only("NOT_SCANNED", message, reason is None)
         return _render(cached, set(self.dismissals.list()), self.vex.decisions())
 
     def scan(self) -> dict[str, Any]:
-        """Scan OSV.dev (single-flight ``ActionBusy``); DISABLED is returned but never cached."""
-        if not self._settings.vulnerabilities_osv_enabled:
-            result = self._inventory_only("DISABLED", DISABLED_MESSAGE, False, refresh=True)
+        """Run the configured provider (single-flight ``ActionBusy``); DISABLED is returned but never cached."""
+        reason = self._disabled_reason()
+        if reason is not None:
+            result = self._inventory_only("DISABLED", reason, False, refresh=True)
         else:
             result = self._single_flight.run(OPERATION, self._scan_and_cache)
         return _render(result, set(self.dismissals.list()), self.vex.decisions())
@@ -133,7 +200,16 @@ class VulnerabilityService:
         packages = self._packages
         if packages is None or refresh:
             packages = self._packages = self._inventory()
-        return _Scan(enabled, status, message, None, 0, 0, [_Dependency(p, []) for p in packages])
+        return _Scan(
+            enabled,
+            status,
+            message,
+            None,
+            0,
+            0,
+            [ScannedDependency(p, []) for p in packages],
+            self._scanner_name(),
+        )
 
     def _scan_and_cache(self) -> _Scan:
         result = self._scan()
@@ -142,65 +218,82 @@ class VulnerabilityService:
 
     def _scan(self) -> _Scan:
         settings = self._settings
+        scanner = self._scanner_name()
         packages = self._packages = self._inventory()
         scanned_at = int(time.time() * 1000)
         distinct = list(dict.fromkeys(packages))
         max_packages = max(1, settings.vulnerabilities_max_packages)
+        max_advisories = max(1, settings.vulnerabilities_max_advisories)
         candidates = distinct[:max_packages]
         skipped = max(0, len(distinct) - max_packages)
         if not candidates:
-            return _Scan(True, "SCANNED", EMPTY_MESSAGE, scanned_at, 0, skipped, [])
+            return _Scan(True, "SCANNED", EMPTY_MESSAGE, scanned_at, 0, skipped, [], scanner, {})
         deadline = ScanDeadline(settings.vulnerabilities_scan_timeout)
-        try:
-            query = self._osv.querybatch(candidates, deadline)
-        except OsvError as error:
-            deps = [_Dependency(p, []) for p in packages]
-            if deadline.check_expired() or str(error) == SCAN_DEADLINE_EXCEEDED:
-                message = _scan_message(False, False, True, len(candidates), 0)
-                return _Scan(True, "PARTIAL", message, scanned_at, 0, skipped, deps)
-            return _Scan(True, "ERROR", f"OSV scan failed: {error}", scanned_at, 0, skipped, deps)
-        unique_ids = list(dict.fromkeys(i for ids in query.ids.values() for i in ids))
-        max_advisories = max(1, settings.vulnerabilities_max_advisories)
-        docs, withdrawn, failed_fetches = self._fetch(sorted(unique_ids)[:max_advisories], deadline)
-        dependencies, unresolved = _enrich(packages, query, docs, withdrawn)
-        epss_message = self._apply_epss(dependencies, deadline)
-        limited = len(candidates) < len(distinct) or len(unique_ids) > max_advisories
-        expired = deadline.check_expired()
-        partial = limited or query.truncated or query.failed or failed_fetches or unresolved or expired
-        message = _scan_message(
-            limited, query.truncated, expired, len(candidates) - len(query.complete), failed_fetches
+        request = ScanRequest(
+            dependencies=packages,
+            candidates=candidates,
+            request_timeout=settings.vulnerabilities_request_timeout,
+            scan_timeout=settings.vulnerabilities_scan_timeout,
+            max_packages=max_packages,
+            max_advisories=max_advisories,
+            deadline=deadline,
         )
-        if unresolved:
-            message += (
-                f" {unresolved} finding associations could not be fully interpreted;"
-                " query-derived findings were retained."
-            )
-        status = "PARTIAL" if partial else "SCANNED"
-        return _Scan(True, status, message + epss_message, scanned_at, len(query.complete), skipped, dependencies)
+        try:
+            outcome = self._provider.scan(request)
+        except Exception as exc:  # the text can hold a URL with credentials or a token: only the type is logged
+            _LOG.warning("sharpit vulnerability provider failed (%s)", type(exc).__name__)
+            message = f"{scanner} scan failed because of an unexpected provider error."
+            outcome = ScanOutcome.error(message, 0, [ScannedDependency(package, []) for package in packages])
+        dependencies = list(outcome.dependencies)
+        status = outcome.status
+        message = outcome.message
+        if status != "ERROR":
+            status, message = self._enrich_epss(dependencies, deadline, outcome, scanner)
+        if status == "SCANNED" and skipped > 0:
+            status = "PARTIAL"
+        return _Scan(
+            True,
+            status,
+            message,
+            scanned_at,
+            outcome.packages_scanned,
+            skipped,
+            dependencies,
+            scanner,
+            outcome.raw_aliases,
+        )
+
+    def _enrich_epss(
+        self,
+        dependencies: list[ScannedDependency],
+        deadline: ScanDeadline,
+        outcome: ScanOutcome,
+        scanner: str,
+    ) -> tuple[str, str]:
+        status, message = outcome.status, outcome.message
+        epss_message = self._apply_epss(dependencies, deadline)
+        if deadline.check_expired():
+            status = "PARTIAL"
+            if outcome.deadline_message is not None:
+                message = outcome.deadline_message
+            elif message == f"Scan completed against {scanner}.":
+                message = f"Scan completed against {scanner}, but the scan deadline was reached."
+            elif "scan deadline" not in message:
+                message = f"{message} The scan deadline was reached."
+        return status, message + epss_message
 
     def _fetch(self, ids: list[str], deadline: ScanDeadline) -> tuple[dict[str, dict[str, Any]], set[str], int]:
-        """Advisory details over a bounded pool (BootUI ``fetchVulnerabilities``): (docs, withdrawn ids, failures)."""
-        if not ids:
-            return {}, set(), 0
-        if deadline.check_expired():
-            return {}, set(), len(ids)
-        pool = ThreadPoolExecutor(min(ADVISORY_FETCH_CONCURRENCY, len(ids)), thread_name_prefix="sharpit-osv")
-        try:
-            futures = [pool.submit(self._fetch_one, vuln_id, deadline) for vuln_id in ids]
-            return _collect_fetch_results(ids, futures, deadline)
-        finally:
-            pool.shutdown(wait=False, cancel_futures=True)
+        if not isinstance(self._provider, OsvVulnerabilityProvider):
+            raise TypeError("_fetch requires OsvVulnerabilityProvider")
+        return self._provider._fetch(ids, deadline)  # pyright: ignore[reportPrivateUsage]
 
-    def _fetch_one(self, vuln_id: str, deadline: ScanDeadline) -> dict[str, Any] | None:
-        try:
-            return self._osv.vuln(vuln_id, deadline)
-        except Exception:  # BootUI counts any failed fetch task (its ExecutionException included) as one failure
-            return None
-
-    def _apply_epss(self, dependencies: list[_Dependency], deadline: ScanDeadline) -> str:
+    def _apply_epss(self, dependencies: list[ScannedDependency], deadline: ScanDeadline) -> str:
         """Best-effort EPSS enrichment (BootUI ``applyEpss``/``applyEpssScores``); returns the message suffix."""
-        if not self._settings.vulnerabilities_epss_enabled:
+        override = self._settings.vulnerabilities_epss_enabled
+        if not (self._provider.public_network_default if override is None else override):
             return ""
+        if self._epss is None:
+            return " EPSS: enrichment skipped because SHARPIT_VULNERABILITIES_EPSS_BASE_URI is invalid."
         findings = [f for d in dependencies for f in d.findings]
         cves = list(dict.fromkeys(cve for f in findings for cve in _cve_ids(f)))
         if not cves:
@@ -222,132 +315,13 @@ class VulnerabilityService:
         return f" EPSS: {len(result.scores)} of {len(cves)} requested CVEs have scores; {tail}"
 
 
-def _collect_fetch_results(
-    ids: list[str], futures: list[Future[dict[str, Any] | None]], deadline: ScanDeadline
-) -> tuple[dict[str, dict[str, Any]], set[str], int]:
-    docs: dict[str, dict[str, Any]] = {}
-    withdrawn: set[str] = set()
-    failed = 0
-    for index, (vuln_id, future) in enumerate(zip(ids, futures, strict=True)):
-        try:
-            if future.done():
-                doc = future.result()
-            else:
-                remaining = deadline.remaining()
-                if remaining <= 0:
-                    deadline.mark_expired()
-                    failed += _cancel_pending(futures[index:])
-                    break
-                doc = future.result(timeout=remaining)
-        except FutureTimeoutError:
-            deadline.mark_expired()
-            failed += _cancel_pending(futures[index:])
-            break
-        except Exception:
-            doc = None
-        failed += _record_document(vuln_id, doc, docs, withdrawn)
-    return docs, withdrawn, failed
-
-
-def _cancel_pending(futures: list[Future[dict[str, Any] | None]]) -> int:
-    for future in futures:
-        future.cancel()
-    return len(futures)
-
-
-def _record_document(
-    vuln_id: str, doc: dict[str, Any] | None, docs: dict[str, dict[str, Any]], withdrawn: set[str]
-) -> int:
-    if doc is None or doc.get("id") != vuln_id:
-        return 1
-    _store_document(vuln_id, doc, docs, withdrawn)
-    return 0
-
-
-def _store_document(vuln_id: str, doc: dict[str, Any], docs: dict[str, dict[str, Any]], withdrawn: set[str]) -> None:
-    if _is_withdrawn(doc) and _valid_withdrawal(doc):
-        withdrawn.add(vuln_id)
-        return
-    docs[vuln_id] = doc
-
-
-def _is_withdrawn(doc: dict[str, Any]) -> bool:
-    value = doc.get("withdrawn")
-    return isinstance(value, str) and bool(value.strip())
-
-
-# Instant.parse's shape (ISO_INSTANT/ISO_OFFSET_DATE_TIME); fromisoformat alone also accepts spaces and basic forms
-_INSTANT = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?([Zz]|[+-]\d{2}:\d{2})")
-
-
-def _valid_withdrawal(doc: dict[str, Any]) -> bool:
-    """BootUI ``validWithdrawal``: absent or null is valid; otherwise an ISO instant (with an offset) is required."""
-    value = doc.get("withdrawn")
-    if value is None:
-        return True
-    if not isinstance(value, str) or not _INSTANT.fullmatch(value):
-        return False
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
-        if not value.endswith("z"):  # fromisoformat takes "Z" but not "z"; Instant.parse takes both
-            return False
-        try:
-            parsed = datetime.fromisoformat(value[:-1] + "Z")
-        except ValueError:
-            return False
-    return parsed.tzinfo is not None  # Instant.parse rejects a local date-time
-
-
-def _enrich(
-    packages: Sequence[Package], query: QueryResult, docs: dict[str, dict[str, Any]], withdrawn: set[str]
-) -> tuple[list[_Dependency], int]:
-    dependencies: list[_Dependency] = []
-    unresolved = 0
-    for pkg in packages:
-        query_complete = pkg in query.complete
-        detail_complete = query_complete
-        findings: list[Finding] = []
-        unassessed_ids: list[str] = []
-        for vuln_id in dict.fromkeys(query.ids.get(pkg, [])):
-            doc = docs.get(vuln_id)
-            finding = interpret({**doc, "withdrawn": None}, pkg, vuln_id) if doc is not None else None
-            if doc is not None and finding is not None:
-                valid_withdrawal = _valid_withdrawal(doc)
-                unresolved += int(finding.unresolved or not valid_withdrawal)
-                detail_complete &= not finding.unresolved and valid_withdrawal
-                findings.append(finding)
-            elif vuln_id not in withdrawn:
-                detail_complete = False
-                unassessed_ids.append(vuln_id)
-        findings.sort(key=_vulnerability_order)
-        dependencies.append(_Dependency(pkg, findings, query_complete, detail_complete, tuple(unassessed_ids)))
-    return dependencies, unresolved
+def _not_scanned_message(scanner: str) -> str:
+    return f"Dependency inventory loaded. Click Scan with {scanner} to check for known vulnerabilities."
 
 
 def _cve_ids(finding: Finding) -> list[str]:
     """The finding's own id (OSV records may be CVE records) then its aliases, canonical and distinct."""
     return list(dict.fromkeys(c for c in map(canonical_cve_id, [finding.id, *finding.aliases]) if c is not None))
-
-
-def _scan_message(
-    limited: bool, truncated: bool, deadline_exceeded: bool, failed_packages: int, failed_fetches: int
-) -> str:
-    reasons: list[str] = []
-    if limited:
-        reasons.append("configured package or advisory limits were applied")
-    if truncated:
-        reasons.append("some advisories were paginated and not fully fetched")
-    if deadline_exceeded:
-        reasons.append("the scan deadline was reached")
-    if failed_packages > 0:
-        noun = "package query was" if failed_packages == 1 else "package queries were"
-        reasons.append(f"{failed_packages} {noun} not completed")
-    if failed_fetches > 0:
-        reasons.append(f"{failed_fetches} advisory {'fetch' if failed_fetches == 1 else 'fetches'} failed")
-    if not reasons:
-        return "Scan completed against OSV.dev."
-    return "Scan completed against OSV.dev, but " + "; ".join(reasons) + "."
 
 
 # --- rendering (DependencyReports.report / applyDismissals / evidence) ---
@@ -369,11 +343,22 @@ def _known(finding: Finding) -> bool:
     return finding.severity in SEVERITIES and finding.severity != "UNKNOWN"
 
 
-def _cluster_severities(findings: list[Finding]) -> list[str]:
+def _raw_aliases_for(finding: Finding, raw_aliases: Mapping[str, AbstractSet[str]] | None) -> Iterable[str]:
+    if raw_aliases is not None:
+        direct = raw_aliases.get(finding.id)
+        if direct is None:
+            direct = raw_aliases.get(finding.id.strip())
+        return direct if direct is not None else ()
+    return finding.raw_aliases or finding.aliases
+
+
+def _cluster_severities(
+    findings: list[Finding], raw_aliases: Mapping[str, AbstractSet[str]] | None = None
+) -> list[str]:
     parent = list(range(len(findings)))
     first_by_alias: dict[str, int] = {}
     for index, finding in enumerate(findings):
-        for value in (finding.id, *finding.raw_aliases):
+        for value in (finding.id, *_raw_aliases_for(finding, raw_aliases)):
             key = value.strip().upper()
             if key:
                 _link_alias(key, index, first_by_alias, parent)
@@ -426,7 +411,7 @@ def _render(scan: _Scan, dismissed: set[str], triage: dict[str, VulnerabilityTri
 
         marked = sorted((project(f) for f in dep.findings), key=_vulnerability_order)
         active = [f for f in marked if not f.dismissed]
-        cluster_severities = _cluster_severities(marked)
+        cluster_severities = _cluster_severities(marked, scan.raw_aliases)
         active_severities.extend(cluster_severities)
         assessment = make_assessment(dep.query_complete, dep.detail_complete, dep.unassessed_ids)
         rows.append((dep.package, _highest(active), marked, len(cluster_severities), assessment))
@@ -439,7 +424,7 @@ def _render(scan: _Scan, dismissed: set[str], triage: dict[str, VulnerabilityTri
         "vulnerable": sum(1 for r in rows if r[3] > 0),
         "severityCounts": severity_counts(((s, 1) for s in active_severities), SEVERITIES),
         "scan": {
-            "scanner": "OSV.dev",
+            "scanner": scan.scanner,
             "status": scan.status,
             "message": scan.message,
             "scannedAt": scan.scanned_at,

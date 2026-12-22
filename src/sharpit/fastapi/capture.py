@@ -288,6 +288,8 @@ class CaptureWiring:
         self._attach_sql(ctx)  # steps 4a/4b: listeners trace outside requests too, so a too-late install still traces
         self._run_attachers(ctx)
         if not any(_panel_enabled(ctx, p) for p in CAPTURE_PANELS):
+            if journal is not None and journal.accepts("http"):
+                journal.mark_http_suspended()  # no middleware: the source is enabled but records no request
             return
         try:
             app.add_middleware(CaptureMiddleware, ctx=ctx)

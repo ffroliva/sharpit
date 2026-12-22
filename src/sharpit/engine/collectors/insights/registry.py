@@ -21,11 +21,12 @@ TIERS = ("REQUEST_ID", "PROPAGATED", "TRACE_ID", "SERVING_THREAD", "TIME_WINDOW"
 
 _ORDER = (
     "route_time_breakdown", "route_latency_outliers", "exception_hotspots", "errors_behind_2xx",
-    "repeated_selects", "connections_per_request",
+    "repeated_selects", "connections_per_request", "pool_demand",
     "safe_method_dml", "proxy_bypass", "anonymous_data_reach", "anonymous_success_on_restricted_route",
     "split_transaction_writes", "unbatched_write_loop", "transactional_listener_skipped", "after_commit_writes",
     "orm_auto_flush", "large_persistence_context", "slow_flush", "connection_reacquisition",
-    "readonly_candidate_transaction", "paged_without_order", "transaction_across_remote_call", "lazy_sql_after_handler",
+    "readonly_candidate_transaction", "paged_without_order", "large_result_set", "transaction_across_remote_call",
+    "lazy_sql_after_handler",
     "event_loop_blocking", "gc_inflated_latency", "heap_growth_after_gc", "ai_usage_by_route",
     "framework_warnings_by_route", "work_after_response", "changed_code_not_executed",
 )  # fmt: skip

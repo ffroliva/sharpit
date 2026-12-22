@@ -8,18 +8,19 @@ are masked before they are kept.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
+from sharpit.engine.advisors.changes import Coverage
 from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.advisors.findings import AdvisorRun, Finding
 from sharpit.engine.advisors.report import evidence
 from sharpit.engine.advisors.rules import Severity
 from sharpit.engine.advisors.scan import AdvisorScan, Evaluation, ScanSpec, Scope, mask
-from sharpit.engine.appsource import SourceIndex
-from sharpit.engine.collectors.restapi import exposure, report
-from sharpit.engine.collectors.restapi.error_contract import entries
+from sharpit.engine.appsource import LAUNCHER_BASE_PACKAGE_LIMITATION, SourceIndex
+from sharpit.engine.collectors.restapi import exposure, report, rules_errors
+from sharpit.engine.collectors.restapi.error_contract import ErrorContractEntry, entries
 from sharpit.engine.collectors.restapi.rules import (
     RULES,
     application_routes,
@@ -50,6 +51,7 @@ class _Evaluation:
     skipped: tuple[str, ...] = ()  # ids counted as SKIPPED results
     blocking: tuple[str, ...] = ()  # sharpit could not read the app or a rule threw: the gate cannot tell a clean run
     exposure: dict[str, Any] | None = None
+    concluded: tuple[str, ...] = ()  # evaluated rules that saw everything they judge
 
 
 def _evaluate(
@@ -68,6 +70,7 @@ def _evaluate(
     findings: list[Finding] = []
     evaluated: list[str] = []
     errored: set[str] = set()
+    contract: Sequence[ErrorContractEntry] = ()
     if routes:  # BootUI: no controllers -> no rule is evaluated
         contract = entries(model, index) if model.error_handlers else ()
         raw, errored = evaluate(
@@ -85,7 +88,12 @@ def _evaluate(
                 Finding(rule.id, ADVISOR, rule.severity, mask(masker, v.target), mask(masker, v.message))
                 for v in raw.get(rule.id, ())
             )
+    if index is not None:  # never blocking; only the error rules read the source, so only they need all of it
+        limitations.extend(
+            mask(masker, item) for item in index.limitations if contract or item == LAUNCHER_BASE_PACKAGE_LIMITATION
+        )
     blocking = [mask(masker, item) for item in model.limitations if not is_opaque_mount_limitation(item)]
+    concluded = () if blocking else _concluded(evaluated, contract)
     if errored:  # BootUI: a rule that throws is skipped and the report is PARTIAL
         limitations.append(RULE_ERROR)
         blocking.append(RULE_ERROR)
@@ -100,6 +108,18 @@ def _evaluate(
         {},
         (),
         tuple(blocking),
+        concluded=concluded,
+    )
+
+
+def _concluded(evaluated: Sequence[str], contract: Sequence[ErrorContractEntry]) -> tuple[str, ...]:
+    """The evaluated rules whose silence means there is nothing to find. An opaque mount is the app's shape and hides
+    no route that was read; an error handler with an unknown status, body or headers leaves the error rules that
+    judge them open."""
+    return tuple(
+        rule_id
+        for rule_id in evaluated
+        if rule_id not in rules_errors.CHECKS or rules_errors.concludes(rule_id, contract)
     )
 
 
@@ -199,7 +219,10 @@ def _scan_evaluation(
         message = report.scanned_message(len(done.modules), done.routes)
     else:
         message = report.NO_ROUTES_MESSAGE
-    return Evaluation(done.status, message, done.evaluated, done.findings, done.evidence, done, done.skipped)
+    coverage = Coverage.of(done.concluded, done.limitations)
+    return Evaluation(
+        done.status, message, done.evaluated, done.findings, done.evidence, done, done.skipped, coverage=coverage
+    )
 
 
 SPEC = ScanSpec(ADVISOR, report.ANALYZER, report.DISCLAIMER, report.NOT_SCANNED_MESSAGE)

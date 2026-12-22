@@ -2,18 +2,30 @@
   import PanelShell from '../components/PanelShell.svelte';
   import { get } from '../lib/api';
   import { loader } from '../lib/load.svelte';
+  import { isDefaultObservation } from '../lib/runtimeInsights';
   import type { Panel, RuntimeInsightEvidence, RuntimeInsightObservation, RuntimeInsightsReport } from '../lib/types';
   let { panel }: { panel?: Panel } = $props();
   let query = $state('');
   let kind = $state('');
+  let showAll = $state(false);
   let selected = $state<RuntimeInsightObservation | null>(null);
   let detail = $state<RuntimeInsightEvidence | null>(null);
   let detailError = $state<string | null>(null);
   let detailLoading = $state(false);
   const report = loader<RuntimeInsightsReport>(() => get('runtime-insights'));
   $effect(() => { void report.reload(); });
-  const visible = $derived((report.data?.observations ?? []).filter((item) => (!kind || item.kind === kind) && (!query.trim() || `${item.kind} ${item.subject} ${item.sentence} ${item.status}`.toLowerCase().includes(query.trim().toLowerCase()))));
-  const kinds = $derived([...new Set((report.data?.observations ?? []).map((item) => item.kind))].sort());
+  const observations = $derived(report.data?.observations ?? []);
+  const matching = $derived(observations.filter((item) => (!kind || item.kind === kind) && (!query.trim() || `${item.kind} ${item.subject} ${item.sentence} ${item.status}`.toLowerCase().includes(query.trim().toLowerCase()))));
+  // BootUI `groupObservations`: a search reaches every observation, and the open one stays; a kind alone reveals none.
+  const visible = $derived(showAll || query.trim() ? matching : matching.filter((item) => isDefaultObservation(item) || item.id === selected?.id));
+  const unlisted = $derived(observations.filter((item) => !isDefaultObservation(item)).length);
+  const kinds = $derived([...new Set(observations.map((item) => item.kind))].sort());
+  const plural = (n: number, noun: string) => `${n.toLocaleString()} ${noun}${n === 1 ? '' : 's'}`;
+  const resultCount = $derived.by(() => {
+    if (query.trim() || kind) return `${visible.length.toLocaleString()} of ${plural(observations.length, 'observation')} match your filters.`;
+    if (!showAll && unlisted) return `Showing ${plural(visible.length, 'review candidate')} of ${plural(observations.length, 'observation')}.`;
+    return `All ${plural(observations.length, 'observation')}. Nothing excluded.`;
+  });
   const count = (value: number | null | undefined) => value == null ? 'Unavailable' : value.toLocaleString();
   let selection = 0; // only the latest selection's answer may write
   async function select(item: RuntimeInsightObservation) {
@@ -44,7 +56,10 @@
       <section class="coverage"><h2>Coverage</h2>{#if report.data.coverage.length}<div class="table-wrap"><table><thead><tr><th scope="col">Source</th><th scope="col">Events</th><th scope="col">Request linked</th><th scope="col">Execution linked</th><th scope="col">Trace linked</th><th scope="col">Unlinked</th><th scope="col">Dropped</th></tr></thead><tbody>{#each report.data.coverage as item (item.source)}<tr><th scope="row">{item.source}</th><td>{count(item.events)}</td><td>{count(item.byRequestId)}</td><td>{count(item.byExecutionId)}</td><td>{count(item.byTraceId)}</td><td>{count(item.unlinked)}</td><td>{count(item.dropped)}</td></tr>{/each}</tbody></table></div>{:else}<p class="muted">No coverage rows were reported.</p>{/if}</section>
       {#if report.data.checks.length}<section><h2>Checks</h2><div class="table-wrap"><table><thead><tr><th scope="col">Check</th><th scope="col">Status</th><th scope="col">Eligible requests</th><th scope="col">Findings</th><th scope="col">Reason</th></tr></thead><tbody>{#each report.data.checks as check (check.kind)}<tr><th scope="row">{check.title}</th><td><span class="status" data-status={check.status}>{check.status}</span></td><td>{count(check.eligibleRequests)}</td><td>{count(check.findings)}</td><td>{check.reason ?? 'No additional reason reported.'}</td></tr>{/each}</tbody></table></div></section>{/if}
       {#if report.data.limitations.length}<section><h2>Limitations</h2><ul>{#each report.data.limitations as item}<li>{item}</li>{/each}</ul></section>{/if}
-      <section><h2>Observations</h2>{#if visible.length}<div class="table-wrap"><table><thead><tr><th scope="col">Kind</th><th scope="col">Observation</th><th scope="col">Status</th><th scope="col">Affected</th><th scope="col">Eligible</th><th scope="col">Evidence</th></tr></thead><tbody>{#each visible as item (item.id)}<tr><td>{item.kind}</td><td><button class="select" aria-label={`View ${item.sentence}`} aria-pressed={selected?.id === item.id} onclick={() => void select(item)}>{item.sentence}</button><div class="muted">{item.subject}</div></td><td><span class="status" data-status={item.status}>{item.status}</span></td><td>{count(item.affected)}</td><td>{count(item.eligible)}</td><td>{count(item.evidenceRows)} rows</td></tr>{/each}</tbody></table></div>{:else}<p class="muted">No observations match the current filters.</p>{/if}</section>
+      <section><h2>Observations</h2>
+        {#if observations.length}<p class="muted" role="status">{resultCount}</p>{/if}
+        {#if unlisted}<button class="toggle-all" aria-pressed={showAll} onclick={() => { showAll = !showAll; }}>Show all observations ({count(observations.length)})</button>{/if}
+        {#if visible.length}<div class="table-wrap"><table><thead><tr><th scope="col">Kind</th><th scope="col">Observation</th><th scope="col">Status</th><th scope="col">Affected</th><th scope="col">Eligible</th><th scope="col">Evidence</th></tr></thead><tbody>{#each visible as item (item.id)}<tr><td>{item.kind}</td><td><button class="select" aria-label={`View ${item.sentence}`} aria-pressed={selected?.id === item.id} onclick={() => void select(item)}>{item.sentence}</button><div class="muted">{item.subject}</div></td><td><span class="status" data-status={item.status}>{item.status}</span></td><td>{count(item.affected)}</td><td>{count(item.eligible)}</td><td>{count(item.evidenceRows)} rows</td></tr>{/each}</tbody></table></div>{:else if matching.length}<p class="muted">{#if kind}No review candidates match this filter; select <strong>Show all observations</strong> above to include {plural(matching.length, 'additional recorded observation')}.{:else}No review candidates in this window. {plural(unlisted, 'additional observation')} {unlisted === 1 ? 'is' : 'are'} recorded; select <strong>Show all observations</strong> above to inspect them.{/if}</p>{:else}<p class="muted">No observations match the current filters.</p>{/if}</section>
       {#if report.data.notExercised.length || report.data.notExercisedOmitted > 0}<section><h2>Not exercised in this capture</h2><ul>{#each report.data.notExercised as route}<li>{route}</li>{/each}</ul>{#if report.data.notExercisedOmitted}<p class="muted">{report.data.notExercisedOmitted} additional routes omitted.</p>{/if}</section>{/if}
       {#if selected}<section class="evidence" aria-label="Observation evidence" aria-busy={detailLoading}><h2>{selected.sentence}</h2><p>{selected.whatToCheck.join(' ') || 'No recommended follow-up was reported.'}</p>{#if selected.exemplarRequestIds.length}<p>Example request ids: {selected.exemplarRequestIds.join(', ')}</p>{/if}{#if selected.limitations.length}<h2 class="sub">Observation limitations</h2><ul>{#each selected.limitations as item}<li>{item}</li>{/each}</ul>{/if}{#if detailLoading}<p role="status">Loading evidence…</p>{:else if detailError}<p class="danger" role="alert">{detailError}</p>{:else if detail && !detail.available}<p role="status">{detail.unavailableReason ?? 'Evidence unavailable.'}</p>{:else if detail}<h2 class="sub">Evidence rows{detail.truncated ? ' (truncated)' : ''}</h2>{#if detail.rows.length}<div class="table-wrap"><table><thead><tr>{#each detail.columns as column}<th scope="col">{column}</th>{/each}</tr></thead><tbody>{#each detail.rows as row}<tr>{#each row.cells as cell}<td>{cell}</td>{/each}</tr>{/each}</tbody></table></div>{:else}<p>Evidence rows unavailable.</p>{/if}{/if}</section>{/if}
       {#if visible.length === 0 && report.data.checks.some((check) => check.status !== 'OBSERVED' && check.status !== 'COMPLETE')}<p class="notice warn" role="status">No observations are listed, and some checks have insufficient or unavailable coverage. This is not a finding-free result.</p>{/if}
@@ -67,6 +82,8 @@
   [data-status="OBSERVED"], [data-status="COMPLETE"] { color: var(--ok); }
   [data-status="PARTIAL"], [data-status="INSUFFICIENT"] { color: var(--warn); }
   [data-status="UNAVAILABLE"] { color: var(--muted); }
+  .toggle-all { margin: var(--s1) 0 var(--s2); }
+  .toggle-all[aria-pressed='true'] { background: var(--sel); border-color: var(--accent); }
   .select { border: 0; padding: 0; background: transparent; color: var(--ink); text-align: left; font: inherit; text-decoration: underline; text-decoration-color: var(--accent); }
   .muted { color: var(--muted); font-size: 12px; }
   .danger { color: var(--danger); }

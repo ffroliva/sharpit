@@ -97,6 +97,7 @@ def test_bootui_paths_are_preserved():
 
 
 def test_exact_name_tools_carry_bootui_schema():
+    paged = {"get_config", "get_mappings", "get_loggers", "get_beans"}  # sharpit adds an offset to these
     for name, oracle in BOOTUI.items():
         if name in COMMANDS:
-            assert _tool(name).schema == oracle["schema"], name
+            assert _tool(name).schema == ("QUERY_LIMIT_OFFSET" if name in paged else oracle["schema"]), name

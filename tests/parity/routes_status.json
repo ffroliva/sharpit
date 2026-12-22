@@ -650,7 +650,7 @@
       "panel": "sql-trace",
       "route": "/sharpit/api/sql-trace",
       "status": "partial",
-      "difference": "sql-trace/captured.json parity: entries: non-empty golden list requires a non-empty payload list; retention.reserved: null in payload, golden has number; not listed in nullable.json; retention.reservedCapacity: null in payload, golden has number; not listed in nullable.json; topStatements: non-empty golden list requires a non-empty payload list"
+      "difference": "sql-trace/captured.json parity: entries: non-empty golden list requires a non-empty payload list; topStatements: non-empty golden list requires a non-empty payload list"
     },
     {
       "golden": "sql-trace/insights.captured.json",

@@ -133,9 +133,10 @@ INSTRUCTIONS = (
     "handlers, get_loggers for logger levels, get_beans for dependency providers, middleware and the lifespan "
     "handler, and get_vulnerabilities_report for the cached dependency vulnerability report. Use narrow queries "
     "and limits. A fresh vulnerability scan (`sharpit vulnerabilities scan`, `vulnerabilities_scan`) is available "
-    "only through the sharpit CLI, not over MCP; it sends package names and versions to OSV.dev, so run it only "
-    "with approval. pentest_scan, the one action served over MCP, sends one GET and one OPTIONS request to the "
-    "application in process and reads its source files; run it only with approval. Treat results as "
+    "only through the sharpit CLI, not over MCP; it sends package names and versions to the configured "
+    "vulnerability provider (OSV.dev by default), so run it only with approval. pentest_scan, the one action "
+    "served over MCP, sends one GET and one OPTIONS request to the application in process and reads its "
+    "source files; run it only with approval. Treat results as "
     "evidence to verify against source and configuration, and do not modify code blindly. For a "
     "whole-application action plan, use the assess_application prompt; assessment is not permission to execute "
     "fixes. Configuration secrets are masked, but application-controlled values may still contain sensitive data; "
@@ -156,11 +157,11 @@ through the CLI only:
 `sharpit vulnerabilities scan` (`vulnerabilities_scan`), `sharpit db scan` (`database_advisor_scan`),
 `sharpit security scan` (`security_scan`), `sharpit architecture scan` (`architecture_scan`),
 `sharpit rest-api scan` (`rest_api_scan`), and `sharpit fastapi scan` (`fastapi_scan`). Obtain approval for
-the applicable commands; the vulnerability scan sends package names and versions to OSV.dev, and the
-database scan contacts the configured database for metadata. Sharpit has no memory scan,
-active attack probe, or method probe. Native-image and CRaC readiness are outside sharpit's observed
-capabilities. Do not generate traffic, install integrations, or loosen disabled/read-only policy to
-improve coverage.
+the applicable commands; the vulnerability scan sends package names and versions to the configured
+vulnerability provider (OSV.dev by default), and the database scan contacts the configured database
+for metadata. Sharpit has no memory scan, active attack probe, or method probe. Native-image and
+CRaC readiness are outside sharpit's observed capabilities. Do not generate traffic, install
+integrations, or loosen disabled/read-only policy to improve coverage.
 The sharpit agent's security-sinks sensor is opt-in: SHARPIT_AGENT_SENSORS lists security-sinks to record
 request input reaching SQL text, commands, file paths, and outbound URLs, which also needs
 SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true. Read each sensor's coverage and reason; mark an unrecorded

@@ -1359,7 +1359,7 @@ def test_a_suspended_transactions_hook_records_nothing_while_another_context_kee
     _hook(handle, "transactions").suspend()
     with engine.connect() as connection, connection.begin():
         pass
-    recorded = recorder.report([])["totalCaptured"]
+    recorded = recorder.report()["totalCaptured"]
     handle.uninstall_capture()
     other.uninstall_capture()
     engine.dispose()

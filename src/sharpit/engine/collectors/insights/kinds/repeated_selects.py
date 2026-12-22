@@ -1,11 +1,13 @@
-"""``repeated-selects``: BootUI v2.4.0 ``RepeatedSelects.java`` evaluate (126-187), finding (189-330).
+"""``repeated-selects``: BootUI ``E/insights/RepeatedSelects.java``.
 
 The finding names a statement shape because SQL names and values can trigger the free-text masker.
 """
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
 from sharpit.engine.collectors.insights.requests import Request, count, ids_withheld, project_requests
@@ -23,11 +25,10 @@ from sharpit.engine.collectors.insights.text import (
     counted,
     millis,
     primary_call_site,
+    unit,
 )
 from sharpit.engine.collectors.insights.transaction_windows import TransactionWindows
 from sharpit.engine.sqltext import MASK
-
-_RepeatRow = tuple[str, int, str, str, str]
 
 KIND = "repeated-selects"
 TITLE = "Repeated SELECTs"
@@ -37,13 +38,46 @@ OPTIONAL_READS: frozenset[str] = frozenset({"transaction"})
 IMPLEMENTED = True
 
 MIN_REPEATS = 5
-
-WHAT_TO_CHECK = [
-    "Open an exemplar request in Live Activity and check whether each repeat loads the children "
-    "of one row the first statement returned.",
-    "If it does, load them with one statement, such as a join or an IN list, in SQL Trace's call site.",
-]
+MIN_COSTLY_REPEATS = 3
+DEFAULT_LIST_FLOOR_NANOS = 50_000_000
 COLUMNS = ["Request", "Executions", "Time (ms)", "Call site", "Phase", "In transaction"]
+
+
+@dataclass
+class _Repeat:
+    request_id: str
+    shape: str
+    preceded: bool
+    executions: int = 0
+    nanos: int = 0
+    unknown_time: bool = False
+    measured: bool = False
+    sites: list[str] = field(default_factory=list[str])
+    in_transaction: str = ""
+
+    def add(self, duration: int, call_site: str, in_tx: str, preceded: bool) -> None:
+        self.executions += 1
+        if duration < 0:
+            self.unknown_time = True
+        else:
+            if not self.unknown_time:
+                self.nanos += duration
+            if duration > 0:
+                self.measured = True
+        self.sites.append(call_site)
+        self.in_transaction = in_tx if not self.in_transaction else _merge_label(self.in_transaction, in_tx)
+        self.preceded = self.preceded or preceded
+
+    @property
+    def call_site(self) -> str:
+        return primary_call_site(self.sites)
+
+    @property
+    def max_same_site_executions(self) -> int:
+        non_empty = [site for site in self.sites if site]
+        if not non_empty:
+            return 0
+        return Counter(non_empty).most_common(1)[0][1]
 
 
 def not_applicable(snapshot: Snapshot) -> str | None:
@@ -63,7 +97,7 @@ def _merge_label(current: str, next_label: str) -> str:
 def _record_repeat(
     event: dict[str, object],
     request_id: str,
-    counts: dict[str, list[_RepeatRow]],
+    counts: dict[str, _Repeat],
     first: str | None,
     windows: TransactionWindows | None,
 ) -> tuple[str | None, int]:
@@ -77,25 +111,22 @@ def _record_repeat(
         return first, 0
     if stmt.unreadable_or_compound:
         return first, 1
-    if stmt.is_select and stmt.fingerprint != first:
-        counts.setdefault(stmt.fingerprint, []).append(
-            (
-                request_id,
-                event_duration(event),
-                event_call_site(event),
-                stmt.normalized,
-                _transaction_label(event, windows),
-            )
-        )
+    if stmt.is_select:
+        preceded = stmt.fingerprint != first
+        repeat = counts.get(stmt.fingerprint)
+        if repeat is None:
+            repeat = _Repeat(request_id=request_id, shape=stmt.normalized, preceded=preceded)
+            counts[stmt.fingerprint] = repeat
+        repeat.add(event_duration(event), event_call_site(event), _transaction_label(event, windows), preceded)
     return first, 0
 
 
-def _request_repeats(request: Request, transactions_placeable: bool) -> tuple[dict[str, list[_RepeatRow]], int]:
+def _request_repeats(request: Request, transactions_placeable: bool) -> tuple[dict[str, _Repeat], int]:
     windows = (
         TransactionWindows(request.children["transaction"], request.children["sql"]) if transactions_placeable else None
     )
     first: str | None = None
-    counts: dict[str, list[_RepeatRow]] = {}
+    counts: dict[str, _Repeat] = {}
     unread = 0
     events = request.children["sql"]
     if len(events) > 1:
@@ -104,7 +135,13 @@ def _request_repeats(request: Request, transactions_placeable: bool) -> tuple[di
         if event.get("provenance") == "EXECUTION":
             first, unread_event = _record_repeat(event, request.request_id, counts, first, windows)
             unread += unread_event
-    return counts, unread
+    qualified = {
+        fingerprint: repeat
+        for fingerprint, repeat in counts.items()
+        if repeat.executions >= MIN_COSTLY_REPEATS
+        and (repeat.preceded or repeat.max_same_site_executions >= MIN_COSTLY_REPEATS)
+    }
+    return qualified, unread
 
 
 def _unverified(event: dict[str, object]) -> bool:
@@ -130,8 +167,8 @@ def _sql_execution_eligible(request: Request, snapshot: Snapshot) -> bool:
 def _group_repeats(
     requests: Sequence[Request],
     transactions_placeable: bool,
-) -> tuple[dict[tuple[str, str], list[_RepeatRow]], dict[str, int], set[str], int]:
-    groups: dict[tuple[str, str], list[_RepeatRow]] = {}
+) -> tuple[dict[tuple[str, str], list[_Repeat]], dict[str, int], set[str], int]:
+    groups: dict[tuple[str, str], list[_Repeat]] = {}
     route_counts: dict[str, int] = {}
     unverified_requests: set[str] = set()
     unread = 0
@@ -141,49 +178,71 @@ def _group_repeats(
             unverified_requests.add(request.request_id)
         counts, skipped = _request_repeats(request, transactions_placeable)
         unread += skipped
-        for fingerprint, rows in counts.items():
-            if len(rows) >= MIN_REPEATS:
-                groups.setdefault((request.route, fingerprint), []).extend(rows)
+        for fingerprint, repeat in counts.items():
+            groups.setdefault((request.route, fingerprint), []).append(repeat)
     return groups, route_counts, unverified_requests, unread
 
 
 def _sentence(
     route: str,
     shape: str,
-    runs: list[list[_RepeatRow]],
+    repeats: list[_Repeat],
     eligible: int,
+    *,
     sufficient: bool,
+    preceded: int,
+    mixed: bool,
+    floor: int,
 ) -> str:
     first_event_shape = f"`{shape}`" if MASK not in shape else "a repeated SELECT statement shape"
+    context_phrase = "" if mixed else (" after another statement" if preceded > 0 else " without a preceding SQL query")
+    split = f" ({preceded} with a preceding statement, {len(repeats) - preceded} without)" if mixed else ""
+    unit_name = unit(route)
     if sufficient:
         return (
-            f"`{route}` ran {first_event_shape} {MIN_REPEATS} or more times after another statement in "
-            f"{len(runs)} of {counted(eligible, 'request')}, up to {len(runs[0])} times in one."
+            f"`{route}` ran {first_event_shape} {floor} or more times{context_phrase} in "
+            f"{len(repeats)} of {counted(eligible, unit_name)}{split}, up to {repeats[0].executions} times in one."
         )
     return (
-        f"`{route}`: {len(runs)} of {MIN_REQUESTS} requests needed to report {first_event_shape} "
-        f"repeated {MIN_REPEATS} or more times."
+        f"`{route}`: {len(repeats)} of {MIN_REQUESTS} {unit_name}s needed to report {first_event_shape} "
+        f"repeated {floor} or more times{split}."
     )
 
 
-def _total_time_text(total: int, known: bool) -> str:
-    if not known:
-        return "Total repeat time is unknown."
-    if total > 0:
-        return f"Total repeat time is {millis(total)} ms, summed across affected requests."
-    return "Total repeat time is unmeasured: every execution was recorded as 0."
+def _what_to_check(preceded: int, mixed: bool, top_call_site: str) -> list[str]:
+    if mixed:
+        return [
+            "For rows with a preceding statement, check whether each repeat loads children of one result "
+            "(a possible N+1).",
+            "For standalone loops, check whether the caller can batch the lookups into one `WHERE ... IN (...)` query.",
+        ]
+    if preceded > 0:
+        return [
+            "Open an exemplar request in Live Activity and check whether each repeat loads the children "
+            "of one row the first statement returned (a possible N+1), or runs independent lookups.",
+            "If it does, load them with one statement, such as a join or an IN list, in SQL Trace's call site.",
+        ]
+    # last in the text: a call site that looks like a secret hides everything after it
+    call_site = f" Call site: `{top_call_site}`" if top_call_site else ""
+    return [
+        "No parent SQL query ran first, so this is a standalone query loop rather than a parent-query N+1; "
+        "check whether the caller loops over request items or IDs and can batch into one "
+        f"`WHERE ... IN (...)` query, such as `Model.id.in_(ids)`.{call_site}",
+        "Open an exemplar request in Live Activity to verify whether the repeated reads use distinct "
+        "keys or re-read the same row within one request.",
+    ]
 
 
 def _limitations(
-    rows: list[_RepeatRow],
-    runs: list[list[_RepeatRow]],
+    repeats: list[_Repeat],
     sufficient: bool,
     has_unverified: bool,
     transactions_dropped: bool,
 ) -> list[str]:
-    known = all(row[1] >= 0 for row in rows)
-    total = sum(max(0, row[1]) for row in rows)
-    under_floor = not sufficient and 0 < total < 50_000_000 and max(map(len, runs)) < HIGH_REPEAT_KEEP and known
+    unknown_time = any(r.unknown_time for r in repeats)
+    measured = any(r.measured for r in repeats)
+    total = sum(r.nanos for r in repeats)
+    most = repeats[0].executions
     limitations = ["Counts statements the request ran; a statement Hibernate batches counts once."]
     if has_unverified:
         limitations.append("Preparation-only or unknown SQL in these requests is not counted as executions.")
@@ -194,60 +253,103 @@ def _limitations(
                 "SQL text in findings is named as a statement shape because secret-looking names can mask "
                 "the rest of a sentence."
             ),
-            _total_time_text(total, known),
         ]
     )
-    if under_floor:
-        limitations.append(UNDER_DEFAULT_FLOOR)
-    if transactions_dropped:  # BootUI v2.4.0 RepeatedSelects.java:262 / v2.6.0:290-291
+    if unknown_time:
+        limitations.append("Total repeat time is unknown.")
+    elif not measured:
+        limitations.append("Total repeat time is unmeasured: every execution was recorded as 0.")
+    else:
+        limitations.append(f"Total repeat time is {millis(total)} ms, summed across affected requests.")
+        if not sufficient and total < DEFAULT_LIST_FLOOR_NANOS and most < HIGH_REPEAT_KEEP:
+            limitations.append(UNDER_DEFAULT_FLOOR)
+    if transactions_dropped:
         limitations.append("Transaction events were dropped, so whether repeats ran inside one is unknown.")
     return limitations
 
 
-def _finding_row(run: list[_RepeatRow]) -> list[str]:
-    unknown_time = any(r[1] < 0 for r in run)
-    duration_text = "unknown" if unknown_time else millis(sum(max(0, r[1]) for r in run))
-    in_transaction = run[0][4]
-    for row in run[1:]:
-        in_transaction = _merge_label(in_transaction, row[4])
-    return [
-        run[0][0],
-        str(len(run)),
-        duration_text,
-        primary_call_site([row[2] for row in run]),
+def _finding_row(repeat: _Repeat, *, mixed: bool) -> list[str]:
+    row = [
+        repeat.request_id,
+        str(repeat.executions),
+        "unknown" if repeat.unknown_time else millis(repeat.nanos),
+        repeat.call_site,
         "unknown",
-        in_transaction,
+        repeat.in_transaction,
     ]
+    if mixed:
+        row.append("yes" if repeat.preceded else "no")
+    return row
 
 
 def _finding(
     route: str,
     fingerprint: str,
-    rows: list[_RepeatRow],
+    repeats: list[_Repeat],
     eligible: int,
     unverified_requests: set[str],
     transactions_dropped: bool,
+    *,
+    costly_few_repeats: bool,
 ) -> Finding:
-    by_request: dict[str, list[_RepeatRow]] = {}
-    for row in rows:
-        by_request.setdefault(row[0], []).append(row)
-    runs = sorted(by_request.values(), key=len, reverse=True)
-    sufficient = len(runs) >= MIN_REQUESTS
-    shape = rows[0][3]
-    has_unverified = any(run[0][0] in unverified_requests for run in runs)
+    ordered = sorted(repeats, key=lambda r: r.executions, reverse=True)
+    sufficient = len(ordered) >= MIN_REQUESTS
+    preceded = sum(1 for r in ordered if r.preceded)
+    mixed = 0 < preceded < len(ordered)
+    floor = MIN_COSTLY_REPEATS if costly_few_repeats else MIN_REPEATS
+    has_unverified = any(r.request_id in unverified_requests for r in ordered)
+    columns = [*COLUMNS, "Preceding statement"] if mixed else list(COLUMNS)
     return Finding(
         key=f"{route}:{fingerprint}",
         subject=route,
         sufficient=sufficient,
-        sentence=_sentence(route, shape, runs, eligible, sufficient),
+        sentence=_sentence(
+            route,
+            ordered[0].shape,
+            ordered,
+            eligible,
+            sufficient=sufficient,
+            preceded=preceded,
+            mixed=mixed,
+            floor=floor,
+        ),
         eligible=eligible,
-        affected=len(runs),
-        what_to_check=WHAT_TO_CHECK,
-        exemplar_request_ids=[run[0][0] for run in runs[:3]],
-        columns=COLUMNS,
-        rows=[_finding_row(run) for run in runs],
-        limitations=_limitations(rows, runs, sufficient, has_unverified, transactions_dropped),
+        affected=len(ordered),
+        what_to_check=_what_to_check(preceded, mixed, ordered[0].call_site),
+        exemplar_request_ids=[r.request_id for r in ordered[:3]],
+        columns=columns,
+        rows=[_finding_row(r, mixed=mixed) for r in ordered],
+        limitations=_limitations(ordered, sufficient, has_unverified, transactions_dropped),
     )
+
+
+def _candidate_finding(
+    route: str,
+    fingerprint: str,
+    candidates: list[_Repeat],
+    eligible: int,
+    unverified_requests: set[str],
+    transactions_dropped: bool,
+) -> Finding | None:
+    standard = [r for r in candidates if r.executions >= MIN_REPEATS]
+    if len(standard) >= MIN_REQUESTS:
+        return _finding(
+            route, fingerprint, standard, eligible, unverified_requests, transactions_dropped, costly_few_repeats=False
+        )
+    all_measured = all(not r.unknown_time and r.measured for r in candidates)
+    if (
+        all_measured
+        and len(candidates) >= MIN_REQUESTS
+        and sum(r.nanos for r in candidates) >= DEFAULT_LIST_FLOOR_NANOS
+    ):
+        return _finding(
+            route, fingerprint, candidates, eligible, unverified_requests, transactions_dropped, costly_few_repeats=True
+        )
+    if standard:
+        return _finding(
+            route, fingerprint, standard, eligible, unverified_requests, transactions_dropped, costly_few_repeats=False
+        )
+    return None
 
 
 def evaluate(snapshot: Snapshot) -> Evaluation:
@@ -260,8 +362,14 @@ def evaluate(snapshot: Snapshot) -> Evaluation:
     uncounted = len(all_requests) - len(eligible_requests)
     groups, route_counts, unverified_requests, unread = _group_repeats(eligible_requests, transactions_placeable)
     findings = [
-        _finding(route, fingerprint, rows, route_counts[route], unverified_requests, transactions_dropped)
-        for (route, fingerprint), rows in groups.items()
+        finding
+        for (route, fingerprint), candidates in groups.items()
+        if (
+            finding := _candidate_finding(
+                route, fingerprint, candidates, route_counts[route], unverified_requests, transactions_dropped
+            )
+        )
+        is not None
     ]
     limitations: list[str] = []
     if uncounted > 0:

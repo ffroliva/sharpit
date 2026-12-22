@@ -5,7 +5,7 @@ RO = "sharpit is read-only via SHARPIT_READ_ONLY=true"
 
 
 def test_registry_rows_0_2_0():
-    # spec §13.1: MVP rows first, then the 0.2.0 rows; health is action-capable, threads and activity are not
+    # spec §13.1: MVP rows first, then the 0.2.0 rows; health and activity are action-capable, threads is not
     assert [(p.id, p.title, p.action_capable, p.api_prefix) for p in PANELS[:19]] == [
         ("overview", "Scorecard", None, None),
         ("config", "Configuration", True, "/config"),  # W8 A0: BootUiPanels.java:105
@@ -15,7 +15,7 @@ def test_registry_rows_0_2_0():
         ("vulnerabilities", "Dependencies", True, "/vulnerabilities"),
         ("mcp-server", "MCP Server", True, "/mcp-server"),
         ("cli", "CLI", None, None),
-        ("activity", "Live Activity", False, "/activity"),
+        ("activity", "Live Activity", True, "/activity"),
         ("http-exchanges", "HTTP Exchanges", False, "/http-exchanges"),
         ("exceptions", "Exceptions", True, "/exceptions"),
         ("sql-trace", "SQL Trace", True, "/sql-trace"),
