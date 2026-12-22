@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from fastapi.testclient import TestClient
+
+from fastapi import FastAPI
+from sharpit import install
 from sharpit.cli.manifest import Manifest
 from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.exchanges import http_event
@@ -12,17 +18,21 @@ from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.capture.transaction_journal import event_packet as build_tx_event
 from sharpit.engine.collectors.ai.recognizer import ai_journal_event
 from sharpit.engine.collectors.insights import listing
-from sharpit.engine.collectors.insights.agent_view import Steps, agent_list
 from sharpit.engine.collectors.insights.finding import Finding
 from sharpit.engine.collectors.insights.listing import Outcome
 from sharpit.engine.collectors.insights.registry import KINDS
 from sharpit.engine.collectors.insights.service import InsightsService
-from sharpit.engine.tools import COMMANDS
 from sharpit.engine.tools04.runtime_insights import TOOLS as INSIGHTS_TOOLS
 
+DEFAULT_LIST_FIXTURE = Path(__file__).parents[2] / "fixtures" / "insights" / "default_list.json"
 ROUTE_TIME_REASON = "A request's Why this route is slow, in Live Activity, shows its route's breakdown."
 AI_PANEL_REASON = "The AI panel lists the same calls with their tokens and links here."
 EXCEPTIONS_PANEL_REASON = "The Exceptions panel lists the same exceptions and links here."
+MEMORY_REASON = "Garbage collection and heap rows are reached from the Memory panel rather than listed by default."
+ON_REQUEST_REASON = (
+    "Its rows appear when all rows are shown, or when a search or a query names this check or its route."
+)
+OWN_PANEL_REASON = "Its rows are shown in their own panel rather than listed by default."
 ONLY_4XX_REASON = (
     "It was recorded only behind 4xx responses, which are usually intended, and is counted in the row Behind 4xx "
     "responses."
@@ -62,16 +72,16 @@ GOLDEN_2_8_0: tuple[tuple[str, Outcome, str | None], ...] = (
     ("readonly-candidate-transaction", Outcome.PASSED, None),
     ("paged-without-order", Outcome.NOT_VALIDATED, None),
     ("large-result-set", Outcome.NOT_VALIDATED, None),
-    ("gc-inflated-latency", Outcome.NOT_LISTED, listing.MEMORY),
-    ("heap-growth-after-gc", Outcome.NOT_LISTED, listing.MEMORY),
+    ("gc-inflated-latency", Outcome.NOT_LISTED, MEMORY_REASON),
+    ("heap-growth-after-gc", Outcome.NOT_LISTED, MEMORY_REASON),
     ("work-after-response", Outcome.NOT_VALIDATED, None),
     ("changed-code-not-executed", Outcome.PASSED, None),
-    ("exceptions-caught-in-code", Outcome.NOT_JUDGED, listing.OWN_PANEL),
-    ("hidden-outbound-calls", Outcome.NOT_JUDGED, listing.OWN_PANEL),
-    ("thread-local-left-set", Outcome.NOT_JUDGED, listing.OWN_PANEL),
-    ("resource-not-closed", Outcome.NOT_JUDGED, listing.OWN_PANEL),
-    ("threads-per-request", Outcome.NOT_JUDGED, listing.OWN_PANEL),
-    ("request-input-in-sink", Outcome.NOT_JUDGED, listing.OWN_PANEL),
+    ("exceptions-caught-in-code", Outcome.NOT_JUDGED, OWN_PANEL_REASON),
+    ("hidden-outbound-calls", Outcome.NOT_JUDGED, OWN_PANEL_REASON),
+    ("thread-local-left-set", Outcome.NOT_JUDGED, OWN_PANEL_REASON),
+    ("resource-not-closed", Outcome.NOT_JUDGED, OWN_PANEL_REASON),
+    ("threads-per-request", Outcome.NOT_JUDGED, OWN_PANEL_REASON),
+    ("request-input-in-sink", Outcome.NOT_JUDGED, OWN_PANEL_REASON),
 )
 M5 = (
     "exceptions-caught-in-code",
@@ -208,7 +218,7 @@ def test_only_kinds_that_passed_or_stayed_silent_are_listed_and_the_others_say_w
         assert applied.listed is (outcome in {"PASSED", "NOT_VALIDATED"}), kind
         if not applied.listed:
             assert applied.unlisted == listing.of(kind).unlisted_reason, kind
-    assert listing.apply("gc-inflated-latency", _finding()).unlisted == listing.MEMORY
+    assert listing.apply("gc-inflated-latency", _finding()).unlisted == MEMORY_REASON
 
 
 # ported: DefaultListingTests.aKindThatFailedItsGateReplacesTheRowsOwnReasonAndListedKindsPreserveRowProminence
@@ -221,7 +231,7 @@ def test_a_failed_kind_replaces_the_rows_reason_and_listed_kinds_preserve_row_pr
     assert listing.apply("safe-method-dml", own).unlisted == "not prominent"
 
 
-def test_service_and_agent_default_list_surface_actionable_rows_and_hide_low_value_rows() -> None:
+def _busy_journal() -> RuntimeJournal:
     journal = RuntimeJournal(sources=("http", "sql", "exception", "transaction", "ai"))
     index = 0
 
@@ -236,6 +246,14 @@ def test_service_and_agent_default_list_surface_actionable_rows_and_hide_low_val
         index += 1
         children = [_sql("select id from orders"), *(_sql("select id from items where id = ?") for _ in range(5))]
         _offer_request(journal, index, "GET", "/api/repeats", children=children)
+
+    # a cheap repeat in one request: listed is true, and the under-50 ms rule leaves it out of the default list
+    index += 1
+    children = [
+        _sql("select id from carts", duration=1_000_000),
+        *(_sql("select id from lines where id = ?", duration=1_000_000) for _ in range(5)),
+    ]
+    _offer_request(journal, index, "GET", "/api/cheap-repeats", children=children)
 
     # 3. exception-hotspots: 500 listed, 4xx-only unlisted with per-row reason, Behind 4xx summary unlisted
     index += 1
@@ -316,7 +334,11 @@ def test_service_and_agent_default_list_surface_actionable_rows_and_hide_low_val
             ],
         )
 
-    report = InsightsService(journal).report()
+    return journal
+
+
+def test_service_default_list_surfaces_actionable_rows_and_hides_low_value_rows() -> None:
+    report = InsightsService(_busy_journal()).report()
     by_kind_subject = {(row["kind"], row["subject"]): row for row in report["observations"]}
 
     # Actionable rows are listed by default in InsightsService.report()
@@ -346,20 +368,26 @@ def test_service_and_agent_default_list_surface_actionable_rows_and_hide_low_val
     assert by_kind_subject[("ai-usage-by-route", "GET /api/ai-routine")]["unlistedReason"] == AI_PANEL_REASON
     assert by_kind_subject[("split-transaction-writes", "POST /api/detached-low")]["listed"] is False
     assert by_kind_subject[("split-transaction-writes", "POST /api/detached-low")]["unlistedReason"] == (
-        listing.ON_REQUEST
+        ON_REQUEST_REASON
     )
 
-    # The default MCP/CLI agent list shows the exact same actionable candidates and leaves low-value rows out
-    agent_default = agent_list(report, None, 20, Steps(COMMANDS))
-    agent_pairs = {(row["kind"], row["subject"]) for row in agent_default["observations"]}
-    assert ("route-latency-outliers", "GET /api/outlier") in agent_pairs
-    assert ("repeated-selects", "GET /api/repeats") in agent_pairs
-    assert ("exception-hotspots", "GET /api/errors") in agent_pairs
-    assert ("ai-usage-by-route", "GET /api/ai-loop") in agent_pairs
-    assert ("split-transaction-writes", "POST /api/detached-listed") in agent_pairs
-    assert ("exception-hotspots", "Behind 4xx responses") not in agent_pairs
-    assert ("ai-usage-by-route", "GET /api/ai-routine") not in agent_pairs
-    assert ("split-transaction-writes", "POST /api/detached-low") not in agent_pairs
+
+def test_the_panel_mcp_and_cli_show_one_identical_default_list() -> None:
+    """The panel's half is ``ui/tests/component/runtimeInsights.test.ts``: it renders this fixture's observations and
+    expects the same ``defaultIds``. After an intended change, rewrite the fixture from the values compared here."""
+    app = FastAPI()
+    ctx = install(app, enabled="ON", show_banner=False, config_scan=False, mcp_enabled="ON", cli_enabled=True).context
+    ctx.lazy("runtime-insights", lambda: InsightsService(_busy_journal()))
+    client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000))
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_runtime_insights"}}
+    mcp = client.post("/sharpit/api/mcp", json=call).json()["result"]["structuredContent"]
+    cli = client.post("/sharpit/api/cli/tools/get_runtime_insights", json={}).json()
+    expected = json.loads(DEFAULT_LIST_FIXTURE.read_text(encoding="utf-8"))
+
+    assert client.get("/sharpit/api/runtime-insights").json()["observations"] == expected["observations"]
+    assert [row["id"] for row in mcp["observations"]] == expected["defaultIds"]
+    assert [row["id"] for row in cli["observations"]] == expected["defaultIds"]
+    assert mcp["omitted"] == 0  # the default limit cut nothing
 
 
 def test_runtime_insights_tool_and_manifest_describe_the_shared_review_candidate_default() -> None:
