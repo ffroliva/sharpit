@@ -63,17 +63,31 @@ def _chain(order: int, chain: SecurityChain) -> dict[str, Any]:
     }
 
 
+def _authentication_mechanism_found(model: SecurityModel | None) -> bool:
+    if model is None or not model.present:
+        return False
+    return bool(model.auth_backends) or any(r.schemes for r in model.routes)
+
+
 def security_report(model: SecurityModel | None) -> dict[str, Any]:
     limitations = list(model.limitations) if model else []
     if model is None or not model.present:
-        return {"springSecurityPresent": False, "chains": [], "auth": None, "limitations": limitations}
+        return {
+            "springSecurityPresent": False,
+            "authenticationMechanismFound": False,
+            "chains": [],
+            "auth": None,
+            "limitations": limitations,
+        }
     schemes = {s.type_name for r in model.routes for s in r.schemes}
+    backends = set(model.auth_backends)
     return {
         "springSecurityPresent": True,
+        "authenticationMechanismFound": bool(schemes or backends),
         "chains": [_chain(i, c) for i, c in enumerate(model.chains)],
         "auth": {
             "authenticationProviderTypes": sorted(schemes),
-            "userDetailsServiceTypes": sorted(set(model.auth_backends)),
+            "userDetailsServiceTypes": sorted(backends),
             "configuredUsername": None,  # no FastAPI analogue of spring.security.user.name
         },
         "limitations": limitations,
@@ -113,6 +127,7 @@ def endpoints_report(model: SecurityModel | None) -> dict[str, Any]:
     if model is None or not model.present:
         return {
             "springSecurityPresent": False,
+            "authenticationMechanismFound": False,
             "handlerMappingAvailable": False,
             "total": 0,
             "endpoints": [],
@@ -122,6 +137,7 @@ def endpoints_report(model: SecurityModel | None) -> dict[str, Any]:
     rows.sort(key=lambda e: (e["pattern"], e["method"]))
     return {
         "springSecurityPresent": True,
+        "authenticationMechanismFound": _authentication_mechanism_found(model),
         "handlerMappingAvailable": True,
         "total": len(rows),
         "endpoints": rows,
