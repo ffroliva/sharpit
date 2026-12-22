@@ -329,13 +329,16 @@ class WatchHub:
             return False
         own = None if self._tool is None else self._tool.tool_id
         get_tool = monitoring.get_tool  # per request: looked up once
-        for tool_id in _TOOL_IDS:
-            if (
-                get_tool(tool_id) is not None
-                and tool_id != own
-                and monitoring.get_events(tool_id) & monitoring.events.EXCEPTION_HANDLED
-            ):
-                return True
+        try:
+            for tool_id in _TOOL_IDS:
+                if (
+                    get_tool(tool_id) is not None
+                    and tool_id != own
+                    and monitoring.get_events(tool_id) & monitoring.events.EXCEPTION_HANDLED
+                ):
+                    return True
+        except ValueError:  # a tool left between the two calls: refused now, and looked at again at the next request
+            return True
         return False
 
     def _claimed(self) -> bool:

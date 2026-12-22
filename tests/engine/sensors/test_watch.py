@@ -866,6 +866,26 @@ def test_a_request_looks_again_only_when_something_changed(
     assert len(looks) == 1
 
 
+def test_a_tool_that_leaves_while_a_request_looks_never_reaches_the_request(
+    hub: WatchHub, library: ModuleType, exception_tool: Callable[[bool], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def gone(_tool_id: int) -> int:
+        raise ValueError("tool is not in use")
+
+    recorder = Recorder(watch("send"))
+    hub.enable(recorder)
+    raised = ""
+    with monkeypatch.context() as patched:
+        patched.setattr(sys.monitoring, "get_events", gone)
+        try:
+            hub.refresh()
+        except ValueError as error:
+            raised = str(error)
+    hub.refresh()
+    assert raised == ""
+    assert recorder.reason is None
+
+
 # ---- nothing is kept alive -----------------------------------------------------------------------------------------
 
 
