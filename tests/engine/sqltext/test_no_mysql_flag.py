@@ -43,6 +43,7 @@ TESTS_ALLOWED = frozenset(
         ("engine/sqltext/test_no_mysql_flag.py", "name"),  # ``GONE`` above names what it bans
         ("engine/sqltext/test_dialect.py", "dict key"),  # the server names the table maps
         ("engine/sqltext/test_rules_table.py", "dict key"),  # the rules each server's row expects
+        ("engine/collectors/database_advisor/test_scan_comparison.py", "dict key"),  # healthy facts per server
         ("masking/test_server_corpus.py", "dict key"),  # a corpus per server
         ("masking/test_statement_surfaces.py", "dict key"),  # a corpus per mode
     }

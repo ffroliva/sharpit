@@ -9,7 +9,7 @@ import pytest
 
 from sharpit.engine import sqla
 from sharpit.engine.collectors.database_advisor import rules_schema
-from sharpit.engine.collectors.database_advisor.catalog import Outcome, Source
+from sharpit.engine.collectors.database_advisor.catalog import Outcome, PartialHits, Source
 from sharpit.engine.masking import Masker
 from sharpit.engine.sqla import inspect as sqla_inspect
 
@@ -742,8 +742,20 @@ def test_mysql_mixed_schema_coverage_stays_unknown_without_hiding_findings() -> 
             )
             if duplicate:
                 assert _targets(outcome) == ["db/known_tbl: first, second"]
+                assert isinstance(outcome, PartialHits)  # a rescan cannot call the unread table's duplicates fixed
             else:
                 assert isinstance(outcome, str)
+
+
+def test_mysql_pk_overlap_beside_an_unread_index_is_partial() -> None:
+    indexes = (_index("uq", "id", unique=True), _index("unread", "id", unique=True))
+    table = _table("t", _column("id"), pk_name="PRIMARY", indexes=indexes)
+    rows = [_stat_row("t", name, 1, "id", unique=True) for name in ("PRIMARY", "uq")]
+    rows.append(_stat_row("t", "unread", 1, "id", unique=True, visible=None))
+    engines = [{"tbl": "t", "engine": "InnoDB"}]
+    outcome = _check("DB-SCHEMA-005", _mysql_source("mysql", table, engines=engines, index_details=rows))
+    assert _targets(outcome) == ["db/t.uq"]
+    assert isinstance(outcome, PartialHits)
 
 
 def test_mysql_missing_key_fact_fails_closed() -> None:

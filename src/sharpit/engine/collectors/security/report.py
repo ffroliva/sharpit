@@ -9,12 +9,13 @@ from __future__ import annotations
 import logging
 import os
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, fields
 from typing import Any
 
 from sharpit.engine import appsource
 from sharpit.engine.activation import active_profiles
+from sharpit.engine.advisors.changes import ALL_SCOPES, Coverage
 from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.advisors.findings import Finding
 from sharpit.engine.advisors.report import evidence
@@ -23,6 +24,7 @@ from sharpit.engine.advisors.scan import AdvisorScan, Evaluation, ScanSpec, Scop
 from sharpit.engine.collectors.security import (
     ADVISOR,
     Inputs,
+    PartialViolations,
     SecurityRule,
     Unknown,
     View,
@@ -49,6 +51,7 @@ from sharpit.engine.spi import (
     SecurityChain,
     SecurityFacts,
     SecurityModel,
+    is_opaque_mount_limitation,
 )
 from sharpit.settings import SharpitSettings
 
@@ -195,6 +198,7 @@ def _non_present_model_evaluation(model: SecurityModel, inspection: Inspection) 
         _Done(()),
         analyzer=analyzer,
         disclaimer=disclaimer,
+        coverage=Coverage.of(evaluated, ev["limitations"], (RULE_ID,)),
     )
 
 
@@ -214,6 +218,23 @@ def _in_scope(rule: SecurityRule, inputs: Inputs) -> bool:
         return True
 
 
+def _coverage(inputs: Inputs, settled: Iterable[SecurityRule], static: bool, limitations: Iterable[str]) -> Coverage:
+    """The rules whose answer is complete: the model was read in full, and the source too for a rule that reads it.
+    Beside a mounted application without readable routes, a middleware rule still concludes for the root application."""
+    source_read = inputs.source is not None and not inputs.limitations and not inputs.source.limitations
+    settled_ids = [r.definition.id for r in settled if source_read or not r.needs_source]
+    concluded: set[tuple[str, str | None]] = set()
+    if not inputs.model.limitations and not inputs.facts.limitations:
+        concluded.update((rule_id, ALL_SCOPES) for rule_id in settled_ids)
+    elif not inputs.facts.limitations and all(map(is_opaque_mount_limitation, inputs.model.limitations)):
+        concluded.update((rule_id, None) for rule_id in settled_ids if rule_id in rules_transport.MIDDLEWARE_RULES)
+    if static:
+        concluded.add((RULE_ID, ALL_SCOPES))
+    # the standing WebSocket limitation names what no rule reports on, so it says nothing about a finding
+    notes = tuple(item for item in limitations if item != WEBSOCKET_ORIGIN_LIMITATION)
+    return Coverage(frozenset(concluded), notes, frozenset({RULE_ID}))
+
+
 def scan_evaluation(inputs: Inputs) -> Evaluation:
     """Every rule over one scan's inputs (BootUI ``SecurityScanner.scan``): a rule that raises is an analysis error."""
     detector = StaticSecurityAnalysisDetector()
@@ -228,6 +249,7 @@ def scan_evaluation(inputs: Inputs) -> Evaluation:
     skip_reasons: dict[str, str] = {}
     findings: list[Finding] = []
     errors: list[RuleDefinition] = []
+    settled: list[SecurityRule] = []
     for rule in RULES:
         definition = rule.definition
         if not _in_scope(rule, inputs):
@@ -243,8 +265,17 @@ def scan_evaluation(inputs: Inputs) -> Evaluation:
             _note_unknown(limitations, found)
             continue
         evaluated.append(definition.id)
+        settled += [] if isinstance(found, PartialViolations) else [rule]
         findings.extend(
-            Finding(definition.id, ADVISOR, v.severity or definition.severity, v.target, v.message, identity=v.identity)
+            Finding(
+                definition.id,
+                ADVISOR,
+                v.severity or definition.severity,
+                v.target,
+                v.message,
+                identity=v.identity,
+                scope=v.scope,
+            )
             for v in found
         )
 
@@ -269,6 +300,7 @@ def scan_evaluation(inputs: Inputs) -> Evaluation:
         report_evidence,
         _Done(chains, tuple(errors), skip_reasons),
         skipped=tuple(skipped),
+        coverage=_coverage(inputs, settled, inspection.evaluated, limitations),
     )
 
 

@@ -14,7 +14,15 @@ from collections.abc import Callable
 from typing import Any, cast
 
 from sharpit.engine.advisors.rules import RuleDefinition, Severity
-from sharpit.engine.collectors.database_advisor.catalog import Hit, Outcome, Rule, Source, unreadable
+from sharpit.engine.collectors.database_advisor.catalog import (
+    Hit,
+    NotApplicable,
+    Outcome,
+    PartialHits,
+    Rule,
+    Source,
+    unreadable,
+)
 from sharpit.engine.masking import Masker
 from sharpit.engine.sqla.inspect import CatalogBounds, error_text
 from sharpit.engine.sqltext import Dialect, dialect_of_name
@@ -23,6 +31,7 @@ PG = ("postgresql",)
 MYSQL = ("mysql", "mariadb")
 THRESHOLD = 0.8
 NOT_READ = "The vendor catalog was not read for this scan."
+_NO_CHECK_CONSTRAINTS = NotApplicable("Not applicable: check constraints require MySQL 8.0.16 or later.")
 NONTRANSACTIONAL = frozenset({"MYISAM", "MRG_MYISAM", "MERGE", "MEMORY", "HEAP", "ARCHIVE", "CSV", "ARIA"})
 _INT_MAX = {"tinyint": 127, "smallint": 32767, "mediumint": 8388607, "int": 2147483647, "integer": 2147483647,
             "bigint": 9223372036854775807}  # fmt: skip
@@ -292,9 +301,15 @@ def read_vendor(conn: Any, bounds: CatalogBounds, masker: Masker) -> dict[str, A
 # --- the checks --------------------------------------------------------------------------------------------------
 
 
+def _other_dialect(source: Source, dialects: tuple[str, ...]) -> NotApplicable:
+    return NotApplicable(
+        f"This check reads the {' or '.join(dialects)} catalog; datasource {source.name} is {source.dialect}."
+    )
+
+
 def _rows(source: Source, dialects: tuple[str, ...], fact: str) -> list[dict[str, Any]] | str:
     if source.dialect not in dialects:
-        return f"This check reads the {' or '.join(dialects)} catalog; datasource {source.name} is {source.dialect}."
+        return _other_dialect(source, dialects)
     if (reason := unreadable(source)) is not None:
         return reason
     found = source.catalog.get("vendor", {}).get(fact)
@@ -376,13 +391,15 @@ def _sequences(source: Source) -> Outcome:
     rows = _rows(source, PG, "sequences")
     if isinstance(rows, str):
         return rows
-    return [
+    hits = [
         _hit(
             source, row["seq"], f"sequence `{row['seq']}` has used {share:.0%} of its range.", f"sequence={row['seq']}"
         )
         for row in rows
         if (share := _consumed(row)) is not None and share >= THRESHOLD
     ]
+    # last_value is also null when the role lost its privilege, so an earlier finding is not known to be fixed
+    return PartialHits(hits) if any(row["last_value"] is None for row in rows) else hits
 
 
 def _replica_identity(source: Source) -> Outcome:
@@ -427,11 +444,12 @@ def _engines(source: Source) -> Outcome:
     if isinstance(rows, str):
         return rows
     text = "table `{tbl}` uses the non-transactional {engine} storage engine."
-    return [
+    hits = [
         _hit(source, row["tbl"], text.format(**row), f"table={row['tbl']}")
         for row in rows
         if str(row["engine"] or "").upper() in NONTRANSACTIONAL
     ]
+    return PartialHits(hits) if any(row["engine"] is None for row in rows) else hits
 
 
 def _utf8mb3(source: Source) -> Outcome:
@@ -519,7 +537,9 @@ def _end_of_life(source: Source) -> Outcome:
     """DB-SERVER-009: the server major the driver reported is past upstream end of life. Runs no statement."""
     line = _release_line(source)
     if line is None:
-        return f"No PostgreSQL, MySQL or MariaDB datasource was detected; datasource {source.name} is {source.dialect}."
+        return NotApplicable(
+            f"No PostgreSQL, MySQL or MariaDB datasource was detected; datasource {source.name} is {source.dialect}."
+        )
     if (reason := unreadable(source)) is not None:
         return reason
     label, supported, minimum, ambiguous_major, unknown = line
@@ -549,9 +569,9 @@ def _at_least(source: Source, *minimum: int) -> bool:
 
 def _empty_partitioned_tables(source: Source) -> Outcome:
     if source.dialect not in PG:
-        return f"This check reads the {' or '.join(PG)} catalog; datasource {source.name} is {source.dialect}."
+        return _other_dialect(source, PG)
     if not _at_least(source, 10, 0):
-        return "Not applicable: declarative partitioning requires PostgreSQL 10 or later."
+        return NotApplicable("Not applicable: declarative partitioning requires PostgreSQL 10 or later.")
     rows = _rows(source, PG, "emptyPartitioned")
     if isinstance(rows, str):
         return rows
@@ -569,7 +589,7 @@ def _is_identifier_token(token: str) -> bool:
 
 def _mysql_strict_sql_mode(source: Source) -> Outcome:
     if source.dialect not in MYSQL:
-        return f"This check reads the {' or '.join(MYSQL)} catalog; datasource {source.name} is {source.dialect}."
+        return _other_dialect(source, MYSQL)
     if "sql_mode" not in source.server:
         return "The server did not report sql_mode."
     raw = str(source.server["sql_mode"]).strip()
@@ -599,15 +619,17 @@ def _mysql_strict_sql_mode(source: Source) -> Outcome:
 
 def _unenforced_check_constraints(source: Source) -> Outcome:
     if source.dialect not in MYSQL:
-        return f"This check reads the {' or '.join(MYSQL)} catalog; datasource {source.name} is {source.dialect}."
+        return _other_dialect(source, MYSQL)
     if source.dialect == "mariadb":
-        return "MariaDB does not support NOT ENFORCED check constraints; only MySQL 8.0.16 or later is evaluated."
+        return NotApplicable(
+            "MariaDB does not support NOT ENFORCED check constraints; only MySQL 8.0.16 or later is evaluated."
+        )
     if not _at_least(source, 8, 0, 16):
-        return "Not applicable: check constraints require MySQL 8.0.16 or later."
+        return _NO_CHECK_CONSTRAINTS
     rows = _rows(source, ("mysql",), "unenforcedChecks")
     if isinstance(rows, str):
         if "ENFORCED" in rows or "doesn't exist" in rows:
-            return "Not applicable: check constraints require MySQL 8.0.16 or later."
+            return _NO_CHECK_CONSTRAINTS
         return rows
     hits: list[Hit] = []
     for row in rows:

@@ -100,8 +100,14 @@ are dropped with the reason shown.
   `pool_pre_ping` the check that replaces a connection the server closed (it settles DB-POOL-001 as covered).
   SQLAlchemy pools have no idle timeout and no keepalive.
 - `dataSources[].identifierCase` is always `null`: the inspector does not report the server's identifier folding.
-- Rule results carry the shared advisor core's `sampleLocations` and no `suppressedCount`; dismissals apply to the results and counts, but
-  `suppression` does not list them: `suppressedFindings`, `incompleteRules`, `findings` and `omitted` stay empty. Its
-  `withoutNote` counts the dismissed findings of this advisor that carry no note, and `noteRequired` mirrors
-  `SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE`; a report can therefore show `withoutNote` above zero while `findings` is empty.
+- Rule results carry the shared advisor core's `sampleLocations` and no `suppressedCount`. `suppression` lists the
+  dismissed findings of this advisor, at most 100, with those without a note first when the list is cut; `omitted`
+  counts the rest. Each has a state: `MATCHED` (the last scan reports it), `ORPHANED` (the scan evaluated the rule on
+  that datasource and no longer reports it), `UNVERIFIED` (the scan cannot tell) or `UNKNOWN_RULE`. `withoutNote`
+  counts those without a note, and `noteRequired` mirrors `SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE`.
+  `incompleteRules` stays empty, because dismissals are matched against every finding, not only the retained ones.
+- `violationDetails.changes` compares a scan with the one before it, per datasource. A finding is resolved only when
+  its rule was fully evaluated on its datasource; a datasource that failed, was read in part or is gone leaves its
+  findings unverified. `complete` is false, with a note, when a datasource was not read in full, a rule failed, or a rule
+  could not read all of its evidence.
 - The scan is an HTTP CLI action (`POST {api}/cli/tools/database_advisor_scan`), not an MCP tool (spec §14).

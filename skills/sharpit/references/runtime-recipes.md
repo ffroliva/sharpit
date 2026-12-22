@@ -43,6 +43,8 @@ and optional `offset` and `limit` (default 100, capped at the smaller of 1000 an
 - The CLI shows no status number: it prints the message (for example "Advisor scan has been replaced. ...") and
   exits 1.
 - sharpit returns no structured source locations (`sampleLocations` is empty), though some violation texts name a module
-  and line. It returns no comparison between scans either (`violationDetails.changes` is null). After an
-  approved fix and a new approved scan, compare the findings yourself.
+  and line.
+- After an approved fix and a new approved scan, read `violationDetails.changes`: the new, resolved, unchanged and
+  unverified findings since the scan before, null after the first scan. An unverified finding is unknown, not fixed:
+  its rule failed, was skipped or lacked evidence in one of the two scans, and `notes` says why.
 - A dismissed finding is not a fixed one.

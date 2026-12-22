@@ -17,7 +17,7 @@ from starlette.applications import Starlette
 from fastapi import FastAPI
 from sharpit.engine import appsource
 from sharpit.engine.advisors.retention import AdvisorViolationError
-from sharpit.engine.collectors.security import Inputs, Violation, report
+from sharpit.engine.collectors.security import Inputs, Violation, outcome, report
 from sharpit.engine.collectors.security.report import SecurityService, build_inputs, view_of
 from sharpit.fastapi.introspector import FastApiIntrospector
 from sharpit.settings import load_settings
@@ -290,3 +290,128 @@ def test_skipped_rule_in_later_scan_does_not_close_earlier_retained_finding(
     with pytest.raises(AdvisorViolationError) as closed:
         service.violations("SEC-CORS-001", scan3_id, None, None)
     assert closed.value.status == 404
+
+
+def _cors_app(origin: str) -> FastAPI:
+    app = FastAPI()
+    app.add_middleware(CORSMiddleware, allow_origins=[origin])
+    app.get("/items")(lambda: "items")
+    return app
+
+
+def test_unread_source_blocks_only_the_rules_that_read_it(
+    service_for: ServiceFor, inputs_of: InputsOf, tmp_path: Path
+) -> None:
+    source = tmp_path / "pkg"
+    source.mkdir()
+    (source / "a.py").write_text("import requests\nrequests.get('https://x', verify=False)\n", encoding="utf-8")
+    current = [_cors_app("*")]
+    service = service_for(lambda: inputs_of(current[0], source))
+    service.scan()
+    (source / "a.py").write_text("def broken(:\n", encoding="utf-8")
+    current[0] = _cors_app("https://app.example")
+
+    changes = service.scan()["violationDetails"]["changes"]
+    assert [r["ruleId"] for r in changes["resolved"]] == ["SEC-CORS-001"]
+    assert changes["unverifiedCount"] == 1
+    assert changes["complete"] is False
+
+
+def test_an_unread_model_resolves_nothing(service_for: ServiceFor, inputs_of: InputsOf, tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text("", encoding="utf-8")
+    current = [inputs_of(_cors_app("*"), tmp_path / "app.py")]
+    service = service_for(lambda: current[0])
+    service.scan()
+    fixed = inputs_of(_cors_app("https://app.example"), tmp_path / "app.py")
+    current[0] = replace(fixed, model=replace(fixed.model, limitations=("Mount /x could not be read.",)))
+    changes = service.scan()["violationDetails"]["changes"]
+    assert (changes["resolvedCount"], changes["unverifiedCount"]) == (0, 1)
+
+
+def test_the_standing_websocket_limitation_does_not_stop_a_comparison(
+    service_for: ServiceFor, inputs_of: InputsOf, tmp_path: Path
+) -> None:
+    (tmp_path / "app.py").write_text("", encoding="utf-8")
+    current = ["*"]
+
+    def read() -> Inputs:
+        found = inputs_of(_cors_app(current[0]), tmp_path / "app.py")
+        return replace(found, facts=replace(found.facts, websocket_routes_present=True))
+
+    service = service_for(read)
+    service.scan()
+    current[0] = "https://app.example"
+    changes = service.scan()["violationDetails"]["changes"]
+    assert [r["ruleId"] for r in changes["resolved"]] == ["SEC-CORS-001"]
+
+
+def test_a_rule_that_reports_beside_an_unknown_resolves_nothing(
+    service_for: ServiceFor, inputs_of: InputsOf, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "app.py").write_text("", encoding="utf-8")
+    found = [[Violation("GET /a", "a"), Violation("GET /b", "b")]]
+    unknown = [False]
+    rule = replace(report.RULES[0], check=lambda _i: outcome(found[0], unknown[0], "unread"), needs_source=False)
+    monkeypatch.setattr(report, "RULES", (replace(rule, applies=None),))
+    service = service_for(lambda: inputs_of(_cors_app("*"), tmp_path / "app.py"))
+    service.scan()
+    found[0], unknown[0] = [Violation("GET /a", "a")], True
+    changes = service.scan()["violationDetails"]["changes"]
+    assert (changes["resolvedCount"], changes["unverifiedCount"], changes["unchangedCount"]) == (0, 1, 1)
+
+
+async def _opaque(_scope: Any, _receive: Any, _send: Any) -> None:
+    """A mounted ASGI application whose routes cannot be read."""
+
+
+def test_an_opaque_mount_does_not_stop_the_comparison_of_the_middleware_rules(
+    service_for: ServiceFor, inputs_of: InputsOf, tmp_path: Path
+) -> None:
+    (tmp_path / "app.py").write_text("", encoding="utf-8")
+    current = ["*"]
+
+    def read() -> Inputs:
+        app = _cors_app(current[0])
+        app.mount("/legacy", _opaque)
+        return inputs_of(app, tmp_path / "app.py")
+
+    service = service_for(read)
+    service.scan()
+    current[0] = "https://app.example"
+    changes = service.scan()["violationDetails"]["changes"]
+    assert [r["ruleId"] for r in changes["resolved"]] == ["SEC-CORS-001"]
+    assert changes["complete"] is False
+
+
+def test_a_mount_that_became_opaque_resolves_no_finding_of_its_middleware(
+    service_for: ServiceFor, inputs_of: InputsOf, tmp_path: Path
+) -> None:
+    (tmp_path / "app.py").write_text("", encoding="utf-8")
+    mounted: list[Any] = [_cors_app("*"), _opaque]
+
+    def read() -> Inputs:
+        app = _cors_app("https://app.example")
+        app.mount("/legacy", mounted.pop(0))
+        return inputs_of(app, tmp_path / "app.py")
+
+    service = service_for(read)
+    assert "SEC-CORS-001" in [r["id"] for r in service.scan()["results"]]
+    changes = service.scan()["violationDetails"]["changes"]
+    assert "SEC-CORS-001" not in [r["ruleId"] for r in changes["resolved"]]
+    assert changes["unverifiedCount"] >= 1
+
+
+def test_a_scan_that_read_no_model_keeps_the_earlier_baseline(
+    service_for: ServiceFor, inputs_of: InputsOf, tmp_path: Path
+) -> None:
+    (tmp_path / "app.py").write_text("", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'shop'\n", encoding="utf-8")
+    before, after = (
+        replace(inputs_of(_cors_app(origin), tmp_path / "app.py"), project_root=tmp_path)
+        for origin in ("*", "https://app.example")
+    )
+    unread = replace(after, model=replace(after.model, limitations=("Mount /x could not be read.",)))
+    scans = [before, unread, after]
+    service = service_for(lambda: scans.pop(0))
+    changes = [service.scan() for _ in range(3)][-1]["violationDetails"]["changes"]
+    assert "SEC-CORS-001" in [r["ruleId"] for r in changes["resolved"]]

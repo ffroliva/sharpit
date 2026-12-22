@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Any, cast
 
-from sharpit.engine.collectors.database_advisor.catalog import Hit, Outcome, Source, Table
+from sharpit.engine.collectors.database_advisor.catalog import Hit, NoTargets, Outcome, Source, Table, settled
 
-_NO_SEQUENCES = "No declared Sequence was found on the mapped models."
+_NO_SEQUENCES = NoTargets("No declared Sequence was found on the mapped models.")
 _SEQUENCES_NOT_READ = "The sequences catalog was not read for this scan."
 _SEQUENCES_CUT = (
     "The sequences catalog was truncated at the configured row bound, so a declared sequence cannot be called missing."
@@ -135,4 +135,4 @@ def missing_sequence(source: Source, pairs: list[tuple[Table, Table]]) -> Outcom
             hits.append(hit)
         if reason is not None:
             unknown = unknown or reason
-    return hits or unknown or []
+    return settled(hits, unknown)
