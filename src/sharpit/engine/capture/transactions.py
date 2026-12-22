@@ -375,7 +375,7 @@ class TransactionRecorder:
     ) -> None:
         try:
             if has_offer_flat:
-                cast(Any, journal).offer_flat(event, size, started)
+                cast(Any, journal).offer_flat(event, size, started, event["failedOrSlow"])
             else:
                 journal.offer(event)
         except Exception as exc:  # noqa: BLE001 - publishing never alters the host's transaction

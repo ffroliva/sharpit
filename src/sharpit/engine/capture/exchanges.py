@@ -208,6 +208,11 @@ def http_event(
     }
 
 
+def failed_or_slow(status: int, duration_ms: int, threshold_ms: int) -> bool:
+    """``RequestSlowThreshold.isFailedOrSlow``: a 5xx response, or a request at or above a positive threshold."""
+    return status >= 500 or 0 < threshold_ms <= duration_ms
+
+
 def unavailable_report(reason: str) -> dict[str, Any]:
     """``HttpExchangesReport.unavailable``."""
     return {

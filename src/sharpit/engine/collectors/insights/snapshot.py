@@ -78,6 +78,9 @@ class Snapshot:
     open_transactions: tuple[dict[str, object], ...] = ()
     pools: Pools = Pools()  # ``poolFacts``
     open_connections: OpenConnections = OpenConnections()  # ``openConnections``: read before the journal
+    # how many of a source's first records the journal kept only because they failed or were slow. A statistic over
+    # ``records`` leaves them out; ``requests`` has none: every request that started after the loss horizon is retained.
+    reserved: Mapping[str, int] = field(default_factory=dict[str, int])
 
     @cached_property
     def request_index(self) -> RequestIndex:
@@ -175,4 +178,5 @@ def project(
         completeness["clears"],
         bool(completeness["httpSuspended"]),
         bool(completeness.get("clearedEvents", 0)),
+        reserved={s: completeness.get(f"reserved:{s}", 0) for s in records},
     )

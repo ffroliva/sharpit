@@ -23,7 +23,7 @@ import sharpit.fastapi.sink_ownership as sink_ownership
 from sharpit.engine import sqla
 from sharpit.engine.capture import route_path, under
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo, new_request_id
-from sharpit.engine.capture.exchanges import exchange_row, http_event
+from sharpit.engine.capture.exchanges import exchange_row, failed_or_slow, http_event
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.capture.logtail import SharpitLogHandler
 from sharpit.engine.capture.mail import HOOK as MAIL_HOOK
@@ -729,7 +729,14 @@ class CaptureMiddleware:
                             )
                     if journal is not None:
                         with _request_end_guard(wiring, self.ctx):
-                            journal.offer_flat(http_event(info, scope["headers"], started_epoch_ns, recorded, template))
+                            journal.offer_flat(
+                                http_event(info, scope["headers"], started_epoch_ns, recorded, template),
+                                flagged=failed_or_slow(
+                                    recorded,
+                                    (finished - info.started_ns) // 1_000_000,
+                                    self.ctx.settings.activity_request_slow_threshold_ms,
+                                ),
+                            )
                 # a failure here comes before the journal offer, the last step: that completion is lost
                 except Exception as exc:  # noqa: BLE001
                     wiring.hook_failed("request end", exc)
