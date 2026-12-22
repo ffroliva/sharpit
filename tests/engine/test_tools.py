@@ -265,7 +265,11 @@ def test_descriptions_ported_with_names_substituted():
     )
     assert "findings or unassessed candidates" in by_name["get_vulnerabilities_report"]
     assert "Lists vulnerable dependencies only" not in by_name["get_vulnerabilities_report"]
-    assert by_name["vulnerabilities_scan"].startswith("Run the Dependencies advisor's explicit OSV.dev scan")
+    assert by_name["vulnerabilities_scan"].startswith(
+        "Run the Dependencies advisor's explicit vulnerability scan (OSV.dev by default)"
+    )
+    assert "sends package names/versions to the configured vulnerability provider" in by_name["vulnerabilities_scan"]
+    assert "without contacting the configured vulnerability provider" in by_name["get_vulnerabilities_report"]
     assert by_name["get_rest_api_report"].startswith("Return the last completed REST API advisor report")
     assert by_name["get_rest_api_rule_violations"].startswith("Read one page of retained violations")
     assert by_name["rest_api_scan"].startswith("Actively inspect this application's routes")

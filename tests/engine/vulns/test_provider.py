@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from vulnfakes import FakeOpener
+from vulnfakes import FakeOpener, FakeProvider
 
 from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.collectors.vulns.epss import EpssClient
@@ -24,57 +23,6 @@ from sharpit.settings import SharpitSettings
 
 PARSER = Package("parser", "1.0.0", None)
 OTHER = Package("other", "2.0.0", None)
-
-
-class FakeProvider:
-    def __init__(
-        self,
-        *,
-        provider_id: str = "acme-sca",
-        display_name: str = "Acme SCA",
-        enabled: bool = True,
-        disabled_message: str = "Acme SCA scanning is disabled.",
-        public_network_default: bool = False,
-        handler: Callable[[ScanRequest], ScanOutcome] | None = None,
-    ) -> None:
-        self._id = provider_id
-        self._display_name = display_name
-        self._enabled = enabled
-        self._disabled_message = disabled_message
-        self._public_network_default = public_network_default
-        self._handler = handler
-        self.requests: list[ScanRequest] = []
-
-    @property
-    def id(self) -> str:
-        return self._id
-
-    @property
-    def display_name(self) -> str:
-        return self._display_name
-
-    @property
-    def enabled(self) -> bool:
-        return self._enabled
-
-    @property
-    def disabled_message(self) -> str:
-        return self._disabled_message
-
-    @property
-    def public_network_default(self) -> bool:
-        return self._public_network_default
-
-    def scan(self, request: ScanRequest) -> ScanOutcome:
-        self.requests.append(request)
-        if self._handler is not None:
-            return self._handler(request)
-        return ScanOutcome.scanned(
-            f"Scan completed against {self._display_name}.",
-            len(request.candidates),
-            [ScannedDependency(pkg, [], query_complete=True, detail_complete=True) for pkg in request.dependencies],
-            {},
-        )
 
 
 def _finding(
@@ -179,7 +127,7 @@ def test_custom_provider_supplies_scanner_name_and_normalizes_findings(tmp_state
 
 
 # ported: VulnerabilityScanServiceTests.disabledProviderAndRuntimeExceptionsFailClosedWithoutLeakingCredentials
-# Disabled-provider half only; the runtime-exception half of that test is not ported here.
+# Disabled-provider half; tests/fastapi/test_vulns_api.py ports the runtime-exception half over every surface.
 def test_custom_provider_disabled_refuses_scan_with_provider_message(tmp_state_dir: Path) -> None:
     provider = FakeProvider(
         provider_id="nexus-iq",
