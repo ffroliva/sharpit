@@ -95,7 +95,8 @@ def _pools(pools: Pools) -> str:
 
 def _holds(analysis: Analysis) -> str:
     holds = {
-        d.data_source: [h.ended_ns - h.obtained_ns for h in d.held if not h.still_open] for d, _ in analysis.demands
+        d.data_source: [h.ended_ns - h.obtained_ns for h in d.held if not (h.still_open or h.reserved)]
+        for d, _ in analysis.demands
     }
     medians = [f"`{name}` {millis(median(held))} ms" for name, held in sorted(holds.items()) if held]
     if not medians:
@@ -125,7 +126,7 @@ def _advice(m: Measurement) -> list[str]:
     return advice
 
 
-def _limitations(snapshot: Snapshot, measurements: list[Measurement]) -> list[str]:
+def _limitations(snapshot: Snapshot, measurements: list[Measurement], held: list[Held]) -> list[str]:
     limitations = list(LIMITATIONS)
     if any(facts.local for facts in snapshot.pools.known):
         limitations.append(
@@ -142,7 +143,15 @@ def _limitations(snapshot: Snapshot, measurements: list[Measurement]) -> list[st
         limitations.append(f"Excluded {counted(errors, 'failed connect')} from the timeouts.")
     evicted, dropped = snapshot.status.get("evictedEvents", 0), snapshot.status.get("droppedEvents", 0)
     if evicted or dropped:
-        limitations.append(f"The runtime journal evicted {evicted} events and dropped {dropped} at admission.")
+        limitations.append(
+            f"The runtime journal evicted {evicted} events and dropped {dropped} at admission; reserved timeout events "
+            "survive longer than routine checkouts."
+        )
+    if reserved := sum(lease.reserved for lease in held):
+        limitations.append(
+            f"Left out of the checkouts and the median holds: {counted(reserved, 'connection')} that the journal kept "
+            f"only because {'it was' if reserved == 1 else 'they were'} held long."
+        )
     if snapshot.open_connections.overflowed:
         limitations.append(
             "In-flight open-connection tracking reached its 4,096-lease cap; active concurrency is a lower bound."
@@ -156,6 +165,7 @@ def _limitations(snapshot: Snapshot, measurements: list[Measurement]) -> list[st
 
 
 def _rows(held: list[Held], timeouts: tuple[Owner, ...]) -> list[list[str]]:
+    held = [lease for lease in held if not lease.reserved]
     checkouts, timed_out = Counter(map(_route, held)), Counter(map(_route, timeouts))
     holds: dict[str, list[int]] = {}
     for lease in held:
@@ -186,12 +196,17 @@ def _finding(snapshot: Snapshot, analysis: Analysis) -> Finding:
     measurements = [m for _, m in analysis.demands]
     timed_out = {request_id for request_id, _ in timeouts if request_id}
     asked = timed_out | {lease.request_id for lease in held if lease.request_id}
+    total, old = counted(len(timeouts), "checkout"), analysis.reserved_timeouts
+    if old:
+        total += f" timed out ({old} of them kept by the journal only because {'it' if old == 1 else 'they'} failed)"
+    else:
+        total += " timed out"
     return Finding(
         key=SUBJECT,
         subject=SUBJECT,
         sufficient=True,
         sentence=(
-            f"At least {counted(len(timeouts), 'checkout')} timed out: {_where(timeouts)}. SQLAlchemy does not report "
+            f"At least {total}: {_where(timeouts)}. SQLAlchemy does not report "
             f"which pool a timeout came from. {_pools(snapshot.pools)}{_holds(analysis)}"
         ),
         eligible=max(1, len(asked)),
@@ -206,7 +221,7 @@ def _finding(snapshot: Snapshot, analysis: Analysis) -> Finding:
         exemplar_request_ids=_exemplars(held, timeouts),
         columns=COLUMNS,
         rows=_rows(held, timeouts),
-        limitations=_limitations(snapshot, measurements),
+        limitations=_limitations(snapshot, measurements, held),
     )
 
 

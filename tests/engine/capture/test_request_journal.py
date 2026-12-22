@@ -954,7 +954,7 @@ def test_targeted_selector_matches_full_view_byte_for_byte(exposure: Exposure, d
 
     status, records, _, horizon = journal.view(JOURNAL_SOURCES)
     full_seqs: dict[str, list[int]] = {}
-    for seq, (ev, _, _, _) in enumerate(journal._events):  # pyright: ignore[reportPrivateUsage]
+    for seq, (ev, *_) in enumerate(journal._events):  # pyright: ignore[reportPrivateUsage]
         full_seqs.setdefault(str(ev.get("source")), []).append(seq)
     evicted_fn = getattr(journal, "evicted_request_of", None)
     full_view = profile_from_events(

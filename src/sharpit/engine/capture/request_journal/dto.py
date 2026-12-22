@@ -260,7 +260,7 @@ def _percentile(sorted_values: list[int], p: int) -> int | None:
 def route_comparison(
     route: str | None, duration_micros: int, http_events: Iterable[Mapping[str, object]]
 ) -> dict[str, Any] | None:
-    """Build ``RouteComparisonDto`` across retained HTTP events sharing ``route``."""
+    """Build ``RouteComparisonDto`` across the ``http_events`` sharing ``route``; None when there is none."""
     if route is None:
         return None
     durations = sorted(

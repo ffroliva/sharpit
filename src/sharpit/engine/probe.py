@@ -7,7 +7,7 @@ import posixpath
 import re
 import threading
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, MutableMapping
 from dataclasses import dataclass
 from typing import Any, cast
 from urllib.parse import quote, unquote, urlsplit
@@ -324,18 +324,35 @@ def _detach_timed_out(
     return True
 
 
-class _Channel:
-    """The probe's ASGI ``receive``/``send`` pair: one request body, then a response capped at ``max_body`` bytes."""
+class RequestChannel:
+    """The ASGI ``receive``/``send`` of an in-process request.
 
-    def __init__(self, request_body: bytes, max_body: int) -> None:
+    ``receive`` gives the request once, then a disconnect when ``finished`` is set, which ``send`` does when the
+    response has ended. A subclass records the response in ``_record``.
+    """
+
+    def __init__(self, request_body: bytes = b"") -> None:
         self.request_body = request_body
-        self.max_body = max_body
-        self.sent_body = bytearray()
-        self.headers: list[tuple[bytes, bytes]] = []
-        self.status = 0
-        self.truncated = False
         self.finished = asyncio.Event()
         self._first_receive = True
+        self._trailers_announced = False
+
+    async def send(self, message: MutableMapping[str, Any]) -> None:
+        self._record(message)
+        if message["type"] == "http.response.start":
+            self._trailers_announced = message.get("trailers", False)
+        elif message["type"] == "http.response.body":
+            if message.get("more_body", False):
+                # a handler that streams without a pause must give up the loop, or the time limit cannot fire; no
+                # other message yields, so an answer that is already late is still read whole
+                await asyncio.sleep(0)
+            elif not self._trailers_announced:
+                self.finished.set()
+        elif message["type"] == "http.response.trailers":
+            self.finished.set()
+
+    def _record(self, message: MutableMapping[str, Any]) -> None:
+        raise NotImplementedError
 
     async def receive(self) -> dict[str, Any]:
         if self._first_receive:
@@ -344,7 +361,19 @@ class _Channel:
         await self.finished.wait()
         return {"type": "http.disconnect"}
 
-    async def send(self, message: dict[str, Any]) -> None:  # NOSONAR - ASGI send protocol requires a coroutine
+
+class _Channel(RequestChannel):
+    """The probe's channel: one request body, then a response capped at ``max_body`` bytes."""
+
+    def __init__(self, request_body: bytes, max_body: int) -> None:
+        super().__init__(request_body)
+        self.max_body = max_body
+        self.sent_body = bytearray()
+        self.headers: list[tuple[bytes, bytes]] = []
+        self.status = 0
+        self.truncated = False
+
+    def _record(self, message: MutableMapping[str, Any]) -> None:
         if message["type"] == "http.response.start":
             self.status = message["status"]
             self.headers = list(message.get("headers", []))

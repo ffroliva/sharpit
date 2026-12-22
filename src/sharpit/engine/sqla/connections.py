@@ -237,6 +237,7 @@ def _offer(ctx: SharpitContext, state: Checkout, held: int, connection_id: str) 
     if journal is None or recorder is None or not _listeners.routes_statements(ctx):
         return
     try:  # the event is built inside the guard: a failure loses this event, never the host's release
+        slow = recorder.slow_held(held)
         name = state.marks.name_for(ctx)
         size = _EVENT_BYTES + len(state.thread)
         for text in (state.trace_id, state.request_id, name):
@@ -249,7 +250,7 @@ def _offer(ctx: SharpitContext, state: Checkout, held: int, connection_id: str) 
                 "traceId": state.trace_id,
                 "thread": state.thread,
                 "requestId": state.request_id,  # checkout routed to its own request's context only
-                "failedOrSlow": recorder.slow_held(held),
+                "failedOrSlow": slow,
                 "dataSource": name,
                 "waitNanos": 0,
                 "statements": _count_statements(ctx, state, connection_id),
@@ -257,6 +258,7 @@ def _offer(ctx: SharpitContext, state: Checkout, held: int, connection_id: str) 
             },
             size,
             started=state.epoch_ms if state.request_id is not None or state.trace_id is not None else 0,
+            flagged=slow,
         )
     except Exception as exc:  # noqa: BLE001
         dispatch._context_failed(ctx, exc, "connection journal")

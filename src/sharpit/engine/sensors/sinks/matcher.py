@@ -96,6 +96,7 @@ def _build_row(
     at: int,
     request_id: str,
     raw_hash: int,
+    parameter_hash: int,
     redacted_hash: int,
 ) -> dict[str, object]:
     return {
@@ -112,6 +113,7 @@ def _build_row(
         "at": at,
         "requestId": request_id,
         "rawHash": raw_hash,
+        "parameterHash": parameter_hash,
         "redactedHash": redacted_hash,
     }
 
@@ -208,6 +210,7 @@ class SinkMatcher:
                     at=at,
                     request_id=req.id,
                     raw_hash=raw_hash,
+                    parameter_hash=match.hashes[idx] if match.hashes else raw_hash,
                     redacted_hash=redacted_hash,
                 )
             )
@@ -245,9 +248,10 @@ class SinkMatcher:
                 at=at,
                 request_id=req.id,
                 raw_hash=raw_hash,
+                parameter_hash=match.hashes[idx] if match.hashes else raw_hash,
                 redacted_hash=redacted_hash,
             )
-            for name in match.names
+            for idx, name in enumerate(match.names)
         )
 
     def check_url(

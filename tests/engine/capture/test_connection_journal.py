@@ -386,9 +386,9 @@ def test_connection_journal_offers_the_loss_start_the_ring_would_compute(monkeyp
     offered: list[tuple[dict[str, object], int]] = []
     original = journal.offer_flat
 
-    def spy(event: Any, size: int | None = None, started: int = -1) -> bool:
+    def spy(event: Any, size: int | None = None, started: int = -1, **reserve: Any) -> bool:
         offered.append((event, started))
-        return original(event, size, started)
+        return original(event, size, started, **reserve)
 
     monkeypatch.setattr(journal, "offer_flat", spy)
     token = _request(handle, "0123456789abcdef")

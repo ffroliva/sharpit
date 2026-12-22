@@ -593,3 +593,63 @@ def test_per_request_render_budget_drops_target_to_text_not_kept(tmp_path: Path,
     not_kept = [row for row in rows if row["target"] == "(text not kept)"]
     assert len(not_kept) == 1
     assert not_kept[0]["location"] == "inside a literal"
+
+
+def _parameters_confirmed_by(tmp_path: Path, queries: list[str], *, is_async: bool) -> list[str]:
+    """The parameters shown after one real request per query; a name used as an identifier shows only when confirmed."""
+    app, engine, handle = _setup(tmp_path)
+
+    def run(field: str, order: str) -> None:
+        with engine.connect() as conn:
+            conn.execute(sa.text(f"SELECT {field} FROM users ORDER BY {order}"))
+
+    if is_async:
+
+        @app.get("/list")
+        async def list_async(field: str, order: str) -> str:
+            await asyncio.sleep(0)
+            run(field, order)
+            return "ok"
+    else:
+
+        @app.get("/list")
+        def list_sync(field: str, order: str) -> str:
+            run(field, order)
+            return "ok"
+
+    try:
+        with _client(app) as client:
+            for query in queries:
+                assert client.get(f"/list?{query}").status_code == 200
+            report = _sensor(client, handle)
+    finally:
+        handle.uninstall_capture()
+        sqla.detach_all()
+    return sorted(row["parameter"] for row in report["rows"])
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_a_constant_parameter_is_not_confirmed_by_another_one_varying(
+    tmp_path: Path, recorded_audit_hook: object, is_async: bool
+) -> None:
+    del recorded_audit_hook
+    queries = ["field=name&order=status", "field=name&order=created_at"]
+    assert _parameters_confirmed_by(tmp_path, queries, is_async=is_async) == ["order"]
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_every_parameter_that_varies_between_two_requests_is_confirmed(
+    tmp_path: Path, recorded_audit_hook: object, is_async: bool
+) -> None:
+    del recorded_audit_hook
+    queries = ["field=name&order=status", "field=active&order=created_at"]
+    assert _parameters_confirmed_by(tmp_path, queries, is_async=is_async) == ["field", "order"]
+
+
+def test_a_parameter_varying_after_many_requests_that_kept_it_is_still_confirmed(
+    tmp_path: Path, recorded_audit_hook: object
+) -> None:
+    del recorded_audit_hook
+    orders = ["status", "created_at", "updated_at", "active", "id+DESC"]
+    queries = [f"field=name&order={order}" for order in orders] + ["field=active&order=status"]
+    assert _parameters_confirmed_by(tmp_path, queries, is_async=False) == ["field", "order"]
