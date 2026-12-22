@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Callable
 from threading import RLock
+from types import CodeType
 from typing import Any, cast
 
 TOOL_IDS = (3, 4)
@@ -42,6 +43,10 @@ class MonitoringTool:
         with self._lock:
             if not self._released:
                 self.monitoring.set_events(self.tool_id, events)
+
+    def listen_local(self, code: CodeType, events: int) -> None:
+        with self._lock:
+            self.monitoring.set_local_events(self.tool_id, code, events)
 
     def release(self) -> None:
         with self._lock:

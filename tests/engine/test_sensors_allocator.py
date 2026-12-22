@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import gc
 import json
 import os
 import subprocess
 import sys
 import threading
+import weakref
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -230,6 +232,108 @@ def test_claim_clears_previous_owner_callback_for_stale_local_event() -> None:
 
     assert stale_calls == []
     tool.release()
+
+
+def _watched(name: str = "watched") -> Callable[[int], int]:
+    """A fresh function, compiled anew: two calls give equal code objects that are not the same object."""
+    space: dict[str, Any] = {}
+    exec(f"def {name}(x):\n    return x\n", space)
+    return space[name]
+
+
+def _claimed() -> tuple[Any, Any]:
+    monitoring: Any = sys.monitoring
+    tool = MonitoringToolAllocator(monitoring=monitoring).claim()
+    if tool is None:
+        pytest.skip("tool ids 3 and 4 are occupied")
+    return monitoring, tool
+
+
+def test_release_clears_every_local_event() -> None:
+    monitoring, tool = _claimed()
+    functions = [_watched(), _watched()]  # equal code objects: a set of code objects would keep one of the two
+    start = monitoring.events.PY_START
+    for function in functions:
+        tool.listen_local(function.__code__, start)
+
+    tool.release()
+
+    monitoring.use_tool_id(tool.tool_id, "probe")
+    left = [monitoring.get_local_events(tool.tool_id, function.__code__) for function in functions]
+    monitoring.free_tool_id(tool.tool_id)
+    assert left == [0, 0]
+
+
+def test_a_reclaimed_id_gets_no_stale_event() -> None:
+    monitoring, tool = _claimed()
+    function, own = _watched(), _watched("own")
+    start = monitoring.events.PY_START
+    tool.listen_local(function.__code__, start)
+    tool.release()
+
+    seen: list[str] = []
+    monitoring.use_tool_id(tool.tool_id, "next owner")
+    try:
+        monitoring.register_callback(tool.tool_id, start, lambda code, _offset: seen.append(code.co_name))
+        monitoring.set_local_events(tool.tool_id, own.__code__, start)
+        function(1)
+        own(1)
+    finally:
+        monitoring.set_local_events(tool.tool_id, own.__code__, 0)
+        monitoring.register_callback(tool.tool_id, start, None)
+        monitoring.free_tool_id(tool.tool_id)
+    assert seen == ["own"]
+
+
+def test_a_local_event_switched_off_or_asked_for_after_release_is_not_set() -> None:
+    monitoring, tool = _claimed()
+    switched_off, late = _watched(), _watched("late")
+    start = monitoring.events.PY_START
+    tool.listen_local(switched_off.__code__, start)
+    tool.listen_local(switched_off.__code__, 0)
+    off = monitoring.get_local_events(tool.tool_id, switched_off.__code__)
+    tool.release()
+
+    monitoring.use_tool_id(tool.tool_id, "next owner")
+    tool.listen_local(late.__code__, start)
+    after = monitoring.get_local_events(tool.tool_id, late.__code__)
+    monitoring.set_local_events(tool.tool_id, late.__code__, 0)
+    monitoring.free_tool_id(tool.tool_id)
+    assert off == 0
+    assert after == 0
+
+
+def test_release_leaves_a_new_owners_local_events_alone() -> None:
+    monitoring, tool = _claimed()
+    function = _watched()
+    start = monitoring.events.PY_START
+    tool.listen_local(function.__code__, start)
+    monitoring.free_tool_id(tool.tool_id)
+    monitoring.use_tool_id(tool.tool_id, "next owner")
+    monitoring.set_local_events(tool.tool_id, function.__code__, start)
+
+    tool.release()
+
+    owner, events = (
+        monitoring.get_tool(tool.tool_id),
+        monitoring.get_local_events(tool.tool_id, function.__code__),
+    )
+    monitoring.set_local_events(tool.tool_id, function.__code__, 0)
+    monitoring.free_tool_id(tool.tool_id)
+    assert owner == "next owner"
+    assert events == start
+
+
+def test_a_local_event_keeps_no_code_object_alive() -> None:
+    monitoring, tool = _claimed()
+    function = _watched()
+    code = weakref.ref(function.__code__)
+    tool.listen_local(function.__code__, monitoring.events.PY_START)
+    del function
+    gc.collect()
+    held = code()
+    tool.release()
+    assert held is None
 
 
 def test_coverage_sysmon_keeps_its_tool_id_and_data(tmp_path: Path) -> None:
