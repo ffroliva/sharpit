@@ -151,7 +151,7 @@ def test_a_detached_connection_ends_its_lease_and_is_marked(pooled: Any):
     conn.close()
     assert (held, opened.leases) == (1, ())
     assert opened.leaked == {}
-    assert facts.may_have_waited is True
+    assert facts.doubts == (leases.DETACHED,)
 
 
 def test_leases_past_the_cap_make_the_list_incomplete_until_they_end(pooled: Any, monkeypatch: pytest.MonkeyPatch):
@@ -291,7 +291,7 @@ def test_a_pool_that_opened_every_connection_before_the_capture_is_not_followed_
         pass
     facts = _facts(_handle(engine))
     assert facts.most < facts.maximum
-    assert facts.may_have_waited is True
+    assert facts.doubts == (leases.SEEN_LATE,)
 
 
 def test_a_sample_does_not_take_the_lock_of_the_pool(pooled: Any, monkeypatch: pytest.MonkeyPatch):
@@ -347,8 +347,8 @@ def test_a_gap_in_the_events_leaves_the_pools_and_the_window_unproven(pooled: An
     sqla.remove(pooled.context)
     sqla.add(pooled.context, statements=True, discovery=True)
     assert before == (False, ())
-    assert _facts(pooled).may_have_waited is True
-    assert leases.pool_facts(pooled.context).gaps != ()
+    assert _facts(pooled).doubts == (leases.UNSEEN,)
+    assert leases.pool_facts(pooled.context).gaps == (leases.SUSPENDED,)
 
 
 def test_a_context_suspended_while_another_one_listens_has_a_gap_of_its_own(pooled: Any, tmp_path: Path):

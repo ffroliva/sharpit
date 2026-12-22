@@ -1,11 +1,13 @@
 """Connections held now, and what is known of each pool (BootUI ``OpenConnectionLease``, ``PoolFacts``).
 
 SQLAlchemy reports no wait for a connection: nothing fires when a caller starts to wait, nor when it gives up. A caller
-waits only while every slot is taken, so a pool that always had a free one made nobody wait. A full pool proves nothing.
-``PoolMarks`` keeps the most slots ever taken at once, for the process, whoever took them (sharpit's own reads too).
+waits only while every slot is taken, but neither a pool seen full nor one not seen full proves anything about waits.
+``PoolMarks`` keeps the most slots seen taken at once, whoever took them (sharpit's own reads too).
 
-A queue pool opens a connection only when none is idle, so the most connections it had open is the most it had out at
-once. Both numbers count a connection that is still being opened. The counters read here take no lock.
+A queue pool opens a connection only when none is idle, so the connections it has open tell how many it had out at once.
+The number is a lower bound: it is read at pool events, so a connection that is still being opened counts only when
+another event fires meanwhile, and overflow connections closed before the first event are gone. The counters read here
+take no lock.
 
 A detach and a failed connect give a slot back without a ``checkin``, so what the pool reached before can go unseen:
 both are marked, and leave the waits of that pool unknown.
@@ -53,13 +55,13 @@ _open: dict[Checkout, None] = {}
 _untracked = 0  # leases opened past the cap and not released yet
 _marks: dict[int, PoolMarks] = {}  # by the pool's id, until ``_collected`` takes it out
 _gone: deque[PoolMarks] = deque()
-_left_out = False  # a pool is gone without a record: it made nobody wait, or its record was given up
+_left_out = False  # a pool is gone without a record: nothing pointed at a wait there, or its record was given up
 _lost = False  # a record was given up
 _following = False  # the pool listeners are on
 
 
 class PoolMarks:
-    """One pool's limits, and the most connections it had out at once."""
+    """One pool's limits, and the most connections it was seen to have out at once."""
 
     __slots__ = ("leaked", "maximum", "most", "names", "pool", "queues", "timeout_ms", "unproven")
 
@@ -131,7 +133,7 @@ class PoolFacts:
     data_source: str | None
     maximum: int | None  # None: it has no limit, or sharpit does not know its class (``may_have_waited``)
     timeout_ms: int | None  # None: a caller waits for ever, or never
-    most: int  # connections out at once, over the pool's life
+    most: int  # connections seen out at once: a lower bound
     doubts: tuple[str, ...] = ()  # why a caller may have waited here
     current: bool = True  # a registered engine uses it now
     local: bool = False  # the database runs on this machine
@@ -154,7 +156,7 @@ def marks_of(pool: Any) -> PoolMarks:
 
 
 def _collected(key: int, marks: PoolMarks) -> None:
-    """The pool is gone. One that provably made nobody wait leaves no record."""
+    """The pool is gone. One without a doubt leaves no record."""
     global _left_out, _lost  # noqa: PLW0603
     try:
         if _marks.get(key) is not marks:

@@ -3,7 +3,8 @@
 BootUI reports each data source whose checkouts ran into the pool's timeout. SQLAlchemy does not say which pool a
 timeout came from, so sharpit reports the timeouts of the process in one finding, beside the facts of each known pool.
 BootUI's second trigger, a 99th-percentile wait above 50 ms at a full pool, needs the wait of each checkout, which
-SQLAlchemy does not report either: a pool whose waits are not ruled out is counted as undecided, never as free of them.
+SQLAlchemy does not report either: a data source whose waits are not ruled out is reported as undecided, with the
+reason, and for the others the check states what was recorded, never that nobody waited.
 The measurement and its limits are in ``insights/pool_demand.py``.
 """
 
@@ -29,13 +30,15 @@ IMPLEMENTED = True
 COLUMNS = ["Route or source", "Checkouts", "Timeouts", "Median hold (ms)"]
 UNATTRIBUTED = "Unattributed / background"
 SUBJECT = "Connection pools of this process"
+UNSEEN_WAIT = "A wait while connection attempts were failing is not seen."
 LIMITATIONS: tuple[str, ...] = (
     "The number of timeouts is a minimum: one that the application handles without logging it is not recorded.",
     "A listed pool did not necessarily time out, and a pool that sharpit did not observe may have: one of an "
     "unregistered engine with no pool event since the capture began, or one of another process that passed its error "
     "on.",
-    "The most connections checked out at once is counted over the life of a pool, not only in the recorded window, and "
-    "a connection that is still being opened counts.",
+    "The number of connections checked out at once is the most that sharpit saw, a lower bound: connections that were "
+    "still being opened, and use before the capture began, may be missing from it.",
+    UNSEEN_WAIT,
     "SQLAlchemy does not report how long a checkout waited, so the waits of the other checkouts are unknown and no "
     "larger pool is simulated.",
     "Counts only connections taken from this process's SQLAlchemy pools; direct driver connections, other processes "
@@ -67,7 +70,7 @@ def _pool(facts: PoolFacts) -> str:
         return f"{name} ({'limit not known' if facts.may_have_waited else 'no pool limit'})"
     timeout = "no pool timeout" if facts.timeout_ms is None else f"pool timeout {facts.timeout_ms} ms"
     limit = counted(facts.maximum, "connection")
-    return f"{name} (limited to {limit}, {timeout}, at most {facts.most} checked out at once)"
+    return f"{name} (limited to {limit}, {timeout}, at least {facts.most} seen checked out at once)"
 
 
 def _reached(facts: PoolFacts) -> bool:
@@ -75,8 +78,8 @@ def _reached(facts: PoolFacts) -> bool:
 
 
 def _pools(pools: Pools) -> str:
-    """Every known pool, those that reached their limit first so that a cut leaves the others out."""
-    known = sorted(pools.known, key=lambda f: (not _reached(f), f.data_source or "~", not f.current))
+    """Every known pool, by name: an order by how full each was seen would point at one."""
+    known = sorted(pools.known, key=lambda f: (f.data_source is None, f.data_source or "", not f.current))
     if not known:
         return "The pools of this process are not known."
     shown, cut = known[:MAX_POOLS], known[MAX_POOLS:]
@@ -86,7 +89,7 @@ def _pools(pools: Pools) -> str:
         at_limit = sum(map(_reached, cut))
         text += f" Left out of this list: {counted(len(cut), 'more pool')}, {at_limit} of them seen at the limit."
     if pools.left_out:
-        text += " Pools that no longer exist are left out of this list."
+        text += " Some other pools that no longer exist are not in this list."
     return text
 
 
@@ -207,30 +210,33 @@ def _finding(snapshot: Snapshot, analysis: Analysis) -> Finding:
     )
 
 
+def _undecided(measurements: list[Measurement]) -> str:
+    total = len(measurements)
+    reasons = Counter(doubt for m in measurements for doubt in m.doubts)
+    named = [reason if total == 1 else f"{reason} ({n} of {total})" for reason, n in reasons.items()]
+    return (
+        f"{counted(total, 'data source')} {'is' if total == 1 else 'are'} undecided: {'; '.join(named)}. SQLAlchemy "
+        "does not report how long a checkout waited."
+    )
+
+
 def _uncounted(analysis: Analysis) -> str | None:
-    clear = sum(m.free_of_waits for _, m in analysis.demands)
-    judged = ""
-    if clear:
-        judged = (
-            f"{counted(clear, 'data source')} had a free connection at every checkout and release in the recorded "
-            "window, or had no pool limit."
-        )
+    undecided = [m for _, m in analysis.demands if m.doubts]
     parts: list[str] = []
-    if unknown := len(analysis.demands) - clear:
+    if clear := len(analysis.demands) - len(undecided):
         parts.append(
-            f"{counted(unknown, 'data source')} cannot be judged, so whether a checkout waited is unknown (SQLAlchemy "
-            "does not report it)"
+            f"For {counted(clear, 'data source')}, no checkout timeout was recorded, and no recorded checkout found "
+            f"every connection in use. {UNSEEN_WAIT}"
         )
+    if undecided:
+        parts.append(_undecided(undecided))
     if analysis.unplaced:
-        parts.append(f"{counted(analysis.unplaced, 'connection event')} had no data source name or checkout time")
-    gaps = "; ".join(parts) + "." if parts else ""
-    return f"{judged} {gaps}".strip() or None  # apart: ``agent_view`` reads the first as judged, the second as a gap
+        parts.append(f"{counted(analysis.unplaced, 'connection event')} had no data source name or checkout time.")
+    return " ".join(parts) or None
 
 
 def evaluate(snapshot: Snapshot) -> Evaluation:
+    """BootUI counts every data source with a recorded connection or failed connect as work, an undecided one too."""
     analysis = analyse(snapshot)
     findings = [_finding(snapshot, analysis)] if analysis.timeouts else []
-    judged = [demand for demand, m in analysis.demands if findings or m.free_of_waits]
-    touched = {h.request.request_id for demand in judged for h in demand.held if h.request}
-    touched |= {request.request_id for _, request in analysis.timeouts if request}
-    return Evaluation(len(touched), findings, _uncounted(analysis), has_eligible_work=bool(judged or findings))
+    return Evaluation(len(analysis.touched), findings, _uncounted(analysis), has_eligible_work=bool(analysis.demands))

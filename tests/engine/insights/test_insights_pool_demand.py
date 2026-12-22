@@ -155,12 +155,20 @@ def test_the_reasons_of_several_undecided_data_sources_are_counted():
     )
 
 
-# ported: PoolDemand.collectEvents, whose failed attempts are work of their data source and of their request
 def test_a_failed_connect_alone_is_eligible_work():
+    """BootUI's ``collectEvents`` counts a failed attempt as work of its data source and of its request."""
     run = Run(replace(QUIET, doubts=(leases.CONNECT_FAILED,)))
     run.request("GET /a", failure())
     check = run.check()
     assert (check["status"], check["eligibleRequests"]) == ("EVALUATED", 1)
+
+
+def test_an_undecided_data_source_used_outside_any_request_is_eligible_work():
+    run = Run(FULL)
+    run.offer(connection(0, 5))
+    check = run.check()
+    assert (check["status"], check["eligibleRequests"]) == ("EVALUATED", 0)
+    assert check["reason"] == f"1 data source is undecided: a pool was full at least once. {UNKNOWN}"
 
 
 def test_a_cleared_recording_is_the_reason_of_an_undecided_data_source():

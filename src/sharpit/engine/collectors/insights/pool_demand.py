@@ -1,7 +1,8 @@
 """What the recorded connections say about each data source (BootUI ``PoolDemand.measure``, v2.8.0).
 
 BootUI measures how long each checkout waited. SQLAlchemy reports no wait, so sharpit never computes one from a zero:
-``Measurement.free_of_waits`` says only whether the evidence rules every wait of the recorded window out.
+``Measurement.doubts`` says why a wait of the recorded window is not ruled out. Without a doubt the evidence is still
+only what was recorded: a wait while connection attempts were failing leaves no trace.
 
 Not ported, because each needs the wait of the checkouts that succeeded: the queue-pressure trigger, the wait
 percentiles, the peak queue and the first-in first-out replay that sizes a larger pool.
@@ -21,7 +22,7 @@ from typing import NamedTuple, cast
 
 from sharpit.engine.collectors.insights.requests import Request, count, most_at_once, project_requests, text_or_none
 from sharpit.engine.collectors.insights.snapshot import Snapshot
-from sharpit.engine.sqla.leases import PoolFacts
+from sharpit.engine.sqla.leases import SUSPENDED, PoolFacts
 
 POOL_TIMEOUT = "sqlalchemy.exc.TimeoutError"  # SQLAlchemy raises it for a pool timeout and nothing else
 
@@ -58,7 +59,7 @@ class HoldTime:
 class Measurement:
     data_source: str
     pools: tuple[PoolFacts, ...]  # every known pool that had the name; ``hold`` and the counts are of all of them
-    free_of_waits: bool  # False: unknown
+    doubts: tuple[str, ...]  # why a caller may have waited; empty: nothing recorded points at a wait
     completed: int
     in_flight: int
     connect_errors: int
@@ -80,6 +81,7 @@ class Demand:
 class Analysis:
     demands: tuple[tuple[Demand, Measurement], ...]
     timeouts: tuple[Owner, ...]
+    touched: frozenset[str]  # the requests with a connection, a failed connect or a timeout
     unplaced: int  # connection events without a data source name or a checkout time
 
 
@@ -165,24 +167,28 @@ def _hold_time(completed: list[Held], elsewhere: Mapping[str, list[Span]]) -> Ho
     return HoldTime(total, sql_total, outbound_total, top if top and non_sql_by_route[top] else None)
 
 
-def _window_is_whole(snapshot: Snapshot) -> bool:
-    """No event of the recorded window is missing: a missing one can be a timeout, or a pool that was full."""
-    return (
-        not snapshot.pools.gaps
-        and snapshot.available("exception")
-        and not (snapshot.cleared_events or snapshot.http_suspended or snapshot.status.get("droppedEvents"))
-    )
+def _window_doubts(snapshot: Snapshot, timeouts: tuple[Owner, ...]) -> list[str]:
+    """Why every data source is undecided: a missing event can be a timeout, or a pool that was full."""
+    found = {
+        "a checkout timed out, and SQLAlchemy does not report at which pool": timeouts,
+        "exceptions are not available": not snapshot.available("exception"),
+        "the recording was cleared": snapshot.cleared_events,
+        SUSPENDED: snapshot.http_suspended,
+        "an event was dropped": snapshot.status.get("droppedEvents"),
+    }
+    return [*snapshot.pools.gaps, *(reason for reason, holds in found.items() if holds)]
 
 
 def _measured(
-    snapshot: Snapshot, demand: Demand, elsewhere: Mapping[str, list[Span]], *, can_be_free: bool
+    snapshot: Snapshot, demand: Demand, elsewhere: Mapping[str, list[Span]], window_doubts: list[str]
 ) -> Measurement:
     pools = tuple(facts for facts in snapshot.pools.known if facts.data_source == demand.data_source)
+    doubts = [doubt for facts in pools for doubt in facts.doubts] if pools else ["its pool is not known"]
     completed = [lease for lease in demand.held if not lease.still_open]
     return Measurement(
         data_source=demand.data_source,
         pools=pools,
-        free_of_waits=can_be_free and bool(pools) and not any(facts.may_have_waited for facts in pools),
+        doubts=tuple(dict.fromkeys([*doubts, *window_doubts])),
         completed=len(completed),
         in_flight=len(demand.held) - len(completed),
         connect_errors=demand.connect_errors,
@@ -208,6 +214,7 @@ class _Collector:
     def __init__(self, snapshot: Snapshot) -> None:
         self.snapshot = snapshot
         self.demands: dict[str, Demand] = {}
+        self.touched: set[str] = set()
         self.unplaced = 0
 
     @cached_property
@@ -222,12 +229,16 @@ class _Collector:
         owner = self.snapshot.request_index.owner(event)
         if owner is None:
             return text_or_none(event.get("requestId")), None
-        return owner.request_id, self.requests.get(owner.request_id)
+        request = self.requests.get(owner.request_id)
+        if request is not None:
+            self.touched.add(request.request_id)
+        return owner.request_id, request
 
     def connection(self, event: dict[str, object]) -> None:
         name = text_or_none(event.get("dataSource"))
         if name is not None and event.get("failed"):
             self._demand(name).connect_errors += 1
+            self._owner(event)  # its request is counted, as BootUI's
             return
         obtained, took = count(event.get("checkoutNanos")), count(event.get("durationNanos"))
         if name is None or obtained is None or took is None or obtained < 0 or took < 0:
@@ -278,12 +289,11 @@ def analyse(snapshot: Snapshot) -> Analysis:
         collector.connection(event)
     collector.open_leases()
     demands, timeouts = collector.demands.values(), tuple(collector.timeouts())
-    can_be_free = not timeouts and _window_is_whole(snapshot)
+    window_doubts = _window_doubts(snapshot, timeouts)
     return Analysis(
-        tuple(
-            (d, _measured(snapshot, d, _elsewhere(demands, d.data_source), can_be_free=can_be_free)) for d in demands
-        ),
+        tuple((d, _measured(snapshot, d, _elsewhere(demands, d.data_source), window_doubts)) for d in demands),
         timeouts,
+        frozenset(collector.touched),
         collector.unplaced,
     )
 

@@ -230,7 +230,7 @@ def test_no_pool_reads_as_free_of_waits_while_the_window_holds_a_timeout(tmp_pat
     shop = Shop(tmp_path)
     with Connecting(shop, "slow"):
         shop.time_out("slow")
-    assert "1 data source is undecided: a pool was full at least once" in shop.reason()
+    assert "1 data source is undecided: a checkout timed out, and" in shop.reason()
     assert f"The one pool observed in this process: `{shop.name('slow')}`" in shop.only()["sentence"]
 
 
