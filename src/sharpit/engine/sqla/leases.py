@@ -2,8 +2,8 @@
 
 SQLAlchemy reports no wait for a connection: nothing fires when a caller starts to wait, nor when it gives up. What its
 public events do show is when a pool had every slot taken. A caller waits only then, so a pool that was never full made
-nobody wait. A full pool proves nothing: somebody may have waited, or not. ``PoolMarks`` keeps the last time of each
-fact that decides it, for the process, whoever took the connection (sharpit's own reads take slots too).
+nobody wait. A full pool proves nothing: somebody may have waited, or not. ``PoolMarks`` keeps the times that decide it,
+for the process, whoever took the connection (sharpit's own reads take slots too).
 
 ``checkedout()`` still counts the slot during ``checkin``, so sampling there and at ``checkout`` sees every full
 interval that ends in a release. One that ends in a ``detach`` or in a failed connect fires no such sample: both are
@@ -11,6 +11,10 @@ marked, and make the answer unknown.
 
 ``checkedout()`` takes the lock that every caller of the pool shares, so it is asked only once the pool has opened every
 connection it may open; before that no caller can wait.
+
+A pool dies with its engine, and ``Engine.dispose()`` replaces it. When a caller may have waited at it, its marks stay
+in ``_gone``: numbers and names, so no pool, engine or connection is kept alive. Past ``MAX_GONE`` only the time until
+when a lost one may have counted stays (``Pools.forgotten_ns``), which makes an answer unknown, never clean.
 """
 
 from __future__ import annotations
@@ -19,9 +23,10 @@ import math
 import threading
 import time
 import weakref
-from collections.abc import Mapping
+from collections import deque
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from sharpit.engine import sqla as _sqla
 from sharpit.engine.sqla.inspect import maximum_pool_size
@@ -32,42 +37,97 @@ if TYPE_CHECKING:
     from sharpit.engine.sqla.inspect import EngineRegistry
 
 MAX_TRACKED = 4096  # SqlTraceRecorder.MAX_TRACKED_OPEN_CHECKOUTS
+MAX_GONE = 64  # pools that are gone and may have made a caller wait
 MARKS_KEY = "sharpit_pool"  # the pool's marks in a record's ``info``: a release names no pool
 
 # reentrant: the garbage collector can run a pool event on a thread that already holds it
 _lock = threading.RLock()
 _open: dict[Checkout, None] = {}
 _untracked = 0  # leases opened past the cap and not released yet
-_marks: weakref.WeakKeyDictionary[Any, PoolMarks] = weakref.WeakKeyDictionary()
-_followed_since: weakref.WeakKeyDictionary[SharpitContext, int] = weakref.WeakKeyDictionary()
+_marks: dict[int, PoolMarks] = {}  # by the pool's id, until ``_collected`` takes it out
+_gone: deque[PoolMarks] = deque()
+_forgotten = (0, 0)  # when the last record fell out of ``_gone``: ``perf_counter_ns``, and epoch milliseconds
+_following = False  # the pool listeners are on
+_followed_ms = 0  # since when, epoch milliseconds
+
+Reason = Literal[
+    "unknown-pool",  # a pool class whose queueing sharpit does not know
+    "not-followed",  # the pool's events were not followed from its first connection
+    "was-full",
+    "detached",  # a connection left the pool: a full interval may have ended unseen
+    "connect-failed",  # as above
+]
+
+
+@dataclass(frozen=True)
+class Doubt:
+    """A caller may have waited at the pool. A pool without one had a free connection all the time, or no queue."""
+
+    after_ms: int  # epoch milliseconds: up to here it had a free connection; 0: that is not known
+    until_ms: int  # epoch milliseconds: the last reason
+    reasons: Mapping[Reason, int]  # the last time of each, on the clock of ``checkoutNanos``
 
 
 class PoolMarks:
-    """One pool's monotonic marks (``perf_counter_ns``, the clock of ``checkoutNanos``); 0 means never."""
+    """One pool's limits and monotonic marks (``perf_counter_ns``, the clock of ``checkoutNanos``); 0 means never."""
 
     __slots__ = (
-        "detached_ns", "failed_ns", "from_start", "full_ns", "leaked", "max_overflow", "maximum", "pool", "since_ns",
+        "detached_ns", "failed_ns", "free_ms", "full_ns", "gone_ms", "known", "leaked", "max_overflow", "maximum",
+        "names", "pool", "queues", "since_ns", "timeout_ms",
     )  # fmt: skip
 
     def __init__(self, pool: Any) -> None:
-        self.pool = weakref.ref(pool)
+        key = id(pool)
+        self.pool = weakref.ref(pool, lambda _: _collected(key, self))
+        self.names: dict[str, str] = {}  # the data source it is, by the id of the context that registered its engine
         self.maximum = maximum_pool_size(pool)
         self.max_overflow = 0 if self.maximum is None else self.maximum - pool.size()
+        self.known, self.queues = _queueing(pool)
+        self.timeout_ms = _timeout_ms(pool) if self.queues else None
+        self.full_ns = self.detached_ns = self.failed_ns = self.leaked = 0
+        # epoch milliseconds: the last time it had a free connection before it was first full. An exception is dated
+        # with that clock. The slot of a connection still being opened is taken before any event says so, hence not the
+        # time of the first full mark
+        self.free_ms = _epoch_ms()
+        self.gone_ms: int | None = None
         # a queue pool keeps the first ``size()`` connections it opens, so one that has opened fewer was never full:
         # following it from now on misses nothing. Connects that failed before now are the one thing this cannot see
-        self.from_start = self.maximum is not None and pool.overflow() < 0
-        self.full_ns = self.detached_ns = self.failed_ns = self.leaked = 0
-        self.since_ns = time.perf_counter_ns()
+        from_start = _following and self.maximum is not None and pool.overflow() < 0
+        self.since_ns = 0 if from_start else time.perf_counter_ns()
 
     def sample(self) -> None:
         """Mark the pool full when every slot is taken now. Counters only: nothing borrows a connection."""
-        if (
-            self.maximum is not None
-            and (pool := self.pool()) is not None
-            and pool.overflow() >= self.max_overflow
-            and pool.checkedout() >= self.maximum
-        ):
+        if self.maximum is None or (pool := self.pool()) is None:
+            return
+        now_ms = 0 if self.full_ns else _epoch_ms()  # before the counters: the pool can fill right after them
+        if pool.overflow() >= self.max_overflow and pool.checkedout() >= self.maximum:
             self.full_ns = time.perf_counter_ns()
+        elif not self.full_ns:
+            self.free_ms = now_ms
+
+    def name_for(self, ctx: SharpitContext) -> str | None:
+        """The pool's data source name for ``ctx``. Kept, so that the pool still has it once it is gone."""
+        name = self.names.get(ctx.context_id)
+        registry = ctx.capture.engine_registry
+        if name is None and registry is not None and (name := registry.name_of_pool(self.pool())) is not None:
+            self.names[ctx.context_id] = name
+        return name
+
+    def doubt(self) -> Doubt | None:
+        now = time.perf_counter_ns()
+        if not self.known:
+            return Doubt(0, _epoch_ms(), {"unknown-pool": now})
+        found: dict[Reason, int] = {
+            "not-followed": self.since_ns,
+            "was-full": self.full_ns,
+            "detached": self.detached_ns,
+            "connect-failed": self.failed_ns,
+        }
+        reasons: dict[Reason, int] = {reason: at for reason, at in found.items() if at}
+        if not self.queues or not reasons:
+            return None
+        after_ms = self.free_ms if reasons.keys() == {"was-full"} else 0
+        return Doubt(after_ms, _epoch_ms() - (now - max(reasons.values())) // 1_000_000, reasons)
 
 
 class Lease(NamedTuple):
@@ -91,33 +151,57 @@ class OpenConnections:
 
 @dataclass(frozen=True)
 class PoolFacts:
-    """One registered engine's pool: its limits, and its marks. ``data_source`` is the registry's display name, which
-    holds the host, port and database of the engine's URL, never its user, password or query."""
+    """One pool's limits, and what its marks leave open. ``data_source`` is the registry's display name, which holds the
+    host, port and database of the engine's URL, never its user, password or query; None: no registered engine's."""
 
-    data_source: str
-    queues: bool | None  # a caller can wait for a slot; None: a pool class sharpit does not know
+    data_source: str | None
     maximum: int | None
     timeout_ms: int | None  # None: a caller waits for ever, or never
-    local: bool  # the database runs on this machine
-    since_ns: int  # its events were followed from here on, without a gap; 0: from its first connection
-    full_ns: int
-    full_ms: int | None  # ``full_ns`` on the wall clock, which an exception is dated with; None: never full
-    detached_ns: int
-    failed_ns: int
+    doubt: Doubt | None
+    local: bool = False  # the database runs on this machine
+    gone_ms: int | None = None  # epoch milliseconds: when the pool was collected
 
 
 @dataclass(frozen=True)
 class Pools:
-    """The facts of the registered engines' pools, by data source name."""
+    """Every pool the process is known to have had since ``followed_ms``."""
 
-    named: Mapping[str, PoolFacts] = field(default_factory=dict[str, PoolFacts])
-    # until when a pool of no registered engine can have timed out a caller; None: none was seen full
-    unnamed_until_ms: int | None = None
+    named: Mapping[str, PoolFacts] = field(default_factory=dict[str, PoolFacts])  # the registered engines' pools now
+    others: tuple[PoolFacts, ...] = ()  # those an engine had before, those that are gone, those of other engines
+    followed_ms: int = 0
+    # until when a pool counted whose record is lost: ``perf_counter_ns``, and epoch milliseconds
+    forgotten_ns: int = 0
+    forgotten_ms: int = 0
+
+    def __iter__(self) -> Iterator[PoolFacts]:
+        yield from self.named.values()
+        yield from self.others
+
+
+def _epoch_ms() -> int:
+    return time.time_ns() // 1_000_000
 
 
 def marks_of(pool: Any) -> PoolMarks:
-    marks = _marks.get(pool)
-    return marks if marks is not None else _marks.setdefault(pool, PoolMarks(pool))
+    marks = _marks.get(id(pool))
+    return marks if marks is not None else _marks.setdefault(id(pool), PoolMarks(pool))
+
+
+def _collected(key: int, marks: PoolMarks) -> None:
+    """The pool is gone. One that provably made nobody wait leaves nothing behind."""
+    global _forgotten  # noqa: PLW0603
+    try:
+        if _marks.get(key) is not marks:
+            return
+        marks.gone_ms = _epoch_ms()
+        if marks.doubt() is not None:
+            _gone.append(marks)  # before it leaves ``_marks``: a reader finds it in one of the two
+            if len(_gone) > MAX_GONE:
+                _forgotten = (time.perf_counter_ns(), _epoch_ms())  # before the loss, for the same reason
+                _gone.popleft()
+        del _marks[key]
+    except Exception:  # noqa: BLE001, S110 - runs in the host's garbage collection, also while the process ends
+        pass
 
 
 def note_failed_connect(pool: Any) -> None:
@@ -130,17 +214,26 @@ def note_detached(marks: PoolMarks) -> None:
     marks.detached_ns = time.perf_counter_ns()
 
 
-def follow(ctx: SharpitContext) -> None:
-    """``ctx`` takes pool events from now on: what happened before it did is unknown to it."""
-    _followed_since[ctx] = time.perf_counter_ns()
+def follow() -> None:
+    """The pool listeners were just attached: what happened before is unknown."""
+    global _following, _followed_ms  # noqa: PLW0603
+    _following, _followed_ms = True, _epoch_ms()
+    _missed()
 
 
 def forget() -> None:
     """The pool listeners are gone, so releases go unseen: no lease can be called open any more."""
-    global _untracked  # noqa: PLW0603
+    global _following, _untracked  # noqa: PLW0603
+    _following = False
     with _lock:
         _open.clear()
         _untracked = 0
+    _missed()
+
+
+def _missed() -> None:
+    for marks in list(_marks.values()):
+        marks.since_ns = time.perf_counter_ns()
 
 
 def of_connection(connection_id: int) -> Checkout | None:
@@ -177,10 +270,14 @@ def _still_open(state: Checkout) -> bool:
     return proxy is not None and proxy.is_valid
 
 
-def _data_sources(registry: EngineRegistry) -> dict[str, Any]:
-    """One engine of each registered pool, by the name its connections are journaled under: ``execution_options()``
-    returns a second engine over the same pool."""
-    return {registry.name_of_pool(engine.pool) or name: engine for name, engine in registry.engines()}
+def _data_sources(ctx: SharpitContext, registry: EngineRegistry) -> dict[str, tuple[PoolMarks, Any]]:
+    """The marks and one engine of each registered pool, by the name its connections are journaled under:
+    ``execution_options()`` returns a second engine over the same pool."""
+    found: dict[str, tuple[PoolMarks, Any]] = {}
+    for name, engine in registry.engines():
+        marks = marks_of(engine.pool)
+        found.setdefault(marks.name_for(ctx) or name, (marks, engine))
+    return found
 
 
 def open_connections(ctx: SharpitContext) -> OpenConnections:
@@ -194,50 +291,24 @@ def open_connections(ctx: SharpitContext) -> OpenConnections:
         if not _still_open(state):  # released while no listener saw it
             _open.pop(state, None)
         elif any(ref() is ctx for ref in state.contexts):
-            leases.append(Lease(registry.name_of_pool(state.pool), state.epoch_ms, state.obtained_ns, state.request_id))
-    leaked = {
-        name: marks.leaked for name, engine in _data_sources(registry).items() if (marks := _marks.get(engine.pool))
-    }
+            leases.append(Lease(state.marks.name_for(ctx), state.epoch_ms, state.obtained_ns, state.request_id))
+    leaked = {name: marks.leaked for name, (marks, _) in _data_sources(ctx, registry).items()}
     return OpenConnections(tuple(leases), at_ns, _untracked > 0, {name: n for name, n in leaked.items() if n})
 
 
-def _queues(sa: Any, pool: Any) -> bool | None:
-    if isinstance(pool, sa.pool.QueuePool):  # AsyncAdaptedQueuePool is a subclass
-        return maximum_pool_size(pool) is not None  # an unbounded overflow never makes a caller wait
-    unqueued = (sa.pool.NullPool, sa.pool.StaticPool, sa.pool.SingletonThreadPool, sa.pool.AssertionPool)
-    return False if isinstance(pool, unqueued) else None
+def _queueing(pool: Any) -> tuple[bool, bool]:
+    """Whether sharpit knows how the pool's class queues, and whether a caller can wait for a slot."""
+    kinds = _sqla.sqlalchemy_module().pool  # type: ignore[union-attr]  # there is a pool
+    if isinstance(pool, kinds.QueuePool):  # AsyncAdaptedQueuePool is a subclass
+        return True, maximum_pool_size(pool) is not None  # an unbounded overflow never makes a caller wait
+    unqueued = (kinds.NullPool, kinds.StaticPool, kinds.SingletonThreadPool, kinds.AssertionPool)
+    return isinstance(pool, unqueued), False
 
 
 def _timeout_ms(pool: Any) -> int | None:
     """``pool_timeout`` may be ``None`` or infinite: the pool then never gives up."""
     seconds = pool.timeout()
     return round(seconds * 1000) if seconds is not None and math.isfinite(seconds) else None
-
-
-def _full_ns(pool: Any, marks: PoolMarks | None, now: int) -> int:
-    maximum = maximum_pool_size(pool)
-    if maximum is not None and pool.checkedout() >= maximum:
-        return now
-    return 0 if marks is None else marks.full_ns
-
-
-def _wall_ms(at_ns: int, now: int) -> int:
-    return (time.time_ns() - now + at_ns) // 1_000_000
-
-
-def _unnamed_until_ms(sa: Any, registry: EngineRegistry) -> int | None:
-    """``Pools.unnamed_until_ms``. A ``detach`` or a failed connect can end a full interval without a full mark."""
-    now, moments = time.perf_counter_ns(), list[int]()
-    for pool, marks in [(pool, _marks.get(pool)) for ref in _marks.keyrefs() if (pool := ref()) is not None]:
-        queues = _queues(sa, pool)
-        if marks is None or queues is False or registry.name_of_pool(pool) is not None:
-            continue
-        if queues is None:
-            moments.append(_wall_ms(now, now))
-        elif (timeout_ms := _timeout_ms(pool)) is not None:
-            last = max(_full_ns(pool, marks, now), marks.detached_ns, marks.failed_ns)
-            moments += [_wall_ms(last, now) + timeout_ms] if last else []
-    return max(moments, default=None)
 
 
 _FILE_DATABASES = frozenset({"duckdb", "sqlite"})
@@ -259,39 +330,27 @@ def _is_local(url: Any) -> bool:
     )
 
 
-def _facts(sa: Any, ctx: SharpitContext, name: str, engine: Any) -> PoolFacts:
-    pool = engine.pool
-    marks = _marks.get(pool)
-    queues = _queues(sa, pool)
-    maximum = maximum_pool_size(pool)
-    now = time.perf_counter_ns()
-    full_ns = _full_ns(pool, marks, now)
-    followed = _followed_since.get(ctx, now)
-    if marks is None:
-        since_ns = now
-    else:
-        since_ns = 0 if marks.from_start and marks.since_ns >= followed else max(marks.since_ns, followed)
-    return PoolFacts(
-        data_source=name,
-        queues=queues,
-        maximum=maximum,
-        timeout_ms=_timeout_ms(pool) if queues else None,
-        local=_is_local(engine.url),
-        since_ns=since_ns,
-        full_ns=full_ns,
-        full_ms=_wall_ms(full_ns, now) if full_ns else None,
-        detached_ns=0 if marks is None else marks.detached_ns,
-        failed_ns=0 if marks is None else marks.failed_ns,
-    )
-
-
 def pool_facts(ctx: SharpitContext) -> Pools:
-    """The pools of the engines registered for ``ctx``, and until when another one can have timed out.
+    """Every pool that fired an event or that an engine registered for ``ctx`` has, and those that are gone.
 
-    shortcut: a pool that no event named since the listeners were attached is not seen; upgrade if a timeout of such a
-    pool is ever blamed on a registered one that was full at the same time."""
-    sa, registry = _sqla.sqlalchemy_module(), ctx.capture.engine_registry
-    if sa is None or registry is None:
+    shortcut: a pool of an unregistered engine that fired no event since the listeners were attached is not seen; no
+    public API lists the pools of a process. The finding says so."""
+    registry = ctx.capture.engine_registry
+    if _sqla.sqlalchemy_module() is None or registry is None:
         return Pools()
-    named = {name: _facts(sa, ctx, name, engine) for name, engine in _data_sources(registry).items()}
-    return Pools(named, _unnamed_until_ms(sa, registry))
+    current = _data_sources(ctx, registry)
+    now = {id(marks) for marks, _ in current.values()}
+    live = list(_marks.values())  # before the gone ones: a pool that dies in between is in both
+    seen, forgotten = [*live, *_gone], _forgotten
+    for marks in live:
+        marks.sample()
+
+    def facts(name: str | None, marks: PoolMarks, *, local: bool = False) -> PoolFacts:
+        return PoolFacts(name, marks.maximum, marks.timeout_ms, marks.doubt(), local, marks.gone_ms)
+
+    return Pools(
+        {name: facts(name, marks, local=_is_local(engine.url)) for name, (marks, engine) in current.items()},
+        tuple(facts(marks.name_for(ctx), marks) for marks in dict.fromkeys(seen) if id(marks) not in now),
+        _followed_ms,
+        *forgotten,
+    )

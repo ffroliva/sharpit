@@ -230,6 +230,8 @@ def _sync_listeners() -> None:
         present = sa.event.contains(target, name, fn)
         if wanted[name] and not present:
             sa.event.listen(target, name, fn)
+            if name == POOL_EVENTS[-1]:
+                _leases.follow()
         elif present and not wanted[name]:
             sa.event.remove(target, name, fn)
     if not followed:
@@ -267,8 +269,6 @@ def add(ctx: SharpitContext, *, statements: bool, discovery: bool) -> bool:
         if statements:
             dispatch.add_context(ctx)
             _statement_contexts[ctx.context_id] = ctx
-            if not had_statements:
-                _leases.follow(ctx)
         if discovery:
             _discovery_contexts[ctx.context_id] = ctx
         try:

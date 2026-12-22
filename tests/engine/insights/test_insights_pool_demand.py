@@ -19,7 +19,7 @@ from sharpit.engine.collectors.insights.pool_demand import Measurement, measure
 from sharpit.engine.collectors.insights.service import InsightsService
 from sharpit.engine.collectors.insights.snapshot import project
 from sharpit.engine.masking import Exposure, Masker
-from sharpit.engine.sqla.leases import Lease, OpenConnections, PoolFacts, Pools
+from sharpit.engine.sqla.leases import Doubt, Lease, OpenConnections, PoolFacts, Pools, Reason
 from sharpit.engine.tools import COMMANDS
 
 KIND = "pool-demand"
@@ -27,11 +27,19 @@ MS = 1_000_000
 START = 1_000 * MS  # the first recorded checkout
 Row = dict[str, Any]
 
-QUIET = PoolFacts(
-    data_source="db", queues=True, maximum=2, timeout_ms=30_000, local=False, since_ns=0, full_ns=0,
-    full_ms=None, detached_ns=0, failed_ns=0,
-)  # fmt: skip
-FULL = replace(QUIET, full_ns=START + MS, full_ms=1)  # every slot was taken when the timeouts below were recorded
+UNKNOWN_POOL = "Unknown connection pool"
+
+QUIET = PoolFacts(data_source="db", maximum=2, timeout_ms=30_000, doubt=None)
+
+
+def doubted(
+    reasons: dict[Reason, int], facts: PoolFacts = QUIET, *, after_ms: int = 0, until_ms: int = 1, **changes: Any
+) -> PoolFacts:
+    """``facts`` of a pool at which a caller may have waited."""
+    return replace(facts, doubt=Doubt(after_ms, until_ms, reasons), **changes)
+
+
+FULL = doubted({"was-full": START + MS})  # every slot was taken when the timeouts below were recorded
 
 
 def connection(at_ms: float, held_ms: float, *, statements: int = 1, name: str = "db") -> Row:
@@ -67,9 +75,9 @@ def spent(source: str, at_ms: float, took_ms: float, **fields: object) -> Row:
 
 
 class Run:
-    def __init__(self, *pools: PoolFacts, opened: OpenConnections | None = None) -> None:
+    def __init__(self, *pools: PoolFacts, opened: OpenConnections | None = None, **known: Any) -> None:
         self.journal = RuntimeJournal(masker=Masker(Exposure.MASKED, True))
-        self.pools = Pools({facts.data_source: facts for facts in (pools or (QUIET,))})
+        self.pools = Pools({facts.data_source or "": facts for facts in (pools or (QUIET,))}, **known)
         self.opened = opened or OpenConnections()
         self.requests = 0
 
@@ -119,11 +127,11 @@ def test_a_pool_that_was_never_full_is_proven_free_of_waits():
 @pytest.mark.parametrize(
     ("facts", "reason"),
     [
-        (replace(QUIET, full_ns=START + MS), "was-full"),
-        (replace(QUIET, detached_ns=START + MS), "detached"),
-        (replace(QUIET, failed_ns=START + MS), "connect-failed"),
-        (replace(QUIET, since_ns=START + MS), "not-followed"),
-        (replace(QUIET, queues=None, maximum=None, timeout_ms=None), "unknown-pool"),
+        (doubted({"was-full": START + MS}), "was-full"),
+        (doubted({"detached": START + MS}), "detached"),
+        (doubted({"connect-failed": START + MS}), "connect-failed"),
+        (doubted({"not-followed": START + MS}), "not-followed"),
+        (doubted({"unknown-pool": START + MS}, maximum=None, timeout_ms=None), "unknown-pool"),
         (replace(QUIET, data_source="another"), "unregistered"),
     ],
     ids=lambda value: value if isinstance(value, str) else "",
@@ -141,8 +149,10 @@ def test_a_wait_that_cannot_be_ruled_out_is_unknown_and_never_reported_as_none(f
 
 def test_what_happened_to_the_pool_before_the_first_checkout_can_have_waited_does_not_count():
     early = START - 100 * MS - 1
-    facts = replace(QUIET, timeout_ms=100, since_ns=early, full_ns=early, detached_ns=early, failed_ns=early)
-    run = Run(facts)
+    reasons: dict[Reason, int] = {
+        "not-followed": early, "was-full": early, "detached": early, "connect-failed": early,
+    }  # fmt: skip
+    run = Run(doubted(reasons, timeout_ms=100))
     run.request("GET /a", connection(0, 5))
     assert run.measured().waits == "none"
 
@@ -150,12 +160,12 @@ def test_what_happened_to_the_pool_before_the_first_checkout_can_have_waited_doe
 @pytest.mark.parametrize(
     ("facts", "reason"),
     [
-        (replace(QUIET, timeout_ms=100, full_ns=START - 100 * MS), "was-full"),
-        (replace(QUIET, timeout_ms=100, detached_ns=START - 100 * MS), "detached"),
-        (replace(QUIET, timeout_ms=100, failed_ns=START - 100 * MS), "connect-failed"),
-        (replace(QUIET, timeout_ms=100, since_ns=START - 99 * MS), "not-followed"),
-        (replace(QUIET, timeout_ms=None, full_ns=1), "was-full"),
-        (replace(QUIET, timeout_ms=None, since_ns=2), "not-followed"),
+        (doubted({"was-full": START - 100 * MS}, timeout_ms=100), "was-full"),
+        (doubted({"detached": START - 100 * MS}, timeout_ms=100), "detached"),
+        (doubted({"connect-failed": START - 100 * MS}, timeout_ms=100), "connect-failed"),
+        (doubted({"not-followed": START - 99 * MS}, timeout_ms=100), "not-followed"),
+        (doubted({"was-full": 1}, timeout_ms=None), "was-full"),
+        (doubted({"not-followed": 1}, timeout_ms=None), "not-followed"),
     ],
     ids=["full", "detached", "connect-failed", "not-followed", "full-no-timeout", "not-followed-no-timeout"],
 )
@@ -175,14 +185,14 @@ def test_a_pool_proven_free_of_waits_is_a_complete_check_for_an_agent():
 
 
 def test_a_pool_that_cannot_be_judged_is_never_a_complete_check_for_an_agent():
-    run = Run(QUIET, replace(QUIET, data_source="reports", full_ns=START + MS))
+    run = Run(QUIET, replace(FULL, data_source="reports"))
     run.request("GET /a", connection(0, 5), connection(0, 5, name="reports"))
     listed = agent_list(run.service().report(), None, None, Steps(COMMANDS))
     assert KIND not in listed["evaluatedChecks"]
 
 
 def test_a_pool_without_a_queue_never_makes_a_checkout_wait():
-    run = Run(replace(QUIET, queues=False, maximum=None, timeout_ms=None, failed_ns=START + MS))
+    run = Run(replace(QUIET, maximum=None, timeout_ms=None))
     run.request("GET /a", connection(0, 5))
     assert run.measured().waits == "none"
 
@@ -217,50 +227,117 @@ def test_the_evidence_rows_put_the_routes_that_timed_out_first_and_name_no_wait(
     ]
 
 
-def test_a_timeout_that_could_belong_to_two_pools_is_attributed_to_neither():
-    run = Run(replace(QUIET, full_ns=1, full_ms=1, timeout_ms=1), replace(FULL, data_source="reports"))
-    run.request("GET /a", connection(0, 5), timeout())
-    check, measured = run.check(), run.measured()
-    assert run.rows() == []
-    assert (measured.waits, measured.unknown_because) == ("unknown", ("unattributed-timeout",))
-    assert "1 pool timeout could not be matched to one data source" in check["reason"]
+def test_every_pool_that_had_the_name_is_judged():
+    """``Engine.dispose()`` replaces the pool: the clean one says nothing about the waits at the one before."""
+    run = Run(QUIET, others=(FULL,))
+    run.request("GET /a", connection(0, 5))
+    measured = run.measured()
+    assert (measured.waits, measured.unknown_because) == ("unknown", ("was-full",))
+
+
+@pytest.mark.parametrize(("forgotten_ns", "waits"), [(START - 100 * MS, "unknown"), (START - 100 * MS - 1, "none")])
+def test_a_pool_whose_record_is_lost_leaves_the_waits_of_its_time_unknown(forgotten_ns: int, waits: str):
+    run = Run(replace(QUIET, timeout_ms=100), forgotten_ns=forgotten_ns, forgotten_ms=1)
+    run.request("GET /a", connection(0, 5))
+    measured = run.measured()
+    assert (measured.waits, measured.unknown_because) == (waits, ("forgotten",) if waits == "unknown" else ())
+
+
+def test_a_timeout_that_could_belong_to_two_pools_names_no_owner_and_lists_both():
+    run = Run(FULL, replace(FULL, data_source="reports"), replace(QUIET, data_source="idle"))
+    run.request("GET /a", connection(0, 5), connection(0, 5, name="idle"))
+    starved = run.request("GET /b", timeout())
+    run.offer(timeout())
+    row, measured = run.only(), run.measured()
+    assert (row["subject"], row["eligible"], row["affected"]) == (UNKNOWN_POOL, 1, 1)
+    assert row["sentence"] == (
+        "At least 2 checkouts timed out, and which connection pool it was is not known. Not excluded: `db`, `reports`."
+    )
+    assert row["exemplarRequestIds"] == [starved]
+    assert (measured.waits, measured.unknown_because) == ("unknown", ("was-full", "unattributed-timeout"))
+    assert run.measured("idle").waits == "none"
+    detail = run.service().insight(row["id"])
+    assert [cells["cells"] for cells in detail["rows"]] == [
+        ["GET /b", "1", "1", "—"],
+        ["Unattributed / background", "1", "1", "—"],
+    ]
+
+
+AT = 100_000  # when a timeout is recorded, epoch milliseconds
+OWNER = doubted({"was-full": START}, until_ms=AT)
 
 
 @pytest.mark.parametrize(
-    "other",
+    ("other", "excluded"),
     [
-        replace(QUIET, data_source="memory", queues=False, maximum=None, timeout_ms=None),
-        replace(QUIET, data_source="patient", timeout_ms=None),
+        (QUIET, True),
+        (doubted({"was-full": START}, after_ms=AT + 1, until_ms=AT + 2), True),
+        (doubted({"was-full": START}, after_ms=AT, until_ms=AT + 2), False),
+        (doubted({"was-full": START}, until_ms=AT - 90_000), False),
+        (doubted({"was-full": START}, until_ms=AT, timeout_ms=None), True),
+        (doubted({"unknown-pool": START}, until_ms=AT, timeout_ms=None), False),
+        (doubted({"was-full": START}, until_ms=AT - 1_002, gone_ms=AT - 1_001), True),
+        (doubted({"was-full": START}, until_ms=AT - 1_002, gone_ms=AT - 1_000), False),
     ],
-    ids=["no-queue", "no-timeout"],
+    ids=[
+        "never-full", "full-only-later", "full-from-then", "full-long-before", "never-times-out", "unknown-class",
+        "gone", "gone-just-before",
+    ],
+)  # fmt: skip
+@pytest.mark.parametrize("name", ["reports", None], ids=["registered", "unregistered"])
+def test_a_timeout_is_named_only_when_the_evidence_excludes_every_other_pool(
+    other: PoolFacts, excluded: bool, name: str | None
+):
+    """A pool that was full long before is not excluded: an exception can be recorded long after it was raised."""
+    run = Run(OWNER, others=(replace(other, data_source=name),))
+    run.request("GET /a", timeout(at_ms=AT))
+    assert [row["subject"] for row in run.rows()] == ["db" if excluded else UNKNOWN_POOL]
+
+
+@pytest.mark.parametrize(
+    ("facts", "known", "subject"),
+    [
+        (OWNER, {}, "db"),
+        (doubted({"was-full": START}, until_ms=AT - 31_000), {}, "db"),
+        (doubted({"was-full": START}, until_ms=AT - 31_001), {}, UNKNOWN_POOL),
+        (OWNER, {"followed_ms": AT}, "db"),
+        (OWNER, {"followed_ms": AT + 1}, UNKNOWN_POOL),
+        (OWNER, {"forgotten_ms": AT - 1_001}, "db"),
+        (OWNER, {"forgotten_ms": AT - 1_000}, UNKNOWN_POOL),
+        (QUIET, {}, UNKNOWN_POOL),
+    ],
+    ids=[
+        "full",
+        "full-as-the-wait-began",
+        "not-full-then",
+        "followed",
+        "not-followed-yet",
+        "lost-before",
+        "lost",
+        "clean",
+    ],
 )
-def test_a_timeout_is_attributed_past_pools_that_cannot_time_out(other: PoolFacts):
-    run = Run(FULL, other)
-    run.request("GET /a", timeout())
+def test_a_timeout_has_no_owner_when_the_observed_pools_may_not_account_for_it(
+    facts: PoolFacts, known: dict[str, int], subject: str
+):
+    """The caller waited 30 s, and the exception was recorded at most a moment after it was raised."""
+    run = Run(facts, **known)
+    run.request("GET /a", timeout(at_ms=AT))
+    row = run.only()
+    assert row["subject"] == subject
+    assert ("a pool that sharpit did not observe" in row["sentence"]) is (subject == UNKNOWN_POOL)
+
+
+def test_two_pools_of_one_data_source_are_one_owner():
+    run = Run(OWNER, others=(replace(OWNER, gone_ms=AT),))
+    run.request("GET /a", timeout(at_ms=AT))
     assert [row["subject"] for row in run.rows()] == ["db"]
 
 
-def test_a_timeout_is_not_attributed_while_an_unregistered_pool_can_time_out():
-    run = Run(FULL)
-    run.pools = replace(run.pools, unnamed_until_ms=1)
-    run.request("GET /a", connection(0, 5), timeout())
-    assert run.rows() == []
-    assert run.measured().waits == "unknown"
-
-
-def test_an_unregistered_pool_that_was_full_long_before_a_timeout_does_not_hide_it():
-    run = Run(replace(FULL, full_ms=100_000))
-    run.pools = replace(run.pools, unnamed_until_ms=98_999)
-    run.request("GET /a", connection(0, 5), timeout(at_ms=100_000))
-    assert [row["subject"] for row in run.rows()] == ["db"]
-
-
-@pytest.mark.parametrize(("full_ms", "blamed"), [(None, []), (68_999, []), (69_000, ["db"])])
-def test_a_timeout_is_attributed_only_to_a_pool_that_was_full_around_it(full_ms: int | None, blamed: list[str]):
-    """The caller waited 30 s at a full pool, and the exception was recorded at most a moment after it was raised."""
-    run = Run(replace(QUIET, full_ns=0 if full_ms is None else START + MS, full_ms=full_ms))
-    run.request("GET /a", connection(0, 5), timeout(at_ms=100_000))
-    assert [row["subject"] for row in run.rows()] == blamed
+def test_many_suspects_are_counted_past_the_first_ten():
+    run = Run(OWNER, others=tuple(replace(OWNER, data_source=f"tenant{n}") for n in range(12)))
+    run.request("GET /a", timeout(at_ms=AT))
+    assert run.only()["sentence"].endswith("`tenant5`, `tenant6`, 3 other data sources.")
 
 
 @pytest.mark.parametrize(

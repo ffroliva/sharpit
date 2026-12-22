@@ -72,16 +72,16 @@ class Checkout:
     """One connection from checkout to release."""
 
     __slots__ = (
-        "connection_id", "contexts", "cursors", "epoch_ms", "obtained_ns", "pool", "proxy", "request_id", "thread",
+        "connection_id", "contexts", "cursors", "epoch_ms", "marks", "obtained_ns", "proxy", "request_id", "thread",
         "trace_id", "tracked",
     )  # fmt: skip
 
     def __init__(
-        self, contexts: list[SharpitContext], pool: object, request: RequestInfo | None, connection_id: int
+        self, contexts: list[SharpitContext], marks: leases.PoolMarks, request: RequestInfo | None, connection_id: int
     ) -> None:
         self.contexts = [weakref.ref(c) for c in contexts]  # a leaked connection must not keep an install alive
         self.cursors = _cursors(contexts)
-        self.pool = pool
+        self.marks = marks
         self.connection_id = connection_id  # tells this lease from the record's next one
         self.proxy: weakref.ref[Any] | None = None  # set, with ``tracked``, by ``leases.track``
         self.tracked = True
@@ -124,7 +124,7 @@ def checkout(dbapi_connection: Any, record: Any, proxy: Any) -> None:
         if stale is not None:  # left by a checkout whose checkin listener was gone: not ours
             leases.release(stale, None)
         pool = getattr(proxy, "_pool", None)
-        marks = info.get(leases.MARKS_KEY)
+        marks: leases.PoolMarks | None = info.get(leases.MARKS_KEY)
         if marks is None:
             marks = info[leases.MARKS_KEY] = leases.marks_of(pool)
         marks.sample()  # before the next line: sharpit's own reads take a slot too
@@ -132,8 +132,11 @@ def checkout(dbapi_connection: Any, record: Any, proxy: Any) -> None:
             return
         targets = dispatch.connection_targets(pool, SOURCE)
         if targets:  # a source the journal does not record follows nothing and counts nothing, as BootUI's
-            state = info[CHECKOUT_KEY] = Checkout(targets, pool, REQUEST.get(), id(dbapi_connection))
+            state = info[CHECKOUT_KEY] = Checkout(targets, marks, REQUEST.get(), id(dbapi_connection))
             leases.track(state, proxy)
+            if not marks.names:  # learned now: the pool can be replaced before its first release
+                for ctx in targets:
+                    marks.name_for(ctx)
     except Exception as exc:  # noqa: BLE001 - a listener never changes the host's checkout
         dispatch.routing_failed(exc)
 
@@ -176,7 +179,7 @@ def detach(dbapi_connection: Any, record: Any) -> None:
             state = leases.of_connection(connection_id)
         marks: leases.PoolMarks | None = record.info.get(leases.MARKS_KEY)
         if marks is None and state is not None:
-            marks = leases.marks_of(state.pool)
+            marks = state.marks
         if marks is not None:
             leases.note_detached(marks)
         if state is not None:
@@ -200,7 +203,7 @@ def failed(exception_context: Any) -> None:
 
 
 def _offer_failure(ctx: SharpitContext, pool: object, error: BaseException) -> None:
-    journal, registry = ctx.capture.journal, ctx.capture.engine_registry
+    journal = ctx.capture.journal
     request = REQUEST.get()
     if journal is None:
         return
@@ -213,7 +216,7 @@ def _offer_failure(ctx: SharpitContext, pool: object, error: BaseException) -> N
             "thread": threading.current_thread().name,
             "requestId": None if request is None else request.id,
             "failedOrSlow": True,
-            "dataSource": registry.name_of_pool(pool) if registry is not None else None,
+            "dataSource": leases.marks_of(pool).name_for(ctx),
             "waitNanos": None,
             "failed": True,
             "exceptionClass": _class_name(error),
@@ -234,8 +237,7 @@ def _offer(ctx: SharpitContext, state: Checkout, held: int, connection_id: str) 
     if journal is None or recorder is None or not _listeners.routes_statements(ctx):
         return
     try:  # the event is built inside the guard: a failure loses this event, never the host's release
-        registry = ctx.capture.engine_registry
-        name = registry.name_of_pool(state.pool) if registry is not None else None
+        name = state.marks.name_for(ctx)
         size = _EVENT_BYTES + len(state.thread)
         for text in (state.trace_id, state.request_id, name):
             size += SCALAR_BYTES if text is None else len(text)

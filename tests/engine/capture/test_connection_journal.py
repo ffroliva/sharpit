@@ -19,7 +19,7 @@ from sharpit.engine.capture.correlation import REQUEST, RequestInfo, internal  #
 from sharpit.engine.collectors.insights.service import insights_service  # noqa: E402
 from sharpit.engine.collectors.insights.snapshot import PRODUCED_SOURCES  # noqa: E402
 from sharpit.engine.collectors.pools import pools_report  # noqa: E402
-from sharpit.engine.sqla import connections  # noqa: E402
+from sharpit.engine.sqla import connections, leases  # noqa: E402
 from sharpit.fastapi.capture import HOOK_SQLA_LISTENERS  # noqa: E402
 
 pytestmark = pytest.mark.needs_sqlalchemy
@@ -199,7 +199,7 @@ def test_connection_journal_a_stale_checkout_is_not_offered_at_a_later_release()
         record = conn.connection._connection_record  # noqa: SLF001
     baseline = len(_records(handle))
     record.info[connections.CHECKOUT_KEY] = connections.Checkout(
-        [handle.context], handle.engine.pool, None, id(record.dbapi_connection)
+        [handle.context], leases.marks_of(handle.engine.pool), None, id(record.dbapi_connection)
     )  # left behind
     with internal():
         connections.checkout(None, record, None)  # sharpit's own reuse of the record follows nothing

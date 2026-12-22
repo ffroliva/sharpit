@@ -1,4 +1,4 @@
-"""The SQLState an error carries: the one reader of it, for the connection journal and the PostgreSQL sections."""
+"""The SQLState an error carries, for the connection journal and the PostgreSQL sections."""
 
 from __future__ import annotations
 

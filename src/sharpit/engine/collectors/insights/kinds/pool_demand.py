@@ -1,15 +1,23 @@
 """``pool-demand``: BootUI ``E/insights/PoolDemand.java`` at v2.8.0, on what SQLAlchemy lets sharpit observe.
 
-A data source is reported when at least one checkout ran into the pool's timeout. BootUI's second trigger, a
-99th-percentile wait above 50 ms at a full pool, needs the wait of each checkout, which SQLAlchemy does not report. A
-pool that was full without a recorded timeout is therefore counted as undecided, never as free of waits. The
-measurement and its limits are in ``insights/pool_demand.py``.
+A data source is reported when at least one checkout ran into the pool's timeout and every other pool is excluded as
+the one that timed out. The other timeouts are one finding without a data source, which names the pools left. BootUI's
+second trigger, a 99th-percentile wait above 50 ms at a full pool, needs the wait of each checkout, which SQLAlchemy
+does not report. A pool that was full without a recorded timeout is therefore counted as undecided, never as free of
+waits. The measurement and its limits are in ``insights/pool_demand.py``.
 """
 
 from __future__ import annotations
 
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
-from sharpit.engine.collectors.insights.pool_demand import Analysis, Demand, Measurement, analyse
+from sharpit.engine.collectors.insights.pool_demand import (
+    Analysis,
+    Demand,
+    Measurement,
+    Suspects,
+    Unowned,
+    analyse,
+)
 from sharpit.engine.collectors.insights.snapshot import Snapshot
 from sharpit.engine.collectors.insights.text import counted, median, millis
 
@@ -24,7 +32,23 @@ IMPLEMENTED = True
 
 COLUMNS = ["Route or source", "Checkouts", "Timeouts", "Median hold (ms)"]
 UNATTRIBUTED = "Unattributed / background"
+UNKNOWN_POOL = "Unknown connection pool"
+AT_LEAST = "The number of timeouts is a minimum: one that the application handles without logging it is not recorded."
+UNSEEN = (
+    "A pool that sharpit did not observe cannot be excluded: one of an unregistered engine with no pool event since "
+    "the capture began, one that was full only while a connect failed without a SQLAlchemy event, or one of another "
+    "process that passed its error on."
+)
+UNKNOWN_WAITS = (
+    "SQLAlchemy does not report how long a checkout waited, so the waits of the other checkouts are unknown and no "
+    "larger pool is simulated."
+)
+VISIBLE = (
+    "Counts only connections taken from this process's SQLAlchemy pools; direct driver connections, other processes "
+    "and external poolers (such as PgBouncer) are outside visibility."
+)
 MAX_ROUTES = 10
+MAX_SUSPECTS = 10
 
 
 def _sentence(m: Measurement) -> str:
@@ -61,12 +85,11 @@ def _checks(m: Measurement) -> list[str]:
 
 def _limitations(snapshot: Snapshot, m: Measurement) -> list[str]:
     limitations = [
-        "The number of timeouts is a minimum: one that the application handles without logging it is not recorded. A "
-        "timeout names no pool, so it is attributed to the only known pool that can time out and was full at the time.",
-        "SQLAlchemy does not report how long a checkout waited, so the waits of the other checkouts are unknown and no "
-        "larger pool is simulated.",
-        "Counts only connections taken from this process's SQLAlchemy pools; direct driver connections, other "
-        "processes and external poolers (such as PgBouncer) are outside visibility.",
+        f"{AT_LEAST} A timeout names no pool. This one is named because every other observed pool is excluded: it had "
+        "a free connection until the timeout was recorded, it cannot time out, or it no longer existed.",
+        UNSEEN,
+        UNKNOWN_WAITS,
+        VISIBLE,
     ]
     if m.facts is not None and m.facts.local:
         limitations.append(
@@ -78,9 +101,7 @@ def _limitations(snapshot: Snapshot, m: Measurement) -> list[str]:
         )
     if m.connect_errors:
         limitations.append(f"Excluded {counted(m.connect_errors, 'failed connect')} from the timeouts.")
-    evicted, dropped = snapshot.status.get("evictedEvents", 0), snapshot.status.get("droppedEvents", 0)
-    if evicted or dropped:
-        limitations.append(f"The runtime journal evicted {evicted} events and dropped {dropped} at admission.")
+    limitations += _lost_events(snapshot)
     if snapshot.open_connections.overflowed:
         limitations.append(
             "In-flight open-connection tracking reached its 4,096-lease cap; active concurrency is a lower bound."
@@ -91,6 +112,13 @@ def _limitations(snapshot: Snapshot, m: Measurement) -> list[str]:
             "without close()."
         )
     return limitations
+
+
+def _lost_events(snapshot: Snapshot) -> list[str]:
+    evicted, dropped = snapshot.status.get("evictedEvents", 0), snapshot.status.get("droppedEvents", 0)
+    if not evicted and not dropped:
+        return []
+    return [f"The runtime journal evicted {evicted} events and dropped {dropped} at admission."]
 
 
 def _rows(demand: Demand) -> list[list[str]]:
@@ -138,6 +166,51 @@ def _finding(snapshot: Snapshot, demand: Demand, m: Measurement) -> Finding:
     )  # fmt: skip
 
 
+def _suspected(suspects: Suspects) -> str:
+    left = [f"`{name}`" for name in sorted(suspects.names)[:MAX_SUSPECTS]]
+    if more := len(suspects.names) - len(left):
+        left.append(counted(more, "other data source"))
+    if suspects.unregistered:
+        left.append("a pool of an engine that is not registered")
+    if suspects.unseen:
+        left.append("a pool that sharpit did not observe")
+    return ", ".join(left)
+
+
+def _unowned_finding(snapshot: Snapshot, unowned: Unowned) -> Finding:
+    """BootUI always has the data source; here a timeout names none, so the finding says which cannot be excluded."""
+    demand = Demand(UNKNOWN_POOL, timeouts=unowned.timeouts)
+    eligible, affected = _units(demand)
+    return Finding(
+        key=UNKNOWN_POOL,
+        subject=UNKNOWN_POOL,
+        sufficient=True,
+        sentence=(
+            f"At least {counted(len(unowned.timeouts), 'checkout')} timed out, and which connection pool it was is not "
+            f"known. Not excluded: {_suspected(unowned.suspects)}."
+        ),
+        eligible=eligible,
+        affected=affected,
+        what_to_check=[
+            "Check which engine the routes below use, and pass every engine to `install(engines=[...])` so that its "
+            "pool has a name here.",
+            "Check `DB-POOL-002` before raising `pool_size` or `max_overflow` against the database server's connection "
+            "limit.",
+        ],
+        exemplar_request_ids=_exemplars(demand),
+        columns=COLUMNS,
+        rows=_rows(demand),
+        limitations=[
+            f"{AT_LEAST} A timeout names no pool, and a pool is named only when every other one is excluded. A pool "
+            "that was full at any time before the timeout was recorded is not excluded.",
+            UNSEEN,
+            UNKNOWN_WAITS,
+            VISIBLE,
+            *_lost_events(snapshot),
+        ],
+    )
+
+
 def _uncounted(analysis: Analysis) -> str | None:
     waits = [m.waits for _, m in analysis.demands]
     clear = waits.count("none")
@@ -150,8 +223,6 @@ def _uncounted(analysis: Analysis) -> str | None:
             f"{counted(unknown, 'data source')} reached the pool's limit or could not be followed throughout, so "
             "whether a checkout waited is unknown (SQLAlchemy does not report it)"
         )
-    if lost := analysis.unattributed_timeouts:
-        parts.append(f"{counted(lost, 'pool timeout')} could not be matched to one data source")
     if analysis.unplaced:
         parts.append(f"{counted(analysis.unplaced, 'connection event')} had no data source name or checkout time")
     gaps = "; ".join(parts) + "." if parts else ""
@@ -161,7 +232,11 @@ def _uncounted(analysis: Analysis) -> str | None:
 def evaluate(snapshot: Snapshot) -> Evaluation:
     analysis = analyse(snapshot)
     decided = [(demand, m) for demand, m in analysis.demands if m.waits != "unknown"]
+    unowned = analysis.unowned
     touched = {h.request.request_id for demand, _ in decided for h in demand.held if h.request}
-    touched |= {request.request_id for demand, _ in decided for _, request in demand.timeouts if request}
+    timeouts = [timeout for demand, _ in decided for timeout in demand.timeouts] + unowned.timeouts
+    touched |= {request.request_id for _, request in timeouts if request}
     findings = [_finding(snapshot, demand, m) for demand, m in decided if m.waits == "timed-out"]
-    return Evaluation(len(touched), findings, _uncounted(analysis), has_eligible_work=bool(decided))
+    if unowned.timeouts:
+        findings.append(_unowned_finding(snapshot, unowned))
+    return Evaluation(len(touched), findings, _uncounted(analysis), has_eligible_work=bool(decided or findings))

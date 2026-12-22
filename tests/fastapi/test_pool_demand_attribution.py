@@ -10,8 +10,7 @@ import pathlib
 import threading
 import time
 import weakref
-from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
@@ -26,7 +25,6 @@ from sharpit.engine import sqla  # noqa: E402
 from sharpit.engine.collectors.insights.service import insights_service  # noqa: E402
 from sharpit.engine.sqla import leases  # noqa: E402
 
-# pyright: reportPrivateUsage=false
 pytestmark = pytest.mark.needs_sqlalchemy
 
 Row = dict[str, Any]
@@ -36,9 +34,7 @@ TICK = 0.05  # longer than one step of the system clock, which dates the pools a
 
 
 @pytest.fixture(autouse=True)
-def clean_listeners(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    for name, empty in (("_marks", type(leases._marks)()), ("_gone", deque()), ("_forgotten", (0, 0))):
-        monkeypatch.setattr(leases, name, empty, raising=False)  # no pool of an earlier test
+def clean_listeners(no_earlier_pools: None) -> Iterator[None]:
     sqla.detach_all()
     yield
     sqla.detach_all()
@@ -55,6 +51,10 @@ class Shop:
         @api.get("/exhaust/{name}")
         def exhaust(name: str) -> None:
             self.exhaust(self.engines[name])
+
+        @api.get("/replace/{name}")
+        def replace(name: str) -> None:
+            self.exhaust(self.engines[name], before_release=self.engines[name].dispose)
 
         self.handle = install(
             api, enabled="ON", show_banner=False, config_scan=False,
@@ -73,13 +73,14 @@ class Shop:
         """As a first ``Engine.connect()`` does: ``install(engines=...)`` keeps its engines alive."""
         self.handle.context.capture.engine_registry.add(self.engines[name])
 
-    def exhaust(self, engine: Any) -> None:
+    def exhaust(self, engine: Any, before_release: Callable[[], None] = lambda: None) -> None:
         """Take every connection, then ask for one more. ``raw_connection`` registers no engine."""
         held: list[Any] = []
         try:
             while True:
                 held.append(engine.raw_connection())
         finally:
+            before_release()
             for conn in held:
                 conn.close()
 
@@ -169,6 +170,57 @@ def test_a_timeout_is_still_reported_after_its_engine_was_disposed(tmp_path: pat
     assert shop.subjects() == before
 
 
+def test_a_pool_that_is_replaced_before_its_first_release_keeps_its_name(tmp_path: pathlib.Path):
+    """The second pool of the engine: registering the engine named only the first."""
+    shop = Shop(tmp_path, "a")
+    shop.engines["a"].dispose()
+    assert shop.client.get("/replace/a").status_code == 500
+    gc.collect()
+    shop.use("a")
+    assert shop.subjects() == [shop.name("a")]
+
+
+def test_a_discovered_engine_names_the_pool_that_registered_it(tmp_path: pathlib.Path):
+    shop = Shop(tmp_path)
+    engine = shop.engines["a"] = shop.engine("a", pool_size=1)
+    held = engine.connect()
+    shop.time_out("a")
+    engine.dispose()
+    held.close()
+    del held
+    gc.collect()
+    shop.use("a")
+    assert shop.subjects() == [shop.name("a")]
+
+
+def test_the_record_of_a_pool_that_is_gone_is_bounded_and_keeps_nothing_alive(tmp_path: pathlib.Path):
+    shop = Shop(tmp_path)
+    pools: list[weakref.ref[Any]] = []
+    for _ in range(80):
+        engine = shop.engine("passing", pool_size=1)
+        engine.raw_connection().close()
+        pools.append(weakref.ref(engine.pool))
+        del engine
+    gc.collect()
+    facts = leases.pool_facts(shop.handle.context)
+    assert [pool() for pool in pools] == [None] * 80
+    assert len(facts.others) == 64
+    assert facts.forgotten_ms > 0
+
+
+def test_healthy_pools_that_are_gone_leave_no_record(tmp_path: pathlib.Path):
+    """An application that opens many short-lived engines does not lose the records that matter."""
+    shop = Shop(tmp_path, "a")
+    shop.use("a")
+    for _ in range(80):
+        engine = shop.engine("passing")
+        engine.raw_connection().close()
+        del engine
+    gc.collect()
+    assert leases.pool_facts(shop.handle.context).others == ()
+    assert f"1 data source {CLEAN}" in shop.reason()
+
+
 def test_a_timeout_of_a_registered_engine_that_is_gone_keeps_its_name(tmp_path: pathlib.Path):
     """The healthy pool filled only afterwards, so it had a free connection while the other's caller waited."""
     shop = Shop(tmp_path, "gone", "healthy", registered=("healthy",))
@@ -233,22 +285,24 @@ def test_a_pool_that_is_full_while_it_connects_is_the_one_that_timed_out(tmp_pat
     """No event marks the pool as full before the slow connect ends, and the timeout is recorded earlier."""
     shop = Shop(tmp_path, "quiet")
     connecting, answer = threading.Event(), threading.Event()
-    engine = shop.engines["slow"] = shop.engine("slow", pool_size=1)
+    engine = shop.engines["slow"] = shop.engine("slow")
     shop.register("slow")
 
     def slowly(*_: object) -> None:
         connecting.set()
         assert answer.wait(20)
 
+    held = engine.raw_connection()
     sa.event.listen(engine, "do_connect", slowly)
-    first = threading.Thread(target=lambda: engine.raw_connection().close())
-    first.start()
+    second = threading.Thread(target=lambda: engine.raw_connection().close())
+    second.start()
     assert connecting.wait(20)
     try:
         shop.time_out("slow")
     finally:
         answer.set()
-        first.join(20)
+        second.join(20)
+        held.close()
     assert shop.subjects() == [shop.name("slow")]
 
 

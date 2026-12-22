@@ -7,7 +7,6 @@ import contextlib
 import pathlib
 import threading
 import time
-import weakref
 from collections.abc import Iterator
 from typing import Any
 
@@ -29,8 +28,7 @@ Row = dict[str, Any]
 
 
 @pytest.fixture(autouse=True)
-def clean_listeners(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setattr(leases, "_marks", weakref.WeakKeyDictionary())  # no pool of an earlier test
+def clean_listeners(no_earlier_pools: None) -> Iterator[None]:
     sqla.detach_all()
     yield
     sqla.detach_all()
@@ -107,9 +105,9 @@ def test_a_timeout_the_application_wraps_in_its_own_error_is_reported(app: tuple
 
 
 def test_a_timeout_of_an_engine_that_is_not_registered_is_not_blamed_on_another(tmp_path: pathlib.Path):
-    options: dict[str, Any] = {"pool_size": 1, "max_overflow": 0, "pool_timeout": 0.05}
-    idle = sa.create_engine(f"sqlite:///{tmp_path / 'idle.db'}", **options)
-    other = sa.create_engine(f"sqlite:///{tmp_path / 'other.db'}", **options)
+    options: dict[str, Any] = {"max_overflow": 0, "pool_timeout": 0.05}
+    idle = sa.create_engine(f"sqlite:///{tmp_path / 'idle.db'}", pool_size=2, **options)
+    other = sa.create_engine(f"sqlite:///{tmp_path / 'other.db'}", pool_size=1, **options)
     api = FastAPI()
 
     @api.get("/other")
@@ -128,8 +126,8 @@ def test_a_timeout_of_an_engine_that_is_not_registered_is_not_blamed_on_another(
         pass
     assert client.get("/other").status_code == 500
     check, rows = _pool_demand(handle.context)
-    assert rows == []
-    assert "1 pool timeout could not be matched to one data source" in check["reason"]
+    assert [row["subject"] for row in rows] == ["Unknown connection pool"]
+    assert "never had every connection in use" in check["reason"]
 
 
 def test_a_pool_that_was_full_when_the_capture_began_is_not_called_free_of_waits(tmp_path: pathlib.Path):
