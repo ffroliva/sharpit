@@ -164,6 +164,13 @@ def test_an_authentication_middleware_makes_the_route_unknown(check_rule: RuleEv
     assert (result.evaluated, result.skipped, result.targets) == (False, True, [])
 
 
+def test_an_authenticated_mount_does_not_hide_a_public_route_outside_it(check_rule: RuleEval):
+    app = _app("POST /ai/chat")
+    app.mount("/admin", AuthenticationMiddleware(Wrapper(FastAPI()), backend=_Backend()))
+    result = check_rule(RULE, app)
+    assert (result.evaluated, result.skipped, result.targets) == (True, False, ["POST /ai/chat"])
+
+
 def test_a_mounted_mcp_app_is_unknown_not_public(check_rule: RuleEval):
     # derived: AgenticSecurityRules.append (the usual Python MCP shape is a mounted ASGI app whose guard is not read)
     app = _app("GET /items")
