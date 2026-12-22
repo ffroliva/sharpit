@@ -15,6 +15,8 @@ SET_OPERATION = re.compile(r"\b(union|intersect|except)\b", re.IGNORECASE)
 MASKED_NAME = r"(?:[\w$]+\s*\.\s*)*\?"
 MASKED_READ = re.compile(rf"\b(?:from|join)\s+{MASKED_NAME}", re.IGNORECASE)
 WRITE = re.compile(r"\s*(insert|update|delete|merge|replace)\b", re.IGNORECASE)
+# a report reads every journaled text in the same order, so a cache smaller than the texts it reads never hits
+CACHED_TEXTS = 8_192
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,7 +50,7 @@ def _strip_leading_comments(statement: str) -> str:
     return statement[i:]
 
 
-@functools.lru_cache(maxsize=1024)
+@functools.lru_cache(maxsize=CACHED_TEXTS)
 def read_statement(statement: str) -> SqlStatement:
     """Parse and classify a SQL statement string once, cached across kinds."""
     is_read = bool(statement.strip()) and statement not in UNREADABLE

@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (119 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (120 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -820,6 +820,7 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (119 entries):
 | large-result-set | kind:large-result-set:row-limit | adapted | BootUI reads the row limit from the recorded statement; sharpit reads it from the masked journal text when a report is built, because reading it at capture exceeds the SQL listener budget. A statement that holds a masked value is neither called unlimited nor treated as a companion scan, a quoted table name is masked and matches no page, a constant projection (SELECT 1) is masked and can be read as a companion scan, and a limitation states that a limit removed by masking is not seen. |
 | large-result-set | kind:large-result-set:nested-limit | adapted | BootUI reads only the outermost query block, so a limit inside a subquery or CTE reads as no limit. SQLAlchemy's subqueryload and joinedload emit that shape for a bounded page, so a statement whose outermost block has no row limit, but whose text holds LIMIT, FETCH or TOP anywhere, is unknown: it is not called unlimited and is neither a companion scan nor a page. A column with such a name, LIMIT ALL and FETCH FIRST ROW ONLY have the same effect. |
 | large-result-set | kind:large-result-set:single-row | adapted | BootUI does not count a literal LIMIT 1 as a row limit. Masking removes the literal, so sharpit instead ignores a limited result of 0 or 1 row when it looks for a bounded page: a real page that returned at most one row is not compared with a scan. |
+| large-result-set | kind:large-result-set:key-list | adapted | BootUI compares any unlimited read with a page of the same table, so an eager load that selects by the page's keys is reported when the page also reads the child table or the relationship is self-referential. sharpit reads no companion in a statement whose first WHERE condition is a list of bound values (IN), the shape selectinload writes: an unlimited IN read the application wrote itself is not compared with a page either. |
 | large-result-set | kind:large-result-set:row-count | adapted | BootUI counts the rows the application traversed to the end of the JDBC ResultSet; sharpit records the rows the driver returned, so a result the application reads only in part is counted whole, and the texts name driver rows instead of JDBC rows. |
 | large-result-set | kind:large-result-set:prepared | n-a | sharpit records no PREPARATION provenance (Quarkus only), so the prepared branch and its reason clause are absent. |
 | large-result-set | kind:large-result-set:advice | adapted | The Pageable advice becomes the SQLAlchemy limit() equivalent, and the call site is named at the end of the text, because a call site that looks like a secret masks everything after it. |

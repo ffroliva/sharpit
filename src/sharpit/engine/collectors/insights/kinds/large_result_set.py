@@ -8,6 +8,8 @@ Deviations (see ``docs/reference/matrix-updates/0.13.0-large-result-set.tsv``):
   that holds a masked value may have lost its limit with it, so nothing is said about its limit;
 - a limit inside a subquery or CTE leaves it unknown whether the read was bounded: it is never called unlimited;
 - a limited result of 0 or 1 row is no page, because masking hides the literal of ``LIMIT 1``;
+- a read whose first ``WHERE`` condition is a list of bound values (``IN (?, ?)``) is no companion scan: an eager load
+  such as ``selectinload`` writes that shape, so an unlimited ``IN`` read the application wrote itself is not compared;
 - a row count is what the driver returned, whether or not the application read every row;
 - sharpit writes no ``PREPARATION`` event, so that branch and its reason are absent.
 """
@@ -27,6 +29,7 @@ from sharpit.engine.collectors.insights.listing import ON_REQUEST
 from sharpit.engine.collectors.insights.requests import Request, count, ids_withheld, project_requests
 from sharpit.engine.collectors.insights.snapshot import Snapshot
 from sharpit.engine.collectors.insights.sql_readability import (
+    CACHED_TEXTS,
     MASKED_READ,
     event_call_site,
     event_duration,
@@ -65,23 +68,25 @@ LIMITATIONS = [
 ]
 
 
-# shortcut: past this many analysed texts every report reads them again, tie the caches to the journal if that shows
-_CACHED_TEXTS = 8_192
+# shortcut: past CACHED_TEXTS texts every report analyses them again, tie the caches to the journal if that shows
 _LIMIT_WORD = re.compile(r"\b(?:limit|fetch|top)\b", re.IGNORECASE)
+_WHERE = re.compile(r"\bwhere\b", re.IGNORECASE)
+# what an eager load asks for: ``child.parent_id IN (?, ?)``, also a composite key and ``$1``, ``%s`` or ``:x``
+_KEY_LIST = re.compile(r"\s*(?:\([^()]*\)|[\w$.?\"`\[\]]+)\s+in\s*\(\s*(?:values\s*)?\(?\s*[?$%:]", re.IGNORECASE)
 
 
-@functools.lru_cache(maxsize=_CACHED_TEXTS)
+@functools.lru_cache(maxsize=CACHED_TEXTS)
 def _analysis(sql: str) -> RowLimitFacts:
     """The full read of ``sql``, about a millisecond per text: asked only when the answer can change a finding."""
     return row_limit_facts(sql)
 
 
-@functools.lru_cache(maxsize=_CACHED_TEXTS)
+@functools.lru_cache(maxsize=CACHED_TEXTS)
 def _tables(sql: str) -> tuple[str, ...]:
     return tuple(sql_tables(MASKED_READ.sub(" ", sql)))
 
 
-_ref = functools.lru_cache(maxsize=_CACHED_TEXTS)(statement_ref)
+_ref = functools.lru_cache(maxsize=CACHED_TEXTS)(statement_ref)
 
 
 def _is_select(sql: str) -> bool:
@@ -187,9 +192,15 @@ def _pages(runs: Iterable[_Run]) -> dict[str, int]:
     return pages
 
 
+def _reads_by_keys(sql: str) -> bool:
+    """Whether the first ``WHERE`` condition restricts the read to a list of bound values."""
+    where = _WHERE.search(sql)
+    return where is not None and _KEY_LIST.match(sql, where.end()) is not None
+
+
 def _companion_page(run: _Run, pages: dict[str, int]) -> int | None:
     """The rows of the smallest bounded page on a table ``run`` read far more of without a limit, else None."""
-    if not pages:
+    if not pages or _reads_by_keys(run.sql):
         return None
     smallest = min((pages[table] for table in _tables(run.sql) if table in pages), default=None)
     if smallest is None or run.max_rows < max(MIN_COMPANION_SCAN_ROWS, COMPANION_SCAN_MULTIPLIER * smallest):

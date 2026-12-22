@@ -16,8 +16,15 @@ insight sets `IMPLEMENTED = False`, so the registry reports the check as not imp
 checked and clean without a verdict.
 
 The `large-result-set` insight uses the same reader on the masked journal text, only when a report is read.
-A plain SELECT is analysed only when it is reported or compared with another read of its table; a statement that does
-not start with SELECT, such as `WITH`, is always analysed. Each analysis is cached by text.
+A plain SELECT is analysed only when it is reported, or when the same request holds a read of 100 rows or more whose
+text has no limit word. In that case each page-sized read with a limit word is analysed, whatever its table, and so is
+the large read once it is compared with a page of its table. A statement that does not start with SELECT, such as
+`WITH`, is always analysed. Each analysis is cached by text.
+
+A read whose first `WHERE` condition is a list of bound values (`IN (?, ?)`) is not taken for the unlimited companion of
+a page. SQLAlchemy's `selectinload` writes that shape, and its table can be one that the page read too: a page that
+joins or filters on the child table, or a self-referential relationship. The check therefore does not compare an
+unlimited `IN` read that the application wrote itself; it still reports it from 500 rows.
 
 Capture adds one value to the `sql` event, `rowCount`: the rows a SELECT returned, for drivers that
 hold the whole result when the statement ends (psycopg 3, asyncpg, PyMySQL). It is `null` for every other driver, for a
