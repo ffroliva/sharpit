@@ -5,6 +5,7 @@ opens a socket."""
 import asyncio
 import io
 import json
+import logging
 import threading
 import urllib.request
 from pathlib import Path
@@ -21,6 +22,7 @@ from sharpit.engine.advisors.dismissals import FILE_NAME, DismissalStore
 from sharpit.engine.collectors.vulns.epss import EpssClient
 from sharpit.engine.collectors.vulns.inventory import Package
 from sharpit.engine.collectors.vulns.osv import OsvClient
+from sharpit.engine.collectors.vulns.provider import ScanOutcome, ScanRequest
 from sharpit.engine.collectors.vulns.service import OPERATION, VulnerabilityService
 from sharpit.fastapi.routes import _strict_json_object  # pyright: ignore[reportPrivateUsage]
 from state_files import state_files
@@ -92,6 +94,80 @@ def test_scan_then_get_returns_cached(tmp_state_dir: Path):
     assert scanned.status_code == 200
     assert scanned.json()["scan"]["status"] == "SCANNED"
     assert client.get("/sharpit/api/vulnerabilities").json() == scanned.json()
+
+
+class _RaisingProvider:
+    """A provider whose failure text holds credentials."""
+
+    id = "broken"
+    display_name = "Broken SCA"
+    enabled = True
+    disabled_message = ""
+    public_network_default = False
+
+    def scan(self, request: ScanRequest) -> ScanOutcome:
+        raise RuntimeError("Auth failed for https://admin:canary-one@sca.internal/api with key canary-two")
+
+
+# ported: VulnerabilityScanServiceTests.disabledProviderAndRuntimeExceptionsFailClosedWithoutLeakingCredentials
+def test_provider_exception_is_an_error_report_without_its_text(
+    tmp_state_dir: Path, caplog: pytest.LogCaptureFixture, capfd: pytest.CaptureFixture[str]
+):
+    caplog.set_level(logging.DEBUG)
+    app = FastAPI()
+    ctx = install(app, enabled="ON", show_banner=False, state_dir=str(tmp_state_dir), mcp_enabled="ON").context
+    epss = EpssClient("http://epss.test", 2.0, Opener())
+    store = DismissalStore(tmp_state_dir)
+    service = VulnerabilityService(ctx.settings, _RaisingProvider(), epss, lambda: [PKG], store, ctx.single_flight)
+    ctx.lazy("vulnerabilities", lambda: service)
+    client = TestClient(app, base_url="http://localhost", client=LOCAL, raise_server_exceptions=False)
+    scanned = client.post("/sharpit/api/vulnerabilities/scan")
+    assert scanned.status_code == 200
+    assert scanned.json()["scan"]["status"] == "ERROR"
+    assert scanned.json()["scan"]["message"] == "Broken SCA scan failed because of an unexpected provider error."
+    assert [dep["artifactId"] for dep in scanned.json()["dependencies"]] == ["widget"]
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_vulnerabilities_report"}}
+    surfaces = {
+        "scan": scanned,
+        "report": client.get("/sharpit/api/vulnerabilities"),
+        "cli": client.post("/sharpit/api/cli/tools/vulnerabilities_scan", json={}),
+        "mcp": client.post("/sharpit/api/mcp", json=call),
+    }
+    for name, response in surfaces.items():
+        assert "Broken SCA scan failed" in response.text, name
+        assert "canary" not in response.text, name
+    assert "canary" not in caplog.text
+    assert "sharpit vulnerability provider failed (RuntimeError)" in caplog.messages
+    assert all(record.exc_info is None for record in caplog.records)
+    assert "canary" not in "".join(capfd.readouterr())
+
+
+def test_metadata_only_does_not_echo_the_provider_setting(tmp_state_dir: Path):
+    app = FastAPI()
+    options = {"expose_values": "METADATA_ONLY", "vulnerabilities_provider": "pasted-value"}
+    install(app, enabled="ON", show_banner=False, state_dir=str(tmp_state_dir), **options)
+    client = TestClient(app, base_url="http://localhost", client=LOCAL)
+    surfaces = {
+        "report": client.get("/sharpit/api/vulnerabilities"),
+        "scan": client.post("/sharpit/api/vulnerabilities/scan"),
+        "cli": client.post("/sharpit/api/cli/tools/vulnerabilities_scan", json={}),
+    }
+    for name, response in surfaces.items():
+        assert "Unknown SHARPIT_VULNERABILITIES_PROVIDER. Supported providers: osv." in response.text, name
+        assert "pasted-value" not in response.text, name
+
+
+def test_a_non_string_provider_kwarg_is_not_echoed(tmp_state_dir: Path, caplog: pytest.LogCaptureFixture):
+    app = FastAPI()
+    options = {"expose_values": "METADATA_ONLY", "vulnerabilities_provider": ["pasted-key"]}
+    install(app, enabled="ON", show_banner=False, state_dir=str(tmp_state_dir), **options)
+    client = TestClient(app, base_url="http://localhost", client=LOCAL)
+    overview = client.get("/sharpit/api/overview").text
+
+    assert "Ignoring invalid SHARPIT_VULNERABILITIES_PROVIDER value" in caplog.text
+    assert "Ignoring invalid SHARPIT_VULNERABILITIES_PROVIDER value" in overview
+    assert "pasted-key" not in caplog.text
+    assert "pasted-key" not in overview
 
 
 def test_concurrent_scan_409(tmp_state_dir: Path):

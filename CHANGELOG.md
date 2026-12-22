@@ -20,6 +20,20 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - The FastAPI advisor no longer evaluates its framework-neutral checks on an application that serves no FastAPI
   route, such as a plain Starlette application: the scan reports `DISABLED`. A FastAPI application mounted inside a
   Starlette application is still scanned.
+- `SHARPIT_VULNERABILITIES_PROVIDER` (default `osv`) and `SHARPIT_VULNERABILITIES_ENABLED` (default `true`), ported from
+  BootUI. OSV is the only provider available; any other value disables scanning and never falls back to OSV.
+- `SHARPIT_VULNERABILITIES_EPSS_ENABLED` is unset by default and follows the vulnerability provider: enrichment stays on
+  for OSV.
+- A vulnerability provider that fails unexpectedly gives an `ERROR` report with a fixed message instead of an error
+  response, and the exception type is logged.
+- An unscanned Dependencies report states why scanning is disabled instead of inviting a scan.
+
+### Security
+
+- An invalid `SHARPIT_VULNERABILITIES_OSV_BASE_URI` disables OSV scanning, and an invalid
+  `SHARPIT_VULNERABILITIES_EPSS_BASE_URI` skips EPSS enrichment. Both previously fell back to the public endpoint, so a
+  mistyped private mirror address sent the dependency inventory or CVE identifiers to a third party. A URI with user
+  info, a query or a fragment is now invalid. An unset or blank value still selects the public endpoint.
 
 ### Removed
 

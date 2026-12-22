@@ -138,7 +138,9 @@ keyword is the same name in lower case.
 | `SHARPIT_SHOW_BANNER` | `show_banner` | `true` | print the startup banner to stderr |
 | `SHARPIT_STATE_DIR` | `state_dir` | `.sharpit` | holds `sharpit.yml` (dismissals, created on first write) and `identity.key` (created by an active `install()` or `pytest --sharpit`, with a `.gitignore` naming it) |
 | `SHARPIT_IDENTITY_KEY` | `identity_key` | unset | optional shared UTF-8 key (at least 32 bytes) for stable SQLite statement identities, overriding `identity.key`; masked by value in every exposure, `FULL` included. One repeated character warns |
-| `SHARPIT_VULNERABILITIES_OSV_ENABLED` | `vulnerabilities_osv_enabled` | `true` | allow the OSV scan |
+| `SHARPIT_VULNERABILITIES_ENABLED` | `vulnerabilities_enabled` | `true` | allow on-demand vulnerability scans, whichever provider is selected; an invalid value disables them |
+| `SHARPIT_VULNERABILITIES_PROVIDER` | `vulnerabilities_provider` | `osv` | vulnerability provider; `osv` is the only one available. Any other value, `nexus-iq`, `dependency-track` and `snyk` included, disables scanning and never falls back to OSV |
+| `SHARPIT_VULNERABILITIES_OSV_ENABLED` | `vulnerabilities_osv_enabled` | `true` | allow the scan when the provider is `osv` |
 | `SHARPIT_MCP_ENABLED` | `mcp_enabled` | `OFF` | turn on the MCP endpoint (read tools and `pentest_scan`) |
 | `SHARPIT_FREE_ON_IDLE_ENABLED` / `SHARPIT_FREE_ON_IDLE_TIMEOUT` | `free_on_idle_enabled` / `free_on_idle_timeout` | `true` / `300` | suspend capture hooks after API inactivity |
 | `SHARPIT_PANELS_<ID>_ENABLED` / `_READ_ONLY` | `panels={"<id>": {...}}` | on / off | per-panel switches, e.g. `SHARPIT_PANELS_LOGGERS_READ_ONLY=true` |
@@ -158,8 +160,8 @@ The full list (`SHARPIT_MCP_*`, `SHARPIT_CLI_*`, `SHARPIT_VULNERABILITIES_*`, `S
   `POST /sharpit/api/auth/session` for an `HttpOnly; SameSite=Strict` cookie. Multi-worker deployments must set
   `SHARPIT_AUTHENTICATION_TOKEN` themselves.
 - **Secrets are masked** (`******`) in values, defaults, errors and MCP output, including pydantic `SecretStr`.
-- **GET never has side effects**: no network call, no file write, no logger change. The vulnerability scan (OSV and
-  EPSS) runs only on an explicit POST.
+- **GET never has side effects**: no network call, no file write, no logger change. The vulnerability scan (OSV by
+  default, and EPSS) runs only on an explicit POST.
 
 ## Panels and API
 
@@ -262,7 +264,7 @@ where BootUI has the same tool; the descriptions are in `website/docs/mcp.md`.
 (`SHARPIT_CLI_ENABLED`, on by default), behind the same guard chain; Live Memory controls are also available through its guarded API route, and the CLI endpoint serves every read tool above.
 An action is refused when sharpit is read-only (`SHARPIT_READ_ONLY=true`: "sharpit is read-only via SHARPIT_READ_ONLY=true") or its panel is read-only (`SHARPIT_PANELS_<ID>_READ_ONLY=true`: "Panel is read-only via SHARPIT_PANELS_<ID>_READ_ONLY=true"), and when its panel is disabled; a read tool still answers on a read-only panel.
 
-- Scans and reads that call out: `vulnerabilities_scan` (sends package names and versions to OSV.dev), `rest_api_scan`,
+- Scans and reads that call out: `vulnerabilities_scan` (sends package names and versions to the configured vulnerability provider, OSV.dev by default), `rest_api_scan`,
   `security_scan`, `database_advisor_scan`, `architecture_scan`, `fastapi_scan`, `postgresql_read`, `mysql_read`, `pentest_scan` (CLI: `pentest scan`; one bounded in-process GET and OPTIONS probe of the host app, and a read of its source files; the cookie checks read the names and flags of that GET's `Set-Cookie` headers, never their values, the session checks read the host's `SessionMiddleware` options statically, and two framework checks read the registered documentation routes and uvicorn's `ProxyHeadersMiddleware` from the route table and middleware stacks (they report what is registered, not authorization or reachability; a non-Starlette mount, a host's own documentation handler and server-level forwarded-header flags are not recognised, and unreadable evidence makes the scan partial); the evidence is ASGI-only, with no TLS edge, and the Capture panel shows the probe exchange as it shows any host response, the probe's cookie under `FULL`).
 - Buffers and recording (sharpit's own in-memory capture only): `clear_exceptions`, `clear_sql_traces`,
   `pause_sql_trace_recording`, `resume_sql_trace_recording`, `clear_transactions`, `pause_transaction_recording`,

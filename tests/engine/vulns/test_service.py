@@ -594,8 +594,9 @@ def test_scan_releases_lock_after_unexpected_opener_exception(tmp_state_dir: Pat
     flight = SingleFlight()
     svc = service(osv, [JINJA], tmp_state_dir, flight)
     osv.opener.handler = lambda _request: RuntimeError("fake opener failure")
-    with pytest.raises(RuntimeError, match="fake opener failure"):
-        svc.scan()
+    failed = svc.scan()["scan"]
+    assert failed["status"] == "ERROR"
+    assert failed["message"] == "OSV.dev scan failed because of an unexpected provider error."
     assert flight.active == ""
     osv.opener.handler = osv.__call__
     assert svc.scan()["scan"]["status"] == "SCANNED"

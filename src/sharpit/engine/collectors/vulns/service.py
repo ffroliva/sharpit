@@ -1,5 +1,6 @@
-"""Vulnerability scan service (port of BootUI ``VulnerabilityScanService``, ``VulnerabilitiesController``, and
-``DependencyReports`` ``report``, ``evidence``, ordering, and ``applyDismissals``).
+"""Vulnerability scan service (port of BootUI ``VulnerabilityScanService``, ``VulnerabilitiesController``,
+``SpringVulnerabilityProviders``, and ``DependencyReports`` ``report``, ``evidence``, ordering, and
+``applyDismissals``).
 
 ``report()`` never touches the network: it renders the cached scan, or the bare inventory as ``NOT_SCANNED``. ``scan()``
 is the only path to the vulnerability provider and EPSS; it runs under the single-flight lock and caches its result
@@ -16,6 +17,7 @@ without the failure text.
 from __future__ import annotations
 
 import functools
+import logging
 import time
 from collections.abc import Callable, Iterable, Mapping
 from collections.abc import Set as AbstractSet
@@ -43,19 +45,52 @@ from sharpit.engine.collectors.vulns.osv_provider import (
 )
 from sharpit.engine.collectors.vulns.provider import (
     DEFAULT_SCANNER,
+    OSV_ID,
+    DisabledProvider,
     ScannedDependency,
     ScanOutcome,
     ScanRequest,
     VulnerabilityProvider,
+    normalize_id,
+    unknown_provider,
 )
 from sharpit.engine.collectors.vulns.vex import CycloneDxVexFile, VexError, VulnerabilityTriage
+from sharpit.engine.masking import Masker
 from sharpit.engine.singleflight import SingleFlight
 from sharpit.settings import SharpitSettings
 
+_LOG = logging.getLogger("sharpit")
 OPERATION = "vulnerabilities-scan"
 EMPTY_MESSAGE = "No PyPI distributions were discovered to scan."
 _SOURCE = "importlib.metadata"
 _valid_withdrawal = valid_withdrawal
+# BootUI's other built-in providers: recognized, not implemented here
+_UNAVAILABLE_PROVIDERS = {
+    "nexus-iq": "Sonatype Nexus IQ",
+    "dependency-track": "OWASP Dependency-Track",
+    "snyk": "Snyk",
+}
+
+
+def select_provider(settings: SharpitSettings, masker: Masker) -> VulnerabilityProvider:
+    """BootUI ``SpringVulnerabilityProviders.create``: only an OSV id reaches OSV, any other value is disabled."""
+    configured = settings.vulnerabilities_provider
+    provider_id = normalize_id(configured)
+    if provider_id == OSV_ID:
+        base_uri = settings.vulnerabilities_osv_base_uri
+        if base_uri is None:
+            message = "OSV scanning is disabled because SHARPIT_VULNERABILITIES_OSV_BASE_URI is invalid."
+            return DisabledProvider(OSV_ID, DEFAULT_SCANNER, message)
+        return OsvVulnerabilityProvider(OsvClient(base_uri, settings.vulnerabilities_request_timeout))
+    name = _UNAVAILABLE_PROVIDERS.get(provider_id)
+    if name is None:
+        return unknown_provider(configured, masker)
+    return DisabledProvider(
+        provider_id,
+        name,
+        f"{name} scanning is not available in this version of sharpit. "
+        f"Set SHARPIT_VULNERABILITIES_PROVIDER={OSV_ID} to scan with {DEFAULT_SCANNER}.",
+    )
 
 
 @dataclass(frozen=True)
@@ -86,7 +121,7 @@ class VulnerabilityService:
         self,
         settings: SharpitSettings,
         provider: VulnerabilityProvider | OsvClient,
-        epss: EpssClient,
+        epss: EpssClient | None,  # None: its base URI is invalid, so enrichment is skipped
         inventory: Callable[[], list[Package]],
         dismissals: DismissalStore,
         single_flight: SingleFlight,
@@ -117,30 +152,31 @@ class VulnerabilityService:
         name = self._provider.display_name
         return name.strip() if name and name.strip() else DEFAULT_SCANNER
 
-    def _scanning_enabled(self) -> bool:
-        return self._settings.vulnerabilities_osv_enabled and self._provider.enabled
+    def _disabled_reason(self) -> str | None:
+        """Why no scan can run (BootUI ``scanSettings``, then the provider), else None; ``OSV_ENABLED`` is for OSV."""
+        if not self._settings.vulnerabilities_enabled:
+            return (
+                f"{self._scanner_name()} scanning is disabled. "
+                "Set SHARPIT_VULNERABILITIES_ENABLED=true to allow on-demand scans."
+            )
+        if normalize_id(self._provider.id) == OSV_ID and not self._settings.vulnerabilities_osv_enabled:
+            return DISABLED_MESSAGE
+        return None if self._provider.enabled else self._provider.disabled_message
 
     def report(self) -> dict[str, Any]:
         """The cached scan, else the inventory as ``NOT_SCANNED``; dismissals applied. Never networks."""
         cached = self._cached
         if cached is None:
-            scanner = self._scanner_name()
-            enabled = self._scanning_enabled()
-            message = (
-                self._provider.disabled_message
-                if self._settings.vulnerabilities_osv_enabled and not self._provider.enabled
-                else _not_scanned_message(scanner)
-            )
-            cached = self._inventory_only("NOT_SCANNED", message, enabled)
+            reason = self._disabled_reason()
+            message = _not_scanned_message(self._scanner_name()) if reason is None else reason
+            cached = self._inventory_only("NOT_SCANNED", message, reason is None)
         return _render(cached, set(self.dismissals.list()), self.vex.decisions())
 
     def scan(self) -> dict[str, Any]:
         """Run the configured provider (single-flight ``ActionBusy``); DISABLED is returned but never cached."""
-        if not self._scanning_enabled():
-            message = (
-                DISABLED_MESSAGE if not self._settings.vulnerabilities_osv_enabled else self._provider.disabled_message
-            )
-            result = self._inventory_only("DISABLED", message, False, refresh=True)
+        reason = self._disabled_reason()
+        if reason is not None:
+            result = self._inventory_only("DISABLED", reason, False, refresh=True)
         else:
             result = self._single_flight.run(OPERATION, self._scan_and_cache)
         return _render(result, set(self.dismissals.list()), self.vex.decisions())
@@ -202,7 +238,12 @@ class VulnerabilityService:
             max_advisories=max_advisories,
             deadline=deadline,
         )
-        outcome = self._provider.scan(request)
+        try:
+            outcome = self._provider.scan(request)
+        except Exception as exc:  # the text can hold a URL with credentials or a token: only the type is logged
+            _LOG.warning("sharpit vulnerability provider failed (%s)", type(exc).__name__)
+            message = f"{scanner} scan failed because of an unexpected provider error."
+            outcome = ScanOutcome.error(message, 0, [ScannedDependency(package, []) for package in packages])
         dependencies = list(outcome.dependencies)
         status = outcome.status
         message = outcome.message
@@ -248,8 +289,11 @@ class VulnerabilityService:
 
     def _apply_epss(self, dependencies: list[ScannedDependency], deadline: ScanDeadline) -> str:
         """Best-effort EPSS enrichment (BootUI ``applyEpss``/``applyEpssScores``); returns the message suffix."""
-        if not self._settings.vulnerabilities_epss_enabled:
+        override = self._settings.vulnerabilities_epss_enabled
+        if not (self._provider.public_network_default if override is None else override):
             return ""
+        if self._epss is None:
+            return " EPSS: enrichment skipped because SHARPIT_VULNERABILITIES_EPSS_BASE_URI is invalid."
         findings = [f for d in dependencies for f in d.findings]
         cves = list(dict.fromkeys(cve for f in findings for cve in _cve_ids(f)))
         if not cves:

@@ -1,6 +1,7 @@
-"""Vulnerability scanning provider port and neutral request/outcome records.
+"""Vulnerability scanning provider port, neutral request/outcome records, and the disabled provider.
 
-Port of BootUI ``VulnerabilityProvider``, ``VulnerabilityScanRequest``, and ``VulnerabilityScanOutcome``.
+Port of BootUI ``VulnerabilityProvider``, ``VulnerabilityScanRequest``, ``VulnerabilityScanOutcome``, and
+``VulnerabilityProviders``.
 
 Implementations perform network work only inside ``scan(request)``. Passive inventory reads inspect only
 ``display_name`` and ``enabled``, keeping report rendering strictly network-free.
@@ -8,6 +9,7 @@ Implementations perform network work only inside ``scan(request)``. Passive inve
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
@@ -16,10 +18,13 @@ from typing import Protocol
 from sharpit.engine.collectors.vulns.deadline import ScanDeadline
 from sharpit.engine.collectors.vulns.interpreter import Finding
 from sharpit.engine.collectors.vulns.inventory import Package
+from sharpit.engine.masking import Masker
 
 DEFAULT_REQUEST_TIMEOUT = 10.0
 DEFAULT_SCAN_TIMEOUT = 60.0
 DEFAULT_SCANNER = "OSV.dev"
+OSV_ID = "osv"
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
 @dataclass
@@ -129,3 +134,38 @@ class VulnerabilityProvider(Protocol):
     def public_network_default(self) -> bool: ...
 
     def scan(self, request: ScanRequest) -> ScanOutcome: ...
+
+
+def normalize_id(raw: str) -> str:
+    """BootUI ``normalizeId``: trimmed lower case; blank and ``osv.dev`` are ``osv``."""
+    normalized = raw.strip().lower()
+    return OSV_ID if normalized in ("", "osv.dev") else normalized
+
+
+@dataclass(frozen=True)
+class DisabledProvider:
+    """A provider that never scans: one this version does not implement, or an unknown id."""
+
+    id: str
+    display_name: str
+    disabled_message: str
+    enabled: bool = False
+    public_network_default: bool = False
+
+    def scan(self, request: ScanRequest) -> ScanOutcome:
+        deps = [ScannedDependency(package, []) for package in request.dependencies]
+        return ScanOutcome.error(self.disabled_message, 0, deps)
+
+
+def unknown_provider(configured: str, masker: Masker) -> DisabledProvider:
+    """BootUI ``unknown``; the configured value is masked before it is cut, since a cut credential escapes the mask."""
+    named = ""
+    if masker.mask_text("") is not None:  # None: METADATA_ONLY shows no value
+        # the twin masks under FULL too: a key pasted into the wrong setting is not a value to expose
+        shown = masker.masked_twin().mask_text(_CONTROL.sub("", configured).strip()) or ""
+        named = f" '{shown[:64]}...'" if len(shown) > 64 else f" '{shown}'"
+    return DisabledProvider(
+        "unknown",
+        "Unconfigured scanner",
+        f"Unknown SHARPIT_VULNERABILITIES_PROVIDER{named}. Supported providers: {OSV_ID}.",
+    )
