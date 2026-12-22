@@ -34,8 +34,10 @@ pytestmark = pytest.mark.needs_sqlalchemy
 
 Row = dict[str, Any]
 SUBJECT = "Connection pools of this process"
-CLEAN = "had a free connection at every checkout and release in the recorded window, or had no pool limit."
-UNKNOWN = "whether a checkout waited is unknown"
+CLEAN = (
+    "For 1 data source, no checkout timeout was recorded, and no recorded checkout found every connection in use. "
+    "A wait while connection attempts were failing is not seen."
+)
 LIMITS = "limited to 2 connections, pool timeout 50 ms"
 
 
@@ -178,15 +180,17 @@ class Shop:
 class Connecting:
     """An engine of three connections, one held and two still being opened, which then fail with an ``OSError``."""
 
-    def __init__(self, shop: Shop, name: str) -> None:
+    def __init__(self, shop: Shop, name: str, **options: Any) -> None:
         self.answer, self.started = threading.Event(), threading.Semaphore(0)
-        engine = shop.engine(name, pool_size=3)
+        engine = shop.engine(name, pool_size=3, **options)
         shop.register(name, engine)
         self.held = engine.raw_connection()
         sa.event.listen(engine, "do_connect", self._refuse)
         self.callers = [threading.Thread(target=self._connect, args=(engine,)) for _ in range(2)]
 
     def _refuse(self, *_: object) -> None:
+        if self.answer.is_set():
+            return
         self.started.release()
         assert self.answer.wait(20)
         raise OSError("refused")
@@ -226,7 +230,7 @@ def test_no_pool_reads_as_free_of_waits_while_the_window_holds_a_timeout(tmp_pat
     shop = Shop(tmp_path)
     with Connecting(shop, "slow"):
         shop.time_out("slow")
-    assert UNKNOWN in shop.reason()
+    assert "1 data source is undecided: a pool was full at least once" in shop.reason()
     assert f"The one pool observed in this process: `{shop.name('slow')}`" in shop.only()["sentence"]
 
 
@@ -238,8 +242,10 @@ def test_a_pool_made_again_with_another_limit_does_not_take_over_the_old_timeout
     shop.register("a", shop.engine("a", pool_size=20, pool_timeout=30))
     shop.use("a")
     sentence, name = shop.only()["sentence"], shop.name("a")
-    assert f"`{name}`, a pool since replaced or discarded ({LIMITS}, at most 2 checked out at once)" in sentence
-    assert f"`{name}` (limited to 20 connections, pool timeout 30000 ms, at most 1 checked out at once)" in sentence
+    assert f"`{name}`, a pool since replaced or discarded ({LIMITS}, at least 2 seen checked out at once)" in sentence
+    assert (
+        f"`{name}` (limited to 20 connections, pool timeout 30000 ms, at least 1 seen checked out at once)" in sentence
+    )
 
 
 def test_the_checkouts_of_a_route_count_the_connections_it_got(tmp_path: pathlib.Path):
@@ -267,8 +273,15 @@ def test_a_clock_that_is_set_back_does_not_give_the_timeout_to_another_pool(
     assert [row["subject"] for row in shop.findings()] == [SUBJECT]
 
 
-@pytest.mark.parametrize("gap", ["cleared", "suspended", "listeners-off"])
-def test_a_wait_that_the_window_does_not_hold_is_unknown(tmp_path: pathlib.Path, gap: str):
+@pytest.mark.parametrize(
+    ("gap", "reason"),
+    [
+        ("cleared", "the recording was cleared"),
+        ("suspended", "the capture was suspended"),
+        ("listeners-off", "the capture was suspended"),
+    ],
+)
+def test_a_wait_that_the_window_does_not_hold_is_unknown(tmp_path: pathlib.Path, gap: str, reason: str):
     shop = Shop(tmp_path, "a")
     shop.register("a", shop.engine("a", pool_timeout=0.3))
     wiring = shop.context.capture.wiring
@@ -287,7 +300,8 @@ def test_a_wait_that_the_window_does_not_hold_is_unknown(tmp_path: pathlib.Path,
         shop.context.capture.journal.discard()
     time.sleep(0.4)  # longer than the pool timeout: the wait is long over when the next checkout is recorded
     shop.use("a")
-    assert UNKNOWN in shop.reason()
+    assert "1 data source is undecided: " in shop.reason()
+    assert reason in shop.reason()
 
 
 def test_a_clean_pool_of_a_cleared_window_is_not_called_free_of_waits(tmp_path: pathlib.Path):
@@ -295,7 +309,7 @@ def test_a_clean_pool_of_a_cleared_window_is_not_called_free_of_waits(tmp_path: 
     shop.use("a")
     shop.context.capture.journal.discard()
     shop.use("a")
-    assert UNKNOWN in shop.reason()
+    assert "1 data source is undecided: the recording was cleared" in shop.reason()
 
 
 def test_a_pool_that_was_full_before_the_first_recorded_checkout_leaves_the_wait_unknown(tmp_path: pathlib.Path):
@@ -307,7 +321,7 @@ def test_a_pool_that_was_full_before_the_first_recorded_checkout_leaves_the_wait
         shop.fill("a")
     time.sleep(0.3)
     shop.use("a")
-    assert UNKNOWN in shop.reason()
+    assert "1 data source is undecided: a pool was full at least once" in shop.reason()
 
 
 # --- a timeout is always reported, with the pools ---
@@ -319,7 +333,7 @@ def test_a_timeout_that_leaves_the_handler_is_reported_with_its_route(tmp_path: 
     row = shop.only()
     assert row["sentence"].startswith("At least 1 checkout timed out: 1 on `GET /exhaust/{name}`. ")
     assert "SQLAlchemy does not report which pool a timeout came from." in row["sentence"]
-    assert f"`{shop.name('a')}` ({LIMITS}, at most 2 checked out at once)" in row["sentence"]
+    assert f"`{shop.name('a')}` ({LIMITS}, at least 2 seen checked out at once)" in row["sentence"]
     assert "Median hold by data source name: `" in row["sentence"]
     assert shop.cells()[0][:3] == ["GET /exhaust/{name}", "2", "1"]
 
@@ -330,8 +344,8 @@ def test_two_engines_of_which_one_was_full_are_both_listed_with_what_tells_them_
     shop.time_out("full")
     row = shop.only()
     assert row["subject"] == SUBJECT
-    assert f"`{shop.name('full')}` ({LIMITS}, at most 2 checked out at once)" in row["sentence"]
-    assert f"`{shop.name('quiet')}` ({LIMITS}, at most 1 checked out at once)" in row["sentence"]
+    assert f"`{shop.name('full')}` ({LIMITS}, at least 2 seen checked out at once)" in row["sentence"]
+    assert f"`{shop.name('quiet')}` ({LIMITS}, at least 1 seen checked out at once)" in row["sentence"]
 
 
 def test_a_timeout_the_application_wraps_in_its_own_error_is_reported(tmp_path: pathlib.Path):
@@ -346,8 +360,8 @@ def test_a_timeout_is_still_reported_after_its_engine_was_disposed(tmp_path: pat
     gc.collect()
     shop.use("a")
     sentence, name = shop.only()["sentence"], shop.name("a")
-    assert f"`{name}`, a pool since replaced or discarded ({LIMITS}, at most 2 checked out at once)" in sentence
-    assert f"`{name}` ({LIMITS}, at most 1 checked out at once)" in sentence
+    assert f"`{name}`, a pool since replaced or discarded ({LIMITS}, at least 2 seen checked out at once)" in sentence
+    assert f"`{name}` ({LIMITS}, at least 1 seen checked out at once)" in sentence
 
 
 def test_a_timeout_is_still_reported_after_its_engine_was_collected(tmp_path: pathlib.Path):
@@ -364,7 +378,7 @@ def test_a_pool_of_an_engine_that_is_not_registered_is_listed_without_a_name(tmp
     shop.use("idle")
     shop.time_out("other")
     assert f"a pool of an engine that is not registered ({LIMITS}" in shop.only()["sentence"]
-    assert UNKNOWN in shop.reason()
+    assert "1 data source is undecided: a checkout timed out" in shop.reason()
 
 
 def test_a_threaded_queue_pool_that_times_out_is_reported(tmp_path: pathlib.Path):
@@ -386,7 +400,7 @@ def test_a_threaded_queue_pool_that_times_out_is_reported(tmp_path: pathlib.Path
         released.set()
         for holder in holders:
             holder.join(20)
-    assert f"`{shop.name('a')}` ({LIMITS}, at most 2 checked out at once)" in shop.only()["sentence"]
+    assert f"`{shop.name('a')}` ({LIMITS}, at least 2 seen checked out at once)" in shop.only()["sentence"]
 
 
 def test_an_async_queue_pool_that_times_out_is_reported(tmp_path: pathlib.Path):
@@ -408,7 +422,9 @@ def test_an_async_queue_pool_that_times_out_is_reported(tmp_path: pathlib.Path):
         await engine.dispose()
 
     asyncio.run(exhaust())
-    assert "(limited to 1 connection, pool timeout 50 ms, at most 1 checked out at once)" in shop.only()["sentence"]
+    assert (
+        "(limited to 1 connection, pool timeout 50 ms, at least 1 seen checked out at once)" in shop.only()["sentence"]
+    )
 
 
 def test_pools_past_the_remembered_ones_are_said_to_be_left_out(tmp_path: pathlib.Path):
@@ -419,7 +435,7 @@ def test_pools_past_the_remembered_ones_are_said_to_be_left_out(tmp_path: pathli
     for _ in range(80):
         shop.engine("passing", pool_size=1).raw_connection().close()
     gc.collect()
-    left_out = "Pools that no longer exist are left out of this list."
+    left_out = "Some other pools that no longer exist are not in this list."
     assert left_out not in before
     assert left_out in shop.only()["sentence"]
 
@@ -442,14 +458,35 @@ def test_no_field_or_text_names_a_cause(tmp_path: pathlib.Path, names: tuple[str
     assert "A listed pool did not necessarily time out" in " ".join(row["limitations"])
 
 
-# --- without a timeout: free of waits, or unknown ---
+# --- without a timeout: what was recorded, or undecided ---
 
 
-def test_a_pool_that_always_had_a_free_connection_is_reported_as_free_of_waits(tmp_path: pathlib.Path):
+def test_a_wait_while_connects_fail_is_not_called_absent(tmp_path: pathlib.Path):
+    """Two failing connects hold the free slots, and SQLAlchemy reports neither them nor the wait they cause."""
+    shop = Shop(tmp_path)
+    waited: list[float] = []
+
+    def wait() -> None:
+        began = time.perf_counter()
+        shop.engines["slow"].raw_connection().close()
+        waited.append(time.perf_counter() - began)
+
+    connecting = Connecting(shop, "slow", pool_timeout=20)
+    with connecting:
+        waiter = threading.Thread(target=wait)
+        waiter.start()
+        waiter.join(0.2)
+        connecting.answer.set()
+        waiter.join(20)
+    assert waited[0] > 0.1
+    assert shop.reason().endswith(f". {CLEAN}")
+
+
+def test_a_pool_not_seen_full_is_reported_with_what_was_recorded(tmp_path: pathlib.Path):
     shop = Shop(tmp_path, "a")
     assert [shop.client.get("/use/a").status_code for _ in range(3)] == [200] * 3
     assert shop.findings() == []
-    assert shop.reason().endswith(f". 1 data source {CLEAN}")
+    assert shop.reason().endswith(f". {CLEAN}")
 
 
 def test_a_clean_pool_still_reads_as_clean_after_its_engine_was_disposed(tmp_path: pathlib.Path):
@@ -458,7 +495,7 @@ def test_a_clean_pool_still_reads_as_clean_after_its_engine_was_disposed(tmp_pat
         shop.use("a")
         shop.engines["a"].dispose()
         gc.collect()
-    assert shop.reason().endswith(f". 1 data source {CLEAN}")
+    assert shop.reason().endswith(f". {CLEAN}")
 
 
 def test_healthy_pools_that_are_gone_leave_no_record_and_no_doubt(tmp_path: pathlib.Path):
@@ -467,8 +504,8 @@ def test_healthy_pools_that_are_gone_leave_no_record_and_no_doubt(tmp_path: path
     for _ in range(80):
         shop.engine("passing").raw_connection().close()
     gc.collect()
-    assert f"1 data source {CLEAN}" in shop.reason()
-    assert UNKNOWN not in shop.reason()
+    assert CLEAN in shop.reason()
+    assert "undecided" not in shop.reason()
 
 
 @pytest.mark.parametrize("pool_timeout", [None, float("inf")])
@@ -479,7 +516,7 @@ def test_a_pool_without_a_timeout_does_not_fail_the_report(tmp_path: pathlib.Pat
     answer = shop.client.get("/sharpit/api/runtime-insights")
     assert answer.status_code == 200
     check = next(c for c in answer.json()["checks"] if c["kind"] == "pool-demand")
-    assert check["reason"].endswith(f". 1 data source {CLEAN}")
+    assert check["reason"].endswith(f". {CLEAN}")
 
 
 def test_a_wait_at_a_pool_that_was_then_replaced_is_unknown(tmp_path: pathlib.Path):
@@ -488,7 +525,7 @@ def test_a_wait_at_a_pool_that_was_then_replaced_is_unknown(tmp_path: pathlib.Pa
     shop.make_wait("a")
     shop.engines["a"].dispose()
     shop.use("a")
-    assert UNKNOWN in shop.reason()
+    assert "1 data source is undecided: a pool was full at least once" in shop.reason()
 
 
 def test_a_wait_at_a_pool_whose_record_is_lost_is_unknown(tmp_path: pathlib.Path):
@@ -499,7 +536,7 @@ def test_a_wait_at_a_pool_whose_record_is_lost_is_unknown(tmp_path: pathlib.Path
         shop.engine("passing", pool_size=1).raw_connection().close()
     gc.collect()
     shop.use("a")
-    assert UNKNOWN in shop.reason()
+    assert "1 data source is undecided: the record of a pool that no longer exists was given up" in shop.reason()
 
 
 def test_a_failed_connect_leaves_the_waits_unknown(tmp_path: pathlib.Path):
@@ -509,7 +546,7 @@ def test_a_failed_connect_leaves_the_waits_unknown(tmp_path: pathlib.Path):
         shop.engines["a"].connect()
     (tmp_path / "missing").mkdir()
     shop.use("a")
-    assert UNKNOWN in shop.reason()
+    assert "1 data source is undecided: a connect failed" in shop.reason()
 
 
 def test_a_pool_that_was_full_when_the_capture_began_is_not_called_free_of_waits(tmp_path: pathlib.Path):
@@ -523,7 +560,7 @@ def test_a_pool_that_was_full_when_the_capture_began_is_not_called_free_of_waits
     for conn in held:
         conn.close()
     waiter.join(20)
-    assert UNKNOWN in shop.reason()
+    assert "1 data source is undecided: a pool was full at least once" in shop.reason()
 
 
 def test_pools_that_cannot_be_read_leave_their_waits_unknown(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
@@ -533,14 +570,14 @@ def test_pools_that_cannot_be_read_leave_their_waits_unknown(tmp_path: pathlib.P
     shop = Shop(tmp_path, "a")
     shop.use("a")
     monkeypatch.setattr(leases, "pool_facts", unreadable)
-    assert UNKNOWN in shop.reason()
+    assert "1 data source is undecided: its pool is not known; the pools could not be read" in shop.reason()
 
 
 def test_a_handled_timeout_leaves_the_answer_unknown_not_clean(tmp_path: pathlib.Path):
     shop = Shop(tmp_path, "a")
     assert shop.client.get("/handled/a").status_code == 503
     assert shop.findings() == []
-    assert UNKNOWN in shop.reason()
+    assert "1 data source is undecided: a pool was full at least once" in shop.reason()
 
 
 def test_reading_the_report_takes_no_connection(tmp_path: pathlib.Path):

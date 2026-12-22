@@ -30,9 +30,10 @@ Row = dict[str, Any]
 
 SUBJECT = "Connection pools of this process"
 CLEAN = (
-    "1 data source had a free connection at every checkout and release in the recorded window, or had no pool limit."
+    "For 1 data source, no checkout timeout was recorded, and no recorded checkout found every connection in use. "
+    "A wait while connection attempts were failing is not seen."
 )
-UNKNOWN = "whether a checkout waited is unknown (SQLAlchemy does not report it)"
+UNKNOWN = "SQLAlchemy does not report how long a checkout waited."
 
 QUIET = PoolFacts(data_source="db", maximum=2, timeout_ms=30_000, most=1)
 FULL = replace(QUIET, most=2, doubts=(leases.FULL,))
@@ -117,63 +118,87 @@ class Run:
         return found[name]
 
 
-def test_a_pool_that_always_had_a_free_connection_is_proven_free_of_waits():
+def test_a_pool_not_seen_full_is_reported_with_what_was_recorded_and_nothing_more():
     run = Run()
     run.request("GET /a", connection(0, 5))
     check = run.check()
-    assert run.measured().free_of_waits is True
     assert (check["status"], check["eligibleRequests"], check["findings"]) == ("EVALUATED", 1, 0)
     assert check["reason"] == CLEAN
 
 
 @pytest.mark.parametrize(
-    "run",
+    ("run", "reason"),
     [
-        Run(FULL),
-        Run(replace(QUIET, doubts=(leases.CONNECT_FAILED,))),
-        Run(replace(QUIET, data_source="another")),
-        Run(QUIET, replace(FULL, current=False)),
-        Run(QUIET, gaps=(leases.RECORD_LOST,)),
+        (Run(FULL), "a pool was full at least once"),
+        (Run(replace(QUIET, doubts=(leases.CONNECT_FAILED,))), "a connect failed"),
+        (Run(replace(FULL, doubts=(*FULL.doubts, leases.DETACHED))),
+         "a pool was full at least once; a connection was detached from its pool"),
+        (Run(replace(QUIET, data_source="another")), "its pool is not known"),
+        (Run(QUIET, replace(FULL, current=False)), "a pool was full at least once"),
+        (Run(QUIET, gaps=(leases.RECORD_LOST,)), "the record of a pool that no longer exists was given up"),
     ],
-    ids=["was-full", "not-proven", "not-known", "replaced-pool-was-full", "gap"],
-)
-def test_a_wait_that_cannot_be_ruled_out_is_unknown_and_never_reported_as_none(run: Run):
+    ids=["was-full", "connect-failed", "both", "not-known", "replaced-pool-was-full", "gap"],
+)  # fmt: skip
+def test_an_undecided_data_source_is_eligible_work_and_states_its_reason(run: Run, reason: str):
     """BootUI's evaluator fed with SQLAlchemy's zero waits would call each of these pools healthy."""
     run.request("GET /a", *(connection(n, 5) for n in range(30)))
     check = run.check()
-    assert run.measured().free_of_waits is False
-    assert (check["status"], check["eligibleRequests"], check["findings"]) == ("INSUFFICIENT", 0, 0)
-    assert UNKNOWN in check["reason"]
-    assert "had a free connection" not in check["reason"]
+    assert (check["status"], check["eligibleRequests"], check["findings"]) == ("EVALUATED", 1, 0)
+    assert check["reason"] == f"1 data source is undecided: {reason}. {UNKNOWN}"
 
 
-def test_a_dropped_event_leaves_the_waits_unknown():
+def test_the_reasons_of_several_undecided_data_sources_are_counted():
+    run = Run(FULL, replace(QUIET, data_source="b", doubts=(*FULL.doubts, leases.CONNECT_FAILED)))
+    run.request("GET /a", connection(0, 5), connection(0, 5, name="b"))
+    assert run.check()["reason"] == (
+        f"2 data sources are undecided: a pool was full at least once (2 of 2); a connect failed (1 of 2). {UNKNOWN}"
+    )
+
+
+# ported: PoolDemand.collectEvents, whose failed attempts are work of their data source and of their request
+def test_a_failed_connect_alone_is_eligible_work():
+    run = Run(replace(QUIET, doubts=(leases.CONNECT_FAILED,)))
+    run.request("GET /a", failure())
+    check = run.check()
+    assert (check["status"], check["eligibleRequests"]) == ("EVALUATED", 1)
+
+
+def test_a_cleared_recording_is_the_reason_of_an_undecided_data_source():
+    run = Run()
+    run.request("GET /a", connection(0, 5))
+    run.journal.discard()
+    run.request("GET /a", connection(0, 5))
+    assert f"1 data source is undecided: the recording was cleared. {UNKNOWN}" in run.check()["reason"]
+
+
+def test_a_dropped_event_is_the_reason_of_an_undecided_data_source():
     run = Run()
     run.request("GET /a", connection(0, 5))
     run.journal.count_dropped("exception")
-    assert run.measured().free_of_waits is False
+    assert "1 data source is undecided: an event was dropped." in run.check()["reason"]
 
 
-def test_without_the_exception_source_the_waits_are_unknown():
+def test_without_the_exception_source_a_data_source_is_undecided():
     """A timeout would leave no trace."""
     run = Run()
     run.journal = RuntimeJournal(masker=Masker(Exposure.MASKED, True), sources=("http", "connection"))
     run.request("GET /a", connection(0, 5))
-    assert run.measured().free_of_waits is False
+    assert "1 data source is undecided: exceptions are not available." in run.check()["reason"]
 
 
-def test_a_suspended_request_capture_leaves_the_waits_unknown():
+def test_a_suspended_request_capture_is_the_reason_of_an_undecided_data_source():
     run = Run()
     run.request("GET /a", connection(0, 5))
     run.journal.mark_http_suspended()
-    assert run.measured().free_of_waits is False
+    assert "1 data source is undecided: the capture was suspended." in run.check()["reason"]
 
 
-def test_a_pool_proven_free_of_waits_is_a_complete_check_for_an_agent():
+def test_an_agent_reads_what_was_recorded_and_not_that_the_check_is_complete():
     run = Run()
     run.request("GET /a", connection(0, 5))
     listed = agent_list(run.service().report(), None, None, Steps(COMMANDS))
-    assert KIND in listed["evaluatedChecks"]
+    assert KIND not in listed["evaluatedChecks"]
+    assert f"{KIND}: EVALUATED, partly: {CLEAN}" in listed["checksNotRun"]
 
 
 def test_a_pool_that_cannot_be_judged_is_never_a_complete_check_for_an_agent():
@@ -183,10 +208,10 @@ def test_a_pool_that_cannot_be_judged_is_never_a_complete_check_for_an_agent():
     assert KIND not in listed["evaluatedChecks"]
 
 
-def test_a_pool_without_a_queue_never_makes_a_checkout_wait():
+def test_a_pool_without_a_queue_is_not_undecided():
     run = Run(replace(QUIET, maximum=None, timeout_ms=None, most=0))
     run.request("GET /a", connection(0, 5))
-    assert run.measured().free_of_waits is True
+    assert run.check()["reason"] == CLEAN
 
 
 # ported: PoolDemandTests.deduplicatesOpenAndCompletedLeasesWithholdsOverlappingSqlAndDoesNotForceGrowthWhenP99MeetsTarget  # noqa: E501
@@ -198,8 +223,8 @@ def test_a_recorded_pool_timeout_is_reported_as_a_minimum_with_the_facts_of_the_
     assert row["subject"] == SUBJECT
     assert row["sentence"] == (
         "At least 1 checkout timed out: 1 on `GET /starved`. SQLAlchemy does not report which pool a timeout came "
-        "from. The one pool observed in this process: `db` (limited to 2 connections, pool timeout 30000 ms, at most "
-        "2 checked out at once). Median hold by data source name: `db` 40 ms."
+        "from. The one pool observed in this process: `db` (limited to 2 connections, pool timeout 30000 ms, at least "
+        "2 seen checked out at once). Median hold by data source name: `db` 40 ms."
     )
     assert (row["status"], row["eligible"], row["affected"]) == ("OBSERVED", 2, 1)
     assert row["exemplarRequestIds"] == [starved, slow]
@@ -214,25 +239,28 @@ def test_the_timeouts_of_a_process_with_two_pools_are_one_finding_that_lists_bot
     assert (row["subject"], row["eligible"], row["affected"]) == (SUBJECT, 2, 1)
     assert row["sentence"] == (
         "At least 2 checkouts timed out: 1 on `GET /b`, 1 unattributed. SQLAlchemy does not report which pool a "
-        "timeout came from. 2 pools observed in this process: `db` (limited to 2 connections, pool timeout 30000 ms, "
-        "at most 2 checked out at once); `a` (limited to 2 connections, pool timeout 30000 ms, at most 1 checked out "
-        "at once). Median hold by data source name: `a` 5.0 ms, `db` 5.0 ms."
+        "timeout came from. 2 pools observed in this process: `a` (limited to 2 connections, pool timeout 30000 ms, "
+        "at least 1 seen checked out at once); `db` (limited to 2 connections, pool timeout 30000 ms, at least 2 seen "
+        "checked out at once). Median hold by data source name: `a` 5.0 ms, `db` 5.0 ms."
     )
     assert row["exemplarRequestIds"][0] == starved
 
 
-def test_no_pool_reads_as_free_of_waits_beside_a_timeout():
+def test_every_data_source_is_undecided_beside_a_timeout():
     run = Run(QUIET, replace(QUIET, data_source="other"))
     run.request("GET /a", connection(0, 5), connection(6, 5, name="other"), timeout())
     check = run.check()
-    assert check["reason"] == f"2 data sources cannot be judged, so {UNKNOWN}."
+    assert check["reason"] == (
+        "2 data sources are undecided: a checkout timed out, and SQLAlchemy does not report at which pool (2 of 2). "
+        f"{UNKNOWN}"
+    )
     assert check["eligibleRequests"] == 1
 
 
 @pytest.mark.parametrize(
     ("facts", "text"),
     [
-        (replace(QUIET, timeout_ms=None), "`db` (limited to 2 connections, no pool timeout, at most 1 checked out"),
+        (replace(QUIET, timeout_ms=None), "`db` (limited to 2 connections, no pool timeout, at least 1 seen checked"),
         (replace(QUIET, maximum=None, timeout_ms=None), "`db` (no pool limit)"),
         (replace(QUIET, maximum=None, timeout_ms=None, doubts=(leases.CLASS_UNKNOWN,)), "`db` (limit not known)"),
         (replace(QUIET, current=False), "`db`, a pool since replaced or discarded (limited to 2 connections"),
@@ -246,23 +274,44 @@ def test_a_listed_pool_states_only_what_is_known_of_it(facts: PoolFacts, text: s
     assert text in run.only()["sentence"]
 
 
-def test_a_cut_list_keeps_the_pools_that_reached_their_limit_and_counts_the_others():
+def test_a_cut_list_is_ordered_by_name_and_counts_the_pools_it_leaves_out():
     quiet = [replace(QUIET, data_source=f"a{n:02}") for n in range(12)]
     run = Run(*quiet, replace(FULL, data_source="z"))
     run.request("GET /a", timeout())
     sentence = run.only()["sentence"]
-    assert "13 pools observed in this process: `z` (" in sentence
-    assert "`a08` (" in sentence
-    assert "`a09`" not in sentence
-    assert "Left out of this list: 3 more pools, 0 of them seen at the limit." in sentence
+    assert "13 pools observed in this process: `a00` (" in sentence
+    assert "`a09` (" in sentence
+    assert "`a10`" not in sentence
+    assert "Left out of this list: 3 more pools, 1 of them seen at the limit." in sentence
+
+
+def test_the_number_seen_checked_out_is_stated_as_a_lower_bound():
+    run = Run()
+    run.request("GET /a", timeout())
+    limitations = " ".join(run.only()["limitations"])
+    assert "sharpit saw, a lower bound: connections that were still being opened" in limitations
+    assert "use before the capture began" in limitations
+    assert "over the life of a pool" not in limitations
+
+
+def test_a_finding_says_that_a_wait_while_connects_fail_is_not_seen():
+    run = Run()
+    run.request("GET /a", timeout())
+    assert "A wait while connection attempts were failing is not seen." in run.only()["limitations"]
 
 
 def test_pools_without_a_record_are_said_to_be_left_out():
-    run = Run(QUIET, left_out=True)
+    run = Run(QUIET, replace(QUIET, current=False), left_out=True)
     run.request("GET /a", timeout())
     sentence = run.only()["sentence"]
-    assert "1 pool observed in this process: `db`" in sentence
-    assert "Pools that no longer exist are left out of this list." in sentence
+    assert "`db`, a pool since replaced or discarded (" in sentence
+    assert "Some other pools that no longer exist are not in this list." in sentence
+
+
+def test_nothing_is_said_of_left_out_pools_when_none_was():
+    run = Run(QUIET, replace(QUIET, current=False))
+    run.request("GET /a", timeout())
+    assert "not in this list" not in run.only()["sentence"]
 
 
 def test_a_timeout_without_a_known_pool_is_reported():
