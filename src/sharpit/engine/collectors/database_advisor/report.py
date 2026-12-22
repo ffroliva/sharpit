@@ -13,14 +13,21 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, cast
 
 from sharpit.engine import sqla
-from sharpit.engine.advisors.dismissals import count_without_note
+from sharpit.engine.advisors.changes import Coverage
 from sharpit.engine.advisors.findings import Finding
 from sharpit.engine.advisors.registry import advisor_for
 from sharpit.engine.advisors.report import evidence
-from sharpit.engine.advisors.rules import Severity
-from sharpit.engine.advisors.scan import AdvisorScan, Evaluation, ScanSpec, Scope
+from sharpit.engine.advisors.scan import AdvisorScan, CachedScan, Evaluation, ScanSpec, Scope, mask
+from sharpit.engine.advisors.suppression import suppression
 from sharpit.engine.collectors.database_advisor import RULES, rules_orm, rules_runtime
-from sharpit.engine.collectors.database_advisor.catalog import LABELS, Source, read_sources
+from sharpit.engine.collectors.database_advisor.catalog import (
+    LABELS,
+    NoTargets,
+    Outcome,
+    PartialHits,
+    Source,
+    read_sources,
+)
 from sharpit.engine.singleflight import ActionBusy, Flight, SingleFlight
 
 if TYPE_CHECKING:
@@ -30,6 +37,8 @@ if TYPE_CHECKING:
 
 ADVISOR = "database-advisor"
 _MODEL_SCOPED = frozenset({"DB-SQLA-001"})  # rules on declared models, not on one source's catalog
+_WINDOWED = frozenset({"DB-RUNTIME-001"})  # a sliding window: a shape that left it is not fixed
+_ORM_RULES = frozenset(rule.definition.id for rule in rules_orm.RULES)
 OPERATION = f"{ADVISOR}-scan"
 ANALYZER = "sharpit Database Advisor"
 DISCLAIMER = (
@@ -72,13 +81,14 @@ def _source_diagnostics(sources: Sequence[Source]) -> list[dict[str, Any]]:
     return out
 
 
+def _orm_facts(readable: Sequence[Source]) -> dict[str, Any]:
+    """The declared models, the same on every source; empty when they were not read."""
+    raw_orm = readable[0].catalog.get("orm") if readable else None
+    return cast("dict[str, Any]", raw_orm) if isinstance(raw_orm, dict) else {}
+
+
 def _orm_diagnostics(readable: Sequence[Source]) -> list[dict[str, Any]]:
-    if not readable:
-        return []
-    raw_orm = readable[0].catalog.get("orm")
-    if not isinstance(raw_orm, dict):
-        return []
-    orm_dict = cast("dict[str, Any]", raw_orm)
+    orm_dict = _orm_facts(readable)
     level = "INFO" if orm_dict.get("known_absent") else "WARNING"
     raw_errors = orm_dict.get("errors", [])
     return [_diagnostic("SQLAlchemy metadata", level, str(err)) for err in raw_errors]
@@ -96,7 +106,29 @@ def _collect_limitations(diagnostics: Sequence[dict[str, Any]]) -> list[str]:
     return problems
 
 
-def _run_rules(readable: Sequence[Source]) -> tuple[list[str], list[Finding], int, int, list[dict[str, Any]]]:
+def _concluded(rule_id: str, readable: Sequence[Source], outcomes: Sequence[Outcome]) -> set[tuple[str, str | None]]:
+    """The ``(rule, datasource)`` pairs whose answer is complete, so a finding they no longer give is fixed."""
+    if rule_id in _WINDOWED or (rule_id in _ORM_RULES and _orm_facts(readable).get("errors")):
+        return set()
+    sources = [
+        source
+        for source, outcome in zip(readable, outcomes, strict=True)
+        if isinstance(outcome, NoTargets) or not isinstance(outcome, str | PartialHits)
+    ]
+    if rule_id in _MODEL_SCOPED:
+        return {(rule_id, None)} if sources else set()
+    return {(rule_id, source.name) for source in sources if source.status == "AVAILABLE"}
+
+
+def _coverage_notes(sources: Sequence[Source]) -> list[str]:
+    texts = {"FAILED": "could not be read.", "PARTIAL": "was read only in part."}
+    return [f"Datasource {s.name} {texts[s.status]}" for s in sources if s.status in texts]
+
+
+def _run_rules(
+    readable: Sequence[Source],
+) -> tuple[list[str], list[Finding], int, int, list[dict[str, Any]], set[tuple[str, str | None]]]:
+    concluded: set[tuple[str, str | None]] = set()
     evaluated: list[str] = []
     findings: list[Finding] = []
     skipped = errored = 0
@@ -109,6 +141,7 @@ def _run_rules(readable: Sequence[Source]) -> tuple[list[str], list[Finding], in
             errored += 1
             diagnostics.append(_diagnostic(rule_id, "ERROR", f"The rule failed to evaluate ({type(exc).__name__})."))
             continue
+        concluded |= _concluded(rule_id, readable, outcomes)
         reasons = [o for o in outcomes if isinstance(o, str)]
         if len(reasons) == len(outcomes):
             skipped += 1
@@ -116,15 +149,17 @@ def _run_rules(readable: Sequence[Source]) -> tuple[list[str], list[Finding], in
             continue
         evaluated.append(rule_id)
         severity = rule.definition.severity
-        hits = (hit for o in outcomes if not isinstance(o, str) for hit in o)
+        hits = ((s.name, *hit) for s, o in zip(readable, outcomes, strict=True) if not isinstance(o, str) for hit in o)
         seen: set[str] = set()
-        for target, text, key in hits:
+        for name, target, text, key in hits:
+            scope: str | None = name
             if rule_id in _MODEL_SCOPED:  # model facts repeat on every source: report each once
                 if key in seen:
                     continue
                 seen.add(key)
-            findings.append(Finding(rule_id, ADVISOR, severity, target, text, identity=key))
-    return evaluated, findings, skipped, errored, diagnostics
+                scope = None
+            findings.append(Finding(rule_id, ADVISOR, severity, target, text, identity=key, scope=scope))
+    return evaluated, findings, skipped, errored, diagnostics, concluded
 
 
 def _message(
@@ -169,7 +204,7 @@ def evaluate(request: Sequence[Source] | str) -> Evaluation:
         detail = Detail(sources, 0, 0, tuple(diagnostics))
         return Evaluation("ERROR", NO_SCHEMA, (), (), evidence(False, False, unverified), detail)
     diagnostics.extend(_orm_diagnostics(readable))
-    evaluated, findings, skipped, errored, rule_diags = _run_rules(readable)
+    evaluated, findings, skipped, errored, rule_diags, concluded = _run_rules(readable)
     diagnostics.extend(rule_diags)
     truncated = any(s.catalog.get("truncated") for s in readable)
     catalogs_complete = all(s.catalog.get("complete", True) for s in readable)
@@ -194,6 +229,7 @@ def evaluate(request: Sequence[Source] | str) -> Evaluation:
         tuple(findings),
         evidence(bool(evaluated), complete, problems),
         Detail(sources, skipped, errored, tuple(diagnostics)),
+        coverage=Coverage(frozenset(concluded), tuple(_coverage_notes(sources))),
     )
 
 
@@ -229,19 +265,6 @@ def _extra(done: Evaluation | None) -> dict[str, Any]:
         "rulesErrored": detail.errored,
         "truncated": any(s.catalog.get("truncated") for s in detail.sources),
         "diagnostics": list(detail.diagnostics),
-        "suppression": _suppression(0, note_required=False),
-    }
-
-
-def _suppression(without_note: int, *, note_required: bool) -> dict[str, Any]:
-    """``AdvisorSuppressionDto``: dismissals apply to the results but are not listed here; only the note fields vary."""
-    return {
-        "suppressedFindings": 0,
-        "incompleteRules": [],
-        "findings": [],
-        "omitted": 0,
-        "withoutNote": without_note,
-        "noteRequired": note_required,
     }
 
 
@@ -261,14 +284,20 @@ class DatabaseAdvisorService(AdvisorScan):
             max_retained=max_retained,
         )
 
-    def _dismiss(
-        self, report: dict[str, Any], occurrences: dict[str, list[tuple[str, str, str, Severity]]] | None
-    ) -> dict[str, Any]:
-        """The cached report holds a neutral suppression; the note policy and unnoted count are read per render."""
-        dismissed = super()._dismiss(report, occurrences)
+    def _dismiss(self, report: dict[str, Any], scan: CachedScan | None) -> dict[str, Any]:
+        """The dismissals and the note policy are read per render, against what the cached scan found and concluded."""
         listed = self.dismissals.list_findings()
-        ours = [f for f in listed.dismissed if (owner := advisor_for(f.rule_id)) is not None and owner.id == ADVISOR]
-        return {**dismissed, "suppression": _suppression(count_without_note(ours), note_required=listed.note_required)}
+        occurrences = {} if scan is None else scan.occurrences
+        block = suppression(
+            [f for f in listed.dismissed if (owner := advisor_for(f.rule_id)) is not None and owner.id == ADVISOR],
+            catalog={rule.id for rule in self.rules},
+            dismissed_rules=self.dismissals.list(),
+            reported={rule: [identity for _, _, identity, _ in found] for rule, found in occurrences.items()},
+            coverage=Coverage() if scan is None else scan.coverage,
+            note_required=listed.note_required,
+            mask=lambda text: mask(self._masker, text),
+        )
+        return {**super()._dismiss(report, scan), "suppression": block}
 
 
 def _with_app_facts(ctx: SharpitContext, sources: list[Source]) -> list[Source]:

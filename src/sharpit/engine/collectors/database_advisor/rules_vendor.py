@@ -14,7 +14,7 @@ from collections.abc import Callable
 from typing import Any, cast
 
 from sharpit.engine.advisors.rules import RuleDefinition, Severity
-from sharpit.engine.collectors.database_advisor.catalog import Hit, Outcome, Rule, Source, unreadable
+from sharpit.engine.collectors.database_advisor.catalog import Hit, Outcome, PartialHits, Rule, Source, unreadable
 from sharpit.engine.masking import Masker
 from sharpit.engine.sqla.inspect import CatalogBounds, error_text
 from sharpit.engine.sqltext import Dialect, dialect_of_name
@@ -376,13 +376,15 @@ def _sequences(source: Source) -> Outcome:
     rows = _rows(source, PG, "sequences")
     if isinstance(rows, str):
         return rows
-    return [
+    hits = [
         _hit(
             source, row["seq"], f"sequence `{row['seq']}` has used {share:.0%} of its range.", f"sequence={row['seq']}"
         )
         for row in rows
         if (share := _consumed(row)) is not None and share >= THRESHOLD
     ]
+    # last_value is also null when the role lost its privilege, so an earlier finding is not known to be fixed
+    return PartialHits(hits) if any(row["last_value"] is None for row in rows) else hits
 
 
 def _replica_identity(source: Source) -> Outcome:
@@ -427,11 +429,12 @@ def _engines(source: Source) -> Outcome:
     if isinstance(rows, str):
         return rows
     text = "table `{tbl}` uses the non-transactional {engine} storage engine."
-    return [
+    hits = [
         _hit(source, row["tbl"], text.format(**row), f"table={row['tbl']}")
         for row in rows
         if str(row["engine"] or "").upper() in NONTRANSACTIONAL
     ]
+    return PartialHits(hits) if any(row["engine"] is None for row in rows) else hits
 
 
 def _utf8mb3(source: Source) -> Outcome:

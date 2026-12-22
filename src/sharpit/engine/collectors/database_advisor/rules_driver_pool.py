@@ -14,7 +14,7 @@ import logging
 import math
 
 from sharpit.engine.advisors.rules import RuleDefinition
-from sharpit.engine.collectors.database_advisor.catalog import Hit, Outcome, Pool, Rule, Source
+from sharpit.engine.collectors.database_advisor.catalog import Hit, Outcome, Pool, Rule, Source, settled
 
 DRIVER = "Driver"
 POOL = "Connection pool"
@@ -25,11 +25,13 @@ _SERVERS = ("postgresql", "mysql", "mariadb")
 NO_LIMIT = -1.0  # the server enforces no idle-session limit
 
 
+def _logs_statements(source: Source) -> bool:
+    return source.echo in ("info", "debug") or (source.logger_level is not None and source.logger_level <= logging.INFO)
+
+
 def _exposed_values(source: Source) -> str | None:
     """Which SQL values ``source`` logs, or ``None`` when neither parameters nor result rows are exposed."""
-    info_on = source.echo in ("info", "debug") or (
-        source.logger_level is not None and source.logger_level <= logging.INFO
-    )
+    info_on = _logs_statements(source)
     debug_on = source.echo == "debug" or (source.logger_level is not None and source.logger_level <= logging.DEBUG)
     exposes_params = info_on and source.hide_parameters is False
     if exposes_params and debug_on:
@@ -54,19 +56,18 @@ def _echo(source: Source) -> Outcome:
             f"Evidence: {evidence_kind}."
         )
         hits.append((source.name, text, f"ds={source.name}|setting=echo-values"))
-    if hits:
-        return hits
-    if source.logger_level is None:
-        return (
+    unknown: str | None = None
+    if exposed is None and source.logger_level is None:
+        unknown = (
             f"Datasource {source.name}: the sqlalchemy.engine logger level could not be read, "
             "so value logging is not evaluated."
         )
-    if source.logger_level <= logging.INFO and source.hide_parameters is None:
-        return (
+    elif exposed is None and _logs_statements(source) and source.hide_parameters is None:
+        unknown = (
             f"Datasource {source.name}: hide_parameters could not be read while sqlalchemy.engine logs at INFO, "
             "so value logging is not evaluated."
         )
-    return []
+    return settled(hits, unknown)
 
 
 def _connect_timeout(source: Source) -> Outcome:

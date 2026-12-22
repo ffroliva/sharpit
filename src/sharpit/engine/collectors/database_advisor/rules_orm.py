@@ -13,7 +13,15 @@ from collections.abc import Callable, Iterator
 from typing import Any, cast
 
 from sharpit.engine.advisors.rules import RuleDefinition, Severity
-from sharpit.engine.collectors.database_advisor.catalog import Hit, Outcome, Rule, Source, unreadable
+from sharpit.engine.collectors.database_advisor.catalog import (
+    Hit,
+    NoTargets,
+    Outcome,
+    Rule,
+    Source,
+    settled,
+    unreadable,
+)
 from sharpit.engine.collectors.database_advisor.enforcement import fk_enforcement
 from sharpit.engine.collectors.database_advisor.orm_sequences import declared_sequence, missing_sequence
 from sharpit.engine.models import lazy_strategy, mappers_configured, qualified, registries
@@ -27,13 +35,15 @@ UNCONFIGURED = (
 )
 NOT_READ = "The ORM declarations were not read for this scan."
 CUT = "The table inventory was cut by a scan bound, so a declared table cannot be called missing."
-NOTHING_MATCHED = "No declared table was found in the observed schema, so no column could be compared."
+NOTHING_MATCHED = NoTargets("No declared table was found in the observed schema, so no column could be compared.")
 _CHAR_SIZE = re.compile(r"CHAR[A-Z ]*\((\d+)\)")
 _DECIMAL = re.compile(r"^(?:NUMERIC|DECIMAL)\((\d+)(?:,\s*(\d+))?\)")
 _ORDINARY_METHODS = frozenset({"btree", "b-tree", "normal", "clustered"})
-_NO_DECLARED_INDEXES = "No declared table index was found on the mapped models."
-_NO_JOIN_NULLABILITIES = "No non-nullable owning to-one relationship join column was found on the mapped models."
-_NO_ENUM_COLUMNS = "No bounded character column backed by a declared Enum was found."
+_NO_DECLARED_INDEXES = NoTargets("No declared table index was found on the mapped models.")
+_NO_JOIN_NULLABILITIES = NoTargets(
+    "No non-nullable owning to-one relationship join column was found on the mapped models."
+)
+_NO_ENUM_COLUMNS = NoTargets("No bounded character column backed by a declared Enum was found.")
 _MAX_INT32 = 2_147_483_647
 
 Table = dict[str, Any]
@@ -489,7 +499,7 @@ def _missing_foreign_key(source: Source) -> Outcome:
                         "fk",
                     )
                 )
-    return hits if hits or unknown is None else unknown
+    return settled(hits, unknown)
 
 
 def _generated_identity(source: Source) -> Outcome:
@@ -727,7 +737,7 @@ def _missing_declared_index(source: Source) -> Outcome:
         eligible += pair_eligible
         if reason is not None:
             unknown = unknown or reason
-    return hits or unknown or ([] if eligible else _NO_DECLARED_INDEXES)
+    return settled(hits, unknown) or ([] if eligible else _NO_DECLARED_INDEXES)
 
 
 def _check_declared_table_indexes(
@@ -777,7 +787,7 @@ def _join_column_nullability(source: Source) -> Outcome:
         eligible += pair_eligible
         if reason is not None:
             unknown = unknown or reason
-    return hits or unknown or ([] if eligible else _NO_JOIN_NULLABILITIES)
+    return settled(hits, unknown) or ([] if eligible else _NO_JOIN_NULLABILITIES)
 
 
 def _check_table_join_nullabilities(
@@ -850,7 +860,7 @@ def _enum_value_length(source: Source) -> Outcome:
         eligible += pair_eligible
         if reason is not None:
             unknown = unknown or reason
-    return hits or unknown or ([] if eligible else _NO_ENUM_COLUMNS)
+    return settled(hits, unknown) or ([] if eligible else _NO_ENUM_COLUMNS)
 
 
 def _check_table_enum_values(source: Source, declared: Table, observed: Table) -> tuple[list[Hit], int, str | None]:
