@@ -68,9 +68,9 @@ compatible upgrades.
 With `security-sinks` in `SHARPIT_AGENT_SENSORS` and `SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true` (off by
 default), sharpit matches request query and path parameter values that arrive unchanged in a command, a file path, an
 outbound URL (`urllib` and `http.client`/`urllib3`; not `httpx` or `aiohttp`), an expression given to `eval`, `exec`, or
-`compile`, or SQL statement text only while SQL Trace captures it (SQLAlchemy and `sqlite3`), with the values redacted.
-An expression row appears only once a second request with another value confirms it. It does not check templates or
-directory lookups, and it does not follow a transformed value. A command is seen only while the `processes` sensor
+`compile`, a template given to Jinja2 as text, or SQL statement text only while SQL Trace captures it (SQLAlchemy and `sqlite3`), with the values redacted.
+An expression or template row appears only once a second request with another value confirms it. It does not check text a
+Jinja2 loader returns, another template engine, or directory lookups, and it does not follow a transformed value. A command is seen only while the `processes` sensor
 records, and a file path only while the `files` sensor records.
 
 The sensor's security checks need no request-value matching. Its reason in `get_side_effects` names the checks that run
@@ -89,7 +89,7 @@ Prioritize by exploitability in the application's real deployment, not by count:
 
 1. Exposed sensitive endpoints (documentation, debug, or administrative routes), and missing authentication or
    authorization on state-changing routes, confirmed against the source.
-2. Request input confirmed to reach SQL, commands, expressions, file paths, or outbound URLs.
+2. Request input confirmed to reach SQL, commands, expressions, templates, file paths, or outbound URLs.
 3. CSRF, CORS, cookie, session, and header weaknesses on routes that serve browsers.
 4. Vulnerable dependencies that are reachable from the application's code paths, with available fixed versions.
 5. Hardening and informational findings.

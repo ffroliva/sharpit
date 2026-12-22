@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, cast
 
 from sharpit.engine.collectors.sideeffects import display
@@ -42,16 +42,19 @@ _HOLDER_SKIPS = (
 
 SINKS_OFF_REASON = (
     "Request-value matching is off: set SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true and restart the application "
-    "to check whether request input reaches SQL text, a command, a file path, an outbound URL, or an expression."
+    "to check whether request input reaches SQL text, a command, a file path, an outbound URL, an expression, or "
+    "a template."
 )
 
 
-def _sinks_reason(processes: bool, files: bool) -> str:
+def _sinks_reason(processes: bool, files: bool, text_sinks: Sequence[GroupStatus] = ()) -> str:
     """JavaAgentService.securitySinksCoverage (JavaAgentService.java:289-336), adapted to audit events."""
     base = (
         "Checks SQL text where SQL Trace captures it and outbound URLs through audit events"
         " (urllib, http.client, urllib3, requests); expressions given to eval, exec, and compile"
     )
+    for sink in text_sinks:
+        base += f"; {sink.label}{_notes(sink)}" if sink.reason is None else f"; not {sink.label} ({sink.reason})"
     proc = "; commands through the processes sensor" if processes else "; not commands: the processes sensor is off"
     fil = "; file paths through the files sensor." if files else "; not file paths: the files sensor is off."
     return base + proc + fil
@@ -236,7 +239,9 @@ class SideEffectsService:
         if not lane.is_on("security-sinks"):
             return "disabled", "The sensor is off." + ("" if matching else f" {SINKS_OFF_REASON}")
         groups = lane.check_groups()
-        values = _sinks_reason(lane.is_on("processes"), lane.is_on("files")) if matching else SINKS_OFF_REASON
+        values = SINKS_OFF_REASON
+        if matching:
+            values = _sinks_reason(lane.is_on("processes"), lane.is_on("files"), lane.text_sinks())
         running = matching or any(group.reason is None for group in groups.values())
         return "recording" if running else "disabled", _checks_reason(groups) + values
 
@@ -268,16 +273,20 @@ class SideEffectsService:
             "urllib3, requests; not httpx or aiohttp; a body chunk shaped like an HTTP/1.x request line is also "
             "read as one); an expression where eval, exec, or compile with the file name <string> is given text, not "
             "in code Python's standard library writes itself, under another file name, or in a parser that never calls "
-            "compile (simpleeval, numexpr); a credential-named parameter gives no such row. Work the request hands "
+            "compile (simpleeval, numexpr); a template where Jinja2 is given its source as a plain str (from_string, "
+            "Template, compile_expression) from the first request after its import, not text a loader returns "
+            "(DictLoader, FunctionLoader), and not Mako, string.Template, Django, or Chameleon; a credential-named "
+            "parameter gives neither an expression nor a template row. Work the request hands "
             "off, to a thread, a task, a background task, or a streamed body, is checked only while the request is "
             "live: work that runs after the response completes, or after 60 seconds, is not checked and its rows "
             "keep the raw text. Hand-off work publishes no security-sinks row: only the request's own endpoint and its "
             "dependencies do. A row's target is the redacted text, the value replaced by the parameter's name, and "
-            "SQL literals masked; an expression row holds the parameters' names only, none of its text; when a text "
-            "was scanned only in part, held more matches than could be redacted, or exceeded a "
+            "SQL literals masked; an expression or template row holds the parameters' names only, none of its text; "
+            "when a text was scanned only in part, held more matches than could be redacted, or exceeded a "
             "request's 64 KiB SQL-target masking budget, no text is kept. A value outside an SQL "
             "literal, made of digits only, or one whose place in the text is not known, is shown once a second "
-            "request confirms the text varies with it. An expression row always waits for that second request, and is "
+            "request confirms the text varies with it. An expression or template row always waits for that "
+            "second request, and is "
             "never shown for a text over 16 KB or with more than 8 matches."
         )
         attribution = (
@@ -316,8 +325,8 @@ class SideEffectsService:
             noun = "match is" if unconfirmed == 1 else "matches are"
             lines.append(
                 f"{unconfirmed} security-sinks {noun} not shown yet: a value outside an SQL literal, a number, or "
-                "one whose place in the text is not known, as in an expression, may be a word the text always holds, "
-                "until a second request confirms the text varies with it."
+                "one whose place in the text is not known, as in an expression or a template, may be a word the "
+                "text always holds, until a second request confirms the text varies with it."
             )
         unobserved = tuple(client for client in ("httpx", "aiohttp") if client in sys.modules)
         if unobserved:

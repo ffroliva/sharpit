@@ -163,7 +163,7 @@ for metadata. Sharpit has no memory scan, active attack probe, or method probe. 
 CRaC readiness are outside sharpit's observed capabilities. Do not generate traffic, install
 integrations, or loosen disabled/read-only policy to improve coverage.
 The sharpit agent's security-sinks sensor is opt-in: SHARPIT_AGENT_SENSORS lists security-sinks to record
-request input reaching SQL text, commands, file paths, outbound URLs, and expressions, which also needs
+request input reaching SQL text, commands, file paths, outbound URLs, expressions, and templates, which also needs
 SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true. The sensor's security checks do not need request-value
 matching; its reason names the checks that run, or none run. Read each sensor's coverage and reason; mark an unrecorded
 check unavailable rather than clean. Suggest the needed settings, but do not change them yourself.
@@ -247,7 +247,7 @@ PROMPTS: tuple[Prompt, ...] = (
         "get_request_profile with its id. If an exception appears, call get_exception_detail with its id or "
         "exceptionGroupId. Correlate get_traces, get_sql_traces, and get_log_tail when relevant. Sharpit records no "
         "code-path observations, and request-input-in-sink observations only for SQL text, commands, file paths, "
-        "outbound URLs, and expressions, "
+        "outbound URLs, expressions, and templates, "
         "only while the security-sinks sensor and request-value matching (SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES"
         "=true, off by default) are on: a get_side_effects security-sinks row (request-input-in-sink) is a check to "
         "perform, never a vulnerability verdict; a row seen in one request so far is weaker evidence, and an absent "

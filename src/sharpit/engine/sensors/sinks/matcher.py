@@ -48,6 +48,7 @@ _KIND_LABELS: dict[Kind, str] = {
     "sql": "SQL text",
     "url": "outbound URL",
     "expression": "expression",
+    "template": "template",
 }
 _LOCATION_LABELS = {
     POSITION_IN_LITERAL: "inside a literal",

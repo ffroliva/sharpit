@@ -1,4 +1,4 @@
-"""The text sinks: request values that reach a text Python evaluates.
+"""The text sinks: request values that reach a text Python evaluates or Jinja2 parses as a template.
 
 A row names the parameters and never the text around them, which may hold a literal secret. Where a value stands in the
 text is not known, so a row is shown only once a second request confirms that the text varies with the value.
@@ -12,11 +12,16 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from sharpit.engine.capture.frames import is_code_generator_frame
+from sharpit.engine.sensors.sinks.checks import CheckGroup, GroupSpec
 from sharpit.engine.sensors.sinks.sql import display_name
 from sharpit.engine.sensors.sinks.values import MAX_SCAN, Kind
+from sharpit.engine.sensors.sinks.watch import Argument, Watch, WatchHub, hub
 
 if TYPE_CHECKING:
+    from types import FrameType
+
     from sharpit.engine.capture.correlation import RequestInfo
+    from sharpit.engine.sensors.rows import HandOver
     from sharpit.engine.sensors.sinks.matcher import Row, SinkMatcher
 
 _SLICE = 4 * (MAX_SCAN + 1)  # UTF-8 bytes that decode to more than MAX_SCAN characters: a cut text counts as partial
@@ -25,6 +30,25 @@ _CALLER = 5  # past the sensor's two frames and the hub's two; walking up instea
 _CREDENTIAL = re.compile(
     r"(?i:passw(?:or)?d|passphrase|pwd|secret|token|credentials?|api[-_]?key|authorization|cookie|session[-_]?id)"
     r"(?![a-z])"
+)
+
+_JINJA = "jinja2.environment"
+_SOURCE = (Argument("source"),)
+
+
+def _text(source: str) -> str:
+    return source
+
+
+# Template(...) and a sandboxed environment end in from_string; compile_expression hands that a syntax tree, not text
+TEMPLATES = GroupSpec(
+    "templates",
+    "templates given to Jinja2 as text",
+    "template",
+    (
+        Watch(_JINJA, "Environment.from_string", _text, _SOURCE),
+        Watch(_JINJA, "Environment.compile_expression", _text, _SOURCE),
+    ),
 )
 
 
@@ -42,7 +66,7 @@ def expression_text(args: tuple[Any, ...]) -> str | None:
     return source[:_SLICE].decode("utf-8", "replace")
 
 
-def check_text(matcher: SinkMatcher, kind: Kind, text: str, request: RequestInfo) -> tuple[Row, ...]:
+def check_text(matcher: SinkMatcher, kind: Kind, text: str, request: RequestInfo | None) -> tuple[Row, ...]:
     """Check an evaluated text against the request's values, and leave its rows without waiting for a lock."""
     # ported: RequestValues.textSinkUsed (:1300-1343)
     match = matcher.check(text, kind, request)
@@ -59,3 +83,17 @@ def check_text(matcher: SinkMatcher, kind: Kind, text: str, request: RequestInfo
     for row in rows:
         matcher.hand_over(dict(row))
     return rows
+
+
+class TemplateSink(CheckGroup):
+    """Jinja2's watched functions: their source is matched against the request's values, never recorded by itself."""
+
+    def __init__(self, matcher: SinkMatcher, rows: HandOver, watch_hub: WatchHub = hub) -> None:
+        super().__init__(TEMPLATES, matcher.context_id, rows, watch_hub.recheck)
+        self._matcher = matcher
+
+    def seen(
+        self, watch: Watch, values: tuple[Any, ...], caller: FrameType | None, request: RequestInfo | None
+    ) -> None:
+        del caller
+        check_text(self._matcher, "template", watch.read(*values), request)

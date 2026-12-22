@@ -256,7 +256,7 @@ def _in_request(call: Callable[..., Any], *args: Any, query: bytes = b"q=alice",
 
 
 def _template_status(host: Host) -> Any:
-    return next(iter(getattr(host.lane, "text_sinks", dict)().values()), None)
+    return next(iter(host.lane.text_sinks()), None)
 
 
 def test_a_template_library_imported_late_is_read_from_the_next_request(host: Host, jinja: Callable[..., Any]) -> None:

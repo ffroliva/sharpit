@@ -1,4 +1,4 @@
-"""Budgets of the text sinks: what the security-sinks sensor adds to a ``compile`` audit event.
+"""Budgets of the text sinks: what the security-sinks sensor adds to a ``compile`` audit event or a template source.
 
 Every import raises the event, so an ignored one is timed with 32 request values held and outside a request. One child
 interpreter times the sensor on against off, alternating round by round. See docs/development/overhead-budgets.md.
@@ -24,6 +24,7 @@ MATCHED_EVENT_BUDGET = 120.0e-6  # as a matched outbound URL: one row, handed ov
 CHILD = (
     """
 import json, sys, time
+from types import ModuleType
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.sensors.audit import AuditHub
@@ -53,6 +54,23 @@ def events(current, sources, filename, count):
     finally:
         REQUEST.reset(token)
 
+JINJA = ModuleType("jinja2.environment")
+exec("class Environment:\\n def from_string(self, source): pass\\n def compile_expression(self, source): pass",
+     JINJA.__dict__)
+sys.modules["jinja2.environment"] = JINJA
+from_string = JINJA.Environment().from_string
+
+def templates(current, sources, count):
+    size = len(sources)
+    token = REQUEST.set(current)
+    try:
+        start = time.perf_counter()
+        for position in range(count):
+            from_string(sources[position % size])
+        return (time.perf_counter() - start) / count
+    finally:
+        REQUEST.reset(token)
+
 def rounds(run):
     sides = {False: [], True: []}
     for i in range(ROUNDS):
@@ -68,8 +86,17 @@ ignored = rounds(lambda: events(request(MANY), [MODULE], "/srv/app/module.py", E
 unmatched = rounds(lambda: events(request(MANY), [b"1 + 1111"], "<string>", EVENTS))
 nothing = len(lane.rows.drain("security-sinks"))
 matched = rounds(lambda: events(request(b"q=alice-smith"), TEXTS, "<string>", MATCHED))
-print(json.dumps({"outside": outside, "ignored": ignored, "unmatched": unmatched, "matched": matched,
-                  "nothing": nothing, "recorded": len(lane.rows.drain("security-sinks"))}))
+events_recorded = len(lane.rows.drain("security-sinks"))
+template_outside = rounds(lambda: templates(None, ["Hi {{ name }}"], EVENTS))
+template_unmatched = rounds(lambda: templates(request(MANY), ["Hi {{ name }}"], EVENTS))
+template_nothing = len(lane.rows.drain("security-sinks"))
+SOURCES = [text.decode() for text in TEXTS]
+template_matched = rounds(lambda: templates(request(b"q=alice-smith"), SOURCES, MATCHED))
+print(json.dumps({"template_outside": template_outside, "template_unmatched": template_unmatched,
+                  "template_matched": template_matched, "template_nothing": template_nothing,
+                  "template_recorded": len(lane.rows.drain("security-sinks")),
+                  "outside": outside, "ignored": ignored, "unmatched": unmatched, "matched": matched,
+                  "nothing": nothing, "recorded": events_recorded}))
 """.replace("@EVENTS@", str(EVENTS))
     .replace("@ROUNDS@", str(ROUNDS))
     .replace("@MATCHED@", str(MATCHED))
@@ -96,3 +123,21 @@ def test_unmatched_compile_event_overhead(measured: dict[str, Any]) -> None:
 def test_matched_compile_event_overhead(measured: dict[str, Any]) -> None:
     assert measured["recorded"] == ROUNDS * MATCHED
     check_budget("compile event, one row", Paired(*measured["matched"]), MATCHED_EVENT_BUDGET, "us/event", 1e-6)
+
+
+def test_template_outside_a_request_overhead(measured: dict[str, Any]) -> None:
+    case = Paired(*measured["template_outside"])
+    check_budget("template source, no request", case, IGNORED_EVENT_BUDGET, "us/call", 1e-6)
+
+
+def test_unmatched_template_overhead(measured: dict[str, Any]) -> None:
+    assert measured["template_nothing"] == 0
+    case = Paired(*measured["template_unmatched"])
+    check_budget("template source, no match", case, UNMATCHED_EVENT_BUDGET, "us/call", 1e-6)
+
+
+def test_matched_template_overhead(measured: dict[str, Any]) -> None:
+    assert measured["template_recorded"] == ROUNDS * MATCHED
+    check_budget(
+        "template source, one row", Paired(*measured["template_matched"]), MATCHED_EVENT_BUDGET, "us/call", 1e-6
+    )

@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (167 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (171 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -879,3 +879,7 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (167 entries):
 | text-sinks | security-sinks:text-credential-names | adapted | BootUI does not hold a query parameter whose whole name is a credential word (password, secret, token, api_key). sharpit holds it, because a held value is what redacts it from process and file rows, and an expression gives it no row and no hash of its own. The word may be part of a longer name (access_token, clientSecret, password_confirm); keyword, author and sort_key are reported. A value given both to a credential-named parameter and, later in the query, to another one is held under the first name only and gives no row. |
 | text-sinks | security-sinks:text-hand-over | adapted | BootUI publishes the row from the hook. sharpit leaves it in a queue that takes no lock, and the end of the request or the next read moves it to the journal. |
 | text-sinks | security-sinks:text-not-kept | adapted | A text over 16 KB, or one with more than 8 matches, has no complete redacted form, so no second request can confirm it: it is counted as not shown, as in BootUI. BootUI still names the parameters in such a row's target; sharpit keeps no target, as in its other sinks. |
+| text-sinks | security-sinks:template-hook | adapted | BootUI weaves the parse calls of Thymeleaf, FreeMarker and Qute. sharpit watches Environment.from_string and Environment.compile_expression of Jinja2 through sys.monitoring: Template(...) and a sandboxed environment end in from_string, and compile_expression hands it a syntax tree, so its text is read at its own call and gives one row. Jinja2 is looked up in sys.modules and never imported: a function renamed in another version turns the template sink off with a reason. |
+| text-sinks | security-sinks:template-not-observed | missing | Text a Jinja2 loader returns (DictLoader, FunctionLoader or a loader of the application) gives no row even when it was built from a request, and neither does Environment.compile or parse called directly. A subclass that replaces from_string without calling the original is not observed. Mako, string.Template, Django and Chameleon are not observed. |
+| text-sinks | security-sinks:template-plain-text | adapted | The source is read when it is exactly a str. A subclass such as markupsafe.Markup gives no row, because reading it could run the application's code. |
+| text-sinks | dto:SideEffectsRowDto.detail:template | adapted | The check names the template's context, the Jinja2 term, instead of the template model. |

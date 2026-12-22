@@ -72,6 +72,11 @@ def detail(kind: str, parameter: str | None, target: str | None, confirmed: bool
             f"Request input reached this expression unchanged: the value of {name} appeared in it. "
             "Check that untrusted input is bound as a variable rather than parsed as expression text."
         )
+    elif kind == "template":
+        fact = (
+            f"Request input reached this dynamic template unchanged: the value of {name} appeared in it. "
+            "Check that untrusted input is passed into the template's context rather than parsed as template syntax."
+        )
     else:
         fact = (
             f"Request input reached this sink unchanged: the value of {name} appeared in it. "

@@ -233,6 +233,7 @@ class SecurityChecks:
         rows: HandOver,
         specs: tuple[GroupSpec, ...] | None = None,
         watch_hub: WatchHub = hub,
+        text_sinks: tuple[CheckGroup, ...] = (),
     ) -> None:
         self._hub = watch_hub
         self._rows = rows
@@ -241,10 +242,16 @@ class SecurityChecks:
             spec.id: CheckGroup(spec, context_id, rows, watch_hub.recheck)
             for spec in (CHECK_GROUPS if specs is None else specs)
         }
+        self._text_sinks = text_sinks  # watched and switched as a group is, but they match request values
+        self._watchers = (*self._groups.values(), *text_sinks)
 
     @property
     def groups(self) -> dict[str, GroupStatus]:
         return {name: group.status for name, group in self._groups.items()}
+
+    @property
+    def text_sinks(self) -> tuple[GroupStatus, ...]:
+        return tuple(sink.status for sink in self._text_sinks)
 
     def switch(self, on: bool) -> None:
         if on is self._on:
@@ -252,14 +259,14 @@ class SecurityChecks:
         self._on = on
         if on:
             self._rows.open()
-        for group in self._groups.values():
+        for group in self._watchers:
             (self._hub.enable if on else self._hub.disable)(group)
         if not on:
             self._rows.close()
 
     def request_started(self) -> None:
         """Watch what the host imported since the last request."""
-        if self._on and self._groups:
+        if self._on and self._watchers:
             self._hub.refresh()
 
     def request_ended(self) -> None:

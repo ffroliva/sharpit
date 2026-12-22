@@ -25,7 +25,7 @@ import sys
 import threading
 import weakref
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from types import CodeType, FrameType, FunctionType, ModuleType
 from typing import Any, Protocol, cast
 
@@ -57,14 +57,11 @@ class Argument:
     name: str
     accepts: tuple[type, ...] | None = (str,)
     optional: bool = False
-    accepted_ids: frozenset[int] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         accepts = self.accepts or ()
         if any(kind not in _READABLE for kind in accepts):
             raise ValueError("a watch reads exact built-in types only: str, bytes, int, bool, float")
-        # by id: comparing a type runs its metaclass's ``__eq__``, which is the host's code
-        object.__setattr__(self, "accepted_ids", frozenset(map(id, accepts)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,7 +175,11 @@ def _read(argument: Argument, watched: _Watched, local: Any) -> object:
     if argument.accepts is None:
         name = _type_name(type(value))
         return name if type(name) is str else _UNREAD
-    return value if id(type(value)) in argument.accepted_ids else _UNREAD
+    kind = type(value)
+    for accepted in argument.accepts:
+        if kind is accepted:  # not ``in``, which runs a metaclass's ``__eq__``; not ``id()``, which is an audit event
+            return value
+    return _UNREAD
 
 
 def module_name(frame: FrameType) -> str | None:

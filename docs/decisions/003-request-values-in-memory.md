@@ -2,7 +2,7 @@
 
 ## Status
 
-Implemented for command, file-path, SQL-statement and observed outbound-URL sinks in 0.11.0, and for expressions in 0.13.0. Request-value matching remains opt-in and disabled by default.
+Implemented for command, file-path, SQL-statement and observed outbound-URL sinks in 0.11.0, and for expressions and templates in 0.13.0. Request-value matching remains opt-in and disabled by default.
 
 ## Decision
 
@@ -12,7 +12,7 @@ The Side Effects store retains only masked row fields and in-memory hashes used 
 
 The 0.11.0 security-sinks sensor checks command, file-path, SQL-statement and observed outbound-URL sinks. It does not observe outbound `httpx` or `aiohttp` calls, or work performed after the endpoint returns, including a `FileResponse` opening a file in a worker thread. Absence of a finding is not evidence that the application is safe.
 
-An expression row (`eval`, `exec`, `compile`) holds the names of the matched parameters and never the text, which can hold a literal secret. The value's place in the text is not known, so the row is shown only once a second request confirms that the text varies with the value. A parameter named like a credential is redacted as before and gives no expression row and no hash of its own.
+An expression row (`eval`, `exec`, `compile`) or a template row (the source given to Jinja2) holds the names of the matched parameters and never the text, which can hold a literal secret. The value's place in the text is not known, so the row is shown only once a second request confirms that the text varies with the value. A parameter named like a credential is redacted as before and gives neither row and no hash of its own.
 
 ## Rationale
 
@@ -25,5 +25,5 @@ The feature requires both the `security-sinks` sensor and `SHARPIT_AGENT_SECURIT
 ## Enforced by
 
 - `src/sharpit/engine/sensors/sinks/values.py` implements bounded request-value matching; the sensor and store tests cover retention, redaction, and confirmation.
-- `src/sharpit/engine/sensors/sinks/text.py` implements the expression sink; `tests/fastapi/test_text_sinks.py` and `tests/engine/sensors/test_text_sinks.py` cover it.
+- `src/sharpit/engine/sensors/sinks/text.py` implements the expression and template sinks; `tests/fastapi/test_text_sinks.py` and `tests/engine/sensors/test_text_sinks.py` cover it.
 - `src/sharpit/engine/collectors/sideeffects/display.py` masks and presents Side Effects rows; `tests/engine/collectors/sideeffects/test_display.py` and `tests/safety/test_security_sinks_rows_safety.py` cover the output boundaries.
