@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from sharpit.engine.collectors.insights.agent_view import Steps, UnknownObservation, agent_detail, agent_list
-from sharpit.engine.collectors.insights.service import anonymous_owner_digest, owner_digest
+from sharpit.engine.collectors.insights.service import owner_digest
 from sharpit.engine.tools import COMMANDS
 
 STEPS = Steps(COMMANDS)
@@ -309,7 +309,7 @@ def test_eviction_drops_clears_and_unknown_lifecycle_cannot_be_complete_windows(
 def test_exercised_owner_counts_are_carried_only_when_querying_all_observations() -> None:
     owners = {
         owner_digest("GET /api/orders"): 4,
-        anonymous_owner_digest("GET /api/payroll"): 1,
+        owner_digest("GET /api/payroll"): 1,
     }
     report = _report([], requests=4, exercisedOwnerCounts=owners)
 

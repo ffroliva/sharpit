@@ -3,11 +3,20 @@
 from __future__ import annotations
 
 import hashlib
+import logging
+from collections.abc import Iterator
 from typing import Any
 
+import pytest
+from fastapi.testclient import TestClient
+
+from fastapi import FastAPI
+from sharpit import install
+from sharpit.engine.capture import transaction_journal
 from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.engine.collectors.insights import service as service_module
 from sharpit.engine.collectors.insights.agent_view import Steps, agent_list
-from sharpit.engine.collectors.insights.service import InsightsService
+from sharpit.engine.collectors.insights.service import InsightsService, insights_service
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.tools import COMMANDS
 from sharpit.settings_registry import JOURNAL_SOURCES
@@ -35,35 +44,49 @@ def _http(request_id: str, route: str, *, epoch_ms: int = 1_700_000_000_000) -> 
     }
 
 
-def _tx(
-    request_id: str,
-    method: str,
-    *,
-    begun: bool = True,
-    boundary_known: bool = True,
-    savepoint: bool = False,
-    nested: bool = False,
-    read_only: bool = True,
-    orm_statements: int = -1,
-    orm_flushes: int = -1,
-    orm_dirty_entities: int = -1,
-) -> dict[str, Any]:
-    return {
-        "source": "transaction",
-        "requestId": request_id,
-        "method": method,
-        "begun": begun,
-        "boundaryKnown": boundary_known,
-        "savepoint": savepoint,
-        "nested": nested,
-        "readOnly": read_only,
-        "ormStatements": orm_statements,
-        "ormFlushes": orm_flushes,
-        "ormDirtyEntities": orm_dirty_entities,
-        "epochMillis": 1_700_000_000_000,
-        "durationNanos": 100_000,
-        "startNanos": 1_100,
-    }
+def _tx(request_id: str, method: str) -> dict[str, Any]:
+    """A committed, independent transaction as the capture records it: the production event builder."""
+    return transaction_journal.event_packet(
+        epoch_millis=1_700_000_000_000,
+        duration_nanos=100_000,
+        trace_id=None,
+        request_id=request_id,
+        thread="MainThread",
+        end_thread="MainThread",
+        failed_or_slow=False,
+        method=method,
+        rolled_back=False,
+        nested=False,
+        savepoint=False,
+        start_nanos=1_100,
+        fail_cls=None,
+        begun=True,
+        boundary_known=True,
+    )[0]
+
+
+@pytest.fixture
+def handles() -> Iterator[list[Any]]:
+    installed: list[Any] = []
+    yield installed
+    for handle in installed:
+        handle.uninstall_capture()
+
+
+def _installed(handles: list[Any], app: FastAPI, **options: Any) -> Any:
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False, **options)
+    handles.append(handle)
+    return handle
+
+
+def _app() -> FastAPI:
+    app = FastAPI()
+    app.add_api_route("/orders", lambda: {"ok": True})
+    return app
+
+
+def _complete(report: dict[str, Any]) -> object:
+    return agent_list(report, None, None, STEPS)["completeWindow"]
 
 
 def test_window_emits_clears_interrupted_and_unsampled_defaults_on_clean_journal() -> None:
@@ -156,48 +179,124 @@ def test_dropped_events_mark_capture_interrupted() -> None:
     assert agent_list(report, None, None, STEPS).get("completeWindow") is False
 
 
-def test_exercised_owner_counts_digests_http_routes_and_qualifying_transactions() -> None:
+def test_a_disabled_source_is_refused_without_marking_the_window_incomplete(handles: list[Any]) -> None:
+    # derived: BootUI v2.8.0 RuntimeJournal.offer returns before counting when settings.records(source) is false
+    app = _app()
+    handle = _installed(handles, app, runtime_journal_sources=("http",))
+    with TestClient(app) as client:
+        client.get("/orders")
+        logging.getLogger("app.orders").warning("stock is low")
+        report = insights_service(handle.context).report()
+    assert handle.context.capture.journal.status()["dropped"] == {"log": 1}  # the record did reach the journal
+    assert report["window"]["requests"] == 1
+    assert report["window"]["droppedEvents"] == 0
+    assert report["window"]["captureInterrupted"] is False
+    assert _complete(report) is True
+
+
+@pytest.mark.parametrize("key", ["http", "failed", "reentrant", "mail-trap"])
+def test_a_drop_of_an_enabled_or_unknown_source_still_marks_the_window_incomplete(key: str) -> None:
+    journal = RuntimeJournal(sources=["http"])
+    journal.count_dropped(key)
+    report = InsightsService(journal).report()
+    assert report["window"]["droppedEvents"] == 1
+    assert _complete(report) is False
+
+
+def test_uninstalling_capture_marks_the_window_incomplete(handles: list[Any]) -> None:
+    app = _app()
+    handle = _installed(handles, app)
+    client = TestClient(app)
+    client.get("/orders")
+    assert _complete(insights_service(handle.context).report()) is True
+
+    handle.uninstall_capture()
+    client.get("/orders")
+    report = insights_service(handle.context).report()
+    assert report["window"]["requests"] == 1  # the second request went unrecorded
+    assert report["window"]["captureInterrupted"] is True
+    assert _complete(report) is False
+
+
+def test_a_window_whose_http_capture_was_refused_is_incomplete(handles: list[Any]) -> None:
+    app = _app()
+    client = TestClient(app)
+    client.get("/orders")  # builds the middleware stack: the install below is too late
+    handle = _installed(handles, app)
+    client.get("/orders")
+    report = insights_service(handle.context).report()
+    assert report["window"]["requests"] == 0
+    assert report["window"]["captureInterrupted"] is True
+    assert _complete(report) is False
+
+
+def test_a_window_without_a_request_capture_panel_is_incomplete(handles: list[Any]) -> None:
+    app = _app()
+    panels = ("http-exchanges", "exceptions", "sql-trace", "activity", "security-logs")
+    handle = _installed(handles, app, panels={panel: {"enabled": False} for panel in panels})
+    TestClient(app).get("/orders")
+    report = insights_service(handle.context).report()
+    assert report["window"]["captureInterrupted"] is True
+    assert _complete(report) is False
+
+
+def test_exercised_owner_counts_digests_http_routes() -> None:
     journal = RuntimeJournal(sources=JOURNAL_SOURCES)
     journal.offer(_http("r1", "GET /api/orders"))
     journal.offer(_http("r2", "GET /api/orders"))
     journal.offer(_http("r3", "POST /api/orders"))
     journal.offer(_http("r4", "   "))  # blank route ignored
-    # Qualifying independent non-nested transactions
-    journal.offer(_tx("r1", "app.orders.load_order", read_only=True))
-    journal.offer(_tx("r2", "app.orders.load_order", read_only=False, orm_statements=2))
-    journal.offer(_tx("r3", "app.orders.flush_order", read_only=False, orm_flushes=1))
-    journal.offer(_tx("r3", "app.orders.dirty_order", read_only=False, orm_dirty_entities=3))
-    # Non-qualifying transactions (must not be counted)
-    journal.offer(_tx("r1", "app.orders.savepoint_tx", savepoint=True, read_only=True))
-    journal.offer(_tx("r1", "app.orders.nested_tx", nested=True, read_only=True))
-    journal.offer(_tx("r1", "app.orders.unbegun_tx", begun=False, read_only=True))
-    journal.offer(_tx("r1", "app.orders.unknown_boundary", boundary_known=False, read_only=True))
-    journal.offer(_tx("r1", "app.orders.no_orm_rw", read_only=False))
-    journal.offer(_tx("r1", "unknown", read_only=True))
-    journal.offer(_tx("r1", "   ", read_only=True))
-
-    report = InsightsService(journal).report()
     expected = {
         _sha256("owner:", "GET /api/orders"): 2,
         _sha256("owner:", "POST /api/orders"): 1,
-        _sha256("owner:", "app.orders.load_order"): 2,
-        _sha256("owner:", "app.orders.flush_order"): 1,
-        _sha256("owner:", "app.orders.dirty_order"): 1,
     }
-    assert report.get("exercisedOwnerCounts") == expected
-    assert list(report["exercisedOwnerCounts"]) == sorted(expected)
+    counts = InsightsService(journal).report()["exercisedOwnerCounts"]
+    assert counts == expected
+    assert list(counts) == sorted(expected)
+
+
+def test_a_recorded_transaction_names_no_exercised_owner() -> None:
+    # BootUI counts a transaction that is read-only or did ORM work; the capture records neither fact
+    journal = RuntimeJournal(sources=JOURNAL_SOURCES)
+    journal.offer(_http("r1", "GET /api/orders"))
+    journal.offer(_tx("r1", "app/orders.py:12 load_order"))
+    report = InsightsService(journal).report()
+    assert [row["byRequestId"] for row in report["coverage"] if row["source"] == "transaction"] == [1]
+    assert report["exercisedOwnerCounts"] == {_sha256("owner:", "GET /api/orders"): 1}
+
+
+def _digested(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The owners digested from now on, in order."""
+    digested: list[str] = []
+    real = service_module.owner_digest
+    monkeypatch.setattr(service_module, "owner_digest", lambda owner: digested.append(owner) or real(owner))
+    return digested
+
+
+def test_exercised_owners_are_digested_once_per_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    journal = RuntimeJournal(sources=JOURNAL_SOURCES)
+    for i in range(6):
+        journal.offer(_http(f"r{i}", f"GET /api/{i % 2}"))
+    digested = _digested(monkeypatch)
+    counts = InsightsService(journal).report()["exercisedOwnerCounts"]
+    assert counts == {_sha256("owner:", "GET /api/0"): 3, _sha256("owner:", "GET /api/1"): 3}
+    assert sorted(digested) == ["GET /api/0", "GET /api/1"]
+
+
+def test_one_insight_digests_no_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    journal = RuntimeJournal(sources=JOURNAL_SOURCES)
+    journal.offer(_http("r1", "GET /api/orders"))
+    digested = _digested(monkeypatch)
+    InsightsService(journal).insight("latency:none")
+    assert digested == []
 
 
 def test_exercised_owner_counts_respects_panel_visibility() -> None:
     journal = RuntimeJournal(sources=JOURNAL_SOURCES)
     journal.offer(_http("r1", "GET /api/orders"))
-    journal.offer(_tx("r1", "app.orders.load_order", read_only=True))
 
     no_http = InsightsService(journal, panel_enabled=lambda p: p != "http-exchanges").report()
     assert no_http.get("exercisedOwnerCounts") == {}
-
-    no_tx = InsightsService(journal, panel_enabled=lambda p: p != "transactions").report()
-    assert no_tx.get("exercisedOwnerCounts") == {_sha256("owner:", "GET /api/orders"): 1}
 
 
 def test_exercised_owner_counts_keeps_1024_and_fails_closed_to_empty_on_1025() -> None:
@@ -220,35 +319,23 @@ def test_exercised_owner_counts_keeps_1024_and_fails_closed_to_empty_on_1025() -
     assert InsightsService(journal_ok).report().get("exercisedOwnerCounts") == {}
 
 
-def test_exercised_owner_counts_overflow_via_transaction_owner_fails_closed() -> None:
-    journal = RuntimeJournal(sources=JOURNAL_SOURCES)
-    for i in range(1024):
-        journal.offer(_http(f"r{i}", f"GET /api/r/{i}"))
-    journal.offer(_tx("r0", "app.extra.tx_owner", read_only=True))
-    assert InsightsService(journal).report().get("exercisedOwnerCounts") == {}
-
-
 def test_exercised_owner_counts_masks_secrets_before_digesting_and_withholds_at_metadata_only() -> None:
-    # Under MASKED exposure, secrets in route/method are masked BEFORE SHA-256 hashing
+    # Under MASKED exposure, secrets in a route are masked BEFORE SHA-256 hashing
     masked_journal = RuntimeJournal(sources=JOURNAL_SOURCES, masker=Masker(Exposure.MASKED, True))
     masked_journal.offer(_http("r1", "GET /api/items?token=hunter2hunter2"))
     masked_journal.offer(_http("r2", "GET /api/items?token=anothersecret99"))
     masked_journal.offer(_http("r3", "GET /api/items/token=hunter2hunter2"))
-    masked_journal.offer(_tx("r1", "app.svc.call(password=hunter2hunter2)", read_only=True))
     counts = InsightsService(masked_journal).report().get("exercisedOwnerCounts")
     assert isinstance(counts, dict)
     assert _sha256("owner:", "GET /api/items?token=hunter2hunter2") not in counts
     assert _sha256("owner:", "GET /api/items/token=hunter2hunter2") not in counts
-    assert _sha256("owner:", "app.svc.call(password=hunter2hunter2)") not in counts
     # Query-string credentials mask the whole route label to "******"; pair text masks the secret value
     assert counts.get(_sha256("owner:", "******")) == 2
     assert counts.get(_sha256("owner:", "GET /api/items/token=******")) == 1
-    assert counts.get(_sha256("owner:", "app.svc.call(password=******")) == 1
 
-    # Under METADATA_ONLY exposure, no route or method digest is emitted
+    # Under METADATA_ONLY exposure, no route digest is emitted
     meta_journal = RuntimeJournal(sources=JOURNAL_SOURCES, masker=Masker(Exposure.METADATA_ONLY, True))
     meta_journal.offer(_http("r1", "GET /api/orders"))
-    meta_journal.offer(_tx("r1", "app.orders.load_order", read_only=True))
     assert InsightsService(meta_journal).report().get("exercisedOwnerCounts") == {}
 
 
