@@ -23,6 +23,7 @@ from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.exchanges import http_event
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
+from sharpit.engine.collectors.insights.kinds import framework_warnings_by_route
 from sharpit.engine.collectors.insights.service import InsightsService
 from sharpit.engine.collectors.insights.snapshot import project
 from sharpit.engine.masking import Exposure, Masker
@@ -499,14 +500,23 @@ def test_framework_warnings_by_route_the_no_request_row_says_what_it_counts() ->
     assert "left out" not in text  # nothing was
 
 
-def _server_line(at: int, *, thread: str | None = None, logger: str = "uvicorn.error", template: str = ASGI) -> Row:
+def _server_line(
+    at: int,
+    cls: str | None = "ValueError",
+    *,
+    thread: str | None = None,
+    logger: str = "uvicorn.error",
+    template: str = ASGI,
+) -> Row:
     """What the server logs at ``at`` ms, by default on the thread that served the requests (each ran from 1 to 31)."""
-    return {**log(logger, ERROR, template), "epochMillis": at, "thread": thread or threading.current_thread().name}
+    thread = thread or threading.current_thread().name
+    return {**log(logger, ERROR, template), "epochMillis": at, "thread": thread, "exceptionClass": cls}
 
 
 # ported: JournalFactObservationsTests.frameworkWarningsListErrorsAndKnownWarningsAndCountErrorsWithoutARequest
 def test_framework_warnings_by_route_an_unhandled_500_fills_one_default_row() -> None:
     run = Run()
+    run.request(500, exc("ValueError"))
     run.request(500, exc("ValueError"))
     run.request(200)  # another request of the same event-loop thread hides nothing
     run.unowned(_server_line(32), _server_line(1_031))
@@ -546,6 +556,48 @@ def test_framework_warnings_by_route_an_error_no_failed_request_owns_is_still_co
     run.unowned(line)
     (row,) = run.evaluate(WARNINGS).findings
     assert (row.subject, row.affected, row.listed) == ("No request", 1, True)
+
+
+@pytest.mark.parametrize(
+    ("status", "cls"),
+    [(404, "ValueError"), (200, "ValueError"), (500, "KeyError"), (500, None)],
+    ids=["handled-as-404", "handled-as-200", "another-exception", "line-without-exception"],
+)
+def test_framework_warnings_by_route_a_crash_that_is_not_the_requests_own_failure_is_kept(
+    status: int, cls: str | None
+) -> None:
+    run = Run()
+    run.request(status, exc("ValueError"))
+    run.unowned(_server_line(32, cls))  # a WebSocket, or a later connection, crashed on the same thread
+    assert [(f.subject, f.affected) for f in run.evaluate(WARNINGS).findings] == [("No request", 1)]
+
+
+def test_framework_warnings_by_route_one_failed_request_explains_one_server_line() -> None:
+    run = Run()
+    run.request(500, exc("ValueError"))
+    run.unowned(_server_line(32), _server_line(40))  # the second is a crash of its own with the same exception
+    assert [(f.subject, f.affected) for f in run.evaluate(WARNINGS).findings] == [("No request", 1)]
+
+
+def test_framework_warnings_by_route_a_line_written_while_the_request_still_runs_is_kept() -> None:
+    run = Run()
+    run.request(500, exc("ValueError"))  # it ends at 31
+    run.unowned(_server_line(5))
+    assert [(f.subject, f.affected) for f in run.evaluate(WARNINGS).findings] == [("No request", 1)]
+
+
+@pytest.mark.parametrize("exceptions_on", [True, False])
+def test_framework_warnings_by_route_points_to_exception_hotspots_only_when_it_can_have_a_row(
+    exceptions_on: bool,
+) -> None:
+    run = Run()
+    run.request(500, exc("ValueError"))
+    run.unowned(_server_line(5_000))
+    snapshot = project(run.journal, panel_enabled=lambda panel: exceptions_on or panel != "exceptions")
+    (row,) = framework_warnings_by_route.evaluate(snapshot).findings
+    assert row.what_to_check[0].startswith("An exception escaped the application and the server logged it: ")
+    assert ("see Exception hotspots" in row.what_to_check[0]) is exceptions_on
+    assert ("no exception events" in row.what_to_check[0]) is not exceptions_on
 
 
 def test_framework_warnings_by_route_real_install_an_unhandled_500_fills_one_default_row() -> None:
