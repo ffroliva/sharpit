@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (119 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (122 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -754,7 +754,6 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (119 entries):
 | triage | behaviour:database-advisor-base-table | n-a | BootUI 2.8.0 accepts the JDBC table type BASE TABLE; sharpit lists tables through the SQLAlchemy inspector, and its MySQL catalog queries already select BASE TABLE. |
 | triage | rule:RAPI-VER-007 | n-a | BootUI 2.8.0 narrows the rule to the rejected routes and exempts optional request bodies; FastAPI routes declare no consumes condition, so sharpit does not register the rule. |
 | triage | rule:SEC-WS-001 | adapted | BootUI 2.8.0 gives each WebSocket origin finding a stable identity and concludes the rule for scan comparison; sharpit emits a limitation and no finding, so there is nothing to identify. |
-| triage | route:POST /activity/journal/clear | missing | Not yet ported: the route predates BootUI 2.8.0 (present at v2.7.0), and 2.8.0 adds emptying retained HTTP exchanges on Clear recording; in sharpit, RuntimeJournal.discard has production callers under low footprint, while clear_recording in engine/collectors/sideeffects/service.py drops only side-effect data and only tests call it. |
 | triage | sensor:url-open-connection | n-a | BootUI 2.8.0 observes URL.openConnection in the JVM; sharpit observes Python's standard-library urllib.request and http.client audit hooks, while third-party HTTP clients (httpx, aiohttp) are not covered by those hooks. |
 | triage | journal:connection-failure | missing | Not yet ported: BootUI 2.8.0 records a failed connection checkout in the runtime journal; sharpit records no failed checkout yet. |
 | triage | sql-trace:open-connections-snapshot | missing | Not yet ported: BootUI 2.8.0 exposes a snapshot of the connections currently open; sharpit has no equivalent yet. |
@@ -831,3 +830,7 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (119 entries):
 | python-fields | dto:SpringSecurityReport.authenticationMechanismFound | adapted | Sharpit emits authenticationMechanismFound on the fastapi-security report to indicate whether a FastAPI security scheme (HTTP or WebSocket route) or a Starlette authentication backend (application or mount) was found; a false carries a limitation because hand-written authentication is not detected. springSecurityPresent is a separate field, not an alias: it states whether a FastAPI application was found to inspect. |
 | python-fields | dto:SpringSecurityEndpointsReport.authenticationMechanismFound | adapted | Sharpit emits authenticationMechanismFound on the fastapi-security endpoints response to indicate whether a FastAPI security scheme (HTTP or WebSocket route) or a Starlette authentication backend (application or mount) was found; a false carries a limitation because hand-written authentication is not detected. springSecurityPresent is a separate field, not an alias: it states whether a FastAPI application was found to inspect. |
 | rest-api | dto:ErrorContractReport.limitations | adapted | Sharpit adds a limitations list, absent from BootUI's report: the catalogue is read from the application's source files, so it names each file that could not be read and a base package taken from a launcher module. |
+| clear-recording | route:POST /activity/journal/clear | adapted | sharpit accepts only the JSON value true for confirm and answers an unreadable body as an unconfirmed one, where Jackson also coerces the text "true" and a non-zero number and Spring answers its own 400; the gates, their order, the statuses and the result match BootUI 2.8.0. |
+| clear-recording | dto:RuntimeJournalClearResult.message | adapted | sharpit keeps no agent-evidence totals (agentEvidence is null), so the message does not name the cleared agent evidence; the Side Effects rows are dropped in the same action. The message keeps the wording "aggregates of this run", although sharpit keeps no JournalAggregates: its journal readers compute their figures from the retained events, which the action drops. |
+| clear-recording | behaviour:clear-recording-control | missing | Not yet ported: BootUI offers the action as a Clear recording button in the browser console; sharpit offers it as the REST route only. |
+| clear-recording | behaviour:clear-recording-pentest-targets | n-a | BootUI also resets its PentestTargetCatalog when the recording is cleared; sharpit keeps no such catalog. |
