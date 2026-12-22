@@ -1,9 +1,13 @@
-"""The repo conftest's SQLAlchemy-mark check, end to end: it still bites, and it parses only collected modules."""
+"""The repo conftest's collection checks, end to end: the SQLAlchemy mark still bites and parses only collected modules,
+and a module that leaves ``sqlite3.connect`` replaced fails its own collection, not the tests of a later file."""
 
 import os
+import sqlite3
 from pathlib import Path
 
 import pytest
+
+from conftest import get_paths
 
 TESTS = Path(__file__).parent
 PLANTED_LINE = "test_planted.py imports sqlalchemy at module level without pytestmark = pytest.mark.needs_sqlalchemy"
@@ -56,3 +60,51 @@ def test_a_single_node_id_run_parses_only_its_own_module(nested: pytest.Pytester
     )
     assert result.ret == pytest.ExitCode.OK
     assert int((nested.path / "count.txt").read_text()) == 1
+
+
+PATCHES_AT_IMPORT = """
+import sqlite3
+
+real = sqlite3.connect
+sqlite3.connect = lambda *args, **kwargs: real(*args, **kwargs)
+
+
+def test_a():
+    pass
+"""
+INSTALLS_AT_IMPORT = """
+from fastapi import FastAPI
+
+from sharpit import install
+
+install(FastAPI(), enabled="ON", show_banner=False)
+
+
+def test_a():
+    pass
+"""
+READS_CONNECT_AT_IMPORT = """
+import sqlite3
+
+CONNECT = sqlite3.connect
+
+
+def test_the_file_collected_next_sees_the_real_connect():
+    assert type(CONNECT).__name__ == "builtin_function_or_method"
+"""
+
+
+@pytest.mark.parametrize("planted", [PATCHES_AT_IMPORT, INSTALLS_AT_IMPORT], ids=["patch", "install"])
+def test_a_module_that_leaves_sqlite3_patched_fails_its_own_collection(nested: pytest.Pytester, planted: str) -> None:
+    nested.makepyfile(test_a_planted=planted, test_b_reader=READS_CONNECT_AT_IMPORT)
+    result = nested.runpytest_subprocess(
+        "-p", "conftest", "-q", "-p", "no:cacheprovider", "--continue-on-collection-errors"
+    )
+    assert "test_a_planted.py left sqlite3.connect patched when it was collected" in result.stdout.str()
+    assert result.parseoutcomes() == {"passed": 1, "errors": 1}
+
+
+def test_reading_the_sample_apps_paths_leaves_sqlite3_unpatched() -> None:
+    before = sqlite3.connect
+    assert "/sharpit/api/overview" in get_paths()
+    assert sqlite3.connect is before
