@@ -9,6 +9,8 @@ Deviations from BootUI, for the owner's list:
   counted, while the failed and slow events keep a tenth of ``max-events`` and compete by age beyond it. One layout
   change: BootUI holds two deques and merges them by sequence on every read. Here ``_events`` holds every event in order
   and ``_kept`` the flagged ones the eviction passed over, all older than ``_events``' first: a read is one walk.
+  A rate, a percentile or a count per route reads only the unbroken run of the newest events (``_apart``): before it,
+  ``_kept`` has the failed and slow events of a time whose routine ones are gone.
 - Byte bound: BootUI's unset ``max-bytes`` is the smaller of 32 MB and 5 % of the maximum heap. Python exposes no
   stable, portable heap limit for an in-memory buffer, so sharpit uses the fixed 32 MiB cap.
 - ``dropped`` is keyed by source, as BootUI's is, but also counts the offers BootUI returns uncounted: while
@@ -309,7 +311,7 @@ def _profile_wants(
 
 
 def _select_profile_events(
-    events: Sequence[_Entry], request_id: str
+    events: Sequence[_Entry], request_id: str, first: int
 ) -> tuple[dict[str, list[dict[str, object]]], dict[str, list[int]], str | None]:
     anchor: dict[str, object] | None = None
     for event, *_ in events:
@@ -322,7 +324,7 @@ def _select_profile_events(
     anchor_trace = raw_trace if isinstance(raw_trace, str) and raw_trace else None
     held: dict[str, list[dict[str, object]]] = {}
     held_seqs: dict[str, list[int]] = {}
-    for seq, (event, *_) in enumerate(events):
+    for seq, (event, *_) in enumerate(events, first):
         if _profile_wants(event, request_id, anchor_route, anchor_trace):
             source = cast("str", event.get("source"))
             held.setdefault(source, []).append(event)
@@ -339,11 +341,13 @@ class FeedEvent(NamedTuple):
 
 
 class FeedWindow(NamedTuple):
-    """A feed read: the kept events newest first, the ring length, and how many events the read walked."""
+    """A feed read: the kept events newest first, the ring length, how many events the read walked, and the sequence the
+    unbroken run of the newest events starts at: an older one was kept only because it failed or was slow."""
 
     events: tuple[FeedEvent, ...]
     retained: int
     examined: int
+    unbroken_from: int
 
 
 class _Copying(threading.local):
@@ -524,7 +528,10 @@ class RuntimeJournal:
 
     def _evict_one(self) -> _Entry:
         """``EvidenceRing.evictOne``: the oldest event while more are flagged than the reserve holds, else the oldest
-        routine one. A flagged event passed over moves to ``_kept``, once in its life."""
+        routine one. A flagged event passed over moves to ``_kept``, once in its life.
+
+        shortcut: one append passes over a whole run of flagged events, at most ``reserved_capacity`` (5,000 by default:
+        2.4 ms under the lock, once per run); move a few per append if a producer's latency ever shows it."""
         events, kept = self._events, self._kept
         if self._flagged <= self.reserved_capacity:
             while events and events[0][4]:
@@ -536,6 +543,16 @@ class RuntimeJournal:
     def _retained(self) -> Iterator[_Entry]:
         """Every retained event, oldest first."""
         return itertools.chain((entry for _, entry in self._kept), self._events)
+
+    def _apart(self) -> int:
+        """How many events of ``_kept`` are older than the unbroken run of the newest events. The run is ``_events``,
+        and the end of ``_kept`` when an eviction found no routine event and passed over every flagged one."""
+        first, apart = sum(self._accepted.values()) - len(self._events), len(self._kept)
+        for sequence, _ in reversed(self._kept):
+            if sequence != first - 1:
+                break
+            first, apart = sequence, apart - 1
+        return apart
 
     def _remember_evicted_trace(self, trace_id: str) -> None:
         traces = self._evicted_traces
@@ -612,7 +629,8 @@ class RuntimeJournal:
                 examined += 1
                 if entry[0].get("source") in sources:
                     kept.append(FeedEvent(sequence, entry[0], entry[2]))
-            return FeedWindow(tuple(kept), len(self._events) + len(self._kept), examined)
+            retained = len(self._events) + len(self._kept)
+            return FeedWindow(tuple(kept), retained, examined, newest + 1 - (retained - self._apart()))
 
     def masked_events(
         self, source: str, events: Iterable[dict[str, object]], memo: dict[tuple[str, str | None], object] | None = None
@@ -633,6 +651,8 @@ class RuntimeJournal:
                 completeness["clears"] = self._clears
                 completeness["httpSuspended"] = int(self._http_suspended)
                 completeness["clearedEvents"] = int(self._cleared_events)
+                apart = itertools.islice(self._kept, self._apart())
+                completeness.update(Counter(f"reserved:{entry[0].get('source')}" for _, entry in apart))
             horizon = self._loss_horizon
             newest = None
             for event, _, stamp, _, _ in self._retained():  # one pass, whatever the number of sources read
@@ -658,12 +678,15 @@ class RuntimeJournal:
         frozenset[str],
         dict[str, tuple[int, ...]],
     ]:
-        """Targeted profile read under ``_clearing`` and ``_lock``; masks outside both locks."""
+        """Targeted profile read under ``_clearing`` and ``_lock``; masks outside both locks. The sequences order the
+        events; those before the unbroken run are negative."""
         with self._clearing, self._lock:
             status = self._status()
             horizon = self._loss_horizon
             if request_id and request_id.strip():
-                held, held_seqs, anchor_trace = _select_profile_events(tuple(self._retained()), request_id)
+                held, held_seqs, anchor_trace = _select_profile_events(
+                    tuple(self._retained()), request_id, -self._apart()
+                )
                 evicted_traces = (
                     frozenset((anchor_trace,))
                     if anchor_trace is not None and anchor_trace in self._evicted_traces

@@ -142,10 +142,13 @@ class _CheckedModule(pytest.Module):
         if found:
             pytest.fail(f"{self.path.name} {NEEDS_SQLALCHEMY_MISSING.format(', '.join(found))}", pytrace=False)
         connect = sqlite3.connect
-        collected = super().collect()  # imports the module
-        if sqlite3.connect is not connect:
-            reset_sqlite_source()
-            sqlite3.connect = connect  # the files collected after this one are not the ones at fault
+        try:
+            collected = super().collect()  # imports the module; its own error is the one to show
+        finally:
+            if patched := sqlite3.connect is not connect:
+                reset_sqlite_source()
+                sqlite3.connect = connect  # the files collected after this one are not the ones at fault
+        if patched:
             pytest.fail(f"{self.path.name} {SQLITE_LEFT_PATCHED}", pytrace=False)
         return collected
 

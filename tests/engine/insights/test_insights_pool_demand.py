@@ -496,7 +496,7 @@ def test_connections_kept_only_for_their_long_hold_are_not_counted_among_the_che
     assert [row["cells"] for row in detail["rows"]] == [["Unattributed / background", "4", "1", "5.0"]]
 
 
-# ported: PoolDemand.java:641-648
+# no BootUI test; covers PoolDemand.java:641-648
 def test_the_limitations_say_that_timeouts_are_kept_longer_than_routine_checkouts():
     limitations = crowded().only()["limitations"]
     assert (

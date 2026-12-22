@@ -16,6 +16,7 @@ from sharpit.engine.capture.activity_feed import render_feed
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.capture.request_journal.dto import EVICTION_NOTE
 from sharpit.engine.capture.request_journal.profiles import RequestJournalProfiles
+from sharpit.engine.collectors.insights.snapshot import project
 from sharpit.settings import load_settings
 
 SQL = frozenset({"sql"})
@@ -242,6 +243,37 @@ def test_a_slow_request_inside_the_unbroken_run_is_in_the_sample() -> None:
     assert compared["p95Micros"] == SLOW_MS * 1_000
 
 
+def test_a_journal_of_flagged_events_only_is_one_unbroken_run() -> None:
+    journal = RuntimeJournal(max_events=20)
+    _offer(journal, *(_request(n, SLOW_MS) for n in range(50)))
+    assert _comparison(journal, "r49")["requests"] == 20
+
+
+def _slow_only_at_the_byte_bound() -> RuntimeJournal:
+    """The last 20 of 50 slow requests, fewer than the reserve holds: an eviction finds no routine one to take."""
+    sized = RuntimeJournal()
+    _offer(sized, _request(10, SLOW_MS))
+    journal = RuntimeJournal(max_events=1_000, max_bytes=20 * sized.status()["retainedBytes"])
+    _offer(journal, *(_request(n, SLOW_MS) for n in range(10, 60)))
+    return journal
+
+
+def test_flagged_events_with_no_event_lost_between_them_are_one_unbroken_run() -> None:
+    journal = _slow_only_at_the_byte_bound()
+    assert _kpis(journal)["latencySampleCount"] == 20
+    assert _comparison(journal, "r59")["requests"] == 20
+    assert project(journal).reserved["http"] == 0
+
+
+def test_the_reserves_requests_are_not_judged_by_the_insights() -> None:
+    journal = _turned_over()
+    _offer(journal, *(_event(n) for n in range(30)))  # events of no request: their loss does not move the horizon
+    held = journal.view(["http"])[1]["http"]
+    judged = [request.request_id for request in project(journal).requests]
+    assert held[0]["requestId"] == "r1000", "the reserve still holds an old slow request"
+    assert judged == [f"r{n}" for n in range(1_940, 2_000)]
+
+
 def _kpis(journal: RuntimeJournal) -> dict[str, Any]:
     feed = render_feed(journal, load_settings({}, {}))
     assert feed is not None
@@ -254,6 +286,12 @@ def _kpis(journal: RuntimeJournal) -> dict[str, Any]:
 )
 def test_the_reserve_does_not_move_the_request_kpis(kpi: str, expected: float) -> None:
     assert _kpis(_turned_over())[kpi] == expected
+
+
+def test_the_slowest_request_of_the_kpis_can_be_a_reserved_one() -> None:
+    kpis = _kpis(_turned_over())
+    assert kpis["slowestEndpointMs"] == SLOW_MS
+    assert kpis["slowestEndpointRoute"] == TEMPLATE
 
 
 def test_the_reserve_does_not_move_the_statement_rate() -> None:

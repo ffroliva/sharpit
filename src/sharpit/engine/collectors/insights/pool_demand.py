@@ -39,6 +39,7 @@ class Held(NamedTuple):
     request_id: str | None
     request: Request | None
     still_open: bool
+    reserved: bool = False  # kept by the journal only because it was held long: in no count and no median
 
 
 @dataclass(frozen=True)
@@ -234,7 +235,7 @@ class _Collector:
             self.touched.add(request.request_id)
         return owner.request_id, request
 
-    def connection(self, event: dict[str, object]) -> None:
+    def connection(self, event: dict[str, object], reserved: bool) -> None:
         name = text_or_none(event.get("dataSource"))
         if name is not None and event.get("failed"):
             self._demand(name).connect_errors += 1
@@ -247,7 +248,15 @@ class _Collector:
         request_id, request = self._owner(event)
         statements = count(event.get("statements"))
         self._demand(name).held.append(
-            Held(obtained, obtained + took, -1 if statements is None else statements, request_id, request, False)
+            Held(
+                obtained,
+                obtained + took,
+                -1 if statements is None else statements,
+                request_id,
+                request,
+                False,
+                reserved,
+            )  # fmt: skip
         )
 
     def open_leases(self) -> None:
@@ -285,8 +294,9 @@ class _Collector:
 
 def analyse(snapshot: Snapshot) -> Analysis:
     collector = _Collector(snapshot)
-    for event in snapshot.records.get("connection", ()):
-        collector.connection(event)
+    reserved = snapshot.reserved.get("connection", 0)
+    for position, event in enumerate(snapshot.records.get("connection", ())):
+        collector.connection(event, position < reserved)
     collector.open_leases()
     demands, timeouts = collector.demands.values(), tuple(collector.timeouts())
     window_doubts = _window_doubts(snapshot, timeouts)

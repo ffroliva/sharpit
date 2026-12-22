@@ -59,10 +59,12 @@ def kpis_from(
     sql_stamps_ms: list[int],
     slowest_query_ms: int | None,
     active_exceptions: int,
+    slowest: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The KPIs of ``exchanges`` (rows with ``durationMs``, ``startNs``, ``status``, ``path``, the route fields)."""
+    """The KPIs of ``exchanges`` (rows with ``durationMs``, ``startNs``, ``status``, ``path``, the route fields), of
+    which the slowest is shown unless the caller names another."""
     durations = sorted(r["durationMs"] for r in exchanges)
-    slowest = max(exchanges, key=lambda r: r["durationMs"], default=None)
+    slowest = slowest or max(exchanges, key=lambda r: r["durationMs"], default=None)
     errors = sum(r["status"] >= 400 for r in exchanges)
     return {
         "requestsPerMinute": round(per_minute([r["startNs"] // 1_000_000 for r in exchanges]), 2),
