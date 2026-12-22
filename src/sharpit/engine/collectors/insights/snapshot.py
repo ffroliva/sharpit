@@ -71,6 +71,7 @@ class Snapshot:
     loss_horizon: int | None = None  # the latest start of an evicted or cleared unit-of-work event; None while none
     clears: int = 0
     http_suspended: bool = False
+    cleared_events: bool = False
     sql_capture_recorded: bool = True
     sql_capture_complete: bool = True
     open_transactions: tuple[dict[str, object], ...] = ()
@@ -168,4 +169,5 @@ def project(
         horizon,
         completeness["clears"],
         bool(completeness["httpSuspended"]),
+        bool(completeness.get("clearedEvents", 0)),
     )

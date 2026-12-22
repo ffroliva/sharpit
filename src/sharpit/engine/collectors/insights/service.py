@@ -6,8 +6,9 @@ journal lock. Insight text is built only from journal fields, which are masked a
 
 from __future__ import annotations
 
+import hashlib
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
@@ -47,6 +48,7 @@ UNKNOWN_SUFFIX = " in this run's retained events: it may have been evicted or cl
 UNCOUNTED_WITHHELD = "Some recorded work was not counted; the detail is withheld under METADATA_ONLY exposure."
 TEXT_OMITTED = "The text of this observation is withheld under METADATA_ONLY exposure: counts, ids and statuses only."
 MAX_EXEMPLARS, MAX_EVIDENCE_ROWS = 3, 20  # RuntimeInsightsService.MAX_EXEMPLARS, MAX_EVIDENCE_ROWS
+MAX_EXERCISED_OWNERS = 1024  # RuntimeInsightsReportDto.MAX_EXERCISED_OWNERS
 
 Row = dict[str, object]
 Mask = Callable[[str], str | None]  # None: METADATA_ONLY shows no text
@@ -71,6 +73,20 @@ class Observation(Protocol):
 
 def id_of(kind: str, key: str) -> str:
     return f"{kind}:{stable_hash(key)}"
+
+
+def owner_digest(owner: str) -> str:
+    """SHA-256 digest of a masked route or method owner (``RuntimeInsightsService.ownerDigest``)."""
+    return _sha256_prefixed("owner:", owner)
+
+
+def anonymous_owner_digest(owner: str) -> str:
+    """SHA-256 digest of an anonymous-access route owner (``RuntimeInsightsService.anonymousOwnerDigest``)."""
+    return _sha256_prefixed("anon-owner:", owner)
+
+
+def _sha256_prefixed(prefix: str, owner: str) -> str:
+    return hashlib.sha256(f"{prefix}{owner}".encode()).hexdigest()
 
 
 def _not_recorded(source: str) -> str:
@@ -229,13 +245,81 @@ def _coverage(snapshot: Snapshot) -> list[Row]:
     return rows
 
 
+def _capture_interrupted(snapshot: Snapshot) -> bool:
+    """Whether capture is paused or any event was lost or cleared (BootUI ``captureInterrupted``)."""
+    status = snapshot.status
+    return bool(
+        snapshot.http_suspended
+        or snapshot.loss_horizon is not None
+        or snapshot.cleared_events
+        or int(status["evictedEvents"]) > 0
+        or int(status["droppedEvents"]) > 0
+    )
+
+
 def _window(snapshot: Snapshot) -> Row:
     status, left_out = snapshot.status, snapshot.request_index.left_out
     return {
         "runId": status["runId"], "firstEventAt": status["oldestRetainedAt"], "lastEventAt": snapshot.newest_at,
         "retainedEvents": status["retainedEvents"], "requests": len(snapshot.records.get("http", ())) - left_out,
         "evictedEvents": status["evictedEvents"], "droppedEvents": status["droppedEvents"],
+        "recordingClears": snapshot.clears, "captureInterrupted": _capture_interrupted(snapshot),
+        "unsampledRequests": 0,
     }  # fmt: skip
+
+
+def _pos_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _countable_tx_method(tx: Mapping[str, object], mask: Mask) -> str | None:
+    """Transactional method owner counted for baseline comparison (BootUI ``exercisedOwnerCounts``)."""
+    begun = tx.get("begun", True) is True
+    boundary_known = tx.get("boundaryKnown", begun) is True
+    if not (begun and boundary_known) or tx.get("savepoint", False) is True or tx.get("nested", False) is True:
+        return None
+    if not (
+        tx.get("readOnly") is True
+        or _pos_int(tx.get("ormStatements"))
+        or _pos_int(tx.get("ormFlushes"))
+        or _pos_int(tx.get("ormDirtyEntities"))
+    ):
+        return None
+    method = tx.get("method")
+    if not isinstance(method, str) or not method.strip() or method == "unknown":
+        return None
+    masked = mask(method)
+    return masked if masked and masked.strip() and masked != "unknown" else None
+
+
+def _count_owner(counts: dict[str, int], owner: str) -> bool:
+    """Increment ``owner``'s digest count; return False when distinct digests exceed ``MAX_EXERCISED_OWNERS``."""
+    digest = owner_digest(owner)
+    counts[digest] = counts.get(digest, 0) + 1
+    return len(counts) <= MAX_EXERCISED_OWNERS
+
+
+def _exercised_owner_counts(snapshot: Snapshot, mask: Mask) -> dict[str, int]:
+    """SHA-256 digests of masked exercised route and transaction owners mapped to retained sample counts.
+
+    Fails closed to ``{}`` under METADATA_ONLY exposure or when distinct digests exceed ``MAX_EXERCISED_OWNERS``.
+    """
+    if mask("") is None:
+        return {}
+    counts: dict[str, int] = {}
+    if snapshot.available("http"):
+        for request in snapshot.requests:
+            if not request.route or not request.route.strip():
+                continue
+            owner = mask(request.route)
+            if owner and owner.strip() and not _count_owner(counts, owner):
+                return {}
+    if snapshot.available("transaction"):
+        for request in project_requests(snapshot, "transaction"):
+            for tx in request.children["transaction"]:
+                if (method := _countable_tx_method(tx, mask)) is not None and not _count_owner(counts, method):
+                    return {}
+    return dict(sorted(counts.items()))
 
 
 def _left_out(units: int) -> str | None:
@@ -269,12 +353,13 @@ def _limitations(snapshot: Snapshot) -> list[str]:
 
 def _report(
     available: bool, reason: str | None, window: Row | None, coverage: list[Row], checks: list[Row],
-    observations: list[Row], limitations: list[str],
+    observations: list[Row], limitations: list[str], exercised_owner_counts: dict[str, int] | None = None,
 ) -> Row:  # fmt: skip
     return {
         "available": available, "unavailableReason": reason, "window": window, "coverage": coverage,
         "checks": checks, "observations": observations, "limitations": limitations, "notExercised": [],
         "notExercisedOmitted": 0,
+        "exercisedOwnerCounts": {} if exercised_owner_counts is None else exercised_owner_counts,
     }  # fmt: skip
 
 
@@ -376,7 +461,16 @@ class InsightsService:
         )
         rows = [row for row, _ in found]
         return (
-            _report(True, None, _window(snapshot), _coverage(snapshot), checks, rows, _limitations(snapshot)),
+            _report(
+                True,
+                None,
+                _window(snapshot),
+                _coverage(snapshot),
+                checks,
+                rows,
+                _limitations(snapshot),
+                _exercised_owner_counts(snapshot, self._mask),
+            ),
             {str(row["id"]): (row, finding) for row, finding in found},
             snapshot,
         )

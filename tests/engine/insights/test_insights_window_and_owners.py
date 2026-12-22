@@ -233,12 +233,16 @@ def test_exercised_owner_counts_masks_secrets_before_digesting_and_withholds_at_
     masked_journal = RuntimeJournal(sources=JOURNAL_SOURCES, masker=Masker(Exposure.MASKED, True))
     masked_journal.offer(_http("r1", "GET /api/items?token=hunter2hunter2"))
     masked_journal.offer(_http("r2", "GET /api/items?token=anothersecret99"))
+    masked_journal.offer(_http("r3", "GET /api/items/token=hunter2hunter2"))
     masked_journal.offer(_tx("r1", "app.svc.call(password=hunter2hunter2)", read_only=True))
     counts = InsightsService(masked_journal).report().get("exercisedOwnerCounts")
     assert isinstance(counts, dict)
     assert _sha256("owner:", "GET /api/items?token=hunter2hunter2") not in counts
+    assert _sha256("owner:", "GET /api/items/token=hunter2hunter2") not in counts
     assert _sha256("owner:", "app.svc.call(password=hunter2hunter2)") not in counts
-    assert counts.get(_sha256("owner:", "GET /api/items?token=******")) == 2
+    # Query-string credentials mask the whole route label to "******"; pair text masks the secret value
+    assert counts.get(_sha256("owner:", "******")) == 2
+    assert counts.get(_sha256("owner:", "GET /api/items/token=******")) == 1
     assert counts.get(_sha256("owner:", "app.svc.call(password=******")) == 1
 
     # Under METADATA_ONLY exposure, no route or method digest is emitted
