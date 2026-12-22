@@ -680,7 +680,7 @@ def test_runtime_journal_status_emits_2_6_0_keys_in_bootui_order() -> None:
         "durableCaptureDropped": 0,
         "durableCaptureQuarantined": 0,
         "durableCaptureWatermark": 0,
-        # ported: RuntimeJournalStatusDto 2.8.0, the values without adaptive sampling
+        # BootUI 2.8.0 RuntimeJournalStatusDto: the values without adaptive sampling.
         "adaptiveSamplingActive": False,
         "samplingThresholdPerSecond": 0,
         "sampledRequests": 0,
