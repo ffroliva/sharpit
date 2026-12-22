@@ -33,3 +33,12 @@ An evaluator that reads the absent wait as zero reports a saturated pool as heal
   It is neither journaled nor able to make a pool undecided.
 - Each checkout and release samples the pool's counters. The connection event charges its own size instead of being
   walked by the journal, which keeps the path within its unchanged 40 µs budget.
+
+## Enforced by
+
+- `src/sharpit/engine/sqla/leases.py` keeps the pool marks and the open leases;
+  `src/sharpit/engine/sqla/connections.py` feeds them from the pool events. `tests/engine/sqla/test_leases.py` and
+  `tests/engine/capture/test_connection_failures.py` cover both.
+- `src/sharpit/engine/collectors/insights/pool_demand.py` reports the wait as unknown when it is not proven.
+  `tests/engine/insights/test_insights_pool_demand.py` and `tests/fastapi/test_pool_demand_real_install.py` cover it.
+- `tests/fastapi/test_connection_journal_overhead.py` holds the budget.
