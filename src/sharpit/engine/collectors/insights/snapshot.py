@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
+from sharpit.engine.sqla.leases import OpenConnections, PoolFacts
 from sharpit.settings_registry import JOURNAL_SOURCES
 
 if TYPE_CHECKING:
@@ -75,6 +76,8 @@ class Snapshot:
     sql_capture_recorded: bool = True
     sql_capture_complete: bool = True
     open_transactions: tuple[dict[str, object], ...] = ()
+    pools: Mapping[str, PoolFacts] = field(default_factory=dict[str, PoolFacts])  # ``poolFacts``, by data source
+    open_connections: OpenConnections = OpenConnections()  # ``openConnections``: read before the journal
 
     @cached_property
     def request_index(self) -> RequestIndex:

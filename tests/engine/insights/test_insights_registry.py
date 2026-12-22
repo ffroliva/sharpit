@@ -23,6 +23,8 @@ BOOTUI_KINDS = (
      {"transaction", "exception", "log", "rest-client", "sql"}),  # sql per D-rollback; fault-tolerance unread here
     ("repeated-selects", "Repeated SELECTs", REQ, {"sql"}, {"transaction"}),
     ("connections-per-request", "Connections held together", REQ, {"connection"}, set()),
+    ("pool-demand", "Connection pool demand", REQ, {"connection"},
+     {"sql", "transaction", "rest-client", "ai", "exception"}),  # exception: a pool timeout fires no pool event
     ("safe-method-dml", "Writes in GET requests", REQ, {"http", "sql"}, set()),
     ("proxy-bypass", "Proxy bypass", REQ, {"sql"}, {"transaction", "cache"}),
     ("anonymous-data-reach", "Anonymous writes", REQ, {"http", "sql", "authorization"}, set()),

@@ -253,6 +253,7 @@ def test_only_a_bounded_queue_pool_can_make_a_caller_wait(
         ("postgresql+psycopg://u:p@db.example.org/db", False),
         ("postgresql+psycopg://u:p@127a.example.org/db", False),
     ],
+    ids=["file", "localhost", "ipv4", "ipv6", "socket", "query-host", "remote", "not-an-address"],
 )
 def test_a_database_on_this_machine_is_told_apart(url: str, local: bool):
     assert leases._is_local(sa.engine.make_url(url)) is local  # pyright: ignore[reportPrivateUsage]

@@ -1,0 +1,296 @@
+"""``pool-demand`` over synthetic journals (BootUI ``PoolDemandTests``): what is proven, and what stays unknown.
+
+The connection, failure and exception events carry the keys their producers write; the pools and open leases are given.
+The production path is tests/fastapi/test_pool_demand_real_install.py.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import Any
+
+import pytest
+
+from sharpit.engine.capture.correlation import RequestInfo
+from sharpit.engine.capture.exchanges import http_event
+from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.engine.collectors.insights.pool_demand import Measurement, measure
+from sharpit.engine.collectors.insights.service import InsightsService
+from sharpit.engine.collectors.insights.snapshot import project
+from sharpit.engine.masking import Exposure, Masker
+from sharpit.engine.sqla.leases import Lease, OpenConnections, PoolFacts
+
+KIND = "pool-demand"
+MS = 1_000_000
+START = 1_000 * MS  # the first recorded checkout
+Row = dict[str, Any]
+
+QUIET = PoolFacts(
+    data_source="db", pool_class="QueuePool", queues=True, maximum=2, timeout_ms=30_000, is_async=False, local=False,
+    active=0, since_ns=START - MS, full_ns=0, detached_ns=0, failed_ns=0,
+)  # fmt: skip
+
+
+def connection(at_ms: float, held_ms: float, *, statements: int = 1, thread: str = "worker-1", name: str = "db") -> Row:
+    return {
+        "source": "connection", "epochMillis": 1, "durationNanos": int(held_ms * MS), "traceId": None,
+        "thread": thread, "failedOrSlow": False, "dataSource": name, "waitNanos": 0, "statements": statements,
+        "checkoutNanos": START + int(at_ms * MS),
+    }  # fmt: skip
+
+
+def failure(name: str | None = "db") -> Row:
+    return {
+        "source": "connection", "epochMillis": 1, "durationNanos": 0, "traceId": None, "thread": "worker-1",
+        "failedOrSlow": True, "dataSource": name, "waitNanos": None, "failed": True,
+        "exceptionClass": "sqlalchemy.exc.OperationalError", "sqlState": "08001",
+    }  # fmt: skip
+
+
+def timeout(exception_class: str = "sqlalchemy.exc.TimeoutError") -> Row:
+    return {"source": "exception", "epochMillis": 1, "traceId": None, "exceptionClass": exception_class}
+
+
+def spent(source: str, at_ms: float, took_ms: float, **fields: object) -> Row:
+    """An event of work that ran from ``at_ms`` for ``took_ms``."""
+    done = START + int((at_ms + took_ms) * MS)
+    return {
+        "source": source, "epochMillis": 1, "traceId": None, "durationNanos": int(took_ms * MS),
+        "completedNanos": done, "provenance": "EXECUTION", "sql": "select 1", "dataSource": None, **fields,
+    }  # fmt: skip
+
+
+class Run:
+    def __init__(self, *pools: PoolFacts, opened: OpenConnections | None = None) -> None:
+        self.journal = RuntimeJournal(masker=Masker(Exposure.MASKED, True))
+        self.pools = {facts.data_source: facts for facts in (pools or (QUIET,))}
+        self.opened = opened or OpenConnections()
+        self.requests = 0
+
+    def request(self, route: str, *children: Row) -> str:
+        self.requests += 1
+        request_id = f"r{self.requests}"
+        method, _, template = route.partition(" ")
+        for child in children:
+            self.journal.offer({**child, "requestId": request_id})
+        info = RequestInfo(request_id, "ctx", method, template, None, 0, 30_000_000)
+        self.journal.offer(http_event(info, [], MS, 200, template))
+        return request_id
+
+    def offer(self, *events: Row) -> None:
+        for event in events:
+            self.journal.offer({**event, "requestId": None})
+
+    def service(self) -> InsightsService:
+        return InsightsService(self.journal, open_connections=lambda: self.opened, pool_facts=lambda: self.pools)
+
+    def check(self) -> Row:
+        return next(c for c in self.service().report()["checks"] if c["kind"] == KIND)
+
+    def rows(self) -> list[Row]:
+        return [o for o in self.service().report()["observations"] if o["kind"] == KIND]
+
+    def only(self) -> Row:
+        rows = self.rows()
+        assert len(rows) == 1
+        return rows[0]
+
+    def measured(self, name: str = "db") -> Measurement:
+        found = measure(replace(project(self.journal), pools=self.pools, open_connections=self.opened))
+        assert name in found
+        return found[name]
+
+
+def test_a_pool_that_was_never_full_is_proven_free_of_waits():
+    run = Run()
+    run.request("GET /a", connection(0, 5))
+    check, measured = run.check(), run.measured()
+    assert (measured.waits, measured.unknown_because) == ("none", ())
+    assert (check["status"], check["eligibleRequests"], check["findings"]) == ("EVALUATED", 1, 0)
+    assert "1 data source never had every connection in use" in check["reason"]
+
+
+@pytest.mark.parametrize(
+    ("facts", "reason"),
+    [
+        (replace(QUIET, full_ns=START + MS), "was-full"),
+        (replace(QUIET, detached_ns=START + MS), "detached"),
+        (replace(QUIET, failed_ns=START + MS), "connect-failed"),
+        (replace(QUIET, since_ns=START + MS), "not-followed"),
+        (replace(QUIET, queues=None, maximum=None, timeout_ms=None), "unknown-pool"),
+        (replace(QUIET, data_source="another"), "unregistered"),
+    ],
+    ids=lambda value: value if isinstance(value, str) else "",
+)
+def test_a_wait_that_cannot_be_ruled_out_is_unknown_and_never_reported_as_none(facts: PoolFacts, reason: str):
+    """BootUI's evaluator fed with SQLAlchemy's zero waits would call each of these pools healthy."""
+    run = Run(facts)
+    run.request("GET /a", *(connection(n, 5) for n in range(30)))
+    check, measured = run.check(), run.measured()
+    assert (measured.waits, measured.unknown_because) == ("unknown", (reason,))
+    assert (check["status"], check["eligibleRequests"], check["findings"]) == ("INSUFFICIENT", 0, 0)
+    assert "whether a checkout waited is unknown (SQLAlchemy does not report it)" in check["reason"]
+    assert "never had every connection in use" not in check["reason"]
+
+
+def test_what_happened_to_the_pool_before_the_first_recorded_checkout_does_not_count():
+    run = Run(replace(QUIET, since_ns=1, full_ns=START - 1, detached_ns=START - 1, failed_ns=START - 1))
+    run.request("GET /a", connection(0, 5))
+    assert run.measured().waits == "none"
+
+
+def test_a_pool_without_a_queue_never_makes_a_checkout_wait():
+    run = Run(replace(QUIET, pool_class="NullPool", queues=False, maximum=None, timeout_ms=None, failed_ns=START + MS))
+    run.request("GET /a", connection(0, 5))
+    assert run.measured().waits == "none"
+
+
+# ported: PoolDemandTests.deduplicatesOpenAndCompletedLeasesWithholdsOverlappingSqlAndDoesNotForceGrowthWhenP99MeetsTarget  # noqa: E501
+def test_a_recorded_pool_timeout_is_reported_as_a_minimum_with_the_pools_limits():
+    run = Run(replace(QUIET, full_ns=START + MS))
+    slow = run.request("GET /slow", connection(0, 40), connection(50, 60))
+    starved = run.request("GET /starved", timeout())
+    row = run.only()
+    assert row["subject"] == "db"
+    assert row["sentence"] == (
+        "`db`: at least 1 checkout timed out, with the pool limited to 2 connections and a pool timeout of 30000 ms."
+    )
+    assert (row["status"], row["eligible"], row["affected"]) == ("OBSERVED", 2, 1)
+    assert row["exemplarRequestIds"] == [starved, slow]
+    assert run.measured().waits == "timed-out"
+    assert run.measured().timeouts == 1
+
+
+def test_the_evidence_rows_put_the_routes_that_timed_out_first_and_name_no_wait():
+    run = Run()
+    run.request("GET /a", connection(0, 4), connection(10, 6), connection(20, 8))
+    run.request("GET /z", timeout(), connection(30, 2))
+    run.offer(timeout(), timeout())
+    detail = run.service().insight(run.only()["id"])
+    assert detail["columns"] == ["Route or source", "Checkouts", "Timeouts", "Median hold (ms)"]
+    assert [row["cells"] for row in detail["rows"]] == [
+        ["Unattributed / background", "2", "2", "—"],
+        ["GET /z", "2", "1", "2.0"],
+        ["GET /a", "3", "0", "6.0"],
+    ]
+
+
+def test_a_timeout_that_could_belong_to_two_pools_is_attributed_to_neither():
+    run = Run(QUIET, replace(QUIET, data_source="reports"))
+    run.request("GET /a", connection(0, 5), timeout())
+    check, measured = run.check(), run.measured()
+    assert run.rows() == []
+    assert (measured.waits, measured.unknown_because) == ("unknown", ("unattributed-timeout",))
+    assert "1 pool timeout could belong to more than one data source" in check["reason"]
+
+
+def test_a_timeout_is_attributed_past_pools_that_have_no_queue():
+    run = Run(QUIET, replace(QUIET, data_source="memory", pool_class="StaticPool", queues=False, maximum=None))
+    run.request("GET /a", timeout())
+    assert run.only()["subject"] == "db"
+
+
+def test_another_exception_is_not_a_pool_timeout():
+    run = Run()
+    run.request("GET /a", connection(0, 5), timeout("builtins.TimeoutError"), timeout("asyncio.TimeoutError"))
+    assert (run.rows(), run.measured().timeouts) == ([], 0)
+
+
+def test_a_failed_connect_is_excluded_from_the_timeouts():
+    run = Run()
+    run.request("GET /a", connection(0, 5), failure(), timeout())
+    measured, row = run.measured(), run.only()
+    assert (measured.timeouts, measured.connect_errors, measured.completed) == (1, 1, 1)
+    assert "Excluded 1 failed connect from the timeouts." in row["limitations"]
+
+
+def test_events_that_name_no_data_source_are_counted_as_left_out():
+    run = Run()
+    run.request("GET /a", connection(0, 5), failure(None))
+    assert "1 connection event had no data source name or checkout time" in run.check()["reason"]
+
+
+# ported: PoolDemandTests.deduplicatesOpenAndCompletedLeasesWithholdsOverlappingSqlAndDoesNotForceGrowthWhenP99MeetsTarget  # noqa: E501
+def test_a_lease_read_open_and_recorded_as_released_is_counted_once():
+    leases = (Lease("db", 1, START, None), Lease("db", 1, START + 2 * MS, None))
+    run = Run(opened=OpenConnections(leases, START + 10 * MS))
+    run.request("GET /a", connection(0, 5))
+    measured = run.measured()
+    assert (measured.completed, measured.in_flight) == (1, 1)
+    assert measured.occupancy.peak == 2
+
+
+# ported: PoolDemandTests.doesNotCountMicrosecondSubCapacityHandoffSpinsAsQueuedWaiters
+def test_occupancy_counts_a_release_before_a_checkout_at_the_same_instant():
+    run = Run()
+    run.request("GET /a", connection(0, 10), connection(10, 10), connection(15, 5))
+    occupancy = run.measured().occupancy
+    assert (occupancy.peak, occupancy.p99) == (2, 2)
+    assert occupancy.mean == pytest.approx(1.25)
+
+
+# ported: PoolDemandTests.countsSimultaneousBurstFullPoolWaitersAndAttributesTopNonSqlHoldRoute
+def test_the_hold_time_outside_sql_names_its_leading_route():
+    run = Run()
+    run.request("GET /orders/quote", connection(0, 100), spent("sql", 10, 10), spent("ai", 15, 45), timeout())
+    run.request("GET /fast", connection(200, 10), spent("sql", 200, 10))
+    hold = run.measured().hold
+    assert (hold.total_ns, hold.sql_ns, hold.non_sql_ns) == (110 * MS, 20 * MS, 90 * MS)
+    assert hold.outbound_ns == 45 * MS
+    assert run.only()["whatToCheck"][0] == (
+        "Connections spent 82% of their SQL-qualified hold time outside SQL execution (led by `GET /orders/quote`; "
+        "including outbound remote/AI calls; check the Transactions panel to shorten lease time before growing the "
+        "pool)."
+    )
+
+
+@pytest.mark.parametrize("statements", [1, -1], ids=["counted", "unknown"])
+def test_a_hold_whose_statements_were_not_timed_is_left_out_of_the_hold_time(statements: int):
+    run = Run()
+    run.request("GET /a", connection(0, 100, statements=statements))
+    run.request("GET /idle", connection(200, 10, statements=0), spent("sql", 500, 1))
+    assert run.measured().hold.total_ns == 10 * MS
+
+
+# ported: PoolDemandTests.deduplicatesOpenAndCompletedLeasesWithholdsOverlappingSqlAndDoesNotForceGrowthWhenP99MeetsTarget  # noqa: E501
+def test_a_request_that_held_two_connections_is_nested_and_left_out_of_the_hold_time():
+    run = Run()
+    run.request("GET /a", connection(0, 100), connection(10, 20), spent("sql", 12, 5), timeout())
+    measured = run.measured()
+    assert (measured.most_per_request, measured.nested_on_one_thread) == (2, True)
+    assert measured.hold.total_ns == 0
+    assert any("held 2 connections of `db` simultaneously" in check for check in run.only()["whatToCheck"])
+
+
+@pytest.mark.parametrize(
+    ("facts", "threads", "nested"),
+    [
+        (QUIET, ("worker-1", "worker-2"), False),
+        (replace(QUIET, is_async=True), ("MainThread", "MainThread"), None),
+    ],
+    ids=["two-threads", "event-loop"],
+)
+def test_parallel_checkouts_are_not_called_nested(facts: PoolFacts, threads: tuple[str, str], nested: bool | None):
+    """Every task of an event loop reports its one thread, so an async engine's overlap proves no nesting."""
+    run = Run(facts)
+    run.request("GET /a", connection(0, 100, thread=threads[0]), connection(10, 20, thread=threads[1]))
+    measured = run.measured()
+    assert measured.most_per_request == 2
+    assert measured.nested_on_one_thread is nested
+
+
+def test_leaks_and_an_incomplete_lease_list_are_named_as_limits():
+    run = Run(opened=OpenConnections((), START, overflowed=True, leaked={"db": 2}))
+    run.request("GET /a", connection(0, 5), timeout())
+    limitations = run.only()["limitations"]
+    assert "2 borrowed connections were garbage-collected without close()." in limitations
+    assert any("4,096-lease cap" in text for text in limitations)
+    assert run.measured().leaked == 2
+
+
+def test_nothing_recorded_is_no_eligible_work():
+    run = Run()
+    run.request("GET /a")
+    check = run.check()
+    assert check["status"] == "INSUFFICIENT"
+    assert check["reason"].startswith("No eligible work was recorded for this check.")

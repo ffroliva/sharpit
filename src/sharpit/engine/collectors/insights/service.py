@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
@@ -35,6 +35,8 @@ from sharpit.engine.collectors.insights.sqlcapture import UNREADABLE as SQL_CAPT
 from sharpit.engine.collectors.insights.sqlcapture import for_context as sql_capture_for
 from sharpit.engine.collectors.insights.text import UNDER_DEFAULT_FLOOR, counted, stable_hash
 from sharpit.engine.spi import RouteInfo
+from sharpit.engine.sqla import leases
+from sharpit.engine.sqla.leases import OpenConnections, PoolFacts
 
 if TYPE_CHECKING:
     from sharpit.engine.context import SharpitContext
@@ -349,6 +351,8 @@ class InsightsService:
         declared_routes: Callable[[], Sequence[RouteInfo] | None] | None = None,
         disabled_reason: DisabledReason | None = None,
         open_transactions: Callable[[], tuple[dict[str, object], ...]] | None = None,
+        open_connections: Callable[[], OpenConnections] | None = None,
+        pool_facts: Callable[[], Mapping[str, PoolFacts]] | None = None,
     ) -> None:
         self.journal = journal
         self.declared_routes = declared_routes
@@ -357,6 +361,8 @@ class InsightsService:
         self.producing = producing  # None: every produced source's producer can run
         self.disabled_reason = disabled_reason
         self.open_transactions = open_transactions
+        self.open_connections = open_connections or OpenConnections  # default: none is known to be open
+        self.pool_facts = pool_facts or dict[str, PoolFacts]  # default: no pool is known
         self.sql_capture = sql_capture or SqlCapture.capturing  # RuntimeInsightsService.sqlCapture, default capturing
         self.panel_enabled = panel_enabled  # None: every panel counts as enabled
         # BootUI rejects a non-positive threshold at startup; sharpit takes the default (settings fail-safe)
@@ -401,6 +407,7 @@ class InsightsService:
         if self.journal is None:
             return _report(False, DISABLED, None, [], [], [], []), {}, None
         open_tx = self.open_transactions() if self.open_transactions is not None else ()
+        open_connections = self.open_connections()  # before the journal: a lease that ends in between is in both
         snapshot = project(
             self.journal,
             self.ai_token_threshold,
@@ -410,6 +417,8 @@ class InsightsService:
             self.shared_pools,
             self.disabled_reason,
         )
+        # after the journal: a pool that fills in between then reads as full, never as proof that nobody waited
+        snapshot = replace(snapshot, open_connections=open_connections, pools=self.pool_facts())
         capture = self._capture()
         snapshot = _with_capture(snapshot, capture, open_tx)
         checks: list[Row] = []
@@ -566,5 +575,7 @@ def insights_service(ctx: SharpitContext) -> InsightsService:
             ctx.introspector.routes,
             disabled_reason,
             open_transactions,
+            lambda: leases.open_connections(ctx),
+            lambda: leases.pool_facts(ctx),
         ),
     )
