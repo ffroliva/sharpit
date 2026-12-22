@@ -113,7 +113,7 @@ def test_a_clear_keeps_the_counts_since_startup() -> None:
     [b"", b"null", b"{}", b'{"confirm": null}', b'{"confirm": false}', b'{"confirm": "true"}', b'{"confirm": 1}', b"["],
 )
 def test_a_clear_without_confirmation_changes_nothing(body: bytes) -> None:
-    # ported: AbstractBootUiApiConformanceTest: "Clear recording without confirm=true"
+    # ported: AbstractBootUiApiConformanceTest.runtimeJournalReportsOneShapeAndClearingItNeedsConfirmation
     client, handle = _recorded()
     response = client.post(CLEAR, content=body, headers={"content-type": "application/json"})
     assert (response.status_code, response.json()) == (
