@@ -353,6 +353,26 @@ def test_a_write_to_a_quoted_table_is_not_compared_with_requests_that_wrote_noth
             run.close()
 
 
+def test_under_full_exposure_a_semicolon_in_a_literal_or_comment_never_makes_a_read_a_write() -> None:
+    for text in (
+        "select id from t where note = 'a; update b set c'",
+        "select id from t -- a; delete from b",
+        "select id from t /* a; insert into b */",
+    ):
+        run = Run(expose_values="FULL")
+        try:
+            submit = "POST /api/submit"
+            run.request(submit, 200)
+            for _ in range(5):
+                run.request(submit, 5)
+            run.request(submit, 150, (1, 2), text=text)
+            stored = str(run.journal.records("sql")[0]["sql"])
+            assert ";" not in stored, stored  # FULL shows literals elsewhere, never in the journal's statement
+            assert _row(run) is not None, text
+        finally:
+            run.close()
+
+
 def test_the_latency_gap_check_says_outbound_http_calls_are_not_recorded() -> None:
     run = Run()
     try:

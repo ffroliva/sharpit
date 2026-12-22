@@ -206,7 +206,8 @@ def _placed_select_sql(event: dict[str, object], windows: TransactionWindows) ->
 
 def _finished_read(boundary: Window) -> bool:
     """Whether ``boundary`` ended without a recorded failure. SQLAlchemy rolls back a read-only session that is closed
-    without a commit, so a rollback alone does not discard the read; a failed attempt that is retried does."""
+    without a commit, so a rollback alone does not discard the read; a rollback with a recorded failure does. A read an
+    application exception rolled back records no failure, so a later session's write is still reported."""
     return not boundary.rolled_back or boundary.event.get("failureClass") is None
 
 

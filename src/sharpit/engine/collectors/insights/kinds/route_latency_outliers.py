@@ -81,7 +81,8 @@ def _is_sql_write(event: dict[str, object]) -> bool:
     if event.get("failed") is True or event.get("provenance") not in {"EXECUTION", "PREPARATION"}:
         return False
     text = event.get("sql")
-    # by verb, not by table: a quoted table name is masked, and the text is literal-free, so ";" only separates
+    # by verb, not by table: a quoted table name is masked. The journal holds the lexer's shape under every exposure
+    # (no literal, no comment), so ";" separates statements
     return isinstance(text, str) and any(read_statement(part).is_write for part in text.split(";"))
 
 
