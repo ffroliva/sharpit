@@ -74,7 +74,8 @@ KNOWN: dict[str, str] = {  # a fragment of the template -> its check
 }
 NO_EXCEPTION_EVENTS = (
     "An exception escaped the application and the server logged it: this report has no exception events (the "
-    "exceptions panel or its recording is off), so Exception hotspots has no row for it; read its stack trace in Log Tail."
+    "exceptions panel or its recording is off), so Exception hotspots has no row for it; read its stack trace in "
+    "Log Tail."
 )
 LIMITATIONS = [
     "Counts WARN and ERROR events written while the request's id was current, by the event's request id only; a "
