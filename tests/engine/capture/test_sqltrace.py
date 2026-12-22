@@ -738,9 +738,9 @@ def test_sql_trace_entry_includes_duration_micros_and_report_retention():
     assert report.get("retention") == {
         "applicationManaged": False,
         "capacity": 2,
-        "reservedCapacity": None,
+        "reservedCapacity": 0,
         "retained": 2,
-        "reserved": None,
+        "reserved": 0,
         "evicted": 1,
         "slowThresholdMillis": 100,
     }

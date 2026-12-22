@@ -205,6 +205,7 @@ class SqlTraceRecorder:
         masker: Masker,
         *,
         max_entries: int = 200,
+        reserved_share_percent: int = 25,
         slow_query_threshold_millis: int = 100,
         max_sql_length: int = 2000,
         max_parameter_length: int = 200,
@@ -213,6 +214,7 @@ class SqlTraceRecorder:
         recording: bool = True,
     ) -> None:
         self._masker = masker
+        del reserved_share_percent  # stub: nothing is reserved
         # the same statements repeat: per recorder, so one masker's results never reach another's
         self._statement_output = functools.lru_cache(maxsize=1024)(
             functools.partial(_statement_output, masker, max_sql_length)
