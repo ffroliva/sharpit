@@ -331,6 +331,10 @@ def test_activity_journal_endpoint_emits_2_6_0_keys_and_32_hex_run_id():
         "durableCaptureDropped",
         "durableCaptureQuarantined",
         "durableCaptureWatermark",
+        "adaptiveSamplingActive",
+        "samplingThresholdPerSecond",
+        "sampledRequests",
+        "unsampledRequests",
     ]
     added_values: dict[str, int | bool] = {
         "offloadedEvents": 0,
@@ -342,6 +346,10 @@ def test_activity_journal_endpoint_emits_2_6_0_keys_and_32_hex_run_id():
         "durableCaptureDropped": 0,
         "durableCaptureQuarantined": 0,
         "durableCaptureWatermark": 0,
+        "adaptiveSamplingActive": False,
+        "samplingThresholdPerSecond": 0,
+        "sampledRequests": 0,
+        "unsampledRequests": 0,
     }
 
     app_on, _ = _app()

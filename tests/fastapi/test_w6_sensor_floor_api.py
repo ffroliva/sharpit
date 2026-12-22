@@ -49,6 +49,9 @@ READS = [
     ("/side-effects", "side-effects/captured.json", SIDE_EFFECTS),
 ]
 
+# keys BootUI 2.8.0 added to these reads (CodePathsReport, CodePathsRouteTreeReport): null when unavailable
+ADDED_2_8_0 = {"code-paths/captured.json": ["baseline"], "code-paths/route.captured.json": ["baseline", "routeDiff"]}
+
 
 @pytest.fixture(scope="module")
 def client() -> TestClient:
@@ -98,8 +101,10 @@ def test_read_answers_bootui_shape_unavailable(client: TestClient, route: str, g
     assert resp.status_code == 200, f"{route} returned HTTP {resp.status_code}"
     body = resp.json()
     expected = _golden(golden)
-    assert list(body) == list(expected)
-    assert _keys(body) == _keys(expected)
+    added = ADDED_2_8_0.get(golden, [])
+    assert list(body) == [*expected, *added]
+    assert {key: body[key] for key in added} == dict.fromkeys(added)
+    assert _keys(body) == _keys({**expected, **dict.fromkeys(added)})
     assert body["available"] is False
     assert body["unavailableReason"].startswith(prefix)
 
