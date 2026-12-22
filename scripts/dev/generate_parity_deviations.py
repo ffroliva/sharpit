@@ -120,6 +120,7 @@ FRAGMENTS_0_13_0 = [
     ("rest-api", "0.13.0-rest-api.tsv"),
     ("clear-recording", "0.13.0-clear-recording.tsv"),
     ("offset", "0.13.0-offset.tsv"),
+    ("sql-reserve", "0.13.0-sql-reserve.tsv"),
 ]
 SECTION_HEADING_0_7_0 = "## 0.7.0 against BootUI 2.4.0: deviations"
 SECTION_HEADING_0_8_0 = "## 0.8.0 against BootUI 2.5.0: deviations"

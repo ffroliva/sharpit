@@ -12,7 +12,7 @@ PARITY = Path(__file__).parent
 ROUTES_MATCHED_PIN = 5
 # 84 = 106 less 22 matched rows BootUI 2.8.0 removed (copilot, claude-code and github panel properties). 87 adds
 # advisors.require-dismissal-note, vulnerabilities.enabled and vulnerabilities.provider.
-PROPERTIES_MATCHED_PIN = 87
+PROPERTIES_MATCHED_PIN = 88
 
 
 def test_matched_routes_ratchet() -> None:

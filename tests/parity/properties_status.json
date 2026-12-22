@@ -913,8 +913,8 @@
     },
     {
       "name": "bootui.sql-trace.reserved-share-percent",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for sql_trace_reserved_share_percent"
+      "status": "matched",
+      "difference": null
     },
     {
       "name": "bootui.sql-trace.slow-query-threshold-millis",

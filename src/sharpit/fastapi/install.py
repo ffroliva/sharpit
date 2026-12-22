@@ -109,6 +109,7 @@ def _configure_capture(app: Any, ctx: SharpitContext, settings: SharpitSettings)
         capture.sql_trace = SqlTraceRecorder(
             ctx.masker,
             max_entries=settings.sql_trace_max_entries,
+            reserved_share_percent=settings.sql_trace_reserved_share_percent,
             slow_query_threshold_millis=settings.sql_trace_slow_query_threshold_millis,
             max_sql_length=settings.sql_trace_max_sql_length,
             max_parameter_length=settings.sql_trace_max_parameter_length,
@@ -124,6 +125,7 @@ def _configure_capture(app: Any, ctx: SharpitContext, settings: SharpitSettings)
             hold_threshold_ms=settings.transactions_connection_hold_threshold_millis,
             recording=settings.transactions_recording,
             application=lambda: application_family(ctx),
+            sql_trace=capture.sql_trace,
         )
         wiring.add_lane(ctx, HOOK_TRANSACTIONS, lambda: attach_transactions(ctx), recorder.clear)
     # the capture runs whatever the panel says (OQ3, as BootUI's CapturingJavaMailSender does); the panel gates reads

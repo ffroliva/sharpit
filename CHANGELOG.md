@@ -47,6 +47,17 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - `POST /sharpit/api/activity/journal/clear`, ported from BootUI's **Clear recording**, empties the runtime journal, the
   Side Effects rows and the retained HTTP exchanges. It needs the body `{"confirm": true}`; the counts since startup
   stay, and a running request that loses a recorded event to the clear is left out of Runtime Insights.
+- `SHARPIT_SQL_TRACE_RESERVED_SHARE_PERCENT` (default `25`), ported from BootUI, reserves a share of the SQL Trace buffer
+  for the most recent failed and slow statements, and `retention` reports it. sharpit reserves the same share again for
+  the most recent other statements of HTTP requests, so a background job no longer evicts those, whether its own
+  statements are fast, slow or failed (#476). Above `50` the second share gets only what the first leaves, less one slot
+  for the newest statement: of 200 slots, `75` reserves 150 and 49, and `100` reserves 199 and none. `0` evicts strictly
+  oldest first.
+- A transaction's `sqlStatementCount` is taken once, when the transaction completes, as in BootUI, and no longer changes
+  as the SQL Trace buffer turns over. It is `null`, shown as a dash in the Transactions panel, when a statement recorded
+  while the transaction ran had already left the buffer, or when SQL Trace was paused at any time during the
+  transaction. Statements missed while SQL capture was suspended for an idle console are not detected when the
+  transaction had none recorded before the suspension. A transaction still open counts the statements it ran so far.
 
 ### Changed
 

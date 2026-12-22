@@ -14,7 +14,7 @@ from sharpit.engine import otel, sqla
 from sharpit.engine.capture import transaction_journal
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST
 from sharpit.engine.capture.journal import NULL_SINK, JournalSink
-from sharpit.engine.capture.sqltrace import call_site
+from sharpit.engine.capture.sqltrace import SqlTraceRecorder, call_site
 from sharpit.engine.capture.streams import ChangeStream
 from sharpit.engine.masking import Masker
 from sharpit.engine.sources import dispatch
@@ -138,6 +138,8 @@ _ROW_TEMPLATE: dict[str, Any] = {
     "_inBuffer": None,
     "_savepoint": None,
     "_journal": None,
+    "_sqlStart": None,
+    "_sqlEpoch": None,
 }
 
 
@@ -161,7 +163,7 @@ def unavailable_report(reason: str) -> dict[str, Any]:
 
 
 def context_report(ctx: SharpitContext) -> dict[str, Any]:
-    """Read a snapshot, correlating only already-captured SQL Trace rows."""
+    """Read a snapshot of the captured transactions."""
     recorder = ctx.capture.transactions
     if not isinstance(recorder, TransactionRecorder):
         reason = (
@@ -170,9 +172,7 @@ def context_report(ctx: SharpitContext) -> dict[str, Any]:
             else "Transaction capture is not installed"
         )
         return unavailable_report(reason)
-    trace = ctx.capture.sql_trace
-    rows = trace.report([])["entries"] if trace is not None and ctx.settings.sql_trace_enabled else None
-    return recorder.report(rows)
+    return recorder.report()
 
 
 _INTERNAL_KEYS = (
@@ -186,6 +186,8 @@ _INTERNAL_KEYS = (
     "_inBuffer",
     "_savepoint",
     "_journal",
+    "_sqlStart",
+    "_sqlEpoch",
 )
 
 
@@ -202,8 +204,10 @@ class TransactionRecorder:
         hold_threshold_ms: int = 500,
         recording: bool = True,
         journal: JournalSink | None = None,
+        sql_trace: SqlTraceRecorder | None = None,
     ) -> None:
         self._masker = masker
+        self._sql_trace = sql_trace
         self._application = application
         self.max_entries = max(1, max_entries)
         self.slow_threshold_ms = slow_threshold_ms
@@ -338,6 +342,9 @@ class TransactionRecorder:
             row["_savepoint"] = savepoint
             row["_journal"] = journal_offer
             if panel:
+                if self._sql_trace is not None:
+                    row["_sqlStart"] = self._sql_trace.checkout_cursor()
+                    row["_sqlEpoch"] = self._sql_trace.recording_epoch
                 self._entries.append(row)
                 self._total += 1
             self._open[entry_id] = row
@@ -424,19 +431,32 @@ class TransactionRecorder:
             begun and final_status != "UNKNOWN",
         )
 
+    def _count_statements(self, row: dict[str, Any]) -> int | None:
+        """The statements of the row's connection since its begin, or None (unknown): SQL Trace was paused, or no
+        longer holds every row recorded since. Never under this recorder's lock: SQL Trace has its own."""
+        trace = self._sql_trace
+        if trace is None:
+            return 0
+        if row["_sqlEpoch"] % 2 or row["_sqlEpoch"] != trace.recording_epoch:
+            return None
+        return trace.count_for_connection(row["_connectionId"], row["_sqlStart"])
+
     def _finish(self, entry_id: int, status: str, error: BaseException | None, *, settle: bool, begun: bool) -> None:
         if entry_id < 0:
             return
         journal, has_offer_flat = self._journal_binding
         accepts_journal = journal.accepts(transaction_journal.SOURCE)
         packet: tuple[dict[str, str | int | bool | None], int, int] | None = None
+        end_ns = time.perf_counter_ns()
+        ending = self._open.get(entry_id)
+        statements = self._count_statements(ending) if ending is not None and ending["_panel"] else None
         with self._lock:
             row = self._open.pop(entry_id, None)
             if row is None:
                 return
-            end_ns = time.perf_counter_ns()
             panel: bool = row["_panel"]
             if panel:
+                row["sqlStatementCount"] = statements  # before the end: a report reads it once the row has ended
                 self._close_panel_locked(entry_id, row, status, error, settle=settle)
             if accepts_journal and row.get("_journal", True):
                 packet = self._build_journal_packet_locked(
@@ -514,22 +534,18 @@ class TransactionRecorder:
             self.recording = enabled
             self.changes.signal()
 
-    def report(self, sql_rows: list[dict[str, Any]] | None) -> dict[str, Any]:
+    def report(self) -> dict[str, Any]:
+        """``TransactionReport``; an open transaction counts the statements it ran so far."""
         with self._lock:
-            rows = [dict(row) for row in self._entries]
+            live = list(self._entries)
+            rows = [dict(row) for row in live]
             total, evicted, evicted_open = self._total, self._evicted, self._evicted_open
-        warnings = [] if sql_rows is not None else [NO_SQL_TRACE]
-        for row in rows:
-            if sql_rows is not None:
-                row["sqlStatementCount"] = (
-                    sum(
-                        sql.get("connectionId") == row["_connectionId"]
-                        and row["startTimestamp"] <= sql["timestamp"] <= (row["endTimestamp"] or row["startTimestamp"])
-                        for sql in sql_rows
-                    )
-                    if row["_connectionId"] is not None
-                    else 0
-                )
+        warnings = [] if self._sql_trace is not None else [NO_SQL_TRACE]
+        for row, source in zip(rows, live, strict=True):
+            if row["endTimestamp"] is None:
+                row["sqlStatementCount"] = self._count_statements(row)
+                if source["endTimestamp"] is not None:  # ended since: that count can hold a later transaction's
+                    row["sqlStatementCount"] = source["sqlStatementCount"]
             for key in _INTERNAL_KEYS:
                 row.pop(key, None)
         stats = _empty_stats()

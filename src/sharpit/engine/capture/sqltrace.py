@@ -1,9 +1,9 @@
 """SQL Trace (F3, spec §7.3): the statement normaliser, the bounded recorder and its report. Framework-free.
 
 Ports of BootUI ``SqlStatementNormalizer`` (verbatim), ``SqlTracingProxies.categoryOf`` and ``SqlTraceRecorder``.
-Two changes from BootUI: top statements are cumulative since the last clear (capped at 500 keys, least recently
-seen dropped first) instead of grouped over the ring, and SQL is stored normalised unless parameter capture is on,
-so inline literals never reach the buffer.
+Three changes from BootUI: top statements are cumulative since the last clear (capped at 500 keys, least recently
+seen dropped first) instead of grouped over the ring, SQL is stored normalised unless parameter capture is on, so
+inline literals never reach the buffer, and the statements of requests have a reserved share of their own.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from sharpit.engine.capture.errortext import mask_error
 from sharpit.engine.capture.frames import first_application_frame
 from sharpit.engine.capture.sqlscan import Normalized, normalize, normalize_sql
 from sharpit.engine.capture.streams import ChangeStream
+from sharpit.engine.capture.tiered import TieredBuffer
 from sharpit.engine.masking import MASK, Masker
 from sharpit.engine.sqltext import Dialect, Shape
 
@@ -198,13 +199,14 @@ class SqlTotals(NamedTuple):
 
 
 class SqlTraceRecorder:
-    """The bounded ring of statements, newest last, with cumulative per-statement aggregates."""
+    """The bounded buffer of statements, newest last, with cumulative per-statement aggregates."""
 
     def __init__(
         self,
         masker: Masker,
         *,
         max_entries: int = 200,
+        reserved_share_percent: int = 25,
         slow_query_threshold_millis: int = 100,
         max_sql_length: int = 2000,
         max_parameter_length: int = 200,
@@ -224,20 +226,18 @@ class SqlTraceRecorder:
         self._n_plus_one_threshold = n_plus_one_threshold
         self.capture_call_site = capture_call_site
         self.recording = recording
+        self.recording_epoch = int(not recording)  # moves on every pause and resume; odd while paused
         # STARTUP or SHUTDOWN while the adapter observes the host's lifespan in that phase; None (unknown) otherwise
         self.lifespan_phase: str | None = None
-        self._entries: deque[dict[str, Any]] = deque(maxlen=max_entries)
+        self._entries = TieredBuffer[dict[str, Any]](max_entries, reserved_share_percent)
         self._aggregates: OrderedDict[str, _Aggregate] = OrderedDict()
         self._ids = itertools.count(1)
         self._total = 0
-        self._evicted = 0
         self._selects = 0
         self._sqlite_seen = False
         self._slowest: tuple[int, str | None] = (-1, None)  # -1: no SELECT since the last clear; replaced whole
         # Writers only, and reentrant: a collection in a critical section can run a finalizer that runs SQL on this
         # thread. Readers take no lock, so they wait for no writer.
-        # shortcut: ``list(deque)`` is atomic only under the GIL, where GC runs between bytecodes; a free-threaded build
-        # needs a retry on the deque's RuntimeError.
         self._lock = threading.RLock()
         self._storing = False
         self._pending: deque[tuple[dict[str, Any], Dialect, Shape, str, int, str | None] | None] = deque()
@@ -263,21 +263,20 @@ class SqlTraceRecorder:
         return self._total
 
     def count_for_connection(self, connection_id: str | None, start_total: int) -> int | None:
-        """Count the rows recorded for a connection since ``start_total``, or None when the ring no longer holds them.
+        """Count the rows recorded for a connection since ``start_total``, or None when the buffer no longer holds them.
 
-        Rows are appended in order, so the last ``delta`` rows are exactly those recorded since the checkout while the
-        ring still holds ``delta`` rows; an eviction of older rows loses none of them, a clear leaves fewer."""
+        The last ``delta`` rows are exactly those recorded since the checkout while their ids have no gap. A reserve
+        can hold older rows in the place of newer ones, which leaves a gap; a clear leaves fewer rows."""
         with self._lock:
             delta = self._total - start_total
             if delta == 0:
                 return 0 if self.recording else None
-            if connection_id is None or delta < 0 or delta > len(self._entries):
+            if connection_id is None or delta < 0 or delta > self._entries.capacity:
                 return None
-            return sum(
-                1
-                for entry in itertools.islice(reversed(self._entries), delta)
-                if entry.get("connectionId") == connection_id
-            )
+            recent = self._entries.newest_first(delta)
+            if len(recent) < delta or recent[0]["id"] - recent[-1]["id"] != delta - 1:
+                return None
+            return sum(row["connectionId"] == connection_id for row in recent)
 
     def _parameters(self, parameters: object, executemany: bool) -> list[str]:
         sets: Sequence[object] = cast_sets(parameters, executemany)
@@ -389,9 +388,7 @@ class SqlTraceRecorder:
     ) -> None:
         row["id"] = next(self._ids)
         self._sqlite_seen |= dialect is Dialect.SQLITE
-        if len(self._entries) == self.max_entries:
-            self._evicted += 1
-        self._entries.append(row)
+        self._entries.add(row, not row["success"] or row["slow"], row["traceId"] is not None)
         self._total += 1
         self._selects += category == "SELECT"
         if category == "SELECT" and millis > self._slowest[0]:  # rare: only a new slowest SELECT pays to mask
@@ -427,7 +424,7 @@ class SqlTraceRecorder:
         self._slowest = (millis, _truncate(shown, self._max_sql_length) if shown is not None else None)
 
     def _clear_now(self) -> None:
-        self._entries = deque(maxlen=self.max_entries)
+        self._entries.clear()
         self._aggregates = OrderedDict()
         self._slowest = (-1, None)
         self._sqlite_seen = False
@@ -441,23 +438,46 @@ class SqlTraceRecorder:
         self.changes.signal()
 
     def set_recording(self, enabled: bool) -> None:
-        if self.recording != enabled:
+        with self._lock:
+            if self.recording == enabled:
+                return
+            if not enabled:  # odd from before the first statement skipped until after the last: readers take no lock
+                self.recording_epoch += 1
             self.recording = enabled
-            self.changes.signal()
+            if enabled:
+                self.recording_epoch += 1
+        self.changes.signal()
 
     def rows(self) -> list[dict[str, Any]]:
-        """The ring as stored, oldest first (``timestamp`` in epoch ns); ``entry_dto`` builds one DTO."""
-        return list(self._entries)
+        """The rows as stored, oldest first (``timestamp`` in epoch ns); ``entry_dto`` builds one DTO."""
+        return self._entries.oldest_first()
+
+    @property
+    def reserved_capacities(self) -> tuple[int, int]:
+        """The rows reserved for failed or slow statements, and for the other statements of requests."""
+        return self._entries.reserved_capacity, self._entries.request_reserved_capacity
+
+    def _eviction_warning(self) -> str:
+        """``SqlTraceRecorder.evictionWarning``, which also names the reserve for requests."""
+        warning = f"Older queries were dropped; the buffer keeps up to {self.max_entries} executions"
+        reserved, requests = self.reserved_capacities
+        if reserved == 0:
+            return f"{warning}, newest first."
+        return (
+            f"{warning}, reserving {reserved} for the most recent failed or slow ones and {requests} for the most "
+            "recent ones run in an HTTP request, so routine executions are dropped first."
+        )
 
     def report(self, data_sources: list[str]) -> dict[str, Any]:
         """``SqlTraceReport``: entries newest first, stats over the ring, top statements since the last clear."""
         with self._lock:  # one view of the ring and the groups; a reader that spins here must yield to the writers
-            rows = list(self._entries)
+            rows = self._entries.oldest_first()
+            retention = self._entries.retention(self.slow_query_threshold_millis)
             groups = [
                 (a.sql, a.category, a.executions, a.total_duration, a.max_duration, list(a.call_sites))
                 for a in list(self._aggregates.values())  # NOSONAR - RLock: a gc finalizer here can add a group
             ]
-            total, evicted = self._total, self._evicted
+            total = self._total
             sqlite_seen = self._sqlite_seen
         stats = _empty_stats()
         for row in rows:
@@ -471,7 +491,7 @@ class SqlTraceRecorder:
             counter = f"{row['category'].lower()}Count"
             stats[counter if counter in stats else "otherCount"] += 1
         stats["avgDurationMillis"] = stats["totalDurationMillis"] / len(rows) if rows else 0
-        stats["evicted"] = evicted
+        stats["evicted"] = retention["evicted"]
         groups.sort(key=lambda g: (-g[2], g[0]))
         top = [
             dict(
@@ -498,8 +518,8 @@ class SqlTraceRecorder:
             warnings.append(PAUSED)
         if self._masker.capture_parameters:
             warnings.append(PARAMETERS_SHOWN)
-        if evicted > 0:
-            warnings.append(f"Older queries were dropped; the buffer keeps the most recent {self.max_entries}.")
+        if retention["evicted"] > 0:
+            warnings.append(self._eviction_warning())
         return {
             "available": True,
             "unavailableReason": None,
@@ -513,15 +533,7 @@ class SqlTraceRecorder:
             "entries": [entry_dto(row) for row in reversed(rows)],
             "topStatements": top,
             "warnings": warnings,
-            "retention": {  # CaptureRetentionDto: a plain ring, no share reserved for slow or failed statements
-                "applicationManaged": False,
-                "capacity": self.max_entries,
-                "reservedCapacity": None,
-                "retained": len(rows),
-                "reserved": None,
-                "evicted": evicted,
-                "slowThresholdMillis": self.slow_query_threshold_millis,
-            },
+            "retention": retention,
         }
 
 
