@@ -19,6 +19,7 @@ it('one card per pool with active, idle and max; a pool without statistics shows
     ? json(200, report([pool('main'), pool('other', { available: false, unavailableReason: 'NullPool keeps no pool statistics', snapshot: null })]))
     : undefined));
   h.mount(ConnectionPools);
+  expect(h.target.querySelector('h1')?.textContent).toBe('Connection Pools');
   expect(text()).toContain('Loading');
   await until(() => expect(text()).toContain('main'));
   expect(text()).toMatch(/2\s*active/);

@@ -966,7 +966,7 @@ def test_rebind_journal_mid_finish_keeps_offer_flat_consistent_with_captured_jou
             return None
 
     class FlatJournal(PlainJournal):
-        def offer_flat(self, event: object, _size: int, _started: int) -> bool:
+        def offer_flat(self, event: object, _size: int, _started: int, _flagged: bool) -> bool:
             self.offered.append(event)
             return True
 

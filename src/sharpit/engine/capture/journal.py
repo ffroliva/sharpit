@@ -5,7 +5,12 @@ Deviations from BootUI, for the owner's list:
 - No drain thread: BootUI's ``JournalQueue`` hands events to a dispatcher thread; here ``offer`` appends to a
   ``deque`` under a lock in the caller's thread, so ``queueDepth`` is always 0 and ``queue-capacity`` is unused: it is
   parsed with BootUI's default and reported as ``queueCapacity``, but nothing waits in a queue, so nothing is refused at
-  it. Retention is a ring: at ``max-events`` or ``max-bytes`` the oldest event is evicted and counted.
+  it. Retention is ``EvidenceRing``'s: at ``max-events`` or ``max-bytes`` the oldest routine event is evicted and
+  counted, while the failed and slow events keep a tenth of ``max-events`` and compete by age beyond it. One layout
+  change: BootUI holds two deques and merges them by sequence on every read. Here ``_events`` holds every event in order
+  and ``_kept`` the flagged ones the eviction passed over, all older than ``_events``' first: a read is one walk.
+  A rate, a percentile or a count per route reads only the unbroken run of the newest events (``_apart``): before it,
+  ``_kept`` has the failed and slow events of a time whose routine ones are gone.
 - Byte bound: BootUI's unset ``max-bytes`` is the smaller of 32 MB and 5 % of the maximum heap. Python exposes no
   stable, portable heap limit for an in-memory buffer, so sharpit uses the fixed 32 MiB cap.
 - ``dropped`` is keyed by source, as BootUI's is, but also counts the offers BootUI returns uncounted: while
@@ -28,7 +33,7 @@ import sys
 import threading
 import time
 from collections import Counter, OrderedDict, deque
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from types import MappingProxyType
 from typing import Any, NamedTuple, Protocol, cast
@@ -64,6 +69,8 @@ DURABLE_STATUS_DEFAULTS: Mapping[str, int | bool] = MappingProxyType(
 )
 
 Event = Mapping[str, object]
+# event, size, offered at, loss start, flagged (failed or slow: the reserve's)
+type _Entry = tuple[dict[str, object], int, int, int, bool]
 
 
 class JournalSink(Protocol):
@@ -263,6 +270,11 @@ def _lost_start(event: Mapping[str, object], at: int, now: int) -> int | None:
     return min(now, started) if started else None
 
 
+def _flagged(event: Mapping[str, object]) -> bool:
+    """BootUI's ``failedOrSlow`` of an event whose producer did not pass it: the field, else ``failed`` (mail, ai)."""
+    return bool(event.get("failedOrSlow") or event.get("failed"))
+
+
 def _is_profile_anchor(event: Mapping[str, object], request_id: str) -> bool:
     req = event.get("requestId")
     if req == request_id:
@@ -299,10 +311,10 @@ def _profile_wants(
 
 
 def _select_profile_events(
-    events: Iterable[tuple[dict[str, object], int, int, int]], request_id: str
+    events: Sequence[_Entry], request_id: str, first: int
 ) -> tuple[dict[str, list[dict[str, object]]], dict[str, list[int]], str | None]:
     anchor: dict[str, object] | None = None
-    for event, _, _, _ in events:
+    for event, *_ in events:
         if _is_profile_anchor(event, request_id):
             anchor = event
     if anchor is None:
@@ -312,7 +324,7 @@ def _select_profile_events(
     anchor_trace = raw_trace if isinstance(raw_trace, str) and raw_trace else None
     held: dict[str, list[dict[str, object]]] = {}
     held_seqs: dict[str, list[int]] = {}
-    for seq, (event, _, _, _) in enumerate(events):
+    for seq, (event, *_) in enumerate(events, first):
         if _profile_wants(event, request_id, anchor_route, anchor_trace):
             source = cast("str", event.get("source"))
             held.setdefault(source, []).append(event)
@@ -329,11 +341,13 @@ class FeedEvent(NamedTuple):
 
 
 class FeedWindow(NamedTuple):
-    """A feed read: the kept events newest first, the ring length, and how many events the read walked."""
+    """A feed read: the kept events newest first, the ring length, how many events the read walked, and the sequence the
+    unbroken run of the newest events starts at: an older one was kept only because it failed or was slow."""
 
     events: tuple[FeedEvent, ...]
     retained: int
     examined: int
+    unbroken_from: int
 
 
 class _Copying(threading.local):
@@ -345,7 +359,8 @@ def _nothing() -> None:
 
 
 class RuntimeJournal:
-    """In-memory event ring: O(1) append, raw events kept, masking applied when records are read."""
+    """In-memory event ring: O(1) append, raw events kept, masking applied when records are read. Failed and slow events
+    keep a reserved share of it (BootUI ``EvidenceRing``)."""
 
     name = "runtime-journal"
 
@@ -365,7 +380,9 @@ class RuntimeJournal:
         self.sources = None if sources is None else frozenset(sources)  # None: no filter (the wiring always passes one)
         self.masker = masker or Masker(Exposure.MASKED, True)
         self.run_id = run_id or secrets.token_hex(16)  # the context's, so a run filter matches its events
-        self._events: deque[tuple[dict[str, object], int, int, int]] = deque()  # event, size, offered at, loss start
+        self._events: deque[_Entry] = deque()  # without a gap: the newest sequences, whatever ``_kept`` holds
+        self._kept: deque[tuple[int, _Entry]] = deque()  # the reserve's events older than ``_events``, by sequence
+        self._flagged = 0  # the flagged events of both
         self._bytes = 0
         self._accepted: dict[str, int] = {}
         self._dropped: Counter[str] = Counter()
@@ -386,19 +403,31 @@ class RuntimeJournal:
         self._owned = cast("Any", self._lock)._is_owned  # whether THIS thread holds the lock
         self._copying = _Copying()  # set while this thread runs the host copy, which runs outside the lock
 
+    @property
+    def reserved_capacity(self) -> int:
+        """The events the reserve holds (BootUI ``DEFAULT_RESERVED_SHARE_PERCENT``, 10): never the whole journal."""
+        return self.max_events // 10
+
     def offer(self, event: Event) -> bool:
         return self._offer(event, _copied)
 
-    def offer_flat(self, event: dict[str, str | int | bool | None], size: int | None = None, started: int = -1) -> bool:
+    def offer_flat(
+        self,
+        event: dict[str, str | int | bool | None],
+        size: int | None = None,
+        started: int = -1,
+        flagged: bool | None = None,
+    ) -> bool:
         """``offer`` for an event of plain scalars the caller hands over and never touches again: no deep copy.
 
         A per-statement producer passes ``size``, which must equal what ``_flat`` charges (its test proves it); a size
         below 1 is not trusted, and the event is walked instead, so it never bypasses ``max_bytes``. ``started`` is
         what ``_started`` answers for the event, which a producer that built it knows without a lookup (an eviction
-        then reads one int); below 0 it is read from the event.
+        then reads one int); below 0 it is read from the event. ``flagged`` is BootUI's ``failedOrSlow``: the event is
+        the reserve's. Without it a sized event is routine, and any other is read (``_flagged``).
         """
         if size is None or size < 1:
-            return self._offer(event, lambda stored: (*_flat(stored), started))
+            return self._offer(event, lambda stored: (*_flat(stored), started), flagged)
         if self._owned() or self._copying.active:
             self.count_dropped(REENTRANT)
             return False
@@ -421,19 +450,23 @@ class RuntimeJournal:
                 if (
                     type(started) is int
                     and started >= 0
-                    and len(events) < self.max_events
+                    and len(events) + len(self._kept) < self.max_events
                     and self._bytes + size <= self.max_bytes
                 ):
-                    events.append((stored, size, time.time_ns() // 1_000_000, started))
+                    events.append((stored, size, time.time_ns() // 1_000_000, started, flagged is True))
                     self._bytes += size
+                    if flagged:
+                        self._flagged += 1
                     self._accepted[source] = self._accepted.get(source, 0) + 1
                     return True
-                return self._append((stored, size, started), source)
+                return self._append((stored, size, started, flagged is True), source)
             except Exception:  # noqa: BLE001 - publishing never raises into the host
                 self._dropped[FAILED] += 1
                 return False
 
-    def _offer(self, event: Event, store: Callable[[Event], tuple[object, int, int]]) -> bool:
+    def _offer(
+        self, event: Event, store: Callable[[Event], tuple[object, int, int]], flagged: bool | None = None
+    ) -> bool:
         if self._owned() or self._copying.active:  # in an append, read or copy: never recurse
             self.count_dropped(REENTRANT)  # before any copy of the event
             return False
@@ -451,13 +484,15 @@ class RuntimeJournal:
             return False
         with self._lock:
             try:
-                return self._append(prepared, source)
+                if flagged is None:
+                    flagged = _flagged(cast("Mapping[str, object]", prepared[0]))
+                return self._append((*prepared, flagged), source)
             except Exception:  # noqa: BLE001 - as above
                 self._dropped[FAILED] += 1
                 return False
 
-    def _append(self, prepared: tuple[object, int, int], source: str) -> bool:
-        stored, size, started = prepared  # the plain copy: the host event's own methods never run under the lock
+    def _append(self, prepared: tuple[object, int, int, bool], source: str) -> bool:
+        stored, size, started, flagged = prepared  # a plain copy: no method of the host's event runs under the lock
         if not self._accepting or (self.sources is not None and source not in self.sources):
             self._dropped[source] += 1  # suspended, or a source not configured: counted, never silently lost
             return False
@@ -467,27 +502,28 @@ class RuntimeJournal:
             self._dropped[source] += 1  # one event larger than the whole byte bound
             self._lose(cast("Mapping[str, object]", stored), stamp, stamp)  # EvidenceRing.add (v2.3.0): lost too
             return False
-        events = self._events
-        if len(events) >= self.max_events or self._bytes + size > max_bytes:
-            self._evict(size, stamp)
         if started < 0:  # a producer that did not say where this event starts
             started = (
                 _lost_start(cast("Mapping[str, object]", stored), stamp, sys.maxsize) or 0
             )  # uncapped: now is later
-        events.append((cast("dict[str, object]", stored), size, stamp, started))
+        self._events.append((cast("dict[str, object]", stored), size, stamp, started, flagged))
         self._bytes += size
+        self._flagged += flagged
         try:
             self._accepted[source] += 1
         except KeyError:
             self._accepted[source] = 1
+        if self._bytes > max_bytes or len(self._events) + len(self._kept) > self.max_events:
+            self._evict(stamp)
         return True
 
-    def _evict(self, size: int, stamp: int) -> None:
-        events = self._events
+    def _evict(self, stamp: int) -> None:
+        """``EvidenceRing.add``'s loop: the new event is stored and counted first, so it competes too."""
         max_events, max_bytes = self.max_events, self.max_bytes
-        while events and (len(events) >= max_events or self._bytes + size > max_bytes):
-            self._binding_bound = "COUNT" if len(events) >= max_events else "BYTES"
-            evicted_event, removed, _, lost = events.popleft()  # a ring: oldest makes room, counted as evicted
+        while (over := len(self._events) + len(self._kept) > max_events) or self._bytes > max_bytes:
+            self._binding_bound = "COUNT" if over else "BYTES"
+            evicted_event, removed, _, lost, flagged = self._evict_one()
+            self._flagged -= flagged
             if evicted_event.get("source") == "http" and isinstance((trace_id := evicted_event.get("traceId")), str):
                 self._remember_evicted_trace(trace_id)
             self._bytes -= removed
@@ -495,6 +531,34 @@ class RuntimeJournal:
             lost = min(lost, stamp)  # EvidenceRing.lost (v2.3.0): the start the event recorded, never past now
             if lost > (self._loss_horizon or 0):
                 self._loss_horizon = lost
+
+    def _evict_one(self) -> _Entry:
+        """``EvidenceRing.evictOne``: the oldest event while more are flagged than the reserve holds, else the oldest
+        routine one. A flagged event passed over moves to ``_kept``, once in its life.
+
+        shortcut: one append passes over a whole run of flagged events, at most ``reserved_capacity`` (5,000 by default:
+        2.4 ms under the lock, once per run); move a few per append if a producer's latency ever shows it."""
+        events, kept = self._events, self._kept
+        if self._flagged <= self.reserved_capacity:
+            while events and events[0][4]:
+                kept.append((sum(self._accepted.values()) - len(events), events.popleft()))
+            if events:
+                return events.popleft()
+        return kept.popleft()[1] if kept else events.popleft()
+
+    def _retained(self) -> Iterator[_Entry]:
+        """Every retained event, oldest first."""
+        return itertools.chain((entry for _, entry in self._kept), self._events)
+
+    def _apart(self) -> int:
+        """How many events of ``_kept`` are older than the unbroken run of the newest events. The run is ``_events``,
+        and the end of ``_kept`` when an eviction found no routine event and passed over every flagged one."""
+        first, apart = sum(self._accepted.values()) - len(self._events), len(self._kept)
+        for sequence, _ in reversed(self._kept):
+            if sequence != first - 1:
+                break
+            first, apart = sequence, apart - 1
+        return apart
 
     def _remember_evicted_trace(self, trace_id: str) -> None:
         traces = self._evicted_traces
@@ -533,7 +597,7 @@ class RuntimeJournal:
     def records(self, source: str) -> tuple[dict[str, object], ...]:
         self.before_read()
         with self._lock:
-            events = tuple(event for event, _, _, _ in self._events if event.get("source") == source)
+            events = tuple(event for event, *_ in self._retained() if event.get("source") == source)
         return self._masked(source, events)
 
     def _masked(
@@ -567,12 +631,14 @@ class RuntimeJournal:
         kept: list[FeedEvent] = []
         examined = 0
         with self._lock:  # not ``_clearing``: the feed does not read the loss horizon
-            events = self._events
             newest = sum(self._accepted.values()) - 1  # never decremented: a sequence is never reused
-            for examined, (event, _, stamp, _) in enumerate(itertools.islice(reversed(events), max(limit, 0)), 1):
-                if event.get("source") in sources:
-                    kept.append(FeedEvent(newest - examined + 1, event, stamp))
-            return FeedWindow(tuple(kept), len(events), examined)
+            rows = itertools.chain(zip(itertools.count(newest, -1), reversed(self._events)), reversed(self._kept))
+            for sequence, entry in itertools.islice(rows, max(limit, 0)):
+                examined += 1
+                if entry[0].get("source") in sources:
+                    kept.append(FeedEvent(sequence, entry[0], entry[2]))
+            retained = len(self._events) + len(self._kept)
+            return FeedWindow(tuple(kept), retained, examined, newest + 1 - (retained - self._apart()))
 
     def masked_events(
         self, source: str, events: Iterable[dict[str, object]], memo: dict[tuple[str, str | None], object] | None = None
@@ -594,9 +660,11 @@ class RuntimeJournal:
                 completeness["clears"] = self._clears
                 completeness["httpSuspended"] = int(self._http_suspended)
                 completeness["clearedEvents"] = int(self._cleared_events)
+                apart = itertools.islice(self._kept, self._apart())
+                completeness.update(Counter(f"reserved:{entry[0].get('source')}" for _, entry in apart))
             horizon = self._loss_horizon
             newest = None
-            for event, _, stamp, _ in self._events:  # one pass, whatever the number of sources read
+            for event, _, stamp, _, _ in self._retained():  # one pass, whatever the number of sources read
                 if (bucket := held.get(cast("str", event.get("source")))) is not None:
                     bucket.append(event)
                 newest = stamp if newest is None or stamp > newest else newest  # BootUI takes the max epoch
@@ -619,13 +687,16 @@ class RuntimeJournal:
         frozenset[str],
         dict[str, tuple[int, ...]],
     ]:
-        """Targeted profile read under ``_clearing`` and ``_lock``; masks outside both locks."""
+        """Targeted profile read under ``_clearing`` and ``_lock``; masks outside both locks. The sequences order the
+        events; those before the unbroken run are negative."""
         self.before_read()
         with self._clearing, self._lock:
             status = self._status()
             horizon = self._loss_horizon
             if request_id and request_id.strip():
-                held, held_seqs, anchor_trace = _select_profile_events(self._events, request_id)
+                held, held_seqs, anchor_trace = _select_profile_events(
+                    tuple(self._retained()), request_id, -self._apart()
+                )
                 evicted_traces = (
                     frozenset((anchor_trace,))
                     if anchor_trace is not None and anchor_trace in self._evicted_traces
@@ -659,14 +730,15 @@ class RuntimeJournal:
         self.before_read()
         with self._clearing:  # a producer never takes it; a read waits on it
             with self._lock:
-                cleared, self._events, self._bytes = self._events, deque(), 0
-                self._clears += 1
-                if cleared:
+                cleared = self._retained()  # over the two deques dropped here, walked outside the lock
+                if self._events or self._kept:
                     self._cleared_events = True
+                self._events, self._kept, self._bytes, self._flagged = deque(), deque(), 0, 0
+                self._clears += 1
                 self._evicted_traces.clear()
             now = time.time_ns() // 1_000_000
             latest = 0  # a running max: no list of up to ``max_events`` starts is built
-            for event, _, at, _ in cleared:
+            for event, _, at, _, _ in cleared:
                 if (started := _lost_start(event, at, now)) is not None and started > latest:
                     latest = started
             if latest:  # a running request loses what it recorded before the clear
@@ -686,15 +758,15 @@ class RuntimeJournal:
         return {
             "enabled": True,
             "runId": self.run_id,
-            "retainedEvents": len(self._events),
+            "retainedEvents": len(self._events) + len(self._kept),
             "retainedBytes": self._bytes,
             "maxEvents": self.max_events,
             "maxBytes": self.max_bytes,
-            "reservedEvents": 0,
-            "reservedCapacity": self.max_events // 10,
+            "reservedEvents": min(self._flagged, self.reserved_capacity),
+            "reservedCapacity": self.reserved_capacity,
             "evictedEvents": self._evicted,
             "bindingBound": self._binding_bound,
-            "oldestRetainedAt": self._events[0][2] if self._events else None,
+            "oldestRetainedAt": next((entry[2] for entry in self._retained()), None),
             "queueDepth": 0,
             "queueCapacity": self.queue_capacity,
             "recorded": dict(self._accepted),
@@ -711,8 +783,8 @@ class RuntimeJournal:
         if not ids:
             return {}
         with self._lock:
-            events = tuple(self._events)
-        return self._request_routes((event for event, _, _, _ in events if event.get("source") == "http"), ids)
+            events = tuple(self._retained())
+        return self._request_routes((event for event, *_ in events if event.get("source") == "http"), ids)
 
     def _request_routes(self, events: Iterable[dict[str, object]], ids: AbstractSet[str]) -> dict[str, str]:
         routes: dict[str, str] = {}

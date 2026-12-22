@@ -314,7 +314,9 @@ def profile_from_events(
         route = http_route(anchor)
         route_label = route
         status_code = int_or_none(anchor.get("status"))
-        comparison = route_comparison(route, duration_micros, records.get("http", ()))
+        # a negative sequence: kept only because it failed or was slow, so it would move the route's percentiles
+        sample = [ev for seq, ev in entries if seq >= 0 and ev.get("source") == "http"]
+        comparison = route_comparison(route, duration_micros, sample)
     else:
         usage = None
         route_label = execution_label(anchor)

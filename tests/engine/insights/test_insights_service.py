@@ -16,6 +16,7 @@ from tests.overhead import check_wall_budget
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.collectors.insights import snapshot as snapshot_module
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
+from sharpit.engine.collectors.insights.kinds import proxy_bypass
 from sharpit.engine.collectors.insights.registry import KINDS, KindSpec
 from sharpit.engine.collectors.insights.service import DISABLED, InsightsService, id_of
 from sharpit.settings_registry import JOURNAL_SOURCES
@@ -412,9 +413,10 @@ def test_stubs_that_read_transaction_stay_not_implemented() -> None:
     journal.offer({"source": "sql", "sql": "insert into t values (?)", "requestId": "r1"})
     journal.offer({"source": "transaction", "requestId": "r1", "begun": True, "boundaryKnown": True})
     checks = _checks(journal)
-    for kind in ("transaction-across-remote-call", "proxy-bypass"):
-        assert checks[kind]["status"] == "NOT_APPLICABLE"
-        assert checks[kind]["reason"] == "sharpit has not implemented this observation yet."
+    assert checks["transaction-across-remote-call"]["status"] == "NOT_APPLICABLE"
+    assert checks["transaction-across-remote-call"]["reason"] == "sharpit has not implemented this observation yet."
+    assert checks["proxy-bypass"]["status"] == "NOT_APPLICABLE"
+    assert checks["proxy-bypass"]["reason"] == proxy_bypass.NOT_APPLICABLE_REASON
     assert checks["split-transaction-writes"]["reason"] != "sharpit has not implemented this observation yet."
     for kind in ("after-commit-writes", "readonly-candidate-transaction", "connection-reacquisition"):
         assert checks[kind]["status"] == "NOT_APPLICABLE"

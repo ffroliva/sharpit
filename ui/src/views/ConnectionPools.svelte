@@ -40,7 +40,7 @@
 </script>
 
 <PanelShell
-  title="Database Connection Pools"
+  title="Connection Pools"
   loading={report.loading}
   error={report.error}
   onretry={report.reload}

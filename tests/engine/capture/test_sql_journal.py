@@ -372,6 +372,6 @@ def test_the_loss_start_the_sql_producer_hands_the_ring_is_the_one_the_ring_woul
             REQUEST.reset(token)
     ring = journal._events  # pyright: ignore[reportPrivateUsage]
     assert len(ring) == 1
-    event, _, at, started = ring[0]
+    event, _, at, started, _ = ring[0]
     assert started == _started(event, at)
     assert (started > 0) is in_request

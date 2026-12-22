@@ -380,7 +380,9 @@ def test_an_eviction_is_accounted_before_the_horizon_moves() -> None:
     journal.offer({**sql("select 1", 1_005), "requestId": "r1"})
     journal.offer({**sql("select 2", 2_005), "requestId": "r2"})  # the horizon raise fails: counted, never raised
     assert journal.status()["evictedEvents"] == 1  # r1 left the ring, so it is counted
-    assert journal._bytes == 0  # and its bytes are given back
+    (kept,) = journal._events
+    assert kept[0]["requestId"] == "r2"
+    assert journal._bytes == kept[1]  # and its bytes are given back: only r2's are charged
 
 
 def test_clearing_walks_the_cleared_events_outside_the_ring_lock() -> None:

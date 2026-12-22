@@ -11,23 +11,12 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from sharpit.engine import sqla
+from sharpit.engine import dbread, sqla
 from sharpit.engine.collectors.mysql.comparisons import CounterBaseline, CounterSample, compare_counter_samples
-from sharpit.engine.collectors.mysql.limits import (
-    LOCK_TIMEOUT,
-    READ_BUDGET,
-    STATEMENT_TIMEOUT,
-    ReadBudget,
-    RowLimits,
-)
-from sharpit.engine.collectors.mysql.sections import (
-    BUDGET_SKIPPED,
-    SECTIONS,
-    DataSourceData,
-    collect_all,
-    section_dto,
-)
+from sharpit.engine.collectors.mysql.limits import RowLimits
+from sharpit.engine.collectors.mysql.sections import SECTIONS, DataSourceData, collect_all, section_dto
 from sharpit.engine.daemon_executor import DaemonExecutor
+from sharpit.engine.dbread import LOCK_TIMEOUT, READ_BUDGET, STATEMENT_TIMEOUT, ReadBudget
 from sharpit.engine.singleflight import ActionBusy, Flight, SingleFlight
 from sharpit.engine.sqltext import Dialect, error_text
 
@@ -46,8 +35,6 @@ NO_MYSQL = (
     "No MySQL datasource was found. This panel reads MySQL's own statistics views, "
     "so it has nothing to report for other database products."
 )
-UNREAD = "The read budget ran out before this datasource was read."
-BUDGET_RAN_OUT = "The read budget ran out while reading this datasource."
 _LABELS = {
     "sqlite": "SQLite",
     "postgresql": "PostgreSQL",
@@ -57,7 +44,6 @@ _LABELS = {
 }
 
 _clock = time.monotonic  # test seam: the read budget's clock
-WALL_MARGIN = 1.0
 
 Dto = dict[str, Any]
 
@@ -80,12 +66,7 @@ def mysql_report(ctx: SharpitContext) -> Dto:
 
 def has_async_engine(ctx: SharpitContext) -> bool:
     """Whether a registered MySQL engine is async (its pool belongs to the application's event loop)."""
-    registry = ctx.capture.engine_registry
-    for _name, engine in registry.engines() if registry is not None else []:
-        dialect = getattr(engine, "dialect", None)
-        if getattr(dialect, "name", None) in ("mysql", "mariadb") and getattr(dialect, "is_async", False):
-            return True
-    return False
+    return dbread.has_async_engine(ctx, ("mysql", "mariadb"))
 
 
 def unavailable_report(reason: str) -> Dto:
@@ -122,11 +103,11 @@ async def _read(ctx: SharpitContext, state: MySqlState, flight: Flight) -> Dto:
         dialect = str(getattr(getattr(engine, "dialect", None), "name", ""))
         if dialect not in ("mysql", "mariadb"):
             label = _LABELS.get(dialect, dialect or "unknown")
-            diagnostics.append(_diagnostic(name, "INFO", f"Skipped: this datasource is {label}, not MySQL."))
+            diagnostics.append(dbread.diagnostic(name, "INFO", f"Skipped: this datasource is {label}, not MySQL."))
             continue
         if budget.exhausted():
-            diagnostics.append(_diagnostic(name, "WARNING", UNREAD))
-            unread.append(f"{name}: {UNREAD}")
+            diagnostics.append(dbread.diagnostic(name, "WARNING", dbread.UNREAD))
+            unread.append(f"{name}: {dbread.UNREAD}")
             continue
         data_sources.append(await _read_engine(ctx, state, flight, name, engine, budget, diagnostics))
     active_names = {
@@ -150,7 +131,7 @@ async def _read(ctx: SharpitContext, state: MySqlState, flight: Flight) -> Dto:
             )
         return _report("DISABLED", NO_MYSQL, started_at, now, 0, [], diagnostics, False)
     truncated = any(d["truncated"] for d in data_sources)
-    status, message = _overall_status(data_sources, unread, truncated)
+    status, message = dbread.overall_status(data_sources, unread, truncated, "MySQL")
     return _report(
         status,
         message,
@@ -162,20 +143,6 @@ async def _read(ctx: SharpitContext, state: MySqlState, flight: Flight) -> Dto:
         truncated,
         unread,
     )
-
-
-def _overall_status(data_sources: list[Dto], unread: list[str], truncated: bool) -> tuple[str, str | None]:
-    statuses = [ds["status"] for ds in data_sources]
-    if all(status == "ERROR" for status in statuses):
-        return "ERROR", "No MySQL datasource could be read."
-    if unread or truncated or any(status in {"ERROR", "PARTIAL"} for status in statuses):
-        message = (
-            "The read budget ran out before every datasource was read; see the diagnostics."
-            if unread
-            else "Some results are incomplete; see the section details and diagnostics."
-        )
-        return "PARTIAL", message
-    return "READ", None
 
 
 async def _read_engine(
@@ -203,7 +170,7 @@ async def _read_engine(
             STATEMENT_TIMEOUT,
             executor=executor,
             done=flight.worker(),
-            wall_timeout=budget.remaining() + STATEMENT_TIMEOUT + WALL_MARGIN,
+            wall_timeout=budget.remaining() + STATEMENT_TIMEOUT + dbread.WALL_MARGIN,
             lock_timeout=LOCK_TIMEOUT,
             read_only=True,
         )
@@ -211,9 +178,9 @@ async def _read_engine(
         return _error_datasource(name, exc.reason, diagnostics)
     except TimeoutError:
         if not partial.sections:
-            return _error_datasource(name, BUDGET_RAN_OUT, diagnostics)
+            return _error_datasource(name, dbread.BUDGET_RAN_OUT, diagnostics)
         data, timed_out = _timed_out_data(partial), True
-        diagnostics.append(_diagnostic(name, "WARNING", BUDGET_RAN_OUT))
+        diagnostics.append(dbread.diagnostic(name, "WARNING", dbread.BUDGET_RAN_OUT))
     except Exception as exc:  # noqa: BLE001
         return _error_datasource(
             name,
@@ -222,10 +189,11 @@ async def _read_engine(
         )
 
     data.name = name
-    _collect_diagnostics(name, data, diagnostics)
+    diagnostics.extend(data.diagnostics)
+    dbread.section_diagnostics(name, data.sections, diagnostics)
     datasource = _datasource(name, data, _changes(state, name, data))
     if timed_out:
-        datasource["message"] = BUDGET_RAN_OUT
+        datasource["message"] = dbread.BUDGET_RAN_OUT
     return datasource
 
 
@@ -233,31 +201,8 @@ def _timed_out_data(partial: DataSourceData) -> DataSourceData:
     done = {s["id"] for s in partial.sections}
     for section_id, _title in SECTIONS:
         if section_id not in done:
-            partial.sections.append(section_dto(section_id, "SKIPPED", BUDGET_SKIPPED))
+            partial.sections.append(section_dto(section_id, "SKIPPED", dbread.BUDGET_SKIPPED))
     return partial
-
-
-def _collect_diagnostics(name: str, data: DataSourceData, diagnostics: list[Dto]) -> None:
-    diagnostics.extend(data.diagnostics)
-    for section in data.sections:
-        source = f"{name}/{section['id']}"
-        if section["status"] != "AVAILABLE":
-            level = "ERROR" if section["status"] == "FAILED" else "WARNING"
-            diagnostics.append(_diagnostic(source, level, section["reason"]))
-        elif section.get("reason") is not None:
-            diagnostics.append(_diagnostic(source, "INFO", section["reason"]))
-
-
-def _diagnostic(source: str, level: str, message: str | None) -> Dto:
-    return {"source": source, "level": level, "message": message}
-
-
-def _status(data: DataSourceData) -> str:
-    """MySqlInsightService.statusOf."""
-    if not any(s["status"] == "AVAILABLE" for s in data.sections):
-        return "ERROR"
-    complete = all(s["status"] == "AVAILABLE" and s.get("reason") is None for s in data.sections)
-    return "READ" if complete and not data.truncated else "PARTIAL"
 
 
 def _datasource(name: str, data: DataSourceData, changes: list[Dto]) -> Dto:
@@ -268,7 +213,7 @@ def _datasource(name: str, data: DataSourceData, changes: list[Dto]) -> Dto:
         "serverFlavor": data.server_flavor,
         "account": data.account,
         "databaseName": data.database_name,
-        "status": _status(data),
+        "status": dbread.datasource_status(data.sections, data.truncated),
         "message": None,
         "readStartedAt": data.read_started_at,
         "readAt": data.read_at,
@@ -297,7 +242,7 @@ def _datasource(name: str, data: DataSourceData, changes: list[Dto]) -> Dto:
 
 
 def _error_datasource(name: str, reason: str, diagnostics: list[Dto]) -> Dto:
-    diagnostics.append(_diagnostic(name, "ERROR", reason))
+    diagnostics.append(dbread.diagnostic(name, "ERROR", reason))
     data = DataSourceData(name)
     return {**_datasource(name, data, []), "status": "ERROR", "message": reason}
 
@@ -353,18 +298,6 @@ def _limitations(data_sources: list[Dto], _truncated: bool, read_limitations: li
 
 def summary(report: Dto) -> Dto:
     """McpScanSummaries.mysql: the read's status and each datasource's and section's coverage, without rows."""
-    data_sources = [
-        {
-            "name": d["name"],
-            "status": d["status"],
-            "message": d["message"],
-            "truncated": d["truncated"],
-            "sections": [
-                {k: s[k] for k in ("id", "status", "reason", "rowCount", "truncated")} for s in d.get("sections", [])
-            ],
-        }
-        for d in report.get("dataSources", [])
-    ]
     return {
         "reportTool": "get_mysql_report",
         "status": report["status"],
@@ -372,7 +305,7 @@ def summary(report: Dto) -> Dto:
         "readAt": report["readAt"],
         "dataSourcesRead": report["dataSourcesRead"],
         "truncated": report["truncated"],
-        "dataSources": data_sources,
+        "dataSources": dbread.summary_items(report.get("dataSources", [])),
         "diagnostics": len(report["diagnostics"]),
         "limitations": report["limitations"],
     }

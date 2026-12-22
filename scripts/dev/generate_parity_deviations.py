@@ -122,6 +122,8 @@ FRAGMENTS_0_13_0 = [
     ("offset", "0.13.0-offset.tsv"),
     ("sql-reserve", "0.13.0-sql-reserve.tsv"),
     ("sensor-foundation", "0.13.0-sensor-foundation.tsv"),
+    ("insights-rest", "0.13.0-insights-rest.tsv"),
+    ("journal-reserve", "0.13.0-journal-reserve.tsv"),
     ("request-values", "0.13.0-request-values.tsv"),
     ("text-sinks", "0.13.0-text-sinks.tsv"),
 ]

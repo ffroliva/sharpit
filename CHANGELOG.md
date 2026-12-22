@@ -69,6 +69,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Runtime Insights states why each of `heap-growth-after-gc`, `changed-code-not-executed`, `proxy-bypass`,
+  `transactional-listener-skipped`, `after-commit-writes` and `paged-without-order` does not apply, instead of
+  reporting that sharpit has not implemented it.
 - The `security-sinks` sensor can be switched on without `SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true`. It then runs
   its security checks only and holds no request value. No check runs in this version: the sensor's reason in Side
   Effects reads "Security checks: none run". Previously the switch was not offered.
@@ -84,6 +87,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - A vulnerability provider that fails unexpectedly gives an `ERROR` report with a fixed message instead of an error
   response, and the exception type is logged.
 - An unscanned Dependencies report states why scanning is disabled instead of inviting a scan.
+- The `database-connection-pools` panel title is renamed from "Database Connection Pools" to "Connection Pools", matching BootUI; the panel id, routes, tool name, and settings are unchanged.
 
 ### Security
 
@@ -104,11 +108,25 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - The `*_violations` tools refuse `offset: null` with "Argument 'offset' must be an integer", as every tool refuses
   `limit: null`.
 - SQL Trace no longer shows 18446744073709551615 as the affected rows of a streamed PyMySQL SELECT.
+- The runtime journal keeps the tenth of its capacity that its status reports as reserved, as in BootUI: when it is full,
+  the most recent failed and slow events stay while routine ones are evicted first. Until now it evicted strictly oldest
+  first and always reported `reservedEvents` as 0, so a burst of routine statements could remove a failed request before
+  its profile was read. A profile whose other events were evicted says so. `oldestRetainedAt` and the `firstEventAt` of
+  an insights report can now be the time of a reserved event, older than the events around it. The percentiles of a
+  request's route comparison, the rates and percentiles of the Live Activity KPIs, and the checkouts and median holds of
+  `pool-demand` leave out the events kept only by the reserve. A rate measured by none but those events is null, shown as
+  a dash, and `pool-demand` says how many of its timeouts they are.
 - SQL text reads `in`, `values`, `like`, `ilike` and `array` as keywords only as whole words, as BootUI 2.8.0 does for
   `in`, `like` and `ilike`. `check_in(1, 2)` is shown as `check_in(?, ?)` instead of `check_in(?)`, its arguments no
   longer count as predicate literals for DB-RUNTIME-001, and on PostgreSQL a quoted name such as the column in
   `INSERT INTO order_values ("createdAt")` is shown; SQLite and MySQL still hide it. The fingerprints of such statements
   change, so a DB-RUNTIME-001 finding dismissed for one of them can be reported again.
+- The Pentesting scan no longer freezes the application when a handler or middleware reads the request until the client
+  disconnects. The scan's two requests are delivered once each, and the disconnect follows when the response has ended
+  or the two-second limit is reached. A handler that never answers is reported as timed out.
+  Both this scan and the HTTP Probe give up the event loop after every body chunk that announces more, so the time limit also cancels a
+  handler that streams without a pause. The HTTP Probe now sends the disconnect when the response has ended, so a
+  handler that waits for it after answering is no longer reported as timed out.
 
 ## [0.12.0] - 2026-12-14
 

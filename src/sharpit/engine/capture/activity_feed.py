@@ -377,7 +377,7 @@ def _decided(
     if not text:
         decided = _decide(default_window, shown)
         return default_window, decided, decided
-    window = journal.feed_window(sources, TEXT_WINDOW_EVENTS)
+    window = journal.feed_window(sources, TEXT_WINDOW_EVENTS)._replace(unbroken_from=default_window.unbroken_from)
     _mask_window(window, shown, masked)  # seeds ``shown``: the shared events decide without a reduced event
     default = _decide(default_window, shown)
     by_sequence = {feed.sequence: d for feed, d in default}
@@ -411,25 +411,34 @@ def _shown_route(exchange: dict[str, Any], shown: Mapping[str, object]) -> None:
         exchange["route"], exchange["routeSource"] = route_of(template, path or "")
 
 
-def _kpis(decided: list[Decided], masked: _Masked, health: str | None) -> dict[str, Any]:
+def _kpis(decided: list[Decided], unbroken_from: int, masked: _Masked, health: str | None) -> dict[str, Any]:
     """``JournalActivityFeed.kpis`` (``JournalActivityFeed.java:330-426``) over the window's decisions, oldest first
-    as BootUI walks its entries; only the slowest request is masked whole, for its path and route."""
+    as BootUI walks its entries; only the slowest request is masked whole, for its path and route. The rates and the
+    percentiles leave out the events older than the unbroken run, which the journal kept because they failed or were
+    slow; the slowest request, the slowest statement and the exceptions are facts of every event. A rate whose events
+    are all of that older kind is ``None``: nothing was measured."""
     oldest = decided[::-1]
     requests = [(feed, _exchange(d)) for feed, d in oldest if d.source == "http" and readable(d, feed.stamp)]
     slowest = max(requests, key=lambda item: item[1]["durationMs"], default=None)  # the first of a tie, as kpis_from
     if slowest is not None:
         _shown_route(slowest[1], masked("http", slowest[0].event))
-    statements = [d for _, d in oldest if d.source == "sql" and d.executed]
+    statements = [(feed, d) for feed, d in oldest if d.source == "sql" and d.executed]
     groups = {d.group_id for _, d in oldest if d.source == "exception" and d.group_id is not None}
-    statement_durations = (duration_ms(d) for d in statements)
+    statement_durations = (duration_ms(d) for _, d in statements)
     max_sql_ms = max((ms for ms in statement_durations if ms is not None), default=None)
-    return kpis_from(
+    stamped = [(feed, d.epoch_millis) for feed, d in statements if d.epoch_millis is not None]
+    sql_stamps = [stamp for feed, stamp in stamped if feed.sequence >= unbroken_from]
+    kpis = kpis_from(
         health,
-        [exchange for _, exchange in requests],
-        [d.epoch_millis for d in statements if d.epoch_millis is not None],
+        [exchange for feed, exchange in requests if feed.sequence >= unbroken_from],
+        sql_stamps,
         max_sql_ms,
         len(groups),
+        None if slowest is None else slowest[1],
     )
+    if stamped and not sql_stamps:
+        kpis["sqlPerMinute"] = None
+    return kpis
 
 
 def _ordered(decided: list[Decided]) -> list[Decided]:
@@ -472,7 +481,7 @@ def render_feed(
     report = partial(
         Feed,
         type_counts=_type_counts(ordered if default is decided else _ordered(default)),
-        kpis=_kpis(default, masked, health),
+        kpis=_kpis(default, window.unbroken_from, masked, health),
         warnings=_warnings(window, window_warning),
         sources=[JOURNAL_SOURCE],
     )
