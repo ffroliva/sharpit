@@ -79,6 +79,8 @@ def _app(tmp_path: Path, hook: Hook, exposure: str, *, state_dir: str | None = N
         if value is None:
             value = request.query_params["file"]
         hook.fire("open", f"reports/{value}.csv", "r", 0)
+        if (other := request.query_params.get("file", value)) != value:
+            hook.fire("open", f"reports/{value}/{other}.csv", "r", 0)
         hook.fire("subprocess.Popen", None, [value, f"--input={value}"], None, None)
         return "ok"
 
@@ -156,15 +158,17 @@ def test_a_seeded_value_and_the_hashes_reach_no_side_effects_output_at_any_expos
         assert client.get(f"/work?{SECRET_NAME}={CANARY}x&file={CANARY}x").status_code == 200
         assert client.get(f"/work?{SECRET_NAME}={SHORT}&file={SHORT}").status_code == 200
         assert client.get(f"/work?{SECRET_NAME}={SHORT}x&file={SHORT}x").status_code == 200
+        assert client.get(f"/work?{SECRET_NAME}={CANARY}&file=second-{SHORT}").status_code == 200
         lane = handle.context.capture.sensors
         assert lane is not None
         hashes = {
             str(row[key])
             for row in lane.rows._rings["security-sinks"]  # pyright: ignore[reportPrivateUsage]
-            for key in ("rawHash", "redactedHash")
+            for key in ("rawHash", "parameterHash", "redactedHash")
             if row.get(key) is not None
         }
         assert hashes
+        assert any(row["parameterHash"] != row["rawHash"] for row in lane.rows._rings["security-sinks"])  # pyright: ignore[reportPrivateUsage]
         outputs = _outputs(client)
         asked = _rpc(client, "tools/call", {"name": "get_side_effects", "arguments": {"query": CANARY}})
         asked_cli = client.post(f"{API}/cli/tools/get_side_effects", json={"query": CANARY}).json()
@@ -178,6 +182,7 @@ def test_a_seeded_value_and_the_hashes_reach_no_side_effects_output_at_any_expos
     assert all(SHORT not in output for output in serialized)
     assert all(SECRET_NAME not in output for output in serialized)
     assert all("rawHash" not in output and "redactedHash" not in output for output in serialized)
+    assert all("parameterHash" not in output for output in serialized)
     assert all(value not in output for output in serialized for value in hashes)
 
 

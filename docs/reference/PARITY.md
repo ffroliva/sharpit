@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (166 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (168 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -878,3 +878,5 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (166 entries):
 | journal-reserve | op:request-journal.route-comparison:reserve | adapted | BootUI 2.8.0 compares a request with the aggregates of the whole run. sharpit compares it with the retained requests of its route, and leaves out those that the journal kept only because they failed or were slow while the routine ones around them were evicted, so the percentiles are those of an unbroken run of the newest events. The comparison is null when that run has no request of the route. |
 | journal-reserve | dto:ActivityKpiDto:reserve | adapted | BootUI 2.8.0 computes the KPIs over every retained event, the reserved ones included. In sharpit the request rate, the error rate, the latency percentiles and sample count, and the statement rate leave out the failed and slow events older than the unbroken run of the newest events. The slowest request, the slowest statement and the exception count still cover every event of the window. When the window holds requests or statements only of that older kind, their rate is null, where BootUI reports a number: nothing was measured. |
 | journal-reserve | kind:pool-demand:reserve | adapted | BootUI 2.8.0 counts every retained checkout and states that reserved timeout events survive longer than routine checkouts. sharpit states the same, leaves the connections kept only for their long hold out of the checkouts and the median holds, and says how many they are. It also says how many of the counted timeouts are older than the unbroken run of the newest events. |
+| request-values | security-sinks:parameter-hash-overlap | adapted | BootUI hashes a parameter's text with every other parameter redacted, so where two values overlap in the text (docs/report and report.txt in docs/report.txt) a request that changes only the shared part confirms neither. sharpit leaves a shared part in the text of each parameter it belongs to, so both are confirmed; a parameter given several times in one query is one parameter. |
+| request-values | security-sinks:parameter-and-text-vary | adapted | BootUI confirms a match when two requests gave one redacted text and two different parameter hashes. sharpit also requires the two whole texts to differ: a constant user_name that contains the changing value of another parameter does not confirm that parameter. |
