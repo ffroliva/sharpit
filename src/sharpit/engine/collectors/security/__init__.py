@@ -57,10 +57,14 @@ class Unknown:
 RuleOutcome = list[Violation] | Unknown
 
 
+class PartialViolations(list[Violation]):
+    """Findings of a rule that could not judge everything: one it does not list may still exist."""
+
+
 def outcome(found: list[Violation], unknown: bool, reason: str, *, noted: bool = False) -> RuleOutcome:
     """Findings proven from readable input come first; unknown skips only when nothing was found."""
     if found:
-        return found
+        return PartialViolations(found) if unknown else found
     return Unknown(reason, noted=noted) if unknown else []
 
 

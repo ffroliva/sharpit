@@ -9,12 +9,13 @@ from __future__ import annotations
 import logging
 import os
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, fields
 from typing import Any
 
 from sharpit.engine import appsource
 from sharpit.engine.activation import active_profiles
+from sharpit.engine.advisors.changes import Coverage
 from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.advisors.findings import Finding
 from sharpit.engine.advisors.report import evidence
@@ -23,6 +24,7 @@ from sharpit.engine.advisors.scan import AdvisorScan, Evaluation, ScanSpec, Scop
 from sharpit.engine.collectors.security import (
     ADVISOR,
     Inputs,
+    PartialViolations,
     SecurityRule,
     Unknown,
     View,
@@ -195,6 +197,7 @@ def _non_present_model_evaluation(model: SecurityModel, inspection: Inspection) 
         _Done(()),
         analyzer=analyzer,
         disclaimer=disclaimer,
+        coverage=Coverage.of(evaluated, ev["limitations"]),
     )
 
 
@@ -214,6 +217,17 @@ def _in_scope(rule: SecurityRule, inputs: Inputs) -> bool:
         return True
 
 
+def _coverage(inputs: Inputs, settled: Iterable[SecurityRule], static: bool, limitations: Iterable[str]) -> Coverage:
+    """The rules whose answer is complete: the model was read in full, and the source too for a rule that reads it."""
+    model_read = not inputs.model.limitations and not inputs.facts.limitations
+    source_read = inputs.source is not None and not inputs.limitations and not inputs.source.limitations
+    concluded = [r.definition.id for r in settled if model_read and (source_read or not r.needs_source)]
+    if static:
+        concluded.append(RULE_ID)
+    # the standing WebSocket limitation names what no rule reports on, so it says nothing about a finding
+    return Coverage.of(concluded, [item for item in limitations if item != WEBSOCKET_ORIGIN_LIMITATION])
+
+
 def scan_evaluation(inputs: Inputs) -> Evaluation:
     """Every rule over one scan's inputs (BootUI ``SecurityScanner.scan``): a rule that raises is an analysis error."""
     detector = StaticSecurityAnalysisDetector()
@@ -228,6 +242,7 @@ def scan_evaluation(inputs: Inputs) -> Evaluation:
     skip_reasons: dict[str, str] = {}
     findings: list[Finding] = []
     errors: list[RuleDefinition] = []
+    settled: list[SecurityRule] = []
     for rule in RULES:
         definition = rule.definition
         if not _in_scope(rule, inputs):
@@ -243,6 +258,7 @@ def scan_evaluation(inputs: Inputs) -> Evaluation:
             _note_unknown(limitations, found)
             continue
         evaluated.append(definition.id)
+        settled += [] if isinstance(found, PartialViolations) else [rule]
         findings.extend(
             Finding(definition.id, ADVISOR, v.severity or definition.severity, v.target, v.message, identity=v.identity)
             for v in found
@@ -269,6 +285,7 @@ def scan_evaluation(inputs: Inputs) -> Evaluation:
         report_evidence,
         _Done(chains, tuple(errors), skip_reasons),
         skipped=tuple(skipped),
+        coverage=_coverage(inputs, settled, inspection.evaluated, limitations),
     )
 
 
