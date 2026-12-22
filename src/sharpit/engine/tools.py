@@ -41,6 +41,7 @@ from sharpit.engine.collectors.vulns.epss import EpssClient
 from sharpit.engine.collectors.vulns.inventory import inventory
 from sharpit.engine.collectors.vulns.service import VulnerabilityService, select_provider
 from sharpit.engine.context import SharpitContext
+from sharpit.engine.endpoints import endpoint_targets
 from sharpit.engine.lowfootprint import LowFootprintService
 from sharpit.engine.paging import paged
 from sharpit.engine.singleflight import SingleFlight
@@ -244,8 +245,20 @@ _NO_ROUTE_MODEL = ApiModel((), (), ("This framework adapter does not expose rout
 def rest_api_source_index(ctx: SharpitContext) -> appsource.SourceIndex | None:
     """The host's source index the error-contract panel and the REST API rules both read; None: no app root found."""
     app = getattr(ctx.introspector, "app", None)
-    root = appsource.resolve_app_root(app, sys.modules, app_package=ctx.settings.app_package)
-    return appsource.build_index(root) if root is not None else None
+    reasons: list[str] = []
+    root = appsource.resolve_app_root(
+        app,
+        sys.modules,
+        app_package=ctx.settings.app_package,
+        reasons=reasons,
+        endpoints=endpoint_targets(ctx.introspector),
+    )
+    if root is None:
+        return None
+    index = appsource.build_index(root)
+    if reasons:
+        index.limitations[:0] = reasons
+    return index
 
 
 def pentesting_source_index(ctx: SharpitContext) -> appsource.SourceIndex | None:

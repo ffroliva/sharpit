@@ -69,6 +69,11 @@ JOURNAL_UNAVAILABLE = (  # JournalActivityReports.JOURNAL_UNAVAILABLE
 METADATA_ONLY_BUFFERS = (  # D-metadata
     "The runtime journal withholds its events under metadata-only exposure, so Live Activity is showing the buffers."
 )
+CLEAR_CONFIRMATION_REQUIRED = (  # RuntimeJournalService.CONFIRMATION_REQUIRED
+    "Clear recording requires confirm=true because it drops every recorded event and aggregate of this run, and the "
+    "sharpit agent's evidence recorded with them."
+)
+JOURNAL_DISABLED = "The runtime journal is disabled (SHARPIT_RUNTIME_JOURNAL_ENABLED=false)."
 NO_RESOURCES = "sharpit records no resource track or CPU ledger; the memory figures stay empty until it samples them."
 DURABLE_HISTORY_UNAVAILABLE = (
     "Durable Live Activity history is not available; namespace:, application:, and instance: qualifiers apply only "
@@ -524,6 +529,33 @@ def journal_status_dto(journal: RuntimeJournal | None = None) -> dict[str, Any]:
         "agentEvidence": None,
         **DURABLE_STATUS_DEFAULTS,
     }
+
+
+def clear_recording(ctx: SharpitContext, confirmed: bool) -> tuple[int, dict[str, Any]]:
+    """``RuntimeJournalService.clear``: the HTTP status and the ``RuntimeJournalClearResult``.
+
+    BootUI's journal tells its listeners to forget what they kept; here the Side Effects rows and the retained HTTP
+    exchanges are dropped by name. Counts since startup stay, and ``discard`` moves the loss horizon, so a request
+    that lost events to the clear is never judged as complete.
+    """
+    capture = ctx.capture
+    journal = capture.journal
+    if journal is None:
+        return 404, _clear_result("unavailable", JOURNAL_DISABLED, 0)
+    if not confirmed:
+        return 400, _clear_result("blocked", CLEAR_CONFIRMATION_REQUIRED, 0)
+    cleared: int = journal.status()["retainedEvents"]
+    journal.discard()
+    if capture.side_effects is not None:
+        capture.side_effects.clear_recording()
+    if capture.exchanges is not None:
+        capture.exchanges.clear()
+    noun = "event" if cleared == 1 else "events"
+    return 200, _clear_result("cleared", f"Cleared {cleared} recorded {noun} and the aggregates of this run.", cleared)
+
+
+def _clear_result(status: str, message: str, cleared: int) -> dict[str, Any]:
+    return {"status": status, "message": message, "clearedEvents": cleared}
 
 
 def resources_dto() -> dict[str, Any]:

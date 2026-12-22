@@ -306,6 +306,7 @@ def test_error_contract_golden_shape_23(tmp_path) -> None:
                 "maxEntries",
                 "entries",
                 "page",
+                "limitations",  # sharpit's own: what the source index could not read
             }
             assert set(report["page"]) == {"total", "matched", "offset", "limit", "returned", "hasMore"}
             golden = json.loads(Path("tests/fixtures/bootui/2.3.0/rest-api/error-contract.captured.json").read_text())

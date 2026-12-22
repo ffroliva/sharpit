@@ -57,7 +57,7 @@ from sharpit.fastapi.introspection_security import (
 from sharpit.fastapi.introspection_security import (
     middleware_instance_fact as _middleware_instance_fact,
 )
-from sharpit.fastapi.introspection_security import overridden_calls
+from sharpit.fastapi.introspection_security import overridden_calls, wrapped_middleware
 from sharpit.fastapi.introspection_security import (
     scheme_objects as _scheme_objects,
 )
@@ -167,8 +167,8 @@ def _documented(route: ApiRouteInfo, schema_present: bool, documentation_availab
 
 def _qualified(obj: object) -> str:
     """``module:qualname`` of a callable (a class for instances); never ``repr``, which can carry closure values."""
-    while isinstance(obj, functools.partial):
-        obj = obj.func  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    while issubclass(type(obj), functools.partial):  # type(): a mounted object's ``__class__`` is host code
+        obj = cast("functools.partial[object]", obj).func
     if inspect.getattr_static(obj, "__qualname__", None) is None:  # static: an instance's ``__getattr__`` never runs
         obj = type(obj)
     return f"{getattr(obj, '__module__', None) or '?'}:{getattr(obj, '__qualname__', '?')}"
@@ -313,24 +313,9 @@ def _middleware(app: object) -> tuple[tuple[str, ...], tuple[str, ...]]:
     return tuple(names), tuple(backends)
 
 
-def _wrapped_middleware(app: object) -> tuple[tuple[object, ...], object]:
-    """(types in a mounted middleware wrapper chain, the innermost app); only instance dictionaries are read."""
-    names: list[object] = []
-    current = app
-    seen: set[int] = set()
-    while id(current) not in seen:
-        seen.add(id(current))
-        inner = _attrs(current).get("app")
-        if inner is None:
-            break
-        names.append(current)
-        current = inner
-    return tuple(names), current
-
-
 def _served_as_is(app: object) -> bool:
     """A framework app with no security of its own (``StaticFiles``); a wrapped or Starlette app is the user's."""
-    inner = _wrapped_middleware(app)[1]
+    inner = wrapped_middleware(app)[1]
     return not issubclass(type(inner), Starlette) and _framework(_qualified(inner))
 
 
@@ -757,9 +742,11 @@ class FastApiIntrospector:
         chains: list[SecurityChain] = []
         backends: list[str] = []
         self._chain_by_mount: dict[int, int] = {}
+        self._mount_backends: list[str] = []
         self._chains(self.app, None, chains, backends, frozenset(), 0)
         routes: list[SecuredRoute] = []
         limitations: list[str] = []
+        websocket_schemes: list[str] = []
         for info, route in self._entries():
             if route is None:  # an opaque mount row: its own mount picks the chain, its path_regex matches it
                 mounts, own, served = self._opaque_rows.get(id(info), ((), None, False))
@@ -770,7 +757,24 @@ class FastApiIntrospector:
             row = self._security_row(info, route, chain, SecurityBase, limitations, served)
             if row is not None:
                 routes.append(replace(row, mounts=mounts))
-        return SecurityModel(True, tuple(chains), tuple(backends), tuple(routes), tuple(limitations))
+                websocket_schemes += self._websocket_schemes(info, route, SecurityBase, limitations)
+        return SecurityModel(
+            True,
+            tuple(chains),
+            tuple(backends),
+            tuple(routes),
+            tuple(limitations),
+            tuple(websocket_schemes),
+            tuple(self._mount_backends),
+        )
+
+    def _websocket_schemes(
+        self, info: RouteInfo, route: object | None, security_base: type, limitations: list[str]
+    ) -> list[str]:
+        if not issubclass(type(route), _fastapi_classes().websocket_routes) or id(route) not in self._fastapi_routes:
+            return []
+        inherited = self._included_dependencies_by_route.get(id(route), ())
+        return [s.type_name for s in _secured_route(info, route, 0, security_base, limitations, inherited).schemes]
 
     def _security_row(
         self,
@@ -827,8 +831,14 @@ class FastApiIntrospector:
         for route, is_mount, child, child_path in self._children(app, prefix is None):
             if id(child) not in seen and depth < MAX_DEPTH:
                 # the wrapper's types join the stack; the walk goes on in the sub-app it wraps (nested mounts)
-                wrappers, inner = _wrapped_middleware(child)
+                wrappers, inner = wrapped_middleware(child)
                 mount_names = wrappers if is_mount else ()
+                self._mount_backends.extend(
+                    _dotted(type(backend))
+                    for w in wrappers
+                    if issubclass(type(w), AuthenticationMiddleware)
+                    and (backend := _attrs(w).get("backend")) is not None
+                )
                 self._chains(
                     inner,
                     (prefix or "") + child_path,
@@ -978,7 +988,7 @@ class FastApiIntrospector:
                 seen.add(id(child))
                 here = prefix + path
                 label = here or "/"
-                wrappers, inner = _wrapped_middleware(child)
+                wrappers, inner = wrapped_middleware(child)
                 found.extend(
                     fact
                     for wrapper in wrappers

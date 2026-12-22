@@ -44,13 +44,18 @@ def overview_dto(ctx: SharpitContext, scope: Mapping[str, Any]) -> dict[str, Any
     server = scope.get("server")
     # app_root_path is the host's root_path; inside the mount root_path already ends with the sharpit path
     root = scope.get("app_root_path", scope.get("root_path"))
+    python_version = platform.python_version()
+    python_implementation = _vendor()
     return {
         "bootUiVersion": __version__,
+        "sharpitVersion": __version__,
         "applicationName": info.title or "application",
         "frameworkName": info.framework,
         "frameworkVersion": info.framework_version,
-        "javaVersion": platform.python_version(),
-        "javaVendor": _vendor(),
+        "javaVersion": python_version,
+        "pythonVersion": python_version,
+        "javaVendor": python_implementation,
+        "pythonImplementation": python_implementation,
         "activeProfiles": list(ctx.profiles),
         "defaultProfiles": [],
         "webApplicationType": "ASGI",

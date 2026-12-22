@@ -10,8 +10,9 @@ messages are the ERROR ones asyncio, SQLAlchemy and uvicorn write (a WARN carrie
 without one, so a known WARN could not show); there is no ``Resolved [`` rule (Spring MVC's note has no Python
 counterpart); the "written just after a failed request on its thread" rule reads only uvicorn's "Exception in ASGI
 application" line, and any request of the thread rather than the last one started (one event-loop thread serves
-concurrent requests and background tasks, so another error there is not a request's), and takes a request as failed when
-an exception was recorded for it (without one, no other row would report the failure); a log event joins a request by
+concurrent requests and background tasks, so another error there is not a request's), and takes a line as a request's
+only when that request answered 5xx and recorded an exception of the class the line carries, one line per request (a
+WebSocket's crash is logged with the same text); a line no request explains is counted; a log event joins a request by
 its request id only, as in BootUI (its trace id does not); an object address is dropped from a message's group key;
 there is no previous run to compare with.
 """
@@ -24,7 +25,7 @@ from dataclasses import dataclass, field, replace
 
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
 from sharpit.engine.collectors.insights.requests import Request, count, ids_withheld, project_requests, text_or_none
-from sharpit.engine.collectors.insights.snapshot import Snapshot
+from sharpit.engine.collectors.insights.snapshot import LOSS_HORIZON_SLACK_MILLIS, Snapshot
 from sharpit.engine.collectors.insights.text import counted, quoted, stable_hash, unit
 
 KIND = "framework-warnings-by-route"
@@ -68,9 +69,14 @@ KNOWN: dict[str, str] = {  # a fragment of the template -> its check
     ),
     ASGI_FAILURE: (
         "An exception escaped the application and the server logged it: see Exception hotspots for the request's "
-        "exception group."
+        "exception group, or the Exceptions panel when no HTTP request raised it."
     ),
 }
+NO_EXCEPTION_EVENTS = (
+    "An exception escaped the application and the server logged it: this report has no exception events (the "
+    "exceptions panel or its recording is off), so Exception hotspots has no row for it; read its stack trace in "
+    "Log Tail."
+)
 LIMITATIONS = [
     "Counts WARN and ERROR events written while the request's id was current, by the event's request id only; a "
     "warning logged outside the request's context is not counted.",
@@ -116,9 +122,10 @@ def _template(event: dict[str, object]) -> str | None:
     return template if isinstance(template, str) else None
 
 
-def _checks(template: str) -> list[str]:
+def _checks(template: str, exceptions: bool) -> list[str]:
     found: list[str] = []
-    for fragment, check in KNOWN.items():
+    known = KNOWN if exceptions else {**KNOWN, ASGI_FAILURE: NO_EXCEPTION_EVENTS}
+    for fragment, check in known.items():
         if fragment in template and check not in found:
             found.append(check)
     return found
@@ -154,7 +161,7 @@ def _groups(requests: list[Request]) -> dict[str, _Group]:
     return groups
 
 
-def _finding(route: str, key: str, group: _Group, eligible: int) -> Finding:
+def _finding(route: str, key: str, group: _Group, eligible: int, exceptions: bool) -> Finding:
     template = group.template or ""
     shown = None if group.template is None else message_key(group.template)
     sentence = (
@@ -162,7 +169,7 @@ def _finding(route: str, key: str, group: _Group, eligible: int) -> Finding:
         f"{counted(eligible, unit(route))} ({counted(group.events, 'event')})"
         + ("." if shown is None else f': "{quoted(shown)}".')
     )
-    checks = _checks(template)
+    checks = _checks(template, exceptions)
     finding = Finding(
         key=f"{route}:{stable_hash(key)}", subject=route, sufficient=True, sentence=sentence, eligible=eligible,
         affected=len(group.rows),
@@ -173,26 +180,32 @@ def _finding(route: str, key: str, group: _Group, eligible: int) -> Finding:
     return finding if checks or group.level == ERROR else replace(finding, unlisted=UNKNOWN_MESSAGE)
 
 
-def _failed_by_thread(snapshot: Snapshot) -> dict[str, list[tuple[int, int]]]:
-    """Each thread's (end, start) of the requests an exception was recorded for, in epoch milliseconds, by end."""
-    failed: dict[str, list[tuple[int, int]]] = {}
+def _failures(snapshot: Snapshot) -> dict[tuple[str, str], list[int]]:
+    """The ends, in epoch milliseconds and sorted, of the requests that answered 5xx, by thread and by the class of an
+    exception recorded for them."""
+    failed: dict[tuple[str, str], list[int]] = {}
     for request in project_requests(snapshot, "exception"):
-        if request.thread and request.started_at is not None and request.children["exception"]:
+        if request.thread and request.started_at is not None and (request.status or 0) >= 500:
             end = request.started_at + (request.duration_nanos or 0) // 1_000_000
-            failed.setdefault(request.thread, []).append((end, request.started_at))
-    for spans in failed.values():
-        spans.sort()
+            for cls in {text_or_none(e.get("exceptionClass")) for e in request.children["exception"]} - {None}:
+                failed.setdefault((request.thread, str(cls)), []).append(end)
+    for ends in failed.values():
+        ends.sort()
     return failed
 
 
-def _just_after_a_request(event: dict[str, object], failed: dict[str, list[tuple[int, int]]]) -> bool:
-    """``justAfterARequest``: the server's line about a request that failed on this thread and ended at most
-    ``AFTER_REQUEST_MILLIS`` before."""
-    at, spans = count(event.get("epochMillis")), failed.get(text_or_none(event.get("thread")) or "")
-    if at is None or not spans or ASGI_FAILURE not in (_template(event) or ""):
+def _just_after_a_request(event: dict[str, object], failed: dict[tuple[str, str], list[int]]) -> bool:
+    """``justAfterARequest``: the server's line about a request that failed on this thread with this exception and ended
+    at most ``AFTER_REQUEST_MILLIS`` before. The request is used up: the server logs one line about it."""
+    thread, cls = text_or_none(event.get("thread")), text_or_none(event.get("exceptionClass"))
+    at, ends = count(event.get("epochMillis")), failed.get((thread or "", cls or ""))
+    if at is None or not ends or ASGI_FAILURE not in (_template(event) or ""):
         return False
-    first = bisect_left(spans, (at - AFTER_REQUEST_MILLIS, 0))  # the earliest end still within the window
-    return first < len(spans) and spans[first][1] <= at
+    first = bisect_left(ends, at - AFTER_REQUEST_MILLIS)  # the earliest end still within the window
+    if first == len(ends) or ends[first] > at + LOSS_HORIZON_SLACK_MILLIS:  # the slack: the two clocks' granularity
+        return False
+    del ends[first]
+    return True
 
 
 def _left_out(events: int) -> str:
@@ -205,7 +218,7 @@ def _left_out(events: int) -> str:
 
 def _unowned(snapshot: Snapshot) -> Finding | None:
     """One row counting the framework ``ERROR`` events that carried no request id, by logger and template."""
-    failed, after_request = _failed_by_thread(snapshot), 0
+    failed, after_request = _failures(snapshot), 0
     counts: dict[str, int] = {}
     first: dict[str, dict[str, object]] = {}
     for event in snapshot.records.get(SOURCE, ()):
@@ -222,11 +235,12 @@ def _unowned(snapshot: Snapshot) -> Finding | None:
     ranked = sorted(counts.items(), key=lambda item: -item[1])  # stable: ties keep their first-seen order
     rows: list[list[str]] = []
     checks: list[str] = []
+    exceptions = snapshot.available("exception")
     for key, n in ranked:
         template = _template(first[key])
         shown = None if template is None else message_key(template)
         rows.append([str(first[key]["logger"]), "" if shown is None else quoted(shown), str(n)])
-        checks += [c for c in _checks(template or "") if c not in checks][: 2 - len(checks)]
+        checks += [c for c in _checks(template or "", exceptions) if c not in checks][: 2 - len(checks)]
     total = sum(counts.values())
     top = first[ranked[0][0]]
     sentence = (
@@ -254,8 +268,9 @@ def evaluate(snapshot: Snapshot) -> Evaluation:
     for request in project_requests(snapshot, SOURCE):
         by_route.setdefault(request.route, []).append(request)
     findings: list[Finding] = []
+    exceptions = snapshot.available("exception")
     for route, requests in by_route.items():
-        findings += [_finding(route, key, group, len(requests)) for key, group in _groups(requests).items()]
+        findings += [_finding(route, key, group, len(requests), exceptions) for key, group in _groups(requests).items()]
     if (unowned := _unowned(snapshot)) is not None:
         findings.append(unowned)
     return Evaluation(sum(map(len, by_route.values())), findings)

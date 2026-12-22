@@ -7,6 +7,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `GET /sharpit/api/overview` (and `get_overview`) emits `sharpitVersion`, `pythonVersion`, and `pythonImplementation`
+  alongside the deprecated BootUI-named aliases `bootUiVersion`, `javaVersion`, and `javaVendor`.
+- `GET /sharpit/api/fastapi-security`, `GET /sharpit/api/fastapi-security/endpoints`, and `get_fastapi_security` emit
+  `authenticationMechanismFound`: `true` when a FastAPI security scheme (HTTP or WebSocket route) or a Starlette
+  authentication backend (application or mount) was found. A `false` carries a limitation: hand-written authentication
+  is not detected. `springSecurityPresent` is a separate field and still states whether a FastAPI application was found.
 - `SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE` (default `false`), ported from BootUI's `require-dismissal-note`, refuses a
   finding dismissal without a note. Whole-rule dismissal is unchanged. The console has no note input, so with the
   setting on it refuses to dismiss a single finding.
@@ -30,9 +36,14 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - Runtime Insights check `pool-demand`, ported from BootUI, reports a connection pool whose checkouts timed out, with the
   share of hold time spent outside SQL. SQLAlchemy does not report how long a checkout waited, so a pool that reached
   its limit without a recorded timeout is counted as undecided, and no larger pool size is suggested.
+- `POST /sharpit/api/activity/journal/clear`, ported from BootUI's **Clear recording**, empties the runtime journal, the
+  Side Effects rows and the retained HTTP exchanges. It needs the body `{"confirm": true}`; the counts since startup
+  stay, and a running request that loses a recorded event to the clear is left out of Runtime Insights.
 
 ### Changed
 
+- The Live Activity panel is action-capable, as in BootUI: `SHARPIT_READ_ONLY` and
+  `SHARPIT_PANELS_ACTIVITY_READ_ONLY` refuse its action, and `GET /sharpit/api/panels` reports it as read-only then.
 - The FastAPI advisor no longer evaluates its framework-neutral checks on an application that serves no FastAPI
   route, such as a plain Starlette application: the scan reports `DISABLED`. A FastAPI application mounted inside a
   Starlette application is still scanned.

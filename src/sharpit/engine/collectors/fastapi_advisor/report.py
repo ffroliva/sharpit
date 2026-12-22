@@ -18,7 +18,8 @@ from sharpit.engine.advisors.rules import RuleDefinition
 from sharpit.engine.advisors.scan import AdvisorScan, Evaluation, ScanSpec, Scope
 from sharpit.engine.appsource import SourceIndex
 from sharpit.engine.collectors.fastapi_advisor import rules_app, rules_async, rules_models
-from sharpit.engine.collectors.fastapi_advisor.handlers import Endpoint, Handler, Hit, index_handlers, route_endpoints
+from sharpit.engine.collectors.fastapi_advisor.handlers import Handler, Hit, index_handlers
+from sharpit.engine.endpoints import Endpoint, endpoint_targets, route_endpoints
 from sharpit.engine.masking import Masker
 from sharpit.engine.singleflight import SingleFlight
 from sharpit.engine.spi import AppInfo
@@ -149,7 +150,13 @@ def scan_app(introspector: object, settings: SharpitSettings) -> Evaluation:
         return _non_fastapi_evaluation(info.framework)
     app = getattr(introspector, "app", None)
     reasons: list[str] = []
-    root = appsource.resolve_package_root(app, sys.modules, app_package=settings.app_package, reasons=reasons)
+    root = appsource.resolve_package_root(
+        app,
+        sys.modules,
+        app_package=settings.app_package,
+        reasons=reasons,
+        endpoints=endpoint_targets(introspector),
+    )
     index = None
     if root is not None:
         index = appsource.build_index(

@@ -9,8 +9,8 @@ from typing import Any
 
 from sharpit.engine.advisors.scan import Evaluation
 from sharpit.engine.appsource import SourceIndex, build_index
-from sharpit.engine.collectors.fastapi_advisor.handlers import Endpoint
 from sharpit.engine.collectors.fastapi_advisor.report import evaluate
+from sharpit.engine.endpoints import Endpoint
 
 
 def load_app(tmp_path: Path, source: str, name: str = "main") -> tuple[dict[str, Any], Path, SourceIndex]:

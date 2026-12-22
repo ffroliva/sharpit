@@ -54,6 +54,10 @@ NEWER_THAN_GOLDEN: dict[str, dict[str, str]] = {
             ("securityAdvisorStatus", "securityAdvisorReason"),
             "sharpit 0.13.0 additive overview fields reporting Security advisor availability without scanning",
         ),
+        **dict.fromkeys(
+            ("sharpitVersion", "pythonVersion", "pythonImplementation"),
+            "sharpit 0.13.0 Python-named overview fields emitted alongside deprecated BootUI aliases",
+        ),
     },
     "vulnerabilities": {
         **dict.fromkeys(
@@ -96,8 +100,8 @@ NEWER_THAN_GOLDEN: dict[str, dict[str, str]] = {
 # the record stays complete, and their keys must exist on both sides.
 DEVIATIONS: dict[str, dict[str, str]] = {
     "overview": {
-        "javaVersion": "value only: the Python version under the contract key (spec §14)",
-        "javaVendor": "value only: the Python implementation under the contract key (spec §14)",
+        "javaVersion": "value only: deprecated alias for pythonVersion under the contract key (spec §14)",
+        "javaVendor": "value only: deprecated alias for pythonImplementation under the contract key (spec §14)",
         "webApplicationType": "value only: ASGI (spec §14)",
     },
     "panels": {"platform": "value only: fastapi, not spring-boot (spec §14)"},

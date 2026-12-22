@@ -17,6 +17,7 @@ from sharpit.engine.collectors.architecture.common import ADVISOR
 from sharpit.engine.collectors.architecture.contracts import read_contracts
 from sharpit.engine.collectors.architecture.graph import build_graph
 from sharpit.engine.collectors.architecture.rules import RULES, evaluate_rules
+from sharpit.engine.endpoints import endpoint_targets
 from sharpit.engine.masking import Masker
 from sharpit.engine.singleflight import SingleFlight
 
@@ -75,10 +76,13 @@ def scan_application(
     *,
     max_files: int = appsource.MAX_FILES,
     max_file_bytes: int = appsource.MAX_FILE_BYTES,
+    endpoints: Sequence[object] = (),
 ) -> Evaluation:
     """Run architecture checks against the package the one resolver finds (``sys.modules`` only, spec §4.2)."""
     reasons: list[str] = []
-    root = appsource.resolve_package_root(app, sys.modules, app_package=app_package, reasons=reasons)
+    root = appsource.resolve_package_root(
+        app, sys.modules, app_package=app_package, reasons=reasons, endpoints=endpoints
+    )
     if root is None:
         return Evaluation(
             status="NOT_SCANNED",
@@ -93,11 +97,15 @@ def scan_application(
     if not index.modules:
         base_name = root.stem if root.is_file() else root.name
         return Evaluation(
-            status="SCANNED",
+            status="PARTIAL" if index.truncated or reasons else "SCANNED",
             message=NO_CLASSES_MESSAGE,
             evaluated=(),
             findings=(),
-            evidence=evidence(usable=False, coverage_complete=not index.truncated, limitations=index.limitations),
+            evidence=evidence(
+                usable=False,
+                coverage_complete=not index.truncated and not reasons,
+                limitations=[*reasons, *index.limitations],
+            ),
             detail=ArchitectureScanDetail(0, (base_name,), ()),
         )
 
@@ -108,11 +116,11 @@ def scan_application(
 
     findings: list[Finding] = [f for flist in findings_by_rule.values() for f in flist]
 
-    limitations = [*index.limitations, *c_limitations]
+    limitations = [*reasons, *index.limitations, *c_limitations]
     classes = len(graph.nodes)
-    status = "PARTIAL" if index.truncated else "SCANNED"
+    status = "PARTIAL" if index.truncated or reasons else "SCANNED"
     message = scanned_message(classes)
-    ev = evidence(usable=True, coverage_complete=not index.truncated, limitations=limitations)
+    ev = evidence(usable=True, coverage_complete=not index.truncated and not reasons, limitations=limitations)
     detail = ArchitectureScanDetail(classes_analyzed=classes, base_packages=(base_pkg,), analysis_errors=())
 
     return Evaluation(
@@ -179,6 +187,7 @@ def architecture_service(ctx: SharpitContext, host_app: Any = None) -> Architect
                 ctx.settings.app_package,
                 max_files=ctx.settings.architecture_max_files,
                 max_file_bytes=ctx.settings.architecture_max_file_bytes,
+                endpoints=endpoint_targets(ctx.introspector),
             ),
         ),
     )

@@ -101,5 +101,10 @@ class FlaskIntrospector:
         except Exception:
             return None
 
+    def view_functions(self) -> tuple[object, ...]:
+        """The view callables: a rule only names its endpoint (``engine/endpoints.py``)."""
+        views = _app_values(self.app).get("view_functions")
+        return tuple(cast(dict[str, object], views).values()) if type(views) is dict else ()
+
     def providers(self) -> list[ProviderInfo]:
         return []

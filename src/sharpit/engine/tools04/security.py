@@ -9,6 +9,7 @@ from sharpit.engine.collectors.appsecurity import model_of
 from sharpit.engine.collectors.security import Inputs
 from sharpit.engine.collectors.security.report import SecurityService, build_inputs
 from sharpit.engine.context import SharpitContext
+from sharpit.engine.endpoints import endpoint_targets
 from sharpit.engine.singleflight import SingleFlight
 from sharpit.engine.spi import SecurityFacts, SecurityModel
 from sharpit.engine.tools import (
@@ -42,7 +43,13 @@ def _facts(ctx: SharpitContext) -> SecurityFacts:
 
 def _inputs(ctx: SharpitContext) -> Inputs:
     model = model_of(ctx) or SecurityModel(False, (), (), (), (_NO_ADAPTER,))
-    return build_inputs(model, _facts(ctx), getattr(ctx.introspector, "app", None), ctx.settings)
+    return build_inputs(
+        model,
+        _facts(ctx),
+        getattr(ctx.introspector, "app", None),
+        ctx.settings,
+        endpoints=endpoint_targets(ctx.introspector),
+    )
 
 
 def security_service(ctx: SharpitContext) -> SecurityService:

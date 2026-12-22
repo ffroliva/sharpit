@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
 from typing import Any
 
@@ -322,10 +322,14 @@ def build_inputs(
     app: object,
     settings: SharpitSettings,
     environ: Mapping[str, str] = os.environ,
+    *,
+    endpoints: Sequence[object] = (),
 ) -> Inputs:
     """One scan's inputs: the app source through the one package-root resolver (``engine/appsource.py``)."""
     reasons: list[str] = []
-    root = appsource.resolve_app_root(app, sys.modules, app_package=settings.app_package, reasons=reasons)
+    root = appsource.resolve_app_root(
+        app, sys.modules, app_package=settings.app_package, reasons=reasons, endpoints=endpoints
+    )
     index = appsource.build_index(root) if root is not None else None  # dropped with the inputs after the scan
     project_root = appsource.find_project_root(root) if root is not None else None
     return Inputs(model, facts, index, view_of(settings, environ), tuple(reasons), project_root=project_root)
