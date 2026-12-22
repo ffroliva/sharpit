@@ -35,12 +35,15 @@ class Coverage:
     """The ``(rule, scope)`` pairs a scan evaluated conclusively, and why the others were not.
 
     ``standing`` names the rules that conclude even when a scan could not read what it is for. ``scopes`` names every
-    scope the scan looked at, also one it could not read."""
+    scope the scan looked at, also one it could not read. A ``bound`` rule compares only two scans whose ``answer``
+    (what they were answered with) is the same."""
 
     concluded: frozenset[tuple[str, str | None]] = frozenset()
     notes: tuple[str, ...] = ()
     standing: frozenset[str] = frozenset()
     scopes: frozenset[str] = frozenset()
+    bound: frozenset[str] = frozenset()
+    answer: int | None = None
 
     @classmethod
     def of(cls, rules: Iterable[str], notes: Iterable[str] = (), standing: Iterable[str] = ()) -> Coverage:
@@ -149,18 +152,19 @@ def _compare_rule(
     new = after if after is not None and not after.carried else RuleFindings(0, ())
     change = _RuleChange([None] * len(new.texts))
     old_groups, new_groups = _group(old.keys), _group(new.keys)
+    comparable = rule_id not in after_coverage.bound or before_coverage.answer == after_coverage.answer
     for key in dict.fromkeys([*new_groups, *old_groups]):
         kept, added, gone = _pair(old.texts, old_groups.get(key, []), new.texts, new_groups.get(key, []))
         change.unchanged += len(kept)
         for index in kept:
             change.markers[index] = UNCHANGED
-        if before_coverage.concludes(rule_id, key[1]) and not old.truncated:
+        if comparable and before_coverage.concludes(rule_id, key[1]) and not old.truncated:
             change.new += len(added)
             for index in added:
                 change.markers[index] = NEW
         else:
             change.unverified += len(added)
-        if after_coverage.concludes(rule_id, key[1]) and not new.truncated:
+        if comparable and after_coverage.concludes(rule_id, key[1]) and not new.truncated:
             change.resolved += [old.texts[index] for index in gone]
         else:
             change.unverified += len(gone)
