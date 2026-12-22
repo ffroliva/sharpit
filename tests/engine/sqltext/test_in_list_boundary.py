@@ -8,7 +8,7 @@ from sharpit.engine.capture.sqlscan import normalize_sql
 from sharpit.engine.sqltext import Dialect
 
 
-# ported: SqlStatementNormalizerTests.collapsesInListsButNotOtherCommaSeparatedPlaceholders
+# ported: SqlStatementNormalizerTests.collapsesInListsButNotProjectionsOrArguments
 @pytest.mark.parametrize("function", ["check_in", "check$in", "chéin"])
 def test_an_identifier_ending_in_in_keeps_its_arguments(function: str) -> None:
     sql = f"select {function}(1, 2) from visits where id in (3, 4)"
