@@ -436,6 +436,18 @@ def test_offset_past_the_end_is_an_empty_page():
     assert page["mappings"] == []
 
 
+# adapted: CliService.parseArguments (a present argument that is not an integer is refused, null included)
+@pytest.mark.parametrize("argument", ["offset", "limit"])
+@pytest.mark.parametrize("tool", ["get_config", "get_mappings", "get_loggers", "get_beans"])
+def test_a_null_page_argument_is_refused(tool: str, argument: str):
+    message = ""
+    try:
+        call_tool(_call(_ctx()), tool, {argument: None}, via="mcp")
+    except RpcError as error:
+        message = str(error)
+    assert message == f"Argument '{argument}' must be an integer"
+
+
 def test_handlers_return_the_rest_dtos():
     # adapted: BootUiMcpTools (each tool returns the panel's REST DTO)
     ctx = _ctx()
