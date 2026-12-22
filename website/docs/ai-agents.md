@@ -247,7 +247,7 @@ Advisor scans provide rule-level summaries and sample violations. To inspect all
    - `get_architecture_rule_violations` (`sharpit architecture violations <id> --scan-id <scan-id> --json`)
    - `get_rest_api_rule_violations` (`sharpit rest-api violations <id> --scan-id <scan-id> --json`)
    - `get_security_rule_violations` (`sharpit security violations <id> --scan-id <scan-id> --json`)
-3. Pass `id` (the rule identifier, e.g. `DB-SCHEMA-002`), `scanId`, and optional `offset` and `limit`; only `*_violations` tools accept `offset`.
+3. Pass `id` (the rule identifier, e.g. `DB-SCHEMA-002`), `scanId`, and optional `offset` and `limit`.
 4. Inspect the retained page fields `ruleId`, `scanId`, `violations`, `total`, `retained`, and `truncated`; this response does not contain source locations.
 
 ### Checking what a fix changed
@@ -263,9 +263,10 @@ After applying a code modification:
 
 All collection tools return bounded, paginated results to protect memory and agent context windows:
 
-- Only `*_violations` tools accept `offset`; other bounded reads use `limit`. Default limits include 8 for insights and 25 for metrics.
+- `get_config`, `get_mappings`, `get_loggers`, `get_beans` and the `*_violations` tools accept `offset`; other bounded
+  reads use `limit`. Default limits include 8 for insights and 25 for metrics.
 - Check `page.hasMore` in the response envelope. If `true`, advance `offset` by `page.returned` to retrieve the next
-  slice.
+  slice, or narrow `query` or raise `limit` on a tool without `offset`.
 - Never assume an initial page contains the full dataset.
 
 ### Unknown ids and unavailable capabilities

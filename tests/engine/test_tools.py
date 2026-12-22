@@ -448,6 +448,15 @@ def test_a_null_page_argument_is_refused(tool: str, argument: str):
     assert message == f"Argument '{argument}' must be an integer"
 
 
+def test_a_null_offset_is_refused_by_a_violations_tool():
+    message = ""
+    try:
+        call_tool(_call(_ctx()), "get_rest_api_rule_violations", {"id": "r", "scanId": "s", "offset": None}, via="mcp")
+    except (RpcError, ToolCallError) as error:
+        message = str(error)
+    assert message == "Argument 'offset' must be an integer"
+
+
 def test_handlers_return_the_rest_dtos():
     # adapted: BootUiMcpTools (each tool returns the panel's REST DTO)
     ctx = _ctx()

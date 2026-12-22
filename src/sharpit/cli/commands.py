@@ -62,7 +62,8 @@ def _emit(out: TextIO, raw_body: str, payload: object, options: _Emission, foote
         if options.terminal:
             text = _escape_json_controls(text)
     else:
-        text = render(redact_payload(payload, options.token), color=options.color) + footer
+        text = render(redact_payload(payload, options.token), color=options.color)
+        text += redact_payload(footer, options.token)
     if text:
         (write_utf8 if options.json_output or not options.terminal else write)(
             out, text if text.endswith("\n") else f"{text}\n"
@@ -548,11 +549,14 @@ def _next_page_footer(tool: ManifestTool, payload: Any) -> str:
     """Where the next page starts; only for the list commands whose rows keep their position between calls."""
     if tool.schema != "QUERY_LIMIT_OFFSET" or not isinstance(payload, dict):
         return ""
-    page = cast("dict[str, Any]", cast("dict[str, Any]", payload).get("page") or {})
-    if page.get("hasMore") is not True:
+    page = cast("dict[str, Any]", payload).get("page")
+    if not isinstance(page, dict) or cast("dict[str, Any]", page).get("hasMore") is not True:
         return ""
-    following = page["offset"] + page["returned"]
-    return f"\n{page['returned']} of {page['matched']} shown; use --offset {following}"
+    counts = [cast("dict[str, Any]", page).get(key) for key in ("offset", "returned", "matched")]
+    if not all(type(count) is int and 0 <= count < 2**31 for count in counts):  # the response is not trusted
+        return ""
+    offset, returned, matched = cast("list[int]", counts)
+    return f"\n{returned} of {matched} shown; use --offset {offset + returned}"
 
 
 def _emit_success_result(

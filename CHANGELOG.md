@@ -65,6 +65,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The `*_violations` tools refuse `offset: null` with "Argument 'offset' must be an integer", as every tool refuses
+  `limit: null`.
 - SQL Trace no longer shows 18446744073709551615 as the affected rows of a streamed PyMySQL SELECT.
 
 ## [0.12.0] - 2026-12-14

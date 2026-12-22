@@ -237,7 +237,7 @@ front of the app can store it with the response.
 
 Off by default. Enable with `SHARPIT_MCP_ENABLED=ON`, then point an MCP client that speaks streamable HTTP at
 `http://127.0.0.1:8000/sharpit/api/mcp` (POST only). It exposes 49 read tools and one action, `pentest_scan` (one in-process GET and OPTIONS probe), as BootUI does: an agent cannot change a logger or clear a buffer through MCP, and runs `pentest_scan` only with the user's approval. The same guard chain applies, so remote agents need the bearer token. Search tools take
-`query` and `limit` (capped by `SHARPIT_MCP_MAX_RESULTS`). The names and the read or action split match BootUI 2.3.0
+`query` and `limit` (capped by `SHARPIT_MCP_MAX_RESULTS`), and `get_config`, `get_mappings`, `get_loggers` and `get_beans` also `offset`. The names and the read or action split match BootUI 2.3.0
 where BootUI has the same tool; the descriptions are in `website/docs/mcp.md`.
 
 - The app: `get_overview` (call it first), `get_config`, `get_profile_diff`, `get_mappings`, `get_beans`, `get_loggers`,

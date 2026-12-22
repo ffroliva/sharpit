@@ -139,11 +139,13 @@ def _check_arguments(args: object) -> dict[str, Any]:
 
 
 def _checked_offset(checked: dict[str, Any]) -> int | None:
+    if "offset" not in checked:
+        return None
     contracts = _contracts()
-    offset = checked.get("offset")
-    if offset is not None and not _is_int32(offset):
+    offset = checked["offset"]
+    if not _is_int32(offset):
         raise contracts.RpcError(contracts.INVALID_PARAMS, "Argument 'offset' must be an integer")
-    if isinstance(offset, int) and offset < 0:
+    if offset < 0:
         raise contracts.RpcError(contracts.INVALID_PARAMS, "Argument 'offset' must be at least 0")
     return offset
 

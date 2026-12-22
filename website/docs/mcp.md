@@ -16,8 +16,8 @@ Then point a streamable-HTTP MCP client at `http://127.0.0.1:8000/sharpit/api/mc
 
 ## Tools
 
-49 read tools, grouped by what they answer. Search tools take a `query` and a `limit`; every result is capped by
-`SHARPIT_MCP_MAX_RESULTS`. The names and the read or action split match BootUI 2.3.0 wherever BootUI has the same
+49 read tools, grouped by what they answer. Search tools take a `query` and a `limit`, and `get_config`,
+`get_mappings`, `get_loggers` and `get_beans` also an `offset`; every result is capped by `SHARPIT_MCP_MAX_RESULTS`. The names and the read or action split match BootUI 2.3.0 wherever BootUI has the same
 tool.
 
 ### The app
