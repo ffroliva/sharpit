@@ -246,6 +246,7 @@ def code_paths_report() -> dict[str, Any]:
         "routes": [],
         "excludedMethods": [],
         LIMITATIONS: [],
+        "baseline": None,
     }
 
 
@@ -271,6 +272,8 @@ def code_paths_route(route: str | None, depth: int | None, limit: int | None) ->
         "exemplarRequestIds": [],
         "page": _page(size),
         LIMITATIONS: [],
+        "baseline": None,
+        "routeDiff": None,
     }
 
 
