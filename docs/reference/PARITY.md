@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (28 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (45 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -740,3 +740,20 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (28 entries):
 | rules | rule:SEC-STATIC-002 | n-a | BootUI compares a declared spotbugs-maven-plugin version with the Maven Java release, and a Python project has no SpotBugs, Maven or Java bytecode. |
 | rules | rule:PT-A05-074 | missing | Planned with the Glass-Box Pentesting port in 0.13.0. |
 | removals | prop:retired-panel-settings | adapted | Python raises TypeError on unknown install() keyword arguments and ValueError on unknown panel ids, so sharpit accepts the 23 settings and three panel ids removed in BootUI 2.8.0 (copilot, claude-code, github) and their SHARPIT_* environment variables with a warning and ignores them instead of failing at startup. |
+| triage | feature:advisor-scan-comparison-per-datasource | missing | Not yet ported: BootUI 2.8.0 concludes database findings per datasource when it compares two scans; sharpit has no scan comparison yet, although its database rules already evaluate each datasource on its own. |
+| triage | rule:DB-POOL-006 | n-a | BootUI 2.8.0 records a coverage gap when a HikariCP connectionTimeout or connectionTestQuery cannot be read in its pool validation check; SQLAlchemy pools have no validation timeout or test query, and the sharpit rule of this id judges only whether pooling is disabled. |
+| triage | behaviour:database-advisor-base-table | n-a | BootUI 2.8.0 accepts the JDBC table type BASE TABLE; sharpit lists tables through the SQLAlchemy inspector, and its MySQL catalog queries already select BASE TABLE. |
+| triage | rule:RAPI-VER-007 | n-a | BootUI 2.8.0 narrows the rule to the rejected routes and exempts optional request bodies; FastAPI routes declare no consumes condition, so sharpit does not register the rule. |
+| triage | rule:SEC-WS-001 | adapted | BootUI 2.8.0 gives each WebSocket origin finding a stable identity and concludes the rule for scan comparison; sharpit emits a limitation and no finding, so there is nothing to identify. |
+| triage | route:POST /activity/journal/clear | missing | Not yet ported, part of the 2.8.0 delta that ships in 0.13.0: BootUI 2.8.0 also empties retained HTTP exchanges on Clear recording; in sharpit, clear_recording in engine/collectors/sideeffects/service.py drops only side-effect data and only tests call it. |
+| triage | sensor:url-open-connection | n-a | BootUI 2.8.0 observes URL.openConnection in the JVM; Python opens URLs through urllib.request, which sharpit already observes. |
+| triage | journal:connection-failure | missing | Not yet ported: BootUI 2.8.0 records a failed connection checkout in the runtime journal; sharpit records no failed checkout yet. |
+| triage | sql-trace:open-connections-snapshot | missing | Not yet ported: BootUI 2.8.0 exposes a snapshot of the connections currently open; sharpit has no equivalent yet. |
+| triage | sql-insights:select-fingerprint-boundary | missing | Not yet ported: BootUI 2.8.0 isSelectFingerprint requires a keyword boundary after SELECT; sharpit engine/capture/activity_feed.py and engine/collectors/insights/sql_readability.py still test startswith("select"). |
+| triage | capture:authorization-decisions | missing | Not yet ported: BootUI 2.8.0 adds a check of whether authorization decision capture is active, with the reason when it is not; sharpit captures no authorization decisions and has no such check yet. |
+| triage | mcp:low-footprint-tool-components | missing | Not yet ported: BootUI 2.8.0 selects which suspended components are reported with the results of get_database_connection_pool_sizing, get_jvm_tuning_advisor, get_pentest_targets and pentest_bola_scan; sharpit does not yet provide the pool sizing or pentest tools, and the JVM tuning tool does not apply. |
+| triage | agent:jndi-sink | n-a | JNDI is a Java naming API with no Python counterpart. |
+| triage | agent:asm-weaving | n-a | BootUI 2.8.0 changes its JVM bytecode weaving; sharpit instruments Python without bytecode weaving. |
+| triage | agent:code-inventory | n-a | BootUI 2.8.0 changes how its JVM bytecode agent records method entry for the class inventory; sharpit has a partial /code-inventory route that reports the inventory as unavailable and instruments no bytecode. |
+| triage | agent:task-propagation | n-a | BootUI 2.8.0 changes task context propagation in its JVM agent bridge; Python propagates context through contextvars. |
+| triage | telemetry:otlp-protobuf-decoder | n-a | BootUI 2.8.0 adds an OTLP protobuf decoder that replaces protobuf-java; it does not apply because sharpit has no OTLP receiver. |
