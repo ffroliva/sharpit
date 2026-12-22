@@ -346,3 +346,44 @@ def test_introspection_never_reads_or_calls_custom_route_attributes(monkeypatch)
     assert CountingRoute.calls == 0
     assert [(rule, best) for _, rule, _, best in rows] == [("unknown", True)]
     assert (body["matched"], body["bestEffort"]) == (False, True)  # the custom route may take it: never "unsecured"
+
+
+def test_no_authentication_mechanism_is_reported_as_none_found() -> None:
+    app = FastAPI()
+    app.add_middleware(CORSMiddleware, allow_origins=["http://localhost"])
+
+    @app.get("/health")
+    def health() -> str:  # pyright: ignore[reportUnusedFunction]
+        return "ok"
+
+    client = client_for(app, mcp_enabled="ON")
+    report = client.get(API).json()
+    endpoints = client.get(f"{API}/endpoints").json()
+    mcp_call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_fastapi_security"}}
+    mcp_body = client.post(MCP, json=mcp_call).json()["result"]["structuredContent"]
+
+    assert "authenticationMechanismFound" in report
+    assert report["authenticationMechanismFound"] is False
+    assert report["springSecurityPresent"] is True
+    assert "authenticationMechanismFound" in endpoints
+    assert endpoints["authenticationMechanismFound"] is False
+    assert endpoints["springSecurityPresent"] is True
+    assert "authenticationMechanismFound" in mcp_body
+    assert mcp_body["authenticationMechanismFound"] is False
+
+
+def test_authentication_mechanism_found_with_security_dependency() -> None:
+    client = client_for(mcp_enabled="ON")
+    report = client.get(API).json()
+    endpoints = client.get(f"{API}/endpoints").json()
+    mcp_call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_fastapi_security"}}
+    mcp_body = client.post(MCP, json=mcp_call).json()["result"]["structuredContent"]
+
+    assert "authenticationMechanismFound" in report
+    assert report["authenticationMechanismFound"] is True
+    assert report["springSecurityPresent"] is True
+    assert "authenticationMechanismFound" in endpoints
+    assert endpoints["authenticationMechanismFound"] is True
+    assert endpoints["springSecurityPresent"] is True
+    assert "authenticationMechanismFound" in mcp_body
+    assert mcp_body["authenticationMechanismFound"] is True
