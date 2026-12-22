@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (67 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (71 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -779,3 +779,7 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (67 entries):
 | vuln-provider | spi:VulnerabilityScanService.notScannedReport | adapted | When a setting disables scanning, the unscanned report gives that reason, where BootUI still shows "Click Scan with" the scanner, because the scan it invites is refused. |
 | vuln-provider | ui:vulnerabilities-scanner-name | partial | The Dependencies view names OSV.dev in its scan button and progress text for every provider; BootUI's use of the reported scanner name is not yet ported to Vulnerabilities.svelte. |
 | framework-overview | dto:OverviewDto.securityAdvisorStatus | adapted | Sharpit emits securityAdvisorStatus and securityAdvisorReason on the overview response to report Security advisor availability without running a scan. |
+| insights-kinds | kind:errors-behind-2xx:retry-floor | n-a | BootUI 2.8.0 bounds exception recovery per fault-tolerance policy using a retry floor and a fallback start-time guard; sharpit records no fault-tolerance journal source, so recovery matching does not apply. |
+| insights-kinds | kind:exception-hotspots:caught-in-runs-unlisted | n-a | BootUI 2.8.0 marks the caught-in-completed-runs summary row unlisted by default; sharpit projects HTTP requests only and emits no caught-in-completed-runs summary row. |
+| insights-kinds | kind:repeated-selects:after-handler-handoff | n-a | BootUI 2.8.0 keeps the five-execution handoff to lazy-sql-after-handler separate from the three-execution costly repeat floor; sharpit marks no handler-end phase on SQL events, so the after-handler handoff does not apply. |
+| insights-kinds | kind:route-latency-outliers:connection-failure-wait | n-a | BootUI 2.8.0 adds waitNanos from ConnectionFailurePayload events into outlier connection wait; sharpit records no connection failure journal event yet. |
