@@ -21,8 +21,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - The database advisor's `suppression` block lists the dismissed findings with their state in the last scan, those
   without a note first when there are more than 100.
 - Runtime Insights check `large-result-set`, ported from BootUI, reports a SELECT that returned 500 rows or more, or an
-  unlimited one that returned 100 or more beside a page of the same table. It judges psycopg, asyncpg and PyMySQL
-  results that are not streamed; other executed SELECTs are counted as not judged.
+  unlimited one that returned 100 or more beside a page of the same table. It judges psycopg 3, asyncpg and PyMySQL
+  results that are not streamed; a SELECT whose row count is not known is counted as not judged.
 
 ### Changed
 

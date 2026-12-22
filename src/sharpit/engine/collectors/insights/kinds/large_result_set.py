@@ -6,6 +6,8 @@ already read one page of. A statement whose row count is unknown is counted in t
 Deviations (see ``docs/reference/matrix-updates/0.13.0-large-result-set.tsv``):
 - the row limit is read from the masked text when the report is read, not from the statement at capture: a statement
   that holds a masked value may have lost its limit with it, so nothing is said about its limit;
+- a limit inside a subquery or CTE leaves it unknown whether the read was bounded: it is never called unlimited;
+- a limited result of 0 or 1 row is no page, because masking hides the literal of ``LIMIT 1``;
 - a row count is what the driver returned, whether or not the application read every row;
 - sharpit writes no ``PREPARATION`` event, so that branch and its reason are absent.
 """
@@ -13,6 +15,7 @@ Deviations (see ``docs/reference/matrix-updates/0.13.0-large-result-set.tsv``):
 from __future__ import annotations
 
 import functools
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from itertools import pairwise
@@ -37,7 +40,7 @@ from sharpit.engine.collectors.insights.text import (
     statement_ref,
     unit,
 )
-from sharpit.engine.sqltext import MASK, row_limit_facts
+from sharpit.engine.sqltext import MASK, RowLimitFacts, row_limit_facts
 
 KIND = "large-result-set"
 TITLE = "Large SQL result sets"
@@ -50,6 +53,7 @@ MIN_REQUESTS = 2
 MIN_LARGE_ROWS = 500
 HIGH_SINGLE_REQUEST_ROWS = 2_000
 MIN_COMPANION_SCAN_ROWS = 100
+MIN_PAGED_COMPANION_ROWS = 2
 MAX_PAGED_COMPANION_ROWS = 100
 COMPANION_SCAN_MULTIPLIER = 5
 COLUMNS = ["Request", "Max rows", "Executions", "Time (ms)", "Call site"]
@@ -61,30 +65,42 @@ LIMITATIONS = [
 ]
 
 
-@dataclass(frozen=True, slots=True)
-class _Select:
-    fingerprint: str
-    ref: str
-    limited: bool | None  # None: its text does not say
-    fixed_projection: bool
-    tables: tuple[str, ...]
+# shortcut: past this many analysed texts every report reads them again, tie the caches to the journal if that shows
+_CACHED_TEXTS = 8_192
+_LIMIT_WORD = re.compile(r"\b(?:limit|fetch|top)\b", re.IGNORECASE)
 
 
-@functools.lru_cache(maxsize=1024)
-def _read_select(sql: str) -> _Select | None:
-    """``sql`` read once per text, or None when it is no SELECT: ``WITH ... UPDATE`` counts the rows it wrote."""
+@functools.lru_cache(maxsize=_CACHED_TEXTS)
+def _analysis(sql: str) -> RowLimitFacts:
+    """The full read of ``sql``, about a millisecond per text: asked only when the answer can change a finding."""
+    return row_limit_facts(sql)
+
+
+@functools.lru_cache(maxsize=_CACHED_TEXTS)
+def _tables(sql: str) -> tuple[str, ...]:
+    return tuple(sql_tables(MASKED_READ.sub(" ", sql)))
+
+
+_ref = functools.lru_cache(maxsize=_CACHED_TEXTS)(statement_ref)
+
+
+def _is_select(sql: str) -> bool:
+    """Whether ``sql`` reads rows. ``WITH`` needs the full read: ``WITH ... UPDATE`` counts the rows it wrote."""
     if category_of(sql) != "SELECT":
+        return False
+    if read_statement(sql).is_select:
+        return True
+    analysis = _analysis(sql)
+    return analysis.complete and analysis.select
+
+
+def _limited(sql: str) -> bool | None:
+    """Whether the statement limits its rows, or None when its text does not say."""
+    if MASK in sql or not (analysis := _analysis(sql)).complete:
         return None
-    statement, analysis = read_statement(sql), row_limit_facts(sql)
-    if not (analysis.select if analysis.complete else statement.is_select):
-        return None
-    return _Select(
-        statement.fingerprint,
-        statement_ref(sql),
-        analysis.row_limit if analysis.complete and MASK not in sql else None,
-        analysis.constant_or_aggregate_projection,
-        tuple(sql_tables(MASKED_READ.sub(" ", sql))),
-    )
+    if analysis.row_limit:
+        return True
+    return None if _LIMIT_WORD.search(sql) else False  # a limit in a subquery may bound the whole read
 
 
 @dataclass
@@ -92,18 +108,22 @@ class _Run:
     """One statement's executions in one request."""
 
     request_id: str
-    select: _Select
+    sql: str
+    fingerprint: str
     executions: int = 0
     max_rows: int = 0
     total_rows: int = 0
     nanos: int = 0
     sites: list[str] = field(default_factory=list[str])
+    fewest_page_rows: int | None = None  # the fewest rows of an execution that is the size of a page
     page_rows: int | None = None  # the bounded page beside it, when it is that page's unlimited companion
 
     def add(self, event: dict[str, object], rows: int) -> None:
         self.executions += 1
         self.max_rows = max(self.max_rows, rows)
         self.total_rows += rows
+        if MIN_PAGED_COMPANION_ROWS <= rows <= MAX_PAGED_COMPANION_ROWS:
+            self.fewest_page_rows = min(rows, self.fewest_page_rows or rows)
         self.nanos += max(0, event_duration(event))
         if site := event_call_site(event):
             self.sites.append(site)
@@ -138,44 +158,55 @@ def not_applicable(snapshot: Snapshot) -> str | None:
 def _request_runs(request: Request) -> tuple[list[_Run], int]:
     """The request's SELECTs with a known row count, by statement, and how many had none."""
     runs: dict[str, _Run] = {}
-    pages: dict[str, int] = {}  # table -> the fewest rows a bounded page of it returned
     unknown = 0
     for event in request.children["sql"]:
         sql = event.get("sql")
         if event.get("provenance") != "EXECUTION" or event.get("failed") is True or not isinstance(sql, str):
             continue
-        if (select := _read_select(sql)) is None:
+        if not _is_select(sql):
             continue
         if (rows := count(event.get("rowCount"))) is None:
             unknown += 1
             continue
-        runs.setdefault(select.fingerprint, _Run(request.request_id, select)).add(event, rows)
-        if select.limited and rows <= MAX_PAGED_COMPANION_ROWS:
-            pages.update({table: min(rows, pages.get(table, rows)) for table in select.tables})
-    for run in runs.values():
-        run.page_rows = _companion_page(run, pages)
+        fingerprint = read_statement(sql).fingerprint
+        runs.setdefault(fingerprint, _Run(request.request_id, sql, fingerprint)).add(event, rows)
+    scans = [r for r in runs.values() if r.max_rows >= MIN_COMPANION_SCAN_ROWS and not _LIMIT_WORD.search(r.sql)]
+    if scans:
+        pages = _pages(runs.values())
+        for run in scans:
+            run.page_rows = _companion_page(run, pages)
     return list(runs.values()), unknown
+
+
+def _pages(runs: Iterable[_Run]) -> dict[str, int]:
+    """Each table a bounded page was read from, with the fewest rows such a page returned."""
+    pages: dict[str, int] = {}
+    for run in runs:
+        if (rows := run.fewest_page_rows) is not None and _LIMIT_WORD.search(run.sql) and _limited(run.sql):
+            pages.update({table: min(rows, pages.get(table, rows)) for table in _tables(run.sql)})
+    return pages
 
 
 def _companion_page(run: _Run, pages: dict[str, int]) -> int | None:
     """The rows of the smallest bounded page on a table ``run`` read far more of without a limit, else None."""
-    if run.select.limited is not False or run.select.fixed_projection:
+    if not pages:
         return None
-    smallest = min((pages[table] for table in run.select.tables if table in pages), default=None)
-    if smallest is None:
+    smallest = min((pages[table] for table in _tables(run.sql) if table in pages), default=None)
+    if smallest is None or run.max_rows < max(MIN_COMPANION_SCAN_ROWS, COMPANION_SCAN_MULTIPLIER * smallest):
         return None
-    threshold = max(MIN_COMPANION_SCAN_ROWS, COMPANION_SCAN_MULTIPLIER * smallest)
-    return smallest if run.max_rows >= threshold else None
+    if _limited(run.sql) is not False or _analysis(run.sql).constant_or_aggregate_projection:
+        return None
+    return smallest
 
 
 def _sentence(route: str, group: _Group, worst: _Run, eligible: int) -> str:
     noun = unit(route)
-    text = f"`{route}` fetched up to {worst.max_rows} rows from {worst.select.ref}"
+    text = f"`{route}` fetched up to {worst.max_rows} rows from {_ref(worst.sql)}"
     if worst.executions > 1:
         text += f" ({worst.total_rows} rows across {worst.executions} executions)"
     if worst.page_rows is not None:
         text += f" alongside a bounded {worst.page_rows}-row page query on the same table"
-    elif worst.select.limited is False:
+    elif _limited(worst.sql) is False:
         text += " without a row limit"
     text += f" in {len(group.flagged)} of {counted(eligible, noun)}"
     if group.grew:
@@ -191,7 +222,7 @@ def _what_to_check(group: _Group, worst: _Run) -> list[str]:
             "This request already fetched a bounded page on the same table: replace the unbounded companion query with "
             "a SQL aggregate (`COUNT`, `SUM`) or a projection limited to the page."
         )
-    elif worst.select.limited is False:
+    elif _limited(worst.sql) is False:
         # last in the text: a call site that looks like a secret hides everything after it
         site = f" Call site: `{worst.call_site}`" if worst.call_site else ""
         first = (
@@ -200,8 +231,8 @@ def _what_to_check(group: _Group, worst: _Run) -> list[str]:
         )
     else:
         first = (
-            f"Check whether a join is multiplying rows on {worst.select.ref} or whether the page size can be bounded "
-            "tighter."
+            f"Check whether a join is multiplying rows on {_ref(worst.sql)} or whether the page size can "
+            "be bounded tighter."
         )
     return [
         first,
@@ -235,7 +266,7 @@ def _route_findings(route: str, requests: Iterable[Request]) -> tuple[int, list[
         unknown += uncounted
         eligible += bool(runs)
         for run in runs:
-            group = groups.setdefault(run.select.fingerprint, _Group())
+            group = groups.setdefault(run.fingerprint, _Group())
             group.seen.append(run.max_rows)
             if run.max_rows >= MIN_LARGE_ROWS or run.page_rows is not None:
                 group.flagged.append(run)
@@ -248,7 +279,7 @@ def _unknown_reason(unknown: int) -> str | None:
         return None
     return (
         f"{counted(unknown, 'executed SELECT statement')} had no exact row count and {'is' if unknown == 1 else 'are'} "
-        "not judged: sharpit records one for psycopg, asyncpg and PyMySQL results that are not streamed."
+        "not judged: sharpit records one for psycopg 3, asyncpg and PyMySQL results that are not streamed."
     )
 
 
