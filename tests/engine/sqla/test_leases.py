@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import threading
+import time
 import warnings
+import weakref
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -23,7 +26,8 @@ pytestmark = pytest.mark.needs_sqlalchemy
 
 
 @pytest.fixture(autouse=True)
-def clean_listeners() -> Iterator[None]:
+def clean_listeners(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setattr(leases, "_marks", weakref.WeakKeyDictionary())  # no pool of an earlier test
     sqla.detach_all()
     yield
     sqla.detach_all()
@@ -54,6 +58,11 @@ def _facts(handle: Any) -> Any:
     facts = leases.pool_facts(handle.context).named
     assert len(facts) == 1
     return next(iter(facts.values()))
+
+
+def second_was_given(record: Any, handle: Any) -> bool:
+    """The pool holds only the detached record, so the second caller was given that one."""
+    return handle.engine.pool.checkedin() == 1 and record.dbapi_connection is not None
 
 
 def _open(handle: Any) -> Any:
@@ -177,6 +186,123 @@ def test_a_connection_closed_while_the_listener_was_off_is_dropped_from_the_list
     assert (held, len(_open(pooled).leases)) == (1, 0)
 
 
+def test_a_record_taken_again_during_a_detach_keeps_its_new_lease(pooled: Any):
+    """``detach()`` returns the record to the pool before the event fires, so another caller can already hold it."""
+    taken: list[Any] = []
+
+    def other_caller(_connection: Any, record: Any) -> None:
+        taken.append((pooled.engine.connect(), record))
+
+    first = pooled.engine.connect()
+    sa.event.listen(sa.pool.Pool, "detach", other_caller, insert=True)
+    try:
+        first.detach()
+    finally:
+        sa.event.remove(sa.pool.Pool, "detach", other_caller)
+    second, record = taken[0]
+    opened = _open(pooled)
+    first.close()
+    second.close()
+    assert second_was_given(record, pooled)
+    assert len(opened.leases) == 1
+    assert len(pooled.context.capture.journal.records("connection")) == 1  # the release of the second is not lost
+    assert _open(pooled).leases == ()
+    assert _facts(pooled).detached_ns > 0
+
+
+def test_a_detach_is_marked_while_its_record_reconnects_for_another_caller(pooled: Any):
+    """The reconnect clears the record's ``info`` before the next ``checkout``: the event finds nothing there."""
+    reached, resume = threading.Event(), threading.Event()
+    first = pooled.engine.connect()
+
+    def reconnecting(*_: object) -> None:
+        reached.set()
+        assert resume.wait(10)
+
+    other = threading.Thread(target=lambda: pooled.engine.connect().close())
+
+    def start_other_caller(*_: object) -> None:
+        other.start()
+        assert reached.wait(10)
+
+    sa.event.listen(pooled.engine, "do_connect", reconnecting)
+    sa.event.listen(sa.pool.Pool, "detach", start_other_caller, insert=True)
+    try:
+        first.detach()
+        opened, facts = _open(pooled), _facts(pooled)
+    finally:
+        resume.set()
+        other.join(10)
+        sa.event.remove(sa.pool.Pool, "detach", start_other_caller)
+        first.close()
+    assert opened.leases == ()
+    assert facts.detached_ns > 0
+
+
+def test_two_engines_over_one_pool_are_one_data_source(pooled: Any):
+    """``execution_options()`` returns a second engine that shares the pool."""
+    registry = pooled.context.capture.engine_registry
+    second = pooled.engine.execution_options(isolation_level="AUTOCOMMIT")  # kept: the registry holds it weakly
+    registry.add(second)
+    assert len(registry.names()) == 2
+    assert list(leases.pool_facts(pooled.context).named) == [registry.name_of_pool(pooled.engine.pool)]
+
+
+def test_a_full_pool_whose_engine_is_not_registered_is_known_to_have_been_able_to_time_out(pooled: Any, tmp_path: Path):
+    url = f"sqlite:///{tmp_path / 'other.db'}"
+    other = sa.create_engine(url, pool_size=2, max_overflow=0, pool_timeout=5)
+    other.raw_connection().close()  # fires no engine event, so nothing registers the engine
+    with_a_free_slot = leases.pool_facts(pooled.context)
+    first, second = other.raw_connection(), other.raw_connection()
+    now_ms = time.time_ns() // 1_000_000
+    full = leases.pool_facts(pooled.context)
+    first.close()
+    second.close()
+    assert (with_a_free_slot.unnamed_until_ms, len(full.named)) == (None, 1)
+    assert full.unnamed_until_ms is not None
+    assert now_ms + 5_000 <= full.unnamed_until_ms < now_ms + 65_000
+
+
+def test_an_unregistered_pool_that_cannot_time_out_is_not_reported(pooled: Any):
+    other = sa.create_engine("sqlite://", poolclass=sa.pool.StaticPool)
+    other.raw_connection().close()
+    endless = sa.create_engine("sqlite://", poolclass=sa.pool.QueuePool, pool_size=1, max_overflow=0, pool_timeout=None)
+    endless.raw_connection().close()
+    assert leases.pool_facts(pooled.context).unnamed_until_ms is None
+
+
+def test_a_pool_first_used_under_the_capture_is_followed_from_its_start(pooled: Any):
+    with pooled.engine.connect():
+        pass
+    assert _facts(pooled).since_ns == 0
+
+
+def test_a_pool_that_opened_every_connection_before_the_capture_is_followed_only_from_then(tmp_path: Path):
+    engine = sa.create_engine(f"sqlite:///{tmp_path / 'early.db'}", pool_size=2, max_overflow=0)
+    with engine.connect(), engine.connect():
+        pass
+    handle = _handle(engine)
+    with engine.connect():
+        pass
+    assert _facts(handle).since_ns > 0
+
+
+def test_a_pool_that_has_not_opened_every_connection_is_judged_without_its_queue(
+    pooled: Any, monkeypatch: pytest.MonkeyPatch
+):
+    """``checkedout()`` takes the lock every caller of the pool shares."""
+    counted: list[int] = []
+    checkedout = pooled.engine.pool.checkedout
+    monkeypatch.setattr(pooled.engine.pool, "checkedout", lambda: counted.append(checkedout()) or counted[-1])
+    with pooled.engine.connect():
+        pass
+    with_a_free_slot = len(counted)
+    with pooled.engine.connect(), pooled.engine.connect():
+        pass
+    assert with_a_free_slot == 0
+    assert max(counted) == 2
+
+
 def test_a_pool_is_marked_full_only_when_every_slot_was_taken(pooled: Any):
     with pooled.engine.connect():
         pass
@@ -264,8 +390,25 @@ def test_only_a_bounded_queue_pool_can_make_a_caller_wait(
         ("postgresql+psycopg:///db?host=db.example.org", False),
         ("postgresql+psycopg://u:p@db.example.org/db", False),
         ("postgresql+psycopg://u:p@127a.example.org/db", False),
+        ("mssql+pyodbc:///?odbc_connect=Driver%3DODBC%3BServer%3Ddb.example.org", False),
+        ("postgresql+psycopg:///db", False),
+        ("mysql+pymysql://u:p@/db?unix_socket=/run/mysqld.sock", True),
+        ("postgresql+psycopg://u:p@localhost/db?host=db.example.org", False),
     ],
-    ids=["file", "localhost", "ipv4", "ipv6", "socket", "query-host", "remote", "not-an-address"],
+    ids=[
+        "file",
+        "localhost",
+        "ipv4",
+        "ipv6",
+        "socket",
+        "query-host",
+        "remote",
+        "not-an-address",
+        "odbc-string",
+        "driver-default",
+        "mysql-socket",
+        "query-host-wins",
+    ],  # fmt: skip
 )
 def test_a_database_on_this_machine_is_told_apart(url: str, local: bool):
     assert leases._is_local(sa.engine.make_url(url)) is local  # pyright: ignore[reportPrivateUsage]

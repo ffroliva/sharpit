@@ -182,6 +182,15 @@ def test_the_sql_state_is_found_on_the_wrapped_driver_error_or_a_cause():
     assert connections.sql_state(DriverError(chained)) == "28P01"
 
 
+def test_an_unrelated_error_being_handled_gives_no_sql_state():
+    """Python links whatever error was being handled as ``__context__``; BootUI follows causes only."""
+    refused = DriverError()
+    refused.__context__ = DriverError(sqlstate="23505")
+    assert connections.sql_state(refused) is None
+    refused.__cause__ = DriverError(sqlstate="08001")
+    assert connections.sql_state(refused) == "08001"
+
+
 def test_a_cycle_of_causes_ends_without_a_sql_state():
     first, second = DriverError(), DriverError()
     first.__cause__, second.__cause__ = second, first

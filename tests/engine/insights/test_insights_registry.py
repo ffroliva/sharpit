@@ -24,7 +24,8 @@ BOOTUI_KINDS = (
     ("repeated-selects", "Repeated SELECTs", REQ, {"sql"}, {"transaction"}),
     ("connections-per-request", "Connections held together", REQ, {"connection"}, set()),
     ("pool-demand", "Connection pool demand", REQ, {"connection"},
-     {"sql", "transaction", "rest-client", "ai", "exception"}),  # exception: a pool timeout fires no pool event
+     # exception: a pool timeout fires no pool event; no rest-client: sharpit records none
+     {"sql", "transaction", "ai", "exception"}),
     ("safe-method-dml", "Writes in GET requests", REQ, {"http", "sql"}, set()),
     ("proxy-bypass", "Proxy bypass", REQ, {"sql"}, {"transaction", "cache"}),
     ("anonymous-data-reach", "Anonymous writes", REQ, {"http", "sql", "authorization"}, set()),
