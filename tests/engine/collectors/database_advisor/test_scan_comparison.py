@@ -337,3 +337,15 @@ def test_a_rule_that_failed_without_an_earlier_finding_makes_the_comparison_inco
     changes = _changes(service, [healthy], [replace(healthy, catalog={**healthy.catalog, "tables": [broken]})])
     assert changes["unverifiedCount"] == 0
     assert changes["complete"] is False
+
+
+@pytest.mark.parametrize(("dialect", "version"), [("mariadb", (11, 4)), ("mysql", (8, 0, 15))])
+def test_a_server_without_enforced_check_constraints_leaves_the_comparison_complete(
+    service: DatabaseAdvisorService, dialect: str, version: tuple[int, ...]
+) -> None:
+    healthy = _healthy("mysql")
+    vendor = {fact: rows for fact, rows in healthy.catalog["vendor"].items() if fact != "unenforcedChecks"}
+    source = replace(
+        healthy, dialect=dialect, catalog=healthy.catalog | {"vendor": vendor, "server_version_info": version}
+    )
+    assert _changes(service, [source], [source])["notes"] == []
