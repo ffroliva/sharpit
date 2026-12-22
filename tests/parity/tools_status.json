@@ -179,7 +179,7 @@
     {
       "name": "get_runtime_insights",
       "status": "partial",
-      "reason": "BootUI 2.8.0 (PR #1883) states that the empty query shares the panel's review-candidate default, including repeated SQL queries; sharpit ports the default and the sentence in 0.13.0."
+      "reason": "Sharpit adopts the BootUI 2.8.0 review-candidate default sentence and names the equivalent sharpit command; BootUI's trailing Java-agent low-footprint note is omitted."
     },
     {
       "name": "get_database_connection_pools",

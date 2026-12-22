@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from importlib import import_module
 from typing import Any
 
@@ -281,7 +282,7 @@ def test_framework_warnings_by_route_seeded_case_and_counterexample() -> None:
 
 
 # ported: JournalFactObservationsTests.frameworkWarningsListErrorsAndKnownWarningsAndCountErrorsWithoutARequest
-# (no "Resolved [" row, and no thread rule: the unowned events are all counted)
+# (no "Resolved [" row; the just-after-a-failed-request event has its own tests below)
 def test_framework_warnings_by_route_list_errors_and_known_warnings_and_count_errors_without_a_request() -> None:
     run = Run()
     run.request(200, log("starlette.routing", "WARN", "Odd %s"))
@@ -494,8 +495,80 @@ def test_framework_warnings_by_route_the_no_request_row_says_what_it_counts() ->
     (row,) = run.evaluate(WARNINGS).findings
     text = " ".join([*row.limitations, *row.what_to_check])
     assert "startup" not in text  # the log handler attaches after the host's startup
-    assert "after the request" in text  # an unhandled 500 is logged by the server once the request id is reset
-    assert "Exception hotspots" in text  # and the same failure is counted there
+    assert "work outside any request" in text
+    assert "left out" not in text  # nothing was
+
+
+def _server_line(at: int, *, thread: str | None = None, logger: str = "uvicorn.error", template: str = ASGI) -> Row:
+    """What the server logs at ``at`` ms, by default on the thread that served the requests (each ran from 1 to 31)."""
+    return {**log(logger, ERROR, template), "epochMillis": at, "thread": thread or threading.current_thread().name}
+
+
+# ported: JournalFactObservationsTests.frameworkWarningsListErrorsAndKnownWarningsAndCountErrorsWithoutARequest
+def test_framework_warnings_by_route_an_unhandled_500_fills_one_default_row() -> None:
+    run = Run()
+    run.request(500, exc("ValueError"))
+    run.request(200)  # another request of the same event-loop thread hides nothing
+    run.unowned(_server_line(32), _server_line(1_031))
+    default = [(row["kind"], row["subject"]) for row in run.report()["observations"] if row["listed"]]
+    assert default == [(HOTSPOTS, ORDERS)]
+
+
+def test_framework_warnings_by_route_the_no_request_row_counts_the_failures_it_left_out() -> None:
+    run = Run()
+    run.request(500, exc("ValueError"))
+    run.unowned(log(POOL, ERROR, "Exception during reset or similar"), _server_line(32))
+    (row,) = run.evaluate(WARNINGS).findings
+    assert row.affected == 1
+    assert row.limitations[-1] == (
+        "1 more event written on the thread of a request that failed, within 1000 ms after it ended, as the server "
+        "logs a failure once the request's id is reset, is left out: Exception hotspots reports the request."
+    )
+
+
+@pytest.mark.parametrize(
+    ("children", "line"),
+    [
+        ([exc("ValueError")], _server_line(1_032)),  # too late to be that request's
+        ([exc("ValueError")], _server_line(0)),  # before it started
+        ([exc("ValueError")], _server_line(32, thread="other-loop")),
+        ([], _server_line(32)),  # no exception recorded: no other row would report the failure
+        # an event-loop thread also runs tasks no request owns, so only the server's own line is a request's
+        ([exc("ValueError")], _server_line(32, logger="asyncio", template="Task exception was never retrieved")),
+    ],
+    ids=["too-late", "before", "other-thread", "no-exception-recorded", "background-task"],
+)
+def test_framework_warnings_by_route_an_error_no_failed_request_owns_is_still_counted(
+    children: list[Row], line: Row
+) -> None:
+    run = Run()
+    run.request(500, *children)
+    run.unowned(line)
+    (row,) = run.evaluate(WARNINGS).findings
+    assert (row.subject, row.affected, row.listed) == ("No request", 1, True)
+
+
+def test_framework_warnings_by_route_real_install_an_unhandled_500_fills_one_default_row() -> None:
+    app = FastAPI()
+
+    @app.get("/boom")
+    async def boom() -> None:
+        raise ValueError("boom")
+
+    install(app, enabled="ON", show_banner=False, config_scan=False)
+
+    async def server(scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await app(scope, receive, send)
+        except ValueError as failure:  # what uvicorn's run_asgi does
+            logging.getLogger("uvicorn.error").error(f"{ASGI}\n", exc_info=failure)
+
+    client = TestClient(server, base_url="http://localhost", client=("127.0.0.1", 50000))
+    with client:  # one event loop, so one thread, for every request
+        assert client.get("/boom").status_code == 500
+        body = client.get(API).json()
+    assert body["coverage"]
+    assert [(o["kind"], o["subject"]) for o in body["observations"] if o["listed"]] == [(HOTSPOTS, "GET /boom")]
 
 
 def test_framework_warnings_by_route_an_event_with_only_a_trace_id_is_counted_once() -> None:

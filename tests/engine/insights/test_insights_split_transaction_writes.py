@@ -507,7 +507,7 @@ def test_async_overlap_adds_the_thread_placement_limitation() -> None:
 def test_the_title_is_write_atomicity_to_verify() -> None:
     run = Run()
     assert run.check()["title"] == "Write atomicity to verify"
-    assert listing.of(KIND).outcome is listing.Outcome.UNDER_SAMPLED
+    assert listing.of(KIND).outcome is listing.Outcome.NOT_VALIDATED
 
 
 def test_metadata_only_withholds_request_ids() -> None:

@@ -30,6 +30,7 @@ class Request:
     duration_nanos: int | None = None
     started_at: int | None = None
     start_nanos: int | None = None
+    thread: str | None = None
     children: dict[str, list[dict[str, object]]] = field(default_factory=dict[str, list[dict[str, object]]])
 
 
@@ -43,6 +44,7 @@ class RequestIndex:
                 request_id, str(r.get("route") or ""), text_or_none(r.get("traceId")), text_or_none(r.get("method")),
                 count(r.get("status")), count(r.get("durationNanos")),
                 count(r.get("epochMillis", r.get("startedAt"))), count(r.get("startNanos")),
+                text_or_none(r.get("thread")),
             )
             for r in records
             if (request_id := text_or_none(r.get("requestId")))

@@ -1,0 +1,479 @@
+{
+  "defaultIds": [
+    "repeated-selects:62f88e797c",
+    "split-transaction-writes:1d4e2b3350",
+    "ai-usage-by-route:e935f5b848",
+    "exception-hotspots:efc7f52730",
+    "route-latency-outliers:c7f66c76db"
+  ],
+  "observations": [
+    {
+      "id": "repeated-selects:62f88e797c",
+      "kind": "repeated-selects",
+      "subject": "GET /api/repeats",
+      "status": "OBSERVED",
+      "sentence": "`GET /api/repeats` ran `select id from items where id = ?` 5 or more times after another statement in 3 of 3 requests, up to 5 times in one.",
+      "eligible": 3,
+      "affected": 3,
+      "minimumTier": "REQUEST_ID",
+      "whatToCheck": [
+        "Open an exemplar request in Live Activity and check whether each repeat loads the children of one row the first statement returned (a possible N+1), or runs independent lookups.",
+        "If it does, load them with one statement, such as a join or an IN list, in SQL Trace's call site."
+      ],
+      "exemplarRequestIds": [
+        "r8",
+        "r9",
+        "r10"
+      ],
+      "evidenceRows": 3,
+      "limitations": [
+        "Counts statements the request ran; a statement Hibernate batches counts once.",
+        "JDBC row counts, when known, do not establish how many entities or response items a query produced.",
+        "SQL text in findings is named as a statement shape because secret-looking names can mask the rest of a sentence.",
+        "Total repeat time is 300 ms, summed across affected requests."
+      ],
+      "listed": true,
+      "unlistedReason": null
+    },
+    {
+      "id": "split-transaction-writes:1d4e2b3350",
+      "kind": "split-transaction-writes",
+      "subject": "POST /api/detached-listed",
+      "status": "OBSERVED",
+      "sentence": "`POST /api/detached-listed` read `customer` in one transaction and updated it in a second transaction in 3 of 3 requests that wrote; concurrent work can overwrite changes between the two transactions.",
+      "eligible": 3,
+      "affected": 3,
+      "minimumTier": "REQUEST_ID",
+      "whatToCheck": [
+        "To prevent concurrent lost updates, guard the write with a `version_id_col` version column, a `SELECT ... FOR UPDATE` (`with_for_update()`) in the transaction that writes, or an atomic conditional `UPDATE`.",
+        "Verify no outbound HTTP or AI call runs between the two transactions before combining them into one `Session` transaction."
+      ],
+      "exemplarRequestIds": [
+        "r18",
+        "r19",
+        "r20"
+      ],
+      "evidenceRows": 3,
+      "limitations": [
+        "Boundaries are matched by monotonic time and thread name. A version column (`version_id_col`) or an update computed in the database, such as `SET balance = balance + 1`, can already prevent a lost update; neither is detected here.",
+        "Outbound HTTP or AI call capture is disabled or incomplete, so an external call between the two transactions could not be ruled out."
+      ],
+      "listed": true,
+      "unlistedReason": null
+    },
+    {
+      "id": "ai-usage-by-route:3d0b083f31",
+      "kind": "ai-usage-by-route",
+      "subject": "GET /api/ai-routine",
+      "status": "OBSERVED",
+      "sentence": "`GET /api/ai-routine` made 4 AI operations in 2 of 2 requests: 4 model calls, up to 2 in one request, a median 40 ms each, 3260 input and 140 output tokens (reported by 4 of 4 calls).",
+      "eligible": 2,
+      "affected": 2,
+      "minimumTier": "TRACE_ID",
+      "whatToCheck": [
+        "Two model calls in one request is the shape of one tool call and its answer: open an exemplar request's trace to see each operation in order."
+      ],
+      "exemplarRequestIds": [
+        "r16",
+        "r17"
+      ],
+      "evidenceRows": 2,
+      "limitations": [
+        "4 operations of 4 came from GenAI spans, linked to their request by trace id and time; such an operation outside a traced request is not counted."
+      ],
+      "listed": false,
+      "unlistedReason": "The AI panel lists the same calls with their tokens and links here."
+    },
+    {
+      "id": "exception-hotspots:fcb9610dd6",
+      "kind": "exception-hotspots",
+      "subject": "GET /api/errors",
+      "status": "OBSERVED",
+      "sentence": "`GET /api/errors` recorded `ValueError` in 2 of 3 requests (2 occurrences).",
+      "eligible": 3,
+      "affected": 2,
+      "minimumTier": "REQUEST_ID",
+      "whatToCheck": [
+        "Open the exception group to read its message and stack trace."
+      ],
+      "exemplarRequestIds": [
+        "r13",
+        "r14"
+      ],
+      "evidenceRows": 2,
+      "limitations": [
+        "Not compared with the previous run: sharpit keeps no previous-run summary, so a group new since then is not marked."
+      ],
+      "listed": false,
+      "unlistedReason": "It was recorded only behind 4xx responses, which are usually intended, and is counted in the row Behind 4xx responses."
+    },
+    {
+      "id": "ai-usage-by-route:e935f5b848",
+      "kind": "ai-usage-by-route",
+      "subject": "GET /api/ai-loop",
+      "status": "OBSERVED",
+      "sentence": "`GET /api/ai-loop` made 3 AI operations in 1 of 1 request: 3 model calls, up to 3 in one request, a median 40 ms each, 7500 input and 4346 output tokens (reported by 3 of 3 calls). Input tokens grew by half or more across successive model calls in 1 request, up to 4.0 times the first call's. 1 call stopped at the length limit.",
+      "eligible": 1,
+      "affected": 1,
+      "minimumTier": "TRACE_ID",
+      "whatToCheck": [
+        "Several model calls in one request suggest an agent or tool loop: check that it ends and caps its iterations.",
+        "Input that grows with each call resends the conversation: trim or summarize what is sent.",
+        "A length-limited answer is cut off: raise the output limit or ask for a shorter answer."
+      ],
+      "exemplarRequestIds": [
+        "r15"
+      ],
+      "evidenceRows": 1,
+      "limitations": [
+        "3 operations of 3 came from GenAI spans, linked to their request by trace id and time; such an operation outside a traced request is not counted."
+      ],
+      "listed": true,
+      "unlistedReason": null
+    },
+    {
+      "id": "exception-hotspots:efc7f52730",
+      "kind": "exception-hotspots",
+      "subject": "GET /api/errors",
+      "status": "OBSERVED",
+      "sentence": "`GET /api/errors` recorded `RuntimeError` in 1 of 3 requests (1 occurrence).",
+      "eligible": 3,
+      "affected": 1,
+      "minimumTier": "REQUEST_ID",
+      "whatToCheck": [
+        "Open the exception group to read its message and stack trace."
+      ],
+      "exemplarRequestIds": [
+        "r12"
+      ],
+      "evidenceRows": 1,
+      "limitations": [
+        "Not compared with the previous run: sharpit keeps no previous-run summary, so a group new since then is not marked."
+      ],
+      "listed": true,
+      "unlistedReason": null
+    },
+    {
+      "id": "route-latency-outliers:c7f66c76db",
+      "kind": "route-latency-outliers",
+      "subject": "GET /api/outlier",
+      "status": "OBSERVED",
+      "sentence": "On `GET /api/outlier`, slowest request `r7` took 240 ms against 15 ms in warm baseline `r6` (warm median 15 ms across 6 warm 2xx requests): +1 SQL execution (+180 ms).",
+      "eligible": 6,
+      "affected": 1,
+      "minimumTier": "REQUEST_ID",
+      "whatToCheck": [
+        "Open the outlier request in Live Activity to inspect its timeline and the Compared with baseline request card.",
+        "Compare the distinguishing SQL shapes, cache misses, and outbound calls between the outlier and the baseline request."
+      ],
+      "exemplarRequestIds": [
+        "r7",
+        "r6"
+      ],
+      "evidenceRows": 4,
+      "limitations": [
+        "Outbound HTTP calls are not recorded, so their time is not compared here.",
+        "Without the cache source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the connection source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the orm source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the rest-client source, which the runtime journal does not record, its evidence is not counted."
+      ],
+      "listed": true,
+      "unlistedReason": null
+    },
+    {
+      "id": "exception-hotspots:64b0c2ab69",
+      "kind": "exception-hotspots",
+      "subject": "Behind 4xx responses",
+      "status": "OBSERVED",
+      "sentence": "1 exception group on 1 route was recorded only behind 4xx responses: 2 occurrences in 2 requests.",
+      "eligible": 0,
+      "affected": 0,
+      "minimumTier": "REQUEST_ID",
+      "whatToCheck": [
+        "Check that each of these 4xx responses is the one the caller should get, such as 400 for invalid input; Show all routes lists each group with its requests.",
+        "Open the exception group to read its message and stack trace."
+      ],
+      "exemplarRequestIds": [
+        "r13"
+      ],
+      "evidenceRows": 1,
+      "limitations": [
+        "A group also seen behind a 5xx response, a redirect, or a 2xx response is not counted here."
+      ],
+      "listed": false,
+      "unlistedReason": "The Exceptions panel lists the same exceptions and links here."
+    },
+    {
+      "id": "route-time-breakdown:c7f66c76db",
+      "kind": "route-time-breakdown",
+      "subject": "GET /api/outlier",
+      "status": "INSUFFICIENT",
+      "sentence": "`GET /api/outlier`: warm median 15 ms over 6 requests, none of it in a recorded call; sharpit marks no phases, so where that time went is not known. First request 350 ms (cold).",
+      "eligible": 6,
+      "affected": 6,
+      "minimumTier": "REQUEST_ID",
+      "whatToCheck": [
+        "Open the slowest exemplar request in Live Activity to see its timeline."
+      ],
+      "exemplarRequestIds": [
+        "r7",
+        "r2",
+        "r3"
+      ],
+      "evidenceRows": 1,
+      "limitations": [
+        "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded SQL statements.",
+        "Without the authorization source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the connection source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the messaging source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the orm source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the rest-client source, which the runtime journal does not record, its evidence is not counted."
+      ],
+      "listed": false,
+      "unlistedReason": "A request's Why this route is slow, in Live Activity, shows its route's breakdown."
+    },
+    {
+      "id": "route-time-breakdown:29c96b816c",
+      "kind": "route-time-breakdown",
+      "subject": "GET /api/errors",
+      "status": "INSUFFICIENT",
+      "sentence": "`GET /api/errors`: 2 of 5 warm requests needed. First request 20 ms (cold).",
+      "eligible": 2,
+      "affected": 2,
+      "minimumTier": "REQUEST_ID",
+      "whatToCheck": [
+        "Exercise the route a few more times to read where its time goes."
+      ],
+      "exemplarRequestIds": [
+        "r12"
+      ],
+      "evidenceRows": 0,
+      "limitations": [
+        "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded SQL statements.",
+        "Without the authorization source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the connection source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the messaging source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the orm source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the rest-client source, which the runtime journal does not record, its evidence is not counted."
+      ],
+      "listed": false,
+      "unlistedReason": "A request's Why this route is slow, in Live Activity, shows its route's breakdown."
+    },
+    {
+      "id": "route-time-breakdown:7cb3efeabf",
+      "kind": "route-time-breakdown",
+      "subject": "GET /api/repeats",
+      "status": "INSUFFICIENT",
+      "sentence": "`GET /api/repeats`: 2 of 5 warm requests needed. First request 20 ms (cold).",
+      "eligible": 2,
+      "affected": 2,
+      "minimumTier": "REQUEST_ID",
+      "whatToCheck": [
+        "Exercise the route a few more times to read where its time goes."
+      ],
+      "exemplarRequestIds": [
+        "r8"
+      ],
+      "evidenceRows": 0,
+      "limitations": [
+        "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded SQL statements.",
+        "Without the authorization source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the connection source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the messaging source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the orm source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the rest-client source, which the runtime journal does not record, its evidence is not counted."
+      ],
+      "listed": false,
+      "unlistedReason": "A request's Why this route is slow, in Live Activity, shows its route's breakdown."
+    },
+    {
+      "id": "route-time-breakdown:934dbbcadf",
+      "kind": "route-time-breakdown",
+      "subject": "POST /api/detached-listed",
+      "status": "INSUFFICIENT",
+      "sentence": "`POST /api/detached-listed`: 2 of 5 warm requests needed. First request 20 ms (cold).",
+      "eligible": 2,
+      "affected": 2,
+      "minimumTier": "REQUEST_ID",
+      "whatToCheck": [
+        "Exercise the route a few more times to read where its time goes."
+      ],
+      "exemplarRequestIds": [
+        "r18"
+      ],
+      "evidenceRows": 0,
+      "limitations": [
+        "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded SQL statements.",
+        "Without the authorization source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the connection source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the messaging source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the orm source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the rest-client source, which the runtime journal does not record, its evidence is not counted."
+      ],
+      "listed": false,
+      "unlistedReason": "A request's Why this route is slow, in Live Activity, shows its route's breakdown."
+    },
+    {
+      "id": "split-transaction-writes:3a858d78c2",
+      "kind": "split-transaction-writes",
+      "subject": "POST /api/detached-low",
+      "status": "INSUFFICIENT",
+      "sentence": "`POST /api/detached-low` read `customer` in one transaction and updated it in a second transaction in 2 of 2 requests that wrote (3 requests needed to establish a pattern).",
+      "eligible": 2,
+      "affected": 2,
+      "minimumTier": "REQUEST_ID",
+      "whatToCheck": [
+        "To prevent concurrent lost updates, guard the write with a `version_id_col` version column, a `SELECT ... FOR UPDATE` (`with_for_update()`) in the transaction that writes, or an atomic conditional `UPDATE`.",
+        "Verify no outbound HTTP or AI call runs between the two transactions before combining them into one `Session` transaction."
+      ],
+      "exemplarRequestIds": [
+        "r21",
+        "r22"
+      ],
+      "evidenceRows": 2,
+      "limitations": [
+        "Boundaries are matched by monotonic time and thread name. A version column (`version_id_col`) or an update computed in the database, such as `SET balance = balance + 1`, can already prevent a lost update; neither is detected here.",
+        "Outbound HTTP or AI call capture is disabled or incomplete, so an external call between the two transactions could not be ruled out."
+      ],
+      "listed": false,
+      "unlistedReason": "Its rows appear when all rows are shown, or when a search or a query names this check or its route."
+    },
+    {
+      "id": "repeated-selects:e1123b1206",
+      "kind": "repeated-selects",
+      "subject": "GET /api/cheap-repeats",
+      "status": "INSUFFICIENT",
+      "sentence": "`GET /api/cheap-repeats`: 1 of 3 requests needed to report `select id from lines where id = ?` repeated 5 or more times.",
+      "eligible": 1,
+      "affected": 1,
+      "minimumTier": "REQUEST_ID",
+      "whatToCheck": [
+        "Open an exemplar request in Live Activity and check whether each repeat loads the children of one row the first statement returned (a possible N+1), or runs independent lookups.",
+        "If it does, load them with one statement, such as a join or an IN list, in SQL Trace's call site."
+      ],
+      "exemplarRequestIds": [
+        "r11"
+      ],
+      "evidenceRows": 1,
+      "limitations": [
+        "Counts statements the request ran; a statement Hibernate batches counts once.",
+        "JDBC row counts, when known, do not establish how many entities or response items a query produced.",
+        "SQL text in findings is named as a statement shape because secret-looking names can mask the rest of a sentence.",
+        "Total repeat time is 5.0 ms, summed across affected requests.",
+        "Repeated SELECTs under 50 ms of summed measured time, seen in fewer than 3 requests and fewer than 10 times in any one, are left out of the default agent list; ask for them with the query repeated-selects."
+      ],
+      "listed": true,
+      "unlistedReason": null
+    },
+    {
+      "id": "route-time-breakdown:3d0b083f31",
+      "kind": "route-time-breakdown",
+      "subject": "GET /api/ai-routine",
+      "status": "INSUFFICIENT",
+      "sentence": "`GET /api/ai-routine`: 1 of 5 warm requests needed. First request 20 ms (cold).",
+      "eligible": 1,
+      "affected": 1,
+      "minimumTier": "REQUEST_ID",
+      "whatToCheck": [
+        "Exercise the route a few more times to read where its time goes."
+      ],
+      "exemplarRequestIds": [
+        "r16"
+      ],
+      "evidenceRows": 0,
+      "limitations": [
+        "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded SQL statements.",
+        "1 request made AI calls, which carry no start on the request's clock, so their time stays unattributed.",
+        "Without the authorization source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the connection source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the messaging source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the orm source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the rest-client source, which the runtime journal does not record, its evidence is not counted."
+      ],
+      "listed": false,
+      "unlistedReason": "A request's Why this route is slow, in Live Activity, shows its route's breakdown."
+    },
+    {
+      "id": "route-time-breakdown:fba9ad7db9",
+      "kind": "route-time-breakdown",
+      "subject": "POST /api/detached-low",
+      "status": "INSUFFICIENT",
+      "sentence": "`POST /api/detached-low`: 1 of 5 warm requests needed. First request 20 ms (cold).",
+      "eligible": 1,
+      "affected": 1,
+      "minimumTier": "REQUEST_ID",
+      "whatToCheck": [
+        "Exercise the route a few more times to read where its time goes."
+      ],
+      "exemplarRequestIds": [
+        "r21"
+      ],
+      "evidenceRows": 0,
+      "limitations": [
+        "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded SQL statements.",
+        "Without the authorization source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the connection source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the messaging source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the orm source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the rest-client source, which the runtime journal does not record, its evidence is not counted."
+      ],
+      "listed": false,
+      "unlistedReason": "A request's Why this route is slow, in Live Activity, shows its route's breakdown."
+    },
+    {
+      "id": "route-time-breakdown:d56305d44d",
+      "kind": "route-time-breakdown",
+      "subject": "GET /api/cheap-repeats",
+      "status": "INSUFFICIENT",
+      "sentence": "`GET /api/cheap-repeats`: 0 of 5 warm requests needed. First request 20 ms (cold).",
+      "eligible": 0,
+      "affected": 0,
+      "minimumTier": "REQUEST_ID",
+      "whatToCheck": [
+        "Exercise the route a few more times to read where its time goes."
+      ],
+      "exemplarRequestIds": [
+        "r11"
+      ],
+      "evidenceRows": 0,
+      "limitations": [
+        "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded SQL statements.",
+        "Without the authorization source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the connection source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the messaging source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the orm source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the rest-client source, which the runtime journal does not record, its evidence is not counted."
+      ],
+      "listed": false,
+      "unlistedReason": "A request's Why this route is slow, in Live Activity, shows its route's breakdown."
+    },
+    {
+      "id": "route-time-breakdown:e935f5b848",
+      "kind": "route-time-breakdown",
+      "subject": "GET /api/ai-loop",
+      "status": "INSUFFICIENT",
+      "sentence": "`GET /api/ai-loop`: 0 of 5 warm requests needed. First request 20 ms (cold).",
+      "eligible": 0,
+      "affected": 0,
+      "minimumTier": "REQUEST_ID",
+      "whatToCheck": [
+        "Exercise the route a few more times to read where its time goes."
+      ],
+      "exemplarRequestIds": [
+        "r15"
+      ],
+      "evidenceRows": 0,
+      "limitations": [
+        "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded SQL statements.",
+        "Without the authorization source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the connection source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the messaging source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the orm source, which the runtime journal does not record, its evidence is not counted.",
+        "Without the rest-client source, which the runtime journal does not record, its evidence is not counted."
+      ],
+      "listed": false,
+      "unlistedReason": "A request's Why this route is slow, in Live Activity, shows its route's breakdown."
+    }
+  ]
+}

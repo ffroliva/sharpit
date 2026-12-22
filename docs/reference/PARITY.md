@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (82 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (91 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -794,3 +794,12 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (82 entries):
 | insights-kinds | kind:repeated-selects:advice | adapted | BootUI's findAllById advice becomes an IN query, and the call site is named at the end of the text, because a call site that looks like a secret masks everything after it. |
 | insights-kinds | kind:route-latency-outliers:write-cohort | adapted | BootUI separates writing requests by the write targets of each statement. sharpit separates them by the leading verb of each statement, because a quoted target is masked in the journal; the result is computed once per request. |
 | insights-kinds | kind:route-latency-outliers:outbound-http | partial | sharpit records no rest-client journal source, so the latency gap check names outbound HTTP calls as a possible cause and a limitation states that they are not recorded. |
+| insights-listing | tool:get_runtime_insights | partial | Adopts the BootUI 2.8.0 review-candidate default sentence and names the equivalent sharpit command, while omitting BootUI's trailing Java-agent low-footprint note. |
+| insights-listing | kind:connection-reacquisition | missing | Remains an unimplemented stub (IMPLEMENTED = False) reporting NOT_APPLICABLE; its BootUI 2.8.0 default-list entry changes nothing while it produces no observations. |
+| insights-listing | kind:large-persistence-context | missing | Remains an unimplemented stub (IMPLEMENTED = False) reporting NOT_APPLICABLE; its BootUI 2.8.0 prominence and flush-time changes do not apply while it produces no observations. |
+| insights-listing | kind:orm-auto-flush | missing | Remains an unimplemented stub (IMPLEMENTED = False) reporting NOT_APPLICABLE; its BootUI 2.8.0 prominence gates do not apply while it produces no observations. |
+| insights-listing | kind:slow-flush | missing | Remains an unimplemented stub (IMPLEMENTED = False) reporting NOT_APPLICABLE; its BootUI 2.8.0 default-list entry changes nothing while it produces no observations. |
+| insights-listing | kind:readonly-candidate-transaction | missing | Remains an unimplemented stub (IMPLEMENTED = False) reporting NOT_APPLICABLE; its BootUI 2.8.0 default-list entry changes nothing while it produces no observations. |
+| insights-listing | kind:transaction-across-remote-call | missing | Remains an unimplemented stub (IMPLEMENTED = False) reporting NOT_APPLICABLE; its BootUI 2.8.0 capacity notes and hold-time fields do not apply while it produces no observations. |
+| insights-listing | kind:work-after-response | missing | Remains an unimplemented stub (IMPLEMENTED = False) reporting NOT_APPLICABLE; its BootUI 2.8.0 prominence rules do not apply while it produces no observations. |
+| insights-listing | kind:changed-code-not-executed | missing | Remains an unimplemented stub (IMPLEMENTED = False) reporting NOT_APPLICABLE; its BootUI 2.8.0 mapping inheritance and bean-graph suggestions do not apply while it produces no observations. |

@@ -467,12 +467,6 @@ def _added_sentences(name: str) -> list[str]:
 # Pinned sentence checks for adopted tools where exact BootUI wording cannot be taken verbatim
 # (e.g. tool relies on Java agent sensors or CLI-only semantics that sharpit adapts).
 ADOPTED_PINNED_CHECKS: dict[str, tuple[str, ...]] = {
-    # BootUI 2.8.0 rewords the empty-query sentence (the shared review-candidate default); the sentence sharpit carries
-    # from 2.7.0 stays pinned until the Runtime Insights lane ports the new default.
-    "get_runtime_insights": (
-        "The insufficient and partial counts cover every observation matching this query, "
-        "including rows omitted by the limit.",
-    ),
     "get_exceptions": (
         "Without a caught-exceptions sensor, caughtInCode is null; "
         "insufficient and partial are evidence states, not findings.",
