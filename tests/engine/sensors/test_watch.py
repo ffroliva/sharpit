@@ -5,6 +5,7 @@ Only functions defined here are watched, on the running interpreter's own ``sys.
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import sys
 import threading
@@ -369,6 +370,17 @@ def test_the_tool_id_is_released_when_the_last_watcher_leaves(hub: WatchHub, lib
     assert second.values == ["md5"]
 
 
+def test_a_function_nobody_watches_any_more_costs_nothing(hub: WatchHub, library: ModuleType) -> None:
+    leaving, staying = Recorder(), Recorder(watch("Cipher.static"))
+    hub.enable(leaving)
+    hub.enable(staying)
+    during = sys.monitoring.get_local_events(TOOL_IDS[0], library.new.__code__)
+    hub.disable(leaving)
+    after = sys.monitoring.get_local_events(TOOL_IDS[0], library.new.__code__)
+    assert during == sys.monitoring.events.PY_START
+    assert after == 0
+
+
 def test_repeated_switching_leaves_no_event_set(hub: WatchHub, library: ModuleType) -> None:
     recorder = Recorder()
     for _ in range(3):
@@ -398,14 +410,20 @@ def test_both_ids_taken_gives_a_reason_and_leaves_their_owners(hub: WatchHub, li
     assert recorder.values == []
 
 
-def test_a_watcher_with_nothing_to_watch_claims_no_id(hub: WatchHub, library: ModuleType) -> None:
+def test_a_watcher_with_nothing_to_watch_claims_no_id(
+    hub: WatchHub, library: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
     waiting = Recorder(watch(module="sharpit_test_absent"))
     missing = Recorder(watch("gone"))
+    claims: list[None] = []
+    claim = hub._tools.claim
+    monkeypatch.setattr(hub._tools, "claim", lambda: claims.append(None) or claim())
     hub.enable(waiting)
     hub.enable(missing)
     ids = _ids()
     assert waiting.waiting == ("sharpit_test_absent",)
     assert missing.reason == f"{LIBRARY}.gone was not found"
+    assert claims == []
     assert ids == [None, None]
 
 
@@ -538,10 +556,8 @@ def test_a_resumable_function_is_refused_only_while_another_tool_handles_excepti
 ) -> None:
     def run(name: str) -> None:
         made = getattr(library, qualname)(name)
-        try:
+        with contextlib.suppress(StopIteration):
             made.send(None)
-        except StopIteration:
-            pass
         made.close()
 
     exception_tool(True)

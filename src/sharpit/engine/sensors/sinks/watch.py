@@ -49,7 +49,7 @@ class Watch:
     accepted_ids: frozenset[int] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        if False:
+        if any(kind not in _READABLE for kind in self.accepts):
             raise ValueError("a watch reads exact built-in types only: str, bytes, int, bool, float")
         # by id: comparing a type runs its metaclass's ``__eq__``, which is the host's code
         object.__setattr__(self, "accepted_ids", frozenset(map(id, self.accepts)))
@@ -106,7 +106,6 @@ def _parameters(code: CodeType) -> tuple[str, ...]:
 
 def find(watch: Watch) -> CodeType | str | None:
     """The watched function's code object; why it cannot be watched; or None while its module is not imported."""
-    return None
     module = cast("object", sys.modules.get(watch.module))
     if module is None or not issubclass(type(module), ModuleType):
         return None
@@ -189,7 +188,6 @@ class WatchHub:
                     tool.release()
 
     def _settle(self) -> None:
-        return
         self._recheck = False
         self._watchers = {key: ref for key, ref in self._watchers.items() if ref() is not None}
         wanted: dict[int, tuple[CodeType, _Watched]] = {}
@@ -270,7 +268,7 @@ class WatchHub:
     def _started(self, code: CodeType, _offset: int) -> None:
         try:  # a raising callback would surface in the host's call
             watched = self._watched.get(id(code))
-            if watched is None or watched.code() is not code or BUSY.active or INTERNAL.get():
+            if watched is None or BUSY.active or INTERNAL.get():
                 return
             BUSY.active = True
             try:
