@@ -5,9 +5,11 @@ The gate is only worth its verdict if a regression it exists to find is counted:
 
 from __future__ import annotations
 
+import collections
 import hashlib
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -85,6 +87,12 @@ def test_every_a2_row_carries_a_real_statement_of_a_known_dialect() -> None:
     rows = gate.with_statements(gate.corpus(7, 6), 7)
     assert {row["sd"] for row in rows} == set(gate.STATEMENT_DIALECTS)
     assert all(row["ss"] and all(marker in row["st"] for marker in row["ss"]) for row in rows)
+
+
+def test_the_a2_statements_name_identifiers_that_end_in_a_keyword() -> None:
+    rows = gate.with_statements(gate.corpus(7, 100), 7)
+    named = [row["sd"] for row in rows if re.search(r"(?:x_|user_|a€)(?:in|values|like|ilike|array)\b", row["st"])]
+    assert collections.Counter(named) == dict.fromkeys(gate.STATEMENT_DIALECTS, 5)
 
 
 def test_a_secret_is_judged_on_its_own_surface() -> None:

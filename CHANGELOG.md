@@ -91,6 +91,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - The `*_violations` tools refuse `offset: null` with "Argument 'offset' must be an integer", as every tool refuses
   `limit: null`.
 - SQL Trace no longer shows 18446744073709551615 as the affected rows of a streamed PyMySQL SELECT.
+- SQL text reads `in`, `values`, `like`, `ilike` and `array` as keywords only as whole words, as BootUI 2.8.0 does for
+  `in`, `like` and `ilike`. `check_in(1, 2)` is shown as `check_in(?, ?)` instead of `check_in(?)`, its arguments no
+  longer count as predicate literals for DB-RUNTIME-001, and on PostgreSQL a quoted name such as the column in
+  `INSERT INTO order_values ("createdAt")` is shown; SQLite and MySQL still hide it. The fingerprints of such statements
+  change, so a DB-RUNTIME-001 finding dismissed for one of them can be reported again.
 
 ## [0.12.0] - 2026-12-14
 
