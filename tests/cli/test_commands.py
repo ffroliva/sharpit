@@ -8,6 +8,8 @@ import shlex
 import threading
 from typing import Any
 
+import pytest
+
 from sharpit.cli.client import ClientError, ToolResult
 from sharpit.cli.commands import main, run
 from sharpit.cli.exit_codes import ExitCodes
@@ -898,3 +900,39 @@ def test_every_example_in_the_help_runs_its_tool_with_exactly_the_arguments_it_s
         if code != 0 or len(client.invocations) != 1 or client.invocations[0][0] != tool.name:
             failures[tool.command] = f"exit {code}, err: {err.strip()}, calls: {[c[0] for c in client.invocations]}"
     assert not failures, f"examples that did not reach their tool: {failures}"
+
+
+@pytest.mark.parametrize("command", ["mappings", "config", "loggers", "beans"])
+def test_offset_is_sent_to_the_tool(command: str):
+    code, _, _, client = _run_cli([command, "--offset", "50"])
+    assert code == 0
+    assert client.invocations == [(f"get_{command}", {"offset": 50})]
+
+
+class PagedClient(FakeClient):
+    def __init__(self, returned: int, matched: int) -> None:
+        super().__init__(None)
+        page = {"offset": 0, "returned": returned, "matched": matched, "hasMore": returned < matched}
+        self.payload = {"page": page}
+
+    def invoke(self, tool: str, arguments: dict[str, Any]) -> ToolResult:
+        return ToolResult(tool, 200, json.dumps(self.payload), self.payload)
+
+
+def test_a_page_with_more_names_the_next_offset():
+    _, out, _, _ = _run_cli(["mappings"], terminal=True, client=PagedClient(200, 254))
+    assert out.endswith("200 of 254 shown; use --offset 200\n")
+
+
+def test_a_complete_page_has_no_footer():
+    _, out, _, _ = _run_cli(["mappings"], terminal=True, client=PagedClient(3, 3))
+    assert "--offset" not in out
+
+
+@pytest.mark.parametrize(
+    ("argv", "terminal"),
+    [(["log-tail"], True), (["mappings", "--json"], True), (["mappings"], False)],
+)
+def test_no_footer_without_offset_support_or_plain_text(argv: list[str], terminal: bool):
+    _, out, _, _ = _run_cli(argv, terminal=terminal, client=PagedClient(200, 254))
+    assert "use --offset" not in out

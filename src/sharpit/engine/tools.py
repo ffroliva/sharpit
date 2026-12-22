@@ -150,6 +150,8 @@ _QUERY_LIMIT: dict[str, Any] = {
     },
     "additionalProperties": False,
 }
+_OFFSET: dict[str, Any] = {"type": "integer", "minimum": 0, "default": 0}
+_QUERY_LIMIT_OFFSET: dict[str, Any] = {**_QUERY_LIMIT, "properties": {**_QUERY_LIMIT["properties"], "offset": _OFFSET}}
 _VULNERABILITIES_QUERY_LIMIT: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -185,7 +187,7 @@ _RULE_VIOLATIONS: dict[str, Any] = {  # BootUiMcpService.schema RULE_VIOLATIONS
             "minLength": 1,
             "description": "The cached report's violationDetails.scanId. Never starts a scan.",
         },
-        "offset": {"type": "integer", "minimum": 0, "default": 0},
+        "offset": _OFFSET,
         "limit": {
             "type": "integer",
             "minimum": 1,
@@ -201,6 +203,7 @@ _SCHEMA_NAMES = {
     ("limit",): "LIMIT",
     ("query",): "QUERY",
     ("query", "limit"): "QUERY_LIMIT",
+    ("query", "limit", "offset"): "QUERY_LIMIT_OFFSET",
     ("id",): "ID",
     ("id", "scanId", "offset", "limit"): "RULE_VIOLATIONS",
 }
@@ -649,40 +652,43 @@ _BASE_TOOLS: tuple[Tool, ...] = (
         "query hits, so `matched: 0` means this query found nothing, not that the property is "
         "absent — retry with a shorter query before concluding it is unset. Secret-like "
         "configuration values are masked; prefer a narrow query.",
-        _QUERY_LIMIT,
+        _QUERY_LIMIT_OFFSET,
         "config",
         False,
         # BootUI McpAgentViews.config: the browser's completion metadata is dropped, every other key kept
-        lambda c, a: {**config_report(c.ctx, a["query"], None, False, None, a["limit"]), "propertySuggestions": []},
+        lambda c, a: {
+            **config_report(c.ctx, a["query"], None, False, a["offset"], a["limit"]),
+            "propertySuggestions": [],
+        },
     ),
     Tool(
         "get_mappings",
         "Search request routes and handlers and return a bounded result, including the application's effective "
         "`basePath` prefix when configured. Use a path, HTTP concept, or handler name as the query when locating "
         "an endpoint.",
-        _QUERY_LIMIT,
+        _QUERY_LIMIT_OFFSET,
         "mappings",
         False,
-        lambda c, a: mappings_flat(c.ctx, a["query"], None, a["limit"]),
+        lambda c, a: mappings_flat(c.ctx, a["query"], a["offset"], a["limit"]),
     ),
     Tool(
         "get_loggers",
         "Search configured loggers by case-insensitive name and return their configured and effective "
         "levels, bounded by limit. Use to confirm actual logging levels before or after a code or "
         "configuration change.",
-        _QUERY_LIMIT,
+        _QUERY_LIMIT_OFFSET,
         "loggers",
         False,
-        lambda _c, a: loggers_report(a["query"], None, a["limit"]),
+        lambda _c, a: loggers_report(a["query"], a["offset"], a["limit"]),
     ),
     Tool(
         "get_beans",
         "Search FastAPI beans (dependency providers, middleware and the lifespan handler) by name or type and "
         "return a bounded result. Use this to verify runtime wiring, not as proof that a bean is exercised.",
-        _QUERY_LIMIT,
+        _QUERY_LIMIT_OFFSET,
         "beans",
         False,
-        lambda c, a: beans_report(c.ctx, a["query"], None, None, a["limit"]),
+        lambda c, a: beans_report(c.ctx, a["query"], None, a["offset"], a["limit"]),
     ),
     Tool(
         "get_http_exchanges",

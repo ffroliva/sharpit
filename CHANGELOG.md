@@ -7,6 +7,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `sharpit config`, `mappings`, `beans`, and `loggers` accept `--offset <n>`, and `get_config`, `get_mappings`,
+  `get_beans`, and `get_loggers` accept `offset`, so results past the first page can be read. The plain-text output
+  names the next offset when more results remain.
 - `GET /sharpit/api/overview` (and `get_overview`) emits `sharpitVersion`, `pythonVersion`, and `pythonImplementation`
   alongside the deprecated BootUI-named aliases `bootUiVersion`, `javaVersion`, and `javaVendor`.
 - `GET /sharpit/api/fastapi-security`, `GET /sharpit/api/fastapi-security/endpoints`, and `get_fastapi_security` emit
