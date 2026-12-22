@@ -5,6 +5,7 @@ No library is watched in production yet: every group here watches a function def
 
 from __future__ import annotations
 
+import _thread
 import functools
 import os
 import sys
@@ -337,6 +338,23 @@ def test_a_watched_call_waits_for_no_lock_a_request_holds(
     worker.join(5)
     assert not stuck
     assert len(lane.rows()) == 1
+
+
+def test_a_call_on_a_thread_python_did_not_start_registers_none(
+    build: Callable[..., Lane], crypto: ModuleType, shop: ModuleType
+) -> None:
+    lane, done = build(DIGESTS), threading.Event()
+    before = threading.active_count()
+
+    def call() -> None:
+        shop.digest(crypto)
+        done.set()
+
+    _thread.start_new_thread(call, ())
+    ended = done.wait(5)
+    assert ended
+    assert threading.active_count() == before
+    assert [row["threadName"] for row in lane.rows()] == ["unregistered"]
 
 
 READS: dict[str, Callable[[Lane], int]] = {

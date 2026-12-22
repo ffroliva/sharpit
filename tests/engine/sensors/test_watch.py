@@ -473,9 +473,8 @@ def test_no_argument_is_kept_while_the_call_still_runs(hub: WatchHub, qualname: 
 
 
 def test_a_tool_that_kept_the_calls_locals_finds_them_unchanged(hub: WatchHub, library: ModuleType) -> None:
-    start, tool_id, kept = sys.monitoring.events.PY_START, sys.monitoring.PROFILER_ID, []
-    if sys.monitoring.get_tool(tool_id) is not None:
-        pytest.skip("the profiler's tool id is occupied")
+    # CPython calls the higher tool id first: this tool has the dictionary before the watch reads it
+    start, tool_id, kept = sys.monitoring.events.PY_START, TOOL_IDS[1], []
     hub.enable(recorder := Recorder())
     sys.monitoring.use_tool_id(tool_id, "other")
     try:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import gc
 import sys
 import weakref
@@ -10,6 +11,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -92,6 +94,42 @@ def test_checks_run_with_request_values_off_and_hold_nothing(tmp_path: Path) -> 
         ("GET /sign/{name}", "weak digest", "MD5", None)
     ]
     assert shown["sensor"]["state"] == "recording"
+
+
+def test_httpx_sends_belong_to_the_request_that_made_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    watch = Watch("httpx", "AsyncClient.send", lambda request: request, (Argument("request", None),))
+    monkeypatch.setattr(checks, "CHECK_GROUPS", (checks.GroupSpec("sends", "sends", checks.WEAK_DIGEST, (watch,)),))
+    app, handle = _app(tmp_path)
+    both_sending = asyncio.Barrier(2)
+
+    async def answer(_request: httpx.Request) -> httpx.Response:
+        await both_sending.wait()  # neither send ends before the other one has begun
+        return httpx.Response(200)
+
+    upstream = httpx.AsyncClient(transport=httpx.MockTransport(answer), base_url="http://upstream.invalid")
+
+    @app.get("/first")
+    async def first() -> int:
+        return (await upstream.get("/a")).status_code
+
+    @app.get("/second")
+    async def second() -> int:
+        sent = await asyncio.gather(upstream.send(upstream.build_request("GET", "/b")))
+        return sent[0].status_code
+
+    async def both() -> list[int]:
+        transport = httpx.ASGITransport(app, client=("127.0.0.1", 50000))
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as host:
+            answers = await asyncio.wait_for(asyncio.gather(host.get("/first"), host.get("/second")), 10)
+        return [answer.status_code for answer in answers]
+
+    statuses = asyncio.run(both())
+    rows = _sensor(_client(app))["rows"]
+    handle.uninstall_capture()
+    found = {row["attribution"]: (row["target"], row["origin"], row["count"]) for row in rows}
+    assert statuses == [200, 200]
+    assert found["GET /first"] == ("Request", "library", 1)
+    assert found["GET /second"] == ("Request", "unknown", 1)
 
 
 def test_a_module_imported_after_install_is_watched_on_the_next_request(tmp_path: Path) -> None:
