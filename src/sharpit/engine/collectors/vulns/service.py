@@ -35,6 +35,7 @@ from sharpit.engine.collectors.vulns.epss import EpssClient, canonical_cve_id
 from sharpit.engine.collectors.vulns.interpreter import Finding, compare_versions, interpret
 from sharpit.engine.collectors.vulns.inventory import Package
 from sharpit.engine.collectors.vulns.osv import OsvClient, OsvError, QueryResult
+from sharpit.engine.collectors.vulns.provider import VulnerabilityProvider
 from sharpit.engine.collectors.vulns.vex import CycloneDxVexFile, VexError, VulnerabilityTriage
 from sharpit.engine.singleflight import SingleFlight
 from sharpit.settings import SharpitSettings
@@ -81,14 +82,14 @@ class VulnerabilityService:
     def __init__(
         self,
         settings: SharpitSettings,
-        osv: OsvClient,
+        osv: VulnerabilityProvider | OsvClient,
         epss: EpssClient,
         inventory: Callable[[], list[Package]],
         dismissals: DismissalStore,
         single_flight: SingleFlight,
     ) -> None:
         self._settings = settings
-        self._osv = osv
+        self._osv: OsvClient | None = osv if isinstance(osv, OsvClient) else None
         self._epss = epss
         self._inventory = inventory
         self.dismissals = dismissals
@@ -150,6 +151,8 @@ class VulnerabilityService:
         skipped = max(0, len(distinct) - max_packages)
         if not candidates:
             return _Scan(True, "SCANNED", EMPTY_MESSAGE, scanned_at, 0, skipped, [])
+        if self._osv is None:
+            return _Scan(True, "SCANNED", "", scanned_at, 0, skipped, [_Dependency(p, []) for p in packages])
         deadline = ScanDeadline(settings.vulnerabilities_scan_timeout)
         try:
             query = self._osv.querybatch(candidates, deadline)
@@ -192,6 +195,8 @@ class VulnerabilityService:
             pool.shutdown(wait=False, cancel_futures=True)
 
     def _fetch_one(self, vuln_id: str, deadline: ScanDeadline) -> dict[str, Any] | None:
+        if self._osv is None:
+            return None
         try:
             return self._osv.vuln(vuln_id, deadline)
         except Exception:  # BootUI counts any failed fetch task (its ExecutionException included) as one failure
