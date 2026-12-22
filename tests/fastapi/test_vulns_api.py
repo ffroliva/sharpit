@@ -157,6 +157,19 @@ def test_metadata_only_does_not_echo_the_provider_setting(tmp_state_dir: Path):
         assert "pasted-value" not in response.text, name
 
 
+def test_a_non_string_provider_kwarg_is_not_echoed(tmp_state_dir: Path, caplog: pytest.LogCaptureFixture):
+    app = FastAPI()
+    options = {"expose_values": "METADATA_ONLY", "vulnerabilities_provider": ["pasted-key"]}
+    install(app, enabled="ON", show_banner=False, state_dir=str(tmp_state_dir), **options)
+    client = TestClient(app, base_url="http://localhost", client=LOCAL)
+    overview = client.get("/sharpit/api/overview").text
+
+    assert "Ignoring invalid SHARPIT_VULNERABILITIES_PROVIDER value" in caplog.text
+    assert "Ignoring invalid SHARPIT_VULNERABILITIES_PROVIDER value" in overview
+    assert "pasted-key" not in caplog.text
+    assert "pasted-key" not in overview
+
+
 def test_concurrent_scan_409(tmp_state_dir: Path):
     opener = Opener()
     opener.release = threading.Event()

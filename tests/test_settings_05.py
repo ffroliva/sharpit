@@ -62,6 +62,8 @@ _BASE_URIS = ("vulnerabilities_osv_base_uri", "vulnerabilities_epss_base_uri")
         "https://user:pass@osv.internal",
         "https://user@osv.internal",
         "https://@osv.internal",
+        pytest.param("https://user%3Asecret%40mirror", id="percent-userinfo"),
+        pytest.param("https://api.osv.dev%40other-host", id="percent-host"),
         "https://osv.internal?key=1",
         "https://osv.internal?",
         "https://osv.internal#part",
@@ -81,6 +83,21 @@ def test_an_invalid_base_uri_never_takes_the_public_default(name: str, raw: str)
 
     assert getattr(bad, name) is None
     assert f"Ignoring invalid {env} value" in bad.warnings
+
+
+@pytest.mark.parametrize("name", _BASE_URIS)
+def test_an_invalid_env_base_uri_does_not_fall_back_to_the_kwarg(name: str) -> None:
+    settings = load_settings({name: "https://mirror.example"}, {"SHARPIT_" + name.upper(): "ftp://mirror.example"})
+
+    assert getattr(settings, name) is None
+
+
+@pytest.mark.parametrize("name", _BASE_URIS)
+@pytest.mark.parametrize("blank", ["", "  "])
+def test_a_blank_env_leaves_an_invalid_kwarg_failed_closed(name: str, blank: str) -> None:
+    settings = load_settings({name: "ftp://mirror.example"}, {"SHARPIT_" + name.upper(): blank})
+
+    assert getattr(settings, name) is None
 
 
 @pytest.mark.parametrize("name", _BASE_URIS)
