@@ -11,17 +11,16 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
-from sharpit.engine.capture.journal import JournalSink
+from sharpit.engine.capture.journal import JournalSink, RuntimeJournal
 from sharpit.engine.sensors.audit import AuditHub, Sensor, hub, row_size
 from sharpit.engine.sensors.files import FilesSensor
 from sharpit.engine.sensors.floor import DEFAULT_REASONS, SWITCHABLE_SENSORS
 from sharpit.engine.sensors.processes import ProcessesSensor
-from sharpit.engine.sensors.rows import RINGED, SensorRows, TeeSink
+from sharpit.engine.sensors.rows import RINGED, HandOver, SensorRows, TeeSink
 from sharpit.engine.sensors.sinks import SecuritySinksSensor, SinkMatcher
-from sharpit.engine.sensors.sinks.checks import CheckRow, GroupStatus, SecurityChecks
+from sharpit.engine.sensors.sinks.checks import GroupStatus, SecurityChecks
 
 if TYPE_CHECKING:
-    from sharpit.engine.capture.correlation import RequestInfo
     from sharpit.engine.masking import Masker
 
 BUILT = RINGED  # the sensors this version builds
@@ -141,6 +140,8 @@ class SensorLane:
     def request_ended(self, request_id: str) -> None:
         if self._matcher is not None:
             self._matcher.request_ended(request_id)
+        if self._checks is not None:
+            self._checks.request_ended()
 
     def toggles(self) -> list[dict[str, Any]]:
         """``JavaAgentSensorToggleDto`` for each sensor this lane switches at run time."""
@@ -202,10 +203,11 @@ def build_lane(
         started = 0 if row.get("requestId") is None else int(row["at"])
         tee.offer_flat(dict(row), row_size(row), started)
 
-    def _publish_check_row(row: CheckRow, request: RequestInfo | None) -> None:
-        tee.offer_flat(row.journal_row(request))
-
-    checks = SecurityChecks(context_id, _publish_check_row)
+    hand_over = HandOver(tee, rows)
+    rows.before_read = hand_over.flush
+    if isinstance(sink, RuntimeJournal):
+        sink.before_read = hand_over.flush
+    checks = SecurityChecks(context_id, hand_over)
     matcher = (
         SinkMatcher(
             context_id,

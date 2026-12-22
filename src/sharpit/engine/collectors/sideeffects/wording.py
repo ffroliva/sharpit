@@ -2,7 +2,7 @@
 
 import re
 
-from sharpit.engine.sensors.sinks.checks import KINDS, LIBRARY, WEAK_DIGEST, XML_PARSER
+from sharpit.engine.sensors.sinks.checks import KINDS, LIBRARY, UNKNOWN, WEAK_DIGEST, XML_PARSER
 
 SEEN_ONCE = " Seen in one request so far."
 OTHER = (
@@ -88,6 +88,9 @@ def check_detail(kind: str, target: str, call_site: str | None, origin: str | No
     if library:
         who = f"library code {'(frame not kept)' if location is None else f'`{location}`'}"
         at = " (no application frame on the stack)" if call_site is None else f" for application frame `{call_site}`"
+    elif origin == UNKNOWN:
+        who = f"a caller no longer on the stack{'' if location is None else f', through `{location}`'}"
+        at = "," if kind == XML_PARSER else ""
     if kind == XML_PARSER:
         return (
             f"{who[0].upper()}{who[1:]}{at} created an XML parser from {target} without disabling DOCTYPE declarations"

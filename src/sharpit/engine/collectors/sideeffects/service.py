@@ -57,13 +57,19 @@ def _sinks_reason(processes: bool, files: bool) -> str:
     return base + proc + fil
 
 
+def _notes(group: GroupStatus) -> str:
+    notes = [f"waiting for {', '.join(group.waiting)}"] if group.waiting else []
+    if group.replaced:
+        notes.append(
+            f"{', '.join(group.replaced)} was replaced after it was first watched: a call to the earlier or the new"
+            " one can be missing, or listed as a library's"
+        )
+    return f" ({'; '.join(notes)})" if notes else ""
+
+
 def _checks_reason(groups: Mapping[str, GroupStatus]) -> str:
     """JavaAgentService.securitySinksReason: the check groups that run, then those that do not and why."""
-    on = [
-        group.label + (f" (waiting for {', '.join(group.waiting)})" if group.waiting else "")
-        for group in groups.values()
-        if group.reason is None
-    ]
+    on = [group.label + _notes(group) for group in groups.values() if group.reason is None]
     off = [f"{group.label} ({group.reason})" for group in groups.values() if group.reason is not None]
     return f"Security checks: {', '.join(on) or 'none run'}{f'; off: {"; ".join(off)}' if off else ''}. "
 

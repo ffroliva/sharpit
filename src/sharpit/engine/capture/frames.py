@@ -23,6 +23,9 @@ _HAND_OVER = frozenset(
     for directory in _STDLIB
     for name in ("functools.py", "threading.py", "concurrent/futures/thread.py")
 )
+_ASYNCIO = tuple(directory + "asyncio" + os.sep for directory in _STDLIB)
+# where asyncio runs a callback or a task, and where a loop without Python frames (uvloop) is run from
+_EVENT_LOOP = frozenset(directory + name for directory in _ASYNCIO for name in ("events.py", "runners.py"))
 
 
 @functools.lru_cache(maxsize=4096)
@@ -48,9 +51,22 @@ def is_runtime_frame(filename: str) -> bool:
 
 
 @functools.lru_cache(maxsize=4096)
+def is_own_frame(filename: str) -> bool:
+    """True for sharpit's own code."""
+    return os.path.normcase(os.path.abspath(filename)).startswith(_SHARPIT)
+
+
+@functools.lru_cache(maxsize=4096)
 def is_hand_over_frame(filename: str) -> bool:
     """True for the standard-library modules that call what they were handed: a frame there did not choose the call."""
-    return os.path.normcase(os.path.abspath(filename)) in _HAND_OVER
+    path = os.path.normcase(os.path.abspath(filename))
+    return path in _HAND_OVER or path.startswith(_ASYNCIO)
+
+
+@functools.lru_cache(maxsize=4096)
+def is_event_loop_frame(filename: str) -> bool:
+    """True where the event loop calls a task or a callback: the frames above it run the loop, and asked for nothing."""
+    return os.path.normcase(os.path.abspath(filename)) in _EVENT_LOOP
 
 
 def _greenlet_parent() -> Any:

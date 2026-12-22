@@ -7,7 +7,9 @@ drops its oldest row, counted.
 
 from __future__ import annotations
 
+import threading
 from collections import deque
+from collections.abc import Callable
 
 from sharpit.engine.capture.journal import Event, JournalSink
 
@@ -15,22 +17,31 @@ RING_CAPACITY = 10_000  # the store's MAX_PENDING (SideEffectsStore.java:46)
 RINGED = ("processes", "files", "security-sinks")
 
 
+def _nothing() -> None:
+    return None
+
+
 class SensorRows:
     def __init__(self) -> None:
         self._rings: dict[object, deque[dict[str, object]]] = {name: deque(maxlen=RING_CAPACITY) for name in RINGED}
         self._dropped: dict[object, int] = dict.fromkeys(RINGED, 0)
         self._cleared: dict[str, int] = dict.fromkeys(RINGED, 0)
+        self.before_read: Callable[[], None] = _nothing  # publishes what a ``HandOver`` still holds
 
     def append(self, row: dict[str, object]) -> None:
         source = row.get("source")
         if (ring := self._rings.get(source)) is None:
             return
         if len(ring) == RING_CAPACITY:
-            # shortcut: two racing appends may count one drop twice or not at all; the count is advisory
-            self._dropped[source] += 1
+            self.count_dropped(source)
         ring.append(row)
 
+    def count_dropped(self, source: object) -> None:
+        # shortcut: two racing appends may count one drop twice or not at all; the count is advisory
+        self._dropped[source] += 1
+
     def drain(self, sensor: str) -> list[dict[str, object]]:
+        self.before_read()
         ring = self._rings.get(sensor)
         if ring is None:
             return []
@@ -93,3 +104,40 @@ class TeeSink:
 
     def count_dropped(self, key: str) -> None:
         self._journal.count_dropped(key)
+
+
+class HandOver:
+    """Rows a callback inside the host's own call leaves without a lock; the end of a request or a read publishes them.
+
+    ``close`` ends a recording exactly: what a call still in progress adds after it reaches nobody.
+    """
+
+    def __init__(self, sink: TeeSink, rows: SensorRows) -> None:
+        self._sink = sink
+        self._counts = rows
+        self._held: deque[dict[str, str | int | bool | None]] | None = None
+        self._publishing = threading.Lock()  # a reader waits for rows another one is moving; ``put`` never takes it
+
+    def open(self) -> None:
+        self._held = deque(maxlen=RING_CAPACITY)
+
+    def put(self, row: dict[str, str | int | bool | None]) -> None:
+        if (held := self._held) is None:
+            return
+        if len(held) == RING_CAPACITY:
+            self._counts.count_dropped(row["source"])
+        held.append(row)
+
+    def flush(self) -> None:
+        self._publish(self._held)
+
+    def close(self) -> None:
+        held, self._held = self._held, None
+        self._publish(held)
+
+    def _publish(self, held: deque[dict[str, str | int | bool | None]] | None) -> None:
+        if held is None:
+            return
+        with self._publishing:
+            for _ in range(len(held)):  # not until it is empty: a busy host could keep adding
+                self._sink.offer_flat(held.popleft())

@@ -126,7 +126,7 @@ class Recorder:
         self.waiting: tuple[str, ...] = ("never settled",)
         self._on_seen = on_seen
 
-    def settled(self, reason: str | None, waiting: tuple[str, ...]) -> None:
+    def settled(self, reason: str | None, waiting: tuple[str, ...], _codes: object = ()) -> None:
         self.reason, self.waiting = reason, waiting
 
     def seen(
@@ -281,9 +281,11 @@ def test_a_keyword_lookup_runs_no_comparison_of_the_hosts(hub: WatchHub, library
 
     options = {Key("usedforsecurity"): False}
     recorder = Recorder(Watch(LIBRARY, "digest", _all, (Argument("name"), SECURITY)))
+    library.digest("md5", **options)  # Python itself compares the key with the parameter names
+    unwatched = list(ran)
     hub.enable(recorder)
     library.digest("md5", **options)
-    assert ran == []
+    assert ran == unwatched * 2
     assert recorder.values == [("md5", None)]
 
 

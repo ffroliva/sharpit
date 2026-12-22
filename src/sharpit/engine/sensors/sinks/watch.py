@@ -1,19 +1,26 @@
 """The process-wide watch of named Python functions: one ``sys.monitoring`` tool id, shaped like the audit hub.
 
-A watcher names functions by module and qualified name. The hub looks the module up in ``sys.modules`` (it never imports
-one), sets a local ``PY_START`` event on the function's code object, and hands the watcher the one argument the watch
-names. Code the watch does not name costs nothing. The id is claimed when the first function is found and released, with
-every local event, when nothing is left to watch.
+A watcher names functions by module and qualified name. The hub looks the module up in ``sys.modules`` (never importing
+it), sets a local ``PY_START`` event on the function's code object, and hands the watcher the arguments the watch names:
+their value when it is of an exact built-in type, or the name of their type. Code the watch does not name costs nothing.
+The id is claimed when the first function is found and released, with every local event, when nothing is left to watch.
 
-The callback never raises into the host, never returns ``DISABLE``, takes no lock of the hub, and shares the audit
-hub's busy flag, so neither can fire from inside the other. Watchers, code objects and frames are never kept: a dropped
-application, a reloaded module and the watched call's arguments are freed as without a watch.
+The callback never raises an error of its own into the host, never returns ``DISABLE``, takes no lock, and shares the
+audit hub's busy flag, so neither can fire from inside the other. What a signal handler raises while the callback runs
+(a Ctrl+C) is the host's and passes through. Watchers, code objects and frames are never kept: a dropped application, a
+reloaded module and the watched call's arguments are freed as without a watch.
+
+Python 3.12 builds a dictionary of all the call's locals when a watch names an argument, and keeps it on the frame until
+the call returns; it is emptied before the callback ends. Python refills it before it runs a trace function or writes
+locals back, so no variable of the host changes. From 3.13 on, only the arguments a watch names are read.
 """
 
 from __future__ import annotations
 
 import contextlib
 import inspect
+import opcode
+import os
 import sys
 import threading
 import weakref
@@ -23,6 +30,7 @@ from types import CodeType, FrameType, FunctionType, ModuleType
 from typing import Any, Protocol, cast
 
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST, RequestInfo
+from sharpit.engine.capture.frames import is_own_frame
 from sharpit.engine.sensors.allocator import MonitoringTool, MonitoringToolAllocator, allocator
 from sharpit.engine.sensors.audit import BUSY
 
@@ -31,6 +39,10 @@ _STALL = "another monitoring tool listens to handled exceptions, beside which CP
 _READABLE = (str, bytes, int, bool, float)
 _RESUMABLE = inspect.CO_GENERATOR | inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR
 _TOOL_IDS = range(6)
+_RAISE = opcode.opmap["RAISE_VARARGS"]
+_type_name = type.__dict__["__name__"].__get__  # a metaclass may define a ``__name__`` of its own
+_UNREAD = object()
+_UNSHARED = 3  # references to a frame's 3.12 locals dictionary while only this callback uses it
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,8 +97,11 @@ class Watcher(Protocol):
         """Whether the watcher switched itself off for good."""
         ...
 
-    def settled(self, reason: str | None, waiting: tuple[str, ...]) -> None:
-        """``reason``: why nothing of it is watched, or None; ``waiting``: its modules not imported yet."""
+    def settled(
+        self, reason: str | None, waiting: tuple[str, ...], codes: tuple[tuple[int, CodeType], ...] = ()
+    ) -> None:
+        """``reason``: why nothing of it is watched, or None; ``waiting``: its modules not imported yet; ``codes``: what
+        is watched now, each with the position of its watch, to be kept weakly if at all."""
         ...
 
     def seen(
@@ -97,12 +112,14 @@ class Watcher(Protocol):
         """A watched call with an argument that was not of an accepted type."""
         ...
 
-    def failed(self, error: Exception) -> None: ...
+    def failed(self, error: BaseException) -> None: ...
 
 
 @dataclass(slots=True)
 class _Watched:
     code: weakref.ref[CodeType]
+    parameters: frozenset[str]
+    keywords: str | None  # the name of its ``**`` parameter
     routes: list[tuple[weakref.ref[Watcher], int]]  # the watcher, and which of its watches
 
 
@@ -121,6 +138,12 @@ def _parameters(code: CodeType) -> tuple[str, ...]:
     return code.co_varnames[: code.co_argcount + code.co_kwonlyargcount]
 
 
+def _keywords(code: CodeType) -> str | None:
+    if not code.co_flags & inspect.CO_VARKEYWORDS:
+        return None
+    return code.co_varnames[len(_parameters(code)) + bool(code.co_flags & inspect.CO_VARARGS)]
+
+
 def find(watch: Watch) -> CodeType | str | None:
     """The watched function's code object; why it cannot be watched; or None while its module is not imported."""
     module = cast("object", sys.modules.get(watch.module))
@@ -135,9 +158,52 @@ def find(watch: Watch) -> CodeType | str | None:
         return f"{watch.name} is not a Python function, so its calls cannot be watched"
     code = function.__code__
     for argument in watch.arguments:
-        if argument.name not in _parameters(code):
+        if argument.name not in _parameters(code) and not (argument.optional and _keywords(code)):
             return f"{watch.name} has no parameter named {argument.name}"
     return code
+
+
+def _read(argument: Argument, watched: _Watched, local: Any) -> object:
+    """What the watch gets for ``argument``, or ``_UNREAD``; runs no code of the value, its type or a keyword."""
+    if argument.name in watched.parameters:
+        value: object = local[argument.name]
+    else:  # a keyword may be of a str subclass with its own ``__eq__``, which a lookup would run
+        passed: dict[object, object] = local[watched.keywords]
+        value = next((passed[key] for key in passed if type(key) is str and key == argument.name), _UNREAD)
+        if value is _UNREAD:
+            return None
+    if argument.accepts is None:
+        name = _type_name(type(value))
+        return name if type(name) is str else _UNREAD
+    return value if id(type(value)) in argument.accepted_ids else _UNREAD
+
+
+def module_name(frame: FrameType) -> str | None:
+    """The frame's ``__name__`` when it is an exact string: a module's globals are the host's objects."""
+    name = dict[str, object].get(frame.f_globals, "__name__")
+    return name if type(name) is str else None
+
+
+def _same_package(caller: FrameType | None, module: str) -> bool:
+    name = None if caller is None else module_name(caller)
+    return name is not None and name.partition(".")[0] == module.partition(".")[0]
+
+
+def _is_the_hosts(error: BaseException) -> bool:
+    """Whether a signal handler raised ``error`` while the callback ran, rather than the callback's own code.
+
+    A handler written in Python raises in a frame of its own, outside sharpit. Python's own handler of Ctrl+C has no
+    frame: its KeyboardInterrupt appears at an instruction that is not a ``raise``.
+    shortcut: an ``Exception`` raised by a handler is taken for the reader's; tell them apart when a host reports it.
+    """
+    if isinstance(error, Exception):
+        return False
+    trace = error.__traceback__
+    while trace is not None and trace.tb_next is not None:
+        trace = trace.tb_next
+    if trace is None or not is_own_frame((code := trace.tb_frame.f_code).co_filename):
+        return True
+    return isinstance(error, KeyboardInterrupt) and code.co_code[trace.tb_lasti] != _RAISE
 
 
 class WatchHub:
@@ -148,6 +214,8 @@ class WatchHub:
         self._watched: dict[int, _Watched] = {}  # by id(code); replaced whole, the callback only reads it
         self._pending: tuple[str, ...] = ()  # modules a watcher waits for
         self._recheck = False  # something changed that only a new look at every watch settles
+        # whether another tool handled exceptions at the last look; None when no watched function depends on it
+        self._beside: bool | None = None
         self._lock = threading.Lock()
 
     def enable(self, watcher: Watcher) -> None:
@@ -161,18 +229,21 @@ class WatchHub:
                 self._sync()
 
     def refresh(self) -> None:
-        """Watch what was imported, reloaded or switched off since the last look: at the start of a host request.
+        """Watch what was imported, freed or switched off since the last look: at the start of a host request.
 
-        shortcut: a module replaced while the host still holds its old function is not seen until the next switch;
-        compare every watched function per request when that matters.
+        shortcut: a function replaced while the host still holds the earlier one is not watched until the next switch;
+        its watcher can tell from ``find``. Compare every watched function per request when that is not enough.
         """
-        if not self._recheck:
-            for name in self._pending:
-                if name in sys.modules:
-                    break
-            else:
-                return
-        self._sync_unless_busy()
+        if self._recheck or self._changed():
+            self._sync_unless_busy()
+
+    def _changed(self) -> bool:
+        if self._beside is not None and self._beside is not self._exceptions_monitored():
+            return True
+        for name in self._pending:  # noqa: SIM110 - per request: no generator
+            if name in sys.modules:
+                return True
+        return False
 
     def recheck(self) -> None:
         """Ask for a new look at the next ``refresh``; safe inside the callback, where the lock is not taken."""
@@ -206,10 +277,10 @@ class WatchHub:
                     tool.release()
 
     def _settle(self) -> None:
-        self._recheck = False
+        self._recheck, self._beside = False, None
         self._watchers = {key: ref for key, ref in self._watchers.items() if ref() is not None}
         wanted: dict[int, tuple[CodeType, _Watched]] = {}
-        ready: list[tuple[Watcher, tuple[str, ...]]] = []
+        ready: list[tuple[Watcher, tuple[str, ...], tuple[tuple[int, CodeType], ...]]] = []
         pending: list[str] = []
         for ref in self._watchers.values():
             watcher = ref()
@@ -220,14 +291,17 @@ class WatchHub:
             if reason is not None or not codes:
                 watcher.settled(reason, waiting)
                 continue
-            ready.append((watcher, waiting))
+            ready.append((watcher, waiting, tuple(codes)))
             for position, code in codes:
-                entry = wanted.setdefault(id(code), (code, _Watched(weakref.ref(code, self._gone), [])))
+                if (entry := wanted.get(id(code))) is None:
+                    named = frozenset(_parameters(code))
+                    entry = code, _Watched(weakref.ref(code, self._gone), named, _keywords(code), [])
+                    wanted[id(code)] = entry
                 entry[1].routes.append((ref, position))
         self._pending = tuple(pending)
         taken = bool(wanted) and not self._claimed()
-        for watcher, waiting in ready:
-            watcher.settled(IDS_TAKEN if taken else None, waiting)
+        for watcher, waiting, watched in ready:
+            watcher.settled(IDS_TAKEN if taken else None, waiting, () if taken else watched)
         self._arm({} if taken else wanted)
 
     def _look(self, watcher: Watcher) -> tuple[list[tuple[int, CodeType]], str | None, tuple[str, ...]]:
@@ -241,8 +315,9 @@ class WatchHub:
                 return [], found, ()
             else:
                 if found.co_flags & _RESUMABLE:
-                    self._recheck = True  # the other tool may come or go between two requests
-                    if self._exceptions_monitored():
+                    if self._beside is None:
+                        self._beside = self._exceptions_monitored()
+                    if self._beside:
                         return [], f"{watch.name} is a coroutine or a generator, and {_STALL}", ()
                 codes.append((position, found))
         return codes, None, tuple(dict.fromkeys(waiting))
@@ -253,10 +328,11 @@ class WatchHub:
         if (monitoring := self._tools.monitoring) is None:
             return False
         own = None if self._tool is None else self._tool.tool_id
+        get_tool = monitoring.get_tool  # per request: looked up once
         for tool_id in _TOOL_IDS:
             if (
-                tool_id != own
-                and monitoring.get_tool(tool_id) is not None
+                get_tool(tool_id) is not None
+                and tool_id != own
                 and monitoring.get_events(tool_id) & monitoring.events.EXCEPTION_HANDLED
             ):
                 return True
@@ -293,27 +369,43 @@ class WatchHub:
                 self._deliver(watched, sys._getframe(1))  # pyright: ignore[reportPrivateUsage]
             finally:
                 BUSY.active = False
-        except Exception:  # noqa: S110 - as above
-            pass
+        except BaseException as error:
+            if _is_the_hosts(error):
+                raise
 
     @staticmethod
     def _deliver(watched: _Watched, frame: FrameType) -> None:
         request = REQUEST.get()
-        for ref, position in watched.routes:
-            watcher = ref()
-            if watcher is None or watcher.spent:
-                continue
-            if request is not None and request.context_id != watcher.context_id:
-                continue
-            try:
-                watch = watcher.watches[position]
-                value: object = frame.f_locals[watch.arguments[0].name]
-                if id(type(value)) in watch.arguments[0].accepted_ids:
-                    watcher.seen(watch, (value,), frame.f_back, request)
-                else:
-                    watcher.unread()
-            except Exception as error:  # noqa: BLE001 - one watcher's error is its own
-                watcher.failed(error)
+        caller = frame.f_back
+        local: Any = None
+        try:
+            for ref, position in watched.routes:
+                watcher = ref()
+                if watcher is None or watcher.spent:
+                    continue
+                if request is not None and request.context_id != watcher.context_id:
+                    continue
+                try:
+                    watch = watcher.watches[position]
+                    if not watch.own_calls and _same_package(caller, watch.module):
+                        continue
+                    if watch.arguments and local is None:
+                        local = frame.f_locals
+                    values = tuple([_read(argument, watched, local) for argument in watch.arguments])
+                    if _UNREAD in values:
+                        watcher.unread()
+                    else:
+                        watcher.seen(watch, values, caller, request)
+                except BaseException as error:
+                    if _is_the_hosts(error):
+                        raise
+                    watcher.failed(error)  # one watcher's error is its own
+        finally:
+            # 3.12 only; what another tool holds as well is left to it
+            if type(local) is dict and sys.getrefcount(cast("object", local)) <= _UNSHARED:
+                local.clear()
 
 
 hub = WatchHub()
+if sys.platform != "win32":  # else a child forked during another thread's switch waits for the lock for ever
+    os.register_at_fork(before=hub._lock.acquire, after_in_parent=hub._lock.release, after_in_child=hub._lock.release)
