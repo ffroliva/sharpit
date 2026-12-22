@@ -60,7 +60,7 @@ TOPICS = {
     "decision-connection-pool-evidence": (
         "docs/decisions/connection-pool-evidence.md",
         "Connection pool evidence",
-        "Why pool waits stay unknown and what proves that no checkout waited",
+        "Why pool waits stay unknown and why a pool timeout is given to no pool",
     ),
 }
 

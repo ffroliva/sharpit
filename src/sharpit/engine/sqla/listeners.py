@@ -295,7 +295,8 @@ def add(ctx: SharpitContext, *, statements: bool, discovery: bool) -> bool:
 def remove(ctx: SharpitContext) -> None:
     with _lock:
         dispatch.remove_context(ctx)
-        _statement_contexts.pop(ctx.context_id, None)
+        if _statement_contexts.pop(ctx.context_id, None) is not None:
+            ctx.capture.connections_interrupted = True
         _discovery_contexts.pop(ctx.context_id, None)
         _sync_listeners()
 

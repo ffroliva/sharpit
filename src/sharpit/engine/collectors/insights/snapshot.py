@@ -76,7 +76,7 @@ class Snapshot:
     sql_capture_recorded: bool = True
     sql_capture_complete: bool = True
     open_transactions: tuple[dict[str, object], ...] = ()
-    pools: Pools = field(default_factory=Pools)  # ``poolFacts``
+    pools: Pools = Pools()  # ``poolFacts``
     open_connections: OpenConnections = OpenConnections()  # ``openConnections``: read before the journal
 
     @cached_property

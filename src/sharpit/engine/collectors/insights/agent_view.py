@@ -34,7 +34,8 @@ _JUDGED = (
         r"(?:it is|they are) not reported\."
         r"|\d+ statements? that SQL after the handler returned reports on the same route, from the same call site, "
         r"(?:is|are) left to it, which names the cause\."
-        r"|\d+ data sources? never had every connection in use, or had no pool limit\.)"
+        r"|\d+ data sources? had a free connection at every checkout and release in the recorded window, or had no "
+        r"pool limit\.)"
     )
 )
 _BARE = re.compile(r"<[A-Za-z]+>|[A-Za-z0-9._/:-]+")

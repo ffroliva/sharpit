@@ -5,8 +5,7 @@ listener, so the budget covers the whole path (checkout hook, routing, pool name
 alternate and the first side swaps every round, through tests/overhead.py; how to read a failure:
 docs/development/overhead-budgets.md.
 
-The engine is a file-backed ``QueuePool`` of one connection, so every checkout and release finds the pool full: the
-occupancy sample takes its longest path and marks the pool each time.
+The engine is a file-backed ``QueuePool`` of one connection: its counters are read at every checkout and release.
 """
 
 from __future__ import annotations
@@ -63,20 +62,19 @@ def test_connection_journal_event_overhead_budget(handle: SharpitHandle, monkeyp
         return (time.perf_counter_ns() - started) // PER_ROUND
 
     run()  # warm the pool and the first-connect work
-    # the timed path samples a bounded queue pool at each checkout and release, and finds it full every time
+    # the timed path reads the counters of a bounded queue pool at each checkout and release
     marks, sampled = leases.marks_of(engine.pool), 0
     sample = leases.PoolMarks.sample
 
     def counted_sample(self: leases.PoolMarks) -> None:
         nonlocal sampled
-        before = self.full_ns
         sample(self)
-        sampled += self.full_ns > before
+        sampled += 1
 
     with monkeypatch.context() as patch:
         patch.setattr(leases.PoolMarks, "sample", counted_sample)
         run()
-    assert marks.maximum == 1
+    assert (marks.maximum, marks.most) == (1, 1)
     assert sampled == 2 * PER_ROUND
 
     def listen(armed: bool) -> None:

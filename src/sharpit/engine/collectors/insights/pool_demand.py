@@ -1,18 +1,13 @@
-"""What the recorded connections say about each pool's demand (BootUI ``PoolDemand.measure``, v2.8.0).
+"""What the recorded connections say about each data source (BootUI ``PoolDemand.measure``, v2.8.0).
 
 BootUI measures how long each checkout waited. SQLAlchemy reports no wait, so sharpit never computes one from a zero:
-``Measurement.waits`` says what is proven instead.
-
-- ``none``: no checkout of the window waited, because the pool has no queue or never had every slot taken;
-- ``timed-out``: at least one checkout waited the pool's whole timeout and got nothing;
-- ``unknown``: neither is proven, and ``unknown_because`` says why. A pool that was full may have made callers wait.
+``Measurement.free_of_waits`` says only whether the evidence rules every wait of the recorded window out.
 
 Not ported, because each needs the wait of the checkouts that succeeded: the queue-pressure trigger, the wait
 percentiles, the peak queue and the first-in first-out replay that sizes a larger pool.
 
 A pool timeout fires no pool event. It is read from the exceptions the capture recorded, so its count is a minimum. The
-exception names no pool. ``_attributed`` names one only when every other pool is excluded by evidence; otherwise the
-timeout is reported without an owner (``Unowned``), with the pools that cannot be excluded.
+exception names no pool, and nothing else tells which one it was, so a timeout belongs to no data source here.
 """
 
 from __future__ import annotations
@@ -22,21 +17,16 @@ from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import Literal, NamedTuple, cast
+from typing import NamedTuple, cast
 
 from sharpit.engine.collectors.insights.requests import Request, count, most_at_once, project_requests, text_or_none
 from sharpit.engine.collectors.insights.snapshot import Snapshot
-from sharpit.engine.sqla.leases import PoolFacts, Pools, Reason
+from sharpit.engine.sqla.leases import PoolFacts
 
 POOL_TIMEOUT = "sqlalchemy.exc.TimeoutError"  # SQLAlchemy raises it for a pool timeout and nothing else
-# a handler releases what it holds before the timeout is recorded. If that takes longer, the timeout loses its owner
-RECORDED_WITHIN_MS = 1_000
 
-Waits = Literal["none", "timed-out", "unknown"]
-# "unregistered": no pool of that name is known. "unattributed-timeout": a pool timed out, and it may be this one.
-# "forgotten": more pools are gone than are remembered, and one of them may have had the name
-Unknown = Reason | Literal["unregistered", "unattributed-timeout", "forgotten"]
 Span = tuple[int, int]
+Owner = tuple[str | None, Request | None]  # the request id of an event, and its request when that was recorded
 
 
 class Held(NamedTuple):
@@ -67,12 +57,10 @@ class HoldTime:
 @dataclass(frozen=True)
 class Measurement:
     data_source: str
-    facts: PoolFacts | None
-    waits: Waits
-    unknown_because: tuple[Unknown, ...]
+    pools: tuple[PoolFacts, ...]  # every known pool that had the name; ``hold`` and the counts are of all of them
+    free_of_waits: bool  # False: unknown
     completed: int
     in_flight: int
-    timeouts: int  # a minimum: only those that left a handler or were logged
     connect_errors: int
     hold: HoldTime
     most_per_request: int
@@ -81,41 +69,18 @@ class Measurement:
 
 @dataclass
 class Demand:
-    """One data source's evidence and what it measures."""
+    """The recorded connections of one data source."""
 
     data_source: str
     held: list[Held] = field(default_factory=list[Held])
-    timeouts: list[tuple[str | None, Request | None]] = field(default_factory=list[tuple[str | None, Request | None]])
     connect_errors: int = 0
-
-
-@dataclass(frozen=True)
-class Suspects:
-    """The pools that cannot be excluded as the one that timed out."""
-
-    names: frozenset[str] = frozenset()  # registered engines' pools, present or past
-    unregistered: bool = False  # a pool of an engine that is not registered
-    unseen: bool = False  # the pools that were observed do not account for the timeout
-
-    def __or__(self, other: Suspects) -> Suspects:
-        return Suspects(
-            self.names | other.names, self.unregistered or other.unregistered, self.unseen or other.unseen
-        )  # fmt: skip
-
-
-@dataclass
-class Unowned:
-    """The timeouts whose pool is not proven, and the suspects of all of them."""
-
-    timeouts: list[tuple[str | None, Request | None]]
-    suspects: Suspects
 
 
 @dataclass(frozen=True)
 class Analysis:
     demands: tuple[tuple[Demand, Measurement], ...]
+    timeouts: tuple[Owner, ...]
     unplaced: int  # connection events without a data source name or a checkout time
-    unowned: Unowned
 
 
 class _Merged:
@@ -200,82 +165,31 @@ def _hold_time(completed: list[Held], elsewhere: Mapping[str, list[Span]]) -> Ho
     return HoldTime(total, sql_total, outbound_total, top if top and non_sql_by_route[top] else None)
 
 
-def _why_unknown(pools: Pools, demand: Demand, suspects: Suspects) -> tuple[Unknown, ...]:
-    """Every reason a wait cannot be ruled out for the recorded checkouts, at any pool that had the name; empty when
-    none is left. The first of them may have begun to wait one pool timeout before it got its connection; without a
-    timeout, at any time."""
-    generations = [facts for facts in pools if facts.data_source == demand.data_source]
-    if not generations:
-        return ("unregistered",)
-    if not demand.held:
-        return ("not-followed",)
-    first = min(lease.obtained_ns for lease in demand.held)
-    found: dict[Unknown, None] = {}
-    for facts in generations:
-        start = 0 if facts.timeout_ms is None else first - facts.timeout_ms * 1_000_000
-        if facts.doubt is not None:
-            found |= {reason: None for reason, last_ns in facts.doubt.reasons.items() if last_ns >= start}
-        if pools.forgotten_ns and pools.forgotten_ns >= start:
-            found["forgotten"] = None
-    if demand.data_source in suspects.names:
-        found["unattributed-timeout"] = None
-    return tuple(found)
+def _window_is_whole(snapshot: Snapshot) -> bool:
+    """No event of the recorded window is missing: a missing one can be a timeout, or a pool that was full."""
+    return (
+        snapshot.pools.complete
+        and snapshot.available("exception")
+        and not (snapshot.cleared_events or snapshot.http_suspended or snapshot.status.get("droppedEvents"))
+    )
 
 
 def _measured(
-    snapshot: Snapshot, demand: Demand, suspects: Suspects, elsewhere: Mapping[str, list[Span]]
+    snapshot: Snapshot, demand: Demand, elsewhere: Mapping[str, list[Span]], *, can_be_free: bool
 ) -> Measurement:
-    facts = snapshot.pools.named.get(demand.data_source)
+    pools = tuple(facts for facts in snapshot.pools.known if facts.data_source == demand.data_source)
     completed = [lease for lease in demand.held if not lease.still_open]
-    unknown = () if demand.timeouts else _why_unknown(snapshot.pools, demand, suspects)
     return Measurement(
         data_source=demand.data_source,
-        facts=facts,
-        waits="timed-out" if demand.timeouts else "unknown" if unknown else "none",
-        unknown_because=unknown,
+        pools=pools,
+        free_of_waits=can_be_free and bool(pools) and not any(facts.may_have_waited for facts in pools),
         completed=len(completed),
         in_flight=len(demand.held) - len(completed),
-        timeouts=len(demand.timeouts),
         connect_errors=demand.connect_errors,
         hold=_hold_time(completed, elsewhere) if snapshot.available("sql") else HoldTime(),
         most_per_request=max((most_at_once(_spans(leases)) for leases in _by_request(demand.held).values()), default=1),
         leaked=snapshot.open_connections.leaked.get(demand.data_source, 0),
     )
-
-
-def _excluded(facts: PoolFacts, at_ms: int) -> bool:
-    """The pool provably did not raise a timeout recorded at ``at_ms``: it always had a free connection until then, it
-    never times out, or it was gone. A caller that waits, and then its exception, keep the pool alive.
-
-    That it was not full lately is no proof: an exception can be recorded long after it was raised."""
-    doubt = facts.doubt
-    if doubt is None or doubt.after_ms > at_ms:
-        return True
-    if facts.timeout_ms is None and "unknown-pool" not in doubt.reasons:
-        return True
-    return facts.gone_ms is not None and facts.gone_ms < at_ms - RECORDED_WITHIN_MS
-
-
-def _fits(facts: PoolFacts, at_ms: int) -> bool:
-    """The pool can have been full while the caller waited. If not, a pool that was not observed may have timed out."""
-    if facts.doubt is None or facts.timeout_ms is None:
-        return False
-    return facts.doubt.until_ms >= at_ms - RECORDED_WITHIN_MS - facts.timeout_ms
-
-
-def _attributed(pools: Pools, at_ms: int) -> str | Suspects:
-    """The data source of the pool that raised a timeout recorded at ``at_ms``, when every other pool is excluded."""
-    left = [facts for facts in pools if not _excluded(facts, at_ms)]
-    names = frozenset(facts.data_source for facts in left if facts.data_source is not None)
-    unregistered = any(facts.data_source is None for facts in left)
-    unseen = (
-        at_ms < pools.followed_ms
-        or (pools.forgotten_ms > 0 and pools.forgotten_ms >= at_ms - RECORDED_WITHIN_MS)
-        or not any(_fits(facts, at_ms) for facts in left)
-    )
-    if len(names) == 1 and not unregistered and not unseen:
-        return next(iter(names))
-    return Suspects(names, unregistered, unseen)
 
 
 def _elsewhere(demands: Iterable[Demand], data_source: str) -> dict[str, list[Span]]:
@@ -289,13 +203,12 @@ def _elsewhere(demands: Iterable[Demand], data_source: str) -> dict[str, list[Sp
 
 
 class _Collector:
-    """``collectEvents``: each data source's connections, failed connects and timeouts."""
+    """``collectEvents``: each data source's connections and failed connects, and the timeouts."""
 
     def __init__(self, snapshot: Snapshot) -> None:
         self.snapshot = snapshot
         self.demands: dict[str, Demand] = {}
         self.unplaced = 0
-        self.unowned = Unowned([], Suspects())
 
     @cached_property
     def requests(self) -> dict[str, Request]:
@@ -305,7 +218,7 @@ class _Collector:
     def _demand(self, data_source: str) -> Demand:
         return self.demands.setdefault(data_source, Demand(data_source))
 
-    def _owner(self, event: dict[str, object]) -> tuple[str | None, Request | None]:
+    def _owner(self, event: dict[str, object]) -> Owner:
         owner = self.snapshot.request_index.owner(event)
         if owner is None:
             return text_or_none(event.get("requestId")), None
@@ -339,7 +252,7 @@ class _Collector:
                     Held(lease.obtained_ns, opened.at_ns, -1, lease.request_id, request, still_open=True)
                 )
 
-    def _pool_timeouts(self) -> Iterator[tuple[dict[str, object], tuple[str | None, Request | None]]]:
+    def timeouts(self) -> Iterator[Owner]:
         """The timeouts, then the errors the application raised from one. The same timeout can be logged and then
         wrapped, so a wrapper counts only in a request without a timeout yet: the count stays a minimum."""
         wrappers: list[dict[str, object]] = []
@@ -349,23 +262,14 @@ class _Collector:
             if event.get("exceptionClass") == POOL_TIMEOUT:
                 owner = self._owner(event)
                 counted.add(owner[0])
-                yield event, owner
+                yield owner
             elif isinstance(types, list) and POOL_TIMEOUT in cast("list[object]", types):
                 wrappers.append(event)
         for event in wrappers:
             owner = self._owner(event)
             if owner[0] not in counted:
                 counted.add(owner[0])
-                yield event, owner
-
-    def timeouts(self) -> None:
-        for event, owner in self._pool_timeouts():
-            found = _attributed(self.snapshot.pools, count(event.get("epochMillis")) or 0)
-            if isinstance(found, Suspects):
-                self.unowned.timeouts.append(owner)
-                self.unowned.suspects |= found
-            else:
-                self._demand(found).timeouts.append(owner)
+                yield owner
 
 
 def analyse(snapshot: Snapshot) -> Analysis:
@@ -373,12 +277,14 @@ def analyse(snapshot: Snapshot) -> Analysis:
     for event in snapshot.records.get("connection", ()):
         collector.connection(event)
     collector.open_leases()
-    collector.timeouts()
-    demands, suspects = collector.demands.values(), collector.unowned.suspects
+    demands, timeouts = collector.demands.values(), tuple(collector.timeouts())
+    can_be_free = not timeouts and _window_is_whole(snapshot)
     return Analysis(
-        tuple((d, _measured(snapshot, d, suspects, _elsewhere(demands, d.data_source))) for d in demands),
+        tuple(
+            (d, _measured(snapshot, d, _elsewhere(demands, d.data_source), can_be_free=can_be_free)) for d in demands
+        ),
+        timeouts,
         collector.unplaced,
-        collector.unowned,
     )
 
 

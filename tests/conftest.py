@@ -610,9 +610,10 @@ def readable_source(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def no_earlier_pools(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The connection pools of earlier tests are the process's: any of them could have raised a pool timeout."""
+    """The connection pools of earlier tests are the process's: a finding lists them all."""
     from sharpit.engine.sqla import leases
 
     monkeypatch.setattr(leases, "_marks", {})
     monkeypatch.setattr(leases, "_gone", deque())
-    monkeypatch.setattr(leases, "_forgotten", (0, 0))
+    monkeypatch.setattr(leases, "_left_out", False)
+    monkeypatch.setattr(leases, "_lost", False)

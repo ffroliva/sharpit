@@ -298,8 +298,8 @@ def test_a_clean_pool_of_a_cleared_window_is_not_called_free_of_waits(tmp_path: 
     assert UNKNOWN in shop.reason()
 
 
-def test_a_connect_that_outlasts_the_pool_timeout_after_a_wait_leaves_the_wait_unknown(tmp_path: pathlib.Path):
-    """The wait began more than one pool timeout before the first recorded checkout."""
+def test_a_pool_that_was_full_before_the_first_recorded_checkout_leaves_the_wait_unknown(tmp_path: pathlib.Path):
+    """The first recorded caller can have waited, and then connected for longer than the pool timeout."""
     shop = Shop(tmp_path)
     engine = shop.engine("a", pool_timeout=0.2)
     shop.register("a", engine)
@@ -449,7 +449,7 @@ def test_a_pool_that_always_had_a_free_connection_is_reported_as_free_of_waits(t
     shop = Shop(tmp_path, "a")
     assert [shop.client.get("/use/a").status_code for _ in range(3)] == [200] * 3
     assert shop.findings() == []
-    assert shop.reason() == f"1 data source {CLEAN}"
+    assert shop.reason().endswith(f". 1 data source {CLEAN}")
 
 
 def test_a_clean_pool_still_reads_as_clean_after_its_engine_was_disposed(tmp_path: pathlib.Path):
@@ -458,7 +458,7 @@ def test_a_clean_pool_still_reads_as_clean_after_its_engine_was_disposed(tmp_pat
         shop.use("a")
         shop.engines["a"].dispose()
         gc.collect()
-    assert shop.reason() == f"1 data source {CLEAN}"
+    assert shop.reason().endswith(f". 1 data source {CLEAN}")
 
 
 def test_healthy_pools_that_are_gone_leave_no_record_and_no_doubt(tmp_path: pathlib.Path):
@@ -467,7 +467,8 @@ def test_healthy_pools_that_are_gone_leave_no_record_and_no_doubt(tmp_path: path
     for _ in range(80):
         shop.engine("passing").raw_connection().close()
     gc.collect()
-    assert shop.reason() == f"1 data source {CLEAN}"
+    assert f"1 data source {CLEAN}" in shop.reason()
+    assert UNKNOWN not in shop.reason()
 
 
 @pytest.mark.parametrize("pool_timeout", [None, float("inf")])
@@ -478,7 +479,7 @@ def test_a_pool_without_a_timeout_does_not_fail_the_report(tmp_path: pathlib.Pat
     answer = shop.client.get("/sharpit/api/runtime-insights")
     assert answer.status_code == 200
     check = next(c for c in answer.json()["checks"] if c["kind"] == "pool-demand")
-    assert check["reason"] == f"1 data source {CLEAN}"
+    assert check["reason"].endswith(f". 1 data source {CLEAN}")
 
 
 def test_a_wait_at_a_pool_that_was_then_replaced_is_unknown(tmp_path: pathlib.Path):

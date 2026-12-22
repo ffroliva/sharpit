@@ -33,11 +33,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
   SQLState, ported from BootUI. The message, user and password are never stored; the data source name holds the host,
   port and database. The time waited is reported as unknown, because SQLAlchemy does not report it. A connection refused
   to asyncpg and a failed `Engine.raw_connection()` do not appear, because SQLAlchemy fires no event for them.
-- Runtime Insights check `pool-demand`, ported from BootUI, reports a connection pool whose checkouts timed out, with the
-  share of hold time spent outside SQL. SQLAlchemy does not name the pool that timed out: it is named only when every
-  other observed pool is excluded, otherwise the finding lists the pools that are not. SQLAlchemy does not report how
-  long a checkout waited, so a pool that reached its limit without a recorded timeout is counted as undecided, and no
-  larger pool size is suggested.
+- Runtime Insights check `pool-demand`, ported from BootUI, reports the connection checkouts that timed out and their
+  routes. BootUI names the data source; SQLAlchemy does not report which pool a timeout came from, so the finding lists
+  the pools known in the process with the limit, the pool timeout and the most connections checked out at once of each.
+  It also shows the share of hold time spent outside SQL per data source. SQLAlchemy does not report how long a checkout
+  waited, so a data source whose waits are not ruled out in the recorded window is counted as undecided, and no larger
+  pool size is suggested.
 - `POST /sharpit/api/activity/journal/clear`, ported from BootUI's **Clear recording**, empties the runtime journal, the
   Side Effects rows and the retained HTTP exchanges. It needs the body `{"confirm": true}`; the counts since startup
   stay, and a running request that loses a recorded event to the clear is left out of Runtime Insights.
