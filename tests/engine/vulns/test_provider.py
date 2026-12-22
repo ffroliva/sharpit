@@ -237,3 +237,112 @@ def test_custom_provider_capped_candidates_marks_scanned_outcome_partial(tmp_sta
     assert report["scan"]["status"] == "PARTIAL"
     assert report["scan"]["packagesScanned"] == 1
     assert report["scan"]["packagesSkipped"] == 1
+
+
+def test_provider_modules_open_no_transport(no_side_effects: Any, tmp_state_dir: Path) -> None:
+    import importlib.util
+    import sys
+
+    import sharpit.engine.collectors.vulns.osv_provider as osv_provider_mod
+    import sharpit.engine.collectors.vulns.provider as provider_mod
+    from sharpit.engine.collectors.vulns.osv import OsvClient
+
+    for probe_name, source_file in (
+        ("_probe_vuln_provider", provider_mod.__file__),
+        ("_probe_vuln_osv_provider", osv_provider_mod.__file__),
+    ):
+        assert source_file is not None
+        spec = importlib.util.spec_from_file_location(probe_name, source_file)
+        assert spec is not None
+        assert spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[probe_name] = module
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            sys.modules.pop(probe_name, None)
+
+    provider = osv_provider_mod.OsvVulnerabilityProvider(OsvClient("http://osv.test", 2.0))
+    configured = SharpitSettings()
+    svc = VulnerabilityService(
+        configured,
+        provider,
+        EpssClient("http://epss.test", configured.vulnerabilities_request_timeout),
+        lambda: [PARSER],
+        DismissalStore(tmp_state_dir),
+        SingleFlight(),
+    )
+    report = svc.report()
+    assert report["scan"]["status"] == "NOT_SCANNED"
+    assert report["scan"]["scanner"] == "OSV.dev"
+    assert no_side_effects.violations == []
+
+
+def test_custom_provider_blank_display_name_defaults_to_osv_scanner_name(tmp_state_dir: Path) -> None:
+    svc = _service(FakeProvider(display_name="   "), [PARSER], tmp_state_dir)
+    assert svc.report()["scan"]["scanner"] == "OSV.dev"
+    assert svc.scan()["scan"]["scanner"] == "OSV.dev"
+
+
+def test_osv_provider_properties_and_request_outcome_defaults() -> None:
+    from sharpit.engine.collectors.vulns.osv import OsvClient
+    from sharpit.engine.collectors.vulns.osv_provider import OsvVulnerabilityProvider
+
+    provider = OsvVulnerabilityProvider(OsvClient("http://osv.test", 2.0))
+    assert provider.id == "osv"
+    assert provider.display_name == "OSV.dev"
+    assert provider.enabled is True
+    assert provider.public_network_default is True
+    assert "SHARPIT_VULNERABILITIES_OSV_ENABLED=true" in provider.disabled_message
+
+    request = ScanRequest(
+        dependencies=[PARSER],
+        candidates=[PARSER],
+        request_timeout=0.0,
+        scan_timeout=-5.0,
+        max_packages=0,
+        max_advisories=-1,
+    )
+    assert request.request_timeout == 10.0
+    assert request.scan_timeout == 60.0
+    assert request.max_packages == 1
+    assert request.max_advisories == 1
+
+    outcome = ScanOutcome("  ", "  done  ", -3, [], {"": frozenset({"X"}), "CVE-1": frozenset({"GHSA-1"})})
+    assert outcome.status == "ERROR"
+    assert outcome.message == "done"
+    assert outcome.packages_scanned == 0
+    assert outcome.raw_aliases == {"CVE-1": frozenset({"GHSA-1"})}
+
+
+def test_tools_vulnerability_service_wires_osv_provider(no_side_effects: Any, tmp_state_dir: Path) -> None:
+    from sharpit.engine.activation import ActivationStatus
+    from sharpit.engine.collectors.vulns.osv_provider import OsvVulnerabilityProvider
+    from sharpit.engine.context import SharpitContext
+    from sharpit.engine.tools import vulnerability_service
+
+    class _StubIntrospector:
+        framework = "fastapi"
+        framework_version = "0.0"
+
+        def routes(self) -> list[Any]:
+            return []
+
+        def dependencies(self) -> list[Any]:
+            return []
+
+        def app_name(self) -> str:
+            return "stub"
+
+        def app_version(self) -> str:
+            return "0.0"
+
+    ctx = SharpitContext(
+        SharpitSettings(state_dir=str(tmp_state_dir)),
+        ActivationStatus(True, "ON", "test", ()),
+        _StubIntrospector(),  # type: ignore[arg-type]
+    )
+    svc = vulnerability_service(ctx)
+    assert isinstance(svc.provider, OsvVulnerabilityProvider)
+    assert svc.report()["scan"]["scanner"] == "OSV.dev"
+    assert no_side_effects.violations == []

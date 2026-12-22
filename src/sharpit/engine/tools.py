@@ -40,6 +40,7 @@ from sharpit.engine.collectors.threads import threads_report
 from sharpit.engine.collectors.vulns.epss import EpssClient
 from sharpit.engine.collectors.vulns.inventory import inventory
 from sharpit.engine.collectors.vulns.osv import OsvClient
+from sharpit.engine.collectors.vulns.osv_provider import OsvVulnerabilityProvider
 from sharpit.engine.collectors.vulns.service import VulnerabilityService
 from sharpit.engine.context import SharpitContext
 from sharpit.engine.lowfootprint import LowFootprintService
@@ -225,7 +226,7 @@ def vulnerability_service(ctx: SharpitContext) -> VulnerabilityService:
         "vulnerabilities",
         lambda: VulnerabilityService(
             settings,
-            OsvClient(settings.vulnerabilities_osv_base_uri, timeout),
+            OsvVulnerabilityProvider(OsvClient(settings.vulnerabilities_osv_base_uri, timeout)),
             EpssClient(settings.vulnerabilities_epss_base_uri, timeout),
             inventory,
             dismissal_store(ctx),
