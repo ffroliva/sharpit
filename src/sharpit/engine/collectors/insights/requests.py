@@ -15,6 +15,7 @@ the caller says so rather than guess a route. The projection and each source's j
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 
 from sharpit.engine.collectors.insights.snapshot import LOSS_HORIZON_SLACK_MILLIS, Snapshot
@@ -123,6 +124,15 @@ def text_or_none(value: object) -> str | None:
 
 def count(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def most_at_once(spans: Iterable[tuple[int, int]]) -> int:
+    """The most spans open at once; at equal instants a release comes before a checkout (``maxHeldTogether``)."""
+    open_now = most = 0
+    for _, step in sorted(edge for start, end in spans for edge in ((start, 1), (end, -1))):
+        open_now += step
+        most = max(most, open_now)
+    return most
 
 
 def ids_withheld(snapshot: Snapshot, consequence: str) -> str | None:

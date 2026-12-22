@@ -18,12 +18,12 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Literal, NamedTuple
 
-from sharpit.engine.collectors.insights.requests import Request, count, project_requests, text_or_none
+from sharpit.engine.collectors.insights.requests import Request, count, most_at_once, project_requests, text_or_none
 from sharpit.engine.collectors.insights.snapshot import Snapshot
 from sharpit.engine.sqla.leases import PoolFacts
 
@@ -50,14 +50,7 @@ class Held(NamedTuple):
     statements: int  # -1: unknown
     request_id: str | None
     request: Request | None
-    thread: str | None
     still_open: bool
-
-
-class Occupancy(NamedTuple):
-    peak: int
-    p99: int
-    mean: float
 
 
 @dataclass(frozen=True)
@@ -84,15 +77,9 @@ class Measurement:
     in_flight: int
     timeouts: int  # a minimum: only those that left a handler or were logged
     connect_errors: int
-    occupancy: Occupancy
     hold: HoldTime
     most_per_request: int
-    nested_on_one_thread: bool | None  # None: unknown, since every task of an event loop shares its thread
     leaked: int
-
-    @property
-    def attempts(self) -> int:
-        return self.completed + self.in_flight + self.timeouts + self.connect_errors
 
 
 @dataclass
@@ -110,35 +97,6 @@ class Analysis:
     demands: tuple[tuple[Demand, Measurement], ...]
     unplaced: int  # connection events without a data source name or a checkout time
     unattributed_timeouts: int
-
-
-def _sweep(spans: Sequence[Span]) -> Occupancy:
-    """``sweepIntervals``: how many spans were open at once. At one instant a release comes before a checkout."""
-    if not spans:
-        return Occupancy(0, 0, 0.0)
-    edges = sorted(edge for start, end in spans if end > start for edge in ((start, 1), (end, -1)))
-    if not edges:
-        return Occupancy(1, 1, 0.0)
-    at_level: dict[int, int] = defaultdict(int)
-    open_now = peak = area = 0
-    previous = edges[0][0]
-    for at, step in edges:
-        at_level[open_now] += at - previous
-        area += open_now * (at - previous)
-        previous = at
-        open_now += step
-        peak = max(peak, open_now)
-    total = max(end for _, end in spans) - min(start for start, _ in spans)
-    return Occupancy(peak, _level_at(at_level, total * 0.99), area / total)
-
-
-def _level_at(at_level: dict[int, int], target: float) -> int:
-    cumulative = 0
-    for level in sorted(at_level):
-        cumulative += at_level[level]
-        if cumulative >= target:
-            return level
-    return max(at_level)
 
 
 class _Merged:
@@ -183,13 +141,8 @@ def _by_request(held: Iterable[Held]) -> dict[str, list[Held]]:
     return grouped
 
 
-def _most_at_once(held: Sequence[Held]) -> int:
-    """``_sweep``'s peak alone: this runs for every request."""
-    open_now = peak = 0
-    for _, step in sorted(edge for lease in held for edge in ((lease.obtained_ns, 1), (lease.ended_ns, -1))):
-        open_now += step
-        peak = max(peak, open_now)
-    return peak
+def _spans(held: Iterable[Held]) -> Iterable[Span]:
+    return ((lease.obtained_ns, lease.ended_ns) for lease in held)
 
 
 def _hold_time(completed: list[Held]) -> HoldTime:
@@ -199,7 +152,7 @@ def _hold_time(completed: list[Held]) -> HoldTime:
     non_sql_by_route: dict[str, int] = defaultdict(int)
     for leases in _by_request(completed).values():
         request = leases[0].request
-        if request is None or _most_at_once(leases) > 1:
+        if request is None or most_at_once(_spans(leases)) > 1:
             continue
         sql, outbound = _child_spans(request, "sql"), _child_spans(request, "rest-client", "ai")
         for lease in leases:
@@ -213,20 +166,6 @@ def _hold_time(completed: list[Held]) -> HoldTime:
             non_sql_by_route[request.route] += held - in_sql
     top = min(non_sql_by_route, key=lambda route: (-non_sql_by_route[route], route), default=None)
     return HoldTime(total, sql_total, outbound_total, top if top and non_sql_by_route[top] else None)
-
-
-def _nested_on_one_thread(completed: list[Held], facts: PoolFacts | None) -> bool | None:
-    """``hasSameThreadNestedOverlap``, for engines whose thread runs one unit of work at a time."""
-    if facts is None or facts.is_async:
-        return None
-    for leases in _by_request(completed).values():
-        by_thread: dict[str, list[Held]] = defaultdict(list)
-        for lease in leases:
-            if lease.thread:
-                by_thread[lease.thread].append(lease)
-        if any(_most_at_once(same_thread) > 1 for same_thread in by_thread.values()):
-            return True
-    return False
 
 
 def _why_unknown(facts: PoolFacts | None, held: list[Held], unattributed: int) -> tuple[Unknown, ...]:
@@ -249,7 +188,7 @@ def _why_unknown(facts: PoolFacts | None, held: list[Held], unattributed: int) -
 
 
 def _measured(snapshot: Snapshot, demand: Demand, unattributed: int) -> Measurement:
-    facts = snapshot.pools.get(demand.data_source)
+    facts = snapshot.pools.named.get(demand.data_source)
     completed = [lease for lease in demand.held if not lease.still_open]
     unknown = () if demand.timeouts else _why_unknown(facts, demand.held, unattributed)
     return Measurement(
@@ -261,17 +200,15 @@ def _measured(snapshot: Snapshot, demand: Demand, unattributed: int) -> Measurem
         in_flight=len(demand.held) - len(completed),
         timeouts=len(demand.timeouts),
         connect_errors=demand.connect_errors,
-        occupancy=_sweep([(lease.obtained_ns, lease.ended_ns) for lease in demand.held]),
         hold=_hold_time(completed) if snapshot.available("sql") else HoldTime(),
-        most_per_request=max((_most_at_once(leases) for leases in _by_request(demand.held).values()), default=1),
-        nested_on_one_thread=_nested_on_one_thread(completed, facts),
+        most_per_request=max((most_at_once(_spans(leases)) for leases in _by_request(demand.held).values()), default=1),
         leaked=snapshot.open_connections.leaked.get(demand.data_source, 0),
     )
 
 
 def _only_queueing_pool(snapshot: Snapshot) -> str | None:
     """The one registered pool a timeout can come from, else ``None``."""
-    able = [facts for facts in snapshot.pools.values() if facts.queues is not False]
+    able = [facts for facts in snapshot.pools.named.values() if facts.queues is not False]
     return able[0].data_source if len(able) == 1 and able[0].queues else None
 
 
@@ -307,11 +244,9 @@ class _Collector:
             self.unplaced += 1
             return
         request_id, request = self._owner(event)
-        statements, thread = count(event.get("statements")), text_or_none(event.get("thread"))
+        statements = count(event.get("statements"))
         self._demand(name).held.append(
-            Held(
-                obtained, obtained + took, -1 if statements is None else statements, request_id, request, thread, False
-            )
+            Held(obtained, obtained + took, -1 if statements is None else statements, request_id, request, False)
         )
 
     def open_leases(self) -> None:
@@ -324,7 +259,7 @@ class _Collector:
             if (lease.data_source, lease.obtained_ns) not in ended:
                 request = self.requests.get(lease.request_id or "")
                 self._demand(lease.data_source).held.append(
-                    Held(lease.obtained_ns, opened.at_ns, -1, lease.request_id, request, None, still_open=True)
+                    Held(lease.obtained_ns, opened.at_ns, -1, lease.request_id, request, still_open=True)
                 )
 
     def timeouts(self) -> None:
@@ -352,5 +287,6 @@ def analyse(snapshot: Snapshot) -> Analysis:
 
 
 def measure(snapshot: Snapshot) -> dict[str, Measurement]:
-    """``PoolDemand.measure``: each data source's measurement, by name."""
+    """``PoolDemand.measure``: each data source's measurement, by name. Its consumer is the pool sizing report (BootUI
+    ``get_database_connection_pool_sizing``), which is not ported yet."""
     return {demand.data_source: measurement for demand, measurement in analyse(snapshot).demands}

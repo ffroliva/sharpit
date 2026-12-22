@@ -15,6 +15,7 @@ from __future__ import annotations
 import threading
 import time
 import weakref
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -77,17 +78,24 @@ class PoolFacts:
     """One registered engine's pool: its limits, and its marks. Never a URL, a host or a user."""
 
     data_source: str
-    pool_class: str
     queues: bool | None  # a caller can wait for a slot; None: a pool class sharpit does not know
     maximum: int | None
     timeout_ms: int | None
-    is_async: bool
     local: bool  # the database runs on this machine
-    active: int | None
     since_ns: int  # its events were followed from here on, without a gap
     full_ns: int
+    full_ms: int | None  # ``full_ns`` on the wall clock, which an exception is dated with; None: never full
     detached_ns: int
     failed_ns: int
+
+
+@dataclass(frozen=True)
+class Pools:
+    """The facts of the registered engines' pools, by data source name."""
+
+    named: Mapping[str, PoolFacts] = field(default_factory=dict[str, PoolFacts])
+    # until when a pool of no registered engine can have timed out a caller; None: none was seen full
+    unnamed_until_ms: int | None = None
 
 
 def marks_of(pool: Any) -> PoolMarks:
@@ -191,28 +199,26 @@ def _facts(sa: Any, ctx: SharpitContext, name: str, engine: Any) -> PoolFacts:
     marks = _marks.get(pool)
     queues = _queues(sa, pool)
     maximum = maximum_pool_size(pool)
-    active = pool.checkedout() if isinstance(pool, sa.pool.QueuePool) else None
     now = time.perf_counter_ns()
-    full_now = maximum is not None and active is not None and active >= maximum
+    full_now = maximum is not None and pool.checkedout() >= maximum
+    full_ns = now if full_now else 0 if marks is None else marks.full_ns
     return PoolFacts(
         data_source=name,
-        pool_class=type(pool).__name__,
         queues=queues,
         maximum=maximum,
         timeout_ms=round(pool.timeout() * 1000) if queues else None,
-        is_async=bool(engine.dialect.is_async),
         local=_is_local(engine.url),
-        active=active,
         since_ns=now if marks is None else max(marks.since_ns, _followed_since.get(ctx, now)),
-        full_ns=now if full_now else 0 if marks is None else marks.full_ns,
+        full_ns=full_ns,
+        full_ms=(time.time_ns() - now + full_ns) // 1_000_000 if full_ns else None,
         detached_ns=0 if marks is None else marks.detached_ns,
         failed_ns=0 if marks is None else marks.failed_ns,
     )
 
 
-def pool_facts(ctx: SharpitContext) -> dict[str, PoolFacts]:
-    """The pools of the engines registered for ``ctx``, by data source name."""
+def pool_facts(ctx: SharpitContext) -> Pools:
+    """The pools of the engines registered for ``ctx``."""
     sa, registry = _sqla.sqlalchemy_module(), ctx.capture.engine_registry
     if sa is None or registry is None:
-        return {}
-    return {name: _facts(sa, ctx, name, engine) for name, engine in registry.engines()}
+        return Pools()
+    return Pools({name: _facts(sa, ctx, name, engine) for name, engine in registry.engines()})

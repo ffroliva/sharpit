@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
@@ -36,7 +36,7 @@ from sharpit.engine.collectors.insights.sqlcapture import for_context as sql_cap
 from sharpit.engine.collectors.insights.text import UNDER_DEFAULT_FLOOR, counted, stable_hash
 from sharpit.engine.spi import RouteInfo
 from sharpit.engine.sqla import leases
-from sharpit.engine.sqla.leases import OpenConnections, PoolFacts
+from sharpit.engine.sqla.leases import OpenConnections, Pools
 
 if TYPE_CHECKING:
     from sharpit.engine.context import SharpitContext
@@ -352,7 +352,7 @@ class InsightsService:
         disabled_reason: DisabledReason | None = None,
         open_transactions: Callable[[], tuple[dict[str, object], ...]] | None = None,
         open_connections: Callable[[], OpenConnections] | None = None,
-        pool_facts: Callable[[], Mapping[str, PoolFacts]] | None = None,
+        pool_facts: Callable[[], Pools] | None = None,
     ) -> None:
         self.journal = journal
         self.declared_routes = declared_routes
@@ -362,7 +362,7 @@ class InsightsService:
         self.disabled_reason = disabled_reason
         self.open_transactions = open_transactions
         self.open_connections = open_connections or OpenConnections  # default: none is known to be open
-        self.pool_facts = pool_facts or dict[str, PoolFacts]  # default: no pool is known
+        self.pool_facts = pool_facts or Pools  # default: no pool is known
         self.sql_capture = sql_capture or SqlCapture.capturing  # RuntimeInsightsService.sqlCapture, default capturing
         self.panel_enabled = panel_enabled  # None: every panel counts as enabled
         # BootUI rejects a non-positive threshold at startup; sharpit takes the default (settings fail-safe)

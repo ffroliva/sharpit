@@ -18,7 +18,7 @@ from sharpit.engine.collectors.insights.pool_demand import Measurement, measure
 from sharpit.engine.collectors.insights.service import InsightsService
 from sharpit.engine.collectors.insights.snapshot import project
 from sharpit.engine.masking import Exposure, Masker
-from sharpit.engine.sqla.leases import Lease, OpenConnections, PoolFacts
+from sharpit.engine.sqla.leases import Lease, OpenConnections, PoolFacts, Pools
 
 KIND = "pool-demand"
 MS = 1_000_000
@@ -26,15 +26,15 @@ START = 1_000 * MS  # the first recorded checkout
 Row = dict[str, Any]
 
 QUIET = PoolFacts(
-    data_source="db", pool_class="QueuePool", queues=True, maximum=2, timeout_ms=30_000, is_async=False, local=False,
-    active=0, since_ns=START - MS, full_ns=0, detached_ns=0, failed_ns=0,
+    data_source="db", queues=True, maximum=2, timeout_ms=30_000, local=False, since_ns=START - MS, full_ns=0,
+    full_ms=None, detached_ns=0, failed_ns=0,
 )  # fmt: skip
 
 
-def connection(at_ms: float, held_ms: float, *, statements: int = 1, thread: str = "worker-1", name: str = "db") -> Row:
+def connection(at_ms: float, held_ms: float, *, statements: int = 1, name: str = "db") -> Row:
     return {
         "source": "connection", "epochMillis": 1, "durationNanos": int(held_ms * MS), "traceId": None,
-        "thread": thread, "failedOrSlow": False, "dataSource": name, "waitNanos": 0, "statements": statements,
+        "thread": "worker-1", "failedOrSlow": False, "dataSource": name, "waitNanos": 0, "statements": statements,
         "checkoutNanos": START + int(at_ms * MS),
     }  # fmt: skip
 
@@ -63,7 +63,7 @@ def spent(source: str, at_ms: float, took_ms: float, **fields: object) -> Row:
 class Run:
     def __init__(self, *pools: PoolFacts, opened: OpenConnections | None = None) -> None:
         self.journal = RuntimeJournal(masker=Masker(Exposure.MASKED, True))
-        self.pools = {facts.data_source: facts for facts in (pools or (QUIET,))}
+        self.pools = Pools({facts.data_source: facts for facts in (pools or (QUIET,))})
         self.opened = opened or OpenConnections()
         self.requests = 0
 
@@ -140,7 +140,7 @@ def test_what_happened_to_the_pool_before_the_first_recorded_checkout_does_not_c
 
 
 def test_a_pool_without_a_queue_never_makes_a_checkout_wait():
-    run = Run(replace(QUIET, pool_class="NullPool", queues=False, maximum=None, timeout_ms=None, failed_ns=START + MS))
+    run = Run(replace(QUIET, queues=False, maximum=None, timeout_ms=None, failed_ns=START + MS))
     run.request("GET /a", connection(0, 5))
     assert run.measured().waits == "none"
 
@@ -185,7 +185,7 @@ def test_a_timeout_that_could_belong_to_two_pools_is_attributed_to_neither():
 
 
 def test_a_timeout_is_attributed_past_pools_that_have_no_queue():
-    run = Run(QUIET, replace(QUIET, data_source="memory", pool_class="StaticPool", queues=False, maximum=None))
+    run = Run(QUIET, replace(QUIET, data_source="memory", queues=False, maximum=None))
     run.request("GET /a", timeout())
     assert run.only()["subject"] == "db"
 
@@ -217,16 +217,6 @@ def test_a_lease_read_open_and_recorded_as_released_is_counted_once():
     run.request("GET /a", connection(0, 5))
     measured = run.measured()
     assert (measured.completed, measured.in_flight) == (1, 1)
-    assert measured.occupancy.peak == 2
-
-
-# ported: PoolDemandTests.doesNotCountMicrosecondSubCapacityHandoffSpinsAsQueuedWaiters
-def test_occupancy_counts_a_release_before_a_checkout_at_the_same_instant():
-    run = Run()
-    run.request("GET /a", connection(0, 10), connection(10, 10), connection(15, 5))
-    occupancy = run.measured().occupancy
-    assert (occupancy.peak, occupancy.p99) == (2, 2)
-    assert occupancy.mean == pytest.approx(1.25)
 
 
 # ported: PoolDemandTests.countsSimultaneousBurstFullPoolWaitersAndAttributesTopNonSqlHoldRoute
@@ -253,30 +243,13 @@ def test_a_hold_whose_statements_were_not_timed_is_left_out_of_the_hold_time(sta
 
 
 # ported: PoolDemandTests.deduplicatesOpenAndCompletedLeasesWithholdsOverlappingSqlAndDoesNotForceGrowthWhenP99MeetsTarget  # noqa: E501
-def test_a_request_that_held_two_connections_is_nested_and_left_out_of_the_hold_time():
+def test_a_request_that_held_two_connections_is_left_out_of_the_hold_time():
     run = Run()
     run.request("GET /a", connection(0, 100), connection(10, 20), spent("sql", 12, 5), timeout())
     measured = run.measured()
-    assert (measured.most_per_request, measured.nested_on_one_thread) == (2, True)
+    assert measured.most_per_request == 2
     assert measured.hold.total_ns == 0
     assert any("held 2 connections of `db` simultaneously" in check for check in run.only()["whatToCheck"])
-
-
-@pytest.mark.parametrize(
-    ("facts", "threads", "nested"),
-    [
-        (QUIET, ("worker-1", "worker-2"), False),
-        (replace(QUIET, is_async=True), ("MainThread", "MainThread"), None),
-    ],
-    ids=["two-threads", "event-loop"],
-)
-def test_parallel_checkouts_are_not_called_nested(facts: PoolFacts, threads: tuple[str, str], nested: bool | None):
-    """Every task of an event loop reports its one thread, so an async engine's overlap proves no nesting."""
-    run = Run(facts)
-    run.request("GET /a", connection(0, 100, thread=threads[0]), connection(10, 20, thread=threads[1]))
-    measured = run.measured()
-    assert measured.most_per_request == 2
-    assert measured.nested_on_one_thread is nested
 
 
 def test_leaks_and_an_incomplete_lease_list_are_named_as_limits():

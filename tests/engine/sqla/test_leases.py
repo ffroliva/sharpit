@@ -51,7 +51,7 @@ def pooled(tmp_path: Path) -> Iterator[Any]:
 
 
 def _facts(handle: Any) -> Any:
-    facts = leases.pool_facts(handle.context)
+    facts = leases.pool_facts(handle.context).named
     assert len(facts) == 1
     return next(iter(facts.values()))
 
@@ -185,7 +185,7 @@ def test_a_pool_is_marked_full_only_when_every_slot_was_taken(pooled: Any):
         during = _facts(pooled)
     after = _facts(pooled)
     assert (before.maximum, before.full_ns) == (2, 0)
-    assert (during.active, during.full_ns > 0) == (2, True)
+    assert during.full_ns > 0
     assert after.full_ns > before.since_ns
 
 
