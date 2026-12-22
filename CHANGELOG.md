@@ -24,8 +24,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
   unlimited one that returned 100 or more beside a page of the same table. It judges psycopg 3, asyncpg and PyMySQL
   results that are not streamed; a SELECT whose row count is not known is counted as not judged.
 - A failed database connect appears in the runtime journal and the request timeline with its exception class and
-  SQLState, ported from BootUI. The message, URL and user are never stored, and the time waited is reported as unknown
-  because SQLAlchemy does not report it.
+  SQLState, ported from BootUI. The message, user and password are never stored; the data source name holds the host,
+  port and database. The time waited is reported as unknown, because SQLAlchemy does not report it. A connection refused
+  to asyncpg and a failed `Engine.raw_connection()` do not appear, because SQLAlchemy fires no event for them.
 - Runtime Insights check `pool-demand`, ported from BootUI, reports a connection pool whose checkouts timed out, with the
   share of hold time spent outside SQL. SQLAlchemy does not report how long a checkout waited, so a pool that reached
   its limit without a recorded timeout is counted as undecided, and no larger pool size is suggested.
