@@ -18,8 +18,10 @@ from sharpit.engine.sensors.floor import DEFAULT_REASONS, SWITCHABLE_SENSORS
 from sharpit.engine.sensors.processes import ProcessesSensor
 from sharpit.engine.sensors.rows import RINGED, SensorRows, TeeSink
 from sharpit.engine.sensors.sinks import SecuritySinksSensor, SinkMatcher
+from sharpit.engine.sensors.sinks.checks import CheckRow, GroupStatus, SecurityChecks
 
 if TYPE_CHECKING:
+    from sharpit.engine.capture.correlation import RequestInfo
     from sharpit.engine.masking import Masker
 
 BUILT = RINGED  # the sensors this version builds
@@ -58,6 +60,7 @@ class SensorLane:
         configured: tuple[str, ...] | None = None,
         rows: SensorRows | None = None,
         on_matcher: Callable[[SinkMatcher | None], None] | None = None,
+        checks: SecurityChecks | None = None,
     ) -> None:
         self._sensors = {sensor.name: sensor for sensor in sensors}
         self._configured = frozenset(self._sensors if configured is None else configured)
@@ -68,13 +71,17 @@ class SensorLane:
         self._off = {name for name in self._sensors if name in SWITCHABLE and name not in self._configured}
         self._matcher: SinkMatcher | None = getattr(self._sensors.get("security-sinks"), "matcher", None)
         self._on_matcher = on_matcher
+        self._checks = checks
         self.attached = False
         self.rows = rows or SensorRows()
-        self._sync_matcher()
+        self._sync_sinks()
 
-    def _sync_matcher(self) -> None:
+    def _sync_sinks(self) -> None:
+        """The sensor's two halves: request-value matching only where it was built, the checks always."""
+        on = self.is_on("security-sinks")
+        if self._checks is not None:
+            self._checks.switch(on)
         if self._matcher is not None:
-            on = self.is_on("security-sinks")
             self._matcher.enabled = on
             if self._on_matcher is not None:
                 self._on_matcher(self._matcher if on else None)
@@ -90,6 +97,14 @@ class SensorLane:
         """The request-value holder's counters; None while the setting is off (the lane then has no matcher)."""
         return None if self._matcher is None else self._matcher.holder_status()
 
+    def check_groups(self) -> dict[str, GroupStatus]:
+        return {} if self._checks is None else self._checks.groups
+
+    def request_started(self) -> None:
+        """At the start of a host request, never of a console read."""
+        if self._checks is not None:
+            self._checks.request_started()
+
     def hooks(self) -> list[SensorHook]:
         return [SensorHook(name, self) for name in self._sensors]
 
@@ -97,20 +112,21 @@ class SensorLane:
         """Bind every sensor that is neither paused nor switched off; idempotent."""
         self.attached = True
         for name, sensor in self._sensors.items():
-            if name not in self._paused | self._off and not self._hub.is_on(sensor):
+            # a sensor without events needs no audit hook
+            if sensor.events and name not in self._paused | self._off and not self._hub.is_on(sensor):
                 self._hub.enable(sensor, self._sink)
-        self._sync_matcher()
+        self._sync_sinks()
 
     def detach(self) -> None:
         self.attached = False
-        self._sync_matcher()
+        self._sync_sinks()
         for sensor in self._sensors.values():
             self._hub.release(sensor)
             _wipe(sensor)
 
     def pause(self, name: str) -> None:
         self._paused.add(name)
-        self._sync_matcher()
+        self._sync_sinks()
         if (sensor := self._sensors.get(name)) is not None:
             self._hub.disable(sensor)
             _wipe(sensor)
@@ -120,7 +136,7 @@ class SensorLane:
         if self.attached:
             self.attach()
         else:
-            self._sync_matcher()
+            self._sync_sinks()
 
     def request_ended(self, request_id: str) -> None:
         if self._matcher is not None:
@@ -153,10 +169,10 @@ class SensorLane:
             if self.attached:
                 self.attach()
             else:
-                self._sync_matcher()
+                self._sync_sinks()
         else:
             self._off.add(name)
-            self._sync_matcher()
+            self._sync_sinks()
             sensor = self._sensors[name]
             self._hub.disable(sensor)
             _wipe(sensor)
@@ -177,8 +193,7 @@ def build_lane(
     on_matcher: Callable[[SinkMatcher | None], None] | None = None,
 ) -> SensorLane | None:
     """The lane for ``configured`` sensors, or None: nothing configured, or no journal to offer to."""
-    available = BUILT if request_values else tuple(name for name in BUILT if name != "security-sinks")
-    if not any(name in configured for name in available) or sink is None:
+    if not any(name in configured for name in BUILT) or sink is None:
         return None
     rows = SensorRows()
     tee = TeeSink(sink, rows)
@@ -187,6 +202,10 @@ def build_lane(
         started = 0 if row.get("requestId") is None else int(row["at"])
         tee.offer_flat(dict(row), row_size(row), started)
 
+    def _publish_check_row(row: CheckRow, request: RequestInfo | None) -> None:
+        tee.offer_flat(row.journal_row(request))
+
+    checks = SecurityChecks(context_id, _publish_check_row)
     matcher = (
         SinkMatcher(
             context_id,
@@ -201,10 +220,9 @@ def build_lane(
     built: dict[str, Any] = {
         "processes": lambda: ProcessesSensor(matcher=matcher, context_id=context_id),
         "files": lambda: FilesSensor(mask_path, own=own, matcher=matcher, context_id=context_id),
+        "security-sinks": lambda: checks if matcher is None else SecuritySinksSensor(matcher),
     }
-    if matcher is not None:
-        built["security-sinks"] = lambda: SecuritySinksSensor(matcher)
     # a switchable sensor is built even when not configured, off: the action may switch it on (BootUI's toggle)
-    wanted = [name for name in available if name in configured or name in SWITCHABLE]
-    lane = SensorLane([built[name]() for name in wanted], tee, audit, configured, rows, on_matcher=on_matcher)
+    wanted = [name for name in BUILT if name in configured or name in SWITCHABLE]
+    lane = SensorLane([built[name]() for name in wanted], tee, audit, configured, rows, on_matcher, checks)
     return lane

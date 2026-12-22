@@ -7,6 +7,10 @@ OTHER = (
     "Request input reached more sinks than this table keeps apart; their parameters and"
     " sinks are counted here. Restart the application to see them again."
 )
+OTHER_CHECKS = (
+    "More security checks were seen than this table keeps apart; they are counted here."
+    " Clear the recording to see them again."
+)
 _ARGUMENT = re.compile(r"^(.*), argument (\d+)$")
 
 
@@ -67,3 +71,30 @@ def detail(kind: str, parameter: str | None, target: str | None, confirmed: bool
             "Check that it is validated."
         )
     return fact if confirmed else fact + SEEN_ONCE
+
+
+def is_check(kind: str) -> bool:
+    """Whether a security-sinks row's kind is a security check's: it names no request parameter."""
+    return kind == ""
+
+
+def check_detail(kind: str, target: str, call_site: str | None, origin: str | None, location: str | None) -> str:
+    del kind, target, call_site, origin, location
+    return ""
+
+
+def row_detail(
+    kind: str,
+    parameter: str | None,
+    target: str,
+    *,
+    other: bool,
+    confirmed: bool,
+    call_site: str | None,
+    origin: str | None,
+    location: str | None,
+) -> str:
+    """The sentence of one security-sinks row, whichever half of the sensor recorded it."""
+    if is_check(kind):
+        return OTHER_CHECKS if other else check_detail(kind, target, call_site, origin, location)
+    return OTHER if other else detail(kind, parameter, target, confirmed, location)

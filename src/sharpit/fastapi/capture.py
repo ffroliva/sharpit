@@ -146,6 +146,11 @@ def _lose_http(ctx: SharpitContext) -> None:
         journal.count_dropped("http")
 
 
+def _start_request_sensors(ctx: SharpitContext) -> None:
+    if ctx.capture.sensors is not None:
+        ctx.capture.sensors.request_started()
+
+
 def _end_request_sensors(ctx: SharpitContext, request_id: str) -> None:
     if ctx.capture.sensors is not None:
         ctx.capture.sensors.request_ended(request_id)
@@ -591,6 +596,7 @@ class CaptureMiddleware:
             if not wiring.started:
                 wiring.on_first_request(self.ctx)
             ensure_mail_wrapped()  # the host's traffic only: a read of sharpit's own routes patches nothing
+            _start_request_sensors(self.ctx)
             started_epoch_ns = time.time_ns()
             root_path = scope.get("root_path", "")
             info = RequestInfo(

@@ -80,11 +80,14 @@ class RowKey:
     call_site: str | None
     location: str | None
     parameter: str | None
+    origin: str | None = None
 
 
 def _stands_alone(row: Mapping[str, object]) -> bool:
     sensor = row.get("sensor") or row.get("source")
     if sensor != "security-sinks":
+        return True
+    if wording.is_check(str(row.get("kind"))):
         return True
     if bool(row.get("numeric", False)) or bool(row.get("bareLiteral", False)):
         return False
@@ -112,7 +115,7 @@ def _attribution_and_scope(row: Mapping[str, object], request_id: str | None) ->
 
 
 _SUMMED = ("count", "failed", "completed", "non_zero_exits", "total_millis", "left_running", "requests")
-_FIRST = ("origin", "client", "capture", "captured_by")
+_FIRST = ("client", "capture", "captured_by")
 _DEFAULT_KIND = {"processes": "process", "files": "read"}
 
 
@@ -133,7 +136,6 @@ class Row:
         "first_seen",
         "last_seen",
         "exemplars",
-        "origin",
         "client",
         "capture",
         "captured_by",
@@ -155,7 +157,6 @@ class Row:
         self.first_seen = 0
         self.last_seen = 0
         self.exemplars: list[str] = []
-        self.origin: str | None = None
         self.client: str | None = None
         self.capture: str | None = None
         self.captured_by: str | None = None
@@ -196,8 +197,6 @@ class Row:
         at = _as_int(row.get("at")) or clock()
         self.first_seen = at if self.first_seen == 0 else min(self.first_seen, at)
         self.last_seen = max(self.last_seen, at)
-        if self.origin is None and (o := row.get("origin")):
-            self.origin = str(o)
         self._add_exemplar(request_id)
         if self.key.sensor == "security-sinks":
             self.standalone |= _stands_alone(row)
@@ -229,11 +228,15 @@ class Row:
     def detail(self) -> str | None:
         if self.key.sensor != "security-sinks":
             return None
-        if self.key.scope == "other":
-            return wording.OTHER
-        mapped_kind = "file path" if self.key.kind in ("file-path", "file path") else self.key.kind
-        return wording.detail(
-            mapped_kind, self.key.parameter, self.key.target, confirmed=self.confirmed(), location=self.key.location
+        return wording.row_detail(
+            "file path" if self.key.kind == "file-path" else self.key.kind,
+            self.key.parameter,
+            self.key.target,
+            other=self.key.scope == "other",
+            confirmed=self.confirmed(),
+            call_site=self.key.call_site,
+            origin=self.key.origin,
+            location=self.key.location,
         )
 
     def to_store_row(self) -> StoreRow:
@@ -245,7 +248,7 @@ class Row:
             target=self.key.target,
             call_site=self.key.call_site,
             inside_method=None,
-            origin=self.origin,
+            origin=self.key.origin,
             location=self.key.location,
             count=self.count,
             failed=self.failed,

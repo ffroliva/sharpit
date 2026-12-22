@@ -16,7 +16,9 @@ from sharpit.engine.sensors.rows import SensorRows
 def test_every_sensor_is_listed_in_tab_order_and_those_not_shipped_say_so() -> None:
     # ported: SideEffectsServiceTests.everySensorIsListedInTabOrderAndThoseNotShippedSaySo
     capture = SimpleNamespace(
-        sensors=SimpleNamespace(rows=SensorRows(), is_on=lambda _name: True, holder_status=lambda: None),
+        sensors=SimpleNamespace(
+            rows=SensorRows(), is_on=lambda _name: True, holder_status=lambda: None, check_groups=dict
+        ),
         journal=SimpleNamespace(request_routes=lambda _ids: {}),
     )
     report = SideEffectsService(capture, object()).report()
@@ -206,7 +208,7 @@ _ROUTES: dict[str, str] = {}
 def _service_with_rows() -> tuple[SideEffectsService, SensorRows]:
     _ROUTES.clear()
     rows = SensorRows()
-    lane = SimpleNamespace(rows=rows, is_on=lambda _name: True, holder_status=lambda: None)
+    lane = SimpleNamespace(rows=rows, is_on=lambda _name: True, holder_status=lambda: None, check_groups=dict)
     capture = SimpleNamespace(
         sensors=lane,
         journal=SimpleNamespace(request_routes=lambda ids: {key: _ROUTES[key] for key in ids if key in _ROUTES}),
@@ -417,7 +419,7 @@ def test_the_sinks_line_says_hand_off_work_is_checked_only_while_the_request_is_
 
 def _hidden_service(*, http_journaled: bool, exchanges_enabled: bool) -> tuple[SideEffectsService, SensorRows]:
     rows = SensorRows()
-    lane = SimpleNamespace(rows=rows, is_on=lambda _name: True, holder_status=lambda: None)
+    lane = SimpleNamespace(rows=rows, is_on=lambda _name: True, holder_status=lambda: None, check_groups=dict)
     journal = SimpleNamespace(request_routes=lambda _ids: {}, accepts=lambda source: http_journaled or source != "http")
     service = SideEffectsService(
         SimpleNamespace(sensors=lane, journal=journal),
@@ -499,7 +501,7 @@ def test_rows_the_pending_list_dropped_are_reported_as_dropped_by_their_sensor()
 
 def test_a_service_built_without_ready_at_records_an_unowned_row() -> None:
     rows = SensorRows()
-    lane = SimpleNamespace(rows=rows, is_on=lambda _name: True, holder_status=lambda: None)
+    lane = SimpleNamespace(rows=rows, is_on=lambda _name: True, holder_status=lambda: None, check_groups=dict)
     capture = SimpleNamespace(sensors=lane, journal=SimpleNamespace(request_routes=lambda _ids: {}))
     service = SideEffectsService(capture, Masker(exposure=Exposure.MASKED, mask_secrets=True))
     rows.append({"source": "processes", "at": time.time_ns() // 1_000_000, "kind": "start", "target": "python"})

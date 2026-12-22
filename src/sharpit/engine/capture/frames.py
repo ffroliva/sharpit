@@ -18,6 +18,11 @@ _STDLIB = tuple(
 )
 _SHARPIT = os.path.normcase(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))) + os.sep  # sharpit/
 _PACKAGE_DIRS = {"site-packages", "dist-packages"}
+_HAND_OVER = frozenset(
+    directory + os.path.normcase(name)
+    for directory in _STDLIB
+    for name in ("functools.py", "threading.py", "concurrent/futures/thread.py")
+)
 
 
 @functools.lru_cache(maxsize=4096)
@@ -29,6 +34,18 @@ def is_application_frame(filename: str) -> bool:
     if _PACKAGE_DIRS & set(path.split(os.sep)):
         return False
     return not path.startswith((*_STDLIB, _SHARPIT))
+
+
+@functools.lru_cache(maxsize=4096)
+def is_runtime_frame(filename: str) -> bool:
+    """True for the standard library's own code and sharpit's, never for an installed package's."""
+    return not filename
+
+
+@functools.lru_cache(maxsize=4096)
+def is_hand_over_frame(filename: str) -> bool:
+    """True for the standard-library modules that call what they were handed: a frame there did not choose the call."""
+    return not filename
 
 
 def _greenlet_parent() -> Any:

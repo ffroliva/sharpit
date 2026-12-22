@@ -24,9 +24,9 @@ LOCAL = ("127.0.0.1", 50000)
 API = "/sharpit/api"
 SWITCH = f"{API}/java-agent/sensors"
 SECURITY_SINKS_OPT_IN_REASON = (
-    "Off by default: its request-value matching, which also needs"
-    " SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true, holds each request's query and path values in memory while it"
-    " runs."
+    "Off by default: its security checks hold a sys.monitoring tool id while one of them runs, and its request-value"
+    " matching, which also needs SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true, holds each request's query and path"
+    " values in memory while it runs."
 )
 
 
@@ -66,10 +66,10 @@ def _held(handle: SharpitHandle) -> int:
     lane = handle.context.capture.sensors
     if lane is None:
         return 0
-    sensor = cast("Any", lane)._sensors.get("security-sinks")
-    if sensor is None:
+    matcher = cast("Any", lane)._matcher
+    if matcher is None:
         return 0
-    return int(sensor.matcher._values.held())
+    return int(matcher._values.held())
 
 
 def test_off_by_default_a_request_value_in_a_path_leaves_no_sink_row(tmp_path: Path, hook: Hook) -> None:
@@ -86,7 +86,7 @@ def test_off_by_default_a_request_value_in_a_path_leaves_no_sink_row(tmp_path: P
     handle.uninstall_capture()
     assert _rows(handle, "security-sinks") == ()
     assert [r["target"] for r in _rows(handle, "files")] == ["./reports/quarterly.csv"]
-    assert [t["id"] for t in toggles] == ["files"]
+    assert [t["id"] for t in toggles] == ["files", "security-sinks"]
 
 
 def test_an_endpoint_that_opens_a_requested_path_leaves_one_sink_row(tmp_path: Path, hook: Hook) -> None:
@@ -419,23 +419,30 @@ def test_executor_and_raw_thread_file_events_are_recorded_without_redaction(tmp_
     assert _rows(handle, "security-sinks") == ()
 
 
-def test_enabling_security_sinks_without_request_value_setting_keeps_the_existing_refusal(
+def test_enabling_security_sinks_without_request_value_setting_matches_no_request_value(
     tmp_path: Path, hook: Hook
 ) -> None:
     # scenario: plan-1 row 22
     app, handle = _app(tmp_path, agent_sensors=("files",))
+    held: list[int] = []
+
+    @app.get("/read/{name}")
+    def read_path(name: str) -> str:
+        hook.fire("open", f"reports/{name}.csv", "r", 0)
+        held.append(_held(handle))
+        return name
+
     with _client(app) as client:
         response = client.post(
             f"{API}/cli/tools/enable_agent_sensor",
             json={"id": "security-sinks"},
         )
+        client.get("/read/quarterly")
     handle.uninstall_capture()
-    assert response.status_code == 409
-    assert response.json() == {
-        "error": "The sharpit agent is not armed for this application, so its sensors cannot be switched: "
-        "This process runs without the sharpit agent. sharpit works without it; enable its sensors with"
-        " SHARPIT_AGENT_SENSORS to add agent-based evidence."
-    }
+    assert response.status_code == 200
+    assert held == [0]
+    assert _rows(handle, "security-sinks") == ()
+    assert [r["target"] for r in _rows(handle, "files")] == ["./reports/quarterly.csv"]
 
 
 def test_security_sinks_alone_installs_an_inert_audit_hook(tmp_path: Path, hook: Hook) -> None:

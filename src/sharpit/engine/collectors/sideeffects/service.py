@@ -25,6 +25,7 @@ from sharpit.engine.sensors.floor import (
     SIDE_EFFECTS_LIMITATIONS,
     SensorRefusal,
 )
+from sharpit.engine.sensors.sinks.checks import GroupStatus
 
 # SideEffectsService.holderLine (SV:1772-1790): after the two fixed counts, each skip only when it happened
 _HOLDER_SKIPS = (
@@ -54,6 +55,22 @@ def _sinks_reason(processes: bool, files: bool) -> str:
     proc = "; commands through the processes sensor" if processes else "; not commands: the processes sensor is off"
     fil = "; file paths through the files sensor." if files else "; not file paths: the files sensor is off."
     return base + proc + fil
+
+
+def _checks_reason(groups: Mapping[str, GroupStatus]) -> str:
+    """JavaAgentService.securitySinksReason: the check groups that run, then those that do not and why."""
+    on = [
+        group.label + (f" (waiting for {', '.join(group.waiting)})" if group.waiting else "")
+        for group in groups.values()
+        if group.reason is None
+    ]
+    off = [f"{group.label} ({group.reason})" for group in groups.values() if group.reason is not None]
+    return f"Security checks: {', '.join(on) or 'none run'}{f'; off: {"; ".join(off)}' if off else ''}. "
+
+
+def checks_line(groups: Mapping[str, GroupStatus]) -> str:
+    del groups
+    return ""
 
 
 def holder_line(holder: Mapping[str, int]) -> str:
@@ -111,6 +128,7 @@ class SideEffectsService:
                 cleared=store.clears() > 0,
                 unconfirmed=store.unconfirmed(),
                 holder=self._holder(),
+                checks=self.capture.sensors.check_groups(),
                 routes_hidden=self._routes_hidden(),
             ),
         }
@@ -157,6 +175,7 @@ class SideEffectsService:
                     cleared=store.clears() > 0,
                     unconfirmed=store.unconfirmed(),
                     holder=self._holder(),
+                    checks=self.capture.sensors.check_groups(),
                     routes_hidden=self._routes_hidden(),
                 ),
             }
@@ -190,13 +209,14 @@ class SideEffectsService:
 
     def _state(self, sensor_id: str) -> tuple[str, str | None]:
         lane = self.capture.sensors
-        if sensor_id == "security-sinks" and lane.is_on(sensor_id):
-            return "recording", _sinks_reason(lane.is_on("processes"), lane.is_on("files"))
+        if sensor_id == "security-sinks":
+            return self._sinks_state()
         if lane.is_on(sensor_id):
             return "recording", None
-        if sensor_id == "security-sinks" and self._holder() is None:
-            return "disabled", SINKS_OFF_REASON
         return "disabled", "The sensor is off."
+
+    def _sinks_state(self) -> tuple[str, str]:
+        return "not implemented", ""
 
     def _holder(self) -> dict[str, int] | None:
         """The request-value holder's counters; None while the setting is off (the lane then has no such sensor)."""
@@ -213,6 +233,7 @@ class SideEffectsService:
         cleared: bool = False,
         unconfirmed: int = 0,
         holder: Mapping[str, int] | None = None,
+        checks: Mapping[str, GroupStatus] | None = None,
         routes_hidden: bool = False,
     ) -> list[str]:
         sinks = (
@@ -261,6 +282,8 @@ class SideEffectsService:
                 "The recording was cleared: rows recorded before then were dropped, and so is a record the agent "
                 "still held whose first occurrence came before the clear."
             )
+        if checks:
+            lines.append(checks_line(checks))
         if holder is not None:
             lines.append(holder_line(holder))
         if unconfirmed:

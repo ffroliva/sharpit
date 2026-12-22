@@ -1,0 +1,190 @@
+"""The security checks of the ``security-sinks`` sensor: what an application asks of a library, without request values.
+
+A check group watches named functions through the process-wide ``watch.hub``. Its reader answers what to report (a weak
+algorithm's name) or None; a reported call becomes one row, visible at once: it holds no request value and needs no
+second request to confirm it. Each group is switched off alone, with a reason, when it cannot be watched or when its
+own errors reach the budget; request-value matching depends on no group.
+"""
+
+from __future__ import annotations
+
+import re
+import threading
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from types import FrameType
+from typing import Any
+
+from sharpit.engine.capture.correlation import RequestInfo
+from sharpit.engine.sensors.sinks.watch import Watch, WatchHub, hub
+
+SECURITY_SINKS = "security-sinks"
+APPLICATION = "application"
+LIBRARY = "library"
+WEAK_DIGEST = "weak digest"
+WEAK_CIPHER = "weak cipher"
+XML_PARSER = "XML parser with external entities"
+KINDS = frozenset((WEAK_DIGEST, WEAK_CIPHER, XML_PARSER))
+MAX_ERRORS = 100
+MAX_ALGORITHM = 64
+MAX_NAME = 200
+_NOT_ALGORITHM = re.compile(r"[^A-Za-z0-9/_.\-]")
+
+
+@dataclass(frozen=True, slots=True)
+class CheckRow:
+    """``call_site``: the application's frame, or None; ``location``: the library's, when a library made the call."""
+
+    kind: str
+    target: str
+    origin: str
+    call_site: str | None
+    location: str | None
+
+    def journal_row(self, request: RequestInfo | None) -> dict[str, str | int | bool | None]:
+        return {
+            "source": SECURITY_SINKS,
+            "kind": self.kind,
+            "target": self.target,
+            "origin": self.origin,
+            "callSite": self.call_site,
+            "location": self.location,
+            "requestId": None if request is None else request.id,
+            "at": time.time_ns() // 1_000_000,
+            "threadName": threading.current_thread().name if request is None else None,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class GroupSpec:
+    """Watches that go on and off together, and the kind of row they record."""
+
+    id: str
+    label: str
+    kind: str
+    watches: tuple[Watch, ...]
+
+
+# no group in this version: a group is listed here only together with the watches that record it
+CHECK_GROUPS: tuple[GroupSpec, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class GroupStatus:
+    label: str
+    reason: str | None  # why the group is off; None while it is on
+    waiting: tuple[str, ...]  # modules not imported yet
+    errors: int
+    runtime_calls: int  # made by the standard library or by sharpit: counted, not listed
+    unread: int  # the argument was not of a type the group reads
+
+
+def algorithm_text(name: str) -> str:
+    return ""  # not implemented
+
+
+def frame_name(frame: FrameType) -> str:
+    del frame
+    return ""  # not implemented
+
+
+def attribute(caller: FrameType | None) -> tuple[str, str | None, str | None] | None:
+    del caller
+    return LIBRARY, None, None  # not implemented
+
+
+class CheckGroup:
+    """One group of one installed console; a ``watch.Watcher``.
+
+    shortcut: two threads counting at once may lose one count; the counts are advisory.
+    """
+
+    def __init__(
+        self,
+        spec: GroupSpec,
+        context_id: str,
+        publish: Callable[[CheckRow, RequestInfo | None], None],
+        recheck: Callable[[], None],
+    ) -> None:
+        self.context_id = context_id
+        self.watches = spec.watches
+        self._spec = spec
+        self._publish = publish
+        self._recheck = recheck
+        self._reason: str | None = None
+        self._waiting: tuple[str, ...] = ()
+        self._errors = 0
+        self._last_error = ""
+        self._runtime_calls = 0
+        self._unread = 0
+
+    @property
+    def spent(self) -> bool:
+        return self._errors >= MAX_ERRORS
+
+    @property
+    def status(self) -> GroupStatus:
+        return GroupStatus(self._spec.label, "not implemented", (), -1, -1, -1)
+
+    def settled(self, reason: str | None, waiting: tuple[str, ...]) -> None:
+        self._reason, self._waiting = reason, waiting
+
+    def seen(self, watch: Watch, value: Any, caller: FrameType | None, request: RequestInfo | None) -> None:
+        target = watch.read(value)
+        if target is None:
+            return
+        attribution = attribute(caller)
+        if attribution is None:
+            self._runtime_calls += 1
+            return
+        self._publish(CheckRow(self._spec.kind, algorithm_text(target), *attribution), request)
+
+    def unread(self) -> None:
+        self._unread += 1
+
+    def failed(self, error: Exception) -> None:
+        if isinstance(error, (MemoryError, RecursionError)):
+            return  # the host was at its limit: not an error of the check
+        self._last_error = type(error).__name__  # never its message, which may quote the host's value
+        self._errors += 1
+        if self.spent:
+            self._recheck()
+
+
+class SecurityChecks:
+    """The check groups of one installed console, switched together with the sensor.
+
+    It stands for the sensor in the lane while request-value matching is not built, and listens to no audit event.
+    """
+
+    name = SECURITY_SINKS
+    events: tuple[str, ...] = ()
+
+    def __init__(
+        self,
+        context_id: str,
+        publish: Callable[[CheckRow, RequestInfo | None], None],
+        specs: tuple[GroupSpec, ...] | None = None,
+        watch_hub: WatchHub = hub,
+    ) -> None:
+        self._hub = watch_hub
+        self._on = False
+        self._groups = {
+            spec.id: CheckGroup(spec, context_id, publish, watch_hub.recheck)
+            for spec in (CHECK_GROUPS if specs is None else specs)
+        }
+
+    @property
+    def groups(self) -> dict[str, GroupStatus]:
+        return {name: group.status for name, group in self._groups.items()}
+
+    def switch(self, on: bool) -> None:
+        del on  # not implemented
+
+    def request_started(self) -> None:
+        """Not implemented."""
+
+    def record(self, event: str, args: tuple[Any, ...]) -> tuple[Mapping[str, object], ...]:
+        del event, args
+        return ()
