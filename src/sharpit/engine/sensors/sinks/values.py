@@ -18,6 +18,7 @@ import uuid
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import Literal, cast
 from urllib.parse import unquote_plus
 
@@ -60,6 +61,7 @@ _NAME = re.compile(rf"[A-Za-z0-9_.\-\[\]]{{1,{MAX_NAME}}}")
 _PATH_TYPES = (str, int, float, uuid.UUID)
 
 type _Pair = tuple[str | None, str]
+type _Hashes = tuple[int, ...]
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -71,6 +73,7 @@ class Match:
     numeric: frozenset[str]  # names whose first span is a number
     text_hash: int = field(default=0)  # the text's repeat key, for mark_seen
     unreported: frozenset[str] = field(default=frozenset())  # names none of whose spans is among the reported ones
+    hashes: tuple[int, ...] = field(default=())  # one per name (_parameter_hashes); empty: the text's own hash serves
 
 
 _EMPTY = Match((), (), 0, None, frozenset())
@@ -251,6 +254,27 @@ def _redact(text: str, spans: list[tuple[int, int, int]], names: list[str], flag
         position = end
     out.append(text[position:])
     return "".join(out)
+
+
+def _parameter_hashes(text: str, spans: list[tuple[int, int, int]], names: list[str], matched: list[int]) -> _Hashes:
+    """Per matched value, the keyed hash of ``text`` without the spans of the other parameters.
+
+    It changes between two texts of one redacted form only when the parameter itself does. A parameter given twice is
+    one parameter, and a span two parameters share stays in the text of both.
+    """
+    # ported: RequestValues.publishEach (:851-852), which hides a shared span from a parameter that varies in it
+    if len({names[index] for index in matched}) == 1:
+        return ()
+    bounds = sorted({0, len(text), *(at for _, start, end in spans for at in (start, end))})
+    parts = [
+        (text[low:high], {names[index] for index, start, end in spans if start <= low and high <= end})
+        for low, high in pairwise(bounds)
+    ]
+    hashes = {
+        name: keyed_hash("".join(part for part, owners in parts if not owners or name in owners))
+        for name in {names[index] for index in matched}
+    }
+    return tuple(hashes[names[index]] for index in matched)
 
 
 def _numeric(text: str, spans: list[tuple[int, int, int]], names: list[str], matched: list[int]) -> frozenset[str]:
@@ -453,6 +477,7 @@ class RequestValues:
             _numeric(text, spans, names, matched),
             key,
             _unreported(spans, names, matched),
+            () if seen or redacted is None else _parameter_hashes(text, spans, names, matched),
         )
         return result if self._live(info, entry) else _EMPTY
 

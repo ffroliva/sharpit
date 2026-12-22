@@ -91,6 +91,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Security sinks: a request parameter that stayed the same is no longer confirmed because another parameter of the same
+  request changed. A match is confirmed when two requests change the parameter itself and the text it reaches.
 - The `*_violations` tools refuse `offset: null` with "Argument 'offset' must be an integer", as every tool refuses
   `limit: null`.
 - SQL Trace no longer shows 18446744073709551615 as the affected rows of a streamed PyMySQL SELECT.

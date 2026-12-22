@@ -122,6 +122,7 @@ FRAGMENTS_0_13_0 = [
     ("offset", "0.13.0-offset.tsv"),
     ("sql-reserve", "0.13.0-sql-reserve.tsv"),
     ("sensor-foundation", "0.13.0-sensor-foundation.tsv"),
+    ("request-values", "0.13.0-request-values.tsv"),
 ]
 SECTION_HEADING_0_7_0 = "## 0.7.0 against BootUI 2.4.0: deviations"
 SECTION_HEADING_0_8_0 = "## 0.8.0 against BootUI 2.5.0: deviations"

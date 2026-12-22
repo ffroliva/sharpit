@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (160 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (162 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -872,3 +872,5 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (160 entries):
 | sensor-foundation | dto:JavaAgentSensorToggleDto:security-sinks | adapted | As in BootUI, the sensor can be switched on without request-value matching, which is still built only at startup. Its optInReason also names the monitoring tool id that the security checks hold. |
 | sensor-foundation | dto:SideEffectsSensorDto.reason:security-sinks | adapted | "JDK checks" reads "Security checks", and a group waiting for its module is named with that module. A group whose watched function was replaced after it was first watched says so. A sensor that is off says so before the request-value setting. |
 | sensor-foundation | dto:SideEffectsRowDto.detail:checks | adapted | The weak-cipher sentence suggests AES-GCM instead of the JCA name AES/GCM/NoPadding, and the parser sentence names Python call sites as module:qualname. |
+| request-values | security-sinks:parameter-hash-overlap | adapted | BootUI hashes a parameter's text with every other parameter redacted, so where two values overlap in the text (docs/report and report.txt in docs/report.txt) a request that changes only the shared part confirms neither. sharpit leaves a shared part in the text of each parameter it belongs to, so both are confirmed; a parameter given several times in one query is one parameter. |
+| request-values | security-sinks:parameter-and-text-vary | adapted | BootUI confirms a match when two requests gave one redacted text and two different parameter hashes. sharpit also requires the two whole texts to differ: a constant user_name that contains the changing value of another parameter does not confirm that parameter. |
