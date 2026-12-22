@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections import Counter
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
@@ -76,17 +77,8 @@ def id_of(kind: str, key: str) -> str:
 
 
 def owner_digest(owner: str) -> str:
-    """SHA-256 digest of a masked route or method owner (``RuntimeInsightsService.ownerDigest``)."""
-    return _sha256_prefixed("owner:", owner)
-
-
-def anonymous_owner_digest(owner: str) -> str:
-    """SHA-256 digest of an anonymous-access route owner (``RuntimeInsightsService.anonymousOwnerDigest``)."""
-    return _sha256_prefixed("anon-owner:", owner)
-
-
-def _sha256_prefixed(prefix: str, owner: str) -> str:
-    return hashlib.sha256(f"{prefix}{owner}".encode()).hexdigest()
+    """SHA-256 digest of a masked route owner (``RuntimeInsightsService.ownerDigest``)."""
+    return hashlib.sha256(f"owner:{owner}".encode()).hexdigest()
 
 
 def _not_recorded(source: str) -> str:
@@ -246,10 +238,12 @@ def _coverage(snapshot: Snapshot) -> list[Row]:
 
 
 def _capture_interrupted(snapshot: Snapshot) -> bool:
-    """Whether capture is paused or any event was lost or cleared (BootUI ``captureInterrupted``)."""
+    """Whether capture is paused, request capture is not armed, or any event was lost or cleared (BootUI
+    ``captureInterrupted``)."""
     status = snapshot.status
     return bool(
         snapshot.http_suspended
+        or "http" in snapshot.unarmed
         or snapshot.loss_horizon is not None
         or snapshot.cleared_events
         or int(status["evictedEvents"]) > 0
@@ -268,57 +262,23 @@ def _window(snapshot: Snapshot) -> Row:
     }  # fmt: skip
 
 
-def _pos_int(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and value > 0
-
-
-def _countable_tx_method(tx: Mapping[str, object], mask: Mask) -> str | None:
-    """Transactional method owner counted for baseline comparison (BootUI ``exercisedOwnerCounts``)."""
-    begun = tx.get("begun", True) is True
-    boundary_known = tx.get("boundaryKnown", begun) is True
-    if not (begun and boundary_known) or tx.get("savepoint", False) is True or tx.get("nested", False) is True:
-        return None
-    if not (
-        tx.get("readOnly") is True
-        or _pos_int(tx.get("ormStatements"))
-        or _pos_int(tx.get("ormFlushes"))
-        or _pos_int(tx.get("ormDirtyEntities"))
-    ):
-        return None
-    method = tx.get("method")
-    if not isinstance(method, str) or not method.strip() or method == "unknown":
-        return None
-    masked = mask(method)
-    return masked if masked and masked.strip() and masked != "unknown" else None
-
-
-def _count_owner(counts: dict[str, int], owner: str) -> bool:
-    """Increment ``owner``'s digest count; return False when distinct digests exceed ``MAX_EXERCISED_OWNERS``."""
-    digest = owner_digest(owner)
-    counts[digest] = counts.get(digest, 0) + 1
-    return len(counts) <= MAX_EXERCISED_OWNERS
-
-
 def _exercised_owner_counts(snapshot: Snapshot, mask: Mask) -> dict[str, int]:
-    """SHA-256 digests of masked exercised route and transaction owners mapped to retained sample counts.
+    """SHA-256 digests of masked exercised routes mapped to retained request counts, each route masked once.
 
     Fails closed to ``{}`` under METADATA_ONLY exposure or when distinct digests exceed ``MAX_EXERCISED_OWNERS``.
+    BootUI also counts a transaction that is read-only or did ORM work: the capture records neither, so none qualifies.
     """
     if mask("") is None:
         return {}
     counts: dict[str, int] = {}
-    if snapshot.available("http"):
-        for request in snapshot.requests:
-            if not request.route or not request.route.strip():
-                continue
-            owner = mask(request.route)
-            if owner and owner.strip() and not _count_owner(counts, owner):
-                return {}
-    if snapshot.available("transaction"):
-        for request in project_requests(snapshot, "transaction"):
-            for tx in request.children["transaction"]:
-                if (method := _countable_tx_method(tx, mask)) is not None and not _count_owner(counts, method):
-                    return {}
+    for route, requests in Counter(request.route for request in snapshot.requests).items():
+        owner = mask(route) if route.strip() else None
+        if not owner or not owner.strip():
+            continue
+        digest = owner_digest(owner)
+        counts[digest] = counts.get(digest, 0) + requests  # two routes can mask to one owner
+        if len(counts) > MAX_EXERCISED_OWNERS:
+            return {}
     return dict(sorted(counts.items()))
 
 
@@ -353,13 +313,12 @@ def _limitations(snapshot: Snapshot) -> list[str]:
 
 def _report(
     available: bool, reason: str | None, window: Row | None, coverage: list[Row], checks: list[Row],
-    observations: list[Row], limitations: list[str], exercised_owner_counts: dict[str, int] | None = None,
+    observations: list[Row], limitations: list[str],
 ) -> Row:  # fmt: skip
     return {
         "available": available, "unavailableReason": reason, "window": window, "coverage": coverage,
         "checks": checks, "observations": observations, "limitations": limitations, "notExercised": [],
-        "notExercisedOmitted": 0,
-        "exercisedOwnerCounts": {} if exercised_owner_counts is None else exercised_owner_counts,
+        "notExercisedOmitted": 0, "exercisedOwnerCounts": {},
     }  # fmt: skip
 
 
@@ -408,7 +367,10 @@ class InsightsService:
 
     def report(self) -> Row:
         report, _, snapshot = self._build()
-        if snapshot is not None and self.declared_routes is not None:
+        if snapshot is None:
+            return report
+        report["exercisedOwnerCounts"] = _exercised_owner_counts(snapshot, self._mask)
+        if self.declared_routes is not None:
             missing = not_exercised.list_for(
                 snapshot,
                 self.declared_routes,
@@ -469,7 +431,6 @@ class InsightsService:
                 checks,
                 rows,
                 _limitations(snapshot),
-                _exercised_owner_counts(snapshot, self._mask),
             ),
             {str(row["id"]): (row, finding) for row, finding in found},
             snapshot,

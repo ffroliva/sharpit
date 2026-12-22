@@ -156,8 +156,10 @@ def project(
     hidden = {s: off for s in produced if (off := hidden_panels(s, panel_enabled))}
     completeness: dict[str, int] = {}
     status, records, newest, horizon = journal.view([s for s in produced if s not in hidden], completeness=completeness)
+    # BootUI's journal refuses an event of a disabled source without counting it; sharpit's counts it, so it is left out
+    dropped = {s: n for s, n in status["dropped"].items() if s in enabled or s not in JOURNAL_SOURCES}
     return Snapshot(
-        status,
+        {**status, "dropped": dropped, "droppedEvents": sum(dropped.values())},
         records,
         newest,
         ai_token_threshold,
