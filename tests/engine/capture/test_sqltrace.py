@@ -282,7 +282,7 @@ def test_evicts_oldest_and_counts_evictions():
     report = recorder.report([])
     assert [e["sql"] for e in report["entries"]] == ["select third", "select second"]
     assert (report["totalCaptured"], report["stats"]["evicted"]) == (3, 1)
-    assert "Older queries were dropped; the buffer keeps the most recent 2." in report["warnings"]
+    assert "Older queries were dropped; the buffer keeps up to 2 executions, newest first." in report["warnings"]
 
 
 def test_sqlite_without_an_identity_key_explains_missing_group_identities() -> None:

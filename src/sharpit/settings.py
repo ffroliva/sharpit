@@ -99,7 +99,7 @@ class SharpitSettings:
     sql_trace_capture_parameters: bool = False
     sql_trace_capture_call_site: bool = True
     sql_trace_max_entries: int = 200
-    sql_trace_reserved_share_percent: int = 0  # stub
+    sql_trace_reserved_share_percent: int = 25  # 0 evicts strictly oldest first
     sql_trace_slow_query_threshold_millis: int = 100  # 0 disables
     sql_trace_max_sql_length: int = 2000
     sql_trace_max_parameter_length: int = 200

@@ -32,6 +32,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - `POST /sharpit/api/activity/journal/clear`, ported from BootUI's **Clear recording**, empties the runtime journal, the
   Side Effects rows and the retained HTTP exchanges. It needs the body `{"confirm": true}`; the counts since startup
   stay, and a running request that loses a recorded event to the clear is left out of Runtime Insights.
+- `SHARPIT_SQL_TRACE_RESERVED_SHARE_PERCENT` (default `25`), ported from BootUI, reserves a share of the SQL Trace buffer
+  for the most recent failed and slow statements, and `retention` reports it. sharpit reserves the same share again for
+  the statements of HTTP requests, so a background job no longer evicts them (#476). `0` evicts strictly oldest first.
 
 ### Changed
 

@@ -109,6 +109,7 @@ def _configure_capture(app: Any, ctx: SharpitContext, settings: SharpitSettings)
         capture.sql_trace = SqlTraceRecorder(
             ctx.masker,
             max_entries=settings.sql_trace_max_entries,
+            reserved_share_percent=settings.sql_trace_reserved_share_percent,
             slow_query_threshold_millis=settings.sql_trace_slow_query_threshold_millis,
             max_sql_length=settings.sql_trace_max_sql_length,
             max_parameter_length=settings.sql_trace_max_parameter_length,
