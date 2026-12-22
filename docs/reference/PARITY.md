@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (28 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (30 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -740,3 +740,5 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (28 entries):
 | rules | rule:SEC-STATIC-002 | n-a | BootUI compares a declared spotbugs-maven-plugin version with the Maven Java release, and a Python project has no SpotBugs, Maven or Java bytecode. |
 | rules | rule:PT-A05-074 | missing | Planned with the Glass-Box Pentesting port in 0.13.0. |
 | removals | prop:retired-panel-settings | adapted | Python raises TypeError on unknown install() keyword arguments and ValueError on unknown panel ids, so sharpit accepts the 23 settings and three panel ids removed in BootUI 2.8.0 (copilot, claude-code, github) and their SHARPIT_* environment variables with a warning and ignores them instead of failing at startup. |
+| vuln-provider | spi:VulnerabilityScanRequest.repositoryUrls-coverage | partial | ScanRequest omits BootUI's repositoryUrls and coverage fields until a provider consumes PURL repository provenance or archive coverage. |
+| vuln-provider | spi:VulnerabilityProvider | adapted | The vulnerability provider port is an internal engine protocol rather than a public install() extension point, so host code cannot redirect dependency inventory transmission to an arbitrary endpoint. |

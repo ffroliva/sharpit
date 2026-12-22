@@ -1,0 +1,2 @@
+spi:VulnerabilityScanRequest.repositoryUrls-coverage	partial	ScanRequest omits BootUI's repositoryUrls and coverage fields until a provider consumes PURL repository provenance or archive coverage.
+spi:VulnerabilityProvider	adapted	The vulnerability provider port is an internal engine protocol rather than a public install() extension point, so host code cannot redirect dependency inventory transmission to an arbitrary endpoint.
