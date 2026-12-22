@@ -14,6 +14,7 @@ from sharpit import install
 from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.exchanges import http_event
 from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.engine.capture.request_journal import sql_tables
 from sharpit.engine.collectors.insights import snapshot as snapshot_module
 from sharpit.engine.collectors.insights.registry import KINDS
 from sharpit.engine.collectors.insights.snapshot import project
@@ -312,5 +313,71 @@ def test_post_write_request_is_not_compared_against_non_write_200_cohort_and_3xx
         assert "warm 3xx requests" in outlier["sentence"]
         assert "outside recorded child calls" not in outlier["sentence"]
         assert len(outlier["whatToCheck"]) == 2
+    finally:
+        run.close()
+
+
+def test_write_classification_does_not_parse_every_statement_again_for_each_candidate(monkeypatch: Any) -> None:
+    parses: list[str] = []
+    real = sql_tables._sanitize
+
+    def counting(sql: str, *, target_lists: bool) -> tuple[str, bool]:
+        parses.append(sql)
+        return real(sql, target_lists=target_lists)
+
+    monkeypatch.setattr(sql_tables, "_sanitize", counting)
+    run = Run()
+    try:
+        for _ in range(20):
+            run.request("POST /api/search", 5, *[(1, 0.1)] * 5, text="select * from orders where id = ?")
+        run.request("POST /api/search", 400, *[(1, 0.1)] * 6, text="select * from orders where id = ?")
+        parses.clear()
+        assert _row(run) is not None
+        assert len(parses) <= 1  # one distinct statement
+    finally:
+        run.close()
+
+
+def test_a_write_to_a_quoted_table_is_not_compared_with_requests_that_wrote_nothing() -> None:
+    for text in ('update "order" set total = 1', 'select 1; update "order" set total = 1'):
+        run = Run()
+        try:
+            submit = "POST /api/submit"
+            run.request(submit, 200)
+            for _ in range(5):
+                run.request(submit, 5)
+            run.request(submit, 150, (1, 2), text=text)
+            assert "update ? set total" in str(run.journal.records("sql")[0]["sql"])
+            assert _row(run) is None
+        finally:
+            run.close()
+
+
+def test_the_latency_gap_check_says_outbound_http_calls_are_not_recorded() -> None:
+    run = Run()
+    try:
+        run.request(ORDERS, 350)
+        for _ in range(5):
+            run.request(ORDERS, 15, (2, 1))
+        run.request(ORDERS, 240, (2, 1), (4, 1))
+        row = _row(run)
+        assert row is not None
+        assert "HTTP client calls" not in row["whatToCheck"][-1]
+        assert "outbound HTTP" in row["whatToCheck"][-1]
+        assert "Outbound HTTP calls are not recorded, so their time is not compared here." in row["limitations"]
+    finally:
+        run.close()
+
+
+def test_a_secret_looking_statement_does_not_cut_off_the_outlier_sentence() -> None:
+    run = Run()
+    try:
+        run.request(ORDERS, 350)
+        for _ in range(5):
+            run.request(ORDERS, 15, (2, 1))
+        run.request(ORDERS, 240, (2, 1), text="select id from users where password = 'x'")
+        row = _row(run)
+        assert row is not None
+        assert row["sentence"].endswith("ms outside recorded child calls.")
     finally:
         run.close()
