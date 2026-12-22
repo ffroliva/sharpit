@@ -8,4 +8,3 @@ kind:large-result-set:prepared	n-a	sharpit records no PREPARATION provenance (Qu
 kind:large-result-set:advice	adapted	The Pageable advice becomes the SQLAlchemy limit() equivalent, and the call site is named at the end of the text, because a call site that looks like a secret masks everything after it.
 kind:large-result-set:summed-rows	matched	BootUI documents a threshold of 1,000 rows summed in one request but its evaluator does not apply it; sharpit follows the evaluator.
 dto:SqlPayload.rowCount	partial	The sql journal event carries rowCount for a SELECT on a buffering driver only; BootUI also fills it with the rows an INSERT, UPDATE or DELETE changed.
-kind:paged-without-order:verdict	missing	The check stays not implemented in 0.13.0: its row-limit verdict exceeds the SQL listener budget at capture, and reading it from the masked text reports statements that BootUI does not report.

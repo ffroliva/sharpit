@@ -61,6 +61,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Runtime Insights states why each of `heap-growth-after-gc`, `changed-code-not-executed`, `proxy-bypass`,
+  `transactional-listener-skipped`, `after-commit-writes` and `paged-without-order` does not apply, instead of
+  reporting that sharpit has not implemented it.
 - The `security-sinks` sensor can be switched on without `SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true`. It then runs
   its security checks only and holds no request value. No check runs in this version: the sensor's reason in Side
   Effects reads "Security checks: none run". Previously the switch was not offered.
