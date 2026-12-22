@@ -1,0 +1,611 @@
+"""The process-wide watch: one tool id, local events on named functions, nothing raised into or kept from the host.
+
+Only functions defined here are watched, on the running interpreter's own ``sys.monitoring``.
+"""
+
+from __future__ import annotations
+
+import gc
+import sys
+import threading
+import weakref
+from collections.abc import Callable, Iterator
+from types import FrameType, ModuleType
+from typing import Any
+
+import pytest
+
+from sharpit.engine.capture.correlation import REQUEST, RequestInfo, internal
+from sharpit.engine.sensors.allocator import TOOL_IDS, MonitoringToolAllocator
+from sharpit.engine.sensors.audit import AuditHub
+from sharpit.engine.sensors.sinks.watch import IDS_TAKEN, Watch, WatchHub, find
+
+LIBRARY = "sharpit_test_library"
+SOURCE = """
+import asyncio
+
+def new(name, data=b"", *rest, **options):
+    return ("new", name)
+
+def closed(name):
+    return (lambda: name)()
+
+async def send(name):
+    return ("sent", name)
+
+def each(name):
+    yield name
+
+class Cipher:
+    def __init__(self, name):
+        self.name = name
+
+    @staticmethod
+    def static(name):
+        return name
+
+    @classmethod
+    def klass(cls, name):
+        return name
+"""
+
+
+def _library(name: str = LIBRARY, source: str = SOURCE) -> ModuleType:
+    module = ModuleType(name)
+    exec(compile(source, f"{name}.py", "exec"), module.__dict__)
+    sys.modules[name] = module
+    return module
+
+
+@pytest.fixture
+def library() -> Iterator[ModuleType]:
+    yield _library()
+    sys.modules.pop(LIBRARY, None)
+
+
+@pytest.fixture(autouse=True)
+def _free_ids() -> Iterator[None]:
+    before = [sys.monitoring.get_tool(i) for i in TOOL_IDS]
+    if before != [None, None]:
+        pytest.skip("tool ids 3 and 4 are occupied")
+    yield
+    left = [sys.monitoring.get_tool(i) for i in TOOL_IDS]
+    for tool_id, owner in zip(TOOL_IDS, left, strict=True):
+        if owner is not None:
+            sys.monitoring.free_tool_id(tool_id)
+    assert left == before
+
+
+@pytest.fixture
+def hub() -> Iterator[WatchHub]:
+    made = WatchHub(MonitoringToolAllocator())
+    yield made
+    for ref in list(made._watchers.values()):
+        if (watcher := ref()) is not None:
+            made.disable(watcher)
+
+
+def _same(value: Any) -> Any:
+    return value
+
+
+def watch(qualname: str = "new", argument: str = "name", module: str = LIBRARY, **options: Any) -> Watch:
+    return Watch(module, qualname, argument, _same, **options)
+
+
+class Recorder:
+    def __init__(self, *watches: Watch, context_id: str = "app", on_seen: Callable[[Any], None] | None = None) -> None:
+        self.context_id = context_id
+        self.watches = watches or (watch(),)
+        self.spent = False
+        self.values: list[Any] = []
+        self.callers: list[str | None] = []
+        self.skipped = 0
+        self.errors: list[str] = []
+        self.reason: str | None = "never settled"
+        self.waiting: tuple[str, ...] = ("never settled",)
+        self._on_seen = on_seen
+
+    def settled(self, reason: str | None, waiting: tuple[str, ...]) -> None:
+        self.reason, self.waiting = reason, waiting
+
+    def seen(self, watch: Watch, value: Any, caller: FrameType | None, request: RequestInfo | None) -> None:
+        self.values.append(watch.read(value))
+        self.callers.append(caller.f_code.co_name if caller is not None else None)
+        if self._on_seen is not None:
+            self._on_seen(value)
+
+    def unread(self) -> None:
+        self.skipped += 1
+
+    def failed(self, error: Exception) -> None:
+        self.errors.append(type(error).__name__)
+
+
+def _ids() -> list[str | None]:
+    return [sys.monitoring.get_tool(i) for i in TOOL_IDS]
+
+
+def _request(context_id: str) -> RequestInfo:
+    return RequestInfo("00000000000000ab", context_id, "GET", "/", None, 0, None)
+
+
+# ---- what a watch sees ------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("qualname", ["new", "closed", "Cipher", "Cipher.static", "Cipher.klass"])
+def test_a_watched_call_hands_over_the_named_argument(hub: WatchHub, library: ModuleType, qualname: str) -> None:
+    named = "Cipher.__init__" if qualname == "Cipher" else qualname
+    recorder = Recorder(watch(named))
+    hub.enable(recorder)
+    target: Any = library
+    for part in qualname.split("."):
+        target = getattr(target, part)
+
+    target("md5")
+
+    assert recorder.values == ["md5"]
+    assert recorder.callers == ["test_a_watched_call_hands_over_the_named_argument"]
+    assert recorder.reason is None
+    assert recorder.waiting == ()
+
+
+def test_only_the_watched_function_is_seen(hub: WatchHub, library: ModuleType) -> None:
+    recorder = Recorder()
+    hub.enable(recorder)
+    library.closed("other")
+    library.new("md5")
+    assert recorder.values == ["md5"]
+
+
+def test_a_value_that_is_not_an_exact_built_in_is_counted_and_never_touched(hub: WatchHub, library: ModuleType) -> None:
+    ran: list[str] = []
+
+    class Loud(type):
+        def __eq__(cls, other: object) -> bool:
+            ran.append("__eq__")
+            return True
+
+        __hash__ = type.__hash__
+
+    class Name(str, metaclass=Loud):
+        def __str__(self) -> str:
+            ran.append("__str__")
+            return "md5"
+
+        def __hash__(self) -> int:
+            ran.append("__hash__")
+            return 1
+
+    recorder = Recorder()
+    hub.enable(recorder)
+    library.new(Name("md5"))
+    library.new(None)
+    library.new("sha1")
+    assert ran == []
+    assert recorder.skipped == 2
+    assert recorder.values == ["sha1"]
+
+
+def test_a_watch_reads_built_in_types_only() -> None:
+    refused = ""
+    try:
+        watch(accepts=(str, ModuleType))
+    except ValueError as error:
+        refused = str(error)
+    assert "exact built-in types only" in refused
+    assert watch(accepts=(bool, int)).accepts == (bool, int)
+
+
+def test_sharpits_own_work_is_not_seen_and_the_hosts_is(hub: WatchHub, library: ModuleType) -> None:
+    recorder = Recorder()
+    hub.enable(recorder)
+    with internal():
+        library.new("own")
+    library.new("host")
+    assert recorder.values == ["host"]
+
+
+# ---- the host is never disturbed --------------------------------------------------------------------------------
+
+
+def test_a_raising_reader_never_reaches_the_host(hub: WatchHub, library: ModuleType) -> None:
+    def boom(_value: Any) -> None:
+        raise RuntimeError("reader")
+
+    recorder = Recorder(on_seen=boom)
+    hub.enable(recorder)
+    answers = [library.new("md5"), library.new("sha1")]
+    assert answers == [("new", "md5"), ("new", "sha1")]
+    assert recorder.values == ["md5", "sha1"]  # the second call too: an error never disables the event
+    assert recorder.errors == ["RuntimeError", "RuntimeError"]
+
+
+def test_a_watcher_that_cannot_even_count_its_error_never_reaches_the_host(hub: WatchHub, library: ModuleType) -> None:
+    recorder = Recorder(on_seen=lambda _value: 1 / 0)
+
+    def broken(_error: Exception) -> None:
+        raise RuntimeError("counter")
+
+    recorder.failed = broken  # type: ignore[method-assign]
+    hub.enable(recorder)
+    assert library.new("md5") == ("new", "md5")
+    assert library.new("sha1") == ("new", "sha1")
+    assert recorder.values == ["md5", "sha1"]
+
+
+def test_one_watchers_error_does_not_silence_another(hub: WatchHub, library: ModuleType) -> None:
+    failing, working = Recorder(on_seen=lambda _value: 1 / 0), Recorder()
+    hub.enable(failing)
+    hub.enable(working)
+    library.new("md5")
+    assert failing.errors == ["ZeroDivisionError"]
+    assert working.values == ["md5"]
+
+
+def test_the_callback_waits_for_no_lock(hub: WatchHub, library: ModuleType) -> None:
+    recorder = Recorder()
+    hub.enable(recorder)
+    with hub._lock, hub._tools._lock:
+        worker = threading.Thread(target=library.new, args=("md5",), daemon=True)
+        worker.start()
+        worker.join(5)
+        stuck = worker.is_alive()
+    worker.join(5)
+    assert not stuck
+    assert recorder.values == ["md5"]
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["read", "error"])
+def test_the_watched_calls_locals_are_freed_when_it_returns(hub: WatchHub, fails: bool) -> None:
+    class Key:
+        pass
+
+    kept: list[weakref.ref[Key]] = []
+
+    def make() -> Key:
+        key = Key()
+        kept.append(weakref.ref(key))
+        return key
+
+    module = _library(source="def new(name, make):\n    key = make()\n    return name\n")
+    recorder = Recorder(on_seen=(lambda _value: 1 / 0) if fails else None)
+    try:
+        hub.enable(recorder)
+        gc.disable()
+        module.new("md5", make)
+        alive = kept[0]()
+    finally:
+        gc.enable()
+        sys.modules.pop(LIBRARY, None)
+    assert recorder.values == ["md5"]
+    assert alive is None
+
+
+# ---- one busy flag with the audit hub ----------------------------------------------------------------------------
+
+
+class AuditedSensor:
+    name = "test"
+    events = ("sharpit.test",)
+
+    def __init__(self, on_event: Callable[[], object] | None = None) -> None:
+        self.on_event = on_event
+
+    def record(self, event: str, args: tuple[Any, ...]) -> list[dict[str, object]]:
+        if self.on_event is not None:
+            self.on_event()
+        return [{"source": "test", "at": args[0]}]
+
+
+class Rows(list[Any]):
+    def offer(self, event: Any) -> bool:
+        self.append(event["at"])
+        return True
+
+
+def test_an_audited_event_and_a_watched_call_inside_a_reader_are_not_seen(hub: WatchHub, library: ModuleType) -> None:
+    hooks: list[Any] = []
+    audit, rows, sensor = AuditHub(add_hook=hooks.append), Rows(), AuditedSensor()
+    audit.enable(sensor, rows)  # type: ignore[arg-type]
+
+    def read(_value: Any) -> None:
+        hooks[0]("sharpit.test", ("inside",))
+        library.new("inside")
+
+    recorder = Recorder(on_seen=read)
+    hub.enable(recorder)
+    library.new("md5")
+    hooks[0]("sharpit.test", ("after",))
+    assert recorder.values == ["md5"]
+    assert rows == ["after"]
+
+
+def test_a_watched_call_inside_the_audit_dispatcher_is_not_seen(hub: WatchHub, library: ModuleType) -> None:
+    hooks: list[Any] = []
+    audit, rows = AuditHub(add_hook=hooks.append), Rows()
+    sensor = AuditedSensor(lambda: library.new("inside"))
+    audit.enable(sensor, rows)  # type: ignore[arg-type]
+    recorder = Recorder()
+    hub.enable(recorder)
+    hooks[0]("sharpit.test", (1,))
+    library.new("after")
+    assert rows == [1]
+    assert recorder.values == ["after"]
+
+
+# ---- one tool id -------------------------------------------------------------------------------------------------
+
+
+def test_two_contexts_share_one_tool_id_and_each_sees_its_own_requests(hub: WatchHub, library: ModuleType) -> None:
+    first, second = Recorder(context_id="first"), Recorder(context_id="second")
+    hub.enable(first)
+    hub.enable(second)
+    ids = _ids()
+    token = REQUEST.set(_request("second"))
+    try:
+        library.new("requested")
+    finally:
+        REQUEST.reset(token)
+    library.new("unowned")
+    assert ids == ["sharpit", None]
+    assert first.values == ["unowned"]
+    assert second.values == ["requested", "unowned"]
+
+
+def test_the_tool_id_is_released_when_the_last_watcher_leaves(hub: WatchHub, library: ModuleType) -> None:
+    first, second = Recorder(), Recorder()
+    hub.enable(first)
+    hub.enable(second)
+    hub.disable(first)
+    during = _ids()
+    library.new("md5")
+    hub.disable(second)
+    after = _ids()
+    library.new("late")
+    assert during == ["sharpit", None]
+    assert after == [None, None]
+    assert first.values == []
+    assert second.values == ["md5"]
+
+
+def test_repeated_switching_leaves_no_event_set(hub: WatchHub, library: ModuleType) -> None:
+    recorder = Recorder()
+    for _ in range(3):
+        hub.enable(recorder)
+        library.new("md5")
+        hub.disable(recorder)
+    sys.monitoring.use_tool_id(TOOL_IDS[0], "probe")
+    left = sys.monitoring.get_local_events(TOOL_IDS[0], library.new.__code__)
+    sys.monitoring.free_tool_id(TOOL_IDS[0])
+    assert recorder.values == ["md5"] * 3
+    assert left == 0
+
+
+def test_both_ids_taken_gives_a_reason_and_leaves_their_owners(hub: WatchHub, library: ModuleType) -> None:
+    for tool_id in TOOL_IDS:
+        sys.monitoring.use_tool_id(tool_id, "other")
+    recorder = Recorder()
+    try:
+        hub.enable(recorder)
+        owners = _ids()
+        library.new("md5")
+    finally:
+        for tool_id in TOOL_IDS:
+            sys.monitoring.free_tool_id(tool_id)
+    assert recorder.reason == IDS_TAKEN
+    assert owners == ["other", "other"]
+    assert recorder.values == []
+
+
+def test_a_watcher_with_nothing_to_watch_claims_no_id(hub: WatchHub, library: ModuleType) -> None:
+    waiting = Recorder(watch(module="sharpit_test_absent"))
+    missing = Recorder(watch("gone"))
+    hub.enable(waiting)
+    hub.enable(missing)
+    ids = _ids()
+    assert waiting.waiting == ("sharpit_test_absent",)
+    assert missing.reason == f"{LIBRARY}.gone was not found"
+    assert ids == [None, None]
+
+
+def test_an_event_left_by_a_previous_owner_is_ignored(hub: WatchHub, library: ModuleType) -> None:
+    start = sys.monitoring.events.PY_START
+    sys.monitoring.use_tool_id(TOOL_IDS[0], "previous")
+    sys.monitoring.set_local_events(TOOL_IDS[0], library.closed.__code__, start)
+    sys.monitoring.free_tool_id(TOOL_IDS[0])
+    recorder = Recorder()
+    hub.enable(recorder)
+    library.closed("stale")
+    library.new("md5")
+    assert recorder.values == ["md5"]
+    assert recorder.errors == []
+
+
+def test_a_monitoring_failure_gives_a_reason_and_frees_the_id(
+    hub: WatchHub, library: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorder = Recorder()
+
+    def refuse(*_args: object) -> None:
+        raise RuntimeError("refused")
+
+    monkeypatch.setattr(sys.monitoring, "set_local_events", refuse)
+    hub.enable(recorder)
+    monkeypatch.undo()
+    assert recorder.reason == "watching failed: RuntimeError"
+    assert _ids() == [None, None]
+    assert library.new("md5") == ("new", "md5")
+
+
+# ---- finding a function ------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("named", "reason"),
+    [
+        (watch("gone"), "{0}.gone was not found"),
+        (watch("Gone.__init__"), "{0}.Gone.__init__ was not found"),
+        (watch(argument="algorithm"), "{0}.new has no parameter named algorithm"),
+        (watch(argument="rest"), "{0}.new has no parameter named rest"),
+        (watch("Cipher"), "{0}.Cipher is not a Python function, so its calls cannot be watched"),
+        (watch("sqrt", "x", module="math"), "math.sqrt is not a Python function, so its calls cannot be watched"),
+    ],
+    ids=["function", "class", "argument", "variadic", "class-object", "built-in"],
+)
+def test_what_cannot_be_watched_says_why(library: ModuleType, named: Watch, reason: str) -> None:
+    import math
+
+    assert math.sqrt(4) == 2
+    assert find(named) == reason.format(LIBRARY)
+    assert find(watch()) is library.new.__code__
+
+
+def test_a_lookup_runs_no_module_getattr(library: ModuleType) -> None:
+    ran: list[str] = []
+    library.__dict__["__getattr__"] = ran.append
+    found = find(watch("deprecated"))
+    assert found == f"{LIBRARY}.deprecated was not found"
+    assert ran == []
+
+
+def test_a_module_imported_later_is_watched_at_the_next_refresh(hub: WatchHub) -> None:
+    recorder = Recorder()
+    hub.enable(recorder)
+    hub.refresh()
+    imported_by_the_hub = LIBRARY in sys.modules
+    waiting = recorder.waiting
+    try:
+        module = _library()
+        module.new("missed")
+        hub.refresh()
+        module.new("md5")
+    finally:
+        sys.modules.pop(LIBRARY, None)
+    assert not imported_by_the_hub
+    assert waiting == (LIBRARY,)
+    assert recorder.waiting == ()
+    assert recorder.values == ["md5"]
+
+
+def test_a_module_still_being_imported_is_waited_for_not_given_up(hub: WatchHub) -> None:
+    class Spec:
+        _initializing = True
+
+    module = _library(source="")
+    module.__dict__["__spec__"] = Spec
+    recorder = Recorder()
+    try:
+        hub.enable(recorder)
+        during = (recorder.reason, recorder.waiting)
+        Spec._initializing = False
+        exec(SOURCE, module.__dict__)
+        hub.refresh()
+        module.new("md5")
+    finally:
+        sys.modules.pop(LIBRARY, None)
+    assert during == (None, (LIBRARY,))
+    assert recorder.values == ["md5"]
+
+
+def test_a_loaded_module_beside_a_missing_one_is_watched(hub: WatchHub, library: ModuleType) -> None:
+    recorder = Recorder(watch(module="sharpit_test_absent"), watch())
+    hub.enable(recorder)
+    library.new("md5")
+    assert recorder.values == ["md5"]
+    assert recorder.waiting == ("sharpit_test_absent",)
+
+
+# ---- coroutines and generators beside a tool that listens to handled exceptions -----------------------------------
+
+
+@pytest.fixture
+def exception_tool() -> Iterator[Callable[[bool], None]]:
+    handled = sys.monitoring.events.EXCEPTION_HANDLED
+    sys.monitoring.use_tool_id(TOOL_IDS[1], "other")
+
+    def listen(on: bool) -> None:
+        sys.monitoring.set_events(TOOL_IDS[1], handled if on else 0)
+
+    yield listen
+    listen(False)
+    sys.monitoring.free_tool_id(TOOL_IDS[1])
+
+
+@pytest.mark.parametrize("qualname", ["send", "each"])
+def test_a_resumable_function_is_refused_only_while_another_tool_handles_exceptions(
+    hub: WatchHub, library: ModuleType, exception_tool: Callable[[bool], None], qualname: str
+) -> None:
+    def run(name: str) -> None:
+        made = getattr(library, qualname)(name)
+        try:
+            made.send(None)
+        except StopIteration:
+            pass
+        made.close()
+
+    exception_tool(True)
+    recorder, plain = Recorder(watch(qualname)), Recorder()
+    hub.enable(recorder)
+    hub.enable(plain)
+    refused = recorder.reason
+    run("refused")
+    library.new("plain")
+    exception_tool(False)
+    hub.refresh()
+    run("watched")
+    exception_tool(True)
+    hub.refresh()
+    run("refused again")
+    assert refused is not None
+    assert "is a coroutine or a generator" in refused
+    assert recorder.values == ["watched"]
+    assert recorder.reason == refused
+    assert plain.values == ["plain"]
+
+
+# ---- nothing is kept alive -----------------------------------------------------------------------------------------
+
+
+def test_a_reloaded_module_is_freed_and_its_new_function_watched(hub: WatchHub) -> None:
+    recorder = Recorder()
+    old = _library()
+    hub.enable(recorder)
+    old.new("before")
+    gone = weakref.ref(old)
+    try:
+        module = _library()
+        del old
+        gc.collect()
+        hub.refresh()
+        module.new("after")
+    finally:
+        sys.modules.pop(LIBRARY, None)
+    assert gone() is None
+    assert recorder.values == ["before", "after"]
+
+
+def test_a_dropped_watcher_is_freed_and_its_id_released(hub: WatchHub, library: ModuleType) -> None:
+    recorder = Recorder()
+    hub.enable(recorder)
+    library.new("md5")
+    seen, claimed = list(recorder.values), _ids()
+    gone = weakref.ref(recorder)
+    del recorder
+    gc.collect()
+    assert seen == ["md5"]
+    assert claimed == ["sharpit", None]
+    assert gone() is None
+    assert _ids() == [None, None]
+
+
+def test_a_spent_watcher_is_unwatched_at_the_next_refresh(hub: WatchHub, library: ModuleType) -> None:
+    recorder = Recorder()
+    hub.enable(recorder)
+    library.new("md5")
+    recorder.spent = True
+    library.new("skipped")
+    hub.recheck()
+    hub.refresh()
+    assert recorder.values == ["md5"]
+    assert _ids() == [None, None]
