@@ -13,6 +13,7 @@ from flask import Flask
 from sharpit.engine.activation import ActivationStatus
 from sharpit.engine.collectors.overview import overview_dto
 from sharpit.engine.context import SharpitContext
+from sharpit.engine.endpoints import endpoint_targets
 from sharpit.engine.spi import AppInfo, RouteInfo
 from sharpit.flask import FlaskIntrospector
 from sharpit.settings import SharpitSettings
@@ -231,3 +232,14 @@ def test_flask_subclass_reports_flask_and_an_unscanned_security_advisor() -> Non
     assert dto.get("securityAdvisorReason") == (
         "No FastAPI application was found to inspect. A Security scan checks local static analyzer declarations only."
     )
+
+
+def test_launcher_check_reads_the_flask_view_functions() -> None:
+    app = Flask("views", static_folder=None)
+
+    def view() -> str:
+        raise AssertionError("never called")
+
+    app.add_url_rule("/view", view_func=view)
+
+    assert endpoint_targets(_introspector(app)) == (view,)

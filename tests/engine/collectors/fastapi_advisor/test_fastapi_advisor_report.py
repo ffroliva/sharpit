@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import importlib
+import itertools
+import sys
 from pathlib import Path
 
 import pytest
@@ -68,3 +71,77 @@ def test_scan_app_does_not_evaluate_rules_for_starlette_app() -> None:
     assert done.evaluated == ()
     assert done.evidence["coverageComplete"] is False
     assert any("not a FastAPI" in note for note in done.evidence["limitations"])
+
+
+_FASTAPI_LAUNCHER_COUNTER = itertools.count()
+_LAUNCHER_LIMITATION = "Base package taken from the launcher module; set SHARPIT_APP_PACKAGE."
+
+
+def test_fastapi_scan_reports_launcher_base_package_limitation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seq = next(_FASTAPI_LAUNCHER_COUNTER)
+    pkg_name = f"fastapi_launcher_pkg_{seq}"
+    launcher_name = f"c_fapi_{seq}"
+    pkg = tmp_path / pkg_name
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "web.py").write_text(
+        "from fastapi import FastAPI\n"
+        "def build() -> FastAPI:\n"
+        "    app = FastAPI()\n"
+        "    @app.get('/hello')\n"
+        "    def hello() -> dict[str, bool]:\n"
+        "        return {'ok': True}\n"
+        "    return app\n",
+        encoding="utf-8",
+    )
+    (tmp_path / f"{launcher_name}.py").write_text(
+        f"from {pkg_name}.web import build\napp = build()\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.invalidate_caches()
+    launcher_mod = importlib.import_module(launcher_name)
+    try:
+        done = scan_app(FastApiIntrospector(launcher_mod.app), SharpitSettings())
+    finally:
+        for key in [k for k in sys.modules if k in (launcher_name, pkg_name) or k.startswith(f"{pkg_name}.")]:
+            sys.modules.pop(key, None)
+
+    assert done.evidence["coverageComplete"] is False
+    assert _LAUNCHER_LIMITATION in done.evidence["limitations"]
+
+
+def test_fastapi_scan_clears_launcher_limitation_when_app_package_is_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seq = next(_FASTAPI_LAUNCHER_COUNTER)
+    pkg_name = f"fastapi_launcher_pkg_{seq}"
+    launcher_name = f"c_fapi_{seq}"
+    pkg = tmp_path / pkg_name
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "web.py").write_text(
+        "from fastapi import FastAPI\n"
+        "def build() -> FastAPI:\n"
+        "    app = FastAPI()\n"
+        "    @app.get('/hello')\n"
+        "    def hello() -> dict[str, bool]:\n"
+        "        return {'ok': True}\n"
+        "    return app\n",
+        encoding="utf-8",
+    )
+    (tmp_path / f"{launcher_name}.py").write_text(
+        f"from {pkg_name}.web import build\napp = build()\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.invalidate_caches()
+    launcher_mod = importlib.import_module(launcher_name)
+    try:
+        done = scan_app(FastApiIntrospector(launcher_mod.app), SharpitSettings(app_package=pkg_name))
+    finally:
+        for key in [k for k in sys.modules if k in (launcher_name, pkg_name) or k.startswith(f"{pkg_name}.")]:
+            sys.modules.pop(key, None)
+
+    assert done.evidence["coverageComplete"] is True
+    assert done.evidence["limitations"] == []

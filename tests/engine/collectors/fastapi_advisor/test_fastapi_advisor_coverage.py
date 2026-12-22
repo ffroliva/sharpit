@@ -10,8 +10,8 @@ from sharpit.engine.advisors.changes import Coverage
 from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.advisors.scan import Evaluation
 from sharpit.engine.collectors.fastapi_advisor import rules_app, rules_async, rules_models
-from sharpit.engine.collectors.fastapi_advisor.handlers import Endpoint
 from sharpit.engine.collectors.fastapi_advisor.report import RULES, FastapiAdvisor, evaluate
+from sharpit.engine.endpoints import Endpoint
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.singleflight import SingleFlight
 

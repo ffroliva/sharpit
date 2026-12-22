@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (119 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -830,3 +830,4 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 | python-fields | dto:OverviewDto.pythonImplementation | adapted | Sharpit emits pythonImplementation on the overview response beside the deprecated javaVendor alias with the same value. |
 | python-fields | dto:SpringSecurityReport.authenticationMechanismFound | adapted | Sharpit emits authenticationMechanismFound on the fastapi-security report to indicate whether a FastAPI security scheme (HTTP or WebSocket route) or a Starlette authentication backend (application or mount) was found; a false carries a limitation because hand-written authentication is not detected. springSecurityPresent is a separate field, not an alias: it states whether a FastAPI application was found to inspect. |
 | python-fields | dto:SpringSecurityEndpointsReport.authenticationMechanismFound | adapted | Sharpit emits authenticationMechanismFound on the fastapi-security endpoints response to indicate whether a FastAPI security scheme (HTTP or WebSocket route) or a Starlette authentication backend (application or mount) was found; a false carries a limitation because hand-written authentication is not detected. springSecurityPresent is a separate field, not an alias: it states whether a FastAPI application was found to inspect. |
+| rest-api | dto:ErrorContractReport.limitations | adapted | Sharpit adds a limitations list, absent from BootUI's report: the catalogue is read from the application's source files, so it names each file that could not be read and a base package taken from a launcher module. |

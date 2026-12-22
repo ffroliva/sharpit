@@ -8,17 +8,20 @@ opening, bounded files and bytes, parse errors recorded as limitations. Config's
 from __future__ import annotations
 
 import ast
+import functools
 import io
 import os
 import stat
+import sys
+import sysconfig
 import threading
 import time
 import tokenize
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import ModuleType
-from typing import cast
+from types import FunctionType, GetSetDescriptorType, MemberDescriptorType, MethodType, ModuleType
+from typing import Any, cast
 
 MAX_FILES = 2000
 WALL_BUDGET_S = 10.0
@@ -58,6 +61,118 @@ class SourceIndex:
 
 PYPROJECT = "pyproject.toml"
 BUILD_FILES = (PYPROJECT, "setup.cfg", "setup.py", "tox.ini")  # requirements*.txt is matched by name
+LAUNCHER_BASE_PACKAGE_LIMITATION = "Base package taken from the launcher module; set SHARPIT_APP_PACKAGE."
+_NON_APP_TOP_MODULES = frozenset({"sharpit", "fastapi", "starlette", "flask", "werkzeug", "builtins", "__main__"})
+_MAX_ENDPOINT_UNWRAP = 8
+_SITE_DIRS = frozenset({"site-packages", "dist-packages"})
+_TYPE_DICT: Any = type.__dict__["__dict__"]  # C getters: a metaclass cannot replace them
+_TYPE_MODULE: Any = type.__dict__["__module__"]
+
+
+def _roots(*keys: str) -> tuple[str, ...]:
+    paths = sysconfig.get_paths()
+    return tuple(
+        dict.fromkeys(
+            os.path.normcase(os.path.realpath(path)) for key in keys if isinstance(path := paths.get(key), str) and path
+        )
+    )
+
+
+_STDLIB_ROOTS = _roots("stdlib", "platstdlib")
+_SITE_ROOTS = _roots("purelib", "platlib")
+
+
+def _unwrap_endpoint(endpoint: object) -> object:
+    target: object = endpoint
+    seen: set[int] = set()
+    for _ in range(_MAX_ENDPOINT_UNWRAP):
+        if id(target) in seen:
+            break
+        seen.add(id(target))
+        if type(target) is functools.partial:
+            target = cast("functools.partial[object]", target).func
+        elif type(target) is FunctionType:
+            wrapped = vars(target).get("__wrapped__")
+            if type(wrapped) is not FunctionType:
+                break
+            target = wrapped
+        elif type(target) is MethodType:
+            target = object.__getattribute__(target, "__func__")
+        else:
+            break
+    return target
+
+
+def _endpoint_module(endpoint: object) -> str | None:
+    """The module that defines ``endpoint``; type checks only, so no host ``__class__`` or metaclass property runs."""
+    target = _unwrap_endpoint(endpoint)
+    owner = target if issubclass(type(target), type) else type(target)
+    if owner is not target:
+        slot = _TYPE_DICT.__get__(owner).get("__module__")
+        if type(slot) in (MemberDescriptorType, GetSetDescriptorType):  # a function, a built-in or a Cython handler
+            mod = slot.__get__(target)
+            return mod if type(mod) is str and mod else None
+    mod = _TYPE_MODULE.__get__(owner)
+    return mod if type(mod) is str and mod else None
+
+
+def _is_installed(path: Path) -> bool | None:
+    """True under site-packages, None in the standard library, False for the host's own code."""
+    if _SITE_DIRS & set(path.parts):
+        return True
+    try:
+        real = os.path.realpath(path)
+    except (OSError, ValueError, RuntimeError):
+        return False
+    if any(_inside(real, root) for root in _SITE_ROOTS):  # before the stdlib, whose directory can hold site-packages
+        return True
+    return None if any(_inside(real, root) for root in _STDLIB_ROOTS) else False
+
+
+def _package_of(mod_name: str, modules: Mapping[str, object]) -> tuple[str, bool] | None:
+    """(top-level package, installed) of an endpoint's module; None for the framework and the standard library."""
+    top = mod_name.partition(".")[0]
+    if not top or top in _NON_APP_TOP_MODULES:
+        return None
+    for candidate in (mod_name, top):
+        mod = modules.get(candidate)
+        if type(mod) is ModuleType and (path := _loaded_location(mod, compiled=True)) is not None:
+            installed = _is_installed(path)
+            return None if installed is None else (top, installed)
+    return None if top in sys.stdlib_module_names else (top, False)
+
+
+def _builds_app(top: str, app: object, modules: Mapping[str, object]) -> bool:
+    """A loaded module of ``top`` holds the app's class or its framework: the package creates the app itself.
+
+    shortcut: a launcher importing the class for an annotation only counts too; read the source if that is reported.
+    """
+    app_type = type(app)
+    framework_name = (_endpoint_module(app_type) or "").partition(".")[0]
+    framework = modules.get(framework_name) if framework_name in _NON_APP_TOP_MODULES else None
+    return any(
+        value is app_type or (framework is not None and value is framework)
+        for name, module in tuple(modules.items())
+        if name.partition(".")[0] == top and type(module) is ModuleType
+        for value in tuple(vars(module).values())
+    )
+
+
+def _is_launcher_base_package(
+    top: str, app: object, modules: Mapping[str, object], endpoints: Sequence[object]
+) -> bool:
+    """True when ``top`` defines none of the endpoints and another package looks like the application.
+
+    The host's own code outside ``top`` always does. Installed code does only when ``top`` does not create the app:
+    a host that builds its app and includes a third-party router is the application.
+    """
+    names = {_endpoint_module(endpoint) for endpoint in endpoints}  # each module is located once, not each route
+    if "__main__" in names:
+        names = (names - {"__main__"}) | {_main_package(modules)}
+    packages = {found for name in names if name and (found := _package_of(name, modules)) is not None}
+    if not packages or any(package == top for package, _ in packages):
+        return False
+    return any(not installed for _, installed in packages) or not _builds_app(top, app, modules)
 
 
 def _holder(app: object, modules: Mapping[str, object]) -> str | None:
@@ -80,7 +195,8 @@ def _main_package(modules: Mapping[str, object]) -> str | None:
     return package if isinstance(package, str) and package else None
 
 
-def _loaded_location(module: ModuleType) -> Path | None:
+def _loaded_location(module: ModuleType, *, compiled: bool = False) -> Path | None:
+    """Where a loaded module lives, from ``vars()`` only: a ``.py`` file, or any file when ``compiled``."""
     namespace = vars(module)
     paths = namespace.get("__path__")
     if paths is not None:
@@ -90,7 +206,7 @@ def _loaded_location(module: ModuleType) -> Path | None:
             return None
         return Path(first) if first else None
     file = namespace.get("__file__")
-    return Path(file) if isinstance(file, str) and file.endswith(".py") else None
+    return Path(file) if isinstance(file, str) and file and (compiled or file.endswith(".py")) else None
 
 
 def _search(top: str, search_path: Sequence[object]) -> Path | None:
@@ -116,13 +232,15 @@ def resolve_package_root(
     app_package: str | None = None,
     search_path: Sequence[object] = (),  # sys.path may hold a non-str entry: skipped
     reasons: list[str] | None = None,
+    endpoints: Sequence[object] = (),
 ) -> Path | None:
     """The app's top-level package directory, or its file for a single-module app; None with a reason appended.
 
     An explicit ``app_package`` wins; else the module holding ``app`` in its globals (``type(app).__module__`` would
     name the framework; ``__main__`` only when nothing else holds it, then its ``__package__`` for ``python -m``).
     Both resolve through ``modules`` only, then through ``search_path`` on disk when the caller passes one (config's
-    explicit ``config_scan`` names); never ``find_spec``, which imports parents.
+    explicit ``config_scan`` names); never ``find_spec``, which imports parents. ``endpoints`` are the route targets
+    of ``engine/endpoints.py``; without them the launcher check has nothing to judge.
     """
     notes = reasons if reasons is not None else []
     name = app_package or (_holder(app, modules) if app is not None else None)
@@ -137,6 +255,8 @@ def resolve_package_root(
     root = _loaded_location(module) if type(module) is ModuleType else _search(top, search_path)
     if root is None:
         notes.append(f"package {top!r} is not imported and has no source location (sharpit never imports it)")
+    elif not app_package and _is_launcher_base_package(top, app, modules, endpoints):
+        notes.append(LAUNCHER_BASE_PACKAGE_LIMITATION)
     return root
 
 
@@ -147,9 +267,12 @@ def resolve_app_root(
     app_package: str | None = None,
     search_path: Sequence[object] = (),
     reasons: list[str] | None = None,
+    endpoints: Sequence[object] = (),
 ) -> Path | None:
     """The app package directory (parent of ``__init__.py`` when seen as a file), or file for single-module apps."""
-    root = resolve_package_root(app, modules, app_package=app_package, search_path=search_path, reasons=reasons)
+    root = resolve_package_root(
+        app, modules, app_package=app_package, search_path=search_path, reasons=reasons, endpoints=endpoints
+    )
     if root is not None and root.name == _PACKAGE_INIT:
         return root.parent
     return root
