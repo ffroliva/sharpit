@@ -18,7 +18,7 @@ from sharpit.engine.advisors.findings import AdvisorRun, Finding
 from sharpit.engine.advisors.report import evidence
 from sharpit.engine.advisors.rules import Severity
 from sharpit.engine.advisors.scan import AdvisorScan, Evaluation, ScanSpec, Scope, mask
-from sharpit.engine.appsource import SourceIndex
+from sharpit.engine.appsource import LAUNCHER_BASE_PACKAGE_LIMITATION, SourceIndex
 from sharpit.engine.collectors.restapi import exposure, report, rules_errors
 from sharpit.engine.collectors.restapi.error_contract import ErrorContractEntry, entries
 from sharpit.engine.collectors.restapi.rules import (
@@ -66,8 +66,6 @@ def _evaluate(
     routes = application_routes(model.routes)
     limitations = [mask(masker, item) for item in model.limitations]
     limitations.extend(mask(masker, warning) for warning in naming_configuration_warnings)
-    if index is not None:  # a note on the source, never blocking: the routes were read without it
-        limitations.extend(mask(masker, item) for item in index.limitations)
     modules = sorted({r.handler.partition(":")[0] for r in routes})
     findings: list[Finding] = []
     evaluated: list[str] = []
@@ -90,6 +88,10 @@ def _evaluate(
                 Finding(rule.id, ADVISOR, rule.severity, mask(masker, v.target), mask(masker, v.message))
                 for v in raw.get(rule.id, ())
             )
+    if index is not None:  # never blocking; only the error rules read the source, so only they need all of it
+        limitations.extend(
+            mask(masker, item) for item in index.limitations if contract or item == LAUNCHER_BASE_PACKAGE_LIMITATION
+        )
     blocking = [mask(masker, item) for item in model.limitations if not is_opaque_mount_limitation(item)]
     concluded = () if blocking else _concluded(evaluated, contract)
     if errored:  # BootUI: a rule that throws is skipped and the report is PARTIAL

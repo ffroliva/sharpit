@@ -1,0 +1,1 @@
+dto:ErrorContractReport.limitations	adapted	Sharpit adds a limitations list, absent from BootUI's report: the catalogue is read from the application's source files, so it names each file that could not be read and a base package taken from a launcher module.

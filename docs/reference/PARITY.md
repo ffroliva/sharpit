@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (113 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (114 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -825,3 +825,4 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (113 entries):
 | large-result-set | kind:large-result-set:advice | adapted | The Pageable advice becomes the SQLAlchemy limit() equivalent, and the call site is named at the end of the text, because a call site that looks like a secret masks everything after it. |
 | large-result-set | dto:SqlPayload.rowCount | partial | The sql journal event carries rowCount for a SELECT on a buffering driver only; BootUI also fills it with the rows an INSERT, UPDATE or DELETE changed. |
 | large-result-set | kind:paged-without-order:verdict | missing | The check stays not implemented in 0.13.0: its row-limit verdict exceeds the SQL listener budget at capture, and reading it from the masked text reports statements that BootUI does not report. |
+| rest-api | dto:ErrorContractReport.limitations | adapted | Sharpit adds a limitations list, absent from BootUI's report: the catalogue is read from the application's source files, so it names each file that could not be read and a base package taken from a launcher module. |
