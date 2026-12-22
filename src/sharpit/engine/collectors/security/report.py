@@ -43,7 +43,13 @@ from sharpit.engine.collectors.security.static_analysis import (
 )
 from sharpit.engine.masking import Masker
 from sharpit.engine.singleflight import SingleFlight
-from sharpit.engine.spi import NOT_FASTAPI, SecurityChain, SecurityFacts, SecurityModel
+from sharpit.engine.spi import (
+    NOT_FASTAPI,
+    SECURITY_ADVISOR_DISABLED_MESSAGE,
+    SecurityChain,
+    SecurityFacts,
+    SecurityModel,
+)
 from sharpit.settings import SharpitSettings
 
 ANALYZER = "sharpit FastAPI Security Advisor"
@@ -62,7 +68,7 @@ NOT_SCANNED_MESSAGE = (
     " scan), to inspect the middleware stacks."
 )
 
-DISABLED_MESSAGE = "No FastAPI application was found to inspect."
+DISABLED_MESSAGE = SECURITY_ADVISOR_DISABLED_MESSAGE
 PARTIAL_TAIL = " Unsupported or incomplete evidence remains unknown; skipped checks are not security passes."
 WEBSOCKET_ORIGIN_LIMITATION = (
     "WebSocket origin policy coverage is incomplete: only supported, already-held native declarations are inspected; "

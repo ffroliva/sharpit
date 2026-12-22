@@ -58,6 +58,8 @@ class FlaskIntrospector:
     def app_info(self) -> AppInfo:
         values = _app_values(self.app)
         title = values.get("import_name")
+        if not issubclass(type(self.app), Flask):
+            return AppInfo(title if isinstance(title, str) else None, "Unknown", None, None)
         try:
             flask_version = version("flask")
         except PackageNotFoundError:

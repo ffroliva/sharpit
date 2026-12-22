@@ -156,6 +156,7 @@ class SecuredRoute:
 
 
 NOT_FASTAPI = "FastAPI security dependencies are not available: the app is not a FastAPI app"
+SECURITY_ADVISOR_DISABLED_MESSAGE = "No FastAPI application was found to inspect."
 
 
 @dataclass(frozen=True)

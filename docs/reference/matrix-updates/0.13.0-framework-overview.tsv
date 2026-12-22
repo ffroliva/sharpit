@@ -1,0 +1,1 @@
+dto:OverviewDto.securityAdvisorStatus	adapted	Sharpit emits securityAdvisorStatus and securityAdvisorReason on the overview response to report Security advisor availability without running a scan.

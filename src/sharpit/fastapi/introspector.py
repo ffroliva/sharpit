@@ -480,15 +480,34 @@ class FastApiIntrospector:
             "/"
         ) or None  # sharpit's own mount path: its rows are not the host's
 
+    def _framework(self) -> tuple[str, str | None]:
+        app_type = type(self.app)  # type(): a user ``__class__`` or property is never run
+        if issubclass(app_type, _fastapi_classes().apps):
+            return "FastAPI", _version("fastapi")
+        if issubclass(app_type, Starlette):
+            return "Starlette", _version("starlette")
+        return "Unknown", None
+
+    def serves_fastapi(self) -> bool:
+        """True when a walked route is FastAPI's: its class, or the mounted app that serves it; nothing is called."""
+        classes = _fastapi_classes()
+        owned = (*classes.routes, *classes.websocket_routes)
+        for info, route in self._entries():
+            owner = self._mount_owners.get(id(info))  # recorded as each row is yielded
+            if issubclass(type(route), owned) or (owner is not None and issubclass(type(owner[0]), classes.apps)):
+                return True
+        return False
+
     def app_info(self) -> AppInfo:
         values = _attrs(self.app)  # a FastAPI subclass's properties are never run
         title = values.get("title")
         docs_url = values.get("docs_url")
         root_path = values.get("root_path")
+        framework, framework_version = self._framework()
         return AppInfo(
             title if isinstance(title, str) else None,
-            "FastAPI",
-            _version("fastapi"),
+            framework,
+            framework_version,
             docs_url if isinstance(docs_url, str) else None,
             root_path if isinstance(root_path, str) else "",
         )
