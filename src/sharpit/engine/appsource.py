@@ -8,16 +8,19 @@ opening, bounded files and bytes, parse errors recorded as limitations. Config's
 from __future__ import annotations
 
 import ast
+import functools
 import io
 import os
 import stat
+import sys
+import sysconfig
 import threading
 import time
 import tokenize
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import ModuleType
+from types import BuiltinFunctionType, BuiltinMethodType, FunctionType, MethodType, ModuleType
 from typing import cast
 
 MAX_FILES = 2000
@@ -58,6 +61,188 @@ class SourceIndex:
 
 PYPROJECT = "pyproject.toml"
 BUILD_FILES = (PYPROJECT, "setup.cfg", "setup.py", "tox.ini")  # requirements*.txt is matched by name
+LAUNCHER_BASE_PACKAGE_LIMITATION = "Base package taken from the launcher module; set SHARPIT_APP_PACKAGE."
+_NON_APP_TOP_MODULES = frozenset({"sharpit", "fastapi", "starlette", "flask", "werkzeug", "builtins", "__main__"})
+_MAX_ENDPOINT_UNWRAP = 8
+_MAX_ROUTE_DEPTH = 16
+
+
+def _library_roots() -> tuple[str, ...]:
+    paths = sysconfig.get_paths()
+    return tuple(
+        dict.fromkeys(
+            os.path.normcase(os.path.realpath(path))
+            for key in ("stdlib", "platstdlib", "purelib", "platlib")
+            if isinstance(path := paths.get(key), str) and path
+        )
+    )
+
+
+_LIBRARY_ROOTS: tuple[str, ...] = _library_roots()
+
+
+def _own_attrs(obj: object) -> dict[str, object]:
+    """Static ``__dict__`` read; never invokes ``__getattr__``, ``__getattribute__`` or descriptors."""
+    try:
+        values = object.__getattribute__(obj, "__dict__")
+    except Exception:  # noqa: BLE001 - slotted objects, built-ins or unusual subclasses have no readable __dict__
+        return {}
+    return cast("dict[str, object]", values) if isinstance(values, dict) else {}
+
+
+def _unwrap_mounted_app(app: object) -> object:
+    """Follow static ``app`` wrapper attributes (middleware chains) with cycle and depth bounds."""
+    current = app
+    seen: set[int] = set()
+    for _ in range(_MAX_ROUTE_DEPTH):
+        if id(current) in seen:
+            break
+        seen.add(id(current))
+        values = _own_attrs(current)
+        if "router" in values or "routes" in values or "view_functions" in values:
+            break
+        inner = values.get("app")
+        if inner is None:
+            break
+        current = inner
+    return current
+
+
+def _collect_route_endpoints(routes: Sequence[object], out: list[object], seen: set[int], depth: int) -> None:
+    if depth >= _MAX_ROUTE_DEPTH:
+        return
+    for route in tuple(routes):
+        values = _own_attrs(route)
+        endpoint = values.get("endpoint")
+        if endpoint is not None:
+            out.append(endpoint)
+            continue
+        nested = values.get("routes")
+        if isinstance(nested, (list, tuple)):
+            _collect_route_endpoints(cast("Sequence[object]", nested), out, seen, depth + 1)
+            continue
+        sub = values.get("_base_app")
+        if sub is None:
+            sub = values.get("app")
+        if sub is not None:
+            _collect_app_endpoints(sub, out, seen, depth + 1)
+
+
+def _collect_app_endpoints(app: object, out: list[object], seen: set[int], depth: int) -> None:
+    if app is None or isinstance(app, type) or depth >= _MAX_ROUTE_DEPTH:
+        return
+    target = _unwrap_mounted_app(app)
+    if id(target) in seen:
+        return
+    seen.add(id(target))
+    values = _own_attrs(target)
+    router = values.get("router")
+    routes = _own_attrs(router).get("routes") if router is not None else values.get("routes")
+    if isinstance(routes, (list, tuple)):
+        _collect_route_endpoints(cast("Sequence[object]", routes), out, seen, depth)
+    view_functions = values.get("view_functions")
+    if type(view_functions) is dict:
+        out.extend(tuple(cast("dict[object, object]", view_functions).values()))
+
+
+def _app_endpoints(app: object) -> tuple[object, ...]:
+    """Static route endpoints of ``app`` (FastAPI, Starlette or Flask); attributes only, nothing imported or called."""
+    found: list[object] = []
+    _collect_app_endpoints(app, found, set(), 0)
+    return tuple(found)
+
+
+def _unwrap_endpoint(endpoint: object) -> object:
+    target: object = endpoint
+    seen: set[int] = set()
+    for _ in range(_MAX_ENDPOINT_UNWRAP):
+        if id(target) in seen:
+            break
+        seen.add(id(target))
+        if type(target) is functools.partial:
+            target = cast("functools.partial[object]", target).func
+        elif type(target) is FunctionType:
+            wrapped = vars(target).get("__wrapped__")
+            if type(wrapped) is not FunctionType:
+                break
+            target = wrapped
+        elif type(target) is MethodType:
+            target = object.__getattribute__(target, "__func__")
+        else:
+            break
+    return target
+
+
+def _endpoint_module(endpoint: object) -> str | None:
+    """``__module__`` of ``endpoint`` read statically (attributes only; never calls user code)."""
+    target = _unwrap_endpoint(endpoint)
+    if type(target) is FunctionType:
+        mod = target.__module__
+    elif isinstance(target, type):
+        mod = type.__getattribute__(target, "__module__")
+    elif isinstance(target, (BuiltinFunctionType, BuiltinMethodType)):
+        mod = getattr(target, "__module__", None)
+    else:
+        mod = type.__getattribute__(type(target), "__module__")
+    return mod if isinstance(mod, str) and mod else None
+
+
+def _module_path(module: ModuleType) -> Path | None:
+    """Path of a loaded module (including extension modules), read from ``vars()`` only."""
+    namespace = vars(module)
+    paths = namespace.get("__path__")
+    if paths is not None:
+        try:
+            first = next((p for p in paths if isinstance(p, str)), None)
+        except Exception:  # noqa: BLE001 - a custom __path__ object: degrade; never crash the host
+            return None
+        if first:
+            return Path(first)
+    file = namespace.get("__file__")
+    return Path(file) if isinstance(file, str) and file else None
+
+
+def _is_library_path(path: Path) -> bool:
+    if {"site-packages", "dist-packages"} & set(path.parts):
+        return True
+    try:
+        real = os.path.realpath(path)
+    except (OSError, ValueError, RuntimeError):
+        return False
+    return any(_inside(real, lib) for lib in _LIBRARY_ROOTS)
+
+
+def _endpoint_app_top_package(endpoint: object, modules: Mapping[str, object]) -> str | None:
+    """Top-level package of an application endpoint, or None for framework, stdlib, or third-party endpoints."""
+    mod_name = _endpoint_module(endpoint)
+    if not mod_name:
+        return None
+    if mod_name == "__main__":
+        mod_name = _main_package(modules)
+        if not mod_name:
+            return None
+    top = mod_name.partition(".")[0]
+    if not top or top in _NON_APP_TOP_MODULES:
+        return None
+    for candidate in (mod_name, top):
+        mod = modules.get(candidate)
+        if type(mod) is ModuleType and (path := _module_path(mod)) is not None:
+            return None if _is_library_path(path) else top
+    if top in sys.stdlib_module_names or top in sys.builtin_module_names:
+        return None
+    return top
+
+
+def _is_launcher_base_package(
+    top: str,
+    app: object,
+    modules: Mapping[str, object],
+    endpoints: Sequence[object] | None,
+) -> bool:
+    """True when at least one application endpoint exists and none belongs to the auto-detected top package."""
+    candidates = _app_endpoints(app) if endpoints is None else endpoints
+    app_tops = {pkg for ep in candidates if (pkg := _endpoint_app_top_package(ep, modules)) is not None}
+    return bool(app_tops) and top not in app_tops
 
 
 def _holder(app: object, modules: Mapping[str, object]) -> str | None:
@@ -116,6 +301,7 @@ def resolve_package_root(
     app_package: str | None = None,
     search_path: Sequence[object] = (),  # sys.path may hold a non-str entry: skipped
     reasons: list[str] | None = None,
+    endpoints: Sequence[object] | None = None,
 ) -> Path | None:
     """The app's top-level package directory, or its file for a single-module app; None with a reason appended.
 
@@ -137,6 +323,8 @@ def resolve_package_root(
     root = _loaded_location(module) if type(module) is ModuleType else _search(top, search_path)
     if root is None:
         notes.append(f"package {top!r} is not imported and has no source location (sharpit never imports it)")
+    elif not app_package and _is_launcher_base_package(top, app, modules, endpoints):
+        notes.append(LAUNCHER_BASE_PACKAGE_LIMITATION)
     return root
 
 
@@ -147,9 +335,12 @@ def resolve_app_root(
     app_package: str | None = None,
     search_path: Sequence[object] = (),
     reasons: list[str] | None = None,
+    endpoints: Sequence[object] | None = None,
 ) -> Path | None:
     """The app package directory (parent of ``__init__.py`` when seen as a file), or file for single-module apps."""
-    root = resolve_package_root(app, modules, app_package=app_package, search_path=search_path, reasons=reasons)
+    root = resolve_package_root(
+        app, modules, app_package=app_package, search_path=search_path, reasons=reasons, endpoints=endpoints
+    )
     if root is not None and root.name == _PACKAGE_INIT:
         return root.parent
     return root

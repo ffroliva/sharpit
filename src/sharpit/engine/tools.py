@@ -241,16 +241,28 @@ def dismissal_store(ctx: SharpitContext) -> DismissalStore:
 _NO_ROUTE_MODEL = ApiModel((), (), ("This framework adapter does not expose route details.",), exposure_available=False)
 
 
-def rest_api_source_index(ctx: SharpitContext) -> appsource.SourceIndex | None:
+def rest_api_source_index(
+    ctx: SharpitContext, *, endpoints: Sequence[object] | None = None
+) -> appsource.SourceIndex | None:
     """The host's source index the error-contract panel and the REST API rules both read; None: no app root found."""
     app = getattr(ctx.introspector, "app", None)
-    root = appsource.resolve_app_root(app, sys.modules, app_package=ctx.settings.app_package)
-    return appsource.build_index(root) if root is not None else None
+    reasons: list[str] = []
+    root = appsource.resolve_app_root(
+        app, sys.modules, app_package=ctx.settings.app_package, reasons=reasons, endpoints=endpoints
+    )
+    if root is None:
+        return None
+    index = appsource.build_index(root)
+    if reasons:
+        index.limitations[:0] = reasons
+    return index
 
 
-def pentesting_source_index(ctx: SharpitContext) -> appsource.SourceIndex | None:
+def pentesting_source_index(
+    ctx: SharpitContext, *, endpoints: Sequence[object] | None = None
+) -> appsource.SourceIndex | None:
     """Build the host's source index only when the explicit Pentesting scan requests it."""
-    index = rest_api_source_index(ctx)
+    index = rest_api_source_index(ctx, endpoints=endpoints)
     if index is not None and not index.modules and not index.limitations:
         index.limitations.append("no Python source files were read")  # e.g. a package shipped as .pyc only
     return index

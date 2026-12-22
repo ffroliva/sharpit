@@ -140,7 +140,12 @@ def _non_fastapi_evaluation(framework: str) -> Evaluation:
     )
 
 
-def scan_app(introspector: object, settings: SharpitSettings) -> Evaluation:
+def scan_app(
+    introspector: object,
+    settings: SharpitSettings,
+    *,
+    endpoints: Sequence[Endpoint] | None = None,
+) -> Evaluation:
     """POST/CLI only: the app object from the introspector, its root from the one resolver, its source indexed."""
     info_reader = getattr(introspector, "app_info", None)
     info = info_reader() if callable(info_reader) else None
@@ -148,14 +153,21 @@ def scan_app(introspector: object, settings: SharpitSettings) -> Evaluation:
     if isinstance(info, AppInfo) and info.framework != "FastAPI" and not (callable(serves) and serves()):
         return _non_fastapi_evaluation(info.framework)
     app = getattr(introspector, "app", None)
+    resolved_endpoints = route_endpoints(introspector) if endpoints is None else list(endpoints)
     reasons: list[str] = []
-    root = appsource.resolve_package_root(app, sys.modules, app_package=settings.app_package, reasons=reasons)
+    root = appsource.resolve_package_root(
+        app,
+        sys.modules,
+        app_package=settings.app_package,
+        reasons=reasons,
+        endpoints=[e.target for e in resolved_endpoints] if endpoints is not None or resolved_endpoints else None,
+    )
     index = None
     if root is not None:
         index = appsource.build_index(
             root, max_files=settings.architecture_max_files, max_file_bytes=settings.architecture_max_file_bytes
         )
-    return evaluate(app, route_endpoints(introspector), index, reasons)
+    return evaluate(app, resolved_endpoints, index, reasons)
 
 
 class FastapiAdvisor(AdvisorScan):
