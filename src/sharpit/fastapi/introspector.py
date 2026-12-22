@@ -742,6 +742,7 @@ class FastApiIntrospector:
         chains: list[SecurityChain] = []
         backends: list[str] = []
         self._chain_by_mount: dict[int, int] = {}
+        self._mount_backends: list[str] = []
         self._chains(self.app, None, chains, backends, frozenset(), 0)
         routes: list[SecuredRoute] = []
         limitations: list[str] = []
@@ -758,7 +759,13 @@ class FastApiIntrospector:
                 routes.append(replace(row, mounts=mounts))
                 websocket_schemes += self._websocket_schemes(info, route, SecurityBase, limitations)
         return SecurityModel(
-            True, tuple(chains), tuple(backends), tuple(routes), tuple(limitations), tuple(websocket_schemes)
+            True,
+            tuple(chains),
+            tuple(backends),
+            tuple(routes),
+            tuple(limitations),
+            tuple(websocket_schemes),
+            tuple(self._mount_backends),
         )
 
     def _websocket_schemes(
@@ -826,7 +833,7 @@ class FastApiIntrospector:
                 # the wrapper's types join the stack; the walk goes on in the sub-app it wraps (nested mounts)
                 wrappers, inner = wrapped_middleware(child)
                 mount_names = wrappers if is_mount else ()
-                backends.extend(
+                self._mount_backends.extend(
                     _dotted(type(backend))
                     for w in wrappers
                     if issubclass(type(w), AuthenticationMiddleware)

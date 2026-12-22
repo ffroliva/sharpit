@@ -71,9 +71,13 @@ def _scheme_types(model: SecurityModel) -> set[str]:
     return {s.type_name for r in model.routes for s in r.schemes} | set(model.websocket_schemes)
 
 
+def _backend_types(model: SecurityModel) -> set[str]:
+    return {*model.auth_backends, *model.mount_backends}
+
+
 def _mechanism(model: SecurityModel) -> dict[str, Any]:
     """The keys both reports share: whether a mechanism was found, and what a ``False`` does not establish."""
-    found = bool(model.auth_backends or _scheme_types(model))
+    found = bool(_backend_types(model) or _scheme_types(model))
     return {
         "authenticationMechanismFound": found,
         "limitations": [*model.limitations, *([] if found else [MECHANISM_NOT_FOUND])],
@@ -96,7 +100,7 @@ def security_report(model: SecurityModel | None) -> dict[str, Any]:
         "chains": [_chain(i, c) for i, c in enumerate(model.chains)],
         "auth": {
             "authenticationProviderTypes": sorted(_scheme_types(model)),
-            "userDetailsServiceTypes": sorted(set(model.auth_backends)),
+            "userDetailsServiceTypes": sorted(_backend_types(model)),
             "configuredUsername": None,  # no FastAPI analogue of spring.security.user.name
         },
     }
