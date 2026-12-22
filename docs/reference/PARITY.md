@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (113 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (119 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -756,8 +756,6 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (113 entries):
 | triage | rule:SEC-WS-001 | adapted | BootUI 2.8.0 gives each WebSocket origin finding a stable identity and concludes the rule for scan comparison; sharpit emits a limitation and no finding, so there is nothing to identify. |
 | triage | route:POST /activity/journal/clear | missing | Not yet ported: the route predates BootUI 2.8.0 (present at v2.7.0), and 2.8.0 adds emptying retained HTTP exchanges on Clear recording; in sharpit, RuntimeJournal.discard has production callers under low footprint, while clear_recording in engine/collectors/sideeffects/service.py drops only side-effect data and only tests call it. |
 | triage | sensor:url-open-connection | n-a | BootUI 2.8.0 observes URL.openConnection in the JVM; sharpit observes Python's standard-library urllib.request and http.client audit hooks, while third-party HTTP clients (httpx, aiohttp) are not covered by those hooks. |
-| triage | journal:connection-failure | missing | Not yet ported: BootUI 2.8.0 records a failed connection checkout in the runtime journal; sharpit records no failed checkout yet. |
-| triage | sql-trace:open-connections-snapshot | missing | Not yet ported: BootUI 2.8.0 exposes a snapshot of the connections currently open; sharpit has no equivalent yet. |
 | triage | capture:authorization-decisions | n-a | BootUI 2.8.0 adds an AuthorizationCapture check reporting why authorization decisions are not recorded; sharpit observes no authorization decisions, and anonymous-data-reach and anonymous-success-on-restricted-route already report NOT_APPLICABLE with a fixed reason. |
 | triage | mcp:low-footprint-tool-components | missing | Not yet ported: BootUI 2.8.0 selects which suspended components are reported with the results of get_database_connection_pool_sizing, get_jvm_tuning_advisor, get_pentest_targets and pentest_bola_scan; sharpit does not yet provide the pool sizing or pentest tools, and the JVM tuning tool does not apply. |
 | triage | agent:jndi-sink | n-a | JNDI is a Java naming API with no Python counterpart. |
@@ -784,7 +782,7 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (113 entries):
 | insights-kinds | kind:errors-behind-2xx:retry-floor | n-a | BootUI 2.8.0 bounds exception recovery per fault-tolerance policy using a retry floor and a fallback start-time guard; sharpit records no fault-tolerance journal source, so recovery matching does not apply. |
 | insights-kinds | kind:exception-hotspots:caught-in-runs-unlisted | n-a | BootUI 2.8.0 marks the caught-in-completed-runs summary row unlisted by default; sharpit projects HTTP requests only and emits no caught-in-completed-runs summary row. |
 | insights-kinds | kind:repeated-selects:after-handler-handoff | n-a | BootUI 2.8.0 keeps the five-execution handoff to lazy-sql-after-handler separate from the three-execution costly repeat floor; sharpit marks no handler-end phase on SQL events, so the after-handler handoff does not apply. |
-| insights-kinds | kind:route-latency-outliers:connection-failure-wait | n-a | BootUI 2.8.0 adds waitNanos from ConnectionFailurePayload events into outlier connection wait; sharpit records no connection failure journal event yet. |
+| insights-kinds | kind:route-latency-outliers:connection-failure-wait | n-a | BootUI 2.8.0 adds waitNanos from ConnectionFailurePayload events into outlier connection wait; sharpit's connection failure event carries no wait, because SQLAlchemy reports none. |
 | insights-kinds | kind:split-transaction-writes:rolled-back-read | adapted | BootUI skips a read transaction that rolled back. SQLAlchemy rolls back a session that is closed without a commit, so sharpit keeps a rolled-back read when its transaction recorded no failure. |
 | insights-kinds | kind:split-transaction-writes:masked-table-names | partial | The journal masks a quoted table name, so a detached read and update of quoted tables cannot be matched; the check reports how many requests it did not judge for this reason, and a schema name in front of a masked name is not read as the table. |
 | insights-kinds | kind:split-transaction-writes:data-source | partial | BootUI does not report a detached read and update on two different data sources. sharpit's SQL events record no data source, so the finding claims only a table with the same name and states the limitation; the comparison applies when both names are known. |
@@ -825,3 +823,11 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (113 entries):
 | large-result-set | kind:large-result-set:advice | adapted | The Pageable advice becomes the SQLAlchemy limit() equivalent, and the call site is named at the end of the text, because a call site that looks like a secret masks everything after it. |
 | large-result-set | dto:SqlPayload.rowCount | partial | The sql journal event carries rowCount for a SELECT on a buffering driver only; BootUI also fills it with the rows an INSERT, UPDATE or DELETE changed. |
 | large-result-set | kind:paged-without-order:verdict | missing | The check stays not implemented in 0.13.0: its row-limit verdict exceeds the SQL listener budget at capture, and reading it from the masked text reports statements that BootUI does not report. |
+| connections | journal:connection-failure | partial | SQLAlchemy's handle_error event reports a DBAPI error raised while Engine.connect() connects, and sharpit journals its exception class and SQLState; a pool timeout, an error of Engine.raw_connection() and a non-DBAPI error of a custom creator fire no public event, so they are not journaled as failed checkouts. |
+| connections | dto:ConnectionFailurePayload.waitNanos | adapted | The value is null, because no SQLAlchemy event marks when an attempt to obtain a connection began. |
+| connections | dto:ConnectionFailurePayload.startNanos | n-a | The field is absent, because no SQLAlchemy event marks when an attempt to obtain a connection began. |
+| connections | dto:ConnectionFailurePayload.dataSource | adapted | An engine whose first connect fails is not registered yet unless install(engines=...) names it, so its failure carries no data source name. |
+| connections | dto:RequestTimelineItemDto.detail:connection-failure | adapted | The item reads "checkout failed" with the exception class and SQLState and has no duration, where BootUI adds how long the attempt waited. |
+| connections | sql-trace:open-connections-snapshot | adapted | The snapshot is fed by SQLAlchemy's checkout, checkin and detach events with the same 4,096-lease cap and weak references; a connection collected without close is recognised by its dead reference at the closing event, and overflowed clears once every lease past the cap has ended. |
+| connections | dto:OpenConnectionLease.waitNanos | n-a | The field is absent, because SQLAlchemy reports no wait for a connection. |
+| connections | dto:OpenConnectionLease.executionId | n-a | The field is absent, because sharpit records no execution ids outside requests. |

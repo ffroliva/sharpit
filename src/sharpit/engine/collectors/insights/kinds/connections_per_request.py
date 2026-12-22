@@ -65,6 +65,8 @@ def max_held_together(request: Request) -> tuple[dict[str, int], int]:
     spans: dict[str, list[tuple[int, int]]] = {}
     unplaced = 0
     for event in request.children.get("connection", []):
+        if event.get("failed"):  # a failed checkout held no connection
+            continue
         span = _span(event)
         if span is None:
             unplaced += 1

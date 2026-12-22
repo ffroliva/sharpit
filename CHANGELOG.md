@@ -23,6 +23,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - Runtime Insights check `large-result-set`, ported from BootUI, reports a SELECT that returned 500 rows or more, or an
   unlimited one that returned 100 or more beside a page of the same table. It judges psycopg 3, asyncpg and PyMySQL
   results that are not streamed; a SELECT whose row count is not known is counted as not judged.
+- A failed database connect appears in the runtime journal and the request timeline with its exception class and
+  SQLState, ported from BootUI. The message, URL and user are never stored, and the time waited is reported as unknown
+  because SQLAlchemy does not report it.
 
 ### Changed
 

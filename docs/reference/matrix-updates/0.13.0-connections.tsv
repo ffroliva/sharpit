@@ -1,0 +1,8 @@
+journal:connection-failure	partial	SQLAlchemy's handle_error event reports a DBAPI error raised while Engine.connect() connects, and sharpit journals its exception class and SQLState; a pool timeout, an error of Engine.raw_connection() and a non-DBAPI error of a custom creator fire no public event, so they are not journaled as failed checkouts.
+dto:ConnectionFailurePayload.waitNanos	adapted	The value is null, because no SQLAlchemy event marks when an attempt to obtain a connection began.
+dto:ConnectionFailurePayload.startNanos	n-a	The field is absent, because no SQLAlchemy event marks when an attempt to obtain a connection began.
+dto:ConnectionFailurePayload.dataSource	adapted	An engine whose first connect fails is not registered yet unless install(engines=...) names it, so its failure carries no data source name.
+dto:RequestTimelineItemDto.detail:connection-failure	adapted	The item reads "checkout failed" with the exception class and SQLState and has no duration, where BootUI adds how long the attempt waited.
+sql-trace:open-connections-snapshot	adapted	The snapshot is fed by SQLAlchemy's checkout, checkin and detach events with the same 4,096-lease cap and weak references; a connection collected without close is recognised by its dead reference at the closing event, and overflowed clears once every lease past the cap has ended.
+dto:OpenConnectionLease.waitNanos	n-a	The field is absent, because SQLAlchemy reports no wait for a connection.
+dto:OpenConnectionLease.executionId	n-a	The field is absent, because sharpit records no execution ids outside requests.

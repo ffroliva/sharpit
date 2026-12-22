@@ -17,6 +17,7 @@ from sharpit.engine.capture.correlation import INTERNAL, REQUEST
 from sharpit.engine.sources import dispatch  # the module, not its names: dispatch imports this package
 from sharpit.engine.sqla import _lock
 from sharpit.engine.sqla import connections as _connections
+from sharpit.engine.sqla import leases as _leases
 from sharpit.engine.sqla import orm as _orm
 from sharpit.engine.sqla.dialect_source import connection_dialect
 from sharpit.engine.sqla.inspect import EngineRegistry
@@ -37,7 +38,8 @@ if TYPE_CHECKING:
     from sharpit.engine.context import SharpitContext
 
 STATEMENT_EVENTS = ("before_cursor_execute", "after_cursor_execute", "handle_error")
-POOL_EVENTS = ("checkout", "checkin")  # the connection journal event: follow a connection, offer it when released
+# the connection journal event: follow a connection, offer it when released, drop it when detached
+POOL_EVENTS = ("checkout", "checkin", "detach")
 DISCOVERY_EVENT = "engine_connect"
 DISCOVERY_PANELS = (
     "alembic",
@@ -174,7 +176,10 @@ def handle_error(exception_context: Any) -> None:
     try:
         context = exception_context.execution_context
         conn = exception_context.connection
-        start = _pop_start(conn, context) if conn is not None else None
+        if conn is None:  # no connection: a connect failed, or a pre-ping
+            _connections.failed(exception_context)
+            return
+        start = _pop_start(conn, context)
         if start is not None:
             error = exception_context.sqlalchemy_exception or exception_context.original_exception
             executemany = bool(getattr(context, "executemany", False))
@@ -191,6 +196,7 @@ _LISTENERS: dict[str, Callable[..., None]] = {
     "handle_error": handle_error,
     "checkout": _connections.checkout,
     "checkin": _connections.checkin,
+    "detach": _connections.detach,
 }
 
 
@@ -226,6 +232,8 @@ def _sync_listeners() -> None:
             sa.event.listen(target, name, fn)
         elif present and not wanted[name]:
             sa.event.remove(target, name, fn)
+    if not followed:
+        _leases.forget()
 
 
 def _rollback_add(
@@ -259,6 +267,8 @@ def add(ctx: SharpitContext, *, statements: bool, discovery: bool) -> bool:
         if statements:
             dispatch.add_context(ctx)
             _statement_contexts[ctx.context_id] = ctx
+            if not had_statements:
+                _leases.follow(ctx)
         if discovery:
             _discovery_contexts[ctx.context_id] = ctx
         try:

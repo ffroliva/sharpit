@@ -193,10 +193,31 @@ def _tx_detail(event: Mapping[str, object]) -> str:
     return " · ".join(parts)
 
 
+def _failed_checkout_item(
+    event: Mapping[str, object], ds: str | None, offset_ms: int, thread: str | None, thread_kind: str | None
+) -> dict[str, Any]:
+    """``ConnectionFailurePayload``'s item. How long the attempt took is not known, so no duration is shown."""
+    parts = [p for p in (text_or_none(event.get("exceptionClass")),) if p]
+    if parts and (state := text_or_none(event.get("sqlState"))):
+        parts.append(f"SQLState {state}")
+    return {
+        "source": "connection",
+        "label": "Connection checkout failed" + ("" if ds is None else f" from {ds}"),
+        "detail": "checkout failed" + (f" ({', '.join(parts)})" if parts else ""),
+        "offsetMillis": offset_ms,
+        "durationMicros": None,
+        "severity": "ERROR",
+        "thread": thread,
+        "threadKind": thread_kind,
+    }
+
+
 def _connection_item(
     event: Mapping[str, object], offset_ms: int, dur_micros: int | None, thread: str | None, thread_kind: str | None
 ) -> dict[str, Any]:
     ds = text_or_none(event.get("dataSource"))
+    if event.get("failed"):
+        return _failed_checkout_item(event, ds, offset_ms, thread, thread_kind)
     stmts = int_or(event.get("statements"), 0)
     wait_us = int_or(event.get("waitNanos"), 0) // 1_000
     return {
