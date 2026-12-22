@@ -204,21 +204,16 @@ def _placed_select_sql(event: dict[str, object], windows: TransactionWindows) ->
     return sql, display_shape(sql)
 
 
-def _finished_read(boundary: Window, windows: TransactionWindows, failed: list[dict[str, object]]) -> bool:
+def _finished_read(boundary: Window) -> bool:
     """Whether ``boundary`` ended without a recorded failure. SQLAlchemy rolls back a read-only session that is closed
     without a commit, so a rollback alone does not discard the read; a failed attempt that is retried does."""
-    if not boundary.rolled_back:
-        return True
-    return boundary.event.get("failureClass") is None and not any(
-        _boundary(windows, event) is boundary for event in failed
-    )
+    return not boundary.rolled_back or boundary.event.get("failureClass") is None
 
 
 def _earlier_reads(
     sql_events: list[dict[str, object]], windows: TransactionWindows, write_boundary: Window
 ) -> Iterator[tuple[dict[str, object], str, str, Window]]:
     """Each SELECT of an independent transaction that ended before ``write_boundary``: event, text, shape, boundary."""
-    failed = [event for event in sql_events if event.get("failed") is True]
     for event in sql_events:
         if (parsed := _placed_select_sql(event, windows)) is None:
             continue
@@ -228,7 +223,7 @@ def _earlier_reads(
             and boundary is not write_boundary
             and boundary.independent
             and boundary.end_nanos <= write_boundary.start_nanos
-            and _finished_read(boundary, windows, failed)
+            and _finished_read(boundary)
         ):
             yield event, *parsed, boundary
 
