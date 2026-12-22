@@ -10,8 +10,12 @@ from werkzeug.routing import BaseConverter, Map
 from werkzeug.routing import Rule as WerkzeugRule
 
 from flask import Flask
+from sharpit.engine.activation import ActivationStatus
+from sharpit.engine.collectors.overview import overview_dto
+from sharpit.engine.context import SharpitContext
 from sharpit.engine.spi import AppInfo, RouteInfo
 from sharpit.flask import FlaskIntrospector
+from sharpit.settings import SharpitSettings
 
 
 def _introspector(app: Flask) -> FlaskIntrospector:
@@ -203,3 +207,25 @@ def test_callable_view_with_explicit_endpoint_is_kept_without_calling_it() -> No
 
     assert [route.path for route in routes or []] == ["/callable"]
     assert CallableView.calls == 0
+
+
+def test_non_flask_object_is_not_reported_as_flask() -> None:
+    info = FlaskIntrospector(object()).app_info()
+    assert info.framework == "Unknown"
+    assert info.framework_version is None
+
+
+def test_flask_subclass_reports_flask_and_disables_security_advisor() -> None:
+    class SubFlask(Flask):
+        pass
+
+    app = SubFlask("sub", static_folder=None)
+    introspector = FlaskIntrospector(app)
+    assert introspector.app_info() == AppInfo("sub", "Flask", version("flask"), None)
+    activation = ActivationStatus(True, True, "Enabled by SHARPIT_ENABLED=ON", ())
+    ctx = SharpitContext(SharpitSettings(), activation, introspector)  # type: ignore[arg-type]
+    dto = overview_dto(ctx, {})
+    assert dto["frameworkName"] == "Flask"
+    assert dto["frameworkVersion"] == version("flask")
+    assert dto.get("securityAdvisorStatus") == "DISABLED"
+    assert dto.get("securityAdvisorReason") == "No FastAPI application was found to inspect."

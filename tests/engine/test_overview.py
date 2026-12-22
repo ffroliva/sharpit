@@ -11,7 +11,7 @@ from sharpit.engine.collectors.overview import overview_dto
 from sharpit.engine.context import SharpitContext
 from sharpit.engine.panels import panels_report
 from sharpit.engine.spi import AppInfo, ProviderInfo, RouteInfo
-from sharpit.settings import SharpitSettings
+from sharpit.settings import SharpitSettings, load_settings
 
 ACTIVATION = ActivationStatus(True, True, "Enabled by SHARPIT_ENABLED=ON", ())
 
@@ -121,3 +121,17 @@ def test_overview_golden_parity():
     ):  # shortcut: G0a writes the 2.2.0 capture; until then, nothing to compare
         pytest.skip("no BootUI 2.2.0 overview fixture yet (G0a)")
     assert_parity("overview", "default", overview_dto(_ctx(), {"server": ("127.0.0.1", 8000)}))
+
+
+def test_overview_reports_security_advisor_disabled_for_non_fastapi() -> None:
+    dto = overview_dto(_ctx(AppInfo(None, "Starlette", "0.46.0", None)), {})
+    assert dto.get("securityAdvisorStatus") == "DISABLED"
+    assert dto.get("securityAdvisorReason") == "No FastAPI application was found to inspect."
+
+
+def test_overview_reports_security_advisor_disabled_when_panel_disabled() -> None:
+    settings = load_settings({"panels": {"security": {"enabled": False}}}, {})
+    ctx = SharpitContext(settings, ACTIVATION, FakeIntrospector(PETCLINIC), profiles=("dev",))
+    dto = overview_dto(ctx, {})
+    assert dto.get("securityAdvisorStatus") == "DISABLED"
+    assert dto.get("securityAdvisorReason") == "Panel is disabled via SHARPIT_PANELS_SECURITY_ENABLED=false"

@@ -5,10 +5,12 @@ Each case runs in a clean interpreter, where ``sys.modules[name] = None`` makes 
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 import textwrap
+from importlib.metadata import version
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -143,3 +145,35 @@ def test_the_pytest_session_passes_without_fastapi(tmp_path: Path) -> None:
         tmp_path,
     )
     assert done.returncode == 0, (done.stdout + done.stderr)[-2000:]
+
+
+def test_overview_names_starlette_without_fastapi_distribution(tmp_path: Path) -> None:
+    done = _run(
+        """
+        import importlib.metadata as metadata
+        import json
+        real_version = metadata.version
+
+        def without_fastapi(dist: str) -> str:
+            if dist.lower() == "fastapi":
+                raise metadata.PackageNotFoundError(dist)
+            return real_version(dist)
+
+        metadata.version = without_fastapi
+        import sharpit
+        from starlette.applications import Starlette
+        from starlette.testclient import TestClient
+
+        app = Starlette()
+        sharpit.install(app, enabled="ON", show_banner=False, config_scan=False)
+        client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000))
+        print(json.dumps(client.get("/sharpit/api/overview").json()))
+        """,
+        state_dir=tmp_path / "state",
+    )
+    assert done.returncode == 0, (done.stdout + done.stderr)[-2000:]
+    body = json.loads(done.stdout.strip().splitlines()[-1])
+    assert body["frameworkName"] == "Starlette"
+    assert body["frameworkVersion"] == version("starlette")
+    assert body.get("securityAdvisorStatus") == "DISABLED"
+    assert body.get("securityAdvisorReason") == "No FastAPI application was found to inspect."

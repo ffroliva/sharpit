@@ -5,15 +5,18 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from starlette.applications import Starlette
 
 from golden import ROOT, assert_enum_values, assert_parity
 from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.advisors.findings import Finding
 from sharpit.engine.advisors.report import evidence
 from sharpit.engine.advisors.scan import Evaluation
-from sharpit.engine.collectors.fastapi_advisor.report import RULES, FastapiAdvisor
+from sharpit.engine.collectors.fastapi_advisor.report import RULES, FastapiAdvisor, scan_app
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.singleflight import SingleFlight
+from sharpit.fastapi.introspector import FastApiIntrospector
+from sharpit.settings import SharpitSettings
 
 MASKER = Masker(Exposure.MASKED, True)
 
@@ -57,3 +60,11 @@ def test_post_scan_golden_parity(tmp_path: Path) -> None:
     assert_enum_values("fastapi", "scanned.captured", scanned)
     page = advisor.violations(RULES[0].id, scanned["violationDetails"]["scanId"], 0, 10)
     assert_parity("fastapi", "violations.captured", page)
+
+
+def test_scan_app_does_not_evaluate_rules_for_starlette_app() -> None:
+    done = scan_app(FastApiIntrospector(Starlette()), SharpitSettings())
+    assert done.status == "DISABLED"
+    assert done.evaluated == ()
+    assert done.evidence["coverageComplete"] is False
+    assert any("not a FastAPI" in note for note in done.evidence["limitations"])
