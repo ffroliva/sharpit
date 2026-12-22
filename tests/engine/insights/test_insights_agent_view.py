@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from sharpit.engine.collectors.insights.agent_view import Steps, UnknownObservation, agent_detail, agent_list
+from sharpit.engine.collectors.insights.service import anonymous_owner_digest, owner_digest
 from sharpit.engine.tools import COMMANDS
 
 STEPS = Steps(COMMANDS)
@@ -27,11 +28,13 @@ def _report(
 ) -> dict[str, Any]:
     window = {
         "runId": "run-1", "firstEventAt": 1, "lastEventAt": 2, "retainedEvents": 100, "requests": requests,
-        "evictedEvents": evicted, "droppedEvents": 0,
+        "evictedEvents": evicted, "droppedEvents": 0, "recordingClears": 0, "captureInterrupted": False,
+        "unsampledRequests": 0,
     }  # fmt: skip
     return {
         "available": True, "unavailableReason": None, "window": window, "coverage": [], "checks": [],
-        "observations": observations, "limitations": [], "notExercised": [], "notExercisedOmitted": 0, **extra,
+        "observations": observations, "limitations": [], "notExercised": [], "notExercisedOmitted": 0,
+        "exercisedOwnerCounts": {}, **extra,
     }  # fmt: skip
 
 
@@ -96,6 +99,7 @@ def test_the_list_and_detail_carry_every_key_of_bootui_agent_dtos() -> None:
     assert list(listed) == [
         "available", "unavailableReason", "query", "requests", "coverage", "checksNotRun", "observations", "omitted",
         "notExercised", "notExercisedOmitted", "limitations", "next", "insufficient", "partial",
+        "evaluatedChecks", "completeWindow", "exercisedOwnerCounts",
     ]  # fmt: skip
     assert list(listed["observations"][0]) == [
         "id", "kind", "status", "subject", "sentence", "eligible", "affected", "tier", "exemplarRequestId", "verify",
@@ -242,3 +246,84 @@ def test_an_empty_subject_omits_the_query_argument_of_the_next_steps() -> None:
     row = _observation(1, "anonymous-data-reach", "", "")
     steps = agent_list(_report([row]), None, None, STEPS)["next"]
     assert [s for s in steps if s["arguments"].get("query") == ""] == []
+
+
+# ported: RuntimeInsightsAgentViewTests.evaluatedChecksArePositiveUnfilteredEvidenceAndExcludePartialOrUnsupportedChecks
+def test_evaluated_checks_are_positive_unfiltered_evidence_and_exclude_partial_or_unsupported_checks() -> None:
+    judged_only = (
+        "2 statements that SQL after the handler returned reports on the same route, "
+        "from the same call site, are left to it, which names the cause."
+    )
+    checks = [
+        {"kind": "clean", "title": "Clean", "status": "EVALUATED", "eligibleRequests": 3, "findings": 0,
+         "reason": None},
+        {"kind": "judged-note", "title": "Note", "status": "EVALUATED", "eligibleRequests": 3, "findings": 0,
+         "reason": judged_only},
+        {"kind": "gap", "title": "Gap", "status": "EVALUATED", "eligibleRequests": 3, "findings": 0,
+         "reason": "Some source events were lost."},
+        {"kind": "partial", "title": "Partial", "status": "PARTIAL", "eligibleRequests": 3, "findings": 0,
+         "reason": None},
+        {"kind": "absent", "title": "Absent", "status": "NOT_APPLICABLE", "eligibleRequests": 0, "findings": 0,
+         "reason": None},
+    ]  # fmt: skip
+    evaluated = _report([], checks=checks)
+
+    answer = agent_list(evaluated, "clean", 1, STEPS)
+
+    assert answer["observations"] == []
+    assert answer.get("evaluatedChecks") == ["clean", "judged-note"]
+    assert len(answer["checksNotRun"]) == 3
+
+
+# ported: RuntimeInsightsAgentViewTests.evictionDropsClearsAndUnknownLifecycleCannotBeCompleteWindows
+def test_eviction_drops_clears_and_unknown_lifecycle_cannot_be_complete_windows() -> None:
+    for evicted, dropped, clears in ((0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1), (0, 0, -1)):
+        window = {
+            "runId": "run", "firstEventAt": None, "lastEventAt": None, "retainedEvents": 2, "requests": 1,
+            "evictedEvents": evicted, "droppedEvents": dropped, "recordingClears": clears,
+            "captureInterrupted": False, "unsampledRequests": 0,
+        }  # fmt: skip
+        source = _report([], window=window)
+        expected = evicted == 0 and dropped == 0 and clears == 0
+        assert agent_list(source, None, None, STEPS).get("completeWindow") is expected
+
+    interrupted_window = {
+        "runId": "run", "firstEventAt": None, "lastEventAt": None, "retainedEvents": 2, "requests": 1,
+        "evictedEvents": 0, "droppedEvents": 0, "recordingClears": 0, "captureInterrupted": True,
+        "unsampledRequests": 0,
+    }  # fmt: skip
+    assert agent_list(_report([], window=interrupted_window), None, None, STEPS).get("completeWindow") is False
+
+    unsampled_window = {**interrupted_window, "captureInterrupted": False, "unsampledRequests": 3}
+    assert agent_list(_report([], window=unsampled_window), None, None, STEPS).get("completeWindow") is False
+
+    legacy_window = {
+        "runId": "run", "firstEventAt": None, "lastEventAt": None, "retainedEvents": 2, "requests": 1,
+        "evictedEvents": 0, "droppedEvents": 0,
+    }  # fmt: skip
+    assert agent_list(_report([], window=legacy_window), None, None, STEPS).get("completeWindow") is False
+    assert agent_list(_report([], window=None), None, None, STEPS).get("completeWindow") is False
+
+
+# ported: RuntimeInsightsAgentViewTests.exercisedOwnerCountsAreCarriedOnlyWhenQueryingAllObservations
+def test_exercised_owner_counts_are_carried_only_when_querying_all_observations() -> None:
+    owners = {
+        owner_digest("GET /api/orders"): 4,
+        anonymous_owner_digest("GET /api/payroll"): 1,
+    }
+    report = _report([], requests=4, exercisedOwnerCounts=owners)
+
+    assert agent_list(report, None, None, STEPS).get("exercisedOwnerCounts") == {}
+    assert agent_list(report, "latency", None, STEPS).get("exercisedOwnerCounts") == {}
+    assert agent_list(report, "all", 50, STEPS).get("exercisedOwnerCounts") == owners
+    assert agent_list(report, "ALL", 50, STEPS).get("exercisedOwnerCounts") == owners
+
+
+def test_unavailable_agent_report_emits_null_complete_window_and_empty_checks_and_owners() -> None:
+    off = _report([], available=False, unavailableReason="journal off", window=None)
+    listed = agent_list(off, "all", None, STEPS)
+    assert listed["available"] is False
+    assert "completeWindow" in listed
+    assert listed["completeWindow"] is None
+    assert listed.get("evaluatedChecks") == []
+    assert listed.get("exercisedOwnerCounts") == {}
