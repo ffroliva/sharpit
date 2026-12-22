@@ -9,6 +9,7 @@ import pytest
 from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.exchanges import http_event
 from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.engine.collectors.insights.kinds import large_result_set
 from sharpit.engine.collectors.insights.service import InsightsService
 from sharpit.engine.masking import Exposure, Masker
 
@@ -165,7 +166,7 @@ def test_unknown_row_counts_are_counted_in_the_reason_rather_than_treated_as_zer
     assert check["eligibleRequests"] == 0
     assert check["reason"] == (
         "No eligible work was recorded for this check. 1 executed SELECT statement had no exact row count and is "
-        "not judged: sharpit records one for psycopg, asyncpg and PyMySQL results that are not streamed."
+        "not judged: sharpit records one for psycopg 3, asyncpg and PyMySQL results that are not streamed."
     )
 
 
@@ -218,3 +219,97 @@ def test_the_check_does_not_apply_when_request_ids_are_withheld() -> None:
     run.request("/api/villains", _select(ALL, 900))
     assert run.check()["status"] == "NOT_APPLICABLE"
     assert "Request ids are withheld" in run.check()["reason"]
+
+
+SUBQUERYLOAD = (
+    "select items.id, anon_1.records_id from (select records.id as records_id from records order by records.id "
+    "limit ?) as anon_1 join items on anon_1.records_id = items.record_id"
+)
+JOINEDLOAD = (
+    "select anon_1.id, items_1.id from (select records.id as id from records limit ?) as anon_1 "
+    "left outer join items as items_1 on anon_1.id = items_1.record_id"
+)
+NESTED_LIMITS = {
+    "subqueryload": SUBQUERYLOAD,
+    "joinedload": JOINEDLOAD,
+    "cte": "with page as (select id from records limit ?) select r.id from page join records as r on r.id = page.id",
+    "fetch-first": "select r.id from (select id from records fetch first ? rows only) as r",
+}
+
+
+@pytest.mark.parametrize("sql", NESTED_LIMITS.values(), ids=NESTED_LIMITS.keys())
+def test_a_limit_inside_a_subquery_is_no_companion_scan(sql: str) -> None:
+    """SQLAlchemy's eager loaders limit an inner SELECT: the outer text does not show whether the read was bounded."""
+    run = Run()
+    for _ in range(2):
+        run.request("/api/records", _select(PAGE, 20), _select(sql, 120))
+    assert run.observations() == []
+
+
+@pytest.mark.parametrize("sql", NESTED_LIMITS.values(), ids=NESTED_LIMITS.keys())
+def test_a_limit_inside_a_subquery_is_never_called_unlimited(sql: str) -> None:
+    run = Run()
+    for _ in range(2):
+        run.request("/api/records", _select(sql, 1_000))
+    assert "without a row limit" not in run.only()["sentence"]
+
+
+@pytest.mark.parametrize("rows", [0, 1])
+def test_a_limited_lookup_of_at_most_one_row_is_not_a_page(rows: int) -> None:
+    """``.first()`` is ``LIMIT 1``, whose literal masking removes: only the row count tells it from a page."""
+    run = Run()
+    for _ in range(2):
+        run.request("/api/records", _select(PAGE, rows), _select(TOTALS, 120))
+    assert run.check()["eligibleRequests"] == 2
+    assert run.observations() == []
+
+
+def test_a_single_row_lookup_does_not_hide_a_page_of_the_same_table() -> None:
+    run = Run()
+    for _ in range(2):
+        run.request("/api/records", _select(PAGE, 1), _select(PAGE, 20), _select(TOTALS, 180))
+    assert "alongside a bounded 20-row page query" in run.only()["sentence"]
+
+
+@pytest.fixture
+def analysed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The texts whose row limit the check read in full."""
+    texts: list[str] = []
+    read = large_result_set.row_limit_facts
+
+    def counting(sql: str) -> Any:
+        texts.append(sql)
+        return read(sql)
+
+    monkeypatch.setattr(large_result_set, "row_limit_facts", counting)
+    return texts
+
+
+def test_a_select_that_cannot_be_reported_is_not_analysed(analysed: list[str]) -> None:
+    run = Run()
+    run.request("/api/small", *(_select(f"select few_{i} from small", 20) for i in range(50)))
+    run.request("/api/pages", *(_select(f"select page_{i} from small limit ?", 20) for i in range(50)))
+    run.request("/api/unknown", *(_select(f"select unknown_{i} from small", None) for i in range(50)))
+    assert run.check()["eligibleRequests"] == 2
+    assert analysed == []
+
+
+def test_a_second_report_analyses_no_statement_again(analysed: list[str]) -> None:
+    run = Run()
+    for start in range(0, 1_200, 100):
+        run.request("/api/many", *(_select(f"select many_{i} from villain", 600) for i in range(start, start + 100)))
+    assert run.check()["eligibleRequests"] == 12
+    assert len(analysed) == 1_200
+    run.check()
+    assert len(analysed) == 1_200
+
+
+def test_a_select_in_parentheses_and_a_shortened_with_are_skipped_without_a_reason() -> None:
+    """BootUI skips both: neither text shows that the statement is a SELECT."""
+    run = Run()
+    run.request("/api/union", _select("(select id from orders) union all (select id from invoices)", 5_000))
+    run.request("/api/with", _select("with recent as (select id from orders where id in (…", 5_000))
+    check = run.check()
+    assert run.observations() == []
+    assert check["eligibleRequests"] == 0
+    assert "had no exact row count" not in str(check["reason"])
