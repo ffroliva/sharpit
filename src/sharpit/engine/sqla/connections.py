@@ -148,3 +148,8 @@ def _offer(ctx: SharpitContext, state: Checkout, held: int, connection_id: str) 
         )
     except Exception as exc:  # noqa: BLE001
         dispatch._context_failed(ctx, exc, "connection journal")
+
+
+def sql_state(error: BaseException) -> str | None:
+    del error
+    return "unread"
