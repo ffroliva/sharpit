@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (152 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (153 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -755,6 +755,7 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (152 entries):
 | triage | rule:RAPI-VER-007 | n-a | BootUI 2.8.0 narrows the rule to the rejected routes and exempts optional request bodies; FastAPI routes declare no consumes condition, so sharpit does not register the rule. |
 | triage | rule:SEC-WS-001 | adapted | BootUI 2.8.0 gives each WebSocket origin finding a stable identity and concludes the rule for scan comparison; sharpit emits a limitation and no finding, so there is nothing to identify. |
 | triage | sensor:url-open-connection | n-a | BootUI 2.8.0 observes URL.openConnection in the JVM; sharpit observes Python's standard-library urllib.request and http.client audit hooks, while third-party HTTP clients (httpx, aiohttp) are not covered by those hooks. |
+| triage | sql-normalizer:keyword-boundary | adapted | BootUI 2.8.0 reads in, like and ilike as keywords only when no identifier character precedes them; sharpit applies the same boundary to them and to values and array, which only its lexer reads as keywords. After an identifier such as check_in or order_values, a double-quoted run is shown on PostgreSQL, where it is a name, and stays hidden on SQLite and the MySQL family. |
 | triage | capture:authorization-decisions | n-a | BootUI 2.8.0 adds an AuthorizationCapture check reporting why authorization decisions are not recorded; sharpit observes no authorization decisions, and anonymous-data-reach and anonymous-success-on-restricted-route already report NOT_APPLICABLE with a fixed reason. |
 | triage | mcp:low-footprint-tool-components | missing | Not yet ported: BootUI 2.8.0 selects which suspended components are reported with the results of get_database_connection_pool_sizing, get_jvm_tuning_advisor, get_pentest_targets and pentest_bola_scan; sharpit does not yet provide the pool sizing or pentest tools, and the JVM tuning tool does not apply. |
 | triage | agent:jndi-sink | n-a | JNDI is a Java naming API with no Python counterpart. |
