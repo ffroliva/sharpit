@@ -6,12 +6,12 @@ from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from sharpit.engine.capture.request_journal.sql_tables import has_write_targets
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
 from sharpit.engine.collectors.insights.requests import Request, project_requests
 from sharpit.engine.collectors.insights.snapshot import Snapshot
 from sharpit.engine.collectors.insights.sql_readability import read_statement
 from sharpit.engine.collectors.insights.text import counted, millis
+from sharpit.engine.sqltext import MASK
 
 KIND = "route-latency-outliers"
 TITLE = "Slow route outliers vs. baseline"
@@ -37,13 +37,16 @@ UNATTRIBUTED_CHECK = (
     "Most of the latency gap is outside recorded SQL, connection wait, and HTTP client calls: "
     "check handler CPU work (such as password hashing or serialization) or unrecorded I/O."
 )
+UNATTRIBUTED_CHECK_NO_HTTP = (
+    "Most of the latency gap is outside recorded SQL and connection wait: check handler CPU work (such as password "
+    "hashing or serialization), outbound HTTP calls, or other unrecorded I/O."
+)
 
 
 @dataclass
 class _Metrics:
     sql_executions: int = 0
     sql_nanos: int = 0
-    has_sql_writes: bool = False
     unverified_sql: bool = False
     sql_shapes: dict[str, list[int]] = field(default_factory=dict[str, list[int]])
     sql_display_shapes: dict[str, str] = field(default_factory=dict[str, str])
@@ -78,12 +81,11 @@ def _is_sql_write(event: dict[str, object]) -> bool:
     if event.get("failed") is True or event.get("provenance") not in {"EXECUTION", "PREPARATION"}:
         return False
     text = event.get("sql")
-    return isinstance(text, str) and has_write_targets(text)
+    # by verb, not by table: a quoted table name is masked, and the text is literal-free, so ";" only separates
+    return isinstance(text, str) and any(read_statement(part).is_write for part in text.split(";"))
 
 
 def _add_sql(result: _Metrics, event: dict[str, object]) -> None:
-    if _is_sql_write(event):
-        result.has_sql_writes = True
     if event.get("provenance") != "EXECUTION":
         result.unverified_sql = True
         return
@@ -184,8 +186,13 @@ def _safe_method(request: Request) -> bool:
     return (request.method or "").upper() in {"GET", "HEAD"}
 
 
-def _has_executed_or_prepared_sql_write(request: Request) -> bool:
-    return any(_is_sql_write(event) for event in request.children.get("sql", ()))
+def _writing_requests(warm: list[Request]) -> set[str]:
+    """The ids of the unsafe-method requests that ran or prepared a write, read once for every candidate."""
+    return {
+        r.request_id
+        for r in warm
+        if not _safe_method(r) and any(_is_sql_write(event) for event in r.children.get("sql", ()))
+    }
 
 
 def _shape_diffs(target: _Metrics, baseline: _Metrics) -> list[tuple[str, int, int]]:
@@ -285,7 +292,10 @@ def _sql_diff(target: _Metrics, base: _Metrics, snapshot: Snapshot) -> tuple[lis
         return [f"+{counted(delta, 'SQL execution')} ({_signed_ms(nanos)} ms)"], rows
     if nanos >= 10_000_000:
         return [f"{_signed_ms(nanos)} ms in SQL"], rows
-    return ([f"different SQL query shape `{shapes[0][0]}`"] if shapes else []), rows
+    if not shapes:
+        return [], rows
+    shape = shapes[0][0]  # a mask inside the sentence would hide the highlights after it
+    return ["different SQL query shape" + ("" if MASK in shape else f" `{shape}`")], rows
 
 
 def _connection_diff(target: _Metrics, base: _Metrics, snapshot: Snapshot) -> tuple[list[str], list[list[str]]]:
@@ -388,14 +398,12 @@ def _slowest_successful(warm: list[Request], max_count: int) -> list[Request]:
     return top
 
 
-def _slowest_across_cohorts(warm: list[Request], max_per_cohort: int) -> list[Request]:
+def _slowest_across_cohorts(warm: list[Request], max_per_cohort: int, writing: set[str]) -> list[Request]:
     by_cohort: dict[int, list[Request]] = {}
     for req in warm:
         if req.status is None or not (200 <= req.status < 400):
             continue
-        key = (req.status // 100) * 10 + (
-            1 if not _safe_method(req) and _has_executed_or_prepared_sql_write(req) else 0
-        )
+        key = (req.status // 100) * 10 + (req.request_id in writing)
         by_cohort.setdefault(key, []).append(req)
     candidates: list[Request] = []
     for cohort in by_cohort.values():
@@ -404,22 +412,24 @@ def _slowest_across_cohorts(warm: list[Request], max_per_cohort: int) -> list[Re
     return candidates
 
 
-def _comparable_cohort(candidate: Request, warm: list[Request], has_sql_writes: bool) -> list[Request] | None:
+def _comparable_cohort(candidate: Request, warm: list[Request], writing: set[str]) -> list[Request] | None:
     status_class = (candidate.status or 0) // 100
     status_cohort = [r for r in warm if r.status is not None and r.status // 100 == status_class]
     if len(status_cohort) < MIN_PRELIMINARY_WARM_REQUESTS:
         return None
     if _safe_method(candidate):
         return status_cohort
-    matching = [r for r in status_cohort if r is candidate or _has_executed_or_prepared_sql_write(r) == has_sql_writes]
+    has_sql_writes = candidate.request_id in writing
+    matching = [r for r in status_cohort if (r.request_id in writing) == has_sql_writes]
     if len(matching) >= MIN_PRELIMINARY_WARM_REQUESTS:
         return matching
     return None if has_sql_writes else status_cohort
 
 
-def _evaluate_candidate(candidate: Request, warm: list[Request], snapshot: Snapshot) -> _SelectedOutlier | None:
-    target_metrics = _Metrics.of(candidate)
-    cohort = _comparable_cohort(candidate, warm, target_metrics.has_sql_writes)
+def _evaluate_candidate(
+    candidate: Request, warm: list[Request], writing: set[str], snapshot: Snapshot
+) -> _SelectedOutlier | None:
+    cohort = _comparable_cohort(candidate, warm, writing)
     if cohort is None:
         return None
     p50 = sorted(r.duration_nanos or 0 for r in cohort)[(len(cohort) - 1) // 2]
@@ -430,7 +440,7 @@ def _evaluate_candidate(candidate: Request, warm: list[Request], snapshot: Snaps
     if not others:
         return None
     baseline = min(enumerate(others), key=lambda pair: (abs((pair[1].duration_nanos or 0) - p50), -pair[0]))[1]
-    baseline_metrics = _Metrics.of(baseline)
+    target_metrics, baseline_metrics = _Metrics.of(candidate), _Metrics.of(baseline)
     highlights, rows, unattributed = _compare(candidate, baseline, p50, target_metrics, baseline_metrics, snapshot)
     if not highlights:
         return None
@@ -461,11 +471,12 @@ def evaluate(snapshot: Snapshot) -> Evaluation:
             continue
         warm = requests[1:]
         eligible += len(warm)
-        top_slow = _slowest_across_cohorts(warm, MAX_OUTLIER_CANDIDATES)
+        writing = _writing_requests(warm)
+        top_slow = _slowest_across_cohorts(warm, MAX_OUTLIER_CANDIDATES, writing)
         if not top_slow:
             continue
         selected = next(
-            (hit for candidate in top_slow if (hit := _evaluate_candidate(candidate, warm, snapshot))), None
+            (hit for candidate in top_slow if (hit := _evaluate_candidate(candidate, warm, writing, snapshot))), None
         )
         if selected is None:
             continue
@@ -500,9 +511,9 @@ def _route_finding(
         selected.highlights,
         sufficient,
     )
-    checks = (
-        [*CHECKS, UNATTRIBUTED_CHECK] if selected.unattributed_nanos >= MIN_UNATTRIBUTED_GAP_NANOS else list(CHECKS)
-    )
+    checks = list(CHECKS)
+    if selected.unattributed_nanos >= MIN_UNATTRIBUTED_GAP_NANOS:
+        checks.append(UNATTRIBUTED_CHECK if snapshot.available("rest-client") else UNATTRIBUTED_CHECK_NO_HTTP)
     return Finding(
         route,
         route,
@@ -527,6 +538,8 @@ def _limitations(snapshot: Snapshot, target: _Metrics, baseline: _Metrics) -> li
         )
     if target.unverified_sql or baseline.unverified_sql:
         result.append("Unverified SQL preparations do not establish JDBC execution counts or database time.")
+    if not snapshot.available("rest-client"):
+        result.append("Outbound HTTP calls are not recorded, so their time is not compared here.")
     return result
 
 

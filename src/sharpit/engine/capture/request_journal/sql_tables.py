@@ -10,8 +10,6 @@ _IDENTIFIER = (
     r"(?:[\w$]+|\"[^\"]+\"|`[^`]+`|\[[^\]]+\])"
     r"(?:\s*\.\s*(?:[\w$]+|\"[^\"]+\"|`[^`]+`|\[[^\]]+\]))*"
 )
-_IDENTIFIERS_RE = re.compile(_IDENTIFIER)
-_DELETE_IDENTIFIER = rf"{_IDENTIFIER}(?:\s*\.\s*\*)?"
 _TABLE_RE = re.compile(rf"\b(?:from|join|into|update)\s+({_IDENTIFIER})", re.IGNORECASE)
 _WRITE_TARGET_RE = re.compile(
     rf"^\s*(insert\s+into|update|delete\s+from|merge\s+into)\s+({_IDENTIFIER})",
@@ -20,21 +18,6 @@ _WRITE_TARGET_RE = re.compile(
 _UPDATE_SET_RE = re.compile(rf"^\s+(?:(?:as\s+)?{_IDENTIFIER}\s+)?set\b", re.IGNORECASE)
 _FROM_RE = re.compile(r"\bfrom\b", re.IGNORECASE)
 _USING_RE = re.compile(r"\busing\b", re.IGNORECASE)
-_DML_HEAD_RE = re.compile(r"^\s*(?:insert|update|delete|merge|replace)\b", re.IGNORECASE)
-_DIALECT_TARGET_RE = re.compile(
-    r"^\s*(?:insert|update|delete|merge|replace)\s+"
-    r"(?:(?:into|from|ignore|low_priority|high_priority|delayed|quick|only)\s+"
-    rf"|top\s*\([^)]*\)\s+)*({_IDENTIFIER})",
-    re.IGNORECASE,
-)
-_TABLE_LIST_RE = re.compile(
-    rf"\b(?:from|into|update|using)\s+({_DELETE_IDENTIFIER}(?:\s*,\s*{_DELETE_IDENTIFIER})*)",
-    re.IGNORECASE,
-)
-_DELETE_LIST_RE = re.compile(
-    rf"^\s*delete\s+({_DELETE_IDENTIFIER}(?:\s*,\s*{_DELETE_IDENTIFIER})*)\s+from\b",
-    re.IGNORECASE,
-)
 _TARGET_MODIFIERS = frozenset({"ignore", "low_priority", "high_priority", "delayed", "quick", "top", "all", "first"})
 _NOT_TABLES = frozenset({"select", "lateral", "unnest", "values", "only", "dual"})
 _UNQUOTE_RE = re.compile(r'["`\[\]\s]')
@@ -235,56 +218,3 @@ def write_target(sql: str | None) -> str | None:
     if (is_update or is_delete) and "." not in target and _is_alias_resolved_target(raw_target, rest):
         return None
     return target
-
-
-def _add_candidate_lists(candidates: set[str], pattern: re.Pattern[str], statement: str) -> None:
-    for match in pattern.finditer(statement):
-        for name_match in _IDENTIFIERS_RE.finditer(match.group(1)):
-            if len(candidates) >= MAX_TABLES:
-                return
-            name = _table_name(name_match.group())
-            if name and name not in _NOT_TABLES and name not in _TARGET_MODIFIERS:
-                candidates.add(name)
-
-
-def _statement_has_write(statement: str, *, uncertain: bool) -> bool:
-    if _DML_HEAD_RE.match(statement) is None:
-        return False
-    if not uncertain and write_target(statement) is not None:
-        return True
-    candidates = set(sql_tables(statement)) - _TARGET_MODIFIERS
-    for pattern in (_DIALECT_TARGET_RE, _TABLE_LIST_RE, _DELETE_LIST_RE):
-        _add_candidate_lists(candidates, pattern, statement)
-    candidates.discard("set")
-    return bool(candidates)
-
-
-def _split_statements(text: str) -> list[str]:
-    statements: list[str] = []
-    start = 0
-    index = 0
-    length = len(text)
-    while index < length:
-        ch = text[index]
-        if ch in ('"', "`", "["):
-            index = _skip_quoted(text, index, "]" if ch == "[" else ch)
-            continue
-        if ch == ";":
-            statements.append(text[start:index])
-            start = index + 1
-        index += 1
-    statements.append(text[start:])
-    return statements
-
-
-def has_write_targets(sql: str | None) -> bool:
-    """Whether ``sql`` contains a DML statement with exact or candidate write targets."""
-    if not sql or not sql.strip():
-        return False
-    previews: list[str] = []
-    uncertain = False
-    for preview in re.split(r"(?<=…);\n", sql):
-        text, preview_uncertain = _sanitize(preview, target_lists=True)
-        previews.append(text)
-        uncertain = uncertain or preview_uncertain
-    return any(_statement_has_write(stmt, uncertain=uncertain) for text in previews for stmt in _split_statements(text))
