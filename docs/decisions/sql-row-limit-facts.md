@@ -37,16 +37,18 @@ relationships, with loader criteria, and for a joined-table inheritance target.
 The rule has two limits:
 
 - It does not see who wrote the statement. An unlimited read that the application wrote in the same shape, such as
-  `SELECT id, name FROM t WHERE id IN (?, ?)`, is not compared with a page. The check still reports it from 500 rows.
+  `SELECT id, name FROM t WHERE id IN (?, ?)` or `SELECT status, id FROM t WHERE status IN (?, ?)`, is not compared with
+  a page. The check still reports it from 500 rows. MySQL's `||` and `XOR` beside the list are not read as `OR`.
 - It does not recognise every eager load, and compares the others with a page: `selectin_polymorphic`, which selects the
   subclass key and filters on the base class key; a key column with a quoted name, because masking hides the name; and a
   key that is cast with `CAST(? AS type)` inside the list.
 
-The parsed statements, the analyses, the table names and the quoted texts are each cached for up to 8,192 texts. The
-journal returns new strings on each read, so a cache holds its own copy of a text, of at most 20,000 characters, and
-keeps it after the event is evicted. For ASCII text the bound is 156 MiB for each cache. The parsed statements hold no
-second, whitespace-normalised copy: for 8,192 texts of 31 MiB together they add 5.7 MiB to the texts, where such a copy
-raised that to 37.1 MiB.
+The parsed statements, the analyses, the table names and the quoted texts are each cached for up to 8,192 texts, in the
+process, until newer texts replace them; an entry outlives its event. The four caches together hold at most about 70 MiB
+at the default `SHARPIT_SQL_TRACE_MAX_SQL_LENGTH` of 2,000 characters, or 134 MiB when every text is cut, because the
+ellipsis that marks a cut text doubles its size in memory. A length of 20,000 raises these bounds to about 634 and
+1,259 MiB. They need 8,192 distinct texts of full length: 2,000 texts of 800 characters hold about 4 MiB. The parsed
+statements keep no whitespace-normalised copy, which would double their text.
 
 Capture adds one value to the `sql` event, `rowCount`: the rows a SELECT returned, for drivers that
 hold the whole result when the statement ends (psycopg 3, asyncpg, PyMySQL). It is `null` for every other driver, for a
