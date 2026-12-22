@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (49 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (52 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -761,3 +761,6 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (49 entries):
 | vuln-provider | spi:VulnerabilityProvider | adapted | The vulnerability provider port is an internal engine protocol rather than a public install() extension point, so host code cannot redirect dependency inventory transmission to an arbitrary endpoint. |
 | vuln-provider | spi:VulnerabilityScanRequest.deadline | adapted | ScanRequest carries the whole-scan deadline, which BootUI's record does not, because EPSS enrichment runs in the shared service under the same budget. |
 | vuln-provider | spi:VulnerabilityScanOutcome.deadlineMessage | adapted | ScanOutcome carries a deadline_message, which BootUI's record does not, so that the shared service reports a deadline passing during EPSS enrichment in the provider's own wording. |
+| vuln-provider | prop:bootui.vulnerabilities.provider | adapted | Only osv scans: nexus-iq, dependency-track and snyk are recognized but report that they are not available in this version, and the unknown-provider message lists osv alone and omits BootUI's custom-provider suggestion. |
+| vuln-provider | spi:VulnerabilityProviders.unknown | adapted | The configured value is masked for secrets before it is cut to 64 characters, because sharpit masks every value before output. |
+| vuln-provider | spi:VulnerabilityScanService.scan-exception | adapted | A provider exception produces a fixed message, where BootUI shows the exception text after replacing the credential shapes it recognizes, because an unrecognized shape would reach the report. |

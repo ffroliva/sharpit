@@ -1,5 +1,6 @@
-"""Vulnerability scan service (port of BootUI ``VulnerabilityScanService``, ``VulnerabilitiesController``, and
-``DependencyReports`` ``report``, ``evidence``, ordering, and ``applyDismissals``).
+"""Vulnerability scan service (port of BootUI ``VulnerabilityScanService``, ``VulnerabilitiesController``,
+``SpringVulnerabilityProviders``, and ``DependencyReports`` ``report``, ``evidence``, ordering, and
+``applyDismissals``).
 
 ``report()`` never touches the network: it renders the cached scan, or the bare inventory as ``NOT_SCANNED``. ``scan()``
 is the only path to the vulnerability provider and EPSS; it runs under the single-flight lock and caches its result
@@ -43,12 +44,17 @@ from sharpit.engine.collectors.vulns.osv_provider import (
 )
 from sharpit.engine.collectors.vulns.provider import (
     DEFAULT_SCANNER,
+    OSV_ID,
+    DisabledProvider,
     ScannedDependency,
     ScanOutcome,
     ScanRequest,
     VulnerabilityProvider,
+    normalize_id,
+    unknown_provider,
 )
 from sharpit.engine.collectors.vulns.vex import CycloneDxVexFile, VexError, VulnerabilityTriage
+from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.singleflight import SingleFlight
 from sharpit.settings import SharpitSettings
 
@@ -56,6 +62,30 @@ OPERATION = "vulnerabilities-scan"
 EMPTY_MESSAGE = "No PyPI distributions were discovered to scan."
 _SOURCE = "importlib.metadata"
 _valid_withdrawal = valid_withdrawal
+# BootUI's other built-in providers: recognized, not implemented here
+_UNAVAILABLE_PROVIDERS = {
+    "nexus-iq": "Sonatype Nexus IQ",
+    "dependency-track": "OWASP Dependency-Track",
+    "snyk": "Snyk",
+}
+
+
+def select_provider(settings: SharpitSettings) -> VulnerabilityProvider:
+    """BootUI ``SpringVulnerabilityProviders.create``: only an OSV id reaches OSV, any other value is disabled."""
+    configured = settings.vulnerabilities_provider
+    provider_id = normalize_id(configured)
+    if provider_id == OSV_ID:
+        client = OsvClient(settings.vulnerabilities_osv_base_uri, settings.vulnerabilities_request_timeout)
+        return OsvVulnerabilityProvider(client)
+    name = _UNAVAILABLE_PROVIDERS.get(provider_id)
+    if name is None:
+        return unknown_provider(configured, Masker(Exposure.MASKED, True, settings.authentication_token))
+    return DisabledProvider(
+        provider_id,
+        name,
+        f"{name} scanning is not available in this version of sharpit. "
+        f"Set SHARPIT_VULNERABILITIES_PROVIDER={OSV_ID} to scan with {DEFAULT_SCANNER}.",
+    )
 
 
 @dataclass(frozen=True)
@@ -117,8 +147,19 @@ class VulnerabilityService:
         name = self._provider.display_name
         return name.strip() if name and name.strip() else DEFAULT_SCANNER
 
+    def _refusal(self) -> str | None:
+        """Why the settings refuse a scan (BootUI ``scanSettings``), else None; ``OSV_ENABLED`` concerns OSV only."""
+        if not self._settings.vulnerabilities_enabled:
+            return (
+                f"{self._scanner_name()} scanning is disabled. "
+                "Set SHARPIT_VULNERABILITIES_ENABLED=true to allow on-demand scans."
+            )
+        if normalize_id(self._provider.id) == OSV_ID and not self._settings.vulnerabilities_osv_enabled:
+            return DISABLED_MESSAGE
+        return None
+
     def _scanning_enabled(self) -> bool:
-        return self._settings.vulnerabilities_osv_enabled and self._provider.enabled
+        return self._refusal() is None and self._provider.enabled
 
     def report(self) -> dict[str, Any]:
         """The cached scan, else the inventory as ``NOT_SCANNED``; dismissals applied. Never networks."""
@@ -128,7 +169,7 @@ class VulnerabilityService:
             enabled = self._scanning_enabled()
             message = (
                 self._provider.disabled_message
-                if self._settings.vulnerabilities_osv_enabled and not self._provider.enabled
+                if self._refusal() is None and not self._provider.enabled
                 else _not_scanned_message(scanner)
             )
             cached = self._inventory_only("NOT_SCANNED", message, enabled)
@@ -137,9 +178,7 @@ class VulnerabilityService:
     def scan(self) -> dict[str, Any]:
         """Run the configured provider (single-flight ``ActionBusy``); DISABLED is returned but never cached."""
         if not self._scanning_enabled():
-            message = (
-                DISABLED_MESSAGE if not self._settings.vulnerabilities_osv_enabled else self._provider.disabled_message
-            )
+            message = self._refusal() or self._provider.disabled_message
             result = self._inventory_only("DISABLED", message, False, refresh=True)
         else:
             result = self._single_flight.run(OPERATION, self._scan_and_cache)
@@ -202,7 +241,11 @@ class VulnerabilityService:
             max_advisories=max_advisories,
             deadline=deadline,
         )
-        outcome = self._provider.scan(request)
+        try:
+            outcome = self._provider.scan(request)
+        except Exception:  # the text can hold a URL with credentials or a token, so none of it is reported or logged
+            message = f"{scanner} scan failed because of an unexpected provider error."
+            outcome = ScanOutcome.error(message, 0, [ScannedDependency(package, []) for package in packages])
         dependencies = list(outcome.dependencies)
         status = outcome.status
         message = outcome.message
@@ -248,7 +291,8 @@ class VulnerabilityService:
 
     def _apply_epss(self, dependencies: list[ScannedDependency], deadline: ScanDeadline) -> str:
         """Best-effort EPSS enrichment (BootUI ``applyEpss``/``applyEpssScores``); returns the message suffix."""
-        if not self._settings.vulnerabilities_epss_enabled:
+        override = self._settings.vulnerabilities_epss_enabled
+        if not (self._provider.public_network_default if override is None else override):
             return ""
         findings = [f for d in dependencies for f in d.findings]
         cves = list(dict.fromkeys(cve for f in findings for cve in _cve_ids(f)))

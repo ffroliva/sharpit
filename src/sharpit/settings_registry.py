@@ -253,6 +253,8 @@ SPECS: dict[str, tuple[_Parser, Any]] = {
     "free_on_idle_timeout": (_duration, 300.0),
     "state_dir": (_str, None),
     "config_scan": (_config_scan, None),
+    "vulnerabilities_enabled": (parse_bool, False),
+    "vulnerabilities_provider": (_str, "invalid"),  # an id no provider has: scanning stays disabled
     "vulnerabilities_osv_enabled": (parse_bool, False),
     "vulnerabilities_request_timeout": (_duration, None),
     "vulnerabilities_scan_timeout": (_duration, 60.0),
@@ -415,6 +417,8 @@ _NON_CREDENTIAL_FIELDS = {
     "free_on_idle_enabled": "Boolean capture retention option, not a credential.",
     "free_on_idle_timeout": "Idle duration before capture is released, not a credential.",
     "config_scan": "Configuration scan selection, not credentials.",
+    "vulnerabilities_enabled": _FLAG,
+    "vulnerabilities_provider": "Vulnerability provider id, not a credential.",
     "vulnerabilities_osv_enabled": _FLAG,
     "vulnerabilities_request_timeout": "Request timeout, not a credential.",
     "vulnerabilities_scan_timeout": "Whole scan deadline, not a credential.",

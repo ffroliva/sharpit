@@ -66,6 +66,8 @@ class SharpitSettings:
     free_on_idle_timeout: float = 300.0
     state_dir: str = ".sharpit"
     config_scan: tuple[str, ...] | bool = True
+    vulnerabilities_enabled: bool = True
+    vulnerabilities_provider: str = "osv"
     vulnerabilities_osv_enabled: bool = True
     vulnerabilities_request_timeout: float = 10.0
     vulnerabilities_scan_timeout: float = 60.0
@@ -73,7 +75,7 @@ class SharpitSettings:
     vulnerabilities_max_advisories: int = 200
     vulnerabilities_vex_file: str = "sharpit-vex.cdx.json"
     vulnerabilities_osv_base_uri: str = "https://api.osv.dev"
-    vulnerabilities_epss_enabled: bool = True
+    vulnerabilities_epss_enabled: bool | None = None  # None: the provider's public_network_default
     vulnerabilities_epss_base_uri: str = "https://api.first.org"
     mcp_enabled: str = "OFF"
     mcp_max_results: int = 200

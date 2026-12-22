@@ -32,16 +32,18 @@ The request id response header is enabled by default when the `http-exchanges` p
 | `SHARPIT_IDENTITY_KEY` | `identity_key` | unset | optional shared key (at least 32 UTF-8 bytes) for stable SQLite statement identities, overriding `identity.key`, so CI and laptops share baselines; masked by value in every exposure, `FULL` included. One repeated character warns |
 | `SHARPIT_CONFIG_SCAN` | `config_scan` | `true` | `true` scans your top-level package for `os.getenv` keys, `false` disables, or a list of package names |
 | `SHARPIT_APP_PACKAGE` | `app_package` | unset | the dotted package the advisors and the Config scan read; resolved through `sys.modules` only, never imported. Unset: sharpit infers it from the app |
-| `SHARPIT_VULNERABILITIES_OSV_ENABLED` | `vulnerabilities_osv_enabled` | `true` | allow the OSV scan |
+| `SHARPIT_VULNERABILITIES_ENABLED` | `vulnerabilities_enabled` | `true` | allow on-demand vulnerability scans, whichever provider is selected; an invalid value disables them |
+| `SHARPIT_VULNERABILITIES_PROVIDER` | `vulnerabilities_provider` | `osv` | vulnerability provider; `osv` is the only one available. Any other value, `nexus-iq`, `dependency-track` and `snyk` included, disables scanning and never falls back to OSV |
+| `SHARPIT_VULNERABILITIES_OSV_ENABLED` | `vulnerabilities_osv_enabled` | `true` | allow the scan when the provider is `osv` |
 | `SHARPIT_VULNERABILITIES_VEX_FILE` | `vulnerabilities_vex_file` | `sharpit-vex.cdx.json` | CycloneDX VEX file for triage decisions; relative paths resolve from the working directory and become absolute when settings load. Concurrent writes by multiple server workers or processes are unsupported and can lose updates; the in-process lock does not coordinate them |
 | `SHARPIT_VULNERABILITIES_OSV_BASE_URI` | `vulnerabilities_osv_base_uri` | `https://api.osv.dev` | OSV endpoint, `http` or `https` only |
-| `SHARPIT_VULNERABILITIES_EPSS_ENABLED` | `vulnerabilities_epss_enabled` | `true` | enrich findings with EPSS scores |
+| `SHARPIT_VULNERABILITIES_EPSS_ENABLED` | `vulnerabilities_epss_enabled` | unset | enrich findings with EPSS scores, which sends their CVE identifiers to FIRST. Unset follows the provider: on for `osv`. An invalid value turns it off |
 | `SHARPIT_VULNERABILITIES_EPSS_BASE_URI` | `vulnerabilities_epss_base_uri` | `https://api.first.org` | EPSS endpoint, `http` or `https` only |
 | `SHARPIT_VULNERABILITIES_REQUEST_TIMEOUT` | `vulnerabilities_request_timeout` | `10s` | per-request timeout |
 | `SHARPIT_VULNERABILITIES_SCAN_TIMEOUT` | `vulnerabilities_scan_timeout` | `60s` | whole vulnerability scan deadline; durations accept `Ns`, `Nms` or bare seconds; invalid values use the fail-safe 60 s and record a warning. When it expires, the scan reports `PARTIAL` with results read so far |
 | `SHARPIT_REST_API_NAMING_EXTRA_ACTION_WORDS` | `rest_api_naming_extra_action_words` | empty | comma-separated action words recognized by RAPI-NAME-001; invalid entries use the empty list and mark the scan partial |
 | `SHARPIT_REST_API_NAMING_IGNORED_WORDS` | `rest_api_naming_ignored_words` | empty | comma-separated resource words that take precedence over action words; invalid entries use the empty list and mark the scan partial |
-| `SHARPIT_VULNERABILITIES_MAX_PACKAGES` | `vulnerabilities_max_packages` | `500` | packages sent to OSV |
+| `SHARPIT_VULNERABILITIES_MAX_PACKAGES` | `vulnerabilities_max_packages` | `500` | packages sent to the vulnerability provider |
 | `SHARPIT_VULNERABILITIES_MAX_ADVISORIES` | `vulnerabilities_max_advisories` | `200` | advisories kept per scan |
 | `SHARPIT_MCP_ENABLED` | `mcp_enabled` | `OFF` | `ON` enables the MCP endpoint |
 | `SHARPIT_FREE_ON_IDLE_ENABLED` | `free_on_idle_enabled` | `true` | suspend capture hooks after API inactivity |

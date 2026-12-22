@@ -15,6 +15,16 @@ and the project uses [Semantic Versioning](https://semver.org/).
   middleware leaves the route unknown, and an application without such a route does not evaluate the rule.
 - Rule-based advisor panels (not Dependencies) have "Copy for AI" on each rule and "Copy visible findings" beside the severity filter, ported from BootUI. Both open a preview of the Markdown, list what it leaves out, and copy it to the clipboard. The export is built in the browser from what the panel already shows; no request is made.
 
+- `SHARPIT_VULNERABILITIES_PROVIDER` (default `osv`) and `SHARPIT_VULNERABILITIES_ENABLED` (default `true`), ported from
+  BootUI. OSV is the only provider available; any other value disables scanning and never falls back to OSV.
+
+### Changed
+
+- `SHARPIT_VULNERABILITIES_EPSS_ENABLED` is unset by default and follows the vulnerability provider: enrichment stays on
+  for OSV.
+- A vulnerability provider that fails unexpectedly gives an `ERROR` report with a fixed message instead of an error
+  response.
+
 ### Removed
 
 - The Copilot, Claude Code and GitHub panels are removed, along with their 14 REST and SSE routes, three MCP/CLI tools (`get_copilot_sessions`, `get_claude_code_sessions`, `get_github_dashboard`), three CLI commands (`sessions copilot`, `sessions claude`, `github`), 23 `SHARPIT_*` settings, the GitHub REST client and the `gh auth token` lookup (BootUI 2.8.0 #1853).

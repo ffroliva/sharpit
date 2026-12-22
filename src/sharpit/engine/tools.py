@@ -39,9 +39,7 @@ from sharpit.engine.collectors.restapi.service import RestApiService
 from sharpit.engine.collectors.threads import threads_report
 from sharpit.engine.collectors.vulns.epss import EpssClient
 from sharpit.engine.collectors.vulns.inventory import inventory
-from sharpit.engine.collectors.vulns.osv import OsvClient
-from sharpit.engine.collectors.vulns.osv_provider import OsvVulnerabilityProvider
-from sharpit.engine.collectors.vulns.service import VulnerabilityService
+from sharpit.engine.collectors.vulns.service import VulnerabilityService, select_provider
 from sharpit.engine.context import SharpitContext
 from sharpit.engine.lowfootprint import LowFootprintService
 from sharpit.engine.paging import paged
@@ -221,13 +219,12 @@ _ADVISOR_GUIDANCE = (  # McpToolDescriptions.advisorGuidance
 def vulnerability_service(ctx: SharpitContext) -> VulnerabilityService:
     """The per-install service, shared by the REST routes and the tools (seeded in tests under the same key)."""
     settings = ctx.settings
-    timeout = settings.vulnerabilities_request_timeout
     return ctx.lazy(
         "vulnerabilities",
         lambda: VulnerabilityService(
             settings,
-            OsvVulnerabilityProvider(OsvClient(settings.vulnerabilities_osv_base_uri, timeout)),
-            EpssClient(settings.vulnerabilities_epss_base_uri, timeout),
+            select_provider(settings),
+            EpssClient(settings.vulnerabilities_epss_base_uri, settings.vulnerabilities_request_timeout),
             inventory,
             dismissal_store(ctx),
             ctx.single_flight,
@@ -808,17 +805,17 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         "get_vulnerabilities_report",
-        "Return the Dependencies advisor's cached vulnerability report, or the local dependency inventory before "
-        "the first scan, without contacting OSV.dev or any other network service. Inspect `scan.status`, "
-        "`scan.message`, `coverage` and `scan.packagesSkipped` before interpreting absent findings. Partial results "
-        "retain available evidence; UNKNOWN severity is not zero risk. Coverage describes the inventory provider's "
-        "accounting, not shaded-library discovery or exploitability. Triage decisions are CycloneDX VEX statements: "
-        "CONFIRMED stays active; ACCEPTED_RISK is not resolved and projects to VEX exploitable with will_not_fix; "
-        "legacy DISMISSED has no inferred VEX state. Local licence evidence is informational and does not change "
-        "vulnerability scoring; an empty or incomplete preview is not clearance. Each dependency retains at most "
-        "one licence entry in this compact view. Lists dependencies with findings or unassessed candidates unless "
-        "`query` is given (default limit 10), at most 5 advisories each. Query matches package names, versions, "
-        "advisory IDs and aliases, licence values, SPDX identifiers, and categories.",
+        "Return the Dependencies advisor's cached vulnerability report, or the local dependency inventory before the "
+        "first scan, without contacting the configured vulnerability provider or any other network service. Inspect "
+        "`scan.status`, `scan.message`, `coverage` and `scan.packagesSkipped` before interpreting absent findings. "
+        "Partial results retain available evidence; UNKNOWN severity is not zero risk. Coverage describes the "
+        "inventory provider's accounting, not shaded-library discovery or exploitability. Triage decisions are "
+        "CycloneDX VEX statements: CONFIRMED stays active; ACCEPTED_RISK is not resolved and projects to VEX "
+        "exploitable with will_not_fix; legacy DISMISSED has no inferred VEX state. Local licence evidence is "
+        "informational and does not change vulnerability scoring; an empty or incomplete preview is not clearance. "
+        "Each dependency retains at most one licence entry in this compact view. Lists dependencies with findings or "
+        "unassessed candidates unless `query` is given (default limit 10), at most 5 advisories each. Query matches "
+        "package names, versions, advisory IDs and aliases, licence values, SPDX identifiers, and categories.",
         _VULNERABILITIES_QUERY_LIMIT,
         "vulnerabilities",
         False,
@@ -827,14 +824,15 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         "vulnerabilities_scan",
-        "Run the Dependencies advisor's explicit OSV.dev scan for known vulnerabilities in this application's "
-        "dependencies and return severity-ranked findings. This sends package names/versions to OSV and, when "
-        "enabled, CVE ids to FIRST for optional EPSS enrichment; run only with approval. Check `scan.status`, "
-        "`scan.message`, `coverage` and `scan.packagesSkipped`: partial or unknown evidence is not a clean result, "
-        "and inventory coverage does not prove reachability. Fixed versions are supported affected-interval "
-        "candidates, not verified installable upgrades. Verify compatibility before changing a dependency. EPSS is "
-        "the highest available per-CVE probability, not a combined probability or severity; optional enrichment "
-        "failure retains OSV findings. Read the cached report with get_vulnerabilities_report without scanning again.",
+        "Run the Dependencies advisor's explicit vulnerability scan (OSV.dev by default) for known vulnerabilities "
+        "in this application's dependencies and return severity-ranked findings. This sends package names/versions "
+        "to the configured vulnerability provider and, when enabled, CVE ids to FIRST for optional EPSS enrichment; "
+        "run only with approval. Check `scan.status`, `scan.message`, `coverage` and `scan.packagesSkipped`: partial "
+        "or unknown evidence is not a clean result, and inventory coverage does not prove reachability. Fixed "
+        "versions are supported affected-interval candidates, not verified installable upgrades. Verify "
+        "compatibility before changing a dependency. EPSS is the highest available per-CVE probability, not a "
+        "combined probability or severity; optional enrichment failure retains provider findings. Read the cached "
+        "report with get_vulnerabilities_report without scanning again.",
         _NONE,
         "vulnerabilities",
         True,

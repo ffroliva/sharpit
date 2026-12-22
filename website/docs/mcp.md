@@ -105,7 +105,7 @@ An action is refused when sharpit is read-only (`SHARPIT_READ_ONLY=true`: "sharp
 
 Scans and reads that call out:
 
-- `vulnerabilities_scan`: query OSV.dev (and FIRST for EPSS scores) for known vulnerabilities in the dependencies. Sends package names and versions off the machine.
+- `vulnerabilities_scan`: query the configured vulnerability provider (OSV.dev by default, and FIRST for EPSS scores) for known vulnerabilities in the dependencies. Sends package names and versions off the machine.
 - `rest_api_scan`: inspect the routes and API design.
 - `security_scan`: review the security configuration.
 - `database_advisor_scan`: introspect the schema of every registered engine through a verified read-only connection.
