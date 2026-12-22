@@ -265,7 +265,7 @@ def test_the_record_of_a_pool_that_is_gone_is_bounded_and_keeps_nothing_alive(po
     found = leases.pool_facts(pooled.context)
     assert [pool() for pool in pools] == [None] * 80
     assert len([facts for facts in found.known if not facts.current]) == 64
-    assert (found.left_out, found.complete) == (True, False)
+    assert (found.left_out, found.gaps) == (True, (leases.RECORD_LOST,))
 
 
 def test_a_pool_that_is_gone_and_made_nobody_wait_leaves_no_record(pooled: Any):
@@ -276,7 +276,7 @@ def test_a_pool_that_is_gone_and_made_nobody_wait_leaves_no_record(pooled: Any):
     gc.collect()
     found = leases.pool_facts(pooled.context)
     assert (len(before.known), before.left_out) == (2, False)
-    assert (len(found.known), found.left_out, found.complete) == (1, True, True)
+    assert (len(found.known), found.left_out, found.gaps) == (1, True, ())
 
 
 def test_a_pool_first_used_under_the_capture_is_followed_from_its_start(pooled: Any):
@@ -343,20 +343,20 @@ def test_a_slot_whose_connection_is_still_being_opened_counts(pooled: Any):
 def test_a_gap_in_the_events_leaves_the_pools_and_the_window_unproven(pooled: Any):
     with pooled.engine.connect():
         pass
-    before = (_facts(pooled).may_have_waited, leases.pool_facts(pooled.context).complete)
+    before = (_facts(pooled).may_have_waited, leases.pool_facts(pooled.context).gaps)
     sqla.remove(pooled.context)
     sqla.add(pooled.context, statements=True, discovery=True)
-    assert before == (False, True)
+    assert before == (False, ())
     assert _facts(pooled).may_have_waited is True
-    assert leases.pool_facts(pooled.context).complete is False
+    assert leases.pool_facts(pooled.context).gaps != ()
 
 
 def test_a_context_suspended_while_another_one_listens_has_a_gap_of_its_own(pooled: Any, tmp_path: Path):
     other = _handle(sa.create_engine(f"sqlite:///{tmp_path / 'other.db'}"))
     sqla.remove(pooled.context)
     sqla.add(pooled.context, statements=True, discovery=True)
-    assert leases.pool_facts(pooled.context).complete is False
-    assert leases.pool_facts(other.context).complete is True
+    assert leases.pool_facts(pooled.context).gaps != ()
+    assert leases.pool_facts(other.context).gaps == ()
 
 
 def test_a_failed_connect_is_marked_for_sharpits_own_attempt_too(tmp_path: Path):

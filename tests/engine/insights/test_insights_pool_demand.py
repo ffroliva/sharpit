@@ -19,6 +19,7 @@ from sharpit.engine.collectors.insights.pool_demand import Measurement, measure
 from sharpit.engine.collectors.insights.service import InsightsService
 from sharpit.engine.collectors.insights.snapshot import project
 from sharpit.engine.masking import Exposure, Masker
+from sharpit.engine.sqla import leases
 from sharpit.engine.sqla.leases import Lease, OpenConnections, PoolFacts, Pools
 from sharpit.engine.tools import COMMANDS
 
@@ -33,8 +34,8 @@ CLEAN = (
 )
 UNKNOWN = "whether a checkout waited is unknown (SQLAlchemy does not report it)"
 
-QUIET = PoolFacts(data_source="db", maximum=2, timeout_ms=30_000, most=1, may_have_waited=False)
-FULL = replace(QUIET, most=2, may_have_waited=True)
+QUIET = PoolFacts(data_source="db", maximum=2, timeout_ms=30_000, most=1)
+FULL = replace(QUIET, most=2, doubts=(leases.FULL,))
 
 
 def connection(at_ms: float, held_ms: float, *, statements: int = 1, name: str = "db") -> Row:
@@ -71,10 +72,14 @@ def spent(source: str, at_ms: float, took_ms: float, **fields: object) -> Row:
 
 class Run:
     def __init__(
-        self, *pools: PoolFacts, opened: OpenConnections | None = None, complete: bool = True, left_out: bool = False
+        self,
+        *pools: PoolFacts,
+        opened: OpenConnections | None = None,
+        gaps: tuple[str, ...] = (),
+        left_out: bool = False,
     ) -> None:
         self.journal = RuntimeJournal(masker=Masker(Exposure.MASKED, True))
-        self.pools = Pools(pools or (QUIET,), left_out, complete)
+        self.pools = Pools(pools or (QUIET,), left_out, gaps)
         self.opened = opened or OpenConnections()
         self.requests = 0
 
@@ -125,10 +130,10 @@ def test_a_pool_that_always_had_a_free_connection_is_proven_free_of_waits():
     "run",
     [
         Run(FULL),
-        Run(replace(QUIET, may_have_waited=True)),
+        Run(replace(QUIET, doubts=(leases.CONNECT_FAILED,))),
         Run(replace(QUIET, data_source="another")),
         Run(QUIET, replace(FULL, current=False)),
-        Run(QUIET, complete=False),
+        Run(QUIET, gaps=(leases.RECORD_LOST,)),
     ],
     ids=["was-full", "not-proven", "not-known", "replaced-pool-was-full", "gap"],
 )
@@ -229,7 +234,7 @@ def test_no_pool_reads_as_free_of_waits_beside_a_timeout():
     [
         (replace(QUIET, timeout_ms=None), "`db` (limited to 2 connections, no pool timeout, at most 1 checked out"),
         (replace(QUIET, maximum=None, timeout_ms=None), "`db` (no pool limit)"),
-        (replace(FULL, maximum=None, timeout_ms=None), "`db` (limit not known)"),
+        (replace(QUIET, maximum=None, timeout_ms=None, doubts=(leases.CLASS_UNKNOWN,)), "`db` (limit not known)"),
         (replace(QUIET, current=False), "`db`, a pool since replaced or discarded (limited to 2 connections"),
         (replace(QUIET, data_source=None, current=False), "a pool of an engine that is not registered (limited to"),
     ],
@@ -330,8 +335,8 @@ def test_events_that_name_no_data_source_are_counted_as_left_out():
 
 # ported: PoolDemandTests.deduplicatesOpenAndCompletedLeasesWithholdsOverlappingSqlAndDoesNotForceGrowthWhenP99MeetsTarget  # noqa: E501
 def test_a_lease_read_open_and_recorded_as_released_is_counted_once():
-    leases = (Lease("db", 1, START, None), Lease("db", 1, START + 2 * MS, None))
-    run = Run(opened=OpenConnections(leases, START + 10 * MS))
+    opened = (Lease("db", 1, START, None), Lease("db", 1, START + 2 * MS, None))
+    run = Run(opened=OpenConnections(opened, START + 10 * MS))
     run.request("GET /a", connection(0, 5))
     measured = run.measured()
     assert (measured.completed, measured.in_flight) == (1, 1)

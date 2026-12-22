@@ -168,7 +168,7 @@ def _hold_time(completed: list[Held], elsewhere: Mapping[str, list[Span]]) -> Ho
 def _window_is_whole(snapshot: Snapshot) -> bool:
     """No event of the recorded window is missing: a missing one can be a timeout, or a pool that was full."""
     return (
-        snapshot.pools.complete
+        not snapshot.pools.gaps
         and snapshot.available("exception")
         and not (snapshot.cleared_events or snapshot.http_suspended or snapshot.status.get("droppedEvents"))
     )

@@ -181,7 +181,7 @@ def detach(dbapi_connection: Any, record: Any) -> None:
         if marks is None and state is not None:
             marks = state.marks
         if marks is not None:
-            marks.unproven = True
+            marks.unproven = leases.DETACHED
         if state is not None:
             leases.release(state, marks)
     except Exception as exc:  # noqa: BLE001 - a listener never changes the host's detach
@@ -193,7 +193,7 @@ def failed(exception_context: Any) -> None:
     engine = exception_context.engine
     if engine is None or exception_context.is_pre_ping:  # a failed pre-ping reconnects: the checkout goes on
         return
-    leases.marks_of(engine.pool).unproven = True  # its slot came back without a ``checkin``
+    leases.marks_of(engine.pool).unproven = leases.CONNECT_FAILED  # its slot came back without a ``checkin``
     if INTERNAL.get():
         return
     error = exception_context.sqlalchemy_exception or exception_context.original_exception

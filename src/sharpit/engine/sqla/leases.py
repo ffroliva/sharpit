@@ -36,6 +36,17 @@ MAX_TRACKED = 4096  # SqlTraceRecorder.MAX_TRACKED_OPEN_CHECKOUTS
 MAX_GONE = 64  # pools that are gone and may have made a caller wait
 MARKS_KEY = "sharpit_pool"  # the pool's marks in a record's ``info``: a release names no pool
 
+# why a wait is not ruled out, in the words of the report
+FULL = "a pool was full at least once"
+CONNECT_FAILED = "a connect failed"
+DETACHED = "a connection was detached from its pool"
+SEEN_LATE = "a pool was not observed from its first connections"
+UNSEEN = "pool events went unobserved for a time"
+CLASS_UNKNOWN = "the class of a pool is not known"
+RECORD_LOST = "the record of a pool that no longer exists was given up"
+SUSPENDED = "the capture was suspended"
+UNREADABLE = "the pools could not be read"
+
 # reentrant: the garbage collector can run a pool event on a thread that already holds it
 _lock = threading.RLock()
 _open: dict[Checkout, None] = {}
@@ -62,7 +73,8 @@ class PoolMarks:
         self.most = self.leaked = 0
         # a queue pool keeps the first ``size()`` connections it opens, so one that has opened fewer was never full:
         # following it from now on misses nothing. Connects that failed before now are the one thing this cannot see
-        self.unproven = not (_following and self.maximum is not None and pool.overflow() < 0)
+        followed = _following and self.maximum is not None and pool.overflow() < 0
+        self.unproven: str | None = None if followed else SEEN_LATE  # why, when what the pool reached can be unseen
 
     def sample(self) -> None:
         """Counters only: nothing borrows a connection, and the lock its callers share is not taken."""
@@ -82,9 +94,14 @@ class PoolMarks:
         return name
 
     @property
-    def may_have_waited(self) -> bool:
-        """A caller may have waited here. If not, the pool has no queue or provably always had a free slot."""
-        return self.queues and (self.unproven or self.maximum is None or self.most >= self.maximum)
+    def doubts(self) -> tuple[str, ...]:
+        """Why a caller may have waited here. None: the pool has no queue, or no event saw it full."""
+        if not self.queues:
+            return ()
+        if self.maximum is None:
+            return (CLASS_UNKNOWN,)
+        full = (FULL,) if self.most >= self.maximum else ()
+        return (*full, self.unproven) if self.unproven else full
 
 
 class Lease(NamedTuple):
@@ -115,16 +132,20 @@ class PoolFacts:
     maximum: int | None  # None: it has no limit, or sharpit does not know its class (``may_have_waited``)
     timeout_ms: int | None  # None: a caller waits for ever, or never
     most: int  # connections out at once, over the pool's life
-    may_have_waited: bool
+    doubts: tuple[str, ...] = ()  # why a caller may have waited here
     current: bool = True  # a registered engine uses it now
     local: bool = False  # the database runs on this machine
+
+    @property
+    def may_have_waited(self) -> bool:
+        return bool(self.doubts)
 
 
 @dataclass(frozen=True)
 class Pools:
     known: tuple[PoolFacts, ...] = ()
     left_out: bool = False  # pools that are gone are missing from ``known``
-    complete: bool = False  # each pool at which a caller may have waited is known, and was followed without a gap
+    gaps: tuple[str, ...] = (UNREADABLE,)  # why a pool at which a caller waited can be missing, or was not followed
 
 
 def marks_of(pool: Any) -> PoolMarks:
@@ -138,7 +159,7 @@ def _collected(key: int, marks: PoolMarks) -> None:
     try:
         if _marks.get(key) is not marks:
             return
-        if marks.may_have_waited:
+        if marks.doubts:
             _gone.append(marks)  # before it leaves ``_marks``: a reader finds it in one of the two
             if len(_gone) > MAX_GONE:
                 _left_out = _lost = True  # before the loss, for the same reason
@@ -169,7 +190,7 @@ def forget() -> None:
 
 def _missed() -> None:
     for marks in list(_marks.values()):
-        marks.unproven = True
+        marks.unproven = UNSEEN
 
 
 def of_connection(connection_id: int) -> Checkout | None:
@@ -282,6 +303,9 @@ def pool_facts(ctx: SharpitContext) -> Pools:
         marks.sample()
         name, engine = current.get(id(marks), (marks.name_for(ctx), None))
         local = engine is not None and _is_local(engine.url)
-        facts = (marks.maximum, marks.timeout_ms, marks.most, marks.may_have_waited)
+        facts = (marks.maximum, marks.timeout_ms, marks.most, marks.doubts)
         known.append(PoolFacts(name, *facts, current=engine is not None, local=local))
-    return Pools(tuple(known), left_out, not lost and not ctx.capture.connections_interrupted)
+    gaps = [RECORD_LOST] if lost else []
+    if ctx.capture.connections_interrupted:
+        gaps.append(SUSPENDED)
+    return Pools(tuple(known), left_out, tuple(gaps))
