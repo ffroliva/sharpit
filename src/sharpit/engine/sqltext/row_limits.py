@@ -1,4 +1,4 @@
-"""Lexical row-limit facts for ``paged-without-order`` (BootUI ``SqlRowLimits``).
+"""Lexical row-limit facts for ``paged-without-order`` and ``large-result-set`` (BootUI ``SqlRowLimits``).
 
 Reads tokens from ``sqltext.LEXER.scan`` so strings, dollar quoting, quoted identifiers and comments follow the
 package's dialect rules without a second SQL lexer.

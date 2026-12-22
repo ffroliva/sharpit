@@ -97,13 +97,13 @@ def test_an_unbounded_companion_scan_beside_a_bounded_page_on_the_same_table_is_
     [
         (_select(PAGE, 20), _select(TOTALS, 99)),  # under 100 rows
         (_select(PAGE, 40), _select(TOTALS, 180)),  # under five times the page
-        (_select(PAGE, 101), _select(TOTALS, 499)),  # the page is not small
+        (_select(PAGE, 20), _select("select count(*) from records group by type", 180)),  # an aggregate
         (_select(PAGE, 20), _select("select amount from invoices", 180)),  # another table
         (_select(PAGE, 20), _select("select amount from records limit ?", 180)),  # bounded too
         (_select('select id from ? limit ?', 20), _select("select amount from public.?", 180)),
         (_select("select id from public.? limit ?", 20), _select("select amount from public.?", 180)),
     ],
-    ids=["few-rows", "near-page-size", "large-page", "other-table", "bounded", "masked-name", "masked-names"],
+    ids=["few-rows", "near-page-size", "aggregate", "other-table", "bounded", "masked-name", "masked-names"],
 )  # fmt: skip
 def test_a_scan_that_is_no_companion_of_a_page_is_not_reported(
     page: dict[str, object], scan: dict[str, object]
@@ -132,6 +132,20 @@ def test_writable_ctes_and_shrinking_row_counts_do_not_trigger_false_claims() ->
     assert "growing" not in found["sentence"]
 
 
+def test_a_result_that_dipped_is_not_called_growing() -> None:
+    run = Run()
+    for rows in (200, 150, 900):
+        run.request("/api/villains", _select(ALL, rows))
+    assert "growing" not in run.only()["sentence"]
+
+
+def test_a_page_over_100_rows_is_not_the_bounded_page_a_scan_is_compared_with() -> None:
+    run = Run()
+    for _ in range(2):
+        run.request("/api/records", _select(PAGE, 110), _select(TOTALS, 600))
+    assert "alongside a bounded" not in run.only()["sentence"]
+
+
 # ported: LargeResultSetTests.truncatedSqlOnlyQualifiesWhenSelectIsAWholeKeyword
 def test_truncated_sql_only_qualifies_when_select_is_a_whole_keyword() -> None:
     run = Run()
@@ -150,8 +164,8 @@ def test_unknown_row_counts_are_counted_in_the_reason_rather_than_treated_as_zer
     assert check["status"] == "INSUFFICIENT"
     assert check["eligibleRequests"] == 0
     assert check["reason"] == (
-        "1 executed SELECT statement had no exact row count and is not judged: sharpit records one for psycopg, "
-        "asyncpg and PyMySQL results that are not streamed."
+        "No eligible work was recorded for this check. 1 executed SELECT statement had no exact row count and is "
+        "not judged: sharpit records one for psycopg, asyncpg and PyMySQL results that are not streamed."
     )
 
 

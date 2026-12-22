@@ -6,10 +6,10 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
 from sqlalchemy import create_engine, text
 from tests.live.conftest import LiveServer
 
+from fastapi import FastAPI
 from sharpit import install
 
 pytestmark = [pytest.mark.live, pytest.mark.needs_sqlalchemy]
