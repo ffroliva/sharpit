@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (71 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (78 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -783,3 +783,10 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (71 entries):
 | insights-kinds | kind:exception-hotspots:caught-in-runs-unlisted | n-a | BootUI 2.8.0 marks the caught-in-completed-runs summary row unlisted by default; sharpit projects HTTP requests only and emits no caught-in-completed-runs summary row. |
 | insights-kinds | kind:repeated-selects:after-handler-handoff | n-a | BootUI 2.8.0 keeps the five-execution handoff to lazy-sql-after-handler separate from the three-execution costly repeat floor; sharpit marks no handler-end phase on SQL events, so the after-handler handoff does not apply. |
 | insights-kinds | kind:route-latency-outliers:connection-failure-wait | n-a | BootUI 2.8.0 adds waitNanos from ConnectionFailurePayload events into outlier connection wait; sharpit records no connection failure journal event yet. |
+| insights-kinds | kind:split-transaction-writes:rolled-back-read | adapted | BootUI skips a read transaction that rolled back. SQLAlchemy rolls back a session that is closed without a commit, so sharpit keeps a rolled-back read when neither its transaction nor a statement in it recorded a failure. |
+| insights-kinds | kind:split-transaction-writes:masked-table-names | partial | The journal masks a quoted table name, so a detached read and update of quoted tables cannot be matched; the check reports how many requests it did not judge for this reason, and a schema name in front of a masked name is not read as the table. |
+| insights-kinds | kind:split-transaction-writes:data-source | partial | BootUI does not report a detached read and update on two different data sources. sharpit's SQL events record no data source, so the finding claims only a table with the same name and states the limitation; the comparison applies when both names are known. |
+| insights-kinds | kind:split-transaction-writes:advice | adapted | BootUI's @Version, @Transactional and JPA advice is given in SQLAlchemy terms (version_id_col, with_for_update(), one Session transaction), and a limitation states that version columns and updates computed in the database are not detected. |
+| insights-kinds | kind:repeated-selects:advice | adapted | BootUI's findAllById advice becomes an IN query, and the call site is named at the end of the text, because a call site that looks like a secret masks everything after it. |
+| insights-kinds | kind:route-latency-outliers:write-cohort | adapted | BootUI separates writing requests by the write targets of each statement. sharpit separates them by the leading verb of each statement, because a quoted target is masked in the journal; the result is computed once per request. |
+| insights-kinds | kind:route-latency-outliers:outbound-http | partial | sharpit records no rest-client journal source, so the latency gap check names outbound HTTP calls as a possible cause and a limitation states that they are not recorded. |
