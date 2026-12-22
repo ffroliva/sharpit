@@ -451,5 +451,6 @@ def test_a_hand_written_dependency_is_not_reported_as_no_authentication() -> Non
         assert body["authenticationMechanismFound"] is False
         assert body["limitations"] == [
             "No FastAPI security scheme or Starlette authentication backend was found. Authentication in a "
-            "hand-written dependency, another middleware or a handler is not detected, so its absence is not established."
+            "hand-written dependency, another middleware or a handler is not detected, so its absence is not "
+            "established."
         ]
