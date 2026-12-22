@@ -13,11 +13,12 @@ import stat
 import sys
 import types
 import weakref
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+from starlette.testclient import TestClient
 
 from fastapi import APIRouter, FastAPI
 from sharpit.engine import appsource, tools
@@ -29,6 +30,7 @@ from sharpit.engine.collectors.pentesting.evidence import SyntheticResponse
 from sharpit.engine.collectors.pentesting.service import PentestingService
 from sharpit.engine.context import SharpitContext
 from sharpit.engine.masking import Exposure, Masker
+from sharpit.fastapi.install import install
 from sharpit.fastapi.introspector import FastApiIntrospector
 from sharpit.settings import SharpitSettings
 
@@ -897,4 +899,179 @@ def test_launcher_check_never_triggers_hostile_getattr(tmp_path: Path) -> None:
     root = appsource.resolve_package_root(app, modules, reasons=reasons)
 
     assert root == launcher_file
+    assert reasons == []
+
+
+def _app_context(app: object) -> SharpitContext:
+    return SharpitContext(SharpitSettings(), ACTIVATION, FastApiIntrospector(app))
+
+
+@pytest.fixture
+def import_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., types.ModuleType]]:
+    """Write ``files`` under a folder of ``tmp_path``, put the folder on ``sys.path`` and import ``name``."""
+    before = set(sys.modules)
+
+    def load(name: str, files: dict[str, str], folder: str = ".") -> types.ModuleType:
+        for relative, text in files.items():
+            _write(tmp_path / folder / relative, text)
+        monkeypatch.syspath_prepend(str(tmp_path / folder))
+        importlib.invalidate_caches()
+        return importlib.import_module(name)
+
+    yield load
+    for key in set(sys.modules) - before:
+        if str(tmp_path) in str(getattr(sys.modules[key], "__file__", "")):
+            del sys.modules[key]
+
+
+_ROUTER = "from fastapi import APIRouter\nrouter = APIRouter()\n@router.get('/{0}')\ndef {0}() -> None: ...\n"
+_INCLUDING_FACTORY = (
+    "from fastapi import FastAPI\nfrom {0}.api import router\n"
+    "def build() -> FastAPI:\n    app = FastAPI()\n    app.include_router(router)\n    return app\n"
+)
+
+
+def test_launcher_note_reads_the_routes_of_an_included_router(import_files: Callable[..., types.ModuleType]) -> None:
+    files = {
+        "incl_app/__init__.py": "",
+        "incl_app/api.py": _ROUTER.format("orders"),
+        "incl_app/web.py": _INCLUDING_FACTORY.format("incl_app"),
+        "incl_launch.py": "from incl_app.web import build\napp = build()\n",
+    }
+    launcher = import_files("incl_launch", files)
+
+    index = tools.pentesting_source_index(_app_context(launcher.app))
+
+    assert index is not None
+    assert index.limitations == [_LAUNCHER_LIMITATION]
+
+
+def test_no_launcher_note_when_the_package_includes_its_own_router(
+    import_files: Callable[..., types.ModuleType],
+) -> None:
+    main = (
+        "from fastapi import FastAPI\nfrom good_app.api import router\nfrom good_sibling import ping\n"
+        "app = FastAPI()\napp.include_router(router)\napp.get('/ping')(ping)\n"
+    )
+    files = {
+        "good_app/__init__.py": "",
+        "good_app/api.py": _ROUTER.format("orders"),
+        "good_app/main.py": main,
+        "good_sibling.py": "def ping() -> None: ...\n",
+    }
+    module = import_files("good_app.main", files)
+
+    index = tools.pentesting_source_index(_app_context(module.app))
+
+    assert index is not None
+    assert index.limitations == []
+
+
+def test_launcher_note_for_an_application_installed_in_site_packages(
+    import_files: Callable[..., types.ModuleType],
+) -> None:
+    files = {
+        "inst_app/__init__.py": "",
+        "inst_app/api.py": _ROUTER.format("orders"),
+        "inst_app/web.py": _INCLUDING_FACTORY.format("inst_app"),
+    }
+    import_files("inst_app", files, "site-packages")
+    launcher = import_files("inst_launch", {"inst_launch.py": "from inst_app.web import build\napp = build()\n"})
+
+    index = tools.pentesting_source_index(_app_context(launcher.app))
+
+    assert index is not None
+    assert index.limitations == [_LAUNCHER_LIMITATION]
+
+
+def test_rest_api_scan_reports_the_launcher_limitation(
+    launcher_app_layout: tuple[FastAPI, str, Path, str], tmp_path: Path
+) -> None:
+    app = launcher_app_layout[0]
+    settings = SharpitSettings(state_dir=str(tmp_path / "state"))
+
+    report = tools.rest_api_service(SharpitContext(settings, ACTIVATION, FastApiIntrospector(app))).scan()
+
+    assert _LAUNCHER_LIMITATION in report["evidence"]["limitations"]
+
+
+def test_error_contract_reports_the_launcher_limitation(
+    launcher_app_layout: tuple[FastAPI, str, Path, str], tmp_path: Path
+) -> None:
+    app = launcher_app_layout[0]
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False, state_dir=str(tmp_path / "state"))
+    try:
+        with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
+            report = client.get("/sharpit/api/rest-api/error-contract").json()
+    finally:
+        handle.uninstall_capture()
+
+    assert report.get("limitations") == [_LAUNCHER_LIMITATION]
+
+
+def test_launcher_check_never_runs_a_host_class_property(tmp_path: Path) -> None:
+    ran: list[str] = []
+
+    class Hostile:
+        @property
+        def __class__(self) -> type:  # pyright: ignore[reportIncompatibleMethodOverride]
+            ran.append("__class__")
+            return Hostile
+
+        def __call__(self) -> None:
+            raise AssertionError("never called")
+
+    app = FastAPI()
+    app.mount("/legacy", Hostile())  # pyright: ignore[reportArgumentType]
+    launcher = _module("hostile_host", _write(tmp_path / "hostile_host.py"), app=app)
+    ran.clear()
+
+    tools.pentesting_source_index(_app_context(app))
+    mounted = list(ran)
+    ran.clear()
+    appsource.resolve_package_root(app, {"hostile_host": launcher}, endpoints=[Hostile()])
+
+    assert mounted == []
+    assert ran == []
+
+
+def test_launcher_check_locates_each_module_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = object()
+    pkg = _write(tmp_path / "many_pkg" / "__init__.py").parent
+    endpoints: list[object] = []
+    for _ in range(500):
+
+        def route() -> None: ...
+
+        route.__module__ = "many_pkg"
+        endpoints.append(route)
+    modules: dict[str, object] = {
+        "many_pkg": _module("many_pkg", pkg / "__init__.py", pkg, app=app),
+    }
+    located: list[object] = []
+    realpath = os.path.realpath
+
+    def counted(path: Any, **options: Any) -> str:
+        located.append(path)
+        return realpath(path, **options)
+
+    monkeypatch.setattr(os.path, "realpath", counted)
+    appsource.resolve_package_root(app, modules, endpoints=endpoints)
+
+    assert len(located) <= 1
+
+
+def test_launcher_check_reads_the_module_of_a_cython_handler(tmp_path: Path) -> None:
+    compiled = pytest.importorskip("sqlalchemy.engine._processors_cy")
+    app = object()
+    pkg = _write(tmp_path / "sqlalchemy" / "__init__.py").parent
+    reasons: list[str] = []
+
+    appsource.resolve_package_root(
+        app,
+        {"sqlalchemy": _module("sqlalchemy", pkg / "__init__.py", pkg, app=app)},
+        reasons=reasons,
+        endpoints=[compiled.int_to_boolean],
+    )
+
     assert reasons == []
