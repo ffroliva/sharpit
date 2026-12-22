@@ -87,16 +87,18 @@ class OsvVulnerabilityProvider:
         limited = len(candidates) < distinct_count or len(unique_ids) > max_advisories
         expired = deadline.check_expired()
         partial = limited or query.truncated or bool(query.failed) or failed_fetches > 0 or unresolved > 0 or expired
-        message = _scan_message(
-            limited, query.truncated, expired, len(candidates) - len(query.complete), failed_fetches
+        suffix = (
+            f" {unresolved} finding associations could not be fully interpreted; query-derived findings were retained."
+            if unresolved
+            else ""
         )
-        if unresolved:
-            message += (
-                f" {unresolved} finding associations could not be fully interpreted;"
-                " query-derived findings were retained."
-            )
+        failed_packages = len(candidates) - len(query.complete)
+        message, deadline_message = (
+            _scan_message(limited, query.truncated, past, failed_packages, failed_fetches) + suffix
+            for past in (expired, True)
+        )
         status = "PARTIAL" if partial else "SCANNED"
-        return ScanOutcome(status, message, len(query.complete), dependencies, raw_aliases)
+        return ScanOutcome(status, message, len(query.complete), dependencies, raw_aliases, deadline_message)
 
     def _fetch(self, ids: list[str], deadline: ScanDeadline) -> tuple[dict[str, dict[str, Any]], set[str], int]:
         """Advisory details over a bounded pool (BootUI ``fetchVulnerabilities``): (docs, withdrawn ids, failures)."""

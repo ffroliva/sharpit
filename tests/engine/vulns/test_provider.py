@@ -179,6 +179,7 @@ def test_custom_provider_supplies_scanner_name_and_normalizes_findings(tmp_state
 
 
 # ported: VulnerabilityScanServiceTests.disabledProviderAndRuntimeExceptionsFailClosedWithoutLeakingCredentials
+# Disabled-provider half only; the runtime-exception half of that test is not ported here.
 def test_custom_provider_disabled_refuses_scan_with_provider_message(tmp_state_dir: Path) -> None:
     provider = FakeProvider(
         provider_id="nexus-iq",

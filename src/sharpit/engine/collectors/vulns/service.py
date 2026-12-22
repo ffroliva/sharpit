@@ -44,6 +44,7 @@ from sharpit.engine.collectors.vulns.osv_provider import (
 from sharpit.engine.collectors.vulns.provider import (
     DEFAULT_SCANNER,
     ScannedDependency,
+    ScanOutcome,
     ScanRequest,
     VulnerabilityProvider,
 )
@@ -52,7 +53,6 @@ from sharpit.engine.singleflight import SingleFlight
 from sharpit.settings import SharpitSettings
 
 OPERATION = "vulnerabilities-scan"
-NOT_SCANNED_MESSAGE = "Dependency inventory loaded. Click Scan with OSV.dev to check for known vulnerabilities."
 EMPTY_MESSAGE = "No PyPI distributions were discovered to scan."
 _SOURCE = "importlib.metadata"
 _valid_withdrawal = valid_withdrawal
@@ -207,7 +207,7 @@ class VulnerabilityService:
         status = outcome.status
         message = outcome.message
         if status != "ERROR":
-            status, message = self._enrich_epss(dependencies, deadline, status, message, scanner)
+            status, message = self._enrich_epss(dependencies, deadline, outcome, scanner)
         if status == "SCANNED" and skipped > 0:
             status = "PARTIAL"
         return _Scan(
@@ -226,16 +226,16 @@ class VulnerabilityService:
         self,
         dependencies: list[ScannedDependency],
         deadline: ScanDeadline,
-        status: str,
-        message: str,
+        outcome: ScanOutcome,
         scanner: str,
     ) -> tuple[str, str]:
-        expired_before_epss = deadline.check_expired()
+        status, message = outcome.status, outcome.message
         epss_message = self._apply_epss(dependencies, deadline)
-        if not expired_before_epss and deadline.check_expired():
+        if deadline.check_expired():
             status = "PARTIAL"
-            clean_message = f"Scan completed against {scanner}."
-            if message == clean_message:
+            if outcome.deadline_message is not None:
+                message = outcome.deadline_message
+            elif message == f"Scan completed against {scanner}.":
                 message = f"Scan completed against {scanner}, but the scan deadline was reached."
             elif "scan deadline" not in message:
                 message = f"{message} The scan deadline was reached."

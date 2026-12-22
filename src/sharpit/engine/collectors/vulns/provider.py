@@ -65,6 +65,8 @@ class ScanOutcome:
     packages_scanned: int
     dependencies: Sequence[ScannedDependency]
     raw_aliases: Mapping[str, AbstractSet[str]] | None = None
+    # ``message`` as it reads if the scan deadline passes after ``scan`` returns (during EPSS enrichment)
+    deadline_message: str | None = None
 
     def __post_init__(self) -> None:
         status = self.status.strip() if self.status else ""
