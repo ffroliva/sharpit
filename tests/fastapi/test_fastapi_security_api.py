@@ -2,20 +2,24 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
-from fastapi.security import OAuth2PasswordBearer
+import pytest
+from fastapi.security import APIKeyQuery, OAuth2PasswordBearer
 from fastapi.testclient import TestClient
 from starlette.applications import Starlette
+from starlette.authentication import AuthenticationBackend
 from starlette.middleware import Middleware
+from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from starlette.requests import Request
-from starlette.routing import BaseRoute, Match, Route
+from starlette.requests import HTTPConnection, Request
+from starlette.routing import BaseRoute, Match, Mount, Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from fastapi import Depends, FastAPI, Security
+from fastapi import Depends, FastAPI, Security, WebSocket
 from golden import assert_parity
 from sharpit import install
 from sharpit.engine.collectors.appsecurity import explain
@@ -387,3 +391,65 @@ def test_authentication_mechanism_found_with_security_dependency() -> None:
     assert endpoints["springSecurityPresent"] is True
     assert "authenticationMechanismFound" in mcp_body
     assert mcp_body["authenticationMechanismFound"] is True
+
+
+class _Backend(AuthenticationBackend):
+    async def authenticate(self, conn: HTTPConnection) -> None:
+        return None
+
+
+def _wrapped_mount(app: FastAPI) -> None:
+    app.mount("/admin", AuthenticationMiddleware(FastAPI(), backend=_Backend()))
+
+
+def _mount_with_middleware(app: FastAPI) -> None:
+    middleware = [Middleware(AuthenticationMiddleware, backend=_Backend())]
+    app.router.routes.append(Mount("/admin", app=FastAPI(), middleware=middleware))
+
+
+@pytest.mark.parametrize("mount", [_wrapped_mount, _mount_with_middleware])
+def test_authentication_middleware_on_a_mount_is_a_mechanism(mount: Callable[[FastAPI], None]) -> None:
+    app = FastAPI()
+    mount(app)
+    client = client_for(app)
+    report = client.get(API).json()
+    assert report["authenticationMechanismFound"] is True
+    assert client.get(f"{API}/endpoints").json()["authenticationMechanismFound"] is True
+    assert report["auth"]["userDetailsServiceTypes"] == [f"{__name__}._Backend"]
+
+
+def test_security_on_a_websocket_route_is_a_mechanism_and_the_route_stays_unknown() -> None:
+    app = FastAPI()
+
+    @app.websocket("/live")
+    async def live(  # pyright: ignore[reportUnusedFunction]
+        websocket: WebSocket, key: str = Security(APIKeyQuery(name="key"))
+    ) -> None: ...
+
+    client = client_for(app)
+    report = client.get(API).json()
+    endpoints = client.get(f"{API}/endpoints").json()
+    assert report["authenticationMechanismFound"] is True
+    assert endpoints["authenticationMechanismFound"] is True
+    assert report["auth"]["authenticationProviderTypes"] == ["fastapi.security.api_key.APIKeyQuery"]
+    assert report["limitations"] == []
+    # whether the scheme rejects a WebSocket handshake is not established: the row claims no protection
+    assert [(e["rule"], e["secured"]) for e in endpoints["endpoints"]] == [("unknown", False)]
+
+
+def test_a_hand_written_dependency_is_not_reported_as_no_authentication() -> None:
+    def verify() -> None: ...
+
+    app = FastAPI(dependencies=[Depends(verify)])
+
+    @app.get("/items")
+    def items() -> str:  # pyright: ignore[reportUnusedFunction]
+        return "ok"
+
+    client = client_for(app)
+    for body in (client.get(API).json(), client.get(f"{API}/endpoints").json()):
+        assert body["authenticationMechanismFound"] is False
+        assert body["limitations"] == [
+            "No FastAPI security scheme or Starlette authentication backend was found. Authentication in a "
+            "hand-written dependency, another middleware or a handler is not detected, so its absence is not established."
+        ]
