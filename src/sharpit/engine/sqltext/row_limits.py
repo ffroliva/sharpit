@@ -98,6 +98,7 @@ class Analysis:
     equality_only_where: bool
     constant_or_aggregate_projection: bool
     set_operation: bool
+    reads_by_keys: bool = False  # sharpit only: see ``_Reader._reads_by_keys``
 
     @staticmethod
     def incomplete(reason: str, looks_like_query: bool) -> Analysis:
@@ -404,6 +405,8 @@ class _Reader:
             equality_only,
             constant_or_aggregate,
             flags.set_operation,
+            # with no WHERE this starts at the statement's first keyword, which is no selected column
+            not flags.set_operation and self._reads_by_keys(projection, flags.where + 1, last),
         )
 
     def _apply_keyword(self, flags: _BlockFlags, index: int, last: int) -> None:
@@ -607,6 +610,51 @@ class _Reader:
             if not self.tokens[cursor].word("and"):
                 return False
             cursor += 1
+
+    def _reads_by_keys(self, projection: int, start: int, last: int) -> bool:
+        """Whether WHERE requires the first selected columns to be ``IN`` a list of values, as an eager load does."""
+        keys, cursor = self._key_columns(start, last) if start < last else ([], start)
+        if not self._selects_first(keys, projection, last):
+            return False
+        if cursor + 1 >= last or not self.tokens[cursor].word("in") or not self.tokens[cursor + 1].symbol("("):
+            return False
+        value = cursor + 2
+        while self.tokens[value].symbol("(") or self.tokens[value].word("values"):
+            value += 1
+        if self._value(value, last) < 0:
+            return False
+        rest = next(index for index in range(value, last) if self.depth[index] == 0) + 1
+        if rest < last and not self.tokens[rest].word("and") and not self._ends_where(rest):
+            return False
+        return not any(self.depth[index] == 0 and self.tokens[index].word("or") for index in range(rest, last))
+
+    def _key_columns(self, start: int, last: int) -> tuple[list[str], int]:
+        """The text of ``a`` or of each column of ``(a, b)`` at ``start``, and the index after them."""
+        if not self.tokens[start].symbol("("):
+            end = self._column(start, last)  # -1 for no column: the text up to there equals no selected column
+            return [self._text(start, end)], end
+        keys: list[str] = []
+        cursor = start
+        while not self.tokens[cursor].symbol(")"):
+            end = self._column(cursor + 1, last)
+            if end < 0 or not (self.tokens[end].symbol(",") or self.tokens[end].symbol(")")):
+                return [], start
+            keys.append(self._text(cursor + 1, end))
+            cursor = end
+        return keys, cursor + 1
+
+    def _selects_first(self, keys: list[str], projection: int, last: int) -> bool:
+        cursor = projection
+        for key in keys:
+            end = self._column(cursor, last)
+            if self._text(cursor, end) != key:
+                return False
+            labelled = self.tokens[end].word("as")
+            cursor = end + (3 if labelled else 1)  # past the label and the comma
+        return True
+
+    def _text(self, start: int, end: int) -> str:
+        return "".join(token.text for token in self.tokens[start:end])
 
     def _ends_where(self, index: int) -> bool:
         token = self.tokens[index]

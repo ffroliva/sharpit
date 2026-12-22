@@ -70,7 +70,7 @@ class Node(Base):
 class Purchase(Base):
     __tablename__ = "purchase"
     shop = sa.Column(sa.Integer, primary_key=True)
-    number = sa.Column(sa.Integer, primary_key=True)
+    serial = sa.Column(sa.Integer, primary_key=True)
     lines = orm.relationship("Line")
 
 
@@ -78,8 +78,8 @@ class Line(Base):
     __tablename__ = "line"
     id = sa.Column(sa.Integer, primary_key=True)
     shop = sa.Column(sa.Integer)
-    number = sa.Column(sa.Integer)
-    __table_args__ = (sa.ForeignKeyConstraint(["shop", "number"], ["purchase.shop", "purchase.number"]),)
+    serial = sa.Column(sa.Integer)
+    __table_args__ = (sa.ForeignKeyConstraint(["shop", "serial"], ["purchase.shop", "purchase.serial"]),)
 
 
 class Scale(Base):
@@ -121,7 +121,7 @@ def _rows() -> list[Any]:
     return [
         *(Parent(id=i, tags=[tag], children=[Child(kind="a")]) for i in (1, 2)),
         *(Node(id=i, children=[Node()]) for i in (10, 20)),
-        *(Purchase(shop=1, number=i, lines=[Line()]) for i in (1, 2)),
+        *(Purchase(shop=1, serial=i, lines=[Line()]) for i in (1, 2)),
         *(Scale(grade=grade, marks=[Mark()]) for grade in Grade),
         Company(id=1, staff=[Manager(level=i) for i in (1, 2)]),
     ]
@@ -134,12 +134,6 @@ EAGER: dict[str, tuple[Any, Any]] = {
     "self-referential": (sa.select(Node).options(orm.selectinload(Node.children)), Node),
     "composite-key": (sa.select(Purchase).options(orm.selectinload(Purchase.lines)), Line),
     "enum-key": (sa.select(Scale).options(orm.selectinload(Scale.marks)), Mark),
-    "loader-criteria": (
-        sa.select(Parent).options(
-            orm.selectinload(Parent.children), orm.with_loader_criteria(Child, Child.kind == "a")
-        ),
-        Child,
-    ),
     "relationship-criteria": (sa.select(Parent).options(orm.selectinload(Parent.a_children)), Child),
     "many-to-one": (sa.select(Child).options(orm.selectinload(Child.parent)), Parent),
     "inherited-target": (sa.select(Company).options(orm.selectinload(Company.staff)), Employee),
@@ -153,20 +147,26 @@ EAGER: dict[str, tuple[Any, Any]] = {
 DIALECTS = ["sqlite", "postgresql+psycopg", "postgresql+asyncpg", "mysql+pymysql", "oracle", "mssql"]
 
 
-@functools.cache
-def _loads(name: str) -> list[tuple[Any, dict[str, Any]]]:
-    """The statements the query sends after its own: the eager load, before it is compiled."""
+def _sent(query: Any, event: str) -> list[Any]:
+    """What ``event`` is called with for each statement the query sends after its own: its eager load."""
     engine = sa.create_engine("sqlite://")
     Base.metadata.create_all(engine)
-    sent: list[tuple[Any, dict[str, Any]]] = []
+    sent: list[Any] = []
     with orm.Session(engine) as session:
         session.add_all(_rows())
         session.commit()
         session.expunge_all()
-        sa.event.listen(engine, "before_execute", lambda *args: sent.append((args[1], args[3])))
-        session.scalars(EAGER[name][0]).unique().all()
+        sa.event.listen(engine, event, lambda *args: sent.append(args))
+        session.scalars(query).unique().all()
     engine.dispose()
     return sent[1:]
+
+
+@functools.cache
+def _load(name: str) -> tuple[Any, dict[str, Any]]:
+    """The eager load of ``EAGER[name]`` before it is compiled, and its parameters."""
+    ((_, statement, _, parameters, _),) = _sent(EAGER[name][0], "before_execute")
+    return statement, parameters
 
 
 def _text(statement: Any, dialect: str = "sqlite") -> str:
@@ -188,34 +188,53 @@ def _beside_a_page(page: str, read: str) -> Run:
 @pytest.mark.parametrize("dialect", DIALECTS)
 @pytest.mark.parametrize("name", [name for name in EAGER if name != "selectin-polymorphic"])
 def test_an_eager_load_by_keys_is_no_companion_scan(name: str, dialect: str) -> None:
-    ((load, parameters),) = _loads(name)
+    load, parameters = _load(name)
     run = _beside_a_page(_page(EAGER[name][1], dialect), _text(load.params(parameters), dialect))
     assert run.check()["eligibleRequests"] == 2
     assert run.observations() == []
 
 
+CRITERIA = {
+    "with_loader_criteria": (orm.selectinload(Parent.children), orm.with_loader_criteria(Child, Child.kind == "a")),
+    "and_": (orm.selectinload(Parent.children.and_(Child.kind == "a")),),
+}
+
+
+@pytest.mark.parametrize("name", CRITERIA)
+def test_an_eager_load_with_loader_criteria_is_no_companion_scan(name: str) -> None:
+    """Read as sent: SQLAlchemy 2.0 cannot set the parameters of a statement that holds such an option."""
+    ((_, _, load, *_),) = _sent(sa.select(Parent).options(*CRITERIA[name]), "before_cursor_execute")
+    assert _beside_a_page(_page(Child), load).observations() == []
+
+
 def test_a_composite_key_selected_under_labels_is_no_companion_scan() -> None:
     """SQLAlchemy 2.0 labels each column it selects."""
-    columns = "line.shop AS line_shop, line.number AS line_number, line.id AS line_id"
-    load = f"SELECT {columns} FROM line WHERE (line.shop, line.number) IN ((?, ?), (?, ?))"
+    columns = "line.shop AS line_shop, line.serial AS line_serial, line.id AS line_id"
+    load = f"SELECT {columns} FROM line WHERE (line.shop, line.serial) IN ((?, ?), (?, ?))"
     assert _beside_a_page(_page(Line), load).observations() == []
+
+
+def test_an_eager_load_by_a_quoted_key_is_still_a_companion_scan() -> None:
+    """Its name is masked, so the text does not say that the selected and the filtered column are the same."""
+    load = _text(sa.select(sa.column("parentId"), Child.id).where(sa.column("parentId").in_([1, 2])))
+    assert "alongside a bounded 20-row page query" in _beside_a_page(_page(Child), load).only()["sentence"]
 
 
 def test_a_selectin_polymorphic_load_is_still_a_companion_scan() -> None:
     """It selects the subclass key first and filters on the base class key."""
-    ((load, parameters),) = _loads("selectin-polymorphic")
+    load, parameters = _load("selectin-polymorphic")
     run = _beside_a_page(_page(Employee), _text(load.params(parameters)))
     assert "alongside a bounded 20-row page query" in run.only()["sentence"]
 
 
 KEYS = Child.parent_id.in_([1, 2])
 BY_KEY = sa.select(Child.parent_id, Child.id)
-KEYED_CTE = sa.select(Child.parent_id).where(KEYS).cte("keyed")
+PICKED = sa.select(Child.parent_id).where(KEYS).cte("picked")
 LISTED: dict[str, Any] = {
     "status-filter": sa.select(Child).where(Child.kind.in_(["a", "b"])),
     "one-owner": sa.select(Child).where(Child.parent_id == 1),
     "key-list-after-another-condition": BY_KEY.where(Child.kind == "a", KEYS),
-    "key-list-in-a-cte": BY_KEY.join(KEYED_CTE, KEYED_CTE.c.parent_id == Child.id),
+    "key-list-in-a-cte": BY_KEY.join(PICKED, PICKED.c.parent_id == Child.id),
     "key-list-in-a-scalar-subquery": BY_KEY.add_columns(sa.select(sa.func.max(Child.id)).where(KEYS).scalar_subquery()),
     "or-after-the-key-list": BY_KEY.where(sa.or_(KEYS, Child.kind == "a")),
     "or-after-an-and": BY_KEY.where(sa.or_(sa.and_(KEYS, Child.kind == "a"), Child.id == 1)),
@@ -232,6 +251,11 @@ LISTED: dict[str, Any] = {
 @pytest.mark.parametrize("name", LISTED)
 def test_an_unlimited_read_of_the_paged_table_is_still_a_companion_scan(name: str) -> None:
     run = _beside_a_page(_page(Child), _text(LISTED[name]))
+    assert "alongside a bounded 20-row page query" in run.only()["sentence"]
+
+
+def test_a_where_without_a_condition_is_still_a_companion_scan() -> None:
+    run = _beside_a_page(_page(Child), "select parent_id from child where")
     assert "alongside a bounded 20-row page query" in run.only()["sentence"]
 
 

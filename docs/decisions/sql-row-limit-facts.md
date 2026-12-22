@@ -21,10 +21,32 @@ text has no limit word. In that case each page-sized read with a limit word is a
 the large read once it is compared with a page of its table. A statement that does not start with SELECT, such as
 `WITH`, is always analysed. Each analysis is cached by text.
 
-A read whose first `WHERE` condition is a list of bound values (`IN (?, ?)`) is not taken for the unlimited companion of
-a page. SQLAlchemy's `selectinload` writes that shape, and its table can be one that the page read too: a page that
-joins or filters on the child table, or a self-referential relationship. The check therefore does not compare an
-unlimited `IN` read that the application wrote itself; it still reports it from 500 rows.
+An eager load by keys is not taken for the unlimited companion of a page. SQLAlchemy's `selectinload` can read a table
+that the page read too: a page that joins or filters on the child table, or a self-referential relationship. The text
+identifies such a read when all of these hold in the outermost query block:
+
+- its own `WHERE` starts with a column, or a list of columns, `IN` a list whose first element is a value;
+- those columns are the first ones selected, in the same order and with the same text;
+- `AND`, or the end of the `WHERE`, follows the list, and no `OR` stands beside it outside parentheses;
+- the statement is not a `UNION`, `INTERSECT` or `EXCEPT`.
+
+A key list inside a CTE or a subquery says nothing about the outer read and is ignored. `selectinload` writes the
+identified shape for one-to-many, many-to-many, many-to-one, self-referential, composite-key and enum-key
+relationships, with loader criteria, and for a joined-table inheritance target.
+
+The rule has two limits:
+
+- It does not see who wrote the statement. An unlimited read that the application wrote in the same shape, such as
+  `SELECT id, name FROM t WHERE id IN (?, ?)`, is not compared with a page. The check still reports it from 500 rows.
+- It does not recognise every eager load, and compares the others with a page: `selectin_polymorphic`, which selects the
+  subclass key and filters on the base class key; a key column with a quoted name, because masking hides the name; and a
+  key that is cast with `CAST(? AS type)` inside the list.
+
+The parsed statements, the analyses, the table names and the quoted texts are each cached for up to 8,192 texts. The
+journal returns new strings on each read, so a cache holds its own copy of a text, of at most 20,000 characters, and
+keeps it after the event is evicted. For ASCII text the bound is 156 MiB for each cache. The parsed statements hold no
+second, whitespace-normalised copy: for 8,192 texts of 31 MiB together they add 5.7 MiB to the texts, where such a copy
+raised that to 37.1 MiB.
 
 Capture adds one value to the `sql` event, `rowCount`: the rows a SELECT returned, for drivers that
 hold the whole result when the statement ends (psycopg 3, asyncpg, PyMySQL). It is `null` for every other driver, for a
@@ -70,6 +92,8 @@ These apply once the verdict is wired and are resolved first:
 - `tests/engine/insights/test_insights_paged_without_order.py` covers the evaluator.
 - `tests/engine/insights/test_insights_paged_without_order_deferred.py` covers the not-implemented report.
 - `tests/engine/insights/test_insights_large_result_set.py` covers the masked-text reading.
+- `tests/engine/insights/test_insights_large_result_set_eager.py` covers the reads by keys, on statements that SQLAlchemy
+  compiled, and the memory of the parsed statements.
 - `tests/engine/capture/test_sql_journal.py` covers `rowCount`, and `tests/live/test_row_count.py` checks it against a
   real server.
 - `tests/fastapi/test_sql_trace_overhead.py` covers the listener budget for row-limited statements.
