@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (50 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (61 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -724,12 +724,23 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (50 entries):
 | contract | tool:clear_resource_profile_baseline | n-a | The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither. |
 | contract | route:GET /jvm-tuning/advisor | n-a | The tool reports JVM start-up and garbage collector settings; a Python process has neither. |
 | contract | route:GET /jvm-tuning/startup-check | n-a | The tool reports JVM start-up and garbage collector settings; a Python process has neither. |
-| contract | route:POST /code-paths/baseline | n-a | The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither. |
-| contract | route:DELETE /code-paths/baseline | n-a | The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither. |
-| contract | route:POST /runtime-insights/resource-profile/baseline | n-a | The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither. |
-| contract | route:DELETE /runtime-insights/resource-profile/baseline | n-a | The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither. |
+| contract | route:POST /code-paths/baseline | n-a | A baseline pins route trees recorded by the BootUI Java agent; sharpit records none, so there is no action to perform, while the Code Paths reads answer unavailable so that the panel can show why. |
+| contract | route:DELETE /code-paths/baseline | n-a | A baseline pins route trees recorded by the BootUI Java agent; sharpit records none, so there is no action to perform, while the Code Paths reads answer unavailable so that the panel can show why. |
+| contract | route:POST /runtime-insights/resource-profile/baseline | n-a | A baseline pins a finished JVM Flight Recorder profile; sharpit never starts one, so there is no action to perform, while the profile status, start and stop routes answer unavailable so that the panel can show why. |
+| contract | route:DELETE /runtime-insights/resource-profile/baseline | n-a | A baseline pins a finished JVM Flight Recorder profile; sharpit never starts one, so there is no action to perform, while the profile status, start and stop routes answer unavailable so that the panel can show why. |
 | contract | route:POST /devtools/livereload | n-a | BootUI 2.8.0 removes the Spring DevTools LiveReload controls; sharpit has no DevTools panel. |
 | contract | tool:trigger_devtools_livereload | n-a | BootUI 2.8.0 removes the Spring DevTools LiveReload controls; sharpit has no DevTools panel. |
+| contract | dto:CodePathsReport.baseline | partial | sharpit records no route trees, so the key is always null. |
+| contract | dto:CodePathsRouteTreeReport.baseline | partial | sharpit records no route trees, so the key is always null. |
+| contract | dto:CodePathsRouteTreeReport.routeDiff | partial | sharpit records no route trees, so the key is always null. |
+| contract | dto:RuntimeResourceProfileDto.baselinePinned | partial | sharpit has no resource sampler, so no profile baseline can be pinned and the key is always false. |
+| contract | dto:RuntimeResourceProfileDto.baselineStartedAt | partial | sharpit has no resource sampler, so no profile baseline can be pinned and the key is always null. |
+| contract | dto:RuntimeResourceProfileDto.baselineFinishedAt | partial | sharpit has no resource sampler, so no profile baseline can be pinned and the key is always null. |
+| contract | dto:RuntimeResourceProfileDto.comparison | partial | sharpit has no resource sampler, so no profile baseline can be pinned and the key is always null. |
+| contract | dto:RuntimeJournalStatusDto.adaptiveSamplingActive | partial | sharpit does not sample requests, so the key is always false. |
+| contract | dto:RuntimeJournalStatusDto.samplingThresholdPerSecond | partial | sharpit does not sample requests, so the key is always 0. |
+| contract | dto:RuntimeJournalStatusDto.sampledRequests | partial | sharpit does not sample requests, so the key is always 0. |
+| contract | dto:RuntimeJournalStatusDto.unsampledRequests | partial | sharpit does not sample requests, so the key is always 0. |
 | l8a | dto:AdvisorSuppressionDto.withoutNote | partial | Sharpit counts the dismissed findings of the database advisor that carry no note, and applies dismissals to the results, but does not list them in the suppression block, so findings and omitted stay empty while the count can exceed zero. |
 | l8a | route:POST /dismissed-findings | adapted | The refusal of a blank note names the environment variable SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE where BootUI names bootui.advisors.require-dismissal-note. |
 | l8a | route:POST /dismissed-rules/{ruleId} | partial | The console note input of BootUI AdvisorRuleViolations.vue and AdvisorDismissedFindings.vue is not yet ported, so while SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE is true the route refuses the finding fingerprint the console sends and the console cannot dismiss a single finding. |

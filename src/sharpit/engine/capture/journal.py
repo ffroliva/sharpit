@@ -55,6 +55,11 @@ DURABLE_STATUS_DEFAULTS: Mapping[str, int | bool] = MappingProxyType(
         "durableCaptureDropped": 0,
         "durableCaptureQuarantined": 0,
         "durableCaptureWatermark": 0,
+        # adaptive request sampling is not ported: every request is captured in full
+        "adaptiveSamplingActive": False,
+        "samplingThresholdPerSecond": 0,
+        "sampledRequests": 0,
+        "unsampledRequests": 0,
     }
 )
 

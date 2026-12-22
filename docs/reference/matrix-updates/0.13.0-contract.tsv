@@ -10,9 +10,20 @@ tool:pin_resource_profile_baseline	n-a	The tool needs the JVM Flight Recorder or
 tool:clear_resource_profile_baseline	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
 route:GET /jvm-tuning/advisor	n-a	The tool reports JVM start-up and garbage collector settings; a Python process has neither.
 route:GET /jvm-tuning/startup-check	n-a	The tool reports JVM start-up and garbage collector settings; a Python process has neither.
-route:POST /code-paths/baseline	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
-route:DELETE /code-paths/baseline	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
-route:POST /runtime-insights/resource-profile/baseline	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
-route:DELETE /runtime-insights/resource-profile/baseline	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
+route:POST /code-paths/baseline	n-a	A baseline pins route trees recorded by the BootUI Java agent; sharpit records none, so there is no action to perform, while the Code Paths reads answer unavailable so that the panel can show why.
+route:DELETE /code-paths/baseline	n-a	A baseline pins route trees recorded by the BootUI Java agent; sharpit records none, so there is no action to perform, while the Code Paths reads answer unavailable so that the panel can show why.
+route:POST /runtime-insights/resource-profile/baseline	n-a	A baseline pins a finished JVM Flight Recorder profile; sharpit never starts one, so there is no action to perform, while the profile status, start and stop routes answer unavailable so that the panel can show why.
+route:DELETE /runtime-insights/resource-profile/baseline	n-a	A baseline pins a finished JVM Flight Recorder profile; sharpit never starts one, so there is no action to perform, while the profile status, start and stop routes answer unavailable so that the panel can show why.
 route:POST /devtools/livereload	n-a	BootUI 2.8.0 removes the Spring DevTools LiveReload controls; sharpit has no DevTools panel.
 tool:trigger_devtools_livereload	n-a	BootUI 2.8.0 removes the Spring DevTools LiveReload controls; sharpit has no DevTools panel.
+dto:CodePathsReport.baseline	partial	sharpit records no route trees, so the key is always null.
+dto:CodePathsRouteTreeReport.baseline	partial	sharpit records no route trees, so the key is always null.
+dto:CodePathsRouteTreeReport.routeDiff	partial	sharpit records no route trees, so the key is always null.
+dto:RuntimeResourceProfileDto.baselinePinned	partial	sharpit has no resource sampler, so no profile baseline can be pinned and the key is always false.
+dto:RuntimeResourceProfileDto.baselineStartedAt	partial	sharpit has no resource sampler, so no profile baseline can be pinned and the key is always null.
+dto:RuntimeResourceProfileDto.baselineFinishedAt	partial	sharpit has no resource sampler, so no profile baseline can be pinned and the key is always null.
+dto:RuntimeResourceProfileDto.comparison	partial	sharpit has no resource sampler, so no profile baseline can be pinned and the key is always null.
+dto:RuntimeJournalStatusDto.adaptiveSamplingActive	partial	sharpit does not sample requests, so the key is always false.
+dto:RuntimeJournalStatusDto.samplingThresholdPerSecond	partial	sharpit does not sample requests, so the key is always 0.
+dto:RuntimeJournalStatusDto.sampledRequests	partial	sharpit does not sample requests, so the key is always 0.
+dto:RuntimeJournalStatusDto.unsampledRequests	partial	sharpit does not sample requests, so the key is always 0.
