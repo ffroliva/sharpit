@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 from sharpit.engine.capture.sqlinsights import insights_report
@@ -34,6 +35,13 @@ def test_background_flood_keeps_the_latest_request_statements():
     _record(recorder, "job", 1000)
     assert _names(recorder) == ["job"] * 197 + ["work"] * 3
     assert recorder.report([])["retention"]["reservedCapacity"] == 50
+
+
+def test_a_slow_background_flood_keeps_the_latest_slow_statements_of_requests():
+    recorder = _recorder()
+    _record(recorder, "work", 3, millis=500, request_id="r1")
+    _record(recorder, "job", 1000, millis=500)
+    assert _names(recorder) == ["job"] * 197 + ["work"] * 3
 
 
 def test_a_failed_row_survives_a_flood_of_request_rows():
@@ -145,6 +153,41 @@ def test_a_count_stays_exact_while_the_reserve_holds_older_rows():
     _record(recorder, "other", connection_id="c2")
     assert _ids(recorder)[:2] == [1, 2]
     assert recorder.count_for_connection("c1", start) == 2
+
+
+class _VisitCounter(dict[int, dict[str, Any]]):
+    """The rows of a buffer, counting each one a reader takes."""
+
+    visited = 0
+
+    def values(self) -> Any:
+        return _CountedValues(self, list(super().values()))
+
+    def count(self, rows: Iterable[Any]) -> Iterator[Any]:
+        for row in rows:
+            self.visited += 1
+            yield row
+
+
+class _CountedValues:
+    def __init__(self, owner: _VisitCounter, rows: list[Any]) -> None:
+        self._owner, self._rows = owner, rows
+
+    def __iter__(self) -> Iterator[Any]:
+        return self._owner.count(self._rows)
+
+    def __reversed__(self) -> Iterator[Any]:
+        return self._owner.count(reversed(self._rows))
+
+
+def test_a_connection_release_visits_only_the_rows_recorded_since_the_checkout():
+    recorder = _recorder(max_entries=1000)
+    _record(recorder, "job", 1000)
+    start = recorder.checkout_cursor()
+    _record(recorder, "job", 2)
+    rows = recorder._entries._rows = _VisitCounter(recorder._entries._rows)
+    assert recorder.count_for_connection("c1", start) == 2
+    assert rows.visited == 2
 
 
 def test_insights_say_that_reserved_statements_are_over_represented():

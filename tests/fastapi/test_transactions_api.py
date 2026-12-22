@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import time
+from collections.abc import Callable, Iterator
+from typing import Any
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -271,3 +275,86 @@ def test_report_golden_parity() -> None:
         handle.uninstall_capture()
         engine.dispose()
     assert_parity("transactions", "captured", body)
+
+
+@pytest.fixture
+def traced() -> Iterator[tuple[Any, Any, Callable[..., None]]]:
+    """An app whose SQL Trace buffer holds 12 rows (3 in each reserve), its handle and a transaction runner."""
+    sa = pytest.importorskip("sqlalchemy")
+    engine = sa.create_engine("sqlite://")
+    app, handle = _app(engines=[engine], sql_trace_max_entries=12, mcp_enabled="ON")
+
+    def run(statements: int) -> None:
+        with engine.begin() as connection:
+            for _ in range(statements):
+                connection.execute(sa.text("select 1"))
+
+    app.get("/work")(lambda: run(3))
+    app.state.engine = engine
+    try:
+        yield app, handle, run
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
+def _counts(app: Any) -> list[int | None]:
+    """The statement count of each transaction, newest first."""
+    return [entry["sqlStatementCount"] for entry in _client(app).get("/sharpit/api/transactions").json()["entries"]]
+
+
+def test_a_statement_count_is_unknown_once_some_of_its_statements_left_the_buffer(traced):
+    app, _, run = traced
+    run(15)
+    run(3)
+    assert _counts(app) == [3, None]
+
+
+def test_an_unknown_statement_count_is_null_over_mcp_and_the_command_line(traced):
+    app, _, run = traced
+    run(15)
+    call = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "get_transactions", "arguments": {}},
+    }
+    client = _client(app)
+    mcp = client.post("/sharpit/api/mcp", json=call).json()["result"]["structuredContent"]
+    cli = client.post("/sharpit/api/cli/tools/get_transactions", json={}).json()
+    assert mcp["entries"][0]["sqlStatementCount"] is None
+    assert cli["entries"][0]["sqlStatementCount"] is None
+
+
+def test_the_count_of_a_request_transaction_stays_exact_after_a_background_flood(traced):
+    app, _, run = traced
+    assert _client(app).get("/work").status_code == 200
+    for _ in range(30):
+        run(1)
+    assert _counts(app)[-1] == 3
+
+
+def test_a_statement_count_is_unknown_after_the_sql_trace_is_cleared(traced):
+    app, handle, run = traced
+    run(3)
+    handle.context.capture.sql_trace.clear()
+    assert _counts(app) == [None]
+
+
+def test_a_transaction_without_statements_counts_zero_after_the_sql_trace_is_cleared(traced):
+    app, handle, run = traced
+    run(3)
+    run(0)
+    handle.context.capture.sql_trace.clear()
+    assert _counts(app) == [0, None]
+
+
+def test_an_open_transaction_counts_the_statements_it_ran_so_far(traced):
+    sa = pytest.importorskip("sqlalchemy")
+    app, _, _ = traced
+    with app.state.engine.begin() as connection:
+        time.sleep(0.005)  # the statements fall in a later millisecond than the start
+        for _ in range(3):
+            connection.execute(sa.text("select 1"))
+        counts = _counts(app)
+    assert counts == [3]

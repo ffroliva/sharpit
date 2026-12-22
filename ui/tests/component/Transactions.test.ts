@@ -55,6 +55,14 @@ it('renders transactions, indents savepoints, and refreshes on a stream update',
   await until(() => expect(h.calls('GET')).toHaveLength(before + 1));
 });
 
+it('shows a dash for an unknown statement count', async () => {
+  const entries = [{ ...report.entries[1], sqlStatementCount: null, readOnly: false }];
+  h.route((url) => (url === 'api/transactions' ? json(200, { ...report, entries }) : undefined));
+  h.mount(Transactions, { panel: panel('transactions') });
+  await until(() => expect(h.text()).toContain('orders:create'));
+  expect(h.target.querySelectorAll('td.num')[1]?.textContent).toBe('—');
+});
+
 it('disables transaction controls for a read-only panel', async () => {
   h.route((url) => (url === 'api/transactions' ? json(200, report) : undefined));
   h.mount(Transactions, { panel: readOnly('transactions') });

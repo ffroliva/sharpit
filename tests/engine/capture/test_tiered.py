@@ -159,20 +159,44 @@ def test_the_retention_counts_reconcile_with_the_rows():
 
 
 class _ReferenceModel:
-    """The rule stated directly: over capacity, evict the oldest row that is not one of the newest of its reserve."""
+    """The rule stated directly: the first reserve holds the newest flagged rows, the second the newest request rows
+    the first does not hold; over capacity, the oldest row that neither holds goes."""
 
-    def __init__(self, capacity: int, reserves: dict[str, int]) -> None:
-        self.capacity, self.reserves = capacity, reserves
-        self.rows: list[tuple[int, str]] = []
+    def __init__(self, capacity: int, share: int) -> None:
+        self.capacity = capacity
+        self.reserve = reserved_capacity(capacity, share)
+        self.request_reserve = min(self.reserve, capacity - 1 - self.reserve)
+        self.rows: list[tuple[int, bool, bool]] = []
 
-    def add(self, row: int, tier: str) -> None:
-        self.rows.append((row, tier))
+    def add(self, value: int, flagged: bool, request: bool) -> None:
+        self.rows.append((value, flagged, request))
         if len(self.rows) > self.capacity:
-            self.rows.remove(next(r for r in self.rows if not self._held(r)))
+            self.rows.remove(self._oldest_unheld())
 
-    def _held(self, row: tuple[int, str]) -> bool:
-        newer = sum(tier == row[1] for value, tier in self.rows if value > row[0])
-        return newer < self.reserves.get(row[1], 0)
+    def _oldest_unheld(self) -> tuple[int, bool, bool]:
+        first, second = self.reserve, self.request_reserve
+        oldest = self.rows[-1]
+        for row in reversed(self.rows):
+            if row[1] and first:
+                first -= 1
+            elif row[2] and second:
+                second -= 1
+            else:
+                oldest = row
+        return oldest
+
+
+def _check_against_the_model(rng: random.Random, capacity: int, share: int, steps: int, request_rate: float) -> None:
+    buffer, model, failure_rate = TieredBuffer[int](capacity, share), _ReferenceModel(capacity, share), rng.random()
+    for value in range(steps):
+        flagged, request = rng.random() < failure_rate, rng.random() < request_rate
+        buffer.add(value, flagged, request)
+        model.add(value, flagged, request)
+        rows, retention = buffer.oldest_first(), buffer.retention(0)
+        assert rows == [row[0] for row in model.rows], f"capacity {capacity}, share {share}, after {value}"
+        assert rows[-1] == value
+        assert retention["reserved"] <= retention["reservedCapacity"]
+        assert retention["retained"] + retention["evicted"] == value + 1
 
 
 @pytest.mark.parametrize("request_rate", [0.0, 0.5], ids=["two-tiers", "with-request-rows"])
@@ -180,20 +204,15 @@ def test_the_buffer_matches_the_reference_model_under_random_load(request_rate: 
     # ported: TieredCaptureBufferTests.matchesTheReferenceEvictionModelUnderRandomMixedLoad (first case)
     rng = random.Random(42)
     for _ in range(200):
-        capacity, share, failure_rate = rng.randint(1, 12), rng.randrange(110), rng.random()
-        buffer = TieredBuffer[int](capacity, share)
-        reserve = reserved_capacity(capacity, share)
-        request_reserve = min(reserve, capacity - 1 - reserve)
-        model = _ReferenceModel(capacity, {"flagged": reserve, "request": request_reserve})
-        for value in range(80):
-            flagged, request = rng.random() < failure_rate, rng.random() < request_rate
-            buffer.add(value, flagged, request)
-            model.add(value, "flagged" if flagged else "request" if request else "routine")
-            rows, retention = buffer.oldest_first(), buffer.retention(0)
-            assert rows == [row for row, _ in model.rows], f"capacity {capacity}, share {share}, after {value}"
-            assert rows[-1] == value
-            assert retention["reserved"] <= retention["reservedCapacity"]
-            assert retention["retained"] + retention["evicted"] == value + 1
+        _check_against_the_model(rng, rng.randint(1, 12), rng.randrange(110), 80, request_rate)
+
+
+@pytest.mark.parametrize("share", [0, 25, 50, 75, 100])
+@pytest.mark.parametrize("capacity", [1, 2, 3, 10, 200])
+def test_the_buffer_matches_the_reference_model_at_each_capacity_and_share(capacity: int, share: int):
+    rng = random.Random(f"{capacity}/{share}")
+    for request_rate in (0.1, 0.5, 0.9):
+        _check_against_the_model(rng, capacity, share, 2 * capacity + 60, request_rate)
 
 
 def test_concurrent_writers_never_exceed_the_capacity():
@@ -223,7 +242,7 @@ def test_concurrent_writers_never_exceed_the_capacity():
     assert retention["evicted"] == threads * per_thread - 50
     assert len(seen) == threads * per_thread // 10
     assert [ids for ids in seen if ids != sorted(set(ids))] == []
-    assert max(map(len, seen)) <= 51  # a lock-free read may fall between a store and its eviction
+    assert max(map(len, seen)) <= 50
 
 
 # --- the second reserve, for request rows (sharpit only) --------------------------------------------------------------
@@ -243,6 +262,44 @@ def test_request_rows_survive_a_flood_of_failures():
     for i in range(1000):
         buffer.add(f"failure-{i}", True)
     assert buffer.oldest_first() == ["request", *(f"failure-{i}" for i in range(993, 1000))]
+
+
+def test_a_flagged_request_row_outside_the_first_reserve_is_kept_as_a_request_row():
+    buffer = TieredBuffer[str](8, 25)
+    for i in range(3):
+        buffer.add(f"slow-request-{i}", True, request=True)
+    for i in range(1000):
+        buffer.add(f"slow-job-{i}", True)
+    assert buffer.oldest_first() == [
+        *("slow-request-1", "slow-request-2"),
+        *(f"slow-job-{i}" for i in range(994, 1000)),
+    ]
+
+
+def test_a_flagged_request_row_enters_the_second_reserve_by_its_age():
+    buffer = TieredBuffer[str](6, 25)  # one row in each reserve
+    buffer.add("slow-request", True, request=True)
+    buffer.add("request", False, request=True)
+    for i in range(6):
+        buffer.add(f"slow-job-{i}", True)
+    assert buffer.oldest_first() == ["request", *(f"slow-job-{i}" for i in range(1, 6))]
+
+
+class _SizeWatch(dict[int, str]):
+    """The rows of a buffer, with the largest size a reader without a lock could have seen."""
+
+    largest = 0
+
+    def __setitem__(self, key: int, value: str) -> None:
+        super().__setitem__(key, value)
+        self.largest = max(self.largest, len(self))
+
+
+def test_no_reader_sees_more_rows_than_the_capacity():
+    buffer = TieredBuffer[str](3, 25)
+    rows = buffer._rows = _SizeWatch()
+    _fill(buffer, *((f"r{i}", False) for i in range(10)))
+    assert rows.largest == 3
 
 
 @pytest.mark.parametrize(("share", "expected"), [(25, (2, 2)), (50, (5, 4)), (100, (9, 0)), (0, (0, 0))])
