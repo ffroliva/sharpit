@@ -31,6 +31,7 @@ IMPLEMENTED = True
 SOURCE = "exception"
 GENERIC_CHECK = "Open the exception group to read its message and stack trace."
 BEHIND_4XX = "Behind 4xx responses"
+EXCEPTIONS_PANEL = "The Exceptions panel lists the same exceptions and links here."
 ONLY_4XX = (
     f"It was recorded only behind 4xx responses, which are usually intended, and is counted in the row {BEHIND_4XX}."
 )
@@ -197,6 +198,7 @@ def _behind_4xx(named: list[tuple[Finding, str]]) -> Finding | None:
         exemplar_request_ids=[f.exemplar_request_ids[0] for f, _ in collapsed if f.exemplar_request_ids][:3],
         columns=["Route", "Exception", "Requests", "Occurrences", "Statuses"], rows=rows,
         limitations=["A group also seen behind a 5xx response, a redirect, or a 2xx response is not counted here."],
+        unlisted=EXCEPTIONS_PANEL,
     )  # fmt: skip
 
 

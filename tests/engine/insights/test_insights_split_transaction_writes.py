@@ -13,7 +13,10 @@ from sharpit.engine.capture.exchanges import http_event
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.capture.transaction_journal import event_packet as build_tx_event
 from sharpit.engine.collectors.insights import listing
+from sharpit.engine.collectors.insights.finding import Evaluation
+from sharpit.engine.collectors.insights.kinds import split_transaction_writes
 from sharpit.engine.collectors.insights.service import InsightsService, id_of
+from sharpit.engine.collectors.insights.snapshot import project
 from sharpit.engine.masking import Exposure, Masker
 
 KIND = "split-transaction-writes"
@@ -105,6 +108,9 @@ class Run:
 
     def check(self) -> dict[str, Any]:
         return next(row for row in self.report()["checks"] if row["kind"] == KIND)
+
+    def evaluate(self) -> Evaluation:
+        return split_transaction_writes.evaluate(project(self.journal))
 
 
 # ported: TransactionPlacementObservationsTests.writesAcrossIndependentBoundaryCandidatesAreReportedAndJoinedOrRolledBackOnesAreNot  # noqa: E501
@@ -577,3 +583,119 @@ def test_split_rows_use_display_shape_under_full_exposure() -> None:
     assert "insert into audit values (?)" in boundaries
     assert "42" not in boundaries
     assert "secret-token-value" not in boundaries
+
+
+# ported: TransactionPlacementObservationsTests.detachedReadThenWriteAcrossTransactionsOnKafkaListenerIsReported
+def test_detached_read_then_write_across_transactions_is_reported() -> None:
+    run = Run()
+    for _ in range(3):
+        run.request(
+            "POST",
+            "/api/customers/balance",
+            tx("SimpleJpaRepository.findById", start=100, end=140),
+            sql("select id, balance from customer where id = ?", 120, data_source="db"),
+            tx("SimpleJpaRepository.save", start=160, end=220),
+            sql("select id, balance from customer where id = ?", 175, data_source="db"),
+            sql("update customer set balance = ? where id = ?", 200, data_source="db"),
+        )
+
+    observations = run.observations()
+    assert len(observations) == 1
+    observation = observations[0]
+    assert observation["subject"] == "POST /api/customers/balance"
+    assert observation["status"] == "OBSERVED"
+    assert "read `customer` in one transaction and updated it in a second transaction" in observation["sentence"]
+    assert "3 of 3 requests that wrote" in observation["sentence"]
+    assert "version_id_col" in observation["whatToCheck"][0]
+    (finding,) = run.evaluate().findings
+    assert finding.listed is True
+    assert finding.unlisted is None
+    detail = run.service().insight(str(observation["id"]))
+    assert (
+        "boundary 1 read `select id, balance from customer where id = ?`; "
+        "boundary 2 re-selected and wrote `update customer set balance = ? where id = ?`"
+    ) in detail["rows"][0]["cells"][2]
+
+
+def test_detached_read_then_write_below_threshold_is_unlisted_with_on_request_reason() -> None:
+    run = Run()
+    for _ in range(2):
+        run.request(
+            "POST",
+            "/api/customers/balance",
+            tx("Repo.find", start=100, end=140),
+            sql("select id, balance from customer where id = ?", 120, data_source="db"),
+            tx("Repo.save", start=160, end=220),
+            sql("update customer set balance = ? where id = ?", 200, data_source="db"),
+        )
+
+    (finding,) = run.evaluate().findings
+    assert finding.sufficient is False
+    assert finding.listed is False
+    assert finding.unlisted == listing.ON_REQUEST
+    assert "(3 requests needed to establish a pattern)." in finding.sentence
+
+
+# ported: TransactionPlacementObservationsTests.selectPrefixInAFunctionNameDoesNotProveADetachedRead
+def test_select_prefix_in_a_function_name_does_not_prove_a_detached_read() -> None:
+    run = Run()
+    for _ in range(3):
+        run.request(
+            "POST",
+            "/archive",
+            tx("Repo.find", start=100, end=140),
+            sql("select_into_archive (select id from orders)", 120, data_source="db"),
+            tx("Repo.save", start=160, end=220),
+            sql("update orders set archived = ? where id = ?", 200, data_source="db"),
+        )
+    assert run.observations() == []
+
+
+# ported: TransactionPlacementObservationsTests.updateSubqueryReferencingEarlierReadTableDoesNotFalselyClaimThatTableWasUpdated  # noqa: E501
+def test_update_subquery_referencing_earlier_read_table_does_not_falsely_claim_that_table_was_updated() -> None:
+    run = Run()
+    for _ in range(3):
+        run.request(
+            "POST",
+            "/adjust",
+            tx("OrderRepo.find", start=100, end=140),
+            sql("select id from orders where id = ?", 120, data_source="db"),
+            tx("AccountRepo.adjust", start=160, end=220),
+            sql(
+                "update accounts set balance = 0 where order_id in (select id from orders where id = ?)",
+                200,
+                data_source="db",
+            ),
+        )
+    assert run.observations() == []
+
+
+def test_detached_read_then_write_skips_requests_with_ai_calls() -> None:
+    run = Run()
+    for _ in range(3):
+        run.request(
+            "POST",
+            "/api/ai-step",
+            tx("Repo.find", start=100, end=140),
+            sql("select id from customer where id = ?", 120, data_source="db"),
+            {"source": "ai", "operation": "chat", "model": "gpt-4o"},
+            tx("Repo.save", start=160, end=220),
+            sql("update customer set balance = ? where id = ?", 200, data_source="db"),
+        )
+    assert run.observations() == []
+
+
+def test_detached_read_then_write_skips_two_named_data_sources() -> None:
+    """BootUI's guard for a producer that names the source. sharpit's SQL events carry none: the live two-database
+    case is in ``test_insights_read_then_write_live.py``."""
+    run = Run()
+    for _ in range(3):
+        run.request(
+            "POST",
+            "/api/two-dbs",
+            tx("Repo.find", start=100, end=140),
+            sql("select id from customer where id = ?", 120, data_source="replica"),
+            tx("Repo.save", start=160, end=220),
+            sql("update customer set balance = ? where id = ?", 200, data_source="primary"),
+        )
+    assert run.observations() == []
