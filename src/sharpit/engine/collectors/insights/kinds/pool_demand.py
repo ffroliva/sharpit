@@ -8,8 +8,10 @@ measurement and its limits are in ``insights/pool_demand.py``.
 
 from __future__ import annotations
 
-from sharpit.engine.collectors.insights.finding import Evaluation
+from sharpit.engine.collectors.insights.finding import Evaluation, Finding
+from sharpit.engine.collectors.insights.pool_demand import Analysis, Demand, Measurement, analyse
 from sharpit.engine.collectors.insights.snapshot import Snapshot
+from sharpit.engine.collectors.insights.text import counted, median, millis
 
 KIND = "pool-demand"
 TITLE = "Connection pool demand"
@@ -19,7 +21,139 @@ OPTIONAL_READS: frozenset[str] = frozenset({"sql", "transaction", "rest-client",
 USES_REQUESTS = False  # a pool's demand is the process's: without requests its rows are only unattributed
 IMPLEMENTED = True
 
+COLUMNS = ["Route or source", "Checkouts", "Timeouts", "Median hold (ms)"]
+UNATTRIBUTED = "Unattributed / background"
+MAX_ROUTES = 10
+
+
+def _sentence(m: Measurement) -> str:
+    limits = ""
+    if m.facts is not None and m.facts.maximum is not None:
+        limits = f", with the pool limited to {counted(m.facts.maximum, 'connection')}"
+        limits += f" and a pool timeout of {m.facts.timeout_ms} ms"
+    return f"`{m.data_source}`: at least {counted(m.timeouts, 'checkout')} timed out{limits}."
+
+
+def _checks(m: Measurement) -> list[str]:
+    checks: list[str] = []
+    hold = m.hold
+    if hold.non_sql_ns > hold.sql_ns:
+        led_by = f"led by `{hold.top_non_sql_route}`; " if hold.top_non_sql_route else ""
+        outbound = "including outbound remote/AI calls; " if hold.outbound_ns else ""
+        checks.append(
+            f"Connections spent {round(100 * hold.non_sql_ns / hold.total_ns)}% of their SQL-qualified hold time "
+            f"outside SQL execution ({led_by}{outbound}check the Transactions panel to shorten lease time before "
+            "growing the pool)."
+        )
+    checks.append(
+        "Verify whether this workload and concurrency match expected traffic, and check `DB-POOL-002` before raising "
+        "`pool_size` or `max_overflow` against the database server's connection limit."
+    )
+    if m.most_per_request >= 2:
+        checks.append(
+            f"At least one request held {m.most_per_request} connections of `{m.data_source}` simultaneously "
+            "(`connections-per-request`); verify whether those checkouts were nested (which risks hold-and-wait "
+            f"deadlock unless `pool >= threads * ({m.most_per_request - 1}) + 1`) or independent parallel work."
+        )
+    return checks
+
+
+def _limitations(snapshot: Snapshot, m: Measurement) -> list[str]:
+    limitations = [
+        "The number of timeouts is a minimum: one that the application handles without logging it is not recorded. A "
+        "timeout names no pool, so it is attributed to the only registered engine whose pool can make a checkout wait.",
+        "SQLAlchemy does not report how long a checkout waited, so the waits of the other checkouts are unknown and no "
+        "larger pool is simulated.",
+        "Counts only connections taken from this process's SQLAlchemy pools; direct driver connections, other "
+        "processes and external poolers (such as PgBouncer) are outside visibility.",
+    ]
+    if m.facts is not None and m.facts.local:
+        limitations.append(
+            "The database runs on this machine, so recorded hold times include shared host CPU contention."
+        )
+    if m.connect_errors:
+        limitations.append(f"Excluded {counted(m.connect_errors, 'failed connect')} from the timeouts.")
+    evicted, dropped = snapshot.status.get("evictedEvents", 0), snapshot.status.get("droppedEvents", 0)
+    if evicted or dropped:
+        limitations.append(f"The runtime journal evicted {evicted} events and dropped {dropped} at admission.")
+    if snapshot.open_connections.overflowed:
+        limitations.append(
+            "In-flight open-connection tracking reached its 4,096-lease cap; active concurrency is a lower bound."
+        )
+    if m.leaked:
+        limitations.append(
+            f"{counted(m.leaked, 'borrowed connection')} {'was' if m.leaked == 1 else 'were'} garbage-collected "
+            "without close()."
+        )
+    return limitations
+
+
+def _rows(demand: Demand) -> list[list[str]]:
+    holds: dict[str, list[int]] = {}
+    timeouts: dict[str, int] = {}
+    for held in demand.held:
+        if not held.still_open:
+            route = held.request.route if held.request else UNATTRIBUTED
+            holds.setdefault(route, []).append(held.ended_ns - held.obtained_ns)
+    for _, request in demand.timeouts:
+        route = request.route if request else UNATTRIBUTED
+        timeouts[route] = timeouts.get(route, 0) + 1
+    ranked = sorted({*holds, *timeouts}, key=lambda route: (-timeouts.get(route, 0), route))
+    return [
+        [
+            route,
+            str(len(holds.get(route, ())) + timeouts.get(route, 0)),
+            str(timeouts.get(route, 0)),
+            millis(median(holds[route])) if route in holds else "—",
+        ]
+        for route in ranked[:MAX_ROUTES]
+    ]
+
+
+def _exemplars(demand: Demand) -> list[str]:
+    """At most two requests that timed out, then those that held a connection longest; three in all."""
+    timed_out = list(dict.fromkeys(request.request_id for _, request in demand.timeouts if request))[:2]
+    longest = sorted((h for h in demand.held if h.request), key=lambda h: h.obtained_ns - h.ended_ns)
+    return list(dict.fromkeys([*timed_out, *(h.request.request_id for h in longest if h.request)]))[:3]
+
+
+def _units(demand: Demand) -> tuple[int, int]:
+    """The requests that asked for a connection, and those of them that timed out."""
+    timed_out = {request_id for request_id, _ in demand.timeouts if request_id}
+    units = timed_out | {held.request_id for held in demand.held if held.request_id}
+    return max(1, len(units)), max(1, len(timed_out))
+
+
+def _finding(snapshot: Snapshot, demand: Demand, m: Measurement) -> Finding:
+    eligible, affected = _units(demand)
+    return Finding(
+        key=m.data_source, subject=m.data_source, sufficient=True, sentence=_sentence(m), eligible=eligible,
+        affected=affected, what_to_check=_checks(m), exemplar_request_ids=_exemplars(demand), columns=COLUMNS,
+        rows=_rows(demand), limitations=_limitations(snapshot, m),
+    )  # fmt: skip
+
+
+def _uncounted(analysis: Analysis) -> str | None:
+    waits = [m.waits for _, m in analysis.demands]
+    parts: list[str] = []
+    if clear := waits.count("none"):
+        parts.append(f"{counted(clear, 'data source')} never had every connection in use, or has no pool limit")
+    if unknown := waits.count("unknown"):
+        parts.append(
+            f"{counted(unknown, 'data source')} reached the pool's limit or could not be followed throughout, so "
+            "whether a checkout waited is unknown (SQLAlchemy does not report it)"
+        )
+    if lost := analysis.unattributed_timeouts:
+        parts.append(f"{counted(lost, 'pool timeout')} could belong to more than one data source")
+    if analysis.unplaced:
+        parts.append(f"{counted(analysis.unplaced, 'connection event')} had no data source name or checkout time")
+    return "; ".join(parts) + "." if parts else None
+
 
 def evaluate(snapshot: Snapshot) -> Evaluation:
-    """Stand-in: every pool is healthy."""
-    return Evaluation(len(snapshot.requests), [], "No pool waited.", has_eligible_work=True)
+    analysis = analyse(snapshot)
+    decided = [(demand, m) for demand, m in analysis.demands if m.waits != "unknown"]
+    touched = {h.request.request_id for demand, _ in decided for h in demand.held if h.request}
+    touched |= {request.request_id for demand, _ in decided for _, request in demand.timeouts if request}
+    findings = [_finding(snapshot, demand, m) for demand, m in decided if m.waits == "timed-out"]
+    return Evaluation(len(touched), findings, _uncounted(analysis), has_eligible_work=bool(decided))

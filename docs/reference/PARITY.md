@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (119 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (130 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -831,3 +831,14 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (119 entries):
 | connections | sql-trace:open-connections-snapshot | adapted | The snapshot is fed by SQLAlchemy's checkout, checkin and detach events with the same 4,096-lease cap and weak references; a connection collected without close is recognised by its dead reference at the closing event, and overflowed clears once every lease past the cap has ended. |
 | connections | dto:OpenConnectionLease.waitNanos | n-a | The field is absent, because SQLAlchemy reports no wait for a connection. |
 | connections | dto:OpenConnectionLease.executionId | n-a | The field is absent, because sharpit records no execution ids outside requests. |
+| pool-demand | kind:pool-demand | partial | Ported from PoolDemand on SQLAlchemy's public events: a data source is reported when a captured exception shows a pool timeout, and a pool that was never full is reported as free of waits; every other pool is counted as undecided, because SQLAlchemy does not report how long a checkout waited. |
+| pool-demand | kind:pool-demand:queue-pressure | missing | BootUI also reports a 99th-percentile queueing wait above 50 ms at a full pool; it needs the wait of each successful checkout, which no public SQLAlchemy event gives. |
+| pool-demand | kind:pool-demand:replay | missing | The first-in first-out replay that sizes a larger pool needs the arrival time of each checkout, which no public SQLAlchemy event gives, so no target size is simulated or stated. |
+| pool-demand | kind:pool-demand:failure-classification | adapted | BootUI classifies a failed checkout by SQLState, occupancy and wait; sharpit separates a pool timeout, sqlalchemy.exc.TimeoutError in the exception journal, from a failed connect, which handle_error reports. |
+| pool-demand | kind:pool-demand:timeout-count | adapted | The count is a minimum, because a timeout the application handles without logging it reaches no capture; the texts say "at least". |
+| pool-demand | kind:pool-demand:timeout-attribution | adapted | The exception names no pool, so it is attributed only when exactly one registered engine has a bounded queue pool; otherwise it is counted as unattributed and leaves every bounded pool undecided. |
+| pool-demand | kind:pool-demand:exception-source | adapted | sharpit also reads the exception source, which BootUI does not, because a pool timeout fires no pool event. |
+| pool-demand | kind:pool-demand:columns | adapted | The evidence rows omit BootUI's p99 wait column, because the wait is not observable. |
+| pool-demand | kind:pool-demand:nested | adapted | sharpit does not count a timed-out attempt as nested, because its start is not observable, and leaves same-thread nesting unknown for an async engine, whose tasks share the event loop's thread. |
+| pool-demand | kind:pool-demand:hold-time | adapted | A connection whose statement count is unknown and that has no timed SQL span is left out of the hold time, as BootUI leaves out one with counted but untimed statements. |
+| pool-demand | dto:PoolFacts | adapted | sharpit's facts add the pool class, whether a caller can wait for a slot, and the last time the pool was full, lost a connection by detach or failed to connect; they carry no URL, host or user. |

@@ -26,6 +26,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - A failed database connect appears in the runtime journal and the request timeline with its exception class and
   SQLState, ported from BootUI. The message, URL and user are never stored, and the time waited is reported as unknown
   because SQLAlchemy does not report it.
+- Runtime Insights check `pool-demand`, ported from BootUI, reports a connection pool whose checkouts timed out, with the
+  share of hold time spent outside SQL. SQLAlchemy does not report how long a checkout waited, so a pool that reached
+  its limit without a recorded timeout is counted as undecided, and no larger pool size is suggested.
 
 ### Changed
 

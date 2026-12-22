@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -139,6 +140,19 @@ def test_a_failed_pre_ping_that_reconnects_is_not_a_failed_checkout(tmp_path: Pa
     with pytest.raises(sa.exc.OperationalError):
         sa.create_engine(f"sqlite:///{tmp_path / 'missing' / 'x.db'}").connect()
     assert [r.get("failed", False) for r in _records(handle)] == [False, False, True]  # the control: a real failure
+
+
+@pytest.mark.parametrize(("is_pre_ping", "offered"), [(True, 0), (False, 1)])
+def test_a_pre_ping_error_that_names_its_engine_is_not_a_failed_checkout(is_pre_ping: bool, offered: int):
+    """SQLAlchemy 2.0 and 2.1 give a pre-ping error no engine; the flag alone must be enough."""
+    handle = _install(sa.create_engine("sqlite://"))
+    error = DriverError()
+    connections.failed(
+        SimpleNamespace(
+            engine=handle.engine, is_pre_ping=is_pre_ping, sqlalchemy_exception=error, original_exception=error
+        )
+    )
+    assert len(_records(handle)) == offered
 
 
 def test_a_failed_statement_is_not_a_failed_checkout(tmp_path: Path):

@@ -198,6 +198,18 @@ def test_the_last_slot_released_marks_the_end_of_the_full_interval(pooled: Any):
     assert _facts(pooled).full_ns > max(obtained)
 
 
+def test_a_full_pool_is_marked_at_the_checkout_that_filled_it(tmp_path: Path):
+    """The release that ends this full interval is not followed: its connection was taken before the capture began."""
+    engine = sa.create_engine(f"sqlite:///{tmp_path / 'early.db'}", pool_size=2, max_overflow=0)
+    early = engine.connect()
+    handle = _handle(engine)
+    with internal(), engine.connect():
+        early.close()
+        left = engine.pool.checkedout()
+    assert left == 1
+    assert _facts(handle).full_ns > 0
+
+
 def test_a_pool_timeout_leaves_the_pool_marked_full(pooled: Any):
     with pooled.engine.connect(), pooled.engine.connect(), pytest.raises(sa.exc.TimeoutError):
         pooled.engine.connect()

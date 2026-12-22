@@ -1,0 +1,11 @@
+kind:pool-demand	partial	Ported from PoolDemand on SQLAlchemy's public events: a data source is reported when a captured exception shows a pool timeout, and a pool that was never full is reported as free of waits; every other pool is counted as undecided, because SQLAlchemy does not report how long a checkout waited.
+kind:pool-demand:queue-pressure	missing	BootUI also reports a 99th-percentile queueing wait above 50 ms at a full pool; it needs the wait of each successful checkout, which no public SQLAlchemy event gives.
+kind:pool-demand:replay	missing	The first-in first-out replay that sizes a larger pool needs the arrival time of each checkout, which no public SQLAlchemy event gives, so no target size is simulated or stated.
+kind:pool-demand:failure-classification	adapted	BootUI classifies a failed checkout by SQLState, occupancy and wait; sharpit separates a pool timeout, sqlalchemy.exc.TimeoutError in the exception journal, from a failed connect, which handle_error reports.
+kind:pool-demand:timeout-count	adapted	The count is a minimum, because a timeout the application handles without logging it reaches no capture; the texts say "at least".
+kind:pool-demand:timeout-attribution	adapted	The exception names no pool, so it is attributed only when exactly one registered engine has a bounded queue pool; otherwise it is counted as unattributed and leaves every bounded pool undecided.
+kind:pool-demand:exception-source	adapted	sharpit also reads the exception source, which BootUI does not, because a pool timeout fires no pool event.
+kind:pool-demand:columns	adapted	The evidence rows omit BootUI's p99 wait column, because the wait is not observable.
+kind:pool-demand:nested	adapted	sharpit does not count a timed-out attempt as nested, because its start is not observable, and leaves same-thread nesting unknown for an async engine, whose tasks share the event loop's thread.
+kind:pool-demand:hold-time	adapted	A connection whose statement count is unknown and that has no timed SQL span is left out of the hold time, as BootUI leaves out one with counted but untimed statements.
+dto:PoolFacts	adapted	sharpit's facts add the pool class, whether a caller can wait for a slot, and the last time the pool was full, lost a connection by detach or failed to connect; they carry no URL, host or user.
