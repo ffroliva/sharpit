@@ -489,10 +489,14 @@ class FastApiIntrospector:
         return "Unknown", None
 
     def serves_fastapi(self) -> bool:
-        """True when a walked route, mounted ones included, is a FastAPI route; nothing is called."""
+        """True when a walked route is FastAPI's: its class, or the mounted app that serves it; nothing is called."""
         classes = _fastapi_classes()
         owned = (*classes.routes, *classes.websocket_routes)
-        return any(issubclass(type(route), owned) for _, route in self._entries())
+        for info, route in self._entries():
+            owner = self._mount_owners.get(id(info))  # recorded as each row is yielded
+            if issubclass(type(route), owned) or (owner is not None and issubclass(type(owner[0]), classes.apps)):
+                return True
+        return False
 
     def app_info(self) -> AppInfo:
         values = _attrs(self.app)  # a FastAPI subclass's properties are never run

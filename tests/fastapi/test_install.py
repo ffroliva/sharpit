@@ -816,16 +816,16 @@ def test_surfaces_agree_on_the_framework(tmp_path: Path, monkeypatch: pytest.Mon
 
         assert overview["frameworkName"] == "Starlette"
         assert overview["frameworkVersion"] == version("starlette")
+        scanned = client.get("/sharpit/api/overview").json()
+        assert scanned.get("securityAdvisorStatus") == security_report["scan"]["status"]
+        assert scanned.get("securityAdvisorReason") == security_report["scan"]["message"]
+        assert security_report["scan"]["status"] == ("PARTIAL" if pyproject else "DISABLED")
         assert overview.get("securityAdvisorStatus") == "NOT_SCANNED"
         assert overview.get("securityAdvisorReason") == STATIC_ONLY_REASON
         assert mcp_overview["frameworkName"] == "Starlette"
         assert mcp_overview["frameworkVersion"] == version("starlette")
         assert mcp_overview.get("securityAdvisorStatus") == "NOT_SCANNED"
         assert mcp_overview.get("securityAdvisorReason") == STATIC_ONLY_REASON
-        scanned = client.get("/sharpit/api/overview").json()
-        assert security_report["scan"]["status"] == ("PARTIAL" if pyproject else "DISABLED")
-        assert scanned.get("securityAdvisorStatus") == security_report["scan"]["status"]
-        assert scanned.get("securityAdvisorReason") == security_report["scan"]["message"]
         assert security_report["rulesEvaluated"] == (1 if pyproject else 0)
         assert fastapi_report["scan"]["status"] == "DISABLED"
         assert fastapi_report["rulesEvaluated"] == 0
@@ -867,8 +867,9 @@ def test_overview_reports_security_advisor_not_scanned_for_starlette_without_sca
     assert security_before["scan"]["status"] == "NOT_SCANNED"
 
 
+@pytest.mark.parametrize("register", ["add_api_route", "add_route"])  # add_route lists a plain Starlette Route
 def test_fastapi_advisor_scans_a_fastapi_app_mounted_in_starlette(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, register: str
 ) -> None:
     name = f"starlette_surface_app_{next(_STARLETTE_PKG_COUNTER)}"
     root = tmp_path / "src" / name
@@ -876,7 +877,7 @@ def test_fastapi_advisor_scans_a_fastapi_app_mounted_in_starlette(
     (root / "__init__.py").write_text("", encoding="utf-8")
     (root / "main.py").write_text(
         textwrap.dedent(
-            """
+            f"""
             import time
 
             from fastapi import FastAPI
@@ -885,9 +886,10 @@ def test_fastapi_advisor_scans_a_fastapi_app_mounted_in_starlette(
 
             api = FastAPI()
 
-            @api.get("/slow")
-            async def slow():
+            async def slow(request=None):
                 time.sleep(1)
+
+            api.{register}("/slow", slow)
 
             app = Starlette(routes=[Mount("/api", app=api)])
             """
