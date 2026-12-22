@@ -7,6 +7,8 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from fastapi.security import APIKeyCookie, HTTPBasic, HTTPBearer, OAuth2PasswordBearer
+from starlette.authentication import AuthenticationBackend
+from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.middleware.httpsredirect import HTTPSRedirectMiddleware
 from starlette.routing import Host, Mount
 from starlette.staticfiles import StaticFiles
@@ -117,6 +119,14 @@ def test_wrapped_host_and_static_files_are_never_called_permit_all(run_rule: Rul
     app.router.routes.append(Mount("/static", app=Wrapper(StaticFiles(directory=tempfile.gettempdir()))))
     app.add_api_route("/items", _never, methods=["GET"])
     assert run_rule("SEC-AUTHZ-002", app) == []
+
+
+def test_blanket_permit_all_stays_unknown_beside_an_authenticated_mount(check_rule: RuleEval):
+    app = FastAPI()
+    app.add_api_route("/items", _never, methods=["GET"])
+    app.mount("/admin", AuthenticationMiddleware(Wrapper(FastAPI()), backend=AuthenticationBackend()))
+    result = check_rule("SEC-AUTHZ-002", app)
+    assert (result.evaluated, result.skipped, result.targets) == (False, True, [])
 
 
 def test_csrf_for_cookie_credentials(run_rule: RuleRun):

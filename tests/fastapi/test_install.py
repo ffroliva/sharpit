@@ -196,7 +196,10 @@ def test_overview_shape_matches_golden_keys():
         "run",
         "securityAdvisorStatus",
         "securityAdvisorReason",
-    }  # BootUI 2.2.0 OverviewDto.run; sharpit 0.13.0 securityAdvisor*
+        "sharpitVersion",
+        "pythonVersion",
+        "pythonImplementation",
+    }  # BootUI 2.2.0 OverviewDto.run; sharpit 0.13.0 securityAdvisor* and Python-named overview keys
     assert body["frameworkName"] == "FastAPI"
     assert body["webApplicationType"] == "ASGI"
     assert body["managementPort"] is None

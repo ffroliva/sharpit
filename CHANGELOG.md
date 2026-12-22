@@ -7,6 +7,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `GET /sharpit/api/overview` (and `get_overview`) emits `sharpitVersion`, `pythonVersion`, and `pythonImplementation`
+  alongside the deprecated BootUI-named aliases `bootUiVersion`, `javaVersion`, and `javaVendor`.
+- `GET /sharpit/api/fastapi-security`, `GET /sharpit/api/fastapi-security/endpoints`, and `get_fastapi_security` emit
+  `authenticationMechanismFound`: `true` when a FastAPI security scheme (HTTP or WebSocket route) or a Starlette
+  authentication backend (application or mount) was found. A `false` carries a limitation: hand-written authentication
+  is not detected. `springSecurityPresent` is a separate field and still states whether a FastAPI application was found.
 - `SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE` (default `false`), ported from BootUI's `require-dismissal-note`, refuses a
   finding dismissal without a note. Whole-rule dismissal is unchanged. The console has no note input, so with the
   setting on it refuses to dismiss a single finding.

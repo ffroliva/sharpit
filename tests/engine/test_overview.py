@@ -1,5 +1,6 @@
 import platform
 import re
+import sys
 import time
 
 import pytest
@@ -46,14 +47,20 @@ def test_overview_every_key_and_values():
         "run",
         "securityAdvisorStatus",
         "securityAdvisorReason",
-    }  # BootUI 2.2.0 OverviewDto adds run (drift contract §2.2); sharpit 0.13.0 adds securityAdvisor*
+        "sharpitVersion",
+        "pythonVersion",
+        "pythonImplementation",
+    }  # BootUI 2.2.0 OverviewDto adds run (drift contract §2.2); sharpit 0.13.0 adds securityAdvisor* and Python names
     assert dto == {
         "bootUiVersion": __version__,
+        "sharpitVersion": __version__,
         "applicationName": "petclinic",
         "frameworkName": "FastAPI",
         "frameworkVersion": "0.115.0",
         "javaVersion": platform.python_version(),
+        "pythonVersion": platform.python_version(),
         "javaVendor": dto["javaVendor"],
+        "pythonImplementation": dto["javaVendor"],
         "activeProfiles": ["dev"],
         "defaultProfiles": [],
         "webApplicationType": "ASGI",
@@ -144,3 +151,22 @@ def test_overview_reports_security_advisor_disabled_when_panel_disabled() -> Non
     dto = overview_dto(ctx, {})
     assert dto.get("securityAdvisorStatus") == "DISABLED"
     assert dto.get("securityAdvisorReason") == "Panel is disabled via SHARPIT_PANELS_SECURITY_ENABLED=false"
+
+
+def test_overview_python_named_fields_are_always_emitted_and_equal_aliases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dto = overview_dto(_ctx(AppInfo(None, "Starlette", None, None)), {})
+    assert "sharpitVersion" in dto
+    assert "pythonVersion" in dto
+    assert "pythonImplementation" in dto
+    assert dto["sharpitVersion"] == dto["bootUiVersion"]
+    assert dto["sharpitVersion"] == __version__
+    assert dto["pythonVersion"] == dto["javaVersion"]
+    assert dto["pythonVersion"] == platform.python_version()
+    assert dto["pythonImplementation"] == dto["javaVendor"]
+
+    monkeypatch.setattr(sys, "_is_gil_enabled", lambda: False, raising=False)
+    free_threaded = overview_dto(_ctx(), {})
+    assert free_threaded["pythonImplementation"] == f"{platform.python_implementation()} (free-threaded)"
+    assert free_threaded["pythonImplementation"] == free_threaded["javaVendor"]

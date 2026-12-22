@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (113 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -825,3 +825,8 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (113 entries):
 | large-result-set | kind:large-result-set:advice | adapted | The Pageable advice becomes the SQLAlchemy limit() equivalent, and the call site is named at the end of the text, because a call site that looks like a secret masks everything after it. |
 | large-result-set | dto:SqlPayload.rowCount | partial | The sql journal event carries rowCount for a SELECT on a buffering driver only; BootUI also fills it with the rows an INSERT, UPDATE or DELETE changed. |
 | large-result-set | kind:paged-without-order:verdict | missing | The check stays not implemented in 0.13.0: its row-limit verdict exceeds the SQL listener budget at capture, and reading it from the masked text reports statements that BootUI does not report. |
+| python-fields | dto:OverviewDto.sharpitVersion | adapted | Sharpit emits sharpitVersion on the overview response beside the deprecated bootUiVersion alias with the same value. |
+| python-fields | dto:OverviewDto.pythonVersion | adapted | Sharpit emits pythonVersion on the overview response beside the deprecated javaVersion alias with the same value. |
+| python-fields | dto:OverviewDto.pythonImplementation | adapted | Sharpit emits pythonImplementation on the overview response beside the deprecated javaVendor alias with the same value. |
+| python-fields | dto:SpringSecurityReport.authenticationMechanismFound | adapted | Sharpit emits authenticationMechanismFound on the fastapi-security report to indicate whether a FastAPI security scheme (HTTP or WebSocket route) or a Starlette authentication backend (application or mount) was found; a false carries a limitation because hand-written authentication is not detected. springSecurityPresent is a separate field, not an alias: it states whether a FastAPI application was found to inspect. |
+| python-fields | dto:SpringSecurityEndpointsReport.authenticationMechanismFound | adapted | Sharpit emits authenticationMechanismFound on the fastapi-security endpoints response to indicate whether a FastAPI security scheme (HTTP or WebSocket route) or a Starlette authentication backend (application or mount) was found; a false carries a limitation because hand-written authentication is not detected. springSecurityPresent is a separate field, not an alias: it states whether a FastAPI application was found to inspect. |
