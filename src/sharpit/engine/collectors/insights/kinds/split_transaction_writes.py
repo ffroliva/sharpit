@@ -1,16 +1,21 @@
-"""``split-transaction-writes``: BootUI ``E/insights/SplitTransactionWrites.java:19-241``.
+"""``split-transaction-writes``: BootUI ``E/insights/SplitTransactionWrites.java``.
 
-Executed writes across named data sources or recorded transaction boundaries. Temporal placement does not establish
-resource ownership or atomicity.
+Executed writes across named data sources or recorded transaction boundaries, plus detached read-then-write updates
+across two independent transactions. Temporal placement does not establish resource ownership or atomicity.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
+from sharpit.engine.capture.journal import display_shape
+from sharpit.engine.capture.request_journal.sql_tables import sql_tables, write_target
+from sharpit.engine.collectors.insights import listing
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
 from sharpit.engine.collectors.insights.requests import Request, ids_withheld, project_requests
 from sharpit.engine.collectors.insights.snapshot import Snapshot
 from sharpit.engine.collectors.insights.sql_readability import read_statement
-from sharpit.engine.collectors.insights.text import counted, statement_text, unit
+from sharpit.engine.collectors.insights.text import counted, stable_hash, statement_text, unit
 from sharpit.engine.collectors.insights.transaction_windows import TransactionWindows, Window
 
 KIND = "split-transaction-writes"
@@ -21,6 +26,8 @@ OPTIONAL_READS: frozenset[str] = frozenset()
 IMPLEMENTED = True
 
 AUTOCOMMIT = "autocommit"
+MIN_READ_THEN_WRITE = 3
+_DETACHED_VERBS = frozenset({"update", "delete", "merge"})
 COLUMNS = ["Request", "Recorded groups", "Boundaries"]
 WHAT_TO_CHECK = [
     "If these writes must succeed together, verify which resources and transaction managers own "
@@ -84,6 +91,24 @@ class _Unit:
         return f"{source}, {position}: {counted(len(self.statements), 'write')}, first `{self.statements[0]}`"
 
 
+@dataclass(frozen=True, slots=True)
+class _DetachedMerge:
+    table: str
+    table_visible_in_shape: bool
+    read_boundary_number: int
+    write_boundary_number: int
+    read_statement: str
+    write_statement: str
+    reselected_on_merge: bool
+
+    def describe(self) -> str:
+        verb = " re-selected and wrote `" if self.reselected_on_merge else " wrote `"
+        return (
+            f"boundary {self.read_boundary_number} read `{self.read_statement}`; "
+            f"boundary {self.write_boundary_number}{verb}{self.write_statement}`"
+        )
+
+
 def _multiple_named_sources(writes: list[dict[str, object]]) -> bool:
     return len({ds for write in writes if (ds := _data_source(write)) is not None}) >= 2
 
@@ -134,19 +159,114 @@ def _group_writes(
     return units, split_candidates, boundary_known
 
 
-def _evaluate_request(request: Request) -> tuple[bool, bool, list[str] | None]:
+def _single_write_boundary(
+    writes: list[dict[str, object]],
+    windows: TransactionWindows,
+) -> tuple[Window, dict[str, dict[str, object]], str | None] | None:
+    write_boundary: Window | None = None
+    write_by_table: dict[str, dict[str, object]] = {}
+    write_source: str | None = None
+    for write in writes:
+        boundary = _boundary(windows, write)
+        if boundary is None or not boundary.independent or boundary.rolled_back:
+            return None
+        if write_boundary is None:
+            write_boundary = boundary
+        elif write_boundary is not boundary:
+            return None
+        sql = write.get("sql")
+        if not isinstance(sql, str):
+            continue
+        if read_statement(sql).dml_verb in _DETACHED_VERBS:
+            target = write_target(sql)
+            if target:
+                if not write_by_table:
+                    write_source = _data_source(write)
+                write_by_table.setdefault(target, write)
+    if write_boundary is None or not write_by_table:
+        return None
+    return write_boundary, write_by_table, write_source
+
+
+def _placed_select_sql(event: dict[str, object], windows: TransactionWindows) -> tuple[str, str] | None:
+    if event.get("provenance") != "EXECUTION" or event.get("failed") is True:
+        return None
+    sql = event.get("sql")
+    if not isinstance(sql, str) or not read_statement(sql).is_select or not windows.can_place(event):
+        return None
+    return sql, display_shape(sql)
+
+
+def _detached_read_then_write(
+    request: Request,
+    writes: list[dict[str, object]],
+    windows: TransactionWindows,
+    boundaries: tuple[Window, ...],
+) -> _DetachedMerge | None:
+    if request.children.get("rest-client") or request.children.get("ai"):
+        return None
+    target_info = _single_write_boundary(writes, windows)
+    if target_info is None:
+        return None
+    write_boundary, write_by_table, write_source = target_info
+    sql_events = request.children["sql"]
+    merge_selects = {
+        shape
+        for event in sql_events
+        if (parsed := _placed_select_sql(event, windows)) is not None
+        and _boundary(windows, event) is write_boundary
+        and (shape := parsed[1]) is not None
+    }
+    for event in sql_events:
+        if (parsed := _placed_select_sql(event, windows)) is None:
+            continue
+        sql, shape = parsed
+        read_boundary = _boundary(windows, event)
+        if (
+            read_boundary is None
+            or read_boundary is write_boundary
+            or not read_boundary.independent
+            or read_boundary.rolled_back
+            or read_boundary.end_nanos > write_boundary.start_nanos
+        ):
+            continue
+        read_source = _data_source(event)
+        if write_source is not None and read_source is not None and write_source != read_source:
+            continue
+        for table in sql_tables(sql):
+            if (matching_write := write_by_table.get(table)) is not None:
+                read_shape = statement_text(sql)
+                write_sql = matching_write.get("sql")
+                write_shape = statement_text(write_sql if isinstance(write_sql, str) else "")
+                visible = table in read_shape.lower() and table in write_shape.lower()
+                return _DetachedMerge(
+                    table=table,
+                    table_visible_in_shape=visible,
+                    read_boundary_number=boundaries.index(read_boundary) + 1,
+                    write_boundary_number=boundaries.index(write_boundary) + 1,
+                    read_statement=read_shape,
+                    write_statement=write_shape,
+                    reselected_on_merge=shape in merge_selects,
+                )
+    return None
+
+
+def _evaluate_request(request: Request) -> tuple[bool, bool, list[str] | None, _DetachedMerge | None]:
     writes = [event for event in request.children["sql"] if _committed_write(event)]
     if not writes:
-        return False, False, None
+        return False, False, None, None
     windows = TransactionWindows(request.children["transaction"], request.children["sql"])
     placed = all(windows.can_place(write) for write in writes)
     multiple_sources = _multiple_named_sources(writes)
     units, split_candidates, boundary_known = _group_writes(writes, windows, placed, multiple_sources)
     split = multiple_sources or len(split_candidates) >= 2
     if not boundary_known and not split:
-        return False, True, None
-    row = [request.request_id, str(len(units)), "; ".join(u.describe() for u in units.values())] if split else None
-    return True, False, row
+        return False, True, None, None
+    if split:
+        row = [request.request_id, str(len(units)), "; ".join(u.describe() for u in units.values())]
+        return True, False, row, None
+    merge = _detached_read_then_write(request, writes, windows, windows.windows) if placed else None
+    return True, False, None, merge
 
 
 def _finding(route: str, rows: list[list[str]], eligible: int, unplaced: int) -> Finding:
@@ -184,9 +304,76 @@ def _finding(route: str, rows: list[list[str]], eligible: int, unplaced: int) ->
     )
 
 
+def _read_then_write_finding(
+    route: str,
+    display_table: str | None,
+    key_table: str,
+    rows: list[list[str]],
+    eligible: int,
+    unplaced: int,
+    snapshot: Snapshot,
+) -> Finding:
+    sufficient = len(rows) >= MIN_READ_THEN_WRITE
+    unit_name = unit(route)
+    target_phrase = f"`{display_table}`" if display_table is not None else "the same table"
+    suffix = (
+        "; concurrent work can overwrite changes between the two transactions."
+        if sufficient
+        else f" ({MIN_READ_THEN_WRITE} {unit_name}s needed to establish a pattern)."
+    )
+    sentence = (
+        f"`{route}` read {target_phrase} in one transaction and updated it in a second transaction "
+        f"in {len(rows)} of {counted(eligible, unit_name)} that wrote{suffix}"
+    )
+    outbound_complete = (
+        snapshot.available("rest-client")
+        and snapshot.dropped("rest-client") == 0
+        and (not snapshot.journaled("ai") or (snapshot.available("ai") and snapshot.dropped("ai") == 0))
+    )
+    limitations = [
+        "Boundaries are matched by monotonic time and thread name; optimistic `@Version` columns are not "
+        "inspected here."
+    ]
+    if not outbound_complete:
+        limitations.append(
+            "Outbound HTTP or AI call capture is disabled or incomplete, so an external call between "
+            "the two transactions could not be ruled out."
+        )
+    if unplaced > 0:
+        limitations.append(
+            f"{counted(unplaced, unit_name)} could not be placed against transaction boundaries and "
+            f"{'is' if unplaced == 1 else 'are'} not counted."
+        )
+    checks = [
+        "To prevent concurrent lost updates, guard the write with an `@Version` optimistic lock, "
+        "`SELECT ... FOR UPDATE`, or an atomic conditional `UPDATE`.",
+        (
+            "If no external call separates the read and update, wrap both in one `@Transactional` "
+            "method so JPA modifies the managed entity without detaching and re-selecting it on `save`."
+            if outbound_complete
+            else "Verify no outbound HTTP or AI call runs between the two transactions before combining "
+            "them into one `@Transactional` method."
+        ),
+    ]
+    return Finding(
+        key=f"{route}:read-then-write:{stable_hash(key_table)}",
+        subject=route,
+        sufficient=sufficient,
+        sentence=sentence,
+        eligible=eligible,
+        affected=len(rows),
+        what_to_check=checks,
+        exemplar_request_ids=[row[0] for row in rows[:3]],
+        columns=COLUMNS,
+        rows=rows,
+        limitations=limitations,
+        unlisted=None if sufficient else listing.ON_REQUEST,
+    )
+
+
 def evaluate(snapshot: Snapshot) -> Evaluation:
     by_route: dict[str, list[Request]] = {}
-    for request in project_requests(snapshot, "sql", "transaction"):
+    for request in project_requests(snapshot, "sql", "transaction", "rest-client", "ai"):
         by_route.setdefault(request.route, []).append(request)
     findings: list[Finding] = []
     eligible = 0
@@ -195,16 +382,28 @@ def evaluate(snapshot: Snapshot) -> Evaluation:
         route_eligible = 0
         unplaced = 0
         rows: list[list[str]] = []
+        read_then_write_by_table: dict[str, list[list[str]]] = {}
+        visible_table_name: dict[str, bool] = {}
         for request in route_requests:
-            is_eligible, is_unplaced, row = _evaluate_request(request)
+            is_eligible, is_unplaced, row, merge = _evaluate_request(request)
             route_eligible += int(is_eligible)
             unplaced += int(is_unplaced)
             if row is not None:
                 rows.append(row)
+            elif merge is not None:
+                visible_table_name[merge.table] = (
+                    visible_table_name.get(merge.table, True) and merge.table_visible_in_shape
+                )
+                read_then_write_by_table.setdefault(merge.table, []).append([request.request_id, "2", merge.describe()])
         eligible += route_eligible
         uncounted += unplaced
         if rows:
             findings.append(_finding(route, rows, route_eligible, unplaced))
+        for table, merge_rows in read_then_write_by_table.items():
+            display_table = table if visible_table_name.get(table) else None
+            findings.append(
+                _read_then_write_finding(route, display_table, table, merge_rows, route_eligible, unplaced, snapshot)
+            )
     uncounted_reason = (
         None
         if uncounted == 0
