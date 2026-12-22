@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. The capture-time verdict is not wired in 0.11.0.
+Accepted. The capture-time verdict is not wired. `large-result-set` (0.13.0) reads the facts from the masked text.
 
 ## Decision
 
@@ -15,12 +15,21 @@ unchanged: the `sql` journal event carries no `rowLimits` key, and the capture p
 insight sets `IMPLEMENTED = False`, so the registry reports the check as not implemented and no snapshot reads as
 checked and clean without a verdict.
 
+The `large-result-set` insight uses the same reader on the masked journal text, once per distinct text and only when a
+report is read. Capture adds one value to the `sql` event, `rowCount`: the rows a SELECT returned, for drivers that
+hold the whole result when the statement ends (psycopg, asyncpg, PyMySQL). It is `null` for every other driver, for a
+streamed result and for a failed statement, because such a driver can report 0 before the first fetch.
+
 ## Rationale
 
 The row-limit rules depend on the literal in a limit or offset, on a constant first projection, on quoted names and on
 whether `#` starts a comment. Masking removes each of these from the journal text, so an analysis of the masked text
 reports statements that BootUI does not report. The verdict therefore has to be computed from the statement at capture,
 before masking.
+
+For `large-result-set` the row count is the finding and the row limit only qualifies it, so the masked text is enough.
+A statement that holds a masked value may have lost its limit with it; the check then says nothing about its limit. A
+limit that masking removed without leaving a marker is not seen, which the check states as a limitation.
 
 At capture the verdict costs 565 to 671 microseconds per distinct paged statement, against a listener budget of 300
 microseconds per distinct statement. The budget is not raised, and the verdict is not computed until a capture path
@@ -48,4 +57,7 @@ These apply once the verdict is wired and are resolved first:
 - `tests/engine/sqltext/test_row_limits.py` covers the row-limit reader.
 - `tests/engine/insights/test_insights_paged_without_order.py` covers the evaluator.
 - `tests/engine/insights/test_insights_paged_without_order_deferred.py` covers the not-implemented report.
+- `tests/engine/insights/test_insights_large_result_set.py` covers the masked-text reading.
+- `tests/engine/capture/test_sql_journal.py` covers `rowCount`, and `tests/live/test_row_count.py` checks it against a
+  real server.
 - `tests/fastapi/test_sql_trace_overhead.py` covers the listener budget for row-limited statements.

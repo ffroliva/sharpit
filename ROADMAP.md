@@ -10,7 +10,7 @@ Each sharpit release targets one BootUI tag: 0.6.0 targets BootUI 2.3.0, 0.7.0 t
 | MCP/CLI tools | 54 | 71 | 71 | 73 | 73 | 74 | 74 | 74 | 71 | 116 | 116 | 116 |
 | Tools under BootUI's exact names | 45 | 62 | 62 | 64 | 64 | 65 | 65 | 65 | 62 | - | - | - |
 | Panels | 31 | 48 (46 listed in the console) | 48 (46 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 46 (44 listed in the console) | 65 (Spring) | 65 (Spring) | 65 (Spring) |
-| Runtime insight kinds that evaluate | none | 8 of 28 registered | 10 of 28 registered | 11 of 29 registered | 11 of 29 registered | 11 of 29 registered | 12 of 29 registered | 12 of 29 registered | 12 of 29 registered | 28 | 28 | 29 |
+| Runtime insight kinds that evaluate | none | 8 of 28 registered | 10 of 28 registered | 11 of 29 registered | 11 of 29 registered | 11 of 29 registered | 12 of 29 registered | 12 of 29 registered | 13 of 30 registered | 28 | 28 | 29 |
 | Applicable BootUI GET fixture cases served | not measured | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 41 across 38 routes (5 shape-identical, 36 partial) | 42 across 39 routes (5 shape-identical, 37 partial) | 42 across 39 routes (5 shape-identical, 37 partial) | 41 across 38 routes (5 shape-identical, 36 partial) | 65 | not captured | 56 |
 
 `tests/docs/test_parity_matrix.py` recomputes the unreleased sharpit 0.13.0 column

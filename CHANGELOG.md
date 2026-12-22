@@ -20,6 +20,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - The Pentesting report and the `pentest_scan` summary carry `violationDetails`.
 - The database advisor's `suppression` block lists the dismissed findings with their state in the last scan, those
   without a note first when there are more than 100.
+- Runtime Insights check `large-result-set`, ported from BootUI, reports a SELECT that returned 500 rows or more, or an
+  unlimited one that returned 100 or more beside a page of the same table. It judges psycopg, asyncpg and PyMySQL
+  results that are not streamed; other executed SELECTs are counted as not judged.
 
 ### Changed
 
@@ -45,6 +48,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 - The Copilot, Claude Code and GitHub panels are removed, along with their 14 REST and SSE routes, three MCP/CLI tools (`get_copilot_sessions`, `get_claude_code_sessions`, `get_github_dashboard`), three CLI commands (`sessions copilot`, `sessions claude`, `github`), 23 `SHARPIT_*` settings, the GitHub REST client and the `gh auth token` lookup (BootUI 2.8.0 #1853).
 - Migration note: applications upgrading from 0.12.0 that still pass any of the 23 retired settings, the `copilot`, `claude-code` or `github` panel ids in `panels=`, or their `SHARPIT_*` environment variables continue to start with a startup warning while those values are ignored; remove the retired options from your configuration.
+
+### Fixed
+
+- SQL Trace no longer shows 18446744073709551615 as the affected rows of a streamed PyMySQL SELECT.
 
 ## [0.12.0] - 2026-12-14
 
