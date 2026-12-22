@@ -592,6 +592,22 @@ def test_a_request_repeating_one_select_at_the_threshold_is_flagged_as_an_n_plus
     assert _flags(feed_rows(journal, _threshold(4))) == {"r1": False, "r2": False, "r3": False}
 
 
+# adapted: JournalActivityFeedTests.liveAndArchivedRequestsRecognizeTheSelectKeywordAfterSqlComments
+# (sharpit derives the N+1 key from the shown SQL without re-lexing comments; this covers the SELECT keyword boundary)
+def test_n_plus_one_ignores_statements_that_only_share_the_select_prefix() -> None:
+    journal = _journal()
+    for _ in range(3):
+        _offer(
+            journal,
+            _select("read", "SELECT * from orders where id = ?"),
+            _select("other", "select_into_orders(?)"),
+            _select("prefixed", "selectx from orders"),
+        )
+    _offer(journal, _http("read"), _http("other"), _http("prefixed"))
+    rows = feed_rows(journal, _threshold(3))
+    assert _flags(rows) == {"read": True, "other": False, "prefixed": False}
+
+
 def test_the_n_plus_one_key_derives_from_the_shown_sql() -> None:
     canary = _journal()  # statements differing only in a canary literal show alike: one key
     secrets_ = ("9f2c4e1a7b3d5f60", "1e8a6c2b4d9f0a37")  # canary literals, as tests/masking/test_journal_canary.py

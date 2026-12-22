@@ -193,6 +193,11 @@ def log_statement(masker: Masker, text: str, dialect: Dialect) -> str | None:
     return render_statement(masker, text, dialect)
 
 
+def is_select_fingerprint(fingerprint: str | None) -> bool:
+    """Whether the first word of a comment-free statement fingerprint is ``SELECT``."""
+    return bool(fingerprint and fingerprint.lower().startswith("select"))
+
+
 __all__ = [
     "LEXER",
     "MASK",
@@ -219,6 +224,7 @@ __all__ = [
     "fingerprint",
     "hidden_flags",
     "is_database_exception",
+    "is_select_fingerprint",
     "load_key",
     "quoted_body",
     "read_chain",
