@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
+from itertools import combinations
 from typing import Protocol, cast, runtime_checkable
 
 from sharpit.engine.collectors.sideeffects import wording
@@ -161,26 +162,23 @@ class Row:
         self.left_running = 0
         self.requests = 0
         self.standalone = False
-        self.confirmations: list[tuple[int, int, str]] = []
+        self.confirmations: list[tuple[int, int, int, str]] = []
 
-    def remember(self, raw_hash: int, redacted_hash: int, request_id: str | None) -> None:
+    def remember(self, raw_hash: int, parameter_hash: int, redacted_hash: int, request_id: str | None) -> None:
         if raw_hash == 0 or redacted_hash == 0 or request_id is None:
             return
-        for r_h, red_h, _ in self.confirmations:
-            if r_h == raw_hash and red_h == redacted_hash:
+        for _, param, red, _ in self.confirmations:
+            if param == parameter_hash and red == redacted_hash:  # the parameter did not vary: nothing more to confirm
                 return
         if len(self.confirmations) < CONFIRMATIONS:
-            self.confirmations.append((raw_hash, redacted_hash, request_id))
+            self.confirmations.append((raw_hash, parameter_hash, redacted_hash, request_id))
 
     def confirmed(self) -> bool:
-        n = len(self.confirmations)
-        for i in range(n):
-            r1, red1, req1 = self.confirmations[i]
-            for j in range(i + 1, n):
-                r2, red2, req2 = self.confirmations[j]
-                if red1 == red2 and r1 != r2 and req1 != req2:
-                    return True
-        return False
+        """Whether two requests gave one redacted text and two raw texts; ``remember`` keeps no unchanged parameter."""
+        return any(
+            red1 == red2 and raw1 != raw2 and req1 != req2
+            for (raw1, _, red1, req1), (raw2, _, red2, req2) in combinations(self.confirmations, 2)
+        )
 
     def shown(self) -> bool:
         return self.standalone or self.confirmed()
@@ -199,16 +197,16 @@ class Row:
         if self.key.sensor == "security-sinks":
             self.standalone |= _stands_alone(row)
             raw_hash = _as_int(row.get("rawHash"))
-            redacted_hash = _as_int(row.get("redactedHash"))
-            self.remember(raw_hash, redacted_hash, request_id)
+            parameter_hash = _as_int(row.get("parameterHash")) or raw_hash
+            self.remember(raw_hash, parameter_hash, _as_int(row.get("redactedHash")), request_id)
         else:
             self.standalone = True
 
     def merge(self, other: Row, with_exemplars: bool) -> None:
         """Fold other into this copy (ST:683-720): the confirmations are kept, the exemplars only on request."""
         self.standalone |= other.standalone
-        for raw_hash, redacted_hash, request_id in other.confirmations:
-            self.remember(raw_hash, redacted_hash, request_id)
+        for confirmation in other.confirmations:
+            self.remember(*confirmation)
         if other.last_exit_status is not None and (self.last_exit_status is None or other.last_seen >= self.last_seen):
             self.last_exit_status = other.last_exit_status
         for name in _SUMMED:

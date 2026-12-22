@@ -7,12 +7,13 @@ import functools
 import time
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
-from typing import Any, NoReturn, cast
+from typing import Any, NoReturn, cast, get_args
 
 import pytest
 
 from sharpit.engine.capture import frames
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST, RequestInfo
+from sharpit.engine.collectors.sideeffects.store import Row, RowKey
 from sharpit.engine.sensors.sinks import (
     F_BUSY,
     F_SEEN,
@@ -23,6 +24,8 @@ from sharpit.engine.sensors.sinks import (
     keyed_hash,
     unchecked,
 )
+from sharpit.engine.sensors.sinks.matcher import _KIND_LABELS
+from sharpit.engine.sensors.sinks.values import _KIND_SALTS, Kind
 from sharpit.fastapi import sink_ownership
 
 
@@ -355,6 +358,7 @@ def test_sql_sink_row_size_matches_flat_walk() -> None:
                 "at": 1_000_000,
                 "requestId": "a" * 16,
                 "rawHash": 11,
+                "parameterHash": 33,
                 "redactedHash": 22 if target is not None else 0,
             }
             assert row_size(row) == _flat(row)[1]
@@ -456,6 +460,7 @@ def test_url_sink_row_size_matches_flat_walk() -> None:
             "at": 1_000_000,
             "requestId": "a" * 16,
             "rawHash": 11,
+            "parameterHash": 33,
             "redactedHash": 22 if target is not None else 0,
         }
         assert row_size(row) == _flat(row)[1]
@@ -528,3 +533,85 @@ def test_publish_url_fails_closed_when_parsed_text_differs_from_matched_text(mon
     assert len(rows) == 1
     assert rows[0]["target"] is None
     assert rows[0]["redactedHash"] == 0
+
+
+def _confirmed(*requests: tuple[str, str]) -> set[str]:
+    """The parameters two or more requests, each a query and the file path it opens, confirm in the store."""
+    matcher = SinkMatcher("ctx", on=True, owner=lambda scope: "")
+    store_rows: dict[str, Row] = {}
+    for number, (query, text) in enumerate(requests):
+        request = info(query, request_id=f"{number:016x}")
+        match = matcher.check(text, "file", request)
+        assert match is not None
+        for row in matcher.rows("file", match, text, match.redacted, request):
+            name = str(row["parameter"])
+            key = RowKey("route", "GET /", "security-sinks", "file-path", str(row["target"]), "", None, name)
+            store_rows.setdefault(f"{name} {row['target']}", Row(key)).add(row, request.id, lambda: 1)
+    return {row.key.parameter or "" for row in store_rows.values() if row.confirmed()}
+
+
+# ported: RequestValuesSinksTests.twoAssessmentRequestsOpeningAPathWithDifferentValuesShareTheRedactedHashSoTheyConfirm
+def test_two_requests_opening_a_path_with_different_values_confirm_the_parameter() -> None:
+    assert _confirmed(("name=FileName", "/srv/FileName"), ("name=SafeText", "/srv/SafeText")) == {"name"}
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        pytest.param(("a=alpha&b=bravo", "alpha/bravo"), ("a=alpha&b=delta", "alpha/delta"), {"b"}, id="other"),
+        pytest.param(("a=alpha&b=bravo", "alpha/bravo"), ("a=gamma&b=delta", "gamma/delta"), {"a", "b"}, id="both"),
+        pytest.param(
+            ("path=docs/report&name=report", "/srv/docs/report"),
+            ("path=logs/report&name=report", "/srv/logs/report"),
+            {"path"},
+            id="constant-inside-another",
+        ),
+        pytest.param(
+            ("path=docs/report&name=report", "/srv/docs/report"),
+            ("path=docs/errors&name=errors", "/srv/docs/errors"),
+            {"path", "name"},
+            id="varying-inside-another",
+        ),
+        pytest.param(
+            ("path=docs/report&file=report.txt", "/srv/docs/report.txt"),
+            ("path=docs/errors&file=errors.txt", "/srv/docs/errors.txt"),
+            {"path", "file"},
+            id="varying-only-where-two-overlap",
+        ),
+        pytest.param(
+            ("sort=user_name&field=name", "row.user_name"),
+            ("sort=user_name&field=user", "row.user_name"),
+            set[str](),
+            id="same-text",
+        ),
+        pytest.param(
+            ("tag=alpha&tag=bravo&dir=docs", "docs/alpha/bravo"),
+            ("tag=alpha&tag=bravo&dir=logs", "logs/alpha/bravo"),
+            {"dir"},
+            id="constant-given-twice",
+        ),
+        pytest.param(
+            ("tag=alpha&tag=bravo&dir=docs", "docs/alpha/bravo"),
+            ("tag=alpha&tag=delta&dir=docs", "docs/alpha/delta"),
+            {"tag"},
+            id="varying-given-twice",
+        ),
+        pytest.param(
+            ("tag=alpha&tag=bravo&tag=gamma&tag=delta&dir=docs", "docs/alpha/bravo/gamma/delta"),
+            ("tag=alpha&tag=bravo&tag=gamma&tag=sigma&dir=docs", "docs/alpha/bravo/gamma/sigma"),
+            {"tag"},
+            id="varying-given-as-often-as-texts-are-remembered",
+        ),
+    ],
+)
+def test_a_parameter_is_confirmed_only_when_it_varies(
+    first: tuple[str, str], second: tuple[str, str], expected: set[str]
+) -> None:
+    assert _confirmed(first, second) == expected
+
+
+def test_every_sink_kind_has_a_repeat_key_and_a_label() -> None:
+    kinds = set(get_args(Kind))
+    assert set(_KIND_SALTS) == kinds
+    assert set(_KIND_LABELS) == kinds
+    assert len(set(_KIND_SALTS.values())) == len(kinds)

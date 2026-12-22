@@ -633,3 +633,14 @@ def test_miss_cache_and_seen_ring_separate_all_four_sink_kinds() -> None:
     assert held.match(request, hit_text, "command").flags & F_SEEN
     assert not (held.match(request, hit_text, "sql").flags & F_SEEN)
     assert not (held.match(request, hit_text, "url").flags & F_SEEN)
+
+
+def test_a_parameter_hash_covers_the_text_without_the_other_parameters() -> None:
+    match = RequestValues().match(info("a=alpha&b=bravo"), "x alpha y bravo z", "file")
+    assert match.hashes == (keyed_hash("x alpha y  z"), keyed_hash("x  y bravo z"))
+
+
+def test_no_parameter_hash_is_kept_when_the_spans_may_not_cover_the_text() -> None:
+    match = RequestValues().match(info("a=alpha&b=bravo"), "alpha bravo " + "alpha " * 20, "file")
+    assert match.flags & F_OVERFLOW
+    assert match.hashes == ()

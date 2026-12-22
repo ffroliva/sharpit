@@ -91,6 +91,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Security sinks: a request parameter that stayed the same is no longer confirmed because another parameter of the same
+  request changed. A match is confirmed when two requests change the parameter itself and the text it reaches.
 - The `*_violations` tools refuse `offset: null` with "Argument 'offset' must be an integer", as every tool refuses
   `limit: null`.
 - SQL Trace no longer shows 18446744073709551615 as the affected rows of a streamed PyMySQL SELECT.
@@ -107,6 +109,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
   longer count as predicate literals for DB-RUNTIME-001, and on PostgreSQL a quoted name such as the column in
   `INSERT INTO order_values ("createdAt")` is shown; SQLite and MySQL still hide it. The fingerprints of such statements
   change, so a DB-RUNTIME-001 finding dismissed for one of them can be reported again.
+- The Pentesting scan no longer freezes the application when a handler or middleware reads the request until the client
+  disconnects. The scan's two requests are delivered once each, and the disconnect follows when the response has ended
+  or the two-second limit is reached. A handler that never answers is reported as timed out.
+  Both this scan and the HTTP Probe give up the event loop after every body chunk that announces more, so the time limit also cancels a
+  handler that streams without a pause. The HTTP Probe now sends the disconnect when the response has ended, so a
+  handler that waits for it after answering is no longer reported as timed out.
 
 ## [0.12.0] - 2026-12-14
 

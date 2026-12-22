@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -700,3 +701,55 @@ def test_status_text_fallback_and_empty_response_error_match_bootui(handle: list
     assert empty["status"] == 0
     assert empty["statusText"] == "Error"
     assert empty["error"]
+
+
+def _run_http_probe(installed: SharpitHandle, host_app: Any, timeout: float) -> dict[str, Any]:
+    from sharpit.engine import probe as probe_engine
+
+    async def scenario() -> dict[str, Any]:
+        result = await probe_engine.run_probe(
+            host_app,
+            probe_engine.ProbeRequest("GET", "/", "", {}),
+            {"headers": [], "state": {}},
+            "",
+            installed.context.masker,
+            application=lambda: None,
+            timeout=timeout,
+        )
+        if left := asyncio.all_tasks() - {asyncio.current_task()}:
+            await asyncio.wait(left, timeout=1)
+        return result
+
+    return asyncio.run(scenario())
+
+
+def test_the_timeout_cancels_a_handler_that_streams_without_a_pause(handle: list[SharpitHandle]):
+    installed = _install(FastAPI(), handle)
+    ran_to_its_end: list[bool] = []
+
+    async def host_app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        until = time.monotonic() + 1
+        while time.monotonic() < until:
+            await send({"type": "http.response.body", "body": b"", "more_body": True})
+        ran_to_its_end.append(True)
+
+    result = _run_http_probe(installed, host_app, timeout=0.05)
+
+    assert ran_to_its_end == []
+    assert result["error"] == "HTTP Probe timed out after 0.05s"
+
+
+def test_a_handler_that_waits_for_the_disconnect_after_its_answer_is_not_timed_out(handle: list[SharpitHandle]):
+    installed = _install(FastAPI(), handle)
+
+    async def host_app(scope, receive, send):
+        await receive()
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+        await asyncio.wait_for(receive(), timeout=1)
+
+    result = _run_http_probe(installed, host_app, timeout=0.5)
+
+    assert result["status"] == 200
+    assert result["error"] is None

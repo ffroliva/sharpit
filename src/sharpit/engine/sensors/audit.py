@@ -23,9 +23,9 @@ FILE_BASE = sum(map(len, _FILE_KEYS)) + len("files") + len("unknown") + 2 * SCAL
 _SINK_KEYS = (
     "source", "kind", "target", "parameter", "location",
     "numeric", "bareLiteral", "crossesLiteral", "positionUnknown",
-    "callSite", "at", "requestId", "rawHash", "redactedHash",
+    "callSite", "at", "requestId", "rawHash", "parameterHash", "redactedHash",
 )  # fmt: skip
-_SINK_BASE = sum(map(len, _SINK_KEYS)) + len("security-sinks") + 7 * SCALAR_BYTES
+_SINK_BASE = sum(map(len, _SINK_KEYS)) + len("security-sinks") + 8 * SCALAR_BYTES
 
 
 def _sink_row_size(row: Mapping[str, Any]) -> int:
