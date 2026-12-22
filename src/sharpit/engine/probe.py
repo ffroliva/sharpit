@@ -324,16 +324,11 @@ def _detach_timed_out(
     return True
 
 
-class _Channel:
-    """The probe's ASGI ``receive``/``send`` pair: one request body, then a response capped at ``max_body`` bytes."""
+class RequestChannel:
+    """The ASGI ``receive`` of an in-process request: the request once, then a disconnect when ``finished`` is set."""
 
-    def __init__(self, request_body: bytes, max_body: int) -> None:
+    def __init__(self, request_body: bytes = b"") -> None:
         self.request_body = request_body
-        self.max_body = max_body
-        self.sent_body = bytearray()
-        self.headers: list[tuple[bytes, bytes]] = []
-        self.status = 0
-        self.truncated = False
         self.finished = asyncio.Event()
         self._first_receive = True
 
@@ -343,6 +338,18 @@ class _Channel:
             return {"type": "http.request", "body": self.request_body, "more_body": False}
         await self.finished.wait()
         return {"type": "http.disconnect"}
+
+
+class _Channel(RequestChannel):
+    """The probe's ASGI ``receive``/``send`` pair: one request body, then a response capped at ``max_body`` bytes."""
+
+    def __init__(self, request_body: bytes, max_body: int) -> None:
+        super().__init__(request_body)
+        self.max_body = max_body
+        self.sent_body = bytearray()
+        self.headers: list[tuple[bytes, bytes]] = []
+        self.status = 0
+        self.truncated = False
 
     async def send(self, message: dict[str, Any]) -> None:  # NOSONAR - ASGI send protocol requires a coroutine
         if message["type"] == "http.response.start":

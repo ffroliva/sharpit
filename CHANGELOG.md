@@ -96,6 +96,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
   longer count as predicate literals for DB-RUNTIME-001, and on PostgreSQL a quoted name such as the column in
   `INSERT INTO order_values ("createdAt")` is shown; SQLite and MySQL still hide it. The fingerprints of such statements
   change, so a DB-RUNTIME-001 finding dismissed for one of them can be reported again.
+- The Pentesting scan no longer freezes the application when a handler or middleware reads the request until the client
+  disconnects. The scan's two requests are delivered once each, and the disconnect follows when the response has ended
+  or the two-second limit is reached. A handler that never answers is reported as timed out.
 
 ## [0.12.0] - 2026-12-14
 
