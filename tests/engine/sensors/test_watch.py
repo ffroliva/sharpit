@@ -19,7 +19,7 @@ import pytest
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo, internal
 from sharpit.engine.sensors.allocator import TOOL_IDS, MonitoringToolAllocator
 from sharpit.engine.sensors.audit import AuditHub
-from sharpit.engine.sensors.sinks.watch import IDS_TAKEN, Watch, WatchHub, find
+from sharpit.engine.sensors.sinks.watch import IDS_TAKEN, Argument, Watch, WatchHub, find
 
 LIBRARY = "sharpit_test_library"
 SOURCE = """
@@ -91,7 +91,7 @@ def _same(value: Any) -> Any:
 
 
 def watch(qualname: str = "new", argument: str = "name", module: str = LIBRARY, **options: Any) -> Watch:
-    return Watch(module, qualname, argument, _same, **options)
+    return Watch(module, qualname, _same, (Argument(argument, **options),))
 
 
 class Recorder:
@@ -110,11 +110,13 @@ class Recorder:
     def settled(self, reason: str | None, waiting: tuple[str, ...]) -> None:
         self.reason, self.waiting = reason, waiting
 
-    def seen(self, watch: Watch, value: Any, caller: FrameType | None, request: RequestInfo | None) -> None:
-        self.values.append(watch.read(value))
+    def seen(
+        self, watch: Watch, values: tuple[Any, ...], caller: FrameType | None, request: RequestInfo | None
+    ) -> None:
+        self.values.append(watch.read(*values))
         self.callers.append(caller.f_code.co_name if caller is not None else None)
         if self._on_seen is not None:
-            self._on_seen(value)
+            self._on_seen(values[0])
 
     def unread(self) -> None:
         self.skipped += 1
@@ -195,7 +197,7 @@ def test_a_watch_reads_built_in_types_only() -> None:
     except ValueError as error:
         refused = str(error)
     assert "exact built-in types only" in refused
-    assert watch(accepts=(bool, int)).accepts == (bool, int)
+    assert Argument("name", (bool, int)).accepts == (bool, int)
 
 
 def test_sharpits_own_work_is_not_seen_and_the_hosts_is(hub: WatchHub, library: ModuleType) -> None:

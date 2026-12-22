@@ -83,7 +83,7 @@ class GroupStatus:
     waiting: tuple[str, ...]  # modules not imported yet
     errors: int
     runtime_calls: int  # made by the standard library or by sharpit: counted, not listed
-    unread: int  # the argument was not of a type the group reads
+    unread: int  # an argument was not of a type the group reads
 
 
 def algorithm_text(name: str) -> str:
@@ -157,8 +157,10 @@ class CheckGroup:
     def settled(self, reason: str | None, waiting: tuple[str, ...]) -> None:
         self._reason, self._waiting = reason, waiting
 
-    def seen(self, watch: Watch, value: Any, caller: FrameType | None, request: RequestInfo | None) -> None:
-        target = watch.read(value)
+    def seen(
+        self, watch: Watch, values: tuple[Any, ...], caller: FrameType | None, request: RequestInfo | None
+    ) -> None:
+        target = watch.read(*values)
         if target is None:
             return
         attribution = attribute(caller)

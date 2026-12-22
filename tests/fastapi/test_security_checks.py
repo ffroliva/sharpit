@@ -18,7 +18,7 @@ from sharpit import install
 from sharpit.engine.guard import PANEL_ACCESS_DENIED
 from sharpit.engine.sensors.allocator import TOOL_IDS
 from sharpit.engine.sensors.sinks import checks
-from sharpit.engine.sensors.sinks.watch import Watch
+from sharpit.engine.sensors.sinks.watch import Argument, Watch
 from sharpit.fastapi.adapter import SharpitHandle
 
 API = "/sharpit/api"
@@ -41,7 +41,7 @@ def _import_crypto() -> ModuleType:
 def _one_group(monkeypatch: pytest.MonkeyPatch, recorded_audit_hook: list[Any]) -> Iterator[None]:
     if _ids() != [None, None]:
         pytest.skip("tool ids 3 and 4 are occupied")
-    watch = Watch(CRYPTO, "digest", "name", lambda name: name if name == "MD5" else None)
+    watch = Watch(CRYPTO, "digest", lambda name: name if name == "MD5" else None, (Argument("name"),))
     group = checks.GroupSpec("weak-digests", "weak digests", checks.WEAK_DIGEST, (watch,))
     monkeypatch.setattr(checks, "CHECK_GROUPS", (group,))
     yield

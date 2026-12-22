@@ -25,7 +25,7 @@ import json, sys, time, types
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.sensors.lane import build_lane
 from sharpit.engine.sensors.sinks import checks
-from sharpit.engine.sensors.sinks.watch import Watch
+from sharpit.engine.sensors.sinks.watch import Argument, Watch
 
 CALLS, ROUNDS = @CALLS@, @ROUNDS@
 crypto = types.ModuleType("budget_crypto")
@@ -36,7 +36,7 @@ def reader(name):
     return name if name == "MD5" else None
 
 def group(module):
-    return checks.GroupSpec(module, module, checks.WEAK_DIGEST, (Watch(module, "digest", "name", reader),))
+    return checks.GroupSpec(module, module, checks.WEAK_DIGEST, (Watch(module, "digest", reader, (Argument("name"),)),))
 
 def lane_for(*groups):
     checks.CHECK_GROUPS = groups

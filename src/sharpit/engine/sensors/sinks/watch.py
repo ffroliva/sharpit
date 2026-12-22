@@ -34,25 +34,40 @@ _TOOL_IDS = range(6)
 
 
 @dataclass(frozen=True, slots=True)
-class Watch:
-    """One function to watch, and the one argument its reader needs.
+class Argument:
+    """One argument a watch reads: its value, of exactly one of the ``accepts`` types.
 
-    ``read`` gets the argument's value, of exactly one of the ``accepts`` types, and answers what the watcher records,
-    or None. It belongs to the watch, not to an application: the hub holds the watcher weakly, never the watch.
+    ``accepts=None`` hands over the name of the value's type instead, and never touches the value. An ``optional``
+    argument may be a key of the function's ``**`` parameter; it is read as None when the call does not pass it.
+    """
+
+    name: str
+    accepts: tuple[type, ...] | None = (str,)
+    optional: bool = False
+    accepted_ids: frozenset[int] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        accepts = self.accepts or ()
+        if any(kind not in _READABLE for kind in accepts):
+            raise ValueError("a watch reads exact built-in types only: str, bytes, int, bool, float")
+        # by id: comparing a type runs its metaclass's ``__eq__``, which is the host's code
+        object.__setattr__(self, "accepted_ids", frozenset(map(id, accepts)))
+
+
+@dataclass(frozen=True, slots=True)
+class Watch:
+    """One function to watch, and the arguments its reader needs: none, one or several.
+
+    ``read`` gets one value per argument, in their order, and answers what the watcher records, or None. It belongs to
+    the watch, not to an application: the hub holds the watcher weakly, never the watch. With ``own_calls`` off, a call
+    made by the watched function's own top-level package is left out.
     """
 
     module: str
     qualname: str
-    argument: str
-    read: Callable[[Any], Any]
-    accepts: tuple[type, ...] = (str,)
-    accepted_ids: frozenset[int] = field(init=False, repr=False, compare=False)
-
-    def __post_init__(self) -> None:
-        if any(kind not in _READABLE for kind in self.accepts):
-            raise ValueError("a watch reads exact built-in types only: str, bytes, int, bool, float")
-        # by id: comparing a type runs its metaclass's ``__eq__``, which is the host's code
-        object.__setattr__(self, "accepted_ids", frozenset(map(id, self.accepts)))
+    read: Callable[..., Any]
+    arguments: tuple[Argument, ...] = ()
+    own_calls: bool = True
 
     @property
     def name(self) -> str:
@@ -74,10 +89,12 @@ class Watcher(Protocol):
         """``reason``: why nothing of it is watched, or None; ``waiting``: its modules not imported yet."""
         ...
 
-    def seen(self, watch: Watch, value: Any, caller: FrameType | None, request: RequestInfo | None) -> None: ...
+    def seen(
+        self, watch: Watch, values: tuple[Any, ...], caller: FrameType | None, request: RequestInfo | None
+    ) -> None: ...
 
     def unread(self) -> None:
-        """A watched call whose argument was not of an accepted type."""
+        """A watched call with an argument that was not of an accepted type."""
         ...
 
     def failed(self, error: Exception) -> None: ...
@@ -117,8 +134,9 @@ def find(watch: Watch) -> CodeType | str | None:
             return f"{watch.name} was not found"
         return f"{watch.name} is not a Python function, so its calls cannot be watched"
     code = function.__code__
-    if watch.argument not in _parameters(code):
-        return f"{watch.name} has no parameter named {watch.argument}"
+    for argument in watch.arguments:
+        if argument.name not in _parameters(code):
+            return f"{watch.name} has no parameter named {argument.name}"
     return code
 
 
@@ -289,9 +307,9 @@ class WatchHub:
                 continue
             try:
                 watch = watcher.watches[position]
-                value: object = frame.f_locals[watch.argument]
-                if id(type(value)) in watch.accepted_ids:
-                    watcher.seen(watch, value, frame.f_back, request)
+                value: object = frame.f_locals[watch.arguments[0].name]
+                if id(type(value)) in watch.arguments[0].accepted_ids:
+                    watcher.seen(watch, (value,), frame.f_back, request)
                 else:
                     watcher.unread()
             except Exception as error:  # noqa: BLE001 - one watcher's error is its own

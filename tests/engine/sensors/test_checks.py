@@ -22,7 +22,7 @@ from sharpit.engine.sensors.audit import AuditHub
 from sharpit.engine.sensors.lane import SensorLane, build_lane
 from sharpit.engine.sensors.sinks import checks
 from sharpit.engine.sensors.sinks.checks import WEAK_CIPHER, WEAK_DIGEST, GroupSpec
-from sharpit.engine.sensors.sinks.watch import Watch
+from sharpit.engine.sensors.sinks.watch import Argument, Watch
 
 CRYPTO = "sharpit_test_crypto"
 STDLIB = os.path.dirname(os.__file__)
@@ -60,9 +60,11 @@ def _weak(name: str) -> str | None:
     return name if name.startswith(("MD5", "DES")) else None
 
 
-DIGESTS = GroupSpec("weak-digests", "weak digests", WEAK_DIGEST, (Watch(CRYPTO, "digest", "name", _weak),))
-CIPHERS = GroupSpec("weak-ciphers", "weak ciphers", WEAK_CIPHER, (Watch(CRYPTO, "cipher", "name", _weak),))
-RENAMED = GroupSpec("weak-digests", "weak digests", WEAK_DIGEST, (Watch(CRYPTO, "digest", "algorithm", _weak),))
+DIGESTS = GroupSpec("weak-digests", "weak digests", WEAK_DIGEST, (Watch(CRYPTO, "digest", _weak, (Argument("name"),)),))
+CIPHERS = GroupSpec("weak-ciphers", "weak ciphers", WEAK_CIPHER, (Watch(CRYPTO, "cipher", _weak, (Argument("name"),)),))
+RENAMED = GroupSpec(
+    "weak-digests", "weak digests", WEAK_DIGEST, (Watch(CRYPTO, "digest", _weak, (Argument("algorithm"),)),)
+)
 
 
 @pytest.fixture
