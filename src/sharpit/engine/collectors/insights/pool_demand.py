@@ -39,7 +39,7 @@ class Held(NamedTuple):
     request_id: str | None
     request: Request | None
     still_open: bool
-    reserved: bool = False  # kept by the journal only because it was held long: in no count and no median
+    reserved: bool = False  # kept by the journal only because it was held long: left out of the checkouts and medians
 
 
 @dataclass(frozen=True)
@@ -82,6 +82,7 @@ class Demand:
 class Analysis:
     demands: tuple[tuple[Demand, Measurement], ...]
     timeouts: tuple[Owner, ...]
+    reserved_timeouts: int  # those of them the journal kept only because they failed
     touched: frozenset[str]  # the requests with a connection, a failed connect or a timeout
     unplaced: int  # connection events without a data source name or a checkout time
 
@@ -217,6 +218,7 @@ class _Collector:
         self.demands: dict[str, Demand] = {}
         self.touched: set[str] = set()
         self.unplaced = 0
+        self.reserved_timeouts = 0
 
     @cached_property
     def requests(self) -> dict[str, Request]:
@@ -275,20 +277,23 @@ class _Collector:
     def timeouts(self) -> Iterator[Owner]:
         """The timeouts, then the errors the application raised from one. The same timeout can be logged and then
         wrapped, so a wrapper counts only in a request without a timeout yet: the count stays a minimum."""
-        wrappers: list[dict[str, object]] = []
+        wrappers: list[tuple[int, dict[str, object]]] = []
+        reserved = self.snapshot.reserved.get("exception", 0)
         counted: set[str | None] = set()
-        for event in self.snapshot.records.get("exception", ()):
+        for position, event in enumerate(self.snapshot.records.get("exception", ())):
             types = event.get("types")
             if event.get("exceptionClass") == POOL_TIMEOUT:
                 owner = self._owner(event)
                 counted.add(owner[0])
+                self.reserved_timeouts += position < reserved
                 yield owner
             elif isinstance(types, list) and POOL_TIMEOUT in cast("list[object]", types):
-                wrappers.append(event)
-        for event in wrappers:
+                wrappers.append((position, event))
+        for position, event in wrappers:
             owner = self._owner(event)
             if owner[0] not in counted:
                 counted.add(owner[0])
+                self.reserved_timeouts += position < reserved
                 yield owner
 
 
@@ -303,6 +308,7 @@ def analyse(snapshot: Snapshot) -> Analysis:
     return Analysis(
         tuple((d, _measured(snapshot, d, _elsewhere(demands, d.data_source), window_doubts)) for d in demands),
         timeouts,
+        collector.reserved_timeouts,
         frozenset(collector.touched),
         collector.unplaced,
     )

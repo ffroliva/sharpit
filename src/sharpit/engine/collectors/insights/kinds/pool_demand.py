@@ -196,12 +196,17 @@ def _finding(snapshot: Snapshot, analysis: Analysis) -> Finding:
     measurements = [m for _, m in analysis.demands]
     timed_out = {request_id for request_id, _ in timeouts if request_id}
     asked = timed_out | {lease.request_id for lease in held if lease.request_id}
+    total, old = counted(len(timeouts), "checkout"), analysis.reserved_timeouts
+    if old:
+        total += f" timed out ({old} of them kept by the journal only because {'it' if old == 1 else 'they'} failed)"
+    else:
+        total += " timed out"
     return Finding(
         key=SUBJECT,
         subject=SUBJECT,
         sufficient=True,
         sentence=(
-            f"At least {counted(len(timeouts), 'checkout')} timed out: {_where(timeouts)}. SQLAlchemy does not report "
+            f"At least {total}: {_where(timeouts)}. SQLAlchemy does not report "
             f"which pool a timeout came from. {_pools(snapshot.pools)}{_holds(analysis)}"
         ),
         eligible=max(1, len(asked)),

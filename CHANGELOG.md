@@ -97,7 +97,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
   its profile was read. A profile whose other events were evicted says so. `oldestRetainedAt` and the `firstEventAt` of
   an insights report can now be the time of a reserved event, older than the events around it. The percentiles of a
   request's route comparison, the rates and percentiles of the Live Activity KPIs, and the checkouts and median holds of
-  `pool-demand` leave out the events kept only by the reserve.
+  `pool-demand` leave out the events kept only by the reserve. A rate measured by none but those events is null, shown as
+  a dash, and `pool-demand` says how many of its timeouts they are.
 - SQL text reads `in`, `values`, `like`, `ilike` and `array` as keywords only as whole words, as BootUI 2.8.0 does for
   `in`, `like` and `ilike`. `check_in(1, 2)` is shown as `check_in(?, ?)` instead of `check_in(?)`, its arguments no
   longer count as predicate literals for DB-RUNTIME-001, and on PostgreSQL a quoted name such as the column in

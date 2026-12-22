@@ -415,7 +415,8 @@ def _kpis(decided: list[Decided], unbroken_from: int, masked: _Masked, health: s
     """``JournalActivityFeed.kpis`` (``JournalActivityFeed.java:330-426``) over the window's decisions, oldest first
     as BootUI walks its entries; only the slowest request is masked whole, for its path and route. The rates and the
     percentiles leave out the events older than the unbroken run, which the journal kept because they failed or were
-    slow; the slowest request, the slowest statement and the exceptions are facts of every event."""
+    slow; the slowest request, the slowest statement and the exceptions are facts of every event. A rate whose events
+    are all of that older kind is ``None``: nothing was measured."""
     oldest = decided[::-1]
     requests = [(feed, _exchange(d)) for feed, d in oldest if d.source == "http" and readable(d, feed.stamp)]
     slowest = max(requests, key=lambda item: item[1]["durationMs"], default=None)  # the first of a tie, as kpis_from
@@ -425,14 +426,19 @@ def _kpis(decided: list[Decided], unbroken_from: int, masked: _Masked, health: s
     groups = {d.group_id for _, d in oldest if d.source == "exception" and d.group_id is not None}
     statement_durations = (duration_ms(d) for _, d in statements)
     max_sql_ms = max((ms for ms in statement_durations if ms is not None), default=None)
-    return kpis_from(
+    stamped = [(feed, d.epoch_millis) for feed, d in statements if d.epoch_millis is not None]
+    sql_stamps = [stamp for feed, stamp in stamped if feed.sequence >= unbroken_from]
+    kpis = kpis_from(
         health,
         [exchange for feed, exchange in requests if feed.sequence >= unbroken_from],
-        [d.epoch_millis for feed, d in statements if d.epoch_millis is not None and feed.sequence >= unbroken_from],
+        sql_stamps,
         max_sql_ms,
         len(groups),
         None if slowest is None else slowest[1],
     )
+    if stamped and not sql_stamps:
+        kpis["sqlPerMinute"] = None
+    return kpis
 
 
 def _ordered(decided: list[Decided]) -> list[Decided]:

@@ -62,13 +62,17 @@ def kpis_from(
     slowest: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The KPIs of ``exchanges`` (rows with ``durationMs``, ``startNs``, ``status``, ``path``, the route fields), of
-    which the slowest is shown unless the caller names another."""
+    which the slowest is shown unless the caller names another. A named slowest with no exchange leaves the rates
+    unmeasured."""
     durations = sorted(r["durationMs"] for r in exchanges)
+    unmeasured = slowest is not None and not exchanges
     slowest = slowest or max(exchanges, key=lambda r: r["durationMs"], default=None)
     errors = sum(r["status"] >= 400 for r in exchanges)
     return {
-        "requestsPerMinute": round(per_minute([r["startNs"] // 1_000_000 for r in exchanges]), 2),
-        "errorRatePercent": round(100 * errors / len(exchanges), 2) if exchanges else 0.0,
+        "requestsPerMinute": None
+        if unmeasured
+        else round(per_minute([r["startNs"] // 1_000_000 for r in exchanges]), 2),
+        "errorRatePercent": None if unmeasured else round(100 * errors / len(exchanges), 2) if exchanges else 0.0,
         "p50LatencyMs": percentile(durations, 50),
         "p95LatencyMs": percentile(durations, 95),
         "slowestEndpoint": slowest["path"] if slowest else None,
