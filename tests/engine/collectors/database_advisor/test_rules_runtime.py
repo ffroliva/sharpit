@@ -64,6 +64,19 @@ def test_runtime_001_placeholder_list_lengths_count_once() -> None:
     assert outcome == []
 
 
+def test_runtime_001_arguments_of_a_function_ending_in_in_are_not_predicate_literals() -> None:
+    assert _check(_raw("SELECT check_in(1) FROM t", "SELECT check_in(2) FROM t")) == []
+
+
+def test_runtime_001_still_reports_an_in_list_beside_a_function_ending_in_in() -> None:
+    outcome = _check(
+        _raw("SELECT check_in(1) FROM t WHERE id IN (1)", "SELECT check_in(1) FROM t WHERE id IN (2)"),
+    )
+
+    assert isinstance(outcome, list)
+    assert len(outcome) == 1
+
+
 def test_runtime_001_one_text_is_not_a_variation() -> None:
     outcome = _check(_raw("SELECT * FROM t WHERE id = 1", "SELECT * FROM t WHERE id = 1"))
 
