@@ -1,0 +1,2 @@
+route:POST /activity/journal/clear	adapted	sharpit accepts only the JSON value true for confirm and answers an unreadable body as an unconfirmed one, where Jackson also coerces the text "true" and a non-zero number and Spring answers its own 400; the gates, their order, the statuses and the result match BootUI 2.8.0.
+dto:RuntimeJournalClearResult.message	adapted	sharpit keeps no agent-evidence totals (agentEvidence is null), so the message does not name the cleared agent evidence; the Side Effects rows are dropped in the same action.

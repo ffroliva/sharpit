@@ -29,9 +29,14 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - Runtime Insights check `large-result-set`, ported from BootUI, reports a SELECT that returned 500 rows or more, or an
   unlimited one that returned 100 or more beside a page of the same table. It judges psycopg 3, asyncpg and PyMySQL
   results that are not streamed; a SELECT whose row count is not known is counted as not judged.
+- `POST /sharpit/api/activity/journal/clear`, ported from BootUI's **Clear recording**, empties the runtime journal, the
+  Side Effects rows and the retained HTTP exchanges. It needs the body `{"confirm": true}`; the counts since startup
+  stay, and a request running during the clear is left out of Runtime Insights.
 
 ### Changed
 
+- The Live Activity panel is action-capable, as in BootUI: `SHARPIT_READ_ONLY` and
+  `SHARPIT_PANELS_ACTIVITY_READ_ONLY` refuse its action, and `GET /sharpit/api/panels` reports it as read-only then.
 - The FastAPI advisor no longer evaluates its framework-neutral checks on an application that serves no FastAPI
   route, such as a plain Starlette application: the scan reports `DISABLED`. A FastAPI application mounted inside a
   Starlette application is still scanned.

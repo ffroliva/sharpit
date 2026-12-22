@@ -215,6 +215,8 @@ Under `SHARPIT_EXPOSE_VALUES=METADATA_ONLY` the journal withholds its events, so
 the warning "The runtime journal withholds its events under metadata-only exposure, so Live Activity is showing the
 buffers." With the journal off (`SHARPIT_RUNTIME_JOURNAL_ENABLED=false`), `?source=journal` adds the warning that this
 feed comes from the panel buffers.
+`POST {api}/activity/journal/clear` with `{"confirm": true}` (REST only) empties the journal, the Side Effects rows and
+the retained HTTP exchanges; the read-only settings refuse it.
 
 Data rows are listed with `relationships: null` and the reason "Mappers are not configured yet: the app has not run a
 query" until the app's first query has configured the mappers. PostgreSQL query text is masked (string, dollar-quoted
