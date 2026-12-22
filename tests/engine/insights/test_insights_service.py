@@ -215,10 +215,11 @@ def test_insights_report_golden_keys_23() -> None:
     assert report["available"] is True
     assert list(report) == [
         "available", "unavailableReason", "window", "coverage", "checks", "observations", "limitations",
-        "notExercised", "notExercisedOmitted",
+        "notExercised", "notExercisedOmitted", "exercisedOwnerCounts",
     ]  # fmt: skip
     assert list(report["window"]) == [
         "runId", "firstEventAt", "lastEventAt", "retainedEvents", "requests", "evictedEvents", "droppedEvents",
+        "recordingClears", "captureInterrupted", "unsampledRequests",
     ]  # fmt: skip
     assert {tuple(row) for row in report["coverage"]} == {
         ("source", "events", "byRequestId", "byExecutionId", "byTraceId", "unlinked", "dropped")

@@ -6,7 +6,9 @@ journal lock. Insight text is built only from journal fields, which are masked a
 
 from __future__ import annotations
 
+import hashlib
 import logging
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Protocol, cast
@@ -47,6 +49,7 @@ UNKNOWN_SUFFIX = " in this run's retained events: it may have been evicted or cl
 UNCOUNTED_WITHHELD = "Some recorded work was not counted; the detail is withheld under METADATA_ONLY exposure."
 TEXT_OMITTED = "The text of this observation is withheld under METADATA_ONLY exposure: counts, ids and statuses only."
 MAX_EXEMPLARS, MAX_EVIDENCE_ROWS = 3, 20  # RuntimeInsightsService.MAX_EXEMPLARS, MAX_EVIDENCE_ROWS
+MAX_EXERCISED_OWNERS = 1024  # RuntimeInsightsReportDto.MAX_EXERCISED_OWNERS
 
 Row = dict[str, object]
 Mask = Callable[[str], str | None]  # None: METADATA_ONLY shows no text
@@ -71,6 +74,11 @@ class Observation(Protocol):
 
 def id_of(kind: str, key: str) -> str:
     return f"{kind}:{stable_hash(key)}"
+
+
+def owner_digest(owner: str) -> str:
+    """SHA-256 digest of a masked route owner (``RuntimeInsightsService.ownerDigest``)."""
+    return hashlib.sha256(f"owner:{owner}".encode()).hexdigest()
 
 
 def _not_recorded(source: str) -> str:
@@ -229,13 +237,49 @@ def _coverage(snapshot: Snapshot) -> list[Row]:
     return rows
 
 
+def _capture_interrupted(snapshot: Snapshot) -> bool:
+    """Whether capture is paused, request capture is not armed, or any event was lost or cleared (BootUI
+    ``captureInterrupted``)."""
+    status = snapshot.status
+    return bool(
+        snapshot.http_suspended
+        or "http" in snapshot.unarmed
+        or snapshot.loss_horizon is not None
+        or snapshot.cleared_events
+        or int(status["evictedEvents"]) > 0
+        or int(status["droppedEvents"]) > 0
+    )
+
+
 def _window(snapshot: Snapshot) -> Row:
     status, left_out = snapshot.status, snapshot.request_index.left_out
     return {
         "runId": status["runId"], "firstEventAt": status["oldestRetainedAt"], "lastEventAt": snapshot.newest_at,
         "retainedEvents": status["retainedEvents"], "requests": len(snapshot.records.get("http", ())) - left_out,
         "evictedEvents": status["evictedEvents"], "droppedEvents": status["droppedEvents"],
+        "recordingClears": snapshot.clears, "captureInterrupted": _capture_interrupted(snapshot),
+        "unsampledRequests": 0,
     }  # fmt: skip
+
+
+def _exercised_owner_counts(snapshot: Snapshot, mask: Mask) -> dict[str, int]:
+    """SHA-256 digests of masked exercised routes mapped to retained request counts, each route masked once.
+
+    Fails closed to ``{}`` under METADATA_ONLY exposure or when distinct digests exceed ``MAX_EXERCISED_OWNERS``.
+    BootUI also counts a transaction that is read-only or did ORM work: the capture records neither, so none qualifies.
+    """
+    if mask("") is None:
+        return {}
+    counts: dict[str, int] = {}
+    for route, requests in Counter(request.route for request in snapshot.requests).items():
+        owner = mask(route) if route.strip() else None
+        if not owner or not owner.strip():
+            continue
+        digest = owner_digest(owner)
+        counts[digest] = counts.get(digest, 0) + requests  # two routes can mask to one owner
+        if len(counts) > MAX_EXERCISED_OWNERS:
+            return {}
+    return dict(sorted(counts.items()))
 
 
 def _left_out(units: int) -> str | None:
@@ -274,7 +318,7 @@ def _report(
     return {
         "available": available, "unavailableReason": reason, "window": window, "coverage": coverage,
         "checks": checks, "observations": observations, "limitations": limitations, "notExercised": [],
-        "notExercisedOmitted": 0,
+        "notExercisedOmitted": 0, "exercisedOwnerCounts": {},
     }  # fmt: skip
 
 
@@ -323,7 +367,10 @@ class InsightsService:
 
     def report(self) -> Row:
         report, _, snapshot = self._build()
-        if snapshot is not None and self.declared_routes is not None:
+        if snapshot is None:
+            return report
+        report["exercisedOwnerCounts"] = _exercised_owner_counts(snapshot, self._mask)
+        if self.declared_routes is not None:
             missing = not_exercised.list_for(
                 snapshot,
                 self.declared_routes,
@@ -376,7 +423,15 @@ class InsightsService:
         )
         rows = [row for row, _ in found]
         return (
-            _report(True, None, _window(snapshot), _coverage(snapshot), checks, rows, _limitations(snapshot)),
+            _report(
+                True,
+                None,
+                _window(snapshot),
+                _coverage(snapshot),
+                checks,
+                rows,
+                _limitations(snapshot),
+            ),
             {str(row["id"]): (row, finding) for row, finding in found},
             snapshot,
         )
