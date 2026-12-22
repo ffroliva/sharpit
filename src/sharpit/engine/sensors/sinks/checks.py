@@ -17,6 +17,12 @@ from types import FrameType
 from typing import Any
 
 from sharpit.engine.capture.correlation import RequestInfo
+from sharpit.engine.capture.frames import (
+    first_application_frame,
+    is_application_frame,
+    is_hand_over_frame,
+    is_runtime_frame,
+)
 from sharpit.engine.sensors.sinks.watch import Watch, WatchHub, hub
 
 SECURITY_SINKS = "security-sinks"
@@ -81,17 +87,33 @@ class GroupStatus:
 
 
 def algorithm_text(name: str) -> str:
-    return ""  # not implemented
+    return _NOT_ALGORITHM.sub("?", name[:MAX_ALGORITHM])
 
 
 def frame_name(frame: FrameType) -> str:
-    del frame
-    return ""  # not implemented
+    """``module:qualname``, from exact strings only: a module's ``__name__`` is the host's object."""
+    module = dict[str, object].get(frame.f_globals, "__name__")
+    name = f"{module if type(module) is str else '?'}:{frame.f_code.co_qualname}"[:MAX_NAME]
+    return name if name.isprintable() else "".join(char if char.isprintable() else "?" for char in name)
 
 
 def attribute(caller: FrameType | None) -> tuple[str, str | None, str | None] | None:
-    del caller
-    return LIBRARY, None, None  # not implemented
+    """``(origin, call site, location)`` of a watched call, or None when Python or sharpit itself made it.
+
+    Code that only calls what it was handed (a thread pool, ``functools``) is looked through: the check was asked for
+    by whoever handed the function over. With no caller left, that code is named as the library.
+    """
+    frame = caller
+    while frame is not None and is_hand_over_frame(frame.f_code.co_filename):
+        frame = frame.f_back
+    if frame is None:
+        return LIBRARY, None, None if caller is None else frame_name(caller)
+    if is_application_frame(frame.f_code.co_filename):
+        return APPLICATION, frame_name(frame), None
+    if is_runtime_frame(frame.f_code.co_filename):
+        return None
+    above = first_application_frame(frame.f_back)
+    return LIBRARY, None if above is None else frame_name(above), frame_name(frame)
 
 
 class CheckGroup:
@@ -125,7 +147,12 @@ class CheckGroup:
 
     @property
     def status(self) -> GroupStatus:
-        return GroupStatus(self._spec.label, "not implemented", (), -1, -1, -1)
+        reason = (
+            f"switched off after {MAX_ERRORS} internal errors, the last: {self._last_error}"
+            if self.spent
+            else self._reason
+        )
+        return GroupStatus(self._spec.label, reason, self._waiting, self._errors, self._runtime_calls, self._unread)
 
     def settled(self, reason: str | None, waiting: tuple[str, ...]) -> None:
         self._reason, self._waiting = reason, waiting
@@ -180,10 +207,16 @@ class SecurityChecks:
         return {name: group.status for name, group in self._groups.items()}
 
     def switch(self, on: bool) -> None:
-        del on  # not implemented
+        if on is self._on:
+            return
+        self._on = on
+        for group in self._groups.values():
+            (self._hub.enable if on else self._hub.disable)(group)
 
     def request_started(self) -> None:
-        """Not implemented."""
+        """Watch what the host imported since the last request."""
+        if self._on and self._groups:
+            self._hub.refresh()
 
     def record(self, event: str, args: tuple[Any, ...]) -> tuple[Mapping[str, object], ...]:
         del event, args

@@ -176,8 +176,8 @@ the 0.7.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 | G1 | docs:recipe-compact-answers | partial | Bounded DTOs exist; BootUI compact-answer facility does not. |
 | G1 | docs:recipe-protocol-eras | n-a | No corresponding sharpit protocol eras. |
 | G2 | mcp:prompt-diagnose_runtime_issue | partial | Replaces BootUI-only code-path inventory and request-input sink evidence with available request profiles, traces, SQL traces, logs, and an explicit unavailable-evidence statement. |
-| G2 | mcp:prompt-diagnose_runtime_issue | partial | Changes Java-agent wording and BootUI evidence references to sharpit runtime evidence; sharpit does not collect the named code-path or sink signals. |
-| G2 | mcp:prompt-diagnose_runtime_issue | partial | Omits JDK-only deserialization filters, weak-algorithm and trust-manager checks because sharpit has no matching runtime sensor; security findings remain source/configuration checks. |
+| G2 | mcp:prompt-diagnose_runtime_issue | partial | Changes Java-agent wording and BootUI evidence references to sharpit runtime evidence; sharpit does not collect the named code-path signals. |
+| G2 | mcp:prompt-diagnose_runtime_issue | partial | Omits JDK-only deserialization filters and trust managers; names the security-sinks sensor's checks by their reason, which reads none run in this version. |
 | G2 | mcp:prompt-diagnose_runtime_issue | partial | Applies sharpit's text masker to supplied argument values before rendering, as required by sharpit's MCP secret-masking invariant. |
 | G2 | mcp:prompt-verify_after_change | partial | Sharpit has no changed-code inventory, method probes, runtime-impact query, or previous-run comparison; the prompt directs users to runtime/SQL evidence and states these limits. |
 | G2 | mcp:prompt-verify_after_change | partial | Changes Java-agent and Java method-signature examples to Python/FastAPI-neutral change, dependency, and route wording. |
@@ -188,7 +188,7 @@ the 0.7.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 | G2 | mcp:prompt-review_application | partial | Keeps BootUI's bounded-context and relevant-advisor workflow while omitting Java-specific scan side effects unavailable in sharpit. |
 | G2 | mcp:prompt-review_application | partial | Applies sharpit's text masker to supplied argument values before rendering, as required by sharpit's MCP secret-masking invariant. |
 | G2 | mcp:prompt-assess_application | partial | Replaces BootUI-only memory scan and method probe actions with sharpit's vulnerability, database-advisor, and enabled advisor scans, and keeps pentest_scan as an in-process GET and OPTIONS; each remains subject to approval. |
-| G2 | mcp:prompt-assess_application | partial | Replaces BootUI agent security-sinks sensor settings with an explicit unavailable-evidence note because sharpit has no matching sensor. |
+| G2 | mcp:prompt-assess_application | partial | Names sharpit's own security-sinks settings; the sensor's security checks need no request-value matching, as in BootUI, but none runs in this version. |
 | G2 | mcp:prompt-assess_application | partial | Adapts JVM identity, snapshot, and tracing wording to Python/FastAPI runtime identity, process snapshots, and sharpit's available exception, trace, request, and SQL evidence. |
 | G2 | mcp:prompt-assess_application | partial | Limits application identity to sharpit's FastAPI adapter and marks Spring MVC, WebFlux, Quarkus, native-image, and CRaC readiness as outside this lane's observed capabilities. |
 | G2 | mcp:prompt-assess_application | partial | Replaces BootUI agent-only code inventory and advisor detail with sharpit's bounded reports, identifiers, and enabled advisor scans. |
@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (127 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (134 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -839,3 +839,10 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (127 entries):
 | offset | tool:get_mappings | adapted | sharpit adds an optional offset argument (integer, minimum 0, default 0) so that results past the first page can be read, where BootUI 2.8.0 takes query and limit only; the newest-first views (get_sql_traces, get_log_tail, get_live_activity) take no offset because their rows shift between calls. |
 | offset | tool:get_loggers | adapted | sharpit adds an optional offset argument (integer, minimum 0, default 0) so that results past the first page can be read, where BootUI 2.8.0 takes query and limit only; the newest-first views (get_sql_traces, get_log_tail, get_live_activity) take no offset because their rows shift between calls. |
 | offset | tool:get_beans | adapted | sharpit adds an optional offset argument (integer, minimum 0, default 0) so that results past the first page can be read, where BootUI 2.8.0 takes query and limit only; the newest-first views (get_sql_traces, get_log_tail, get_live_activity) take no offset because their rows shift between calls. |
+| sensor-foundation | sensor:security-sinks.checks | partial | The check rows, their groups, attribution, error budget and status texts are ported; no group is registered, so the sensor reports "Security checks: none run" and records no weak-digest, weak-cipher or XML-parser row in this version. |
+| sensor-foundation | sensor:security-sinks.hooks | adapted | BootUI instruments JDK methods in bytecode; sharpit sets a local sys.monitoring event on a named Python function, so a function implemented in C, or one whose module is not imported yet, is not watched, and the group's reason or limitation says so. |
+| sensor-foundation | sensor:security-sinks.group-off | adapted | A BootUI group is off when its self-test fails; a sharpit group is off when a watched function or argument is missing, both monitoring tool ids are taken, or a watched coroutine or generator would run beside another tool that listens to handled exceptions. |
+| sensor-foundation | sensor:security-sinks.origin | adapted | The JDK's own use is the standard library's or sharpit's own here. functools, threading and the thread pool are looked through as BootUI looks through reflection frames; a function handed to a thread pool leaves no application frame and is listed as a library's. |
+| sensor-foundation | dto:JavaAgentSensorToggleDto:security-sinks | adapted | As in BootUI, the sensor can be switched on without request-value matching, which is still built only at startup. Its optInReason also names the monitoring tool id that the security checks hold. |
+| sensor-foundation | dto:SideEffectsSensorDto.reason:security-sinks | adapted | "JDK checks" reads "Security checks", and a group waiting for its module is named with that module. A sensor that is off says so before the request-value setting. |
+| sensor-foundation | dto:SideEffectsRowDto.detail:checks | adapted | The weak-cipher sentence suggests AES-GCM instead of the JCA name AES/GCM/NoPadding, and the parser sentence names Python call sites as module:qualname. |

@@ -39,13 +39,18 @@ def is_application_frame(filename: str) -> bool:
 @functools.lru_cache(maxsize=4096)
 def is_runtime_frame(filename: str) -> bool:
     """True for the standard library's own code and sharpit's, never for an installed package's."""
-    return not filename
+    if filename.startswith("<"):
+        return filename.startswith("<frozen ")
+    path = os.path.normcase(os.path.abspath(filename))
+    if path.startswith(_SHARPIT):
+        return True
+    return path.startswith(_STDLIB) and not _PACKAGE_DIRS & set(path.split(os.sep))
 
 
 @functools.lru_cache(maxsize=4096)
 def is_hand_over_frame(filename: str) -> bool:
     """True for the standard-library modules that call what they were handed: a frame there did not choose the call."""
-    return not filename
+    return os.path.normcase(os.path.abspath(filename)) in _HAND_OVER
 
 
 def _greenlet_parent() -> Any:

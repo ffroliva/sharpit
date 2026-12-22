@@ -38,6 +38,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The `security-sinks` sensor can be switched on without `SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true`. It then runs
+  its security checks only and holds no request value. No check runs in this version: the sensor's reason in Side
+  Effects reads "Security checks: none run". Previously the switch was not offered.
 - The Live Activity panel is action-capable, as in BootUI: `SHARPIT_READ_ONLY` and
   `SHARPIT_PANELS_ACTIVITY_READ_ONLY` refuse its action, and `GET /sharpit/api/panels` reports it as read-only then.
 - The FastAPI advisor no longer evaluates its framework-neutral checks on an application that serves no FastAPI

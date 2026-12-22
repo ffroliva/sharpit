@@ -2,6 +2,8 @@
 
 import re
 
+from sharpit.engine.sensors.sinks.checks import KINDS, LIBRARY, WEAK_DIGEST, XML_PARSER
+
 SEEN_ONCE = " Seen in one request so far."
 OTHER = (
     "Request input reached more sinks than this table keeps apart; their parameters and"
@@ -75,12 +77,29 @@ def detail(kind: str, parameter: str | None, target: str | None, confirmed: bool
 
 def is_check(kind: str) -> bool:
     """Whether a security-sinks row's kind is a security check's: it names no request parameter."""
-    return kind == ""
+    return kind in KINDS
 
 
 def check_detail(kind: str, target: str, call_site: str | None, origin: str | None, location: str | None) -> str:
-    del kind, target, call_site, origin, location
-    return ""
+    """Describe a check row: what was asked for and by whom, never that it is a vulnerability."""
+    library = origin == LIBRARY
+    who = "application code"
+    at = "" if call_site is None else f" at `{call_site}`"
+    if library:
+        who = f"library code {'(frame not kept)' if location is None else f'`{location}`'}"
+        at = " (no application frame on the stack)" if call_site is None else f" for application frame `{call_site}`"
+    if kind == XML_PARSER:
+        return (
+            f"{who[0].upper()}{who[1:]}{at} created an XML parser from {target} without disabling DOCTYPE declarations"
+            " or external entity resolution. Disable external entities and DTDs when parsing untrusted XML."
+        )
+    check = (
+        "MD5 and SHA-1 remain fine for checksums and ETags; check that this one protects no password, signature,"
+        " or token."
+        if kind == WEAK_DIGEST
+        else "Check that it protects nothing that matters; AES-GCM is the usual choice."
+    )
+    return f"Weak algorithm {target} requested by {who}{at}. {check}"
 
 
 def row_detail(

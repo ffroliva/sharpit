@@ -87,8 +87,6 @@ def _stands_alone(row: Mapping[str, object]) -> bool:
     sensor = row.get("sensor") or row.get("source")
     if sensor != "security-sinks":
         return True
-    if wording.is_check(str(row.get("kind"))):
-        return True
     if bool(row.get("numeric", False)) or bool(row.get("bareLiteral", False)):
         return False
     kind = row.get("kind")
@@ -375,6 +373,7 @@ class SideEffectsStore:
             call_site=_opt_str(row.get("callSite") or row.get("call_site")),
             location=_opt_str(row.get("location")),
             parameter=_opt_str(row.get("parameter")),
+            origin=_opt_str(row.get("origin")),
         )
 
         existing = self._store_rows.get(key)

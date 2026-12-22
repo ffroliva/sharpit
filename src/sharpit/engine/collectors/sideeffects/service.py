@@ -69,8 +69,16 @@ def _checks_reason(groups: Mapping[str, GroupStatus]) -> str:
 
 
 def checks_line(groups: Mapping[str, GroupStatus]) -> str:
-    del groups
-    return ""
+    """What the check rows cannot show, with the counts of what was seen and left out."""
+    runtime = sum(group.runtime_calls for group in groups.values())
+    unread = sum(group.unread for group in groups.values())
+    errors = sum(group.errors for group in groups.values())
+    return (
+        "Security checks: a function is watched from the first request after its module was imported, and only while"
+        " it is Python code. A call by a library is listed apart from the application's own."
+        f" Not listed: {runtime} calls made by Python's standard library or sharpit, {unread} calls whose argument"
+        f" was not of a type the check reads, {errors} internal errors."
+    )
 
 
 def holder_line(holder: Mapping[str, int]) -> str:
@@ -216,7 +224,15 @@ class SideEffectsService:
         return "disabled", "The sensor is off."
 
     def _sinks_state(self) -> tuple[str, str]:
-        return "not implemented", ""
+        """The checks run without request-value matching, so each half names its own state."""
+        lane = self.capture.sensors
+        matching = lane.holder_status() is not None
+        if not lane.is_on("security-sinks"):
+            return "disabled", "The sensor is off." + ("" if matching else f" {SINKS_OFF_REASON}")
+        groups = lane.check_groups()
+        values = _sinks_reason(lane.is_on("processes"), lane.is_on("files")) if matching else SINKS_OFF_REASON
+        running = matching or any(group.reason is None for group in groups.values())
+        return "recording" if running else "disabled", _checks_reason(groups) + values
 
     def _holder(self) -> dict[str, int] | None:
         """The request-value holder's counters; None while the setting is off (the lane then has no such sensor)."""

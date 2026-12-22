@@ -55,9 +55,9 @@ FILES_DEFAULT_REASON = (
 )
 # AgentSensorSettings.defaultReason("security-sinks"), BootUI -> sharpit
 SECURITY_SINKS_DEFAULT_REASON = (
-    "Off by default: its request-value matching, which also needs"
-    " SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true, holds each request's query and path values in memory while it"
-    " runs."
+    "Off by default: its security checks hold a sys.monitoring tool id while one of them runs, and its request-value"
+    " matching, which also needs SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true, holds each request's query and path"
+    " values in memory while it runs."
 )
 DEFAULT_REASONS: dict[str, str] = {
     "files": FILES_DEFAULT_REASON,

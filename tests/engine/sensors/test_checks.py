@@ -347,6 +347,10 @@ def test_nothing_is_recorded_watched_or_hooked_while_the_sensor_is_not_enabled(
     assert len(lane.rows()) == 1
 
 
+def test_without_a_configured_sensor_there_is_no_lane() -> None:
+    assert build_lane((), RuntimeJournal(), lambda path: path) is None
+
+
 def test_the_checks_alone_install_no_audit_hook(build: Callable[..., Lane], crypto: ModuleType) -> None:
     lane = build(DIGESTS)
     crypto.digest("MD5")

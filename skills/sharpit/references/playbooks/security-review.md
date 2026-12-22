@@ -72,6 +72,9 @@ Trace captures it (SQLAlchemy and `sqlite3`), with the values redacted. It does 
 directory lookups, and it does not follow a transformed value. A command is seen only while the `processes` sensor
 records, and a file path only while the `files` sensor records.
 
+The sensor's security checks need no request-value matching. Its reason in `get_side_effects` names the checks that run
+and those that are off, with why; "none run" means that no check looked, not that nothing was found.
+
 Check both the `toggles` of `get_agent_status` and the `security-sinks` coverage and limitations of `get_side_effects`
 (`--query security-sinks`), which is advertised only while a side-effects sensor records. A sensor that is off must be
 reported as unavailable input-to-sink coverage rather than a clean result. Enabling either setting changes how the
