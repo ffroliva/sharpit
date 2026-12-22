@@ -1,0 +1,10 @@
+feature:advisor-scan-comparison-per-datasource	matched	A database finding is compared on its own datasource, and a datasource that was not fully read leaves its findings unverified.
+feature:advisor-scan-comparison-advisors	adapted	BootUI 2.8.0 compares the scans of its database, Hibernate and Pentesting advisors; sharpit has no separate ORM advisor and compares the scans of every advisor on its shared scan core, and of Pentesting.
+feature:advisor-scan-comparison-baseline	adapted	A sharpit scan that concluded no rule does not replace a baseline that concluded one, so the next complete scan is compared with real evidence.
+dto:AdvisorChangesDto.unkeyedCount	adapted	Every sharpit finding has a comparison key, so the count is always 0; a finding located by line number is compared without the number, so moved code is neither resolved nor new.
+dto:AdvisorChangesDto.unverifiedCount	adapted	The findings sharpit carries over for a rule that a scan skipped count as unverified.
+rule-coverage:rest-api	adapted	A mounted application that sharpit cannot read does not stop the REST API comparison, because it hides none of the routes that were read; any other unread route leaves every rule unverified.
+rule-coverage:pentesting	adapted	Sharpit decides per probe rather than per header: cut response headers leave every header check of that probe unverified, where BootUI 2.8.0 leaves only the checks that read the cut header.
+dto:AdvisorSuppressionDto.incompleteRules	adapted	Sharpit matches dismissals against every finding of a scan, not only the retained ones, so the list is always empty.
+dto:PentestingReport.violationDetails	matched	The report carries the details and changes of its last scan, null before the first one, and a dismissal leaves them unchanged.
+ui:advisor-scan-changes	missing	Not yet ported: BootUI shows the changes between two scans in its advisor panels; sharpit returns them over REST, MCP and the command line, and its panels do not show them yet.

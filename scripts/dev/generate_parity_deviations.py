@@ -111,6 +111,7 @@ FRAGMENTS_0_13_0 = [
     ("insights-window", "0.13.0-insights-window.tsv"),
     ("insights-kinds", "0.13.0-insights-kinds.tsv"),
     ("insights-listing", "0.13.0-insights-listing.tsv"),
+    ("advisor-changes", "0.13.0-advisor-changes.tsv"),
 ]
 SECTION_HEADING_0_7_0 = "## 0.7.0 against BootUI 2.4.0: deviations"
 SECTION_HEADING_0_8_0 = "## 0.8.0 against BootUI 2.5.0: deviations"

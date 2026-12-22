@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (91 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (97 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -741,7 +741,6 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (91 entries):
 | contract | dto:RuntimeJournalStatusDto.samplingThresholdPerSecond | partial | sharpit does not sample requests, so the key is always 0. |
 | contract | dto:RuntimeJournalStatusDto.sampledRequests | partial | sharpit does not sample requests, so the key is always 0. |
 | contract | dto:RuntimeJournalStatusDto.unsampledRequests | partial | sharpit does not sample requests, so the key is always 0. |
-| l8a | dto:AdvisorSuppressionDto.withoutNote | partial | Sharpit counts the dismissed findings of the database advisor that carry no note, and applies dismissals to the results, but does not list them in the suppression block, so findings and omitted stay empty while the count can exceed zero. |
 | l8a | route:POST /dismissed-findings | adapted | The refusal of a blank note names the environment variable SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE where BootUI names bootui.advisors.require-dismissal-note. |
 | l8a | route:POST /dismissed-rules/{ruleId} | partial | The console note input of BootUI AdvisorRuleViolations.vue and AdvisorDismissedFindings.vue is not yet ported, so while SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE is true the route refuses the finding fingerprint the console sends and the console cannot dismiss a single finding. |
 | rules | rule:SEC-AI-001 | adapted | BootUI 2.8.0 classifies mapped Spring routes and reads their effective authorization, while sharpit classifies route-table paths with the same patterns and reports a route only when no required security scheme, custom dependency, authentication middleware or opaque mount can guard it; it reports one finding per route rather than per HTTP method and does not consider the presence of an AI framework. |
@@ -751,7 +750,6 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (91 entries):
 | rules | rule:SEC-STATIC-002 | n-a | BootUI compares a declared spotbugs-maven-plugin version with the Maven Java release, and a Python project has no SpotBugs, Maven or Java bytecode. |
 | rules | rule:PT-A05-074 | missing | Planned with the Glass-Box Pentesting port in 0.13.0. |
 | removals | prop:retired-panel-settings | adapted | Python raises TypeError on unknown install() keyword arguments and ValueError on unknown panel ids, so sharpit accepts the 23 settings and three panel ids removed in BootUI 2.8.0 (copilot, claude-code, github) and their SHARPIT_* environment variables with a warning and ignores them instead of failing at startup. |
-| triage | feature:advisor-scan-comparison-per-datasource | missing | Not yet ported: BootUI 2.8.0 concludes database findings per datasource when it compares two scans; sharpit has no scan comparison yet, although its database rules already evaluate each datasource on its own. |
 | triage | rule:DB-POOL-006 | n-a | BootUI 2.8.0 records a coverage gap when a HikariCP connectionTimeout or connectionTestQuery cannot be read in its pool validation check; SQLAlchemy pools have no validation timeout or test query, and the sharpit rule of this id judges only whether pooling is disabled. |
 | triage | behaviour:database-advisor-base-table | n-a | BootUI 2.8.0 accepts the JDBC table type BASE TABLE; sharpit lists tables through the SQLAlchemy inspector, and its MySQL catalog queries already select BASE TABLE. |
 | triage | rule:RAPI-VER-007 | n-a | BootUI 2.8.0 narrows the rule to the rejected routes and exempts optional request bodies; FastAPI routes declare no consumes condition, so sharpit does not register the rule. |
@@ -803,3 +801,11 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (91 entries):
 | insights-listing | kind:transaction-across-remote-call | missing | Remains an unimplemented stub (IMPLEMENTED = False) reporting NOT_APPLICABLE; its BootUI 2.8.0 capacity notes and hold-time fields do not apply while it produces no observations. |
 | insights-listing | kind:work-after-response | missing | Remains an unimplemented stub (IMPLEMENTED = False) reporting NOT_APPLICABLE; its BootUI 2.8.0 prominence rules do not apply while it produces no observations. |
 | insights-listing | kind:changed-code-not-executed | missing | Remains an unimplemented stub (IMPLEMENTED = False) reporting NOT_APPLICABLE; its BootUI 2.8.0 mapping inheritance and bean-graph suggestions do not apply while it produces no observations. |
+| advisor-changes | feature:advisor-scan-comparison-advisors | adapted | BootUI 2.8.0 compares the scans of its database, Hibernate and Pentesting advisors; sharpit has no separate ORM advisor and compares the scans of every advisor on its shared scan core, and of Pentesting. |
+| advisor-changes | feature:advisor-scan-comparison-baseline | adapted | A sharpit scan that concluded no rule does not replace a baseline that concluded one, so the next complete scan is compared with real evidence. |
+| advisor-changes | dto:AdvisorChangesDto.unkeyedCount | adapted | Every sharpit finding has a comparison key, so the count is always 0; a finding located by line number is compared without the number, so moved code is neither resolved nor new. |
+| advisor-changes | dto:AdvisorChangesDto.unverifiedCount | adapted | The findings sharpit carries over for a rule that a scan skipped count as unverified. |
+| advisor-changes | rule-coverage:rest-api | adapted | A mounted application that sharpit cannot read does not stop the REST API comparison, because it hides none of the routes that were read; any other unread route leaves every rule unverified. |
+| advisor-changes | rule-coverage:pentesting | adapted | Sharpit decides per probe rather than per header: cut response headers leave every header check of that probe unverified, where BootUI 2.8.0 leaves only the checks that read the cut header. |
+| advisor-changes | dto:AdvisorSuppressionDto.incompleteRules | adapted | Sharpit matches dismissals against every finding of a scan, not only the retained ones, so the list is always empty. |
+| advisor-changes | ui:advisor-scan-changes | missing | Not yet ported: BootUI shows the changes between two scans in its advisor panels; sharpit returns them over REST, MCP and the command line, and its panels do not show them yet. |

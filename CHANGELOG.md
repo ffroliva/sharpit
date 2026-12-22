@@ -14,6 +14,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
   reads route paths and the security model only; a mounted app, a custom or optional dependency, or an authentication
   middleware leaves the route unknown, and an application without such a route does not evaluate the rule.
 - Rule-based advisor panels (not Dependencies) have "Copy for AI" on each rule and "Copy visible findings" beside the severity filter, ported from BootUI. Both open a preview of the Markdown, list what it leaves out, and copy it to the clipboard. The export is built in the browser from what the panel already shows; no request is made.
+- Advisor reports compare each scan with the one before it, ported from BootUI: `violationDetails.changes` counts the
+  new, resolved, unchanged and unverified findings, per datasource for the database advisor. A rule that failed, was
+  skipped or lacked evidence leaves its findings unverified and never counts them as resolved.
+- The Pentesting report and the `pentest_scan` summary carry `violationDetails`.
+- The database advisor's `suppression` block lists the dismissed findings with their state in the last scan, those
+  without a note first when there are more than 100.
 
 ### Changed
 
