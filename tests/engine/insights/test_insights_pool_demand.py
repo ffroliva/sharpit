@@ -507,3 +507,14 @@ def test_the_limitations_say_that_timeouts_are_kept_longer_than_routine_checkout
         "Left out of the checkouts and the median holds: 9 connections that the journal kept only because they were "
         "held long."
     ) in limitations
+
+
+def test_the_sentence_says_how_many_timeouts_come_from_the_reserve():
+    run = Run()
+    run.journal = RuntimeJournal(max_events=100, masker=Masker(Exposure.MASKED, True))
+    run.offer({**timeout(), "failedOrSlow": True}, {**timeout(), "failedOrSlow": True})
+    run.offer(*({**timeout("builtins.ValueError"), "failedOrSlow": False} for _ in range(200)))
+    run.offer({**timeout(), "failedOrSlow": True})
+    assert run.only()["sentence"].startswith(
+        "At least 3 checkouts timed out (2 of them kept by the journal only because they failed): "
+    )

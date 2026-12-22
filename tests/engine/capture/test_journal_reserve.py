@@ -426,3 +426,26 @@ def test_a_failed_transaction_is_reserved(world: World) -> None:
     for _ in range(20):
         run("COMMITTED")
     assert _values(handle, "transaction", "failedOrSlow") == [True, *[False] * 9]
+
+
+def _requests_from_the_reserve_only() -> RuntimeJournal:
+    """Ten slow requests that failed, then enough events of no request to evict every routine event before them."""
+    journal = RuntimeJournal(max_events=100)
+    _offer(journal, *(_request(n, SLOW_MS) for n in range(10)))
+    _offer(journal, *(_event(n) for n in range(200)))
+    return journal
+
+
+@pytest.mark.parametrize("kpi", ["requestsPerMinute", "errorRatePercent"])
+def test_a_rate_with_requests_from_the_reserve_only_is_not_measured(kpi: str) -> None:
+    kpis = _kpis(_requests_from_the_reserve_only())
+    assert kpis["slowestEndpointMs"] == SLOW_MS
+    assert kpis[kpi] is None
+
+
+def test_the_statement_rate_of_statements_from_the_reserve_only_is_not_measured() -> None:
+    journal = RuntimeJournal(max_events=100)
+    for n in range(10):
+        _offer(journal, _event(n, True, sql="select 1", durationNanos=1_000_000, startedAt=EPOCH + n * 100))
+    _offer(journal, *({**_event(n), "source": "exception"} for n in range(200)))
+    assert _kpis(journal)["sqlPerMinute"] is None
