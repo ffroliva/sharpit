@@ -185,7 +185,7 @@ def test_repeated_selects_counts_all_route_requests_and_formats_zero_time() -> N
     assert detail["rows"][0]["cells"][-2:] == ["unknown", "no"]
     assert finding["whatToCheck"] == [
         "Open an exemplar request in Live Activity and check whether each repeat loads the children of one row the "
-        "first statement returned.",
+        "first statement returned (a possible N+1), or runs independent lookups.",
         "If it does, load them with one statement, such as a join or an IN list, in SQL Trace's call site.",
     ]
     assert "Total repeat time is unmeasured: every execution was recorded as 0." in finding["limitations"]
@@ -471,3 +471,73 @@ def test_repeated_selects_ignores_statements_that_only_share_the_select_prefix()
         )
     subjects = [row["subject"] for row in run.findings("repeated-selects")]
     assert subjects == ["GET /api/real-select"]
+
+
+# ported: RuntimeInsightsServiceTests.repeatedSelectsAfterAParentStatementAreObservedOnceThreeRequestsShowThem
+def test_repeated_selects_report_standalone_loops_from_a_recorded_call_site_and_skip_fast_or_unattributed_ones() -> (
+    None
+):
+    run = Run(Exposure.FULL)
+    for _ in range(3):
+        run.request(*(sql("select * from items where id = ?") for _ in range(6)), route="/api/batch")
+        run.request(*(sql("select * from items where id = ?") for _ in range(4)), route="/api/few")
+        no_site = [{**sql("select * from items where id = ?"), "callSite": ""} for _ in range(6)]
+        run.request(*no_site, route="/api/no-site")
+
+    by_route = {row["subject"]: row for row in run.findings("repeated-selects")}
+    assert list(by_route) == ["GET /api/batch"]
+    batch = by_route["GET /api/batch"]
+    assert batch["status"] == "OBSERVED"
+    assert "`GET /api/batch` ran `select * from items where id = ?` 5 or more times" in batch["sentence"]
+    assert "without a preceding SQL query" in batch["sentence"]
+    assert "3 of 3 requests, up to 6 times in one." in batch["sentence"]
+    assert "WHERE ... IN (...)" in batch["whatToCheck"][0]
+    assert "`app.py:1`" in batch["whatToCheck"][0]
+
+
+# ported: RuntimeInsightsServiceTests.repeatedSelectsDistinguishStandaloneLoopsFromThoseWithAPrecedingStatementOnTheSameRoute  # noqa: E501
+def test_repeated_selects_distinguish_standalone_loops_from_preceded_ones_on_the_same_route() -> None:
+    run = Run(Exposure.FULL)
+    lookup = "/* Order.find */ SELECT * from orders where id = ?"
+    run.request(sql("select * from customers"), *(sql(lookup) for _ in range(5)), route="/orders")
+    run.request(*(sql(lookup) for _ in range(5)), route="/orders")
+    run.request(*(sql(lookup) for _ in range(5)), route="/orders")
+    run.request(*(sql("select_into_orders(?)") for _ in range(5)), route="/other")
+
+    by_route = {row["subject"]: row for row in run.findings("repeated-selects")}
+    assert list(by_route) == ["GET /orders"]
+    mixed = by_route["GET /orders"]
+    assert mixed["affected"] == 3
+    assert "1 with a preceding statement" in mixed["sentence"]
+    assert "2 without" in mixed["sentence"]
+    assert "N+1" in " ".join(mixed["whatToCheck"])
+    assert "standalone" in " ".join(mixed["whatToCheck"])
+    detail = InsightsService(run.journal).insight(str(mixed["id"]))
+    context_col = detail["columns"].index("Preceding statement")
+    assert sorted(row["cells"][context_col] for row in detail["rows"]) == ["no", "no", "yes"]
+
+
+# ported: RuntimeInsightsServiceTests.threeCostlyRepeatedSelectsOverFiftyMillisAreObservedWhileFastOnesAreNot
+def test_three_costly_repeated_selects_over_fifty_millis_are_observed_while_fast_ones_are_not() -> None:
+    run = Run(Exposure.FULL)
+    for _ in range(3):
+        run.request(
+            *(sql("select * from heavy_view where region = ?", duration=20_000_000) for _ in range(3)),
+            route="/api/reports/heavy",
+        )
+        run.request(
+            sql("select 1"),
+            *(sql("select * from fast_view where region = ?", duration=1_000_000) for _ in range(3)),
+            route="/api/reports/fast",
+        )
+        run.request(
+            sql("select 1"),
+            *(sql("select * from zero_view where region = ?", duration=0) for _ in range(3)),
+            route="/api/reports/zero",
+        )
+
+    by_route = {row["subject"]: row for row in run.findings("repeated-selects")}
+    assert list(by_route) == ["GET /api/reports/heavy"]
+    heavy = by_route["GET /api/reports/heavy"]
+    assert heavy["status"] == "OBSERVED"
+    assert "3 or more times" in heavy["sentence"]
