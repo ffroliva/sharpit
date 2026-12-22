@@ -189,7 +189,11 @@ def test_overview_shape_matches_golden_keys():
     assert resp.headers["cache-control"] == "no-store, must-revalidate"
     assert resp.headers["pragma"] == "no-cache"
     body = resp.json()
-    assert set(body) == set(golden("overview")) | {"run"}  # BootUI 2.2.0 OverviewDto.run
+    assert set(body) == set(golden("overview")) | {
+        "run",
+        "securityAdvisorStatus",
+        "securityAdvisorReason",
+    }  # BootUI 2.2.0 OverviewDto.run; sharpit 0.13.0 securityAdvisor*
     assert body["frameworkName"] == "FastAPI"
     assert body["webApplicationType"] == "ASGI"
     assert body["managementPort"] is None

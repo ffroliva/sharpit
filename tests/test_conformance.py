@@ -45,10 +45,16 @@ NOT_COMPARED = {"health", "meta", "mappings"}
 
 # fixture -> {recursive key path: reason} for keys BootUI added after the 1.17.0 capture; they must be present in ours
 NEWER_THAN_GOLDEN: dict[str, dict[str, str]] = {
-    "overview": dict.fromkeys(
-        ("run", "run.instanceId", "run.runId", "run.ordinal", "run.startedAt"),
-        "BootUI 2.2.0 OverviewDto.run; the 1.17.0 golden predates it",
-    ),
+    "overview": {
+        **dict.fromkeys(
+            ("run", "run.instanceId", "run.runId", "run.ordinal", "run.startedAt"),
+            "BootUI 2.2.0 OverviewDto.run; the 1.17.0 golden predates it",
+        ),
+        **dict.fromkeys(
+            ("securityAdvisorStatus", "securityAdvisorReason"),
+            "sharpit 0.13.0 additive overview fields reporting Security advisor availability without scanning",
+        ),
+    },
     "vulnerabilities": {
         **dict.fromkeys(
             (

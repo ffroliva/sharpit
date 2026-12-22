@@ -20,6 +20,7 @@ from sharpit.engine.collectors.fastapi_advisor import rules_app, rules_async, ru
 from sharpit.engine.collectors.fastapi_advisor.handlers import Endpoint, Handler, Hit, index_handlers, route_endpoints
 from sharpit.engine.masking import Masker
 from sharpit.engine.singleflight import SingleFlight
+from sharpit.engine.spi import AppInfo
 from sharpit.settings import SharpitSettings
 
 ADVISOR = "fastapi"
@@ -97,8 +98,30 @@ def _extra(_done: Evaluation | None) -> Mapping[str, Any]:
     return {"analysisErrors": []}  # no rule reports ERROR: a rule that cannot see its evidence is skipped
 
 
+def _non_fastapi_evaluation(framework: str) -> Evaluation:
+    detail = f" (detected {framework})" if framework and framework != "Unknown" else ""
+    limitation = f"The application is not a FastAPI app{detail}; FastAPI Advisor rules were not evaluated."
+    inspected = [
+        "Routes: 0; handlers analysed: 0; source parsed, never executed.",
+        f"Unevaluated rules (inapplicable or required evidence unavailable): {len(RULES)}.",
+        limitation,
+    ]
+    return Evaluation(
+        "DISABLED",
+        f"No FastAPI application was found to inspect{detail}.",
+        (),
+        (),
+        evidence(False, False, [limitation]),
+        {"inspected": inspected, "components": 0},
+    )
+
+
 def scan_app(introspector: object, settings: SharpitSettings) -> Evaluation:
     """POST/CLI only: the app object from the introspector, its root from the one resolver, its source indexed."""
+    info_reader = getattr(introspector, "app_info", None)
+    info = info_reader() if callable(info_reader) else None
+    if isinstance(info, AppInfo) and info.framework != "FastAPI":
+        return _non_fastapi_evaluation(info.framework)
     app = getattr(introspector, "app", None)
     reasons: list[str] = []
     root = appsource.resolve_package_root(app, sys.modules, app_package=settings.app_package, reasons=reasons)

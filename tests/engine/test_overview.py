@@ -41,7 +41,12 @@ def test_overview_every_key_and_values():
     ctx = _ctx()
     ctx.startup_time_ms = 42
     dto = overview_dto(ctx, {"server": ("127.0.0.1", 8000), "app_root_path": "/host", "root_path": "/host/sharpit"})
-    assert set(dto) == {*golden("overview"), "run"}  # BootUI 2.2.0 OverviewDto adds run (drift contract §2.2)
+    assert set(dto) == {
+        *golden("overview"),
+        "run",
+        "securityAdvisorStatus",
+        "securityAdvisorReason",
+    }  # BootUI 2.2.0 OverviewDto adds run (drift contract §2.2); sharpit 0.13.0 adds securityAdvisor*
     assert dto == {
         "bootUiVersion": __version__,
         "applicationName": "petclinic",
@@ -58,6 +63,8 @@ def test_overview_every_key_and_values():
         "startupTimeMillis": 42,
         "activation": ACTIVATION.to_dto(),
         "openApiUrl": "/docs",
+        "securityAdvisorStatus": "AVAILABLE",
+        "securityAdvisorReason": None,
         "run": dto["run"],
     }
     assert dto["javaVendor"].startswith(platform.python_implementation())
