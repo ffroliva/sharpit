@@ -418,7 +418,7 @@ class InsightsService:
             self.disabled_reason,
         )
         # after the journal: a pool that fills in between then reads as full, never as proof that nobody waited
-        snapshot = replace(snapshot, open_connections=open_connections, pools=self.pool_facts())
+        snapshot = replace(snapshot, open_connections=open_connections, pools=self._pools())
         capture = self._capture()
         snapshot = _with_capture(snapshot, capture, open_tx)
         checks: list[Row] = []
@@ -444,6 +444,14 @@ class InsightsService:
             {str(row["id"]): (row, finding) for row, finding in found},
             snapshot,
         )
+
+    def _pools(self) -> Pools:
+        """The pools are the host's objects: when one cannot be read, every wait is unknown and the report goes on."""
+        try:
+            return self.pool_facts()
+        except Exception as error:  # noqa: BLE001 - the report never fails over this question
+            logger.debug("the connection pools could not be read (%s)", type(error).__name__)
+            return Pools()
 
     def _capture(self) -> SqlCapture:
         """RuntimeInsightsService.sqlCapture: asked once per report; null is capturing, a failure is not recorded."""

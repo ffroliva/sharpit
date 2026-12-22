@@ -199,7 +199,7 @@ def test_connection_journal_a_stale_checkout_is_not_offered_at_a_later_release()
         record = conn.connection._connection_record  # noqa: SLF001
     baseline = len(_records(handle))
     record.info[connections.CHECKOUT_KEY] = connections.Checkout(
-        [handle.context], handle.engine.pool, None
+        [handle.context], handle.engine.pool, None, id(record.dbapi_connection)
     )  # left behind
     with internal():
         connections.checkout(None, record, None)  # sharpit's own reuse of the record follows nothing

@@ -17,7 +17,8 @@ KIND = "pool-demand"
 TITLE = "Connection pool demand"
 MINIMUM_TIER = "REQUEST_ID"
 READS: frozenset[str] = frozenset({"connection"})
-OPTIONAL_READS: frozenset[str] = frozenset({"sql", "transaction", "rest-client", "ai", "exception"})
+# without BootUI's "rest-client": sharpit records none, and it only names a part of the hold time (``_limitations``)
+OPTIONAL_READS: frozenset[str] = frozenset({"sql", "transaction", "ai", "exception"})
 USES_REQUESTS = False  # a pool's demand is the process's: without requests its rows are only unattributed
 IMPLEMENTED = True
 
@@ -61,7 +62,7 @@ def _checks(m: Measurement) -> list[str]:
 def _limitations(snapshot: Snapshot, m: Measurement) -> list[str]:
     limitations = [
         "The number of timeouts is a minimum: one that the application handles without logging it is not recorded. A "
-        "timeout names no pool, so it is attributed to the only registered engine whose pool can make a checkout wait.",
+        "timeout names no pool, so it is attributed to the only known pool that can time out and was full at the time.",
         "SQLAlchemy does not report how long a checkout waited, so the waits of the other checkouts are unknown and no "
         "larger pool is simulated.",
         "Counts only connections taken from this process's SQLAlchemy pools; direct driver connections, other "
@@ -70,6 +71,10 @@ def _limitations(snapshot: Snapshot, m: Measurement) -> list[str]:
     if m.facts is not None and m.facts.local:
         limitations.append(
             "The database runs on this machine, so recorded hold times include shared host CPU contention."
+        )
+    if m.hold.non_sql_ns > m.hold.sql_ns:
+        limitations.append(
+            "Outbound HTTP calls are not recorded, so the hold time outside SQL does not say how much of it they took."
         )
     if m.connect_errors:
         limitations.append(f"Excluded {counted(m.connect_errors, 'failed connect')} from the timeouts.")
@@ -135,19 +140,22 @@ def _finding(snapshot: Snapshot, demand: Demand, m: Measurement) -> Finding:
 
 def _uncounted(analysis: Analysis) -> str | None:
     waits = [m.waits for _, m in analysis.demands]
+    clear = waits.count("none")
+    judged = (
+        f"{counted(clear, 'data source')} never had every connection in use, or had no pool limit." if clear else ""
+    )
     parts: list[str] = []
-    if clear := waits.count("none"):
-        parts.append(f"{counted(clear, 'data source')} never had every connection in use, or has no pool limit")
     if unknown := waits.count("unknown"):
         parts.append(
             f"{counted(unknown, 'data source')} reached the pool's limit or could not be followed throughout, so "
             "whether a checkout waited is unknown (SQLAlchemy does not report it)"
         )
     if lost := analysis.unattributed_timeouts:
-        parts.append(f"{counted(lost, 'pool timeout')} could belong to more than one data source")
+        parts.append(f"{counted(lost, 'pool timeout')} could not be matched to one data source")
     if analysis.unplaced:
         parts.append(f"{counted(analysis.unplaced, 'connection event')} had no data source name or checkout time")
-    return "; ".join(parts) + "." if parts else None
+    gaps = "; ".join(parts) + "." if parts else ""
+    return f"{judged} {gaps}".strip() or None  # apart: ``agent_view`` reads the first as judged, the second as a gap
 
 
 def evaluate(snapshot: Snapshot) -> Evaluation:

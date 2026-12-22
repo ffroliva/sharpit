@@ -29,8 +29,10 @@ must not misattribute a release.
 A failed connect (BootUI ``failConnectionCheckout``, ``ConnectionFailurePayload``) is a ``connection`` event with
 ``failed`` set and no hold: the exception's class and SQLState, never its message. ``waitNanos`` is null, since no
 event marks when the attempt began, and BootUI's ``startNanos`` is absent for the same reason. ``handle_error`` reports
-a DBAPI error raised while ``Engine.connect()`` connects; a pool timeout, an error of ``Engine.raw_connection()`` and a
-non-DBAPI error of a custom ``creator`` fire no event, so they are not recorded here.
+only an error of the dialect's DBAPI ``Error`` class raised while ``Engine.connect()`` connects. A pool timeout, any
+error of ``Engine.raw_connection()``, and a connect error of another class fire no event, so they are not recorded
+here. A connection refused to asyncpg is of another class (an ``OSError``), and so are asyncpg's own connect errors on
+SQLAlchemy 2.0.38, which does not translate them as 2.1.6 does, and a non-DBAPI error of a custom ``creator``.
 """
 
 # pyright: reportPrivateUsage=false
@@ -38,7 +40,6 @@ non-DBAPI error of a custom ``creator`` fire no event, so they are not recorded 
 
 from __future__ import annotations
 
-import re
 import threading
 import time
 import weakref
@@ -50,6 +51,7 @@ from sharpit.engine.capture.journal import SCALAR_BYTES
 from sharpit.engine.sources import dispatch  # the module, not its names: dispatch imports this package
 from sharpit.engine.sqla import leases
 from sharpit.engine.sqla import listeners as _listeners  # the module: listeners imports this one
+from sharpit.engine.sqltext import sql_state
 
 if TYPE_CHECKING:
     from sharpit.engine.context import SharpitContext
@@ -63,23 +65,24 @@ _KEYS = (
 )  # fmt: skip
 # every key's length, the source's text and the six numbers: what the journal's ``_flat`` charges for each event
 _EVENT_BYTES = sum(map(len, _KEYS)) + len(SOURCE) + 6 * SCALAR_BYTES
-_SQL_STATE = re.compile(r"[0-9A-Za-z]{2,5}")
 _MAX_CLASS_LENGTH = 256
-_MAX_CAUSES = 16
 
 
 class Checkout:
     """One connection from checkout to release."""
 
     __slots__ = (
-        "contexts", "cursors", "epoch_ms", "obtained_ns", "pool", "proxy", "request_id", "thread", "trace_id",
-        "tracked",
+        "connection_id", "contexts", "cursors", "epoch_ms", "obtained_ns", "pool", "proxy", "request_id", "thread",
+        "trace_id", "tracked",
     )  # fmt: skip
 
-    def __init__(self, contexts: list[SharpitContext], pool: object, request: RequestInfo | None) -> None:
+    def __init__(
+        self, contexts: list[SharpitContext], pool: object, request: RequestInfo | None, connection_id: int
+    ) -> None:
         self.contexts = [weakref.ref(c) for c in contexts]  # a leaked connection must not keep an install alive
         self.cursors = _cursors(contexts)
         self.pool = pool
+        self.connection_id = connection_id  # tells this lease from the record's next one
         self.proxy: weakref.ref[Any] | None = None  # set, with ``tracked``, by ``leases.track``
         self.tracked = True
         self.request_id = None if request is None else request.id  # not the request: a record's info outlives it
@@ -115,7 +118,6 @@ def _count_statements(ctx: SharpitContext, state: Checkout, connection_id: str |
 
 def checkout(dbapi_connection: Any, record: Any, proxy: Any) -> None:
     """Start following the connection just obtained, when a journal that records the source will take it."""
-    del dbapi_connection
     try:
         info = record.info
         stale: Checkout | None = info.pop(CHECKOUT_KEY, None)
@@ -130,7 +132,7 @@ def checkout(dbapi_connection: Any, record: Any, proxy: Any) -> None:
             return
         targets = dispatch.connection_targets(pool, SOURCE)
         if targets:  # a source the journal does not record follows nothing and counts nothing, as BootUI's
-            state = info[CHECKOUT_KEY] = Checkout(targets, pool, REQUEST.get())
+            state = info[CHECKOUT_KEY] = Checkout(targets, pool, REQUEST.get(), id(dbapi_connection))
             leases.track(state, proxy)
     except Exception as exc:  # noqa: BLE001 - a listener never changes the host's checkout
         dispatch.routing_failed(exc)
@@ -161,13 +163,22 @@ def checkin(dbapi_connection: Any, record: Any) -> None:
 
 
 def detach(dbapi_connection: Any, record: Any) -> None:
-    """The connection left its pool: by ``Connection.detach()``, or an async one was collected without close."""
-    del dbapi_connection
+    """The connection left its pool: by ``Connection.detach()``, or an async one was collected without close.
+
+    SQLAlchemy returns the record to the pool before it fires this event, so another caller can already have taken it:
+    its ``info`` may be cleared, or hold that caller's lease. The lease is matched by its connection, and the record is
+    only read: its next checkout clears the ``info`` first."""
     try:
+        connection_id = id(dbapi_connection)
+        state: Checkout | None = record.info.get(CHECKOUT_KEY)
+        if state is None or state.connection_id != connection_id:
+            # shortcut: a lease past the tracking cap is not found here; index leases by connection if that matters
+            state = leases.of_connection(connection_id)
         marks: leases.PoolMarks | None = record.info.get(leases.MARKS_KEY)
+        if marks is None and state is not None:
+            marks = leases.marks_of(state.pool)
         if marks is not None:
             leases.note_detached(marks)
-        state: Checkout | None = record.info.pop(CHECKOUT_KEY, None)
         if state is not None:
             leases.release(state, marks)
     except Exception as exc:  # noqa: BLE001 - a listener never changes the host's detach
@@ -214,24 +225,6 @@ def _offer_failure(ctx: SharpitContext, pool: object, error: BaseException) -> N
 def _class_name(error: BaseException) -> str:
     kind = type(error)
     return f"{kind.__module__}.{kind.__qualname__}"[:_MAX_CLASS_LENGTH]
-
-
-def sql_state(error: BaseException) -> str | None:
-    """The first well-formed SQLState of ``error``, the driver error it wraps, or a cause (``extractSqlState``)."""
-    queue: list[BaseException] = [error]
-    seen: set[int] = set()
-    while queue and len(seen) < _MAX_CAUSES:
-        current = queue.pop(0)
-        if id(current) in seen:
-            continue
-        seen.add(id(current))
-        for name in ("sqlstate", "pgcode"):  # psycopg, asyncpg and mysql-connector; psycopg2
-            value = getattr(current, name, None)
-            if isinstance(value, str) and _SQL_STATE.fullmatch(value.strip()):
-                return value.strip()
-        linked = (getattr(current, "orig", None), current.__cause__, current.__context__)
-        queue += [e for e in linked if isinstance(e, BaseException)]
-    return None
 
 
 def _offer(ctx: SharpitContext, state: Checkout, held: int, connection_id: str) -> None:
