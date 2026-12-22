@@ -104,6 +104,19 @@ def test_a_module_that_leaves_sqlite3_patched_fails_its_own_collection(nested: p
     assert result.parseoutcomes() == {"passed": 1, "errors": 1}
 
 
+def test_a_module_that_patches_sqlite3_and_then_fails_to_import_does_not_fail_the_next_file(
+    nested: pytest.Pytester,
+) -> None:
+    raises = PATCHES_AT_IMPORT.replace("def test_a", 'raise RuntimeError("planted import failure")\n\n\ndef test_a')
+    nested.makepyfile(test_a_planted=raises, test_b_reader=READS_CONNECT_AT_IMPORT)
+    result = nested.runpytest_subprocess(
+        "-p", "conftest", "-q", "-p", "no:cacheprovider", "--continue-on-collection-errors"
+    )
+    assert result.parseoutcomes() == {"passed": 1, "errors": 1}
+    assert "RuntimeError: planted import failure" in result.stdout.str()
+    assert "left sqlite3.connect patched" not in result.stdout.str()
+
+
 def test_reading_the_sample_apps_paths_leaves_sqlite3_unpatched() -> None:
     before = sqlite3.connect
     assert "/sharpit/api/overview" in get_paths()

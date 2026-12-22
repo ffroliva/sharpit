@@ -470,3 +470,40 @@ def test_nothing_recorded_is_no_eligible_work():
     check = run.check()
     assert check["status"] == "INSUFFICIENT"
     assert check["reason"].startswith("No eligible work was recorded for this check.")
+
+
+def crowded() -> Run:
+    """A journal of 100 events after 1,000 connections, a tenth of them held for 2 s, each before 19 statements, and
+    one timeout: it keeps nine long holds, the last four connections with their statements, and the timeout."""
+    run = Run(FULL)
+    run.journal = RuntimeJournal(max_events=100, masker=Masker(Exposure.MASKED, True))
+    for n in range(1_000):
+        held = 2_000 if n % 10 == 0 else 5
+        run.offer(
+            {**connection(n * 10, held), "failedOrSlow": held > 5}, *(spent("sql", n * 10, 0.1) for _ in range(19))
+        )
+    run.offer({**timeout(), "failedOrSlow": True})
+    return run
+
+
+def test_connections_kept_only_for_their_long_hold_do_not_move_the_median_hold():
+    assert crowded().only()["sentence"].endswith("Median hold by data source name: `db` 5.0 ms.")
+
+
+def test_connections_kept_only_for_their_long_hold_are_not_counted_among_the_checkouts():
+    run = crowded()
+    detail = run.service().insight(run.only()["id"])
+    assert [row["cells"] for row in detail["rows"]] == [["Unattributed / background", "4", "1", "5.0"]]
+
+
+# ported: PoolDemand.java:641-648
+def test_the_limitations_say_that_timeouts_are_kept_longer_than_routine_checkouts():
+    limitations = crowded().only()["limitations"]
+    assert (
+        "The runtime journal evicted 19901 events and dropped 0 at admission; reserved timeout events survive longer "
+        "than routine checkouts."
+    ) in limitations
+    assert (
+        "Left out of the checkouts and the median holds: 9 connections that the journal kept only because they were "
+        "held long."
+    ) in limitations

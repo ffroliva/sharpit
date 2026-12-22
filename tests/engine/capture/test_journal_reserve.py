@@ -12,9 +12,11 @@ from typing import Any, cast
 import pytest
 
 from fastapi import Response
+from sharpit.engine.capture.activity_feed import render_feed
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.capture.request_journal.dto import EVICTION_NOTE
 from sharpit.engine.capture.request_journal.profiles import RequestJournalProfiles
+from sharpit.settings import load_settings
 
 SQL = frozenset({"sql"})
 
@@ -187,6 +189,79 @@ def test_a_reserved_request_whose_statements_were_evicted_is_reported_incomplete
     profile = RequestJournalProfiles(journal).profile("r0")
     assert profile["available"] is True
     assert EVICTION_NOTE in profile["notes"]
+
+
+TEMPLATE = "/api/items/{id}"
+EPOCH = 1_700_000_000_000
+SLOW_MS = 2_000
+
+
+def _request(n: int, millis: int, reserve: bool = True) -> dict[str, object]:
+    """Request ``n``, 100 ms after the one before it; a slow one failed as well."""
+    slow = millis >= SLOW_MS
+    return {
+        "source": "http", "requestId": f"r{n}", "method": "GET", "path": "/api/items/1", "routeTemplate": TEMPLATE,
+        "route": f"GET {TEMPLATE}", "status": 500 if slow else 200, "epochMillis": EPOCH + n * 100,
+        "durationNanos": millis * 1_000_000, "failedOrSlow": slow and reserve,
+    }  # fmt: skip
+
+
+def _turned_over(reserve: bool = True) -> RuntimeJournal:
+    """A journal of 100 events after 2,000 requests, 1 percent of them slow: it keeps ten slow ones and the last 90."""
+    journal = RuntimeJournal(max_events=100)
+    for n in range(2_000):
+        _offer(journal, _request(n, SLOW_MS if n % 100 == 0 else 20 if n % 10 < 7 else 29, reserve))
+    return journal
+
+
+def _comparison(journal: RuntimeJournal, request_id: str) -> dict[str, Any]:
+    compared = RequestJournalProfiles(journal).profile(request_id)["routeComparison"]
+    assert compared is not None
+    return compared
+
+
+# no BootUI test: BootUI compares with the aggregates of the whole run
+def test_the_reserve_does_not_move_the_percentiles_of_a_route() -> None:
+    compared, plain = (_comparison(_turned_over(reserve), "r1999") for reserve in (True, False))
+    assert compared["p95Micros"] == 29_000
+    assert compared["p95Micros"] == plain["p95Micros"]
+    assert compared["p50Micros"] == plain["p50Micros"]
+
+
+def test_a_request_slower_than_the_recent_ones_is_above_their_p95() -> None:
+    journal = _turned_over()
+    _offer(journal, _request(2_000, 500))
+    assert _comparison(journal, "r2000")["standing"] == "ABOVE_P95"
+
+
+def test_a_slow_request_inside_the_unbroken_run_is_in_the_sample() -> None:
+    journal = _turned_over()
+    _offer(journal, *(_request(n, SLOW_MS) for n in range(2_000, 2_005)))
+    compared = _comparison(journal, "r2004")
+    assert compared["requests"] == 95, "five older slow requests are kept by the reserve only"
+    assert compared["p95Micros"] == SLOW_MS * 1_000
+
+
+def _kpis(journal: RuntimeJournal) -> dict[str, Any]:
+    feed = render_feed(journal, load_settings({}, {}))
+    assert feed is not None
+    return feed.kpis
+
+
+@pytest.mark.parametrize(
+    ("kpi", "expected"),
+    [("p95LatencyMs", 29), ("errorRatePercent", 0.0), ("requestsPerMinute", 606.74), ("latencySampleCount", 90)],
+)
+def test_the_reserve_does_not_move_the_request_kpis(kpi: str, expected: float) -> None:
+    assert _kpis(_turned_over())[kpi] == expected
+
+
+def test_the_reserve_does_not_move_the_statement_rate() -> None:
+    journal = RuntimeJournal(max_events=100)
+    for n in range(2_000):
+        slow, started = n % 100 == 0, EPOCH + n * 100
+        _offer(journal, _event(n, slow, sql="select 1", durationNanos=1_000_000, startedAt=started))
+    assert _kpis(journal)["sqlPerMinute"] == 606.74
 
 
 World = tuple[Any, Any, Any]
