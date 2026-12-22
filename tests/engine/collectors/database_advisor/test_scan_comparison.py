@@ -10,8 +10,8 @@ from typing import Any
 import pytest
 
 from sharpit.engine.advisors.dismissals import DismissalStore
-from sharpit.engine.collectors.database_advisor import RULES
-from sharpit.engine.collectors.database_advisor.catalog import Outcome, PartialHits, Source
+from sharpit.engine.collectors.database_advisor import RULES, rules_orm
+from sharpit.engine.collectors.database_advisor.catalog import Outcome, PartialHits, Pool, Source
 from sharpit.engine.collectors.database_advisor.report import DatabaseAdvisorService
 from sharpit.engine.masking import Exposure, Masker
 
@@ -256,3 +256,78 @@ def test_a_rule_that_could_not_judge_everything_says_so_beside_its_findings(
     outcome = _outcome(rule_id, source)
     assert len(outcome) == found
     assert isinstance(outcome, PartialHits)
+
+
+_FACTS = {
+    "sqlite": (),
+    "postgresql": (
+        "invalidIndexes", "sequences", "replicaIdentity", "unlogged", "emptyPartitioned", "notValid", "fkDetails",
+    ),
+    "mysql": ("engines", "utf8mb3", "autoIncrement", "invisible", "indexDetails", "unenforcedChecks"),
+}  # fmt: skip
+_SERVER = {
+    "sqlite": {},
+    "postgresql": {"max_connections": "100", "superuser_reserved_connections": "3", "idle_session_timeout": "0"},
+    "mysql": {"max_connections": "100", "wait_timeout": "28800", "sql_mode": "STRICT_TRANS_TABLES"},
+}
+_SETTINGS = (
+    "statement_timeout",
+    "lock_timeout",
+    "idle_in_transaction_session_timeout",
+    "idle_session_timeout",
+    "transaction_timeout",
+)
+
+
+def _healthy(dialect: str, **vendor: Any) -> Source:
+    """A source as a scan reads it when nothing failed: no models, a quiet logger, every vendor fact present."""
+    facts: dict[str, Any] = {fact: {"rows": [], "truncated": False} for fact in _FACTS[dialect]}
+    if dialect == "postgresql":
+        rows = [{"name": name, "setting": "1000"} for name in _SETTINGS]
+        facts["settings"] = {"rows": rows, "truncated": False}
+    source = _source(
+        "main",
+        KEYED,
+        dialect=dialect,
+        vendor=facts | vendor,
+        orm=rules_orm.facts(()),
+        server=_SERVER[dialect],
+        server_version_info=(17, 0) if dialect == "postgresql" else (8, 4),
+    )
+    pool = Pool("QueuePool", 15, False, 1800, True)
+    return replace(source, pool=pool, hide_parameters=True, logger_level=30)
+
+
+@pytest.mark.parametrize("dialect", list(_FACTS))
+def test_rules_that_do_not_apply_leave_the_comparison_complete(service: DatabaseAdvisorService, dialect: str) -> None:
+    changes = _changes(service, [_healthy(dialect)], [_healthy(dialect)])
+    assert changes["notes"] == []
+    assert changes["complete"] is True
+
+
+@pytest.mark.parametrize(
+    ("dialect", "fact", "found"),
+    [
+        ("postgresql", "invalidIndexes", {"error": "permission denied"}),
+        ("postgresql", "unlogged", {"rows": [], "truncated": True}),
+        ("mysql", "engines", {"error": "permission denied"}),
+        ("mysql", "engines", {"rows": [{"tbl": "t", "engine": None}], "truncated": False}),
+    ],
+    ids=["denied", "cut", "denied-mysql", "in-part"],
+)
+def test_a_rule_whose_evidence_was_not_read_makes_the_comparison_incomplete(
+    service: DatabaseAdvisorService, dialect: str, fact: str, found: dict[str, Any]
+) -> None:
+    changes = _changes(service, [_healthy(dialect)], [_healthy(dialect, **{fact: found})])
+    assert changes["complete"] is False
+    assert changes["unverifiedCount"] == 0
+
+
+def test_a_rule_that_failed_without_an_earlier_finding_makes_the_comparison_incomplete(
+    service: DatabaseAdvisorService,
+) -> None:
+    healthy = _healthy("sqlite")
+    broken = {key: value for key, value in KEYED.items() if key != "primaryKey"}
+    changes = _changes(service, [healthy], [replace(healthy, catalog={**healthy.catalog, "tables": [broken]})])
+    assert changes["unverifiedCount"] == 0
+    assert changes["complete"] is False

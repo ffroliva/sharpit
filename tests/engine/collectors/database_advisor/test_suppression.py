@@ -131,3 +131,24 @@ def test_a_listed_identity_is_masked(service: DatabaseAdvisorService, store: Dis
     [row] = service.report()["suppression"]["findings"] or [{"identity": secret}]
 
     assert "hunter2secret" not in row["identity"]
+
+
+@pytest.mark.parametrize("others", [[_source("main|ro", status="FAILED")], []], ids=["not-read", "not-in-the-scan"])
+def test_a_dismissal_on_a_datasource_whose_name_holds_a_separator_is_not_orphaned_by_another(
+    service: DatabaseAdvisorService, store: DismissalStore, others: list[Source]
+) -> None:
+    store.dismiss_finding(RULE, _identity("main|ro", "a"))
+
+    report = service.scan([_source("main", "b"), *others])
+
+    assert _states(report) == {_identity("main|ro", "a"): "UNVERIFIED"}
+
+
+def test_a_dismissal_on_a_datasource_whose_name_holds_a_separator_is_orphaned_by_its_own_scan(
+    service: DatabaseAdvisorService, store: DismissalStore
+) -> None:
+    store.dismiss_finding(RULE, _identity("main|ro", "a"))
+
+    report = service.scan([_source("main", "b"), _source("main|ro", "b")])
+
+    assert _states(report) == {_identity("main|ro", "a"): "ORPHANED"}

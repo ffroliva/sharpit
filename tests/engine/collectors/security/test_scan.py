@@ -358,3 +358,60 @@ def test_a_rule_that_reports_beside_an_unknown_resolves_nothing(
     found[0], unknown[0] = [Violation("GET /a", "a")], True
     changes = service.scan()["violationDetails"]["changes"]
     assert (changes["resolvedCount"], changes["unverifiedCount"], changes["unchangedCount"]) == (0, 1, 1)
+
+
+async def _opaque(_scope: Any, _receive: Any, _send: Any) -> None:
+    """A mounted ASGI application whose routes cannot be read."""
+
+
+def test_an_opaque_mount_does_not_stop_the_comparison_of_the_middleware_rules(
+    service_for: ServiceFor, inputs_of: InputsOf, tmp_path: Path
+) -> None:
+    (tmp_path / "app.py").write_text("", encoding="utf-8")
+    current = ["*"]
+
+    def read() -> Inputs:
+        app = _cors_app(current[0])
+        app.mount("/legacy", _opaque)
+        return inputs_of(app, tmp_path / "app.py")
+
+    service = service_for(read)
+    service.scan()
+    current[0] = "https://app.example"
+    changes = service.scan()["violationDetails"]["changes"]
+    assert [r["ruleId"] for r in changes["resolved"]] == ["SEC-CORS-001"]
+    assert changes["complete"] is False
+
+
+def test_a_mount_that_became_opaque_resolves_no_finding_of_its_middleware(
+    service_for: ServiceFor, inputs_of: InputsOf, tmp_path: Path
+) -> None:
+    (tmp_path / "app.py").write_text("", encoding="utf-8")
+    mounted: list[Any] = [_cors_app("*"), _opaque]
+
+    def read() -> Inputs:
+        app = _cors_app("https://app.example")
+        app.mount("/legacy", mounted.pop(0))
+        return inputs_of(app, tmp_path / "app.py")
+
+    service = service_for(read)
+    assert "SEC-CORS-001" in [r["id"] for r in service.scan()["results"]]
+    changes = service.scan()["violationDetails"]["changes"]
+    assert "SEC-CORS-001" not in [r["ruleId"] for r in changes["resolved"]]
+    assert changes["unverifiedCount"] >= 1
+
+
+def test_a_scan_that_read_no_model_keeps_the_earlier_baseline(
+    service_for: ServiceFor, inputs_of: InputsOf, tmp_path: Path
+) -> None:
+    (tmp_path / "app.py").write_text("", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'shop'\n", encoding="utf-8")
+    before, after = (
+        replace(inputs_of(_cors_app(origin), tmp_path / "app.py"), project_root=tmp_path)
+        for origin in ("*", "https://app.example")
+    )
+    unread = replace(after, model=replace(after.model, limitations=("Mount /x could not be read.",)))
+    scans = [before, unread, after]
+    service = service_for(lambda: scans.pop(0))
+    changes = [service.scan() for _ in range(3)][-1]["violationDetails"]["changes"]
+    assert "SEC-CORS-001" in [r["ruleId"] for r in changes["resolved"]]

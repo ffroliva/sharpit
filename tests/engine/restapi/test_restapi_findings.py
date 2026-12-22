@@ -16,6 +16,7 @@ import pytest
 from sharpit.engine.advisors.changes import Coverage
 from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.advisors.findings import severity_counts_of
+from sharpit.engine.appsource import build_index
 from sharpit.engine.collectors.restapi import rules_errors
 from sharpit.engine.collectors.restapi.rules import RULES, evaluate, violations
 from sharpit.engine.collectors.restapi.service import RestApiService, assess
@@ -474,3 +475,74 @@ def test_an_error_handler_whose_source_was_not_read_is_unknown(tmp_path: Path):
     concluded = {rule for rule, _scope in (done.coverage or Coverage()).concluded}
     assert "RAPI-MAP-003" in concluded
     assert concluded.isdisjoint(rules_errors.CHECKS)
+
+
+def _handler_rescan(tmp_path: Path, *bodies: str, others: str = "") -> dict[str, Any]:
+    """The changes after an ``Exception`` handler whose source is rewritten between scans in one process."""
+    package = tmp_path / "shop"
+    package.mkdir()
+    handlers = [ErrorHandlerInfo("Exception", None, "shop.on_error", "APP", None)]
+    if others:
+        handlers.append(ErrorHandlerInfo("ValueError", None, "shop.on_value", "APP", None))
+    model = ApiModel(PETS, APP_HANDLER, (), tuple(handlers))
+    service = RestApiService(
+        lambda: model,
+        DismissalStore(tmp_path / "state"),
+        _masker(),
+        SingleFlight(),
+        max_retained=10000,
+        index=lambda: build_index(package),
+    )
+    report: dict[str, Any] = {}
+    for body in bodies:
+        source = f"def on_error(request, exc):\n    return {body}\n{others}"
+        (package / "__init__.py").write_text(source, encoding="utf-8")
+        report = service.scan()
+    return report["violationDetails"]["changes"]
+
+
+def _change_of(changes: dict[str, Any], rule: str) -> tuple[int, int]:
+    row = next((r for r in changes["rules"] if r["ruleId"] == rule), {"resolvedCount": 0, "unverifiedCount": 0})
+    return row["resolvedCount"], row["unverifiedCount"]
+
+
+@pytest.mark.parametrize(
+    ("rule", "before", "after"),
+    [
+        (
+            "RAPI-ERR-005",
+            'JSONResponse({"error": "x"}, status_code=400)',
+            'JSONResponse({"error": "x"}, status_code=ERROR_STATUS)',
+        ),
+        ("RAPI-ERR-005", 'JSONResponse({"error": "x"}, status_code=400)', 'JSONResponse({"error": "x"})'),
+        ("RAPI-ERR-004", 'JSONResponse({"error": "x"})', "JSONResponse(PAYLOAD)"),
+        ("RAPI-ERR-004", 'JSONResponse({"error": "x"})', 'JSONResponse({"error": "x"}, status_code=ERROR_STATUS)'),
+        (
+            "RAPI-ERR-007",
+            'JSONResponse({"error": "x"}, status_code=429)',
+            'JSONResponse({"error": "x"}, status_code=429, headers=HEADERS)',
+        ),
+        ("RAPI-ERR-008", 'PlainTextResponse("x", status_code=500)', "JSONResponse(PAYLOAD, status_code=500)"),
+    ],
+    ids=["status-built-at-runtime", "status-not-declared", "body", "status", "retry-after", "text-body"],
+)
+def test_an_error_handler_that_became_unreadable_resolves_nothing(tmp_path: Path, rule: str, before: str, after: str):
+    assert _change_of(_handler_rescan(tmp_path, before, after), rule) == (0, 1)
+
+
+@pytest.mark.parametrize(
+    ("rule", "before", "after"),
+    [
+        ("RAPI-ERR-004", 'JSONResponse({"error": "x"})', 'JSONResponse({"error": "x"}, status_code=500)'),
+        (
+            "RAPI-ERR-005",
+            'JSONResponse({"error": "x"}, status_code=400)',
+            'JSONResponse({"error": "x"}, status_code=500)',
+        ),
+    ],
+)
+def test_a_fixed_error_handler_is_resolved_beside_a_handler_without_a_status(
+    tmp_path: Path, rule: str, before: str, after: str
+):
+    other = 'def on_value(request, exc):\n    return JSONResponse({"error": "y"})\n'
+    assert _change_of(_handler_rescan(tmp_path, before, after, others=other), rule) == (1, 0)
