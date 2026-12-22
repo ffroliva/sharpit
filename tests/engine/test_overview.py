@@ -130,10 +130,12 @@ def test_overview_golden_parity():
     assert_parity("overview", "default", overview_dto(_ctx(), {"server": ("127.0.0.1", 8000)}))
 
 
-def test_overview_reports_security_advisor_disabled_for_non_fastapi() -> None:
+def test_overview_reports_security_advisor_not_scanned_for_non_fastapi() -> None:
     dto = overview_dto(_ctx(AppInfo(None, "Starlette", "0.46.0", None)), {})
-    assert dto.get("securityAdvisorStatus") == "DISABLED"
-    assert dto.get("securityAdvisorReason") == "No FastAPI application was found to inspect."
+    assert dto.get("securityAdvisorStatus") == "NOT_SCANNED"
+    assert dto.get("securityAdvisorReason") == (
+        "No FastAPI application was found to inspect. A Security scan checks local static analyzer declarations only."
+    )
 
 
 def test_overview_reports_security_advisor_disabled_when_panel_disabled() -> None:

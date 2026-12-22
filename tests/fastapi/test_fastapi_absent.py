@@ -175,5 +175,7 @@ def test_overview_names_starlette_without_fastapi_distribution(tmp_path: Path) -
     body = json.loads(done.stdout.strip().splitlines()[-1])
     assert body["frameworkName"] == "Starlette"
     assert body["frameworkVersion"] == version("starlette")
-    assert body.get("securityAdvisorStatus") == "DISABLED"
-    assert body.get("securityAdvisorReason") == "No FastAPI application was found to inspect."
+    assert body.get("securityAdvisorStatus") == "NOT_SCANNED"
+    assert body.get("securityAdvisorReason") == (
+        "No FastAPI application was found to inspect. A Security scan checks local static analyzer declarations only."
+    )

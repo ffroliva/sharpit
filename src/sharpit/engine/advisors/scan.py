@@ -169,6 +169,12 @@ class AdvisorScan:
         base = self._build("NOT_SCANNED", self.spec.not_scanned_message, None, None, [], evidence())
         return self._dismiss({**base, "violationDetails": details}, None)
 
+    def last_scan(self) -> Mapping[str, Any] | None:
+        """The cached report's ``scan`` block, or None before the first scan; no dismissal is read."""
+        with self._swap:
+            cached = self._cached
+        return None if cached is None else cached.report["scan"]
+
     def scan(self, request: Any = None) -> dict[str, Any]:
         """Run the rules (single-flight ``ActionBusy``) and cache the result."""
         scanned = self.single_flight.run(self.spec.operation, lambda: self._scan_once(request))

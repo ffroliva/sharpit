@@ -488,6 +488,12 @@ class FastApiIntrospector:
             return "Starlette", _version("starlette")
         return "Unknown", None
 
+    def serves_fastapi(self) -> bool:
+        """True when a walked route, mounted ones included, is a FastAPI route; nothing is called."""
+        classes = _fastapi_classes()
+        owned = (*classes.routes, *classes.websocket_routes)
+        return any(issubclass(type(route), owned) for _, route in self._entries())
+
     def app_info(self) -> AppInfo:
         values = _attrs(self.app)  # a FastAPI subclass's properties are never run
         title = values.get("title")

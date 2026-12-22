@@ -15,6 +15,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
   middleware leaves the route unknown, and an application without such a route does not evaluate the rule.
 - Rule-based advisor panels (not Dependencies) have "Copy for AI" on each rule and "Copy visible findings" beside the severity filter, ported from BootUI. Both open a preview of the Markdown, list what it leaves out, and copy it to the clipboard. The export is built in the browser from what the panel already shows; no request is made.
 
+### Changed
+
+- The FastAPI advisor no longer evaluates its framework-neutral checks on an application that serves no FastAPI
+  route, such as a plain Starlette application: the scan reports `DISABLED`. A FastAPI application mounted inside a
+  Starlette application is still scanned.
+
 ### Removed
 
 - The Copilot, Claude Code and GitHub panels are removed, along with their 14 REST and SSE routes, three MCP/CLI tools (`get_copilot_sessions`, `get_claude_code_sessions`, `get_github_dashboard`), three CLI commands (`sessions copilot`, `sessions claude`, `github`), 23 `SHARPIT_*` settings, the GitHub REST client and the `gh auth token` lookup (BootUI 2.8.0 #1853).

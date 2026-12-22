@@ -43,6 +43,9 @@ REMOTE = ("10.0.0.5", 50000)
 TOKEN = "test-token"
 STREAM_SWEEP_SECONDS = 0.05
 AUTH_REQUIRED = {"error": "sharpit authentication required"}
+STATIC_ONLY_REASON = (
+    "No FastAPI application was found to inspect. A Security scan checks local static analyzer declarations only."
+)
 
 
 def _app(**options: Any) -> FastAPI:
@@ -758,7 +761,10 @@ def test_overview_names_fastapi_for_a_fastapi_subclass(tmp_path: Path) -> None:
     assert accessed == []
 
 
-def test_surfaces_agree_on_the_framework(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("pyproject", [False, True])
+def test_surfaces_agree_on_the_framework(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pyproject: bool) -> None:
+    if pyproject:
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "surface"\n', encoding="utf-8")
     name = f"starlette_surface_app_{next(_STARLETTE_PKG_COUNTER)}"
     root = tmp_path / "src" / name
     root.mkdir(parents=True)
@@ -810,15 +816,17 @@ def test_surfaces_agree_on_the_framework(tmp_path: Path, monkeypatch: pytest.Mon
 
         assert overview["frameworkName"] == "Starlette"
         assert overview["frameworkVersion"] == version("starlette")
-        assert overview.get("securityAdvisorStatus") == "DISABLED"
-        assert overview.get("securityAdvisorReason") == "No FastAPI application was found to inspect."
+        assert overview.get("securityAdvisorStatus") == "NOT_SCANNED"
+        assert overview.get("securityAdvisorReason") == STATIC_ONLY_REASON
         assert mcp_overview["frameworkName"] == "Starlette"
         assert mcp_overview["frameworkVersion"] == version("starlette")
-        assert mcp_overview.get("securityAdvisorStatus") == "DISABLED"
-        assert mcp_overview.get("securityAdvisorReason") == overview.get("securityAdvisorReason")
-        assert security_report["scan"]["status"] == "DISABLED"
-        assert security_report["scan"]["message"] == overview.get("securityAdvisorReason")
-        assert security_report["rulesEvaluated"] == 0
+        assert mcp_overview.get("securityAdvisorStatus") == "NOT_SCANNED"
+        assert mcp_overview.get("securityAdvisorReason") == STATIC_ONLY_REASON
+        scanned = client.get("/sharpit/api/overview").json()
+        assert security_report["scan"]["status"] == ("PARTIAL" if pyproject else "DISABLED")
+        assert scanned.get("securityAdvisorStatus") == security_report["scan"]["status"]
+        assert scanned.get("securityAdvisorReason") == security_report["scan"]["message"]
+        assert security_report["rulesEvaluated"] == (1 if pyproject else 0)
         assert fastapi_report["scan"]["status"] == "DISABLED"
         assert fastapi_report["rulesEvaluated"] == 0
         assert fastapi_report["evidence"]["coverageComplete"] is False
@@ -828,7 +836,7 @@ def test_surfaces_agree_on_the_framework(tmp_path: Path, monkeypatch: pytest.Mon
             del sys.modules[key]
 
 
-def test_overview_reports_security_advisor_disabled_for_starlette_without_scanning(
+def test_overview_reports_security_advisor_not_scanned_for_starlette_without_scanning(
     no_side_effects: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = Starlette()
@@ -852,8 +860,50 @@ def test_overview_reports_security_advisor_disabled_for_starlette_without_scanni
         overview = client.get("/sharpit/api/overview").json()
         security_before = client.get("/sharpit/api/security").json()
 
-    assert overview.get("securityAdvisorStatus") == "DISABLED"
-    assert overview.get("securityAdvisorReason") == "No FastAPI application was found to inspect."
+    assert overview.get("securityAdvisorStatus") == "NOT_SCANNED"
+    assert overview.get("securityAdvisorReason") == STATIC_ONLY_REASON
     assert calls == []
     assert no_side_effects.violations == []
     assert security_before["scan"]["status"] == "NOT_SCANNED"
+
+
+def test_fastapi_advisor_scans_a_fastapi_app_mounted_in_starlette(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name = f"starlette_surface_app_{next(_STARLETTE_PKG_COUNTER)}"
+    root = tmp_path / "src" / name
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text("", encoding="utf-8")
+    (root / "main.py").write_text(
+        textwrap.dedent(
+            """
+            import time
+
+            from fastapi import FastAPI
+            from starlette.applications import Starlette
+            from starlette.routing import Mount
+
+            api = FastAPI()
+
+            @api.get("/slow")
+            async def slow():
+                time.sleep(1)
+
+            app = Starlette(routes=[Mount("/api", app=api)])
+            """
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path / "src"))
+    module = importlib.import_module(f"{name}.main")
+    try:
+        install(module.app, enabled="ON", show_banner=False, config_scan=False, state_dir=str(tmp_path / "state"))
+        client = _client(module.app)
+        client.post("/sharpit/api/fastapi/scan")
+        report = client.get("/sharpit/api/fastapi").json()
+        assert report["scan"]["status"] == "SCANNED"
+        assert report["componentsAnalyzed"] == 1
+        assert report["violationsFound"] > 0
+    finally:
+        for key in [k for k in sys.modules if k == name or k.startswith(f"{name}.")]:
+            del sys.modules[key]

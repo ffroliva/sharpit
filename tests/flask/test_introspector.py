@@ -215,7 +215,7 @@ def test_non_flask_object_is_not_reported_as_flask() -> None:
     assert info.framework_version is None
 
 
-def test_flask_subclass_reports_flask_and_disables_security_advisor() -> None:
+def test_flask_subclass_reports_flask_and_an_unscanned_security_advisor() -> None:
     class SubFlask(Flask):
         pass
 
@@ -227,5 +227,7 @@ def test_flask_subclass_reports_flask_and_disables_security_advisor() -> None:
     dto = overview_dto(ctx, {})
     assert dto["frameworkName"] == "Flask"
     assert dto["frameworkVersion"] == version("flask")
-    assert dto.get("securityAdvisorStatus") == "DISABLED"
-    assert dto.get("securityAdvisorReason") == "No FastAPI application was found to inspect."
+    assert dto.get("securityAdvisorStatus") == "NOT_SCANNED"
+    assert dto.get("securityAdvisorReason") == (
+        "No FastAPI application was found to inspect. A Security scan checks local static analyzer declarations only."
+    )

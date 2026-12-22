@@ -120,7 +120,8 @@ def scan_app(introspector: object, settings: SharpitSettings) -> Evaluation:
     """POST/CLI only: the app object from the introspector, its root from the one resolver, its source indexed."""
     info_reader = getattr(introspector, "app_info", None)
     info = info_reader() if callable(info_reader) else None
-    if isinstance(info, AppInfo) and info.framework != "FastAPI":
+    serves = getattr(introspector, "serves_fastapi", None)  # a mounted FastAPI app is still scanned
+    if isinstance(info, AppInfo) and info.framework != "FastAPI" and not (callable(serves) and serves()):
         return _non_fastapi_evaluation(info.framework)
     app = getattr(introspector, "app", None)
     reasons: list[str] = []
