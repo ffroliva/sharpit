@@ -15,17 +15,25 @@ SET_OPERATION = re.compile(r"\b(union|intersect|except)\b", re.IGNORECASE)
 MASKED_NAME = r"(?:[\w$]+\s*\.\s*)*\?"
 MASKED_READ = re.compile(rf"\b(?:from|join)\s+{MASKED_NAME}", re.IGNORECASE)
 WRITE = re.compile(r"\s*(insert|update|delete|merge|replace)\b", re.IGNORECASE)
+# a report reads every journaled text in the same order, so a cache smaller than the texts it reads never hits;
+# an entry keeps its text, at most 20,000 characters, after the event is evicted
+CACHED_TEXTS = 8_192
 
 
 @dataclass(frozen=True, slots=True)
 class SqlStatement:
-    normalized: str
+    text: str
     fingerprint: str
     unreadable_or_compound: bool
     is_select: bool
     is_write: bool
     dml_verb: str | None
     readable: bool
+
+    @property
+    def normalized(self) -> str:
+        """Built on each use: kept, it would be a second copy of every cached text."""
+        return " ".join(self.text.split())
 
 
 def readable(text: object) -> bool:
@@ -48,20 +56,19 @@ def _strip_leading_comments(statement: str) -> str:
     return statement[i:]
 
 
-@functools.lru_cache(maxsize=1024)
+@functools.lru_cache(maxsize=CACHED_TEXTS)
 def read_statement(statement: str) -> SqlStatement:
     """Parse and classify a SQL statement string once, cached across kinds."""
     is_read = bool(statement.strip()) and statement not in UNREADABLE
     is_unreadable = not is_read or statement.endswith("…") or SET_OPERATION.search(statement) is not None
-    normalized = " ".join(statement.split())
-    fp = stable_hash(normalized)
+    fp = stable_hash(" ".join(statement.split()))
     stripped = _strip_leading_comments(statement)
     is_sel = is_select_fingerprint(stripped)
     write_match = WRITE.match(stripped)
     is_write = write_match is not None and not is_sel
     verb = write_match.group(1).lower() if write_match else None
     return SqlStatement(
-        normalized=normalized,
+        text=statement,
         fingerprint=fp,
         unreadable_or_compound=is_unreadable,
         is_select=is_sel,
