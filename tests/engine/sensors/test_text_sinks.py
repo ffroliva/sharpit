@@ -1,16 +1,18 @@
-"""The expression sink at the audit hook: which ``compile`` events are read, and how much of them."""
+"""The text sinks inside a lane: which ``compile`` events and Jinja2 calls are read, and how much of them."""
 
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable
-from types import SimpleNamespace
+import sys
+from collections.abc import Callable, Iterator
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
 
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST, RequestInfo
 from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.engine.sensors.allocator import TOOL_IDS
 from sharpit.engine.sensors.audit import AuditHub
 from sharpit.engine.sensors.lane import SensorLane, build_lane
 
@@ -208,3 +210,144 @@ def test_nothing_is_read_while_the_sensor_is_off(host: Host) -> None:
     host.lane.switch("security-sinks", False)
     host.fire(b"'alice'", "<string>")
     assert [row["requestId"] for row in host.rows()] == ["r2"]
+
+
+JINJA = "jinja2.environment"
+JINJA_SOURCE = """
+class Environment:
+    def from_string(self, source, globals=None):
+        return source
+
+    def compile_expression(self, source, undefined_to_none=True):
+        return self.from_string([source])
+"""
+
+
+def _tools() -> list[str | None]:
+    return [sys.monitoring.get_tool(tool_id) for tool_id in TOOL_IDS]
+
+
+@pytest.fixture
+def jinja(monkeypatch: pytest.MonkeyPatch, host: Host) -> Iterator[Callable[..., Any]]:
+    """Imports a stand-in for Jinja2, starts a request as the capture does, and answers its ``Environment``."""
+    if _tools() != [None, None]:
+        pytest.skip("tool ids 3 and 4 are occupied")
+    monkeypatch.delitem(sys.modules, JINJA, raising=False)
+
+    def load(source: str = JINJA_SOURCE) -> Any:
+        module = ModuleType(JINJA)
+        exec(compile(source, "/venv/site-packages/jinja2/environment.py", "exec"), module.__dict__)
+        monkeypatch.setitem(sys.modules, JINJA, module)
+        host.lane.request_started()
+        return module.Environment()
+
+    yield load
+    host.lane.detach()
+    assert _tools() == [None, None]
+
+
+def _in_request(call: Callable[..., Any], *args: Any, query: bytes = b"q=alice", request_id: str = "r1") -> Any:
+    request = RequestInfo(request_id, "ctx", "GET", "/", None, 0, None, scope={"query_string": query})
+    token = REQUEST.set(request)
+    try:
+        return call(*args)
+    finally:
+        REQUEST.reset(token)
+
+
+def _template_status(host: Host) -> Any:
+    return next(iter(getattr(host.lane, "text_sinks", dict)().values()), None)
+
+
+def test_a_template_library_imported_late_is_read_from_the_next_request(host: Host, jinja: Callable[..., Any]) -> None:
+    environment = jinja()
+    _in_request(environment.from_string, "Hi alice")
+    assert [(row["kind"], row["target"], row["positionUnknown"]) for row in host.rows()] == [("template", "{q}", True)]
+
+
+def test_a_template_expression_is_one_row(host: Host, jinja: Callable[..., Any]) -> None:
+    environment = jinja()
+    _in_request(environment.compile_expression, "alice == 1")
+    assert [row["kind"] for row in host.rows()] == ["template"]
+
+
+def test_only_a_plain_string_is_read_as_a_template(host: Host, jinja: Callable[..., Any]) -> None:
+    class Text(str):
+        def __contains__(self, _part: object) -> bool:
+            raise AssertionError("the host's code ran")
+
+    environment = jinja()
+    for source in (Text("Hi alice"), ["alice"], None):
+        assert _in_request(environment.from_string, source) is source
+    _in_request(environment.from_string, "Hi alice", request_id="r2")
+    assert [row["requestId"] for row in host.rows()] == ["r2"]
+
+
+def test_a_template_outside_a_request_gives_no_row(host: Host, jinja: Callable[..., Any]) -> None:
+    environment = jinja()
+    environment.from_string("Hi alice")
+    _in_request(environment.from_string, "Hi alice", request_id="r2")
+    assert [row["requestId"] for row in host.rows()] == ["r2"]
+
+
+def test_a_missing_template_library_is_waited_for(host: Host, jinja: Callable[..., Any]) -> None:
+    del jinja
+    host.lane.request_started()
+    status = _template_status(host)
+    assert status is not None
+    assert (status.reason, status.waiting) == (None, (JINJA,))
+
+
+@pytest.mark.parametrize(
+    ("source", "reason"),
+    [
+        ("class Environment:\n    pass", "jinja2.environment.Environment.from_string was not found"),
+        (
+            JINJA_SOURCE.replace("self, source, globals", "self, text, globals").replace(
+                "return source", "return text"
+            ),
+            "jinja2.environment.Environment.from_string has no parameter named source",
+        ),
+    ],
+)
+def test_a_renamed_template_function_gives_a_reason(
+    host: Host, jinja: Callable[..., Any], source: str, reason: str
+) -> None:
+    jinja(source)
+    host.fire(b"'alice'", "<string>")
+    status = _template_status(host)
+    assert status is not None
+    assert status.reason == reason
+    assert [row["kind"] for row in host.rows()] == ["expression"]
+
+
+def test_templates_are_not_watched_without_request_value_matching(jinja: Callable[..., Any], host: Host) -> None:
+    lane = build_lane(("security-sinks",), RuntimeJournal(), str, audit=AuditHub(lambda _hook: None), context_id="ctx")
+    assert lane is not None
+    host.lane.detach()
+    jinja()
+    lane.attach()
+    lane.request_started()
+    unwatched = _tools()
+    lane.detach()
+    host.lane.attach()
+    host.lane.request_started()
+    assert (unwatched, "sharpit" in _tools()) == ([None, None], True)
+
+
+def test_templates_are_not_read_while_the_sensor_is_off(host: Host, jinja: Callable[..., Any]) -> None:
+    environment = jinja()
+    _in_request(environment.from_string, "Hi alice", request_id="r2")
+    host.lane.switch("security-sinks", False)
+    _in_request(environment.from_string, "Hi alice")
+    assert [row["requestId"] for row in host.rows()] == ["r2"]
+    assert _tools() == [None, None]
+
+
+def test_a_template_row_waits_for_no_lock_of_the_journal(host: Host, jinja: Callable[..., Any]) -> None:
+    ring = host.lane.rows._rings["security-sinks"]
+    environment = jinja()
+    _in_request(environment.from_string, "Hi alice")
+    during = len(ring)
+    host.lane.request_ended("r1")
+    assert (during, len(ring)) == (0, 1)

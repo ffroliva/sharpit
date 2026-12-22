@@ -18,6 +18,7 @@ HOST = """
 import ast, asyncio, collections, contextlib, dataclasses, gettext, importlib, inspect, io, json, logging, sys, typing
 from pathlib import Path
 
+import jinja2, jinja2.sandbox
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
@@ -133,6 +134,58 @@ async def thread_(q: str):
     await asyncio.to_thread(evaluate, q)
 
 
+templates = jinja2.Environment(loader=jinja2.FileSystemLoader(Path(__file__).parent))
+Path(__file__).with_name("page.html").write_text("Hi {{ name }}")
+
+
+@app.get("/from-string")
+def from_string(q: str):
+    templates.from_string("Hi " + q).render()
+
+
+@app.get("/template")
+async def template_(q: str):
+    jinja2.Template("Hi " + q).render()
+
+
+@app.get("/sandbox")
+def sandbox_(q: str):
+    jinja2.sandbox.SandboxedEnvironment().from_string("Hi " + q)
+
+
+@app.get("/template-expression")
+def template_expression(q: str):
+    templates.compile_expression("lower == " + q)()
+
+
+@app.get("/template-secret")
+def template_secret(api_key: str, q: str):
+    templates.from_string(f"{SECRET} {api_key} {q}").render()
+
+
+@app.get("/context")
+def context_(q: str):
+    templates.from_string("Hi {{ name }}").render(name=q)
+
+
+@app.get("/context-and-source")
+def context_and_source(name: str, q: str):
+    templates.from_string("Hi {{ name }} " + q).render(name=name)
+
+
+@app.get("/file")
+def file_(q: str):
+    templates.get_template("page.html").render(name=q)
+
+
+@app.get("/template-task")
+async def template_task(q: str):
+    async def render():
+        return templates.from_string("Hi " + q).render()
+
+    await asyncio.create_task(render())
+
+
 ROUNDS = {
     "/eval?q=1111%2B1": "/eval?q=2222%2B2",
     "/exec?q=1111%2B1": "/exec?q=2222%2B2",
@@ -151,6 +204,15 @@ ROUNDS = {
     "/generated?q=user_name": "/generated?q=user_mail",
     "/budget?q=1111%2B1": "/budget?q=2222%2B2",
     "/thread?q=1111%2B1": "/thread?q=2222%2B2",
+    "/from-string?q=alice": "/from-string?q=bobby",
+    "/template?q=alice": "/template?q=bobby",
+    "/sandbox?q=alice": "/sandbox?q=bobby",
+    "/template-expression?q=alice": "/template-expression?q=bobby",
+    "/template-secret?api_key=first-one&q=alice": "/template-secret?api_key=second-one&q=bobby",
+    "/context?q=alice": "/context?q=bobby",
+    "/context-and-source?name=carol&q=alice": "/context-and-source?name=david&q=bobby",
+    "/file?q=alice": "/file?q=bobby",
+    "/template-task?q=alice": "/template-task?q=bobby",
 }
 
 handle = install(
@@ -237,6 +299,44 @@ def test_expression_literals_and_values_never_leave(seen: dict[str, Any], secret
     text = seen["surfaces"][surface]
     assert _rows(seen["second"], "secret") != []
     assert [held for held in (secret, "1111+1", "2222+2") if held in text] == []
+
+
+@pytest.mark.parametrize("route", ["from-string", "template", "sandbox", "template-expression", "context-and-source"])
+def test_a_request_value_in_a_template_source_gives_one_row(seen: dict[str, Any], route: str) -> None:
+    # ported: SideEffectsSensorTests.quteEngineImplThreeArgParseWeavesTemplateEvaluatedCall
+    rows = [row for row in seen["second"]["rows"] if row["attribution"] == f"GET /{route}"]
+    assert [(row["kind"], row["target"], row["parameter"], row["count"]) for row in rows] == [
+        ("template", "{q}", "q", 2)
+    ]
+
+
+def test_template_needs_a_second_varied_request(seen: dict[str, Any]) -> None:
+    assert [row for row in seen["journal"] if row["kind"] == "template"] != []
+    assert seen["first"]["rows"] == []
+
+
+def test_the_template_row_says_what_to_check(seen: dict[str, Any]) -> None:
+    details = {row["detail"] for row in seen["second"]["rows"] if row["attribution"] == "GET /from-string"}
+    assert details == {
+        "Request input reached this dynamic template unchanged: the value of `q` appeared in it. Check that untrusted"
+        " input is passed into the template's context rather than parsed as template syntax."
+    }
+
+
+@pytest.mark.parametrize("surface", ["sensor", "report", "mcp", "cli", "journal", "log"])
+def test_template_literal_secret_never_leaves(seen: dict[str, Any], secret: str, surface: str) -> None:
+    assert _rows(seen["second"], "template-secret") == [("template", "{q}", "q")]
+    assert secret not in seen["surfaces"][surface]
+
+
+@pytest.mark.parametrize("route", ["context", "file", "template-task"])
+def test_a_value_that_is_not_template_source_of_the_endpoint_gives_no_row(seen: dict[str, Any], route: str) -> None:
+    assert _rows(seen["second"], "from-string") != []
+    assert _rows(seen["second"], route) == []
+
+
+def test_the_sensor_says_that_templates_are_read(seen: dict[str, Any]) -> None:
+    assert "; templates given to Jinja2 as text;" in seen["second"]["sensor"]["reason"]
 
 
 def test_a_credential_named_parameter_gives_no_row(seen: dict[str, Any]) -> None:
