@@ -138,7 +138,7 @@ def test_transactions_report() -> None:
     recorder = TransactionRecorder(Masker(Exposure.MASKED, True, None), application=lambda: Dialect.SQLITE)
     entry = recorder.begin(1, parent=None, method="a:b", thread="MainThread", trace_id=None, connection_id="db-1")
     recorder.end(entry, "UNKNOWN", RuntimeError(ERROR))
-    _assert_scanned(json.dumps(recorder.report([])))
+    _assert_scanned(json.dumps(recorder.report()))
 
 
 def test_sql_trace_report_when_the_error_names_another_statement() -> None:

@@ -42,7 +42,7 @@ def test_transactions_capture_when_sql_trace_is_disabled() -> None:
     try:
         with engine.begin():
             pass
-        report = handle.context.capture.transactions.report(None)
+        report = handle.context.capture.transactions.report()
         assert report["totalCaptured"] == 1, "transactions must capture connection events while SQL Trace is off"
     finally:
         handle.uninstall_capture()
@@ -60,7 +60,7 @@ def test_real_sqlite_savepoint_rollback_then_outer_commit() -> None:
             nested = connection.begin_nested()
             nested.rollback()
             outer.commit()
-        report = handle.context.capture.transactions.report(None)
+        report = handle.context.capture.transactions.report()
         rows = report["entries"]
         outer_row = next(row for row in rows if row["parentId"] is None)
         child_row = next(row for row in rows if row["parentId"] is not None)
@@ -251,7 +251,7 @@ def test_transactions_capture_with_sql_trace_and_discovery_off() -> None:
     try:
         with engine.begin():
             pass
-        report = handle.context.capture.transactions.report(None)
+        report = handle.context.capture.transactions.report()
     finally:
         handle.uninstall_capture()
         engine.dispose()
@@ -406,6 +406,42 @@ def test_a_statement_count_is_known_when_the_sql_trace_was_paused_before_the_tra
     assert _counts(app) == [3]
 
 
+def test_a_statement_count_is_known_once_a_sql_trace_that_started_paused_records() -> None:
+    sa = pytest.importorskip("sqlalchemy")
+    engine = sa.create_engine("sqlite://")
+    app, handle = _app(engines=[engine], sql_trace_recording=False)
+    try:
+        handle.context.capture.sql_trace.set_recording(True)
+        with engine.begin() as connection:
+            connection.exec_driver_sql("select 1")
+        assert _counts(app) == [1]
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
+def test_a_statement_stored_just_after_the_pause_does_not_make_a_skipped_one_count_as_none(traced, monkeypatch):
+    """Another connection's statement passes the recording check, then the pause and a whole transaction happen."""
+    app, handle, _ = traced
+    trace = handle.context.capture.sql_trace
+    output = trace._statement_output
+
+    with app.state.engine.connect() as connection:
+
+        def paused_meanwhile(sql: str, dialect: Dialect) -> Any:
+            monkeypatch.setattr(trace, "_statement_output", output)
+            trace.set_recording(False)
+            transaction.append(connection.begin())
+            return output(sql, dialect)
+
+        transaction: list[Any] = []
+        monkeypatch.setattr(trace, "_statement_output", paused_meanwhile)
+        trace.record("select 2", duration_ns=1, thread="job", connection_id="other", dialect=Dialect.SQLITE)
+        connection.exec_driver_sql("select 1")
+        transaction[0].commit()
+    assert _counts(app) == [None]
+
+
 class _Interleaved:
     """A lock that runs ``action`` once, just before it is first taken."""
 
@@ -437,3 +473,22 @@ def test_an_open_transaction_counts_the_statements_it_ran_so_far(traced):
             connection.execute(sa.text("select 1"))
         counts = _counts(app)
     assert counts == [3]
+
+
+def test_a_transaction_that_ends_after_the_report_copied_it_has_only_its_own_statements(traced, monkeypatch):
+    app, handle, _ = traced
+    trace, recorder = handle.context.capture.sql_trace, handle.context.capture.transactions
+    count = trace.count_for_connection
+    with app.state.engine.connect() as connection:
+        transaction = connection.begin()
+        connection.exec_driver_sql("select 1")
+
+        def counted(connection_id: str | None, start_total: int) -> int | None:
+            monkeypatch.setattr(trace, "count_for_connection", count)
+            transaction.commit()
+            with connection.begin():
+                connection.exec_driver_sql("select 1")
+            return count(connection_id, start_total)
+
+        monkeypatch.setattr(trace, "count_for_connection", counted)
+        assert recorder.report()["entries"][0]["sqlStatementCount"] == 1

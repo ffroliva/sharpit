@@ -373,7 +373,7 @@ def test_autocommit_connection_keeps_its_panel_row() -> None:
             conn.execute(sa.text("SELECT 1"))
         recorder = handle.context.capture.transactions
         assert isinstance(recorder, transactions.TransactionRecorder)
-        assert recorder.report([])["totalCaptured"] == 1
+        assert recorder.report()["totalCaptured"] == 1
         assert _records(handle) == ()
     finally:
         handle.uninstall_capture()
@@ -668,14 +668,14 @@ def test_clear_empties_finished_buffer_and_records_in_flight_rows_in_panel_on_en
         2, parent=None, method="m2", thread="MainThread", trace_id=None, connection_id="c2", journal_offer=False
     )
     recorder.clear()
-    assert recorder.report([])["entries"] == []
+    assert recorder.report()["entries"] == []
     assert journal.status()["dropped"] == {}
 
     recorder.end(t1, "COMMITTED")
     recorder.end(t2, "COMMITTED")
     records = journal.records("transaction")
     assert [r["method"] for r in records] == ["m0", "m1"]
-    entries = recorder.report([])["entries"]
+    entries = recorder.report()["entries"]
     assert [(e["methodName"], e["status"]) for e in entries] == [("m2", "COMMITTED"), ("m1", "COMMITTED")]
     assert journal.status()["dropped"] == {}
 

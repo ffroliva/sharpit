@@ -226,6 +226,7 @@ class SqlTraceRecorder:
         self._n_plus_one_threshold = n_plus_one_threshold
         self.capture_call_site = capture_call_site
         self.recording = recording
+        self.recording_epoch = int(not recording)  # moves on every pause and resume; odd while paused
         # STARTUP or SHUTDOWN while the adapter observes the host's lifespan in that phase; None (unknown) otherwise
         self.lifespan_phase: str | None = None
         self._entries = TieredBuffer[dict[str, Any]](max_entries, reserved_share_percent)
@@ -437,9 +438,15 @@ class SqlTraceRecorder:
         self.changes.signal()
 
     def set_recording(self, enabled: bool) -> None:
-        if self.recording != enabled:
+        with self._lock:
+            if self.recording == enabled:
+                return
+            if not enabled:  # odd from before the first statement skipped until after the last: readers take no lock
+                self.recording_epoch += 1
             self.recording = enabled
-            self.changes.signal()
+            if enabled:
+                self.recording_epoch += 1
+        self.changes.signal()
 
     def rows(self) -> list[dict[str, Any]]:
         """The rows as stored, oldest first (``timestamp`` in epoch ns); ``entry_dto`` builds one DTO."""

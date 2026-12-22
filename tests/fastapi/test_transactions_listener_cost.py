@@ -40,7 +40,7 @@ def _pairs(engine: Any) -> None:
 def _captured(installed: SharpitHandle) -> int:
     recorder = installed.context.capture.transactions
     assert isinstance(recorder, transactions.TransactionRecorder)
-    return recorder.report([])["totalCaptured"]
+    return recorder.report()["totalCaptured"]
 
 
 def test_a_transaction_does_not_iterate_the_context_table(

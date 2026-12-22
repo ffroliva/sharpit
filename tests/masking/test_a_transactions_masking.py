@@ -10,6 +10,6 @@ def test_error_message_masked() -> None:
         1, parent=None, method="orders:create", thread="MainThread", trace_id=None, connection_id="db-1"
     )
     recorder.end(entry_id, "UNKNOWN", RuntimeError("failed at postgresql://user:secret@db.local/app"))
-    message = recorder.report([])["entries"][0]["errorMessage"]
+    message = recorder.report()["entries"][0]["errorMessage"]
     assert "secret" not in message, "transaction error messages must be masked before report serialization"
     assert MASK in message, "the report must retain a visible redaction marker"

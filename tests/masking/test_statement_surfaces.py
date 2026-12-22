@@ -241,7 +241,7 @@ def _transaction_error(masker: Masker, text: str, dialect: Dialect) -> str | Non
     recorder = TransactionRecorder(masker, application=_proof(dialect))
     entry = recorder.begin(1, parent=None, method="a:b", thread="MainThread", trace_id=None, connection_id="db-1")
     recorder.end(entry, "UNKNOWN", RuntimeError(text))
-    return recorder.report([])["entries"][0]["errorMessage"]
+    return recorder.report()["entries"][0]["errorMessage"]
 
 
 def test_exception_transaction_and_log_surfaces_call_the_application_family() -> None:
