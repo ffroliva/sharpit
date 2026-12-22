@@ -52,6 +52,11 @@ TOPICS = {
         "SARIF run coverage",
         "What a SARIF log carries about the advisors a pytest run did not check",
     ),
+    "decision-security-checks": (
+        "docs/decisions/security-checks.md",
+        "Security checks",
+        "The process-wide watch of named functions and the checks that need no request values",
+    ),
     "decision-sql-row-limit-facts": (
         "docs/decisions/sql-row-limit-facts.md",
         "SQL row-limit facts",
