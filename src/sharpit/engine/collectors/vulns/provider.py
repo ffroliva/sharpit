@@ -159,11 +159,13 @@ class DisabledProvider:
 
 def unknown_provider(configured: str, masker: Masker) -> DisabledProvider:
     """BootUI ``unknown``; the configured value is masked before it is cut, since a cut credential escapes the mask."""
-    shown = masker.mask_text(_CONTROL.sub("", configured).strip()) or ""
-    if len(shown) > 64:
-        shown = shown[:64] + "..."
+    named = ""
+    if masker.mask_text("") is not None:  # None: METADATA_ONLY shows no value
+        # the twin masks under FULL too: a key pasted into the wrong setting is not a value to expose
+        shown = masker.masked_twin().mask_text(_CONTROL.sub("", configured).strip()) or ""
+        named = f" '{shown[:64]}...'" if len(shown) > 64 else f" '{shown}'"
     return DisabledProvider(
         "unknown",
         "Unconfigured scanner",
-        f"Unknown SHARPIT_VULNERABILITIES_PROVIDER '{shown}'. Supported providers: {OSV_ID}.",
+        f"Unknown SHARPIT_VULNERABILITIES_PROVIDER{named}. Supported providers: {OSV_ID}.",
     )

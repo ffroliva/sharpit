@@ -74,9 +74,9 @@ class SharpitSettings:
     vulnerabilities_max_packages: int = 500
     vulnerabilities_max_advisories: int = 200
     vulnerabilities_vex_file: str = "sharpit-vex.cdx.json"
-    vulnerabilities_osv_base_uri: str = "https://api.osv.dev"
+    vulnerabilities_osv_base_uri: str | None = "https://api.osv.dev"  # None: an invalid value, OSV is disabled
     vulnerabilities_epss_enabled: bool | None = None  # None: the provider's public_network_default
-    vulnerabilities_epss_base_uri: str = "https://api.first.org"
+    vulnerabilities_epss_base_uri: str | None = "https://api.first.org"  # None: an invalid value, EPSS is skipped
     mcp_enabled: str = "OFF"
     mcp_max_results: int = 200
     mcp_max_payload_bytes: int = 1048576

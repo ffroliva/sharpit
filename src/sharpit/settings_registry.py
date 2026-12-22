@@ -178,12 +178,20 @@ def _str(raw: object) -> str:
     raise ValueError(raw)
 
 
-def _http_uri(raw: object) -> str:
+# The URI characters without ``?`` and ``#``: no query, fragment, blank, control character or stray percent sign
+_BASE_URI = re.compile(r"(?:[A-Za-z0-9\-._~:/@!$&'()*+,;=\[\]]|%[0-9A-Fa-f]{2})+")
+
+
+def _base_uri(raw: object) -> str:
+    """BootUI ``ScanDeadline.parseSafeBaseUri``: an absolute http(s) URI without user info, query or fragment."""
     value = _str(raw)
+    if not _BASE_URI.fullmatch(value):
+        raise ValueError(raw)
     parts = urlsplit(value)
     # urllib's default opener also reads file: and ftp:
-    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname or "@" in parts.netloc:
         raise ValueError(raw)
+    _ = parts.port  # raises ValueError on a port that is not a number or is out of range
     return value
 
 
@@ -261,9 +269,9 @@ SPECS: dict[str, tuple[_Parser, Any]] = {
     "vulnerabilities_max_packages": (_int, None),
     "vulnerabilities_max_advisories": (_int, None),
     "vulnerabilities_vex_file": (_str, None),
-    "vulnerabilities_osv_base_uri": (_http_uri, None),
+    "vulnerabilities_osv_base_uri": (_base_uri, UNSET),  # never the public default: OSV is disabled
     "vulnerabilities_epss_enabled": (parse_bool, False),
-    "vulnerabilities_epss_base_uri": (_http_uri, None),
+    "vulnerabilities_epss_base_uri": (_base_uri, UNSET),  # never the public default: EPSS is skipped
     "mcp_enabled": (_mode, "OFF"),
     "mcp_max_results": (_int, None),
     "mcp_max_payload_bytes": (_int, None),

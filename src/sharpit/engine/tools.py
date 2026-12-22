@@ -219,12 +219,13 @@ _ADVISOR_GUIDANCE = (  # McpToolDescriptions.advisorGuidance
 def vulnerability_service(ctx: SharpitContext) -> VulnerabilityService:
     """The per-install service, shared by the REST routes and the tools (seeded in tests under the same key)."""
     settings = ctx.settings
+    epss_uri = settings.vulnerabilities_epss_base_uri
     return ctx.lazy(
         "vulnerabilities",
         lambda: VulnerabilityService(
             settings,
-            select_provider(settings),
-            EpssClient(settings.vulnerabilities_epss_base_uri, settings.vulnerabilities_request_timeout),
+            select_provider(settings, ctx.masker),
+            None if epss_uri is None else EpssClient(epss_uri, settings.vulnerabilities_request_timeout),
             inventory,
             dismissal_store(ctx),
             ctx.single_flight,
