@@ -66,6 +66,8 @@ def _evaluate(
     routes = application_routes(model.routes)
     limitations = [mask(masker, item) for item in model.limitations]
     limitations.extend(mask(masker, warning) for warning in naming_configuration_warnings)
+    if index is not None:  # a note on the source, never blocking: the routes were read without it
+        limitations.extend(mask(masker, item) for item in index.limitations)
     modules = sorted({r.handler.partition(":")[0] for r in routes})
     findings: list[Finding] = []
     evaluated: list[str] = []

@@ -41,6 +41,7 @@ from sharpit.engine.collectors.vulns.epss import EpssClient
 from sharpit.engine.collectors.vulns.inventory import inventory
 from sharpit.engine.collectors.vulns.service import VulnerabilityService, select_provider
 from sharpit.engine.context import SharpitContext
+from sharpit.engine.endpoints import endpoint_targets
 from sharpit.engine.lowfootprint import LowFootprintService
 from sharpit.engine.paging import paged
 from sharpit.engine.singleflight import SingleFlight
@@ -241,14 +242,16 @@ def dismissal_store(ctx: SharpitContext) -> DismissalStore:
 _NO_ROUTE_MODEL = ApiModel((), (), ("This framework adapter does not expose route details.",), exposure_available=False)
 
 
-def rest_api_source_index(
-    ctx: SharpitContext, *, endpoints: Sequence[object] | None = None
-) -> appsource.SourceIndex | None:
+def rest_api_source_index(ctx: SharpitContext) -> appsource.SourceIndex | None:
     """The host's source index the error-contract panel and the REST API rules both read; None: no app root found."""
     app = getattr(ctx.introspector, "app", None)
     reasons: list[str] = []
     root = appsource.resolve_app_root(
-        app, sys.modules, app_package=ctx.settings.app_package, reasons=reasons, endpoints=endpoints
+        app,
+        sys.modules,
+        app_package=ctx.settings.app_package,
+        reasons=reasons,
+        endpoints=endpoint_targets(ctx.introspector),
     )
     if root is None:
         return None
@@ -258,11 +261,9 @@ def rest_api_source_index(
     return index
 
 
-def pentesting_source_index(
-    ctx: SharpitContext, *, endpoints: Sequence[object] | None = None
-) -> appsource.SourceIndex | None:
+def pentesting_source_index(ctx: SharpitContext) -> appsource.SourceIndex | None:
     """Build the host's source index only when the explicit Pentesting scan requests it."""
-    index = rest_api_source_index(ctx) if endpoints is None else rest_api_source_index(ctx, endpoints=endpoints)
+    index = rest_api_source_index(ctx)
     if index is not None and not index.modules and not index.limitations:
         index.limitations.append("no Python source files were read")  # e.g. a package shipped as .pyc only
     return index

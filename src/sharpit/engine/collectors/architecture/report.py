@@ -17,6 +17,7 @@ from sharpit.engine.collectors.architecture.common import ADVISOR
 from sharpit.engine.collectors.architecture.contracts import read_contracts
 from sharpit.engine.collectors.architecture.graph import build_graph
 from sharpit.engine.collectors.architecture.rules import RULES, evaluate_rules
+from sharpit.engine.endpoints import endpoint_targets
 from sharpit.engine.masking import Masker
 from sharpit.engine.singleflight import SingleFlight
 
@@ -75,7 +76,7 @@ def scan_application(
     *,
     max_files: int = appsource.MAX_FILES,
     max_file_bytes: int = appsource.MAX_FILE_BYTES,
-    endpoints: Sequence[object] | None = None,
+    endpoints: Sequence[object] = (),
 ) -> Evaluation:
     """Run architecture checks against the package the one resolver finds (``sys.modules`` only, spec §4.2)."""
     reasons: list[str] = []
@@ -186,6 +187,7 @@ def architecture_service(ctx: SharpitContext, host_app: Any = None) -> Architect
                 ctx.settings.app_package,
                 max_files=ctx.settings.architecture_max_files,
                 max_file_bytes=ctx.settings.architecture_max_file_bytes,
+                endpoints=endpoint_targets(ctx.introspector),
             ),
         ),
     )

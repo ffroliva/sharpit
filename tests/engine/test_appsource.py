@@ -23,13 +23,16 @@ from starlette.testclient import TestClient
 from fastapi import APIRouter, FastAPI
 from sharpit.engine import appsource, tools
 from sharpit.engine.activation import ActivationStatus
+from sharpit.engine.collectors.architecture.report import architecture_service
 from sharpit.engine.collectors.config import config_report
 from sharpit.engine.collectors.fastapi_advisor import report as fastapi_report
-from sharpit.engine.collectors.fastapi_advisor.handlers import Endpoint
 from sharpit.engine.collectors.pentesting.evidence import SyntheticResponse
 from sharpit.engine.collectors.pentesting.service import PentestingService
 from sharpit.engine.context import SharpitContext
+from sharpit.engine.endpoints import Endpoint, endpoint_targets
 from sharpit.engine.masking import Exposure, Masker
+from sharpit.engine.tools04.fastapi import fastapi_service
+from sharpit.engine.tools04.security import security_service
 from sharpit.fastapi.install import install
 from sharpit.fastapi.introspector import FastApiIntrospector
 from sharpit.settings import SharpitSettings
@@ -635,6 +638,12 @@ def test_the_source_file_of_a_module_under_a_relative_root_keeps_its_folder(name
 
 
 _LAUNCHER_COUNTER = itertools.count()
+
+
+def _targets(app: object) -> tuple[object, ...]:
+    return endpoint_targets(FastApiIntrospector(app))
+
+
 _LAUNCHER_LIMITATION = "Base package taken from the launcher module; set SHARPIT_APP_PACKAGE."
 
 
@@ -681,8 +690,8 @@ def test_resolve_package_root_reports_limitation_when_base_package_comes_from_la
     reasons: list[str] = []
     app_reasons: list[str] = []
 
-    root = appsource.resolve_package_root(app, sys.modules, reasons=reasons)
-    app_root = appsource.resolve_app_root(app, sys.modules, reasons=app_reasons)
+    root = appsource.resolve_package_root(app, sys.modules, reasons=reasons, endpoints=_targets(app))
+    app_root = appsource.resolve_app_root(app, sys.modules, reasons=app_reasons, endpoints=_targets(app))
 
     assert root == launcher_path
     assert reasons == [_LAUNCHER_LIMITATION]
@@ -727,7 +736,7 @@ def test_no_launcher_note_for_single_module_app(tmp_path: Path, monkeypatch: pyt
     mod = importlib.import_module(mod_name)
     try:
         reasons: list[str] = []
-        root = appsource.resolve_package_root(mod.app, sys.modules, reasons=reasons)
+        root = appsource.resolve_package_root(mod.app, sys.modules, reasons=reasons, endpoints=_targets(mod.app))
     finally:
         sys.modules.pop(mod_name, None)
 
@@ -761,7 +770,7 @@ def test_no_launcher_note_for_python_dash_m_package(tmp_path: Path) -> None:
         }
         reasons: list[str] = []
 
-        root = appsource.resolve_package_root(app, modules, reasons=reasons)
+        root = appsource.resolve_package_root(app, modules, reasons=reasons, endpoints=_targets(app))
 
         assert root == pkg
         assert reasons == []
@@ -773,7 +782,9 @@ def test_no_launcher_note_when_app_package_is_set(
     app, launcher_name, launcher_path, pkg_name = launcher_app_layout
     for configured, expected_name in ((launcher_name, launcher_path.name), (pkg_name, pkg_name)):
         reasons: list[str] = []
-        root = appsource.resolve_package_root(app, sys.modules, app_package=configured, reasons=reasons)
+        root = appsource.resolve_package_root(
+            app, sys.modules, app_package=configured, reasons=reasons, endpoints=_targets(app)
+        )
 
         assert root is not None
         assert root.name == expected_name
@@ -793,14 +804,15 @@ def test_no_launcher_note_when_endpoints_come_only_from_third_party_router(tmp_p
     app = FastAPI()
     app.include_router(router)
     modules: dict[str, object] = {
-        "host_app": _module("host_app", host_file, app=app),
+        "host_app": _module("host_app", host_file, app=app, FastAPI=FastAPI),
         "thirdparty_pkg": _module("thirdparty_pkg", ext_file.parent / "__init__.py", ext_file.parent),
         "thirdparty_pkg.router": _module("thirdparty_pkg.router", ext_file),
     }
     reasons: list[str] = []
 
-    root = appsource.resolve_package_root(app, modules, reasons=reasons)
+    root = appsource.resolve_package_root(app, modules, reasons=reasons, endpoints=_targets(app))
 
+    assert ext_endpoint in _targets(app)
     assert root == host_file
     assert reasons == []
 
@@ -828,7 +840,7 @@ def test_no_launcher_note_when_at_least_one_endpoint_is_in_detected_package(tmp_
     }
     reasons: list[str] = []
 
-    root = appsource.resolve_package_root(app, modules, reasons=reasons)
+    root = appsource.resolve_package_root(app, modules, reasons=reasons, endpoints=_targets(app))
 
     assert root == host_file
     assert reasons == []
@@ -863,7 +875,10 @@ def test_launcher_note_inspects_mounted_subapp_and_explicit_endpoints(tmp_path: 
     explicit_reasons: list[str] = []
     empty_explicit_reasons: list[str] = []
 
-    assert appsource.resolve_package_root(root_app, modules, reasons=mount_reasons) == launcher_file
+    assert (
+        appsource.resolve_package_root(root_app, modules, reasons=mount_reasons, endpoints=_targets(root_app))
+        == launcher_file
+    )
     assert mount_reasons == [_LAUNCHER_LIMITATION]
 
     plain_app = object()
@@ -896,7 +911,7 @@ def test_launcher_check_never_triggers_hostile_getattr(tmp_path: Path) -> None:
     modules: dict[str, object] = {"safe_host": _module("safe_host", launcher_file, app=app)}
     reasons: list[str] = []
 
-    root = appsource.resolve_package_root(app, modules, reasons=reasons)
+    root = appsource.resolve_package_root(app, modules, reasons=reasons, endpoints=_targets(app))
 
     assert root == launcher_file
     assert reasons == []
@@ -1075,3 +1090,33 @@ def test_launcher_check_reads_the_module_of_a_cython_handler(tmp_path: Path) -> 
     )
 
     assert reasons == []
+
+
+@pytest.mark.parametrize("service", [architecture_service, security_service, fastapi_service])
+def test_each_advisor_hands_the_endpoints_to_the_launcher_check(
+    service: Callable[[SharpitContext], Any], launcher_app_layout: tuple[FastAPI, str, Path, str], tmp_path: Path
+) -> None:
+    settings = SharpitSettings(state_dir=str(tmp_path / "state"))
+    ctx = SharpitContext(settings, ACTIVATION, FastApiIntrospector(launcher_app_layout[0]))
+
+    report = service(ctx).scan()
+
+    assert any(_LAUNCHER_LIMITATION in item for item in report["evidence"]["limitations"])
+
+
+def test_launcher_check_reads_websocket_endpoints() -> None:
+    app = FastAPI()
+
+    async def feed() -> None: ...
+
+    app.websocket("/feed")(feed)
+
+    assert feed in _targets(app)
+
+
+def test_unreadable_routes_give_no_endpoints() -> None:
+    class Broken:
+        def _entries(self) -> None:
+            raise RuntimeError("framework drift")
+
+    assert endpoint_targets(Broken()) == ()

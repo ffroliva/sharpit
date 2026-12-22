@@ -323,7 +323,7 @@ def build_inputs(
     settings: SharpitSettings,
     environ: Mapping[str, str] = os.environ,
     *,
-    endpoints: Sequence[object] | None = None,
+    endpoints: Sequence[object] = (),
 ) -> Inputs:
     """One scan's inputs: the app source through the one package-root resolver (``engine/appsource.py``)."""
     reasons: list[str] = []

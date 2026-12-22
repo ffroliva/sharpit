@@ -21,6 +21,7 @@ from sharpit.engine import appsource
 from sharpit.engine.advisors.retention import AdvisorViolationError
 from sharpit.engine.collectors.security import Inputs, Violation, outcome, report
 from sharpit.engine.collectors.security.report import SecurityService, build_inputs, view_of
+from sharpit.engine.endpoints import endpoint_targets
 from sharpit.fastapi.introspector import FastApiIntrospector
 from sharpit.settings import load_settings
 
@@ -456,6 +457,7 @@ def test_security_scan_reports_launcher_base_package_limitation(
             introspector.security_facts(),
             launcher_mod.app,
             load_settings({}, {}),
+            endpoints=endpoint_targets(introspector),
         )
         scanned = service_for(lambda: inputs).scan()
     finally:

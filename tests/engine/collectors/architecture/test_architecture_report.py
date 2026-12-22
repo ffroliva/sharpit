@@ -14,8 +14,10 @@ from tests.golden import assert_enum_values, assert_parity
 
 from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.collectors.architecture.report import ArchitectureService, scan_application
+from sharpit.engine.endpoints import endpoint_targets
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.singleflight import SingleFlight
+from sharpit.fastapi.introspector import FastApiIntrospector
 
 
 def test_report_golden_parity(tmp_path: Path) -> None:
@@ -272,7 +274,9 @@ def test_architecture_scan_reports_launcher_base_package_limitation(
             masker=Masker(Exposure.MASKED, True),
             single_flight=SingleFlight(),
             max_retained=1000,
-            run_scan=lambda _request: scan_application(launcher_mod.app),
+            run_scan=lambda _request: scan_application(
+                launcher_mod.app, endpoints=endpoint_targets(FastApiIntrospector(launcher_mod.app))
+            ),
         )
         report = service.scan()
     finally:

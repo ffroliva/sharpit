@@ -9,7 +9,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from sharpit.engine.collectors.fastapi_advisor.handlers import Endpoint, index_handlers
+from sharpit.engine.collectors.fastapi_advisor.handlers import index_handlers
+from sharpit.engine.endpoints import Endpoint
 
 from .support import load_app
 

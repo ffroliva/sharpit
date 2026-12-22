@@ -167,8 +167,8 @@ def _documented(route: ApiRouteInfo, schema_present: bool, documentation_availab
 
 def _qualified(obj: object) -> str:
     """``module:qualname`` of a callable (a class for instances); never ``repr``, which can carry closure values."""
-    while isinstance(obj, functools.partial):
-        obj = obj.func  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    while issubclass(type(obj), functools.partial):  # type(): a mounted object's ``__class__`` is host code
+        obj = cast("functools.partial[object]", obj).func
     if inspect.getattr_static(obj, "__qualname__", None) is None:  # static: an instance's ``__getattr__`` never runs
         obj = type(obj)
     return f"{getattr(obj, '__module__', None) or '?'}:{getattr(obj, '__qualname__', '?')}"

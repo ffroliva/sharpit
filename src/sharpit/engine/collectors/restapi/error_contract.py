@@ -336,4 +336,5 @@ def error_contract_report(
         "maxEntries": DEFAULT_MAX_ENTRIES,
         "entries": [entry.dto() for entry in page],
         "page": metadata,
+        "limitations": list(index.limitations) if index is not None else [],
     }
