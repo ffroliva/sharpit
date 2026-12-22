@@ -151,7 +151,10 @@ def test_cli_status_shape_matches_contract():
     assert list(by_name["get_config"]) == [
         "name", "command", "description", "panel", "action", "schema", "arguments", "panelEnabled", "panelReadOnly",
     ]  # fmt: skip
-    assert (by_name["get_config"]["schema"], by_name["get_config"]["arguments"]) == ("QUERY_LIMIT", ["query", "limit"])
+    assert (by_name["get_config"]["schema"], by_name["get_config"]["arguments"]) == (
+        "QUERY_LIMIT_OFFSET",
+        ["query", "limit", "offset"],
+    )
     assert (by_name["vulnerabilities_scan"]["schema"], by_name["vulnerabilities_scan"]["arguments"]) == ("NONE", [])
     assert (by_name["get_http_exchanges"]["schema"], by_name["get_http_exchanges"]["arguments"]) == ("LIMIT", ["limit"])
     assert by_name["vulnerabilities_scan"]["action"] is True

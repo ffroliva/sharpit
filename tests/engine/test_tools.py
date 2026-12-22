@@ -63,6 +63,10 @@ QUERY_LIMIT_SCHEMA: dict[str, Any] = {
     },
     "additionalProperties": False,
 }
+QUERY_LIMIT_OFFSET_SCHEMA: dict[str, Any] = {
+    **QUERY_LIMIT_SCHEMA,
+    "properties": {**QUERY_LIMIT_SCHEMA["properties"], "offset": {"type": "integer", "minimum": 0, "default": 0}},
+}
 VULNERABILITIES_QUERY_LIMIT_SCHEMA = {
     **QUERY_LIMIT_SCHEMA,
     "properties": {
@@ -177,10 +181,10 @@ def test_catalogue_names_panels_actions_and_schemas():
     ]
     assert rows[:26] == [
         ("get_overview", "overview", False, NONE_SCHEMA),
-        ("get_config", "config", False, QUERY_LIMIT_SCHEMA),
-        ("get_mappings", "mappings", False, QUERY_LIMIT_SCHEMA),
-        ("get_loggers", "loggers", False, QUERY_LIMIT_SCHEMA),
-        ("get_beans", "beans", False, QUERY_LIMIT_SCHEMA),
+        ("get_config", "config", False, QUERY_LIMIT_OFFSET_SCHEMA),
+        ("get_mappings", "mappings", False, QUERY_LIMIT_OFFSET_SCHEMA),
+        ("get_loggers", "loggers", False, QUERY_LIMIT_OFFSET_SCHEMA),
+        ("get_beans", "beans", False, QUERY_LIMIT_OFFSET_SCHEMA),
         ("get_http_exchanges", "http-exchanges", False, LIMIT_SCHEMA),
         ("get_log_tail", "log-tail", False, QUERY_LIMIT_SCHEMA),
         ("get_exceptions", "exceptions", False, NONE_SCHEMA),
@@ -338,7 +342,9 @@ def test_bootui_pentest_scan_is_the_mcp_action_tool():
         ("get_config", {"limit": 2**31}, "Argument 'limit' must be an integer"),
         ("get_config", {"limit": 0}, "Argument 'limit' must be at least 1"),  # ported: rejectsNonPositiveLimit
         ("get_config", {"scanId": 1}, "Unexpected tool argument: scanId"),
-        ("get_config", {"offset": -1}, "Unexpected tool argument: offset"),
+        ("get_log_tail", {"offset": 1}, "Unexpected tool argument: offset"),
+        ("get_config", {"offset": -1}, "Argument 'offset' must be at least 0"),
+        ("get_mappings", {"offset": "1"}, "Argument 'offset' must be an integer"),
         ("get_rest_api_rule_violations", {"scanId": "x"}, "Missing required argument: id"),
         ("get_rest_api_rule_violations", {"id": "RAPI-MAP-001"}, "Missing required argument: scanId"),
         ("get_rest_api_rule_violations", {"id": "RAPI-MAP-001", "scanId": " "}, "Missing required argument: scanId"),
@@ -411,6 +417,44 @@ def test_limit_defaults_to_and_is_capped_by_max_results_per_via():
         {"query": "pets", "limit": 3},
         {"query": None, "limit": 7},
     ]
+
+
+def _mapping_page(ctx: SharpitContext, **args: Any) -> dict[str, Any]:
+    return call_tool(_call(ctx), "get_mappings", args, via="cli")
+
+
+def test_offset_pages_join_to_the_whole_list():
+    ctx = _ctx()
+    whole = _mapping_page(ctx)["mappings"]
+    first = _mapping_page(ctx, limit=1)["mappings"]
+    rest = _mapping_page(ctx, offset=1)["mappings"]
+    assert first + rest == whole
+
+
+def test_offset_past_the_end_is_an_empty_page():
+    page = _mapping_page(_ctx(), offset=10_000)
+    assert page["mappings"] == []
+
+
+# adapted: CliService.parseArguments (a present argument that is not an integer is refused, null included)
+@pytest.mark.parametrize("argument", ["offset", "limit"])
+@pytest.mark.parametrize("tool", ["get_config", "get_mappings", "get_loggers", "get_beans"])
+def test_a_null_page_argument_is_refused(tool: str, argument: str):
+    message = ""
+    try:
+        call_tool(_call(_ctx()), tool, {argument: None}, via="mcp")
+    except RpcError as error:
+        message = str(error)
+    assert message == f"Argument '{argument}' must be an integer"
+
+
+def test_a_null_offset_is_refused_by_a_violations_tool():
+    message = ""
+    try:
+        call_tool(_call(_ctx()), "get_rest_api_rule_violations", {"id": "r", "scanId": "s", "offset": None}, via="mcp")
+    except (RpcError, ToolCallError) as error:
+        message = str(error)
+    assert message == "Argument 'offset' must be an integer"
 
 
 def test_handlers_return_the_rest_dtos():

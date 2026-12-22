@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (122 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (126 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -834,3 +834,7 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (122 entries):
 | clear-recording | dto:RuntimeJournalClearResult.message | adapted | sharpit keeps no agent-evidence totals (agentEvidence is null), so the message does not name the cleared agent evidence; the Side Effects rows are dropped in the same action. The message keeps the wording "aggregates of this run", although sharpit keeps no JournalAggregates: its journal readers compute their figures from the retained events, which the action drops. |
 | clear-recording | behaviour:clear-recording-control | missing | Not yet ported: BootUI offers the action as a Clear recording button in the browser console; sharpit offers it as the REST route only. |
 | clear-recording | behaviour:clear-recording-pentest-targets | n-a | BootUI also resets its PentestTargetCatalog when the recording is cleared; sharpit keeps no such catalog. |
+| offset | tool:get_config | adapted | sharpit adds an optional offset argument (integer, minimum 0, default 0) so that results past the first page can be read, where BootUI 2.8.0 takes query and limit only; the newest-first views (get_sql_traces, get_log_tail, get_live_activity) take no offset because their rows shift between calls. |
+| offset | tool:get_mappings | adapted | sharpit adds an optional offset argument (integer, minimum 0, default 0) so that results past the first page can be read, where BootUI 2.8.0 takes query and limit only; the newest-first views (get_sql_traces, get_log_tail, get_live_activity) take no offset because their rows shift between calls. |
+| offset | tool:get_loggers | adapted | sharpit adds an optional offset argument (integer, minimum 0, default 0) so that results past the first page can be read, where BootUI 2.8.0 takes query and limit only; the newest-first views (get_sql_traces, get_log_tail, get_live_activity) take no offset because their rows shift between calls. |
+| offset | tool:get_beans | adapted | sharpit adds an optional offset argument (integer, minimum 0, default 0) so that results past the first page can be read, where BootUI 2.8.0 takes query and limit only; the newest-first views (get_sql_traces, get_log_tail, get_live_activity) take no offset because their rows shift between calls. |

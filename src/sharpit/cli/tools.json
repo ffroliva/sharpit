@@ -120,7 +120,7 @@
     {
       "name": "get_beans",
       "command": "beans",
-      "schema": "QUERY_LIMIT",
+      "schema": "QUERY_LIMIT_OFFSET",
       "panel": "beans",
       "action": false,
       "summary": "Search FastAPI beans (dependency providers, middleware and the lifespan handler) by name or type and return a bounded result.",
@@ -128,14 +128,15 @@
       "example": "sharpit beans",
       "arguments": [
         "query",
-        "limit"
+        "limit",
+        "offset"
       ],
       "required": []
     },
     {
       "name": "get_config",
       "command": "config",
-      "schema": "QUERY_LIMIT",
+      "schema": "QUERY_LIMIT_OFFSET",
       "panel": "config",
       "action": false,
       "summary": "Search effective configuration by name or displayed value and return a bounded result.",
@@ -143,7 +144,8 @@
       "example": "sharpit config",
       "arguments": [
         "query",
-        "limit"
+        "limit",
+        "offset"
       ],
       "required": []
     },
@@ -445,7 +447,7 @@
     {
       "name": "get_loggers",
       "command": "loggers",
-      "schema": "QUERY_LIMIT",
+      "schema": "QUERY_LIMIT_OFFSET",
       "panel": "loggers",
       "action": false,
       "summary": "Search configured loggers by case-insensitive name and return their configured and effective levels, bounded by limit.",
@@ -453,7 +455,8 @@
       "example": "sharpit loggers",
       "arguments": [
         "query",
-        "limit"
+        "limit",
+        "offset"
       ],
       "required": []
     },
@@ -523,7 +526,7 @@
     {
       "name": "get_mappings",
       "command": "mappings",
-      "schema": "QUERY_LIMIT",
+      "schema": "QUERY_LIMIT_OFFSET",
       "panel": "mappings",
       "action": false,
       "summary": "Search request routes and handlers and return a bounded result, including the application's effective `basePath` prefix when configured.",
@@ -531,7 +534,8 @@
       "example": "sharpit mappings",
       "arguments": [
         "query",
-        "limit"
+        "limit",
+        "offset"
       ],
       "required": []
     },

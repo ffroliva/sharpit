@@ -97,7 +97,7 @@ switch) runs only through the `sharpit` CLI or `POST {api}/cli/tools/<tool>`.
   an audit hook that cannot be removed from the process: propose it and stop. Never arm sensors in a production
   process.
 - **Bounded collection.** Declare a budget (by default 30 diagnostic calls; reading a log, build file, or source file
-  counts as one), use `--limit` and `--query` on paginated reads, and record each report's timestamp and collection
+  counts as one), use `--limit`, `--query` and, where offered, `--offset` on paginated reads, and record each report's timestamp and collection
   window. At the budget, stop and list what is left unchecked under Coverage. The client may also end the agent at a
   turn limit, so write the report as soon as the evidence answers the question, and stop collecting well before then.
 - **Measured before inferred.** A gap between two log lines is not a cause. Rank an option on an inferred cause below
