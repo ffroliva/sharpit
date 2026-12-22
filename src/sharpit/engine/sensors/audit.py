@@ -77,6 +77,9 @@ class _Busy(threading.local):
     active = False
 
 
+BUSY = _Busy()  # one flag for every hub, the watch of ``sinks/watch.py`` included: a sensor never observes a sensor
+
+
 class _Subscription:
     __slots__ = ("flat", "on", "record", "record_flat", "sensor", "sink")
 
@@ -103,7 +106,7 @@ class AuditHub:
         self._subs: dict[int, _Subscription] = {}  # by id(sensor): a sensor is subscribed once
         self._by_event: dict[str, tuple[_Subscription, ...]] = {}  # rebuilt on change; the hook only reads it
         self._lock = threading.Lock()
-        self._busy = _Busy()
+        self._busy = BUSY
 
     @property
     def installed(self) -> bool:

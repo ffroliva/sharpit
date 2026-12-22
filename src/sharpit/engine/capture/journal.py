@@ -340,6 +340,10 @@ class _Copying(threading.local):
     active = False
 
 
+def _nothing() -> None:
+    return None
+
+
 class RuntimeJournal:
     """In-memory event ring: O(1) append, raw events kept, masking applied when records are read."""
 
@@ -373,6 +377,8 @@ class RuntimeJournal:
         self._reentrant = 0  # a plain int, never a Counter key: a refusal during a read must not resize what it walks
         self._binding_bound: str | None = None
         self._accepting = True
+        # publishes what a producer that must take no lock still holds: before a read, a clear or a stop, under no lock
+        self.before_read: Callable[[], None] = _nothing
         self._active_sources: frozenset[str] | None = self.sources
         self._evicted_traces: OrderedDict[str, None] = OrderedDict()
         self._lock = threading.RLock()
@@ -525,6 +531,7 @@ class RuntimeJournal:
                 self._dropped[key] += 1
 
     def records(self, source: str) -> tuple[dict[str, object], ...]:
+        self.before_read()
         with self._lock:
             events = tuple(event for event, _, _, _ in self._events if event.get("source") == source)
         return self._masked(source, events)
@@ -556,6 +563,7 @@ class RuntimeJournal:
 
     def feed_window(self, sources: AbstractSet[str], limit: int) -> FeedWindow:
         """The newest ``limit`` events, newest first, kept when of ``sources``; raw: the caller masks what it shows."""
+        self.before_read()
         kept: list[FeedEvent] = []
         examined = 0
         with self._lock:  # not ``_clearing``: the feed does not read the loss horizon
@@ -578,6 +586,7 @@ class RuntimeJournal:
         """``status()``, ``records(s)`` per source, the newest event's epoch ms and the loss horizon (BootUI
         ``lossHorizonMillis``: the latest start of an evicted or cleared unit-of-work event, None while none was lost)
         from ONE lock acquisition."""
+        self.before_read()
         held: dict[str, list[dict[str, object]]] = {s: [] for s in sources}
         with self._clearing, self._lock:  # a clear still walking what it dropped has not raised the horizon: wait
             status = self._status()
@@ -611,6 +620,7 @@ class RuntimeJournal:
         dict[str, tuple[int, ...]],
     ]:
         """Targeted profile read under ``_clearing`` and ``_lock``; masks outside both locks."""
+        self.before_read()
         with self._clearing, self._lock:
             status = self._status()
             horizon = self._loss_horizon
@@ -629,6 +639,7 @@ class RuntimeJournal:
         return status, masked, horizon, evicted_traces, sequences
 
     def suspend(self) -> None:
+        self.before_read()
         with self._lock:
             self._http_suspended = True
             self._accepting = False
@@ -645,6 +656,7 @@ class RuntimeJournal:
             self._active_sources = self.sources
 
     def discard(self) -> None:
+        self.before_read()
         with self._clearing:  # a producer never takes it; a read waits on it
             with self._lock:
                 cleared, self._events, self._bytes = self._events, deque(), 0
@@ -662,6 +674,7 @@ class RuntimeJournal:
                     self._loss_horizon = max(latest, self._loss_horizon or 0)
 
     def status(self) -> dict[str, Any]:
+        self.before_read()
         with self._lock:
             return self._status()
 

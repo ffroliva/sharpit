@@ -164,7 +164,8 @@ CRaC readiness are outside sharpit's observed capabilities. Do not generate traf
 integrations, or loosen disabled/read-only policy to improve coverage.
 The sharpit agent's security-sinks sensor is opt-in: SHARPIT_AGENT_SENSORS lists security-sinks to record
 request input reaching SQL text, commands, file paths, and outbound URLs, which also needs
-SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true. Read each sensor's coverage and reason; mark an unrecorded
+SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true. The sensor's security checks do not need request-value
+matching; its reason names the checks that run, or none run. Read each sensor's coverage and reason; mark an unrecorded
 check unavailable rather than clean. Suggest the needed settings, but do not change them yourself.
 
 Discover and collect
@@ -250,8 +251,9 @@ PROMPTS: tuple[Prompt, ...] = (
         "only while the security-sinks sensor and request-value matching (SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES"
         "=true, off by default) are on: a get_side_effects security-sinks row (request-input-in-sink) is a check to "
         "perform, never a vulnerability verdict; a row seen in one request so far is weaker evidence, and an absent "
-        "row is not evidence of safety. Outbound URLs are observed through urllib and http.client audit events (not "
-        "httpx or aiohttp): mark an unrecorded check unavailable rather "
+        "row is not evidence of safety. The sensor's security checks need no request-value matching; its reason names "
+        "the checks that run and those that are off. Outbound URLs are observed through urllib and http.client audit "
+        "events (not httpx or aiohttp): mark an unrecorded check unavailable rather "
         "than clean. Treat advisor findings as checks to verify against source and effective configuration, "
         "never as vulnerability verdicts. Correlate trace ids, request paths, SQL timings, and log timestamps. "
         "Separate observed evidence from hypotheses, note missing telemetry, and propose the smallest fix plus a "

@@ -18,6 +18,14 @@ _STDLIB = tuple(
 )
 _SHARPIT = os.path.normcase(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))) + os.sep  # sharpit/
 _PACKAGE_DIRS = {"site-packages", "dist-packages"}
+_HAND_OVER = frozenset(
+    directory + os.path.normcase(name)
+    for directory in _STDLIB
+    for name in ("functools.py", "threading.py", "concurrent/futures/thread.py", "multiprocessing/pool.py")
+)
+_ASYNCIO = tuple(directory + "asyncio" + os.sep for directory in _STDLIB)
+# where asyncio runs a callback or a task, and where a loop without Python frames (uvloop) is run from
+_EVENT_LOOP = frozenset(directory + name for directory in _ASYNCIO for name in ("events.py", "runners.py"))
 
 
 @functools.lru_cache(maxsize=4096)
@@ -29,6 +37,33 @@ def is_application_frame(filename: str) -> bool:
     if _PACKAGE_DIRS & set(path.split(os.sep)):
         return False
     return not path.startswith((*_STDLIB, _SHARPIT))
+
+
+@functools.lru_cache(maxsize=4096)
+def is_runtime_frame(filename: str) -> bool:
+    """True for the standard library's own code and sharpit's, never for an installed package's."""
+    if filename.startswith("<"):
+        return filename.startswith("<frozen ")
+    path = os.path.normcase(os.path.abspath(filename))
+    if path.startswith(_SHARPIT):
+        return True
+    return path.startswith(_STDLIB) and not _PACKAGE_DIRS & set(path.split(os.sep))
+
+
+@functools.lru_cache(maxsize=4096)
+def is_hand_over_frame(filename: str) -> bool:
+    """True for the standard-library modules, and anyio, that call what they were handed: a frame there did not choose
+    the call."""
+    path = os.path.normcase(os.path.abspath(filename))
+    if path in _HAND_OVER or path.startswith(_ASYNCIO):
+        return True
+    return any(f"{os.sep}{directory}{os.sep}anyio{os.sep}" in path for directory in _PACKAGE_DIRS)
+
+
+@functools.lru_cache(maxsize=4096)
+def is_event_loop_frame(filename: str) -> bool:
+    """True where the event loop calls a task or a callback: the frames above it run the loop, and asked for nothing."""
+    return os.path.normcase(os.path.abspath(filename)) in _EVENT_LOOP
 
 
 def _greenlet_parent() -> Any:

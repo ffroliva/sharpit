@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import sys
+import weakref
 from collections.abc import Callable
+from functools import partial
 from threading import RLock
+from types import CodeType
 from typing import Any, cast
 
 TOOL_IDS = (3, 4)
@@ -27,6 +30,7 @@ class MonitoringTool:
         self._lock = lock
         self._claimed = claimed
         self._events: set[int] = set()
+        self._local: dict[int, weakref.ref[CodeType]] = {}
         self._released = False
 
     def on_event(self, event: int, callback: Callable[..., object] | None) -> None:
@@ -43,6 +47,17 @@ class MonitoringTool:
             if not self._released:
                 self.monitoring.set_events(self.tool_id, events)
 
+    def listen_local(self, code: CodeType, events: int) -> None:
+        """Set this tool's events on one code object (0 clears them), held weakly until ``release`` clears them."""
+        with self._lock:
+            if self._released:
+                return
+            self.monitoring.set_local_events(self.tool_id, code, events)
+            # by identity: two compilations of one source are equal code objects with events of their own
+            self._local = {key: ref for key, ref in self._local.items() if ref() is not None and key != id(code)}
+            if events:
+                self._local[id(code)] = weakref.ref(code)
+
     def release(self) -> None:
         with self._lock:
             if self._released:
@@ -51,28 +66,24 @@ class MonitoringTool:
             if self.monitoring.get_tool(self.tool_id) != "sharpit":
                 self._claimed.discard(self.tool_id)
                 return
+            monitoring, tool_id = self.monitoring, self.tool_id
+            steps: list[Callable[[], object]] = [partial(monitoring.set_events, tool_id, 0)]
+            # below 3.14 freeing the id leaves local events set for its next owner
+            codes = [code for ref in list(self._local.values()) if (code := ref()) is not None]
+            steps += [partial(monitoring.set_local_events, tool_id, code, 0) for code in codes]
+            steps += [partial(monitoring.register_callback, tool_id, event, None) for event in self._events]
+            if (clear_tool_id := getattr(monitoring, "clear_tool_id", None)) is not None:
+                steps.append(partial(clear_tool_id, tool_id))
+            steps.append(partial(monitoring.free_tool_id, tool_id))
             errors: list[Exception] = []
             try:
-                self.monitoring.set_events(self.tool_id, 0)
-            except Exception as error:
-                errors.append(error)
-            for event in self._events:
-                try:
-                    self.monitoring.register_callback(self.tool_id, event, None)
-                except Exception as error:
-                    errors.append(error)
-            clear_tool_id = getattr(self.monitoring, "clear_tool_id", None)
-            if clear_tool_id is not None:
-                try:
-                    clear_tool_id(self.tool_id)
-                except Exception as error:
-                    errors.append(error)
-            try:
-                self.monitoring.free_tool_id(self.tool_id)
-            except Exception as error:
-                errors.append(error)
+                for step in steps:  # each one is tried, whatever the others did
+                    try:
+                        step()
+                    except Exception as error:
+                        errors.append(error)
             finally:
-                self._claimed.discard(self.tool_id)
+                self._claimed.discard(tool_id)
             if errors:
                 raise errors[0]
 
@@ -99,7 +110,9 @@ class MonitoringToolAllocator:
                     if clear_tool_id is not None:
                         clear_tool_id(tool_id)
                     else:
-                        # shortcut: local events of a previous owner stay set on <3.14 but have no callback; clear_tool_id when 3.14 is the floor  # noqa: E501
+                        # shortcut: local events of a previous owner stay set below 3.14 and nothing lists them, so they
+                        # fire again once this tool registers a callback for the same event: a callback ignores code it
+                        # did not ask for. clear_tool_id when 3.14 is the floor.
                         _clear_callbacks(self.monitoring, tool_id)
                     self.monitoring.set_events(tool_id, 0)
                 except BaseException:
