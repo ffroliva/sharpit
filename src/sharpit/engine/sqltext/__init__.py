@@ -194,8 +194,16 @@ def log_statement(masker: Masker, text: str, dialect: Dialect) -> str | None:
 
 
 def is_select_fingerprint(fingerprint: str | None) -> bool:
-    """Whether the first word of a comment-free statement fingerprint is ``SELECT``."""
-    return bool(fingerprint and fingerprint.lower().startswith("select"))
+    """Whether the first word of a comment-free statement fingerprint is ``SELECT``.
+
+    Port of BootUI ``SqlStatementNormalizer.isSelectFingerprint`` (``SqlStatementNormalizer.java:308``).
+    """
+    if fingerprint is None or len(fingerprint) < 6 or fingerprint[:6].lower() != "select":
+        return False
+    if len(fingerprint) == 6:
+        return True
+    following = fingerprint[6]
+    return not (following.isalnum() or following in ("_", "$"))
 
 
 __all__ = [
