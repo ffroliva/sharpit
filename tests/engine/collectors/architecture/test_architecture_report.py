@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib
+import itertools
 import sys
 import types
 from pathlib import Path
@@ -227,3 +229,57 @@ def test_real_production_dependencies_on_internal_test_targets_are_not_waived(
     assert len(mod_001) == 1
     assert mod_001[0]["violationCount"] > 0
     assert any("two.internal" in v for v in mod_001[0]["sampleViolations"])
+
+
+_ARCH_LAUNCHER_COUNTER = itertools.count()
+_LAUNCHER_LIMITATION = "Base package taken from the launcher module; set SHARPIT_APP_PACKAGE."
+
+
+def test_architecture_scan_reports_launcher_base_package_limitation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seq = next(_ARCH_LAUNCHER_COUNTER)
+    pkg_name = f"arch_launcher_pkg_{seq}"
+    launcher_name = f"c_arch_{seq}"
+    pkg = tmp_path / pkg_name
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "services.py").write_text(
+        "class OrderService:\n    pass\nclass OrderRepo:\n    pass\nclass BillingService:\n    pass\n",
+        encoding="utf-8",
+    )
+    (pkg / "web.py").write_text(
+        "from fastapi import FastAPI\n"
+        "def build() -> FastAPI:\n"
+        "    app = FastAPI()\n"
+        "    @app.get('/hello')\n"
+        "    def hello() -> dict[str, bool]:\n"
+        "        return {'ok': True}\n"
+        "    return app\n",
+        encoding="utf-8",
+    )
+    (tmp_path / f"{launcher_name}.py").write_text(
+        f"from {pkg_name}.web import build\nclass LauncherMarker:\n    pass\napp = build()\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.invalidate_caches()
+    launcher_mod = importlib.import_module(launcher_name)
+    try:
+        service = ArchitectureService(
+            base_packages=lambda: [],
+            dismissals=DismissalStore(tmp_path / "state"),
+            masker=Masker(Exposure.MASKED, True),
+            single_flight=SingleFlight(),
+            max_retained=1000,
+            run_scan=lambda _request: scan_application(launcher_mod.app),
+        )
+        report = service.scan()
+    finally:
+        for key in [k for k in sys.modules if k in (launcher_name, pkg_name) or k.startswith(f"{pkg_name}.")]:
+            sys.modules.pop(key, None)
+
+    assert report["basePackages"] == [launcher_name]
+    assert report["evidence"]["coverageComplete"] is False
+    assert _LAUNCHER_LIMITATION in report["evidence"]["limitations"]
+    assert report["scan"]["status"] == "PARTIAL"

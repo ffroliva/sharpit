@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib
+import itertools
 import logging
 import sys
 from collections.abc import Callable
@@ -415,3 +417,51 @@ def test_a_scan_that_read_no_model_keeps_the_earlier_baseline(
     service = service_for(lambda: scans.pop(0))
     changes = [service.scan() for _ in range(3)][-1]["violationDetails"]["changes"]
     assert "SEC-CORS-001" in [r["ruleId"] for r in changes["resolved"]]
+
+
+_SEC_LAUNCHER_COUNTER = itertools.count()
+_LAUNCHER_LIMITATION = "Base package taken from the launcher module; set SHARPIT_APP_PACKAGE."
+
+
+def test_security_scan_reports_launcher_base_package_limitation(
+    service_for: ServiceFor, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seq = next(_SEC_LAUNCHER_COUNTER)
+    pkg_name = f"sec_launcher_pkg_{seq}"
+    launcher_name = f"c_sec_{seq}"
+    pkg = tmp_path / pkg_name
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "web.py").write_text(
+        "from fastapi import FastAPI\n"
+        "def build() -> FastAPI:\n"
+        "    app = FastAPI()\n"
+        "    @app.get('/hello')\n"
+        "    def hello() -> dict[str, bool]:\n"
+        "        return {'ok': True}\n"
+        "    return app\n",
+        encoding="utf-8",
+    )
+    (tmp_path / f"{launcher_name}.py").write_text(
+        f"from {pkg_name}.web import build\napp = build()\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.invalidate_caches()
+    launcher_mod = importlib.import_module(launcher_name)
+    try:
+        introspector = FastApiIntrospector(launcher_mod.app)
+        inputs = build_inputs(
+            introspector.security_model(),
+            introspector.security_facts(),
+            launcher_mod.app,
+            load_settings({}, {}),
+        )
+        scanned = service_for(lambda: inputs).scan()
+    finally:
+        for key in [k for k in sys.modules if k in (launcher_name, pkg_name) or k.startswith(f"{pkg_name}.")]:
+            sys.modules.pop(key, None)
+
+    assert scanned["evidence"]["coverageComplete"] is False
+    assert any(_LAUNCHER_LIMITATION in item for item in scanned["evidence"]["limitations"])
+    assert scanned["scan"]["status"] == "PARTIAL"

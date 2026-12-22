@@ -5,22 +5,30 @@ from __future__ import annotations
 import ast
 import builtins
 import gc
+import importlib
+import itertools
 import os
 import stat
 import sys
 import types
 import weakref
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from sharpit.engine import appsource
+from fastapi import FastAPI
+from sharpit.engine import appsource, tools
 from sharpit.engine.activation import ActivationStatus
 from sharpit.engine.collectors.config import config_report
 from sharpit.engine.collectors.fastapi_advisor import report as fastapi_report
 from sharpit.engine.collectors.fastapi_advisor.handlers import Endpoint
+from sharpit.engine.collectors.pentesting.evidence import SyntheticResponse
+from sharpit.engine.collectors.pentesting.service import PentestingService
 from sharpit.engine.context import SharpitContext
+from sharpit.engine.masking import Exposure, Masker
+from sharpit.fastapi.introspector import FastApiIntrospector
 from sharpit.settings import SharpitSettings
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "sharpit"
@@ -621,3 +629,84 @@ def test_import_resolution_helpers_have_one_definition() -> None:
 )
 def test_the_source_file_of_a_module_under_a_relative_root_keeps_its_folder(name: str, path: str, shown: str):
     assert appsource.source_file(appsource.ModuleInfo(name, Path(path), ast.parse(""), (), ())) == shown
+
+
+_LAUNCHER_COUNTER = itertools.count()
+_LAUNCHER_LIMITATION = "Base package taken from the launcher module; set SHARPIT_APP_PACKAGE."
+
+
+@pytest.fixture
+def launcher_app_layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[FastAPI, str, Path, str]]:
+    """A launcher module outside the application package whose factory defines the routes."""
+    seq = next(_LAUNCHER_COUNTER)
+    pkg_name = f"launcher_repro_app_{seq}"
+    launcher_name = f"c_launch_{seq}"
+    pkg = tmp_path / pkg_name
+    _write(pkg / "__init__.py")
+    _write(
+        pkg / "services.py",
+        "class OrderService:\n    pass\nclass OrderRepo:\n    pass\nclass BillingService:\n    pass\n",
+    )
+    _write(
+        pkg / "web.py",
+        "from fastapi import FastAPI\n"
+        "def build() -> FastAPI:\n"
+        "    app = FastAPI()\n"
+        "    @app.get('/hello')\n"
+        "    def hello() -> dict[str, bool]:\n"
+        "        return {'ok': True}\n"
+        "    return app\n",
+    )
+    launcher_path = _write(
+        tmp_path / f"{launcher_name}.py",
+        f"from {pkg_name}.web import build\nclass LauncherMarker:\n    pass\napp = build()\n",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.invalidate_caches()
+    launcher_mod = importlib.import_module(launcher_name)
+    try:
+        yield launcher_mod.app, launcher_name, launcher_path, pkg_name
+    finally:
+        for key in [k for k in sys.modules if k in (launcher_name, pkg_name) or k.startswith(f"{pkg_name}.")]:
+            sys.modules.pop(key, None)
+
+
+def test_resolve_package_root_reports_limitation_when_base_package_comes_from_launcher(
+    launcher_app_layout: tuple[FastAPI, str, Path, str],
+) -> None:
+    app, _launcher_name, launcher_path, _pkg_name = launcher_app_layout
+    reasons: list[str] = []
+    app_reasons: list[str] = []
+
+    root = appsource.resolve_package_root(app, sys.modules, reasons=reasons)
+    app_root = appsource.resolve_app_root(app, sys.modules, reasons=app_reasons)
+
+    assert root == launcher_path
+    assert reasons == [_LAUNCHER_LIMITATION]
+    assert app_root == launcher_path
+    assert app_reasons == [_LAUNCHER_LIMITATION]
+
+
+def test_pentesting_source_index_reports_launcher_base_package_limitation(
+    launcher_app_layout: tuple[FastAPI, str, Path, str],
+) -> None:
+    app, _launcher_name, _launcher_path, _pkg_name = launcher_app_layout
+    ctx = SharpitContext(SharpitSettings(), ACTIVATION, FastApiIntrospector(app))
+
+    index = tools.pentesting_source_index(ctx)
+
+    assert index is not None
+    assert _LAUNCHER_LIMITATION in index.limitations
+
+    clean_get = SyntheticResponse(status=404, headers=(("x-content-type-options", "nosniff"),))
+    clean_options = SyntheticResponse(status=204, headers=())
+    report = PentestingService().scan(
+        clean_get,
+        clean_options,
+        masker=Masker(Exposure.MASKED, True),
+        source_index=lambda: index,
+    )
+
+    assert report["scan"]["status"] == "PARTIAL"
+    assert report["evidence"]["coverageComplete"] is False
+    assert any(_LAUNCHER_LIMITATION in item for item in report["evidence"]["limitations"])
