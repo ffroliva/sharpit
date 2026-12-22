@@ -40,7 +40,7 @@ PANELS: tuple[Panel, ...] = (
     Panel("sql-trace", "SQL Trace", True, "/sql-trace"),
     Panel("log-tail", "Log Tail", False, "/log-tail"),
     Panel("alembic", "Alembic", True, "/alembic"),
-    Panel("database-connection-pools", "Database Connection Pools", False, "/database-connection-pools"),
+    Panel("database-connection-pools", "Connection Pools", False, "/database-connection-pools"),
     Panel("health", "Health", True, "/health"),
     Panel("threads", "Threads", False, "/threads"),
     Panel("rest-api", "REST API", True, "/rest-api"),

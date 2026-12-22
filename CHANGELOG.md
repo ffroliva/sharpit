@@ -76,6 +76,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - A vulnerability provider that fails unexpectedly gives an `ERROR` report with a fixed message instead of an error
   response, and the exception type is logged.
 - An unscanned Dependencies report states why scanning is disabled instead of inviting a scan.
+- The `database-connection-pools` panel title is renamed from "Database Connection Pools" to "Connection Pools", matching BootUI; the panel id, routes, tool name, and settings are unchanged.
 
 ### Security
 

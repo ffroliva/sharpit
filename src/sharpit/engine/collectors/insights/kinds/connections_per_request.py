@@ -83,7 +83,7 @@ def _finding(
             "Check whether these checkouts were nested, such as REQUIRES_NEW inside an open transaction, or parallel "
             "independent work (Transactions).",
             f"{pool_check} against the work that uses it. If checkouts are nested, could a request need another "
-            "connection while holding one (Database Connection Pools)?",
+            "connection while holding one (Connection Pools)?",
         ],
         exemplar_request_ids=[request_id for request_id, _ in rows[:3]], columns=COLUMNS,
         rows=[[request_id, str(count)] for request_id, count in rows],
