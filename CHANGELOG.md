@@ -31,7 +31,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
   results that are not streamed; a SELECT whose row count is not known is counted as not judged.
 - `POST /sharpit/api/activity/journal/clear`, ported from BootUI's **Clear recording**, empties the runtime journal, the
   Side Effects rows and the retained HTTP exchanges. It needs the body `{"confirm": true}`; the counts since startup
-  stay, and a request running during the clear is left out of Runtime Insights.
+  stay, and a running request that loses a recorded event to the clear is left out of Runtime Insights.
 
 ### Changed
 

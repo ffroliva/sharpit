@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (119 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (121 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -830,4 +830,6 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (119 entries):
 | python-fields | dto:SpringSecurityReport.authenticationMechanismFound | adapted | Sharpit emits authenticationMechanismFound on the fastapi-security report to indicate whether a FastAPI security scheme (HTTP or WebSocket route) or a Starlette authentication backend (application or mount) was found; a false carries a limitation because hand-written authentication is not detected. springSecurityPresent is a separate field, not an alias: it states whether a FastAPI application was found to inspect. |
 | python-fields | dto:SpringSecurityEndpointsReport.authenticationMechanismFound | adapted | Sharpit emits authenticationMechanismFound on the fastapi-security endpoints response to indicate whether a FastAPI security scheme (HTTP or WebSocket route) or a Starlette authentication backend (application or mount) was found; a false carries a limitation because hand-written authentication is not detected. springSecurityPresent is a separate field, not an alias: it states whether a FastAPI application was found to inspect. |
 | clear-recording | route:POST /activity/journal/clear | adapted | sharpit accepts only the JSON value true for confirm and answers an unreadable body as an unconfirmed one, where Jackson also coerces the text "true" and a non-zero number and Spring answers its own 400; the gates, their order, the statuses and the result match BootUI 2.8.0. |
-| clear-recording | dto:RuntimeJournalClearResult.message | adapted | sharpit keeps no agent-evidence totals (agentEvidence is null), so the message does not name the cleared agent evidence; the Side Effects rows are dropped in the same action. |
+| clear-recording | dto:RuntimeJournalClearResult.message | adapted | sharpit keeps no agent-evidence totals (agentEvidence is null), so the message does not name the cleared agent evidence; the Side Effects rows are dropped in the same action. The message keeps the wording "aggregates of this run", although sharpit keeps no JournalAggregates: its journal readers compute their figures from the retained events, which the action drops. |
+| clear-recording | behaviour:clear-recording-control | missing | Not yet ported: BootUI offers the action as a Clear recording button in the browser console; sharpit offers it as the REST route only. |
+| clear-recording | behaviour:clear-recording-pentest-targets | n-a | BootUI also resets its PentestTargetCatalog when the recording is cleared; sharpit keeps no such catalog. |
