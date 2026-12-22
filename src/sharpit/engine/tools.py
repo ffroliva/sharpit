@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final, Literal, cast
 
@@ -48,6 +48,7 @@ from sharpit.engine.singleflight import SingleFlight
 from sharpit.engine.sources import sqlite
 from sharpit.engine.spi import ApiModel, HostLoopProvider
 from sharpit.engine.sqla import sql_trace_unavailable_reason
+from sharpit.engine.vulnerability_view import VULNERABILITIES_DEFAULT_LIMIT, vulnerabilities_view
 
 Via = Literal["mcp", "cli"]
 
@@ -397,210 +398,7 @@ def _log_tail_view(ctx: SharpitContext, query: str | None, limit: int) -> dict[s
     return {"entries": lines[::-1], "page": page}
 
 
-VULNERABILITIES_DEFAULT_LIMIT: Final[int] = 10  # McpAgentViews constants
-ADVISORIES_PER_DEPENDENCY: Final[int] = 5
-ADVISORY_LIST_ITEMS: Final[int] = 3
-CANDIDATE_PREVIEW_ITEMS: Final[int] = 2
 INVENTORY_DEFAULT_LIMIT: Final[int] = 25
-_EMPTY_ASSESSMENT: Mapping[str, Any] = {}
-
-
-def _unassessed_count(dep: dict[str, Any]) -> int:
-    return int(_assessment(dep).get("unassessedAdvisoryCount", 0))
-
-
-def _mapping(value: Any) -> Mapping[str, Any]:
-    """``value``, which the caller has already checked is a mapping, as a typed one."""
-    return cast("Mapping[str, Any]", value)
-
-
-def _assessment(dep: dict[str, Any]) -> Mapping[str, Any]:
-    raw = dep.get("assessment")
-    return _mapping(raw) if isinstance(raw, Mapping) else _EMPTY_ASSESSMENT
-
-
-def _vulnerability_sort_key(dep: dict[str, Any]) -> int:
-    if dep["vulnerabilityCount"] > 0:
-        return 0
-    return 1 if _unassessed_count(dep) > 0 else 2
-
-
-def _compact_candidates(
-    ids: list[str],
-    count: int,
-    needle: str,
-    mask: Callable[[str | None], str | None],
-) -> tuple[list[str], int, int]:
-    ranked = sorted(ids, key=lambda cid: not (bool(needle) and needle in cid.lower()))
-    kept = [m for cid in ranked[:CANDIDATE_PREVIEW_ITEMS] if (m := mask(cid)) is not None]
-    return kept, len(kept), max(0, count - len(kept))
-
-
-def _advisories_summary(
-    listed: int,
-    omitted: int,
-    details_omitted: int,
-    unassessed_candidates: int,
-    candidate_ids_listed: int,
-    candidate_ids_omitted: int,
-) -> dict[str, Any]:
-    hint = (
-        None
-        if omitted == 0 and details_omitted == 0 and unassessed_candidates == 0
-        else (
-            f"Each listed dependency keeps at most {ADVISORIES_PER_DEPENDENCY} advisories with masked details "
-            f"(detailsOmitted is 0) and at most {ADVISORY_LIST_ITEMS} aliases, references, and fixedVersions; "
-            "listed and omitted include dismissed advisories. Without query, clean dependencies are omitted; "
-            "a query matches packageName, version, advisory IDs, aliases, and unassessedAdvisoryIds "
-            "(case-insensitive substring) across all dependencies without lifting the "
-            f"{ADVISORIES_PER_DEPENDENCY}-advisory cap. unassessedCandidates counts candidate associations across "
-            "the full report before filtering or paging, not findings. candidateIdsListed and "
-            "candidateIdsOmitted describe the listed dependencies; each keeps at most "
-            f"{CANDIDATE_PREVIEW_ITEMS} candidate IDs, query matches first (dropped under METADATA_ONLY exposure). "
-            "Query a candidate ID to bring it into the preview."
-        )
-    )
-    return {
-        "listed": listed,
-        "omitted": omitted,
-        "detailsOmitted": details_omitted,
-        "perDependency": ADVISORIES_PER_DEPENDENCY,
-        "unassessedCandidates": unassessed_candidates,
-        "candidateIdsListed": candidate_ids_listed,
-        "candidateIdsOmitted": candidate_ids_omitted,
-        "hint": hint,
-    }
-
-
-def _vulnerabilities_view(ctx: SharpitContext, query: str | None, limit: int) -> dict[str, Any]:
-    """``McpAgentViews.vulnerabilities``: dependencies with findings or unassessed candidates (any dependency
-    under a ``query``), capped, each with at most 5 advisories and 3 items per advisory list, plus ``advisories``
-    and ``page``. Free text is masked; the cached report is never mutated."""
-    report = vulnerability_service(ctx).report()
-    raw_deps: list[dict[str, Any]] = report["dependencies"]
-    needle = (query or "").strip().lower()
-    deps = raw_deps if needle else [d for d in raw_deps if d["vulnerabilityCount"] > 0 or _unassessed_count(d) > 0]
-    ordered = sorted(deps, key=_vulnerability_sort_key)
-    page_deps, page = paged(ordered, query, None, limit, _dependency_text)
-    mask = ctx.masker.mask_text
-    compacted: list[dict[str, Any]] = []
-    listed = omitted = candidate_listed = candidate_omitted = 0
-    for dep in page_deps:
-        item, dep_listed, dep_omitted, dep_c_listed, dep_c_omitted = _compact_dependency(dep, mask, needle)
-        compacted.append(item)
-        listed += dep_listed
-        omitted += dep_omitted
-        candidate_listed += dep_c_listed
-        candidate_omitted += dep_c_omitted
-    unassessed_total = sum(_unassessed_count(d) for d in raw_deps)
-    advisories = _advisories_summary(listed, omitted, 0, unassessed_total, candidate_listed, candidate_omitted)
-    return {
-        **report,
-        "scan": {**report["scan"], "message": mask(report["scan"]["message"])},
-        "dependencies": compacted,
-        "advisories": advisories,
-        "page": page,
-    }
-
-
-def _dependency_text(dep: dict[str, Any]) -> list[str | None]:
-    vulns = dep["vulnerabilities"]
-    aliases = (a for v in vulns for a in v["aliases"])
-    assessment = _assessment(dep)
-    unassessed = cast("Sequence[str]", assessment.get("unassessedAdvisoryIds") or ())
-    return [
-        dep["packageName"],
-        dep.get("version"),
-        *(v["id"] for v in vulns),
-        *aliases,
-        *unassessed,
-        *_license_terms(dep),
-    ]
-
-
-def _license_terms(dep: Mapping[str, Any]) -> list[str | None]:
-    evidence = dep.get("license")
-    if not isinstance(evidence, Mapping):
-        return []
-    license_evidence = _mapping(evidence)
-    entries = license_evidence.get("entries", ())
-    if not isinstance(entries, Sequence):
-        return []
-    terms: list[str | None] = []
-    for raw_entry in cast("Sequence[Any]", entries):
-        if not isinstance(raw_entry, Mapping):
-            continue
-        entry = _mapping(raw_entry)
-        terms.extend((entry.get("value"), entry.get("spdxId")))
-        category = entry.get("category")
-        if isinstance(category, str):
-            terms.extend((category, category.replace("_", " ")))
-    return terms
-
-
-def _compact_dependency(
-    dep: dict[str, Any], mask: Callable[[str | None], str | None], needle: str
-) -> tuple[dict[str, Any], int, int, int, int]:
-    vulns = dep["vulnerabilities"]
-    kept = vulns[:ADVISORIES_PER_DEPENDENCY]
-    advisories = [
-        {
-            **v,
-            "summary": mask(v["summary"]),
-            "details": mask(v["details"]),
-            **{key: v[key][:ADVISORY_LIST_ITEMS] for key in ("aliases", "references", "fixedVersions")},
-        }
-        for v in kept
-    ]
-    summary = {"total": len(vulns), "returned": len(kept), "truncated": len(kept) < len(vulns)}
-    result: dict[str, Any] = {**dep, "vulnerabilities": advisories, "advisories": summary}
-    evidence = dep.get("license")
-    if isinstance(evidence, Mapping):
-        result["license"] = _compact_license(_mapping(evidence), needle)
-    assessment = _assessment(dep)
-    c_listed = c_omitted = 0
-    if assessment is not _EMPTY_ASSESSMENT:
-        ids = [str(item) for item in cast("Iterable[Any]", assessment.get("unassessedAdvisoryIds") or ())]
-        count = int(assessment.get("unassessedAdvisoryCount", 0))
-        kept_ids, c_listed, c_omitted = _compact_candidates(ids, count, needle, mask)
-        result["assessment"] = {**assessment, "unassessedAdvisoryIds": kept_ids}
-    return result, len(kept), len(vulns) - len(kept), c_listed, c_omitted
-
-
-def _license_matches(entry: Mapping[str, Any], needle: str) -> bool:
-    category = entry.get("category")
-    return any(
-        isinstance(value, str) and needle in value.lower()
-        for value in (
-            entry.get("value"),
-            entry.get("spdxId"),
-            category,
-            category.replace("_", " ") if isinstance(category, str) else None,
-        )
-    )
-
-
-def _compact_license(evidence: Mapping[str, Any], needle: str) -> dict[str, Any]:
-    raw_entries = evidence.get("entries", ())
-    entries: list[Mapping[str, Any]] = []
-    if isinstance(raw_entries, Sequence) and not isinstance(raw_entries, (str, bytes)):
-        entries.extend(
-            _mapping(raw_entry) for raw_entry in cast("Sequence[Any]", raw_entries) if isinstance(raw_entry, Mapping)
-        )
-    matching = sorted(entries, key=lambda entry: not (bool(needle) and _license_matches(entry, needle)))
-    incomplete = bool(evidence.get("incomplete")) or len(matching) > 1
-    compacted: list[dict[str, Any]] = []
-    for entry in matching[:1]:
-        value = entry.get("value")
-        if isinstance(value, str) and len(value) > 40:
-            value = value[:40]
-            incomplete = True
-        spdx_id = entry.get("spdxId")
-        if isinstance(spdx_id, str) and len(spdx_id) > 40:
-            spdx_id = None
-            incomplete = True
-        compacted.append({**entry, "value": value, "spdxId": spdx_id})
-    return {"entries": compacted, "incomplete": incomplete}
 
 
 def log_tail_lines(ctx: SharpitContext) -> list[dict[str, Any]]:
@@ -839,7 +637,9 @@ _BASE_TOOLS: tuple[Tool, ...] = (
         _VULNERABILITIES_QUERY_LIMIT,
         "vulnerabilities",
         False,
-        lambda c, a: _vulnerabilities_view(c.ctx, a["query"], a["limit"]),
+        lambda c, a: vulnerabilities_view(
+            vulnerability_service(c.ctx).report(), a["query"], a["limit"], c.ctx.masker.mask_text
+        ),
         VULNERABILITIES_DEFAULT_LIMIT,
     ),
     Tool(

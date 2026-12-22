@@ -1,0 +1,8 @@
+kind:heap-growth-after-gc	n-a	CPython reports no heap size after a garbage collection without tracemalloc, so there is no level left after a collection to compare across the run.
+kind:changed-code-not-executed	n-a	sharpit keeps no changed-code inventory: nothing records which Python functions changed since the previous run, so it cannot say which of them have not run.
+kind:proxy-bypass	n-a	Python has no Spring-style proxy: a decorator replaces the function it wraps, so a call from the same class does not skip it, and there is no annotated proxy boundary to compare statements against.
+kind:transactional-listener-skipped	n-a	Neither FastAPI nor SQLAlchemy delivers application events to listeners bound to a transaction phase, so no listener is silently skipped for an event published outside a transaction.
+kind:after-commit-writes	n-a	A SQLAlchemy Session raises InvalidRequestError on SQL inside after_commit, so a listener's write cannot silently join the finished transaction as it can with Spring's thread-bound resources.
+kind:paged-without-order	n-a	Reading a statement's row limit and ordering exceeds the Python SQL listener's overhead budget at capture, and reading it from the masked text reports statements that BootUI does not report.
+kind:anonymous-data-reach	n-a	BootUI decides it from its authorization layer; FastAPI security dependencies decide inside the endpoint, so sharpit observes no authorization decision.
+kind:anonymous-success-on-restricted-route	n-a	BootUI decides it from its authorization layer; FastAPI security dependencies decide inside the endpoint, so sharpit observes no authorization decision.

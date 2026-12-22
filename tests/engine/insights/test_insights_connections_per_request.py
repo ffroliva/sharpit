@@ -194,7 +194,7 @@ def test_connections_per_request_the_whole_finding_row() -> None:
         "Check whether these checkouts were nested, such as REQUIRES_NEW inside an open transaction, or parallel "
         "independent work (Transactions).",
         "Compare the pool's current maximum of 10 connections against the work that uses it. If checkouts are "
-        "nested, could a request need another connection while holding one (Database Connection Pools)?",
+        "nested, could a request need another connection while holding one (Connection Pools)?",
     ]
     assert row["limitations"] == [
         "Counts logical connections the application obtained, not physical connections. Overlap does not establish "

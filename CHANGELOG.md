@@ -61,6 +61,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Runtime Insights states why each of `heap-growth-after-gc`, `changed-code-not-executed`, `proxy-bypass`,
+  `transactional-listener-skipped`, `after-commit-writes` and `paged-without-order` does not apply, instead of
+  reporting that sharpit has not implemented it.
 - The `security-sinks` sensor can be switched on without `SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true`. It then runs
   its security checks only and holds no request value. No check runs in this version: the sensor's reason in Side
   Effects reads "Security checks: none run". Previously the switch was not offered.
@@ -76,6 +79,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - A vulnerability provider that fails unexpectedly gives an `ERROR` report with a fixed message instead of an error
   response, and the exception type is logged.
 - An unscanned Dependencies report states why scanning is disabled instead of inviting a scan.
+- The `database-connection-pools` panel title is renamed from "Database Connection Pools" to "Connection Pools", matching BootUI; the panel id, routes, tool name, and settings are unchanged.
 
 ### Security
 

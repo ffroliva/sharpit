@@ -54,7 +54,7 @@ class KindSpec:
     @property
     def not_applicable_reason(self) -> str | None:
         """A kind that can never apply to this framework: its fixed reason, checked before any source."""
-        return getattr(self.module, "NOT_APPLICABLE_REASON", None)
+        return None if self.implemented else getattr(self.module, "NOT_APPLICABLE_REASON", None)
 
     @property
     def uses_requests(self) -> bool:

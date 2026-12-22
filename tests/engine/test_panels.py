@@ -21,7 +21,7 @@ def test_registry_rows_0_2_0():
         ("sql-trace", "SQL Trace", True, "/sql-trace"),
         ("log-tail", "Log Tail", False, "/log-tail"),
         ("alembic", "Alembic", True, "/alembic"),
-        ("database-connection-pools", "Database Connection Pools", False, "/database-connection-pools"),
+        ("database-connection-pools", "Connection Pools", False, "/database-connection-pools"),
         ("health", "Health", True, "/health"),
         ("threads", "Threads", False, "/threads"),
         ("rest-api", "REST API", True, "/rest-api"),
