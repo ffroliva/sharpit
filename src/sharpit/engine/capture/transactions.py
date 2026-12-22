@@ -138,6 +138,8 @@ _ROW_TEMPLATE: dict[str, Any] = {
     "_inBuffer": None,
     "_savepoint": None,
     "_journal": None,
+    "_sqlStart": None,
+    "_sqlEnd": None,
 }
 
 
@@ -171,8 +173,10 @@ def context_report(ctx: SharpitContext) -> dict[str, Any]:
         )
         return unavailable_report(reason)
     trace = ctx.capture.sql_trace
-    rows = trace.report([])["entries"] if trace is not None and ctx.settings.sql_trace_enabled else None
-    return recorder.report(rows)
+    if trace is None or not ctx.settings.sql_trace_enabled:
+        return recorder.report(None)
+    sql = trace.report([])
+    return recorder.report(sql["entries"], sql["totalCaptured"])
 
 
 _INTERNAL_KEYS = (
@@ -186,7 +190,25 @@ _INTERNAL_KEYS = (
     "_inBuffer",
     "_savepoint",
     "_journal",
+    "_sqlStart",
+    "_sqlEnd",
 )
+
+
+def _statement_count(row: dict[str, Any], sql_rows: list[dict[str, Any]], sql_total: int) -> int | None:
+    """The statements of the transaction's connection, or None (unknown) when a row of its window left the buffer.
+
+    SQL Trace numbers its rows without a gap, so the window holds one row per number while the buffer has them all.
+    """
+    if row["_connectionId"] is None:
+        return 0
+    start, end = row["_sqlStart"], row["_sqlEnd"]
+    if start is None:
+        return None
+    if end is None:  # still open: the statements so far
+        end = sql_total
+    window = [sql["connectionId"] for sql in sql_rows if start < sql["id"] <= end]
+    return window.count(row["_connectionId"]) if len(window) == end - start else None
 
 
 class TransactionRecorder:
@@ -202,8 +224,10 @@ class TransactionRecorder:
         hold_threshold_ms: int = 500,
         recording: bool = True,
         journal: JournalSink | None = None,
+        sql_cursor: Callable[[], int] | None = None,
     ) -> None:
         self._masker = masker
+        self._sql_cursor = sql_cursor  # the number of SQL Trace's newest row, to delimit a transaction's statements
         self._application = application
         self.max_entries = max(1, max_entries)
         self.slow_threshold_ms = slow_threshold_ms
@@ -338,6 +362,7 @@ class TransactionRecorder:
             row["_savepoint"] = savepoint
             row["_journal"] = journal_offer
             if panel:
+                row["_sqlStart"] = self._sql_cursor() if self._sql_cursor is not None else None
                 self._entries.append(row)
                 self._total += 1
             self._open[entry_id] = row
@@ -451,6 +476,7 @@ class TransactionRecorder:
         self, entry_id: int, row: dict[str, Any], status: str, error: BaseException | None, *, settle: bool
     ) -> None:
         self._close_locked(row, status, error)
+        row["_sqlEnd"] = self._sql_cursor() if self._sql_cursor is not None else None
         if not row.get("_inBuffer", True):
             row["_inBuffer"] = True
             self._entries.append(row)
@@ -514,22 +540,15 @@ class TransactionRecorder:
             self.recording = enabled
             self.changes.signal()
 
-    def report(self, sql_rows: list[dict[str, Any]] | None) -> dict[str, Any]:
+    def report(self, sql_rows: list[dict[str, Any]] | None, sql_total: int = 0) -> dict[str, Any]:
+        """``TransactionReport``; ``sql_rows`` are SQL Trace's entries and ``sql_total`` the rows it recorded."""
         with self._lock:
             rows = [dict(row) for row in self._entries]
             total, evicted, evicted_open = self._total, self._evicted, self._evicted_open
         warnings = [] if sql_rows is not None else [NO_SQL_TRACE]
         for row in rows:
             if sql_rows is not None:
-                row["sqlStatementCount"] = (
-                    sum(
-                        sql.get("connectionId") == row["_connectionId"]
-                        and row["startTimestamp"] <= sql["timestamp"] <= (row["endTimestamp"] or row["startTimestamp"])
-                        for sql in sql_rows
-                    )
-                    if row["_connectionId"] is not None
-                    else 0
-                )
+                row["sqlStatementCount"] = _statement_count(row, sql_rows, sql_total)
             for key in _INTERNAL_KEYS:
                 row.pop(key, None)
         stats = _empty_stats()

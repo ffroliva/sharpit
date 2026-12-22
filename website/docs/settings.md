@@ -68,7 +68,7 @@ The request id response header is enabled by default when the `http-exchanges` p
 | `SHARPIT_SQL_TRACE_CAPTURE_PARAMETERS` | `sql_trace_capture_parameters` | `false` | capture SQL bind parameters |
 | `SHARPIT_SQL_TRACE_CAPTURE_CALL_SITE` | `sql_trace_capture_call_site` | `true` | capture call-site stack frame |
 | `SHARPIT_SQL_TRACE_MAX_ENTRIES` | `sql_trace_max_entries` | `200` | SQL trace buffer size |
-| `SHARPIT_SQL_TRACE_RESERVED_SHARE_PERCENT` | `sql_trace_reserved_share_percent` | `25` | percentage of the SQL trace buffer reserved for the most recent failed and slow statements, and the same again for the most recent statements of HTTP requests; other statements are evicted first (0 evicts strictly oldest first) |
+| `SHARPIT_SQL_TRACE_RESERVED_SHARE_PERCENT` | `sql_trace_reserved_share_percent` | `25` | percentage of the SQL trace buffer reserved for the most recent failed and slow statements, and the same again for the most recent other statements of HTTP requests; the remaining statements are evicted first (0 evicts strictly oldest first). Above 50 the second share gets only what the first leaves, less one slot for the newest statement: of 200 slots, 75 reserves 150 and 49, and 100 reserves 199 and none |
 | `SHARPIT_SQL_TRACE_SLOW_QUERY_THRESHOLD_MILLIS` | `sql_trace_slow_query_threshold_millis` | `100` | slow query threshold in milliseconds (0 disables) |
 | `SHARPIT_SQL_TRACE_MAX_SQL_LENGTH` | `sql_trace_max_sql_length` | `2000` | max character length of captured SQL |
 | `SHARPIT_SQL_TRACE_MAX_PARAMETER_LENGTH` | `sql_trace_max_parameter_length` | `200` | max character length of captured parameter values |

@@ -270,11 +270,10 @@ class SqlTraceRecorder:
             delta = self._total - start_total
             if delta == 0:
                 return 0 if self.recording else None
-            rows = self._entries.oldest_first()
-            if connection_id is None or delta < 0 or delta > len(rows):
+            if connection_id is None or delta < 0 or delta > self._entries.capacity:
                 return None
-            recent = rows[-delta:]
-            if recent[-1]["id"] - recent[0]["id"] != delta - 1:
+            recent = self._entries.newest_first(delta)
+            if len(recent) < delta or recent[0]["id"] - recent[-1]["id"] != delta - 1:
                 return None
             return sum(row["connectionId"] == connection_id for row in recent)
 

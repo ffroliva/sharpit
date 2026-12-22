@@ -34,7 +34,13 @@ and the project uses [Semantic Versioning](https://semver.org/).
   stay, and a running request that loses a recorded event to the clear is left out of Runtime Insights.
 - `SHARPIT_SQL_TRACE_RESERVED_SHARE_PERCENT` (default `25`), ported from BootUI, reserves a share of the SQL Trace buffer
   for the most recent failed and slow statements, and `retention` reports it. sharpit reserves the same share again for
-  the statements of HTTP requests, so a background job no longer evicts them (#476). `0` evicts strictly oldest first.
+  the most recent other statements of HTTP requests, so a background job no longer evicts those, whether its own
+  statements are fast, slow or failed (#476). Above `50` the second share gets only what the first leaves, less one slot
+  for the newest statement: of 200 slots, `75` reserves 150 and 49, and `100` reserves 199 and none. `0` evicts strictly
+  oldest first.
+- A transaction's `sqlStatementCount` is `null`, shown as a dash in the Transactions panel, when a statement recorded
+  while the transaction ran has left the SQL Trace buffer; the count no longer falls silently. A transaction still open
+  counts the statements it ran so far.
 
 ### Changed
 

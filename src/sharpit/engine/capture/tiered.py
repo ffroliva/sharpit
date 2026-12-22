@@ -3,13 +3,15 @@
 A share of the capacity is reserved for the newest rows flagged as failed or slow. When the buffer is full, the oldest
 row outside a reserve is evicted, so a flood of routine rows cannot evict the reserved ones.
 
-Two changes from BootUI: rows of a request have a second reserve of the same share, and the rows live in one dict in
-insertion order, with a queue of keys per tier, so ``oldest_first`` is one atomic copy.
+Two changes from BootUI: request rows have a second reserve of the same share, which also takes the flagged request rows
+the first one lets go, and the rows live in one dict in insertion order, so ``oldest_first`` is one atomic copy.
 """
 
 from __future__ import annotations
 
 from collections import deque
+from heapq import heappop, heappush, heappushpop
+from itertools import islice
 from typing import Any
 
 
@@ -30,39 +32,57 @@ class TieredBuffer[T]:
         self.evicted = 0
         self._sequence = 0
         self._rows: dict[int, T] = {}
+        self._flagged: deque[tuple[int, bool]] = deque()  # the first reserve: key, and whether it is a request row
+        self._request: list[int] = []  # the second reserve, a heap: a row the first one lets go can be older
+        self._released: list[int] = []  # a heap: the rows both reserves let go
         self._routine: deque[int] = deque()
-        self._request: deque[int] = deque()
-        self._flagged: deque[int] = deque()
 
     def add(self, row: T, flagged: bool, request: bool = False) -> None:
-        """Keep ``row``; ``flagged`` (failed or slow) wins over ``request`` when both hold."""
+        """Keep ``row``; ``flagged`` is failed or slow. A full reserve passes its oldest row on to the next tier."""
         self._sequence += 1
-        self._rows[self._sequence] = row
-        tier = self._flagged if flagged else self._request if request else self._routine
-        tier.append(self._sequence)
-        if len(self._rows) > self.capacity:
-            del self._rows[self._oldest_unreserved().popleft()]
+        if flagged or request:
+            self._reserve(self._sequence, flagged, request)
+        else:
+            self._routine.append(self._sequence)
+        if len(self._rows) >= self.capacity:  # before the store: a reader never sees more than the capacity
+            del self._rows[self._oldest_unreserved()]
             self.evicted += 1
+        self._rows[self._sequence] = row
 
-    def _oldest_unreserved(self) -> deque[int]:
-        """The queue that starts with the oldest row outside a reserve; the reserves never fill the buffer."""
-        oldest = self._routine
-        if len(self._request) > self.request_reserved_capacity and (not oldest or self._request[0] < oldest[0]):
-            oldest = self._request
-        if len(self._flagged) > self.reserved_capacity and (not oldest or self._flagged[0] < oldest[0]):
-            oldest = self._flagged
-        return oldest
+    def _reserve(self, key: int, flagged: bool, request: bool) -> None:
+        if flagged:
+            self._flagged.append((key, request))
+            if len(self._flagged) <= self.reserved_capacity:
+                return
+            key, request = self._flagged.popleft()
+        if request:
+            if len(self._request) < self.request_reserved_capacity:
+                heappush(self._request, key)
+                return
+            key = heappushpop(self._request, key)
+        heappush(self._released, key)
+
+    def _oldest_unreserved(self) -> int:
+        """Take the oldest key outside a reserve; never the new row's, as the reserves hold at most capacity - 1."""
+        if self._released and (not self._routine or self._released[0] < self._routine[0]):
+            return heappop(self._released)
+        return self._routine.popleft()
 
     def clear(self) -> None:
         """Drop every row; ``evicted`` stays, it counts the rows lost to the capacity since startup."""
         self._rows.clear()
-        self._routine.clear()
-        self._request.clear()
         self._flagged.clear()
+        self._request.clear()
+        self._released.clear()
+        self._routine.clear()
 
     def oldest_first(self) -> list[T]:
         # shortcut: atomic only under the GIL; a free-threaded build needs a retry on the dict's RuntimeError.
         return list(self._rows.values())
+
+    def newest_first(self, limit: int) -> list[T]:
+        """The newest ``limit`` rows; takes only those, whatever the capacity."""
+        return list(islice(reversed(self._rows.values()), limit))
 
     def retention(self, slow_threshold_millis: int) -> dict[str, Any]:
         """``CaptureRetentionDto``; the reserved counts are BootUI's, the failed and slow rows only."""
@@ -71,7 +91,7 @@ class TieredBuffer[T]:
             "capacity": self.capacity,
             "reservedCapacity": self.reserved_capacity,
             "retained": len(self._rows),
-            "reserved": min(len(self._flagged), self.reserved_capacity),
+            "reserved": len(self._flagged),
             "evicted": self.evicted,
             "slowThresholdMillis": max(0, slow_threshold_millis),
         }

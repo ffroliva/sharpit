@@ -125,6 +125,7 @@ def _configure_capture(app: Any, ctx: SharpitContext, settings: SharpitSettings)
             hold_threshold_ms=settings.transactions_connection_hold_threshold_millis,
             recording=settings.transactions_recording,
             application=lambda: application_family(ctx),
+            sql_cursor=capture.sql_trace.checkout_cursor if capture.sql_trace is not None else None,
         )
         wiring.add_lane(ctx, HOOK_TRANSACTIONS, lambda: attach_transactions(ctx), recorder.clear)
     # the capture runs whatever the panel says (OQ3, as BootUI's CapturingJavaMailSender does); the panel gates reads
