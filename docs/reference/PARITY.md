@@ -708,12 +708,12 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (61 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (60 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
-| contract | tool:get_jvm_tuning_advisor | n-a | The tool reports JVM start-up and garbage collector settings; a Python process has neither. |
-| contract | tool:get_startup_check | n-a | The tool reports JVM start-up and garbage collector settings; a Python process has neither. |
+| contract | tool:get_jvm_tuning_advisor | n-a | The tool reports advice on JVM garbage collectors, heap flags and JVM start-up; a Python process has none of those. |
+| contract | tool:get_startup_check | n-a | The tool reports advice on JVM garbage collectors, heap flags and JVM start-up; a Python process has none of those. |
 | contract | tool:compare_code_paths | n-a | The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither. |
 | contract | tool:pin_code_paths_baseline | n-a | The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither. |
 | contract | tool:clear_code_paths_baseline | n-a | The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither. |
@@ -722,8 +722,8 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (61 entries):
 | contract | tool:stop_resource_profile | n-a | The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither. |
 | contract | tool:pin_resource_profile_baseline | n-a | The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither. |
 | contract | tool:clear_resource_profile_baseline | n-a | The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither. |
-| contract | route:GET /jvm-tuning/advisor | n-a | The tool reports JVM start-up and garbage collector settings; a Python process has neither. |
-| contract | route:GET /jvm-tuning/startup-check | n-a | The tool reports JVM start-up and garbage collector settings; a Python process has neither. |
+| contract | route:GET /jvm-tuning/advisor | n-a | The route reports advice on JVM garbage collectors, heap flags and JVM start-up; a Python process has none of those. |
+| contract | route:GET /jvm-tuning/startup-check | n-a | The route reports advice on JVM garbage collectors, heap flags and JVM start-up; a Python process has none of those. |
 | contract | route:POST /code-paths/baseline | n-a | A baseline pins route trees recorded by the BootUI Java agent; sharpit records none, so there is no action to perform, while the Code Paths reads answer unavailable so that the panel can show why. |
 | contract | route:DELETE /code-paths/baseline | n-a | A baseline pins route trees recorded by the BootUI Java agent; sharpit records none, so there is no action to perform, while the Code Paths reads answer unavailable so that the panel can show why. |
 | contract | route:POST /runtime-insights/resource-profile/baseline | n-a | A baseline pins a finished JVM Flight Recorder profile; sharpit never starts one, so there is no action to perform, while the profile status, start and stop routes answer unavailable so that the panel can show why. |
@@ -756,17 +756,16 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (61 entries):
 | triage | behaviour:database-advisor-base-table | n-a | BootUI 2.8.0 accepts the JDBC table type BASE TABLE; sharpit lists tables through the SQLAlchemy inspector, and its MySQL catalog queries already select BASE TABLE. |
 | triage | rule:RAPI-VER-007 | n-a | BootUI 2.8.0 narrows the rule to the rejected routes and exempts optional request bodies; FastAPI routes declare no consumes condition, so sharpit does not register the rule. |
 | triage | rule:SEC-WS-001 | adapted | BootUI 2.8.0 gives each WebSocket origin finding a stable identity and concludes the rule for scan comparison; sharpit emits a limitation and no finding, so there is nothing to identify. |
-| triage | route:POST /activity/journal/clear | missing | Not yet ported, part of the 2.8.0 delta that ships in 0.13.0: BootUI 2.8.0 also empties retained HTTP exchanges on Clear recording; in sharpit, clear_recording in engine/collectors/sideeffects/service.py drops only side-effect data and only tests call it. |
-| triage | sensor:url-open-connection | n-a | BootUI 2.8.0 observes URL.openConnection in the JVM; Python opens URLs through urllib.request, which sharpit already observes. |
+| triage | route:POST /activity/journal/clear | missing | Not yet ported: the route predates BootUI 2.8.0 (present at v2.7.0), and 2.8.0 adds emptying retained HTTP exchanges on Clear recording; in sharpit, RuntimeJournal.discard has production callers under low footprint, while clear_recording in engine/collectors/sideeffects/service.py drops only side-effect data and only tests call it. |
+| triage | sensor:url-open-connection | n-a | BootUI 2.8.0 observes URL.openConnection in the JVM; sharpit observes Python's standard-library urllib.request and http.client audit hooks, while third-party HTTP clients (httpx, aiohttp) are not covered by those hooks. |
 | triage | journal:connection-failure | missing | Not yet ported: BootUI 2.8.0 records a failed connection checkout in the runtime journal; sharpit records no failed checkout yet. |
 | triage | sql-trace:open-connections-snapshot | missing | Not yet ported: BootUI 2.8.0 exposes a snapshot of the connections currently open; sharpit has no equivalent yet. |
-| triage | sql-insights:select-fingerprint-boundary | missing | Not yet ported: BootUI 2.8.0 isSelectFingerprint requires a keyword boundary after SELECT; sharpit engine/capture/activity_feed.py and engine/collectors/insights/sql_readability.py still test startswith("select"). |
-| triage | capture:authorization-decisions | missing | Not yet ported: BootUI 2.8.0 adds a check of whether authorization decision capture is active, with the reason when it is not; sharpit captures no authorization decisions and has no such check yet. |
+| triage | capture:authorization-decisions | n-a | BootUI 2.8.0 adds an AuthorizationCapture check reporting why authorization decisions are not recorded; sharpit observes no authorization decisions, and anonymous-data-reach and anonymous-success-on-restricted-route already report NOT_APPLICABLE with a fixed reason. |
 | triage | mcp:low-footprint-tool-components | missing | Not yet ported: BootUI 2.8.0 selects which suspended components are reported with the results of get_database_connection_pool_sizing, get_jvm_tuning_advisor, get_pentest_targets and pentest_bola_scan; sharpit does not yet provide the pool sizing or pentest tools, and the JVM tuning tool does not apply. |
 | triage | agent:jndi-sink | n-a | JNDI is a Java naming API with no Python counterpart. |
 | triage | agent:asm-weaving | n-a | BootUI 2.8.0 changes its JVM bytecode weaving; sharpit instruments Python without bytecode weaving. |
 | triage | agent:code-inventory | n-a | BootUI 2.8.0 changes how its JVM bytecode agent records method entry for the class inventory; sharpit has a partial /code-inventory route that reports the inventory as unavailable and instruments no bytecode. |
-| triage | agent:task-propagation | n-a | BootUI 2.8.0 changes task context propagation in its JVM agent bridge; Python propagates context through contextvars. |
+| triage | agent:task-propagation | n-a | BootUI 2.8.0 adds task-release hooks (removed and threadPerTaskDone) in its JVM agent bridge for executor task context propagation; sharpit has no JVM agent bridge, uses contextvars for async tasks, and copies context explicitly via contextvars.copy_context().run when submitting thread-pool work. |
 | triage | telemetry:otlp-protobuf-decoder | n-a | BootUI 2.8.0 adds an OTLP protobuf decoder that replaces protobuf-java; it does not apply because sharpit has no OTLP receiver. |
 | vuln-provider | spi:VulnerabilityScanRequest.repositoryUrls-coverage | partial | ScanRequest omits BootUI's repositoryUrls and coverage fields until a provider consumes PURL repository provenance or archive coverage. |
 | vuln-provider | spi:VulnerabilityProvider | adapted | The vulnerability provider port is an internal engine protocol rather than a public install() extension point, so host code cannot redirect dependency inventory transmission to an arbitrary endpoint. |

@@ -8,6 +8,7 @@ from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.capture.transaction_journal import event_packet as build_tx_event
 from sharpit.engine.collectors.insights.agent_view import Steps, agent_list
 from sharpit.engine.collectors.insights.service import InsightsService
+from sharpit.engine.collectors.insights.sql_readability import read_statement
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.sqltext.constants import UNSUPPORTED_STATEMENT
 from sharpit.engine.tools import COMMANDS
@@ -441,3 +442,32 @@ def test_repeated_selects_read_unknown_when_a_write_ran_on_an_unwindowed_thread(
     finding = run.findings("repeated-selects")[0]
     rows = InsightsService(run.journal).insight(str(finding["id"]))["rows"]
     assert rows[0]["cells"][-1] == "unknown"
+
+
+def test_read_statement_requires_a_keyword_boundary_after_select() -> None:
+    assert read_statement("/* trace */ SELECT id from orders").is_select is True
+    assert read_statement("-- note\nselect(1)").is_select is True
+    assert read_statement("select").is_select is True
+    assert read_statement("selectx from orders").is_select is False
+    assert read_statement("select_data(…").is_select is False
+    assert read_statement("/* trace */ select_into_orders(?)").is_select is False
+    assert read_statement("select1 from orders").is_select is False
+    assert read_statement("select$fn()").is_select is False
+
+
+def test_repeated_selects_ignores_statements_that_only_share_the_select_prefix() -> None:
+    run = Run()
+    for _ in range(3):
+        run.request(
+            sql("select id from orders"),
+            *(sql("select_into_orders(?)") for _ in range(5)),
+            *(sql("selectx from items") for _ in range(5)),
+            route="/api/non-select",
+        )
+        run.request(
+            sql("select id from orders"),
+            *(sql("select id from items") for _ in range(5)),
+            route="/api/real-select",
+        )
+    subjects = [row["subject"] for row in run.findings("repeated-selects")]
+    assert subjects == ["GET /api/real-select"]

@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass
 
 from sharpit.engine.collectors.insights.text import stable_hash
-from sharpit.engine.sqltext import MASK, UNSUPPORTED_STATEMENT
+from sharpit.engine.sqltext import MASK, UNSUPPORTED_STATEMENT, is_select_fingerprint
 
 UNREADABLE = frozenset({MASK, UNSUPPORTED_STATEMENT})
 SET_OPERATION = re.compile(r"\b(union|intersect|except)\b", re.IGNORECASE)
@@ -53,7 +53,7 @@ def read_statement(statement: str) -> SqlStatement:
     normalized = " ".join(statement.split())
     fp = stable_hash(normalized)
     stripped = _strip_leading_comments(statement)
-    is_sel = stripped.lower().startswith("select")
+    is_sel = is_select_fingerprint(stripped)
     write_match = WRITE.match(stripped)
     is_write = write_match is not None and not is_sel
     verb = write_match.group(1).lower() if write_match else None

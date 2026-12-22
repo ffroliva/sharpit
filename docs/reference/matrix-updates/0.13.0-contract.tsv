@@ -1,5 +1,5 @@
-tool:get_jvm_tuning_advisor	n-a	The tool reports JVM start-up and garbage collector settings; a Python process has neither.
-tool:get_startup_check	n-a	The tool reports JVM start-up and garbage collector settings; a Python process has neither.
+tool:get_jvm_tuning_advisor	n-a	The tool reports advice on JVM garbage collectors, heap flags and JVM start-up; a Python process has none of those.
+tool:get_startup_check	n-a	The tool reports advice on JVM garbage collectors, heap flags and JVM start-up; a Python process has none of those.
 tool:compare_code_paths	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
 tool:pin_code_paths_baseline	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
 tool:clear_code_paths_baseline	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
@@ -8,8 +8,8 @@ tool:start_resource_profile	n-a	The tool needs the JVM Flight Recorder or the Bo
 tool:stop_resource_profile	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
 tool:pin_resource_profile_baseline	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
 tool:clear_resource_profile_baseline	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
-route:GET /jvm-tuning/advisor	n-a	The tool reports JVM start-up and garbage collector settings; a Python process has neither.
-route:GET /jvm-tuning/startup-check	n-a	The tool reports JVM start-up and garbage collector settings; a Python process has neither.
+route:GET /jvm-tuning/advisor	n-a	The route reports advice on JVM garbage collectors, heap flags and JVM start-up; a Python process has none of those.
+route:GET /jvm-tuning/startup-check	n-a	The route reports advice on JVM garbage collectors, heap flags and JVM start-up; a Python process has none of those.
 route:POST /code-paths/baseline	n-a	A baseline pins route trees recorded by the BootUI Java agent; sharpit records none, so there is no action to perform, while the Code Paths reads answer unavailable so that the panel can show why.
 route:DELETE /code-paths/baseline	n-a	A baseline pins route trees recorded by the BootUI Java agent; sharpit records none, so there is no action to perform, while the Code Paths reads answer unavailable so that the panel can show why.
 route:POST /runtime-insights/resource-profile/baseline	n-a	A baseline pins a finished JVM Flight Recorder profile; sharpit never starts one, so there is no action to perform, while the profile status, start and stop routes answer unavailable so that the panel can show why.
