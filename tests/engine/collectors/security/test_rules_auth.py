@@ -9,7 +9,12 @@ from typing import TYPE_CHECKING, Any
 from fastapi.security import APIKeyCookie, HTTPBasic, HTTPBearer, OAuth2PasswordBearer
 from starlette.authentication import AuthenticationBackend
 from starlette.middleware.authentication import AuthenticationMiddleware
+from starlette.middleware.base import RequestResponseEndpoint
+from starlette.middleware.cors import CORSMiddleware
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.httpsredirect import HTTPSRedirectMiddleware
+from starlette.requests import Request
+from starlette.responses import Response
 from starlette.routing import Host, Mount
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -127,6 +132,30 @@ def test_blanket_permit_all_stays_unknown_beside_an_authenticated_mount(check_ru
     app.mount("/admin", AuthenticationMiddleware(Wrapper(FastAPI()), backend=AuthenticationBackend()))
     result = check_rule("SEC-AUTHZ-002", app)
     assert (result.evaluated, result.skipped, result.targets) == (False, True, [])
+
+
+async def _pass_on(request: Request, call_next: RequestResponseEndpoint) -> Response:
+    return await call_next(request)
+
+
+def test_blanket_permit_all_is_unknown_behind_a_middleware_that_could_refuse(check_rule: RuleEval):
+    app = FastAPI()
+    app.add_api_route("/items", _never, methods=["GET"])
+    app.middleware("http")(_pass_on)
+    result = check_rule("SEC-AUTHZ-002", app)
+    assert (result.targets, result.reason) == (
+        [],
+        "Complete structural authorization coverage is unavailable. "
+        "sharpit cannot see what the middleware checks: _pass_on.",
+    )
+
+
+def test_blanket_permit_all_survives_middleware_that_never_authenticates(run_rule: RuleRun):
+    app = FastAPI()
+    app.add_api_route("/items", _never, methods=["GET"])
+    app.add_middleware(CORSMiddleware)
+    app.add_middleware(GZipMiddleware)
+    assert _targets(run_rule("SEC-AUTHZ-002", app)) == ["application"]
 
 
 def test_csrf_for_cookie_credentials(run_rule: RuleRun):

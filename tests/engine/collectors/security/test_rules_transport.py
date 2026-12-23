@@ -33,6 +33,8 @@ SHORT_SECRET = "s3cr3t-signing-key"  # 18 characters
 class SessionMiddleware:
     """Stands in for Starlette's (which needs ``itsdangerous``): same name and options."""
 
+    __module__ = "starlette.middleware.sessions"  # the dotted name tells Starlette's from an application's
+
     def __init__(self, app: ASGIApp, secret_key: str, same_site: str = "lax", https_only: bool = False) -> None:
         self.app = app
 

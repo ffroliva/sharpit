@@ -92,6 +92,13 @@ def chain_has(model: SecurityModel, chain: int, middleware: str) -> bool:
     return any(simple(m) == middleware for m in model.chains[chain].middleware)
 
 
+def with_unseen(reason: str, middleware: list[str]) -> str:
+    """``reason``, naming the middleware that could refuse a request and so keeps the answer unknown."""
+    if not middleware:
+        return reason
+    return f"{reason} sharpit cannot see what the middleware checks: {', '.join(dict.fromkeys(middleware))}."
+
+
 def rule(
     rule_id: str, name: str, category: str, severity: Severity, description: str, recommendation: str, url: str
 ) -> RuleDefinition:
