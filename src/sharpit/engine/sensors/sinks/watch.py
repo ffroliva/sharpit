@@ -19,6 +19,7 @@ locals back, so no variable of the host changes. From 3.13 on, only the argument
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import inspect
 import opcode
 import os
@@ -45,6 +46,8 @@ _PYTHON = (os.path.dirname(os.__file__) + os.sep, "<frozen ")
 _type_name = type.__dict__["__name__"].__get__  # a metaclass may define a ``__name__`` of its own
 # past a ``get`` of the globals' own class
 _global = cast("Callable[[dict[str, Any], str], object]", dict.get)  # pyright: ignore[reportUnknownMemberType]
+# the type of a module that ``LazyLoader`` prepared, until its body has run; any look at an attribute runs it
+_LAZY = getattr(importlib.util, "_LazyModule", None)
 _UNREAD = object()
 _identity = object.__hash__  # one per live object, as ``id()``, which is an audit event the sensor's hook receives
 _UNSHARED = 3  # references to a frame's 3.12 locals dictionary while only this callback uses it
@@ -57,13 +60,15 @@ class Argument:
     ``accepts=None`` hands over the name of the value's type instead, and never touches the value. An ``optional``
     argument may be a key of the function's ``**`` parameter; it is read as None when the call does not pass it.
     ``library``, a module and the name of a class in it, hands over the object when it is exactly of that class; the
-    reader then takes what the object stores, and runs no code of it.
+    reader then takes what the object stores, and runs no code of it. With ``any_type``, a value of another type is read
+    as None; without it, the call is counted as unread.
     """
 
     name: str
     accepts: tuple[type, ...] | None = (str,)
     optional: bool = False
     library: tuple[str, str] | None = None
+    any_type: bool = False
 
     def __post_init__(self) -> None:
         accepts = self.accepts or ()
@@ -153,9 +158,9 @@ def _keywords(code: CodeType) -> str | None:
 
 
 def find(watch: Watch) -> CodeType | str | None:
-    """The watched function's code object; why it cannot be watched; or None while its module is not imported."""
+    """The watched function's code object; why it cannot be watched; or None while its module has not run."""
     module = cast("object", sys.modules.get(watch.module))
-    if module is None or not issubclass(type(module), ModuleType):
+    if module is None or type(module) is _LAZY or not issubclass(type(module), ModuleType):
         return None
     function = _function(module, watch.qualname)
     if type(function) is not FunctionType:
@@ -183,8 +188,11 @@ def _read(argument: Argument, watched: _Watched, local: Any) -> object:
         value: object = local[argument.name]
     else:  # a keyword may be of a str subclass with its own ``__eq__``, which a lookup would run
         passed: dict[object, object] = local[watched.keywords]
-        value = next((passed[key] for key in passed if type(key) is str and key == argument.name), _UNREAD)
-        if value is _UNREAD:
+        for key in passed:
+            if type(key) is str and key == argument.name:
+                value = passed[key]
+                break
+        else:
             return None
     if argument.library is not None:
         return value if type(value) is library_type(*argument.library) else _UNREAD
@@ -195,7 +203,7 @@ def _read(argument: Argument, watched: _Watched, local: Any) -> object:
     for accepted in argument.accepts:
         if kind is accepted:  # not ``in``, which runs a metaclass's ``__eq__``; not ``id()``, which is an audit event
             return value
-    return _UNREAD
+    return None if argument.any_type else _UNREAD
 
 
 def module_name(frame: FrameType) -> str | None:
@@ -237,6 +245,7 @@ class WatchHub:
         self._watchers: dict[int, weakref.ref[Watcher]] = {}  # by id(watcher)
         self._watched: dict[int, _Watched] = {}  # by _identity(code); replaced whole, the callback only reads it
         self._pending: tuple[str, ...] = ()  # modules a watcher waits for
+        self._lazy: tuple[str, ...] = ()  # those that are in sys.modules already and have not run
         self._recheck = False  # something changed that only a new look at every watch settles
         # whether another tool handled exceptions at the last look; None when no watched function depends on it
         self._beside: bool | None = None
@@ -264,7 +273,12 @@ class WatchHub:
     def _changed(self) -> bool:
         if self._beside is not None and self._beside is not self._exceptions_monitored():
             return True
-        for name in self._pending:  # noqa: SIM110 - per request: no generator
+        for name in self._lazy:
+            if type(sys.modules.get(name)) is not _LAZY:
+                return True
+        if sys.modules.keys().isdisjoint(self._pending):  # per request: one call for all the names
+            return False
+        for name in self._pending:  # noqa: SIM110 - no generator
             if sys.modules.get(name) is not None:  # None is how an import is blocked
                 return True
         return False
@@ -291,7 +305,7 @@ class WatchHub:
         try:
             self._settle()
         except Exception as error:  # noqa: BLE001
-            self._watched, self._pending = {}, ()
+            self._watched, self._pending, self._lazy = {}, (), ()
             tool, self._tool = self._tool, None
             for ref in self._watchers.values():
                 if (watcher := ref()) is not None:
@@ -322,7 +336,8 @@ class WatchHub:
                     entry = code, _Watched(weakref.ref(code, self._gone), named, _keywords(code), [])
                     wanted[_identity(code)] = entry
                 entry[1].routes.append((ref, position))
-        self._pending = tuple(pending)
+        self._lazy = tuple([name for name in pending if type(sys.modules.get(name)) is _LAZY])
+        self._pending = tuple([name for name in pending if name not in self._lazy])
         taken = bool(wanted) and not self._claimed()
         for watcher, waiting, watched in ready:
             watcher.settled(IDS_TAKEN if taken else None, waiting, () if taken else watched)

@@ -25,6 +25,7 @@ from sharpit.engine.sensors.floor import (
     SensorRefusal,
 )
 from sharpit.engine.sensors.sinks.checks import GroupStatus
+from sharpit.engine.sensors.sinks.libraries import CHECKS_SCOPE
 
 # SideEffectsService.holderLine (SV:1772-1790): after the two fixed counts, each skip only when it happened
 _HOLDER_SKIPS = (
@@ -89,6 +90,7 @@ def checks_line(groups: Mapping[str, GroupStatus]) -> str:
     return (
         "Security checks: a function is watched from the first request after its module was imported, and only while"
         " it is Python code. A call by a library is listed apart from the application's own."
+        f" {CHECKS_SCOPE}"
         f" Not listed: {runtime} calls made by Python's standard library or sharpit, {unread} calls whose argument"
         f" was not of a type the check reads, {errors} internal errors."
     )

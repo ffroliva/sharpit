@@ -103,8 +103,8 @@ def check_detail(kind: str, target: str, call_site: str | None, origin: str | No
         at = "," if kind == XML_PARSER else ""
     if kind == XML_PARSER:
         return (
-            f"{who[0].upper()}{who[1:]}{at} created an XML parser from {target} without disabling DOCTYPE declarations"
-            " or external entity resolution. Disable external entities and DTDs when parsing untrusted XML."
+            f"{who[0].upper()}{who[1:]}{at} enabled external entity resolution on {target}."
+            " Disable external entities and DTDs when parsing untrusted XML."
         )
     check = (
         "MD5 and SHA-1 remain fine for checksums and ETags; check that this one protects no password, signature,"

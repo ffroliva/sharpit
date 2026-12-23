@@ -366,7 +366,10 @@ def test_the_security_sinks_label_names_commands_file_paths_and_outbound_urls() 
     from sharpit.engine.sensors.floor import SIDE_EFFECT_SENSORS
 
     label = next(item[2] for item in SIDE_EFFECT_SENSORS if item[0] == "security-sinks")
-    assert label == "Request input reaching SQL text, commands, file paths, outbound URLs, expressions, and templates"
+    assert label == (
+        "Request input reaching SQL text, commands, file paths, outbound URLs, expressions, and templates; weak"
+        " digests and ciphers; XML parsers with external entities"
+    )
 
 
 def test_the_security_sinks_limitation_names_commands_file_paths_and_outbound_urls() -> None:

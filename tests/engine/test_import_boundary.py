@@ -71,6 +71,9 @@ GATEKEEPERS: dict[str, set[str]] = {
     "smtplib": {"sharpit/engine/capture/mail.py"},
     "aiosmtplib": {"sharpit/engine/capture/mail.py"},
     "jinja2": set(),  # watched through sys.modules
+    "cryptography": set(),  # watched through sys.modules, as the next two
+    "Crypto": set(),
+    "Cryptodome": set(),
     "pytest": {"sharpit/pytest_plugin"},
     "_pytest": {"sharpit/pytest_plugin"},
 }
@@ -1307,6 +1310,24 @@ def test_scheduler_libraries_stay_behind_their_gatekeepers(tmp_path: Path, monke
         "sharpit/engine/collectors/scheduled/__init__.py imports apscheduler.job",
         "sharpit/engine/collectors/scheduled/__init__.py imports celery.schedules",
         "sharpit/engine/collectors/scheduled/__init__.py imports arq.cron",
+    ]
+
+
+def test_planted_cipher_library_import_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The security checks watch a cipher library through ``sys.modules``; no module of sharpit imports one."""
+    monkeypatch.setitem(globals(), "SRC", tmp_path / "src")
+    sinks = tmp_path / "src" / "sharpit" / "engine" / "sensors" / "sinks"
+    sinks.mkdir(parents=True)
+    (sinks / "libraries.py").write_text(
+        "import cryptography\nfrom Crypto.Cipher import DES\nimport Cryptodome.Cipher.AES\n", encoding="utf-8"
+    )
+
+    violations = [v.split(":")[0] for v in gatekeeper_violations()]
+
+    assert violations == [
+        "sharpit/engine/sensors/sinks/libraries.py imports cryptography",
+        "sharpit/engine/sensors/sinks/libraries.py imports Crypto.Cipher",
+        "sharpit/engine/sensors/sinks/libraries.py imports Cryptodome.Cipher.AES",
     ]
 
 

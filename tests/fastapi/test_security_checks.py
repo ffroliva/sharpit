@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import hashlib
 import sys
 import weakref
+import xml.sax
+import xml.sax.expatreader
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
@@ -14,6 +17,7 @@ from typing import Any
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from tests.engine.sensors.check_lane import cipher_libraries
 
 from fastapi import FastAPI
 from sharpit import install
@@ -26,6 +30,7 @@ from sharpit.fastapi.adapter import SharpitHandle
 API = "/sharpit/api"
 CRYPTO = "sharpit_test_crypto"
 SWITCH = f"{API}/java-agent/sensors/security-sinks"
+BUILT_IN = checks.CHECK_GROUPS  # what an installed console watches, before the fixture puts its one group in place
 
 
 def _ids() -> list[str | None]:
@@ -94,6 +99,74 @@ def test_checks_run_with_request_values_off_and_hold_nothing(tmp_path: Path) -> 
         ("GET /sign/{name}", "weak digest", "MD5", None)
     ]
     assert shown["sensor"]["state"] == "recording"
+
+
+def test_an_installed_console_lists_a_parser_that_resolves_external_entities(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(checks, "CHECK_GROUPS", BUILT_IN)
+    app, handle = _app(tmp_path)
+
+    @app.get("/feed")
+    def feed() -> str:
+        xml.sax.make_parser().setFeature(xml.sax.handler.feature_external_ges, True)
+        return "ok"
+
+    with _client(app) as client:
+        client.get("/idle")
+        before = _sensor(client)["rows"]
+        client.get("/feed")
+        shown = _sensor(client)
+    handle.uninstall_capture()
+    [row] = shown["rows"] or [{}]
+    assert before == []
+    assert (row.get("attribution"), row.get("target")) == ("GET /feed", "xml.sax.expatreader.ExpatParser")
+    assert "XML parsers" in shown["sensor"]["reason"]
+
+
+def test_an_installed_console_lists_a_weak_digest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(checks, "CHECK_GROUPS", BUILT_IN)
+    app, handle = _app(tmp_path)
+
+    @app.get("/etag")
+    def etag(strong: bool) -> str:
+        return hashlib.new("sha256" if strong else "md5", b"tea").hexdigest()
+
+    with _client(app) as client:
+        client.get("/etag?strong=true")
+        before = _sensor(client)["rows"]
+        client.get("/etag?strong=false")
+        shown = _sensor(client)
+    handle.uninstall_capture()
+    found = [(row["attribution"], row["kind"], row["target"]) for row in shown["rows"]]
+    assert before == []  # nor for a digest that serving the request and reading the report ask for
+    assert found == [("GET /etag", "weak digest", "md5")]
+    assert "weak digests" in shown["sensor"]["reason"]
+
+
+def test_an_installed_console_lists_a_weak_cipher(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(checks, "CHECK_GROUPS", BUILT_IN)
+    app, handle = _app(tmp_path)
+    aes = cipher_libraries()["Crypto.Cipher.AES"]
+
+    @app.get("/seal")
+    def seal(mode: int) -> str:
+        aes.new(b"a key", mode)
+        return "ok"
+
+    with _client(app) as client:
+        waiting = _sensor(client)["sensor"]["reason"]
+        monkeypatch.setitem(sys.modules, "Crypto.Cipher.AES", aes)
+        client.get("/seal?mode=11")
+        before = _sensor(client)["rows"]
+        client.get("/seal?mode=1")
+        shown = _sensor(client)
+    handle.uninstall_capture()
+    found = [(row["attribution"], row["kind"], row["target"], row["origin"]) for row in shown["rows"]]
+    assert "Crypto.Cipher.AES" in waiting
+    assert before == []
+    assert found == [("GET /seal", "weak cipher", "AES/ECB", "application")]
+    assert "weak ciphers of Crypto" in shown["sensor"]["reason"]
 
 
 def test_httpx_sends_belong_to_the_request_that_made_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

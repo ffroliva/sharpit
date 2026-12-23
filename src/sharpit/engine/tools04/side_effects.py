@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from sharpit.engine.sensors.sinks.libraries import CHECKS_SCOPE
 from sharpit.engine.tools import Tool  # pyright: ignore[reportPrivateUsage]
 
 _LIMIT_20: dict[str, Any] = {
@@ -44,9 +45,11 @@ TOOLS = (
         "row holds only the names, never the text), the parameter's name, and a "
         "sentence stating the fact (for SQL, inside or outside a literal), a check to perform in the code and never a "
         "vulnerability verdict. The security checks of security-sinks need no request-value matching: their rows name "
-        "an algorithm or a parser and its call site, never a parameter, and the sensor's reason names the checks that "
-        "run and those that are off, with why; none runs in this version. Request-value matching is off by default "
-        "and checks SQL text, commands, file paths, outbound URLs (urllib, http.client, urllib3, "
+        "a digest, a cipher, or a parser and its call site, never a parameter, and the sensor's reason names the "
+        "checks that run and those that are off, with why. "
+        + CHECKS_SCOPE
+        + " Request-value matching is off by default and checks SQL text, commands, file paths, "
+        "outbound URLs (urllib, http.client, urllib3, "
         "requests, httpx, httpx2, aiohttp), expressions given to eval, exec, and compile, and templates "
         "given to Jinja2 as text.",
         _QUERY_LIMIT_20,

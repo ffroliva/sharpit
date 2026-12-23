@@ -78,6 +78,19 @@ and the project uses [Semantic Versioning](https://semver.org/).
   sensor holds one `sys.monitoring` tool id. The sensor's reason counts the requests it could not read. The URL text a
   call was given is compared as well as the URL the library makes of it, so `../admin` in a path gives a row; a `URL`
   object, a request built beforehand, `requests` and `urllib3` are compared only after `../` is resolved.
+- The `security-sinks` sensor lists a call that turns external entity resolution on for an `xml.sax` parser or filter,
+  adapted from BootUI's XML parser check, with its call site and without a request value. Python's parsers leave external
+  entities off, so a parser with its defaults gives no row. `lxml`, another SAX reader and a handler set on a `pyexpat`
+  parser are not observed. The sensor is off by default.
+- The `security-sinks` sensor lists a call of `hashlib.new` that asks for MD5, MD2 or SHA-1, as BootUI lists a weak
+  `MessageDigest`, with its call site. `usedforsecurity=False` gives no row, and the digested data is not read. A direct
+  `hashlib.md5()` or `hashlib.sha1()`, `hashlib.file_digest()`, `hmac` and the digests of other libraries are not
+  observed. `hashlib` is always loaded, so the sensor holds one `sys.monitoring` tool id while it is on.
+- The `security-sinks` sensor lists a request for DES, Triple DES or RC4, and for AES, Blowfish or RC2 in ECB mode, as
+  BootUI lists a weak `Cipher`, with its call site. It observes `Cipher` of `cryptography` and `new` of the
+  PyCryptodome modules, under both package names; neither library is imported or required. No key, initialization
+  vector or text is read. A constructor written in C or Rust, such as `AESGCM`, and what a library asks of itself are
+  not observed.
 
 ### Changed
 
@@ -92,8 +105,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
   `transactional-listener-skipped`, `after-commit-writes` and `paged-without-order` does not apply, instead of
   reporting that sharpit has not implemented it.
 - The `security-sinks` sensor can be switched on without `SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true`. It then runs
-  its security checks only and holds no request value. No check runs in this version: the sensor's reason in Side
-  Effects reads "Security checks: none run". Previously the switch was not offered.
+  its security checks only and holds no request value. Previously the switch was not offered.
 - The Live Activity panel is action-capable, as in BootUI: `SHARPIT_READ_ONLY` and
   `SHARPIT_PANELS_ACTIVITY_READ_ONLY` refuse its action, and `GET /sharpit/api/panels` reports it as read-only then.
 - The FastAPI advisor no longer evaluates its framework-neutral checks on an application that serves no FastAPI

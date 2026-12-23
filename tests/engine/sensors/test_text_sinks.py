@@ -15,6 +15,7 @@ from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.sensors.allocator import TOOL_IDS
 from sharpit.engine.sensors.audit import AuditHub
 from sharpit.engine.sensors.lane import SensorLane, build_lane
+from sharpit.engine.sensors.sinks import checks
 from sharpit.engine.sensors.sinks.clients import CLIENTS
 from sharpit.engine.sensors.sinks.text import TEMPLATES, check_text
 from sharpit.engine.sensors.sinks.values import fallback_name
@@ -48,6 +49,7 @@ class Host(SimpleNamespace):
 
 @pytest.fixture
 def host(monkeypatch: pytest.MonkeyPatch) -> Iterator[Host]:
+    monkeypatch.setattr(checks, "CHECK_GROUPS", ())  # they hold the same tool id
     for watch in (watch for sink in (TEMPLATES, *CLIENTS) for watch in sink.watches):
         monkeypatch.delitem(sys.modules, watch.module, raising=False)  # else it would hold a tool id before the test
     before = _tools()

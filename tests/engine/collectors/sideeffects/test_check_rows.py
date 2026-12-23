@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -13,6 +15,8 @@ from sharpit.engine.collectors.sideeffects.store import SideEffectsStore
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.sensors.rows import SensorRows
 from sharpit.engine.sensors.sinks.checks import CheckRow, GroupStatus
+from sharpit.engine.sensors.sinks.libraries import CHECKS_SCOPE
+from sharpit.engine.tools04.side_effects import TOOLS
 
 MASKER = Masker(exposure=Exposure.MASKED, mask_secrets=True)
 DIGESTS = GroupStatus("weak digests", None, (), 0, 0, 0)
@@ -80,10 +84,10 @@ def test_the_sentences_name_who_asked_and_what_to_check() -> None:
         " Check that it protects nothing that matters; AES-GCM is the usual choice."
     )
     assert wording.check_detail(
-        "XML parser with external entities", "lxml.etree.XMLParser", "shop:read", "application", None
+        "XML parser with external entities", "xml.sax.expatreader.ExpatParser", "shop:read", "application", None
     ) == (
-        "Application code at `shop:read` created an XML parser from lxml.etree.XMLParser without disabling DOCTYPE"
-        " declarations or external entity resolution. Disable external entities and DTDs when parsing untrusted XML."
+        "Application code at `shop:read` enabled external entity resolution on xml.sax.expatreader.ExpatParser."
+        " Disable external entities and DTDs when parsing untrusted XML."
     )
 
 
@@ -96,7 +100,7 @@ def test_the_sentences_name_who_asked_and_what_to_check() -> None:
         ),
         (
             "XML parser with external entities",
-            "A caller no longer on the stack, through `asyncio.events:run`, created an XML parser from MD5 without",
+            "A caller no longer on the stack, through `asyncio.events:run`, enabled external entity resolution on MD5.",
         ),
     ],
 )
@@ -110,6 +114,59 @@ def test_a_library_row_whose_frame_was_not_kept_is_still_worded_as_a_librarys() 
     assert wording.check_detail("weak digest", "MD5", None, "library", None).startswith(
         "Weak algorithm MD5 requested by library code (frame not kept) (no application frame on the stack)."
     )
+
+
+@pytest.mark.parametrize(
+    "unseen",
+    [
+        "AESGCM",
+        "what these libraries ask of themselves",
+        "lxml",
+        "a handler set on a pyexpat parser",
+        "hashlib.md5()",
+        "hashlib.sha1()",
+        "hashlib.file_digest()",
+        "another cipher in ECB mode",
+        "hmac",
+    ],
+)
+def test_a_limitation_names_what_the_checks_cannot_see(unseen: str) -> None:
+    _, line = _sinks({"digests": DIGESTS})
+    assert unseen in line
+
+
+ROOT = Path(__file__).parents[4]
+PUBLIC_TEXTS = ("SECURITY.md", "skills/sharpit/SKILL.md", "skills/sharpit/references/playbooks/security-review.md")
+
+
+def _plain(text: str) -> str:
+    """One line without code marks or the comma before a last "or" or "and": Markdown wraps anywhere."""
+    return re.sub(r",(?= (?:or|and) )", "", " ".join(text.replace("`", "").split()))
+
+
+def _unseen() -> list[str]:
+    """Every limit the shared text names: what stands between a semicolon and "are not seen"."""
+    named = re.findall(r"; ([^;]+?) are not seen\.", CHECKS_SCOPE)
+    assert len(named) == 3  # digests, ciphers and parsers
+    return [limit for part in named for limit in re.split(r", (?:and )?", part)]
+
+
+def test_the_tool_and_the_limitation_say_the_same_of_what_the_checks_see() -> None:
+    _, line = _sinks({"digests": DIGESTS})
+    assert CHECKS_SCOPE in line
+    assert CHECKS_SCOPE in TOOLS[0].description
+
+
+@pytest.mark.parametrize("path", PUBLIC_TEXTS)
+def test_a_public_text_names_every_limit_of_the_checks(path: str) -> None:
+    text = _plain((ROOT / path).read_text(encoding="utf-8"))
+    assert [limit for limit in _unseen() if limit not in text] == []
+
+
+@pytest.mark.parametrize("path", ["the shared text", *PUBLIC_TEXTS])
+def test_a_text_names_the_ciphers_whose_ecb_mode_is_reported(path: str) -> None:
+    text = CHECKS_SCOPE if path not in PUBLIC_TEXTS else (ROOT / path).read_text(encoding="utf-8")
+    assert "AES, Blowfish or RC2 in ECB mode" in _plain(text)
 
 
 def _sinks(groups: dict[str, GroupStatus], *, on: bool = True, matching: bool = False) -> tuple[dict[str, Any], str]:
