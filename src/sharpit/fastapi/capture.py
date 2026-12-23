@@ -148,19 +148,18 @@ def _lose_http(ctx: SharpitContext) -> None:
         journal.count_dropped("http")
 
 
-def _names_event_stream(headers: Iterable[tuple[bytes, bytes]], name: bytes) -> bool:
-    for key, value in headers:
-        if key == name:
-            return b"text/event-stream" in value.lower()
-    return False
+def _header(headers: Iterable[tuple[bytes, bytes]], name: bytes) -> bytes:
+    return b",".join([value for key, value in headers if key == name]).strip().lower()
 
 
 def _sampled(journal: RuntimeJournal, scope: Scope, path: str) -> bool:
     """Whether a request is recorded in full, with a sampler installed. A test session reads every request, so none is
-    left out of it; an event stream is one long answer, not one of many."""
+    left out of it; the probe answers with the id of its request; an event stream is one long answer, not one of many.
+    Only the ``Accept`` a browser's ``EventSource`` sends asks for one: other clients list the type beside others."""
     return (
         dispatch.session_sink() is not None
-        or _names_event_stream(scope["headers"], b"accept")
+        or bool((scope.get("extensions") or {}).get(PROBE_EXTENSION))
+        or _header(scope["headers"], b"accept") == b"text/event-stream"
         or journal.sample_request(scope["method"], path)
     )
 
@@ -741,7 +740,7 @@ class CaptureMiddleware:
                     if (
                         journal is not None
                         and not (info.sampled or rescued)
-                        and not _names_event_stream(response_headers, b"content-type")
+                        and b"text/event-stream" not in _header(response_headers, b"content-type")
                     ):
                         with _request_end_guard(wiring, self.ctx):
                             journal.count_unsampled(

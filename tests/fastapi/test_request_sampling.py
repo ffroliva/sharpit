@@ -286,11 +286,35 @@ def test_a_websocket_and_the_lifespan_do_not_reach_the_sampler() -> None:
     assert sampler.asked == []
 
 
-def test_a_request_for_an_event_stream_is_sampled_without_asking() -> None:
+@pytest.mark.parametrize("accept", ["text/event-stream", " Text/Event-Stream "])
+def test_a_request_for_an_event_stream_is_sampled_without_asking(accept: str) -> None:
     sampler = Fixed(False)
     world = World(sampler)
-    world.client.get("/events", headers={"accept": "text/event-stream"})
+    world.client.get("/events", headers={"accept": accept})
     assert sampler.asked == []
+    assert [e.get("childrenSampled", "absent") for e in world.http()] == ["absent"]
+
+
+@pytest.mark.parametrize(
+    "accepts",
+    [["application/json, text/event-stream"], ["text/event-stream;q=0.5"], ["text/event-stream", "application/json"]],
+    ids=["beside-another", "with-a-parameter", "two-headers"],
+)
+def test_a_request_that_accepts_an_event_stream_among_others_reaches_the_sampler(accepts: list[str]) -> None:
+    """A client of the Model Context Protocol accepts both types on every call."""
+    sampler = Fixed(False)
+    world = World(sampler)
+    world.client.get("/items/1", headers=[("accept", accept) for accept in accepts])
+    assert sampler.asked == [("GET", "/items/1")]
+    assert world.http() == []
+
+
+def test_a_request_of_the_http_probe_is_recorded_in_full_without_asking() -> None:
+    sampler = Fixed(False)
+    world = World(sampler)
+    answer = world.client.post("/sharpit/api/http-probe", json={"method": "GET", "path": "/items/1"}).json()
+    assert sampler.asked == []
+    assert [row["id"] for row in world.exchanges()] == [answer["headers"]["x-sharpit-request-id"]]
     assert [e.get("childrenSampled", "absent") for e in world.http()] == ["absent"]
 
 
