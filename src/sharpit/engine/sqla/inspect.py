@@ -322,7 +322,7 @@ class EngineRegistry:
             url = sync.url
             host = f"{url.host}:{url.port}" if url.host and url.port else url.host or ""
             name = f"{url.get_backend_name()}+{sync.dialect.driver}://{host}/{url.database or ''}"
-            name = self._masker.mask_text(name) or name
+            name = self._masker.mask_name(name)
             taken = set(self._names.values())
             unique, n = name, 1
             while unique in taken:

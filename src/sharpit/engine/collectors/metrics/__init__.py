@@ -98,10 +98,9 @@ def _text(ctx: Any, value: object) -> str | None:
 
 def _name(ctx: Any, value: str) -> str:
     """Meter names and units are metadata, shown under ``METADATA_ONLY`` too, but a secret-shaped one stays hidden."""
-    shown = ctx.masker.mask_text(value)
-    if shown is not None:
-        return shown
-    return MASK if is_secret_value(value) else value
+    if ctx.masker.mask_text("") is None and is_secret_value(value):
+        return MASK
+    return ctx.masker.mask_name(value)
 
 
 def _unavailable(ctx: Any, collector: object) -> dict[str, Any]:

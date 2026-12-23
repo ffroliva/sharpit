@@ -103,7 +103,8 @@ class AlembicState:
 
 def _error(masker: Masker, path: Path, exc: BaseException) -> str:
     # a configparser error can quote the line it failed on, sqlalchemy.url included
-    return masker.mask_text(f"Cannot read {path}: {type(exc).__name__}: {exc}") or f"Cannot read {path}"
+    text = masker.mask_text(f"Cannot read {path}: {type(exc).__name__}: {exc}")
+    return text or f"Cannot read {masker.mask_name(str(path))}"
 
 
 def _config(ini_path: Path, masker: Masker) -> tuple[AlembicFiles, dict[str, Any], Path]:
