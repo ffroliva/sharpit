@@ -48,7 +48,7 @@ def status_family(status: int) -> str:
 
 def _iso(epoch_ns: int) -> str:
     """ISO-8601 UTC with milliseconds and ``Z``, as Jackson writes an ``Instant``."""
-    stamp = datetime.fromtimestamp(epoch_ns // 1_000_000_000, UTC).strftime("%Y-%m-%dT%H:%M:%S")
+    stamp = datetime.fromtimestamp(epoch_ns // 1_000_000_000, UTC).isoformat()[:19]  # cheaper than strftime
     return f"{stamp}.{epoch_ns // 1_000_000 % 1000:03d}Z"
 
 
