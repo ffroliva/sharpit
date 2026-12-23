@@ -181,6 +181,20 @@ def test_side_effect_guard_reports_sharpit_monitoring_call_without_swallowing_it
     assert guard.violations == ["sys.monitoring.set_events"]
 
 
+def test_finish_reports_a_read_that_changed_something_and_leaves_the_fixture_to_check_again(tmp_path: Path) -> None:
+    guard = SideEffectGuard(tmp_path / "state")
+    guard.violations.append("sys.monitoring.set_events")
+    with pytest.raises(AssertionError, match="side effects detected: sys.monitoring.set_events"):
+        guard.finish()
+    assert guard.finished is False
+
+
+def test_what_a_shutdown_changes_after_finish_does_not_fail_the_reads(no_side_effects: SideEffectGuard) -> None:
+    no_side_effects.finish()
+    no_side_effects.violations.append("sys.monitoring.free_tool_id")
+    assert no_side_effects.finished is True
+
+
 def test_side_effect_guard_sees_a_read_through_a_warm_linecache(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

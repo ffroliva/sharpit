@@ -262,6 +262,8 @@ def test_read_only_panel_refuses_the_action(
 
 
 def test_sensor_reads_have_no_side_effects(no_side_effects: SideEffectGuard, recorded_audit_hook: object) -> None:
+    import jinja2.environment  # noqa: F401 - the sensor watches it, so shutdown releases a monitoring tool id
+
     app = FastAPI()
     install(
         app,
@@ -280,8 +282,8 @@ def test_sensor_reads_have_no_side_effects(no_side_effects: SideEffectGuard, rec
         statuses.append(client.get(f"{API}/java-agent").status_code)
         statuses.append(client.get(f"{API}/side-effects/sensor?sensor=network").status_code)
         statuses.append(client.get(f"{API}/code-paths/requests/0000000000000000").status_code)
+        no_side_effects.finish()
     assert statuses == [200] * (len(READS) + 3)
-    assert no_side_effects.violations == []
 
 
 @pytest.mark.parametrize(

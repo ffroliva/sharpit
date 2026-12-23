@@ -94,6 +94,25 @@ def _real_audit_hook_not_armed() -> Iterator[None]:
         )
 
 
+@pytest.fixture(autouse=True)
+def _no_sensor_left_on() -> Iterator[None]:
+    """Fail the test that leaves a sensor on: the collector would switch it off inside a later test, and fail that."""
+    from sharpit.engine.sensors import audit
+    from sharpit.engine.sensors.sinks import watch
+
+    watchers, subscriptions = dict(watch.hub._watchers), dict(audit.hub._subs)
+    yield
+    refs = [ref for key, ref in watch.hub._watchers.items() if ref is not watchers.get(key)]
+    left: list[Any] = [watcher for ref in refs if (watcher := ref()) is not None]
+    for watcher in left:
+        watch.hub.disable(watcher)
+    subscribed = [sub.sensor for key, sub in audit.hub._subs.items() if sub is not subscriptions.get(key)]
+    for sensor in subscribed:
+        audit.hub.release(sensor)
+    names = sorted(type(sensor).__name__ for sensor in (*left, *subscribed))
+    assert names == [], f"test left on {', '.join(names)} (call handle.uninstall_capture())"
+
+
 FIXTURES = Path(__file__).parent / "fixtures" / "bootui"
 _SKIP_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache", ".pyright"}
 _BLOCKED = ("connect", "create_connection", "getaddrinfo", "gethostbyname")
@@ -350,6 +369,7 @@ class SideEffectGuard:
         self._source_roots: list[str] = []
         self._spies: list[tuple[Any, str, Any]] = []
         self.source_reads: list[str] = []
+        self.finished = False
         self.rebaseline()
 
     def rebaseline(self) -> None:
@@ -462,6 +482,11 @@ class SideEffectGuard:
         problems.extend(f"app source read: {path}" for path in self.source_reads)
         assert not problems, "side effects detected: " + "; ".join(problems)
 
+    def finish(self) -> None:
+        """Check the reads now: the shutdown a test runs next releases what the installation held, and is no read."""
+        self.verify()
+        self.finished = True
+
 
 def reset_sqlite_source() -> bool:
     """Detach the sqlite3 source between tests, keeping a clean scan cache; True when the test left it attached."""
@@ -507,7 +532,8 @@ def no_side_effects(tmp_state_dir: Path) -> Iterator[SideEffectGuard]:
         guard.unblock_network()
         guard.unwatch_sources()
         try:
-            guard.verify()
+            if not guard.finished:
+                guard.verify()
         finally:
             guard.restore_runtime_state()
 
