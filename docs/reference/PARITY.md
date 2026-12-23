@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (250 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (251 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -944,6 +944,7 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (250 entries):
 | pool-sizing | pool-sizing:workers | adapted | The limitations always state that the report covers one process and that each worker process has a pool of its own; BootUI names application replicas. |
 | pool-sizing | pool-sizing:driver-pools | adapted | The limitations always state that connections of a driver's own pool (asyncpg.create_pool, psycopg_pool, oracledb.create_pool) are not seen. |
 | pool-sizing | pool-sizing:unmeasured-counts | adapted | The counts are null, where BootUI has 0, when checkouts are not recorded, when several current pools share a name, or when recorded connections carry no data source name and none is known to be of the pool. They are also null while the recording is paused, where BootUI keeps the figures of the events retained before. The outbound share is null without a recorded AI call, because outbound HTTP calls are not recorded, and the connections per request are null without a request. |
+| pool-sizing | pool-sizing:metadata-only | adapted | Under METADATA_ONLY exposure the journal of sharpit withholds every value of a recorded event, so the counts are null, a pool that would need no resize is INSUFFICIENT_EVIDENCE, and a limitation names the exposure and says that more traffic does not change that. BootUI applies no exposure rule to these counts and decides from them. |
 | pool-sizing | pool-sizing:connections-in-use | adapted | peakActiveConnections is the most connections the pool was seen to have in use over its life, a lower bound. The mean and the 99th percentile come from the recorded holds as in BootUI, are null when the recording was cleared, suspended, missed pool events or dropped an event, and cover only the time since the oldest retained release after an eviction. |
 | pool-sizing | pool-sizing:sample | adapted | The minimum of 20 counts completed checkouts; BootUI also counts connections still in use. Connections the journal kept only because they were held long are left out. |
 | pool-sizing | pool-sizing:observation | adapted | runtimeInsightsObservationId links the one pool-demand finding of the process, which exists while a timeout is recorded; BootUI links a finding of the data source. |

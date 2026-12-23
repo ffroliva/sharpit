@@ -546,6 +546,24 @@ def test_checkouts_whose_names_are_withheld_are_not_called_missing(tmp_path: pat
     assert any("25 connection events" in text for text in pool["limitations"])
 
 
+def test_withheld_checkouts_name_the_exposure_and_advise_no_traffic(tmp_path: pathlib.Path):
+    shop = Shop(engine(tmp_path), expose_values="METADATA_ONLY")
+    shop.use(25)
+    pool = shop.pools()[0]
+    reasons = [text for text in pool["limitations"] if "recorded checkouts are withheld" in text]
+    assert len(reasons) == 1
+    assert "METADATA_ONLY exposure (SHARPIT_EXPOSE_VALUES)" in reasons[0]
+    assert "More traffic does not change that" in reasons[0]
+    assert not [step for step in pool["validationSteps"] if step.startswith("Drive representative")]
+    assert "MASKED exposure (SHARPIT_EXPOSE_VALUES)" in pool["validationSteps"][0]
+
+
+def test_readable_checkouts_name_no_exposure(tmp_path: pathlib.Path):
+    pool = Shop(engine(tmp_path)).pools()[0]
+    assert "SHARPIT_EXPOSE_VALUES" not in json.dumps(pool)
+    assert pool["validationSteps"][0].startswith("Drive representative")
+
+
 def test_a_sql_trace_that_is_off_is_the_reason_also_while_the_recording_is_paused(tmp_path: pathlib.Path):
     shop = Shop(engine(tmp_path), sql_trace_enabled=False)
     LowFootprintService(shop.context.capture.hooks).suspend()

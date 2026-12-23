@@ -53,7 +53,9 @@ change SQL capture without approval.
    and, when `runtimeInsightsObservationId` is present, open `get_runtime_insight` (`sharpit insights show <id> --json`).
    Respect the three statuses strictly:
    - `INSUFFICIENT_EVIDENCE`: do not propose a number; resolve paused or inactive capture, or exercise representative
-     concurrent traffic. An explanation that keeps the status until a restart is not settled by more traffic.
+     concurrent traffic. An explanation that keeps the status until a restart is not settled by more traffic. Neither is
+     a limitation that names METADATA_ONLY exposure: the recorded checkouts are withheld, and a changed exposure is the
+     user's decision.
    - `NO_RESIZE_NEEDED`: report that no resize is needed under the retained window; never claim that this proves the
      pool is optimal for production peak load.
    - `SHORTEN_HOLD_TIME_FIRST`: fix unclosed connections and the time a connection is held outside SQL before raising

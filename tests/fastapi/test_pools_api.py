@@ -18,6 +18,7 @@ from fastapi import FastAPI
 from sharpit import install
 from sharpit.engine import sqla
 from sharpit.engine.collectors.insights.service import insights_service
+from sharpit.engine.tools import TOOLS
 from sharpit.fastapi.adapter import SharpitHandle
 
 pytestmark = pytest.mark.needs_sqlalchemy
@@ -167,3 +168,12 @@ def test_the_loop_serves_other_requests_while_a_sizing_report_is_built(monkeypat
 
     assert asyncio.run(read()) == [200, 200]
     assert served_meanwhile == [True]
+
+
+def test_the_tool_and_the_playbook_say_where_more_traffic_does_not_help():
+    playbook = "skills/sharpit/references/playbooks/database-efficiency.md"
+    texts = [
+        (Path(__file__).parents[2] / root / playbook).read_text(encoding="utf-8") for root in ("", "plugins/sharpit")
+    ]
+    texts.append(next(tool.description for tool in TOOLS if tool.name == SIZING_TOOL))
+    assert ["METADATA_ONLY exposure" in text for text in texts] == [True] * 3

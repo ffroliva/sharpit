@@ -48,7 +48,7 @@ tool.
 - `get_sqlalchemy_statistics`: lifetime statement counts, the slowest statement and N+1 candidates per route, from the SQL Trace recorder.
 - `get_transactions`: recent SQLAlchemy transactions with status, duration, savepoint depth and connection hold time.
 - `get_database_connection_pools`: each SQLAlchemy engine's pool settings and live counters. Never borrows a connection.
-- `get_database_connection_pool_sizing`: what the recorded checkouts say about each pool's maximum size: `INSUFFICIENT_EVIDENCE`, `NO_RESIZE_NEEDED` under the observed traffic, or `SHORTEN_HOLD_TIME_FIRST`. It proposes no size, because SQLAlchemy does not report how long a checkout waited, and covers this process only. Never opens a connection.
+- `get_database_connection_pool_sizing`: what the recorded checkouts say about each pool's maximum size: `INSUFFICIENT_EVIDENCE`, `NO_RESIZE_NEEDED` under the observed traffic, or `SHORTEN_HOLD_TIME_FIRST`. It proposes no size, because SQLAlchemy does not report how long a checkout waited, and covers this process only. Under `METADATA_ONLY` exposure the recorded checkouts are withheld, so their counts are null and more traffic does not change that. Never opens a connection.
 - `get_alembic_migrations`: migration history from the revision files and each database's last read version. Never connects to a database.
 - `get_postgresql_report`: the last completed PostgreSQL runtime view. Before the first read its `status` is `NOT_READ`, which means nothing has been looked at. Does not query the server.
 - `get_mysql_report`: the same for MySQL and MariaDB.

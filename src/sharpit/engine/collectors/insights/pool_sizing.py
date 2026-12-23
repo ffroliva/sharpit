@@ -37,6 +37,10 @@ FRAMEWORK = "fastapi"  # the platform the panels report names
 CHANGED = "The runtime journal changed during this read. Refresh to try again."
 PAUSED = "Runtime journal recording is paused, for example by low-footprint mode, so no checkout is recorded."
 NO_WAIT = "SQLAlchemy does not report how long a checkout waited."
+WITHHELD = (
+    "The recorded checkouts are withheld under METADATA_ONLY exposure (SHARPIT_EXPOSE_VALUES), so they are neither "
+    "counted nor assigned to a pool. More traffic does not change that."
+)
 UNTIL_RESTART = (
     "What is known of an earlier pool is kept: until the application restarts, this data source is not reported as "
     "needing no resize."
@@ -75,6 +79,7 @@ class Capture:
     inactive_reason: str | None = None
     paused: bool = False
     limitation: str | None = None
+    withheld: bool = False  # the exposure shows no value of a recorded event
 
 
 @dataclass(frozen=True)
@@ -379,6 +384,8 @@ def _window_limitations(pool: _Pool) -> list[str]:
         limitations.append(
             "In-flight open-connection tracking reached its 4,096-lease cap; active concurrency is a lower bound."
         )
+    if pool.capture.withheld:
+        limitations.append(WITHHELD)
     if pool.capture.limitation:
         limitations.append(pool.capture.limitation)
     if pool.timeouts:
@@ -456,8 +463,11 @@ def _validation_steps(pool: _Pool, status: str) -> list[str]:
         ]
     return [
         *steps,
-        "Drive representative concurrent traffic against the application, then refresh Pool sizing or inspect Runtime "
-        "Insights.",
+        "Traffic is counted only under MASKED exposure (SHARPIT_EXPOSE_VALUES), which is read when the application "
+        "starts."
+        if pool.capture.withheld
+        else "Drive representative concurrent traffic against the application, then refresh Pool sizing or inspect "
+        "Runtime Insights.",
         "Keep the pool size unchanged unless qualified contention evidence justifies a controlled experiment.",
     ]
 

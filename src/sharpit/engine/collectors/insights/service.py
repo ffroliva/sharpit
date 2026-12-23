@@ -436,7 +436,7 @@ class InsightsService:
         report = sizing.sizing_report(
             snapshot,
             names,
-            state,
+            replace(state, withheld=self._mask("") is None),
             insights_available=self.journal is not None
             and (self.panel_enabled is None or self.panel_enabled("runtime-insights")),
             observation_id=id_of(pool_demand.KIND, pool_demand.SUBJECT),

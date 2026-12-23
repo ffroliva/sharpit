@@ -16,10 +16,11 @@ TOOLS = (
         "timeout came from, so `candidateMaximumPoolSize`, `simulated`, the wait times and each pool's number of "
         "timeouts are always null, and null means not known, never zero. This process only: every worker process has "
         "a pool of its own. Read `explanation`, `limitations` and `validationSteps` with the status; absence of "
-        "contention is not proof that a pool is sized for production peak load. Reading this tool opens no connection "
-        "and never resizes a pool; check `DB-POOL-002` against the server's connection limit and obtain explicit user "
-        "approval before changing configuration and restarting. While low-footprint mode holds the recording, "
-        "lowFootprint names the paused captures.",
+        "contention is not proof that a pool is sized for production peak load. Under METADATA_ONLY exposure the "
+        "recorded checkouts are withheld, so their counts are null and more traffic does not change that. Reading this "
+        "tool opens no connection and never resizes a pool; check `DB-POOL-002` against the server's connection limit "
+        "and obtain explicit user approval before changing configuration and restarting. While low-footprint mode "
+        "holds the recording, lowFootprint names the paused captures.",
         _NONE,
         "database-connection-pools",
         False,
