@@ -140,6 +140,41 @@ def test_default_key_patterns(pattern: str) -> None:
     assert is_sensitive_key(f"my.app.{pattern.upper()}.value")  # case-insensitive substring
 
 
+# derived: SensitiveNames.SENSITIVE_HEADER_NAMES of BootUI 2.8.0, the two names no keyword covers
+ASSESSMENT_NAMES = [
+    "X-BootUI-Assessment-Id",
+    "X-BootUI-Pentest-Self",
+    "x_bootui_assessment_id",
+    "x_bootui_pentest_self",
+]
+RUN_VALUE = "run-41c9"
+
+
+@pytest.mark.parametrize("name", ASSESSMENT_NAMES)
+def test_an_assessment_header_is_masked(name: str) -> None:
+    assert Masker(M, True).mask_header(name, [RUN_VALUE]) == ([MASK], True)
+
+
+@pytest.mark.parametrize("name", ASSESSMENT_NAMES)
+def test_an_assessment_name_hides_its_value_in_text(name: str) -> None:
+    assert Masker(M, True).mask_text(f"{name}: {RUN_VALUE}") == f"{name}: {MASK}"
+
+
+@pytest.mark.parametrize("name", ASSESSMENT_NAMES)
+def test_an_assessment_name_hides_its_value_in_a_statement(name: str) -> None:
+    assert Masker(M, True).mask_statement(f"{name}: {RUN_VALUE} x") == f"{name}: {MASK} x"
+
+
+@pytest.mark.parametrize("name", ASSESSMENT_NAMES)
+def test_an_assessment_name_hides_its_value_in_a_query(name: str) -> None:
+    assert Masker(M, True).mask_query(f"{name}={RUN_VALUE}&page=2") == f"{name}={MASK}&page=2"
+
+
+@pytest.mark.parametrize("name", ["assessment_id", "assessment-id", "pentest_self", "X-Attack-Id", "X-BootUI-Version"])
+def test_an_ordinary_name_beside_the_assessment_names_is_shown(name: str) -> None:
+    assert Masker(M, True).mask_header(name, [RUN_VALUE]) == ([RUN_VALUE], False)
+
+
 # derived: KeywordPatternMasker.isSecret (blank and non-matching branches)
 @pytest.mark.parametrize("name", ["", "   ", "server.port", "spring.application.name"])
 def test_non_sensitive_keys(name: str) -> None:
