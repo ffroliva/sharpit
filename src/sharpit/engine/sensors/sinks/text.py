@@ -68,7 +68,7 @@ def check_text(matcher: SinkMatcher, kind: Kind, text: str, request: RequestInfo
     match = matcher.match_trusted(request, text, kind)
     if not match.names:
         return ()
-    # ported: RequestValues.bridgeSensitiveName, widened to the names sharpit masks
+    # ported: RequestValues.bridgeSensitiveName, widened by is_credential_name
     kept = [index for index, credential in enumerate(match.credentials) if not credential]
     names = tuple(match.names[index] for index in kept)
     hashes = tuple(match.hashes[index] for index in kept) if match.hashes else ()

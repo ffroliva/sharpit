@@ -61,7 +61,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - Request-value matching of the `security-sinks` sensor also checks the text given to `eval`, `exec` and `compile`,
   ported from BootUI's expression sink. The Side Effects row names the parameter and never the text, and appears once a
   second request with another value confirms it. Text compiled under a file name other than `<string>` is not observed,
-  as by `simpleeval` and `numexpr`. A parameter whose name sharpit masks gives no row.
+  as by `simpleeval` and `numexpr`. A parameter named like a credential (`new_password`,
+  `apiKey`) gives no row.
 - Request-value matching of the `security-sinks` sensor also checks the source given to Jinja2 (`Environment.from_string`,
   `Template`, a sandboxed environment, `compile_expression`), ported from BootUI's template sink. A value passed as a
   context variable gives no row. While Jinja2 is watched, the sensor holds one `sys.monitoring` tool id. Text that a

@@ -288,9 +288,20 @@ def _is_matrix_secret_name(decoded: str) -> bool:
     return is_sensitive_key(decoded) or decoded.strip().lower() in _SESSION_ID_NAMES
 
 
+# whole words, singular or plural: any character that is not a letter ends one, so ``author`` and ``keyword`` hold none
+_CREDENTIAL_WORDS = re.compile(
+    r"(?<![^\W\d_])(?:password|passwd|passphrase|pwd|secret|token|credential|authorization|cookie"
+    r"|(?:api|secret|access|private)[\W\d_]*key|session|sessionid|jsessionid|phpsessid|sid|auth|jwt|bearer)"
+    r"s?(?![^\W\d_])",
+    re.IGNORECASE,
+)
+_CASE_CHANGE = re.compile(r"(?<=[a-z])(?=[A-Z])")
+
+
 def is_credential_name(name: str) -> bool:
-    """Whether a request parameter is named like a credential: a sensitive key, a session id or a cookie."""
-    return _is_matrix_secret_name(name) or "cookie" in name.lower()
+    """Whether a request parameter is named like a credential. It decides on a row, never on what is masked."""
+    # the name as it is too: BootUI skips ``passWord``, which is two words once split at the change of case
+    return any(_CREDENTIAL_WORDS.search(text) for text in (name, _CASE_CHANGE.sub(" ", name)))
 
 
 def _mask_matrix_parameter(parameter: str, every: bool) -> str:
