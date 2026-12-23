@@ -18,7 +18,7 @@ from tests.overhead import Paired, check_budget
 CALLS = 2_000
 ROUNDS = 15
 WATCHED_CALL_BUDGET = 4.0e-6  # a watched call whose argument is nothing to report
-TWO_ARGUMENTS_BUDGET = 6.0e-6  # as for the other sinks: a watched call that reads two arguments
+BUILT_IN_CALL_BUDGET = 6.0e-6  # as for the other sinks: a call of a function sharpit watches, nothing to report
 RECORDED_CALL_BUDGET = 40.0e-6  # a reported call: attribution and one row in the queue, not its later move
 REQUEST_START_BUDGET = 1.0e-6  # a host request while one group waits, or while six coroutines are watched
 REQUEST_END_BUDGET = 1.0e-6  # a request end with nothing to move
@@ -120,8 +120,15 @@ result = {}
 built_in = lane_for(*BUILT_IN)  # before any library is imported
 result["waiting"] = rounds(built_in, lambda: starts(built_in))
 import hashlib, xml.sax, xml.sax.expatreader
+base, aes = types.ModuleType("cryptography.hazmat.primitives.ciphers.base"), types.ModuleType("Crypto.Cipher.AES")
+exec("class Cipher:\\n    def __init__(self, algorithm, mode, backend=None): pass", base.__dict__)
+exec("def new(key, mode, *args, **kwargs): pass", aes.__dict__)
+sys.modules.update({base.__name__: base, aes.__name__: aes})
+AES, GCM, ECB = (type(name, (), {})() for name in ("AES", "GCM", "ECB"))
 parser, features = xml.sax.make_parser(), xml.sax.handler
 paths = {
+    "Cipher": (lambda: base.Cipher(AES, GCM), lambda: base.Cipher(AES, ECB)),
+    "AES.new": (lambda: aes.new(b"", 2), lambda: aes.new(b"", 1)),
     "hashlib.new": (lambda: hashlib.new("sha256", b"tea"), lambda: hashlib.new("md5", b"tea")),
     "setFeature": (lambda: parser.setFeature(features.feature_namespaces, False),
                    lambda: parser.setFeature(features.feature_external_ges, True)),
@@ -136,7 +143,7 @@ for name, (nothing, row) in paths.items():
 print(json.dumps(result))
 """
 )
-BUILT_IN_PATHS = ("hashlib.new", "setFeature")
+BUILT_IN_PATHS = ("hashlib.new", "setFeature", "Cipher", "AES.new")
 
 
 def _run(child: str) -> dict[str, Any]:
@@ -184,7 +191,7 @@ def test_request_end_overhead_with_a_few_rows(measured: dict[str, Any]) -> None:
 
 @pytest.mark.parametrize("path", BUILT_IN_PATHS)
 def test_built_in_check_overhead_with_nothing_to_report(built_in: dict[str, Any], path: str) -> None:
-    check_budget(f"{path}, nothing to report", Paired(*built_in[path]), TWO_ARGUMENTS_BUDGET, "us/call", 1e-6)
+    check_budget(f"{path}, nothing to report", Paired(*built_in[path]), BUILT_IN_CALL_BUDGET, "us/call", 1e-6)
 
 
 @pytest.mark.parametrize("path", BUILT_IN_PATHS)

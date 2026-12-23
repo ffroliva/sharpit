@@ -185,8 +185,11 @@ def _read(argument: Argument, watched: _Watched, local: Any) -> object:
         value: object = local[argument.name]
     else:  # a keyword may be of a str subclass with its own ``__eq__``, which a lookup would run
         passed: dict[object, object] = local[watched.keywords]
-        value = next((passed[key] for key in passed if type(key) is str and key == argument.name), _UNREAD)
-        if value is _UNREAD:
+        for key in passed:
+            if type(key) is str and key == argument.name:
+                value = passed[key]
+                break
+        else:
             return None
     if argument.library is not None:
         return value if type(value) is library_type(*argument.library) else _UNREAD
@@ -266,7 +269,9 @@ class WatchHub:
     def _changed(self) -> bool:
         if self._beside is not None and self._beside is not self._exceptions_monitored():
             return True
-        for name in self._pending:  # noqa: SIM110 - per request: no generator
+        if sys.modules.keys().isdisjoint(self._pending):  # per request: one call for all the names
+            return False
+        for name in self._pending:  # noqa: SIM110 - no generator
             if sys.modules.get(name) is not None:  # None is how an import is blocked
                 return True
         return False

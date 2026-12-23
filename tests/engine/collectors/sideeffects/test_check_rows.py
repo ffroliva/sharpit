@@ -113,7 +113,16 @@ def test_a_library_row_whose_frame_was_not_kept_is_still_worded_as_a_librarys() 
 
 
 @pytest.mark.parametrize(
-    "unseen", ["lxml", "a handler set on a pyexpat parser", "hashlib.md5()", "hashlib.sha1()", "hmac"]
+    "unseen",
+    [
+        "AESGCM",
+        "what these libraries ask of themselves",
+        "lxml",
+        "a handler set on a pyexpat parser",
+        "hashlib.md5()",
+        "hashlib.sha1()",
+        "hmac",
+    ],
 )
 def test_a_limitation_names_what_the_checks_cannot_see(unseen: str) -> None:
     _, line = _sinks({"digests": DIGESTS})

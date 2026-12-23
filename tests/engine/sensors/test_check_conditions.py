@@ -18,7 +18,7 @@ from types import FunctionType
 from typing import Any
 
 import pytest
-from tests.engine.sensors.check_lane import Lane, tool_owners
+from tests.engine.sensors.check_lane import Lane, cipher_libraries, tool_owners
 from tests.engine.sensors.own_code import as_own
 
 from sharpit.engine.sensors.audit import BUSY
@@ -27,13 +27,29 @@ from sharpit.engine.sensors.sinks.checks import GroupSpec
 from sharpit.engine.sensors.sinks.watch import Watch
 
 EXTERNAL_ENTITIES = "http://xml.org/sax/features/external-general-entities"
+OBJECTS = "cryptography.hazmat.primitives.ciphers.base"
 
 
 def _enable(parser: Any) -> None:
     parser.setFeature(EXTERNAL_ENTITIES, True)
 
 
+def _encrypt() -> None:
+    sys.modules[OBJECTS].__dict__["Cipher"](type("TripleDES", (), {})(), None)
+
+
+def _new(module: str) -> Callable[[], object]:
+    # DES and RC4 are weak in any mode, the other ciphers in ECB mode, which is 1
+    return lambda: sys.modules[module].__dict__["new"](b"", *(() if module.endswith("ARC4") else (1,)))
+
+
 CALLS: dict[str, Callable[[], object]] = {
+    f"{OBJECTS}.Cipher.__init__": _encrypt,
+    **{
+        f"{package}.Cipher.{cipher}.new": _new(f"{package}.Cipher.{cipher}")
+        for package in ("Crypto", "Cryptodome")
+        for cipher in ("DES", "DES3", "AES", "Blowfish", "ARC2", "ARC4")
+    },
     "hashlib.new": lambda: hashlib.new("md5"),
     "xml.sax.expatreader.ExpatParser.setFeature": lambda: _enable(xml.sax.make_parser()),
     "xml.sax.saxutils.XMLFilterBase.setFeature": lambda: _enable(xml.sax.saxutils.XMLFilterBase(_NoParser())),
@@ -42,6 +58,12 @@ CALLS: dict[str, Callable[[], object]] = {
 
 class _NoParser:
     def setFeature(self, name: str, state: object) -> None: ...
+
+
+@pytest.fixture(autouse=True)
+def _cipher_libraries(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, module in cipher_libraries().items():
+        monkeypatch.setitem(sys.modules, name, module)
 
 
 every_watch = pytest.mark.parametrize("name", CALLS)

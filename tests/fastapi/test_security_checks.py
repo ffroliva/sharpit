@@ -17,6 +17,7 @@ from typing import Any
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from tests.engine.sensors.check_lane import cipher_libraries
 
 from fastapi import FastAPI
 from sharpit import install
@@ -141,6 +142,31 @@ def test_an_installed_console_lists_a_weak_digest(tmp_path: Path, monkeypatch: p
     assert before == []  # nor for a digest that serving the request and reading the report ask for
     assert found == [("GET /etag", "weak digest", "md5")]
     assert "weak digests" in shown["sensor"]["reason"]
+
+
+def test_an_installed_console_lists_a_weak_cipher(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(checks, "CHECK_GROUPS", BUILT_IN)
+    app, handle = _app(tmp_path)
+    aes = cipher_libraries()["Crypto.Cipher.AES"]
+
+    @app.get("/seal")
+    def seal(mode: int) -> str:
+        aes.new(b"a key", mode)
+        return "ok"
+
+    with _client(app) as client:
+        waiting = _sensor(client)["sensor"]["reason"]
+        monkeypatch.setitem(sys.modules, "Crypto.Cipher.AES", aes)
+        client.get("/seal?mode=11")
+        before = _sensor(client)["rows"]
+        client.get("/seal?mode=1")
+        shown = _sensor(client)
+    handle.uninstall_capture()
+    found = [(row["attribution"], row["kind"], row["target"], row["origin"]) for row in shown["rows"]]
+    assert "Crypto.Cipher.AES" in waiting
+    assert before == []
+    assert found == [("GET /seal", "weak cipher", "AES/ECB", "application")]
+    assert "weak ciphers of Crypto" in shown["sensor"]["reason"]
 
 
 def test_httpx_sends_belong_to_the_request_that_made_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

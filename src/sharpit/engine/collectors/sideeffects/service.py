@@ -83,7 +83,10 @@ def _checks_reason(groups: Mapping[str, GroupStatus]) -> str:
 
 _CHECKS_UNSEEN = (
     " A weak digest is seen where hashlib.new is asked for MD5, MD2, or SHA-1; hashlib.md5(), hashlib.sha1(), hmac, and"
-    " the digests of other libraries are not seen. An XML parser is seen where setFeature turns external entities on"
+    " the digests of other libraries are not seen. A weak cipher is seen where Cipher of cryptography, or new of DES,"
+    " DES3, ARC4, AES, Blowfish, or ARC2 in Crypto.Cipher or Cryptodome.Cipher, is asked for DES, Triple DES, RC4, or"
+    " ECB mode; a constructor written in C or Rust, such as AESGCM, what these libraries ask of themselves, and the"
+    " ciphers of other libraries are not seen. An XML parser is seen where setFeature turns external entities on"
     " for an xml.sax parser or filter; lxml, another SAX reader, and a handler set on a pyexpat parser are not seen."
 )
 
