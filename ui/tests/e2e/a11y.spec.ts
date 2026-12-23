@@ -3,6 +3,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import path from 'node:path';
+import poolSizing from '../component/fixtures/poolSizing.json' with { type: 'json' };
 import { openPanel, PANELS, settled } from './support';
 
 // The committed images change only on purpose: `SHOTS=1 npm run e2e`.
@@ -16,7 +17,7 @@ async function appSettingsOnly(page: Page): Promise<void> {
   await settled(page);
 }
 
-/** Every panel, plus the beans graph, which is its own view. Axe runs on the whole view, before `shot` narrows it. */
+/** Every panel, plus the beans graph and the pool sizing tab, which are their own views. Axe runs on the whole view, before `shot` narrows it. */
 const VIEWS: { name: string; open: (page: Page) => Promise<void>; shot?: (page: Page) => Promise<void> }[] = [
   ...PANELS.map((p) => ({
     name: p.id,
@@ -28,6 +29,24 @@ const VIEWS: { name: string; open: (page: Page) => Promise<void>; shot?: (page: 
     open: async (page: Page) => {
       await openPanel(page, 'beans');
       await page.getByRole('button', { name: 'Graph', exact: true }).click();
+      await settled(page);
+    },
+  },
+  {
+    name: 'pool-sizing',
+    // the example app does not import SQLAlchemy: the panel is made available and answers a recorded report
+    open: async (page: Page) => {
+      await page.route('**/api/panels', async (route) => {
+        const response = await route.fetch();
+        const { panels, ...rest } = (await response.json()) as { panels: { id: string }[] };
+        const available = { available: true, unavailableReason: null };
+        await route.fulfill({ response, json: { ...rest, panels: panels.map((p) => (p.id === 'database-connection-pools' ? { ...p, ...available } : p)) } });
+      });
+      await page.route('**/api/database-connection-pools/sizing', (route) => route.fulfill({ json: poolSizing.shorten }));
+      await openPanel(page, 'database-connection-pools');
+      await page.reload(); // the panels are read once per page
+      await page.getByRole('tab', { name: 'Pool sizing' }).click();
+      await expect(page.getByText('Shorten hold time first')).toBeVisible();
       await settled(page);
     },
   },
