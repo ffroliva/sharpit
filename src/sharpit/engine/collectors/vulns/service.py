@@ -54,6 +54,7 @@ from sharpit.engine.collectors.vulns.provider import (
     normalize_id,
     unknown_provider,
 )
+from sharpit.engine.collectors.vulns.provider_support import ProviderSpec
 from sharpit.engine.collectors.vulns.vex import CycloneDxVexFile, VexError, VulnerabilityTriage
 from sharpit.engine.masking import Masker
 from sharpit.engine.singleflight import SingleFlight
@@ -70,6 +71,9 @@ _UNAVAILABLE_PROVIDERS = {
     "dependency-track": "OWASP Dependency-Track",
     "snyk": "Snyk",
 }
+
+
+PROVIDERS: tuple[ProviderSpec, ...] = ()
 
 
 def select_provider(settings: SharpitSettings, masker: Masker) -> VulnerabilityProvider:

@@ -26,6 +26,7 @@ from sharpit.engine.collectors.vulns.interpreter import Finding
 from sharpit.engine.collectors.vulns.inventory import Package
 from sharpit.engine.collectors.vulns.osv import OsvClient, QueryResult
 from sharpit.engine.collectors.vulns.provider import ScannedDependency, ScanOutcome, ScanRequest
+from sharpit.engine.collectors.vulns.provider_support import ProviderSpec
 from sharpit.engine.collectors.vulns.service import VulnerabilityService
 from sharpit.engine.context import SharpitContext
 from sharpit.engine.singleflight import SingleFlight
@@ -114,6 +115,24 @@ def test_unknown_provider_is_disabled_and_named(requests: list[str], tmp_state_d
     assert refused["scan"]["status"] == "DISABLED"
     assert refused["scan"]["message"] == (
         "Unknown SHARPIT_VULNERABILITIES_PROVIDER 'acme[31m'. Supported providers: osv."
+    )
+
+
+def test_the_provider_table_drives_selection_and_the_supported_list(
+    requests: list[str], tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    acme = ProviderSpec("acme", "Acme SCA", ("acme.io",), lambda _settings: FakeProvider())
+    planned = ProviderSpec("planned", "Planned SCA")
+    monkeypatch.setattr(vuln_service, "PROVIDERS", (*vuln_service.PROVIDERS, acme, planned))
+    unknown = _installed(tmp_state_dir, {PROVIDER: "other"}).scan()["scan"]
+    assert unknown["message"] == ("Unknown SHARPIT_VULNERABILITIES_PROVIDER 'other'. Supported providers: osv, acme.")
+    by_alias = _installed(tmp_state_dir, {PROVIDER: " Acme.IO "})
+    assert by_alias.provider.id == "acme-sca"
+    unavailable = _installed(tmp_state_dir, {PROVIDER: "planned"}).scan()["scan"]
+    assert unavailable["scanner"] == "Planned SCA"
+    assert unavailable["message"] == (
+        "Planned SCA scanning is not available in this version of sharpit. "
+        "Set SHARPIT_VULNERABILITIES_PROVIDER=osv to scan with OSV.dev."
     )
 
 

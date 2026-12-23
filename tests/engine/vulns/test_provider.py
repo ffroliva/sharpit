@@ -2,21 +2,29 @@
 
 from __future__ import annotations
 
+import json
+import threading
+import urllib.request
 from pathlib import Path
 from typing import Any
 
-from vulnfakes import FakeOpener, FakeProvider
+import pytest
+from vulnfakes import FakeOpener, FakeProvider, Reply
 
 from sharpit.engine.advisors.dismissals import DismissalStore
+from sharpit.engine.collectors.vulns.deadline import ScanDeadline
 from sharpit.engine.collectors.vulns.epss import EpssClient
 from sharpit.engine.collectors.vulns.interpreter import Finding
 from sharpit.engine.collectors.vulns.inventory import Package
+from sharpit.engine.collectors.vulns.osv import OsvClient
+from sharpit.engine.collectors.vulns.osv_provider import OsvVulnerabilityProvider
 from sharpit.engine.collectors.vulns.provider import (
     ScannedDependency,
     ScanOutcome,
     ScanRequest,
     VulnerabilityProvider,
 )
+from sharpit.engine.collectors.vulns.provider_support import partial_message, run_workers
 from sharpit.engine.collectors.vulns.service import VulnerabilityService
 from sharpit.engine.singleflight import SingleFlight
 from sharpit.settings import SharpitSettings
@@ -295,3 +303,77 @@ def test_tools_vulnerability_service_wires_osv_provider(no_side_effects: Any, tm
     assert isinstance(svc.provider, OsvVulnerabilityProvider)
     assert svc.report()["scan"]["scanner"] == "OSV.dev"
     assert no_side_effects.violations == []
+
+
+# --- shared provider parts -------------------------------------------------------------------------------------------
+
+
+def test_no_fetch_thread_outlives_a_scan_that_hit_its_deadline(tmp_state_dir: Path) -> None:
+    fetchers: list[threading.Thread] = []
+    never = threading.Event()
+
+    def answer(request: urllib.request.Request) -> Reply:
+        if request.full_url.endswith("querybatch"):
+            return 200, json.dumps({"results": [{"vulns": [{"id": f"V-{n}"} for n in range(3)]}]})
+        fetchers.append(threading.current_thread())
+        never.wait(0.8)  # ends by itself, after the deadline
+        return 200, "{}"
+
+    provider = OsvVulnerabilityProvider(OsvClient("http://osv.test", 5.0, FakeOpener(answer)))
+    scan = _service(provider, [PARSER], tmp_state_dir, vulnerabilities_scan_timeout=0.2).scan()["scan"]
+    alive = [thread for thread in fetchers if thread.is_alive()]
+    assert len(fetchers) == 3
+    assert alive == []
+    assert scan["status"] == "PARTIAL"
+    assert scan["message"] == (
+        "Scan completed against OSV.dev, but the scan deadline was reached; 3 advisory fetches failed."
+    )
+
+
+def test_run_workers_without_calls_returns_an_empty_list() -> None:
+    assert run_workers([], 4, ScanDeadline(5.0)) == []
+
+
+def test_run_workers_keeps_the_order_and_gives_none_for_a_failed_call() -> None:
+    first_may_end = threading.Event()
+
+    def first() -> str:
+        return "first" if first_may_end.wait(5) else "the second call never ran"
+
+    def second() -> str:
+        first_may_end.set()
+        raise OSError
+
+    assert run_workers([first, second, lambda: "third"], 2, ScanDeadline(10.0)) == ["first", None, "third"]
+
+
+@pytest.mark.parametrize("workers", [0, 1])
+def test_run_workers_starts_no_call_after_the_deadline(workers: int) -> None:
+    now = [0.0]
+    deadline = ScanDeadline(1.0, lambda: now[0])  # type: ignore[arg-type]
+    started: list[str] = []
+
+    def call(name: str) -> str:
+        started.append(name)
+        now[0] = 1.0
+        return name
+
+    results = run_workers([lambda: call("a"), lambda: call("b")], workers, deadline)
+    assert started == ["a"]
+    assert results == ["a", None]
+
+
+def test_run_workers_uses_no_more_threads_than_asked() -> None:
+    threads: set[int] = set()
+
+    def call() -> None:
+        threads.add(threading.get_ident())
+        threading.Event().wait(0.02)
+
+    run_workers([call] * 8, 2, ScanDeadline(10.0))
+    assert len(threads) == 2
+
+
+def test_partial_message_joins_the_reasons() -> None:
+    assert partial_message("Acme SCA", []) == "Scan completed against Acme SCA."
+    assert partial_message("Acme SCA", ["a", "b"]) == "Scan completed against Acme SCA, but a; b."
