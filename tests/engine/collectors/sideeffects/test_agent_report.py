@@ -317,6 +317,27 @@ def test_a_sensor_switched_off_matches_nothing() -> None:
     assert service.agent_report(None, None)["requestValueMatching"] is False
 
 
+_NOTHING_YET = {"requests": 0, "values": 0, "checks": 0}
+
+
+def test_figures_no_sensor_could_measure_are_unknown_never_zero() -> None:
+    # adapted from: SideEffectsService.agentReport (:1171-1207), which reads zeros from a holder nothing ever used
+    service, _rows = _matching_service(_status(**_NOTHING_YET), on=False)
+    assert _values(service.agent_report(None, None)) == [False, 0, -1, -1, -1]
+    service.clear_recording()
+    assert _values(service.agent_report(None, None)) == [False, 0, -1, -1, -1]
+
+
+def test_figures_a_sensor_measured_without_finding_anything_are_zero() -> None:
+    service, _rows = _matching_service(_status(**_NOTHING_YET))
+    assert _values(service.agent_report(None, None)) == [True, 0, 0, 0, 0]
+
+
+def test_figures_a_sensor_measured_before_it_was_switched_off_are_kept_with_the_gap() -> None:
+    service, _rows = _matching_service(_status(), on=False, interrupted=True)
+    assert _values(service.agent_report(None, None)) == [False, 0, 3, 1, 5]
+
+
 @pytest.mark.parametrize("counter", _COUNTERS)
 def test_every_gap_in_matching_counts_as_a_skipped_check(counter: str) -> None:
     # ported: SecuritySinksServiceTests.theAgentReportCountsTruncatedChecksAndExcludedValuesAsIncomplete

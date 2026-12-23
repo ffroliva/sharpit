@@ -229,6 +229,16 @@ def test_the_tools_state_how_far_request_values_were_matched(tmp_path: Path, hoo
     assert told == [[True, 2, 2] if request_values else [False, -1, -1]] * 2
 
 
+def test_matching_that_is_set_but_has_no_sensor_reports_unknown_figures(tmp_path: Path, hook: Hook) -> None:
+    app, handle = _app(tmp_path, hook, agent_sensors=("files",), agent_security_sinks_request_values=True)
+    with _client(app) as client:
+        _seed(client)
+        report = _mcp_call(client)
+    handle.uninstall_capture()
+    keys = ("requestValueMatching", "requestValuesHeld", "requestValueChecksSkipped", "requestValueChecks")
+    assert [report[key] for key in keys] == [False, -1, -1, -1]
+
+
 @pytest.mark.parametrize("how", ["sync", "async", "task", "thread"])
 def test_a_credential_value_is_redacted_wherever_the_request_runs_its_code(
     tmp_path: Path, hook: Hook, how: str

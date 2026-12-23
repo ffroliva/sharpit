@@ -397,8 +397,9 @@ class SideEffectsService:
 
     def _request_values(self, store: SideEffectsStore) -> dict[str, int | None]:
         lane = self.capture.sensors
-        if (holder := self._holder()) is None:
+        holder, on = self._holder(), lane.is_on("security-sinks")
+        if holder is None or not (on or lane.interrupted):  # never on since the start: not measured is not zero
             return request_values(None, False, store.unconfirmed(), (), False)
         holder["dropped"] += store.dropped("security-sinks")
         interrupted = lane.interrupted or store.clears() > 0
-        return request_values(holder, lane.is_on("security-sinks"), store.unconfirmed(), lane.text_sinks(), interrupted)
+        return request_values(holder, on, store.unconfirmed(), lane.text_sinks(), interrupted)

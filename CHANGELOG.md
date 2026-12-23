@@ -121,7 +121,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
   not observed.
 - `get_side_effects` and `sharpit side-effects` end with `requestValueMatching`, `unconfirmedSinkMatches`,
   `requestValuesHeld`, `requestValueChecksSkipped` and `requestValueChecks`, ported from BootUI, so that "no request value
-  reached a sink" can be told from "not checked". A figure that is not known is `-1`. The sensor's reason names four more
+  reached a sink" can be told from "not checked". A figure that is not known is `-1`, also while matching is set
+  but the sensor has not been on. The sensor's reason names four more
   causes of a check that was not made.
 
 ### Changed
