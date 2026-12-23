@@ -73,3 +73,22 @@ def test_sarif_write_failure_is_in_the_json_report(pytester: pytest.Pytester) ->
     report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
     assert any("SARIF write failed" in reason for reason in report["unknownReasons"])
     assert any("SARIF write failed" in warning for warning in report["warnings"])
+
+
+def test_a_symbolic_link_as_sarif_output_is_refused_and_reported(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile("def test_clean(): pass")
+    victim = pytester.path / "victim.txt"
+    victim.write_text("kept", encoding="utf-8")
+    try:
+        (pytester.path / "linked.sarif").symlink_to(victim)
+    except OSError:
+        pytest.skip("this machine cannot create symbolic links")
+
+    result = pytester.runpytest_inprocess(
+        "--sharpit", "--sharpit-no-advisors", "--sharpit-report=report.json", "--sharpit-sarif=linked.sarif", "-q"
+    )
+
+    assert victim.read_text(encoding="utf-8") == "kept"
+    assert result.ret == 1
+    report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
+    assert any("symbolic link" in reason for reason in report["unknownReasons"])

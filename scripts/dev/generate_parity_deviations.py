@@ -131,6 +131,7 @@ FRAGMENTS_0_13_0 = [
     ("ai-routes", "0.13.0-ai-routes.tsv"),
     ("providers", "0.13.0-providers.tsv"),
     ("outbound-urls", "0.13.0-outbound-urls.tsv"),
+    ("ci-reports", "0.13.0-ci-reports.tsv"),
 ]
 SECTION_HEADING_0_7_0 = "## 0.7.0 against BootUI 2.4.0: deviations"
 SECTION_HEADING_0_8_0 = "## 0.8.0 against BootUI 2.5.0: deviations"

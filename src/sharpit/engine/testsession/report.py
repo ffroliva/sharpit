@@ -125,8 +125,8 @@ def _write_atomic(path: Path, text: str) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def write_json(path: Path, data: dict[str, Any]) -> None:
-    """UTF-8, ``indent=2``, atomic (a temporary file, then ``os.replace``); serialised before anything is touched."""
+def json_text(data: dict[str, Any]) -> str:
+    """``data`` as indented JSON, each character XML cannot hold replaced."""
 
     def clean(value: Any) -> Any:
         if isinstance(value, str):
@@ -139,7 +139,12 @@ def write_json(path: Path, data: dict[str, Any]) -> None:
             return {clean(key): clean(item) for key, item in mapping.items()}
         return value
 
-    _write_atomic(path, json.dumps(clean(data), indent=2, ensure_ascii=False) + "\n")
+    return json.dumps(clean(data), indent=2, ensure_ascii=False) + "\n"
+
+
+def write_json(path: Path, data: dict[str, Any]) -> None:
+    """UTF-8, ``indent=2``, atomic (a temporary file, then ``os.replace``); serialised before anything is touched."""
+    _write_atomic(path, json_text(data))
 
 
 def clean_text(text: str) -> str:

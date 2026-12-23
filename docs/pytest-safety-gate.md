@@ -118,6 +118,13 @@ terminal lists after "sharpit did not check", each with the `status` and `reason
 it has none), `advisorsAssessedInPart`, and the report's `warnings`. `runs[0].invocations` holds one invocation with
 `executionSuccessful: true` and a `note` for each advisor that was expected to run and did not (report status
 `UNKNOWN` or `SKIPPED`, descriptor `SHARPIT-ADVISOR-NOT-CHECKED`) or that assessed an application in part
-(`SHARPIT-ADVISOR-PARTIAL`). A fully assessed run has no notification, whatever its warnings. Every text is masked. The
-names are sharpit's own, pending a shape agreed with BootUI; see the
+(`SHARPIT-ADVISOR-PARTIAL`). A fully assessed run has no notification, whatever its warnings. The properties
+`routesNotExercised`, `checksNotRun`, `eventsDropped` and `requestsNotSampled` are `null`: a pytest session does not
+measure them yet. Every text is masked. The names are sharpit's own; see the
 [SARIF run coverage decision](decisions/sarif-run-coverage.md).
+
+Each rule in the log has a name, a short text, a level and its advisor as a tag. Rules of the `security` advisor also
+have the `security-severity` that code hosts sort by.
+
+The log is written beside the output path and renamed over it. An output path that is a symbolic link, or that lies
+directly in a symbolic-link directory, is refused: the run is `unknown` and the report says why.

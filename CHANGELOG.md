@@ -7,6 +7,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Each rule in the SARIF log of `--sharpit-sarif` has a name, a short text, a level and its advisor as a tag, ported from
+  BootUI; rules of the `security` advisor also have a `security-severity`. The run has the properties
+  `routesNotExercised`, `checksNotRun`, `eventsDropped` and `requestsNotSampled`, which are `null`: a pytest session does
+  not measure them yet. Rule, notification and fingerprint ids are unchanged.
 - `sharpit config`, `mappings`, `beans`, and `loggers` accept `--offset <n>`, and `get_config`, `get_mappings`,
   `get_beans`, and `get_loggers` accept `offset`, so results past the first page can be read. The plain-text output
   names the next offset when more results remain.
@@ -110,6 +114,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- `--sharpit-sarif` refuses an output path that is a symbolic link, or that lies directly in a symbolic-link directory,
+  and no longer writes through a link planted at its temporary file name. The run is then `unknown`.
 - An outbound URL row of the `security-sinks` sensor hides its host when the host holds a secret, such as an AWS access
   key ID used as a subdomain, whichever client made the call and at every exposure. Side Effects, its MCP tool and its
   CLI command showed such a host. A JWT or a Google API key in a host that the client wrote in small letters is not
