@@ -331,6 +331,8 @@ class Tracked:
 
 
 def _mask_segments(path: str) -> str:
+    if _SECRET_HINT.search(path) is None:  # no segment holds a hint the whole path does not
+        return path
     return "/".join(MASK if _is_secret_word(seg) else seg for seg in path.split("/"))
 
 
