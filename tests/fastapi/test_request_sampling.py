@@ -20,6 +20,7 @@ from starlette.types import Message
 from fastapi import Depends, FastAPI, HTTPException, WebSocket
 from sharpit import install
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo
+from sharpit.engine.capture.exchanges import failed_or_slow
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
 from sharpit.engine.sources import dispatch
@@ -483,6 +484,22 @@ def test_an_unsampled_request_skips_the_row_and_the_event(monkeypatch: pytest.Mo
     world.client.get("/raise")
     assert left_out == []
     assert built == ["exchange_row", "http_event"]
+
+
+@pytest.mark.parametrize("path", ["/items/1", "/events", "/raise"])
+@pytest.mark.parametrize("answer", [True, False], ids=["sampled", "unsampled"])
+def test_how_a_request_ended_is_judged_once(monkeypatch: pytest.MonkeyPatch, path: str, answer: bool) -> None:
+    from sharpit.fastapi import capture
+
+    judged: list[int] = []
+
+    def spy(status: int, duration_ms: int, threshold_ms: int) -> bool:
+        judged.append(status)
+        return failed_or_slow(status, duration_ms, threshold_ms)
+
+    monkeypatch.setattr(capture, "failed_or_slow", spy)
+    World(Fixed(answer)).client.get(path)
+    assert len(judged) == 1
 
 
 def test_the_time_of_an_unsampled_request_is_added_to_its_route() -> None:

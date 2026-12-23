@@ -628,8 +628,8 @@ class CaptureMiddleware:
                 scope=scope,
                 template=partial(capture_exceptions.route_template, scope, root_path, wiring.app, self.ctx.masker),
             )
-            if (journal := self.ctx.capture.journal) is not None and journal.sampler is not None:
-                info.sampled = _sampled(journal, scope, path)
+            journal = self.ctx.capture.journal
+            info.sampled = journal is None or journal.sampler is None or _sampled(journal, scope, path)
         except Exception as exc:  # noqa: BLE001 - a capture failure never changes the host's response
             wiring.hook_failed(REQUEST_START, exc)
             _lose_http(self.ctx)
@@ -724,22 +724,19 @@ class CaptureMiddleware:
                                 store.forget_request(info.id)
                     recorded, error = _outcome(status, failed, cancelled, disconnected)
                     journal = self.ctx.capture.journal
-                    template: str | None = None
-                    if buffer is not None or journal is not None:
-                        template = capture_exceptions.route_template(scope, root_path, wiring.app, self.ctx.masker)
-                    rescued = not info.sampled and (
-                        failed
-                        or cancelled
-                        or client_left
-                        or failed_or_slow(
-                            recorded,
-                            (finished - info.started_ns) // 1_000_000,
-                            self.ctx.settings.activity_request_slow_threshold_ms,
-                        )
+                    template = (
+                        None
+                        if buffer is None and journal is None
+                        else capture_exceptions.route_template(scope, root_path, wiring.app, self.ctx.masker)
+                    )
+                    duration_ms = (finished - info.started_ns) // 1_000_000
+                    flagged = journal is not None and (
+                        failed_or_slow(recorded, duration_ms, self.ctx.settings.activity_request_slow_threshold_ms)
+                        or (not info.sampled and (failed or cancelled or client_left))
                     )
                     if (
                         journal is not None
-                        and not (info.sampled or rescued)
+                        and not (info.sampled or flagged)
                         and not journal.paused  # its row is kept then, as a sampled request's is
                         and b"text/event-stream" not in _header(response_headers, b"content-type")
                     ):
@@ -763,7 +760,7 @@ class CaptureMiddleware:
                                     path=scope["path"],
                                     query_string=scope.get("query_string", b""),
                                     status=recorded,
-                                    duration_ms=(finished - info.started_ns) // 1_000_000,
+                                    duration_ms=duration_ms,
                                     size=size,
                                     client=scope.get("client"),
                                     user=scope.get("user"),
@@ -779,12 +776,7 @@ class CaptureMiddleware:
                         with _request_end_guard(wiring, self.ctx):
                             journal.offer_flat(
                                 http_event(info, scope["headers"], started_epoch_ns, recorded, template),
-                                flagged=rescued
-                                or failed_or_slow(
-                                    recorded,
-                                    (finished - info.started_ns) // 1_000_000,
-                                    self.ctx.settings.activity_request_slow_threshold_ms,
-                                ),
+                                flagged=flagged,
                             )
                 # a failure here comes before the journal offer, the last step: that completion is lost
                 except Exception as exc:  # noqa: BLE001
