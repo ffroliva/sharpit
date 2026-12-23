@@ -760,6 +760,12 @@ class Masker:
         self._run_passes(tracked, strict=True)
         return tracked.text
 
+    def mask_name(self, name: str) -> str:
+        """``mask_text`` for a name of the host, which is metadata: ``METADATA_ONLY`` withholds free text and shows
+        names, so there its ``MASKED`` twin reads them. Never the raw name instead of a withheld text."""
+        shown = self.mask_text(name)
+        return (self.masked_twin().mask_text(name) or "") if shown is None else shown
+
     def scrub_literals(self, text: str | None) -> str | None:
         """``text`` with the binding literals of framework messages scrubbed; ``FULL`` shows it as written, whatever
         the secret-mask setting (ported: ``ExceptionsService.displayMessage``, which scrubs the exposed text)."""

@@ -61,10 +61,10 @@ SOURCE = "connection"
 UNKNOWN_STATEMENTS = -1  # an unknown count; BootUI defines -1 only for ``checkoutNanos``: see the module note
 _KEYS = (
     "source", "epochMillis", "durationNanos", "traceId", "thread", "requestId", "failedOrSlow", "dataSource",
-    "waitNanos", "statements", "checkoutNanos",
+    "waitNanos", "statements", "checkoutNanos", "poolNumber",
 )  # fmt: skip
-# every key's length, the source's text and the six numbers: what the journal's ``_flat`` charges for each event
-_EVENT_BYTES = sum(map(len, _KEYS)) + len(SOURCE) + 6 * SCALAR_BYTES
+# every key's length, the source's text and the seven numbers: what the journal's ``_flat`` charges for each event
+_EVENT_BYTES = sum(map(len, _KEYS)) + len(SOURCE) + 7 * SCALAR_BYTES
 _MAX_CLASS_LENGTH = 256
 
 
@@ -193,11 +193,15 @@ def failed(exception_context: Any) -> None:
     engine = exception_context.engine
     if engine is None or exception_context.is_pre_ping:  # a failed pre-ping reconnects: the checkout goes on
         return
-    leases.marks_of(engine.pool).unproven = leases.CONNECT_FAILED  # its slot came back without a ``checkin``
+    marks = leases.marks_of(engine.pool)
+    marks.unproven = leases.CONNECT_FAILED  # its slot came back without a ``checkin``
+    targets = dispatch.connection_targets(engine.pool, SOURCE)
+    for ctx in targets:
+        marks.name_for(ctx)  # also for sharpit's own read: the pool can be replaced before anybody asks for its name
     if INTERNAL.get():
         return
     error = exception_context.sqlalchemy_exception or exception_context.original_exception
-    for ctx in dispatch.connection_targets(engine.pool, SOURCE):
+    for ctx in targets:
         if _listeners.routes_statements(ctx):
             _offer_failure(ctx, engine.pool, error)
 
@@ -207,6 +211,7 @@ def _offer_failure(ctx: SharpitContext, pool: object, error: BaseException) -> N
     request = REQUEST.get()
     if journal is None:
         return
+    marks = leases.marks_of(pool)
     journal.offer_flat(
         {
             "source": SOURCE,
@@ -216,7 +221,8 @@ def _offer_failure(ctx: SharpitContext, pool: object, error: BaseException) -> N
             "thread": threading.current_thread().name,
             "requestId": None if request is None else request.id,
             "failedOrSlow": True,
-            "dataSource": leases.marks_of(pool).name_for(ctx),
+            "dataSource": marks.name_for(ctx),
+            "poolNumber": marks.number,
             "waitNanos": None,
             "failed": True,
             "exceptionClass": _class_name(error),
@@ -255,6 +261,7 @@ def _offer(ctx: SharpitContext, state: Checkout, held: int, connection_id: str) 
                 "waitNanos": 0,
                 "statements": _count_statements(ctx, state, connection_id),
                 "checkoutNanos": state.obtained_ns,
+                "poolNumber": state.marks.number,  # a data source name can have had several pools
             },
             size,
             started=state.epoch_ms if state.request_id is not None or state.trace_id is not None else 0,

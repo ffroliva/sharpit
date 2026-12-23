@@ -104,6 +104,25 @@ def test_a_connection_collected_without_close_is_counted_as_leaked(pooled: Any):
     assert opened.leaked == {_facts(pooled).data_source: 1}
 
 
+def test_a_leak_names_its_pool_once_also_while_the_pool_is_being_collected(pooled: Any):
+    """A pool that is collected during the read is among the live pools and among those that are gone."""
+    conn = pooled.engine.connect()
+    del conn
+    gc.collect()
+    marks = leases.marks_of(pooled.engine.pool)
+    leases._leaks.append(marks)  # pyright: ignore[reportPrivateUsage]
+    assert _open(pooled).leaks == (leases.Leak(_facts(pooled).data_source, marks.number, 1),)
+
+
+def test_the_leak_of_an_engine_that_is_not_registered_belongs_to_no_data_source(pooled: Any, tmp_path: Path):
+    other = sa.create_engine(f"sqlite:///{tmp_path / 'other.db'}")
+    conn = other.raw_connection()  # fires no engine event, so nothing registers the engine
+    del conn
+    gc.collect()
+    assert leases.marks_of(other.pool).leaked == 1
+    assert _open(pooled).leaks == ()
+
+
 def test_a_closed_connection_is_not_counted_as_leaked(pooled: Any):
     conn = pooled.engine.connect()
     during = len(_open(pooled).leases)

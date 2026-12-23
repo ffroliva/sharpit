@@ -15,7 +15,7 @@ from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.exchanges import http_event
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.collectors.insights.agent_view import Steps, agent_list
-from sharpit.engine.collectors.insights.pool_demand import Measurement, measure
+from sharpit.engine.collectors.insights.pool_demand import Measurement, analyse
 from sharpit.engine.collectors.insights.service import InsightsService
 from sharpit.engine.collectors.insights.snapshot import project
 from sharpit.engine.masking import Exposure, Masker
@@ -113,7 +113,8 @@ class Run:
         return rows[0]
 
     def measured(self, name: str = "db") -> Measurement:
-        found = measure(replace(project(self.journal), pools=self.pools, open_connections=self.opened))
+        snapshot = replace(project(self.journal), pools=self.pools, open_connections=self.opened)
+        found = {demand.data_source: measurement for demand, measurement in analyse(snapshot).demands}
         assert name in found
         return found[name]
 

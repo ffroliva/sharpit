@@ -13,11 +13,13 @@ A detach and a failed connect give a slot back without a ``checkin``, so what th
 both are marked, and leave the waits of that pool unknown.
 
 A pool dies with its engine, and ``Engine.dispose()`` replaces it. One at which a caller may have waited stays in
-``_gone``: numbers and names, so no pool, engine or connection is kept alive. The report says when others are left out.
+``_gone``, and one that leaked a connection in ``_leaks``: numbers and names, so no pool, engine or connection is kept
+alive. The report says when others are left out. Several pools can have had one name, so each has a number of its own.
 """
 
 from __future__ import annotations
 
+import itertools
 import math
 import threading
 import time
@@ -36,6 +38,7 @@ if TYPE_CHECKING:
 
 MAX_TRACKED = 4096  # SqlTraceRecorder.MAX_TRACKED_OPEN_CHECKOUTS
 MAX_GONE = 64  # pools that are gone and may have made a caller wait
+MAX_LEAKS = 1024  # pools that are gone and leaked: apart, so that they push out no pool at which a caller waited
 MARKS_KEY = "sharpit_pool"  # the pool's marks in a record's ``info``: a release names no pool
 
 # why a wait is not ruled out, in the words of the report
@@ -55,6 +58,9 @@ _open: dict[Checkout, None] = {}
 _untracked = 0  # leases opened past the cap and not released yet
 _marks: dict[int, PoolMarks] = {}  # by the pool's id, until ``_collected`` takes it out
 _gone: deque[PoolMarks] = deque()
+_leaks: deque[PoolMarks] = deque()
+_leaks_lost = False  # one of ``_leaks`` was given up
+_numbers = itertools.count(1)
 _left_out = False  # a pool is gone without a record: nothing pointed at a wait there, or its record was given up
 _lost = False  # a record was given up
 _following = False  # the pool listeners are on
@@ -63,11 +69,12 @@ _following = False  # the pool listeners are on
 class PoolMarks:
     """One pool's limits, and the most connections it was seen to have out at once."""
 
-    __slots__ = ("leaked", "maximum", "most", "names", "pool", "queues", "timeout_ms", "unproven")
+    __slots__ = ("leaked", "maximum", "most", "names", "number", "pool", "queues", "timeout_ms", "unproven")
 
     def __init__(self, pool: Any) -> None:
         key = id(pool)
         self.pool = weakref.ref(pool, lambda _: _collected(key, self))
+        self.number = next(_numbers)  # never used again, as an ``id`` is
         self.names: dict[str, str] = {}  # the data source it is, by the id of the context that registered its engine
         self.maximum = maximum_pool_size(pool)
         self.queues = _queues(pool)
@@ -113,6 +120,15 @@ class Lease(NamedTuple):
     epoch_ms: int
     obtained_ns: int
     request_id: str | None
+    pool: int | None = None  # ``PoolFacts.number``
+
+
+class Leak(NamedTuple):
+    """The connections of one pool that were collected without close."""
+
+    data_source: str
+    pool: int | None  # ``PoolFacts.number``
+    connections: int
 
 
 @dataclass(frozen=True)
@@ -123,6 +139,8 @@ class OpenConnections:
     at_ns: int = -1
     overflowed: bool = False
     leaked: dict[str, int] = field(default_factory=dict[str, int])  # collected without close, by data source
+    leaks: tuple[Leak, ...] = ()  # the same by pool, with the pools no engine uses any more
+    leaks_lost: bool = False  # more than ``MAX_LEAKS`` pools that are gone leaked: the oldest are not in ``leaks``
 
 
 @dataclass(frozen=True)
@@ -137,6 +155,7 @@ class PoolFacts:
     doubts: tuple[str, ...] = ()  # why a caller may have waited here
     current: bool = True  # a registered engine uses it now
     local: bool = False  # the database runs on this machine
+    number: int | None = None  # tells the pool from an earlier one of the same name
 
     @property
     def may_have_waited(self) -> bool:
@@ -156,11 +175,16 @@ def marks_of(pool: Any) -> PoolMarks:
 
 
 def _collected(key: int, marks: PoolMarks) -> None:
-    """The pool is gone. One without a doubt leaves no record."""
-    global _left_out, _lost  # noqa: PLW0603
+    """The pool is gone. One without a doubt or a leak leaves no record."""
+    global _left_out, _lost, _leaks_lost  # noqa: PLW0603
     try:
         if _marks.get(key) is not marks:
             return
+        if marks.leaked:
+            _leaks.append(marks)
+            if len(_leaks) > MAX_LEAKS:
+                _leaks_lost = True
+                _leaks.popleft()
         if marks.doubts:
             _gone.append(marks)  # before it leaves ``_marks``: a reader finds it in one of the two
             if len(_gone) > MAX_GONE:
@@ -250,9 +274,18 @@ def open_connections(ctx: SharpitContext) -> OpenConnections:
         if not _still_open(state):  # released while no listener saw it
             _open.pop(state, None)
         elif any(ref() is ctx for ref in state.contexts):
-            leases.append(Lease(state.marks.name_for(ctx), state.epoch_ms, state.obtained_ns, state.request_id))
-    leaked = {name: marks.leaked for name, (marks, _) in _data_sources(ctx, registry).items()}
-    return OpenConnections(tuple(leases), at_ns, _untracked > 0, {name: n for name, n in leaked.items() if n})
+            marks = state.marks
+            leases.append(
+                Lease(marks.name_for(ctx), state.epoch_ms, state.obtained_ns, state.request_id, marks.number)
+            )  # fmt: skip
+    leaked = {name: marks.leaked for name, (marks, _) in _data_sources(ctx, registry).items() if marks.leaked}
+    live = list(_marks.values())  # before the gone ones: a pool that dies in between is in both
+    leaks = tuple(
+        Leak(name, marks.number, marks.leaked)
+        for marks in dict.fromkeys([*live, *_leaks])
+        if marks.leaked and (name := marks.name_for(ctx)) is not None
+    )
+    return OpenConnections(tuple(leases), at_ns, _untracked > 0, leaked, leaks, _leaks_lost)
 
 
 def _queues(pool: Any) -> bool:
@@ -306,7 +339,7 @@ def pool_facts(ctx: SharpitContext) -> Pools:
         name, engine = current.get(id(marks), (marks.name_for(ctx), None))
         local = engine is not None and _is_local(engine.url)
         facts = (marks.maximum, marks.timeout_ms, marks.most, marks.doubts)
-        known.append(PoolFacts(name, *facts, current=engine is not None, local=local))
+        known.append(PoolFacts(name, *facts, current=engine is not None, local=local, number=marks.number))
     gaps = [RECORD_LOST] if lost else []
     if ctx.capture.connections_interrupted:
         gaps.append(SUSPENDED)

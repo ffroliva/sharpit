@@ -127,6 +127,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- At `METADATA_ONLY` exposure, a secret inside a name is hidden as it is at `MASKED`. A data source whose database is
+  named like a key or holds `password=<value>`, for example a SQLite file, was shown as written by the connection pools,
+  health, SQL trace, MySQL, PostgreSQL and Alembic panels and by their MCP tools and CLI commands. So was such a value
+  inside a thread name, a metric name, an advisor text or the path of an Alembic file that cannot be read. Other names
+  stay readable. `METADATA_ONLY` hides such a secret also when secret masking is switched off
+  (`SHARPIT_MASK_SECRETS=false`), a setting with which `MASKED` shows it.
 - An outbound URL row of the `security-sinks` sensor hides its host when the host holds a secret, such as an AWS access
   key ID used as a subdomain, whichever client made the call and at every exposure. Side Effects, its MCP tool and its
   CLI command showed such a host. A JWT or a Google API key in a host that the client wrote in small letters is not

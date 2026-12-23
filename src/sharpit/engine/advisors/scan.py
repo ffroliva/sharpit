@@ -71,7 +71,7 @@ def no_extra_sections(_done: Evaluation | None) -> Mapping[str, Any]:
 
 def mask(masker: Masker, text: str) -> str:
     masked = masker.mask_text(text)
-    return masked if masked is not None else masker.mask_path(text)  # METADATA_ONLY: paths stay visible
+    return masker.mask_name(masker.mask_path(text)) if masked is None else masked  # METADATA_ONLY: paths stay visible
 
 
 def _mask_tree(masker: Masker, value: Any) -> Any:

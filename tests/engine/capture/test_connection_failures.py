@@ -19,7 +19,7 @@ from sharpit.engine.capture.correlation import REQUEST, RequestInfo, internal  #
 from sharpit.engine.capture.journal import _flat  # noqa: E402  # pyright: ignore[reportPrivateUsage]
 from sharpit.engine.capture.request_journal import timeline  # noqa: E402
 from sharpit.engine.masking import Exposure, Masker  # noqa: E402
-from sharpit.engine.sqla import connections  # noqa: E402
+from sharpit.engine.sqla import connections, leases  # noqa: E402
 
 pytestmark = pytest.mark.needs_sqlalchemy
 
@@ -82,6 +82,7 @@ def test_a_failed_connect_is_journaled_once_with_its_class_and_request(tmp_path:
         "requestId": "0123456789abcdef",
         "failedOrSlow": True,
         "dataSource": handle.context.capture.engine_registry.name_of_pool(handle.engine.pool),
+        "poolNumber": leases.marks_of(handle.engine.pool).number,
         "waitNanos": None,  # not observable: never reported as no wait
         "failed": True,
         "exceptionClass": "sqlalchemy.exc.OperationalError",
