@@ -125,6 +125,24 @@ def test_a_key_cut_before_an_advisor_limitation_is_masked_is_not_shown() -> None
     assert shown == []
 
 
+def test_an_advisor_limitation_keeps_the_start_of_an_ordinary_word_longer_than_the_cap() -> None:
+    (kept,) = sanitize_limitations(["not read: " + "y" * 400])
+
+    assert kept == "not read: " + "y" * 230
+
+
+@pytest.mark.parametrize("before", ["", "not read: "])
+def test_an_advisor_limitation_masks_a_cut_secret_longer_than_the_cap(before: str) -> None:
+    part = secrets.token_urlsafe(150)
+    jwt = f"eyJ{part}.eyJ{part}.{part}"
+
+    assert sanitize_limitations([f"{before}{jwt} and more"]) == [before + MASK]
+
+
+def test_an_advisor_limitation_keeps_a_word_that_ends_at_the_cap() -> None:
+    assert sanitize_limitations(["not read " + "y" * 231 + " and more"]) == ["not read " + "y" * 231]
+
+
 def test_a_long_text_without_a_blank_is_not_dropped_for_its_cut() -> None:
     shown = _log_line("https://u:p@h " + "x" * (5 * logtail.MAX_MESSAGE))
 
