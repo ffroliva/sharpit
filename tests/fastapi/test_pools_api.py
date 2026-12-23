@@ -3,11 +3,14 @@ MCP and CLI tools."""
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -136,3 +139,31 @@ def test_the_sizing_tool_names_the_captures_low_footprint_mode_paused(tmp_path: 
     assert answer["pools"][0]["headline"].endswith("(capture paused).")
     _cli(client, "disable_low_footprint")
     assert "lowFootprint" not in ask(client, SIZING_TOOL)
+
+
+def test_the_loop_serves_other_requests_while_a_sizing_report_is_built(monkeypatch: pytest.MonkeyPatch):
+    app = FastAPI()
+    handle = install(app, enabled="ON", show_banner=False)
+    served, served_meanwhile = threading.Event(), []
+
+    @app.get("/other")
+    async def other() -> None:
+        served.set()
+
+    async def read() -> list[int]:
+        loop, building = asyncio.get_running_loop(), asyncio.Event()
+
+        def build() -> dict[str, Any]:
+            loop.call_soon_threadsafe(building.set)
+            served_meanwhile.append(served.wait(5))  # the bound is reached only when the build holds the loop
+            return {}
+
+        monkeypatch.setattr(insights_service(handle.context), "pool_sizing", build)
+        transport = httpx.ASGITransport(app=app, client=LOCAL)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
+            report = asyncio.create_task(client.get(SIZING))
+            await building.wait()
+            return [(await client.get("/other")).status_code, (await report).status_code]
+
+    assert asyncio.run(read()) == [200, 200]
+    assert served_meanwhile == [True]
