@@ -65,6 +65,7 @@ _VENDOR_PREFIXES = (
     "sk-ant-",
     "sk-proj-",
 )  # fmt: skip: keep in step with _VENDOR_TOKEN
+_VENDOR_PREFIX = re.compile("|".join(map(re.escape, _VENDOR_PREFIXES)))
 _SECRET_HINTS = ("=", "://", "eyJ", _PEM_MARKER, "AKIA", "ASIA", *_VENDOR_PREFIXES)
 _SECRET_HINT = re.compile("|".join(re.escape(hint) for hint in _SECRET_HINTS))
 # the hints one word can hold: a hint with a space in it spans two words, and the token pass reads one word at a time
@@ -73,7 +74,7 @@ _HINTED_WORDS_MAX = 16  # past this many words with a hint, the pass over every 
 
 
 def _has_vendor_token(value: str) -> bool:
-    return any(prefix in value for prefix in _VENDOR_PREFIXES) and _VENDOR_TOKEN.search(value) is not None
+    return _VENDOR_PREFIX.search(value) is not None and _VENDOR_TOKEN.search(value) is not None
 
 
 def _has_pem_private_key(value: str) -> bool:
