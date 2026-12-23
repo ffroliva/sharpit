@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import re
+from bisect import bisect_left
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import cast
@@ -32,6 +33,7 @@ _WEAK_NAMES = {
 }
 
 _MODULE = "hashlib"
+_TRACKED = (_MODULE, *_FUNCTIONS)
 _FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 _NAMED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler, ast.MatchAs, ast.MatchStar)
@@ -41,33 +43,37 @@ _BLOCKS = (
 _RUNS_FIRST = {"generators": 0, "value": 1, "iter": 1}  # evaluated before the names beside them are bound
 
 
-@dataclass(frozen=True)
-class _Binding:
-    order: int
-    member: str | None  # "hashlib", the name of a hashlib function, or None for anything else
-    certain: bool  # not inside an if, a try, a loop or a with, so it replaces what the name held before
-
-
 @dataclass(eq=False)
 class _Scope:
     parent: _Scope | None = None
     is_class: bool = False
     deferred: bool = False  # a function's body runs after the code around it
-    bound: dict[str, list[_Binding]] = field(default_factory=dict[str, list[_Binding]])
+    # per name, in order: where it is bound, and what of hashlib it may hold from there on
+    bound: dict[str, list[tuple[int, tuple[str, ...]]]] = field(
+        default_factory=dict[str, list[tuple[int, tuple[str, ...]]]]
+    )
     global_names: set[str] = field(default_factory=set[str])
 
-    def held(self, name: str, order: int) -> list[str | None]:
-        """What ``name`` may hold for a call at ``order`` in this scope: the last certain binding and the later ones."""
+    def bind(self, name: str, order: int, member: str | None, *, certain: bool) -> None:
+        """``certain``: not inside an if, a try, a loop or a with, so it replaces what the name held before."""
+        places = self.bound.setdefault(name, [])
+        held = () if certain or not places else places[-1][1]
+        if member in _TRACKED and member not in held:
+            held = (*held, member)
+        places.append((order, held))
+
+    def held(self, name: str, order: int) -> tuple[str, ...]:
+        """What of hashlib ``name`` may hold for a call at ``order`` in this scope."""
         scope: _Scope | None = self
         deferred = False
         while scope is not None:
-            seen = [b for b in scope.bound.get(name, ()) if deferred or b.order < order]
+            places = scope.bound.get(name, [])
+            seen = len(places) if deferred else bisect_left(places, order, key=lambda place: place[0])
             if seen and (scope is self or not scope.is_class):
-                last = max((i for i, b in enumerate(seen) if b.certain), default=0)
-                return [b.member for b in seen[last:]]
+                return places[seen - 1][1]
             deferred = deferred or scope.deferred
             scope = scope.parent
-        return []
+        return ()
 
 
 def _imported(node: ast.Import | ast.ImportFrom) -> Iterator[tuple[str, str | None]]:
@@ -87,19 +93,26 @@ def _bindings(node: ast.AST) -> Iterator[tuple[str, str | None]]:
     """The names one node binds in its scope, each with the part of hashlib it then holds."""
     if isinstance(node, ast.Import | ast.ImportFrom):
         yield from _imported(node)
-    elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+    elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
         yield node.id, None
     elif isinstance(node, _NAMED) and node.name is not None:
         yield node.name, None
+    elif isinstance(node, ast.MatchMapping) and node.rest is not None:
+        yield node.rest, None
 
 
-def _parameters(arguments: ast.arguments) -> Iterator[str]:
+def _parameters(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> Iterator[str]:
+    arguments = node.args
+    if not isinstance(node, ast.Lambda):
+        yield from (p.name for p in node.type_params if isinstance(p, ast.TypeVar | ast.TypeVarTuple | ast.ParamSpec))
     yield from (a.arg for a in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs))
     yield from (a.arg for a in (arguments.vararg, arguments.kwarg) if a is not None)
 
 
 def _children(node: ast.AST) -> list[tuple[str, ast.AST]]:
     """(field, child) pairs in the order Python evaluates them, as far as a binding depends on it."""
+    if isinstance(node, ast.AnnAssign) and node.value is None and isinstance(node.target, ast.Name):
+        return [("annotation", node.annotation)]  # ``md5: str`` binds nothing
     found: list[tuple[str, ast.AST]] = []
     for name, value in sorted(ast.iter_fields(node), key=lambda pair: _RUNS_FIRST.get(pair[0], 2)):
         items = cast("list[object]", value) if isinstance(value, list) else [value]
@@ -111,7 +124,8 @@ def _inner_scope(node: ast.AST, scope: _Scope) -> _Scope | None:
     """The scope ``node`` opens; None when it opens none."""
     if isinstance(node, _FUNCTION_NODES):
         inner = _Scope(scope, deferred=True)
-        inner.bound = {name: [_Binding(-1, None, certain=True)] for name in _parameters(node.args)}
+        for name in _parameters(node):
+            inner.bind(name, -1, None, certain=True)
         return inner
     if isinstance(node, ast.ClassDef):
         return _Scope(scope, is_class=True)
@@ -135,7 +149,7 @@ def _calls(tree: ast.Module) -> list[tuple[ast.Call, _Scope, int]]:
         for name, member in _bindings(node):
             is_global = name in scope.global_names
             home = root if is_global else scope
-            home.bound.setdefault(name, []).append(_Binding(order, member, certain and not is_global))
+            home.bind(name, order, member, certain=certain and not is_global)
         inner = _inner_scope(node, scope)
         inside = certain and not isinstance(node, _BLOCKS)
         for name, child in reversed(_children(node)):
@@ -158,12 +172,11 @@ def _function(call: ast.Call, scope: _Scope, order: int) -> str | None:
 
 
 def _algorithm(call: ast.Call) -> str | None:
-    """The weak algorithm a ``hashlib.new`` call names, "" for another one, None when it is not a literal."""
+    """The weak algorithm a ``hashlib.new`` call names, "" for another one, None when it is not a literal string."""
     name = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == "name"), None)
-    if not isinstance(name, ast.Constant):
+    if not isinstance(name, ast.Constant) or not isinstance(name.value, str):
         return None
-    text = str(name.value)
-    return next((algorithm for algorithm, pattern in _WEAK_NAMES.items() if pattern.fullmatch(text)), "")
+    return next((algorithm for algorithm, pattern in _WEAK_NAMES.items() if pattern.fullmatch(name.value)), "")
 
 
 def _use(call: ast.Call) -> str | None:
