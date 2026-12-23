@@ -18,7 +18,7 @@ HOST = """
 import ast, asyncio, collections, contextlib, dataclasses, gettext, importlib, inspect, io, json, logging, sys, typing
 from pathlib import Path
 
-import jinja2, jinja2.sandbox
+import jinja2, jinja2.sandbox, markupsafe
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
@@ -79,9 +79,9 @@ def only_credential(api_key: str):
     evaluate(f"'{api_key}'")
 
 
-@app.get("/keyword")
-def keyword_(keyword: str, author: str, sort_key: str):
-    evaluate(f"'{keyword}' + '{author}' + '{sort_key}'")
+@app.get("/ordinary")
+def ordinary_(expression: str, passenger: str, compass: str):
+    evaluate(f"'{expression}' + '{passenger}' + '{compass}'")
 
 
 @app.get("/constant")
@@ -178,6 +178,10 @@ def file_(q: str):
     templates.get_template("page.html").render(name=q)
 
 
+@app.get("/markup")
+def markup_(q: str):
+    templates.from_string(markupsafe.Markup("Hi ") + q).render()
+
 @app.get("/template-task")
 async def template_task(q: str):
     async def render():
@@ -195,7 +199,8 @@ ROUNDS = {
     "/secret?q=alice": "/secret?q=bobby",
     "/credential?access_token=first-one&q=alice": "/credential?access_token=second-one&q=bobby",
     "/only-credential?api_key=first-one": "/only-credential?api_key=second-one",
-    "/keyword?keyword=alice&author=carol&sort_key=erika": "/keyword?keyword=bobby&author=david&sort_key=frank",
+    "/ordinary?expression=alice&passenger=carol&compass=erika":
+        "/ordinary?expression=bobby&passenger=david&compass=frank",
     "/constant?field=name&q=alice": "/constant?field=name&q=bobby",
     "/short?q=1%2B1": "/short?q=2%2B2",
     "/literal?q=[1111]": "/literal?q=[2222]",
@@ -212,6 +217,7 @@ ROUNDS = {
     "/context?q=alice": "/context?q=bobby",
     "/context-and-source?name=carol&q=alice": "/context-and-source?name=david&q=bobby",
     "/file?q=alice": "/file?q=bobby",
+    "/markup?q=alice": "/markup?q=bobby",
     "/template-task?q=alice": "/template-task?q=bobby",
 }
 
@@ -336,7 +342,13 @@ def test_a_value_that_is_not_template_source_of_the_endpoint_gives_no_row(seen: 
 
 
 def test_the_sensor_says_that_templates_are_read(seen: dict[str, Any]) -> None:
-    assert "; templates given to Jinja2 as text;" in seen["second"]["sensor"]["reason"]
+    assert "; templates given to Jinja2 as text" in seen["second"]["sensor"]["reason"]
+
+
+@pytest.mark.parametrize("surface", ["sensor", "report", "mcp", "cli"])
+def test_a_template_source_that_was_not_checked_is_said_to_be(seen: dict[str, Any], surface: str) -> None:
+    assert _rows(seen["second"], "markup") == []
+    assert "templates given to Jinja2 as text (2 not checked: not a plain str)" in seen["surfaces"][surface]
 
 
 def test_a_credential_named_parameter_gives_no_row(seen: dict[str, Any]) -> None:
@@ -344,12 +356,12 @@ def test_a_credential_named_parameter_gives_no_row(seen: dict[str, Any]) -> None
 
 
 def test_a_credential_alone_leaves_nothing_in_the_journal(seen: dict[str, Any]) -> None:
-    assert _rows(seen["second"], "keyword") != []
+    assert _rows(seen["second"], "ordinary") != []
     assert {row["parameter"] for row in seen["journal"]} & {"access_token", "api_key"} == set()
 
 
-def test_a_parameter_that_only_resembles_a_credential_is_reported(seen: dict[str, Any]) -> None:
-    assert sorted(row[2] for row in _rows(seen["second"], "keyword")) == ["author", "keyword", "sort_key"]
+def test_parameters_with_ordinary_names_are_reported(seen: dict[str, Any]) -> None:
+    assert sorted(row[2] for row in _rows(seen["second"], "ordinary")) == ["compass", "expression", "passenger"]
 
 
 def test_a_constant_parameter_is_not_confirmed_by_the_one_that_varies(seen: dict[str, Any]) -> None:

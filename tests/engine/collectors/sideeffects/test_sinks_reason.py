@@ -60,3 +60,21 @@ def test_the_reason_names_the_state_of_the_template_sink(
 ) -> None:
     sink = GroupStatus("templates given to Jinja2 as text", reason, waiting, 0, 0, 0)
     assert text in _sinks_reason(True, True, (sink,))
+
+
+@pytest.mark.parametrize(
+    ("errors", "unread", "text"),
+    [
+        (0, 0, "; templates given to Jinja2 as text; "),
+        (0, 2, "; templates given to Jinja2 as text (2 not checked: not a plain str); "),
+        (3, 0, "; templates given to Jinja2 as text (3 not checked: internal error); "),
+        (
+            3,
+            2,
+            "; templates given to Jinja2 as text (2 not checked: not a plain str; 3 not checked: internal error); ",
+        ),
+    ],
+)
+def test_the_reason_counts_the_sources_that_were_not_checked(errors: int, unread: int, text: str) -> None:
+    sink = GroupStatus("templates given to Jinja2 as text", None, (), errors, 0, unread)
+    assert text in _sinks_reason(True, True, (sink,))

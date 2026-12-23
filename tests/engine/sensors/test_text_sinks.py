@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator
 from types import ModuleType, SimpleNamespace
 from typing import Any
 
+import jinja2.environment  # noqa: F401 - loaded, as in a host: a stand-in replaces it
 import pytest
 
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST, RequestInfo
@@ -15,8 +16,14 @@ from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.sensors.allocator import TOOL_IDS
 from sharpit.engine.sensors.audit import AuditHub
 from sharpit.engine.sensors.lane import SensorLane, build_lane
+from sharpit.engine.sensors.sinks.values import fallback_name
 
 SCAN = 16 * 1024
+JINJA = "jinja2.environment"
+
+
+def _tools() -> list[str | None]:
+    return [sys.monitoring.get_tool(tool_id) for tool_id in TOOL_IDS]
 
 
 class Host(SimpleNamespace):
@@ -39,7 +46,9 @@ class Host(SimpleNamespace):
 
 
 @pytest.fixture
-def host() -> Host:
+def host(monkeypatch: pytest.MonkeyPatch) -> Iterator[Host]:
+    monkeypatch.delitem(sys.modules, JINJA)
+    before = _tools()
     hooks: list[Any] = []
     journal = RuntimeJournal(sources=["security-sinks"])
     lane = build_lane(
@@ -53,7 +62,9 @@ def host() -> Host:
     )
     assert lane is not None
     lane.attach()
-    return Host(lane=lane, journal=journal, hooks=hooks)
+    yield Host(lane=lane, journal=journal, hooks=hooks)
+    lane.detach()
+    assert _tools() == before
 
 
 class CountedBytes(bytes):
@@ -131,7 +142,9 @@ def test_a_name_shaped_like_a_secret_is_masked_in_the_target(host: Host) -> None
 @pytest.mark.parametrize(
     "name",
     ["password", "passwd", "token", "api_key", "apiKey", "X-API-Key", "Cookie", "client_secret", "accessToken",
-     "password_confirm", "passwordConfirm", "session_id", "credentials", "proxy-authorization", "user[password]"],
+     "password_confirm", "passwordConfirm", "session_id", "credentials", "proxy-authorization", "user[password]",
+     "secrets", "tokens", "passwords", "cookies", "secretkey", "sessionId", "db_pass", "sort_key", "keyword",
+     "password$", "password%24", "user%7Bpassword%7D", "password" + "_" * 60, "password%zz"],
 )  # fmt: skip
 def test_a_credential_name_gives_no_row(host: Host, name: str) -> None:
     host.fire(b"'alice' + 'bobby'", "<string>", query=f"{name}=alice&q=bobby".encode())
@@ -147,10 +160,17 @@ def test_a_credential_that_varies_does_not_confirm_another_parameter(host: Host)
     assert first["parameterHash"] == second["parameterHash"]
 
 
-@pytest.mark.parametrize("name", ["keyword", "author", "sort_key", "key", "tokenizer", "secretary", "monkey"])
-def test_a_name_that_contains_part_of_a_credential_word_gives_a_row(host: Host, name: str) -> None:
+@pytest.mark.parametrize(
+    "name", ["q", "expression", "template", "count", "passenger", "compass", "sessions", "user[name]"]
+)
+def test_an_ordinary_name_gives_a_row(host: Host, name: str) -> None:
     host.fire(b"'alice'", "<string>", query=f"{name}=alice".encode())
     assert [row["parameter"] for row in host.rows()] == [name]
+
+
+def test_an_ordinary_name_that_is_not_kept_gives_a_row(host: Host) -> None:
+    host.fire(b"'alice'", "<string>", query=b"price$=alice")
+    assert [row["parameter"] for row in host.rows()] == [fallback_name("price$")]
 
 
 def _caller(filename: str) -> Callable[..., None]:
@@ -212,7 +232,6 @@ def test_nothing_is_read_while_the_sensor_is_off(host: Host) -> None:
     assert [row["requestId"] for row in host.rows()] == ["r2"]
 
 
-JINJA = "jinja2.environment"
 JINJA_SOURCE = """
 class Environment:
     def from_string(self, source, globals=None):
@@ -223,16 +242,13 @@ class Environment:
 """
 
 
-def _tools() -> list[str | None]:
-    return [sys.monitoring.get_tool(tool_id) for tool_id in TOOL_IDS]
-
-
 @pytest.fixture
-def jinja(monkeypatch: pytest.MonkeyPatch, host: Host) -> Iterator[Callable[..., Any]]:
+def jinja(monkeypatch: pytest.MonkeyPatch, host: Host) -> Callable[..., Any]:
     """Imports a stand-in for Jinja2, starts a request as the capture does, and answers its ``Environment``."""
-    if _tools() != [None, None]:
-        pytest.skip("tool ids 3 and 4 are occupied")
-    monkeypatch.delitem(sys.modules, JINJA, raising=False)
+    held = _tools()
+    assert "sharpit" not in held, "an earlier test left its watch on"
+    if held != [None, None]:
+        pytest.skip(f"another tool holds the ids 3 and 4: {held}")
 
     def load(source: str = JINJA_SOURCE) -> Any:
         module = ModuleType(JINJA)
@@ -241,9 +257,7 @@ def jinja(monkeypatch: pytest.MonkeyPatch, host: Host) -> Iterator[Callable[...,
         host.lane.request_started()
         return module.Environment()
 
-    yield load
-    host.lane.detach()
-    assert _tools() == [None, None]
+    return load
 
 
 def _in_request(call: Callable[..., Any], *args: Any, query: bytes = b"q=alice", request_id: str = "r1") -> Any:
@@ -288,6 +302,34 @@ def test_a_template_outside_a_request_gives_no_row(host: Host, jinja: Callable[.
     environment.from_string("Hi alice")
     _in_request(environment.from_string, "Hi alice", request_id="r2")
     assert [row["requestId"] for row in host.rows()] == ["r2"]
+
+
+@pytest.mark.parametrize(
+    ("call", "plain", "unread"),
+    [
+        ("from_string", True, 0),
+        ("from_string", False, 1),
+        ("compile_expression", True, 0),  # it hands from_string a syntax tree of the text already read
+        ("compile_expression", False, 1),
+    ],
+)
+def test_a_source_that_is_not_read_is_counted_once(
+    host: Host, jinja: Callable[..., Any], call: str, plain: bool, unread: int
+) -> None:
+    class Text(str):
+        pass
+
+    environment = jinja()
+    _in_request(getattr(environment, call), "Hi alice" if plain else Text("Hi alice"))
+    assert _template_status(host).unread == unread
+
+
+def test_a_template_outside_a_request_is_not_even_read(host: Host, jinja: Callable[..., Any]) -> None:
+    environment = jinja()
+    environment.from_string(["alice"])
+    outside = _template_status(host).unread
+    _in_request(environment.from_string, ["alice"])
+    assert (outside, _template_status(host).unread) == (0, 1)
 
 
 def test_a_missing_template_library_is_waited_for(host: Host, jinja: Callable[..., Any]) -> None:
