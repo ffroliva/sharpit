@@ -24,7 +24,8 @@ from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
 from sharpit.engine.sources import dispatch
 
-SLOW_MS = 200
+SLOW_MS = 50
+NEVER_SLOW_MS = 3_600_000  # a stalled machine does not turn a routine request into a slow one
 
 
 class Fixed(RequestSampler):
@@ -43,7 +44,7 @@ class Fixed(RequestSampler):
 
 
 class World:
-    def __init__(self, sampler: RequestSampler | None, **options: Any) -> None:
+    def __init__(self, sampler: RequestSampler | None, slow_ms: int = NEVER_SLOW_MS, **options: Any) -> None:
         self.app = FastAPI()
         self.seen: dict[str, bool | None] = {}
         self._decision_routes()
@@ -53,7 +54,7 @@ class World:
             enabled="ON",
             show_banner=False,
             config_scan=False,
-            activity_request_slow_threshold_ms=SLOW_MS,
+            activity_request_slow_threshold_ms=slow_ms,
             **options,
         )
         journal = self.handle.context.capture.journal
@@ -187,7 +188,7 @@ def test_an_unsampled_request_of_an_unknown_path_is_counted_without_the_path() -
     ids=["5xx", "raised", "raised-after-the-status", "slow"],
 )
 def test_an_unsampled_request_that_failed_or_was_slow_is_kept(path: str, status: int) -> None:
-    world = World(Fixed(False))
+    world = World(Fixed(False), slow_ms=SLOW_MS if path == "/slow" else NEVER_SLOW_MS)
     world.client.get(path)
     assert [(e["status"], e.get("childrenSampled")) for e in world.http()] == [(status, False)]
     assert [row["status"] for row in world.exchanges()] == [status]
