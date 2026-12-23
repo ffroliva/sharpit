@@ -3,18 +3,17 @@ when it ends, so an event the journal evicts later is still in the counts."""
 
 from __future__ import annotations
 
-import threading
 import time
 from collections.abc import Mapping
 from typing import NamedTuple
 
 MAX_ROUTES = 500  # JournalAggregates.MAX_ROUTES
-_STANDARD_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"})
 
 
 class RouteTotal(NamedTuple):
     """The requests of one route. ``route`` is ``METHOD template``; ``matched`` is false for the one row, last, that
-    all requests without a matched route share."""
+    all requests without a matched route share. ``requests`` is 0 for a route that only a request which crossed the
+    last clear asked for."""
 
     route: str | None
     matched: bool
@@ -26,8 +25,8 @@ class RouteTotal(NamedTuple):
 
 
 class RouteTotalsSnapshot(NamedTuple):
-    """``overflow``: requests of the routes beyond ``MAX_ROUTES``. ``since``: epoch milliseconds of the last clear,
-    ``None`` while the totals cover the whole run."""
+    """``overflow``: requests of the routes beyond ``MAX_ROUTES``, those that crossed the last clear included.
+    ``since``: epoch milliseconds of the last clear, ``None`` while the totals cover the whole run."""
 
     routes: tuple[RouteTotal, ...]
     overflow: int
@@ -47,13 +46,10 @@ class _Cell:
 
 
 class RouteTotals:
-    """At most ``MAX_ROUTES`` rows and one for the unmatched requests, whatever a client sends."""
+    """At most ``MAX_ROUTES`` rows and one for the unmatched requests, whatever a client sends. It has no lock: the
+    caller holds the journal's for every method."""
 
     def __init__(self) -> None:
-        # an RLock: a finalizer that runs inside a method and records on the same thread must not wait on itself.
-        # Lock order: the journal's lock, then this one. A caller that holds only this one can deadlock with a writer,
-        # when a finalizer logs on its thread and that offer waits for the journal's lock.
-        self._lock = threading.RLock()
         self._reset(None)
 
     def _reset(self, since: int | None) -> None:
@@ -65,17 +61,15 @@ class RouteTotals:
     def record(
         self, method: str, route: str | None, status: int, duration_ns: int, sampled: bool, started_at: int
     ) -> None:
-        """Count one finished request. ``route`` is the matched template, never the request's path; ``started_at`` is
-        epoch milliseconds."""
-        # a router names the route it refused with 405, and only the client's text limits how many methods there are
-        template = route if status != 405 or method in _STANDARD_METHODS else None
-        with self._lock:
-            if self._since is not None and (started_at <= self._since or duration_ns < 0):
-                return  # it began before the clear, or may have
-            cell = self._unmatched if template is None else self._cell((method, template))
-            if cell is None:
-                self._overflow += 1
-                return
+        """Count one finished request, unless it crossed the last clear. ``route`` is the matched template, never the
+        request's path; ``started_at`` is epoch milliseconds."""
+        crossed = self._since is not None and (started_at <= self._since or duration_ns < 0)  # or may have
+        if crossed and route is None:
+            return
+        cell = self._unmatched if route is None else self._cell((method, route))
+        if cell is None:
+            self._overflow += 1
+        elif not crossed:  # else the route keeps its label, and nothing more
             cell.requests += 1
             cell.server_errors += status >= 500
             cell.total += max(0, duration_ns)
@@ -101,16 +95,15 @@ class RouteTotals:
         )
 
     def clear(self) -> None:
-        """Drop every total; a request that has already begun is not counted when it ends."""
-        with self._lock:
-            self._reset(time.time_ns() // 1_000_000)
+        """Drop every total; a request that has already begun is not counted when it ends. The boundary never moves
+        back with the clock."""
+        self._reset(max(time.time_ns() // 1_000_000, self._since or 0))
 
     def snapshot(self) -> RouteTotalsSnapshot:
-        with self._lock:
-            rows = [cell.total_of(f"{method} {route}") for (method, route), cell in self._cells.items()]
-            if self._unmatched.requests:
-                rows.append(self._unmatched.total_of(None))
-            return RouteTotalsSnapshot(tuple(rows), self._overflow, self._since)
+        rows = [cell.total_of(f"{method} {route}") for (method, route), cell in self._cells.items()]
+        if self._unmatched.requests:
+            rows.append(self._unmatched.total_of(None))
+        return RouteTotalsSnapshot(tuple(rows), self._overflow, self._since)
 
 
 def _integer(value: object, unknown: int) -> int:

@@ -7,14 +7,18 @@ import secrets
 import sys
 import threading
 import time
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.responses import JSONResponse
 
 from fastapi import APIRouter, FastAPI
 from sharpit import install
+from sharpit.engine.capture import route_totals
 from sharpit.engine.capture.journal import RuntimeJournal
-from sharpit.engine.capture.route_totals import MAX_ROUTES, RouteTotal, RouteTotals, RouteTotalsSnapshot
+from sharpit.engine.capture.route_totals import MAX_ROUTES, RouteTotal, RouteTotalsSnapshot
 from sharpit.engine.masking import Exposure, Masker
 
 
@@ -114,14 +118,44 @@ def test_a_request_without_a_route_keeps_its_row_when_the_table_is_full() -> Non
     assert [(row.matched, row.requests) for row in totals.routes[-1:]] == [(False, 1)]
 
 
-def test_invented_methods_on_one_route_do_not_fill_the_table() -> None:
-    journal = RuntimeJournal(max_events=10)
-    for n in range(1_000):
-        journal.offer_flat(_event("/orders", method=f"VERB{n}", status=405))
-    journal.offer_flat(_event("/orders", method="PURGE", status=200))  # a method the route declares
+def _orders(kind: str) -> tuple[TestClient, RuntimeJournal]:
+    """``/orders`` for GET and PURGE, in an application whose own handler answers 400 where the router says 405."""
+    app, router = FastAPI(), APIRouter()
+    router.add_api_route("/orders", lambda: {}, methods=["GET", "PURGE"])
+    if kind == "direct":
+        app.add_api_route("/orders", lambda: {}, methods=["GET", "PURGE"])
+    else:
+        app.include_router(router)
+
+    async def refused(_: Any, __: Exception) -> JSONResponse:
+        return JSONResponse({}, 400)
+
+    app.add_exception_handler(405, refused)
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False)
+    journal = handle.context.capture.journal
+    assert journal is not None
+    return TestClient(app), journal
+
+
+@pytest.mark.parametrize("kind", ["direct", "include"])
+def test_invented_methods_on_one_route_add_at_most_the_shared_row(kind: str) -> None:
+    client, journal = _orders(kind)
+    client.get("/orders")
+    statuses = {client.request(f"VERB{n}", "/orders").status_code for n in range(MAX_ROUTES + 5)}
 
     totals = journal.route_totals()
-    assert [(row.route, row.requests) for row in totals.routes] == [("PURGE /orders", 1), (None, 1_000)]
+    assert statuses == {400}
+    assert [(row.route, row.requests) for row in totals.routes] == [("GET /orders", 1), (None, MAX_ROUTES + 5)]
+    assert totals.overflow == 0
+
+
+@pytest.mark.parametrize("kind", ["direct", "include"])
+@pytest.mark.parametrize("method", ["PURGE", "HEAD", "OPTIONS"])
+def test_a_declared_or_standard_method_keeps_its_own_row(kind: str, method: str) -> None:
+    client, journal = _orders(kind)
+    client.request(method, "/orders")
+
+    assert [(row.route, row.requests) for row in journal.route_totals().routes] == [(f"{method} /orders", 1)]
 
 
 def test_a_refused_standard_method_is_counted_under_its_own_label() -> None:
@@ -156,6 +190,7 @@ def test_a_request_that_began_before_the_clear_does_not_count() -> None:
         journal.offer_flat(_event("/orders", started=started))
     journal.offer_flat(_event("/orders", started=since + 1, duration=-1))  # no known duration: no proven start
 
+    assert journal.route_totals().overflow == 0
     assert [(row.route, row.requests) for row in journal.route_totals().routes] == [("GET /orders", 1)]
 
 
@@ -179,20 +214,57 @@ def test_a_request_in_flight_during_the_clear_does_not_count() -> None:
     client.get("/orders")
 
     assert since is not None
-    assert crossing == ()
+    assert [(row.route, row.matched, row.requests) for row in crossing] == [("GET /orders", True, 0)]
     assert [(row.route, row.requests) for row in journal.route_totals().routes] == [("GET /orders", 1)]
 
 
+# as BootUI's JournalAggregates.routeLabels: a request that crossed the clear keeps its label, its counts apart
+def test_a_request_that_crossed_the_clear_adds_nothing_but_its_label() -> None:
+    journal = RuntimeJournal()
+    journal.discard()
+    journal.offer_flat(_event("/orders", status=500, duration=9))
+    journal.offer_flat(_event(None, status=404))
+
+    assert journal.route_totals().routes == (RouteTotal("GET /orders", True, 0, 0, 0, 0, 0),)
+
+
+def test_the_labels_of_requests_that_crossed_the_clear_are_capped() -> None:
+    journal = RuntimeJournal()
+    journal.discard()
+    for n in range(MAX_ROUTES + 1):
+        journal.offer_flat(_event(f"/items/r{n}"))
+
+    totals = journal.route_totals()
+    assert len(totals.routes) == MAX_ROUTES
+    assert totals.overflow == 1, "a label that is missing is told"
+
+
+# as BootUI's RuntimeJournal.clearAndCount: Math.max of the clock and the last boundary
+def test_the_boundary_never_moves_back_with_the_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    journal, now = RuntimeJournal(), [10_000]
+    monkeypatch.setattr(route_totals, "time", SimpleNamespace(time_ns=lambda: now[0] * 1_000_000))
+    journal.discard()
+    now[0] = 4_000
+    journal.discard()
+    journal.offer_flat(_event("/orders", started=7_000))  # it began before the first clear
+
+    assert journal.route_totals().since == 10_000
+    assert [row.requests for row in journal.route_totals().routes] == [0]
+
+
 def test_eight_threads_and_an_event_loop_lose_no_count() -> None:
-    totals, each = RouteTotals(), 2_000
+    journal, each = RuntimeJournal(max_events=10), 2_000
+
+    def offer() -> None:
+        journal.offer_flat(_event("/orders", status=500, duration=3))
 
     def work() -> None:
         for _ in range(each):
-            totals.record("GET", "/orders", 500, 3, True, 1)
+            offer()
 
     async def loop_work() -> None:
         for _ in range(each):
-            totals.record("GET", "/orders", 500, 3, True, 1)
+            offer()
             await asyncio.sleep(0)
 
     workers = [threading.Thread(target=work) for _ in range(8)]
@@ -208,20 +280,20 @@ def test_eight_threads_and_an_event_loop_lose_no_count() -> None:
         sys.setswitchinterval(interval)
 
     count = 9 * each
-    assert totals.snapshot().routes == (RouteTotal("GET /orders", True, count, count, 3 * count, 3, count),)
+    assert journal.route_totals().routes == (RouteTotal("GET /orders", True, count, count, 3 * count, 3, count),)
 
 
-@pytest.mark.parametrize("call", ["record", "snapshot", "clear"])
-def test_every_access_takes_the_lock_the_writers_hold(call: str) -> None:
-    totals = RouteTotals()
+@pytest.mark.parametrize("call", ["offer", "route_totals", "discard"])
+def test_every_access_to_the_totals_takes_the_lock_of_the_journal(call: str) -> None:
+    journal = RuntimeJournal()
     calls = {
-        "record": lambda: totals.record("GET", "/orders", 200, 1, True, 1),
-        "snapshot": totals.snapshot,
-        "clear": totals.clear,
+        "offer": lambda: journal.offer_flat(_event("/orders")),
+        "route_totals": journal.route_totals,
+        "discard": journal.discard,
     }
     done = threading.Event()
     worker = threading.Thread(target=lambda: (calls[call](), done.set()))
-    with totals._lock:  # pyright: ignore[reportPrivateUsage]
+    with journal._lock:  # pyright: ignore[reportPrivateUsage]
         worker.start()
         blocked = not done.wait(0.3)
     worker.join(5)
@@ -296,8 +368,7 @@ def test_an_http_event_without_its_fields_is_kept_and_counted_as_unmatched() -> 
 def test_an_offer_made_while_the_totals_are_read_is_refused_and_never_waits_for_a_writer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A finalizer that logs inside the read: had the read only the totals' lock, the offer would wait for the
-    journal's, which a writer waiting for the totals holds."""
+    """A finalizer that logs inside the read: the read holds the journal's lock, so the offer is refused."""
     journal = RuntimeJournal()
     totals = journal._route_totals  # pyright: ignore[reportPrivateUsage]
     read = totals.snapshot
