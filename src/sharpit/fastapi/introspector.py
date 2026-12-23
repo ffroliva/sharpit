@@ -63,7 +63,7 @@ from sharpit.fastapi.introspection_security import (
 from sharpit.fastapi.introspection_security import (
     middleware_instance_fact as _middleware_instance_fact,
 )
-from sharpit.fastapi.introspection_security import overridden_calls, wrapped_middleware
+from sharpit.fastapi.introspection_security import overridden_calls, stack_middleware, wrapped_middleware
 from sharpit.fastapi.introspection_security import (
     scheme_objects as _scheme_objects,
 )
@@ -237,33 +237,6 @@ def _consumes(route: object) -> str | None:
 
 def _framework(handler: str) -> bool:
     return handler.partition(":")[0].partition(".")[0] in ("fastapi", "starlette", "sharpit")
-
-
-def _backend(entry: object) -> object | None:
-    """``AuthenticationMiddleware``'s backend: the only option read, and only its type leaves."""
-    kwargs: Any = getattr(entry, "kwargs", None)
-    if isinstance(kwargs, dict) and "backend" in kwargs:
-        return cast(object, kwargs["backend"])
-    args: Any = getattr(entry, "args", None)
-    return cast(object, args[0]) if isinstance(args, tuple | list) and args else None
-
-
-def _middleware(app: object) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """(middleware, auth backends) as dotted class names, outermost first; option values are never read."""
-    entries: Any = inspect.getattr_static(app, "user_middleware", None)
-    names: list[str] = []
-    backends: list[str] = []
-    listed: list[object] = list(cast(list[object], entries)) if isinstance(entries, list | tuple) else []
-    for entry in listed:
-        cls: Any = getattr(entry, "cls", None)
-        if cls is None or str(getattr(cls, "__module__", "")).startswith(_OWN_MODULE_PREFIX):  # sharpit's own: hidden
-            continue
-        names.append(_dotted(cls))
-        if isinstance(cls, type) and issubclass(cls, AuthenticationMiddleware):
-            backend = _backend(entry)
-            if backend is not None:
-                backends.append(_dotted(type(backend)))
-    return tuple(names), tuple(backends)
 
 
 def _served_as_is(app: object) -> bool:
@@ -785,11 +758,13 @@ class FastApiIntrospector:
         mount_id: int | None = None,
         parent_chain: int = 0,
     ) -> None:
-        middleware, found = _middleware(app)
+        middleware, found, dispatches = stack_middleware(app)
         stack = (*inherited, *middleware)
         own_chain = parent_chain  # a mount that adds no middleware stays on its parent's chain, never a sibling's
         if prefix is None or stack:
-            chains.append(SecurityChain(None if prefix is None else self.shown(prefix), stack))
+            above = chains[parent_chain].dispatches if prefix is not None else ()
+            shown = None if prefix is None else self.shown(prefix)
+            chains.append(SecurityChain(shown, stack, (*above, *dispatches)))
             backends.extend(found)
             own_chain = len(chains) - 1
         if mount_id is not None:

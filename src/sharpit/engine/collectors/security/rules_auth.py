@@ -15,8 +15,10 @@ from sharpit.engine.collectors.security import (
     route_label,
     rule,
     simple,
+    with_unseen,
 )
 from sharpit.engine.collectors.security.rules_common import _production_only
+from sharpit.engine.routeguards import unjudged_middleware
 from sharpit.engine.spi import SecuredRoute, is_opaque_mount_limitation
 
 _SECURITY = "https://fastapi.tiangolo.com/tutorial/security/"
@@ -114,7 +116,8 @@ def _blanket_permit_all(inputs: Inputs) -> RuleOutcome:
     has_opaque = any(r.opaque for r in model.routes)
     has_custom = any(r.unknown_dependency for r in routes)
     unread_chains = not model.chains
-    unknown = has_opaque or has_custom or unread_chains
+    unseen = [name for r in routes for name in unjudged_middleware(model, r.chain) or ()]
+    unknown = has_opaque or has_custom or unread_chains or bool(unseen)
     found = (
         [
             Violation(
@@ -126,10 +129,11 @@ def _blanket_permit_all(inputs: Inputs) -> RuleOutcome:
         if routes and not unknown
         else []
     )
-    noted = not has_custom and (
+    noted = not (has_custom or unseen) and (
         (has_opaque and _has_route_limitation(inputs)) or (unread_chains and _has_middleware_limitation(inputs))
     )
-    return outcome(found, unknown, "Complete structural authorization coverage is unavailable.", noted=noted)
+    reason = with_unseen("Complete structural authorization coverage is unavailable.", unseen)
+    return outcome(found, unknown, reason, noted=noted)
 
 
 def _csrf_route_outcome(

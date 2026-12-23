@@ -2,24 +2,35 @@
 
 from __future__ import annotations
 
+import functools
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from fastapi.security import HTTPBearer
+from fastapi.testclient import TestClient
 from starlette.authentication import AuthCredentials, AuthenticationBackend, SimpleUser
 from starlette.middleware.authentication import AuthenticationMiddleware
-from starlette.requests import HTTPConnection
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.middleware.cors import CORSMiddleware
+from starlette.middleware.gzip import GZipMiddleware
+from starlette.middleware.httpsredirect import HTTPSRedirectMiddleware
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.requests import HTTPConnection, Request
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount
 from starlette.types import ASGIApp, Receive, Scope, Send
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
-from fastapi import Depends, FastAPI
+from fastapi import APIRouter, Depends, FastAPI, Security, WebSocket
 from sharpit import install
 from sharpit.engine.advisors.dismissals import DismissalStore
-from sharpit.engine.collectors.security import Inputs, View
-from sharpit.engine.collectors.security.report import RULE_DEFINITIONS, SecurityService
+from sharpit.engine.collectors.security import Inputs, Unknown, View
+from sharpit.engine.collectors.security.report import RULE_DEFINITIONS, RULES, SecurityService
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.singleflight import SingleFlight
 from sharpit.fastapi.introspector import FastApiIntrospector
@@ -110,9 +121,7 @@ def test_finding_carries_the_rule_severity(check_rule: RuleEval):
         ("/assistant/ask", "AI chat"),
         ("/chatbot", None),
         ("/mcpx", None),
-        ("/v1/mcp/tools", None),
         ("/aiq", None),
-        ("/v1/chat", None),
         ("/api/assistant", None),
         ("/items/chat", None),
     ],
@@ -208,4 +217,250 @@ def test_a_planted_secret_in_a_route_never_reaches_the_report(tmp_path: Path):
     )
     output = json.dumps(service.scan())
     assert RULE in output
+    assert PLANTED_SECRET not in output
+
+
+async def _require_api_key(request: Request, call_next: RequestResponseEndpoint) -> Response:
+    if "x-api-key" not in request.headers:
+        return JSONResponse({}, status_code=401)
+    return await call_next(request)
+
+
+class Gate(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        return await _require_api_key(request, call_next)
+
+
+def _cors_of_the_application() -> type:
+    class CORSMiddleware(Wrapper):
+        """An application class that only shares its name with Starlette's."""
+
+    return CORSMiddleware
+
+
+class _Keys:
+    async def __call__(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        return await _require_api_key(request, call_next)
+
+
+def _guarded(how: str) -> FastAPI:
+    app = _app("POST /chat")
+    if how == "decorator":
+        app.middleware("http")(_require_api_key)
+    elif how == "dispatch":
+        app.add_middleware(BaseHTTPMiddleware, dispatch=_require_api_key)
+    elif how == "partial":
+        app.add_middleware(BaseHTTPMiddleware, dispatch=functools.partial(_require_api_key))
+    elif how == "callable object":
+        app.add_middleware(BaseHTTPMiddleware, dispatch=_Keys())
+    elif how == "subclass":
+        app.add_middleware(Gate)
+    elif how == "asgi":
+        app.add_middleware(Wrapper)
+    else:
+        app.add_middleware(_cors_of_the_application())
+    return app
+
+
+def _why(named: str) -> str:
+    return (
+        "Authentication of an AI or MCP route could not be fully determined. "
+        f"sharpit cannot see what the middleware checks: {named}."
+    )
+
+
+def test_the_guard_of_the_reproduction_refuses_the_request():
+    app = FastAPI()
+    app.middleware("http")(_require_api_key)
+    app.add_api_route("/chat", lambda: "ok", methods=["POST"])
+    assert TestClient(app).post("/chat").status_code == 401
+
+
+@pytest.mark.parametrize(
+    ("how", "named"),
+    [
+        ("decorator", "_require_api_key"),
+        ("dispatch", "_require_api_key"),
+        ("partial", "_require_api_key"),
+        ("callable object", "_Keys"),
+        ("subclass", "Gate"),
+        ("asgi", "Wrapper"),
+        ("same name", "CORSMiddleware"),
+    ],
+)
+def test_a_middleware_that_could_refuse_makes_the_route_unknown_and_is_named(
+    check_rule: RuleEval, how: str, named: str
+):
+    # derived: AgenticSecurityRules.append (authentication that cannot be read stays unknown, never a finding)
+    result = check_rule(RULE, _guarded(how))
+    assert (result.targets, result.skipped, result.reason) == ([], True, _why(named))
+
+
+@pytest.mark.parametrize(
+    ("middleware", "options"),
+    [
+        (CORSMiddleware, {"allow_origins": ["https://app.example"]}),
+        (GZipMiddleware, {}),
+        (SessionMiddleware, {"secret_key": "s" * 40}),
+        (TrustedHostMiddleware, {"allowed_hosts": ["app.example"]}),
+        (HTTPSRedirectMiddleware, {}),
+        (ProxyHeadersMiddleware, {}),
+    ],
+)
+def test_a_middleware_that_never_authenticates_leaves_the_finding(
+    run_rule: RuleRun, middleware: Any, options: dict[str, Any]
+):
+    app = _app("POST /chat")
+    app.add_middleware(middleware, **options)
+    assert [t for t, _ in run_rule(RULE, app)] == ["POST /chat"]
+
+
+def test_the_console_own_middleware_leaves_the_finding(run_rule: RuleRun, tmp_path: Path):
+    app = _app("POST /chat")
+    app.add_middleware(CORSMiddleware)
+    app.add_middleware(GZipMiddleware)
+    install(app, enabled="ON", show_banner=False, config_scan=False, state_dir=str(tmp_path), mcp_enabled="ON")
+    assert [t for t, _ in run_rule(RULE, app)] == ["POST /chat"]
+
+
+@pytest.mark.parametrize("middleware", [Gate, AuthenticationMiddleware])
+def test_a_guard_on_a_mounted_app_leaves_the_routes_outside_it_reported(run_rule: RuleRun, middleware: Any):
+    sub = _app("POST /items")
+    sub.add_middleware(middleware, **({"backend": _Backend()} if middleware is AuthenticationMiddleware else {}))
+    app = _app("POST /chat")
+    app.mount("/admin", sub)
+    assert [t for t, _ in run_rule(RULE, app)] == ["POST /chat"]
+
+
+def test_a_mounted_route_inherits_the_guard_of_the_application(check_rule: RuleEval):
+    sub = _app("POST /chat")
+    sub.add_middleware(GZipMiddleware)
+    app = FastAPI()
+    app.middleware("http")(_require_api_key)
+    app.mount("/api", sub)
+    result = check_rule(RULE, app)
+    assert (result.targets, result.reason) == ([], _why("_require_api_key"))
+
+
+def _yield_guard():
+    yield _never()
+
+
+def _public_key() -> str:
+    return _never()
+
+
+@pytest.mark.parametrize(
+    "dependency", [Security(_public_key, scopes=["chat"]), Depends(_yield_guard)], ids=["security", "yield"]
+)
+def test_a_custom_security_or_yield_dependency_is_unknown(check_rule: RuleEval, dependency: Any):
+    result = check_rule(RULE, _app("POST /chat", dependencies=[dependency]))
+    assert (result.targets, result.skipped) == ([], True)
+
+
+def test_a_router_dependency_is_unknown(check_rule: RuleEval):
+    router = APIRouter(dependencies=[Depends(_custom_guard)])
+    router.add_api_route("/chat", _never, methods=["POST"])
+    app = FastAPI()
+    app.include_router(router)
+    result = check_rule(RULE, app)
+    assert (result.targets, result.skipped) == ([], True)
+
+
+def test_a_websocket_chat_route_is_unknown(check_rule: RuleEval):
+    app = FastAPI()
+
+    @app.websocket("/chat")
+    async def chat(websocket: WebSocket) -> None:
+        await websocket.accept()
+
+    result = check_rule(RULE, app)
+    assert (result.targets, result.skipped) == ([], True)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/v1/chat",
+        "/api/v1/chat",
+        "/v1/api/chat",
+        "/api/v3/ai/complete",
+        "/v2/assistant",
+        "/v1/mcp/tools",
+        "/V1/Chat/Completions",
+        "/openai/v1/chat/completions",
+        "/llm/chat/completions/",
+        "/openai/deployments/{deployment}/chat/completions",
+    ],
+)
+def test_versioned_and_openai_compatible_paths_are_classified(run_rule: RuleRun, path: str):
+    # sharpit: an adaptation for Python APIs (parity row rule:SEC-AI-001:paths); BootUI matches the unversioned roots
+    assert len(run_rule(RULE, _app(f"POST {path}"))) == 1
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/chatham",
+        "/v1/chatham",
+        "/v1/chatbot",
+        "/v1/items/chat",
+        "/items/v1/chat",
+        "/version1/chat",
+        "/v1x/chat",
+        "/groupchat/completions",
+        "/llm/chat/completionsx",
+        "/v1/completions",
+    ],
+)
+def test_paths_that_only_look_alike_are_not_classified(run_rule: RuleRun, path: str):
+    assert run_rule(RULE, _app(f"POST {path}")) == []
+
+
+def test_one_middleware_in_front_of_two_routes_is_named_once(check_rule: RuleEval):
+    app = _app("POST /chat", "POST /mcp")
+    app.add_middleware(Gate)
+    assert check_rule(RULE, app).reason == _why("Gate")
+
+
+def test_a_route_whose_stack_was_not_read_is_unknown(inputs_of: Callable[..., Inputs]):
+    inputs = inputs_of(_app("POST /chat"))
+    unread = replace(inputs, model=replace(inputs.model, chains=()))
+    rule = next(r for r in RULES if r.definition.id == RULE)
+    assert isinstance(rule.check(unread), Unknown)
+
+
+@pytest.mark.parametrize("beside_an_opaque_mount", [False, True])
+def test_the_report_names_the_middleware(
+    service_for: Callable[..., SecurityService], inputs_of: Callable[..., Inputs], beside_an_opaque_mount: bool
+):
+    app = _guarded("decorator")
+    if beside_an_opaque_mount:
+        app.router.routes.append(Mount("/legacy", app=Wrapper(FastAPI())))
+    limitations = service_for(lambda: inputs_of(app)).scan()["evidence"]["limitations"]
+    named = [item for item in limitations if item.endswith("middleware checks: _require_api_key.")]
+    assert len(named) == 2  # SEC-AI-001 and SEC-AUTHZ-002
+
+
+def test_a_parameter_guard_is_unknown(check_rule: RuleEval):
+    async def chat(user: str = Depends(_custom_guard)) -> None:
+        _never(user)
+
+    app = FastAPI()
+    app.add_api_route("/chat", chat, methods=["POST"])
+    result = check_rule(RULE, app)
+    assert (result.targets, result.skipped) == ([], True)
+
+
+def test_a_planted_secret_in_a_dispatch_name_never_reaches_the_report(
+    service_for: Callable[..., SecurityService], inputs_of: Callable[..., Inputs]
+):
+    async def dispatch(request: Request, call_next: RequestResponseEndpoint) -> Response:
+        return await call_next(request)
+
+    dispatch.__name__ = dispatch.__qualname__ = PLANTED_SECRET
+    app = _app("POST /chat")
+    app.middleware("http")(dispatch)
+    output = json.dumps(service_for(lambda: inputs_of(app)).scan())
+    assert "middleware checks:" in output
     assert PLANTED_SECRET not in output
