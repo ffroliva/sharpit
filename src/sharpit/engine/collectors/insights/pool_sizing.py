@@ -3,6 +3,10 @@
 BootUI decides from each checkout's wait and from the pool that timed out. SQLAlchemy reports neither, so sharpit never
 proposes a size: a value that is not observed is null, and a pool at which a caller may have waited stays undecided, for
 the reasons ``Measurement.doubts`` gives. See ``docs/decisions/connection-pool-evidence.md``.
+
+A row is about the pool an engine uses now. ``Engine.dispose()`` and an engine made again leave the data source name
+with another pool, so evidence is matched by the pool's number. What is known of an earlier pool is said to be that
+pool's.
 """
 
 from __future__ import annotations
@@ -12,8 +16,7 @@ from dataclasses import dataclass
 from functools import cached_property
 
 from sharpit.engine.collectors.insights.pool_demand import (
-    CLEARED,
-    DROPPED,
+    GAPS,
     Analysis,
     Demand,
     HoldTime,
@@ -83,9 +86,27 @@ class _Pool:
         return tuple(f for f in self.snapshot.pools.known if f.current and f.data_source == self.name)
 
     @cached_property
+    def recorded(self) -> tuple[tuple[Demand, Measurement], ...]:
+        """What was recorded of every pool that had this name."""
+        return (
+            tuple(pair for pair in self.analysis.demands if pair[0].data_source == self.name) if self.analysis else ()
+        )
+
+    @cached_property
     def measured(self) -> tuple[Demand, Measurement] | None:
-        found = self.analysis.demands if self.analysis else ()
-        return next((pair for pair in found if pair[1].data_source == self.name), None)
+        """What was recorded of the pool in use now."""
+        facts = self.facts
+        return next((pair for pair in self.recorded if facts and pair[0].pool == facts.number), None)
+
+    @property
+    def earlier_checkouts(self) -> int:
+        return sum(m.completed + m.in_flight for d, m in self.recorded if self.facts and d.pool != self.facts.number)
+
+    @property
+    def earlier_doubts(self) -> tuple[str, ...]:
+        earlier = (f for f in self.snapshot.pools.known if f.data_source == self.name and not f.current)
+        found = dict.fromkeys(doubt for facts in earlier for doubt in facts.doubts)
+        return tuple(f"at an earlier pool of this data source, {doubt}" for doubt in found)
 
     @property
     def measurement(self) -> Measurement | None:
@@ -104,6 +125,10 @@ class _Pool:
         return self.snapshot.open_connections.leaked.get(self.name, 0)
 
     @property
+    def leaked_earlier(self) -> int:
+        return self.snapshot.open_connections.leaked_earlier.get(self.name, 0)
+
+    @property
     def timeouts(self) -> int:
         return len(self.analysis.timeouts) if self.analysis else 0
 
@@ -117,7 +142,7 @@ class _Pool:
     def counted(self) -> bool:
         """Whether the recorded checkouts of this pool can be told: an event without a name can be any pool's."""
         nameless = self.measured is None and self.analysis is not None and self.analysis.unplaced > 0
-        return self.analysis is not None and len(self.current) <= 1 and not nameless
+        return self.analysis is not None and self.facts is not None and not nameless
 
 
 @dataclass(frozen=True)
@@ -172,6 +197,12 @@ def _no_maximum(pool: _Pool) -> _Decision | None:
 def _no_checkout(pool: _Pool) -> _Decision | None:
     if pool.measured is not None:
         return None
+    if pool.analysis and (unplaced := pool.analysis.unplaced):
+        return _insufficient(
+            "Insufficient evidence (checkouts that cannot be assigned to a pool).",
+            f"{counted(unplaced, 'connection event')} {_were(unplaced)} recorded without a data source name or "
+            "checkout time, so they cannot be assigned to this pool, and whether it was used is not known.",
+        )
     return _insufficient(
         "Insufficient evidence (no checkouts recorded).",
         "No checkout was recorded for this pool in the retained window; exercise representative traffic before "
@@ -179,16 +210,19 @@ def _no_checkout(pool: _Pool) -> _Decision | None:
     )
 
 
+def _were(n: int) -> str:
+    return "was" if n == 1 else "were"
+
+
 def _leak(pool: _Pool) -> _Decision | None:
     """BootUI asks for pressure beside the leak; sharpit cannot see pressure, and a leak names its pool."""
     if not pool.leaked:
         return None
-    were = "was" if pool.leaked == 1 else "were"
     return _Decision(
         SHORTEN_HOLD_TIME_FIRST,
         "Shorten connection hold time before increasing capacity.",
-        f"{counted(pool.leaked, 'connection')} of this pool {were} garbage-collected without close(): fix unclosed "
-        "connection leaks before raising the pool size.",
+        f"{counted(pool.leaked, 'connection')} of this pool {_were(pool.leaked)} garbage-collected without close(): "
+        "fix unclosed connection leaks before raising the pool size.",
     )
 
 
@@ -199,7 +233,7 @@ def _long_holds(pool: _Pool) -> _Decision | None:
     if measurement is None or not pool.timeouts or not pool.alone or pool.maximum == 1:
         return None
     hold = measurement.hold
-    if hold.non_sql_ns <= hold.sql_ns or {CLEARED, DROPPED, SUSPENDED} & {*measurement.doubts}:
+    if hold.non_sql_ns <= hold.sql_ns or GAPS.intersection(measurement.doubts):
         return None
     led_by = f" (led by `{hold.top_non_sql_route}`)" if hold.top_non_sql_route else ""
     full = " The pool was full at least once since it was first observed." if FULL in measurement.doubts else ""
@@ -213,13 +247,31 @@ def _long_holds(pool: _Pool) -> _Decision | None:
     )
 
 
+def _earlier_leak(earlier: int) -> str:
+    return (
+        f"{counted(earlier, 'connection')} of an earlier pool of this data source {_were(earlier)} garbage-collected "
+        "without close()."
+    )
+
+
+def _leaked_before(pool: _Pool) -> _Decision | None:
+    """The leak is not this pool's, but the code that leaked can still run."""
+    if not pool.leaked_earlier:
+        return None
+    return _insufficient(
+        "Insufficient evidence (an earlier pool leaked connections).",
+        f"{_earlier_leak(pool.leaked_earlier)} No leak of the pool in use now was seen. Fix unclosed connection leaks "
+        "before drawing a sizing conclusion.",
+    )
+
+
 def _undecided(pool: _Pool) -> _Decision | None:
-    measurement = pool.measurement
-    if measurement is None or not measurement.doubts:
+    doubts = (*(pool.measurement.doubts if pool.measurement else ()), *pool.earlier_doubts)
+    if not doubts:
         return None
     return _insufficient(
         "Insufficient evidence (a wait is not ruled out).",
-        f"Whether a caller waited for a connection is not known: {'; '.join(measurement.doubts)}. {NO_WAIT}",
+        f"Whether a caller waited for a connection is not known: {'; '.join(doubts)}. {NO_WAIT}",
     )
 
 
@@ -229,21 +281,21 @@ def _enough_checkouts(pool: _Pool) -> _Decision:
     if completed < MIN_SAMPLE_CHECKOUTS:
         return _insufficient(
             f"Insufficient traffic sample ({completed} of {MIN_SAMPLE_CHECKOUTS} checkouts).",
-            f"Only {counted(completed, 'completed checkout')} {'was' if completed == 1 else 'were'} recorded ({seen}); "
+            f"Only {counted(completed, 'completed checkout')} {_were(completed)} recorded ({seen}); "
             f"record at least {MIN_SAMPLE_CHECKOUTS} checkouts under representative concurrency before drawing a "
             "sizing conclusion.",
         )
     return _Decision(
         NO_RESIZE_NEEDED,
         "No resize needed under observed traffic.",
-        f"Across {completed} recorded checkouts ({seen}), no checkout timeout was recorded and the pool was not seen "
+        f"Across {completed} recorded checkouts ({seen}), no checkout timeout was retained and the pool was not seen "
         f"full. {NO_WAIT} Absence of contention in this local window does not prove the pool is sized for production "
         "peak load or justify shrinking unused capacity.",
     )
 
 
 _RULES: tuple[Callable[[_Pool], _Decision | None], ...] = (
-    _not_recorded, _no_maximum, _no_checkout, _leak, _long_holds, _undecided,
+    _not_recorded, _no_maximum, _leak, _no_checkout, _long_holds, _leaked_before, _undecided,
 )  # fmt: skip
 
 
@@ -290,7 +342,7 @@ def _observed(pool: _Pool) -> dict[str, object]:
     return {
         **dict.fromkeys(OBSERVED),
         "captureActive": pool.analysis is not None,
-        "staleOrIncomplete": bool(pool.leaked) or _lossy(pool.snapshot),
+        "staleOrIncomplete": bool(pool.leaked or pool.leaked_earlier) or _lossy(pool.snapshot),
         "peakActiveConnections": pool.facts.most if pool.analysis and pool.facts and pool.maximum else None,
         **_counts(pool),
     }
@@ -327,15 +379,18 @@ def _window_limitations(pool: _Pool) -> list[str]:
 def _pool_limitations(pool: _Pool) -> list[str]:
     snapshot = pool.snapshot
     limitations: list[str] = []
-    if others := sum(1 for name, leaked in snapshot.open_connections.leaked.items() if leaked and name != pool.name):
-        limitations.append(f"Connections of {counted(others, 'other pool')} were garbage-collected without close().")
-    if earlier := sum(1 for f in snapshot.pools.known if f.data_source == pool.name and not f.current):
+    opened = snapshot.open_connections
+    if others := len({*opened.leaked, *opened.leaked_earlier} - {pool.name}):
         limitations.append(
-            f"The counts include the checkouts of {counted(earlier, 'earlier pool')} of this data source, since "
-            "replaced or discarded."
+            f"Connections of {counted(others, 'other data source')} were garbage-collected without close()."
         )
-    if snapshot.pools.left_out:
-        limitations.append("The counts may include the checkouts of pools that no longer exist and left no record.")
+    if pool.leaked_earlier:
+        limitations.append(_earlier_leak(pool.leaked_earlier))
+    if earlier := pool.earlier_checkouts:
+        limitations.append(
+            f"{counted(earlier, 'recorded checkout')} {'is' if earlier == 1 else 'are'} of earlier pools of this data "
+            "source, since replaced or discarded, and not in these figures."
+        )
     if pool.facts and pool.facts.local:
         limitations.append(
             "The database runs on this machine, so recorded hold times include shared host CPU contention."
@@ -423,7 +478,9 @@ def sizing_report(
 ) -> dict[str, object]:
     """``PoolSizingReportDto`` for the pools called ``names``; None: SQLAlchemy is not there. ``observation_id``: the
     ``pool-demand`` observation, which exists while the window holds a timeout."""
-    analysis = analyse(snapshot) if names and capture.inactive_reason is None and not capture.paused else None
+    analysis = (
+        analyse(snapshot, by_pool=True) if names and capture.inactive_reason is None and not capture.paused else None
+    )
     linked = observation_id if insights_available else None
     return {
         "poolLibraryPresent": names is not None,

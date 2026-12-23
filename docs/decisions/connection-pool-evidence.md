@@ -22,8 +22,8 @@ exception, stated first:
   connections sharpit saw checked out at once. That number is a lower bound and is worded "at least N seen". The list is
   ordered by name. No pool is presented as the source, also when only one is listed.
 - The facts belong to one pool. `Engine.dispose()` replaces the pool, and an engine can be made again under the same
-  name: the earlier pool is listed apart, as replaced or discarded. Hold times are recorded per data source name and are
-  stated that way.
+  name: the earlier pool is listed apart, as replaced or discarded. A connection event carries the number of its pool,
+  which is never used again. `pool-demand` states hold times per data source name.
 - A pool timeout is read from the captured exceptions and the errors raised from one, so its count is a minimum. It is
   always reported, whatever happened to its pool since.
 - Every data source with a recorded connection or failed connect is eligible work, as in BootUI.
@@ -41,7 +41,10 @@ exception, stated first:
   it, in a window without a cleared, dropped or suspended recording. That a pool was full is part of the explanation and
   never a reason to shorten hold times. With several pools a timeout leaves each of them undecided, and the report shows
   the number of timeouts. `NO_RESIZE_NEEDED` needs 20 completed checkouts and none of the reasons above, and applies to
-  the observed traffic only. The `pool-demand` finding is unchanged and presents no pool as the source of a timeout.
+  the observed traffic only. A row is about the pool the engine uses now: the checkouts, failed connects and leaks of an
+  earlier pool of the same name are not counted for it. A leak of an earlier pool, or a reason above that an earlier
+  pool has, is named as that pool's and leaves the row `INSUFFICIENT_EVIDENCE`, because the application that caused it is
+  the same. The `pool-demand` finding is unchanged and presents no pool as the source of a timeout.
 
 ## Rationale
 
@@ -83,7 +86,8 @@ An evaluator that reads the absent wait as zero reports a saturated pool as heal
 - A pool that was full once stays undecided until it is replaced. So does a pool with a single connection, and one that
   had opened all the connections it keeps before it was observed. Once the capture has been suspended or the recording
   cleared, every data source of that application stays undecided until it restarts.
-- A pool that is gone leaves a record only when a caller can have waited at it: numbers and names, which keep no pool,
+- A pool that is gone leaves a record only when a caller can have waited at it or it leaked a connection: numbers and
+  names, which keep no pool,
   engine or connection alive. The last 64 are kept. The finding says when pools are left out, and shows at most ten, by
   name; it counts the others and how many of them were seen at the limit.
 - Each checkout and release reads the pool's counters. The connection event charges its own size instead of being

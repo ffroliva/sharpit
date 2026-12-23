@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (220 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (224 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -927,8 +927,12 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (220 entries):
 | pool-sizing | pool-sizing:minimum-idle | missing | currentMinimumIdle is null, because a SQLAlchemy pool has no minimum number of idle connections. |
 | pool-sizing | pool-sizing:workers | adapted | The limitations always state that the report covers one process and that each worker process has a pool of its own; BootUI names application replicas. |
 | pool-sizing | pool-sizing:driver-pools | adapted | The limitations always state that connections of a driver's own pool (asyncpg.create_pool, psycopg_pool, oracledb.create_pool) are not seen. |
-| pool-sizing | pool-sizing:unmeasured-counts | adapted | The counts are null, where BootUI has 0, when checkouts are not recorded, when several current pools share a name, or when recorded connections carry no data source name. The outbound share is null without a recorded AI call, because outbound HTTP calls are not recorded, and the connections per request are null without a request. |
-| pool-sizing | pool-sizing:connections-in-use | adapted | peakActiveConnections is the most connections the pool was seen to have in use over its life, a lower bound. The mean and the 99th percentile come from the recorded holds as in BootUI, are null when the recording was cleared, suspended or dropped an event, and cover only the time since the oldest retained release after an eviction. |
+| pool-sizing | pool-sizing:unmeasured-counts | adapted | The counts are null, where BootUI has 0, when checkouts are not recorded, when several current pools share a name, or when recorded connections carry no data source name and none is known to be of the pool. They are also null while the recording is paused, where BootUI keeps the figures of the events retained before. The outbound share is null without a recorded AI call, because outbound HTTP calls are not recorded, and the connections per request are null without a request. |
+| pool-sizing | pool-sizing:connections-in-use | adapted | peakActiveConnections is the most connections the pool was seen to have in use over its life, a lower bound. The mean and the 99th percentile come from the recorded holds as in BootUI, are null when the recording was cleared, suspended, missed pool events or dropped an event, and cover only the time since the oldest retained release after an eviction. |
 | pool-sizing | pool-sizing:sample | adapted | The minimum of 20 counts completed checkouts; BootUI also counts connections still in use. Connections the journal kept only because they were held long are left out. |
 | pool-sizing | pool-sizing:observation | adapted | runtimeInsightsObservationId links the one pool-demand finding of the process, which exists while a timeout is recorded; BootUI links a finding of the data source. |
 | pool-sizing | pool-sizing:pools | adapted | Engines made by execution_options() share one pool and are one entry, in registration order; BootUI sorts by pool name. framework is fastapi, the platform of the panels report. |
+| pool-sizing | pool-sizing:earlier-pools | adapted | Engine.dispose() and an engine made again leave the same data source name with a new pool. Only the checkouts and failed connects of the pool in use now are counted; the limitations give the number of recorded checkouts of earlier pools. A connection that an earlier pool leaked, or a wait not ruled out there, is named as that pool's and leaves the pool INSUFFICIENT_EVIDENCE. BootUI matches by data source name. |
+| pool-sizing | pool-sizing:own-leak-limitation | missing | BootUI repeats a leak of the pool among its limitations. Here a leak decides the status of a pool with a known limit, and the explanation gives the number. A pool without a limit is not judged, and its leak shows only in staleOrIncomplete. |
+| pool-sizing | pool-sizing:unknown-url-limitation | missing | BootUI says when the JDBC URL is unavailable. A SQLAlchemy engine always has a URL, so there is no such case. |
+| pool-sizing | pool-sizing:remote-call-step | missing | The steps for SHORTEN_HOLD_TIME_FIRST name pool-demand and connections-per-request and leave out transaction-across-remote-call, because sharpit does not have that check: outbound HTTP calls are not recorded. |

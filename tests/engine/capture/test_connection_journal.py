@@ -32,7 +32,7 @@ NOT_ARMED = (
 PASSWORD_CANARY = "zq-password-canary-77"
 FIELDS = {
     "source", "epochMillis", "durationNanos", "traceId", "thread", "requestId", "failedOrSlow", "dataSource",
-    "waitNanos", "statements", "checkoutNanos",
+    "waitNanos", "statements", "checkoutNanos", "poolNumber",
 }  # fmt: skip
 
 
@@ -102,6 +102,7 @@ def test_connection_journal_event_offered_once_per_release_with_bootui_fields():
     record = _only(handle)
     assert set(record) == FIELDS
     assert record["source"] == "connection"
+    assert record["poolNumber"] == leases.marks_of(handle.engine.pool).number
     assert record["requestId"] == "0123456789abcdef"
     assert record["thread"] == "MainThread"
     assert record["statements"] == 2

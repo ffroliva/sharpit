@@ -82,6 +82,17 @@ def test_a_healthy_pool_needs_no_resize_under_observed_traffic():
     assert "does not prove the pool is sized for production" in pool["explanation"]
 
 
+def test_a_timeout_that_the_journal_no_longer_holds_is_not_denied():
+    """The timeout is evicted before the checkouts, so the report speaks of the retained events only."""
+    run = Sizing(replace(QUIET, maximum=20))
+    run.journal = RuntimeJournal(max_events=60, masker=Masker(Exposure.MASKED, True))
+    run.request("GET /a", timeout())
+    run.use(100)
+    pool = run.pool()
+    assert pool["status"] == NO_RESIZE
+    assert "no checkout timeout was retained" in pool["explanation"]
+
+
 # ported: PoolSizingRecommendationServiceTests.distinguishesHealthyNoChangeInsufficientSampleDisabledSqlTraceAndShortenHoldTimeFirst  # noqa: E501
 @pytest.mark.parametrize(("checkouts", "status"), [(5, INSUFFICIENT), (19, INSUFFICIENT), (20, NO_RESIZE)])
 def test_twenty_checkouts_are_the_least_that_supports_a_conclusion(checkouts: int, status: str):
@@ -184,7 +195,7 @@ def test_a_timeout_beside_several_pools_leaves_each_undecided_and_is_shown(other
         assert any("At least 2 checkouts of this process timed out" in text for text in pool["limitations"])
 
 
-@pytest.mark.parametrize("gap", ["cleared", "dropped", "suspended"])
+@pytest.mark.parametrize("gap", ["cleared", "dropped", "suspended", "unobserved"])
 def test_hold_times_of_a_window_with_gaps_do_not_say_to_shorten_them(gap: str):
     """A lost SQL event makes the time outside SQL look longer."""
     run = Sizing(FULL)
@@ -197,9 +208,11 @@ def test_hold_times_of_a_window_with_gaps_do_not_say_to_shorten_them(gap: str):
         run.journal.count_dropped("sql")
     if gap == "suspended":
         run.pools = replace(run.pools, gaps=(leases.SUSPENDED,))
+    if gap == "unobserved":
+        run.pools = replace(run.pools, known=(replace(FULL, doubts=(leases.FULL, leases.UNSEEN)),))
     pool = run.pool()
     assert pool["status"] == INSUFFICIENT
-    assert pool["observed"]["staleOrIncomplete"] is True
+    assert pool["observed"]["staleOrIncomplete"] is (gap != "unobserved")
 
 
 @pytest.mark.parametrize(
@@ -282,7 +295,7 @@ def test_a_leak_says_to_shorten_the_holds_of_its_own_pool_only():
     assert "2 connections of this pool were garbage-collected without close()" in pools["db"]["explanation"]
     assert pools["db"]["observed"]["staleOrIncomplete"] is True
     assert pools["clean"]["status"] == NO_RESIZE
-    assert any("1 other pool" in text for text in pools["clean"]["limitations"])
+    assert any("1 other data source" in text for text in pools["clean"]["limitations"])
 
 
 def test_a_leak_of_a_pool_of_one_connection_is_reported():
@@ -338,6 +351,22 @@ def test_a_recording_that_is_held_is_not_judged_and_resumed_it_stays_undecided()
     resumed = run.pool()
     assert resumed["observed"]["captureActive"] is True
     assert resumed["status"] == INSUFFICIENT
+
+
+@pytest.mark.parametrize("off", ["flag", "panel"])
+def test_a_disabled_sql_trace_is_named_before_a_paused_recording(off: str):
+    """The order of BootUI's ``PoolSizingRecommendationService.evaluateCapture``."""
+    run = Sizing()
+    run.use(25)
+    run.journal.suspend()
+    if off == "flag":
+        pool = run.pool(sql_capture=lambda: SqlCapture.not_recorded(PANEL_OFF))
+        assert pool["explanation"] == PANEL_OFF
+    else:
+        pool = run.pool(panel_enabled=lambda panel: panel != "sql-trace")
+        assert "The sql-trace panel, whose evidence this reads, is disabled." in pool["explanation"]
+    assert pool["headline"].endswith("(capture inactive).")
+    assert "sharpit low-footprint disable" not in " ".join(pool["validationSteps"])
 
 
 def test_without_a_journal_the_pools_are_listed_and_not_judged():
@@ -437,6 +466,12 @@ def test_a_short_peak_does_not_move_the_ninety_ninth_percentile():
     assert run.pool()["observed"]["p99ActiveConnections"] == 1
 
 
+def test_a_peak_of_three_percent_of_the_time_is_in_the_ninety_ninth_percentile():
+    run = Sizing()
+    run.offer(connection(0, 1000), connection(500, 30))
+    assert run.pool()["observed"]["p99ActiveConnections"] == 2
+
+
 def test_many_open_connections_are_all_measured():
     held = tuple(Lease("db", 1, START + n, None) for n in range(10_000))
     run = Sizing(replace(QUIET, maximum=20_000), opened=OpenConnections(held, START + 20_000))
@@ -463,6 +498,15 @@ def test_connections_in_use_are_unknown_when_the_record_has_gaps(gap: str):
     observed = run.pool()["observed"]
     assert observed["meanActiveConnections"] is None
     assert observed["p99ActiveConnections"] is None
+
+
+def test_more_open_connections_than_are_followed_make_the_report_incomplete():
+    run = Sizing(opened=OpenConnections((), START, overflowed=True))
+    run.use(25)
+    pool = run.pool()
+    assert pool["observed"]["staleOrIncomplete"] is True
+    text = "In-flight open-connection tracking reached its 4,096-lease cap; active concurrency is a lower bound."
+    assert text in pool["limitations"]
 
 
 def test_after_an_eviction_only_the_time_without_a_lost_release_is_measured():
@@ -530,6 +574,16 @@ def test_connections_without_a_name_leave_the_counts_of_an_unused_pool_unknown()
     assert any("1 connection event had no data source name" in text for text in pool["limitations"])
 
 
+def test_checkouts_without_a_name_are_said_to_be_recorded_and_not_assigned():
+    run = Sizing()
+    run.offer(*({**connection(n * 10, 5), "dataSource": None} for n in range(30)))
+    pool = run.pool()
+    assert "No checkout was recorded" not in pool["explanation"]
+    assert "30 connection events were recorded" in pool["explanation"]
+    assert "cannot be assigned to this pool" in pool["explanation"]
+    assert pool["headline"].endswith("(checkouts that cannot be assigned to a pool).")
+
+
 # --- the texts ---
 
 
@@ -554,13 +608,12 @@ def test_the_limits_of_the_report_are_always_stated(used: int):
     assert "`asyncpg.create_pool`" in limitations
 
 
-def test_the_checkouts_of_an_earlier_pool_are_said_to_be_counted():
-    run = Sizing(QUIET, replace(QUIET, current=False))
+def test_a_doubt_about_an_earlier_pool_is_named_as_that_pools():
+    run = Sizing(replace(QUIET, maximum=9), replace(QUIET, current=False, number=1, doubts=(leases.FULL,)))
     run.use(25)
-    text = "The counts include the checkouts of 1 earlier pool of this data source, since replaced or discarded."
-    assert text in run.pool()["limitations"]
-    run.pools = Pools((QUIET,), left_out=True, gaps=())
-    assert any("may include the checkouts of pools that no longer exist" in t for t in run.pool()["limitations"])
+    pool = run.pool()
+    assert pool["status"] == INSUFFICIENT
+    assert "at an earlier pool of this data source, a pool was full at least once" in pool["explanation"]
 
 
 def test_a_database_on_this_machine_is_a_limitation():

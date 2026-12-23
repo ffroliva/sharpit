@@ -8,6 +8,7 @@ import gc
 import json
 import pathlib
 import threading
+import warnings
 from collections.abc import Iterator
 from typing import Any
 
@@ -139,14 +140,15 @@ def test_an_async_pool_of_one_connection_stays_undecided(tmp_path: pathlib.Path)
     db = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'a.db'}", **options)
     shop = Shop(db)
 
-    async def use() -> None:
+    async def use() -> Row:
         for _ in range(20):
             async with db.connect():
                 pass
+        found = shop.pools()[0]
         await db.dispose()
+        return found
 
-    asyncio.run(use())
-    pool = shop.pools()[0]
+    pool = asyncio.run(use())
     assert (pool["status"], pool["currentMaximumPoolSize"]) == (INSUFFICIENT, 1)
     assert pool["observed"]["completedCheckouts"] == 20
     assert "a pool was full at least once" in pool["explanation"]
@@ -161,19 +163,6 @@ def test_a_leaked_connection_is_reported_at_its_own_pool(tmp_path: pathlib.Path)
     pools = shop.pools()
     assert [pool["status"] for pool in pools] == [SHORTEN, NO_RESIZE]
     assert "1 connection of this pool was garbage-collected without close()" in pools[0]["explanation"]
-
-
-def test_the_checkouts_before_a_dispose_are_counted_and_the_report_says_so(tmp_path: pathlib.Path):
-    shop = Shop(engine(tmp_path))
-    shop.use(3)
-    kept = shop.engines[0].pool
-    shop.engines[0].dispose()
-    shop.use(4)
-    pool = shop.pools()[0]
-    assert kept is not shop.engines[0].pool
-    assert pool["observed"]["completedCheckouts"] == 7
-    text = "The counts include the checkouts of 1 earlier pool of this data source, since replaced or discarded."
-    assert text in pool["limitations"]
 
 
 def test_a_pool_without_a_limit_is_not_sized(tmp_path: pathlib.Path):
@@ -260,3 +249,153 @@ def test_with_sql_trace_off_the_pools_are_listed_and_not_judged(tmp_path: pathli
     assert pool["status"] == INSUFFICIENT
     assert pool["currentMaximumPoolSize"] == 2
     assert pool["observed"]["captureActive"] is False
+
+
+# --- the evidence of one pool ---
+
+
+def rebuilt(folder: pathlib.Path, first: Row, second: Row, before: int, after: int) -> Row:
+    """The report on an engine that was made again under the URL of one that no longer exists."""
+    shop = Shop()
+    registry = shop.context.capture.engine_registry
+    for options, times in ((first, before), (second, after)):
+        db = engine(folder, **options)
+        registry.add(db)
+        for _ in range(times):
+            db.connect().close()
+        found = shop.pools()
+        db.dispose()
+        del db
+        gc.collect()
+    assert len(found) == 1
+    return found[0]
+
+
+def test_the_checkouts_of_an_earlier_engine_do_not_support_a_conclusion_on_the_one_that_replaced_it(
+    tmp_path: pathlib.Path,
+):
+    pool = rebuilt(tmp_path, {"pool_size": 20}, {"pool_size": 2}, before=35, after=2)
+    assert pool["currentMaximumPoolSize"] == 2
+    assert pool["status"] == INSUFFICIENT
+    assert pool["observed"]["completedCheckouts"] == 2
+    assert "(2 of 20 checkouts)" in pool["headline"]
+    assert any("35 recorded checkouts are of earlier pools" in text for text in pool["limitations"])
+
+
+def test_after_a_dispose_only_the_checkouts_of_the_new_pool_are_counted(tmp_path: pathlib.Path):
+    shop = Shop(engine(tmp_path))
+    shop.use(3)
+    kept = shop.engines[0].pool
+    shop.engines[0].dispose()
+    shop.use(4)
+    pool = shop.pools()[0]
+    assert kept is not shop.engines[0].pool
+    assert pool["observed"]["completedCheckouts"] == 4
+    assert any("3 recorded checkouts are of earlier pools" in text for text in pool["limitations"])
+
+
+def test_a_new_pool_has_no_connections_in_use_from_the_one_it_replaced(tmp_path: pathlib.Path):
+    shop = Shop(engine(tmp_path, pool_size=5))
+    shop.use(25)
+    shop.engines[0].dispose()
+    pool = shop.pools()[0]
+    assert pool["observed"]["peakActiveConnections"] == 0
+    assert pool["observed"]["p99ActiveConnections"] is None
+    assert pool["observed"]["completedCheckouts"] == 0
+    assert pool["status"] == INSUFFICIENT
+
+
+def test_a_failed_connect_of_an_earlier_pool_is_not_counted_for_the_new_one(tmp_path: pathlib.Path):
+    folder = tmp_path / "later"
+    shop = Shop(engine(folder))
+    with pytest.raises(sa.exc.OperationalError):
+        shop.engines[0].connect()
+    folder.mkdir()
+    assert shop.pools()[0]["observed"]["connectionErrors"] == 1
+    shop.engines[0].dispose()
+    shop.use(1)
+    assert shop.pools()[0]["observed"]["connectionErrors"] == 0
+
+
+def test_a_checkout_of_a_replaced_pool_that_is_still_used_is_not_counted_for_the_new_one(tmp_path: pathlib.Path):
+    shop = Shop(engine(tmp_path))
+    shop.use(1)
+    replaced = shop.engines[0].pool
+    shop.engines[0].dispose()
+    shop.use(1)
+    for _ in range(3):
+        replaced.connect().close()
+    assert shop.pools()[0]["observed"]["completedCheckouts"] == 1
+
+
+@pytest.mark.parametrize("kept", [True, False], ids=["replaced-pool-kept", "replaced-pool-collected"])
+def test_the_leak_of_an_earlier_pool_is_named_as_such_and_blocks_a_conclusion(tmp_path: pathlib.Path, kept: bool):
+    shop = Shop(engine(tmp_path, pool_size=5))
+    leaked = shop.engines[0].connect()
+    del leaked
+    gc.collect()
+    shop.use(25)
+    assert shop.pools()[0]["status"] == SHORTEN
+    earlier = shop.engines[0].pool if kept else None
+    shop.engines[0].dispose()
+    gc.collect()
+    shop.use(25)
+    pool = shop.pools()[0]
+    assert pool["status"] == INSUFFICIENT
+    assert "1 connection of an earlier pool of this data source was garbage-collected" in pool["explanation"]
+    assert pool["observed"]["staleOrIncomplete"] is True
+    assert "of this pool was garbage-collected" not in pool["explanation"]
+    assert (earlier is not None) is kept
+
+
+def test_the_insights_do_not_list_a_replaced_pool_because_it_leaked(tmp_path: pathlib.Path):
+    """The record of the leak is for the sizing report: ``pool-demand`` lists the pools at which a caller can wait."""
+    shop = Shop(engine(tmp_path, pool_size=5))
+    leaked = shop.engines[0].connect()
+    del leaked
+    gc.collect()
+    shop.engines[0].dispose()
+    gc.collect()
+    shop.use(1)
+    pools = insights_service(shop.context).pool_facts()
+    assert len(pools.known) == 1
+    assert pools.left_out is True
+
+
+def test_a_leaked_async_connection_is_reported_when_nothing_else_was_recorded(tmp_path: pathlib.Path):
+    pytest.importorskip("aiosqlite")
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    db = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'a.db'}", poolclass=sa.pool.AsyncAdaptedQueuePool)
+    shop = Shop(db)
+
+    async def leak() -> Row:
+        held = await db.connect()
+        del held
+        gc.collect()
+        found = shop.pools()[0]
+        await db.dispose()
+        return found
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        pool = asyncio.run(leak())
+    assert pool["status"] == SHORTEN
+    assert "1 connection of this pool was garbage-collected without close()" in pool["explanation"]
+
+
+def test_checkouts_whose_names_are_withheld_are_not_called_missing(tmp_path: pathlib.Path):
+    shop = Shop(engine(tmp_path), expose_values="METADATA_ONLY")
+    shop.use(25)
+    pool = shop.pools()[0]
+    assert "no checkouts recorded" not in pool["headline"]
+    assert "(checkouts that cannot be assigned to a pool)" in pool["headline"]
+    assert any("25 connection events" in text for text in pool["limitations"])
+
+
+def test_a_sql_trace_that_is_off_is_the_reason_also_while_the_recording_is_paused(tmp_path: pathlib.Path):
+    shop = Shop(engine(tmp_path), sql_trace_enabled=False)
+    LowFootprintService(shop.context.capture.hooks).suspend()
+    pool = shop.pools()[0]
+    assert "SHARPIT_SQL_TRACE_ENABLED=false" in pool["explanation"]
+    assert pool["headline"].endswith("(capture inactive).")

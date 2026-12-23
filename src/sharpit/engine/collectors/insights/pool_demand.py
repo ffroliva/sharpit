@@ -9,13 +9,16 @@ percentiles, the peak queue and the first-in first-out replay that sizes a large
 
 A pool timeout fires no pool event. It is read from the exceptions the capture recorded, so its count is a minimum. The
 exception names no pool, and nothing else tells which one it was, so a timeout belongs to no data source here.
+
+A data source can have had several pools, one after the other. ``pool-demand`` describes data sources; the sizing report
+judges a pool, so it asks ``analyse`` to keep them apart.
 """
 
 from __future__ import annotations
 
 from bisect import bisect_right
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from functools import cached_property
 from itertools import accumulate
@@ -32,6 +35,7 @@ DROPPED = "an event was dropped"
 GAPS = frozenset({CLEARED, DROPPED, SUSPENDED, UNSEEN})  # connections can have been in use without a record
 
 Span = tuple[int, int]
+Source = tuple[str, int | None]  # a data source name, and one pool of it or None for all
 Owner = tuple[str | None, Request | None]  # the request id of an event, and its request when that was recorded
 
 
@@ -64,23 +68,28 @@ class HoldTime:
 @dataclass(frozen=True)
 class Measurement:
     data_source: str
-    pools: tuple[PoolFacts, ...]  # every known pool that had the name; ``hold`` and the counts are of all of them
+    pools: tuple[PoolFacts, ...]  # the known pools that ``hold`` and the counts are of
     doubts: tuple[str, ...]  # why a caller may have waited; empty: nothing recorded points at a wait
     completed: int  # without those the journal kept only because they were held long
     in_flight: int
     connect_errors: int
     hold: HoldTime
     most_per_request: int
-    leaked: int
+    leaked: int  # by the pools in use now
 
 
 @dataclass
 class Demand:
-    """The recorded connections of one data source."""
+    """The recorded connections of one data source, or of one of its pools."""
 
     data_source: str
+    pool: int | None = None  # ``PoolFacts.number``; None: of every pool that had the name
     held: list[Held] = field(default_factory=list[Held])
     connect_errors: int = 0
+
+    @property
+    def source(self) -> Source:
+        return self.data_source, self.pool
 
 
 @dataclass(frozen=True)
@@ -137,38 +146,98 @@ def _spans(held: Iterable[Held]) -> Iterable[Span]:
     return ((lease.obtained_ns, lease.ended_ns) for lease in held)
 
 
-def _own_sql(lease: Held, sql: list[Span], others: _Merged) -> _Merged | None:
-    """The SQL that ran on ``lease``; None when some could have run on ``others``, the connections of other data sources
-    that the request held meanwhile. A SQL event names no data source, but the lease counts its statements: when as many
-    ran while it was held alone, the rest are not its."""
-    if not others.overlap(lease.obtained_ns, lease.ended_ns):
-        return _Merged(sql)
-    own = [s for s in sql if s[1] > lease.obtained_ns and s[0] < lease.ended_ns and not others.overlap(*s)]
-    return _Merged(own) if len(own) == lease.statements else None
+def _held_twice(spans: Iterable[Span]) -> Iterator[Span]:
+    """Where at least two of ``spans`` overlap."""
+    open_now = since = 0
+    for at, step in sorted(edge for start, end in spans for edge in ((start, 1), (end, -1))):
+        if open_now > 1 and at > since:
+            yield since, at
+        open_now, since = open_now + step, at
 
 
-def _hold_time(completed: list[Held], elsewhere: Mapping[str, list[Span]]) -> HoldTime:
+class _Work:
+    """What one request held and ran, put in order once however many connections it held."""
+
+    def __init__(self, request: Request | None) -> None:
+        self.request = request
+        self.held: dict[Source, _Merged] = {}
+
+    def _ran(self, source: str) -> list[Span]:
+        return _child_spans(self.request, source) if self.request else []
+
+    @cached_property
+    def sql(self) -> list[Span]:
+        return sorted(self._ran("sql"), key=lambda span: span[1])
+
+    @cached_property
+    def merged_sql(self) -> _Merged:
+        return _Merged(self.sql)
+
+    @cached_property
+    def outbound(self) -> _Merged:
+        return _Merged(self._ran("ai"))
+
+    @cached_property
+    def any_source(self) -> _Merged:
+        return _Merged(span for held in self.held.values() for span in held.spans)
+
+    @cached_property
+    def several_sources(self) -> _Merged:
+        return _Merged(_held_twice(span for held in self.held.values() for span in held.spans))
+
+    @cached_property
+    def sql_ends(self) -> list[int]:
+        return [end for _, end in self.sql]
+
+    @cached_property
+    def sql_starts(self) -> list[int]:
+        """The earliest start of each statement and those that ended after it."""
+        return list(accumulate((start for start, _ in reversed(self.sql)), min))[::-1]
+
+    def _alone(self, source: Source, span: Span) -> bool:
+        """No other data source's connection was held during ``span``."""
+        return not self.several_sources.overlap(*span) and (
+            self.any_source.overlap(*span) == self.held[source].overlap(*span)
+        )
+
+    def _sql_during(self, start: int, end: int) -> Iterator[Span]:
+        for i in range(bisect_right(self.sql_ends, start), len(self.sql)):
+            if self.sql_starts[i] >= end:
+                return
+            if self.sql[i][0] < end:
+                yield self.sql[i]
+
+    def in_sql(self, source: Source, lease: Held) -> int | None:
+        """How long SQL ran on ``lease``; None when some could have run on the connections of other data sources that
+        the request held meanwhile. A SQL event names no data source, but the lease counts its statements: when as many
+        ran while it was held alone, the rest are not its."""
+        held = (lease.obtained_ns, lease.ended_ns)
+        if not self.several_sources.overlap(*held):
+            return self.merged_sql.overlap(*held)
+        own = [span for span in self._sql_during(*held) if self._alone(source, span)]
+        return _Merged(own).overlap(*held) if len(own) == lease.statements else None
+
+
+def _hold_time(source: Source, completed: list[Held], works: dict[str, _Work]) -> HoldTime:
     """``decomposeHoldTime``. A request that held two connections at once is left out: its SQL cannot be placed on
     either. So is a connection whose statements left no timed span, or cannot be told from another data source's.
-    ``elsewhere``: what each request held of the other data sources."""
+    ``works``: by request id, with what the request held of every data source."""
     total = sql_total = outbound_total = 0
     non_sql_by_route: dict[str, int] = defaultdict(int)
     for request_id, leases in _by_request(completed).items():
         request = leases[0].request
         if request is None or most_at_once(_spans(leases)) > 1:
             continue
-        sql, outbound = _child_spans(request, "sql"), _Merged(_child_spans(request, "ai"))
-        others = _Merged(elsewhere.get(request_id, ()))
+        work = works[request_id]
         for lease in leases:
-            if (own := _own_sql(lease, sql, others)) is None:
+            if (in_sql := work.in_sql(source, lease)) is None:
                 continue
             held = lease.ended_ns - lease.obtained_ns
-            in_sql = own.overlap(lease.obtained_ns, lease.ended_ns)
             if in_sql == 0 and lease.statements != 0:
                 continue
             total += held
             sql_total += in_sql
-            outbound_total += min(held - in_sql, outbound.overlap(lease.obtained_ns, lease.ended_ns))
+            outbound_total += min(held - in_sql, work.outbound.overlap(lease.obtained_ns, lease.ended_ns))
             non_sql_by_route[request.route] += held - in_sql
     top = min(non_sql_by_route, key=lambda route: (-non_sql_by_route[route], route), default=None)
     return HoldTime(total, sql_total, outbound_total, top if top and non_sql_by_route[top] else None)
@@ -218,10 +287,9 @@ def in_use(snapshot: Snapshot, demand: Demand, measurement: Measurement) -> InUs
     return InUse(sum(n * spent for n, spent in at_level.items()) / total, p99)
 
 
-def _measured(
-    snapshot: Snapshot, demand: Demand, elsewhere: Mapping[str, list[Span]], window_doubts: list[str]
-) -> Measurement:
-    pools = tuple(facts for facts in snapshot.pools.known if facts.data_source == demand.data_source)
+def _measured(snapshot: Snapshot, demand: Demand, works: dict[str, _Work], window_doubts: list[str]) -> Measurement:
+    named = (facts for facts in snapshot.pools.known if facts.data_source == demand.data_source)
+    pools = tuple(facts for facts in named if demand.pool is None or facts.number == demand.pool)
     doubts = [doubt for facts in pools for doubt in facts.doubts] if pools else ["its pool is not known"]
     completed = [lease for lease in demand.held if not lease.still_open]
     return Measurement(
@@ -231,28 +299,28 @@ def _measured(
         completed=sum(not lease.reserved for lease in completed),
         in_flight=len(demand.held) - len(completed),
         connect_errors=demand.connect_errors,
-        hold=_hold_time(completed, elsewhere) if snapshot.available("sql") else HoldTime(),
+        hold=_hold_time(demand.source, completed, works) if snapshot.available("sql") else HoldTime(),
         most_per_request=max((most_at_once(_spans(leases)) for leases in _by_request(demand.held).values()), default=1),
         leaked=snapshot.open_connections.leaked.get(demand.data_source, 0),
     )
 
 
-def _elsewhere(demands: Iterable[Demand], data_source: str) -> dict[str, list[Span]]:
-    """What each request held of the other data sources."""
-    held: dict[str, list[Span]] = defaultdict(list)
+def _works(demands: Iterable[Demand]) -> dict[str, _Work]:
+    works: dict[str, _Work] = {}
     for demand in demands:
-        if demand.data_source != data_source:
-            for request_id, leases in _by_request(demand.held).items():
-                held[request_id] += _spans(leases)
-    return held
+        for request_id, leases in _by_request(demand.held).items():
+            work = works.setdefault(request_id, _Work(leases[0].request))
+            work.held[demand.source] = _Merged(_spans(leases))
+    return works
 
 
 class _Collector:
     """``collectEvents``: each data source's connections and failed connects, and the timeouts."""
 
-    def __init__(self, snapshot: Snapshot) -> None:
+    def __init__(self, snapshot: Snapshot, by_pool: bool) -> None:
         self.snapshot = snapshot
-        self.demands: dict[str, Demand] = {}
+        self.by_pool = by_pool
+        self.demands: dict[Source, Demand] = {}
         self.touched: set[str] = set()
         self.unplaced = 0
         self.reserved_timeouts = 0
@@ -262,8 +330,11 @@ class _Collector:
         """Each request with its work, joined only once a connection or a timeout needs it."""
         return {r.request_id: r for r in project_requests(self.snapshot, "sql", "ai")}
 
-    def _demand(self, data_source: str) -> Demand:
-        return self.demands.setdefault(data_source, Demand(data_source))
+    def _demand(self, data_source: str, pool: int | None) -> Demand:
+        key = (data_source, pool if self.by_pool else None)
+        if (demand := self.demands.get(key)) is None:
+            demand = self.demands[key] = Demand(*key)
+        return demand
 
     def _owner(self, event: dict[str, object]) -> Owner:
         owner = self.snapshot.request_index.owner(event)
@@ -275,9 +346,9 @@ class _Collector:
         return owner.request_id, request
 
     def connection(self, event: dict[str, object], reserved: bool) -> None:
-        name = text_or_none(event.get("dataSource"))
+        name, pool = text_or_none(event.get("dataSource")), count(event.get("poolNumber"))
         if name is not None and event.get("failed"):
-            self._demand(name).connect_errors += 1
+            self._demand(name, pool).connect_errors += 1
             self._owner(event)  # its request is counted, as BootUI's
             return
         obtained, took = count(event.get("checkoutNanos")), count(event.get("durationNanos"))
@@ -286,7 +357,7 @@ class _Collector:
             return
         request_id, request = self._owner(event)
         statements = count(event.get("statements"))
-        self._demand(name).held.append(
+        self._demand(name, pool).held.append(
             Held(
                 obtained,
                 obtained + took,
@@ -301,13 +372,13 @@ class _Collector:
     def open_leases(self) -> None:
         """A lease that ended after the leases were read and before the journal was is already among the events."""
         opened = self.snapshot.open_connections
-        ended = {(name, held.obtained_ns) for name, demand in self.demands.items() for held in demand.held}
+        ended = {(demand.data_source, held.obtained_ns) for demand in self.demands.values() for held in demand.held}
         for lease in opened.leases:
             if lease.data_source is None or opened.at_ns < lease.obtained_ns:
                 continue
             if (lease.data_source, lease.obtained_ns) not in ended:
                 request = self.requests.get(lease.request_id or "")
-                self._demand(lease.data_source).held.append(
+                self._demand(lease.data_source, lease.pool).held.append(
                     Held(lease.obtained_ns, opened.at_ns, -1, lease.request_id, request, still_open=True)
                 )
 
@@ -334,16 +405,18 @@ class _Collector:
                 yield owner
 
 
-def analyse(snapshot: Snapshot) -> Analysis:
-    collector = _Collector(snapshot)
+def analyse(snapshot: Snapshot, by_pool: bool = False) -> Analysis:
+    """What was recorded of each data source; ``by_pool``: of each pool that had its name."""
+    collector = _Collector(snapshot, by_pool)
     reserved = snapshot.reserved.get("connection", 0)
     for position, event in enumerate(snapshot.records.get("connection", ())):
         collector.connection(event, position < reserved)
     collector.open_leases()
     demands, timeouts = collector.demands.values(), tuple(collector.timeouts())
     window_doubts = _window_doubts(snapshot, timeouts)
+    works = _works(demands)
     return Analysis(
-        tuple((d, _measured(snapshot, d, _elsewhere(demands, d.data_source), window_doubts)) for d in demands),
+        tuple((d, _measured(snapshot, d, works, window_doubts)) for d in demands),
         timeouts,
         collector.reserved_timeouts,
         frozenset(collector.touched),

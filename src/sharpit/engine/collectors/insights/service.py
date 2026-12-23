@@ -32,7 +32,7 @@ from sharpit.engine.collectors.insights.snapshot import (
     Snapshot,
     project,
 )
-from sharpit.engine.collectors.insights.sqlcapture import NOT_RECORDED_SUFFIX, SQL_SOURCES, SqlCapture
+from sharpit.engine.collectors.insights.sqlcapture import NOT_RECORDED_SUFFIX, SQL_SOURCES, SWITCHED_OFF, SqlCapture
 from sharpit.engine.collectors.insights.sqlcapture import UNREADABLE as SQL_CAPTURE_UNREADABLE
 from sharpit.engine.collectors.insights.sqlcapture import for_context as sql_capture_for
 from sharpit.engine.collectors.insights.text import UNDER_DEFAULT_FLOOR, counted, stable_hash
@@ -341,8 +341,11 @@ def _with_capture(snapshot: Snapshot, capture: SqlCapture, open_tx: tuple[dict[s
 
 
 def _checkout_capture(snapshot: Snapshot, capture: SqlCapture, paused: bool) -> sizing.Capture:
-    """``evaluateCapture``: why no checkout is recorded now, else what the capture misses."""
-    if paused:
+    """``evaluateCapture``: why no checkout is recorded now, else what the capture misses. What a setting switched off
+    comes before a pause: resuming would not record it."""
+    if capture.reason in SWITCHED_OFF:
+        return sizing.Capture(capture.reason)
+    if paused and "connection" not in snapshot.hidden:
         return sizing.Capture(paused=True)
     if not capture.recorded:
         return sizing.Capture(capture.reason)
