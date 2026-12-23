@@ -157,6 +157,10 @@ def test_the_tool_and_the_limitation_say_the_same_of_what_the_checks_see() -> No
     assert CHECKS_SCOPE in TOOLS[0].description
 
 
+def test_the_scope_names_the_source_rule_for_the_digests_it_cannot_see() -> None:
+    assert "Security advisor rule SEC-SRC-002 reads the application's source for hashlib.md5()" in CHECKS_SCOPE
+
+
 @pytest.mark.parametrize("path", PUBLIC_TEXTS)
 def test_a_public_text_names_every_limit_of_the_checks(path: str) -> None:
     text = _plain((ROOT / path).read_text(encoding="utf-8"))

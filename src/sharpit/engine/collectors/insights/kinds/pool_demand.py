@@ -121,7 +121,8 @@ def _advice(m: Measurement) -> list[str]:
         advice.append(
             f"At least one request held {m.most_per_request} connections of `{m.data_source}` simultaneously "
             "(`connections-per-request`); verify whether those checkouts were nested (which risks hold-and-wait "
-            f"deadlock unless `pool >= threads * ({m.most_per_request - 1}) + 1`) or independent parallel work."
+            "deadlock: requests that each hold a connection can wait for each other's) or independent parallel work. "
+            "Use one connection or session per request."
         )
     return advice
 

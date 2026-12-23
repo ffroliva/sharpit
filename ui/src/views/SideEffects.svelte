@@ -271,7 +271,7 @@
   function apartLabel(sensor: SideEffectsSensor): string {
     if (sensor.id === 'thread-locals') return 'Holders not resolved';
     if (sensor.id === 'security-sinks') return 'Requested by libraries';
-    return sensor.id === 'thread-activity' ? 'Libraries and the JDK' : 'Class path, JDK, and logging';
+    return sensor.id === 'thread-activity' ? 'Libraries and the standard library' : 'Import path, standard library, and logging';
   }
 
   function sensorRows(report: SideEffectsSensorReport | null): SideEffectsRow[] {

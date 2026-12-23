@@ -622,7 +622,7 @@ _BASE_TOOLS: tuple[Tool, ...] = (
         "first scan, without contacting the configured vulnerability provider or any other network service. Inspect "
         "`scan.status`, `scan.message`, `coverage` and `scan.packagesSkipped` before interpreting absent findings. "
         "Partial results retain available evidence; UNKNOWN severity is not zero risk. Coverage describes the "
-        "inventory provider's accounting, not shaded-library discovery or exploitability. Triage decisions are "
+        "inventory provider's accounting, not vendored-library discovery or exploitability. Triage decisions are "
         "CycloneDX VEX statements: CONFIRMED stays active; ACCEPTED_RISK is not resolved and projects to VEX "
         "exploitable with will_not_fix; legacy DISMISSED has no inferred VEX state. Local licence evidence is "
         "informational and does not change vulnerability scoring; an empty or incomplete preview is not clearance. "

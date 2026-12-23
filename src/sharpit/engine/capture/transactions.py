@@ -14,7 +14,7 @@ from sharpit.engine import otel, sqla
 from sharpit.engine.capture import transaction_journal
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST
 from sharpit.engine.capture.journal import NULL_SINK, JournalSink
-from sharpit.engine.capture.sqltrace import SqlTraceRecorder, call_site
+from sharpit.engine.capture.sqltrace import UNKNOWN_COUNT, SqlTraceRecorder, call_site
 from sharpit.engine.capture.streams import ChangeStream
 from sharpit.engine.masking import Masker
 from sharpit.engine.sources import dispatch
@@ -432,11 +432,11 @@ class TransactionRecorder:
         )
 
     def _count_statements(self, row: dict[str, Any]) -> int | None:
-        """The statements of the row's connection since its begin, or None (unknown): SQL Trace was paused, or no
-        longer holds every row recorded since. Never under this recorder's lock: SQL Trace has its own."""
+        """The statements of the row's connection since its begin, or None (unknown): SQL Trace is off, was paused, or
+        no longer holds every row recorded since. Never under this recorder's lock: SQL Trace has its own."""
         trace = self._sql_trace
         if trace is None:
-            return 0
+            return None
         if row["_sqlEpoch"] % 2 or row["_sqlEpoch"] != trace.recording_epoch:
             return None
         return trace.count_for_connection(row["_connectionId"], row["_sqlStart"])
@@ -548,6 +548,8 @@ class TransactionRecorder:
                     row["sqlStatementCount"] = source["sqlStatementCount"]
             for key in _INTERNAL_KEYS:
                 row.pop(key, None)
+        if not warnings and any(row["sqlStatementCount"] is None for row in rows):
+            warnings.append(UNKNOWN_COUNT)
         stats = _empty_stats()
         durations = [row["durationMillis"] for row in rows if row["endTimestamp"] is not None]
         stats.update(

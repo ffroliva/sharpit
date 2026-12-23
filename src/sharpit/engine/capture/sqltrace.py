@@ -54,6 +54,12 @@ MAX_PARAMETER_SETS = 5
 MAX_PARAMETERS_PER_SET = 5
 MAX_CALL_SITE_FRAMES = 64
 MAX_ROWCOUNT = 2**63 - 1  # Java's Long.MAX_VALUE: a driver reports this or more for "not known"
+MAX_COUNTED_ROWS = 1000  # about 0.13 ms; a count over 20,000 rows took over 2 ms of the request
+UNKNOWN_COUNT = (
+    f"The SQL statement count of at least one transaction is unknown: since it began, more than {MAX_COUNTED_ROWS:,} "
+    "statements of any connection were recorded, one of them left the SQL Trace buffer, SQL Trace was paused, or the "
+    "connection could not be identified."
+)
 PAUSED = "Recording is paused. Resume it to capture new queries."
 PARAMETERS_SHOWN = (
     "Bound parameter values are captured in clear text. Set SHARPIT_SQL_TRACE_CAPTURE_PARAMETERS=false to hide them."
@@ -157,6 +163,7 @@ def entry_dto(row: dict[str, Any]) -> dict[str, Any]:
     }
     dto.pop("shape", None)  # internal: kept for grouping without re-normalising
     dto.pop("phase", None)  # internal: the lifespan phase, shown as ``requestPhase``
+    dto.pop("inRequest", None)  # internal: whether the row has the share of requests
     return dto
 
 
@@ -263,7 +270,8 @@ class SqlTraceRecorder:
         return self._total
 
     def count_for_connection(self, connection_id: str | None, start_total: int) -> int | None:
-        """Count the rows recorded for a connection since ``start_total``, or None when the buffer no longer holds them.
+        """Count the rows recorded for a connection since ``start_total``, or None when the buffer no longer holds them
+        or they are more than ``MAX_COUNTED_ROWS``: the request waits for this count, and so does every writer.
 
         The last ``delta`` rows are exactly those recorded since the checkout while their ids have no gap. A reserve
         can hold older rows in the place of newer ones, which leaves a gap; a clear leaves fewer rows."""
@@ -271,7 +279,7 @@ class SqlTraceRecorder:
             delta = self._total - start_total
             if delta == 0:
                 return 0 if self.recording else None
-            if connection_id is None or delta < 0 or delta > self._entries.capacity:
+            if connection_id is None or delta < 0 or delta > min(self._entries.capacity, MAX_COUNTED_ROWS):
                 return None
             recent = self._entries.newest_first(delta)
             if len(recent) < delta or recent[0]["id"] - recent[-1]["id"] != delta - 1:
@@ -320,8 +328,10 @@ class SqlTraceRecorder:
         request_id: str | None = None,
         call_site: str | None = None,
         batch_size: int | None = None,
+        after_call: bool = False,
     ) -> str | None:
-        """Build the masked row once, at capture time; a paused recorder returns before any work.
+        """Build the masked row once, at capture time; a paused recorder returns before any work. ``after_call``:
+        the request's ASGI call had returned, so the row keeps its request id and takes none of the share of requests.
 
         Returns the literal-free statement text (never the raw SQL), which the journal event carries; ``None`` paused.
         """
@@ -358,6 +368,7 @@ class SqlTraceRecorder:
             "callSite": site,
             "shape": shape,
             "phase": self.lifespan_phase if request_id is None else None,
+            "inRequest": request_id is not None and not after_call,
         }
         self._store(row, dialect, shape, category, millis, site)
         self.changes.signal()
@@ -388,7 +399,7 @@ class SqlTraceRecorder:
     ) -> None:
         row["id"] = next(self._ids)
         self._sqlite_seen |= dialect is Dialect.SQLITE
-        self._entries.add(row, not row["success"] or row["slow"], row["traceId"] is not None)
+        self._entries.add(row, not row["success"] or row["slow"], row["inRequest"])
         self._total += 1
         self._selects += category == "SELECT"
         if category == "SELECT" and millis > self._slowest[0]:  # rare: only a new slowest SELECT pays to mask
@@ -465,7 +476,9 @@ class SqlTraceRecorder:
             return f"{warning}, newest first."
         return (
             f"{warning}, reserving {reserved} for the most recent failed or slow ones and {requests} for the most "
-            "recent ones run in an HTTP request, so routine executions are dropped first."
+            "recent ones run in an HTTP request before its ASGI call returned, so routine executions are dropped "
+            "first. The counts and the average cover the executions left, so those kept longer weigh more in them than "
+            "in the traffic."
         )
 
     def report(self, data_sources: list[str]) -> dict[str, Any]:
@@ -535,6 +548,15 @@ class SqlTraceRecorder:
             "warnings": warnings,
             "retention": retention,
         }
+
+
+def unbroken(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The newest of ``rows`` (oldest first) back to the first gap in their ids. Before the gap only what a reserve kept
+    is left, so a rate over those rows would not be one of the traffic."""
+    start = len(rows) - 1
+    while start > 0 and rows[start]["id"] - rows[start - 1]["id"] == 1:
+        start -= 1
+    return rows[max(start, 0) :]
 
 
 def cast_sets(parameters: object, executemany: bool) -> Sequence[object]:

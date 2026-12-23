@@ -33,8 +33,8 @@ _DETACHED_VERBS = frozenset({"update", "delete", "merge"})
 _MASKED_TARGET = re.compile(rf"\b(?:update|delete\s+from|merge\s+into)\s+{MASKED_NAME}", re.IGNORECASE)
 COLUMNS = ["Request", "Recorded groups", "Boundaries"]
 WHAT_TO_CHECK = [
-    "If these writes must succeed together, verify which resources and transaction managers own "
-    "them and whether one transaction or coordinated JTA/XA work covers them.",
+    "If these writes must succeed together, verify which databases and sessions own "
+    "them and whether one transaction or a two-phase commit covers them.",
     "If one is meant to commit alone, such as an audit or outbox write, check that a failure "
     "after it leaves consistent data.",
 ]
@@ -316,9 +316,9 @@ def _finding(route: str, rows: list[list[str]], eligible: int, unplaced: int) ->
     )
     limitations = [
         "Groups use captured data-source names and recorded boundaries matched by monotonic time and "
-        "thread name, not proven physical-resource or transaction-manager ownership. Shared resources "
-        "and JTA/XA coordination are not established or excluded.",
-        "A write outside recorded transactions is an autocommit candidate, not proof; manual JDBC "
+        "thread name, not proven database or session ownership. Shared connections "
+        "and two-phase commit are not established or excluded.",
+        "A write outside recorded transactions is an autocommit candidate, not proof; manual DBAPI "
         "transactions and uncaptured boundaries are not recognized. A recorded commit or rollback does "
         "not establish the outcome of every resource's writes.",
     ]

@@ -106,7 +106,7 @@ def test_connection_journal_event_offered_once_per_release_with_bootui_fields():
     assert record["requestId"] == "0123456789abcdef"
     assert record["thread"] == "MainThread"
     assert record["statements"] == 2
-    assert record["waitNanos"] == 0
+    assert record["waitNanos"] is None  # no event marks when the request for the connection began
     assert record["failedOrSlow"] is False
     assert isinstance(record["durationNanos"], int)
     assert record["durationNanos"] >= 0
@@ -236,7 +236,7 @@ def test_connection_journal_is_offered_while_the_panel_is_paused():
     _use(handle.engine)
     assert len(_records(handle)) == 1
     # deviation: BootUI keeps counting; the count comes only from SQL Trace rows, and a paused panel records none
-    assert _only(handle)["statements"] == -1
+    assert _only(handle)["statements"] is None
     assert handle.context.capture.sql_trace.report([])["totalCaptured"] == 0
 
 
@@ -480,13 +480,13 @@ def test_connection_journal_counts_statements_once_the_journal_is_full():
 
 # review finding (0.9.0): a count taken after the statements since checkout left the ring counted only what was left
 def test_connection_journal_count_is_unknown_when_the_rows_left_the_trace_ring():
-    handle = _install(sources=("connection",))  # no sql journal events: the -1 is the ring's own answer
+    handle = _install(sources=("connection",))  # no sql journal events: the null is the ring's own answer
     with handle.engine.connect() as conn:
         conn.execute(sa.text("select 1"))
         conn.execute(sa.text("select 2"))
         handle.context.capture.sql_trace.clear()  # the first two statements leave the ring
         conn.execute(sa.text("select 3"))
-    assert _only(handle)["statements"] == -1
+    assert _only(handle)["statements"] is None
 
 
 # review finding (0.9.0): a raw sqlite3 statement on the same thread was counted as the held connection's

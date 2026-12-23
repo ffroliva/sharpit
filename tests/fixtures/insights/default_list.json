@@ -27,8 +27,8 @@
       ],
       "evidenceRows": 3,
       "limitations": [
-        "Counts statements the request ran; a statement Hibernate batches counts once.",
-        "JDBC row counts, when known, do not establish how many entities or response items a query produced.",
+        "Counts statements the request ran; a statement run with `executemany` counts once.",
+        "DBAPI row counts, when known, do not establish how many entities or response items a query produced.",
         "SQL text in findings is named as a statement shape because secret-looking names can mask the rest of a sentence.",
         "Total repeat time is 300 ms, summed across affected requests."
       ],
@@ -357,8 +357,8 @@
       ],
       "evidenceRows": 1,
       "limitations": [
-        "Counts statements the request ran; a statement Hibernate batches counts once.",
-        "JDBC row counts, when known, do not establish how many entities or response items a query produced.",
+        "Counts statements the request ran; a statement run with `executemany` counts once.",
+        "DBAPI row counts, when known, do not establish how many entities or response items a query produced.",
         "SQL text in findings is named as a statement shape because secret-looking names can mask the rest of a sentence.",
         "Total repeat time is 5.0 ms, summed across affected requests.",
         "Repeated SELECTs under 50 ms of summed measured time, seen in fewer than 3 requests and fewer than 10 times in any one, are left out of the default agent list; ask for them with the query repeated-selects."

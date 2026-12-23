@@ -80,8 +80,8 @@ def _finding(
         f"{counted(eligible, 'request')}.",
         eligible=eligible, affected=len(rows),
         what_to_check=[
-            "Check whether these checkouts were nested, such as REQUIRES_NEW inside an open transaction, or parallel "
-            "independent work (Transactions).",
+            "Check whether these checkouts were nested, such as a second session opened inside a transaction, or "
+            "parallel independent work (Transactions).",
             f"{pool_check} against the work that uses it. If checkouts are nested, could a request need another "
             "connection while holding one (Connection Pools)?",
         ],
