@@ -859,5 +859,10 @@ class Masker:
         if self._exposure is Exposure.METADATA_ONLY:
             return [], False
         key = "authorization" if name.lower() in _SECRET_HEADERS else name  # mask() treats it as a sensitive key
-        shown = [self.mask(key, v) for v in values]
-        return [str(v) for v, _ in shown], any(masked for _, masked in shown)
+        shown: list[str] = []
+        masked = False
+        for value in values:  # one loop, no generator: this runs for every header of every request
+            display, hidden = self.mask(key, value)
+            shown.append(str(display))
+            masked = masked or hidden
+        return shown, masked
