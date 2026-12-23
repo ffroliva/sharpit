@@ -25,6 +25,13 @@ LIMITATION_SENSORS: Mapping[str, frozenset[str]] = {
     LIMITATION_NETWORK: frozenset({"network"}),
     LIMITATION_FILES: frozenset({"files"}),
 }
+REQUEST_VALUE_KEYS = (
+    "requestValueMatching",
+    "unconfirmedSinkMatches",
+    "requestValuesHeld",
+    "requestValueChecksSkipped",
+    "requestValueChecks",
+)
 DEFAULT_LIMIT, MAX_LIMIT = 20, 500  # SideEffectsAgentReport.DEFAULT_LIMIT, SideEffectsService.MAX_LIMIT
 _REQUEST_ID = re.compile(r"[0-9a-f]{16}")
 # SideEffectsService.matches: the fields of a built row DTO a query is compared with, never ``detail``
@@ -81,4 +88,5 @@ def agent_dto(
         "rows": list(listed),
         "omitted": matched - len(listed),
         "limitations": limitations,
+        **dict.fromkeys(reversed(REQUEST_VALUE_KEYS), "not known"),
     }

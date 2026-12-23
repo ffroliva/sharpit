@@ -1,5 +1,8 @@
 import collections
 import copy
+import time
+
+import pytest
 
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.collectors.sideeffects.store import (
@@ -7,6 +10,7 @@ from sharpit.engine.collectors.sideeffects.store import (
     SideEffectsStore,
 )
 from sharpit.engine.collectors.sideeffects.wording import OTHER, SEEN_ONCE
+from sharpit.engine.sensors.sinks.checks import WEAK_DIGEST
 
 
 class FakeSensorRows:
@@ -603,3 +607,136 @@ def test_a_security_sinks_row_with_none_target_keeps_text_not_kept() -> None:
     rows = store.rows_of("security-sinks")
     assert len(rows) == 1
     assert rows[0].target == "(text not kept)"
+
+
+def _waiting(request: int, target: str, *, at: int = 1_000_000, raw_hash: int = 1) -> dict[str, object]:
+    """A match shown only once a second request confirms it."""
+    return sink_row(request, target, numeric=True, at=at, raw_hash=raw_hash)
+
+
+def _targets(store: SideEffectsStore) -> set[str]:
+    return {key.target for key in store._store_rows}
+
+
+def test_at_the_cap_the_least_recently_seen_unconfirmed_match_makes_room() -> None:
+    # ported: SideEffectsStore.evictUnconfirmed (:1243-1260)
+    rings = FakeSensorRows()
+    store = SideEffectsStore(rings, max_rows_per_sensor=3)
+    for target, at in (("a", 30), ("b", 10), ("c", 20), ("b", 40)):
+        rings.append(_waiting(1, target, at=at))
+    rings.append(_waiting(1, "d", at=50))
+    store.drain()
+    assert _targets(store) == {"a", "b", "d"}
+    assert store.unconfirmed() == 4
+
+
+def test_a_match_seen_after_the_cap_is_confirmed_by_a_second_request() -> None:
+    rings = FakeSensorRows()
+    store = SideEffectsStore(rings, max_rows_per_sensor=2)
+    for index in range(20):
+        rings.append(_waiting(index, f"noise-{index}", at=index + 1))
+    rings.append(_waiting(100, "convert, argument 1", at=100, raw_hash=11))
+    rings.append(_waiting(101, "convert, argument 1", at=101, raw_hash=12))
+    store.drain()
+    assert [row.target for row in store.rows_of("security-sinks")] == ["convert, argument 1"]
+
+
+def test_at_the_cap_a_shown_match_never_makes_room() -> None:
+    # ported: SideEffectsStore.evictUnconfirmed (:1247), ``!row.shown()``
+    rings = FakeSensorRows()
+    store = SideEffectsStore(rings, max_rows_per_sensor=2)
+    rings.append(_waiting(1, "confirmed", at=1, raw_hash=11))
+    rings.append(_waiting(2, "confirmed", at=2, raw_hash=12))
+    rings.append(sink_row(1, "alone", at=1))
+    for index in range(5):
+        rings.append(_waiting(3, f"late-{index}", at=10 + index))
+    store.drain()
+    assert _targets(store) == {"confirmed", "alone"}
+    assert store.unconfirmed() == 5
+
+
+def test_the_run_cap_makes_room_among_the_matches_only() -> None:
+    rings = FakeSensorRows()
+    store = SideEffectsStore(rings, max_rows=2)
+    rings.append(process_row("git", at=1))
+    rings.append(_waiting(1, "first", at=2))
+    rings.append(_waiting(1, "second", at=3))
+    store.drain()
+    assert _targets(store) == {"git", "second"}
+
+
+def test_a_match_that_made_room_leaves_none_while_other_rows_hold_the_run_cap() -> None:
+    # ported: SideEffectsStore.aggregate (:1196-1200)
+    rings = FakeSensorRows()
+    store = SideEffectsStore(rings, max_rows=1)
+    rings.append(_waiting(1, "first", at=1))
+    store.drain()
+    rings.append(process_row("git", at=2))
+    store.drain()
+    rings.append(_waiting(1, "second", at=3))
+    store.drain()
+    assert _targets(store) == {"Other"}
+    assert store.unconfirmed() == 2
+
+
+def test_a_match_that_made_room_no_longer_counts_against_its_sensor() -> None:
+    # ported: SideEffectsStore.evictUnconfirmed (:1256)
+    rings = FakeSensorRows()
+    store = SideEffectsStore(rings, max_rows=2, max_rows_per_sensor=2)
+    rings.append(process_row("git", at=1))
+    for index in range(3):
+        rings.append(_waiting(1, f"early-{index}", at=2 + index))
+    store.drain()
+    rings.clear("processes", 10)
+    rings.append(_waiting(1, "late", at=20))
+    store.drain()
+    assert _targets(store) == {"early-2", "late"}
+
+
+@pytest.mark.parametrize("whole", [True, False], ids=["recording", "sensor"])
+def test_a_clear_resets_the_matches_past_the_cap_and_the_order_they_make_room_in(whole: bool) -> None:
+    # ported: SideEffectsStore.clear (:896)
+    rings = FakeSensorRows()
+    store = SideEffectsStore(rings, max_rows_per_sensor=1)
+    rings.append(_waiting(1, "a", at=1))
+    rings.append(_waiting(1, "b", at=2))
+    store.drain()
+    assert store.unconfirmed() == 2
+    if whole:
+        store.clear(now=10)
+    else:
+        rings.clear("security-sinks", 10)
+        store.drain()
+    assert store.unconfirmed() == 0
+    rings.append(_waiting(1, "c", at=20))
+    rings.append(_waiting(1, "d", at=21))
+    store.drain()
+    assert _targets(store) == {"d"}
+
+
+def test_a_match_waiting_for_its_route_counts_as_not_shown_and_a_check_does_not() -> None:
+    # ported: SecuritySinksServiceTests.aSinkMatchWaitingForItsRequestRouteCannotLookClean
+    rings = FakeSensorRows()
+    routes: dict[str, str] = {}
+    store = SideEffectsStore(rings, route_reader=lambda ids: {key: routes[key] for key in ids if key in routes})
+    now = time.time_ns() // 1_000_000
+    rings.append(sink_row(1, "convert, argument 1", at=now))
+    rings.append(sink_row(2, "MD5", kind=WEAK_DIGEST, at=now))
+    rings.append(process_row("git", request=1, at=now))
+    store.drain()
+    assert store.unconfirmed() == 1
+    routes[f"{1:016x}"] = "GET /search"
+    assert store.pending is not None
+    store.pending._last_read = 0
+    store.drain()
+    assert store.unconfirmed() == 0
+
+
+def test_a_row_the_full_store_has_no_other_row_for_is_counted_as_dropped() -> None:
+    # ported: SideEffectsStore.aggregate (:1218-1220)
+    rings = FakeSensorRows()
+    store = SideEffectsStore(rings, max_rows=1)
+    for index in range(6):
+        rings.append(sink_row(1, "x", kind=f"kind-{index}"))
+    store.drain()
+    assert store.dropped("security-sinks") == 2

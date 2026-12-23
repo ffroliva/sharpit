@@ -6,6 +6,7 @@ adapted from: AbstractCliConformanceTest.testCliAgentCommandsSayTheAgentIsNotAtt
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Iterator
 from pathlib import Path
@@ -206,6 +207,66 @@ def test_the_tool_leaks_neither_a_request_value_nor_a_secret_looking_name(tmp_pa
     assert all(SEEDED not in body for body in bodies)
     assert all(SECRET_NAME not in body for body in bodies)
     assert asked["matched"] == 0
+
+
+@pytest.mark.parametrize("request_values", [True, False])
+def test_the_tools_state_how_far_request_values_were_matched(tmp_path: Path, hook: Hook, request_values: bool) -> None:
+    # adapted from: SideEffectsService.agentReport
+    app, handle = _app(
+        tmp_path,
+        hook,
+        agent_sensors=("processes", "files", "security-sinks"),
+        agent_security_sinks_request_values=request_values,
+    )
+    with _client(app) as client:
+        _seed(client)
+        reports = [call(client, query="security-sinks") for call in (_mcp_call, _cli_call)]
+    handle.uninstall_capture()
+    told = [
+        [report[key] for key in ("requestValueMatching", "requestValuesHeld", "requestValueChecks")]
+        for report in reports
+    ]
+    assert told == [[True, 2, 2] if request_values else [False, -1, -1]] * 2
+
+
+@pytest.mark.parametrize("how", ["sync", "async", "task", "thread"])
+def test_a_credential_value_is_redacted_wherever_the_request_runs_its_code(
+    tmp_path: Path, hook: Hook, how: str
+) -> None:
+    # adapted from: RequestValues.bridgeSensitiveName, whose value BootUI does not hold and so does not redact
+    app, handle = _sinks_app(tmp_path, hook)
+
+    def read(value: str) -> None:
+        hook.fire("open", f"reports/{value}.csv", "r", 0)
+
+    async def read_async(value: str) -> None:
+        await asyncio.sleep(0)
+        read(value)
+
+    @app.get("/sync")
+    def in_sync(token: str) -> None:
+        read(token)
+
+    @app.get("/async")
+    async def in_async(token: str) -> None:
+        await read_async(token)
+
+    @app.get("/task")
+    async def in_task(token: str) -> None:
+        await asyncio.create_task(read_async(token))
+
+    @app.get("/thread")
+    async def in_thread(token: str) -> None:
+        await asyncio.to_thread(read, token)
+
+    with _client(app) as client:
+        assert client.get(f"/{how}?token={SEEDED}").status_code == 200
+        files = _mcp_call(client, query="files")
+        sinks = _mcp_call(client, query="security-sinks")
+    handle.uninstall_capture()
+    assert files["matched"] == 1
+    assert SEEDED not in json.dumps(files)
+    assert sinks["rows"] == []
 
 
 def test_the_limit_argument_is_validated_and_clamped(tmp_path: Path, hook: Hook) -> None:

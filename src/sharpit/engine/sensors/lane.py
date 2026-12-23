@@ -74,6 +74,7 @@ class SensorLane:
         self._on_matcher = on_matcher
         self._checks = checks
         self.attached = False
+        self.interrupted = False
         self.rows = rows or SensorRows()
         self._sync_sinks()
 

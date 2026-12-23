@@ -77,6 +77,7 @@ class Match:
     unreported: frozenset[str] = field(default=frozenset())  # names none of whose spans is among the reported ones
     hashes: tuple[int, ...] = field(default=())  # one per name (_parameter_hashes); empty: the text's own hash serves
     credentials: tuple[bool, ...] = field(default=())  # one per name: the request named it like a credential
+    redact_only: frozenset[str] = field(default=frozenset())  # names held to hide their value: no row and no hash
 
 
 _EMPTY = Match((), (), 0, None, frozenset())
@@ -578,6 +579,10 @@ class RequestValues:
             "partial": self._partial,
             "stopped": self._stopped,
             "busy": self._busy,
+            "values": 0,
+            "expired": 0,
+            "overflow": 0,
+            "pairsSkipped": 0,
             "notKept": 0,
             "dropped": 0,
         }

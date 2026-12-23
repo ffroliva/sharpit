@@ -1191,3 +1191,32 @@ def test_aiohttp_compares_a_relative_url_and_keeps_no_target(tmp_path: Path, liv
     finally:
         handle.uninstall_capture()
     assert [(row["parameter"], row["target"], row["count"]) for row in rows] == [("q", "(text not kept)", 1)]
+
+
+@pytest.mark.parametrize("value", ["Plain.word", "../Plain.word"], ids=["kept by the client", "resolved by the client"])
+@pytest.mark.parametrize("name", ["httpx", "aiohttp"])
+def test_a_credential_parameter_before_another_one_never_takes_or_hides_its_row(
+    tmp_path: Path, live_audit: list[Any], name: str, value: str
+) -> None:
+    # adapted from: RequestValues.bridgeSensitiveName: the row must carry the name of the parameter it stands for
+    del live_audit
+    pytest.importorskip(name)
+    send = _aiohttp_get if name == "aiohttp" else _httpx_get
+    app, handle = _setup(tmp_path)
+
+    with _local_server() as (base, _bodies, _paths):
+
+        @app.get("/fetch")
+        async def fetch(token: str, q: str) -> str:
+            await send(f"{base}/drop/../{token}/{q}")
+            return "ok"
+
+        try:
+            with _client(app) as client:
+                assert client.get(f"/fetch?token={value}&q=alice-smith").status_code == 200
+                rows = _sensor(client, handle)["rows"]
+        finally:
+            handle.uninstall_capture()
+
+    assert [(row["parameter"], row["count"]) for row in rows] == [("q", 1)]
+    assert value not in json.dumps(rows)

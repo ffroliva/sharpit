@@ -11,6 +11,7 @@ from sharpit.engine.collectors.sideeffects.agent_report import (
     LIMITATION_FILES,
     LIMITATION_NETWORK,
     LIMITATION_VALUES,
+    REQUEST_VALUE_KEYS,
     agent_limitations,
 )
 from sharpit.engine.collectors.sideeffects.service import SideEffectsService
@@ -18,6 +19,7 @@ from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.mcp import PROMPTS
 from sharpit.engine.sensors.floor import SIDE_EFFECTS_LIMITATIONS
 from sharpit.engine.sensors.rows import SensorRows
+from sharpit.engine.sensors.sinks.checks import GroupStatus
 
 REQUEST = "0123456789abcdef"
 SEEDED = "cnry7Q4x"
@@ -108,6 +110,7 @@ def test_the_report_keys_follow_the_dto_order_and_no_match_says_so() -> None:
         "rows",
         "omitted",
         "limitations",
+        *REQUEST_VALUE_KEYS,
     ]
     assert report["query"] == "nothing"
     assert 'No row matched "nothing": call get_side_effects without a query to list them.' in report["limitations"]
@@ -248,3 +251,112 @@ def test_without_the_lane_the_agent_report_is_unavailable_with_its_reason() -> N
     assert report["unavailableReason"].startswith("Requires the sharpit agent:")
     assert report["rows"] == []
     assert report["matched"] == 0
+
+
+_COUNTERS = (
+    "valuesTooLong",
+    "valuesOverCount",
+    "tableFull",
+    "expired",
+    "partial",
+    "overflow",
+    "stopped",
+    "busy",
+    "refusedHandoff",
+    "notKept",
+    "errors",
+    "pairsSkipped",
+)
+
+
+def _matching_service(
+    status: dict[str, int], *, on: bool = True, interrupted: bool = False, sinks: tuple[GroupStatus, ...] = ()
+) -> tuple[SideEffectsService, SensorRows]:
+    service, rows = _service()
+    lane = service.capture.sensors
+    lane.holder_status = lambda: status
+    lane.is_on = lambda _name: on
+    lane.interrupted = interrupted
+    lane.text_sinks = lambda: sinks
+    return service, rows
+
+
+def _status(**counts: int) -> dict[str, int]:
+    return {"requests": 1, "values": 3, "checks": 5, "dropped": 0, **dict.fromkeys(_COUNTERS, 0), **counts}
+
+
+def _values(report: dict[str, object]) -> list[object]:
+    return [report[key] for key in REQUEST_VALUE_KEYS]
+
+
+def test_agent_report_defaults_when_unavailable() -> None:
+    # ported: SideEffectsAgentReport's short constructor (:53-63)
+    assert _values(SideEffectsService(None).agent_report(None, None)) == [None, 0, -1, -1, -1]
+
+
+def test_with_matching_off_the_counts_are_unknown_never_zero() -> None:
+    # ported: SideEffectsService.holderCount (:1211-1221)
+    service, _rows = _service()
+    assert _values(service.agent_report(None, None)) == [False, 0, -1, -1, -1]
+
+
+def test_the_report_states_matching_its_values_and_its_checks() -> None:
+    # ported: SecuritySinksServiceTests.theAgentReportStatesRequestValueMatchingAndUnconfirmedMatchesAsFields
+    service, rows = _matching_service(_status())
+    _sink(rows, numeric=True)
+    assert _values(service.agent_report(None, None)) == [True, 1, 3, 0, 5]
+    assert service.store is not None
+    assert service.store.pending is not None
+    service.store.pending._last_read = 0  # the routes are read at most every 250 ms
+    _sink(rows, numeric=True, requestId="fedcba9876543210", rawHash=RAW_HASH + 1)
+    assert _values(service.agent_report(None, None)) == [True, 0, 3, 0, 5]
+
+
+def test_a_sensor_switched_off_matches_nothing() -> None:
+    service, _rows = _matching_service(_status(), on=False)
+    assert service.agent_report(None, None)["requestValueMatching"] is False
+
+
+@pytest.mark.parametrize("counter", _COUNTERS)
+def test_every_gap_in_matching_counts_as_a_skipped_check(counter: str) -> None:
+    # ported: SecuritySinksServiceTests.theAgentReportCountsTruncatedChecksAndExcludedValuesAsIncomplete
+    service, _rows = _matching_service(_status(**{counter: 2}))
+    assert service.agent_report(None, None)["requestValueChecksSkipped"] == 2
+
+
+def test_a_counter_that_is_missing_leaves_the_skipped_checks_unknown() -> None:
+    # ported: SideEffectsService.holderCount (:1211-1221)
+    status = _status()
+    del status["expired"]
+    service, _rows = _matching_service(status)
+    assert service.agent_report(None, None)["requestValueChecksSkipped"] == -1
+
+
+def test_a_match_the_ring_or_the_waiting_list_dropped_counts_as_a_skipped_check() -> None:
+    service, rows = _matching_service(_status())
+    rows.count_dropped("security-sinks")
+    assert service.store is not None
+    assert service.store.pending is not None
+    service.store.pending.dropped_by_sensor["security-sinks"] = 1
+    assert service.agent_report(None, None)["requestValueChecksSkipped"] == 2
+
+
+@pytest.mark.parametrize(("reason", "skipped"), [(None, 3), ("its function was renamed", -1)])
+def test_a_text_sink_that_is_off_or_could_not_read_leaves_a_gap(reason: str | None, skipped: int) -> None:
+    sink = GroupStatus("templates", reason, (), errors=1, runtime_calls=9, unread=2)
+    service, _rows = _matching_service(_status(), sinks=(sink,))
+    assert service.agent_report(None, None)["requestValueChecksSkipped"] == skipped
+
+
+def test_an_interrupted_sensor_leaves_a_gap() -> None:
+    # ported: SecuritySinksServiceTests.switchingTheSinkSensorLeavesAStickyCaptureGap
+    service, _rows = _matching_service(_status(), interrupted=True)
+    assert service.agent_report(None, None)["requestValueChecksSkipped"] == 1
+
+
+def test_clearing_the_recording_leaves_a_gap() -> None:
+    # ported: SecuritySinksServiceTests.clearingRecordedOrPendingSinkMatchesCannotRestoreCompleteCapture
+    service, rows = _matching_service(_status())
+    _sink(rows, numeric=True)
+    service.clear_recording()
+    assert _values(service.agent_report(None, None)) == [True, 0, 3, 1, 5]

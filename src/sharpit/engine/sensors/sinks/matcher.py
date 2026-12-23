@@ -313,7 +313,7 @@ class SinkMatcher:
         return self._build_rows(_KIND_LABELS[kind], match, text, target, req, call_site)
 
     def holder_status(self) -> dict[str, int]:
-        return self._values.status()
+        return {**self._values.status(), "refusedHandoff": 0, "errors": 0}
 
     def request_ended(self, request_id: str) -> None:
         self._values.end(request_id)
