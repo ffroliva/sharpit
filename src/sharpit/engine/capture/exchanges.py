@@ -48,7 +48,7 @@ def status_family(status: int) -> str:
 
 def _iso(epoch_ns: int) -> str:
     """ISO-8601 UTC with milliseconds and ``Z``, as Jackson writes an ``Instant``."""
-    stamp = datetime.fromtimestamp(epoch_ns // 1_000_000_000, UTC).strftime("%Y-%m-%dT%H:%M:%S")
+    stamp = datetime.fromtimestamp(epoch_ns // 1_000_000_000, UTC).isoformat()[:19]  # cheaper than strftime
     return f"{stamp}.{epoch_ns // 1_000_000 % 1000:03d}Z"
 
 
@@ -113,7 +113,9 @@ def _user_name(user: object) -> str | None:
     simple = _simple_user(type(user))
     if simple is not None:
         own = vars(simple)
-        if all(inspect.getattr_static(type(user), n, None) is own[n] for n in ("is_authenticated", "display_name")):
+        if simple is type(user) or all(
+            inspect.getattr_static(type(user), n, None) is own[n] for n in ("is_authenticated", "display_name")
+        ):
             return _plain(user, "username", str)  # those two properties only return True and this field
         return None
     if _plain(user, "is_authenticated", bool) is not True:
