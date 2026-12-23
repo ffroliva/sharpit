@@ -3,6 +3,7 @@ MCP and CLI tools."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -23,6 +24,13 @@ LOCAL = ("127.0.0.1", 50000)
 POOLS = "/sharpit/api/database-connection-pools/pools"
 SIZING = "/sharpit/api/database-connection-pools/sizing"
 SIZING_TOOL = "get_database_connection_pool_sizing"
+
+
+@pytest.fixture(autouse=True)
+def clean_listeners(no_earlier_pools: None) -> Iterator[None]:
+    sqla.detach_all()
+    yield
+    sqla.detach_all()
 
 
 def _install(*engines: Any, **options: Any) -> tuple[TestClient, SharpitHandle]:
@@ -116,8 +124,8 @@ def test_with_the_sql_trace_panel_off_every_pool_is_listed_and_undecided(tmp_pat
 
 @pytest.mark.parametrize("ask", [_mcp, _cli], ids=["mcp", "cli"])
 def test_the_sizing_tool_names_the_captures_low_footprint_mode_paused(tmp_path: Path, ask: Any):
-    client = _client(_queue_pool(tmp_path))
-    _cli(client, "enable_low_footprint")
+    client, handle = _install(_queue_pool(tmp_path))
+    handle.context.peek("low-footprint").suspend()  # not the action, which also collects the whole heap
     answer = ask(client, SIZING_TOOL)
     notice = answer.get("lowFootprint", {})
     assert notice.get("components") == ["runtime-journal", "sqla-listeners"]
