@@ -102,7 +102,8 @@ _ORACLE_LOGIN = re.compile(
 
 
 def _may_hold_oracle_login(text: str) -> bool:
-    return any(end in text for end in ("@", "%40", MASK)) and "oracle" in text.lower()
+    # no any(): this runs for every header, and a generator costs more than the three searches
+    return ("@" in text or "%40" in text or MASK in text) and "oracle" in text.lower()
 
 
 def _mask_oracle_login(m: re.Match[str]) -> str:
