@@ -174,7 +174,8 @@ def _unbounded_read_findings(
             continue
         location = f" at {fact.location}" if fact.location else ""
         message = (
-            f"{fact.route} materialized {fact.loaded} {fact.entity} rows for page size {fact.page_size}{location}; "
+            f"{fact.template or fact.route} materialized {fact.loaded} {fact.entity} rows for page size "
+            f"{fact.page_size}{location}; "
             f"masked statement: {fact.statement}"
         )
         found.append(

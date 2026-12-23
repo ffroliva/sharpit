@@ -71,6 +71,13 @@ and the project uses [Semantic Versioning](https://semver.org/).
   context variable gives no row. While Jinja2 is watched, the sensor holds one `sys.monitoring` tool id. Text that a
   loader returns (`DictLoader`, `FunctionLoader`), Mako, `string.Template`, Django and Chameleon are not observed. The
   sensor's reason counts the sources it could not check, such as `markupsafe.Markup`.
+- Request-value matching of the `security-sinks` sensor also checks the URLs given to `httpx`, `httpx2` and `aiohttp`,
+  before the call connects, so a host that does not resolve gives a row too. `requests`, `urllib3` and `http.client` are
+  still seen only once connected, and `httpx` only with the URL a call starts with, not one a redirect leads to. A call
+  the application makes to itself through `ASGITransport` gives a row. While one of the three libraries is watched, the
+  sensor holds one `sys.monitoring` tool id. The sensor's reason counts the requests it could not read. The URL text a
+  call was given is compared as well as the URL the library makes of it, so `../admin` in a path gives a row; a `URL`
+  object, a request built beforehand, `requests` and `urllib3` are compared only after `../` is resolved.
 
 ### Changed
 
@@ -103,6 +110,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- An outbound URL row of the `security-sinks` sensor hides its host when the host holds a secret, such as an AWS access
+  key ID used as a subdomain, whichever client made the call and at every exposure. Side Effects, its MCP tool and its
+  CLI command showed such a host. A JWT or a Google API key in a host that the client wrote in small letters is not
+  recognized.
 - An invalid `SHARPIT_VULNERABILITIES_OSV_BASE_URI` disables OSV scanning, and an invalid
   `SHARPIT_VULNERABILITIES_EPSS_BASE_URI` skips EPSS enrichment. Both previously fell back to the public endpoint, so a
   mistyped private mirror address sent the dependency inventory or CVE identifiers to a third party. A URI with user
@@ -126,6 +137,18 @@ and the project uses [Semantic Versioning](https://semver.org/).
   application and for a mount path, in HTTP Exchanges, in the request profile and, with the runtime journal off, in Live
   Activity, and in their MCP tools and CLI commands. Exceptions showed it after a validation error of a route declared
   on the application. Outputs read from the journal replaced the whole route by `******`; they now mask that part only.
+- The same part is masked wherever the route table itself is shown: Mappings, FastAPI Security (endpoints, middleware
+  stacks and the explained route), the error contract, and the findings and notes of the REST API, Security, FastAPI and
+  Pentesting advisors and Runtime Insights, with their MCP tools and CLI commands. 0.12.0 showed a key as written in
+  Mappings, FastAPI Security and the error contract, and a session id in a matrix parameter (`/hooks/x;sid=<id>/items`)
+  in the advisors as well. A search in Mappings no longer matches the hidden part. The masked template is the same on
+  every screen; two routes that differ only in the hidden part keep their own rows and are not reported as duplicates.
+  In HTTP Probe, a route picked from the list has the mask in its path: type the hidden part to send the request. The
+  `basePath` of Mappings and the `contextPath` of Overview are masked the same way. Overview's link to the API
+  documentation is unchanged: a secret in `docs_url` is still shown there.
+- Runtime Insights no longer lists a reached route with a masked part as not exercised.
+- The pytest finding `sharpit.unbounded-read` names the whole route, with the prefix of its router and mounts, and masks
+  only its secret-shaped part. Stored baselines of routes without such a part still match.
 - A request with a non-standard method that its route does not declare is shown in HTTP Exchanges under its masked path,
   not under the route that refused it.
 - SEC-AUTHZ-002 and the pentesting route exposure checks (PT-A05-016, PT-A05-040) no longer treat a route behind an

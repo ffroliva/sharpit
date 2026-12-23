@@ -373,7 +373,7 @@ def test_unbounded_read_factor_default_and_override() -> None:
 
 
 def test_unbounded_read_facts_and_budget_survive_json_round_trip() -> None:
-    fact = UnboundedReadFact("/teams", "SELECT * FROM teams", "Team", 52, 5, False, "app.py:12")
+    fact = UnboundedReadFact("/teams", "SELECT * FROM teams", "Team", 52, 5, False, "app.py:12", "/api/teams")
     original = TestFacts(
         TestKey(NODE, "gw0", 1),
         phases={"call": PhaseFacts(unbounded_reads=[fact])},
@@ -384,6 +384,14 @@ def test_unbounded_read_facts_and_budget_survive_json_round_trip() -> None:
     assert restored.phases["call"].unbounded_reads == [fact]
     assert restored.budget is not None
     assert restored.budget.unbounded_read_factor == 3
+
+
+def test_unbounded_read_names_the_whole_route_and_keeps_its_stored_identity() -> None:
+    fact = UnboundedReadFact("/teams", "SELECT teams", "Team", 52, 5, False, None, "/api/teams")
+    (found,) = evaluate_test(_facts(call=PhaseFacts(unbounded_reads=[fact])), Budget(None, False, 0), 5, ())
+
+    assert found.message.startswith("/api/teams materialized 52 Team rows")
+    assert found.identity == "/teams:SELECT teams"  # what a baseline written before the prefix was shown holds
 
 
 def test_lookup_query_does_not_add_to_count() -> None:

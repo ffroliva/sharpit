@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 from pathlib import Path
 from typing import Any
 
@@ -214,3 +215,32 @@ def test_unbounded_read_factor_environment_override_reaches_gate(
     findings = [finding for finding in data["findings"] if finding["ruleId"] == RULE]
 
     assert findings == []
+
+
+def test_unbounded_read_names_the_whole_route_with_its_secret_masked(pytester: pytest.Pytester) -> None:
+    secret = "AKIA" + secrets.token_hex(8).upper()
+    _spike_project(pytester)
+    with (pytester.path / "fixture.py").open("a", encoding="utf-8") as source:
+        source.write(
+            "\n\nfrom fastapi import APIRouter\n\nrouter = APIRouter()\nrouter.get('/teams')(teams)\nsub = FastAPI()\n"
+            "sub.get('/teams')(teams)\n"
+            f"app.get('/direct/x;sid={secret[4:]}/teams')(teams)\n"
+            f"app.include_router(router, prefix='/include/{secret}')\n"
+            f"app.mount('/mount/{secret}', sub)\n"
+        )
+    pytester.makepyfile(
+        test_teams="import pytest\nfrom fastapi.testclient import TestClient\nfrom fixture import app\n\n"
+        f"@pytest.mark.parametrize('kind', ['direct/x;sid={secret[4:]}', 'include/{secret}', 'mount/{secret}'], ids=['a', 'b', 'c'])\ndef test_page(kind):\n"
+        f"    assert TestClient(app).get(f'/{{kind}}/teams?limit=5').status_code == 200\n"
+    )
+    result = pytester.runpytest_subprocess(
+        "--sharpit", "--sharpit-app=fixture:app", "--sharpit-report=report.json", "-q", "-n", "0"
+    )
+
+    findings = [finding for finding in _report(pytester)["findings"] if finding["ruleId"] == RULE]
+    named = sorted(
+        finding["message"].partition(" materialized ")[0].replace(secret[4:], "<raw>") for finding in findings
+    )
+    assert named == ["/direct/x;sid=******/teams", "/include/******/teams", "/mount/******/teams"]
+    outputs = {"report": (pytester.path / "report.json").read_text("utf-8"), "terminal": "\n".join(result.outlines)}
+    assert [name for name, text in outputs.items() if secret[4:] in text] == []

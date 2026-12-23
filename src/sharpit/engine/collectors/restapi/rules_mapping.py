@@ -27,17 +27,22 @@ def _map001(route: ApiRouteInfo) -> str | None:
     return f"GET combined with {', '.join(mutating)}" if "GET" in route.methods and mutating else None
 
 
+def _any_parameter(path: str) -> str:
+    return re.sub(r"\{([^}:]+)(:[^}]+)?\}", lambda match: "{*" + (match.group(2) or "") + "}", path)
+
+
 def _map002(routes: Sequence[ApiRouteInfo], _handlers: Sequence[str]) -> list[Violation]:
-    by_route: dict[tuple[str, str], list[str]] = {}
+    by_route: dict[tuple[str, str], tuple[str, list[str]]] = {}
     for route in routes:
+        shown = _any_parameter(route.path)
+        declared = _any_parameter(route.declared or route.path)  # two routes that differ only in a secret do not clash
         for method in route.methods:
-            path = re.sub(r"\{([^}:]+)(:[^}]+)?\}", lambda match: "{*" + (match.group(2) or "") + "}", route.path)
-            by_route.setdefault((method, path), []).append(route.handler)
+            by_route.setdefault((method, declared), (shown, []))[1].append(route.handler)
     return [
         Violation(
             f"{method} {path}", f"{method} {path} with matching dispatch conditions handled by {', '.join(handlers)}"
         )
-        for (method, path), handlers in by_route.items()
+        for (method, _), (path, handlers) in by_route.items()
         if len(handlers) > 1
     ]
 

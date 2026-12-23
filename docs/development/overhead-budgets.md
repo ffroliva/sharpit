@@ -184,6 +184,37 @@ in which case an absolute budget measured on CI's interpreter replaces it.
   measured on the Windows leg. A smaller regression than that passes this row; the other URL sink rows keep their
   absolute budgets.
 
+### URLs of httpx and aiohttp, 10.0 µs a call without a match (new rows, 2026-12-23)
+
+`tests/engine/test_text_sink_overhead.py` times what the watch of `httpx.Client.send` and of aiohttp's
+`BaseConnector.connect` adds to a call. Outside a request the budget is 6.0 µs and for a matched URL 120 µs, as for the
+other sinks. A URL compared with 32 values and not matched has a budget of its own, `UNMATCHED_CLIENT_BUDGET`.
+
+- **Measured.** Eight alternating rounds against the version before the text a call was given was compared (Windows 11,
+  CPython 3.13.7, a machine at about 18 % load, medians in µs):
+
+  | Row | httpx, before | httpx | aiohttp, before | aiohttp |
+  |---|---|---|---|---|
+  | outside a request | 0.58 | 0.59 | 0.65 | 0.62 |
+  | no match, values a client leaves as they are | 4.61 | 4.38 | 4.94 | 4.50 |
+  | no match, values a client may rewrite | 4.70 | 4.96 | 4.69 | 5.24 |
+  | one row | 55.3 | 55.3 | 54.7 | 57.7 |
+
+  The template row beside them measured 2.92 and 2.88 µs. Both rows without a match keep the same budget.
+- **What the two rows without a match are.** Values of small letters, digits, `-` and `_` cannot be rewritten by a
+  client, so only the URL that is sent is compared. For any other value the text the call was given is read from the
+  library's own calling function as well. A text that differs from the URL sent, as one with `../`
+  or a default port does, is compared too. No row times that: with 32 values it took 20.9 and 21.3 µs against 8.6 and
+  8.9 µs for a text that does not differ (five rounds, a machine loaded to where the template row took 4.5 µs).
+- **What was made cheaper.** Reading a frame's `f_code` raises an audit event that the sensor's own hook receives, so
+  the caller is recognized by its module's name. The URL's parts are checked where they are read, and a URL with nothing
+  to decode is compared without being split.
+- **Why not the 7.5 µs of an audit event.** The event carries the URL's text. Here the caller's frame, the request and
+  the URL's stored parts are read first. At 7.5 µs the row would sit as close to its budget as the 32-value rows of the
+  audit event did before a slower runner moved them.
+- **Consequences.** The rows fail when the path costs about twice its measured median. For scale, `httpx.Client.get`
+  over a mock transport, without a network, took 160 µs on the same machine.
+
 ## Removed budgets
 
 ### security-logs hook per request (removed 2026-11-04, owner's decision)

@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -608,6 +609,7 @@ class CaptureMiddleware:
                 time.perf_counter_ns(),
                 None,
                 scope=scope,
+                template=partial(capture_exceptions.route_template, scope, root_path, wiring.app, self.ctx.masker),
             )
         except Exception as exc:  # noqa: BLE001 - a capture failure never changes the host's response
             wiring.hook_failed(REQUEST_START, exc)
