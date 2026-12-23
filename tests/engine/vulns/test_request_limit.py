@@ -98,7 +98,7 @@ def advisory(base_uri: str, timeout: float = 5.0) -> str:
 # --- the limit -------------------------------------------------------------------------------------------------------
 
 
-# ported: ScanDeadline.sendBounded (the whole exchange has one limit)
+# derived: BootUI ScanDeadline.sendBounded (the whole exchange has one limit)
 def test_osv_headers_that_keep_coming_end_with_the_request_limit(serve: Serve) -> None:
     server = serve(slowly(ADVISORY))
     result, elapsed = timed(lambda: OsvClient(server.base_uri, LIMIT).vuln("V-1"))

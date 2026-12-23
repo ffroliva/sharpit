@@ -177,8 +177,6 @@ class _TimedConnection(http.client.HTTPConnection):
     left when connecting began.
     """
 
-    sock: Any
-
     def __init__(self, *args: Any, **options: Any) -> None:
         super().__init__(*args, **options)
         self._left = left = _LEFT.get()
@@ -197,7 +195,7 @@ class _TimedConnection(http.client.HTTPConnection):
     def send(self, data: Any) -> None:
         if self.sock is None:
             self.connect()
-        self.sock.settimeout(self._left())  # for all of ``data``: ``sendall`` does not start it again
+        cast("Any", self.sock).settimeout(self._left())  # for all of ``data``: ``sendall`` does not start it again
         super().send(data)
 
 
