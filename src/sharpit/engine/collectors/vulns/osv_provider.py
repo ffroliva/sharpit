@@ -9,9 +9,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FutureTimeoutError
 from datetime import datetime
+from functools import partial
 from typing import Any
 
 from sharpit.engine.collectors.vulns.cvss import SEVERITIES
@@ -19,10 +18,15 @@ from sharpit.engine.collectors.vulns.deadline import SCAN_DEADLINE_EXCEEDED, Sca
 from sharpit.engine.collectors.vulns.interpreter import Finding, interpret
 from sharpit.engine.collectors.vulns.inventory import Package
 from sharpit.engine.collectors.vulns.osv import OsvClient, OsvError, QueryResult
-from sharpit.engine.collectors.vulns.provider import ScannedDependency, ScanOutcome, ScanRequest
+from sharpit.engine.collectors.vulns.provider import (
+    DEFAULT_SCANNER,
+    OSV_ID,
+    ScannedDependency,
+    ScanOutcome,
+    ScanRequest,
+)
+from sharpit.engine.collectors.vulns.provider_support import partial_message, run_workers
 
-PROVIDER_ID = "osv"
-DISPLAY_NAME = "OSV.dev"
 DISABLED_MESSAGE = "OSV scanning is disabled. Set SHARPIT_VULNERABILITIES_OSV_ENABLED=true to allow on-demand scans."
 ADVISORY_FETCH_CONCURRENCY = 10
 
@@ -49,11 +53,11 @@ class OsvVulnerabilityProvider:
 
     @property
     def id(self) -> str:
-        return PROVIDER_ID
+        return OSV_ID
 
     @property
     def display_name(self) -> str:
-        return DISPLAY_NAME
+        return DEFAULT_SCANNER
 
     @property
     def enabled(self) -> bool:
@@ -102,56 +106,12 @@ class OsvVulnerabilityProvider:
 
     def _fetch(self, ids: list[str], deadline: ScanDeadline) -> tuple[dict[str, dict[str, Any]], set[str], int]:
         """Advisory details over a bounded pool (BootUI ``fetchVulnerabilities``): (docs, withdrawn ids, failures)."""
-        if not ids:
-            return {}, set(), 0
-        if deadline.check_expired():
-            return {}, set(), len(ids)
         limit = self._fetch_concurrency() if callable(self._fetch_concurrency) else self._fetch_concurrency
-        pool = ThreadPoolExecutor(min(max(1, limit), len(ids)), thread_name_prefix="sharpit-osv")
-        try:
-            futures = [pool.submit(self._fetch_one, vuln_id, deadline) for vuln_id in ids]
-            return _collect_fetch_results(ids, futures, deadline)
-        finally:
-            pool.shutdown(wait=False, cancel_futures=True)
-
-    def _fetch_one(self, vuln_id: str, deadline: ScanDeadline) -> dict[str, Any] | None:
-        try:
-            return self._client.vuln(vuln_id, deadline)
-        except Exception:  # BootUI counts any failed fetch task (its ExecutionException included) as one failure
-            return None
-
-
-def _collect_fetch_results(
-    ids: list[str], futures: list[Future[dict[str, Any] | None]], deadline: ScanDeadline
-) -> tuple[dict[str, dict[str, Any]], set[str], int]:
-    docs: dict[str, dict[str, Any]] = {}
-    withdrawn: set[str] = set()
-    failed = 0
-    for index, (vuln_id, future) in enumerate(zip(ids, futures, strict=True)):
-        try:
-            if future.done():
-                doc = future.result()
-            else:
-                remaining = deadline.remaining()
-                if remaining <= 0:
-                    deadline.mark_expired()
-                    failed += _cancel_pending(futures[index:])
-                    break
-                doc = future.result(timeout=remaining)
-        except FutureTimeoutError:
-            deadline.mark_expired()
-            failed += _cancel_pending(futures[index:])
-            break
-        except Exception:
-            doc = None
-        failed += _record_document(vuln_id, doc, docs, withdrawn)
-    return docs, withdrawn, failed
-
-
-def _cancel_pending(futures: list[Future[dict[str, Any] | None]]) -> int:
-    for future in futures:
-        future.cancel()
-    return len(futures)
+        fetched = run_workers([partial(self._client.vuln, vuln_id, deadline) for vuln_id in ids], limit, deadline)
+        docs: dict[str, dict[str, Any]] = {}
+        withdrawn: set[str] = set()
+        failed = sum(_record_document(id_, doc, docs, withdrawn) for id_, doc in zip(ids, fetched, strict=True))
+        return docs, withdrawn, failed
 
 
 def _record_document(
@@ -254,6 +214,4 @@ def _scan_message(
         reasons.append(f"{failed_packages} {noun} not completed")
     if failed_fetches > 0:
         reasons.append(f"{failed_fetches} advisory {'fetch' if failed_fetches == 1 else 'fetches'} failed")
-    if not reasons:
-        return "Scan completed against OSV.dev."
-    return "Scan completed against OSV.dev, but " + "; ".join(reasons) + "."
+    return partial_message(DEFAULT_SCANNER, reasons)

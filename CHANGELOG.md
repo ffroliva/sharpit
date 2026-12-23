@@ -74,6 +74,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- A vulnerability scan that reaches its deadline returns after its advisory fetches have ended, so no fetch thread
+  outlives the scan. It could return while they were still running.
 - Runtime Insights states why each of `heap-growth-after-gc`, `changed-code-not-executed`, `proxy-bypass`,
   `transactional-listener-skipped`, `after-commit-writes` and `paged-without-order` does not apply, instead of
   reporting that sharpit has not implemented it.

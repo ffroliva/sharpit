@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (192 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (193 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -904,3 +904,4 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (192 entries):
 | providers | vulns:provider-tls | adapted | Requests with a credential build their own verifying TLS context, because an application can switch off the checks of Python's default context for the whole process. A private certificate authority is trusted through SSL_CERT_FILE, where BootUI uses the JVM trust store. |
 | providers | vulns:provider-failure-text | adapted | A failed provider request gives a fixed text for its cause, where BootUI shows the exception text after replacing the credential shapes it recognizes, because an unrecognized shape would reach the report. |
 | providers | vulns:provider-body | adapted | An answer that is not valid UTF-8 is refused, where BootUI replaces the invalid bytes and reads on, because a package name or version with replaced characters could match nothing and look clean. |
+| providers | vulns:provider-threads | adapted | A scan returns only when its fetch threads have ended, where BootUI interrupts them and returns, because Python cannot interrupt a thread that waits on a socket. Advisories fetched while the deadline passes are kept. A slow host name lookup, or an OSV server that sends its response headers slowly, can therefore extend a scan past its deadline. |
