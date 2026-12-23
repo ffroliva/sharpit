@@ -65,11 +65,15 @@ _FORWARDED_HEADERS = frozenset(
 
 def has_forwarding_header(headers: Mapping[str, str]) -> bool:
     """True when any header name (lower case) says the request came through a layer that knows the caller's address."""
-    return any(
+    return any(map(_is_forwarding_name, headers))
+
+
+@lru_cache(maxsize=256)  # by name alone, which repeats on every request; a header value never comes here
+def _is_forwarding_name(name: str) -> bool:
+    return (
         name in _FORWARDED_HEADERS
         or name.startswith(_FORWARDED_PREFIXES)
-        or (name.endswith(_FORWARDED_SUFFIXES) and _FORWARDED_NAME.search(name))
-        for name in headers
+        or (name.endswith(_FORWARDED_SUFFIXES) and _FORWARDED_NAME.search(name) is not None)
     )
 
 

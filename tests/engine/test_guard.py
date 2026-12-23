@@ -97,6 +97,7 @@ from sharpit.engine.guard import (
     SESSION_COOKIE,
     Denial,
     RequestFacts,
+    _is_forwarding_name,
     decide_guard,
     detect_container_gateway,
     extract_origin_host,
@@ -1173,3 +1174,13 @@ def test_a_very_long_header_name_is_classified_in_linear_time() -> None:
     start = time.perf_counter()
     assert not has_forwarding_header({name: "1"})
     assert time.perf_counter() - start < 0.05
+
+
+def test_the_forwarding_name_cache_is_bounded_and_keeps_no_value() -> None:
+    _is_forwarding_name.cache_clear()
+    for value in ("203.0.113.9", "198.51.100.7"):
+        assert has_forwarding_header({"x-real-ip": value})
+    assert _is_forwarding_name.cache_info().currsize == 1
+    for i in range(1000):
+        assert not has_forwarding_header({f"x-name-{i}": ""})
+    assert _is_forwarding_name.cache_info().currsize <= 256
