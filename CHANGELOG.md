@@ -95,6 +95,17 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- On current FastAPI versions, a route from `include_router` keeps its full template, prefix included, in HTTP Exchanges,
+  Live Activity and Runtime Insights: `/api/items/{item_id}` instead of the masked path `/api/items/{value}`. Its
+  `routeSource` is `FRAMEWORK_TEMPLATE`. Outside `FULL` exposure, a validation error of such a route is recorded in
+  Exceptions with the template instead of the request path.
+- A secret-shaped part of a declared route or mount path, such as a key in `/hooks/<key>/items/{item_id}`, is masked
+  under the default exposure wherever the recorded route is shown. 0.12.0 showed it, for a route declared on the
+  application and for a mount path, in HTTP Exchanges, in the request profile and, with the runtime journal off, in Live
+  Activity, and in their MCP tools and CLI commands. Exceptions showed it after a validation error of a route declared
+  on the application. Outputs read from the journal replaced the whole route by `******`; they now mask that part only.
+- A request with a non-standard method that its route does not declare is shown in HTTP Exchanges under its masked path,
+  not under the route that refused it.
 - Security sinks: a request parameter that stayed the same is no longer confirmed because another parameter of the same
   request changed. A match is confirmed when two requests change the parameter itself and the text it reaches.
 - The `*_violations` tools refuse `offset: null` with "Argument 'offset' must be an integer", as every tool refuses

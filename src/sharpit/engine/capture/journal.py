@@ -40,6 +40,7 @@ from typing import Any, NamedTuple, Protocol, cast
 
 from sharpit.engine import sqltext
 from sharpit.engine.capture.journal_events import http_route, opens_execution
+from sharpit.engine.capture.route_totals import RouteTotals, RouteTotalsSnapshot
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.sqltext import Dialect
 
@@ -387,6 +388,7 @@ class RuntimeJournal:
         self._accepted: dict[str, int] = {}
         self._dropped: Counter[str] = Counter()
         self._evicted = 0
+        self._route_totals = RouteTotals()
         self._clears = 0  # internal clear boundary; not part of RuntimeJournalStatusDto
         self._cleared_events = False
         self._http_suspended = False
@@ -496,6 +498,8 @@ class RuntimeJournal:
         if not self._accepting or (self.sources is not None and source not in self.sources):
             self._dropped[source] += 1  # suspended, or a source not configured: counted, never silently lost
             return False
+        if source == "http":
+            self._route_totals.record_event(cast("Mapping[str, object]", stored))  # kept or not: counted, as BootUI
         stamp = time.time_ns() // 1_000_000
         max_bytes = self.max_bytes
         if size > max_bytes:
@@ -735,6 +739,7 @@ class RuntimeJournal:
                     self._cleared_events = True
                 self._events, self._kept, self._bytes, self._flagged = deque(), deque(), 0, 0
                 self._clears += 1
+                self._route_totals.clear()
                 self._evicted_traces.clear()
             now = time.time_ns() // 1_000_000
             latest = 0  # a running max: no list of up to ``max_events`` starts is built
@@ -777,6 +782,15 @@ class RuntimeJournal:
             "agentEvidence": None,
             **DURABLE_STATUS_DEFAULTS,
         }
+
+    def route_totals(self) -> RouteTotalsSnapshot:
+        """The requests of each route since the last clear, those of evicted events included, the route masked as
+        ``records`` masks it."""
+        with self._lock:  # first, as a writer takes them: an offer a finalizer makes here is refused, never waits
+            totals = self._route_totals.snapshot()
+        shown = self._masked("http", ({"route": row.route} for row in totals.routes))
+        rows = zip(totals.routes, shown, strict=True)
+        return totals._replace(routes=tuple(row._replace(route=cast("str | None", s["route"])) for row, s in rows))
 
     def request_routes(self, ids: AbstractSet[str]) -> dict[str, str]:
         """Route labels for requested HTTP events still retained in the journal."""

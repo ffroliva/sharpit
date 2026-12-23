@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -13,6 +14,8 @@ from starlette.routing import Mount, Route
 
 from fastapi import APIRouter, FastAPI
 from sharpit import install
+from sharpit.engine.masking import Exposure, Masker
+from sharpit.fastapi.capture_exceptions import route_template
 
 LOCAL = ("127.0.0.1", 50000)
 API = "/sharpit/api/http-exchanges"
@@ -159,6 +162,64 @@ def test_an_include_router_prefix_under_a_mount_is_never_lost() -> None:
     row = _route_row(client)
     assert row["route"].startswith("/sub/catalog/items/")
     assert "12345" not in row["route"]
+
+
+@pytest.mark.parametrize(
+    ("path", "route"),
+    [
+        ("/api/items/12345", "/api/items/{i}"),
+        ("/acme/shop/v1/items/12345", "/{tenant}/shop/v1/items/{i}"),
+        ("/sub/catalog/items/12345", "/sub/catalog/items/{i}"),
+    ],
+    ids=["include", "nested-include", "include-under-mount"],
+)
+def test_an_included_route_is_its_full_template(path: str, route: str) -> None:
+    items, shop = APIRouter(), APIRouter()
+    items.get("/items/{i}")(lambda i: {})
+    shop.include_router(items, prefix="/v1")
+    app, sub = FastAPI(), FastAPI()
+    app.include_router(items, prefix="/api")
+    app.include_router(shop, prefix="/{tenant}/shop")
+    sub.include_router(items, prefix="/catalog")
+    app.mount("/sub", sub)
+    install(app, enabled="ON", show_banner=False)
+    client = TestClient(app, base_url="http://localhost", client=LOCAL)
+
+    client.get(path)
+
+    row = _route_row(client)
+    assert (row["route"], row["routeSource"]) == (route, "FRAMEWORK_TEMPLATE")
+
+
+def test_a_context_of_another_route_does_not_name_the_route() -> None:
+    route, other = Route("/items/{i}", lambda _: None), Route("/items/{i}", lambda _: None)
+    foreign = SimpleNamespace(original_route=other, path="/{anything}/{i}")
+    state = {"effective_route_context": foreign}
+    scope = {"path": "/items/7", "root_path": "", "method": "GET", "route": route, "fastapi": state}
+
+    assert route_template(scope, "", FastAPI(), Masker(Exposure.MASKED, True)) == "/items/{i}"
+
+
+@pytest.mark.parametrize(
+    ("declared", "method", "expected"),
+    [
+        (["PURGE"], "PURGE", "/items/{i}"),
+        (["PURGE"], "VERB1", None),
+        (None, "VERB1", None),
+        (None, "GET", "/items/{i}"),
+        (["GET"], "HEAD", "/items/{i}"),
+        (["GET"], "OPTIONS", "/items/{i}"),
+        (["GET"], "get", None),
+    ],
+)
+def test_a_method_no_one_declared_has_no_template(
+    declared: list[str] | None, method: str, expected: str | None
+) -> None:
+    route = Route("/items/{i}", lambda _: None)
+    route.methods = None if declared is None else set(declared)  # None: an ASGI endpoint, which answers any method
+    scope = {"path": "/items/7", "root_path": "", "method": method, "route": route}
+
+    assert route_template(scope, "", FastAPI(), Masker(Exposure.MASKED, True)) == expected
 
 
 def test_a_plain_starlette_route_shows_no_raw_value() -> None:
