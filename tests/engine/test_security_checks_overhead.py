@@ -119,9 +119,10 @@ def timed(call):
 result = {}
 built_in = lane_for(*BUILT_IN)  # before any library is imported
 result["waiting"] = rounds(built_in, lambda: starts(built_in))
-import xml.sax, xml.sax.expatreader
+import hashlib, xml.sax, xml.sax.expatreader
 parser, features = xml.sax.make_parser(), xml.sax.handler
 paths = {
+    "hashlib.new": (lambda: hashlib.new("sha256", b"tea"), lambda: hashlib.new("md5", b"tea")),
     "setFeature": (lambda: parser.setFeature(features.feature_namespaces, False),
                    lambda: parser.setFeature(features.feature_external_ges, True)),
 }
@@ -135,7 +136,7 @@ for name, (nothing, row) in paths.items():
 print(json.dumps(result))
 """
 )
-BUILT_IN_PATHS = ("setFeature",)
+BUILT_IN_PATHS = ("hashlib.new", "setFeature")
 
 
 def _run(child: str) -> dict[str, Any]:

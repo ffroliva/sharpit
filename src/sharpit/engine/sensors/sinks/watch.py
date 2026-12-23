@@ -57,13 +57,15 @@ class Argument:
     ``accepts=None`` hands over the name of the value's type instead, and never touches the value. An ``optional``
     argument may be a key of the function's ``**`` parameter; it is read as None when the call does not pass it.
     ``library``, a module and the name of a class in it, hands over the object when it is exactly of that class; the
-    reader then takes what the object stores, and runs no code of it.
+    reader then takes what the object stores, and runs no code of it. With ``any_type``, a value of another type is read
+    as None; without it, the call is counted as unread.
     """
 
     name: str
     accepts: tuple[type, ...] | None = (str,)
     optional: bool = False
     library: tuple[str, str] | None = None
+    any_type: bool = False
 
     def __post_init__(self) -> None:
         accepts = self.accepts or ()
@@ -195,7 +197,7 @@ def _read(argument: Argument, watched: _Watched, local: Any) -> object:
     for accepted in argument.accepts:
         if kind is accepted:  # not ``in``, which runs a metaclass's ``__eq__``; not ``id()``, which is an audit event
             return value
-    return _UNREAD
+    return None if argument.any_type else _UNREAD
 
 
 def module_name(frame: FrameType) -> str | None:

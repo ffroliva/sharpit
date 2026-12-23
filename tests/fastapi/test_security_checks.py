@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import hashlib
 import sys
 import weakref
 import xml.sax
@@ -120,6 +121,26 @@ def test_an_installed_console_lists_a_parser_that_resolves_external_entities(
     assert before == []
     assert (row.get("attribution"), row.get("target")) == ("GET /feed", "xml.sax.expatreader.ExpatParser")
     assert "XML parsers" in shown["sensor"]["reason"]
+
+
+def test_an_installed_console_lists_a_weak_digest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(checks, "CHECK_GROUPS", BUILT_IN)
+    app, handle = _app(tmp_path)
+
+    @app.get("/etag")
+    def etag(strong: bool) -> str:
+        return hashlib.new("sha256" if strong else "md5", b"tea").hexdigest()
+
+    with _client(app) as client:
+        client.get("/etag?strong=true")
+        before = _sensor(client)["rows"]
+        client.get("/etag?strong=false")
+        shown = _sensor(client)
+    handle.uninstall_capture()
+    found = [(row["attribution"], row["kind"], row["target"]) for row in shown["rows"]]
+    assert before == []  # nor for a digest that serving the request and reading the report ask for
+    assert found == [("GET /etag", "weak digest", "md5")]
+    assert "weak digests" in shown["sensor"]["reason"]
 
 
 def test_httpx_sends_belong_to_the_request_that_made_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -7,6 +7,7 @@ for.
 
 from __future__ import annotations
 
+import re
 from functools import partial
 
 from sharpit.engine.sensors.sinks.watch import Argument, Watch
@@ -26,3 +27,19 @@ def _set_feature(module: str, parser: str) -> Watch:
 
 # a filter hands the call on from the standard library, where it would only be counted, so it is watched itself
 XML_PARSERS = (_set_feature("xml.sax.expatreader", "ExpatParser"), _set_feature("xml.sax.saxutils", "XMLFilterBase"))
+
+
+# BootUI's names: MD5, MD2, SHA-1, SHA1, and SHA, or their object identifiers, with or without ``OID.``
+_WEAK_DIGEST = re.compile(
+    r"(OID\.)?(MD5|MD2|SHA|SHA-?1|1\.2\.840\.113549\.2\.[52]|1\.3\.14\.3\.2\.26)", re.ASCII | re.IGNORECASE
+)
+
+
+def weak_digest(name: str, usedforsecurity: bool | None) -> str | None:
+    """``name`` when it is a weak digest's, unless the call says ``usedforsecurity=False``."""
+    return None if usedforsecurity is False or not _WEAK_DIGEST.fullmatch(name) else name
+
+
+# only the literal False says that a digest is not for security, so a value of another type still gives a row
+_FOR_SECURITY = Argument("usedforsecurity", (bool,), optional=True, any_type=True)
+DIGESTS = (Watch("hashlib", "new", weak_digest, (Argument("name"), _FOR_SECURITY)),)

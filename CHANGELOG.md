@@ -81,8 +81,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - The `security-sinks` sensor lists a call that turns external entity resolution on for an `xml.sax` parser or filter,
   adapted from BootUI's XML parser check, with its call site and without a request value. Python's parsers leave external
   entities off, so a parser with its defaults gives no row. `lxml`, another SAX reader and a handler set on a `pyexpat`
-  parser are not observed. The sensor is off by default; while it is on and `xml.sax` is loaded, it holds one
-  `sys.monitoring` tool id.
+  parser are not observed. The sensor is off by default.
+- The `security-sinks` sensor lists a call of `hashlib.new` that asks for MD5, MD2 or SHA-1, as BootUI lists a weak
+  `MessageDigest`, with its call site. `usedforsecurity=False` gives no row, and the digested data is not read. A direct
+  `hashlib.md5()` or `hashlib.sha1()`, `hmac` and the digests of other libraries are not observed. `hashlib` is always
+  loaded, so the sensor holds one `sys.monitoring` tool id while it is on.
 
 ### Changed
 

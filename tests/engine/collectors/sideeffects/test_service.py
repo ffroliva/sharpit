@@ -367,8 +367,8 @@ def test_the_security_sinks_label_names_commands_file_paths_and_outbound_urls() 
 
     label = next(item[2] for item in SIDE_EFFECT_SENSORS if item[0] == "security-sinks")
     assert label == (
-        "Request input reaching SQL text, commands, file paths, outbound URLs, expressions, and templates; XML parsers"
-        " with external entities"
+        "Request input reaching SQL text, commands, file paths, outbound URLs, expressions, and templates; weak"
+        " digests; XML parsers with external entities"
     )
 
 

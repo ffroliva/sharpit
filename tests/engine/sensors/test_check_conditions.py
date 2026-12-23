@@ -6,6 +6,7 @@ A watched call of ``CALLS`` is one its check reports. Each test runs once for ea
 from __future__ import annotations
 
 import gc
+import hashlib
 import sys
 import weakref
 import xml.sax
@@ -33,6 +34,7 @@ def _enable(parser: Any) -> None:
 
 
 CALLS: dict[str, Callable[[], object]] = {
+    "hashlib.new": lambda: hashlib.new("md5"),
     "xml.sax.expatreader.ExpatParser.setFeature": lambda: _enable(xml.sax.make_parser()),
     "xml.sax.saxutils.XMLFilterBase.setFeature": lambda: _enable(xml.sax.saxutils.XMLFilterBase(_NoParser())),
 }
