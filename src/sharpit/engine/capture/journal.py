@@ -586,6 +586,10 @@ class RuntimeJournal:
         """Whether ``source`` is a configured source: a paused SQL Trace panel still feeds the journal then."""
         return self._accepting and (self.sources is None or source in self.sources)
 
+    @property
+    def paused(self) -> bool:
+        return not self._accepting
+
     def sample_request(self, method: str, path: str) -> bool:
         """Whether a request that arrives is recorded in full (BootUI ``RuntimeJournal.sampleRequest``)."""
         return self.sampler is None or not self._accepting or self.sampler.sample(method, path)

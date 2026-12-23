@@ -351,6 +351,20 @@ def test_a_paused_journal_does_not_ask_the_sampler() -> None:
     assert len(world.exchanges()) == 1
 
 
+@pytest.mark.parametrize("answer", [True, False], ids=["sampled", "unsampled"])
+def test_a_request_during_which_the_journal_is_paused_keeps_its_exchange(answer: bool) -> None:
+    world = World(Fixed(answer))
+
+    @world.app.get("/pauses")
+    async def pauses() -> None:  # pyright: ignore[reportUnusedFunction]
+        world.journal.suspend()
+
+    world.client.get("/pauses")
+    assert [row["path"] for row in world.exchanges()] == ["/pauses"]
+    assert world.journal.status()["dropped"] == {"http": 1}
+    assert world.totals() == {}
+
+
 def test_an_unsampled_request_is_a_drop_when_the_journal_records_no_requests() -> None:
     world = World(Fixed(False), runtime_journal_sources=("sql",))
     world.client.get("/items/1")

@@ -740,6 +740,7 @@ class CaptureMiddleware:
                     if (
                         journal is not None
                         and not (info.sampled or rescued)
+                        and not journal.paused  # its row is kept then, as a sampled request's is
                         and b"text/event-stream" not in _header(response_headers, b"content-type")
                     ):
                         with _request_end_guard(wiring, self.ctx):
