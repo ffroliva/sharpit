@@ -51,7 +51,7 @@ SURFACES: dict[str, Callable[[Any, TestClient], str]] = {
     "sql-trace": _get("/sql-trace"),
     "alembic": _post("/alembic/refresh"),
     "database-advisor": _post("/database-advisor/scan"),
-    "mysql": _post("/mysql/read"),
+    "mysql-read": _post("/mysql/read"),
     "postgresql": _post("/postgresql/read"),
     "pool-sizing": lambda handle, _client: json.dumps(insights_service(handle.context).pool_sizing()),
 }

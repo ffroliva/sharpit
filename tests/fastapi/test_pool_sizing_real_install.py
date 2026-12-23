@@ -378,10 +378,22 @@ def leak_and_replace(db: Any, times: int) -> None:
         gc.collect()
 
 
+@pytest.fixture
+def frozen_heap() -> Iterator[None]:
+    """For a test that collects once for each pool: what the process already holds is left out of each collection."""
+    gc.collect()
+    gc.freeze()
+    try:
+        yield
+    finally:
+        gc.unfreeze()
+
+
 def pool_demand(shop: Shop) -> str:
     return next(c for c in insights_service(shop.context).report()["checks"] if c["kind"] == "pool-demand")["reason"]
 
 
+@pytest.mark.usefixtures("frozen_heap")
 def test_pools_that_only_leaked_do_not_push_out_the_record_of_a_full_one(tmp_path: pathlib.Path):
     """``pool-demand`` answers from the pools at which a caller may have waited, however many others leaked."""
     shop = Shop(engine(tmp_path, pool_size=1), engine(tmp_path, "b", pool_size=5), engine(tmp_path, "c", pool_size=5))
@@ -396,6 +408,7 @@ def test_pools_that_only_leaked_do_not_push_out_the_record_of_a_full_one(tmp_pat
     assert "1 data source is undecided: a pool was full at least once" in pool_demand(shop)
 
 
+@pytest.mark.usefixtures("frozen_heap")
 def test_the_leaks_of_many_replaced_pools_are_all_counted_and_leave_other_pools_alone(tmp_path: pathlib.Path):
     shop = Shop(engine(tmp_path, pool_size=5), engine(tmp_path, "b", pool_size=5))
     leak_and_replace(shop.engines[0], 66)
@@ -407,10 +420,13 @@ def test_the_leaks_of_many_replaced_pools_are_all_counted_and_leave_other_pools_
     assert "66 connections of earlier pools of this data source were garbage-collected" in leaky["explanation"]
 
 
-def test_past_the_bound_on_leak_records_the_report_says_so(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(leases, "MAX_LEAKS", 2)
+def test_past_the_bound_on_leak_records_the_report_says_so(tmp_path: pathlib.Path):
     shop = Shop(engine(tmp_path, pool_size=5), engine(tmp_path, "b", pool_size=5))
-    leak_and_replace(shop.engines[0], 3)
+    leak_and_replace(shop.engines[0], 1)
+    # fill the records up to the bound with a pool of no data source, instead of making that many engines
+    other = sa.create_engine("sqlite://")
+    leases._leaks.extend([leases.PoolMarks(other.pool)] * (leases.MAX_LEAKS - 1))  # pyright: ignore[reportPrivateUsage]
+    leak_and_replace(shop.engines[0], 2)
     shop.use(20, index=1)
     leaky, clean = shop.pools()
     bound = "More than 1,024 replaced pools leaked connections, and the oldest records were given up"
