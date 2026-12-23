@@ -88,7 +88,7 @@ class RouteTotals:
             route if isinstance(route, str) else None,
             _integer(event.get("status"), 0),
             _integer(event.get("durationNanos"), -1),
-            True,  # each event the journal gets today is of a request whose child events were recorded
+            event.get("childrenSampled") is not False,
             _integer(event.get("epochMillis"), 0),
         )
 
