@@ -91,16 +91,25 @@ def test_the_security_sinks_sensor_off_names_the_setting_and_the_restart(
     assert sensor["state"] == "disabled"
 
 
+def _forget_watched_libraries(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("jinja2.environment", "httpx", "httpx2", "aiohttp.connector"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+
+
 def test_the_security_sinks_sensor_on_names_the_sinks_it_checks(
     tmp_path: Path, recorded_audit_hook: list[Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delitem(sys.modules, "jinja2.environment", raising=False)
+    _forget_watched_libraries(monkeypatch)
     _app_, handle = _app(tmp_path, agent_sensors=SINKS, agent_security_sinks_request_values=True)
     sensor = _sink_sensor(handle)
     assert sensor["reason"] == (
         "Security checks: none run. Checks SQL text where SQL Trace captures it and outbound URLs through audit events"
         " (urllib, http.client, urllib3, requests); expressions given to eval, exec, and compile;"
         " templates given to Jinja2 as text (waiting for jinja2.environment);"
+        " outbound URLs of httpx.Client (waiting for httpx); outbound URLs of httpx.AsyncClient (waiting for httpx);"
+        " outbound URLs of httpx2.Client (waiting for httpx2);"
+        " outbound URLs of httpx2.AsyncClient (waiting for httpx2);"
+        " outbound URLs of aiohttp.ClientSession (waiting for aiohttp.connector);"
         " commands through the processes sensor;"
         " file paths through the files sensor."
     )
@@ -110,7 +119,7 @@ def test_the_security_sinks_sensor_on_names_the_sinks_it_checks(
 def test_the_security_sinks_sensor_names_a_sink_whose_sensor_is_off(
     tmp_path: Path, recorded_audit_hook: list[Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delitem(sys.modules, "jinja2.environment", raising=False)
+    _forget_watched_libraries(monkeypatch)
     _app_, handle = _app(
         tmp_path, agent_sensors=("processes", "security-sinks"), agent_security_sinks_request_values=True
     )
@@ -119,6 +128,10 @@ def test_the_security_sinks_sensor_names_a_sink_whose_sensor_is_off(
         "Security checks: none run. Checks SQL text where SQL Trace captures it and outbound URLs through audit events"
         " (urllib, http.client, urllib3, requests); expressions given to eval, exec, and compile;"
         " templates given to Jinja2 as text (waiting for jinja2.environment);"
+        " outbound URLs of httpx.Client (waiting for httpx); outbound URLs of httpx.AsyncClient (waiting for httpx);"
+        " outbound URLs of httpx2.Client (waiting for httpx2);"
+        " outbound URLs of httpx2.AsyncClient (waiting for httpx2);"
+        " outbound URLs of aiohttp.ClientSession (waiting for aiohttp.connector);"
         " commands through the processes sensor;"
         " not file paths: the files sensor is off."
     )

@@ -398,10 +398,11 @@ def test_url_sink_reads_have_no_side_effects(live_audit: list[Any], no_side_effe
                         "params": {"name": "get_side_effects", "arguments": {}},
                     },
                 ).json()
+                no_side_effects.verify()
         finally:
             handle.uninstall_capture()
+            no_side_effects.rebaseline()  # releasing the watch of httpx is no read
 
-    no_side_effects.verify()
     assert len(sensor["rows"]) == 1
     assert overview["available"] is True
     assert "alice-smith" not in json.dumps([sensor, overview, mcp])

@@ -211,8 +211,10 @@ def test_side_effects_reads_have_no_side_effects(
         client.get(f"/work?{SECRET_NAME}={CANARY}x&file={CANARY}x")
         no_side_effects.block_network()
         _outputs(client)
+        during = list(no_side_effects.violations)
     handle.uninstall_capture()
-    assert no_side_effects.violations == []
+    no_side_effects.rebaseline()  # releasing the watch of httpx at shutdown is no read
+    assert during == []
 
 
 @pytest.mark.parametrize(

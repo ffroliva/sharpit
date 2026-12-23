@@ -2,7 +2,8 @@
 
 A watcher names functions by module and qualified name. The hub looks the module up in ``sys.modules`` (never importing
 it), sets a local ``PY_START`` event on the function's code object, and hands the watcher the arguments the watch names:
-their value when it is of an exact built-in type, or the name of their type. Code the watch does not name costs nothing.
+their value when it is of an exact built-in type or of the one library type named, or the name of their type. Code the
+watch does not name costs nothing.
 The id is claimed when the first function is found and released, with every local event, when nothing is left to watch.
 
 The callback never raises an error of its own into the host, never returns ``DISABLE``, takes no lock, and shares the
@@ -53,11 +54,14 @@ class Argument:
 
     ``accepts=None`` hands over the name of the value's type instead, and never touches the value. An ``optional``
     argument may be a key of the function's ``**`` parameter; it is read as None when the call does not pass it.
+    ``library``, a module and the name of a class in it, hands over the object when it is exactly of that class; the
+    reader then takes what the object stores, and runs no code of it.
     """
 
     name: str
     accepts: tuple[type, ...] | None = (str,)
     optional: bool = False
+    library: tuple[str, str] | None = None
 
     def __post_init__(self) -> None:
         accepts = self.accepts or ()
@@ -165,6 +169,12 @@ def find(watch: Watch) -> CodeType | str | None:
     return code
 
 
+def library_type(module: str, name: str) -> type | None:
+    """The class an imported library holds under ``name``, or None; never imports it or runs its ``__getattr__``."""
+    found = cast("object", sys.modules.get(module))
+    return cast("type | None", found.__dict__.get(name)) if type(found) is ModuleType else None
+
+
 def _read(argument: Argument, watched: _Watched, local: Any) -> object:
     """What the watch gets for ``argument``, or ``_UNREAD``; runs no code of the value, its type or a keyword."""
     if argument.name in watched.parameters:
@@ -174,6 +184,8 @@ def _read(argument: Argument, watched: _Watched, local: Any) -> object:
         value = next((passed[key] for key in passed if type(key) is str and key == argument.name), _UNREAD)
         if value is _UNREAD:
             return None
+    if argument.library is not None:
+        return value if type(value) is library_type(*argument.library) else _UNREAD
     if argument.accepts is None:
         name = _type_name(type(value))
         return name if type(name) is str else _UNREAD
@@ -406,8 +418,10 @@ class WatchHub:
             if watch.arguments:
                 local = frame.f_locals
             values = tuple([_read(argument, watched, local) for argument in watch.arguments])
-            if _UNREAD in values:
-                watcher.unread(caller)
+            for value in values:  # by identity: ``in`` could run the ``__eq__`` of a library's object
+                if value is _UNREAD:
+                    watcher.unread(caller)
+                    break
             else:
                 watcher.seen(watch, values, caller, request)
         finally:

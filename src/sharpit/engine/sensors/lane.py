@@ -18,7 +18,8 @@ from sharpit.engine.sensors.floor import DEFAULT_REASONS, SWITCHABLE_SENSORS
 from sharpit.engine.sensors.processes import ProcessesSensor
 from sharpit.engine.sensors.rows import RINGED, HandOver, SensorRows, TeeSink
 from sharpit.engine.sensors.sinks import SecuritySinksSensor, SinkMatcher
-from sharpit.engine.sensors.sinks.checks import GroupStatus, SecurityChecks
+from sharpit.engine.sensors.sinks.checks import CheckGroup, GroupStatus, SecurityChecks
+from sharpit.engine.sensors.sinks.clients import CLIENTS, ClientSink
 from sharpit.engine.sensors.sinks.text import TemplateSink
 
 if TYPE_CHECKING:
@@ -224,7 +225,9 @@ def build_lane(
         if request_values
         else None
     )
-    text_sinks = () if matcher is None else (TemplateSink(matcher, hand_over),)
+    text_sinks: tuple[CheckGroup, ...] = ()
+    if matcher is not None:
+        text_sinks = TemplateSink(matcher, hand_over), *(ClientSink(spec, matcher, hand_over) for spec in CLIENTS)
     checks = SecurityChecks(context_id, hand_over, text_sinks=text_sinks)
     built: dict[str, Any] = {
         "processes": lambda: ProcessesSensor(matcher=matcher, context_id=context_id),

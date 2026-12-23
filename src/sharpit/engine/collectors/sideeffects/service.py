@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -54,7 +53,7 @@ def _sinks_reason(processes: bool, files: bool, text_sinks: Sequence[GroupStatus
         " (urllib, http.client, urllib3, requests); expressions given to eval, exec, and compile"
     )
     for sink in text_sinks:
-        unchecked = [f"{sink.unread} not checked: not a plain str"] if sink.unread else []
+        unchecked = [f"{sink.unread} not checked: {sink.why_unread}"] if sink.unread else []
         if sink.errors:
             unchecked.append(f"{sink.errors} not checked: internal error")
         notes = _notes(sink, unchecked)
@@ -275,9 +274,13 @@ class SideEffectsService:
             "in case is not seen. The values are compared, never stored, and forgotten when the response completes. "
             "SQL text is checked where SQL Trace captures a statement; a command where the processes sensor sees it "
             "start; a file path only with the files sensor; an outbound URL through audit events (urllib, http.client, "
-            "urllib3, requests; not httpx or aiohttp; a body chunk shaped like an HTTP/1.x request line is also "
-            "read as one); an expression where eval, exec, or compile with the file name <string> is given text, not "
-            "in code Python's standard library writes itself, under another file name, or in a parser that compiles "
+            "urllib3, requests; a body chunk shaped like an HTTP/1.x request line is also read as one), where "
+            "http.client, urllib3, and requests are seen only after they connect, so a host that does not resolve "
+            "gives no row, or where httpx, httpx2, and aiohttp are seen before they connect, from the first request "
+            "after their import, httpx and httpx2 with the URL a call starts with, not one a redirect leads to, and a "
+            "call the application makes to itself in process (ASGITransport) is listed too; an expression where eval, "
+            "exec, or compile with the file name <string> is given text, not in code Python's standard library "
+            "writes itself, under another file name, or in a parser that compiles "
             "under another name (simpleeval, numexpr); a template where Jinja2 is given its source as a plain str "
             "(from_string, Template, compile_expression) from the first request after its import, not text a loader "
             "returns (DictLoader, FunctionLoader), and not Mako, string.Template, Django, or Chameleon; a parameter "
@@ -333,14 +336,6 @@ class SideEffectsService:
                 f"{unconfirmed} security-sinks {noun} not shown yet: a value outside an SQL literal, a number, or "
                 "one whose place in the text is not known, as in an expression or a template, may be a word the "
                 "text always holds, until a second request confirms the text varies with it."
-            )
-        unobserved = tuple(client for client in ("httpx", "aiohttp") if client in sys.modules)
-        if unobserved:
-            clients = " and ".join(unobserved)
-            verb = "use" if len(unobserved) > 1 else "uses"
-            lines.append(
-                f"Outbound URLs from {clients} are not observed: {clients} {verb} socket events without request "
-                "paths or queries."
             )
         return lines
 

@@ -525,11 +525,12 @@ def test_sql_over_16kb_and_reads_have_no_side_effects(
             no_side_effects.block_network()
             report = _sensor(client)
             overview = client.get(f"{API}/side-effects").json()
+            no_side_effects.verify()
     finally:
         handle.uninstall_capture()
         sqla.detach_all()
+        no_side_effects.rebaseline()  # releasing the watch of httpx at shutdown is no read
 
-    no_side_effects.verify()
     assert len(report["rows"]) == 1
     assert report["rows"][0]["target"] == "(text not kept)"
     assert overview["available"] is True
