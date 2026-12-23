@@ -40,6 +40,7 @@ from typing import Any, NamedTuple, Protocol, cast
 
 from sharpit.engine import sqltext
 from sharpit.engine.capture.journal_events import http_route, opens_execution
+from sharpit.engine.capture.request_sampler import RequestSampler
 from sharpit.engine.capture.route_totals import RouteTotals, RouteTotalsSnapshot
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.sqltext import Dialect
@@ -61,7 +62,7 @@ DURABLE_STATUS_DEFAULTS: Mapping[str, int | bool] = MappingProxyType(
         "durableCaptureDropped": 0,
         "durableCaptureQuarantined": 0,
         "durableCaptureWatermark": 0,
-        # adaptive request sampling is not ported: every request is captured in full
+        # no setting installs a request sampler: every request is captured in full
         "adaptiveSamplingActive": False,
         "samplingThresholdPerSecond": 0,
         "sampledRequests": 0,
@@ -374,6 +375,7 @@ class RuntimeJournal:
         sources: Iterable[str] | None = None,
         masker: Masker | None = None,
         run_id: str | None = None,
+        sampler: RequestSampler | None = None,
     ) -> None:
         self.max_events = max(1, max_events)
         self.max_bytes = max(1, max_bytes)
@@ -381,6 +383,7 @@ class RuntimeJournal:
         self.sources = None if sources is None else frozenset(sources)  # None: no filter (the wiring always passes one)
         self.masker = masker or Masker(Exposure.MASKED, True)
         self.run_id = run_id or secrets.token_hex(16)  # the context's, so a run filter matches its events
+        self.sampler = sampler  # None: every request is recorded in full
         self._events: deque[_Entry] = deque()  # without a gap: the newest sequences, whatever ``_kept`` holds
         self._kept: deque[tuple[int, _Entry]] = deque()  # the reserve's events older than ``_events``, by sequence
         self._flagged = 0  # the flagged events of both
@@ -582,6 +585,23 @@ class RuntimeJournal:
     def accepts(self, source: str) -> bool:
         """Whether ``source`` is a configured source: a paused SQL Trace panel still feeds the journal then."""
         return self._accepting and (self.sources is None or source in self.sources)
+
+    @property
+    def paused(self) -> bool:
+        return not self._accepting
+
+    def sample_request(self, method: str, path: str) -> bool:
+        """Whether a request that arrives is recorded in full (BootUI ``RuntimeJournal.sampleRequest``)."""
+        return self.sampler is None or not self._accepting or self.sampler.sample(method, path)
+
+    def count_unsampled(self, method: str, route: str | None, status: int, duration_ns: int, started_at: int) -> None:
+        """Count a finished request of which no event is kept (BootUI ``recordUnsampledRequest``). ``route`` is the
+        matched template; ``started_at`` is epoch milliseconds."""
+        with self._lock:
+            if self.accepts("http"):
+                self._route_totals.record(method, route, status, duration_ns, False, started_at)
+            else:
+                self._dropped["http"] += 1
 
     def sql_cursor(self) -> int:
         """Return the SQL events accepted so far, at connection checkout."""

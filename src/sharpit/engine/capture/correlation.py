@@ -59,6 +59,7 @@ class RequestInfo:
     # the request's ASGI call has returned or raised: dependency teardown and background tasks are done, and only a task
     # or a thread that the request left behind still runs with this request as its own
     call_returned: bool = False
+    sampled: bool = True  # whether the request is recorded in full: decided once, when it arrives
 
 
 REQUEST: ContextVar[RequestInfo | None] = ContextVar("sharpit_request", default=None)
