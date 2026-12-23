@@ -420,6 +420,7 @@ def test_the_leaks_of_many_replaced_pools_are_all_counted_and_leave_other_pools_
     assert "66 connections of earlier pools of this data source were garbage-collected" in leaky["explanation"]
 
 
+@pytest.mark.usefixtures("frozen_heap")
 def test_past_the_bound_on_leak_records_the_report_says_so(tmp_path: pathlib.Path):
     shop = Shop(engine(tmp_path, pool_size=5), engine(tmp_path, "b", pool_size=5))
     leak_and_replace(shop.engines[0], 1)
