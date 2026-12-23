@@ -1,12 +1,28 @@
-"""BootUI-compatible low-footprint status and CLI action tools."""
+"""BootUI-compatible low-footprint status and CLI action tools, and the notice on results whose capture is paused."""
 
 from __future__ import annotations
 
 import gc
+from collections.abc import Callable
 from typing import Any, cast
 
+from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.lowfootprint import LowFootprintService
+from sharpit.engine.sqla import SQLA_LISTENERS
 
+RESUME_HINT = (
+    "Recording is held by low-footprint mode, not a quiet application. "
+    "Call disable_low_footprint (sharpit low-footprint disable) to resume; cleared data is gone. "
+    "Native statistics and Java-agent instrumentation may still run."
+)
+_NOT_PAUSED_HINT = (
+    "Low-footprint mode is active, but relevant capture is not known to be paused. Inspect warnings and "
+    "get_low_footprint before relying on capture."
+)
+# McpLowFootprint.TOOL_COMPONENTS: the captures a tool's evidence comes from, by the ids get_low_footprint lists
+TOOL_COMPONENTS: dict[str, frozenset[str]] = {
+    "get_database_connection_pool_sizing": frozenset({RuntimeJournal.name, SQLA_LISTENERS}),
+}
 _NONE: dict[str, Any] = {"type": "object", "properties": {}, "additionalProperties": False}
 
 
@@ -58,6 +74,36 @@ def low_footprint_status(
         else [],
         "warnings": failures,
         "offload": None if gc_requested is None else {"gcRequested": gc_requested},
+    }
+
+
+def with_capture_notice(call: Any, tool: str, read: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """``McpLowFootprint.decorate``: the result of a mapped tool, with ``lowFootprint`` while its captures are held.
+
+    The mode is read before and after, so a change during the read marks its evidence too.
+    """
+    ids = TOOL_COMPONENTS.get(tool)
+    if ids is None:
+        return read()
+    before = _held_components(call, ids)
+    payload = read()
+    notice = before or _held_components(call, ids)
+    return payload if notice is None else {**payload, "lowFootprint": notice}
+
+
+def _held_components(call: Any, ids: frozenset[str]) -> dict[str, Any] | None:
+    status = _status(call, {})
+    components = [component for component in status["components"] if component["id"] in ids]
+    if not components:  # the mode is off, or none of these captures is installed
+        return None
+    paused = any(component["suspended"] for component in components)
+    return {
+        "active": True,
+        "paused": paused,
+        "sinceEpochMillis": status["sinceEpochMillis"],
+        "components": [component["id"] for component in components],
+        "warnings": [f"{c['id']}: {c['failure']}" for c in components if c["failure"] is not None],
+        "hint": RESUME_HINT if paused else _NOT_PAUSED_HINT,
     }
 
 

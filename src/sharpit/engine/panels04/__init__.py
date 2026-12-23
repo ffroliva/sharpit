@@ -63,9 +63,9 @@ PANEL_04_IDS = tuple(IMPLEMENTED)
 # panels with per-panel route/tool modules (fastapi/routes/<id>.py, engine/tools04/<id>.py): every 0.4 id plus the
 # existing sql-trace panel, which A-sqltrace-insights extends without editing shared files
 MODULE_PANEL_IDS = (*PANEL_04_IDS, "sql-trace")
-# panels with per-panel tool modules (engine/tools04/<id>.py); starts equal to MODULE_PANEL_IDS and can also take a
-# panel that adds tools without a separate route module under fastapi/routes/
-TOOL_MODULE_IDS = MODULE_PANEL_IDS
+# panels with per-panel tool modules (engine/tools04/<id>.py): also a panel that adds tools without a separate route
+# module under fastapi/routes/
+TOOL_MODULE_IDS = (*MODULE_PANEL_IDS, "database-connection-pools")
 
 
 def module_implemented(panel_id: str) -> bool:

@@ -7,6 +7,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `GET /sharpit/api/database-connection-pools/sizing`, the read tool `get_database_connection_pool_sizing` and
+  `sharpit db pool-sizing`, ported from BootUI, say for each SQLAlchemy pool what the recorded checkouts show about its
+  maximum size: `INSUFFICIENT_EVIDENCE`, `NO_RESIZE_NEEDED` under the observed traffic, or `SHORTEN_HOLD_TIME_FIRST`.
+  The report proposes no size, because SQLAlchemy does not report how long a checkout waited; a figure that is not known
+  is `null`. It covers one process. While low-footprint mode holds the recording, the result of the tool names the
+  paused captures in `lowFootprint`.
 - With a baseline, the SARIF log carries the digest of the baseline file and its new, present, fixed and inconclusive
   counts, ported from BootUI, and one note, `SHARPIT-BASELINE-INCONCLUSIVE`, when entries are inconclusive.
 - Each rule in the SARIF log of `--sharpit-sarif` has a name, a short text, a level and its advisor as a tag, ported from

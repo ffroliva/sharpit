@@ -36,6 +36,7 @@ from sharpit.engine.collectors.sideeffects.arming import arm_sensors
 from sharpit.engine.context import application_family
 from sharpit.engine.panels import panel_is_implemented
 from sharpit.engine.sources import dispatch, sqlite
+from sharpit.engine.sqla import SQLA_LISTENERS
 from sharpit.fastapi.request_id_header import with_request_id_header
 
 if TYPE_CHECKING:
@@ -85,7 +86,7 @@ HOOK_CAPTURE_MIDDLEWARE = "capture-middleware"
 HOOK_SECURITY_LOG = "security-log"
 REQUEST_START = "request start"  # hook name in the one-time capture warning
 HOOK_LOG_HANDLER = "log-handler"
-HOOK_SQLA_LISTENERS = "sqla-listeners"
+HOOK_SQLA_LISTENERS = SQLA_LISTENERS
 HOOK_SQLITE_LISTENERS = "sqlite-listeners"
 HOOK_TRACES = "traces"
 HOOK_TRANSACTIONS = TRANSACTIONS_SOURCE

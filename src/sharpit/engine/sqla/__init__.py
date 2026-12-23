@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from sharpit.engine.context import SharpitContext
 
 logger = logging.getLogger("sharpit")
+SQLA_LISTENERS = "sqla-listeners"  # the capture hook of these listeners, as low-footprint mode lists it
 UNAVAILABLE = "SQLAlchemy is not imported by this application"
 TRACING_DISABLED = "SQL tracing is disabled via SHARPIT_SQL_TRACE_ENABLED=false"
 _lock = threading.Lock()  # one lock for the whole package (listeners, ORM facts, connection events)

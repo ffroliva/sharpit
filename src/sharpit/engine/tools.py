@@ -48,6 +48,7 @@ from sharpit.engine.singleflight import SingleFlight
 from sharpit.engine.sources import sqlite
 from sharpit.engine.spi import ApiModel, HostLoopProvider
 from sharpit.engine.sqla import sql_trace_unavailable_reason
+from sharpit.engine.tools_lowfootprint import RESUME_HINT
 from sharpit.engine.vulnerability_view import VULNERABILITIES_DEFAULT_LIMIT, vulnerabilities_view
 
 Via = Literal["mcp", "cli"]
@@ -86,13 +87,6 @@ class ToolCallError(Exception):
         super().__init__(message)
         self.message = message
         self.status = status
-
-
-RESUME_HINT = (
-    "Recording is held by low-footprint mode, not a quiet application. "
-    "Call disable_low_footprint (sharpit low-footprint disable) to resume; cleared data is gone. "
-    "Native statistics and Java-agent instrumentation may still run."
-)
 
 
 def low_footprint_resume_error(tool_name: str) -> ToolCallError:
@@ -604,7 +598,8 @@ _BASE_TOOLS: tuple[Tool, ...] = (
         "get_database_connection_pools",
         "Return each registered SQLAlchemy engine's connection pool: settings and live counters (checked out, idle, "
         "total). Reads counters only; never borrows a connection. A pool class that keeps no statistics is listed as "
-        "unavailable.",
+        "unavailable. The counters are those of this moment; call get_database_connection_pool_sizing (sharpit db "
+        "pool-sizing) for what the recorded checkouts say about each pool's maximum size and hold times.",
         _NONE,
         "database-connection-pools",
         False,
