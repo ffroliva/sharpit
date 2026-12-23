@@ -1,5 +1,6 @@
 <script lang="ts">
   import PanelShell from '../components/PanelShell.svelte';
+  import PoolSizing from '../components/PoolSizing.svelte';
   import { get } from '../lib/api';
   import { loader } from '../lib/load.svelte';
   import type { PoolSnapshot, PoolsReport } from '../lib/types';
@@ -7,6 +8,7 @@
   const POLL_MS = 2000;
   const HISTORY = 60; // snapshots kept per pool for the sparkline (spec 7.7), in memory only
 
+  let tab = $state<'configuration' | 'sizing'>('configuration');
   const report = loader(() => get<PoolsReport>('database-connection-pools/pools'));
   let live = $state<Record<string, PoolSnapshot[]>>({});
 
@@ -47,48 +49,60 @@
   count={report.data ? `${report.data.total} ${report.data.total === 1 ? 'pool' : 'pools'}` : null}
 >
   {#if report.data}
-    {#if report.data.pools.length === 0}
-      <div class="empty">
-        <p class="lead">No database engine registered</p>
-        <p>Pass your SQLAlchemy engines to sharpit, or let the app run a query first:</p>
-        <pre class="mono">sharpit.install(app, engines=[engine])</pre>
-      </div>
-    {/if}
-    <div>
-      {#each report.data.pools as p (p.poolName)}
-        {@const s = latest(p.poolName, p.snapshot)}
-        <section class="block" aria-label={p.poolName}>
-          <h2 class="mono">{p.poolName}</h2>
-          <p class="sm muted">{p.driverClassName}{#if p.username} · user {p.username}{/if}</p>
-          {#if !p.available}
-            <p class="muted">{p.unavailableReason}</p>
-          {:else if s}
-            <p class="gauge">
-              <span><strong>{s.active}</strong> active</span>
-              <span><strong>{s.idle}</strong> idle</span>
-              <span class="muted">max {p.maximumPoolSize ?? 'unlimited'}</span>
-            </p>
-            {#if p.maximumPoolSize}
-              <meter min="0" max={p.maximumPoolSize} value={s.active} aria-label="{p.poolName}: {s.active} of {p.maximumPoolSize} connections checked out"></meter>
-            {/if}
-            {#if spark(p.poolName, p.maximumPoolSize)}
-              <svg class="spark" viewBox="0 0 100 20" preserveAspectRatio="none" role="img" aria-label="Active connections over the last {live[p.poolName]?.length} polls">
-                <polyline points={spark(p.poolName, p.maximumPoolSize)} />
-              </svg>
-            {/if}
-            <dl class="sm">
-              <dt>Checkout timeout</dt><dd>{ms(p.connectionTimeoutMs)}</dd>
-              <dt>Recycle after</dt><dd>{ms(p.maxLifetimeMs)}</dd>
-              <dt>Autocommit</dt><dd>{p.autoCommit ? 'yes' : 'no'}</dd>
-            </dl>
-          {/if}
-        </section>
-      {/each}
+    <div role="tablist" class="tabs" aria-label="Connection Pools view">
+      <button role="tab" id="pools-tab-configuration" aria-controls="pools-panel" aria-selected={tab === 'configuration'} onclick={() => (tab = 'configuration')}>Configuration</button>
+      <button role="tab" id="pools-tab-sizing" aria-controls="pools-panel" aria-selected={tab === 'sizing'} onclick={() => (tab = 'sizing')}>Pool sizing</button>
+    </div>
+    <div id="pools-panel" role="tabpanel" aria-labelledby={`pools-tab-${tab}`}>
+      {#if tab === 'sizing'}
+        <PoolSizing />
+      {:else}
+        {#if report.data.pools.length === 0}
+          <div class="empty">
+            <p class="lead">No database engine registered</p>
+            <p>Pass your SQLAlchemy engines to sharpit, or let the app run a query first:</p>
+            <pre class="mono">sharpit.install(app, engines=[engine])</pre>
+          </div>
+        {/if}
+        <div>
+          {#each report.data.pools as p}
+            {@const s = latest(p.poolName, p.snapshot)}
+            <section class="block" aria-label={p.poolName}>
+              <h2 class="mono">{p.poolName}</h2>
+              <p class="sm muted">{p.driverClassName}{#if p.username} · user {p.username}{/if}</p>
+              {#if !p.available}
+                <p class="muted">{p.unavailableReason}</p>
+              {:else if s}
+                <p class="gauge">
+                  <span><strong>{s.active}</strong> active</span>
+                  <span><strong>{s.idle}</strong> idle</span>
+                  <span class="muted">max {p.maximumPoolSize ?? 'unlimited'}</span>
+                </p>
+                {#if p.maximumPoolSize}
+                  <meter min="0" max={p.maximumPoolSize} value={s.active} aria-label="{p.poolName}: {s.active} of {p.maximumPoolSize} connections checked out"></meter>
+                {/if}
+                {#if spark(p.poolName, p.maximumPoolSize)}
+                  <svg class="spark" viewBox="0 0 100 20" preserveAspectRatio="none" role="img" aria-label="Active connections over the last {live[p.poolName]?.length} polls">
+                    <polyline points={spark(p.poolName, p.maximumPoolSize)} />
+                  </svg>
+                {/if}
+                <dl class="sm">
+                  <dt>Checkout timeout</dt><dd>{ms(p.connectionTimeoutMs)}</dd>
+                  <dt>Recycle after</dt><dd>{ms(p.maxLifetimeMs)}</dd>
+                  <dt>Autocommit</dt><dd>{p.autoCommit ? 'yes' : 'no'}</dd>
+                </dl>
+              {/if}
+            </section>
+          {/each}
+        </div>
+      {/if}
     </div>
   {/if}
 </PanelShell>
 
 <style>
+  .tabs { display: flex; gap: var(--s1); padding: var(--s2) var(--s4) 0; }
+  .tabs button[aria-selected='true'] { border-color: var(--accent); }
   .block { padding: var(--s3) var(--s4); }
   .block h2 { margin: 0 0 var(--s1); overflow-wrap: anywhere; }
   .block p { margin: var(--s1) 0; }

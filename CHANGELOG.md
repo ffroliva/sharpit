@@ -13,6 +13,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
   The report proposes no size, because SQLAlchemy does not report how long a checkout waited; a figure that is not known
   is `null`. It covers one process. While low-footprint mode holds the recording, the result of the tool names the
   paused captures in `lowFootprint`.
+- The Connection Pools page has a "Pool sizing" tab, ported from BootUI, with the status, the measured values, every
+  limitation and the steps to verify for each pool. A value that was not measured reads "not known". "Copy for AI"
+  previews the same content as Markdown without the host, port and database name. The report is requested only when the
+  tab is opened.
 - With a baseline, the SARIF log carries the digest of the baseline file and its new, present, fixed and inconclusive
   counts, ported from BootUI, and one note, `SHARPIT-BASELINE-INCONCLUSIVE`, when entries are inconclusive.
 - Each rule in the SARIF log of `--sharpit-sarif` has a name, a short text, a level and its advisor as a tag, ported from

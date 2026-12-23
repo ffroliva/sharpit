@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import ConnectionPools from '../../src/views/ConnectionPools.svelte';
+import answers from './fixtures/poolSizing.json';
 import { harness, json, until } from './support';
 
 const pool = (name: string, over: object = {}) => ({
@@ -53,4 +54,43 @@ it('shows the error state', async () => {
   h.route(() => json(500, { error: 'x' }));
   h.mount(ConnectionPools);
   await until(() => expect(h.target.querySelector('[role="alert"]')?.textContent).toContain('Could not load'));
+});
+
+const SIZING = 'api/database-connection-pools/sizing';
+const tab = (name: string) => [...h.target.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((t) => t.textContent?.trim() === name);
+const routes = (pools: object[]) => (url: string) => {
+  if (url === 'api/database-connection-pools/pools') return json(200, report(pools));
+  return url === SIZING ? json(200, answers.healthy) : undefined;
+};
+
+it('asks for the sizing report only while its tab is open', async () => {
+  h.route(routes([pool('main')]));
+  h.mount(ConnectionPools);
+  await until(() => expect(text()).toMatch(/2\s*active/));
+  expect(tab('Configuration')?.getAttribute('aria-selected')).toBe('true');
+  expect(h.calls('GET')).not.toContain(SIZING);
+  tab('Pool sizing')?.click();
+  await until(() => expect(text()).toContain('No resize needed under observed traffic'));
+  expect(h.calls('GET').filter((url) => url === SIZING)).toHaveLength(1);
+  expect(tab('Pool sizing')?.getAttribute('aria-selected')).toBe('true');
+  expect(text()).not.toMatch(/2\s*active/);
+});
+
+it('never asks for the sizing report from the timer that polls the counters', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  h.route(routes([pool('main')]));
+  h.mount(ConnectionPools);
+  await until(() => expect(tab('Pool sizing')).toBeDefined());
+  tab('Pool sizing')!.click();
+  await until(() => expect(h.calls('GET')).toContain(SIZING));
+  vi.advanceTimersByTime(10_000);
+  await until(() => expect(h.calls('GET')).toContain('api/database-connection-pools/pools/main/snapshot'));
+  expect(h.calls('GET').filter((url) => url === SIZING)).toHaveLength(1);
+});
+
+it('lists two pools whose names are equal', async () => {
+  h.route(routes([pool('******'), pool('******', { maximumPoolSize: 4 })]));
+  h.mount(ConnectionPools);
+  await until(() => expect(h.target.querySelectorAll('section.block')).toHaveLength(2));
+  expect(text()).toMatch(/max\s*15.*max\s*4/);
 });

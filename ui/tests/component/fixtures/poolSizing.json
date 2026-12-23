@@ -1,0 +1,373 @@
+{
+ "healthy": {
+  "poolLibraryPresent": true,
+  "framework": "fastapi",
+  "runtimeInsightsAvailable": true,
+  "total": 1,
+  "pools": [
+   {
+    "beanName": "sqlite+pysqlite:///data/shop.db",
+    "poolName": "sqlite+pysqlite:///data/shop.db",
+    "canonicalDataSource": "sqlite+pysqlite:///data/shop.db",
+    "implementation": "SQLAlchemy",
+    "currentMaximumPoolSize": 7,
+    "currentMinimumIdle": null,
+    "connectionTimeoutMs": 5000,
+    "status": "NO_RESIZE_NEEDED",
+    "candidateMaximumPoolSize": null,
+    "candidateIsLowerBound": false,
+    "headline": "Current maximum: 7 · No resize needed under observed traffic.",
+    "explanation": "Across 25 recorded checkouts (at least 1 of 7 connections seen in use at once), no checkout timeout was retained and the pool was not seen full. SQLAlchemy does not report how long a checkout waited. Absence of contention in this local window does not prove the pool is sized for production peak load or justify shrinking unused capacity.",
+    "runtimeInsightsObservationId": null,
+    "observed": {
+     "captureActive": true,
+     "staleOrIncomplete": false,
+     "completedCheckouts": 25,
+     "inFlightCheckouts": 0,
+     "poolTimeoutFailures": null,
+     "connectionErrors": 0,
+     "unclassifiedFailures": null,
+     "peakActiveConnections": 1,
+     "p99ActiveConnections": 1,
+     "meanActiveConnections": 0.05,
+     "peakQueuedWaiters": null,
+     "p99QueueWaitMs": null,
+     "maxTimeoutWaitMs": null,
+     "nonSqlHoldPercent": 92,
+     "outboundCallHoldPercent": null,
+     "maxConcurrentConnectionsPerRequest": 1
+    },
+    "simulated": null,
+    "configuration": {
+     "framework": "fastapi",
+     "mappingVerified": false,
+     "propertyKey": null,
+     "snippet": null,
+     "mappingNote": "The limit is set where the engine is created: `create_engine(pool_size=…, max_overflow=…)`. The setting an application reads it from is not known.",
+     "reloadRequirement": "Requires an application restart for the updated pool size to take effect."
+    },
+    "limitations": [
+     "Local development traffic may not match production concurrency, query mix, or network latency.",
+     "This process only: every worker process has a pool of its own, so the database server can see workers × this maximum. Compare that, together with other replicas and external poolers (such as PgBouncer), with the server's connection limit (`DB-POOL-002`, which also counts one process).",
+     "SQLAlchemy does not report how long a checkout waited. A wait while connection attempts were failing is not seen, and the most connections seen in use at once is a lower bound over the life of the pool.",
+     "Connections that do not come from a SQLAlchemy pool, such as those of `asyncpg.create_pool`, `psycopg_pool` or `oracledb.create_pool`, are not seen.",
+     "The database runs on this machine, so recorded hold times include shared host CPU contention.",
+     "Outbound HTTP calls are not recorded, so the share of the hold time in outbound calls covers AI calls only."
+    ],
+    "validationSteps": [
+     "Drive representative concurrent traffic against the application, then refresh Pool sizing or inspect Runtime Insights.",
+     "Keep the pool size unchanged unless qualified contention evidence justifies a controlled experiment."
+    ]
+   }
+  ]
+ },
+ "few": {
+  "poolLibraryPresent": true,
+  "framework": "fastapi",
+  "runtimeInsightsAvailable": true,
+  "total": 1,
+  "pools": [
+   {
+    "beanName": "sqlite+pysqlite:///data/shop.db",
+    "poolName": "sqlite+pysqlite:///data/shop.db",
+    "canonicalDataSource": "sqlite+pysqlite:///data/shop.db",
+    "implementation": "SQLAlchemy",
+    "currentMaximumPoolSize": 7,
+    "currentMinimumIdle": null,
+    "connectionTimeoutMs": 5000,
+    "status": "INSUFFICIENT_EVIDENCE",
+    "candidateMaximumPoolSize": null,
+    "candidateIsLowerBound": false,
+    "headline": "Current maximum: 7 · Insufficient traffic sample (2 of 20 checkouts).",
+    "explanation": "Only 2 completed checkouts were recorded (at least 1 of 7 connections seen in use at once); record at least 20 checkouts under representative concurrency before drawing a sizing conclusion.",
+    "runtimeInsightsObservationId": null,
+    "observed": {
+     "captureActive": true,
+     "staleOrIncomplete": false,
+     "completedCheckouts": 2,
+     "inFlightCheckouts": 0,
+     "poolTimeoutFailures": null,
+     "connectionErrors": 0,
+     "unclassifiedFailures": null,
+     "peakActiveConnections": 1,
+     "p99ActiveConnections": 1,
+     "meanActiveConnections": 0.11,
+     "peakQueuedWaiters": null,
+     "p99QueueWaitMs": null,
+     "maxTimeoutWaitMs": null,
+     "nonSqlHoldPercent": 81,
+     "outboundCallHoldPercent": null,
+     "maxConcurrentConnectionsPerRequest": 1
+    },
+    "simulated": null,
+    "configuration": {
+     "framework": "fastapi",
+     "mappingVerified": false,
+     "propertyKey": null,
+     "snippet": null,
+     "mappingNote": "The limit is set where the engine is created: `create_engine(pool_size=…, max_overflow=…)`. The setting an application reads it from is not known.",
+     "reloadRequirement": "Requires an application restart for the updated pool size to take effect."
+    },
+    "limitations": [
+     "Local development traffic may not match production concurrency, query mix, or network latency.",
+     "This process only: every worker process has a pool of its own, so the database server can see workers × this maximum. Compare that, together with other replicas and external poolers (such as PgBouncer), with the server's connection limit (`DB-POOL-002`, which also counts one process).",
+     "SQLAlchemy does not report how long a checkout waited. A wait while connection attempts were failing is not seen, and the most connections seen in use at once is a lower bound over the life of the pool.",
+     "Connections that do not come from a SQLAlchemy pool, such as those of `asyncpg.create_pool`, `psycopg_pool` or `oracledb.create_pool`, are not seen.",
+     "The database runs on this machine, so recorded hold times include shared host CPU contention.",
+     "Outbound HTTP calls are not recorded, so the share of the hold time in outbound calls covers AI calls only."
+    ],
+    "validationSteps": [
+     "Drive representative concurrent traffic against the application, then refresh Pool sizing or inspect Runtime Insights.",
+     "Keep the pool size unchanged unless qualified contention evidence justifies a controlled experiment."
+    ]
+   }
+  ]
+ },
+ "shorten": {
+  "poolLibraryPresent": true,
+  "framework": "fastapi",
+  "runtimeInsightsAvailable": true,
+  "total": 1,
+  "pools": [
+   {
+    "beanName": "sqlite+pysqlite:///data/shop.db",
+    "poolName": "sqlite+pysqlite:///data/shop.db",
+    "canonicalDataSource": "sqlite+pysqlite:///data/shop.db",
+    "implementation": "SQLAlchemy",
+    "currentMaximumPoolSize": 2,
+    "currentMinimumIdle": null,
+    "connectionTimeoutMs": 50,
+    "status": "SHORTEN_HOLD_TIME_FIRST",
+    "candidateMaximumPoolSize": null,
+    "candidateIsLowerBound": false,
+    "headline": "Current maximum: 2 · Shorten connection hold time before increasing capacity.",
+    "explanation": "At least 1 checkout timed out, and no other pool was observed in this process, while connections spent 100% of SQL-qualified hold time outside SQL execution (led by `GET /hold/{index}`): shorten transaction or remote-call hold time before raising the pool size. The pool was full at least once since it was first observed. A session dependency with `yield` holds its connection for the whole handler, also while the handler awaits a remote call.",
+    "runtimeInsightsObservationId": "pool-demand:7bd8fd9be3",
+    "observed": {
+     "captureActive": true,
+     "staleOrIncomplete": false,
+     "completedCheckouts": 2,
+     "inFlightCheckouts": 0,
+     "poolTimeoutFailures": null,
+     "connectionErrors": 0,
+     "unclassifiedFailures": null,
+     "peakActiveConnections": 2,
+     "p99ActiveConnections": 2,
+     "meanActiveConnections": 2.0,
+     "peakQueuedWaiters": null,
+     "p99QueueWaitMs": null,
+     "maxTimeoutWaitMs": null,
+     "nonSqlHoldPercent": 100,
+     "outboundCallHoldPercent": null,
+     "maxConcurrentConnectionsPerRequest": 1
+    },
+    "simulated": null,
+    "configuration": {
+     "framework": "fastapi",
+     "mappingVerified": false,
+     "propertyKey": null,
+     "snippet": null,
+     "mappingNote": "The limit is set where the engine is created: `create_engine(pool_size=…, max_overflow=…)`. The setting an application reads it from is not known.",
+     "reloadRequirement": "Requires an application restart for the updated pool size to take effect."
+    },
+    "limitations": [
+     "Local development traffic may not match production concurrency, query mix, or network latency.",
+     "This process only: every worker process has a pool of its own, so the database server can see workers × this maximum. Compare that, together with other replicas and external poolers (such as PgBouncer), with the server's connection limit (`DB-POOL-002`, which also counts one process).",
+     "SQLAlchemy does not report how long a checkout waited. A wait while connection attempts were failing is not seen, and the most connections seen in use at once is a lower bound over the life of the pool.",
+     "Connections that do not come from a SQLAlchemy pool, such as those of `asyncpg.create_pool`, `psycopg_pool` or `oracledb.create_pool`, are not seen.",
+     "At least 1 checkout of this process timed out. SQLAlchemy does not report at which pool, so no pool's figures count them.",
+     "The database runs on this machine, so recorded hold times include shared host CPU contention.",
+     "Outbound HTTP calls are not recorded, so the share of the hold time in outbound calls covers AI calls only."
+    ],
+    "validationSteps": [
+     "Inspect `pool-demand` and `connections-per-request` in Runtime Insights to shorten transaction scope, fix unclosed leaks, or eliminate nested checkouts first.",
+     "Re-run the same steady-state workload and re-check pool sizing before raising the pool size."
+    ]
+   }
+  ]
+ },
+ "traceoff": {
+  "poolLibraryPresent": true,
+  "framework": "fastapi",
+  "runtimeInsightsAvailable": true,
+  "total": 1,
+  "pools": [
+   {
+    "beanName": "sqlite+pysqlite:///data/shop.db",
+    "poolName": "sqlite+pysqlite:///data/shop.db",
+    "canonicalDataSource": "sqlite+pysqlite:///data/shop.db",
+    "implementation": "SQLAlchemy",
+    "currentMaximumPoolSize": 7,
+    "currentMinimumIdle": null,
+    "connectionTimeoutMs": 5000,
+    "status": "INSUFFICIENT_EVIDENCE",
+    "candidateMaximumPoolSize": null,
+    "candidateIsLowerBound": false,
+    "headline": "Current maximum: 7 · Insufficient evidence (capture inactive).",
+    "explanation": "SQL capture is disabled (the sql-trace panel is disabled), so no statement is recorded.",
+    "runtimeInsightsObservationId": null,
+    "observed": {
+     "captureActive": false,
+     "staleOrIncomplete": false,
+     "completedCheckouts": null,
+     "inFlightCheckouts": null,
+     "poolTimeoutFailures": null,
+     "connectionErrors": null,
+     "unclassifiedFailures": null,
+     "peakActiveConnections": null,
+     "p99ActiveConnections": null,
+     "meanActiveConnections": null,
+     "peakQueuedWaiters": null,
+     "p99QueueWaitMs": null,
+     "maxTimeoutWaitMs": null,
+     "nonSqlHoldPercent": null,
+     "outboundCallHoldPercent": null,
+     "maxConcurrentConnectionsPerRequest": null
+    },
+    "simulated": null,
+    "configuration": {
+     "framework": "fastapi",
+     "mappingVerified": false,
+     "propertyKey": null,
+     "snippet": null,
+     "mappingNote": "The limit is set where the engine is created: `create_engine(pool_size=…, max_overflow=…)`. The setting an application reads it from is not known.",
+     "reloadRequirement": "Requires an application restart for the updated pool size to take effect."
+    },
+    "limitations": [
+     "Local development traffic may not match production concurrency, query mix, or network latency.",
+     "This process only: every worker process has a pool of its own, so the database server can see workers × this maximum. Compare that, together with other replicas and external poolers (such as PgBouncer), with the server's connection limit (`DB-POOL-002`, which also counts one process).",
+     "SQLAlchemy does not report how long a checkout waited. A wait while connection attempts were failing is not seen, and the most connections seen in use at once is a lower bound over the life of the pool.",
+     "Connections that do not come from a SQLAlchemy pool, such as those of `asyncpg.create_pool`, `psycopg_pool` or `oracledb.create_pool`, are not seen.",
+     "The database runs on this machine, so recorded hold times include shared host CPU contention."
+    ],
+    "validationSteps": [
+     "Drive representative concurrent traffic against the application, then refresh Pool sizing or inspect Runtime Insights.",
+     "Keep the pool size unchanged unless qualified contention evidence justifies a controlled experiment."
+    ]
+   }
+  ]
+ },
+ "samename": {
+  "poolLibraryPresent": true,
+  "framework": "fastapi",
+  "runtimeInsightsAvailable": true,
+  "total": 2,
+  "pools": [
+   {
+    "beanName": "sqlite+pysqlite:///data/shop.db",
+    "poolName": "sqlite+pysqlite:///data/shop.db",
+    "canonicalDataSource": "sqlite+pysqlite:///data/shop.db",
+    "implementation": "SQLAlchemy",
+    "currentMaximumPoolSize": 7,
+    "currentMinimumIdle": null,
+    "connectionTimeoutMs": 5000,
+    "status": "NO_RESIZE_NEEDED",
+    "candidateMaximumPoolSize": null,
+    "candidateIsLowerBound": false,
+    "headline": "Current maximum: 7 · No resize needed under observed traffic.",
+    "explanation": "Across 25 recorded checkouts (at least 1 of 7 connections seen in use at once), no checkout timeout was retained and the pool was not seen full. SQLAlchemy does not report how long a checkout waited. Absence of contention in this local window does not prove the pool is sized for production peak load or justify shrinking unused capacity.",
+    "runtimeInsightsObservationId": null,
+    "observed": {
+     "captureActive": true,
+     "staleOrIncomplete": false,
+     "completedCheckouts": 25,
+     "inFlightCheckouts": 0,
+     "poolTimeoutFailures": null,
+     "connectionErrors": 0,
+     "unclassifiedFailures": null,
+     "peakActiveConnections": 1,
+     "p99ActiveConnections": 1,
+     "meanActiveConnections": 0.04,
+     "peakQueuedWaiters": null,
+     "p99QueueWaitMs": null,
+     "maxTimeoutWaitMs": null,
+     "nonSqlHoldPercent": 91,
+     "outboundCallHoldPercent": null,
+     "maxConcurrentConnectionsPerRequest": 1
+    },
+    "simulated": null,
+    "configuration": {
+     "framework": "fastapi",
+     "mappingVerified": false,
+     "propertyKey": null,
+     "snippet": null,
+     "mappingNote": "The limit is set where the engine is created: `create_engine(pool_size=…, max_overflow=…)`. The setting an application reads it from is not known.",
+     "reloadRequirement": "Requires an application restart for the updated pool size to take effect."
+    },
+    "limitations": [
+     "Local development traffic may not match production concurrency, query mix, or network latency.",
+     "This process only: every worker process has a pool of its own, so the database server can see workers × this maximum. Compare that, together with other replicas and external poolers (such as PgBouncer), with the server's connection limit (`DB-POOL-002`, which also counts one process).",
+     "SQLAlchemy does not report how long a checkout waited. A wait while connection attempts were failing is not seen, and the most connections seen in use at once is a lower bound over the life of the pool.",
+     "Connections that do not come from a SQLAlchemy pool, such as those of `asyncpg.create_pool`, `psycopg_pool` or `oracledb.create_pool`, are not seen.",
+     "The database runs on this machine, so recorded hold times include shared host CPU contention.",
+     "Outbound HTTP calls are not recorded, so the share of the hold time in outbound calls covers AI calls only."
+    ],
+    "validationSteps": [
+     "Drive representative concurrent traffic against the application, then refresh Pool sizing or inspect Runtime Insights.",
+     "Keep the pool size unchanged unless qualified contention evidence justifies a controlled experiment."
+    ]
+   },
+   {
+    "beanName": "sqlite+pysqlite:///data/shop.db#2",
+    "poolName": "sqlite+pysqlite:///data/shop.db#2",
+    "canonicalDataSource": "sqlite+pysqlite:///data/shop.db#2",
+    "implementation": "SQLAlchemy",
+    "currentMaximumPoolSize": 7,
+    "currentMinimumIdle": null,
+    "connectionTimeoutMs": 5000,
+    "status": "INSUFFICIENT_EVIDENCE",
+    "candidateMaximumPoolSize": null,
+    "candidateIsLowerBound": false,
+    "headline": "Current maximum: 7 · Insufficient traffic sample (1 of 20 checkouts).",
+    "explanation": "Only 1 completed checkout was recorded (at least 1 of 7 connections seen in use at once); record at least 20 checkouts under representative concurrency before drawing a sizing conclusion.",
+    "runtimeInsightsObservationId": null,
+    "observed": {
+     "captureActive": true,
+     "staleOrIncomplete": false,
+     "completedCheckouts": 1,
+     "inFlightCheckouts": 0,
+     "poolTimeoutFailures": null,
+     "connectionErrors": 0,
+     "unclassifiedFailures": null,
+     "peakActiveConnections": 1,
+     "p99ActiveConnections": 1,
+     "meanActiveConnections": 1.0,
+     "peakQueuedWaiters": null,
+     "p99QueueWaitMs": null,
+     "maxTimeoutWaitMs": null,
+     "nonSqlHoldPercent": 68,
+     "outboundCallHoldPercent": null,
+     "maxConcurrentConnectionsPerRequest": 1
+    },
+    "simulated": null,
+    "configuration": {
+     "framework": "fastapi",
+     "mappingVerified": false,
+     "propertyKey": null,
+     "snippet": null,
+     "mappingNote": "The limit is set where the engine is created: `create_engine(pool_size=…, max_overflow=…)`. The setting an application reads it from is not known.",
+     "reloadRequirement": "Requires an application restart for the updated pool size to take effect."
+    },
+    "limitations": [
+     "Local development traffic may not match production concurrency, query mix, or network latency.",
+     "This process only: every worker process has a pool of its own, so the database server can see workers × this maximum. Compare that, together with other replicas and external poolers (such as PgBouncer), with the server's connection limit (`DB-POOL-002`, which also counts one process).",
+     "SQLAlchemy does not report how long a checkout waited. A wait while connection attempts were failing is not seen, and the most connections seen in use at once is a lower bound over the life of the pool.",
+     "Connections that do not come from a SQLAlchemy pool, such as those of `asyncpg.create_pool`, `psycopg_pool` or `oracledb.create_pool`, are not seen.",
+     "The database runs on this machine, so recorded hold times include shared host CPU contention.",
+     "Outbound HTTP calls are not recorded, so the share of the hold time in outbound calls covers AI calls only."
+    ],
+    "validationSteps": [
+     "Drive representative concurrent traffic against the application, then refresh Pool sizing or inspect Runtime Insights.",
+     "Keep the pool size unchanged unless qualified contention evidence justifies a controlled experiment."
+    ]
+   }
+  ]
+ },
+ "nolib": {
+  "poolLibraryPresent": false,
+  "framework": "fastapi",
+  "runtimeInsightsAvailable": true,
+  "total": 0,
+  "pools": []
+ }
+}
