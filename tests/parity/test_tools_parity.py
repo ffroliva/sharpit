@@ -48,6 +48,7 @@ MATCHED_TOOLS = (
     "mysql_read",
     "get_mysql_report",
     "get_database_connection_pools",
+    "get_database_connection_pool_sizing",
     "get_ai_overview",
     "postgresql_read",
     "get_postgresql_report",
@@ -161,7 +162,6 @@ MISSING_TOOLS = (
     "compare_code_paths",
     "oracle_read",
     "get_oracle_report",
-    "get_database_connection_pool_sizing",
     "get_jvm_tuning_advisor",
     "get_startup_check",
     "pentest_abort",
@@ -204,6 +204,7 @@ pytestmark = [
     pytest.mark.bootui("cli:architecture scan"),
     pytest.mark.bootui("cli:db mysql read"),
     pytest.mark.bootui("cli:db mysql report"),
+    pytest.mark.bootui("cli:db pool-sizing"),
     pytest.mark.bootui("cli:db pools"),
     pytest.mark.bootui("cli:db postgres read"),
     pytest.mark.bootui("cli:db postgres report"),
@@ -245,6 +246,7 @@ pytestmark = [
     pytest.mark.bootui("tool:get_ai_overview"),
     pytest.mark.bootui("tool:get_architecture_report"),
     pytest.mark.bootui("tool:get_database_advisor_report"),
+    pytest.mark.bootui("tool:get_database_connection_pool_sizing"),
     pytest.mark.bootui("tool:get_database_connection_pools"),
     pytest.mark.bootui("tool:get_exception_detail"),
     pytest.mark.bootui("tool:get_exceptions"),
@@ -392,7 +394,7 @@ DESCRIPTION_ADOPTED_24: tuple[str, ...] = (
     "get_runtime_insight",
     "get_runtime_insights",
 )
-MATCHED_TOOLS_PIN = 37  # a lane that moves a tool into MATCHED_TOOLS raises this in the same commit
+MATCHED_TOOLS_PIN = 38  # a lane that moves a tool into MATCHED_TOOLS raises this in the same commit
 
 
 @pytest.mark.parametrize("name", DESCRIPTION_MATCHED)
@@ -487,6 +489,25 @@ def test_adopted_tool_descriptions_contain_2_4_0_changes(name: str) -> None:
         for sentence in _added_sentences(name):
             adapted = sentence.replace("BootUI", "sharpit").replace("bootui", "sharpit")
             assert adapted in description
+
+
+def test_the_pool_sizing_text_states_what_sharpit_cannot_tell() -> None:
+    assert "get_database_connection_pool_sizing" in SHARPIT
+    text = SHARPIT["get_database_connection_pool_sizing"].description
+    assert "`INSUFFICIENT_EVIDENCE`, `NO_RESIZE_NEEDED` or `SHORTEN_HOLD_TIME_FIRST`" in text
+    assert "sharpit proposes no pool size" in text
+    assert "how long a checkout waited" in text
+    assert "null means not known, never zero" in text
+    assert "This process only" in text
+    assert "CANDIDATE_EXPERIMENT" not in text
+    assert "snippet" not in text
+
+
+def test_the_pools_text_points_to_the_sizing_tool_without_promising_a_size() -> None:
+    text = SHARPIT["get_database_connection_pools"].description
+    assert "call get_database_connection_pool_sizing (sharpit db pool-sizing)" in text
+    assert "candidate" not in text
+    assert "snippet" not in text
 
 
 @pytest.mark.parametrize("name", ["get_security_report", "security_scan"])

@@ -382,6 +382,39 @@ export interface Pool {
 }
 export interface PoolsReport { hikariPresent: boolean; total: number; pools: Pool[] }
 
+/** What was recorded of a pool's checkouts. Null: not measured, never zero. */
+export interface PoolSizingObserved {
+  captureActive: boolean;
+  staleOrIncomplete: boolean;
+  completedCheckouts: number | null;
+  inFlightCheckouts: number | null;
+  poolTimeoutFailures: number | null;
+  connectionErrors: number | null;
+  peakActiveConnections: number | null;
+  p99ActiveConnections: number | null;
+  meanActiveConnections: number | null;
+  peakQueuedWaiters: number | null;
+  p99QueueWaitMs: number | null;
+  nonSqlHoldPercent: number | null;
+  outboundCallHoldPercent: number | null;
+  maxConcurrentConnectionsPerRequest: number | null;
+}
+export interface PoolSizing {
+  poolName: string;
+  implementation: string;
+  currentMaximumPoolSize: number | null;
+  connectionTimeoutMs: number | null;
+  status: string;
+  headline: string;
+  explanation: string | null;
+  runtimeInsightsObservationId: string | null;
+  observed: PoolSizingObserved;
+  configuration: { mappingNote: string; reloadRequirement: string };
+  limitations: string[];
+  validationSteps: string[];
+}
+export interface PoolSizingReport { poolLibraryPresent: boolean; framework: string; total: number; pools: PoolSizing[] }
+
 export interface AlembicMigration { version: string; description: string | null; script: string | null; state: string }
 export interface AlembicDatabase {
   name: string;

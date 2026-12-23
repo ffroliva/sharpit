@@ -16,7 +16,7 @@ Then point a streamable-HTTP MCP client at `http://127.0.0.1:8000/sharpit/api/mc
 
 ## Tools
 
-49 read tools, grouped by what they answer. Search tools take a `query` and a `limit`, and `get_config`,
+50 read tools, grouped by what they answer. Search tools take a `query` and a `limit`, and `get_config`,
 `get_mappings`, `get_loggers` and `get_beans` also an `offset`; every result is capped by `SHARPIT_MCP_MAX_RESULTS`. The names and the read or action split match BootUI 2.3.0 wherever BootUI has the same
 tool.
 
@@ -48,6 +48,7 @@ tool.
 - `get_sqlalchemy_statistics`: lifetime statement counts, the slowest statement and N+1 candidates per route, from the SQL Trace recorder.
 - `get_transactions`: recent SQLAlchemy transactions with status, duration, savepoint depth and connection hold time.
 - `get_database_connection_pools`: each SQLAlchemy engine's pool settings and live counters. Never borrows a connection.
+- `get_database_connection_pool_sizing`: what the recorded checkouts say about each pool's maximum size: `INSUFFICIENT_EVIDENCE`, `NO_RESIZE_NEEDED` under the observed traffic, or `SHORTEN_HOLD_TIME_FIRST`. It proposes no size, because SQLAlchemy does not report how long a checkout waited, and covers this process only. Under `METADATA_ONLY` exposure the recorded checkouts are withheld, so their counts are null and more traffic does not change that. Never opens a connection.
 - `get_alembic_migrations`: migration history from the revision files and each database's last read version. Never connects to a database.
 - `get_postgresql_report`: the last completed PostgreSQL runtime view. Before the first read its `status` is `NOT_READ`, which means nothing has been looked at. Does not query the server.
 - `get_mysql_report`: the same for MySQL and MariaDB.
@@ -98,7 +99,7 @@ Each advisor has a cached report tool and a tool that pages the retained violati
 ## Actions
 
 22 action tools change state, send data off the machine, or start a scan. **One is served over MCP**, `pentest_scan`,
-as BootUI serves it: the `tools/list` answer holds the 49 read tools above and `pentest_scan`. The other 21 are listed
+as BootUI serves it: the `tools/list` answer holds the 50 read tools above and `pentest_scan`. The other 21 are listed
 here because each is part of the tool catalogue. All 22 are available through the CLI endpoint,
 `POST /sharpit/api/cli/tools/<tool>` (`SHARPIT_CLI_ENABLED`, on by default), behind the same guard chain.
 An action is refused when sharpit is read-only (`SHARPIT_READ_ONLY=true`: "sharpit is read-only via SHARPIT_READ_ONLY=true") or its panel is read-only (`SHARPIT_PANELS_<ID>_READ_ONLY=true`: "Panel is read-only via SHARPIT_PANELS_<ID>_READ_ONLY=true"), and when its panel is disabled; a read tool still answers on a read-only panel.

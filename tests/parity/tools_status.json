@@ -73,8 +73,8 @@
     },
     {
       "name": "get_database_connection_pool_sizing",
-      "status": "missing",
-      "reason": "Connection pool sizing added in BootUI 2.8.0 (PR #1858); sharpit ports it in 0.13.0."
+      "status": "partial",
+      "reason": "The description names three statuses and states that no pool size is proposed: BootUI's text promises a candidate size, an arrival replay and a configuration snippet, which need the checkout wait that SQLAlchemy does not report."
     },
     {
       "name": "get_jvm_tuning_advisor",
@@ -184,7 +184,7 @@
     {
       "name": "get_database_connection_pools",
       "status": "partial",
-      "reason": "BootUI 2.8.0 adds a pointer to get_database_connection_pool_sizing to the description; sharpit adopts it with the pool sizing port in 0.13.0."
+      "reason": "The pointer that BootUI 2.8.0 adds names get_database_connection_pool_sizing and leaves out the maximum-pool-size candidates and configuration snippets, which sharpit does not produce."
     },
     {
       "name": "get_devtools_status",

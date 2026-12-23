@@ -66,14 +66,14 @@ def test_every_0_4_panel_is_registered_behind_its_flag(monkeypatch: pytest.Monke
     assert {panel.implemented for panel in panels.values()} == {implemented}
 
 
-def test_tool_module_ids_starts_equal_to_module_panel_ids() -> None:
-    assert getattr(panels04, "TOOL_MODULE_IDS", None) == panels04.MODULE_PANEL_IDS
+def test_the_pools_panel_is_the_only_one_with_a_tool_module_and_no_route_module() -> None:
+    assert (*panels04.MODULE_PANEL_IDS, "database-connection-pools") == panels04.TOOL_MODULE_IDS
 
 
 def test_tool_only_module_id_adds_tools_without_importing_route_module(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    tool_only_id = "database-connection-pools"
+    tool_only_id = "health"
     assert tool_only_id not in panels04.MODULE_PANEL_IDS
 
     fake_tool = Tool(
@@ -84,11 +84,11 @@ def test_tool_only_module_id_adds_tools_without_importing_route_module(
         False,
         lambda _c, _a: {},
     )
-    fake_module = ModuleType("sharpit.engine.tools04.database_connection_pools")
+    fake_module = ModuleType("sharpit.engine.tools04.health")
     fake_module.TOOLS = (fake_tool,)  # type: ignore[attr-defined]
     fake_module.COMMANDS = {"get_pool_probe": "db pools probe"}  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "sharpit.engine.tools04.database_connection_pools", fake_module)
-    monkeypatch.setattr(panels04, "TOOL_MODULE_IDS", (*panels04.MODULE_PANEL_IDS, tool_only_id), raising=False)
+    monkeypatch.setitem(sys.modules, "sharpit.engine.tools04.health", fake_module)
+    monkeypatch.setattr(panels04, "TOOL_MODULE_IDS", (*panels04.TOOL_MODULE_IDS, tool_only_id), raising=False)
 
     loaded_tools, loaded_commands = panels04.tool_definitions()
     assert "get_pool_probe" in {tool.name for tool in loaded_tools}
@@ -111,7 +111,7 @@ def test_tool_only_module_id_adds_tools_without_importing_route_module(
     built = fastapi_routes.build_routes(ctx, app)
 
     assert len(built) > 0
-    assert "sharpit.fastapi.routes.database_connection_pools" not in imported
+    assert "sharpit.fastapi.routes.health" not in imported
 
 
 def test_safety_loader_accepts_tool_only_module_id(
@@ -120,7 +120,7 @@ def test_safety_loader_accepts_tool_only_module_id(
 ) -> None:
     import safety
 
-    tool_only_id = "database-connection-pools"
+    tool_only_id = "health"
     fake_tool = Tool(
         "get_pool_probe",
         "Synthetic probe tool.",
@@ -129,11 +129,11 @@ def test_safety_loader_accepts_tool_only_module_id(
         False,
         lambda _c, _a: {},
     )
-    fake_module = ModuleType("sharpit.engine.tools04.database_connection_pools")
+    fake_module = ModuleType("sharpit.engine.tools04.health")
     fake_module.TOOLS = (fake_tool,)  # type: ignore[attr-defined]
     fake_module.COMMANDS = {"get_pool_probe": "db pools probe"}  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "sharpit.engine.tools04.database_connection_pools", fake_module)
-    monkeypatch.setattr(panels04, "TOOL_MODULE_IDS", (*panels04.MODULE_PANEL_IDS, tool_only_id), raising=False)
+    monkeypatch.setitem(sys.modules, "sharpit.engine.tools04.health", fake_module)
+    monkeypatch.setattr(panels04, "TOOL_MODULE_IDS", (*panels04.TOOL_MODULE_IDS, tool_only_id), raising=False)
 
     pkg_name = f"toolonly_{uuid.uuid4().hex[:8]}"
     pkg_dir = tmp_path / pkg_name
@@ -141,7 +141,7 @@ def test_safety_loader_accepts_tool_only_module_id(
     (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
     (pkg_dir / "test_pool_probe_safety.py").write_text(
         f'PANEL = "{tool_only_id}"\n'
-        'GET_ROWS = ["/sharpit/api/database-connection-pools/probe"]\n'
+        'GET_ROWS = ["/sharpit/api/health/probe"]\n'
         'TOOL_ARGS = {"get_pool_probe": lambda _h: {}}\n',
         encoding="utf-8",
     )

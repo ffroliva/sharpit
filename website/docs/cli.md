@@ -123,6 +123,7 @@ Advisors assess application configuration, architecture, and code. Each provides
 Additional database utilities:
 
 - `sharpit db pools`: Inspect active database connection pool settings and metrics.
+- `sharpit db pool-sizing`: What the recorded checkouts say about each pool's maximum size, for this process. Proposes no size.
 - `sharpit db alembic`: Show Alembic migration revisions and heads.
 
 ### Runtime Insights

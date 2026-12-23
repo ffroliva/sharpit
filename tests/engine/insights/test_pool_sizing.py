@@ -691,4 +691,4 @@ def test_a_secret_in_a_route_is_masked_and_withheld_with_the_text_at_metadata_on
     service._mask = Masker(Exposure.METADATA_ONLY, True).mask_text
     withheld = service.pool_sizing()["pools"][0]
     assert withheld["explanation"] is None
-    assert any("withheld under METADATA_ONLY exposure" in text for text in withheld["limitations"])
+    assert "The explanation is withheld under METADATA_ONLY exposure." in withheld["limitations"]

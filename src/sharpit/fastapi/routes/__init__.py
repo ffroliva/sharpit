@@ -28,6 +28,7 @@ from sharpit.engine.collectors import alembic, alembic_cli, pools
 from sharpit.engine.collectors.beans import beans_report
 from sharpit.engine.collectors.config import config_report
 from sharpit.engine.collectors.health import health_service
+from sharpit.engine.collectors.insights.service import insights_service
 from sharpit.engine.collectors.loggers import loggers_report, set_level
 from sharpit.engine.collectors.mappings import mappings_flat
 from sharpit.engine.collectors.overview import overview_dto
@@ -502,6 +503,9 @@ def _pool_routes(ctx: SharpitContext) -> list[BaseRoute]:
     def connection_pools(_request: Request) -> Response:
         return json_response(pools.pools_report(ctx))
 
+    def connection_pool_sizing(_request: Request) -> Response:
+        return json_response(insights_service(ctx).pool_sizing())
+
     def connection_pool_snapshot(request: Request) -> Response:
         snapshot = pools.pool_snapshot(ctx, request.path_params["name"])
         if snapshot is None:
@@ -510,6 +514,7 @@ def _pool_routes(ctx: SharpitContext) -> list[BaseRoute]:
 
     return [
         Route(f"{api}/database-connection-pools/pools", connection_pools, methods=["GET"]),
+        Route(f"{api}/database-connection-pools/sizing", connection_pool_sizing, methods=["GET"]),
         Route(
             f"{api}/database-connection-pools/pools/{{name:path}}/snapshot", connection_pool_snapshot, methods=["GET"]
         ),
