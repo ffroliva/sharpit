@@ -6,7 +6,7 @@ from collections.abc import Iterable, Iterator
 from typing import Any
 
 from sharpit.engine.capture.sqlinsights import insights_report
-from sharpit.engine.capture.sqltrace import SqlTraceRecorder
+from sharpit.engine.capture.sqltrace import ENTRY_KEYS, SqlTraceRecorder
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.sqltext import Dialect
 
@@ -42,6 +42,26 @@ def test_a_slow_background_flood_keeps_the_latest_slow_statements_of_requests():
     _record(recorder, "work", 3, millis=500, request_id="r1")
     _record(recorder, "job", 1000, millis=500)
     assert _names(recorder) == ["job"] * 197 + ["work"] * 3
+
+
+def test_a_flood_after_the_response_keeps_the_latest_request_statements():
+    recorder = _recorder()
+    _record(recorder, "work", 3, request_id="r1")
+    _record(recorder, "loop", 1000, request_id="r1", after_response=True)
+    assert _names(recorder) == ["loop"] * 197 + ["work"] * 3
+
+
+def test_a_failed_statement_after_the_response_is_still_kept():
+    recorder = _recorder()
+    _record(recorder, "loop_failed", success=False, request_id="r1", after_response=True)
+    _record(recorder, "job", 1000)
+    assert _names(recorder)[-1] == "loop_failed"
+
+
+def test_an_entry_does_not_show_the_internal_mark_of_a_late_statement():
+    recorder = _recorder()
+    _record(recorder, "loop", request_id="r1", after_response=True)
+    assert set(recorder.report([])["entries"][0]) == set(ENTRY_KEYS)
 
 
 def test_a_failed_row_survives_a_flood_of_request_rows():
@@ -98,7 +118,8 @@ def test_the_retention_reconciles_with_the_entries_the_stats_and_the_warning():
     assert report["stats"]["failedQueries"] == 1
     assert report["warnings"] == [
         "Older queries were dropped; the buffer keeps up to 4 executions, reserving 1 for the most recent failed or "
-        "slow ones and 1 for the most recent ones run in an HTTP request, so routine executions are dropped first."
+        "slow ones and 1 for the most recent ones run in an HTTP request before its response ended, so routine "
+        "executions are dropped first."
     ]
 
 

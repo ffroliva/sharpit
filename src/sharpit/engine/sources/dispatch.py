@@ -265,6 +265,7 @@ def _trace_text(
         error=event.error,
         rowcount=event.rowcount,
         request_id=info.id if info is not None else None,
+        after_response=info is not None and info.response_ended,
         call_site=site,
         batch_size=event.batch_size,
         dialect=dialect,

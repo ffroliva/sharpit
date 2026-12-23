@@ -157,6 +157,7 @@ def entry_dto(row: dict[str, Any]) -> dict[str, Any]:
     }
     dto.pop("shape", None)  # internal: kept for grouping without re-normalising
     dto.pop("phase", None)  # internal: the lifespan phase, shown as ``requestPhase``
+    dto.pop("inRequest", None)  # internal: whether the row has the share of requests
     return dto
 
 
@@ -320,8 +321,10 @@ class SqlTraceRecorder:
         request_id: str | None = None,
         call_site: str | None = None,
         batch_size: int | None = None,
+        after_response: bool = False,
     ) -> str | None:
-        """Build the masked row once, at capture time; a paused recorder returns before any work.
+        """Build the masked row once, at capture time; a paused recorder returns before any work. ``after_response``:
+        the request's response had ended, so the row keeps its request id and takes none of the share of requests.
 
         Returns the literal-free statement text (never the raw SQL), which the journal event carries; ``None`` paused.
         """
@@ -358,6 +361,7 @@ class SqlTraceRecorder:
             "callSite": site,
             "shape": shape,
             "phase": self.lifespan_phase if request_id is None else None,
+            "inRequest": request_id is not None and not after_response,
         }
         self._store(row, dialect, shape, category, millis, site)
         self.changes.signal()
@@ -388,7 +392,7 @@ class SqlTraceRecorder:
     ) -> None:
         row["id"] = next(self._ids)
         self._sqlite_seen |= dialect is Dialect.SQLITE
-        self._entries.add(row, not row["success"] or row["slow"], row["traceId"] is not None)
+        self._entries.add(row, not row["success"] or row["slow"], row["inRequest"])
         self._total += 1
         self._selects += category == "SELECT"
         if category == "SELECT" and millis > self._slowest[0]:  # rare: only a new slowest SELECT pays to mask
@@ -465,7 +469,7 @@ class SqlTraceRecorder:
             return f"{warning}, newest first."
         return (
             f"{warning}, reserving {reserved} for the most recent failed or slow ones and {requests} for the most "
-            "recent ones run in an HTTP request, so routine executions are dropped first."
+            "recent ones run in an HTTP request before its response ended, so routine executions are dropped first."
         )
 
     def report(self, data_sources: list[str]) -> dict[str, Any]:

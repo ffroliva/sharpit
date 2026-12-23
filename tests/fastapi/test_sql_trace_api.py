@@ -5,12 +5,14 @@ Derived cases (SQLAlchemy events have no BootUI oracle) unless a ``# ported:`` c
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import os
 import re
 import subprocess
 import sys
 import textwrap
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -20,10 +22,11 @@ sa = pytest.importorskip("sqlalchemy")
 pytest.importorskip("aiosqlite")
 
 from examples.fastapi_sample.app import create_app  # noqa: E402
+from fastapi.responses import StreamingResponse  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from conftest import SideEffectGuard  # noqa: E402
-from fastapi import FastAPI  # noqa: E402
+from fastapi import BackgroundTasks, FastAPI  # noqa: E402
 from sharpit import install  # noqa: E402
 from sharpit.engine import sqla, tools  # noqa: E402
 from sharpit.engine.capture.sqltrace import (  # noqa: E402
@@ -113,6 +116,116 @@ def test_request_statements_survive_a_flood_outside_a_request():
     report = _requests_then_flood()
     assert [e["id"] for e in report["entries"] if e["requestId"]] == [3, 2, 1]
     assert report["retention"]["reservedCapacity"] == 50
+
+
+def _task_app(tmp_path: Path) -> FastAPI:
+    """Statements of an async engine at each place a request can start them: ``work`` names the place in the SQL."""
+    asyncio_ext = pytest.importorskip("sqlalchemy.ext.asyncio")
+    engine = asyncio_ext.create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'a.db'}", poolclass=sa.pool.NullPool)
+    app = FastAPI()
+    loops: list[asyncio.Task[None]] = []
+    responded = asyncio.Event()
+
+    async def work(name: str, times: int) -> None:
+        async with engine.connect() as conn:
+            for _ in range(times):
+                await conn.execute(sa.text(f"select {name} from (select 1 as {name})"))
+
+    async def loop() -> None:
+        await work("started", 2)
+        await responded.wait()
+        await work("looped", 60)
+
+    @app.get("/gather")
+    async def gather() -> None:  # pyright: ignore[reportUnusedFunction]
+        await asyncio.gather(work("gathered", 1), work("gathered", 1))
+
+    @app.get("/loop")
+    async def start_loop(fail: bool = False) -> None:  # pyright: ignore[reportUnusedFunction]
+        loops.append(asyncio.create_task(loop()))
+        while (await asyncio.sleep(0.01)) or not _handle_rows("started", 2):
+            pass
+        if fail:
+            raise RuntimeError("no response of its own")
+
+    @app.get("/loop-end")
+    async def end_loop() -> None:  # pyright: ignore[reportUnusedFunction]
+        responded.set()
+        await loops[0]
+
+    @app.get("/background")
+    async def background(tasks: BackgroundTasks) -> None:  # pyright: ignore[reportUnusedFunction]
+        tasks.add_task(work, "background", 60)
+
+    @app.get("/stream")
+    async def stream() -> StreamingResponse:  # pyright: ignore[reportUnusedFunction]
+        async def body() -> AsyncIterator[bytes]:
+            yield b"a"
+            await work("streamed", 2)
+            yield b"b"
+
+        return StreamingResponse(body())
+
+    @app.get("/job")
+    async def job() -> None:  # pyright: ignore[reportUnusedFunction]
+        context = contextvars.Context()  # outside any request, on the same loop
+        await asyncio.get_running_loop().create_task(work("job", 60), context=context)
+
+    return app
+
+
+def _handle_rows(name: str, count: int) -> bool:
+    recorder = _HANDLES[-1].context.capture.sql_trace
+    assert recorder is not None
+    return sum(f"select {name} " in row["sql"] for row in recorder.rows()) >= count
+
+
+def _rows_after(tmp_path: Path, *paths: str) -> dict[str, list[dict[str, Any]]]:
+    """The SQL Trace rows after a GET of each path, by the name in their SQL: 40 slots, 10 reserved for requests."""
+    app = _task_app(tmp_path)
+    _install(app, sql_trace_max_entries=40)
+    with _client(app) as client:
+        for path in paths:
+            client.get(path)
+        rows: dict[str, list[dict[str, Any]]] = {}
+        for entry in client.get(API).json()["entries"]:
+            rows.setdefault(entry["sql"].split()[1], []).append(entry)
+        return rows
+
+
+def test_a_loop_started_in_a_request_does_not_evict_the_statements_of_requests(tmp_path: Path):
+    rows = _rows_after(tmp_path, "/gather", "/loop", "/loop-end")
+    assert len(rows.get("gathered", [])) == 2
+
+
+def test_a_loop_started_in_a_request_that_fails_does_not_evict_the_statements_of_requests(tmp_path: Path):
+    rows = _rows_after(tmp_path, "/gather", "/loop?fail=1", "/loop-end")
+    assert len(rows.get("gathered", [])) == 2
+
+
+def test_a_task_is_part_of_its_request_only_until_the_response_ends(tmp_path: Path):
+    rows = _rows_after(tmp_path, "/loop", "/loop-end", "/job")
+    assert {name: len(entries) for name, entries in rows.items()} == {"started": 2, "job": 38}
+
+
+def test_the_statements_of_gathered_tasks_keep_the_share_of_their_request(tmp_path: Path):
+    rows = _rows_after(tmp_path, "/gather", "/job")
+    assert len(rows.get("gathered", [])) == 2
+
+
+def test_background_tasks_do_not_evict_the_statements_of_requests(tmp_path: Path):
+    rows = _rows_after(tmp_path, "/gather", "/background")
+    assert len(rows.get("gathered", [])) == 2
+
+
+def test_background_tasks_keep_the_link_to_their_request(tmp_path: Path):
+    rows = _rows_after(tmp_path, "/background")
+    assert None not in {entry["requestId"] for entry in rows["background"]}
+
+
+def test_the_statements_of_a_streamed_response_keep_the_share_of_their_request(tmp_path: Path):
+    rows = _rows_after(tmp_path, "/stream", "/job")
+    assert len(rows.get("streamed", [])) == 2
 
 
 def test_the_reserved_share_setting_reaches_the_buffer():

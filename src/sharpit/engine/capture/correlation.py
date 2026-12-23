@@ -56,6 +56,9 @@ class RequestInfo:
     paging: PagingContext | None = None
     template: Callable[[], str | None] | None = None  # the matched route, whole and masked; read on demand
     loads: dict[object, dict[str, Any]] = field(default_factory=dict[object, dict[str, Any]])
+    # the last part of the response was sent; background tasks and the tasks the request left behind still run then,
+    # with this request as theirs. ``finished_ns`` is set later, once the background tasks are done too.
+    response_ended: bool = False
 
 
 REQUEST: ContextVar[RequestInfo | None] = ContextVar("sharpit_request", default=None)
