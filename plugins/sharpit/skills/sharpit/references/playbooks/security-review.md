@@ -87,9 +87,12 @@ constructor written in C or Rust such as `AESGCM`, what these libraries ask of t
 libraries, `lxml` (`resolve_entities=True`), another SAX reader, and a handler set on a `pyexpat` parser are not
 observed: search the source for them, and do not report their absence as clean.
 
-Check both the `toggles` of `get_agent_status` and the `security-sinks` coverage and limitations of `get_side_effects`
-(`--query security-sinks`), which is advertised only while a side-effects sensor records. A sensor that is off must be
-reported as unavailable input-to-sink coverage rather than a clean result. Enabling either setting changes how the
+Check both the `toggles` of `get_agent_status` and `requestValueMatching` on `get_side_effects`
+(`--query security-sinks`), which is advertised only while a side-effects sensor records: the sensor can record its
+security checks while request-value matching is off, which must be reported as unavailable input-to-sink coverage rather
+than a clean result. With matching on, no row is evidence only when `requestValueChecks` is above 0,
+`requestValueChecksSkipped` is 0 and `unconfirmedSinkMatches` is 0; `-1` means the figure is not known. A parameter named
+exactly like a credential (`password`, `token`, `api_key`) never gives a row. Enabling either setting changes how the
 application is launched, costs throughput, and installs an audit hook that cannot be removed from the process; explain
 what it adds and obtain the user's approval before enabling it. Never enable it merely to fill a panel, and never in a
 production process.

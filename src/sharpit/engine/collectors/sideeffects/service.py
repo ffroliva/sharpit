@@ -17,6 +17,7 @@ from sharpit.engine.collectors.sideeffects.agent_report import (
     clamp,
     matching,
     no_match_line,
+    request_values,
 )
 from sharpit.engine.collectors.sideeffects.store import RINGED, SideEffectsStore
 from sharpit.engine.sensors.floor import (
@@ -35,6 +36,10 @@ _HOLDER_SKIPS = (
     ("stopped", " requests reached their matching budget: later sinks were not checked."),
     ("partial", " texts were checked in their first 16 KB only."),
     ("busy", " checks were skipped while another check of the same request ran."),
+    ("pairsSkipped", " query strings or parameters were not read: too long, too many, or not decodable."),
+    ("expired", " requests ran for over 60 seconds: their later sinks were not checked."),
+    ("refusedHandoff", " matches gave no row: not made by the request's own endpoint or its dependencies."),
+    ("errors", " checks failed with an internal error."),
     ("notKept", " targets or names were not kept: too many distinct ones in this run."),
     ("dropped", " matches were dropped: the agent's ring was full."),
 )
@@ -273,7 +278,8 @@ class SideEffectsService:
             "Security sinks: request input is matched only while SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES is on, "
             "against the current request's query and path parameter values of 4 to 256 characters, at most 32 of "
             "them, never form values, headers, or bodies, and only verbatim: a value encoded, trimmed, or changed in "
-            "case is not seen. The values are compared, never stored, and forgotten when the response completes. SQL "
+            "case is not seen; only a file path may write / for \\ or \\ for /. The values are compared, never stored, "
+            "and forgotten when the response completes. SQL "
             "text is checked where SQL Trace captures a statement; a command where the processes sensor sees it "
             "start; a file path only with the files sensor; an outbound URL through audit events (urllib, "
             "http.client, urllib3, requests; a body chunk shaped like an HTTP/1.x request line is also read as one), "
@@ -291,7 +297,9 @@ class SideEffectsService:
             "source as a plain str (from_string, Template, compile_expression) from the first request after its "
             "import, not text a loader returns (DictLoader, FunctionLoader), and not Mako, string.Template, Django, "
             "or Chameleon; a parameter named like a credential (one of its words is password, secret, token, API key,"
-            " session, auth, cookie, or similar) gives neither an expression nor a template row. Work the request "
+            " session, auth, cookie, or similar) gives neither an expression nor a template row, and one named "
+            "exactly password, passwd, secret, token, apikey, api-key, api_key, authorization, proxy-authorization, "
+            "or cookie gives no row of any kind: its value is only redacted. Work the request "
             "hands off, to a thread, a task, a background task, or a streamed body, is checked only while the request"
             " is live: work that runs after the response completes, or after 60 seconds, is not checked and its rows "
             "keep the raw text. Hand-off work publishes no security-sinks row: only the request's own endpoint and "
@@ -370,6 +378,7 @@ class SideEffectsService:
                 if sensor_id in RINGED and (not by_sensor or sensor_id == asked)
                 for row in store.rows_of(sensor_id)
             ]
+            values = self._request_values(store)
         found = matching(built, asked, by_sensor)
         listed = found[: clamp(limit)]
         shown: set[str] = {str(row["sensor"]) for row in listed}
@@ -378,4 +387,12 @@ class SideEffectsService:
         limitations = agent_limitations(report["limitations"], shown)
         if asked and not found:
             limitations.append(no_match_line(asked))
-        return agent_dto(True, None, asked, sensors, listed, len(found), limitations)
+        return agent_dto(True, None, asked, sensors, listed, len(found), limitations, values)
+
+    def _request_values(self, store: SideEffectsStore) -> dict[str, int | None]:
+        lane = self.capture.sensors
+        if (holder := self._holder()) is None:
+            return request_values(None, False, store.unconfirmed(), (), False)
+        holder["dropped"] += store.dropped("security-sinks")
+        interrupted = lane.interrupted or store.clears() > 0
+        return request_values(holder, lane.is_on("security-sinks"), store.unconfirmed(), lane.text_sinks(), interrupted)

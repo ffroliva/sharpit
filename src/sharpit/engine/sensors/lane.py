@@ -74,13 +74,17 @@ class SensorLane:
         self._on_matcher = on_matcher
         self._checks = checks
         self.attached = False
-        self.interrupted = False
+        self.interrupted = False  # the sinks were off for a time since the start: what they missed is not known
+        self._sinks_on: bool | None = None  # None until the lane is attached
         self.rows = rows or SensorRows()
         self._sync_sinks()
 
     def _sync_sinks(self) -> None:
         """The sensor's two halves: request-value matching only where it was built, the checks always."""
         on = self.is_on("security-sinks")
+        if self.attached or self._sinks_on is not None:
+            self.interrupted |= self._sinks_on not in (None, on)
+            self._sinks_on = on
         if self._checks is not None:
             self._checks.switch(on)
         if self._matcher is not None:
