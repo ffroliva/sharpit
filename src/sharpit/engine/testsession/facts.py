@@ -104,6 +104,7 @@ class UnboundedReadFact:
     page_size: int
     has_limit: bool
     location: str | None
+    template: str | None = None  # the whole route as shown; ``route`` stays the identity stored baselines hold
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -114,6 +115,7 @@ class UnboundedReadFact:
             "pageSize": self.page_size,
             "hasLimit": self.has_limit,
             "location": self.location,
+            "template": self.template,
         }
 
     @classmethod
@@ -126,6 +128,7 @@ class UnboundedReadFact:
             data["pageSize"],
             data["hasLimit"],
             data.get("location"),
+            data.get("template"),
         )
 
 

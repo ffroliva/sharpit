@@ -312,10 +312,11 @@ def install(
     sharpit_settings, activation = _apply_runtime_overrides(sharpit_settings, activation)
     token, generated = guard.resolve_token(sharpit_settings) if activation.enabled else (None, False)
     original: _Lifespan = router.lifespan_context
+    introspector = FastApiIntrospector(app, sharpit_settings.path, original)
     ctx = SharpitContext(
         sharpit_settings,
         activation,
-        FastApiIntrospector(app, sharpit_settings.path, original),
+        introspector,
         token=token,
         profiles=profiles,
         app_settings=app_settings,
@@ -324,6 +325,7 @@ def install(
         health_checks=dict(health_checks or {}),
         models=_models(models),
     )
+    introspector.shown = ctx.masker.mask_request_path
     handle = sharpit_handle_type(sharpit_settings, activation, ctx, original)
     idle_tracker: IdleTracker | None = None
 

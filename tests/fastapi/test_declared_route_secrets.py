@@ -1,8 +1,9 @@
 """A secret-shaped literal in a declared route, router prefix or mount path is masked in every output that shows the
-recorded route. A new output is one row in ``OUTPUTS``."""
+route: ``OUTPUTS`` for a recorded one, ``DECLARED`` for the route table. A new output is one row there."""
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import secrets
@@ -11,10 +12,14 @@ from typing import Any, NamedTuple
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.middleware.cors import CORSMiddleware
+from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 
 from fastapi import APIRouter, FastAPI
 from sharpit import install
+from sharpit.engine.collectors.mappings import mappings_flat
+from sharpit.engine.collectors.overview import overview_dto
 from sharpit.engine.masking import MASK, Exposure, Masker
 from sharpit.fastapi.capture_exceptions import route_template
 from sharpit.fastapi.handle import SharpitHandle
@@ -166,3 +171,188 @@ def test_an_ordinary_template_is_unchanged(template: str, exposure: Exposure) ->
     scope = {"path": path, "root_path": "", "method": "GET", "route": Route(template, lambda _: None)}
 
     assert route_template(scope, "", FastAPI(), Masker(exposure, True)) == template
+
+
+# The screens that list the declared route table itself, or quote a route of it: no request is needed to fill them.
+FORMS = {"segment": (SECRET, MASK), "matrix": (f"x;sid={SECRET[4:]}", f"x;sid={MASK}")}
+MOUNTED = {"fastapi-security", "mcp-fastapi-security", "cli-fastapi-security", "error-contract", "pentest-scan"}
+
+
+class Refused(Exception):
+    pass
+
+
+def _declared(kind: str, *segments: str) -> FastAPI:
+    """An application whose routes sit under ``/k/<segment>`` and give every advisor something to quote."""
+
+    async def refuse(_request: Any, _exc: Exception) -> PlainTextResponse:
+        return PlainTextResponse("refused", 418)
+
+    def read(item: int) -> None:
+        pass
+
+    app = FastAPI()
+    for segment in segments:
+        prefix = f"/k/{segment}"
+        target = FastAPI() if kind == "mount" else APIRouter()
+        base = prefix if kind == "direct" else ""
+        target.get(f"{base}/items/{{item}}")(read)
+        target.get(f"{base}/unreached/{{item}}/")(read)  # REST API advisor: a trailing slash
+        target.post(f"{base}/mcp")(read)  # Security advisor: an unauthenticated AI tool endpoint
+        target.get(f"{base}/partial")(functools.partial(read, 1))  # FastAPI advisor: a handler it cannot analyse
+        target.get(f"{base}/metrics")(read)  # Pentesting, on a mount: metrics without authentication
+        if isinstance(target, FastAPI):
+            target.add_exception_handler(Refused, refuse)
+            target.add_middleware(
+                CORSMiddleware, allow_origins=["*"], allow_credentials=True
+            )  # Security: named by mount
+            app.mount(prefix, target)
+        else:
+            app.include_router(target, prefix="" if kind == "direct" else prefix)
+    return app
+
+
+def _declared_console(app: FastAPI, **options: Any) -> Console:
+    options = {
+        "mcp_enabled": "ON",
+        "cli_enabled": "ON",
+        "app_package": "json",
+        **options,
+    }  # a small package, for the scans that read source
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False, **options)
+    client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000), raise_server_exceptions=False)
+    return Console(client, handle)
+
+
+DECLARED: dict[str, Callable[[Console, str], str]] = {
+    "mappings": lambda c, _: c.get("/mappings/flat"),
+    "mcp-mappings": lambda c, _: c.mcp("get_mappings"),
+    "cli-mappings": lambda c, _: c.cli("get_mappings"),
+    "security-endpoints": lambda c, _: c.get("/fastapi-security/endpoints"),
+    "security-explain": lambda c, path: (
+        c.client.get(f"{API}/fastapi-security/explain", params={"path": f"{path}/items/1"}).text
+    ),
+    "fastapi-security": lambda c, _: c.get("/fastapi-security"),
+    "mcp-fastapi-security": lambda c, _: c.mcp("get_fastapi_security"),
+    "cli-fastapi-security": lambda c, _: c.cli("get_fastapi_security"),
+    "error-contract": lambda c, _: c.get("/rest-api/error-contract"),
+    "rest-api-scan": lambda c, _: c.client.post(f"{API}/rest-api/scan").text,
+    "rest-api": lambda c, _: c.get("/rest-api"),
+    "mcp-rest-api": lambda c, _: c.mcp("get_rest_api_report"),
+    "cli-rest-api": lambda c, _: c.cli("get_rest_api_report"),
+    "security-scan": lambda c, _: c.client.post(f"{API}/security/scan").text,
+    "mcp-security": lambda c, _: c.mcp("get_security_report"),
+    "cli-security": lambda c, _: c.cli("get_security_report"),
+    "fastapi-scan": lambda c, _: c.client.post(f"{API}/fastapi/scan").text,
+    "mcp-fastapi": lambda c, _: c.mcp("get_fastapi_report"),
+    "cli-fastapi": lambda c, _: c.cli("get_fastapi_report"),
+    "pentest-scan": lambda c, _: c.client.post(f"{API}/pentesting/scan").text,
+    "runtime-insights": lambda c, _: c.get("/runtime-insights"),
+    "mcp-runtime-insights": lambda c, _: c.mcp("get_runtime_insights"),
+    "cli-runtime-insights": lambda c, _: c.cli("get_runtime_insights"),
+}
+
+
+@pytest.mark.parametrize("form", FORMS)
+@pytest.mark.parametrize("kind", KINDS)
+def test_no_screen_shows_a_secret_of_the_route_table(kind: str, form: str) -> None:
+    segment, masked = FORMS[form]
+    console = _declared_console(_declared(kind, segment))
+    console.client.get(f"/k/{segment}/items/1")
+
+    texts = {
+        name: read(console, f"/k/{segment}")
+        for name, read in DECLARED.items()
+        if kind == "mount" or name not in MOUNTED
+    }
+
+    assert [name for name, text in texts.items() if SECRET[4:] in text] == []
+    assert [name for name, text in texts.items() if f"/k/{masked}" not in text] == [], "the route is not shown"
+
+
+@pytest.mark.parametrize("form", FORMS)
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_search_cannot_confirm_a_secret_of_the_route_table(kind: str, form: str) -> None:
+    console = _declared_console(_declared(kind, FORMS[form][0]))
+
+    def matched(query: str) -> int:
+        return console.client.get(f"{API}/mappings/flat", params={"q": query}).json()["page"]["matched"]
+
+    assert [matched(SECRET[4:end]) for end in (8, 12, len(SECRET))] == [0, 0, 0]
+    assert matched(f"/k/{FORMS[form][1]}/items") == 1
+
+
+@pytest.mark.parametrize("form", FORMS)
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_masked_template_joins_the_screens(kind: str, form: str) -> None:
+    segment, masked = FORMS[form]
+    console = _declared_console(_declared(kind, segment))
+    path, shown = f"/k/{segment}/items/1", f"/k/{masked}{TEMPLATE}"
+    console.client.get(path)
+
+    explained = console.client.get(f"{API}/fastapi-security/explain", params={"path": path}).json()
+    joined = explained["pattern"] == shown  # matched on the real path, shown masked; a failure never prints the secret
+    assert joined, "the explained route is not the listed one"
+    listed = {
+        "mappings": [r["pattern"] for r in json.loads(console.get("/mappings/flat"))["mappings"]],
+        "endpoints": [r["pattern"] for r in json.loads(console.get("/fastapi-security/endpoints"))["endpoints"]],
+        "exchanges": [r["route"] for r in json.loads(console.get("/http-exchanges"))["exchanges"]],
+    }
+    assert [name for name, routes in listed.items() if shown not in routes] == []
+    unreached = json.loads(console.get("/runtime-insights"))["notExercised"]
+    assert f"GET {shown}" not in unreached, "the reached route is listed as not reached"
+    assert f"GET /k/{masked}/unreached/{{item}}/" in unreached
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_routes_that_differ_only_in_the_secret_are_not_ambiguous_mappings(kind: str) -> None:
+    app = _declared(kind, SECRET, "AKIA" + secrets.token_hex(8).upper())
+
+    report = _declared_console(app).client.post(f"{API}/rest-api/scan").json()
+
+    assert report["handlersAnalyzed"] == 10
+    assert [r["id"] for r in report["results"] if r["id"] == "RAPI-MAP-002"] == []
+    assert [e["path"] for e in report["exposure"]["endpoints"]].count(SHOWN) == 2
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_masked_route_is_still_found_in_the_cached_schema(kind: str) -> None:
+    console = _declared_console(_declared(kind, SECRET))
+    console.client.get(f"/k/{SECRET}/openapi.json" if kind == "mount" else "/openapi.json")
+
+    endpoints = console.client.post(f"{API}/rest-api/scan").json()["exposure"]["endpoints"]
+
+    assert [e["documentation"] for e in endpoints if e["path"] == SHOWN] == ["DOCUMENTED"]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("options", [{"expose_values": "FULL"}, {"mask_secrets": False}], ids=["full", "unmasked"])
+def test_the_route_table_is_shown_whole_where_paths_are(kind: str, options: dict[str, Any]) -> None:
+    console = _declared_console(_declared(kind, SECRET), **options)
+
+    patterns = [r["pattern"] for r in json.loads(console.get("/mappings/flat"))["mappings"]]
+    assert f"/k/{SECRET}{TEMPLATE}" in patterns
+
+
+@pytest.mark.parametrize("exposure", list(Exposure))
+def test_an_ordinary_route_table_is_unchanged(exposure: Exposure) -> None:
+    templates = ["/items/{item}", "/reset/{token}", "/password/{api_key}/x", "/files/{file_path:path}"]
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    for template in templates:
+        app.get(template)(lambda: None)
+    console = _declared_console(app, expose_values=exposure.value)
+
+    for path, rows in (("/mappings/flat", "mappings"), ("/fastapi-security/endpoints", "endpoints")):
+        assert [r["pattern"] for r in json.loads(console.get(path))[rows]] == sorted(templates)
+
+
+def test_a_secret_in_the_root_path_is_masked_and_not_searchable() -> None:
+    app = FastAPI(root_path=f"/k/{SECRET}")
+    context = _declared_console(app).handle.context
+
+    shown = {
+        "mappings": mappings_flat(context, None, None, None)["basePath"],
+        "overview": overview_dto(context, {"app_root_path": f"/k/{SECRET}"})["contextPath"],
+    }
+    assert [name for name, path in shown.items() if path != f"/k/{MASK}"] == []
+    assert mappings_flat(context, SECRET, None, None)["page"]["matched"] == 0
