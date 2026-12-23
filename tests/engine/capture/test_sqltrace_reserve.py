@@ -119,7 +119,8 @@ def test_the_retention_reconciles_with_the_entries_the_stats_and_the_warning():
     assert report["warnings"] == [
         "Older queries were dropped; the buffer keeps up to 4 executions, reserving 1 for the most recent failed or "
         "slow ones and 1 for the most recent ones run in an HTTP request before its response ended, so routine "
-        "executions are dropped first."
+        "executions are dropped first. The counts and the average cover the executions left, so those kept longer "
+        "weigh more in them than in the traffic."
     ]
 
 
@@ -217,9 +218,9 @@ def test_insights_say_that_reserved_statements_are_over_represented():
     _record(recorder, "job", 5)
     notes = insights_report(recorder, None, None)["notes"]
     assert [note for note in notes if "over-represent" in note] == [
-        "Failed and slow executions, and those run in an HTTP request, are kept longer than routine ones (up to 1 and "
-        "1 of the buffer), so the window can over-represent them relative to the traffic that produced them, and an "
-        "older one can land in Unattributed once the request that issued it has aged out."
+        "Failed and slow executions, and those run in an HTTP request before its response ended, are kept longer than "
+        "routine ones (up to 1 and 1 of the buffer), so the window can over-represent them relative to the traffic "
+        "that produced them, and an older one can land in Unattributed once the request that issued it has aged out."
     ]
 
 

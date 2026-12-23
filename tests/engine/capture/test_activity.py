@@ -305,6 +305,31 @@ def test_kpis_p50_p95_and_nulls():
     assert (empty["requestsPerMinute"], empty["p50LatencyMs"], empty["slowestQueryMs"]) == (0.0, None, None)
 
 
+def _minute_apart(ctx: SharpitContext, *, capacity: int, routine: int) -> dict[str, Any]:
+    """The KPIs of one slow statement and ``routine`` later ones: an hour after it, all within one second."""
+    recorder = ctx.capture.sql_trace = SqlTraceRecorder(ctx.masker, max_entries=capacity)
+    _sql(ctx, None, "select slow", duration_ns=2_000_000_000)
+    recorder.rows()[0]["timestamp"] -= 3_600_000_000_000
+    now = time.time_ns()
+    for n in range(routine):
+        _sql(ctx, None)
+        recorder.rows()[-1]["timestamp"] = now + n * 1_000_000
+    return _report(ctx)["kpis"]
+
+
+def test_the_statement_rate_leaves_out_a_statement_kept_only_by_the_reserve():
+    # 8 slots: the slow statement in one of the reserved ones, and the 7 newest, which make 420 a minute
+    assert _minute_apart(_ctx(), capacity=8, routine=20)["sqlPerMinute"] == 420.0
+
+
+def test_the_slowest_statement_is_the_one_kept_by_the_reserve():
+    assert _minute_apart(_ctx(), capacity=8, routine=20)["slowestQueryMs"] == 2000
+
+
+def test_the_statement_rate_counts_a_slow_statement_when_none_was_dropped():
+    assert _minute_apart(_ctx(), capacity=8, routine=7)["sqlPerMinute"] == round(8 / 60, 2)
+
+
 def test_activity_kpi_health_status_from_cache():
     # spec §7.4 / §7.8: healthStatus is the last cached Health root; the activity report never runs a check
     ctx = _ctx()

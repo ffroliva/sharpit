@@ -224,6 +224,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - SQL Trace shows `connections opened before capture started are not traced` for a `sqlite3` connection opened after one
   installation was uninstalled or shut down and before the next one in the same process. The second installation reused
   the first one's count for 60 seconds and left the line out.
+- The SQL Trace eviction warning says that the counts and the average cover the executions left in the buffer, in which
+  the failed, slow and request ones kept longer weigh more. The statements per minute of the Live Activity feed built
+  from the panel buffers leave out the executions kept only by a reserve, as the feed built from the runtime journal
+  already does. SQL Trace insights say that SQL run in a WebSocket handler has no route.
 
 ## [0.12.0] - 2026-12-14
 

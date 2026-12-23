@@ -153,6 +153,15 @@ def test_rankings_are_deterministic_on_ties():
     assert json.dumps(first) == json.dumps(second)
 
 
+@pytest.mark.parametrize(("request_id", "said"), [(None, 1), ("r1", 0)])
+def test_the_notes_say_that_a_websocket_handler_has_no_route(request_id: str | None, said: int):
+    recorder = _recorder()
+    _record(recorder, "select 1", 1, request_id=request_id)
+    report = insights_report(recorder, _exchanges(("r1", "GET", "/a")), None)
+    notes = [note for note in report["attribution"]["notes"] if "WebSocket handler has no request id" in note]
+    assert len(notes) == said
+
+
 def test_unattributed_bucket_reason():
     recorder = _recorder()
     _record(recorder, "select 1", 3)  # outside any request

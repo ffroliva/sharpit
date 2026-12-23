@@ -469,7 +469,9 @@ class SqlTraceRecorder:
             return f"{warning}, newest first."
         return (
             f"{warning}, reserving {reserved} for the most recent failed or slow ones and {requests} for the most "
-            "recent ones run in an HTTP request before its response ended, so routine executions are dropped first."
+            "recent ones run in an HTTP request before its response ended, so routine executions are dropped first. "
+            "The counts and the average cover the executions left, so those kept longer weigh more in them than in "
+            "the traffic."
         )
 
     def report(self, data_sources: list[str]) -> dict[str, Any]:
@@ -539,6 +541,15 @@ class SqlTraceRecorder:
             "warnings": warnings,
             "retention": retention,
         }
+
+
+def unbroken(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The newest of ``rows`` (oldest first) back to the first gap in their ids. Before the gap only what a reserve kept
+    is left, so a rate over those rows would not be one of the traffic."""
+    start = len(rows) - 1
+    while start > 0 and rows[start]["id"] - rows[start - 1]["id"] == 1:
+        start -= 1
+    return rows[max(start, 0) :]
 
 
 def cast_sets(parameters: object, executemany: bool) -> Sequence[object]:
