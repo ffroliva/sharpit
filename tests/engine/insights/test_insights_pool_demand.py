@@ -441,6 +441,13 @@ def test_an_async_route_that_held_two_connections_is_told_that_its_tasks_have_no
     assert "the number of asyncio tasks that can do so at once is not known" in _nested("MainThread")
 
 
+def test_an_async_route_that_held_one_connection_leaves_the_pool_size_of_the_sync_route():
+    run = Run(FULL)
+    run.request("GET /a", connection(0, 100, thread=WORKER), connection(10, 20, thread=WORKER), timeout())
+    run.request("GET /b", connection(0, 100, thread="MainThread"))
+    assert any("pool >= workers * (1) + 1" in check for check in run.only()["whatToCheck"])
+
+
 def test_a_connection_still_open_on_an_unknown_thread_gets_no_pool_size():
     opened = OpenConnections((Lease("db", 1, START + 5 * MS, "r1"),), START + 950 * MS)
     run = Run(FULL, opened=opened)
