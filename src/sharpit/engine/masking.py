@@ -102,12 +102,15 @@ _ORACLE_LOGIN = re.compile(
 
 
 def _may_hold_oracle_login(text: str) -> bool:
-    return ("@" in text or "%40" in text) and "oracle" in text.lower()
+    return any(end in text for end in ("@", "%40", MASK)) and "oracle" in text.lower()
 
 
 def _mask_oracle_login(m: re.Match[str]) -> str:
-    """Hide up to the last ``@``, percent-encoded or not: a password may hold one, a host may not."""
+    """Hide up to the last ``@``, percent-encoded or not: a password may hold one, a host may not. With none left, an
+    earlier pass may have hidden it: hide through the last mask."""
     at = max(m[2].rfind("@"), m[2].rfind("%40"))
+    if at < 0 and MASK in m[2]:
+        at = m[2].rfind(MASK) + len(MASK)
     return f"{m[1]}{MASK}{m[2][at:]}" if at > 0 else m[0]
 
 
