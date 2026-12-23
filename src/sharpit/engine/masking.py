@@ -101,9 +101,9 @@ def _may_hold_oracle_login(text: str) -> bool:
 
 
 def _mask_oracle_login(m: re.Match[str]) -> str:
-    """Hide up to the last ``@``: a password may hold one, a host may not."""
+    """Hide up to the last ``@``: a password may hold one, a host may not. A lone ``/`` is a wallet's: no login."""
     at = m[2].rfind("@")
-    return f"{m[1]}{MASK}{m[2][at:]}" if at > 0 else m[0]
+    return f"{m[1]}{MASK}{m[2][at:]}" if at > 0 and m[2][:at] != "/" else m[0]
 
 
 def is_secret_value(value: str) -> bool:

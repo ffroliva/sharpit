@@ -23,6 +23,7 @@ PORTED = {
 # derived: shapes BootUI's test does not hold
 DERIVED = {
     "two quoted parts": (f'{THIN}"sc ott"/"ti ger"@h:1521:XE', f"{THIN}{MASK}@h:1521:XE"),
+    "no user": (f"{THIN}/tiger@h", f"{THIN}{MASK}@h"),
     "upper case": ("JDBC:ORACLE:THIN:scott/tiger@h", f"JDBC:ORACLE:THIN:{MASK}@h"),
     "underscore in a wrapper": (
         "jdbc:aws_wrapper:oracle:thin:scott/tiger@h",
@@ -37,6 +38,7 @@ LOGINS = PORTED | DERIVED
 NO_LOGIN = (
     f"{THIN}@{HOST}",  # ported: CredentialRedactionTests.redactsOracleJdbcCredentialsWithoutDoubleSlashAuthority
     f"{THIN}scott",
+    f"{THIN}/@tnsalias",  # a wallet holds the login, and the URL names none
     "oracle+oracledb://h:1521/s",
     "an oracle: write to alice@example.com",
 )

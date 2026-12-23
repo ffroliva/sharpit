@@ -82,8 +82,9 @@ def test_an_oracle_login_in_source_fires(run_rule: RuleRun, tmp_path: Path, url:
     assert _targets(run_rule("SEC-SRC-001", FastAPI(), source=tmp_path / "shop")) == ["shop/keys.py:1"]
 
 
-def test_an_oracle_url_without_a_login_does_not_fire(run_rule: RuleRun, tmp_path: Path):
-    (_package(tmp_path) / "keys.py").write_text('URL = "jdbc:oracle:thin:@//h:1521/s"\n', encoding="utf-8")
+@pytest.mark.parametrize("url", ["jdbc:oracle:thin:@//h:1521/s", "jdbc:oracle:thin:/@tnsalias"])
+def test_an_oracle_url_without_a_login_does_not_fire(run_rule: RuleRun, tmp_path: Path, url: str):
+    (_package(tmp_path) / "keys.py").write_text(f'URL = "{url}"\n', encoding="utf-8")
 
     assert run_rule("SEC-SRC-001", FastAPI(), source=tmp_path / "shop") == []
 

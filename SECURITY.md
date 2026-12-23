@@ -38,7 +38,7 @@ sharpit enforces strict safety invariants:
 
 ### Oracle connect strings
 
-The user and password in `jdbc:oracle:<driver>:user/password@host` and `oracle[+driver]://user/password@host` are masked. A connect string without a scheme, `user/password@host[:port]/service`, is not: paths, package versions and image names share its shape, so sharpit shows it wherever an application logs it or stores it under a name that does not look secret. Pass the user and password to the driver separately, or keep the connect string in a setting with a name such as `ORACLE_PASSWORD_DSN`.
+The user and password in `jdbc:oracle:<driver>:user/password@host` and `oracle[+driver]://user/password@host` are masked. A connect string without a scheme, `user/password@host[:port]/service`, is not: paths, package versions and image names share its shape, so sharpit shows it wherever an application logs it or stores it under a name that does not look secret. The masked forms are still shown in a request path, in the SQL text of a Side Effects row outside a literal, and where the login holds an unquoted space or a quote that is not closed. Pass the user and password to the driver separately, or keep the connect string in a setting with a name such as `ORACLE_PASSWORD_DSN`.
 
 ### Request input reaching commands, file paths, SQL and outbound URLs
 
