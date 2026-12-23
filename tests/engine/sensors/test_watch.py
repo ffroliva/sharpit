@@ -344,6 +344,23 @@ def test_a_call_from_the_watched_package_itself_can_be_left_out(hub: WatchHub, l
     assert every.values == ["inside", "outside"]
 
 
+def test_two_functions_with_equal_code_are_told_apart(hub: WatchHub, monkeypatch: pytest.MonkeyPatch) -> None:
+    source, copies = compile("def new(name): return name", "<library>", "exec"), ("first_copy", "second_copy")
+    for name in copies:
+        module = ModuleType(name)
+        exec(source, module.__dict__)
+        monkeypatch.setitem(sys.modules, name, module)
+    first, second = (sys.modules[name].new for name in copies)
+    second.__code__ = second.__code__.replace()  # equal, and another object
+    recorders = [Recorder(watch(module=name)) for name in copies]
+    for recorder in recorders:
+        hub.enable(recorder)
+    first("one")
+    second("two")
+    assert first.__code__ == second.__code__
+    assert [recorder.values for recorder in recorders] == [["one"], ["two"]]
+
+
 def test_a_watch_of_requests_only_leaves_out_every_other_call(hub: WatchHub, library: ModuleType) -> None:
     arguments = (Argument("name"),)
     requests, every = Recorder(Watch(LIBRARY, "new", _same, arguments, requests_only=True)), Recorder()

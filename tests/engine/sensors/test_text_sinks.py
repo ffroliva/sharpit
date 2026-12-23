@@ -8,7 +8,6 @@ from collections.abc import Callable, Iterator
 from types import ModuleType, SimpleNamespace
 from typing import Any
 
-import jinja2.environment  # noqa: F401 - loaded, as in a host: a stand-in replaces it
 import pytest
 
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST, RequestInfo
@@ -48,7 +47,7 @@ class Host(SimpleNamespace):
 
 @pytest.fixture
 def host(monkeypatch: pytest.MonkeyPatch) -> Iterator[Host]:
-    monkeypatch.delitem(sys.modules, JINJA)
+    monkeypatch.delitem(sys.modules, JINJA, raising=False)  # else its watch would hold a tool id before the test
     before = _tools()
     hooks: list[Any] = []
     journal = RuntimeJournal(sources=["security-sinks"])
@@ -318,6 +317,21 @@ def test_a_template_outside_a_request_gives_no_row(host: Host, jinja: Callable[.
     environment.from_string("Hi alice")
     _in_request(environment.from_string, "Hi alice", request_id="r2")
     assert [row["requestId"] for row in host.rows()] == ["r2"]
+
+
+@pytest.fixture
+def loaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Jinja2 imported before the lane is built, as another test file may have done."""
+    module = ModuleType(JINJA)
+    exec(JINJA_SOURCE, module.__dict__)
+    monkeypatch.setitem(sys.modules, JINJA, module)
+
+
+@pytest.mark.usefixtures("loaded")
+def test_a_template_library_another_test_imported_hides_no_check(request: pytest.FixtureRequest) -> None:
+    host, jinja = request.getfixturevalue("host"), request.getfixturevalue("jinja")
+    _in_request(jinja().from_string, "Hi alice")
+    assert [row["kind"] for row in host.rows()] == ["template"]
 
 
 @pytest.mark.parametrize(

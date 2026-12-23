@@ -366,9 +366,7 @@ class WatchHub:
         BUSY.active = True
         try:
             for ref, position in watched.routes:
-                if (watcher := ref()) is None:
-                    continue
-                if REQUEST.get() is None and watcher.watches[position].requests_only:
+                if (watcher := ref()) is None or (REQUEST.get() is None and watcher.watches[position].requests_only):
                     continue
                 while True:  # once, and once more to count an error: one watcher's error is its own
                     try:
