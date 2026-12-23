@@ -288,6 +288,11 @@ def _is_matrix_secret_name(decoded: str) -> bool:
     return is_sensitive_key(decoded) or decoded.strip().lower() in _SESSION_ID_NAMES
 
 
+def is_credential_name(name: str) -> bool:
+    """Whether a request parameter is named like a credential: a sensitive key, a session id or a cookie."""
+    return _is_matrix_secret_name(name) or "cookie" in name.lower()
+
+
 def _mask_matrix_parameter(parameter: str, every: bool) -> str:
     name, sep, value = parameter.partition("=")
     decoded = unquote_plus(name)

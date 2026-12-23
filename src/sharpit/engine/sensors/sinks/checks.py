@@ -206,7 +206,8 @@ class CheckGroup:
             CheckRow(watch.kind or self._spec.kind, algorithm_text(target), *attribution).journal_row(request)
         )
 
-    def unread(self) -> None:
+    def unread(self, caller: FrameType | None) -> None:
+        del caller
         self._unread += 1
 
     def failed(self, error: BaseException) -> None:

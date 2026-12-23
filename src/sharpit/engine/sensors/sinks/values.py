@@ -23,6 +23,7 @@ from typing import Literal, cast
 from urllib.parse import unquote_plus
 
 from sharpit.engine.capture.correlation import RequestInfo
+from sharpit.engine.masking import is_credential_name
 
 # ported: RequestValues.java:62-98,166 (limits) and AgentRequestValues.java:55-59 (query limits)
 MIN_LENGTH = 4
@@ -74,6 +75,7 @@ class Match:
     text_hash: int = field(default=0)  # the text's repeat key, for mark_seen
     unreported: frozenset[str] = field(default=frozenset())  # names none of whose spans is among the reported ones
     hashes: tuple[int, ...] = field(default=())  # one per name (_parameter_hashes); empty: the text's own hash serves
+    credentials: tuple[bool, ...] = field(default=())  # one per name: the request named it like a credential
 
 
 _EMPTY = Match((), (), 0, None, frozenset())
@@ -106,6 +108,7 @@ class _Entry:
         "names",
         "path_pending",
         "prefix",
+        "raw_names",
         "render_chars",
         "seen",
         "stopped",
@@ -120,6 +123,7 @@ class _Entry:
         self.path_pending = path_pending
         self.values: list[str] = []
         self.names: list[str] = []
+        self.raw_names: list[str | None] = []  # as the request gave them, None for one that does not decode
         self.prefix = ""
         self.value_chars = 0
         self.misses: set[object] = set()
@@ -141,6 +145,7 @@ class _Entry:
             return "valuesOverCount"
         self.values.append(value)
         self.names.append(name if name is not None and valid_name(name) else fallback_name(name))
+        self.raw_names.append(name)
         self.value_chars += vlen
         return None
 
@@ -480,6 +485,7 @@ class RequestValues:
             key,
             _unreported(spans, names, matched),
             () if seen or redacted is None else _parameter_hashes(text, spans, names, matched),
+            tuple((raw := entry.raw_names[i]) is None or is_credential_name(raw) for i in matched),
         )
         return result if self._live(info, entry) else _EMPTY
 

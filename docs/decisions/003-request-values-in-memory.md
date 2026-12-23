@@ -12,7 +12,7 @@ The Side Effects store retains only masked row fields and in-memory hashes used 
 
 The 0.11.0 security-sinks sensor checks command, file-path, SQL-statement and observed outbound-URL sinks. It does not observe outbound `httpx` or `aiohttp` calls, or work performed after the endpoint returns, including a `FileResponse` opening a file in a worker thread. Absence of a finding is not evidence that the application is safe.
 
-An expression row (`eval`, `exec`, `compile`) or a template row (the source given to Jinja2) holds the names of the matched parameters and never the text, which can hold a literal secret. The value's place in the text is not known, so the row is shown only once a second request confirms that the text varies with the value. A parameter named like a credential is redacted as before and gives neither row and no hash of its own.
+An expression row (`eval`, `exec`, `compile`) or a template row (the source given to Jinja2) holds the names of the matched parameters and never the text, which can hold a literal secret. The value's place in the text is not known, so the row is shown only once a second request confirms that the text varies with the value. A parameter named like a credential is redacted as before and gives neither row and no hash of its own. The rule is `is_credential_name` in `src/sharpit/engine/masking.py`, the rule names are masked with, applied to the name as the request gave it, before a name that is not kept is replaced; a name that does not decode counts as one. The rule matches words inside a name, so `keyword`, `author` and `sort_key` give no such row either. A template source that could not be read is counted in the sensor's reason as not checked.
 
 ## Rationale
 

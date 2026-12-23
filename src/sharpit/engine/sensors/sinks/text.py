@@ -6,15 +6,14 @@ text is not known, so a row is shown only once a second request confirms that th
 
 from __future__ import annotations
 
-import re
 import sys
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from sharpit.engine.capture.frames import is_code_generator_frame
-from sharpit.engine.sensors.sinks.checks import CheckGroup, GroupSpec
+from sharpit.engine.sensors.sinks.checks import CheckGroup, GroupSpec, frame_name
 from sharpit.engine.sensors.sinks.sql import display_name
-from sharpit.engine.sensors.sinks.values import MAX_SCAN, Kind
+from sharpit.engine.sensors.sinks.values import MAX_SCAN, MIN_LENGTH, Kind
 from sharpit.engine.sensors.sinks.watch import Argument, Watch, WatchHub, hub
 
 if TYPE_CHECKING:
@@ -26,18 +25,10 @@ if TYPE_CHECKING:
 
 _SLICE = 4 * (MAX_SCAN + 1)  # UTF-8 bytes that decode to more than MAX_SCAN characters: a cut text counts as partial
 _CALLER = 5  # past the sensor's two frames and the hub's two; walking up instead costs about 1 us a frame
-# ported: RequestValues.bridgeSensitiveName, widened to a word inside a longer name; ``keyword`` and ``author`` are not
-_CREDENTIAL = re.compile(
-    r"(?i:passw(?:or)?d|passphrase|pwd|secret|token|credentials?|api[-_]?key|authorization|cookie|session[-_]?id)"
-    r"(?![a-z])"
-)
 
 _JINJA = "jinja2.environment"
+_EXPRESSION = "Environment.compile_expression"
 _SOURCE = (Argument("source"),)
-
-
-def _text(source: str) -> str:
-    return source
 
 
 # Template(...) and a sandboxed environment end in from_string; compile_expression hands that a syntax tree, not text
@@ -46,8 +37,8 @@ TEMPLATES = GroupSpec(
     "templates given to Jinja2 as text",
     "template",
     (
-        Watch(_JINJA, "Environment.from_string", _text, _SOURCE),
-        Watch(_JINJA, "Environment.compile_expression", _text, _SOURCE),
+        Watch(_JINJA, "Environment.from_string", str, _SOURCE, requests_only=True),
+        Watch(_JINJA, _EXPRESSION, str, _SOURCE, requests_only=True),
     ),
 )
 
@@ -67,12 +58,18 @@ def expression_text(args: tuple[Any, ...]) -> str | None:
 
 
 def check_text(matcher: SinkMatcher, kind: Kind, text: str, request: RequestInfo | None) -> tuple[Row, ...]:
-    """Check an evaluated text against the request's values, and leave its rows without waiting for a lock."""
+    """Check an evaluated text against the request's values, and leave its rows without waiting for a lock.
+
+    Both callers have left out another application's request and sharpit's own work.
+    """
     # ported: RequestValues.textSinkUsed (:1300-1343)
-    match = matcher.check(text, kind, request)
-    if match is None or not match.names:
+    if request is None or len(text) < MIN_LENGTH or not matcher.enabled:
         return ()
-    kept = [index for index, name in enumerate(match.names) if _CREDENTIAL.search(name) is None]
+    match = matcher.match_trusted(request, text, kind)
+    if not match.names:
+        return ()
+    # ported: RequestValues.bridgeSensitiveName, widened to the names sharpit masks
+    kept = [index for index, credential in enumerate(match.credentials) if not credential]
     names = tuple(match.names[index] for index in kept)
     hashes = tuple(match.hashes[index] for index in kept) if match.hashes else ()
     match = replace(match, names=names, hashes=hashes, unreported=frozenset(names))
@@ -97,3 +94,7 @@ class TemplateSink(CheckGroup):
     ) -> None:
         del caller
         check_text(self._matcher, "template", watch.read(*values), request)
+
+    def unread(self, caller: FrameType | None) -> None:
+        if caller is None or frame_name(caller) != f"{_JINJA}:{_EXPRESSION}":  # its text was read at its own call
+            super().unread(caller)

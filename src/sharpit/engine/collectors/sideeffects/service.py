@@ -54,14 +54,19 @@ def _sinks_reason(processes: bool, files: bool, text_sinks: Sequence[GroupStatus
         " (urllib, http.client, urllib3, requests); expressions given to eval, exec, and compile"
     )
     for sink in text_sinks:
-        base += f"; {sink.label}{_notes(sink)}" if sink.reason is None else f"; not {sink.label} ({sink.reason})"
+        unchecked = [f"{sink.unread} not checked: not a plain str"] if sink.unread else []
+        if sink.errors:
+            unchecked.append(f"{sink.errors} not checked: internal error")
+        notes = _notes(sink, unchecked)
+        base += f"; {sink.label}{notes}" if sink.reason is None else f"; not {sink.label} ({sink.reason})"
     proc = "; commands through the processes sensor" if processes else "; not commands: the processes sensor is off"
     fil = "; file paths through the files sensor." if files else "; not file paths: the files sensor is off."
     return base + proc + fil
 
 
-def _notes(group: GroupStatus) -> str:
+def _notes(group: GroupStatus, unchecked: Sequence[str] = ()) -> str:
     notes = [f"waiting for {', '.join(group.waiting)}"] if group.waiting else []
+    notes += unchecked
     if group.replaced:
         notes.append(
             f"{', '.join(group.replaced)} was replaced after it was first watched: a call to the earlier or the new"
@@ -272,11 +277,12 @@ class SideEffectsService:
             "start; a file path only with the files sensor; an outbound URL through audit events (urllib, http.client, "
             "urllib3, requests; not httpx or aiohttp; a body chunk shaped like an HTTP/1.x request line is also "
             "read as one); an expression where eval, exec, or compile with the file name <string> is given text, not "
-            "in code Python's standard library writes itself, under another file name, or in a parser that never calls "
-            "compile (simpleeval, numexpr); a template where Jinja2 is given its source as a plain str (from_string, "
-            "Template, compile_expression) from the first request after its import, not text a loader returns "
-            "(DictLoader, FunctionLoader), and not Mako, string.Template, Django, or Chameleon; a credential-named "
-            "parameter gives neither an expression nor a template row. Work the request hands "
+            "in code Python's standard library writes itself, under another file name, or in a parser that compiles "
+            "under another name (simpleeval, numexpr); a template where Jinja2 is given its source as a plain str "
+            "(from_string, Template, compile_expression) from the first request after its import, not text a loader "
+            "returns (DictLoader, FunctionLoader), and not Mako, string.Template, Django, or Chameleon; a parameter "
+            "whose name is masked like a credential's (one that holds password, secret, token, key, auth, or cookie, "
+            "so keyword and author too) gives neither an expression nor a template row. Work the request hands "
             "off, to a thread, a task, a background task, or a streamed body, is checked only while the request is "
             "live: work that runs after the response completes, or after 60 seconds, is not checked and its rows "
             "keep the raw text. Hand-off work publishes no security-sinks row: only the request's own endpoint and its "

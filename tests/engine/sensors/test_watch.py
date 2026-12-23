@@ -136,7 +136,7 @@ class Recorder:
         if self._on_seen is not None:
             self._on_seen(*values)
 
-    def unread(self) -> None:
+    def unread(self, _caller: FrameType | None) -> None:
         self.skipped += 1
 
     @as_own
@@ -342,6 +342,21 @@ def test_a_call_from_the_watched_package_itself_can_be_left_out(hub: WatchHub, l
     library.new("outside")
     assert outside.values == ["outside"]
     assert every.values == ["inside", "outside"]
+
+
+def test_a_watch_of_requests_only_leaves_out_every_other_call(hub: WatchHub, library: ModuleType) -> None:
+    arguments = (Argument("name"),)
+    requests, every = Recorder(Watch(LIBRARY, "new", _same, arguments, requests_only=True)), Recorder()
+    hub.enable(requests)
+    hub.enable(every)
+    library.new("startup")
+    token = REQUEST.set(_request("app"))
+    try:
+        library.new("request")
+    finally:
+        REQUEST.reset(token)
+    assert requests.values == ["request"]
+    assert every.values == ["startup", "request"]
 
 
 def test_a_module_the_host_blocked_asks_for_no_new_look(hub: WatchHub, monkeypatch: pytest.MonkeyPatch) -> None:

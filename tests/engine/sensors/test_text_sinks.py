@@ -16,6 +16,7 @@ from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.sensors.allocator import TOOL_IDS
 from sharpit.engine.sensors.audit import AuditHub
 from sharpit.engine.sensors.lane import SensorLane, build_lane
+from sharpit.engine.sensors.sinks.text import check_text
 from sharpit.engine.sensors.sinks.values import fallback_name
 
 SCAN = 16 * 1024
@@ -207,6 +208,21 @@ def test_generated_source_spends_no_check_budget(host: Host) -> None:
     assert (host.lane.holder_status() or {})["checks"] == before == 1
 
 
+def test_a_text_too_short_to_hold_a_value_spends_no_check_budget(host: Host) -> None:
+    host.fire(b"'nothing of the request'", "<string>")
+    host.fire(b"1+1", "<string>")
+    assert (host.lane.holder_status() or {})["checks"] == 1
+
+
+def test_a_matcher_that_is_off_reads_no_value(host: Host) -> None:
+    matcher = host.lane._matcher
+    assert matcher is not None
+    request = RequestInfo("r1", "ctx", "GET", "/", None, 0, None, scope={"query_string": b"q=alice"})
+    rows = check_text(matcher, "template", "Hi alice", request)
+    matcher.enabled = False
+    assert [len(rows), len(check_text(matcher, "template", "Bye alice", request))] == [1, 0]
+
+
 def test_sharpit_s_own_work_gives_no_row(host: Host) -> None:
     host.fire(b"'alice'", "<string>", request_id="r2")
     token = INTERNAL.set(True)
@@ -324,11 +340,12 @@ def test_a_source_that_is_not_read_is_counted_once(
     assert _template_status(host).unread == unread
 
 
-def test_a_template_outside_a_request_is_not_even_read(host: Host, jinja: Callable[..., Any]) -> None:
-    environment = jinja()
-    environment.from_string(["alice"])
+@pytest.mark.parametrize("call", ["from_string", "compile_expression"])
+def test_a_template_outside_a_request_is_not_even_read(host: Host, jinja: Callable[..., Any], call: str) -> None:
+    given = getattr(jinja(), call)
+    given(["alice"])
     outside = _template_status(host).unread
-    _in_request(environment.from_string, ["alice"])
+    _in_request(given, ["alice"])
     assert (outside, _template_status(host).unread) == (0, 1)
 
 

@@ -43,6 +43,7 @@ _OWN = __file__.removesuffix(os.path.join("engine", "sensors", "sinks", os.path.
 _PYTHON = (os.path.dirname(os.__file__) + os.sep, "<frozen ")
 _type_name = type.__dict__["__name__"].__get__  # a metaclass may define a ``__name__`` of its own
 _UNREAD = object()
+_identity = object.__hash__  # one per live object, as ``id()``, which is an audit event the sensor's hook receives
 _UNSHARED = 3  # references to a frame's 3.12 locals dictionary while only this callback uses it
 
 
@@ -70,8 +71,8 @@ class Watch:
 
     ``read`` gets one value per argument, in their order, and answers what the watcher records, or None. It belongs to
     the watch, not to an application: the hub holds the watcher weakly, never the watch. With ``own_calls`` off, a call
-    made by the watched function's own top-level package is left out. ``kind`` is what the watcher records it as, when
-    that differs from its other watches.
+    made by the watched function's own top-level package is left out; with ``requests_only``, one made outside a request
+    is, before its frame is taken. ``kind`` is what the watcher records it as, when that differs from its other watches.
     """
 
     module: str
@@ -80,6 +81,7 @@ class Watch:
     arguments: tuple[Argument, ...] = ()
     own_calls: bool = True
     kind: str | None = None
+    requests_only: bool = False
 
     @property
     def name(self) -> str:
@@ -108,7 +110,7 @@ class Watcher(Protocol):
         self, watch: Watch, values: tuple[Any, ...], caller: FrameType | None, request: RequestInfo | None
     ) -> None: ...
 
-    def unread(self) -> None:
+    def unread(self, caller: FrameType | None) -> None:
         """A watched call with an argument that was not of an accepted type."""
         ...
 
@@ -198,7 +200,7 @@ class WatchHub:
         self._tools = tools
         self._tool: MonitoringTool | None = None
         self._watchers: dict[int, weakref.ref[Watcher]] = {}  # by id(watcher)
-        self._watched: dict[int, _Watched] = {}  # by id(code); replaced whole, the callback only reads it
+        self._watched: dict[int, _Watched] = {}  # by _identity(code); replaced whole, the callback only reads it
         self._pending: tuple[str, ...] = ()  # modules a watcher waits for
         self._recheck = False  # something changed that only a new look at every watch settles
         # whether another tool handled exceptions at the last look; None when no watched function depends on it
@@ -280,10 +282,10 @@ class WatchHub:
                 continue
             ready.append((watcher, waiting, tuple(codes)))
             for position, code in codes:
-                if (entry := wanted.get(id(code))) is None:
+                if (entry := wanted.get(_identity(code))) is None:
                     named = frozenset(_parameters(code))
                     entry = code, _Watched(weakref.ref(code, self._gone), named, _keywords(code), [])
-                    wanted[id(code)] = entry
+                    wanted[_identity(code)] = entry
                 entry[1].routes.append((ref, position))
         self._pending = tuple(pending)
         taken = bool(wanted) and not self._claimed()
@@ -357,7 +359,7 @@ class WatchHub:
         shortcut: an ``Exception`` without a frame of the host (thrown in by another thread, or raised by a handler
         that is part of the standard library) is counted as the watcher's; nothing tells them apart.
         """
-        watched = self._watched.get(id(code))
+        watched = self._watched.get(_identity(code))
         if watched is None or BUSY.active or INTERNAL.get():
             return
         failure: BaseException | None = None
@@ -365,6 +367,8 @@ class WatchHub:
         try:
             for ref, position in watched.routes:
                 if (watcher := ref()) is None:
+                    continue
+                if REQUEST.get() is None and watcher.watches[position].requests_only:
                     continue
                 while True:  # once, and once more to count an error: one watcher's error is its own
                     try:
@@ -405,7 +409,7 @@ class WatchHub:
                 local = frame.f_locals
             values = tuple([_read(argument, watched, local) for argument in watch.arguments])
             if _UNREAD in values:
-                watcher.unread()
+                watcher.unread(caller)
             else:
                 watcher.seen(watch, values, caller, request)
         finally:
