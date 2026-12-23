@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import time
 from collections.abc import Callable
 from pathlib import Path
 from textwrap import dedent
@@ -64,7 +65,8 @@ def test_a_weak_digest_call_is_reported_through_every_import_form(found, source:
 
 
 @pytest.mark.parametrize(
-    "name", ["MD5", "md5", "MD2", "SHA-1", "sha1", "SHA", "OID.1.3.14.3.2.26", "1.2.840.113549.2.5"]
+    "name",
+    ["MD5", "md5", "MD2", "SHA-1", "sha1", "SHA", "OID.1.3.14.3.2.26", "1.2.840.113549.2.5", "1.2.840.113549.2.2"],
 )
 def test_new_reads_bootui_weak_names(found, name: str):
     # ported: SecuritySinksTests.weakDigestsAreToldApartFromStrongOnesCaseInsensitively
@@ -119,6 +121,7 @@ def test_a_decorator_comes_before_the_body_it_decorates(found):
         "hashlib.md5(b'', usedforsecurity=False)",
         "hashlib.sha1(usedforsecurity=False)",
         "hashlib.new('md5', usedforsecurity=False)",
+        "hashlib.md5(b'', usedforsecurity=False, **options)",
     ],
 )
 def test_a_call_marked_as_not_for_security_is_not_reported(found, call: str):
@@ -366,6 +369,55 @@ def test_a_name_that_may_still_be_hashlib_is_reported(found, source: str, lines:
     assert _lines(found(source)) == lines
 
 
+@pytest.mark.parametrize(
+    "function",
+    [
+        pytest.param("def a(md5, /): return md5(b'')", id="positional-only"),
+        pytest.param("def a(*md5): return md5(b'')", id="args"),
+        pytest.param("def a(**md5): return md5(b'')", id="kwargs"),
+        pytest.param("def a[md5](x): return md5(b'')", id="type-parameter"),
+        pytest.param("def a():\n    class md5: pass\n    return md5(b'')", id="class"),
+        pytest.param("def a():\n    try: b()\n    except E as md5: md5(b'')", id="except"),
+        pytest.param("def a(x):\n    match x:\n        case md5: md5(b'')", id="match-name"),
+        pytest.param("def a(x):\n    match x:\n        case [*md5]: md5(b'')", id="match-star"),
+        pytest.param("def a(x):\n    match x:\n        case {**md5}: md5(b'')", id="match-rest"),
+        pytest.param("a = {md5(b'') for md5 in codecs}", id="set"),
+        pytest.param("a = list(md5(b'') for md5 in codecs)", id="generator"),
+    ],
+)
+def test_each_way_to_bind_a_name_hides_hashlib_only_in_its_own_scope(found, function: str):
+    last = function.count("\n") + 3
+    assert _lines(found(f"from hashlib import md5\n{function}\nmd5(b'')\n")) == [last]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("a = [b for md5 in md5(b'').digest()]", id="comprehension-over-its-own-name"),
+        pytest.param("class A:\n    md5: str\n    a = md5(b'')", id="annotation-in-a-class"),
+        pytest.param("md5: Callable\na = md5(b'')", id="annotation-in-a-module"),
+        pytest.param("a: md5(b'')", id="call-in-an-annotation"),
+        pytest.param("for md5 in codecs: pass\nmd5(b'')", id="after-a-loop-that-may-not-run"),
+        pytest.param("with suppress(E), a() as md5: pass\nmd5(b'')", id="after-a-with-that-may-fail"),
+    ],
+)
+def test_a_genuine_call_beside_a_name_like_it_is_reported(found, source: str):
+    assert _lines(found(f"from hashlib import md5\n{source}\n")) == [source.count("\n") + 2]
+
+
+def test_a_module_in_a_loop_over_another_name_is_reported(found):
+    assert _lines(found("import hashlib\nfor h in x: hashlib.md5(h)\n")) == [2]
+
+
+@pytest.mark.parametrize(("name", "lines"), [("f", 0), ("md5", 20_000)])
+def test_a_name_bound_again_on_every_line_does_not_slow_the_scan(name: str, lines: int):
+    tree = ast.parse("from hashlib import md5\nif a:\n" + f" {name} = {name}(b'')\n" * 20_000)
+    start = time.process_time()  # the time of this process only: another one on the machine does not count
+    found = [call for call in weak_digest._calls(tree) if weak_digest._function(*call)]
+    assert time.process_time() - start < 10  # well under 1 s; a search through all bindings per call takes far longer
+    assert len(found) == lines
+
+
 def test_a_module_that_does_not_import_hashlib_is_not_walked(found, monkeypatch: pytest.MonkeyPatch):
     walked: list[int] = []
 
@@ -403,6 +455,22 @@ def test_an_unknown_algorithm_keeps_the_proven_finding(check_rule, tmp_path: Pat
     assert outcome.targets == ["shop/mod.py:3"]
     assert outcome.evaluation.evidence["limitations"] == []
     assert (RULE, "*") not in outcome.evaluation.coverage.concluded
+
+
+@pytest.mark.parametrize("name", [pytest.param(f"0x{'f' * 5000}", id="5000-digits"), "b'md5'"])
+def test_a_literal_that_is_no_string_is_unknown_and_keeps_the_proven_finding(
+    inputs_of, service_for, tmp_path: Path, name: str
+):
+    package = _package(tmp_path, f"import hashlib\nhashlib.new({name})\nhashlib.md5()\n")
+    report = service_for(lambda: inputs_of(FastAPI(), source=package)).scan()
+    samples = [row["sampleViolations"] for row in report["results"] if row["id"] == RULE]
+    assert samples == [[f"shop/mod.py line 3: hashlib.md5 is called {WITHOUT}"]]
+
+
+@pytest.mark.parametrize("name", ["b'md5'", "5"])
+def test_a_literal_that_is_no_string_is_an_unknown_algorithm(check_rule, tmp_path: Path, name: str):
+    package = _package(tmp_path, f"import hashlib\nhashlib.new({name})\n")
+    assert not check_rule(RULE, FastAPI(), source=package).evaluated
 
 
 def test_an_unknown_algorithm_marked_as_not_for_security_is_settled(check_rule, tmp_path: Path):
