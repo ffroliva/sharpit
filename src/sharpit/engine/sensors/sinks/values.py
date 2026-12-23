@@ -165,13 +165,15 @@ class _Entry:
         self.stopped = False
 
     def add(self, name: str | None, value: str) -> str | None:
-        # ported: RequestValues.add (:561-590); a credential's value that is not held is no gap in matching
+        """The counter of what was not held, or None."""
+        # ported: RequestValues.add (:561-590); a credential's value that is not held is no gap in matching: it stays
+        # in a process or file row, so it is counted on its own
         vlen = len(value)
         if vlen < MIN_LENGTH:
-            return None
+            return "credentialsNotHeld" if vlen and _redact_only(name) else None
         redact_only = _redact_only(name)
         if vlen > MAX_LENGTH:
-            return None if redact_only else "valuesTooLong"
+            return "credentialsNotHeld" if redact_only else "valuesTooLong"
         shown = name if name is not None and valid_name(name) else fallback_name(name)
         if value in self.values:
             at = self.values.index(value)
@@ -180,7 +182,7 @@ class _Entry:
                 self.matchable += 1
             return None
         if len(self.values) >= MAX_VALUES:
-            return None if redact_only else "valuesOverCount"
+            return "credentialsNotHeld" if redact_only else "valuesOverCount"
         self.values.append(value)
         self.names.append(shown)
         self.raw_names.append(name)
@@ -378,8 +380,7 @@ class RequestValues:
         self._expired = 0
         self._overflow = 0
         self._table_full = 0
-        self._values_too_long = 0
-        self._values_over_count = 0
+        self._not_held = {"valuesTooLong": 0, "valuesOverCount": 0, "credentialsNotHeld": 0}
         self._checks = 0
         self._partial = 0
         self._stopped = 0
@@ -506,7 +507,8 @@ class RequestValues:
     def _add_pairs(self, entry: _Entry, pairs: list[_Pair], skipped: int) -> None:
         before = entry.matchable
         for name, value in pairs:
-            self._count_add(entry, name, value)
+            if (counter := entry.add(name, value)) is not None:
+                self._not_held[counter] += 1
         self._values_held += entry.matchable - before
         self._pairs_skipped += skipped
         entry.plain = entry.file_values = None
@@ -651,8 +653,7 @@ class RequestValues:
         return {
             "requests": self._requests,
             "tableFull": self._table_full,
-            "valuesTooLong": self._values_too_long,
-            "valuesOverCount": self._values_over_count,
+            **self._not_held,
             "checks": self._checks,
             "partial": self._partial,
             "stopped": self._stopped,
@@ -664,13 +665,6 @@ class RequestValues:
             "notKept": 0,
             "dropped": 0,
         }
-
-    def _count_add(self, entry: _Entry, name: str | None, value: str) -> None:
-        if (result := entry.add(name, value)) is not None:
-            if result == "valuesTooLong":
-                self._values_too_long += 1
-            else:
-                self._values_over_count += 1
 
 
 def unchecked(match: Match) -> bool:

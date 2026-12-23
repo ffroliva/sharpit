@@ -269,6 +269,28 @@ def test_a_credential_value_is_redacted_wherever_the_request_runs_its_code(
     assert sinks["rows"] == []
 
 
+@pytest.mark.parametrize(
+    "query",
+    ["token=" + "plain-" * 50, "&".join(f"p{i}=value{i:02d}" for i in range(32)) + "&token=plainword"],
+    ids=["too long", "past the last value held"],
+)
+def test_a_credential_value_that_is_shown_as_it_is_is_told(tmp_path: Path, hook: Hook, query: str) -> None:
+    app, handle = _sinks_app(tmp_path, hook)
+
+    @app.get("/open")
+    def open_token(token: str) -> None:
+        hook.fire("open", f"reports/{token}.csv", "r", 0)
+
+    with _client(app) as client:
+        assert client.get(f"/open?{query}").status_code == 200
+        report = _mcp_call(client, query="files")
+    handle.uninstall_capture()
+    assert "plain" in report["rows"][0]["target"]
+    told = [line for line in report["limitations"] if line.startswith("Request-value matching: ")]
+    assert " 1 values of a parameter named like a credential were not held and so not redacted" in told[0]
+    assert report["requestValueChecksSkipped"] == 0
+
+
 def test_the_limit_argument_is_validated_and_clamped(tmp_path: Path, hook: Hook) -> None:
     app, handle = _sinks_app(tmp_path, hook)
     with _client(app) as client:

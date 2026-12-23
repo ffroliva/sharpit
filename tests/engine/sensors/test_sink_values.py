@@ -25,6 +25,7 @@ from sharpit.engine.sensors.sinks.values import (
     F_SEEN,
     F_STOPPED,
     MAX_CHECKS,
+    MAX_LENGTH,
     MAX_QUERY,
     MAX_SCAN,
     MAX_VALUES,
@@ -512,6 +513,7 @@ def test_status_keys_are_exactly_the_ones_an_output_reads() -> None:
         "tableFull",
         "valuesTooLong",
         "valuesOverCount",
+        "credentialsNotHeld",
         "checks",
         "partial",
         "stopped",
@@ -555,6 +557,7 @@ def test_a_fixed_event_sequence_pins_the_holder_counters() -> None:
         "tableFull": 0,
         "valuesTooLong": 0,
         "valuesOverCount": 0,
+        "credentialsNotHeld": 0,
         "checks": MAX_CHECKS + 1,
         "partial": 3,
         "stopped": 1,
@@ -786,6 +789,39 @@ def test_a_credential_value_past_the_last_one_kept_is_no_gap_in_matching() -> No
     other.match(info(f"{query}&q=plainword"), "x/none", "file")
     assert credential.status()["valuesOverCount"] == 0
     assert other.status()["valuesOverCount"] == 1
+
+
+_FULL = "&".join(f"p{i}=value{i:02d}" for i in range(MAX_VALUES))
+
+
+@pytest.mark.parametrize(
+    ("query", "count"),
+    [
+        ("token=" + "x" * (MAX_LENGTH + 1), 1),
+        ("token=abc&password=" + "x" * 300, 2),
+        (f"{_FULL}&token=plainword", 1),
+        (f"{_FULL}&token=value00", 0),
+        ("token=" + "x" * MAX_LENGTH, 0),
+        ("token=&password=plainword", 0),
+        ("q=abc&name=" + "x" * 300, 0),
+        (f"{_FULL}&q=plainword", 0),
+    ],
+    ids=[
+        "long",
+        "short and long",
+        "past the last",
+        "held already",
+        "held",
+        "empty",
+        "not credentials",
+        "no credential",
+    ],
+)
+def test_a_credential_value_that_cannot_be_held_has_a_count_of_its_own(query: str, count: int) -> None:
+    # adapted from: RequestValues.add (:562-566): BootUI holds and redacts no such value, so it has nothing to count
+    held = RequestValues()
+    held.match(info(query), "x/none", "file")
+    assert held.status().get("credentialsNotHeld") == count
 
 
 @pytest.mark.parametrize(
