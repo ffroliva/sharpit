@@ -23,6 +23,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from tests.conftest import SideEffectGuard
+from tests.host_secrets import CASE_BOUND, HOST_SECRETS, PLACES
 
 from fastapi import BackgroundTasks, Depends, FastAPI
 from sharpit import install
@@ -37,7 +38,10 @@ SAID = (
     "httpx, httpx2, and aiohttp are seen before they connect, from the first request after their import",
     "httpx and httpx2 with the URL a call starts with, not one a redirect leads to",
     "a call the application makes to itself in process (ASGITransport) is listed too",
+    "are compared only as rewritten, so a value such as ../admin gives no row there",
+    "a host that holds a secret is hidden, except a JWT or a Google API key (AIza)",
 )
+ROOT = Path(__file__).resolve().parents[2]
 
 
 class _RecordingHandler(http.server.BaseHTTPRequestHandler):
@@ -366,6 +370,48 @@ def test_every_surface_says_how_far_each_client_is_seen(tmp_path: Path, live_aud
             assert said in line
         assert not any("not observed" in line or "not httpx" in line for line in limitations)
     assert "; outbound URLs of httpx.Client; outbound URLs of httpx.AsyncClient;" in sensor["sensor"]["reason"]
+
+
+@pytest.mark.parametrize(
+    ("path", "said"),
+    [
+        ("docs/decisions/003-request-values-in-memory.md", "so a value such as `../admin` gives no row there"),
+        ("docs/decisions/003-request-values-in-memory.md", "are not recognized in a host written in small letters"),
+        (
+            "skills/sharpit/references/playbooks/security-review.md",
+            "A value with `../` that reaches a URL gives no row through `requests` or `urllib3`",
+        ),
+    ],
+)
+def test_the_documents_say_which_urls_a_rewritten_value_is_missed_in(path: str, said: str) -> None:
+    text = " ".join((ROOT / path).read_text(encoding="utf-8").split())
+    assert said in text
+
+
+@pytest.mark.parametrize("name", ["requests", "urllib3"])
+def test_requests_and_urllib3_resolve_a_path_before_it_is_compared(
+    tmp_path: Path, live_audit: list[Any], name: str
+) -> None:
+    del live_audit
+    library = pytest.importorskip(name)
+    app, handle = _setup(tmp_path)
+    get = library.PoolManager().urlopen if name == "urllib3" else library.request
+    with _local_server() as (base, _bodies, paths):
+
+        @app.get("/fetch")
+        def fetch(q: str) -> str:
+            get("GET", f"{base}/p/{q}")
+            return "ok"
+
+        try:
+            with _client(app) as client:
+                client.get("/fetch", params={"q": "../admin"})
+                client.get("/fetch", params={"q": "alice-smith"})
+                rows = _sensor(client, handle)["rows"]
+        finally:
+            handle.uninstall_capture()
+    assert paths == ["/admin", "/p/alice-smith"]
+    assert [row["target"] for row in rows] == [f"{base}/p/{{q}}"]
 
 
 def test_url_sink_reads_have_no_side_effects(live_audit: list[Any], no_side_effects: SideEffectGuard) -> None:
@@ -1006,3 +1052,141 @@ def test_aiohttp_urls_give_one_row_a_hop(tmp_path: Path, live_audit: list[Any]) 
         (f"{base}/items/{{q}}?k", 1),
         ("http://probe.invalid/{q}", 1),
     }
+
+
+class _NoHost:
+    """An aiohttp resolver for which no host resolves, so that no name leaves the machine."""
+
+    async def resolve(self, host: str, port: int = 0, family: int = 0) -> list[Any]:
+        raise OSError(f"no address for port {port}, family {family}, {len(host)} letters")
+
+    async def close(self) -> None: ...
+
+
+async def _aiohttp_get(url: Any, **options: Any) -> None:
+    aiohttp = pytest.importorskip("aiohttp")
+    async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(resolver=_NoHost()), **options) as session:
+        with contextlib.suppress(aiohttp.ClientConnectorError):
+            await session.get(url)
+
+
+async def _httpx_get(url: Any) -> None:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _request: httpx.Response(200))) as client:
+        await client.get(url)
+
+
+async def _urllib_open(url: str) -> None:
+    sys.audit("urllib.Request", url, None, {}, "GET")  # what ``urlopen`` raises before it connects
+
+
+async def _http_client_send(url: str) -> None:
+    host, _, target = url.removeprefix("https://").partition("/")
+    sys.audit("http.client.send", http.client.HTTPSConnection(host), f"GET /{target} HTTP/1.1\r\n\r\n".encode())
+
+
+HOST_CLIENTS = {"urllib": _urllib_open, "http.client": _http_client_send, "httpx": _httpx_get, "aiohttp": _aiohttp_get}
+LOWER_CASE_CLIENTS = ("httpx", "aiohttp")
+
+
+@pytest.mark.parametrize("exposure", ["MASKED", "FULL"])
+@pytest.mark.parametrize("name", HOST_CLIENTS)
+def test_a_secret_in_a_host_reaches_no_surface(tmp_path: Path, live_audit: list[Any], name: str, exposure: str) -> None:
+    del live_audit
+    if name == "aiohttp":
+        pytest.importorskip("aiohttp")
+    app, handle = _setup(tmp_path, expose_values=exposure, mask_secrets=exposure == "MASKED", cli_enabled="ON")
+    shapes = [shape for shape in HOST_SECRETS if not (name in LOWER_CASE_CLIENTS and shape in CASE_BOUND)]
+    hosts = [(shape, place.format(HOST_SECRETS[shape])) for shape in shapes for place in PLACES.values()]
+    asked = iter(enumerate(host for _, host in hosts))
+
+    @app.get("/fetch")
+    async def fetch(q: str) -> str:
+        position, host = next(asked)
+        await HOST_CLIENTS[name](f"https://{host}/c{position}/{q}?k=v")
+        return "ok"
+
+    arguments = {"query": "security-sinks", "limit": 100}
+    message = {"name": "get_side_effects", "arguments": arguments}
+    try:
+        with _client(app) as client:
+            for _ in hosts:
+                client.get("/fetch?q=alice-smith")
+            _sensor(client, handle)
+            call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": message}
+            surfaces = {
+                "sensor": client.get(f"{API}/side-effects/sensor?sensor=security-sinks&limit=200").text,
+                "report": client.get(f"{API}/side-effects").text,
+                "mcp": client.post(f"{API}/mcp", json=call).text,
+                "cli": client.post(f"{API}/cli/tools/get_side_effects", json=arguments).text,
+                "journal": json.dumps(handle.context.capture.journal.records("security-sinks")),
+            }
+    finally:
+        handle.uninstall_capture()
+    shown = {surface: text.lower() for surface, text in surfaces.items()}
+    held = {(surface, shape) for surface, text in shown.items() for shape, host in hosts if host.lower() in text}
+    missing = {
+        (surface, shape)
+        for surface in ("sensor", "mcp", "cli", "journal")
+        for position, (shape, _) in enumerate(hosts)
+        if f"https://******/c{position}/{{q}}?k" not in shown[surface]
+    }
+    assert held == set()
+    assert missing == set()
+
+
+# --- what a client makes of a URL, and the text it was given ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("value", "url", "in_object"),  # in_object: whether a yarl URL still holds the value
+    [
+        ("../admin/users", "http://probe.invalid/p/../admin/users/z", False),
+        ("b\u00fccher.invalid", "http://b\u00fccher.invalid/z", False),
+        ("probe.invalid:80", "http://probe.invalid:80/z", True),
+        ("Probe.Invalid", "http://Probe.Invalid/z", False),
+    ],
+    ids=["dot segments", "international host", "default port", "capitals"],
+)
+def test_aiohttp_is_compared_with_the_url_it_was_given(
+    tmp_path: Path, live_audit: list[Any], value: str, url: str, in_object: bool
+) -> None:
+    del live_audit
+    yarl = pytest.importorskip("yarl")
+    pytest.importorskip("aiohttp")
+    app, handle = _setup(tmp_path)
+
+    @app.get("/text")
+    async def text(q: str) -> None:
+        await _aiohttp_get(url.replace(value, q))
+
+    @app.get("/object")
+    async def built(q: str) -> None:
+        await _aiohttp_get(yarl.URL(url.replace(value, q)))
+
+    try:
+        with _client(app) as client:
+            assert [client.get(path, params={"q": value}).status_code for path in ("/text", "/object")] == [200, 200]
+            rows = _sensor(client, handle)["rows"]
+    finally:
+        handle.uninstall_capture()
+    target = "http://probe.invalid/p/{q}/z" if value.startswith("..") else "(text not kept)"
+    asked = {"GET /text", "GET /object"} if in_object else {"GET /text"}
+    assert {(row["attribution"], row["target"]) for row in rows} == {(route, target) for route in asked}
+
+
+def test_aiohttp_compares_a_relative_url_and_keeps_no_target(tmp_path: Path, live_audit: list[Any]) -> None:
+    del live_audit
+    pytest.importorskip("aiohttp")
+    app, handle = _setup(tmp_path)
+
+    @app.get("/fetch")
+    async def fetch(q: str) -> None:
+        await _aiohttp_get(f"{q}/z", base_url="http://probe.invalid/base/")
+
+    try:
+        with _client(app) as client:
+            client.get("/fetch", params={"q": "../admin"})
+            rows = _sensor(client, handle)["rows"]
+    finally:
+        handle.uninstall_capture()
+    assert [(row["parameter"], row["target"], row["count"]) for row in rows] == [("q", "(text not kept)", 1)]

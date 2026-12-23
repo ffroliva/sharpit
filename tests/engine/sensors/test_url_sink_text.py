@@ -6,6 +6,7 @@ import io
 from typing import Any
 
 import pytest
+from tests.host_secrets import CASE_BOUND, HOST_SECRETS, PLACES
 
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo
 from sharpit.engine.masking import Exposure, Masker
@@ -793,3 +794,53 @@ def test_8kib_bound_behavior_for_urllib_and_http_client_send() -> None:
 
     assert _record_url("urllib.Request", f"http://h.example{past_path}", query) == ()
     assert _record_url("http.client.send", past_path, query) == ()
+
+
+@pytest.mark.parametrize("place", PLACES)
+@pytest.mark.parametrize("shape", HOST_SECRETS)
+def test_a_host_that_holds_a_secret_is_hidden_as_given(shape: str, place: str) -> None:
+    host = PLACES[place].format(HOST_SECRETS[shape])
+    url = Url.from_parts(f"https://{host}:8443", "/v1/alice", "k=v")
+    target = url.target(_spans(url.text, ("alice", 0)), ("q",), Masker(Exposure.FULL, False))
+    shown = str(target).replace(host, "(shown)")  # apart from the assertion, which prints the arguments of its calls
+    assert shown == "https://******/v1/{q}?k"
+
+
+@pytest.mark.parametrize("place", PLACES)
+@pytest.mark.parametrize("shape", HOST_SECRETS)
+def test_a_host_that_holds_a_secret_is_hidden_in_lower_case_unless_only_its_case_tells(shape: str, place: str) -> None:
+    host = PLACES[place].format(HOST_SECRETS[shape]).lower()
+    url = Url.from_parts(f"https://{host}", "/v1/alice", "k=v")
+    target = url.target(_spans(url.text, ("alice", 0)), ("q",), Masker(Exposure.FULL, False))
+    shown = str(target).replace(host, "(shown)")
+    assert shown == ("https://(shown)/v1/{q}?k" if shape in CASE_BOUND else "https://******/v1/{q}?k")
+
+
+@pytest.mark.parametrize(
+    "authority",
+    [
+        "api.example.com",
+        "AKIRA.example",
+        "akira.example",
+        "auth.example.com:8443",
+        "token.example.com",
+        "session.id.example:80",
+        "asia-pacific-region-1.example.com",
+        "d111111abcdef8.cloudfront.net",
+        "0a1b2c3d4e5f60718293a4b5c6d7e8f9.cdn.example.net",
+        "bucket.s3.eu-west-1.amazonaws.com",
+        "xn--bcher-kva.example",
+        "localhost:8000",
+        "[2001:db8::dead:beef]:8443",
+    ],
+)
+def test_an_ordinary_host_is_shown(authority: str) -> None:
+    url = Url.from_parts(f"https://{authority}", "/alice", "")
+    target = url.target(_spans(url.text, ("alice", 0)), ("q",), Masker(Exposure.MASKED, True))
+    assert target == f"https://{authority}/{{q}}"
+
+
+def test_an_ordinary_label_shaped_like_a_key_id_is_hidden() -> None:
+    # the cost of reading a lower-case host in capitals: 20 letters and digits that start with "asia" or "akia"
+    url = Url.from_parts("https://asiapacificregion001.example", "/alice", "")
+    assert url.target(_spans(url.text, ("alice", 0)), ("q",)) == "https://******/{q}"

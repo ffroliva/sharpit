@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterator
 from functools import partial
 from types import ModuleType, SimpleNamespace
 from typing import Any, NamedTuple
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -148,6 +149,172 @@ def test_a_url_is_compared_as_urllib_s_is(host: Host, url: str) -> None:
     assert [(row["rawHash"], row["target"]) for row in client_rows] == [(urllib_row["rawHash"], urllib_row["target"])]
 
 
+def _stream(url: str) -> None:
+    with httpx.Client(transport=httpx.MockTransport(_answer)) as client, client.stream("GET", url):
+        pass
+
+
+def _stream_async(url: str) -> None:
+    async def stream() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_answer)) as client, client.stream("GET", url):
+            pass
+
+    asyncio.run(stream())
+
+
+def _get_built(url: str) -> None:
+    with httpx.Client(transport=httpx.MockTransport(_answer)) as client:
+        client.send(client.build_request("GET", url))
+
+
+GIVEN = {"get": _get, "async get": _get_async, "stream": _stream, "async stream": _stream_async}
+NORMALIZED = {"URL object": lambda url: _get(httpx.URL(url)), "request built before": _get_built}  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType, reportUnknownVariableType]
+CHANGED = {
+    "dot segments": ("../admin/users", "http://up.test/p/../admin/users/z?k=v", "http://up.test/p/{q}/z?k"),
+    "international host": ("b\u00fccher.test", "http://b\u00fccher.test/z", None),
+    "default port": ("up.test:443", "https://up.test:443/z", None),
+    "capitals in the host": ("Up.Test", "http://Up.Test/z", None),
+    "not encoded": ("a bcd", "http://up.test/a bcd/z", "http://up.test/{q}/z"),
+}
+
+
+def _query(value: str) -> bytes:
+    return f"q={quote(value)}".encode()
+
+
+@pytest.mark.parametrize("change", CHANGED)
+@pytest.mark.parametrize("call", GIVEN)
+def test_a_url_given_as_text_is_compared_as_it_was_given(host: Host, call: str, change: str) -> None:
+    value, url, target = CHANGED[change]
+    host.run(host.hooks[0], "urllib.Request", (url, None, {}, "GET"), query=_query(value))
+    host.run(GIVEN[call], url, query=_query(value), request_id="r2")
+    assert [(row["requestId"], row["target"]) for row in host.rows()] == [("r1", target), ("r2", target)]
+
+
+@pytest.mark.parametrize("change", CHANGED)
+@pytest.mark.parametrize("call", NORMALIZED)
+def test_a_url_made_before_the_call_is_compared_only_as_the_library_wrote_it(
+    host: Host, call: str, change: str
+) -> None:
+    value, url, _ = CHANGED[change]
+    host.run(NORMALIZED[call], url, query=_query(value))
+    assert host.targets() == (["http://up.test/{q}/z"] if change == "not encoded" else [])
+
+
+def test_a_value_only_the_given_text_holds_has_a_row_beside_the_other(host: Host) -> None:
+    host.run(_get, "http://up.test/alice/p/../admin", query=b"q=alice&path=../admin")
+    assert [(row["parameter"], row["target"]) for row in host.rows()] == [
+        ("q", "http://up.test/{q}/admin"),
+        ("path", "http://up.test/{q}/p/{path}"),
+    ]
+
+
+def test_a_url_the_library_changed_is_one_row_however_often_it_is_asked_for(host: Host) -> None:
+    for _ in range(2):
+        host.run(_get, "http://up.test:80/p/../a.b1", query=b"q=a.b1")
+    assert host.targets() == ["http://up.test/{q}"]
+
+
+@pytest.mark.parametrize("query", ["k=v", "next=http://up.test/"])
+def test_a_relative_url_is_compared_as_given_and_keeps_no_target(host: Host, query: str) -> None:
+    host.run(partial(_get, base_url="http://up.test/base/"), f"../admin/users?{query}", query=b"q=../admin")
+    assert [(row["parameter"], row["target"]) for row in host.rows()] == [("q", None)]
+
+
+class _Trap(str):
+    """Text of the host's own class: to format or to search it would run the host's code."""
+
+    def __format__(self, _spec: str) -> str:
+        raise AssertionError("the host's code ran")
+
+    def __contains__(self, _part: object) -> bool:
+        raise AssertionError("the host's code ran")
+
+
+def _stand_in(name: str, source: str, **names: Any) -> ModuleType:
+    module = ModuleType(name)
+    module.__dict__.update(names)
+    exec(compile(source, f"/venv/site-packages/{name.replace('.', '/')}.py", "exec"), module.__dict__)
+    return module
+
+
+HTTPX = """
+class Client:
+    def send(self, request): return request
+class AsyncClient:
+    async def send(self, request): return request
+"""
+
+
+CALLER = HTTPX.replace(
+    "return request",
+    "return request\n    def request(self, url, made):\n        self.send(made)\n        return sys._getframe()",
+    1,
+)
+
+
+@pytest.fixture
+def ask(host: Host, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Any]:
+    """Calls a stand-in for httpx with any object as the URL; what it sends is always ``made``."""
+    names = {"__name__": "httpx._client", "Request": httpx.Request, "URL": httpx.URL, "sys": sys}
+    stand_in = _stand_in("httpx", CALLER, **names)
+    monkeypatch.setitem(sys.modules, "httpx", stand_in)
+    host.lane.switch("security-sinks", False)
+    host.lane.switch("security-sinks", True)
+    return partial(host.run, stand_in.Client().request, query=b"q=../alice")
+
+
+@pytest.mark.parametrize(
+    ("given", "targets"),
+    [
+        ("http://up.test/p/../alice", ["http://up.test/p/{q}"]),
+        ("http://us:er@up.test/p/../alice", ["http://up.test/p/{q}"]),
+        ("//us:er@up.test/p/../alice", []),
+        (_Trap("http://up.test/p/../alice"), []),
+        (b"http://up.test/p/../alice", []),
+        (None, []),
+    ],
+    ids=["text", "userinfo", "userinfo without a scheme", "own class of text", "bytes", "none"],
+)
+def test_only_a_plain_text_is_read_from_the_library_s_caller(
+    host: Host, ask: Callable[..., Any], given: object, targets: list[str]
+) -> None:
+    ask(given, httpx.Request("GET", "http://up.test/"))
+    assert host.targets() == targets
+
+
+def test_a_caller_that_is_read_raises_no_error(host: Host, ask: Callable[..., Any]) -> None:
+    ask(_Trap("http://up.test/p/../alice"), httpx.Request("GET", "http://up.test/"))
+    assert host.status(SYNC).errors == 0
+
+
+def test_a_variable_of_the_host_s_own_function_is_not_read(host: Host) -> None:
+    def fetch(url: str) -> None:
+        _Sender().send(httpx.Request("GET", "http://up.test/"))
+        del url
+
+    host.run(fetch, "http://up.test/p/../alice", query=b"q=../alice")
+    host.run(_get, "http://up.test/p/../alice", query=b"q=../alice", request_id="r2")
+    assert [row["requestId"] for row in host.rows()] == ["r2"]
+
+
+def test_the_library_s_variables_are_not_kept(host: Host, ask: Callable[..., Any]) -> None:
+    kept: list[int] = []
+    for on in (False, True):
+        host.lane.switch("security-sinks", on)
+        made = httpx.Request("GET", "http://up.test/")
+        frame = ask("http://up.test/p/../alice", made)  # as long as a debugger holds the frame, so does Python 3.12
+        kept.append(sys.getrefcount(made))
+        del frame
+    assert kept[1] == kept[0]
+
+
+def test_a_value_of_small_letters_is_compared_with_the_url_that_is_sent(host: Host) -> None:
+    host.run(_get, "http://up.test/alice/../bob")  # the client drops "alice": it does not leave the application
+    host.run(_get, "http://up.test/bob/../alice", request_id="r2")
+    assert [(row["requestId"], row["target"]) for row in host.rows()] == [("r2", "http://up.test/{q}")]
+
+
 def test_a_url_without_a_host_is_read_and_gives_no_row(host: Host) -> None:
     host.run(_Sender().send, httpx.Request("GET", "/orders/alice"))
     host.run(_Sender().send, httpx.Request("GET", "http://up.test/orders/alice"), request_id="r2")
@@ -219,16 +386,6 @@ def _moved_parts(fields: tuple[str, ...]) -> httpx.Request:
     return _with_url(url)
 
 
-class _Trap(str):
-    """Text of the host's own class: to format or to search it would run the host's code."""
-
-    def __format__(self, _spec: str) -> str:
-        raise AssertionError("the host's code ran")
-
-    def __contains__(self, _part: object) -> bool:
-        raise AssertionError("the host's code ran")
-
-
 def _trapped(part: str) -> httpx.Request:
     url = httpx.URL("http://up.test:81/alice?k=v")
     url._uri_reference = url._uri_reference._replace(**{part: _Trap("alice")})
@@ -286,21 +443,6 @@ def test_a_row_waits_for_no_lock_of_the_journal(host: Host) -> None:
     assert (during, len(ring)) == (0, 1)
 
 
-def _stand_in(name: str, source: str, **names: Any) -> ModuleType:
-    module = ModuleType(name)
-    module.__dict__.update(names)
-    exec(compile(source, f"/venv/site-packages/{name.replace('.', '/')}.py", "exec"), module.__dict__)
-    return module
-
-
-HTTPX = """
-class Client:
-    def send(self, request): return request
-class AsyncClient:
-    async def send(self, request): return request
-"""
-
-
 def test_a_function_renamed_in_one_client_leaves_the_other_watched(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
     source = HTTPX.replace("async def send", "async def dispatch")
     monkeypatch.setitem(sys.modules, "httpx", _stand_in("httpx", source, Request=httpx.Request, URL=httpx.URL))
@@ -350,6 +492,12 @@ class ClientRequest:
     def __eq__(self, other):
         raise AssertionError("the library's code ran")
 """
+SESSION = """
+async def _request(str_or_url, connector, made):
+    async def connect_and_send(req):
+        return await connector.connect(req, [], None)
+    return await connect_and_send(made)
+"""
 CONNECTOR = """
 class BaseConnector:
     async def connect(self, req, traces, timeout):
@@ -376,6 +524,16 @@ def test_an_aiohttp_url_is_read_before_it_connects(host: Host, aiohttp: Callable
     word = secrets.token_hex(8)
     aiohttp("https", f"us:{word}@up.test:8443", "/a%20b/alice", "k=alice&flag=1")
     assert host.targets() == ["https://up.test:8443/a b/{q}?k&flag"]
+
+
+def test_an_aiohttp_url_is_compared_as_the_session_was_given_it(host: Host, aiohttp: Callable[..., None]) -> None:
+    del aiohttp
+    session = _stand_in("aiohttp.client", SESSION)
+    connector = sys.modules["aiohttp.connector"].BaseConnector()
+    made = sys.modules["aiohttp.client_reqrep"].ClientRequest(sys.modules["yarl"].URL("http", "up.test", "/admin", ""))
+    given = "http://up.test/p/../admin"
+    host.run(lambda: asyncio.run(session._request(given, connector, made)), query=b"q=../admin")
+    assert host.targets() == ["http://up.test/p/{q}"]
 
 
 def test_an_aiohttp_host_that_holds_the_separator_gives_no_row(host: Host, aiohttp: Callable[..., None]) -> None:
