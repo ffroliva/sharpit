@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -13,11 +14,16 @@ from typing import Any, cast
 from sharpit.engine.advisors.findings import Finding
 from sharpit.engine.testsession import gates
 from sharpit.engine.testsession.facts import PhaseFacts, TestFacts
+from sharpit.engine.testsession.files import write_text
 from sharpit.engine.testsession.outcome import deciding
 from sharpit.engine.testsession.report import clean_text
 from sharpit.engine.testsession.sink import report_masker
 
 SCHEMA = "sharpit-baseline/1"
+MAX_BYTES = 1024 * 1024  # both limits are BootUI's (CiBaseline)
+MAX_ENTRIES = 10_000
+_TOO_LARGE = "baseline must be at most 1 MiB"
+_TOO_MANY = f"baseline holds more than {MAX_ENTRIES:,} entries"
 TEST_RUNTIME_PREFIX = "test-runtime:"
 
 
@@ -60,11 +66,60 @@ def _row_owner(row: dict[str, Any], fingerprint: str) -> str | None:
     return owner if fingerprint.startswith(TEST_RUNTIME_PREFIX) else None
 
 
-def read(path: Path) -> Baseline:
-    """Read and validate one stable baseline document."""
-    raw = path.read_bytes()
+def _read_bytes(path: Path) -> bytes:
+    """The bytes of a regular file, at most ``MAX_BYTES``, counted while reading: a file can grow after a ``stat``."""
+    if path.is_symlink():
+        raise ValueError("refusing a symbolic link as baseline")
+    # O_NONBLOCK: opening a named pipe never waits for a writer. Windows has neither flag, nor named pipes in a folder.
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(path, flags)
     try:
-        payload: Any = json.loads(raw)
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise ValueError("baseline must be a regular file")
+        with os.fdopen(descriptor, "rb", closefd=False) as stream:
+            raw = stream.read(MAX_BYTES + 1)
+    finally:
+        os.close(descriptor)
+    if len(raw) > MAX_BYTES:
+        raise ValueError(_TOO_LARGE)
+    if not raw:
+        raise ValueError("baseline must not be empty")
+    return raw
+
+
+class _RepeatedKey(ValueError):
+    pass
+
+
+def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """An object whose keys are distinct: Python keeps the last of two, which would hide the first from a reviewer."""
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise _RepeatedKey("baseline has a repeated key")
+    return found
+
+
+def _entry(raw_row: Any) -> Entry:
+    if not isinstance(raw_row, dict):
+        raise ValueError("baseline finding has invalid fields")
+    row = cast(dict[str, Any], raw_row)
+    if not all(isinstance(row.get(key), str) for key in ("fingerprint", "ruleId", "target", "message")):
+        raise ValueError("baseline finding has invalid fields")
+    observed = row.get("observed")
+    if observed is not None and (not isinstance(observed, int) or isinstance(observed, bool)):
+        raise ValueError("baseline observed must be an integer or null")
+    fingerprint = row["fingerprint"]
+    owner = _row_owner(row, fingerprint)
+    return Entry(fingerprint, row["ruleId"], row["target"], row["message"], observed, owner)
+
+
+def read(path: Path) -> Baseline:
+    """Read and validate one stable baseline document (BootUI ``CiBaseline.read``)."""
+    raw = _read_bytes(path)
+    try:
+        payload: Any = json.loads(raw, object_pairs_hook=_unique)
+    except _RepeatedKey:
+        raise
     except (ValueError, RecursionError) as exc:  # JSONDecodeError and UnicodeDecodeError are ValueErrors
         raise ValueError("baseline is not valid JSON") from exc
     if not isinstance(payload, dict):
@@ -76,21 +131,14 @@ def read(path: Path) -> Baseline:
     if not isinstance(raw_rows, list):
         raise ValueError("baseline findings must be a list")
     rows = cast(list[Any], raw_rows)
+    if len(rows) > MAX_ENTRIES:
+        raise ValueError(_TOO_MANY)
     entries: dict[str, Entry] = {}
     for raw_row in rows:
-        if not isinstance(raw_row, dict):
-            raise ValueError("baseline finding has invalid fields")
-        row = cast(dict[str, Any], raw_row)
-        if not all(isinstance(row.get(key), str) for key in ("fingerprint", "ruleId", "target", "message")):
-            raise ValueError("baseline finding has invalid fields")
-        observed = row.get("observed")
-        if observed is not None and (not isinstance(observed, int) or isinstance(observed, bool)):
-            raise ValueError("baseline observed must be an integer or null")
-        fingerprint = row["fingerprint"]
-        if fingerprint in entries:
-            raise ValueError(f"duplicate fingerprint in baseline: {fingerprint}")
-        owner = _row_owner(row, fingerprint)
-        entries[fingerprint] = Entry(fingerprint, row["ruleId"], row["target"], row["message"], observed, owner)
+        entry = _entry(raw_row)
+        if entry.fingerprint in entries:
+            raise ValueError(f"duplicate fingerprint in baseline: {entry.fingerprint}")
+        entries[entry.fingerprint] = entry
     return Baseline(entries, raw)
 
 
@@ -247,16 +295,14 @@ def write(path: Path, findings: Sequence[Finding], keep: Sequence[Entry] = ()) -
             "observed": finding.observed,
             "owner": owner_of(finding.test_node_id),
         }
+    if len(rows) > MAX_ENTRIES:
+        raise ValueError(_TOO_MANY)
     masker = report_masker()  # a gate finding's target and message can hold its node id, which carries parametrize text
     for row in rows.values():
         row["target"] = masker.mask_text(row["target"]) or ""
         row["message"] = masker.mask_text(row["message"]) or ""
     payload = {"schema": SCHEMA, "findings": [rows[key] for key in sorted(rows)]}
     text = clean_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")  # same cleaning as the report
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f"{path.name}.tmp")
-    try:
-        temporary.write_text(text, encoding="utf-8", newline="\n")  # stable bytes on every OS
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    if len(text.encode("utf-8")) > MAX_BYTES:  # it could not be read back
+        raise ValueError(_TOO_LARGE)
+    write_text(path, text)

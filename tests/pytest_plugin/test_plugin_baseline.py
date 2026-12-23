@@ -5,6 +5,8 @@ import json
 import pytest
 from tests.pytest_plugin.inprocess import without_driver_modules
 
+from sharpit.engine.testsession import baseline
+
 
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -400,3 +402,67 @@ def test_real_fix_beside_a_loaded_driver_module_reads_fixed(pytester: pytest.Pyt
     assert [row["ruleId"] for row in rows] == ["sharpit.n-plus-one"]
     result = _changed_run(pytester, _async_test(1), own_process=True)
     assert result["fixed"] == 1
+
+
+# --- a run that did not end never replaces a baseline ---------------------------------------------------------------
+
+_ENDS_EARLY = {
+    "keyboard-interrupt": "raise KeyboardInterrupt",
+    "exit": "pytest.exit('stop')",
+    "exit-with-code-0": "pytest.exit('stop', returncode=0)",
+    "exit-with-code-1": "pytest.exit('stop', returncode=1)",
+}
+
+
+@pytest.mark.parametrize("ending", _ENDS_EARLY.values(), ids=_ENDS_EARLY.keys())
+def test_a_run_that_ends_inside_its_last_test_keeps_the_baseline(pytester: pytest.Pytester, ending: str) -> None:
+    (pytester.path / "b.json").write_text("previous", encoding="utf-8")
+    pytester.makepyfile(f"import pytest\ndef test_a(): pass\ndef test_last(): {ending}")
+
+    result = pytester.runpytest_subprocess(*_SINGLE, "--sharpit-write-baseline=b.json")
+
+    assert (pytester.path / "b.json").read_text(encoding="utf-8") == "previous", result.stdout.str()
+
+
+def test_a_run_that_ends_with_an_internal_error_keeps_the_baseline(pytester: pytest.Pytester) -> None:
+    (pytester.path / "b.json").write_text("previous", encoding="utf-8")
+    pytester.makeconftest(
+        "def pytest_runtest_logfinish(nodeid):\n    if nodeid.endswith('test_last'): raise RuntimeError('broken hook')"
+    )
+    pytester.makepyfile("def test_a(): pass\ndef test_last(): pass")
+
+    result = pytester.runpytest_subprocess(*_SINGLE, "--sharpit-write-baseline=b.json")
+
+    assert (pytester.path / "b.json").read_text(encoding="utf-8") == "previous", result.stdout.str()
+
+
+def test_only_the_xdist_controller_writes_the_baseline(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(baseline, "write", baseline.write)  # restores it: the controller is this process
+    pytester.makeconftest(
+        "from sharpit.engine.testsession import baseline\n"
+        "roles = []\n"
+        "def pytest_configure(config):\n"
+        "    roles.append('worker' if hasattr(config, 'workerinput') else 'controller')\n"
+        "_write = baseline.write\n"
+        "def _recording(*args, **kwargs):\n"
+        "    with open('baseline-writes.txt', 'a') as log:\n"
+        "        log.write(roles[-1] + '\\n')\n"
+        "    return _write(*args, **kwargs)\n"
+        "baseline.write = _recording\n"
+    )
+    pytester.makepyfile(test_one="def test_a(): pass", test_two="def test_b(): pass")
+    pytester.runpytest_inprocess("-n", "2", *_SINGLE, "--sharpit-write-baseline=b.json")
+
+    assert (pytester.path / "baseline-writes.txt").read_text().splitlines() == ["controller"]
+    assert (pytester.path / "b.json").is_file()
+
+
+def test_a_run_with_a_crashed_worker_keeps_the_baseline(pytester: pytest.Pytester) -> None:
+    (pytester.path / "b.json").write_text("previous", encoding="utf-8")
+    pytester.makepyfile(test_one="def test_a(): pass", test_two="import os\ndef test_b(): os._exit(3)")
+
+    result = pytester.runpytest_inprocess("-n", "2", *_SINGLE, "--sharpit-write-baseline=b.json")
+
+    assert (pytester.path / "b.json").read_text(encoding="utf-8") == "previous", result.stdout.str()

@@ -342,7 +342,7 @@ Key CLI flags:
 - `--sharpit-http-security`: observe the requests tests send through the `sharpit_http_observed` fixture and check them against `--sharpit-required-response-header 'METHOD ROUTE=HEADER'` and `--sharpit-expected-status 'METHOD ROUTE=STATUS[,STATUS...]'` (or the matching ini options).
 - `--sharpit-max-queries=N`: Default per-test query budget for the `call` phase.
 - `--sharpit-fail-on=SEV`: Minimum advisor severity that fails the run (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`, `INFO`; default `HIGH`).
-- `--sharpit-allow-unknown`: Prevent `unknown` status from failing the session.
+- `--sharpit-allow-unknown`: Prevent `unknown` status from failing the session (a baseline that cannot be used still does).
 - `--sharpit-no-advisors`: Run count gates only and skip advisor scans.
 - `--sharpit-require-app`: No application found (or several, or one without routes) makes the run `unknown`, as in
   0.3.0. Without it, the `rest-api` advisor is `SKIPPED` and a clean suite passes.
@@ -386,7 +386,7 @@ For complete gate behavior, exit statuses and the adoption workflow, see [The sa
 
 - `--sharpit-report-only`: findings do not fail tests, JUnit cases or the session. The terminal ends with
   a summary of failing tests and status. Report-only relaxes findings, never blindness: any unknown
-  reason (including a broken baseline) still exits 1 unless `--sharpit-allow-unknown`.
+  reason still exits 1 unless `--sharpit-allow-unknown`, and a baseline that cannot be used exits 1 even then.
 - With `--sharpit-baseline=PATH` each finding gets `baselineState`: `existing` (listed; never fails) or `new` (unlisted;
   gates as usual). A count gate above its baselined `observed` count is `new`. A listed test-runtime entry not seen
   counts in `baseline.fixed` only when its test ran and completed, the run's evidence was whole and the test no longer

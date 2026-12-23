@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
 import pytest
@@ -57,8 +57,10 @@ def write_report(state: Any, session: Any, exitstatus: int) -> None:
             now_ms=time.time_ns() // 1_000_000,
             warnings=warnings,
         )
-        _apply_baseline(state, data, [test for part in parts for test in part.tests])
-        refusal = _baseline_refusal(state, data)
+        tests = [test for part in parts for test in part.tests]
+        _apply_baseline(state, data, tests)
+        _record_baseline_failure(state, data)
+        refusal = _baseline_refusal(state, data, exitstatus, tests)
         if not refusal:
             _write_baseline(state, data)  # before the report, so a write failure is in it
         _write_sarif(state, data, sink.masker)  # likewise
@@ -67,7 +69,7 @@ def write_report(state: Any, session: Any, exitstatus: int) -> None:
             raise pytest.UsageError(refusal)
         if exitstatus == 0 and outcome.exit_fails(
             data["status"],
-            state.options.allow_unknown,
+            _allows_unknown(state, data),
             report_only=state.options.report_only,
             unknown_reasons=data["unknownReasons"],
         ):
@@ -87,7 +89,7 @@ def write_report_files(state: Any, data: dict[str, Any]) -> None:
     written = masked_report(data)
     report.write_json(state.options.report, written)
     if state.options.junit:
-        report.write_junit(state.options.junit, written, allow_unknown=state.options.allow_unknown)
+        report.write_junit(state.options.junit, written, allow_unknown=_allows_unknown(state, data))
 
 
 def _report_parts(plugin: Any, session: Any, state: Any, facts: Any) -> list[Any]:
@@ -175,10 +177,32 @@ def _apply_baseline(state: Any, data: dict[str, Any], tests: Sequence[TestFacts]
     }
 
 
-def _baseline_refusal(state: Any, data: dict[str, Any]) -> str | None:
+def _baseline_failures(sources: Sequence[Mapping[str, Any]]) -> list[str]:
+    return [source["reason"] for source in sources if source["name"] == "baseline" and not source["attached"]]
+
+
+def _record_baseline_failure(state: Any, data: dict[str, Any]) -> None:
+    """Under xdist the controller's own sources are not in the report, so its unreadable baseline is added here."""
+    for reason in _baseline_failures(state.sink.facts.sources):
+        if reason not in data["unknownReasons"]:
+            _unknown(data, reason)
+
+
+def _allows_unknown(state: Any, data: Mapping[str, Any]) -> bool:
+    """``--sharpit-allow-unknown``, except for a named baseline that some process of the run could not read: without
+    it every accepted finding is neither accepted nor new, so the run ends as an error."""
+    failed = _baseline_failures([*state.sink.facts.sources, *data["sources"]])
+    return state.options.allow_unknown and not failed
+
+
+_ENDED = (pytest.ExitCode.OK, pytest.ExitCode.TESTS_FAILED, pytest.ExitCode.NO_TESTS_COLLECTED)
+
+
+def _baseline_refusal(state: Any, data: dict[str, Any], exitstatus: int, tests: Sequence[TestFacts]) -> str | None:
     if not state.options.write_baseline:
         return None
-    if state.partial:
+    # a test without an outcome was cut off: ``pytest.exit(returncode=0)`` ends a run with the status of a clean one
+    if state.partial or exitstatus not in _ENDED or any(test.outcome is None for test in tests):
         return "sharpit: refusing to write baseline: partial run"
     if data["unknownReasons"]:
         return "sharpit: refusing to write baseline: unknown reasons are present"

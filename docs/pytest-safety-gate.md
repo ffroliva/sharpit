@@ -7,7 +7,7 @@ findings do.
 
 Sharpit fails closed on unknown results. An incomplete capture, unreadable or malformed baseline, or other unknown
 reason exits non-zero by default. `--sharpit-allow-unknown` permits unknown results, but does not permit findings that
-meet the gate.
+meet the gate, nor a named baseline that cannot be used.
 
 An advisor that read the routes it could and met one opaque mounted sub-app (`Mounted application at /x has no
 inspectable routes.`) is reported as `PARTIAL`. It does not make the run `unknown`: the gate passes with a warning
@@ -54,7 +54,11 @@ pytest --sharpit --sharpit-baseline=sharpit-baseline.json
 ```
 
 Existing findings are recorded as `existing`; newly detected findings are `new` and can fail the gate. A missing,
-malformed or unreadable baseline is unknown and fails closed. Baseline writing is refused for partial or unknown runs.
+malformed or unreadable baseline is unknown and fails the run, also with `--sharpit-allow-unknown` and in report-only
+mode. So does one that is larger than 1 MiB, holds more than 10,000 entries, repeats a key, is empty, or is a symbolic
+link, a named pipe or a directory. Baseline writing is refused for partial or unknown runs, for a run that was stopped
+inside a test or ended with an internal error, beyond the same limits, and through a symbolic link; the existing file
+then stays as it is.
 Protect the baseline in code review so a change cannot silently accept its own findings.
 
 A baselined test-runtime finding that is no longer seen counts as `fixed` only when the run proves it: its test ran,
@@ -122,6 +126,10 @@ it has none), `advisorsAssessedInPart`, and the report's `warnings`. `runs[0].in
 `routesNotExercised`, `checksNotRun`, `eventsDropped` and `requestsNotSampled` are `null`: a pytest session does not
 measure them yet. Every text is masked. The names are sharpit's own; see the
 [SARIF run coverage decision](decisions/sarif-run-coverage.md).
+
+With `--sharpit-baseline`, `runs[0].properties.baseline` holds the SHA-256 digest of the baseline file
+(`baselineSha256`) and the `new`, `present`, `fixed` and `inconclusive` counts of the comparison; a count the run cannot
+give, as in a partial run, is `null`. Inconclusive entries raise one note, `SHARPIT-BASELINE-INCONCLUSIVE`.
 
 Each rule in the log has a name, a short text, a level and its advisor as a tag. Rules of the `security` advisor also
 have the `security-severity` that code hosts sort by.

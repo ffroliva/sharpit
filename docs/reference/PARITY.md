@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (207 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (209 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -919,3 +919,5 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (207 entries):
 | outbound-urls | security-sinks:url-secret-host | adapted | BootUI shows the origin of an outbound URL as it was given. sharpit hides the host when it holds a secret, at every exposure and for every client, and reads it in capitals as well, because httpx, aiohttp, requests and urllib3 write it in small letters. A JWT and a Google API key are not recognized in small letters, and an ordinary label of 20 letters and digits that starts with akia or asia is hidden. |
 | ci-reports | ci:sarif-ids | adapted | BootUI 2.8.0 names its SARIF notifications BOOTUI-ADVISOR-SKIPPED (level warning) and BOOTUI-RUNTIME-COVERAGE. sharpit keeps the ids it has written since 0.11.0, SHARPIT-ADVISOR-NOT-CHECKED and SHARPIT-ADVISOR-PARTIAL, at level note, because a renamed id closes and reopens every alert on a code host; new ids follow the same form. The driver lists rules by id at the level of their most severe finding, where BootUI lists them in report order, because one sharpit rule can have findings of several severities. |
 | ci-reports | ci:sarif-coverage | ported | The SARIF run properties routesNotExercised, checksNotRun and eventsDropped and the note SHARPIT-RUNTIME-COVERAGE follow BootUI 2.8.0, with a fourth count, requestsNotSampled. BootUI leaves the properties out when a run captured no runtime context and refuses a malformed count; sharpit writes null for both. A pytest session does not measure the four counts yet, so they are null in every run. |
+| ci-reports | ci:sarif-baseline | ported | The SARIF run property baseline (baselineSha256, new, present, fixed, inconclusive) and the note SHARPIT-BASELINE-INCONCLUSIVE follow BootUI 2.8.0. BootUI always has a number for each count; sharpit writes null for a count that a partial run cannot give. |
+| ci-reports | ci:baseline-file | adapted | Reading and writing follow CiBaseline of BootUI 2.8.0: at most 1 MiB, counted while reading, at most 10,000 entries, no repeated key, no symbolic link, a temporary file renamed over the target. sharpit also refuses a named pipe or a directory by its type. The document stays sharpit-baseline/1 with sharpit's own fields, and unknown fields are ignored where BootUI refuses them, so files of earlier releases load. A baseline that cannot be used fails the run also with --sharpit-allow-unknown, which BootUI does not have. |

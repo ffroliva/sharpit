@@ -177,7 +177,8 @@ pytest --sharpit --sharpit-baseline=sharpit-baseline.json         # in CI: only 
 
 - **Report-only** (`--sharpit-report-only`, ini `sharpit_report_only = true`) runs every gate and advisor and writes the
   report, but findings do not fail tests or the session. An unknown reason still exits 1 unless
-  `--sharpit-allow-unknown`: report-only relaxes findings, never blindness.
+  `--sharpit-allow-unknown`: report-only relaxes findings, never blindness. A named baseline that cannot be used always
+  exits 1.
 - **Baselines** match findings by fingerprint. A listed finding is `existing` and never fails, an unlisted one is `new`
   and gates as usual. A listed test-runtime finding not seen is `fixed` only when its test ran and completed, the run's
   evidence was whole and the test no longer shows it; otherwise it is `inconclusive`, with its reason in

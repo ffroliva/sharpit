@@ -652,3 +652,56 @@ def test_a_failed_write_keeps_the_previous_file_and_leaves_no_temporary_file(
 
     assert [path.name for path in tmp_path.iterdir()] == ["sharpit.sarif"]
     assert target.read_text(encoding="utf-8") == "previous"
+
+
+# --- the baseline summary ------------------------------------------------------------------------------------------
+
+INCONCLUSIVE = "SHARPIT-BASELINE-INCONCLUSIVE"
+
+
+def _baselined(**counts: Any) -> dict[str, Any]:
+    summary: dict[str, Any] = {"path": "b.json", "sha256": "ab" * 32, "existing": 4, "new": 1, "fixed": 2}
+    return _report(*map(_passed, ASSESSING)) | {"baseline": summary | {"inconclusive": 0} | counts}
+
+
+# ported: CiBaselineTests.bundleEvaluatorAndSarifEnforceExactBaselineDigestAndReportInconclusiveNotes
+def test_the_baseline_summary_is_a_run_property() -> None:
+    assert _properties(_baselined(inconclusive=3)).get("baseline") == {
+        "baselineSha256": "ab" * 32,
+        "new": 1,
+        "present": 4,
+        "fixed": 2,
+        "inconclusive": 3,
+    }
+
+
+# ported: CiBaselineTests.bundleEvaluatorAndSarifEnforceExactBaselineDigestAndReportInconclusiveNotes
+def test_inconclusive_baseline_entries_raise_one_note() -> None:
+    notes = _notifications(_baselined(inconclusive=3))
+
+    assert [(note["level"], note["descriptor"]["id"]) for note in notes] == [("note", INCONCLUSIVE)]
+    assert notes[0]["message"]["text"] == (
+        "Baseline comparison marked 3 absent finding(s) as inconclusive because the run did not prove them fixed; "
+        "they were not marked fixed."
+    )
+
+
+def test_a_baseline_without_inconclusive_entries_raises_no_note() -> None:
+    assert _notifications(_baselined()) == []
+
+
+def test_a_partial_run_leaves_the_fixed_and_inconclusive_counts_unknown() -> None:
+    data = _baselined(fixed=None, inconclusive=None)
+
+    summary = _properties(data).get("baseline", {})
+    assert summary.get("fixed", "absent") is None
+    assert summary.get("inconclusive", "absent") is None
+    assert _notifications(data) == []
+
+
+def test_a_run_without_a_baseline_has_no_baseline_summary() -> None:
+    assert "baseline" not in _properties(_report(*map(_passed, ASSESSING)) | {"baseline": None})
+
+
+def test_a_log_with_a_baseline_summary_is_schema_valid() -> None:
+    assert _errors(to_sarif(_baselined(inconclusive=2, fixed=None), report_masker())) == []

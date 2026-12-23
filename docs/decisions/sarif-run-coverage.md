@@ -23,14 +23,19 @@ A SARIF log carries what the run did not check, without adding a result or chang
 - `runs[0].properties.routesNotExercised`, `checksNotRun`, `eventsDropped` and `requestsNotSampled`: the counts of the
   report's `runtimeCoverage`. A count that was not measured, or that is not a whole number of zero or more, is `null`,
   never `0`. The first three names are BootUI's.
+- `runs[0].properties.baseline`, only when the run used a baseline: `baselineSha256` (the digest of the file read), and
+  the counts `new`, `present`, `fixed` and `inconclusive`, with BootUI's names. A count the run cannot give is `null`:
+  `fixed` and `inconclusive` in a partial run, `fixed` when an advisor did not assess the whole application.
 - `runs[0].invocations`: one invocation with `executionSuccessful: true` and a `toolExecutionNotifications` list of
   `note`-level notifications:
   - `SHARPIT-ADVISOR-NOT-CHECKED` for each advisor not checked whose report entry is `UNKNOWN` or `SKIPPED`;
   - `SHARPIT-ADVISOR-PARTIAL` for each advisor assessed in part;
   - `SHARPIT-RUNTIME-COVERAGE`, once, when the report has a `runtimeCoverage` and one of its counts is above zero or
-    unknown. The note gives all four and writes `unknown` for a missing one.
+    unknown. The note gives all four and writes `unknown` for a missing one;
+  - `SHARPIT-BASELINE-INCONCLUSIVE`, once, when the comparison left entries inconclusive.
 
-  Not-checked notes come first, in registry order, then partial notes, in report order, then the runtime coverage note.
+  Not-checked notes come first, in registry order, then partial notes, in report order, then the runtime coverage note,
+  then the baseline note.
   Warnings produce no notification. An advisor that assessed one application is checked, so it gets no not-checked note even when another
   application's entry is `UNKNOWN`.
 

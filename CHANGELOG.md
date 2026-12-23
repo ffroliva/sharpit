@@ -7,6 +7,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- With a baseline, the SARIF log carries the digest of the baseline file and its new, present, fixed and inconclusive
+  counts, ported from BootUI, and one note, `SHARPIT-BASELINE-INCONCLUSIVE`, when entries are inconclusive.
 - Each rule in the SARIF log of `--sharpit-sarif` has a name, a short text, a level and its advisor as a tag, ported from
   BootUI; rules of the `security` advisor also have a `security-severity`. The run has the properties
   `routesNotExercised`, `checksNotRun`, `eventsDropped` and `requestsNotSampled`, which are `null`: a pytest session does
@@ -85,6 +87,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- A baseline named by `--sharpit-baseline` that cannot be used (missing, unreadable, malformed) fails the run also with
+  `--sharpit-allow-unknown`, which let such a run pass. A baseline is now also refused when it is larger than 1 MiB,
+  holds more than 10,000 entries, repeats a key, is empty, or is a symbolic link, a named pipe or a directory, and
+  `--sharpit-write-baseline` writes none beyond those limits or through a symbolic link.
 - A vulnerability scan that reaches its deadline returns after its advisory fetches have ended, so no fetch thread
   outlives the scan. It could return while they were still running.
 - `SHARPIT_VULNERABILITIES_REQUEST_TIMEOUT` limits each OSV and EPSS request as a whole, from connecting to the last
@@ -132,6 +138,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `--sharpit-write-baseline` keeps the existing file when the run ended with an internal error or was stopped inside its
+  last test. Such a run counted as complete, so the baseline was replaced without the findings of the test cut off.
 - The body of a redirect from an OSV or EPSS server is no longer read. It was held in memory whatever its size, outside
   the limits for answers.
 - On current FastAPI versions, a route from `include_router` keeps its full template, prefix included, in HTTP Exchanges,

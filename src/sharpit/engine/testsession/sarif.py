@@ -27,6 +27,7 @@ SCHEMA_URI = "https://json.schemastore.org/sarif-2.1.0.json"
 NOT_CHECKED = "SHARPIT-ADVISOR-NOT-CHECKED"
 PARTIAL = "SHARPIT-ADVISOR-PARTIAL"
 RUNTIME_COVERAGE = "SHARPIT-RUNTIME-COVERAGE"
+BASELINE_INCONCLUSIVE = "SHARPIT-BASELINE-INCONCLUSIVE"
 # the report's ``runtimeCoverage`` counts, by their BootUI names; ``requestsNotSampled`` is sharpit's own
 COVERAGE_COUNTS = ("routesNotExercised", "checksNotRun", "eventsDropped", "requestsNotSampled")
 _NOT_RUN = frozenset({"UNKNOWN", "SKIPPED"})
@@ -149,6 +150,28 @@ def _runtime_coverage(data: Mapping[str, Any]) -> tuple[dict[str, int | None], l
     return counts, [_note(RUNTIME_COVERAGE, text)]
 
 
+def _baseline(data: Mapping[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The comparison with the baseline in use, if any: null for a count a partial run cannot give."""
+    baseline: Mapping[str, Any] | None = data.get("baseline")
+    if baseline is None:
+        return {}, []
+    inconclusive = baseline["inconclusive"]
+    summary = {
+        "baselineSha256": baseline["sha256"],
+        "new": baseline["new"],
+        "present": baseline["existing"],
+        "fixed": baseline["fixed"],
+        "inconclusive": inconclusive,
+    }
+    if not inconclusive:
+        return {"baseline": summary}, []
+    text = (
+        f"Baseline comparison marked {inconclusive} absent finding(s) as inconclusive because the run did not prove "
+        "them fixed; they were not marked fixed."
+    )
+    return {"baseline": summary}, [_note(BASELINE_INCONCLUSIVE, text)]
+
+
 def _coverage(data: Mapping[str, Any], masker: Masker) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """The run properties naming what the run did not check, and the notes for this run's own gaps (#328)."""
     not_checked, notes = _not_checked(data, masker)
@@ -157,12 +180,14 @@ def _coverage(data: Mapping[str, Any], masker: Masker) -> tuple[dict[str, Any], 
         _note(PARTIAL, f"advisor '{advisor}' assessed the application in part; {_NO_PROOF}") for advisor in in_part
     )
     runtime, runtime_notes = _runtime_coverage(data)
-    notes.extend(runtime_notes)
+    comparison, baseline_notes = _baseline(data)
+    notes.extend(runtime_notes + baseline_notes)
     properties = {
         "advisorsNotChecked": not_checked,
         "advisorsAssessedInPart": in_part,
         "warnings": [_text(masker, warning) for warning in data["warnings"]],
         **runtime,
+        **comparison,
     }
     return properties, notes
 
