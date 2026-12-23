@@ -135,6 +135,7 @@ class _Entry:
         "plain",
         "prefix",
         "raw_names",
+        "redact_only",
         "render_chars",
         "seen",
         "stopped",
@@ -152,8 +153,9 @@ class _Entry:
         self.raw_names: list[str | None] = []  # as the request gave them, None for one that does not decode
         self.plain: bool | None = None  # asked for by the HTTP clients only
         self.prefix = ""
-        self.matchable = 0  # values held for more than redaction
-        self.file_values: list[str] | None = None  # with ``/`` for ``\``; empty without a separator, None if not known
+        self.redact_only: list[bool] = []
+        self.matchable = False
+        self.file_values: list[str] | None = None  # with ``/`` for ``\``; None when no value has a separator
         self.file_prefix = ""
         self.value_chars = 0
         self.misses: set[object] = set()
@@ -177,31 +179,17 @@ class _Entry:
         shown = name if name is not None and valid_name(name) else fallback_name(name)
         if value in self.values:
             at = self.values.index(value)
-            if not redact_only and _redact_only(self.raw_names[at]):  # BootUI holds it under this name only
-                self.names[at], self.raw_names[at] = shown, name
-                self.matchable += 1
+            if not redact_only and self.redact_only[at]:  # BootUI holds it under this name only
+                self.names[at], self.raw_names[at], self.redact_only[at] = shown, name, False
             return None
         if len(self.values) >= MAX_VALUES:
             return "credentialsNotHeld" if redact_only else "valuesOverCount"
         self.values.append(value)
         self.names.append(shown)
         self.raw_names.append(name)
+        self.redact_only.append(redact_only)
         self.value_chars += vlen
-        self.matchable += not redact_only
         return None
-
-    def file_view(self, text: str) -> tuple[str, list[str], str]:
-        """``text``, the values and their prefix for a file path, where a slash and a backslash are one separator."""
-        # ported: RequestValues.indexOfSink (:1169-1186): every length stays, so a span is one of ``text`` as given
-        if self.file_values is None:
-            joined = "\n".join(self.values)
-            self.file_values = []
-            if "/" in joined or "\\" in joined:
-                self.file_values = [_slashes(value) for value in self.values]
-                self.file_prefix = _slashes(self.prefix)
-        if not self.file_values:
-            return text, self.values, self.prefix
-        return _slashes(text), self.file_values, self.file_prefix
 
 
 def _slashes(text: str) -> str:
@@ -238,21 +226,6 @@ def _decode(text: str) -> str | None:
     return None if _BAD_ESCAPE.search(text) else unquote_plus(text, errors="replace")
 
 
-def _decoded_query_pairs(raw: str, room: int, skipped: int) -> tuple[list[_Pair], int]:
-    pairs: list[_Pair] = []
-    for part in raw.split("&"):
-        if len(pairs) >= room:
-            return pairs, skipped + 1
-        name, equals, value = part.partition("=")
-        if not equals:
-            continue
-        if (decoded := _decode(value)) is None:
-            skipped += 1
-        else:
-            pairs.append((_decode(name), decoded))
-    return pairs, skipped
-
-
 def _query_pairs(query_string: object, room: int) -> tuple[list[_Pair], int]:
     """The query's pairs, cut to MAX_QUERY characters, split by hand, and how often a part of it was not read (D6)."""
     # ported: AgentRequestValues.Values.addQuery (:634-664); latin-1, as Starlette reads query_string
@@ -260,15 +233,20 @@ def _query_pairs(query_string: object, room: int) -> tuple[list[_Pair], int]:
         return [], 0
     skipped = 1 if len(query_string) > MAX_QUERY else 0
     raw = query_string[:MAX_QUERY].decode("latin-1")
-    if "%" in raw or "+" in raw:
-        return _decoded_query_pairs(raw, room, skipped)
+    encoded = "%" in raw or "+" in raw
     pairs: list[_Pair] = []
     for part in raw.split("&"):
         if len(pairs) >= room:
             return pairs, skipped + 1
         name, equals, value = part.partition("=")
-        if equals:
+        if not equals:
+            continue
+        if not encoded:
             pairs.append((name, value))
+        elif (decoded := _decode(value)) is None:
+            skipped += 1
+        else:
+            pairs.append((_decode(name), decoded))
     return pairs, skipped
 
 
@@ -399,9 +377,8 @@ class RequestValues:
         # ported: RequestValues.compare (:912-1060), same order of checks
         if (entry := self._entries.get(info.id)) is None and not isinstance(entry := self._insert(info), _Entry):
             return entry
-        text_len = len(text)
-        if text_len > MAX_SCAN:
-            return self._match_partial(info, entry, text, kind)
+        partial = (text_len := len(text)) > MAX_SCAN
+        scanned = text[:MAX_SCAN] if partial else text
         if not entry.lock.acquire(False):
             self._busy += 1
             return _BUSY
@@ -410,22 +387,26 @@ class RequestValues:
                 return _EMPTY
             if entry.stopped:
                 return _STOPPED
-            key = hash(text) ^ _KIND_SALTS[kind]
+            key = hash((kind, text_len, scanned)) if partial else hash(text) ^ _KIND_SALTS[kind]
             misses = entry.misses
             if key in misses:
                 return _REPEATED
             seen = bool(entry.seen) and key in entry.seen
             entry.checks += not seen
-            entry.comparisons += text_len * entry.value_chars
+            entry.comparisons += (MAX_SCAN if partial else text_len) * entry.value_chars
             if entry.checks > MAX_CHECKS or entry.comparisons > MAX_COMPARISONS:
                 entry.stopped = True
                 self._stopped += 1
                 return _STOPPED
-            self._checks += entry.matchable > 0
-            scanned, values, prefix = text, entry.values, entry.prefix
-            if kind == "file" and entry.file_values != []:
-                scanned, values, prefix = entry.file_view(text)
+            self._checks += entry.matchable
+            values, prefix = entry.values, entry.prefix
+            if kind == "file" and entry.file_values is not None:
+                # ported: RequestValues.indexOfSink (:1169-1186): every length stays, so a span is one of ``text``
+                scanned, values, prefix = _slashes(scanned), entry.file_values, entry.file_prefix
             if prefix not in scanned or (scan := _scan(scanned, values)) is None:
+                if partial:  # never remembered: the rest of the text was not read
+                    self._partial += 1
+                    return _PARTIAL if self._live(info, entry) else _EMPTY
                 order = entry.misses_order
                 misses.discard(order[0])
                 order.append(key)
@@ -435,42 +416,7 @@ class RequestValues:
             names = list(entry.names)
         finally:
             entry.lock.release()
-        return self._matched(info, entry, text, spans, matched, names, key, False, overflow, seen)
-
-    def _match_partial(self, info: RequestInfo, entry: _Entry, text: str, kind: Kind) -> Match:
-        scanned = text[:MAX_SCAN]
-        if not entry.lock.acquire(False):
-            self._busy += 1
-            return _BUSY
-        try:
-            if entry.generation != self._generation or info.finished_ns is not None:
-                return _EMPTY
-            if entry.path_pending:
-                self._pull_path(entry, info.scope)
-            if not entry.values:
-                return _EMPTY
-            if entry.stopped:
-                return _STOPPED
-            key = hash((kind, len(text), scanned))
-            seen = bool(entry.seen) and key in entry.seen
-            entry.checks += not seen
-            entry.comparisons += MAX_SCAN * entry.value_chars
-            if entry.checks > MAX_CHECKS or entry.comparisons > MAX_COMPARISONS:
-                entry.stopped = True
-                self._stopped += 1
-                return _STOPPED
-            self._checks += entry.matchable > 0
-            self._partial += 1
-            values, prefix = entry.values, entry.prefix
-            if kind == "file":
-                scanned, values, prefix = entry.file_view(scanned)
-            if prefix not in scanned or (scan := _scan(scanned, values)) is None:
-                return _PARTIAL if self._live(info, entry) else _EMPTY
-            spans, matched, overflow = scan
-            names = list(entry.names)
-        finally:
-            entry.lock.release()
-        return self._matched(info, entry, text, spans, matched, names, key, True, overflow, seen)
+        return self._matched(info, entry, text, spans, matched, names, key, partial, overflow, seen)
 
     def _insert(self, info: RequestInfo) -> _Entry | Match:
         generation = self._generation
@@ -505,14 +451,18 @@ class RequestValues:
         return entry
 
     def _add_pairs(self, entry: _Entry, pairs: list[_Pair], skipped: int) -> None:
-        before = entry.matchable
+        before = entry.redact_only.count(False)
         for name, value in pairs:
             if (counter := entry.add(name, value)) is not None:
                 self._not_held[counter] += 1
-        self._values_held += entry.matchable - before
+        self._values_held += entry.redact_only.count(False) - before
         self._pairs_skipped += skipped
-        entry.plain = entry.file_values = None
+        entry.plain = None
+        entry.matchable = False in entry.redact_only
         entry.prefix = entry.values[0] if len(entry.values) == 1 else os.path.commonprefix(entry.values)
+        joined = "\n".join(entry.values)
+        if "/" in joined or "\\" in joined:
+            entry.file_values, entry.file_prefix = [_slashes(value) for value in entry.values], _slashes(entry.prefix)
 
     def _sweep(self) -> None:
         """Pops the entries past the deadline; their requests hold no values again (RequestValues.java:438)."""
@@ -555,8 +505,9 @@ class RequestValues:
         seen: bool,
     ) -> Match:
         flags = (F_PARTIAL if partial else 0) | (F_OVERFLOW if overflow else 0) | (F_SEEN if seen else 0)
+        self._partial += partial
         self._overflow += overflow
-        redact_only = frozenset([names[i] for i in matched if _redact_only(entry.raw_names[i])])
+        redact_only = frozenset([names[i] for i in matched if entry.redact_only[i]])
         redacted = _redact(text, spans, names, flags)
         remap = {orig: pos for pos, orig in enumerate(matched)}
         mapped_spans = tuple((remap[index], start, end) for index, start, end in spans)
