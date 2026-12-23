@@ -49,7 +49,7 @@ A finding's file becomes a URI relative to the source root. A file outside the r
 that is not valid text has no URI, and the finding keeps its logical location.
 
 The log is written to a new file with a random name beside the output and renamed over it. An output path that is a
-symbolic link, or that lies directly in a symbolic-link directory, is refused: the run becomes `unknown` and the report
+symbolic link, or that lies directly in a directory that is a symbolic link or a Windows junction, is refused: the run becomes `unknown` and the report
 says why.
 
 Every new text that comes from the report (reasons and warnings) goes through the report masker given to the writer; a

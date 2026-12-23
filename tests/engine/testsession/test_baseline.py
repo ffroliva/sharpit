@@ -767,6 +767,61 @@ def test_a_repeated_key_is_refused_and_never_the_last_one_kept(tmp_path: Path, t
     assert "repeated key" in _refusal(path)
 
 
+def test_a_repeated_fingerprint_is_refused_without_showing_it(tmp_path: Path) -> None:
+    value = "sk_" + "live_" + "a1B2" * 6
+    path = tmp_path / "baseline.json"
+    path.write_text(_document([{**_rows(1)[0], "fingerprint": value}] * 2), encoding="utf-8")
+
+    refusal = _refusal(path)
+
+    assert value not in refusal
+    assert "duplicate fingerprint" in refusal
+
+
+_NOT_STRICT = {
+    "utf-16": _document([]).encode("utf-16"),
+    "utf-16-without-a-mark": _document([]).encode("utf-16-le"),
+    "utf-32": _document([]).encode("utf-32"),
+    "byte-order-mark": _document([]).encode("utf-8-sig"),
+    "surrogate-bytes": b'{"schema":"sharpit-baseline/1","findings":[],"note":"\xed\xa0\x80"}',
+    "nan": b'{"schema":"sharpit-baseline/1","findings":[],"note":NaN}',
+    "infinity": b'{"schema":"sharpit-baseline/1","findings":[],"note":-Infinity}',
+}
+
+
+@pytest.mark.parametrize("raw", _NOT_STRICT.values(), ids=_NOT_STRICT.keys())
+def test_a_baseline_that_is_not_strict_utf_8_json_is_refused(tmp_path: Path, raw: bytes) -> None:
+    path = tmp_path / "baseline.json"
+    path.write_bytes(raw)
+
+    assert _refusal(path) == "baseline is not valid UTF-8 JSON"
+
+
+def test_a_baseline_with_text_outside_ascii_and_windows_line_ends_is_read(tmp_path: Path) -> None:
+    path = tmp_path / "baseline.json"
+    document = {"schema": "sharpit-baseline/1", "findings": [{**_rows(1)[0], "target": "caf\u00e9 \U0001f600"}]}
+    path.write_bytes(json.dumps(document, indent=2, ensure_ascii=False).replace("\n", "\r\n").encode("utf-8"))
+
+    assert [entry.target for entry in baseline.read(path).entries.values()] == ["caf\u00e9 \U0001f600"]
+
+
+def test_a_baseline_that_is_not_a_regular_file_is_refused_by_its_type(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "baseline.json"
+    path.write_text(_document([]), encoding="utf-8")
+    real = os.fstat
+
+    def _pipe(descriptor: int) -> os.stat_result:
+        fields = list(real(descriptor))
+        fields[stat.ST_MODE] = stat.S_IFIFO | 0o600
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(os, "fstat", _pipe)
+
+    assert "regular file" in _refusal(path)
+
+
 def test_a_symbolic_link_as_baseline_is_refused(tmp_path: Path) -> None:
     real = tmp_path / "real.json"
     real.write_text(_document([]), encoding="utf-8")

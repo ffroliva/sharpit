@@ -133,3 +133,43 @@ def test_a_baseline_only_the_xdist_controller_cannot_read_fails_the_run(
 
     assert result.ret == 1
     assert any("unreadable here" in reason for reason in report["unknownReasons"])  # type: ignore[union-attr, attr-defined]
+
+
+# --- the run says why it failed --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("workers", [[], ["-n", "2"]], ids=["one-process", "xdist"])
+def test_the_reason_of_an_unusable_baseline_is_said_once_everywhere(
+    pytester: pytest.Pytester, workers: list[str]
+) -> None:
+    result, report = _run(
+        pytester, "--sharpit-allow-unknown", "--sharpit-baseline=b.json", "--sharpit-sarif=out.sarif", *workers
+    )
+
+    log = json.loads((pytester.path / "out.sarif").read_text(encoding="utf-8"))
+    said = [line for line in result.outlines if "--sharpit-baseline unusable" in line]
+    assert ["b.json" in line for line in said] == [True]
+    for warnings in (report["warnings"], log["runs"][0]["properties"]["warnings"]):
+        assert sum("--sharpit-baseline unusable" in warning for warning in warnings) == 1  # type: ignore[union-attr]
+
+
+def test_a_usable_baseline_is_not_called_unusable(pytester: pytest.Pytester) -> None:
+    (pytester.path / "b.json").write_text('{"schema":"sharpit-baseline/1","findings":[]}', encoding="utf-8")
+
+    result, report = _run(pytester, "--sharpit-allow-unknown", "--sharpit-baseline=b.json")
+
+    assert result.ret == 0
+    assert "baseline unusable" not in result.stdout.str() + json.dumps(report)
+
+
+def test_no_output_shows_a_value_from_an_unusable_baseline(pytester: pytest.Pytester) -> None:
+    value = "sk_" + "live_" + "a1B2" * 6
+    row = {"fingerprint": value, "ruleId": value, "target": value, "message": value, "observed": None}
+    document = {"schema": "sharpit-baseline/1", "findings": [row, row]}
+    (pytester.path / "b.json").write_text(json.dumps(document), encoding="utf-8")
+
+    result, _ = _run(pytester, "--sharpit-baseline=b.json", "--sharpit-junit=junit.xml", "--sharpit-sarif=out.sarif")
+
+    files = [(pytester.path / name).read_text(encoding="utf-8") for name in ("report.json", "junit.xml", "out.sarif")]
+    assert [value in text for text in (*files, result.stdout.str(), result.stderr.str())] == [False] * 5
+    assert "duplicate fingerprint" in result.stdout.str()

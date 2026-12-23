@@ -39,6 +39,7 @@ which findings would fail, but findings do not change pytest's exit status. Unkn
 | Pytest succeeds and a finding or disallowed unknown fails the gate | `1` |
 | Pytest already has a non-zero status | Pytest's status is preserved |
 | Report-only with findings and no disallowed unknown | Pytest's status |
+| Pytest succeeds and `--sharpit-write-baseline` is refused | `4` |
 
 To adopt the gate on a suite with existing findings, first run report-only and review the report. Then create and commit
 a baseline after a complete, known run:
@@ -55,10 +56,15 @@ pytest --sharpit --sharpit-baseline=sharpit-baseline.json
 
 Existing findings are recorded as `existing`; newly detected findings are `new` and can fail the gate. A missing,
 malformed or unreadable baseline is unknown and fails the run, also with `--sharpit-allow-unknown` and in report-only
-mode. So does one that is larger than 1 MiB, holds more than 10,000 entries, repeats a key, is empty, or is a symbolic
-link, a named pipe or a directory. Baseline writing is refused for partial or unknown runs, for a run that was stopped
-inside a test or ended with an internal error, beyond the same limits, and through a symbolic link; the existing file
-then stays as it is.
+mode. So does one that is not strict UTF-8 JSON (a byte order mark, UTF-16 and `NaN` are refused), is larger than 1 MiB,
+holds more than 10,000 entries, repeats a key or a fingerprint, is empty, or is a symbolic link, a named pipe or a
+directory. The terminal and every report say why, without a value from the file.
+
+Baseline writing is refused for partial or unknown runs, for a run that collected no test, could not import a test
+module, was stopped inside a test or ended with an internal error, beyond the same limits, and through a symbolic link or
+into a directory that is a symbolic link or a Windows junction. The baseline is written after every report, so a report
+that could not be written also refuses it. The existing file then stays as it is. A refusal ends a run that pytest passed
+with status `4`; any other status of pytest is kept, and the refusal is printed.
 Protect the baseline in code review so a change cannot silently accept its own findings.
 
 A baselined test-runtime finding that is no longer seen counts as `fixed` only when the run proves it: its test ran,
@@ -135,4 +141,4 @@ Each rule in the log has a name, a short text, a level and its advisor as a tag.
 have the `security-severity` that code hosts sort by.
 
 The log is written beside the output path and renamed over it. An output path that is a symbolic link, or that lies
-directly in a symbolic-link directory, is refused: the run is `unknown` and the report says why.
+directly in a directory that is a symbolic link or a Windows junction, is refused: the run is `unknown` and the report says why.

@@ -88,9 +88,14 @@ and the project uses [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - A baseline named by `--sharpit-baseline` that cannot be used (missing, unreadable, malformed) fails the run also with
-  `--sharpit-allow-unknown`, which let such a run pass. A baseline is now also refused when it is larger than 1 MiB,
-  holds more than 10,000 entries, repeats a key, is empty, or is a symbolic link, a named pipe or a directory, and
-  `--sharpit-write-baseline` writes none beyond those limits or through a symbolic link.
+  `--sharpit-allow-unknown`, which let such a run pass, and the terminal and every report say why. A baseline is now also
+  refused when it is not strict UTF-8 JSON, is larger than 1 MiB, holds more than 10,000 entries, repeats a key, is empty,
+  or is a symbolic link, a named pipe or a directory, and `--sharpit-write-baseline` writes none beyond those limits,
+  through a symbolic link, or into a directory that is a symbolic link or a Windows junction. A baseline over 1 MiB that
+  release 0.12.0 wrote and read (about 3,600 entries of average length) no longer loads: fix findings, or split the suite
+  into runs with a baseline each.
+- A refused `--sharpit-write-baseline` changes only the exit status of a run that pytest passed, to `4` as before. It
+  replaced any other status of pytest, such as that of an internal error, also with `4`. The refusal is still printed.
 - A vulnerability scan that reaches its deadline returns after its advisory fetches have ended, so no fetch thread
   outlives the scan. It could return while they were still running.
 - `SHARPIT_VULNERABILITIES_REQUEST_TIMEOUT` limits each OSV and EPSS request as a whole, from connecting to the last
@@ -120,8 +125,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Security
 
-- `--sharpit-sarif` refuses an output path that is a symbolic link, or that lies directly in a symbolic-link directory,
-  and no longer writes through a link planted at its temporary file name. The run is then `unknown`.
+- An unusable baseline is reported without a value from the file. A repeated fingerprint was shown in the reports.
+- The JSON and JUnit reports are no longer written through a link planted at their temporary file name.
+- `--sharpit-sarif` refuses an output path that is a symbolic link, or that lies directly in a directory that is a
+  symbolic link or a Windows junction, and no longer writes through a link planted at its temporary file name. The run is then `unknown`.
 - An outbound URL row of the `security-sinks` sensor hides its host when the host holds a secret, such as an AWS access
   key ID used as a subdomain, whichever client made the call and at every exposure. Side Effects, its MCP tool and its
   CLI command showed such a host. A JWT or a Google API key in a host that the client wrote in small letters is not
@@ -138,8 +145,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- `--sharpit-write-baseline` keeps the existing file when the run ended with an internal error or was stopped inside its
-  last test. Such a run counted as complete, so the baseline was replaced without the findings of the test cut off.
+- `--sharpit-write-baseline` keeps the existing file when the run ended with an internal error, was stopped inside its
+  last test, collected no test, could not import a test module, or could not write one of its reports. Such a run counted
+  as complete, so the baseline was replaced without the findings that were not seen.
 - The body of a redirect from an OSV or EPSS server is no longer read. It was held in memory whatever its size, outside
   the limits for answers.
 - On current FastAPI versions, a route from `include_router` keeps its full template, prefix included, in HTTP Exchanges,

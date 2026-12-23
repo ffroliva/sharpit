@@ -99,7 +99,8 @@ def test_write_baseline_refuses_unknown_even_when_status_fails(pytester: pytest.
         "--sharpit-write-baseline=baseline.json",
         "-q",
     )
-    assert result.ret == 4
+    assert result.ret == 1  # the failing test's status is kept
+    assert "refusing to write baseline: unknown reasons are present" in result.stderr.str()
     report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
     assert report["status"] == "fail"
     assert report["unknownReasons"]

@@ -138,6 +138,7 @@ class _State:
     partial_collected: int | None = None
     partial_run_count: int = 0
     partial_selection: bool = False
+    partial_uncollected: bool = False
     worker_partial_facts: list[dict[str, Any]] | None = None
     partial: bool = False
     baseline_carried: tuple[Any, ...] = ()
@@ -278,7 +279,7 @@ def _attach(config: Any) -> None:
         loaded_baseline = baseline_io.read(options.baseline) if options.baseline else None
     except (OSError, ValueError, RecursionError) as exc:
         # fails closed: the session runs and the unusable baseline is an unknown reason (never sharpit off)
-        reason = f"baseline unusable: {exc}"
+        reason = f"--sharpit-baseline unusable: {exc}"
         sink.facts.sources.append({"name": "baseline", "attached": False, "reason": reason, "limitations": []})
     sink.facts.warnings.extend(warnings)
     sink.facts.warnings.extend(report_masker_warnings(os.environ))

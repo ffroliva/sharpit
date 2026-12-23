@@ -99,6 +99,10 @@ def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return found
 
 
+def _not_a_number(constant: str) -> Any:
+    raise ValueError(constant)
+
+
 def _entry(raw_row: Any) -> Entry:
     if not isinstance(raw_row, dict):
         raise ValueError("baseline finding has invalid fields")
@@ -117,11 +121,12 @@ def read(path: Path) -> Baseline:
     """Read and validate one stable baseline document (BootUI ``CiBaseline.read``)."""
     raw = _read_bytes(path)
     try:
-        payload: Any = json.loads(raw, object_pairs_hook=_unique)
+        # decoded first: from bytes, json also takes UTF-16, UTF-32, a byte order mark and lone surrogates
+        payload: Any = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_not_a_number)
     except _RepeatedKey:
         raise
     except (ValueError, RecursionError) as exc:  # JSONDecodeError and UnicodeDecodeError are ValueErrors
-        raise ValueError("baseline is not valid JSON") from exc
+        raise ValueError("baseline is not valid UTF-8 JSON") from exc
     if not isinstance(payload, dict):
         raise ValueError("baseline must be an object")
     document = cast(dict[str, Any], payload)
@@ -137,7 +142,7 @@ def read(path: Path) -> Baseline:
     for raw_row in rows:
         entry = _entry(raw_row)
         if entry.fingerprint in entries:
-            raise ValueError(f"duplicate fingerprint in baseline: {entry.fingerprint}")
+            raise ValueError("duplicate fingerprint in baseline")  # no value: a file can hold a secret
         entries[entry.fingerprint] = entry
     return Baseline(entries, raw)
 
