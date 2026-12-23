@@ -7,6 +7,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- With a baseline, the SARIF log carries the digest of the baseline file and its new, present, fixed and inconclusive
+  counts, ported from BootUI, and one note, `SHARPIT-BASELINE-INCONCLUSIVE`, when entries are inconclusive.
+- Each rule in the SARIF log of `--sharpit-sarif` has a name, a short text, a level and its advisor as a tag, ported from
+  BootUI; rules of the `security` advisor also have a `security-severity`. The run has the properties
+  `routesNotExercised`, `checksNotRun`, `eventsDropped` and `requestsNotSampled`, which are `null`: a pytest session does
+  not measure them yet. Rule, notification and fingerprint ids are unchanged.
 - `sharpit config`, `mappings`, `beans`, and `loggers` accept `--offset <n>`, and `get_config`, `get_mappings`,
   `get_beans`, and `get_loggers` accept `offset`, so results past the first page can be read. The plain-text output
   names the next offset when more results remain.
@@ -99,6 +105,15 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- A baseline named by `--sharpit-baseline` that cannot be used (missing, unreadable, malformed) fails the run also with
+  `--sharpit-allow-unknown`, which let such a run pass, and the terminal and every report say why. A baseline is now also
+  refused when it is not strict UTF-8 JSON, is larger than 1 MiB, holds more than 10,000 entries, repeats a key, is empty,
+  or is a symbolic link, a named pipe or a directory, and `--sharpit-write-baseline` writes none beyond those limits,
+  through a symbolic link, or into a directory that is a symbolic link or a Windows junction. A baseline over 1 MiB that
+  release 0.12.0 wrote and read (about 3,600 entries of average length) no longer loads: fix findings, or split the suite
+  into runs with a baseline each.
+- A refused `--sharpit-write-baseline` changes only the exit status of a run that pytest passed, to `4` as before. It
+  replaced any other status of pytest, such as that of an internal error, also with `4`. The refusal is still printed.
 - A vulnerability scan that reaches its deadline returns after its advisory fetches have ended, so no fetch thread
   outlives the scan. It could return while they were still running.
 - `SHARPIT_VULNERABILITIES_REQUEST_TIMEOUT` limits each OSV and EPSS request as a whole, from connecting to the last
@@ -133,6 +148,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
   inside a thread name, a metric name, an advisor text or the path of an Alembic file that cannot be read. Other names
   stay readable. `METADATA_ONLY` hides such a secret also when secret masking is switched off
   (`SHARPIT_MASK_SECRETS=false`), a setting with which `MASKED` shows it.
+- An unusable baseline is reported without a value from the file. A repeated fingerprint was shown in the reports.
+- The JSON and JUnit reports are no longer written through a link planted at their temporary file name.
+- `--sharpit-sarif` refuses an output path that is a symbolic link, or that lies directly in a directory that is a
+  symbolic link or a Windows junction, and no longer writes through a link planted at its temporary file name. The run is then `unknown`.
 - An outbound URL row of the `security-sinks` sensor hides its host when the host holds a secret, such as an AWS access
   key ID used as a subdomain, whichever client made the call and at every exposure. Side Effects, its MCP tool and its
   CLI command showed such a host. A JWT or a Google API key in a host that the client wrote in small letters is not
@@ -157,6 +176,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `--sharpit-write-baseline` keeps the existing file when the run ended with an internal error, was stopped inside its
+  last test, collected no test, could not import a test module, or could not write one of its reports. Such a run counted
+  as complete, so the baseline was replaced without the findings that were not seen.
 - The body of a redirect from an OSV or EPSS server is no longer read. It was held in memory whatever its size, outside
   the limits for answers.
 - On current FastAPI versions, a route from `include_router` keeps its full template, prefix included, in HTTP Exchanges,

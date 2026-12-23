@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
@@ -341,6 +342,37 @@ def test_write_json_replace_failure_keeps_the_old_file(tmp_path: Path, monkeypat
         write_json(target, {"ok": False})
     assert json.loads(target.read_text(encoding="utf-8")) == {"ok": True}
     assert [p.name for p in tmp_path.iterdir()] == ["report.json"]
+
+
+def test_write_json_does_not_write_through_a_predictable_temporary_name(tmp_path: Path) -> None:
+    victim = tmp_path / "victim.txt"
+    victim.write_text("kept", encoding="utf-8")
+    os.link(victim, tmp_path / "report.json.tmp")
+
+    write_json(tmp_path / "report.json", {"a": 1})
+
+    assert victim.read_text(encoding="utf-8") == "kept"
+    assert json.loads((tmp_path / "report.json").read_text(encoding="utf-8")) == {"a": 1}
+
+
+def test_write_json_keeps_the_line_ends_of_the_platform(tmp_path: Path) -> None:
+    write_json(tmp_path / "report.json", {"a": 1})
+
+    assert (tmp_path / "report.json").read_bytes() == os.linesep.join(["{", '  "a": 1', "}", ""]).encode()
+
+
+def test_write_json_writes_into_a_linked_directory(tmp_path: Path) -> None:
+    (tmp_path / "real").mkdir()
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(tmp_path / "real"), str(tmp_path / "linked"))
+    else:
+        (tmp_path / "linked").symlink_to(tmp_path / "real", target_is_directory=True)
+
+    write_json(tmp_path / "linked" / "report.json", {"a": 1})
+
+    assert (tmp_path / "real" / "report.json").is_file()
 
 
 def test_write_json_failure_keeps_the_old_file(tmp_path: Path) -> None:

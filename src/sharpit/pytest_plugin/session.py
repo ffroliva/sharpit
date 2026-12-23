@@ -134,6 +134,7 @@ def pytest_collection_finish(session: Any) -> None:
         return
     state.partial_selection = _selected(session.config)
     state.partial_collected = len(getattr(session, "items", ()))
+    state.partial_uncollected = bool(getattr(session, "testsfailed", 0))  # so far only collection can have failed
     swallowed.attach_session(session.config, state)
 
 
@@ -164,6 +165,7 @@ def _partial_facts(state: Any, session: Any) -> dict[str, Any]:
     return {
         "deselected": state.partial_deselected,
         "selection": state.partial_selection or _selected(session.config),
+        "uncollected": state.partial_uncollected,
         "collected": state.partial_collected,
         "run": state.partial_run_count,
         "interrupted": getattr(session, "exitstatus", 0) == int(pytest.ExitCode.INTERRUPTED),

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import gc
+import importlib
 import sqlite3
 import sys
 from typing import Any
@@ -11,6 +13,11 @@ import pytest
 
 from sharpit.engine.sources import sqlite as sqlite_source
 from sharpit.engine.testsession import outcome
+
+# An in-process run drops the modules it was the first to import. SQLAlchemy does not survive a second import in one
+# process ("'InternalTraversal' object is not callable"), so it is imported here, before any such run.
+with contextlib.suppress(ImportError):  # the no-sqlalchemy CI job
+    importlib.import_module("sqlalchemy.orm")
 
 SCAN_CACHE = ("_preexisting", "_count_failed", "_early", "_scanned_at")  # the sqlite source's cached scan
 
