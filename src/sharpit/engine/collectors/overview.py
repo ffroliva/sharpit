@@ -10,6 +10,7 @@ from typing import Any
 from sharpit import __version__
 from sharpit.engine.advisors.scan import AdvisorScan
 from sharpit.engine.context import SharpitContext
+from sharpit.engine.masking import Masker
 from sharpit.engine.panels import disabled_reason
 from sharpit.engine.spi import SECURITY_ADVISOR_DISABLED_MESSAGE, AppInfo
 
@@ -38,6 +39,16 @@ def _security_advisor_status(ctx: SharpitContext, info: AppInfo) -> tuple[str, s
     return scan["status"], scan["message"]
 
 
+def _link(masker: Masker, url: str | None) -> str | None:
+    """``url`` as declared, or None when masking hides a part of it: a link with a masked part leads nowhere."""
+    if url is None:
+        return None
+    text = masker.mask_text(url)
+    if text is None:  # METADATA_ONLY withholds every text: whether this one holds a secret is read by its twin
+        text = masker.masked_twin().mask_text(url)
+    return url if text == url == masker.mask_request_path(url) else None
+
+
 def overview_dto(ctx: SharpitContext, scope: Mapping[str, Any]) -> dict[str, Any]:
     info = ctx.introspector.app_info()
     security_status, security_reason = _security_advisor_status(ctx, info)
@@ -64,7 +75,7 @@ def overview_dto(ctx: SharpitContext, scope: Mapping[str, Any]) -> dict[str, Any
         "contextPath": ctx.masker.mask_request_path(root) if root else None,
         "startupTimeMillis": ctx.startup_time_ms,
         "activation": ctx.activation.to_dto(),
-        "openApiUrl": info.docs_url,
+        "openApiUrl": _link(ctx.masker, info.docs_url),
         "securityAdvisorStatus": security_status,
         "securityAdvisorReason": security_reason,
         "run": {

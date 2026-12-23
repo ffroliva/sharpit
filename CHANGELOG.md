@@ -135,8 +135,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
   in the advisors as well. A search in Mappings no longer matches the hidden part. The masked template is the same on
   every screen; two routes that differ only in the hidden part keep their own rows and are not reported as duplicates.
   In HTTP Probe, a route picked from the list has the mask in its path: type the hidden part to send the request. The
-  `basePath` of Mappings and the `contextPath` of Overview are masked the same way. Overview's link to the API
-  documentation is unchanged: a secret in `docs_url` is still shown there.
+  `basePath` of Mappings and the `contextPath` of Overview are masked the same way.
+- `openApiUrl` of Overview, its MCP tool and its CLI command is `null` when the application's `docs_url` holds a
+  secret-shaped part, and the console then shows no link: a link with a masked part leads nowhere. Previously the address
+  was shown as declared.
 - Runtime Insights no longer lists a reached route with a masked part as not exercised.
 - The pytest finding `sharpit.unbounded-read` names the whole route, with the prefix of its router and mounts, and masks
   only its secret-shaped part. Stored baselines of routes without such a part still match.
