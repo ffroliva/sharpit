@@ -424,6 +424,17 @@ def test_a_run_that_ends_inside_its_last_test_keeps_the_baseline(pytester: pytes
     assert (pytester.path / "b.json").read_text(encoding="utf-8") == "previous", result.stdout.str()
 
 
+@pytest.mark.parametrize("workers", [[], ["-n", "2"]], ids=["one-process", "xdist"])
+def test_a_run_stopped_by_its_first_failure_keeps_the_baseline(pytester: pytest.Pytester, workers: list[str]) -> None:
+    # characterisation: an early stop was already a partial run
+    (pytester.path / "b.json").write_text("previous", encoding="utf-8")
+    pytester.makepyfile("def test_a(): assert False\n" + "".join(f"def test_{n}(): pass\n" for n in range(20)))
+
+    result = pytester.runpytest_inprocess(*workers, "-x", *_SINGLE, "--sharpit-write-baseline=b.json")
+
+    assert (pytester.path / "b.json").read_text(encoding="utf-8") == "previous", result.stdout.str()
+
+
 def test_a_run_that_ends_with_an_internal_error_keeps_the_baseline(pytester: pytest.Pytester) -> None:
     (pytester.path / "b.json").write_text("previous", encoding="utf-8")
     pytester.makeconftest(
