@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -392,6 +393,21 @@ def test_get_side_effects_tool_and_mcp_prompts_name_sql_text_and_outbound_urls()
     assert "Outbound URLs are not checked" not in diagnose
 
 
+def test_the_diagnosis_prompt_states_the_outbound_clients_as_the_sensor_does() -> None:
+    from sharpit.engine import mcp
+
+    limitations = " ".join(SideEffectsService(None).limitations())
+    diagnose = next(p.text for p in mcp.PROMPTS if p.name == "diagnose_runtime_issue")
+    seen = [
+        "http.client, urllib3, and requests are seen only after they connect",
+        "so a host that does not resolve gives no row",
+        "httpx, httpx2, and aiohttp are seen before they connect, from the first request after their import",
+        "httpx and httpx2 with the URL a call starts with, not one a redirect leads to",
+    ]
+    assert [text for text in seen if text not in limitations] == []
+    assert [text for text in seen if text not in diagnose] == []
+
+
 def test_while_http_exchanges_is_hidden_route_rows_are_merged_without_request_ids() -> None:
     # ported: SideEffectsServiceTests.whileHttpExchangesIsHiddenRouteRowsAreMergedWithoutRequestIds
     service, rows = _service_with_rows()
@@ -520,17 +536,8 @@ def test_the_sinks_limitation_names_the_per_request_sql_target_budget() -> None:
     assert "64 KiB" in line
 
 
-def test_b9_limitations_report_unobserved_httpx_or_aiohttp_only_when_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
-    import sys
-
-    monkeypatch.delitem(sys.modules, "httpx", raising=False)
-    monkeypatch.delitem(sys.modules, "aiohttp", raising=False)
-    assert not any("not observed" in line for line in SideEffectsService(None).limitations())
-
-    monkeypatch.setitem(sys.modules, "httpx", object())
-    only_httpx = SideEffectsService(None).limitations()
-    assert any("httpx" in line and "aiohttp" not in line and "not observed" in line for line in only_httpx)
-
-    monkeypatch.setitem(sys.modules, "aiohttp", object())
-    both = SideEffectsService(None).limitations()
-    assert any("httpx" in line and "aiohttp" in line and "not observed" in line for line in both)
+def test_no_limitation_calls_a_loaded_httpx_or_aiohttp_unobserved(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("httpx", "aiohttp"):
+        monkeypatch.setitem(sys.modules, name, object())
+    lines = SideEffectsService(None).limitations()
+    assert [line for line in lines if "not observed" in line or "not httpx" in line] == []

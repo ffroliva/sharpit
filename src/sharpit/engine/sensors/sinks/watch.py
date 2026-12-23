@@ -2,7 +2,8 @@
 
 A watcher names functions by module and qualified name. The hub looks the module up in ``sys.modules`` (never importing
 it), sets a local ``PY_START`` event on the function's code object, and hands the watcher the arguments the watch names:
-their value when it is of an exact built-in type, or the name of their type. Code the watch does not name costs nothing.
+their value when it is of an exact built-in type or of the one library type named, or the name of their type. Code the
+watch does not name costs nothing.
 The id is claimed when the first function is found and released, with every local event, when nothing is left to watch.
 
 The callback never raises an error of its own into the host, never returns ``DISABLE``, takes no lock, and shares the
@@ -42,6 +43,8 @@ _RAISE = opcode.opmap["RAISE_VARARGS"]
 _OWN = __file__.removesuffix(os.path.join("engine", "sensors", "sinks", os.path.basename(__file__)))  # sharpit/
 _PYTHON = (os.path.dirname(os.__file__) + os.sep, "<frozen ")
 _type_name = type.__dict__["__name__"].__get__  # a metaclass may define a ``__name__`` of its own
+# past a ``get`` of the globals' own class
+_global = cast("Callable[[dict[str, Any], str], object]", dict.get)  # pyright: ignore[reportUnknownMemberType]
 _UNREAD = object()
 _identity = object.__hash__  # one per live object, as ``id()``, which is an audit event the sensor's hook receives
 _UNSHARED = 3  # references to a frame's 3.12 locals dictionary while only this callback uses it
@@ -53,11 +56,14 @@ class Argument:
 
     ``accepts=None`` hands over the name of the value's type instead, and never touches the value. An ``optional``
     argument may be a key of the function's ``**`` parameter; it is read as None when the call does not pass it.
+    ``library``, a module and the name of a class in it, hands over the object when it is exactly of that class; the
+    reader then takes what the object stores, and runs no code of it.
     """
 
     name: str
     accepts: tuple[type, ...] | None = (str,)
     optional: bool = False
+    library: tuple[str, str] | None = None
 
     def __post_init__(self) -> None:
         accepts = self.accepts or ()
@@ -165,6 +171,12 @@ def find(watch: Watch) -> CodeType | str | None:
     return code
 
 
+def library_type(module: str, name: str) -> type | None:
+    """The class an imported library holds under ``name``, or None; never imports it or runs its ``__getattr__``."""
+    found = sys.modules.get(module)
+    return found.__dict__.get(name) if type(found) is ModuleType else None
+
+
 def _read(argument: Argument, watched: _Watched, local: Any) -> object:
     """What the watch gets for ``argument``, or ``_UNREAD``; runs no code of the value, its type or a keyword."""
     if argument.name in watched.parameters:
@@ -174,6 +186,8 @@ def _read(argument: Argument, watched: _Watched, local: Any) -> object:
         value = next((passed[key] for key in passed if type(key) is str and key == argument.name), _UNREAD)
         if value is _UNREAD:
             return None
+    if argument.library is not None:
+        return value if type(value) is library_type(*argument.library) else _UNREAD
     if argument.accepts is None:
         name = _type_name(type(value))
         return name if type(name) is str else _UNREAD
@@ -186,13 +200,34 @@ def _read(argument: Argument, watched: _Watched, local: Any) -> object:
 
 def module_name(frame: FrameType) -> str | None:
     """The frame's ``__name__`` when it is an exact string: a module's globals are the host's objects."""
-    name = dict[str, object].get(frame.f_globals, "__name__")
+    name = _global(frame.f_globals, "__name__")
     return name if type(name) is str else None
 
 
 def _same_package(caller: FrameType | None, module: str) -> bool:
     name = None if caller is None else module_name(caller)
     return name is not None and name.partition(".")[0] == module.partition(".")[0]
+
+
+def library_argument(caller: FrameType | None, package: str, name: str) -> str | None:
+    """The plain str that the watched library's own calling function holds as ``name``, or None.
+
+    That is the function that made the watched call or the one that called it, both in a module that starts with
+    ``package`` (``"httpx."``): the variables of the host's own functions are not read.
+    """
+    for _ in range(2):  # without ``f_code``, whose reading is an audit event the sensor's hook receives
+        if caller is None or type(module := _global(caller.f_globals, "__name__")) is not str:
+            return None
+        if not module.startswith(package):
+            return None
+        local: Any = caller.f_locals
+        value: object = local.get(name)
+        if type(local) is dict and sys.getrefcount(cast("object", local)) <= _UNSHARED:  # as in ``_deliver``
+            local.clear()
+        if type(value) is str:
+            return value
+        caller = caller.f_back
+    return None
 
 
 class WatchHub:
@@ -405,11 +440,15 @@ class WatchHub:
         try:
             if watch.arguments:
                 local = frame.f_locals
-            values = tuple([_read(argument, watched, local) for argument in watch.arguments])
-            if _UNREAD in values:
-                watcher.unread(caller)
+            values: list[object] = []
+            for argument in watch.arguments:
+                value = _read(argument, watched, local)
+                if value is _UNREAD:
+                    watcher.unread(caller)
+                    break
+                values.append(value)
             else:
-                watcher.seen(watch, values, caller, request)
+                watcher.seen(watch, tuple(values), caller, request)
         finally:
             # 3.12 only; what another tool holds as well is left to it
             if type(local) is dict and sys.getrefcount(cast("object", local)) <= _UNSHARED:

@@ -539,9 +539,13 @@ def _answer(status: int, result: str, message: str, name: str | None, executed: 
 
 
 def _capped(ctx: SharpitContext, text: str | None) -> str:
-    """Masked first (a secret is never cut in half), then the last ``MAX_ERROR_BYTES`` bytes."""
-    masked = ctx.masker.mask_text(text) or ""
-    return masked.encode("utf-8")[-MAX_ERROR_BYTES:].decode("utf-8", "ignore").strip()
+    """Masked first (a secret is never cut in half), then the last ``MAX_ERROR_BYTES`` bytes from a whole word on: a
+    key the masker does not know must not lose the start that tells what it is."""
+    masked = (ctx.masker.mask_text(text) or "").encode("utf-8")
+    kept = masked[-MAX_ERROR_BYTES:].decode("utf-8", "ignore")
+    if len(masked) > MAX_ERROR_BYTES:
+        kept = "".join(kept.split(None, 1)[1:])
+    return kept.strip()
 
 
 def _executed(output: str) -> int | None:

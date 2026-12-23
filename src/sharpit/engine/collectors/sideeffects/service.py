@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -54,7 +53,7 @@ def _sinks_reason(processes: bool, files: bool, text_sinks: Sequence[GroupStatus
         " (urllib, http.client, urllib3, requests); expressions given to eval, exec, and compile"
     )
     for sink in text_sinks:
-        unchecked = [f"{sink.unread} not checked: not a plain str"] if sink.unread else []
+        unchecked = [f"{sink.unread} not checked: {sink.why_unread}"] if sink.unread else []
         if sink.errors:
             unchecked.append(f"{sink.errors} not checked: internal error")
         notes = _notes(sink, unchecked)
@@ -271,29 +270,37 @@ class SideEffectsService:
         sinks = (
             "Security sinks: request input is matched only while SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES is on, "
             "against the current request's query and path parameter values of 4 to 256 characters, at most 32 of "
-            "them, never form values, headers, or bodies, and only verbatim: a value encoded, trimmed, or changed "
-            "in case is not seen. The values are compared, never stored, and forgotten when the response completes. "
-            "SQL text is checked where SQL Trace captures a statement; a command where the processes sensor sees it "
-            "start; a file path only with the files sensor; an outbound URL through audit events (urllib, http.client, "
-            "urllib3, requests; not httpx or aiohttp; a body chunk shaped like an HTTP/1.x request line is also "
-            "read as one); an expression where eval, exec, or compile with the file name <string> is given text, not "
-            "in code Python's standard library writes itself, under another file name, or in a parser that compiles "
-            "under another name (simpleeval, numexpr); a template where Jinja2 is given its source as a plain str "
-            "(from_string, Template, compile_expression) from the first request after its import, not text a loader "
-            "returns (DictLoader, FunctionLoader), and not Mako, string.Template, Django, or Chameleon; a parameter "
-            "named like a credential (one of its words is password, secret, token, API key, session, auth, cookie, "
-            "or similar) gives neither an expression nor a template row. Work the request hands "
-            "off, to a thread, a task, a background task, or a streamed body, is checked only while the request is "
-            "live: work that runs after the response completes, or after 60 seconds, is not checked and its rows "
-            "keep the raw text. Hand-off work publishes no security-sinks row: only the request's own endpoint and its "
-            "dependencies do. A row's target is the redacted text, the value replaced by the parameter's name, and "
-            "SQL literals masked; an expression or template row holds the parameters' names only, none of its text; "
-            "when a text was scanned only in part, held more matches than could be redacted, or exceeded a "
-            "request's 64 KiB SQL-target masking budget, no text is kept. A value outside an SQL "
-            "literal, made of digits only, or one whose place in the text is not known, is shown once a second "
-            "request confirms the text varies with it. An expression or template row always waits for that "
-            "second request, and is "
-            "never shown for a text over 16 KB or with more than 8 matches."
+            "them, never form values, headers, or bodies, and only verbatim: a value encoded, trimmed, or changed in "
+            "case is not seen. The values are compared, never stored, and forgotten when the response completes. SQL "
+            "text is checked where SQL Trace captures a statement; a command where the processes sensor sees it "
+            "start; a file path only with the files sensor; an outbound URL through audit events (urllib, "
+            "http.client, urllib3, requests; a body chunk shaped like an HTTP/1.x request line is also read as one), "
+            "where http.client, urllib3, and requests are seen only after they connect, so a host that does not "
+            "resolve gives no row, or where httpx, httpx2, and aiohttp are seen before they connect, from the first "
+            "request after their import, httpx and httpx2 with the URL a call starts with, not one a redirect leads "
+            "to, and a call the application makes to itself in process (ASGITransport) is listed too. These clients, "
+            "requests, and urllib3 rewrite a URL before they send it: they resolve ../, write the host in small "
+            "letters, encode an international host, and may drop a default port. A call of httpx, httpx2, or aiohttp "
+            "is also compared with the URL text it was given; a URL object, a request built before the call, and any "
+            "call of requests or urllib3 are compared only as rewritten, so a value such as ../admin gives no row "
+            "there. Input is also matched in an expression where eval, exec, or compile with the file name <string> "
+            "is given text, not in code Python's standard library writes itself, under another file name, or in a "
+            "parser that compiles under another name (simpleeval, numexpr); a template where Jinja2 is given its "
+            "source as a plain str (from_string, Template, compile_expression) from the first request after its "
+            "import, not text a loader returns (DictLoader, FunctionLoader), and not Mako, string.Template, Django, "
+            "or Chameleon; a parameter named like a credential (one of its words is password, secret, token, API key,"
+            " session, auth, cookie, or similar) gives neither an expression nor a template row. Work the request "
+            "hands off, to a thread, a task, a background task, or a streamed body, is checked only while the request"
+            " is live: work that runs after the response completes, or after 60 seconds, is not checked and its rows "
+            "keep the raw text. Hand-off work publishes no security-sinks row: only the request's own endpoint and "
+            "its dependencies do. A row's target is the redacted text, the value replaced by the parameter's name, "
+            "and SQL literals masked; a host that holds a secret is hidden, except a JWT or a Google API key (AIza) "
+            "in a host the client wrote in small letters, which only its capitals tell; an expression or template row"
+            " holds the parameters' names only, none of its text; when a text was scanned only in part, held more "
+            "matches than could be redacted, or exceeded a request's 64 KiB SQL-target masking budget, no text is "
+            "kept. A value outside an SQL literal, made of digits only, or one whose place in the text is not known, "
+            "is shown once a second request confirms the text varies with it. An expression or template row always "
+            "waits for that second request, and is never shown for a text over 16 KB or with more than 8 matches."
         )
         attribution = (
             "A row is attributed to its request's route as HTTP Exchanges names it, else to startup, or to its "
@@ -333,14 +340,6 @@ class SideEffectsService:
                 f"{unconfirmed} security-sinks {noun} not shown yet: a value outside an SQL literal, a number, or "
                 "one whose place in the text is not known, as in an expression or a template, may be a word the "
                 "text always holds, until a second request confirms the text varies with it."
-            )
-        unobserved = tuple(client for client in ("httpx", "aiohttp") if client in sys.modules)
-        if unobserved:
-            clients = " and ".join(unobserved)
-            verb = "use" if len(unobserved) > 1 else "uses"
-            lines.append(
-                f"Outbound URLs from {clients} are not observed: {clients} {verb} socket events without request "
-                "paths or queries."
             )
         return lines
 

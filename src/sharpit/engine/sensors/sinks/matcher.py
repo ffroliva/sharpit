@@ -144,6 +144,7 @@ class SinkMatcher:
         self._context_id = context_id
         self.enabled = on
         self._values = values if values is not None else RequestValues()
+        self.plain = self._values.plain
         self._owner = owner
         self._masker = masker
         self._publish = publish

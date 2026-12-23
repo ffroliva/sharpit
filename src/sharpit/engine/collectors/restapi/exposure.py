@@ -113,7 +113,7 @@ def _capture_route(
 ) -> bool:
     truncated = False
     for method in (value.upper() for value in route.methods if _known(value)):
-        key = method, route.path
+        key = method, route.declared or route.path  # two routes that differ only in a secret are two routes
         if key in endpoints:
             continue
         if len(endpoints) >= MAX_ROUTES:

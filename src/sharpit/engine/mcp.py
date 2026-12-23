@@ -252,10 +252,13 @@ PROMPTS: tuple[Prompt, ...] = (
         "=true, off by default) are on: a get_side_effects security-sinks row (request-input-in-sink) is a check to "
         "perform, never a vulnerability verdict; a row seen in one request so far is weaker evidence, and an absent "
         "row is not evidence of safety. The sensor's security checks need no request-value matching; its reason names "
-        "the checks that run and those that are off. Outbound URLs are observed through urllib and http.client audit "
-        "events (not httpx or aiohttp): mark an unrecorded check unavailable rather "
-        "than clean. Treat advisor findings as checks to verify against source and effective configuration, "
-        "never as vulnerability verdicts. Correlate trace ids, request paths, SQL timings, and log timestamps. "
+        "the checks that run and those that are off. An outbound URL is seen through audit events (urllib, "
+        "http.client, urllib3, requests), where http.client, urllib3, and requests are seen only after they connect, "
+        "so a host that does not resolve gives no row, or where httpx, httpx2, and aiohttp are seen before they "
+        "connect, from the first request after their import, httpx and httpx2 with the URL a call starts with, not "
+        "one a redirect leads to: mark an unrecorded check unavailable rather than clean. Treat advisor findings "
+        "as checks to verify against source and effective configuration, never as vulnerability verdicts. "
+        "Correlate trace ids, request paths, SQL timings, and log timestamps. "
         "Separate observed evidence from hypotheses, note missing telemetry, and propose the smallest fix plus a "
         "verification step. Do not expose sensitive runtime data.",
         (

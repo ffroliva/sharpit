@@ -24,7 +24,7 @@ from sharpit.engine.capture.correlation import INTERNAL, RequestInfo
 from sharpit.engine.capture.frames import is_application_frame
 from sharpit.engine.capture.journal import JournalSink
 from sharpit.engine.capture.streams import ChangeStream
-from sharpit.engine.masking import Masker
+from sharpit.engine.masking import MASK, Masker
 from sharpit.engine.sqla.dialect_source import exception_dialect
 from sharpit.engine.sqltext import Dialect, error_text, exception_leaves, is_database_exception
 
@@ -268,6 +268,15 @@ def _request_occurrence(request: RequestInfo | None) -> tuple[str | None, str | 
     return request.method, request.path, request.endpoint, request.id
 
 
+def without_cut_word(masked: str, cap: int) -> str:
+    """The masked head of a text that was cut first, without its last word when ``cap`` can reach it: the start of a cut
+    key looks like no key. A last word that ends in the mask has nothing left to show; one longer than ``cap`` is no
+    key, and the caller's own cut ends it."""
+    if len(masked) >= 2 * cap or masked[-1].isspace() or masked.endswith(MASK):
+        return masked
+    return masked[: -len(masked.rsplit(None, 1)[-1])]
+
+
 class ExceptionStore:
     """Bounded groups (oldest ``lastSeen`` evicted) with bounded occurrences each; thread-safe."""
 
@@ -298,6 +307,8 @@ class ExceptionStore:
         shown = text[: 4 * MAX_MESSAGE] if text else None
         read_as = Dialect.UNSUPPORTED if dialect is None else dialect
         masked = None if shown is None else error_text(self.masker, shown, read_as)
+        if masked and text and len(text) > 4 * MAX_MESSAGE:
+            masked = without_cut_word(masked, MAX_MESSAGE)
         if masked is not None and len(masked) > MAX_MESSAGE:
             masked = masked[: MAX_MESSAGE - 1] + "…"
         return masked

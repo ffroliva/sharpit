@@ -151,7 +151,7 @@ def _template_regex(template: str) -> re.Pattern[str]:
 def application_route(route: RouteInfo) -> bool:
     return (
         route.path.startswith("/")
-        and "*" not in route.path
+        and "*" not in (route.declared or route.path)  # as written: the mask is made of asterisks
         and ":path}" not in route.path
         and not route.handler.startswith(("fastapi.", "starlette."))
         and route.handler != "custom route"
