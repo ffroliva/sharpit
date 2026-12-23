@@ -1,4 +1,4 @@
-"""Source rules over the app's own package (``engine/appsource.py``): password hashing, literal secrets and weak digests."""
+"""Source rules over the app's own package (``engine/appsource.py``): password hashing, secrets, digests."""
 
 from __future__ import annotations
 
@@ -462,7 +462,7 @@ RULES: tuple[SecurityRule, ...] = (
             "SEC-SRC-002",
             "MD5 and SHA-1 should not protect passwords, signatures or tokens",
             "Configuration",
-            "HIGH",
+            "LOW",
             "The app source calls hashlib.md5 or hashlib.sha1, or hashlib.new with MD5, MD2 or SHA-1, without"
             " usedforsecurity=False. What the digest is for is not known: MD5 and SHA-1 remain fine for checksums and"
             " ETags.",

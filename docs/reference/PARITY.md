@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (205 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (206 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -917,3 +917,4 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (205 entries):
 | outbound-urls | security-sinks:url-unresolved-host | missing | http.client raises http.client.send only once it is connected, and urllib3 raises http.client.connect only after the host was resolved. A request value in a URL given to http.client, requests or urllib3 whose host does not resolve or refuses the connection gives no row. Neither socket.getaddrinfo nor a private function of urllib3 is observed to close the gap. |
 | outbound-urls | security-sinks:url-given-text | adapted | BootUI compares the URI its REST client was given. httpx, httpx2 and aiohttp store a rewritten URL: ../ resolved, the host in small letters, an international host encoded and, by httpx, a default port dropped. The URL text a call was given is read from the library's own calling function and compared too, only when a value of the request holds something other than small letters, digits, - and _; a relative URL gives a row without a target. A URL object, a request built before the call, and requests and urllib3, which rewrite the URL before http.client.send, are compared only as rewritten, so a value such as ../admin gives no row there. |
 | outbound-urls | security-sinks:url-secret-host | adapted | BootUI shows the origin of an outbound URL as it was given. sharpit hides the host when it holds a secret, at every exposure and for every client, and reads it in capitals as well, because httpx, aiohttp, requests and urllib3 write it in small letters. A JWT and a Google API key are not recognized in small letters, and an ordinary label of 20 letters and digits that starts with akia or asia is hidden. |
+| weak-digest-source | rule:SEC-SRC-002 | new | BootUI has no source rule for weak digests: it records MessageDigest.getInstance at run time (SecuritySinks.weakDigest). In CPython hashlib.md5() and hashlib.sha1() are C functions that only a process-wide callback on every call could see, so a LOW Security advisor rule reads the application's source for them, and for hashlib.new with BootUI's algorithm names. The text keeps BootUI's wording that MD5 and SHA-1 remain fine for checksums and ETags. A call with the literal usedforsecurity=False is no finding; an algorithm that is not a literal is unknown. |

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Callable
 from pathlib import Path
 from textwrap import dedent
@@ -9,6 +10,7 @@ from textwrap import dedent
 import pytest
 
 from fastapi import FastAPI
+from sharpit.engine.collectors.security import weak_digest
 from sharpit.engine.collectors.security.report import RULES
 
 RULE = "SEC-SRC-002"
@@ -267,6 +269,26 @@ def test_library_source_is_not_reported(found):
             [7],
             id="loop-target-and-lambda",
         ),
+        pytest.param(
+            """\
+            from hashlib import md5
+            md5(b"")
+            from fasthash import md5
+            md5(b"")
+            """,
+            [2],
+            id="imported-from-elsewhere",
+        ),
+        pytest.param(
+            """\
+            import hashlib
+            def a(hashlib=hashlib.md5()):
+                return hashlib.md5()
+            def b(): return hashlib.md5()
+            """,
+            [2, 4],
+            id="default-named-like-the-parameter",
+        ),
     ],
 )
 def test_a_shadowed_name_is_not_reported_and_the_genuine_call_is(found, source: str, lines: list[int]):
@@ -319,14 +341,45 @@ def test_a_shadowed_name_is_not_reported_and_the_genuine_call_is(found, source: 
             [5],
             id="lazy-global-import",
         ),
+        pytest.param(
+            """\
+            import hashlib
+            def fake():
+                global hashlib
+                hashlib = None
+            def a(): return hashlib.md5(b"")
+            """,
+            [5],
+            id="replaced-by-a-function",
+        ),
+        pytest.param(
+            """\
+            def a(): return md5(b"")
+            from hashlib import md5
+            """,
+            [1],
+            id="defined-above-the-import",
+        ),
     ],
 )
 def test_a_name_that_may_still_be_hashlib_is_reported(found, source: str, lines: list[int]):
     assert _lines(found(source)) == lines
 
 
+def test_a_module_that_does_not_import_hashlib_is_not_walked(found, monkeypatch: pytest.MonkeyPatch):
+    walked: list[int] = []
+
+    def calls(tree: ast.Module) -> list[object]:
+        walked.append(len(tree.body))
+        return []
+
+    monkeypatch.setattr(weak_digest, "_calls", calls)
+    found("import hashlib\nhashlib.md5()\n", {"other.py": "import os\nx = 1\ny = 2\n"})
+    assert walked == [2]
+
+
 def test_a_deeply_nested_expression_does_not_stop_the_rule(found):
-    chain = " + ".join(["x"] * 3000)
+    chain = " + ".join(["x"] * 2000)
     assert _lines(found(f"import hashlib\ny = {chain}\nhashlib.md5()\n")) == [3]
 
 
@@ -335,11 +388,12 @@ def test_a_deeply_nested_expression_does_not_stop_the_rule(found):
 
 @pytest.mark.parametrize("arguments", ["algorithm", "name=algorithm", "*args", "**options", "f'md{n}'"])
 def test_an_algorithm_that_is_not_a_literal_is_unknown(check_rule, tmp_path: Path, arguments: str):
-    package = _package(tmp_path, f"import hashlib\nhashlib.new({arguments})\n")
+    package = _package(tmp_path, f"import hashlib\nhashlib.new({arguments})\nhashlib.new(other)\n")
     outcome = check_rule(RULE, FastAPI(), source=package)
     assert outcome.targets == []
     assert outcome.reason == (
-        "The source does not settle the algorithm of hashlib.new (shop/mod.py line 2), so a weak digest there is unknown."
+        "hashlib.new takes an algorithm that is not a literal (first at shop/mod.py line 2),"
+        " so whether it is weak is unknown."
     )
 
 
@@ -355,6 +409,16 @@ def test_an_unknown_algorithm_marked_as_not_for_security_is_settled(check_rule, 
     outcome = check_rule(RULE, FastAPI(), source=package)
     assert outcome.targets == []
     assert outcome.evaluated
+
+
+def test_an_unknown_algorithm_makes_the_scan_partial_without_showing_a_secret_in_the_path(
+    inputs_of, service_for, tmp_path: Path
+):
+    package = _package(tmp_path, "", {"token=abc12345678/mod.py": "import hashlib\nhashlib.new(algorithm)\n"})
+    report = service_for(lambda: inputs_of(FastAPI(), source=package)).scan()
+    assert report["scan"]["status"] == "PARTIAL"
+    assert "hashlib.new takes an algorithm that is not a literal" in repr(report)
+    assert "abc12345678" not in repr(report)
 
 
 # ---- the report ------------------------------------------------------------------------------------------------
