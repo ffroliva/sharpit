@@ -180,6 +180,7 @@ def _sinks(groups: dict[str, GroupStatus], *, on: bool = True, matching: bool = 
         holder_status=lambda: {} if matching else None,
         check_groups=lambda: groups,
         text_sinks=tuple,
+        interrupted=False,
     )
     capture = SimpleNamespace(sensors=lane, journal=SimpleNamespace(request_routes=lambda _ids: {}))
     report = SideEffectsService(capture, MASKER).report()
