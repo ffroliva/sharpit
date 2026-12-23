@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (220 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (221 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -932,3 +932,4 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (220 entries):
 | security-checks | security-sinks:xml-external-entities | adapted | BootUI records an XML parser factory used without disabling external entities or DOCTYPE declarations, because the JDK resolves them by default. Python's parsers do not, so sharpit records the opposite event: a call of setFeature that turns external general entities on, for xml.sax.expatreader.ExpatParser or an xml.sax.saxutils.XMLFilterBase. The target names the parser, and the sentence reads "enabled external entity resolution on" instead of "created an XML parser from ... without disabling". A call the parser refuses because it is already parsing gives a row too. |
 | security-checks | security-sinks:xml-group | new | BootUI's XML check belongs to no group and has no error budget. sharpit's is a group like the others: it is off alone, with a reason, when a function was renamed or after 100 errors. |
 | security-checks | security-sinks:xml-not-observed | missing | lxml (XMLParser(resolve_entities=True)) is implemented in C, and a handler set on a raw pyexpat parser is an attribute, so neither can be watched and neither gives a row; the sensor's limitation names both. A SAX reader other than expat gives a row only through XMLFilterBase. |
+| weak-digest-source | rule:SEC-SRC-002 | new | BootUI has no source rule for weak digests: it records MessageDigest.getInstance at run time (SecuritySinks.weakDigest). In CPython hashlib.md5() and hashlib.sha1() are C functions that only a process-wide callback on every call could see, so a LOW Security advisor rule reads the application's source for them, and for hashlib.new with BootUI's algorithm names. The text keeps BootUI's wording that MD5 and SHA-1 remain fine for checksums and ETags. A call with the literal usedforsecurity=False is no finding; an algorithm that is not a literal is unknown, and the report names the first place only when the rule has no finding. |

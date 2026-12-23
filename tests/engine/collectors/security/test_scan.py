@@ -27,7 +27,7 @@ from sharpit.settings import load_settings
 
 ServiceFor = Callable[[Callable[[], Inputs]], SecurityService]
 InputsOf = Callable[..., Inputs]
-SOURCE_RULES = 9  # six existing source rules plus the three remaining S1 source rules
+SOURCE_RULES = 10  # password hashing (3), JWT (2), TLS (2), literal secrets, literal default secrets, weak digests
 UNCONDITIONAL_RULES = sum(rule.applies is None for rule in report.RULES)  # SEC-AI-001 needs an AI route
 FRAMEWORK_LOGGERS = ("fastapi", "starlette", "uvicorn", "sqlalchemy.engine")
 PARTIAL_TAIL = " Unsupported or incomplete evidence remains unknown; skipped checks are not security passes."
