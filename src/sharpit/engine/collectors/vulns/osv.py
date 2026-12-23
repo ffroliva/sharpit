@@ -1,8 +1,8 @@
 """OSV.dev client (port of the transport half of BootUI ``OsvVulnerabilityScanner``: ``queryBatch``,
 ``queryBatchChunk``, ``queryBatchRequest`` and ``fetchVulnerability``).
 
-Only the stdlib ``urllib`` is used. Every request carries the configured timeout and nothing retries. The opener is
-injectable for tests and is built lazily, never at import or definition time.
+Only the stdlib ``urllib`` is used. The configured timeout bounds each request as a whole and nothing retries. The
+opener is injectable for tests and is built lazily, never at import or definition time.
 
 Dropped from ``OsvVulnerabilityScannerTests`` (JVM/adapter-only): ``singleArgConstructorUsesConfiguredOsvBaseUri``
 (Spring property binding), ``fetchesManyDistinctAdvisoriesConcurrentlyWithoutLosingOrMisattributingAny`` and
@@ -25,6 +25,7 @@ from typing import Any, Protocol, cast
 from sharpit.engine.capture.correlation import internal
 from sharpit.engine.collectors.vulns.deadline import SCAN_DEADLINE_EXCEEDED, ScanDeadline
 from sharpit.engine.collectors.vulns.inventory import Package
+from sharpit.engine.collectors.vulns.provider_transport import time_limit, timed_opener
 
 ECOSYSTEM = "PyPI"
 MAX_QUERYBATCH_SIZE = 1000  # OSV.dev rejects larger batches with HTTP 400
@@ -59,7 +60,7 @@ def request_json(
 ) -> Any:
     """Send ``request`` and parse its JSON body; any failure raises ``OsvError``."""
     try:
-        with internal(), opener.open(request, timeout=timeout) as response:
+        with internal(), time_limit(timeout), opener.open(request, timeout=timeout) as response:
             status = int(getattr(response, "status", 200))
             body = _read_bounded_body(response, timeout, max_bytes, deadline)
     except OsvError:
@@ -113,7 +114,7 @@ class OsvClient:
 
     def _open(self) -> Opener:
         if self._opener is None:
-            self._opener = urllib.request.build_opener()
+            self._opener = timed_opener()
         return self._opener
 
     def querybatch(self, pkgs: Sequence[Package], deadline: ScanDeadline | None = None) -> QueryResult:
