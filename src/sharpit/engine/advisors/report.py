@@ -102,12 +102,14 @@ def _mark(
 
 
 def sanitize_limitations(items: Iterable[str | None] | None) -> list[str]:
-    """Control characters to spaces, stripped, blanks dropped, each ≤ 240 chars, distinct, at most 20."""
+    """Controls to spaces, stripped, blanks dropped, each ≤ 240 chars (cut at a word), distinct, at most 20."""
     out: list[str] = []
     for item in items or ():
         if item is None:
             continue
-        value = _CONTROL.sub(" ", item).strip()[:_MAX_LIMITATION]
+        value = _CONTROL.sub(" ", item).strip()
+        if len(value) > _MAX_LIMITATION:  # masked later, and the start of a cut key looks like no key: end at a word
+            value = value[:_MAX_LIMITATION].rpartition(" ")[0].strip() or value[:_MAX_LIMITATION]
         if value and value not in out:
             out.append(value)
             if len(out) == _MAX_LIMITATIONS:

@@ -139,6 +139,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - `openApiUrl` of Overview, its MCP tool and its CLI command is `null` when the application's `docs_url` holds a
   secret-shaped part, and the console then shows no link: a link with a masked part leads nowhere. Previously the address
   was shown as declared.
+- The error text of a failed Alembic action that exceeds 4 KiB starts with a whole word: the cut no longer removes the
+  start of a key and leaves the rest.
+- A log message, a log template, an exception message and an advisor limitation that are cut before they are masked no
+  longer end in the start of a key, and HTTP Exchanges reads a header name whole before it cuts it: the value of a name longer than 1,024
+  characters is masked when the end of the name says it is a secret.
 - `GET /sharpit/api/metrics/detail` finds a metric by its real name first. Two metrics whose names differ only in a hidden
   part gave the same answer; a masked name that fits several metrics is now refused with status 400.
 - The `diagnose_runtime_issue` MCP prompt states that the `security-sinks` sensor sees the URLs given to `httpx`, `httpx2`
