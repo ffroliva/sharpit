@@ -14,6 +14,8 @@ from starlette.routing import Mount, Route
 
 from fastapi import APIRouter, FastAPI
 from sharpit import install
+from sharpit.engine.masking import Exposure, Masker
+from sharpit.fastapi.capture_exceptions import route_template
 
 LOCAL = ("127.0.0.1", 50000)
 API = "/sharpit/api/http-exchanges"
@@ -190,13 +192,34 @@ def test_an_included_route_is_its_full_template(path: str, route: str) -> None:
 
 
 def test_a_context_of_another_route_does_not_name_the_route() -> None:
-    from sharpit.fastapi.capture_exceptions import route_template
-
     route, other = Route("/items/{i}", lambda _: None), Route("/items/{i}", lambda _: None)
     foreign = SimpleNamespace(original_route=other, path="/{anything}/{i}")
-    scope = {"path": "/items/7", "root_path": "", "route": route, "fastapi": {"effective_route_context": foreign}}
+    state = {"effective_route_context": foreign}
+    scope = {"path": "/items/7", "root_path": "", "method": "GET", "route": route, "fastapi": state}
 
-    assert route_template(scope, "", FastAPI()) == "/items/{i}"
+    assert route_template(scope, "", FastAPI(), Masker(Exposure.MASKED, True)) == "/items/{i}"
+
+
+@pytest.mark.parametrize(
+    ("declared", "method", "expected"),
+    [
+        (["PURGE"], "PURGE", "/items/{i}"),
+        (["PURGE"], "VERB1", None),
+        (None, "VERB1", None),
+        (None, "GET", "/items/{i}"),
+        (["GET"], "HEAD", "/items/{i}"),
+        (["GET"], "OPTIONS", "/items/{i}"),
+        (["GET"], "get", None),
+    ],
+)
+def test_a_method_no_one_declared_has_no_template(
+    declared: list[str] | None, method: str, expected: str | None
+) -> None:
+    route = Route("/items/{i}", lambda _: None)
+    route.methods = None if declared is None else set(declared)  # None: an ASGI endpoint, which answers any method
+    scope = {"path": "/items/7", "root_path": "", "method": method, "route": route}
+
+    assert route_template(scope, "", FastAPI(), Masker(Exposure.MASKED, True)) == expected
 
 
 def test_a_plain_starlette_route_shows_no_raw_value() -> None:

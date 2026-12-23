@@ -703,7 +703,7 @@ class CaptureMiddleware:
                     journal = self.ctx.capture.journal
                     template: str | None = None
                     if buffer is not None or journal is not None:
-                        template = capture_exceptions.route_template(scope, root_path, wiring.app)
+                        template = capture_exceptions.route_template(scope, root_path, wiring.app, self.ctx.masker)
                     if buffer is not None:
                         with _request_end_guard(wiring):  # a failing row must not lose the journal event
                             buffer.add(

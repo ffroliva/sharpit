@@ -25,9 +25,11 @@ if TYPE_CHECKING:
     from sharpit.engine.capture.correlation import RequestInfo
     from sharpit.engine.capture.exceptions import ExceptionStore
     from sharpit.engine.context import SharpitContext
+    from sharpit.engine.masking import Masker
     from sharpit.fastapi.capture import CaptureWiring
 
 HOOK_EXCEPTION_HANDLERS = "exception-handlers"
+_STANDARD_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"})
 MAX_MOUNT_DEPTH = 32  # a sub-app mounted inside itself must not loop the walk
 
 
@@ -75,7 +77,7 @@ def _record_binding_exception(
 
     full = ctx is not None and ctx.settings.expose_values.value == "FULL"
     template = (
-        route_template(info.scope, str(info.scope.get("root_path", "")), host_app)
+        route_template(info.scope, str(info.scope.get("root_path", "")), host_app, store.masker)
         if info is not None and info.scope is not None
         else None
     )
@@ -124,10 +126,11 @@ def _mount_prefix(routes: Iterable[object], path: str, below: str) -> str | None
     return None
 
 
-def route_template(scope: Scope, root_path: str, app: object) -> str | None:
-    """The matched route's template behind the templates of its mounts, only when it matches the real path; ``None``
-    (the masked path) otherwise. FastAPI 0.16x's ``route.path`` has no ``include_router`` prefix: the context it
-    leaves in the scope for that route has it."""
+def route_template(scope: Scope, root_path: str, app: object, masker: Masker) -> str | None:
+    """The matched route's template behind the templates of its mounts, masked as a request path is, only when it
+    matches the real path; ``None`` (the masked path) otherwise, and for a method no one declared: a router names the
+    route it refused, and only the client limits how many methods there are. FastAPI 0.16x's ``route.path`` has no
+    ``include_router`` prefix: the context it leaves in the scope for that route has it."""
     route = scope.get("route")
     state = scope.get("fastapi")
     context = cast("dict[str, Any]", state).get("effective_route_context") if isinstance(state, dict) else None
@@ -136,10 +139,14 @@ def route_template(scope: Scope, root_path: str, app: object) -> str | None:
         return None
     below = route_path(scope)
     try:
+        if (method := scope["method"]) not in _STANDARD_METHODS and method not in (getattr(route, "methods", ()) or ()):
+            return None
         prefix = _mount_prefix(
             getattr(app, "routes", ()), route_path({"path": scope["path"], "root_path": root_path}), below
         )
-        return None if prefix is None or _template_regex(template).match(below) is None else prefix + template
+        if prefix is None or _template_regex(template).match(below) is None:
+            return None
+        return masker.mask_request_path(prefix + template)  # the match above needs the raw template
     except Exception:  # noqa: BLE001 - a drifted router or a custom route degrades to the masked path; the row stays
         return None
 
