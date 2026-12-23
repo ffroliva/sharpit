@@ -14,17 +14,22 @@ exception names no pool, and nothing else tells which one it was, so a timeout b
 from __future__ import annotations
 
 from bisect import bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
+from itertools import accumulate
 from typing import NamedTuple, cast
 
 from sharpit.engine.collectors.insights.requests import Request, count, most_at_once, project_requests, text_or_none
 from sharpit.engine.collectors.insights.snapshot import Snapshot
-from sharpit.engine.sqla.leases import SUSPENDED, PoolFacts
+from sharpit.engine.sqla.leases import SUSPENDED, UNSEEN, PoolFacts
 
 POOL_TIMEOUT = "sqlalchemy.exc.TimeoutError"  # SQLAlchemy raises it for a pool timeout and nothing else
+
+CLEARED = "the recording was cleared"
+DROPPED = "an event was dropped"
+GAPS = frozenset({CLEARED, DROPPED, SUSPENDED, UNSEEN})  # connections can have been in use without a record
 
 Span = tuple[int, int]
 Owner = tuple[str | None, Request | None]  # the request id of an event, and its request when that was recorded
@@ -61,7 +66,7 @@ class Measurement:
     data_source: str
     pools: tuple[PoolFacts, ...]  # every known pool that had the name; ``hold`` and the counts are of all of them
     doubts: tuple[str, ...]  # why a caller may have waited; empty: nothing recorded points at a wait
-    completed: int
+    completed: int  # without those the journal kept only because they were held long
     in_flight: int
     connect_errors: int
     hold: HoldTime
@@ -174,11 +179,43 @@ def _window_doubts(snapshot: Snapshot, timeouts: tuple[Owner, ...]) -> list[str]
     found = {
         "a checkout timed out, and SQLAlchemy does not report at which pool": timeouts,
         "exceptions are not available": not snapshot.available("exception"),
-        "the recording was cleared": snapshot.cleared_events,
+        CLEARED: snapshot.cleared_events,
         SUSPENDED: snapshot.http_suspended,
-        "an event was dropped": snapshot.status.get("droppedEvents"),
+        DROPPED: snapshot.status.get("droppedEvents"),
     }
     return [*snapshot.pools.gaps, *(reason for reason, holds in found.items() if holds)]
+
+
+class InUse(NamedTuple):
+    """Connections in use over the recorded time; None: the record has gaps."""
+
+    mean: float | None = None
+    p99: int | None = None
+
+
+def in_use(snapshot: Snapshot, demand: Demand, measurement: Measurement) -> InUse:
+    """``sweepIntervals``: the time-weighted mean and 99th percentile. Only the sizing report shows them, so ``analyse``
+    does not pay for them.
+
+    The journal evicts the oldest releases first, so after an eviction only the time since the oldest release it still
+    has is complete. BootUI measures the whole window then."""
+    held = [lease for lease in demand.held if not lease.reserved]
+    if not held or snapshot.open_connections.overflowed or GAPS.intersection(measurement.doubts):
+        return InUse()
+    since = min(lease.ended_ns if snapshot.status.get("evictedEvents") else lease.obtained_ns for lease in held)
+    spans = [(max(since, lease.obtained_ns), lease.ended_ns) for lease in held]
+    edges = sorted(edge for start, end in spans for edge in ((start, 1), (end, -1)))
+    at_level: Counter[int] = Counter()
+    level, total = 0, edges[-1][0] - since
+    for at, step in edges:
+        at_level[level] += at - since
+        level, since = level + step, at
+    if not total:
+        return InUse()
+    levels = sorted(at_level)
+    reached = accumulate(at_level[n] for n in levels)
+    p99 = next(n for n, spent in zip(levels, reached, strict=True) if spent >= total * 0.99)
+    return InUse(sum(n * spent for n, spent in at_level.items()) / total, p99)
 
 
 def _measured(
@@ -191,7 +228,7 @@ def _measured(
         data_source=demand.data_source,
         pools=pools,
         doubts=tuple(dict.fromkeys([*doubts, *window_doubts])),
-        completed=len(completed),
+        completed=sum(not lease.reserved for lease in completed),
         in_flight=len(demand.held) - len(completed),
         connect_errors=demand.connect_errors,
         hold=_hold_time(completed, elsewhere) if snapshot.available("sql") else HoldTime(),
@@ -312,9 +349,3 @@ def analyse(snapshot: Snapshot) -> Analysis:
         frozenset(collector.touched),
         collector.unplaced,
     )
-
-
-def measure(snapshot: Snapshot) -> dict[str, Measurement]:
-    """``PoolDemand.measure``: each data source's measurement, by name. Its consumer is the pool sizing report (BootUI
-    ``get_database_connection_pool_sizing``), which is not ported yet."""
-    return {demand.data_source: measurement for demand, measurement in analyse(snapshot).demands}

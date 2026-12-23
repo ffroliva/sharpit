@@ -34,6 +34,14 @@ exception, stated first:
 - For every other data source the report states what was recorded and nothing more: no checkout timeout was recorded, and
   no recorded checkout found every connection in use. It does not state that nobody waited, and adds that a wait while
   connection attempts were failing is not seen. The agent view therefore never lists the check as completely evaluated.
+- The pool sizing report proposes no pool size: a value that is not observed is null, and a pool with a reason above is
+  `INSUFFICIENT_EVIDENCE`. `SHORTEN_HOLD_TIME_FIRST` needs one of two facts. A connection of the pool was
+  garbage-collected without `close()`, which names its pool. Or a checkout timed out, exactly one pool was observed in
+  the process, that pool has more than one connection, and its connections were held outside SQL for longer than inside
+  it, in a window without a cleared, dropped or suspended recording. That a pool was full is part of the explanation and
+  never a reason to shorten hold times. With several pools a timeout leaves each of them undecided, and the report shows
+  the number of timeouts. `NO_RESIZE_NEEDED` needs 20 completed checkouts and none of the reasons above, and applies to
+  the observed traffic only. The `pool-demand` finding is unchanged and presents no pool as the source of a timeout.
 
 ## Rationale
 
@@ -51,6 +59,10 @@ was raised, and a pool can be gone by then. Attributing a timeout by elimination
 order of events. The listed facts leave that judgement to a reader who knows which engine the route uses.
 
 A pool is judged over all the time it was observed, not only the recorded window, so no two clocks are compared.
+
+With one observed pool there is no other candidate for a timeout, so the sizing report may relate it to the hold times
+of that pool. The remaining error, a pool that fired no event, costs a wrong hint to shorten hold times and never a
+larger pool.
 
 An evaluator that reads the absent wait as zero reports a saturated pool as healthy.
 
@@ -85,4 +97,6 @@ An evaluator that reads the absent wait as zero reports a saturated pool as heal
 - `src/sharpit/engine/collectors/insights/pool_demand.py` collects the reasons why a data source is undecided, and
   `src/sharpit/engine/collectors/insights/kinds/pool_demand.py` lists the pools beside the timeouts.
   `tests/engine/insights/test_insights_pool_demand.py` and `tests/fastapi/test_pool_demand_real_install.py` cover both.
+- `src/sharpit/engine/collectors/insights/pool_sizing.py` decides the status of each pool.
+  `tests/engine/insights/test_pool_sizing.py` and `tests/fastapi/test_pool_sizing_real_install.py` cover it.
 - `tests/fastapi/test_connection_journal_overhead.py` holds the budget.
