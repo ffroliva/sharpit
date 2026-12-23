@@ -9,12 +9,13 @@ Accepted.
 sharpit observes connection pools through SQLAlchemy's public events only: `checkout`, `checkin`, `detach` and
 `handle_error`. It does not patch `Pool.connect` or any other library function.
 
-These events do not report how long a checkout waited, nor that one timed out. The missing facts stay unknown, with one
-exception, stated first:
+These events do not report how long a checkout waited, nor that one timed out. On Core, sync and async, `checkout` is the
+first event of a request for a connection, so nothing marks when the request began. The missing facts stay unknown:
 
-- The event of a successful checkout carries `waitNanos: 0`, as it did before this decision, because its readers add the
-  field up. The zero means "not observed", not "no wait". `pool-demand` does not read it.
-- A failed connect is journaled with a null `waitNanos`. Its exception class and SQLState are stored; its message is
+- Every connection event carries a null `waitNanos`. No text reads it as zero: the request timeline says "wait not
+  measured", and `route-latency-outliers` names a wait for a connection as a possible cause of a gap it cannot explain.
+- The number of statements of a connection is null when SQL Trace does not hold every row recorded since the checkout.
+- A failed connect is journaled without a hold time. Its exception class and SQLState are stored; its message is
   not. The data source name holds the host, port and database of the engine's URL, never its user, password or query.
 - sharpit does not decide which pool a timeout came from. The exception names no pool, and neither the events nor the
   counters of the pools prove one. The timeouts of the recorded window are one finding, which states that SQLAlchemy does
@@ -81,7 +82,8 @@ An evaluator that reads the absent wait as zero reports a saturated pool as heal
 
 - `src/sharpit/engine/sqla/leases.py` keeps the pool marks and the open leases;
   `src/sharpit/engine/sqla/connections.py` feeds them from the pool events. `tests/engine/sqla/test_leases.py` and
-  `tests/engine/capture/test_connection_failures.py` cover both.
+  `tests/engine/capture/test_connection_failures.py` cover both. `tests/engine/capture/test_connection_journal.py` holds
+  the null wait and count.
 - `src/sharpit/engine/collectors/insights/pool_demand.py` collects the reasons why a data source is undecided, and
   `src/sharpit/engine/collectors/insights/kinds/pool_demand.py` lists the pools beside the timeouts.
   `tests/engine/insights/test_insights_pool_demand.py` and `tests/fastapi/test_pool_demand_real_install.py` cover both.

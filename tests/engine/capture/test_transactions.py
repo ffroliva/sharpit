@@ -117,6 +117,12 @@ def test_sql_trace_unavailable_warning() -> None:
     )
 
 
+def test_the_statement_count_is_unknown_without_sql_trace() -> None:
+    recorder = _recorder()
+    recorder.end(_begin(recorder), "COMMITTED")
+    assert recorder.report()["entries"][0]["sqlStatementCount"] is None
+
+
 # ported: TransactionRecorderTests.tracksParentChildNestingOnTheSameThread
 def test_savepoint_is_a_child_entry(monkeypatch) -> None:
     from types import SimpleNamespace

@@ -3,19 +3,19 @@
 BootUI ``SqlTraceRecorder.checkoutConnection`` / ``releaseConnection`` and ``ConnectionPayload`` on SQLAlchemy's pool
 events: ``checkout`` starts following the connection, ``checkin`` (the application gave it back) offers the event.
 
-Deviations from BootUI: ``waitNanos`` is always 0, which BootUI's readers take as "no wait" (``RouteTimeBreakdown``
-and ``JournalAggregates`` add it up): the ``checkout`` event fires after the pool handed the connection over and no
-event marks when the request for it began, so a wait is never invented. The event is offered with the correlation
-current at checkout, on whichever thread releases it, as BootUI's ``ConnectionCheckout`` does.
+Deviations from BootUI: ``waitNanos`` is always null (not measured): the ``checkout`` event fires after the pool handed
+the connection over and no event marks when the request for it began. A wait is never invented, nor given as 0, which
+BootUI's readers (``RouteTimeBreakdown``, ``JournalAggregates``) add up as "no wait". The event is offered with the
+correlation current at checkout, on whichever thread releases it, as BootUI's ``ConnectionCheckout`` does.
 
 shortcut: the state sits in one slot of the pool record's ``info``. A pool that hands one record to several concurrent
 checkouts (StaticPool, SingletonThreadPool: sqlite in memory) therefore journals one event for the overlapping
 checkouts, the last one's; upgrade to a state keyed per fairy if such a pool needs one event per checkout.
 Deviation: BootUI's ``ConnectionCheckout.statementExecuted`` counts ``statements`` per execute; counting per statement
 here would cost the SQL listener a fairy ``__dict__`` read and write (+1.5 us paired), so the count is derived at
-checkin instead, exact or -1 (unknown; BootUI defines -1 as unknown only for ``checkoutNanos``). It comes only from the
+checkin instead, exact or null (unknown). It comes only from the
 SQL Trace rows recorded since the checkout, which carry the connection, while the ring still holds them all. A count is
--1 when there is no SQL Trace recorder, when the rows left the ring, or when the panel was paused (BootUI keeps
+null when there is no SQL Trace recorder, when the rows left the ring, or when the panel was paused (BootUI keeps
 counting then): the journal's ``sql`` events carry no connection, so they never stand in for the rows.
 shortcut: with no ``sql`` journal source the SQL Trace count is not cross-checked, so a panel paused for part of
 a checkout undercounts it; upgrade with a pause generation on the recorder if that case needs to be exact.
@@ -58,7 +58,6 @@ if TYPE_CHECKING:
 
 CHECKOUT_KEY = "sharpit_connection"
 SOURCE = "connection"
-UNKNOWN_STATEMENTS = -1  # an unknown count; BootUI defines -1 only for ``checkoutNanos``: see the module note
 _KEYS = (
     "source", "epochMillis", "durationNanos", "traceId", "thread", "requestId", "failedOrSlow", "dataSource",
     "waitNanos", "statements", "checkoutNanos",
@@ -102,18 +101,17 @@ def _cursors(targets: list[SharpitContext]) -> dict[str, tuple[int, int]]:
     return out
 
 
-def _count_statements(ctx: SharpitContext, state: Checkout, connection_id: str | None) -> int:
+def _count_statements(ctx: SharpitContext, state: Checkout, connection_id: str | None) -> int | None:
     cursor = state.cursors.get(ctx.context_id)
     recorder = ctx.capture.sql_trace
     journal = ctx.capture.journal
     if cursor is None or recorder is None or journal is None:
-        return UNKNOWN_STATEMENTS
+        return None
     start_total, start_sql_accepted = cursor
     # fewer rows than journal ``sql`` events since the checkout: the panel was paused, so the rows would undercount
     if journal.accepts("sql") and journal.sql_cursor() - start_sql_accepted != recorder.checkout_cursor() - start_total:
-        return UNKNOWN_STATEMENTS
-    count = recorder.count_for_connection(connection_id, start_total)
-    return UNKNOWN_STATEMENTS if count is None else count
+        return None
+    return recorder.count_for_connection(connection_id, start_total)
 
 
 def checkout(dbapi_connection: Any, record: Any, proxy: Any) -> None:
@@ -252,7 +250,7 @@ def _offer(ctx: SharpitContext, state: Checkout, held: int, connection_id: str) 
                 "requestId": state.request_id,  # checkout routed to its own request's context only
                 "failedOrSlow": slow,
                 "dataSource": name,
-                "waitNanos": 0,
+                "waitNanos": None,  # not measured
                 "statements": _count_statements(ctx, state, connection_id),
                 "checkoutNanos": state.obtained_ns,
             },

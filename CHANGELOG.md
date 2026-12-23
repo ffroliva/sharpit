@@ -152,6 +152,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A value that sharpit does not measure is no longer shown as a number. The request timeline read "waited 0 µs" for every
+  connection and "-1 statements" while SQL Trace was paused; it now says "wait not measured" and "number of statements
+  unknown", and the `connection` journal event carries null for both. The slow-route check of Runtime Insights said that
+  an unexplained gap was outside the connection wait; it now names a wait for a pooled connection as a possible cause. A
+  transaction's statement count is null, not 0, while SQL Trace is off.
 - The body of a redirect from an OSV or EPSS server is no longer read. It was held in memory whatever its size, outside
   the limits for answers.
 - On current FastAPI versions, a route from `include_router` keeps its full template, prefix included, in HTTP Exchanges,

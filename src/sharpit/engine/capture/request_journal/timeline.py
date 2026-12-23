@@ -218,12 +218,17 @@ def _connection_item(
     ds = text_or_none(event.get("dataSource"))
     if event.get("failed"):
         return _failed_checkout_item(event, ds, offset_ms, thread, thread_kind)
-    stmts = int_or(event.get("statements"), 0)
-    wait_us = int_or(event.get("waitNanos"), 0) // 1_000
+    wait, statements = int_or_none(event.get("waitNanos")), int_or_none(event.get("statements"))
+    waited = "wait not measured" if wait is None else f"waited {wait // 1_000} µs"
+    ran = (
+        "number of statements unknown"
+        if statements is None
+        else f"{statements} statement{'' if statements == 1 else 's'}"
+    )
     return {
         "source": "connection",
         "label": "Connection held" + ("" if ds is None else f" from {ds}"),
-        "detail": f"waited {wait_us} µs, {stmts} {'statement' if stmts == 1 else 'statements'}",
+        "detail": f"{waited}, {ran}",
         "offsetMillis": offset_ms,
         "durationMicros": dur_micros,
         "severity": "OK",

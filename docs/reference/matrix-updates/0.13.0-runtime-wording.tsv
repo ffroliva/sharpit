@@ -1,0 +1,5 @@
+dto:ConnectionPayload.waitNanos	adapted	The value is null for every connection, because no SQLAlchemy event marks when a request for a connection began: on Core the checkout event is the first one. Earlier versions wrote 0, which BootUI's readers add up as no wait.
+dto:ConnectionPayload.statements	adapted	The count is null when it is not known, such as while the SQL Trace panel is paused, where BootUI keeps counting.
+dto:RequestTimelineItemDto.detail:connection	adapted	The item reads "wait not measured" and "number of statements unknown" where a value is null. BootUI always has both numbers.
+kind:route-latency-outliers:connection-wait	adapted	BootUI counts the connection wait as recorded, so its check on an unexplained gap excludes it. sharpit does not measure the wait, so the check names a wait for a pooled connection as a possible cause and refers to pool-demand.
+dto:TransactionEntryDto.sqlStatementCount:no-sql-trace	adapted	The count is null while SQL Trace is not active, where BootUI reports 0.

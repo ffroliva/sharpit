@@ -68,6 +68,21 @@ def test_connection_evidence_requires_a_recorded_child_and_reports_wait(monkeypa
     assert "20 ms connection wait" in finding.sentence
 
 
+def test_the_check_names_the_unmeasured_connection_wait_beside_recorded_http_calls(monkeypatch: Any) -> None:
+    _record_optional_sources(monkeypatch)
+    calls = ("rest-client", {"durationNanos": 1_000_000})
+    finding = _evaluate_child_evidence("connection", {"waitNanos": None}, calls)
+    assert finding is not None
+    assert "A wait for a pooled connection is not measured and can be part of it" in finding.what_to_check[-1]
+
+
+def test_an_unmeasured_connection_wait_is_no_difference(monkeypatch: Any) -> None:
+    _record_optional_sources(monkeypatch)
+    finding = _evaluate_child_evidence("connection", {"waitNanos": None}, ("cache", {"operation": "MISS"}))
+    assert finding is not None
+    assert not [row for row in finding.rows if row[0].startswith("Connection wait")]
+
+
 def test_cache_evidence_requires_a_recorded_child_and_reports_misses(monkeypatch: Any) -> None:
     _record_optional_sources(monkeypatch)
     assert _evaluate_child_evidence("cache", None) is None
@@ -287,6 +302,7 @@ def test_does_not_compare_redirect_write_against_200_rerenders_and_calls_out_una
         assert "outside recorded child calls" in outlier["sentence"]
         assert len(outlier["whatToCheck"]) == 3
         assert "handler CPU work" in outlier["whatToCheck"][-1]
+        assert "A wait for a pooled connection is not measured and can be part of it" in outlier["whatToCheck"][-1]
         assert any(cells[0] == "Unattributed gap (ms)" for cells in run.cells(outlier))
     finally:
         run.close()

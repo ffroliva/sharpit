@@ -432,11 +432,11 @@ class TransactionRecorder:
         )
 
     def _count_statements(self, row: dict[str, Any]) -> int | None:
-        """The statements of the row's connection since its begin, or None (unknown): SQL Trace was paused, or no
-        longer holds every row recorded since. Never under this recorder's lock: SQL Trace has its own."""
+        """The statements of the row's connection since its begin, or None (unknown): SQL Trace is off, was paused, or
+        no longer holds every row recorded since. Never under this recorder's lock: SQL Trace has its own."""
         trace = self._sql_trace
         if trace is None:
-            return 0
+            return None
         if row["_sqlEpoch"] % 2 or row["_sqlEpoch"] != trace.recording_epoch:
             return None
         return trace.count_for_connection(row["_connectionId"], row["_sqlStart"])
