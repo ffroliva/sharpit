@@ -826,7 +826,30 @@ def test_masked_twin_returns_fresh_twin_without_capture_parameters() -> None:
 NAMED_SEGMENT = "AKIA" + "Q7W3E8R2T5Y9U1P4" + "_password"
 
 
-@pytest.mark.parametrize("name", [NAMED_SEGMENT, "svc_password", "%70assword", "api-key"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        NAMED_SEGMENT,
+        "svc_password",
+        "%70assword",
+        "svcPassword",
+        "svc_passWord",
+        "svc_password%20",
+        "svc_passwd",
+        "DB_PWD",
+        "passphrase",
+        "client.secret",
+        "x-token",
+        "credential",
+        "aws_credentials",
+        "api-key",
+        "apiKey",
+        "x_apikey",
+        "access_key",
+        "private.key",
+        "secret-key",
+    ],
+)
 def test_a_named_path_segment_hides_its_value(name: str) -> None:
     assert Masker(M, True).mask_request_path(f"/proxy/{name}=hunter2/x") == f"/proxy/{name}={MASK}/x"
 
@@ -840,9 +863,71 @@ def test_a_trace_path_without_a_matrix_parameter_hides_the_value_of_a_named_segm
     assert Masker(M, True).mask_path_every_matrix("/proxy/svc_password=hunter2") == f"/proxy/svc_password={MASK}"
 
 
-@pytest.mark.parametrize("path", ["/a/page=2/x", "/users/password", "/reset/password/x", "/a=b;v=1", "/x/YWJj=="])
-def test_an_ordinary_path_segment_is_shown(path: str) -> None:
-    assert Masker(M, True).mask_request_path(path) == path
+PATH_MASKS = [Masker.mask_request_path, Masker.mask_path_every_matrix]
+
+
+@pytest.mark.parametrize("mask", PATH_MASKS)
+def test_a_named_path_segment_with_a_secret_shaped_value_is_hidden(mask: Callable[[Masker, str], str]) -> None:
+    assert mask(Masker(M, True), "/db=jdbc:oracle:thin:%2Ftiger@h/x") == f"/db={MASK}/x"
+
+
+@pytest.mark.parametrize("mask", PATH_MASKS)
+@pytest.mark.parametrize(
+    ("path", "shown"),
+    [
+        ("/svc_password=hunter2&x=1/y", f"/svc_password={MASK}&x=1/y"),
+        ("/x=1&svc_password=hunter2/y", f"/x=1&svc_password={MASK}/y"),
+        ("/svc_password=hunter2?x=1", f"/svc_password={MASK}"),
+        ("/svc_password=hunter2#x", f"/svc_password={MASK}"),
+    ],
+)
+def test_a_named_path_segment_hides_its_value_beside_other_parameters(
+    mask: Callable[[Masker, str], str], path: str, shown: str
+) -> None:
+    assert mask(Masker(M, True), path) == shown
+
+
+@pytest.mark.parametrize("mask_secrets", [True, False])
+def test_metadata_only_hides_the_value_of_a_named_path_segment(mask_secrets: bool) -> None:
+    masker = Masker(Exposure.METADATA_ONLY, mask_secrets)
+
+    assert masker.mask_request_path("/proxy/svc_password=hunter2") == f"/proxy/svc_password={MASK}"
+
+
+@pytest.mark.parametrize("mask", PATH_MASKS)
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/a/page=2/x",
+        "/users/password",
+        "/reset/password/x",
+        "/x/YWJj==",
+        "/by/author=bob",
+        "/plain/monkey=1",
+        "/lake/partition_key=5",
+        "/lake/key=5",
+        "/lake/token_count=5",
+        "/lake/mypassword=5",
+    ],
+)
+def test_an_ordinary_path_segment_is_shown(mask: Callable[[Masker, str], str], path: str) -> None:
+    assert mask(Masker(M, True), path) == path
+
+
+def test_an_ordinary_named_segment_with_a_matrix_parameter_is_shown() -> None:
+    assert Masker(M, True).mask_request_path("/a=b;v=1") == "/a=b;v=1"
+
+
+@pytest.mark.parametrize("mask", PATH_MASKS)
+@pytest.mark.parametrize("path", ["/s/api_key={n:int}/x", "/s/{kind}_password=now"])
+def test_a_route_template_keeps_its_named_segment(mask: Callable[[Masker, str], str], path: str) -> None:
+    assert mask(Masker(M, True), path) == path
+
+
+def test_a_secret_beside_a_parameter_of_a_route_template_is_hidden() -> None:
+    token = "gh" + "p_" + "aB3dE5fG7hJ9kL2mN4"
+
+    assert Masker(M, True).mask_request_path(f"/s/{token}={{n}}") == f"/s/{MASK}"
 
 
 @pytest.mark.parametrize("masker", [Masker(FULL, True), Masker(M, False)])

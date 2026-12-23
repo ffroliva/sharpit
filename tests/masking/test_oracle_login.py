@@ -33,6 +33,18 @@ DERIVED = {
     "escaped quotes": (f'{THIN}scott/\\"p@s s\\"@h:1521:XE', f"{THIN}{MASK}@h:1521:XE"),
     "SQLAlchemy driver": ("oracle+oracledb://scott/tiger@h:1521/s", f"oracle+oracledb://{MASK}@h:1521/s"),
     "SQLAlchemy dialect": ("oracle://scott/tiger@tnsalias", f"oracle://{MASK}@tnsalias"),
+    "slash in a URL password": ("oracle://scott:ti/ger@h", f"oracle://{MASK}@h"),
+    "quoted URL user": ('oracle://"sc ott"/tiger@h', f"oracle://{MASK}@h"),
+    "escaped quoted URL user": ('oracle://\\"sc ott\\"/tiger@h', f"oracle://{MASK}@h"),
+    "URL without a user": ("oracle:///tiger@h", f"oracle://{MASK}@h"),
+    "URL proxy user in quotes": ('oracle://scott["pr oxy"]/tiger@h', f"oracle://{MASK}@h"),
+    "both at signs": (f"{THIN}scott/ti@ger%40h", f"{THIN}{MASK}%40h"),
+    "encoded at sign": (f"{THIN}scott/tiger%40h", f"{THIN}{MASK}%40h"),
+    "proxy user in quotes": (f'{THIN}scott["pr oxy"]/tiger@h', f"{THIN}{MASK}@h"),
+    "proxy user in single quotes": (f"{THIN}scott['proxy']/tiger@h", f"{THIN}{MASK}@h"),
+    "four wrappers": ("jdbc:a:b:c:d:oracle:thin:scott/tiger@h", f"jdbc:a:b:c:d:oracle:thin:{MASK}@h"),
+    "double quote inside a password": (f'{THIN}scott/ti"ger@h', f"{THIN}{MASK}@h"),
+    "single quote inside a password": (f"{THIN}scott/p@ti'ger@h", f"{THIN}{MASK}@h"),
 }
 LOGINS = PORTED | DERIVED
 NO_LOGIN = (
@@ -41,6 +53,19 @@ NO_LOGIN = (
     f"{THIN}/@tnsalias",  # a wallet holds the login, and the URL names none
     "oracle+oracledb://h:1521/s",
     "an oracle: write to alice@example.com",
+    f'{{"url":"{THIN}@db:1521/x","level":"error","email":"bob@example.com"}}',
+    f'{{"url":"{THIN}/@tnsalias","email":"bob@example.com"}}',
+    f'{{"url":"{THIN}scott","email":"bob@example.com"}}',
+    f"{THIN}@{HOST}?owner=bob@example.com",
+    f"{THIN}%40h/x?owner=bob%40example.com",
+    f"{THIN}/%40tnsalias?owner=bob%40example.com",
+    "oracle+oracledb://db/svc?a=b&who=a@b",
+    "oracle://h:1521/s,bob@example.com",
+    "oracle+oracledb:///@tnsalias",
+    "oracle:///svc?who=a@b",
+    "oracle://[::1]:1521/s,bob@example.com",
+    f'{THIN}scott/"tiger\nmail "bob@example.com',
+    f'{THIN}scott/"tiger\rmail "bob@example.com',
 )
 # what the connect-string form without a scheme shares its shape with
 SAME_SHAPE = (
@@ -95,6 +120,31 @@ def test_a_value_without_a_login_is_no_secret(value: str) -> None:
     ],
 )
 def test_the_login_is_hidden_beside_what_another_rule_hides(text: str, shown: str) -> None:
+    assert MASKER.mask_text(text) == shown
+
+
+# the string that holds the login ends at its closing quote: what follows it is another value
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        (
+            f'{{"url":"{THIN}scott/tiger@db:1521/x","email":"bob@example.com"}}',
+            f'{{"url":"{THIN}{MASK}@db:1521/x","email":"bob@example.com"}}',
+        ),
+        (
+            f'{{\\"url\\":\\"{THIN}scott/tiger@h\\",\\"email\\":\\"bob@example.com\\"}}',
+            f'{{\\"url\\":\\"{THIN}{MASK}@h\\",\\"email\\":\\"bob@example.com\\"}}',
+        ),
+        (f'{{"{THIN}scott/tiger@h":"bob@example.com"}}', f'{{"{THIN}{MASK}@h":"bob@example.com"}}'),
+        (f'{{"a":{{"u":"{THIN}scott/tiger@h"}},"c@d":1}}', f'{{"a":{{"u":"{THIN}{MASK}@h"}},"c@d":1}}'),
+        (f'[["{THIN}scott/tiger@h"],"c@d"]', f'[["{THIN}{MASK}@h"],"c@d"]'),
+        (f"('{THIN}scott/tiger@h','c@d')", f"('{THIN}{MASK}@h','c@d')"),
+        (f'"{THIN}scott/tiger@h" or "c@d"', f'"{THIN}{MASK}@h" or "c@d"'),
+        (f'["{THIN}@h","{THIN}scott/tiger@h"]', f'["{THIN}@h","{THIN}{MASK}@h"]'),
+        (f"oracle://h/s?u={THIN}scott/tiger@h", f"oracle://h/s?u={THIN}{MASK}@h"),
+    ],
+)
+def test_the_login_ends_inside_its_own_string(text: str, shown: str) -> None:
     assert MASKER.mask_text(text) == shown
 
 
