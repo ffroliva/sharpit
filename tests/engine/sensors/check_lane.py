@@ -39,7 +39,7 @@ def tool_owners() -> list[str | None]:
     return [sys.monitoring.get_tool(i) for i in TOOL_IDS]
 
 
-# the signatures of cryptography 50.0.0 and PyCryptodome 3.23.0, which the tests do not install
+# the signatures of cryptography 51.0.1, pycryptodome 4.8.0 and pycryptodomex 3.24.2, which the tests do not install
 _CIPHER_OBJECT = """
 class Cipher:
     def __init__(self, algorithm, mode, backend=None):
