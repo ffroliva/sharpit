@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (186 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (192 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -898,3 +898,9 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (186 entries):
 | ai-routes | rule:SEC-AI-001 | adapted | BootUI 2.8.0 classifies mapped Spring routes and reads their effective authorization, while sharpit classifies route-table paths and reports a route only when no required security scheme, custom or optional dependency, opaque mount or middleware that could refuse a request can guard it. An ASGI middleware declares nothing about what it checks, so any one outside Starlette's CORS, GZip, HTTPS redirect, session and trusted host, uvicorn's proxy headers and sharpit's own leaves the route unknown and is named. The rule reports one finding per route rather than per HTTP method and does not consider the presence of an AI framework. |
 | ai-routes | rule:SEC-AI-001:paths | adapted | BootUI matches its AI chat roots at the start of the path, while sharpit also reads past a leading version segment (/v1/chat, /api/v1/chat, /v1/mcp/tools) and counts any path holding the OpenAI-compatible /chat/completions segments, because Python APIs commonly version and prefix these routes. /v1/completions, /v1/responses and /v1/embeddings are not matched, as ordinary APIs use those nouns. |
 | ai-routes | rule:SEC-AUTHZ-002 | adapted | BootUI probes the filter chain's effective authorization, while sharpit reads dependency trees and middleware stacks without running them, so a middleware that could refuse a request leaves the rule unknown and is named instead of the application being reported as permitting every request. |
+| providers | vulns:provider-redirects | adapted | As in BootUI, whose HttpClient keeps the JDK default of following no redirect, a redirect ends the request; the message says so and asks for the final address, where BootUI reports only the HTTP status. |
+| providers | vulns:provider-cleartext | adapted | A base URI that receives a credential must use https, or http to a loopback address (127.0.0.0/8, [::1] or localhost), where BootUI accepts http to any host, because the credential would cross the network unencrypted. |
+| providers | vulns:provider-proxy | adapted | Requests with a credential ignore HTTPS_PROXY, ALL_PROXY and NO_PROXY, as BootUI's JVM client does; a proxy set through JVM properties has no counterpart. A failed connection says so when a proxy variable is set. A provider reachable only through a proxy cannot be used. |
+| providers | vulns:provider-tls | adapted | Requests with a credential build their own verifying TLS context, because an application can switch off the checks of Python's default context for the whole process. A private certificate authority is trusted through SSL_CERT_FILE, where BootUI uses the JVM trust store. |
+| providers | vulns:provider-failure-text | adapted | A failed provider request gives a fixed text for its cause, where BootUI shows the exception text after replacing the credential shapes it recognizes, because an unrecognized shape would reach the report. |
+| providers | vulns:provider-body | adapted | An answer that is not valid UTF-8 is refused, where BootUI replaces the invalid bytes and reads on, because a package name or version with replaced characters could match nothing and look clean. |

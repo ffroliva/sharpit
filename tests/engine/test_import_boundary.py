@@ -9,8 +9,11 @@
    Insights collector the same holds per kind: a module under ``insights/kinds/`` never imports another kind.
 4. Gatekeepers: Flask, an optional dependency or a network client is imported only by its named gatekeeper file or
    package, so the rest of the package works without it (CI's ``no-sqlalchemy`` job). ``urllib.request`` is limited to
-   ``engine/collectors/vulns/osv.py``, ``engine/collectors/vulns/epss.py`` and ``cli/client.py``; ``http.client`` is
-   limited to the same files except EPSS. The CLI imports only the named
+   ``engine/collectors/vulns/osv.py``, ``engine/collectors/vulns/epss.py``,
+   ``engine/collectors/vulns/provider_transport.py`` and ``cli/client.py``; ``http.client`` is
+   limited to the same files except EPSS. ``ssl`` is limited to the provider transport, which may only call
+   ``ssl.create_default_context()``: a host can switch off the checks of urllib's default context, and requests with
+   a credential must not depend on them. The CLI imports only the named
    standard-library modules in ``CLI_STDLIB`` below.
 5. Interpreter state (0.5.0 spec §4.4, §9): calls that change it (``tracemalloc.start``, ``gc.callbacks`` mutation,
    ``sys.settrace``/``setprofile``, ``sys.monitoring.use_tool_id``, ...) only in the test-session modules. Call
@@ -47,10 +50,12 @@ GATEKEEPERS: dict[str, set[str]] = {
     "urllib.request": {
         "sharpit/engine/collectors/vulns/osv.py",
         "sharpit/engine/collectors/vulns/epss.py",
+        "sharpit/engine/collectors/vulns/provider_transport.py",
         "sharpit/cli/client.py",
     },
     "http.client": {
         "sharpit/engine/collectors/vulns/osv.py",
+        "sharpit/engine/collectors/vulns/provider_transport.py",
         "sharpit/cli/client.py",
     },
     "subprocess": {
@@ -58,7 +63,7 @@ GATEKEEPERS: dict[str, set[str]] = {
     },
     "socket": set(),
     "_socket": set(),
-    "ssl": set(),
+    "ssl": {"sharpit/engine/collectors/vulns/provider_transport.py"},  # see ``tls_violations``
     "_ssl": set(),
     "apscheduler": {"sharpit/engine/collectors/scheduled/apscheduler.py"},  # observed via sys.modules (W5b lane C)
     "celery": {"sharpit/engine/collectors/scheduled/celery.py"},

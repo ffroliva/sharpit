@@ -449,7 +449,6 @@ BODY = b'{"items": [], "padding": "xxxxxxxxxxxx"}'
         (b'{"a": "TOKEN"', 200, MALFORMED),
         (b'{"a": "TOKEN\xff"}', 200, MALFORMED),
         ('{"a": "TOKEN"}'.encode("utf-16"), 200, MALFORMED),
-        (b"[" * 900, 200, MALFORMED),
         (b'["TOKEN"]', 200, MALFORMED),
         (b'"TOKEN"', 200, MALFORMED),
         (b"", 200, MALFORMED),
@@ -465,7 +464,6 @@ BODY = b'{"items": [], "padding": "xxxxxxxxxxxx"}'
         "invalid-json",
         "invalid-utf-8",
         "utf-16",
-        "deep",
         "list",
         "text",
         "empty",
@@ -486,6 +484,11 @@ def test_an_answer_of_exactly_the_limit_is_read(serve: Callable[..., Server]) ->
     body = b'{"a": "%s"}' % (b"x" * (LIMIT - 9))
     assert len(body) == LIMIT
     assert get(transport(serve(reply(body)).base_uri)) == ("ok", None, repr(json.loads(body)))
+
+
+def test_an_answer_nested_too_deeply_gives_a_fixed_text(serve: Callable[..., Server]) -> None:
+    client = transport(serve(reply(b"[" * 200_000)).base_uri)
+    assert get(client, max_bytes=300_000) == MALFORMED
 
 
 def test_an_object_is_refused_when_a_list_is_expected(serve: Callable[..., Server]) -> None:

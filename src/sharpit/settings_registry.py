@@ -182,7 +182,7 @@ def _str(raw: object) -> str:
 _BASE_URI = re.compile(r"(?:[A-Za-z0-9\-._~:/@!$&'()*+,;=\[\]]|%[0-9A-Fa-f]{2})+")
 
 
-def _base_uri(raw: object) -> str:
+def safe_base_uri(raw: object) -> str:
     """BootUI ``ScanDeadline.parseSafeBaseUri``: an absolute http(s) URI without user info, query or fragment."""
     value = _str(raw)
     if not _BASE_URI.fullmatch(value):
@@ -274,9 +274,9 @@ SPECS: dict[str, tuple[_Parser, Any]] = {
     "vulnerabilities_max_packages": (_int, None),
     "vulnerabilities_max_advisories": (_int, None),
     "vulnerabilities_vex_file": (_str, None),
-    "vulnerabilities_osv_base_uri": (_base_uri, UNSET),  # never the public default: OSV is disabled
+    "vulnerabilities_osv_base_uri": (safe_base_uri, UNSET),  # never the public default: OSV is disabled
     "vulnerabilities_epss_enabled": (parse_bool, False),
-    "vulnerabilities_epss_base_uri": (_base_uri, UNSET),  # never the public default: EPSS is skipped
+    "vulnerabilities_epss_base_uri": (safe_base_uri, UNSET),  # never the public default: EPSS is skipped
     "mcp_enabled": (_mode, "OFF"),
     "mcp_max_results": (_int, None),
     "mcp_max_payload_bytes": (_int, None),

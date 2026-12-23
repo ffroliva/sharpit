@@ -31,6 +31,13 @@ sharpit enforces strict safety invariants:
   - Destinations are configurable via `SHARPIT_VULNERABILITIES_OSV_BASE_URI` and `SHARPIT_VULNERABILITIES_EPSS_BASE_URI`.
   - `SHARPIT_VULNERABILITIES_PROVIDER` selects the provider. OSV is the only one available; any other value disables scanning and never falls back to OSV.
   - `SHARPIT_VULNERABILITIES_ENABLED=false` disables scans for every provider, `SHARPIT_VULNERABILITIES_OSV_ENABLED=false` disables OSV scans, and `SHARPIT_VULNERABILITIES_EPSS_ENABLED=false` disables EPSS enrichment. An invalid value of any of the three disables what it controls. An unset EPSS setting enables enrichment for OSV only.
+- **Requests with a credential**: No provider available in this version needs a credential. The transport for providers that do, `src/sharpit/engine/collectors/vulns/provider_transport.py`, applies these rules:
+  - The credential is sent only to the configured base URI: over `https` to any host, or over `http` to `127.0.0.0/8`, `[::1]` or `localhost`. A base URI with user info, a query or a fragment is refused.
+  - No redirect is followed.
+  - TLS certificates and host names are always verified, also when the application has switched off Python's default checks. There is no setting that disables this. A private certificate authority is trusted through `SSL_CERT_FILE`.
+  - `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` are ignored. Limit: a provider that can be reached only through a proxy cannot be used.
+  - A failure message contains no address, header or part of the response.
+  - Limit: Python's audit events for HTTP requests include the request headers, so an audit hook in the same process can read the credential. sharpit's own sensors skip these requests.
 - Whole scans have a 60-second default deadline (`SHARPIT_VULNERABILITIES_SCAN_TIMEOUT`); each network request is capped by the remaining scan time.
 - **Fails closed**: If network requests to OSV or EPSS fail or time out, the scan reports the failure gracefully without compromising security or crashing the host application.
 - **Client address**: The trusted-source decision rests on the ASGI client address and the request's forwarding and client-address headers; the ASGI client address must be the real peer.
