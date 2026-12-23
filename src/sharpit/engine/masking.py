@@ -87,8 +87,42 @@ def _has_pem_private_key(value: str) -> bool:
     return False
 
 
+# An Oracle login has no ``//`` before it, or a ``/`` where a URL has ``:`` (BootUI's ``ORACLE_JDBC_CREDENTIALS``, in a
+# linear-time form). A run that starts with ``@`` or ``/@`` (a wallet) holds no login. The run is taken whole, ``@`` or
+# not, so no text is read twice. A quoted part may hold spaces; any other quote ends the run when it closes a string,
+# as in compact JSON (``]/`` ends a proxy user). After ``://``, ``host/service?name=``, ``host:port/`` and ``[`` (IPv6)
+# are an address
+_ORACLE_LOGIN = re.compile(
+    r"""(jdbc:(?:[a-z0-9_-]+:){0,4}oracle:[a-z0-9]+:"""
+    r"""|oracle(?:\+[a-z0-9_]+)?://(?!\[|[^\s:/@?"]*/[^\s/?@"]*\?[\w.%-]+=)"""
+    r"""(?=(?:"[^"]*"|[^\s:/@])*+(?:/|:(?!\d+/)[^\s/@]*/)))"""
+    r"""(?!/?(?:@|%40))((?:(?<=[:/\[])\\?"[^"\r\n]*"|(?!["'](?:[,:}]|\](?!/)))\S)++)""",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def _may_hold_oracle_login(text: str) -> bool:
+    return any(end in text for end in ("@", "%40", MASK)) and "oracle" in text.lower()
+
+
+def _mask_oracle_login(m: re.Match[str]) -> str:
+    """Hide up to the last ``@``, percent-encoded or not: a password may hold one, a host may not. With none left, an
+    earlier pass may have hidden it: hide through the last mask."""
+    at = max(m[2].rfind("@"), m[2].rfind("%40"))
+    if at < 0 and MASK in m[2]:
+        at = m[2].rfind(MASK) + len(MASK)
+    return f"{m[1]}{MASK}{m[2][at:]}" if at > 0 else m[0]
+
+
 def is_secret_value(value: str) -> bool:
-    """True when the value matches a high-confidence secret pattern (SecretValueDetector)."""
+    """True when the value matches a high-confidence secret pattern (SecretValueDetector) or holds an Oracle login."""
+    return _is_secret_word(value) or (
+        _may_hold_oracle_login(value) and _ORACLE_LOGIN.sub(_mask_oracle_login, value) != value
+    )
+
+
+def _is_secret_word(value: str) -> bool:
+    """``is_secret_value`` for the text passes, which leave an Oracle login to its own pass: it keeps the host."""
     if _SECRET_HINT.search(value) is None:  # fast path: every pattern below needs one of them
         return False
     return bool(
@@ -113,9 +147,27 @@ DEFAULT_KEY_PATTERNS = (
 _PASS_SEGMENT = re.compile(r"(?:^|[_.-])(?:pass|pw)(?:$|[_.-])")
 
 
+# the two of BootUI's own header names (``SensitiveNames``) that no key pattern covers. The value is an identifier: it
+# holds no space. A bare ``assessment_id`` is an ordinary name
+_ASSESSMENT_NAME = re.compile(r"bootui[-_](?:assessment[-_]id|pentest[-_]self)", re.IGNORECASE | re.ASCII)
+_ASSESSMENT_PAIR = re.compile(
+    rf"""({_ASSESSMENT_NAME.pattern}\\?["']?\s*+[=:]\s*+\\?["']?)[^\s,;&'"\\]++""", re.IGNORECASE | re.ASCII
+)
+
+
 @functools.lru_cache(maxsize=1024)  # names repeat (headers, config keys) and are never secret themselves
 def is_sensitive_key(name: str) -> bool:
-    """Case-insensitive substring match on the default key patterns (KeywordPatternMasker.isSecret)."""
+    """Whether a value is hidden for its name: a header, a parameter, a setting or a span attribute."""
+    return _is_pair_key(name) or _ASSESSMENT_NAME.search(name) is not None
+
+
+@functools.lru_cache(maxsize=1024)
+def _is_pair_key(name: str) -> bool:
+    """Case-insensitive substring match on the default key patterns (KeywordPatternMasker.isSecret).
+
+    What the pair rules of the text passes read. The assessment names are not among them: a pair rule that hid the
+    scheme in ``<name>: Bearer <credential>`` would show the credential.
+    """
     if not name.strip():
         return False
     lowered = name.lower()
@@ -174,6 +226,7 @@ _SQL_PARAMETERS_MASKED = f"[parameters: {MASK}]"
 _AUTH_SCHEME_MASKED = rf"\1 {MASK}"
 _QUOTED_PAIR_MASKED = rf"\g<0>\1{MASK}\1"
 _PAIR_MASKED = rf"\g<0>{MASK}"
+_PAIR_VALUE_MASKED = rf"\g<1>{MASK}"
 _PAIR_TOKEN = re.compile(r"[^\s,;&'\"]+")  # 0.4.0's bare value: where a statement's value ends
 # a statement's ``name = name`` is SQL (0.4.0 shows it); a colon after a name is no operator SQL puts before a value
 _TEXT_COLON_PAIR = re.compile(r"(?<![\w.-])([\w.-]+)\s*:=?\s*", re.ASCII)
@@ -277,7 +330,7 @@ class Tracked:
 
 
 def _mask_segments(path: str) -> str:
-    return "/".join(MASK if is_secret_value(seg) else seg for seg in path.split("/"))
+    return "/".join(MASK if _is_secret_word(seg) else seg for seg in path.split("/"))
 
 
 # A session id is a secret wherever it travels; a matrix parameter carries it as ``;jsessionid=...``
@@ -314,6 +367,31 @@ def _mask_matrix_parameter(parameter: str, every: bool) -> str:
     return parameter
 
 
+# the last word of a path segment's name. Narrower than ``is_sensitive_key``: ``author``, ``monkey`` and
+# ``partition_key`` are ordinary path names, and a hidden value cannot be searched for
+_SECRET_LAST_WORD = re.compile(
+    r"(?:^|[_.-])(?:password|passwd|pwd|passphrase|secret|token|credentials?|apikey|(?:api|access|private|secret)[_.-]key)$",
+    re.IGNORECASE,
+)
+
+
+def _mask_named_value(pair: str) -> str:
+    name, sep, value = pair.partition("=")
+    decoded = unquote_plus(name).strip()
+    # the name as it is too: ``passWord`` is two words once split at the change of case
+    named = any(_SECRET_LAST_WORD.search(text) for text in (decoded, _CASE_CHANGE.sub("_", decoded)))
+    return f"{name}={MASK}" if sep and (named or is_secret_value(unquote_plus(value))) else pair
+
+
+def _mask_named_segment(segment: str) -> str:
+    """Mask the value of a segment written ``name=value``, before any ``;``. A ``{`` marks a route template: two routes
+    that differ in it must not become one."""
+    head, sep, rest = segment.partition(";")
+    if "=" not in head or "{" in segment:
+        return segment
+    return "&".join(map(_mask_named_value, head.split("&"))) + sep + rest
+
+
 def _mask_segment_matrix(segment: str, every: bool) -> str:
     """Mask the ``&``/``;``-separated parameters after a segment's first ``;``, keeping its name and separators."""
     head, sep, rest = segment.partition(";")
@@ -336,7 +414,7 @@ def _mask_pairs(pattern: re.Pattern[str], masked: str, tracked: Tracked, value: 
     while found := pattern.search(text, position):
         position = found.end()
         name = found.group(found.lastindex or 0)
-        if is_sensitive_key(name) or _is_secret_header(name):  # Cookie: session=abc
+        if _is_pair_key(name) or _is_secret_header(name):  # Cookie: session=abc
             if value is None:
                 line_end = text.find("\n", position)
                 end = len(text) if line_end < 0 else line_end
@@ -350,7 +428,7 @@ def _mask_pairs(pattern: re.Pattern[str], masked: str, tracked: Tracked, value: 
 
 
 def _mask_pair_v04(m: re.Match[str]) -> str:
-    if not (is_sensitive_key(m.group(1)) or _is_secret_header(m.group(1))):  # Cookie: session=abc
+    if not (_is_pair_key(m.group(1)) or _is_secret_header(m.group(1))):  # Cookie: session=abc
         return m.group(0)
     value = m.group(3)
     quote = value[0] if value[:1] in ("'", '"') else ""
@@ -358,7 +436,7 @@ def _mask_pair_v04(m: re.Match[str]) -> str:
 
 
 def _mask_quoted_pair_v04(m: re.Match[str]) -> str:
-    if not is_sensitive_key(m.group(2)):
+    if not _is_pair_key(m.group(2)):
         return m.group(0)
     quote = m.group(4) or m.group(1)  # a bare value takes the key's quote
     return f"{m.group(1)}{m.group(2)}{m.group(1)}{m.group(3)}{quote}{MASK}{quote}"
@@ -377,7 +455,7 @@ def _mask_token(m: re.Match[str]) -> str:
     lead, trail = token[: len(token) - len(stripped)], stripped[len(core) :]
     if not core or MASK in core:  # already masked by an earlier rule (userinfo, key=value)
         return token
-    if is_secret_value(core):
+    if _is_secret_word(core):
         return f"{lead}{MASK}{trail}"
     if "/" in core:  # a path such as an access-log "GET /reset/<jwt>"
         return f"{lead}{_mask_segments(core)}{trail}"
@@ -389,7 +467,7 @@ def _mask_glued(m: re.Match[str]) -> str:
     token = m.group(0)
     if MASK not in token:
         return token
-    return MASK.join(MASK if is_secret_value(part.strip(_GLUED_EDGES)) else part for part in token.split(MASK))
+    return MASK.join(MASK if _is_secret_word(part.strip(_GLUED_EDGES)) else part for part in token.split(MASK))
 
 
 def _mask_tokens(tracked: Tracked) -> None:
@@ -420,6 +498,21 @@ def _mask_tokens(tracked: Tracked) -> None:
             tracked.apply(edits)
             return
     tracked.sub(_TEXT_TOKEN, _mask_token)
+
+
+def mask_shown(text: str) -> str:
+    """The last two passes, on the text as it is shown. They run after every rule that reads a key, so they can only
+    hide more."""
+    tracked = Tracked(text, track=False)
+    _mask_shown(tracked)
+    return tracked.text
+
+
+def _mask_shown(tracked: Tracked) -> None:
+    if _may_hold_oracle_login(tracked.text):
+        tracked.sub(_ORACLE_LOGIN, _mask_oracle_login)
+    if "bootui" in tracked.text.lower():
+        tracked.sub(_ASSESSMENT_PAIR, _PAIR_VALUE_MASKED)
 
 
 _GLUED_EDGES = f"{_TOKEN_LEAD}{_TOKEN_TRAIL}="  # a key's ``=`` beside a mask is no connection-string credential
@@ -625,8 +718,9 @@ class Masker:
             return MASK, True
         return value, False
 
-    def _run_passes(self, tracked: Tracked, strict: bool) -> None:
-        """The one pass chain. ``strict`` adds the two passes that guess a value runs to the end of its line."""
+    def _run_passes(self, tracked: Tracked, strict: bool, final: bool = True) -> None:
+        """The one pass chain. ``strict`` adds the two passes that guess a value runs to the end of its line. ``final``
+        is false for the spans of a statement: the last two passes read the rendered text instead."""
         for secret in self._never_shown:
             tracked.sub(re.compile(re.escape(secret)), MASK)
         if self._exposure is Exposure.FULL:
@@ -655,6 +749,8 @@ class Masker:
         _mask_tokens(tracked)
         if MASK in tracked.text:
             tracked.sub(_TEXT_TOKEN, _mask_glued)  # last: every pass above that reads a key has read it
+        if final:
+            _mask_shown(tracked)
 
     def mask_text(self, text: str | None) -> str | None:
         """Mask secrets inside free text: log lines, exception messages, SQL errors (spec §11)."""
@@ -677,7 +773,7 @@ class Masker:
         if self._exposure is Exposure.METADATA_ONLY:
             return None
         tracked = Tracked(text) if view is None else view
-        self._run_passes(tracked, strict)
+        self._run_passes(tracked, strict, final=strict)  # relaxed spans are a statement's, which is rendered from them
         return tracked.hidden()
 
     def mask_statement(self, text: str) -> str | None:
@@ -701,30 +797,33 @@ class Masker:
     def mask_request_path(self, path: str) -> str:
         """``mask_path`` plus the matrix parameters of a URL request path (BootUI ``UriMasking.maskPath``).
 
+        The value of a segment written ``name=value`` is masked when its name ends in a credential word or its value
+        is secret-shaped.
+
         A ``;name=value`` parameter is masked when its name is sensitive or its value is secret-shaped; a bare sensitive
         ``;name`` is masked whole. Segment names stay visible. Under METADATA_ONLY every matrix value is masked
         (stricter than BootUI), with secret masking on or off; under MASKED only with secret masking on; FULL is
         untouched. Only for request paths: text and file patterns use ``mask_path``.
         """
         path = self.mask_path(path)
-        if ";" not in path or self._exposure is Exposure.FULL:
+        if (";" not in path and "=" not in path) or self._exposure is Exposure.FULL:
             return path
         if self._exposure is Exposure.MASKED and not self._mask_secrets:
             return path
         every = self._exposure is Exposure.METADATA_ONLY
-        return "/".join(_mask_segment_matrix(segment, every) for segment in path.split("/"))
+        return "/".join(_mask_segment_matrix(_mask_named_segment(segment), every) for segment in path.split("/"))
 
     def mask_path_every_matrix(self, path: str) -> str:
         """``mask_path`` with every ``;name=value`` matrix parameter masked whole (traces and journal)."""
         path = self.mask_path(path)
-        if ";" not in path:
+        if ";" not in path and "=" not in path:
             return path
         shown, masked = self.mask("password", "x")
         if shown is not None and not masked:  # the callers' former reveal probe: a console secret "x" keeps masking
             return path
         segments: list[str] = []
         for segment in path.split("/"):
-            head, *params = segment.split(";")
+            head, *params = _mask_named_segment(segment).split(";")
             shown = [f"{p.partition('=')[0]}={MASK}" if "=" in p else MASK for p in params]
             segments.append(";".join([head, *shown]))
         return "/".join(segments)

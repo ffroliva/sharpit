@@ -234,3 +234,35 @@ def test_a_plain_starlette_route_shows_no_raw_value() -> None:
     client.get("/owners/123")
 
     assert "123" not in _route_row(client)["route"]
+
+
+def _named_segments() -> TestClient:
+    app = FastAPI()
+    app.get("/by/{part}")(lambda part: {})
+    app.get("/lake/api_key={n:int}")(lambda n: {})
+    app.get("/lake/api_key={name}")(lambda name: {})
+    install(app, enabled="ON", show_banner=False)
+    client = TestClient(app, base_url="http://localhost", client=LOCAL)
+    for path in ("/by/author=bob", "/by/author=eve", "/by/partition_key=5", "/lake/api_key=5", "/lake/api_key=bob"):
+        client.get(path)
+    return client
+
+
+@pytest.mark.parametrize("text", ["author=bob", "partition_key=5"])
+def test_the_exchange_filter_finds_an_ordinary_named_segment(text: str) -> None:
+    rows = _named_segments().get(API, params={"q": text}).json()["exchanges"]
+
+    assert [row["path"] for row in rows] == [f"/by/{text}"]
+
+
+@pytest.mark.parametrize("text", ["author=bob", "partition_key=5"])
+def test_the_activity_filter_finds_an_ordinary_named_segment(text: str) -> None:
+    entries = _named_segments().get("/sharpit/api/activity", params={"q": text}).json()["entries"]
+
+    assert [entry["type"] for entry in entries] == ["REQUEST"]
+
+
+def test_routes_that_differ_after_a_sensitive_name_stay_apart() -> None:
+    rows = _named_segments().get(API, params={"q": "/lake/"}).json()["exchanges"]
+
+    assert {row["route"] for row in rows} == {"/lake/api_key={n:int}", "/lake/api_key={name}"}

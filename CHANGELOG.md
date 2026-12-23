@@ -118,6 +118,14 @@ and the project uses [Semantic Versioning](https://semver.org/).
   `SHARPIT_VULNERABILITIES_EPSS_BASE_URI` skips EPSS enrichment. Both previously fell back to the public endpoint, so a
   mistyped private mirror address sent the dependency inventory or CVE identifiers to a third party. A URI with user
   info, a query or a fragment is now invalid. An unset or blank value still selects the public endpoint.
+- The user and password of an Oracle connection string are masked in text and in configuration values:
+  `jdbc:oracle:thin:user/password@host`, ported from BootUI, and `oracle://user/password@host` with or without a driver
+  name. SEC-SRC-001 reports one written in the source. A connect string without a scheme, `user/password@host:1521/service`,
+  is still shown: it has the shape of ordinary paths and addresses.
+- The values of the `X-BootUI-Assessment-Id` and `X-BootUI-Pentest-Self` headers are masked, ported from BootUI.
+- A path segment written `name=value` whose name ends in a credential word, such as `/proxy/svc_password=value`, has its
+  value masked in HTTP Exchanges, security logs, traces and the runtime journal. Names such as `author` and
+  `partition_key` are shown, and so is a segment of a route template.
 
 ### Removed
 

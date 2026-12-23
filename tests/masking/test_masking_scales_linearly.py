@@ -286,6 +286,37 @@ def test_masking_scales_linearly(entry: str, generator: str) -> None:
     _assert_linear(lambda _size: run, GENERATORS[generator], SIZES[1:])
 
 
+# each login row holds an ``@``: without one the pass does not read the text at all
+LAST_PASS_SIZES = (16_000, 32_000, 64_000)
+LAST_PASS_GENERATORS: dict[str, Callable[[int], str]] = {
+    "quoted-parts": lambda size: "a@b jdbc:oracle:thin:" + '/"a"' * (size // 4),
+    "open-quotes": lambda size: "a@b jdbc:oracle:thin:" + '/" ' * (size // 3),
+    "at-signs": lambda size: "jdbc:oracle:thin:" + "@" * size,
+    "drivers": lambda size: "a@b oracle" + "jdbc:" * (size // 5),
+    "logins": _repeat("jdbc:oracle:thin:a/b@c "),
+    "long-driver": lambda size: "a@b oracle jdbc:" + "a" * size,
+    "scheme-logins": _repeat("oracle://a/b@c "),
+    "long-user": lambda size: "a@b oracle://" + "a" * size,
+    "scheme-colons": lambda size: "a@b " + "oracle://a:" * (size // 11),
+    "scheme-quotes": lambda size: "a@b " + 'oracle://"a ' * (size // 12),
+    "scheme-queries": _repeat("oracle://a/b?c=d@e"),
+    "no-logins": _repeat("jdbc:oracle:thin:/@"),
+    "closed-strings": _repeat('jdbc:oracle:thin:a/b@c","'),
+    "encoded-at-signs": _repeat("jdbc:oracle:thin:a/b%40"),
+    "masked-ends": _repeat("jdbc:oracle:thin:a/b****** "),
+    "assessment-names": _repeat("bootui-assessment-id"),
+    "assessment-pairs": _repeat('bootui-assessment-id":"'),
+    "assessment-spaces": lambda size: "bootui-assessment-id" + " " * size,
+    "dialects": lambda size: "a@b " + "oracle+a" * (size // 8),
+}
+
+
+@pytest.mark.parametrize("entry", [MASKER.mask_text, masking.is_secret_value], ids=["mask_text", "is_secret_value"])
+@pytest.mark.parametrize("generator", LAST_PASS_GENERATORS)
+def test_the_last_passes_scale_linearly(entry: Entry, generator: str) -> None:
+    _assert_linear(lambda _size: entry, LAST_PASS_GENERATORS[generator], LAST_PASS_SIZES)
+
+
 def _cause_chain(size: int) -> BaseException:
     head = RuntimeError("0")
     current = head

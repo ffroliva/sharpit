@@ -1,4 +1,5 @@
 import time
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -138,6 +139,62 @@ def test_prefix_inside_a_word_is_not_secret(value: str) -> None:
 def test_default_key_patterns(pattern: str) -> None:
     assert is_sensitive_key(pattern)
     assert is_sensitive_key(f"my.app.{pattern.upper()}.value")  # case-insensitive substring
+
+
+# derived: SensitiveNames.SENSITIVE_HEADER_NAMES of BootUI 2.8.0, the two names no keyword covers
+ASSESSMENT_NAMES = [
+    "X-BootUI-Assessment-Id",
+    "X-BootUI-Pentest-Self",
+    "x_bootui_assessment_id",
+    "x_bootui_pentest_self",
+]
+RUN_VALUE = "run-41c9"
+
+
+@pytest.mark.parametrize("name", ASSESSMENT_NAMES)
+def test_an_assessment_header_is_masked(name: str) -> None:
+    assert Masker(M, True).mask_header(name, [RUN_VALUE]) == ([MASK], True)
+
+
+@pytest.mark.parametrize("name", ASSESSMENT_NAMES)
+def test_an_assessment_name_hides_its_value_in_text(name: str) -> None:
+    assert Masker(M, True).mask_text(f"{name}: {RUN_VALUE}") == f"{name}: {MASK}"
+
+
+@pytest.mark.parametrize("name", ASSESSMENT_NAMES)
+def test_an_assessment_name_hides_its_value_in_a_statement(name: str) -> None:
+    assert Masker(M, True).mask_statement(f"{name}: {RUN_VALUE} x") == f"{name}: {MASK} x"
+
+
+@pytest.mark.parametrize("name", ASSESSMENT_NAMES)
+def test_an_assessment_name_hides_its_value_in_a_query(name: str) -> None:
+    assert Masker(M, True).mask_query(f"{name}={RUN_VALUE}&page=2") == f"{name}={MASK}&page=2"
+
+
+@pytest.mark.parametrize(
+    "text", ['"{}": "run-41c9"', "{}=run-41c9&page=2", '{{\\"{}\\": \\"run-41c9\\"}}', "a\n{}:run-41c9"]
+)
+@pytest.mark.parametrize("name", ASSESSMENT_NAMES)
+def test_an_assessment_name_hides_its_value_however_it_is_written(name: str, text: str) -> None:
+    assert RUN_VALUE not in (Masker(M, True).mask_text(text.format(name)) or "")
+
+
+# guard: as a key of the pair rules, the name would hide the scheme or a nested key and show the credential after it
+@pytest.mark.parametrize("mask", [Masker(M, True).mask_text, Masker(M, True).mask_statement])
+@pytest.mark.parametrize("name", ASSESSMENT_NAMES)
+@pytest.mark.parametrize("text", ['"{}": Bearer hunter2', "{}:Token hunter2x9"])
+def test_an_assessment_name_uncovers_no_credential(mask: Callable[[str], str | None], name: str, text: str) -> None:
+    assert "hunter2" not in (mask(text.format(name)) or "")
+
+
+@pytest.mark.parametrize("name", ASSESSMENT_NAMES)
+def test_an_assessment_name_takes_no_key_from_the_next_line(name: str) -> None:
+    assert "hunter2" not in (Masker(M, True).mask_text(f"{name}: a:PWD=\nhunter2") or "")
+
+
+@pytest.mark.parametrize("name", ["assessment_id", "assessment-id", "pentest_self", "X-Attack-Id", "X-BootUI-Version"])
+def test_an_ordinary_name_beside_the_assessment_names_is_shown(name: str) -> None:
+    assert Masker(M, True).mask_header(name, [RUN_VALUE]) == ([RUN_VALUE], False)
 
 
 # derived: KeywordPatternMasker.isSecret (blank and non-matching branches)
@@ -763,3 +820,121 @@ def test_masked_twin_returns_fresh_twin_without_capture_parameters() -> None:
     assert twin.holds_never_shown(token) is True
     assert twin.identity_key == key
     assert twin.mask_text("[parameters: secret]") == f"[parameters: {MASK}]"
+
+
+# a path segment written ``name=value``: the name rule hides the value, as it does after a ``;``
+NAMED_SEGMENT = "AKIA" + "Q7W3E8R2T5Y9U1P4" + "_password"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        NAMED_SEGMENT,
+        "svc_password",
+        "%70assword",
+        "svcPassword",
+        "svc_passWord",
+        "svc_password%20",
+        "svc_passwd",
+        "DB_PWD",
+        "passphrase",
+        "client.secret",
+        "x-token",
+        "credential",
+        "aws_credentials",
+        "api-key",
+        "apiKey",
+        "x_apikey",
+        "access_key",
+        "private.key",
+        "secret-key",
+    ],
+)
+def test_a_named_path_segment_hides_its_value(name: str) -> None:
+    assert Masker(M, True).mask_request_path(f"/proxy/{name}=hunter2/x") == f"/proxy/{name}={MASK}/x"
+
+
+@pytest.mark.parametrize("name", [NAMED_SEGMENT, "svc_password"])
+def test_a_trace_path_hides_the_value_of_a_named_segment(name: str) -> None:
+    assert Masker(M, True).mask_path_every_matrix(f"/proxy/{name}=hunter2;v=1") == f"/proxy/{name}={MASK};v={MASK}"
+
+
+def test_a_trace_path_without_a_matrix_parameter_hides_the_value_of_a_named_segment() -> None:
+    assert Masker(M, True).mask_path_every_matrix("/proxy/svc_password=hunter2") == f"/proxy/svc_password={MASK}"
+
+
+PATH_MASKS = [Masker.mask_request_path, Masker.mask_path_every_matrix]
+
+
+@pytest.mark.parametrize("mask", PATH_MASKS)
+def test_a_named_path_segment_with_a_secret_shaped_value_is_hidden(mask: Callable[[Masker, str], str]) -> None:
+    assert mask(Masker(M, True), "/db=jdbc:oracle:thin:%2Ftiger@h/x") == f"/db={MASK}/x"
+
+
+@pytest.mark.parametrize("mask", PATH_MASKS)
+@pytest.mark.parametrize(
+    ("path", "shown"),
+    [
+        ("/svc_password=hunter2&x=1/y", f"/svc_password={MASK}&x=1/y"),
+        ("/x=1&svc_password=hunter2/y", f"/x=1&svc_password={MASK}/y"),
+        ("/svc_password=hunter2?x=1", f"/svc_password={MASK}"),
+        ("/svc_password=hunter2#x", f"/svc_password={MASK}"),
+    ],
+)
+def test_a_named_path_segment_hides_its_value_beside_other_parameters(
+    mask: Callable[[Masker, str], str], path: str, shown: str
+) -> None:
+    assert mask(Masker(M, True), path) == shown
+
+
+@pytest.mark.parametrize("mask_secrets", [True, False])
+def test_metadata_only_hides_the_value_of_a_named_path_segment(mask_secrets: bool) -> None:
+    masker = Masker(Exposure.METADATA_ONLY, mask_secrets)
+
+    assert masker.mask_request_path("/proxy/svc_password=hunter2") == f"/proxy/svc_password={MASK}"
+
+
+@pytest.mark.parametrize("mask", PATH_MASKS)
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/a/page=2/x",
+        "/users/password",
+        "/reset/password/x",
+        "/x/YWJj==",
+        "/by/author=bob",
+        "/plain/monkey=1",
+        "/lake/partition_key=5",
+        "/lake/key=5",
+        "/lake/token_count=5",
+        "/lake/mypassword=5",
+    ],
+)
+def test_an_ordinary_path_segment_is_shown(mask: Callable[[Masker, str], str], path: str) -> None:
+    assert mask(Masker(M, True), path) == path
+
+
+def test_an_ordinary_named_segment_with_a_matrix_parameter_is_shown() -> None:
+    assert Masker(M, True).mask_request_path("/a=b;v=1") == "/a=b;v=1"
+
+
+@pytest.mark.parametrize("mask", PATH_MASKS)
+@pytest.mark.parametrize("path", ["/s/api_key={n:int}/x", "/s/{kind}_password=now"])
+def test_a_route_template_keeps_its_named_segment(mask: Callable[[Masker, str], str], path: str) -> None:
+    assert mask(Masker(M, True), path) == path
+
+
+def test_a_secret_beside_a_parameter_of_a_route_template_is_hidden() -> None:
+    token = "gh" + "p_" + "aB3dE5fG7hJ9kL2mN4"
+
+    assert Masker(M, True).mask_request_path(f"/s/{token}={{n}}") == f"/s/{MASK}"
+
+
+@pytest.mark.parametrize("masker", [Masker(FULL, True), Masker(M, False)])
+def test_a_named_path_segment_is_shown_when_nothing_is_masked(masker: Masker) -> None:
+    assert masker.mask_request_path("/proxy/svc_password=hunter2") == "/proxy/svc_password=hunter2"
+
+
+@pytest.mark.parametrize("masker", [Masker(FULL, True), Masker(M, False)])
+def test_a_trace_path_shows_a_named_segment_when_nothing_is_masked(masker: Masker) -> None:
+    assert masker.mask_path_every_matrix("/proxy/svc_password=hunter2") == "/proxy/svc_password=hunter2"
