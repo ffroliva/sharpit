@@ -20,6 +20,7 @@ from sharpit.engine.collectors.sideeffects.service import _sinks_reason
 from sharpit.engine.sensors.allocator import TOOL_IDS
 from sharpit.engine.sensors.audit import AuditHub
 from sharpit.engine.sensors.lane import SensorLane, build_lane
+from sharpit.engine.sensors.sinks import clients
 from sharpit.engine.sensors.sinks.values import RequestValues
 
 CLIENTS = ("httpx", "httpx2", "aiohttp.connector", "aiohttp.client_reqrep", "yarl")
@@ -231,6 +232,9 @@ class _Trap(str):
     def __contains__(self, _part: object) -> bool:
         raise AssertionError("the host's code ran")
 
+    def startswith(self, *_args: Any) -> bool:
+        raise AssertionError("the host's code ran")
+
 
 def _stand_in(name: str, source: str, **names: Any) -> ModuleType:
     module = ModuleType(name)
@@ -296,6 +300,21 @@ def test_the_library_s_functions_are_read_two_calls_up(host: Host, between: int,
 def test_a_caller_that_is_read_raises_no_error(host: Host, ask: Callable[..., Any]) -> None:
     ask(_Trap("http://up.test/p/../alice"), httpx.Request("GET", "http://up.test/"))
     assert host.status(SYNC).errors == 0
+
+
+def test_a_module_name_of_the_host_s_own_type_runs_no_host_code(host: Host) -> None:
+    caller = _stand_in("host", "def get(url, send, made):\n    send(made)\n", __name__=_Trap("httpx._api"))
+    made = httpx.Request("GET", "http://up.test/")
+    host.run(caller.get, "http://up.test/p/../alice", _Sender().send, made, query=b"q=../alice")
+    assert host.status(SYNC).errors == 0
+
+
+def test_a_text_the_library_did_not_change_is_compared_once(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    read: list[str] = []
+    monkeypatch.setattr(clients, "_given_url", read.append)
+    host.run(_get, "http://up.test/alice?k=v", query=b"q=../alice")
+    host.run(_get, "http://up.test/p/../alice", query=b"q=../alice", request_id="r2")
+    assert read == ["http://up.test/p/../alice"]
 
 
 def test_a_variable_of_the_host_s_own_function_is_not_read(host: Host) -> None:

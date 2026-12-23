@@ -203,8 +203,9 @@ other sinks. A URL compared with 32 values and not matched has a budget of its o
   The template row beside them measured 2.92 and 2.88 µs. Both rows without a match keep the same budget.
 - **What the two rows without a match are.** Values of small letters, digits, `-` and `_` cannot be rewritten by a
   client, so only the URL that is sent is compared. For any other value the text the call was given is read from the
-  library's own calling function as well. A text that differs from the URL sent is compared too; that costs a second
-  comparison, is not timed by a row, and happens only for a URL the client changed.
+  library's own calling function as well. A text that differs from the URL sent, as one with `../`
+  or a default port does, is compared too. No row times that: with 32 values it took 20.9 and 21.3 µs against 8.6 and
+  8.9 µs for a text that does not differ (five rounds, a machine loaded to where the template row took 4.5 µs).
 - **What was made cheaper.** Reading a frame's `f_code` raises an audit event that the sensor's own hook receives, so
   the caller is recognized by its module's name. The URL's parts are checked where they are read, and a URL with nothing
   to decode is compared without being split.
