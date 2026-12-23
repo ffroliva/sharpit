@@ -139,7 +139,7 @@ def test_a_name_shaped_like_a_secret_is_masked_in_the_target(host: Host) -> None
     assert [(row["target"], row["parameter"]) for row in host.rows()] == [("{******}", "******")]
 
 
-# ported: RequestValues.bridgeSensitiveName (the names whose values BootUI does not hold, compared without case)
+# the names whose values BootUI does not hold (RequestValues.bridgeSensitiveName), compared without case
 BOOTUI_NAMES = [
     "password", "passwd", "secret", "token", "apikey", "api-key", "api_key", "authorization", "proxy-authorization",
     "cookie", "PASSWORD", "passWord", "header:cookie",
