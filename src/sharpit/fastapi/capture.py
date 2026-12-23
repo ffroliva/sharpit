@@ -156,9 +156,10 @@ def _sampled(journal: RuntimeJournal, scope: Scope, path: str) -> bool:
     """Whether a request is recorded in full, with a sampler installed. A test session reads every request, so none is
     left out of it; the probe answers with the id of its request; an event stream is one long answer, not one of many.
     Only the ``Accept`` a browser's ``EventSource`` sends asks for one: other clients list the type beside others."""
+    extensions: dict[str, Any] = scope.get("extensions") or {}
     return (
         dispatch.session_sink() is not None
-        or bool((scope.get("extensions") or {}).get(PROBE_EXTENSION))
+        or bool(extensions.get(PROBE_EXTENSION))
         or _header(scope["headers"], b"accept") == b"text/event-stream"
         or journal.sample_request(scope["method"], path)
     )
