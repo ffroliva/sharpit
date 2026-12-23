@@ -397,6 +397,7 @@ def test_each_way_to_bind_a_name_hides_hashlib_only_in_its_own_scope(found, func
         pytest.param("class A:\n    md5: str\n    a = md5(b'')", id="annotation-in-a-class"),
         pytest.param("md5: Callable\na = md5(b'')", id="annotation-in-a-module"),
         pytest.param("a: md5(b'')", id="call-in-an-annotation"),
+        pytest.param("a[md5(b'')]: int", id="call-in-an-annotated-target"),
         pytest.param("for md5 in codecs: pass\nmd5(b'')", id="after-a-loop-that-may-not-run"),
         pytest.param("with suppress(E), a() as md5: pass\nmd5(b'')", id="after-a-with-that-may-fail"),
     ],
@@ -416,6 +417,13 @@ def test_a_name_bound_again_on_every_line_does_not_slow_the_scan(name: str, line
     found = [call for call in weak_digest._calls(tree) if weak_digest._function(*call)]
     assert time.process_time() - start < 10  # well under 1 s; a search through all bindings per call takes far longer
     assert len(found) == lines
+
+
+@pytest.mark.parametrize("member", ["md5", "a{}"])
+def test_repeated_imports_of_one_name_do_not_pile_up(member: str):
+    imports = "".join(f" from hashlib import {member.format(i)} as md5\n" for i in range(50))
+    [(_, scope, order)] = weak_digest._calls(ast.parse(f"from hashlib import md5\nif a:\n{imports}md5(b'')\n"))
+    assert scope.held("md5", order) == ("md5",)
 
 
 def test_a_module_that_does_not_import_hashlib_is_not_walked(found, monkeypatch: pytest.MonkeyPatch):
