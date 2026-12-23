@@ -13,7 +13,7 @@ import pytest
 
 from sharpit.engine.capture import frames
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST, RequestInfo
-from sharpit.engine.collectors.sideeffects.store import Row, RowKey
+from sharpit.engine.collectors.sideeffects.store import Row, RowKey, _stands_alone
 from sharpit.engine.sensors.sinks import (
     F_BUSY,
     F_SEEN,
@@ -25,7 +25,7 @@ from sharpit.engine.sensors.sinks import (
     unchecked,
 )
 from sharpit.engine.sensors.sinks.matcher import _KIND_LABELS
-from sharpit.engine.sensors.sinks.values import _KIND_SALTS, Kind
+from sharpit.engine.sensors.sinks.values import _KIND_SALTS, MAX_VALUES, Kind
 from sharpit.engine.sqltext import Dialect
 from sharpit.fastapi import sink_ownership
 
@@ -635,6 +635,30 @@ def test_a_credential_only_statement_spends_no_masking_budget() -> None:
         matcher.check_sql(f"SELECT 'plainword', {i}, '{'x' * 8000}'", Dialect.POSTGRESQL, req)
     rows = matcher.check_sql("SELECT * FROM t WHERE b = 'alpha'", Dialect.POSTGRESQL, req)
     assert [row["target"] for row in rows] == ["SELECT * FROM t WHERE b = '{q}'"]
+
+
+_NEEDLES = ", ".join(["'needle'"] * 8)
+
+
+@pytest.mark.parametrize(
+    ("credentials", "before", "last"),
+    [
+        ("&".join(f"token=secret{i:02d}" for i in range(MAX_VALUES)), [], "SELECT 'alice'"),
+        ("token=needle", [], f"SELECT 'alice', {_NEEDLES}"),
+        ("token=needle", [f"SELECT 'needle', {i % 10}" for i in range(300)], "SELECT 'alice'"),
+    ],
+    ids=["the values held", "the places of a text", "the checks of a request"],
+)
+def test_a_held_credential_takes_room_from_another_parameter(credentials: str, before: list[str], last: str) -> None:
+    # adapted from: RequestValues.bridgeSensitiveName: BootUI holds no credential, so each of these gives a row there
+    shown: list[list[object]] = []
+    for query in (f"{credentials}&q=alice", "q=alice"):
+        matcher, req = SinkMatcher("ctx", on=True, owner=lambda scope: ""), info(query)
+        for statement in before:
+            matcher.check_sql(statement, Dialect.POSTGRESQL, req)
+        rows = matcher.check_sql(last, Dialect.POSTGRESQL, req)
+        shown.append([row["parameter"] for row in rows if _stands_alone(row)])
+    assert shown == [[], ["q"]]
 
 
 @pytest.mark.parametrize(

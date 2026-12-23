@@ -1220,3 +1220,5 @@ def test_a_credential_parameter_before_another_one_never_takes_or_hides_its_row(
 
     assert [(row["parameter"], row["count"]) for row in rows] == [("q", 1)]
     assert value not in json.dumps(rows)
+    # a value the client rewrote is no longer the one held: what is left of it stays in the row of the other parameter
+    assert ("Plain.word" in rows[0]["target"]) is value.startswith("../")
