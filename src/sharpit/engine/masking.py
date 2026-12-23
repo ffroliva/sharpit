@@ -475,6 +475,15 @@ def _mask_tokens(tracked: Tracked) -> None:
     tracked.sub(_TEXT_TOKEN, _mask_token)
 
 
+def _mask_shown(tracked: Tracked) -> None:
+    """The last two passes, on the text as it is shown. They run after every rule that reads a key, so they can only
+    hide more."""
+    if _may_hold_oracle_login(tracked.text):
+        tracked.sub(_ORACLE_LOGIN, _mask_oracle_login)
+    if "bootui" in tracked.text.lower():
+        tracked.sub(_ASSESSMENT_PAIR, _PAIR_VALUE_MASKED)
+
+
 _GLUED_EDGES = f"{_TOKEN_LEAD}{_TOKEN_TRAIL}="  # a key's ``=`` beside a mask is no connection-string credential
 _SECRET_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key"})
 
@@ -709,11 +718,8 @@ class Masker:
         _mask_tokens(tracked)
         if MASK in tracked.text:
             tracked.sub(_TEXT_TOKEN, _mask_glued)  # last: every pass above that reads a key has read it
-        if final:  # after every rule that reads a key: these two can only hide more
-            if _may_hold_oracle_login(tracked.text):
-                tracked.sub(_ORACLE_LOGIN, _mask_oracle_login)
-            if "bootui" in tracked.text.lower():
-                tracked.sub(_ASSESSMENT_PAIR, _PAIR_VALUE_MASKED)
+        if final:
+            _mask_shown(tracked)
 
     def mask_text(self, text: str | None) -> str | None:
         """Mask secrets inside free text: log lines, exception messages, SQL errors (spec §11)."""
