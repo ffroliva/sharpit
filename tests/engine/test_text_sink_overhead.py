@@ -96,16 +96,19 @@ SOURCES = [text.decode() for text in TEXTS]
 template_matched = rounds(lambda: templates(request(b"q=alice-smith"), SOURCES, MATCHED))
 template_recorded = len(lane.rows.drain("security-sinks"))
 
-# the library's own request and URL, sent by a function that does nothing else
+# the library's own request and URL, sent by functions that do nothing else; the caller holds the URL's text
 import httpx
 HTTPX = ModuleType("httpx")
-exec("class Client:\\n def send(self, request): pass", HTTPX.__dict__)
+HTTPX.__name__ = "httpx._client"
+exec("class Client:\\n def send(self, request): pass\\n def request(self, url, made): self.send(made)", HTTPX.__dict__)
 HTTPX.Request, HTTPX.URL = httpx.Request, httpx.URL
 sys.modules["httpx"] = HTTPX
-YARL, REQREP, CONNECTOR = map(ModuleType, ("yarl", "aiohttp.client_reqrep", "aiohttp.connector"))
+YARL, REQREP, CONNECTOR, SESSION = map(
+    ModuleType, ("yarl", "aiohttp.client_reqrep", "aiohttp.connector", "aiohttp.client"))
 exec("class URL: __slots__ = ('_scheme', '_netloc', '_path', '_query')", YARL.__dict__)
 exec("class ClientRequest: pass", REQREP.__dict__)
 exec("class BaseConnector:\\n async def connect(self, req): pass", CONNECTOR.__dict__)
+exec("async def request(str_or_url, connect, made): await connect(made)", SESSION.__dict__)
 sys.modules.update({module.__name__: module for module in (YARL, REQREP, CONNECTOR)})
 
 def aio_request(text):
@@ -116,9 +119,9 @@ def aio_request(text):
 
 connect = CONNECTOR.BaseConnector().connect
 
-def aio_send(made):
+def aio_send(url, made):
     try:
-        connect(made).send(None)
+        SESSION.request(url, connect, made).send(None)
     except StopIteration:
         pass
 
@@ -128,19 +131,21 @@ def sends(send, current, requests, count):
     try:
         start = time.perf_counter()
         for position in range(count):
-            send(requests[position % size])
+            send(*requests[position % size])
         return (time.perf_counter() - start) / count
     finally:
         REQUEST.reset(token)
 
 clients = {}
 for name, send, make in (
-    ("httpx", HTTPX.Client().send, lambda text: httpx.Request("GET", f"http://up.test/{text}?k=v")),
+    ("httpx", HTTPX.Client().request, lambda text: httpx.Request("GET", f"http://up.test/{text}?k=v")),
     ("aiohttp", aio_send, aio_request),
 ):
-    same, distinct = [make("other")], [make(f"alice-smith/{position}") for position in range(MATCHED)]
+    same, distinct = ([(f"http://up.test/{text}?k=v", make(text)) for text in texts]
+                      for texts in (["other"], [f"alice-smith/{position}" for position in range(MATCHED)]))
     timed = {"outside": rounds(lambda: sends(send, None, same, EVENTS)),
-             "unmatched": rounds(lambda: sends(send, request(MANY), same, EVENTS))}
+             "unmatched": rounds(lambda: sends(send, request(MANY), same, EVENTS)),
+             "text": rounds(lambda: sends(send, request(MANY.replace(b"=value", b"=Value")), same, EVENTS))}
     timed["nothing"] = len(lane.rows.drain("security-sinks"))
     timed["matched"] = rounds(lambda: sends(send, request(b"q=alice-smith"), distinct, MATCHED))
     timed["recorded"] = len(lane.rows.drain("security-sinks"))
@@ -203,10 +208,11 @@ def test_client_url_outside_a_request_overhead(measured: dict[str, Any], client:
 
 
 @pytest.mark.parametrize("client", ["httpx", "aiohttp"])
-def test_unmatched_client_url_overhead(measured: dict[str, Any], client: str) -> None:
+@pytest.mark.parametrize("case", ["unmatched", "text"])  # "text": values a client may rewrite, so what it was given too
+def test_unmatched_client_url_overhead(measured: dict[str, Any], client: str, case: str) -> None:
     assert measured["clients"][client]["nothing"] == 0
-    case = Paired(*measured["clients"][client]["unmatched"])
-    check_budget(f"{client} URL, no match", case, UNMATCHED_CLIENT_BUDGET, "us/call", 1e-6)
+    timed = Paired(*measured["clients"][client][case])
+    check_budget(f"{client} URL, no match ({case})", timed, UNMATCHED_CLIENT_BUDGET, "us/call", 1e-6)
 
 
 @pytest.mark.parametrize("client", ["httpx", "aiohttp"])
