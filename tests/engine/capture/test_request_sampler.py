@@ -111,6 +111,33 @@ def test_the_first_request_above_the_threshold_waits_for_the_pacer() -> None:
     assert sampler.sample("GET", "/owners") is True
 
 
+def test_the_pacer_makes_up_for_requests_that_arrive_between_two_of_its_turns() -> None:
+    """A turn comes every 20 ms and a request every 3 ms: without the catch-up each turn is lost for up to 2 ms."""
+    clock = Clock()
+    sampler = RequestSampler(SamplingSettings(True, 100, 50, 0), clock)
+    sampled = 0
+    for i in range(4_000):
+        clock.advance(3 * MS)
+        sampled += sampler.sample("GET", "/owners") and i >= 1_000
+    assert 449 <= sampled <= 451  # 50 a second in the last nine
+
+
+def test_the_pacer_is_never_held_for_more_than_a_second() -> None:
+    clock = Clock(0)
+    sampler = _sampler(clock)
+    routes = [f"/{chr(97 + i // 26)}x{chr(97 + i % 26)}" for i in range(400)]
+    for now in (900 * MS, 1_000 * MS):  # the floors of many routes at once, each of which holds the pacer 20 ms more
+        clock.now = now
+        for route in routes:
+            sampler.sample("GET", route)
+    assert sampler.sampled == 300
+    clock.now = 2_000 * MS
+    for _ in range(100):  # at the threshold, and past the floor of the route
+        sampler.sample("GET", "/owners")
+    clock.advance(20 * MS)
+    assert sampler.sample("GET", "/owners") is True
+
+
 def test_many_routes_within_their_floor_stay_under_the_threshold_and_the_target_together() -> None:
     clock = Clock()
     sampler = _sampler(clock)
@@ -191,6 +218,12 @@ def test_a_segment_past_the_twelfth_does_not_choose_the_slot() -> None:
     sampler = _sampler(Clock())
     twelve = "/x" * 12
     assert {sampler.slot("GET", f"{twelve}/{name}") for name in "abcdefgh"} == {sampler.slot("GET", twelve)}
+
+
+def test_a_long_method_is_cut_before_it_chooses_the_slot() -> None:
+    sampler = _sampler(Clock())
+    sixteen = "M" * 16
+    assert {sampler.slot(sixteen + end, "/owners") for end in "abcdefgh"} == {sampler.slot(sixteen, "/owners")}
 
 
 def test_the_slots_of_two_samplers_differ_so_a_caller_cannot_choose_them() -> None:
