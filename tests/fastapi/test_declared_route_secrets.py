@@ -386,6 +386,23 @@ def test_a_documentation_address_with_a_secret_is_not_given(link: str, exposure:
     assert hidden
 
 
+@pytest.mark.parametrize("exposure", ["MASKED", "METADATA_ONLY"])
+def test_a_documentation_address_with_a_value_only_its_name_gives_away_is_not_given(exposure: str) -> None:
+    value = secrets.token_hex(12)
+    hidden = value not in _declared_console(FastAPI(docs_url=f"/docs/token={value}"), expose_values=exposure).get(
+        "/overview"
+    )
+
+    assert hidden
+
+
+@pytest.mark.parametrize(("exposure", "given"), [("MASKED", "/docs;v=beta"), ("METADATA_ONLY", None)])
+def test_a_matrix_value_of_the_documentation_address_is_withheld_as_in_a_path(exposure: str, given: str | None) -> None:
+    console = _declared_console(FastAPI(docs_url="/docs;v=beta"), expose_values=exposure)
+
+    assert json.loads(console.get("/overview"))["openApiUrl"] == given
+
+
 def test_a_documentation_address_with_a_secret_is_null() -> None:
     console = _declared_console(FastAPI(docs_url=SECRET_LINKS["segment"]))
 
