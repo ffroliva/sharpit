@@ -27,3 +27,4 @@ dto:RuntimeJournalStatusDto.adaptiveSamplingActive	partial	sharpit does not samp
 dto:RuntimeJournalStatusDto.samplingThresholdPerSecond	partial	sharpit does not sample requests, so the key is always 0.
 dto:RuntimeJournalStatusDto.sampledRequests	partial	sharpit does not sample requests, so the key is always 0.
 dto:RuntimeJournalStatusDto.unsampledRequests	partial	sharpit does not sample requests, so the key is always 0.
+route:GET /metrics/detail (masked names)	adapted	BootUI v2.8.0 shows meter names as registered, so a name finds one meter. sharpit masks a secret-shaped name: the lookup matches the real name first, then the name as shown, and refuses a shown name that several metrics share with status 400.

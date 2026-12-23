@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import math
+import secrets
 import sys
 from typing import Any
 
 import pytest
 from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, Summary
 
-from sharpit.engine.collectors.metrics import metric_detail, metrics_report, prometheus
+from sharpit.engine.collectors.metrics import MetricsRequestError, metric_detail, metrics_report, prometheus
+from sharpit.engine.masking import MASK
 
 
 @pytest.fixture
@@ -244,3 +246,55 @@ def test_metrics_golden_shape_23(registry: CollectorRegistry) -> None:
         "samplesTruncated",
         "provenance",
     }
+
+
+def _keyed(registry: CollectorRegistry, *values: float) -> list[str]:
+    """One gauge per value, named after a key of its own: the names differ, and are shown alike."""
+    names = [f"jobs:ghp_{secrets.token_hex(18)}" for _ in values]
+    for name, value in zip(names, values, strict=True):
+        Gauge(name, "", registry=registry).set(value)
+    return names
+
+
+def test_a_metric_is_found_by_its_real_name_among_names_shown_alike(registry: CollectorRegistry) -> None:
+    names = _keyed(registry, 1, 2)
+    ctx = _ctx()
+
+    assert [metric_detail(ctx, name)["measurements"][0]["value"] for name in names] == [1, 2]
+
+
+def test_a_metric_found_by_its_real_name_is_shown_masked(registry: CollectorRegistry) -> None:
+    (name,) = _keyed(registry, 1)
+
+    assert metric_detail(_ctx(), name)["name"] == MASK
+
+
+def test_a_masked_metric_name_that_fits_one_metric_finds_it(registry: CollectorRegistry) -> None:
+    _keyed(registry, 7)
+
+    assert metric_detail(_ctx(), MASK)["measurements"][0]["value"] == 7
+
+
+def test_a_masked_metric_name_that_fits_several_metrics_is_refused(registry: CollectorRegistry) -> None:
+    _keyed(registry, 1, 2)
+
+    with pytest.raises(MetricsRequestError) as refused:
+        metric_detail(_ctx(), MASK)
+    assert str(refused.value) == f"'{MASK}' is ambiguous: 2 names look like it with their keys hidden"
+
+
+def test_a_key_no_metric_is_named_after_finds_no_metric(registry: CollectorRegistry) -> None:
+    _keyed(registry, 1)
+    unknown = f"jobs:ghp_{secrets.token_hex(18)}"
+
+    detail = metric_detail(_ctx(), unknown)
+    assert detail["measurements"] == []
+    assert detail["name"] == MASK
+
+
+def test_no_metric_answer_holds_the_real_name(registry: CollectorRegistry) -> None:
+    names = _keyed(registry, 1, 2)
+    ctx = _ctx()
+
+    answers = str([metrics_report(ctx), *(metric_detail(ctx, name) for name in names)])
+    assert [i for i, name in enumerate(names) if name.removeprefix("jobs:") in answers] == []

@@ -139,6 +139,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - `openApiUrl` of Overview, its MCP tool and its CLI command is `null` when the application's `docs_url` holds a
   secret-shaped part, and the console then shows no link: a link with a masked part leads nowhere. Previously the address
   was shown as declared.
+- `GET /sharpit/api/metrics/detail` finds a metric by its real name first. Two metrics whose names differ only in a hidden
+  part gave the same answer; a masked name that fits several metrics is now refused with status 400.
 - Runtime Insights no longer lists a reached route with a masked part as not exercised.
 - The pytest finding `sharpit.unbounded-read` names the whole route, with the prefix of its router and mounts, and masks
   only its secret-shaped part. Stored baselines of routes without such a part still match.

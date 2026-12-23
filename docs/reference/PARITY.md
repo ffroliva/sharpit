@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (196 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (197 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -741,6 +741,7 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (196 entries):
 | contract | dto:RuntimeJournalStatusDto.samplingThresholdPerSecond | partial | sharpit does not sample requests, so the key is always 0. |
 | contract | dto:RuntimeJournalStatusDto.sampledRequests | partial | sharpit does not sample requests, so the key is always 0. |
 | contract | dto:RuntimeJournalStatusDto.unsampledRequests | partial | sharpit does not sample requests, so the key is always 0. |
+| contract | route:GET /metrics/detail (masked names) | adapted | BootUI v2.8.0 shows meter names as registered, so a name finds one meter. sharpit masks a secret-shaped name: the lookup matches the real name first, then the name as shown, and refuses a shown name that several metrics share with status 400. |
 | l8a | route:POST /dismissed-findings | adapted | The refusal of a blank note names the environment variable SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE where BootUI names bootui.advisors.require-dismissal-note. |
 | l8a | route:POST /dismissed-rules/{ruleId} | partial | The console note input of BootUI AdvisorRuleViolations.vue and AdvisorDismissedFindings.vue is not yet ported, so while SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE is true the route refuses the finding fingerprint the console sends and the console cannot dismiss a single finding. |
 | rules | rule:SEC-AI-002 | n-a | BootUI inspects Spring AI and LangChain4j @Tool beans for persistence, HTTP client and mail fields, and a FastAPI application has no counterpart because Python tools are plain callables registered with a framework of the application's choice. |
