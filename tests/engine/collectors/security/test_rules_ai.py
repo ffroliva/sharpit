@@ -440,3 +440,27 @@ def test_the_report_names_the_middleware(
     limitations = service_for(lambda: inputs_of(app)).scan()["evidence"]["limitations"]
     named = [item for item in limitations if item.endswith("middleware checks: _require_api_key.")]
     assert len(named) == 2  # SEC-AI-001 and SEC-AUTHZ-002
+
+
+def test_a_parameter_guard_is_unknown(check_rule: RuleEval):
+    async def chat(user: str = Depends(_custom_guard)) -> None:
+        _never(user)
+
+    app = FastAPI()
+    app.add_api_route("/chat", chat, methods=["POST"])
+    result = check_rule(RULE, app)
+    assert (result.targets, result.skipped) == ([], True)
+
+
+def test_a_planted_secret_in_a_dispatch_name_never_reaches_the_report(
+    service_for: Callable[..., SecurityService], inputs_of: Callable[..., Inputs]
+):
+    async def dispatch(request: Request, call_next: RequestResponseEndpoint) -> Response:
+        return await call_next(request)
+
+    dispatch.__name__ = dispatch.__qualname__ = PLANTED_SECRET
+    app = _app("POST /chat")
+    app.middleware("http")(dispatch)
+    output = json.dumps(service_for(lambda: inputs_of(app)).scan())
+    assert "middleware checks:" in output
+    assert PLANTED_SECRET not in output
