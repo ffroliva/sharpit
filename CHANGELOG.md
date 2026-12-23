@@ -141,6 +141,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
   was shown as declared.
 - `GET /sharpit/api/metrics/detail` finds a metric by its real name first. Two metrics whose names differ only in a hidden
   part gave the same answer; a masked name that fits several metrics is now refused with status 400.
+- The `diagnose_runtime_issue` MCP prompt states that the `security-sinks` sensor sees the URLs given to `httpx`, `httpx2`
+  and `aiohttp`, and what it misses. It said that these clients are not observed.
 - Runtime Insights no longer lists a reached route with a masked part as not exercised.
 - The pytest finding `sharpit.unbounded-read` names the whole route, with the prefix of its router and mounts, and masks
   only its secret-shaped part. Stored baselines of routes without such a part still match.
