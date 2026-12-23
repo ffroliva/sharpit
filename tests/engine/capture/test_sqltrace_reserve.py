@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator
 from typing import Any
 
+import pytest
+
 from sharpit.engine.capture.sqlinsights import insights_report
 from sharpit.engine.capture.sqltrace import ENTRY_KEYS, SqlTraceRecorder
 from sharpit.engine.masking import Exposure, Masker
@@ -210,6 +212,21 @@ def test_a_connection_release_visits_only_the_rows_recorded_since_the_checkout()
     rows = recorder._entries._rows = _VisitCounter(recorder._entries._rows)
     assert recorder.count_for_connection("c1", start) == 2
     assert rows.visited == 2
+
+
+def test_a_connection_release_visits_a_bounded_number_of_rows():
+    recorder = _recorder(max_entries=5000)
+    _record(recorder, "job", 5000)
+    rows = recorder._entries._rows = _VisitCounter(recorder._entries._rows)
+    recorder.count_for_connection("c1", 0)
+    assert rows.visited <= 1000
+
+
+@pytest.mark.parametrize(("statements", "counted"), [(1000, 1000), (1001, None)])
+def test_a_count_over_more_rows_than_the_bound_is_unknown(statements: int, counted: int | None):
+    recorder = _recorder(max_entries=2000)
+    _record(recorder, "job", statements)
+    assert recorder.count_for_connection("c1", 0) == counted
 
 
 def test_insights_say_that_reserved_statements_are_over_represented():

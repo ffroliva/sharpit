@@ -54,6 +54,7 @@ MAX_PARAMETER_SETS = 5
 MAX_PARAMETERS_PER_SET = 5
 MAX_CALL_SITE_FRAMES = 64
 MAX_ROWCOUNT = 2**63 - 1  # Java's Long.MAX_VALUE: a driver reports this or more for "not known"
+MAX_COUNTED_ROWS = 1000  # about 0.13 ms; a count over 20,000 rows took over 2 ms of the request
 PAUSED = "Recording is paused. Resume it to capture new queries."
 PARAMETERS_SHOWN = (
     "Bound parameter values are captured in clear text. Set SHARPIT_SQL_TRACE_CAPTURE_PARAMETERS=false to hide them."
@@ -264,7 +265,8 @@ class SqlTraceRecorder:
         return self._total
 
     def count_for_connection(self, connection_id: str | None, start_total: int) -> int | None:
-        """Count the rows recorded for a connection since ``start_total``, or None when the buffer no longer holds them.
+        """Count the rows recorded for a connection since ``start_total``, or None when the buffer no longer holds them
+        or they are more than ``MAX_COUNTED_ROWS``: the request waits for this count, and so does every writer.
 
         The last ``delta`` rows are exactly those recorded since the checkout while their ids have no gap. A reserve
         can hold older rows in the place of newer ones, which leaves a gap; a clear leaves fewer rows."""
@@ -272,7 +274,7 @@ class SqlTraceRecorder:
             delta = self._total - start_total
             if delta == 0:
                 return 0 if self.recording else None
-            if connection_id is None or delta < 0 or delta > self._entries.capacity:
+            if connection_id is None or delta < 0 or delta > min(self._entries.capacity, MAX_COUNTED_ROWS):
                 return None
             recent = self._entries.newest_first(delta)
             if len(recent) < delta or recent[0]["id"] - recent[-1]["id"] != delta - 1:

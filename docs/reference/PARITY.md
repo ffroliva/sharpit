@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (231 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (232 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -942,4 +942,5 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (231 entries):
 | runtime-wording | dto:SqlTraceReport.stats:reserve | adapted | The counts and avgDurationMillis cover every execution in the buffer, as in BootUI 2.8.0. The eviction warning adds that the failed, slow and request executions, which are kept longer, weigh more in them than in the traffic. |
 | runtime-wording | dto:ActivityKpiDto.sqlPerMinute:buffer-feed | adapted | BootUI 2.8.0 counts every statement in the buffer. In sharpit the feed built from the panel buffers counts the newest statements back to the first one dropped, as its journal feed does; a statement kept only by a reserve would stretch the time measured. The slowest statement still covers the whole buffer. The request KPIs are not affected, because their buffer has no reserve. |
 | runtime-wording | feature:sql-trace-insights-websocket | adapted | A WebSocket handler has no request id in sharpit, because the capture middleware reads HTTP requests only. Its statements are listed as unattributed, and a note of the insights says so whenever there are unattributed statements. |
+| runtime-wording | dto:TransactionEntryDto.sqlStatementCount:bound | adapted | BootUI 2.8.0 counts over its whole buffer when a transaction completes. sharpit counts over at most 1,000 recorded statements, because the count runs on the request path; the count of a transaction or a connection is null (unknown) when more were recorded since it began. The default buffer holds 200, so only a larger SHARPIT_SQL_TRACE_MAX_ENTRIES meets the bound. |
 | weak-digest-source | rule:SEC-SRC-002 | new | BootUI has no source rule for weak digests: it records MessageDigest.getInstance at run time (SecuritySinks.weakDigest). In CPython hashlib.md5() and hashlib.sha1() are C functions that only a process-wide callback on every call could see, so a LOW Security advisor rule reads the application's source for them, and for hashlib.new with BootUI's algorithm names. The text keeps BootUI's wording that MD5 and SHA-1 remain fine for checksums and ETags. A call with the literal usedforsecurity=False is no finding; an algorithm that is not a literal is unknown, and the report names the first place only when the rule has no finding. |
