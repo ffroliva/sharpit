@@ -70,12 +70,19 @@ class _Tally:
             return total
 
 
+# As in BootUI, a window that is older than the held one, from a clock that went back, changes nothing and has no room.
 def _bump(packed: int, window: int) -> int:
-    return packed + 1 if packed >> _BITS == window else (window << _BITS) + 1
+    held = packed >> _BITS
+    if held == window:
+        return packed + 1
+    return (window << _BITS) + 1 if held < window else packed
 
 
 def _count(packed: int, window: int) -> int:
-    return packed & _COUNT if packed >> _BITS == window else 0
+    held = packed >> _BITS
+    if held == window:
+        return packed & _COUNT
+    return 0 if held < window else _COUNT
 
 
 def route_shape(path: str) -> str:
@@ -120,13 +127,13 @@ class RequestSampler:
         if not settings.enabled:
             self._sampled.add()
             return True
-        now = self._clock() - self._origin
+        now = max(0, self._clock() - self._origin)
         window = now // _SUB_WINDOW
         arrivals = self._arrivals
         arrivals[window % _SUB_WINDOWS] = _bump(arrivals[window % _SUB_WINDOWS], window)
         rolling = 0
         for packed in arrivals:
-            if window - (packed >> _BITS) < _SUB_WINDOWS:
+            if 0 <= window - (packed >> _BITS) < _SUB_WINDOWS:
                 rolling += packed & _COUNT
         second = now // _SECOND
         slot = self.slot(method, path)
@@ -148,7 +155,7 @@ class RequestSampler:
                 _count(slots[slot], second) < self.settings.per_route_floor_per_second
                 and _count(self._all, second) < self._ceiling
             ):
-                self._next = min(now + _SECOND, max(now, self._next) + self._interval)
+                self._next = max(self._next, min(now + _SECOND, max(now, self._next) + self._interval))
             elif now >= self._next:
                 self._next = max(now - self._interval, self._next) + self._interval
             else:

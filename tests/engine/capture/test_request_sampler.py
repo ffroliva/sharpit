@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 import pytest
@@ -203,6 +203,50 @@ def test_settings_are_clamped_to_each_other(given: tuple[int, int, int], kept: t
     settings = SamplingSettings(True, *given)
     shown = (settings.threshold_per_second, settings.target_per_second, settings.per_route_floor_per_second)
     assert shown == kept
+
+
+class _OneSlotPerRoute(RequestSampler):
+    def slot(self, method: str, path: str) -> int:
+        return ord(path[-1])
+
+
+def _decisions(settings: SamplingSettings, origin_ms: int, arrivals: Iterable[tuple[int, str]]) -> str:
+    clock = Clock(origin_ms * MS)
+    sampler = _OneSlotPerRoute(settings, clock)
+    decisions = ""
+    for at_ms, route in arrivals:
+        clock.now = at_ms * MS
+        decisions += "01"[sampler.sample("GET", f"/{route}")]
+    return decisions
+
+
+def _arrivals_with_a_clock_that_goes_back() -> Iterator[tuple[int, str]]:
+    now, state = 5_000, 1
+    for _ in range(600):
+        state = (state * 1_103_515_245 + 12_345) % 2**31
+        pick = state >> 16
+        now += -(pick % 1_500) if pick % 40 == 0 else pick % 1_200 if pick % 40 == 1 else pick % 16
+        yield now, "abcdefgh"[state >> 28]
+
+
+# the decisions of BootUI 2.8.0's compiled AdaptiveRequestSampler for these arrivals, one bit each
+BOOTUI_DECISIONS = (
+    "fffff00083f6800000000fffff0000000000000000000000000000000000000000000000000"
+    "00000000000000000000000000000000000000000000000000206007ffffffe000000001614"
+)
+
+
+def test_a_clock_that_goes_back_leaves_the_decisions_of_bootui() -> None:
+    """A newer window is neither replaced nor counted, and has no room for a floor; no time is before the start."""
+    decisions = _decisions(SamplingSettings(True, 20, 10, 2), 4_500, _arrivals_with_a_clock_that_goes_back())
+    assert f"{int(decisions, 2):0150x}" == BOOTUI_DECISIONS
+
+
+def test_a_clock_that_goes_back_does_not_bring_the_pacer_back() -> None:
+    before = [(900, "a"), (100, "b"), (100, "d"), (100, "e"), (900, "a"), (900, "a"), (900, "a")]
+    after = [(1_200, "x"), (1_200, "x"), (1_200, "x"), (1_200, "x"), (1_800, "x")]
+    # BootUI 2.8.0's compiled AdaptiveRequestSampler decides the same
+    assert _decisions(SamplingSettings(True, 2, 2, 1), 0, before + after) == "111100010000"
 
 
 def test_a_long_path_is_cut_before_it_is_split() -> None:
