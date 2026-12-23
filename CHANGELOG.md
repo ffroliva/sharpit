@@ -27,8 +27,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
   not evaluate the rule.
 - Security advisor rule SEC-SRC-002 (low) reports a call of `hashlib.md5` or `hashlib.sha1` in the application's
   source, and of `hashlib.new` for MD5, MD2 or SHA-1, unless the call passes `usedforsecurity=False`. Both remain fine
-  for checksums and ETags; the finding asks to check that the digest protects no password, signature, or token. When the
-  algorithm of `hashlib.new` is not a literal, the report calls it unknown and the scan is partial.
+  for checksums and ETags; the finding asks to check that the digest protects no password, signature, or token. When
+  the rule finds no such call but the algorithm of a `hashlib.new` is not a literal, the report calls it unknown, names
+  the first place, and the scan is partial.
 - Rule-based advisor panels (not Dependencies) have "Copy for AI" on each rule and "Copy visible findings" beside the severity filter, ported from BootUI. Both open a preview of the Markdown, list what it leaves out, and copy it to the clipboard. The export is built in the browser from what the panel already shows; no request is made.
 - Advisor reports compare each scan with the one before it, ported from BootUI: `violationDetails.changes` counts the
   new, resolved, unchanged and unverified findings, per datasource for the database advisor. A rule that failed, was

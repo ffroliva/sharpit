@@ -401,6 +401,7 @@ def test_an_unknown_algorithm_keeps_the_proven_finding(check_rule, tmp_path: Pat
     package = _package(tmp_path, "import hashlib\nhashlib.new(algorithm)\nhashlib.md5()\n")
     outcome = check_rule(RULE, FastAPI(), source=package)
     assert outcome.targets == ["shop/mod.py:3"]
+    assert outcome.evaluation.evidence["limitations"] == []
     assert (RULE, "*") not in outcome.evaluation.coverage.concluded
 
 
