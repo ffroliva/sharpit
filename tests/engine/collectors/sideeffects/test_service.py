@@ -393,6 +393,21 @@ def test_get_side_effects_tool_and_mcp_prompts_name_sql_text_and_outbound_urls()
     assert "Outbound URLs are not checked" not in diagnose
 
 
+def test_the_diagnosis_prompt_states_the_outbound_clients_as_the_sensor_does() -> None:
+    from sharpit.engine import mcp
+
+    limitations = " ".join(SideEffectsService(None).limitations())
+    diagnose = next(p.text for p in mcp.PROMPTS if p.name == "diagnose_runtime_issue")
+    seen = [
+        "http.client, urllib3, and requests are seen only after they connect",
+        "so a host that does not resolve gives no row",
+        "httpx, httpx2, and aiohttp are seen before they connect, from the first request after their import",
+        "httpx and httpx2 with the URL a call starts with, not one a redirect leads to",
+    ]
+    assert [text for text in seen if text not in limitations] == []
+    assert [text for text in seen if text not in diagnose] == []
+
+
 def test_while_http_exchanges_is_hidden_route_rows_are_merged_without_request_ids() -> None:
     # ported: SideEffectsServiceTests.whileHttpExchangesIsHiddenRouteRowsAreMergedWithoutRequestIds
     service, rows = _service_with_rows()

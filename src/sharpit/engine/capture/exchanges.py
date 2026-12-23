@@ -55,11 +55,11 @@ def _iso(epoch_ns: int) -> str:
 def _headers(masker: Masker, raw: RawHeaders) -> list[dict[str, Any]]:
     grouped: dict[str, list[str]] = {}
     for name, value in raw[:MAX_HEADERS]:
-        grouped.setdefault(_cut(name.decode("latin-1"), MAX_VALUE), []).append(value.decode("latin-1"))
+        grouped.setdefault(name.decode("latin-1"), []).append(value.decode("latin-1"))
     rows: list[dict[str, Any]] = []
     for name in sorted(grouped, key=str.lower):
         values, masked = masker.mask_header(name, grouped[name])  # mask first: a cut must not hide a secret
-        rows.append({"name": name, "values": [_cut(v, MAX_VALUE) for v in values], "masked": masked})
+        rows.append({"name": _cut(name, MAX_VALUE), "values": [_cut(v, MAX_VALUE) for v in values], "masked": masked})
     return rows
 
 

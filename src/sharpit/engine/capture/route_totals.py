@@ -64,8 +64,6 @@ class RouteTotals:
         """Count one finished request, unless it crossed the last clear. ``route`` is the matched template, never the
         request's path; ``started_at`` is epoch milliseconds."""
         crossed = self._since is not None and (started_at <= self._since or duration_ns < 0)  # or may have
-        if crossed and route is None:
-            return
         cell = self._unmatched if route is None else self._cell((method, route))
         if cell is None:
             self._overflow += 1

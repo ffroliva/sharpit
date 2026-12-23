@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (195 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (197 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -741,6 +741,7 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (195 entries):
 | contract | dto:RuntimeJournalStatusDto.samplingThresholdPerSecond | partial | sharpit does not sample requests, so the key is always 0. |
 | contract | dto:RuntimeJournalStatusDto.sampledRequests | partial | sharpit does not sample requests, so the key is always 0. |
 | contract | dto:RuntimeJournalStatusDto.unsampledRequests | partial | sharpit does not sample requests, so the key is always 0. |
+| contract | route:GET /metrics/detail (masked names) | adapted | BootUI v2.8.0 shows meter names as registered, so a name finds one meter. sharpit masks a secret-shaped name: the lookup matches the real name first, then the name as shown, and refuses a shown name that several metrics share with status 400. |
 | l8a | route:POST /dismissed-findings | adapted | The refusal of a blank note names the environment variable SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE where BootUI names bootui.advisors.require-dismissal-note. |
 | l8a | route:POST /dismissed-rules/{ruleId} | partial | The console note input of BootUI AdvisorRuleViolations.vue and AdvisorDismissedFindings.vue is not yet ported, so while SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE is true the route refuses the finding fingerprint the console sends and the console cannot dismiss a single finding. |
 | rules | rule:SEC-AI-002 | n-a | BootUI inspects Spring AI and LangChain4j @Tool beans for persistence, HTTP client and mail fields, and a FastAPI application has no counterpart because Python tools are plain callables registered with a framework of the application's choice. |
@@ -896,6 +897,7 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (195 entries):
 | text-sinks | security-sinks:template-plain-text | adapted | The source is read when it is exactly a str. A subclass such as markupsafe.Markup gives no row, because reading it could run the application's code; the sensor's reason counts such sources, and internal errors, as not checked. |
 | text-sinks | dto:SideEffectsRowDto.detail:template | adapted | The check names the template's context, the Jinja2 term, instead of the template model. |
 | declared-routes | mappings:declared-secret-masked | adapted | BootUI v2.8.0 shows a declared pattern as written in Mappings and Security (`MappingsService`, `SpringMappingProvider` and `SpringSecurityService` mask nothing). sharpit masks a secret-shaped segment or matrix value of a declared route, prefix or mount path before filtering, by the rule of a request path, on every screen, finding and note that quotes it; `FULL` exposure and disabled secret masking show it as written. The path as written is kept for matching only. |
+| declared-routes | dto:OverviewDto.openApiUrl | adapted | BootUI v2.8.0 gives the address of the API documentation as configured. sharpit gives `null` when masking would hide a part of it, since a link with a masked part leads nowhere; `FULL` exposure and disabled secret masking show it as declared. |
 | ai-routes | rule:SEC-AI-001 | adapted | BootUI 2.8.0 classifies mapped Spring routes and reads their effective authorization, while sharpit classifies route-table paths and reports a route only when no required security scheme, custom or optional dependency, opaque mount or middleware that could refuse a request can guard it. An ASGI middleware declares nothing about what it checks, so any one outside Starlette's CORS, GZip, HTTPS redirect, session and trusted host, uvicorn's proxy headers and sharpit's own leaves the route unknown and is named. The rule reports one finding per route rather than per HTTP method and does not consider the presence of an AI framework. |
 | ai-routes | rule:SEC-AI-001:paths | adapted | BootUI matches its AI chat roots at the start of the path, while sharpit also reads past a leading version segment (/v1/chat, /api/v1/chat, /v1/mcp/tools) and counts any path holding the OpenAI-compatible /chat/completions segments, because Python APIs commonly version and prefix these routes. /v1/completions, /v1/responses and /v1/embeddings are not matched, as ordinary APIs use those nouns. |
 | ai-routes | rule:SEC-AUTHZ-002 | adapted | BootUI probes the filter chain's effective authorization, while sharpit reads dependency trees and middleware stacks without running them, so a middleware that could refuse a request leaves the rule unknown and is named instead of the application being reported as permitting every request. |

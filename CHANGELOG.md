@@ -135,8 +135,19 @@ and the project uses [Semantic Versioning](https://semver.org/).
   in the advisors as well. A search in Mappings no longer matches the hidden part. The masked template is the same on
   every screen; two routes that differ only in the hidden part keep their own rows and are not reported as duplicates.
   In HTTP Probe, a route picked from the list has the mask in its path: type the hidden part to send the request. The
-  `basePath` of Mappings and the `contextPath` of Overview are masked the same way. Overview's link to the API
-  documentation is unchanged: a secret in `docs_url` is still shown there.
+  `basePath` of Mappings and the `contextPath` of Overview are masked the same way.
+- `openApiUrl` of Overview, its MCP tool and its CLI command is `null` when the application's `docs_url` holds a
+  secret-shaped part, and the console then shows no link: a link with a masked part leads nowhere. Previously the address
+  was shown as declared.
+- The error text of a failed Alembic action that exceeds 4 KiB starts with a whole word: the cut no longer removes the
+  start of a key and leaves the rest.
+- A log message, a log template, an exception message and an advisor limitation that are cut before they are masked no
+  longer end in the start of a key, and HTTP Exchanges reads a header name whole before it cuts it: the value of a name longer than 1,024
+  characters is masked when the end of the name says it is a secret.
+- `GET /sharpit/api/metrics/detail` finds a metric by its real name first. Two metrics whose names differ only in a hidden
+  part gave the same answer; a masked name that fits several metrics is now refused with status 400.
+- The `diagnose_runtime_issue` MCP prompt states that the `security-sinks` sensor sees the URLs given to `httpx`, `httpx2`
+  and `aiohttp`, and what it misses. It said that these clients are not observed.
 - Runtime Insights no longer lists a reached route with a masked part as not exercised.
 - The pytest finding `sharpit.unbounded-read` names the whole route, with the prefix of its router and mounts, and masks
   only its secret-shaped part. Stored baselines of routes without such a part still match.
