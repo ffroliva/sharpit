@@ -6,6 +6,7 @@ import asyncio
 import secrets
 import sys
 from collections.abc import Callable, Iterator
+from functools import partial
 from types import ModuleType, SimpleNamespace
 from typing import Any, NamedTuple
 
@@ -147,6 +148,13 @@ def test_a_url_is_compared_as_urllib_s_is(host: Host, url: str) -> None:
     assert [(row["rawHash"], row["target"]) for row in client_rows] == [(urllib_row["rawHash"], urllib_row["target"])]
 
 
+def test_a_url_without_a_host_is_read_and_gives_no_row(host: Host) -> None:
+    host.run(_Sender().send, httpx.Request("GET", "/orders/alice"))
+    host.run(_Sender().send, httpx.Request("GET", "http://up.test/orders/alice"), request_id="r2")
+    assert host.status(SYNC).unread == 0
+    assert [row["requestId"] for row in host.rows()] == ["r2"]
+
+
 def test_userinfo_is_not_even_compared(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
     texts: list[str] = []
     match: Callable[..., Any] = RequestValues.match
@@ -163,7 +171,9 @@ def test_userinfo_is_not_even_compared(host: Host, monkeypatch: pytest.MonkeyPat
 
 def test_a_long_url_gives_a_row_without_a_target(host: Host) -> None:
     host.run(_get, "http://up.test/alice/" + "a" * 20_000)
-    assert [(row["parameter"], row["target"]) for row in host.rows()] == [("q", None)]
+    host.run(_get, "http://up.test/alice?k=" + "a" * 20_000, request_id="r2")
+    host.run(_get, "http://up.test/" + "a" * 10_000 + "/alice", request_id="r3")
+    assert [(row["requestId"], row["target"]) for row in host.rows()] == [("r1", None), ("r2", None)]
 
 
 class _OwnRequest(httpx.Request):
@@ -209,7 +219,24 @@ def _moved_parts(fields: tuple[str, ...]) -> httpx.Request:
     return _with_url(url)
 
 
+class _Trap(str):
+    """Text of the host's own class: to format or to search it would run the host's code."""
+
+    def __format__(self, _spec: str) -> str:
+        raise AssertionError("the host's code ran")
+
+    def __contains__(self, _part: object) -> bool:
+        raise AssertionError("the host's code ran")
+
+
+def _trapped(part: str) -> httpx.Request:
+    url = httpx.URL("http://up.test:81/alice?k=v")
+    url._uri_reference = url._uri_reference._replace(**{part: _Trap("alice")})
+    return _with_url(url)
+
+
 UNREAD: dict[str, Callable[[], object]] = {
+    **{f"{part} of another type": partial(_trapped, part) for part in ("scheme", "host", "port", "path", "query")},
     "subclass": lambda: _OwnRequest("GET", "http://up.test/alice"),
     "other object": lambda: "http://up.test/alice",
     "none": lambda: None,
@@ -320,6 +347,8 @@ REQREP = """
 class ClientRequest:
     def __init__(self, url):
         self.url = url
+    def __eq__(self, other):
+        raise AssertionError("the library's code ran")
 """
 CONNECTOR = """
 class BaseConnector:
@@ -349,23 +378,53 @@ def test_an_aiohttp_url_is_read_before_it_connects(host: Host, aiohttp: Callable
     assert host.targets() == ["https://up.test:8443/a b/{q}?k&flag"]
 
 
+def test_an_aiohttp_host_that_holds_the_separator_gives_no_row(host: Host, aiohttp: Callable[..., None]) -> None:
+    aiohttp("http", "up\0/alice", "/", "")
+    aiohttp("http", "up.test", "/alice", "", request_id="r2")
+    assert [row["requestId"] for row in host.rows()] == ["r2"]
+
+
 def test_an_aiohttp_redirect_gives_a_row_for_another_url_only(host: Host, aiohttp: Callable[..., None]) -> None:
     for path in ("/alice", "/alice", "/later/alice"):
         aiohttp("http", "up.test", path, "")
     assert host.targets() == ["http://up.test/{q}", "http://up.test/later/{q}"]
 
 
-@pytest.mark.parametrize("given", ["other object", "other url", "other parts"])
+@pytest.mark.parametrize("given", ["other object", "other url", "url subclass", "other parts"])
 def test_an_aiohttp_request_that_cannot_be_read_is_counted(
     host: Host, aiohttp: Callable[..., None], given: str
 ) -> None:
     kind = sys.modules["aiohttp.client_reqrep"].ClientRequest
     unset = sys.modules["yarl"].URL.__new__(sys.modules["yarl"].URL)  # as a version that names its parts otherwise
-    aiohttp(
-        request={"other object": object(), "other url": kind("http://up.test/alice"), "other parts": kind(unset)}[given]
-    )
+    own = type("Own", (sys.modules["yarl"].URL,), {"_path": property(lambda _self: "/alice")})
+    own_url = own.__new__(own)
+    own_url._scheme, own_url._netloc, own_url._query = "http", "up.test", ""
+    requests = {
+        "other object": object(),
+        "other url": kind("http://up.test/alice"),
+        "url subclass": kind(own_url),
+        "other parts": kind(unset),
+    }
+    aiohttp(request=requests[given])
     aiohttp("http", "up.test", "/alice", "", request_id="r2")
     assert (host.status(AIOHTTP).unread, host.status(AIOHTTP).errors) == (1, 0)
+    assert [row["requestId"] for row in host.rows()] == ["r2"]
+
+
+def test_an_aiohttp_call_outside_a_request_is_not_even_read(host: Host, aiohttp: Callable[..., None]) -> None:
+    host.lane.request_started()
+    asyncio.run(sys.modules["aiohttp.connector"].BaseConnector().connect(object(), [], None))
+    outside = host.status(AIOHTTP).unread
+    aiohttp(request=object())
+    assert (outside, host.status(AIOHTTP).unread) == (0, 1)
+
+
+def test_a_matcher_that_is_off_reads_no_url(host: Host) -> None:
+    host.run(_get, "http://up.test/alice", request_id="r2")
+    matcher = host.lane._matcher
+    assert matcher is not None
+    matcher.enabled = False
+    host.run(_get, "http://up.test/alice/again")
     assert [row["requestId"] for row in host.rows()] == ["r2"]
 
 

@@ -301,7 +301,16 @@ def _iter_query_pairs(  # NOSONAR - per-event path under the URL sink budgets; a
     return pairs
 
 
-def _match_text_from_parts(origin: str, raw_path: str, raw_query: str) -> str:
+def bounded_parts(origin: str, raw_path: str, raw_query: str) -> tuple[str, str, str, bool]:
+    """A URL a client already split, cut where the whole text would be, and whether it was."""
+    room = max(MAX_FIRST_LINE - len(origin), 0)
+    if len(raw_path) + len(raw_query) < room:
+        return origin, raw_path, raw_query, False
+    path = raw_path[:room]
+    return origin, path, raw_query[: max(room - len(path) - 1, 0)], True
+
+
+def match_text_from_parts(origin: str, raw_path: str, raw_query: str) -> str:
     decoded_path = raw_path if ("%" not in raw_path and SEPARATOR not in raw_path) else _decode_component(raw_path)
     trimmed_query = raw_query.rstrip("&") if raw_query.endswith("&") else raw_query
     if not trimmed_query:
@@ -418,7 +427,7 @@ def url_match_text(raw_url: str) -> str | None:
         scheme_len = 7
     else:
         parts = _split_url_slow(bounded)
-        return None if parts is None else _match_text_from_parts(parts[0], parts[1], parts[2])
+        return None if parts is None else match_text_from_parts(parts[0], parts[1], parts[2])
     slash = bounded.find("/", scheme_len)
     q = bounded.find("?", scheme_len)
     if (
@@ -440,7 +449,7 @@ def url_match_text(raw_url: str) -> str | None:
                 return f"{bounded[:slash]}{SEPARATOR}{bounded[slash:q]}{SEPARATOR}{bounded[q + 1 :]}"
             return f"{bounded[:slash]}{SEPARATOR}{bounded[slash:q]}{SEPARATOR}{bounded[q + 1 :]}="
     parts = _split_url(raw_url)
-    return None if parts is None else _match_text_from_parts(parts[0], parts[1], parts[2])
+    return None if parts is None else match_text_from_parts(parts[0], parts[1], parts[2])
 
 
 def _parse_send_line(  # NOSONAR - per-event path under the URL sink budgets; a split adds a call per event, unmeasured
@@ -526,8 +535,8 @@ def send_match_text(conn: object, data: object) -> str | None:
         target_str = target_str.partition("#")[0]
     if "?" in target_str:
         raw_path, _, raw_query = target_str.partition("?")
-        return _match_text_from_parts(origin, raw_path, raw_query)
-    return _match_text_from_parts(origin, target_str, "")
+        return match_text_from_parts(origin, raw_path, raw_query)
+    return match_text_from_parts(origin, target_str, "")
 
 
 def _render_matrix_part_raw(
@@ -636,7 +645,7 @@ class Url:
     bad_escape: bool = False
 
     @classmethod
-    def _from_parts(cls, origin: str, raw_path: str, raw_query: str, *, truncated: bool = False) -> Url:
+    def from_parts(cls, origin: str, raw_path: str, raw_query: str, *, truncated: bool = False) -> Url:
         decoded_path = _decode_component(raw_path)
         path_start = len(origin) + 1
         path_end = path_start + len(decoded_path)
@@ -679,13 +688,13 @@ class Url:
     def of(cls, raw_url: str) -> Url | None:
         """Parse a non-opaque URL string into a ``Url``, stripping userinfo and fragment."""
         parts = _split_url(raw_url)
-        return None if parts is None else cls._from_parts(parts[0], parts[1], parts[2], truncated=parts[3])
+        return None if parts is None else cls.from_parts(parts[0], parts[1], parts[2], truncated=parts[3])
 
     @classmethod
     def from_request_line(cls, conn: object, data: object) -> Url | None:
         """Parse an ``http.client.send`` connection and buffer without consuming bodies or calling properties."""
         parts = _split_send(conn, data)
-        return None if parts is None else cls._from_parts(*parts)
+        return None if parts is None else cls.from_parts(*parts)
 
     def _render_path(self, spans: Sequence[Span], formatted: Sequence[str | None], intake: Masker) -> str | None:
         if ";" not in self.raw_path and "%" not in self.raw_path:

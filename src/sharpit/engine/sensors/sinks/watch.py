@@ -171,8 +171,8 @@ def find(watch: Watch) -> CodeType | str | None:
 
 def library_type(module: str, name: str) -> type | None:
     """The class an imported library holds under ``name``, or None; never imports it or runs its ``__getattr__``."""
-    found = cast("object", sys.modules.get(module))
-    return cast("type | None", found.__dict__.get(name)) if type(found) is ModuleType else None
+    found = sys.modules.get(module)
+    return found.__dict__.get(name) if type(found) is ModuleType else None
 
 
 def _read(argument: Argument, watched: _Watched, local: Any) -> object:

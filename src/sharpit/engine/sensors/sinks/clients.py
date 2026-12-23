@@ -12,11 +12,10 @@ A request is read only when it is exactly of the library's own type, and from it
 from __future__ import annotations
 
 from functools import partial
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from sharpit.engine.sensors.sinks.checks import CheckGroup, GroupSpec
-from sharpit.engine.sensors.sinks.url import Url, url_match_text
-from sharpit.engine.sensors.sinks.values import MIN_LENGTH
+from sharpit.engine.sensors.sinks.url import SEPARATOR, Url, bounded_parts, match_text_from_parts
 from sharpit.engine.sensors.sinks.watch import Argument, Watch, WatchHub, hub, library_type
 
 if TYPE_CHECKING:
@@ -30,22 +29,26 @@ _HTTPX_PARTS = ("scheme", "userinfo", "host", "port", "path", "query", "fragment
 _field = object.__getattribute__  # what is stored, past any ``__getattribute__`` or ``__getattr__`` of the class
 
 
-def _url(scheme: object, netloc: object, path: object, query: object) -> str | None:
+type _Parts = tuple[str, str, str]  # origin, path and query; an empty origin for a URL that names no host
+
+
+def _parts(scheme: object, netloc: object, path: object, query: object) -> _Parts | None:
     if type(scheme) is not str or type(netloc) is not str or type(path) is not str:
         return None
-    base = f"{scheme}://{netloc.rpartition('@')[2]}{path}"
-    return f"{base}?{query}" if type(query) is str and query else base
+    if query is not None and type(query) is not str:
+        return None
+    return (f"{scheme}://{netloc}" if scheme and netloc else ""), path, query or ""
 
 
-def _httpx_url(library: str, request: object) -> str | None:
+def _httpx_url(library: str, request: object) -> _Parts | None:
     """The URL of an ``httpx.Request``, or None when this version stores it in a way not known here."""
     try:
         url = _field(request, "__dict__").get("url")
         if type(url) is not library_type(library, "URL"):
             return None
-        parts: Any = _field(url, "__dict__").get("_uri_reference")
-        names: Any = getattr(cast("object", type(parts)), "_fields", None)
-        if names != _HTTPX_PARTS:  # by name: a moved field would show the password
+        parts = _field(url, "__dict__").get("_uri_reference")
+        # by name: a moved field would show the password
+        if type(parts)._fields != _HTTPX_PARTS:  # pyright: ignore[reportUnknownMemberType]
             return None
     except AttributeError:
         return None
@@ -53,16 +56,19 @@ def _httpx_url(library: str, request: object) -> str | None:
     if type(host) is not str or (port is not None and type(port) is not int):
         return None
     name = f"[{host}]" if ":" in host else host
-    return _url(scheme, name if port is None else f"{name}:{port}", path, query)
+    return _parts(scheme, name if port is None else f"{name}:{port}", path, query)
 
 
-def _aiohttp_url(request: object) -> str | None:
+def _aiohttp_url(request: object) -> _Parts | None:
     """The URL of an ``aiohttp.ClientRequest``, or None when this version stores it in a way not known here."""
     try:
         url = _field(request, "__dict__").get("url")
         if type(url) is not library_type("yarl", "URL"):
             return None
-        return _url(_field(url, "_scheme"), _field(url, "_netloc"), _field(url, "_path"), _field(url, "_query"))
+        netloc = _field(url, "_netloc")
+        if type(netloc) is str and "@" in netloc:
+            netloc = netloc.rpartition("@")[2]
+        return _parts(_field(url, "_scheme"), netloc, _field(url, "_path"), _field(url, "_query"))
     except AttributeError:
         return None
 
@@ -107,14 +113,16 @@ class ClientSink(CheckGroup):
         matcher = self._matcher
         if request is None or not matcher.enabled:
             return
-        raw = cast("str | None", watch.read(*values))
-        if raw is None:
+        read: _Parts | None = watch.read(*values)
+        if read is None:
             self.unread(caller)
             return
-        text = url_match_text(raw)
-        if text is None or len(text) < MIN_LENGTH:
+        if not read[0] or SEPARATOR in read[0]:
             return
+        origin, path, query, cut = bounded_parts(*read)
+        text = match_text_from_parts(origin, path, query)
         match = matcher.match_trusted(request, text, "url")
-        if match.names and (parsed := Url.of(raw)) is not None:
+        if match.names:
+            parsed = Url.from_parts(origin, path, query, truncated=cut)
             for row in matcher.check_url(parsed, request, match, matched_text=text):
                 matcher.hand_over(dict(row))
