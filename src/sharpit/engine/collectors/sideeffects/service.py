@@ -81,6 +81,12 @@ def _checks_reason(groups: Mapping[str, GroupStatus]) -> str:
     return f"Security checks: {', '.join(on) or 'none run'}{f'; off: {"; ".join(off)}' if off else ''}. "
 
 
+_CHECKS_UNSEEN = (
+    " An XML parser is seen where setFeature turns external entities on for an xml.sax parser or filter; lxml, another"
+    " SAX reader, and a handler set on a pyexpat parser are not seen."
+)
+
+
 def checks_line(groups: Mapping[str, GroupStatus]) -> str:
     """What the check rows cannot show, with the counts of what was seen and left out."""
     runtime = sum(group.runtime_calls for group in groups.values())
@@ -89,6 +95,7 @@ def checks_line(groups: Mapping[str, GroupStatus]) -> str:
     return (
         "Security checks: a function is watched from the first request after its module was imported, and only while"
         " it is Python code. A call by a library is listed apart from the application's own."
+        f"{_CHECKS_UNSEEN}"
         f" Not listed: {runtime} calls made by Python's standard library or sharpit, {unread} calls whose argument"
         f" was not of a type the check reads, {errors} internal errors."
     )

@@ -78,6 +78,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
   sensor holds one `sys.monitoring` tool id. The sensor's reason counts the requests it could not read. The URL text a
   call was given is compared as well as the URL the library makes of it, so `../admin` in a path gives a row; a `URL`
   object, a request built beforehand, `requests` and `urllib3` are compared only after `../` is resolved.
+- The `security-sinks` sensor lists a call that turns external entity resolution on for an `xml.sax` parser or filter,
+  adapted from BootUI's XML parser check, with its call site and without a request value. Python's parsers leave external
+  entities off, so a parser with its defaults gives no row. `lxml`, another SAX reader and a handler set on a `pyexpat`
+  parser are not observed. The sensor is off by default; while it is on and `xml.sax` is loaded, it holds one
+  `sys.monitoring` tool id.
 
 ### Changed
 
@@ -85,8 +90,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
   `transactional-listener-skipped`, `after-commit-writes` and `paged-without-order` does not apply, instead of
   reporting that sharpit has not implemented it.
 - The `security-sinks` sensor can be switched on without `SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true`. It then runs
-  its security checks only and holds no request value. No check runs in this version: the sensor's reason in Side
-  Effects reads "Security checks: none run". Previously the switch was not offered.
+  its security checks only and holds no request value. Previously the switch was not offered.
 - The Live Activity panel is action-capable, as in BootUI: `SHARPIT_READ_ONLY` and
   `SHARPIT_PANELS_ACTIVITY_READ_ONLY` refuse its action, and `GET /sharpit/api/panels` reports it as read-only then.
 - The FastAPI advisor no longer evaluates its framework-neutral checks on an application that serves no FastAPI

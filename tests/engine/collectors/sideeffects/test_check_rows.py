@@ -80,10 +80,10 @@ def test_the_sentences_name_who_asked_and_what_to_check() -> None:
         " Check that it protects nothing that matters; AES-GCM is the usual choice."
     )
     assert wording.check_detail(
-        "XML parser with external entities", "lxml.etree.XMLParser", "shop:read", "application", None
+        "XML parser with external entities", "xml.sax.expatreader.ExpatParser", "shop:read", "application", None
     ) == (
-        "Application code at `shop:read` created an XML parser from lxml.etree.XMLParser without disabling DOCTYPE"
-        " declarations or external entity resolution. Disable external entities and DTDs when parsing untrusted XML."
+        "Application code at `shop:read` enabled external entity resolution on xml.sax.expatreader.ExpatParser."
+        " Disable external entities and DTDs when parsing untrusted XML."
     )
 
 
@@ -96,7 +96,7 @@ def test_the_sentences_name_who_asked_and_what_to_check() -> None:
         ),
         (
             "XML parser with external entities",
-            "A caller no longer on the stack, through `asyncio.events:run`, created an XML parser from MD5 without",
+            "A caller no longer on the stack, through `asyncio.events:run`, enabled external entity resolution on MD5.",
         ),
     ],
 )
@@ -110,6 +110,12 @@ def test_a_library_row_whose_frame_was_not_kept_is_still_worded_as_a_librarys() 
     assert wording.check_detail("weak digest", "MD5", None, "library", None).startswith(
         "Weak algorithm MD5 requested by library code (frame not kept) (no application frame on the stack)."
     )
+
+
+def test_a_limitation_names_what_the_checks_cannot_see() -> None:
+    _, line = _sinks({"digests": DIGESTS})
+    assert "lxml" in line
+    assert "a handler set on a pyexpat parser" in line
 
 
 def _sinks(groups: dict[str, GroupStatus], *, on: bool = True, matching: bool = False) -> tuple[dict[str, Any], str]:

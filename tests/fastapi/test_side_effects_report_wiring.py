@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from fastapi import FastAPI
 from sharpit import install
+from sharpit.engine.sensors.sinks import checks
 from sharpit.fastapi.adapter import SharpitHandle
 
 API = "/sharpit/api"
@@ -102,6 +103,7 @@ def test_the_security_sinks_sensor_off_names_the_setting_and_the_restart(
 
 
 def _forget_watched_libraries(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(checks, "CHECK_GROUPS", ())
     for name in ("jinja2.environment", "httpx", "httpx2", "aiohttp.connector"):
         monkeypatch.delitem(sys.modules, name, raising=False)
 

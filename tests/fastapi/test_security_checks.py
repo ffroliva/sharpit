@@ -6,6 +6,8 @@ import asyncio
 import gc
 import sys
 import weakref
+import xml.sax
+import xml.sax.expatreader
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
@@ -26,6 +28,7 @@ from sharpit.fastapi.adapter import SharpitHandle
 API = "/sharpit/api"
 CRYPTO = "sharpit_test_crypto"
 SWITCH = f"{API}/java-agent/sensors/security-sinks"
+BUILT_IN = checks.CHECK_GROUPS  # what an installed console watches, before the fixture puts its one group in place
 
 
 def _ids() -> list[str | None]:
@@ -94,6 +97,29 @@ def test_checks_run_with_request_values_off_and_hold_nothing(tmp_path: Path) -> 
         ("GET /sign/{name}", "weak digest", "MD5", None)
     ]
     assert shown["sensor"]["state"] == "recording"
+
+
+def test_an_installed_console_lists_a_parser_that_resolves_external_entities(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(checks, "CHECK_GROUPS", BUILT_IN)
+    app, handle = _app(tmp_path)
+
+    @app.get("/feed")
+    def feed() -> str:
+        xml.sax.make_parser().setFeature(xml.sax.handler.feature_external_ges, True)
+        return "ok"
+
+    with _client(app) as client:
+        client.get("/idle")
+        before = _sensor(client)["rows"]
+        client.get("/feed")
+        shown = _sensor(client)
+    handle.uninstall_capture()
+    [row] = shown["rows"] or [{}]
+    assert before == []
+    assert (row.get("attribution"), row.get("target")) == ("GET /feed", "xml.sax.expatreader.ExpatParser")
+    assert "XML parsers" in shown["sensor"]["reason"]
 
 
 def test_httpx_sends_belong_to_the_request_that_made_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

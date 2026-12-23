@@ -1,7 +1,8 @@
 """Budgets of the security checks: what a watched call, a recorded one, a request start and a request end add.
 
 One child interpreter times the sensor on against off, the two alternating round by round, through ``build_lane`` with
-one group on a function of its own. See docs/development/overhead-budgets.md.
+one group on a function of its own. A second one times the groups sharpit ships, each on the function it watches. See
+docs/development/overhead-budgets.md.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from tests.overhead import Paired, check_budget
 CALLS = 2_000
 ROUNDS = 15
 WATCHED_CALL_BUDGET = 4.0e-6  # a watched call whose argument is nothing to report
+TWO_ARGUMENTS_BUDGET = 6.0e-6  # as for the other sinks: a watched call that reads two arguments
 RECORDED_CALL_BUDGET = 40.0e-6  # a reported call: attribution and one row in the queue, not its later move
 REQUEST_START_BUDGET = 1.0e-6  # a host request while one group waits, or while six coroutines are watched
 REQUEST_END_BUDGET = 1.0e-6  # a request end with nothing to move
@@ -32,6 +34,7 @@ from sharpit.engine.sensors.sinks import checks
 from sharpit.engine.sensors.sinks.watch import Argument, Watch
 
 CALLS, ROUNDS, FEW = @CALLS@, @ROUNDS@, @FEW@
+BUILT_IN = checks.CHECK_GROUPS
 crypto = types.ModuleType("budget_crypto")
 exec("def digest(name): return name", crypto.__dict__)
 for position in range(6):
@@ -103,12 +106,52 @@ print(json.dumps({"empty": empty, "few": few, "strong": strong, "weak": weak, "i
     .replace("@FEW@", str(FEW))
 )
 
+# one watched function for each path: a call with nothing to report, and one that gives a row
+BUILT_IN_CHILD = (
+    CHILD[: CHILD.index("watched = lane_for")]
+    + """
+def timed(call):
+    start = time.perf_counter()
+    for _ in range(CALLS):
+        call()
+    return (time.perf_counter() - start) / CALLS
+
+result = {}
+built_in = lane_for(*BUILT_IN)  # before any library is imported
+result["waiting"] = rounds(built_in, lambda: starts(built_in))
+import xml.sax, xml.sax.expatreader
+parser, features = xml.sax.make_parser(), xml.sax.handler
+paths = {
+    "setFeature": (lambda: parser.setFeature(features.feature_namespaces, False),
+                   lambda: parser.setFeature(features.feature_external_ges, True)),
+}
+for name, (nothing, row) in paths.items():
+    result[name] = rounds(built_in, lambda: timed(nothing))
+    assert not built_in.rows.drain("security-sinks")
+    dropped = built_in.rows.dropped("security-sinks")
+    result[name + ", one row"] = rounds(built_in, lambda: timed(row))
+    seen = len(built_in.rows.drain("security-sinks")) + built_in.rows.dropped("security-sinks") - dropped
+    assert seen == CALLS * ROUNDS, (name, seen)
+print(json.dumps(result))
+"""
+)
+BUILT_IN_PATHS = ("setFeature",)
+
+
+def _run(child: str) -> dict[str, Any]:
+    done = subprocess.run([sys.executable, "-I", "-c", child], capture_output=True, text=True, timeout=120, check=False)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+@pytest.fixture(scope="module")
+def built_in() -> dict[str, Any]:
+    return _run(BUILT_IN_CHILD)
+
 
 @pytest.fixture(scope="module")
 def measured() -> dict[str, Any]:
-    done = subprocess.run([sys.executable, "-I", "-c", CHILD], capture_output=True, text=True, timeout=120, check=False)
-    assert done.returncode == 0, done.stderr
-    return json.loads(done.stdout)
+    return _run(CHILD)
 
 
 def test_watch_callback_overhead(measured: dict[str, Any]) -> None:
@@ -136,3 +179,18 @@ def test_request_end_overhead_with_nothing_to_move(measured: dict[str, Any]) -> 
 
 def test_request_end_overhead_with_a_few_rows(measured: dict[str, Any]) -> None:
     check_budget("request end, five rows", Paired(*measured["few"]), FEW_ROWS_BUDGET, "us/end", 1e-6)
+
+
+@pytest.mark.parametrize("path", BUILT_IN_PATHS)
+def test_built_in_check_overhead_with_nothing_to_report(built_in: dict[str, Any], path: str) -> None:
+    check_budget(f"{path}, nothing to report", Paired(*built_in[path]), TWO_ARGUMENTS_BUDGET, "us/call", 1e-6)
+
+
+@pytest.mark.parametrize("path", BUILT_IN_PATHS)
+def test_built_in_check_overhead_of_a_row(built_in: dict[str, Any], path: str) -> None:
+    check_budget(f"{path}, one row", Paired(*built_in[f"{path}, one row"]), RECORDED_CALL_BUDGET, "us/call", 1e-6)
+
+
+def test_request_start_overhead_while_the_built_in_groups_wait(built_in: dict[str, Any]) -> None:
+    waiting = Paired(*built_in["waiting"])
+    check_budget("request start, built-in groups waiting", waiting, REQUEST_START_BUDGET, "us/start", 1e-6)

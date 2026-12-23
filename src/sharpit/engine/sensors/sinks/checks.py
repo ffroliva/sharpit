@@ -26,6 +26,7 @@ from sharpit.engine.capture.frames import (
     is_runtime_frame,
 )
 from sharpit.engine.sensors.rows import HandOver
+from sharpit.engine.sensors.sinks.libraries import XML_PARSERS
 from sharpit.engine.sensors.sinks.watch import Watch, WatchHub, find, hub, module_name
 
 SECURITY_SINKS = "security-sinks"
@@ -79,8 +80,8 @@ class GroupSpec:
     unread: str = PLAIN  # why a call was not read, for the sensor's reason
 
 
-# no group in this version: a group is listed here only together with the watches that record it
-CHECK_GROUPS: tuple[GroupSpec, ...] = ()
+# one group for each library: a function renamed in one of them leaves the checks of the others on
+CHECK_GROUPS: tuple[GroupSpec, ...] = (GroupSpec("xml-parsers", "XML parsers", XML_PARSER, XML_PARSERS),)
 
 
 @dataclass(frozen=True, slots=True)

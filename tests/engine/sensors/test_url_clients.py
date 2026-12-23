@@ -20,7 +20,7 @@ from sharpit.engine.collectors.sideeffects.service import _sinks_reason
 from sharpit.engine.sensors.allocator import TOOL_IDS
 from sharpit.engine.sensors.audit import AuditHub
 from sharpit.engine.sensors.lane import SensorLane, build_lane
-from sharpit.engine.sensors.sinks import clients
+from sharpit.engine.sensors.sinks import checks, clients
 from sharpit.engine.sensors.sinks.values import RequestValues
 
 CLIENTS = ("httpx", "httpx2", "aiohttp.connector", "aiohttp.client_reqrep", "yarl")
@@ -62,6 +62,7 @@ class Host(SimpleNamespace):
 
 @pytest.fixture
 def host(monkeypatch: pytest.MonkeyPatch) -> Iterator[Host]:
+    monkeypatch.setattr(checks, "CHECK_GROUPS", ())  # they hold the same tool id
     monkeypatch.delitem(sys.modules, "jinja2.environment", raising=False)
     for name in CLIENTS[1:]:
         monkeypatch.delitem(sys.modules, name, raising=False)

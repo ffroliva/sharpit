@@ -12,25 +12,21 @@ import sys
 import threading
 from collections.abc import Callable, Iterator
 from types import ModuleType
-from typing import Any
 
 import pytest
+from tests.engine.sensors.check_lane import PACKAGES, STDLIB, Lane, module_at, tool_owners
 from tests.engine.sensors.own_code import as_own
 
 from sharpit.engine.capture import frames
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.sensors import rows
-from sharpit.engine.sensors.allocator import TOOL_IDS
-from sharpit.engine.sensors.audit import AuditHub
-from sharpit.engine.sensors.lane import SensorLane, build_lane
+from sharpit.engine.sensors.lane import build_lane
 from sharpit.engine.sensors.sinks import checks
 from sharpit.engine.sensors.sinks.checks import WEAK_CIPHER, WEAK_DIGEST, GroupSpec
 from sharpit.engine.sensors.sinks.watch import Argument, Watch
 
 CRYPTO = "sharpit_test_crypto"
-STDLIB = os.path.dirname(os.__file__)
-PACKAGES = os.path.join(STDLIB, "site-packages")
 CALLER = """
 import asyncio
 import functools
@@ -91,12 +87,6 @@ def run(how, crypto, library):
 """
 
 
-def _module(name: str, filename: str, source: str) -> ModuleType:
-    module = ModuleType(name)
-    exec(compile(source, filename, "exec"), module.__dict__)
-    return module
-
-
 NAME = (Argument("name"),)
 
 
@@ -121,7 +111,7 @@ RENAMED = GroupSpec(
 def crypto() -> Iterator[ModuleType]:
     source = "def digest(name):\n    return name\n\ndef cipher(name):\n    return name\n"
     source += "\nasync def send(name):\n    return name\n"
-    module = _module(CRYPTO, os.path.join(PACKAGES, "crypto.py"), source)
+    module = module_at(CRYPTO, os.path.join(PACKAGES, "crypto.py"), source)
     sys.modules[CRYPTO] = module
     yield module
     sys.modules.pop(CRYPTO, None)
@@ -129,60 +119,17 @@ def crypto() -> Iterator[ModuleType]:
 
 @pytest.fixture
 def shop() -> ModuleType:
-    return _module("shop", os.path.join(os.getcwd(), "shop.py"), CALLER)
+    return module_at("shop", os.path.join(os.getcwd(), "shop.py"), CALLER)
 
 
 @pytest.fixture
 def library() -> ModuleType:
-    return _module("acme.digests", os.path.join(PACKAGES, "acme", "digests.py"), CALLER)
+    return module_at("acme.digests", os.path.join(PACKAGES, "acme", "digests.py"), CALLER)
 
 
 @pytest.fixture
 def stdlib() -> ModuleType:
-    return _module("pretend_uuid", os.path.join(STDLIB, "pretend_uuid.py"), CALLER)
-
-
-class Lane:
-    def __init__(self, lane: SensorLane, journal: RuntimeJournal, hooks: list[Any]) -> None:
-        self.lane = lane
-        self.journal = journal
-        self.hooks = hooks
-
-    def rows(self) -> list[dict[str, Any]]:
-        return self.lane.rows.drain("security-sinks")
-
-    def status(self, group: str = "weak-digests") -> checks.GroupStatus:
-        return self.lane.check_groups()[group]
-
-
-def _ids() -> list[str | None]:
-    return [sys.monitoring.get_tool(i) for i in TOOL_IDS]
-
-
-@pytest.fixture
-def build(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., Lane]]:
-    if _ids() != [None, None]:
-        pytest.skip("tool ids 3 and 4 are occupied")
-    made: list[Lane] = []
-
-    def _build(
-        *groups: GroupSpec, configured: tuple[str, ...] = ("security-sinks",), request_values: bool = False
-    ) -> Lane:
-        monkeypatch.setattr(checks, "CHECK_GROUPS", groups)
-        journal, hooks = RuntimeJournal(), []
-        audit = AuditHub(add_hook=hooks.append)
-        lane = build_lane(
-            configured, journal, lambda path: path, audit=audit, request_values=request_values, context_id="app"
-        )
-        assert lane is not None
-        made.append(Lane(lane, journal, hooks))
-        lane.attach()
-        return made[-1]
-
-    yield _build
-    for lane in made:
-        lane.lane.detach()
-    assert _ids() == [None, None]
+    return module_at("pretend_uuid", os.path.join(STDLIB, "pretend_uuid.py"), CALLER)
 
 
 # ---- rows and attribution ----
@@ -553,10 +500,10 @@ def test_a_spent_group_gives_its_tool_id_back_at_the_next_request(
     lane = build(DIGESTS)
     for _ in range(checks.MAX_ERRORS):
         crypto.digest("broken")
-    held = _ids()
+    held = tool_owners()
     lane.lane.request_started()
     assert held == ["sharpit", None]
-    assert _ids() == [None, None]
+    assert tool_owners() == [None, None]
 
 
 def test_the_hosts_own_recursion_limit_does_not_use_up_a_groups_budget(
@@ -590,7 +537,7 @@ def test_nothing_is_recorded_watched_or_hooked_while_the_sensor_is_not_enabled(
     lane.lane.switch("security-sinks", False)
     lane.lane.request_started()
     crypto.digest("MD5")
-    ids = _ids()
+    ids = tool_owners()
     lane.lane.switch("security-sinks", True)
     crypto.digest("MD5")
     assert ids == [None, None]
@@ -626,14 +573,14 @@ def test_every_way_of_stopping_the_sensor_frees_the_tool_id(
     build: Callable[..., Lane], crypto: ModuleType, stop: str
 ) -> None:
     lane = build(DIGESTS)
-    during = _ids()
+    during = tool_owners()
     if stop == "pause":
         lane.lane.pause("security-sinks")
     elif stop == "switch":
         lane.lane.switch("security-sinks", False)
     else:
         lane.lane.detach()
-    after = _ids()
+    after = tool_owners()
     crypto.digest("MD5")
     assert during == ["sharpit", None]
     assert after == [None, None]
