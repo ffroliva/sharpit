@@ -59,6 +59,7 @@ Kind = Literal["sql", "command", "file", "url", "expression", "template"]
 _HASH_KEY = os.urandom(32)
 _BAD_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
 _NAME = re.compile(rf"[A-Za-z0-9_.\-\[\]]{{1,{MAX_NAME}}}")
+_NOT_PLAIN = re.compile(r"[^a-z0-9_\-]")
 _PATH_TYPES = (str, int, float, uuid.UUID)
 
 type _Pair = tuple[str | None, str]
@@ -107,6 +108,7 @@ class _Entry:
         "misses_order",
         "names",
         "path_pending",
+        "plain",
         "prefix",
         "raw_names",
         "render_chars",
@@ -124,6 +126,7 @@ class _Entry:
         self.values: list[str] = []
         self.names: list[str] = []
         self.raw_names: list[str | None] = []  # as the request gave them, None for one that does not decode
+        self.plain: bool | None = None  # asked for by the HTTP clients only
         self.prefix = ""
         self.value_chars = 0
         self.misses: set[object] = set()
@@ -431,6 +434,7 @@ class RequestValues:
     def _add_pairs(self, entry: _Entry, pairs: list[_Pair]) -> None:
         for name, value in pairs:
             self._count_add(entry, name, value)
+        entry.plain = None
         entry.prefix = entry.values[0] if len(entry.values) == 1 else os.path.commonprefix(entry.values)
 
     def _sweep(self) -> None:
@@ -513,6 +517,19 @@ class RequestValues:
                 _remember(entry.seen, MATCHED_HASHES, match.text_hash)
         finally:
             entry.lock.release()
+
+    def plain(self, request_id: str) -> bool:
+        """Whether every value of the request holds small letters, digits, ``-`` and ``_`` only.
+
+        An HTTP client writes such a value as it is given, or drops it with the path segment a ``..`` removes. One with
+        a dot, a capital, a colon or a space may be written in another way.
+        """
+        entry = self._entries.get(request_id)
+        if entry is None:
+            return True
+        if entry.plain is None:
+            entry.plain = _NOT_PLAIN.search("-".join(entry.values)) is None
+        return entry.plain
 
     def charge_render_budget(self, request_id: str, chars: int, budget: int) -> bool:
         """Charge ``chars`` against this request's target-render budget; return False once spent (fail closed)."""

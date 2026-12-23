@@ -72,7 +72,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
   before the call connects, so a host that does not resolve gives a row too. `requests`, `urllib3` and `http.client` are
   still seen only once connected, and `httpx` only with the URL a call starts with, not one a redirect leads to. A call
   the application makes to itself through `ASGITransport` gives a row. While one of the three libraries is watched, the
-  sensor holds one `sys.monitoring` tool id. The sensor's reason counts the requests it could not read.
+  sensor holds one `sys.monitoring` tool id. The sensor's reason counts the requests it could not read. The URL text a
+  call was given is compared as well as the URL the library makes of it, so `../admin` in a path gives a row; a `URL`
+  object, a request built beforehand, `requests` and `urllib3` are compared only after `../` is resolved.
 
 ### Changed
 
@@ -98,6 +100,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- An outbound URL row of the `security-sinks` sensor hides its host when the host holds a secret, such as an AWS access
+  key ID used as a subdomain, whichever client made the call and at every exposure. Side Effects, its MCP tool and its
+  CLI command showed such a host. A JWT or a Google API key in a host that the client wrote in small letters is not
+  recognized.
 - An invalid `SHARPIT_VULNERABILITIES_OSV_BASE_URI` disables OSV scanning, and an invalid
   `SHARPIT_VULNERABILITIES_EPSS_BASE_URI` skips EPSS enrichment. Both previously fell back to the public endpoint, so a
   mistyped private mirror address sent the dependency inventory or CVE identifiers to a third party. A URI with user

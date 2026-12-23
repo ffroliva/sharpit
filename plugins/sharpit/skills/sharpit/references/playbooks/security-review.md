@@ -70,6 +70,9 @@ default), sharpit matches request query and path parameter values that arrive un
 outbound URL (`urllib`, `http.client`, `requests`, `urllib3`, `httpx`, `httpx2`, or `aiohttp`), an expression given to
 `eval`, `exec`, or `compile`, a template given to Jinja2 as text, or SQL statement text only while SQL Trace captures it (SQLAlchemy and `sqlite3`), with the values redacted.
 `http.client`, `requests`, and `urllib3` are seen only once connected, so a host that does not resolve gives no row.
+A value with `../` that reaches a URL gives no row through `requests` or `urllib3`, nor through `httpx`, `httpx2`, or
+`aiohttp` when the call was given a `URL` object or a request built before it: these clients resolve the path first. Read
+that code for path traversal; no row is not a clean result.
 An expression or template row appears only once a second request with another value confirms it. It does not check text a
 Jinja2 loader returns, another template engine, or directory lookups, and it does not follow a transformed value. A command is seen only while the `processes` sensor
 records, and a file path only while the `files` sensor records.

@@ -172,6 +172,26 @@ def mask_url_target(target: str, masker: Masker | None = None) -> str:
     return origin + "/".join(segments)
 
 
+def _shown_origin(origin: str, intake: Masker) -> str:
+    """``origin``, its host hidden when it holds a secret, at every exposure.
+
+    httpx and yarl store a host in lower case, so it is read in capitals too. What only a mix of both tells apart (a
+    JWT, a Google API key) is not recognized in lower case.
+    """
+    scheme, _, authority = origin.partition("://")
+    host, _, port = authority.rpartition(":")
+    if not host or not port.isdecimal():
+        host = authority
+    capitals = host.upper()
+    if (
+        is_secret_value(f"{host} {capitals}")  # two words, one scan
+        or intake.holds_never_shown(capitals)
+        or ("eyJ" in host and intake.mask_text(host) != host)  # a JWT between other labels
+    ):
+        return f"{scheme}://{MASK}"
+    return origin
+
+
 def _build_origin(scheme: str, host: str, port: int | None, *, drop_default_port: bool = False) -> str:
     clean_host = host.rpartition("@")[2] if "@" in host else host
     if ":" in clean_host and not clean_host.startswith("["):
@@ -751,7 +771,7 @@ class Url:
         masked_path = self._render_path(spans, formatted, intake)
         if masked_path is None:
             return None
-        out: list[str] = [self.origin, masked_path]
+        out: list[str] = [_shown_origin(self.origin, intake), masked_path]
         for idx, (key_start, key_end) in enumerate(self.key_spans):
             key = redact_span(self.text, key_start, key_end, spans, formatted)
             if key is None:

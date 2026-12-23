@@ -43,6 +43,8 @@ _RAISE = opcode.opmap["RAISE_VARARGS"]
 _OWN = __file__.removesuffix(os.path.join("engine", "sensors", "sinks", os.path.basename(__file__)))  # sharpit/
 _PYTHON = (os.path.dirname(os.__file__) + os.sep, "<frozen ")
 _type_name = type.__dict__["__name__"].__get__  # a metaclass may define a ``__name__`` of its own
+# past a ``get`` of the globals' own class
+_global = cast("Callable[[dict[str, Any], str], object]", dict.get)  # pyright: ignore[reportUnknownMemberType]
 _UNREAD = object()
 _identity = object.__hash__  # one per live object, as ``id()``, which is an audit event the sensor's hook receives
 _UNSHARED = 3  # references to a frame's 3.12 locals dictionary while only this callback uses it
@@ -198,13 +200,34 @@ def _read(argument: Argument, watched: _Watched, local: Any) -> object:
 
 def module_name(frame: FrameType) -> str | None:
     """The frame's ``__name__`` when it is an exact string: a module's globals are the host's objects."""
-    name = dict[str, object].get(frame.f_globals, "__name__")
+    name = _global(frame.f_globals, "__name__")
     return name if type(name) is str else None
 
 
 def _same_package(caller: FrameType | None, module: str) -> bool:
     name = None if caller is None else module_name(caller)
     return name is not None and name.partition(".")[0] == module.partition(".")[0]
+
+
+def library_argument(caller: FrameType | None, package: str, name: str) -> str | None:
+    """The plain str that the watched library's own calling function holds as ``name``, or None.
+
+    That is the function that made the watched call or the one that called it, both in a module that starts with
+    ``package`` (``"httpx."``): the variables of the host's own functions are not read.
+    """
+    for _ in range(2):  # without ``f_code``, whose reading is an audit event the sensor's hook receives
+        if caller is None or type(module := _global(caller.f_globals, "__name__")) is not str:
+            return None
+        if not module.startswith(package):
+            return None
+        local: Any = caller.f_locals
+        value: object = local.get(name)
+        if type(local) is dict and sys.getrefcount(cast("object", local)) <= _UNSHARED:  # as in ``_deliver``
+            local.clear()
+        if type(value) is str:
+            return value
+        caller = caller.f_back
+    return None
 
 
 class WatchHub:
@@ -417,13 +440,15 @@ class WatchHub:
         try:
             if watch.arguments:
                 local = frame.f_locals
-            values = tuple([_read(argument, watched, local) for argument in watch.arguments])
-            for value in values:  # by identity: ``in`` could run the ``__eq__`` of a library's object
+            values: list[object] = []
+            for argument in watch.arguments:
+                value = _read(argument, watched, local)
                 if value is _UNREAD:
                     watcher.unread(caller)
                     break
+                values.append(value)
             else:
-                watcher.seen(watch, values, caller, request)
+                watcher.seen(watch, tuple(values), caller, request)
         finally:
             # 3.12 only; what another tool holds as well is left to it
             if type(local) is dict and sys.getrefcount(cast("object", local)) <= _UNSHARED:
