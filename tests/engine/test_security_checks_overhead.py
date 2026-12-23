@@ -119,6 +119,13 @@ def timed(call):
 result = {}
 built_in = lane_for(*BUILT_IN)  # before any library is imported
 result["waiting"] = rounds(built_in, lambda: starts(built_in))
+import importlib.util
+spec = importlib.util.find_spec("colorsys")
+loader = importlib.util.LazyLoader(spec.loader)
+lazy = sys.modules["Crypto.Cipher.AES"] = importlib.util.module_from_spec(spec)
+loader.exec_module(lazy)
+result["lazy"] = rounds(built_in, lambda: starts(built_in))
+assert type(lazy) is not types.ModuleType, "the lazy module was loaded"
 import hashlib, xml.sax, xml.sax.expatreader
 base, aes = types.ModuleType("cryptography.hazmat.primitives.ciphers.base"), types.ModuleType("Crypto.Cipher.AES")
 exec("class Cipher:\\n    def __init__(self, algorithm, mode, backend=None): pass", base.__dict__)
@@ -202,3 +209,8 @@ def test_built_in_check_overhead_of_a_row(built_in: dict[str, Any], path: str) -
 def test_request_start_overhead_while_the_built_in_groups_wait(built_in: dict[str, Any]) -> None:
     waiting = Paired(*built_in["waiting"])
     check_budget("request start, built-in groups waiting", waiting, REQUEST_START_BUDGET, "us/start", 1e-6)
+
+
+def test_request_start_overhead_while_a_module_waits_to_be_loaded_lazily(built_in: dict[str, Any]) -> None:
+    waiting = Paired(*built_in["lazy"])
+    check_budget("request start, one module not loaded yet", waiting, REQUEST_START_BUDGET, "us/start", 1e-6)

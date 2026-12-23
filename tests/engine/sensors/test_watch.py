@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import importlib.machinery
+import importlib.util
 import subprocess
 import sys
 import threading
@@ -774,6 +776,68 @@ def test_a_module_still_being_imported_is_waited_for_not_given_up(hub: WatchHub)
         sys.modules.pop(LIBRARY, None)
     assert during == (None, (LIBRARY,))
     assert recorder.values == ["md5"]
+
+
+class _Loader:
+    """Runs ``SOURCE`` as the module's body, and says so."""
+
+    def __init__(self) -> None:
+        self.ran = 0
+
+    def create_module(self, _spec: object) -> None:
+        return None
+
+    def exec_module(self, module: ModuleType) -> None:
+        self.ran += 1
+        exec(SOURCE, module.__dict__)
+
+
+@pytest.fixture
+def lazy(monkeypatch: pytest.MonkeyPatch) -> tuple[ModuleType, _Loader]:
+    """The library as ``importlib.util.LazyLoader`` leaves it: in ``sys.modules``, its body not run yet."""
+    inner = _Loader()
+    loader = importlib.util.LazyLoader(inner)  # type: ignore[arg-type]
+    module = importlib.util.module_from_spec(importlib.machinery.ModuleSpec(LIBRARY, loader))
+    monkeypatch.setitem(sys.modules, LIBRARY, module)
+    loader.exec_module(module)
+    return module, inner
+
+
+def test_a_module_loaded_lazily_is_waited_for_and_watched_once_it_ran(
+    hub: WatchHub, lazy: tuple[ModuleType, _Loader]
+) -> None:
+    module, loader = lazy
+    recorder = Recorder()
+    hub.enable(recorder)
+    hub.refresh()
+    before = (recorder.reason, recorder.waiting)
+    ran_by_the_hub = loader.ran
+    module.new("missed")
+    hub.refresh()
+    module.new("md5")
+    assert before == (None, (LIBRARY,))
+    assert ran_by_the_hub == 0
+    assert loader.ran == 1
+    assert recorder.waiting == ()
+    assert recorder.values == ["md5"]
+
+
+def test_a_module_not_run_yet_asks_for_no_new_look(
+    hub: WatchHub, lazy: tuple[ModuleType, _Loader], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorder = Recorder()
+    hub.enable(recorder)
+    looks: list[None] = []
+    settle = hub._settle
+    monkeypatch.setattr(hub, "_settle", lambda: looks.append(None) or settle())
+    hub.refresh()
+    hub.refresh()
+    unchanged = len(looks)
+    lazy[0].new("missed")
+    hub.refresh()
+    hub.refresh()
+    assert unchanged == 0
+    assert len(looks) == 1
 
 
 def test_a_loaded_module_beside_a_missing_one_is_watched(hub: WatchHub, library: ModuleType) -> None:
