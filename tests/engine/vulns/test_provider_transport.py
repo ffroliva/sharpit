@@ -6,20 +6,19 @@ The servers are real loopback sockets, because urllib's redirect, proxy and TLS 
 from __future__ import annotations
 
 import gzip
+import http.client
 import json
 import pickle
 import secrets
 import socket
 import ssl
-import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import closing
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
 import pytest
+from loopback import CHUNKED, Answer, Serve, drip, flood, listening, peak, reply, serving
 from tlscert import dns_name, ip_name, write_certificate
 
 from conftest import SideEffectGuard
@@ -36,8 +35,6 @@ WHAT = "Acme SCA query"
 LIMIT = 1000
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
 
-Answer = Callable[[BaseHTTPRequestHandler], None]
-
 
 @pytest.fixture
 def token() -> str:
@@ -51,91 +48,10 @@ def no_proxy_variables(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name.lower(), raising=False)
 
 
-class Server:
-    """A loopback HTTP server that records what it receives and answers with ``answer``."""
-
-    def __init__(self, answer: Answer, certificate: tuple[Path, Path] | None = None) -> None:
-        self.requests: list[tuple[str, str, dict[str, str], bytes]] = []
-        recorded = self.requests
-
-        class Handler(BaseHTTPRequestHandler):
-            def handle_any(self) -> None:
-                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-                headers = {name.lower(): value for name, value in self.headers.items()}
-                recorded.append((self.command, self.path, headers, body))
-                answer(self)
-
-            do_GET = do_PUT = do_POST = do_CONNECT = handle_any
-
-            def log_message(self, format: str, *args: Any) -> None:
-                return
-
-        class Quiet(ThreadingHTTPServer):
-            def handle_error(self, request: Any, client_address: Any) -> None:
-                return  # a client that gave up mid-answer is what the tests ask for
-
-        self._server = Quiet(("127.0.0.1", 0), Handler)
-        self.port: int = self._server.server_address[1]
-        self.scheme = "http" if certificate is None else "https"
-        if certificate is not None:
-            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            context.load_cert_chain(*certificate)
-            self._server.socket = context.wrap_socket(self._server.socket, server_side=True)
-        self._thread = threading.Thread(target=self._server.serve_forever, args=(0.02,), daemon=True)
-        self._thread.start()
-
-    @property
-    def base_uri(self) -> str:
-        return f"{self.scheme}://127.0.0.1:{self.port}"
-
-    def close(self) -> None:
-        self._server.shutdown()
-        self._server.server_close()
-        self._thread.join(5)
-
-
 @pytest.fixture
-def serve() -> Iterator[Callable[..., Server]]:
-    servers: list[Server] = []
-
-    def start(answer: Answer, certificate: tuple[Path, Path] | None = None) -> Server:
-        servers.append(Server(answer, certificate))
-        return servers[-1]
-
-    yield start
-    for server in servers:
-        server.close()
-
-
-def reply(body: bytes, status: int = 200, reason: str | None = None, **headers: str) -> Answer:
-    def answer(handler: BaseHTTPRequestHandler) -> None:
-        handler.send_response(status, reason)
-        for name, value in headers.items():
-            handler.send_header(name.replace("_", "-"), value)
-        handler.send_header("Content-Length", str(len(body)))
-        handler.end_headers()
-        handler.wfile.write(body)
-
-    return answer
-
-
-def drip(before: bytes, slow: bytes, seconds: float = 3.0) -> Answer:
-    """A complete, valid answer whose ``slow`` part takes ``seconds`` in all, each byte well inside any timeout."""
-
-    def answer(handler: BaseHTTPRequestHandler) -> None:
-        handler.wfile.write(before)
-        for byte in slow:
-            handler.wfile.write(bytes([byte]))
-            handler.wfile.flush()
-            time.sleep(seconds / len(slow))
-
-    return answer
-
-
-def closed_port() -> int:
-    with closing(socket.socket()) as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+def serve() -> Iterator[Serve]:
+    with serving() as start:
+        yield start
 
 
 def transport(base_uri: str, headers: dict[str, str] | None = None, seconds: float = 30.0) -> ProviderTransport:
@@ -161,7 +77,7 @@ def get(client: ProviderTransport, path: str = "/api/items", max_bytes: int = LI
 
 
 # ported: VulnerabilityScanServiceTests.scoresCvssVectorsAndValidatesSafeBaseUris (the resolvePath half)
-def test_get_sends_the_credential_below_the_base_path(serve: Callable[..., Server], token: str) -> None:
+def test_get_sends_the_credential_below_the_base_path(serve: Serve, token: str) -> None:
     server = serve(reply(b'{"items": [1]}'))
     client = transport(server.base_uri + "/platform/", {"X-Api-Key": token})
     answer = client.get_json("/api/v2/items", {"q": "a b&c", "page": 2}, LIMIT, WHAT)
@@ -174,7 +90,7 @@ def test_get_sends_the_credential_below_the_base_path(serve: Callable[..., Serve
 
 
 @pytest.mark.parametrize("method", ["PUT", "POST"])
-def test_send_posts_json(method: str, serve: Callable[..., Server], token: str) -> None:
+def test_send_posts_json(method: str, serve: Serve, token: str) -> None:
     server = serve(reply(b'{"token": "x"}'))
     client = transport(server.base_uri, {"Authorization": f"Bearer {token}"})
     answer = client.send_json(method, "/api/bom", {"name": "é"}, LIMIT, WHAT)
@@ -186,12 +102,12 @@ def test_send_posts_json(method: str, serve: Callable[..., Server], token: str) 
     assert json.loads(body) == {"name": "é"}
 
 
-def test_a_list_is_returned_when_a_list_is_expected(serve: Callable[..., Server]) -> None:
+def test_a_list_is_returned_when_a_list_is_expected(serve: Serve) -> None:
     client = transport(serve(reply(b"[1, 2]")).base_uri)
     assert outcome(lambda: client.get_json("/x", None, LIMIT, WHAT, expect=list)) == ("ok", None, "[1, 2]")
 
 
-def test_requests_are_marked_as_sharpits_own(serve: Callable[..., Server], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_requests_are_marked_as_sharpits_own(serve: Serve, monkeypatch: pytest.MonkeyPatch) -> None:
     server = serve(reply(b"{}"))
     marks: list[bool] = []
     connect = socket.create_connection
@@ -211,7 +127,7 @@ def test_requests_are_marked_as_sharpits_own(serve: Callable[..., Server], monke
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
 @pytest.mark.parametrize("method", ["GET", "POST"])
 def test_a_redirect_is_refused_and_its_target_receives_nothing(
-    status: int, method: str, serve: Callable[..., Server], token: str
+    status: int, method: str, serve: Serve, token: str
 ) -> None:
     second = serve(reply(b"{}"))
     first = serve(reply(b"{}", status, Location=f"{second.base_uri}/{token}"))
@@ -231,7 +147,7 @@ def test_a_redirect_is_refused_and_its_target_receives_nothing(
 @pytest.mark.parametrize("no_proxy", ["", "other.internal"])
 @pytest.mark.parametrize("scheme", ["http", "https"])
 def test_proxy_variables_change_nothing(
-    name: str, no_proxy: str, scheme: str, serve: Callable[..., Server], token: str, monkeypatch: pytest.MonkeyPatch
+    name: str, no_proxy: str, scheme: str, serve: Serve, token: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     proxy = serve(reply(b'{"from": "proxy"}'))
     for variable in {name, "HTTP_PROXY" if scheme == "http" else "HTTPS_PROXY"}:
@@ -244,9 +160,19 @@ def test_proxy_variables_change_nothing(
     assert result[0] == ("ok" if scheme == "http" else "tls")
 
 
+def refuse_connections(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What a closed port does, without the two seconds that Windows takes for it."""
+
+    def refuse(*_args: Any, **_kwargs: Any) -> socket.socket:
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(socket, "create_connection", refuse)
+
+
 @pytest.mark.parametrize("name", ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"])
 def test_a_failed_connection_names_a_set_proxy_variable(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = transport(f"https://127.0.0.1:{closed_port()}")
+    refuse_connections(monkeypatch)
+    client = transport("https://127.0.0.1:1")
     unset = get(client)
     monkeypatch.setenv(name, "http://proxy-canary.internal:3128")
     text = f"{WHAT} failed: the server could not be reached."
@@ -269,6 +195,14 @@ def test_a_failed_connection_names_a_set_proxy_variable(name: str, monkeypatch: 
         "/a/../b",
         "/a/%2E%2e/b",
         "/a/./b",
+        "/a/..;/b",
+        "/a/..;v=1/b",
+        "/a/..%5c..%5cb",
+        "/a/%252e%252e/b",
+        "/a/%252E./b",
+        "/a/%2e%2e%2fb",
+        "/a/%2e%2e%3b/b",
+        "/a/%25252525252525252525252e/b",
         "/a?b=1",
         "/a#b",
         "/a b",
@@ -278,7 +212,7 @@ def test_a_failed_connection_names_a_set_proxy_variable(name: str, monkeypatch: 
         "/é",
     ],
 )
-def test_a_path_that_could_leave_the_base_uri_is_refused(path: str, serve: Callable[..., Server]) -> None:
+def test_a_path_that_could_leave_the_base_uri_is_refused(path: str, serve: Serve) -> None:
     server = serve(reply(b"{}"))
     result = get(transport(server.base_uri + "/platform"), path)
     assert server.requests == []
@@ -287,6 +221,17 @@ def test_a_path_that_could_leave_the_base_uri_is_refused(path: str, serve: Calla
         None,
         f"{WHAT} was not sent: its address is not below the configured base URI.",
     )
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/a/x%2Fy", "/a/100%25", "/a/x%252Fy", "/a/%40scope%2Fname", "/a/x%5Cy", "/a/..b", "/a/b..;c", "/a/...", "/a//b"],
+)
+def test_an_encoded_token_that_is_no_dot_segment_is_sent_as_it_is(path: str, serve: Serve) -> None:
+    server = serve(reply(b"{}"))
+    result = get(transport(server.base_uri), path)
+    assert result == ("ok", None, "{}")
+    assert [sent for _method, sent, _headers, _body in server.requests] == [path]
 
 
 def _id(value: str | None) -> str:
@@ -373,6 +318,49 @@ def test_a_credential_a_header_cannot_carry_is_refused(bad: str, token: str) -> 
     assert result == ("ValueError", None, "A credential contains a character that an HTTP header cannot carry.")
 
 
+def connect_as(monkeypatch: pytest.MonkeyPatch, port: int, peer: tuple[Any, ...]) -> None:
+    """Every name leads to ``port`` here, on a connection whose other end calls itself ``peer``."""
+
+    class Elsewhere(socket.socket):
+        def getpeername(self) -> Any:
+            return peer
+
+    connect = socket.create_connection
+    monkeypatch.setattr(
+        socket,
+        "create_connection",
+        lambda _address, *args, **kwargs: Elsewhere(
+            fileno=connect(("127.0.0.1", port), *args, **kwargs).detach(),
+            family=socket.AF_INET,
+            type=socket.SOCK_STREAM,
+        ),
+    )
+
+
+def test_localhost_that_leads_to_the_loopback_interface_receives_the_credential(
+    serve: Serve, token: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = serve(reply(b"{}"))
+    connect_as(monkeypatch, server.port, ("::1", server.port, 0, 0))
+    assert get(transport(f"http://localhost:{server.port}", {"X-Api-Key": token})) == ("ok", None, "{}")
+    assert server.requests[0][2]["x-api-key"] == token
+
+
+@pytest.mark.parametrize(
+    "peer",
+    [("203.0.113.9", 80), ("2001:db8::1", 80, 0, 0), ("::ffff:203.0.113.9", 80, 0, 0)],
+    ids=["v4", "v6", "mapped"],
+)
+def test_localhost_that_leads_elsewhere_receives_nothing(
+    peer: tuple[Any, ...], serve: Serve, token: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = serve(reply(b"{}"))
+    connect_as(monkeypatch, server.port, peer)
+    result = get(transport(f"http://localhost:{server.port}", {"X-Api-Key": token}))
+    assert server.requests == []
+    assert result == ("cleartext", None, f"{WHAT} was not sent. {CREDENTIALED_BASE_URI_RULE}")
+
+
 # --- TLS -------------------------------------------------------------------------------------------------------------
 
 
@@ -393,7 +381,7 @@ TLS_TEXT = (
 
 
 def test_an_unverified_server_receives_nothing_when_the_host_disabled_the_default_checks(
-    certificate: tuple[Path, Path], serve: Callable[..., Server], token: str, monkeypatch: pytest.MonkeyPatch
+    certificate: tuple[Path, Path], serve: Serve, token: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(ssl, "_create_default_https_context", ssl._create_unverified_context)  # noqa: SLF001
     server = serve(reply(b"{}"), certificate)
@@ -403,7 +391,7 @@ def test_an_unverified_server_receives_nothing_when_the_host_disabled_the_defaul
 
 
 def test_a_replaced_context_factory_that_does_not_verify_is_refused(
-    certificate: tuple[Path, Path], serve: Callable[..., Server], token: str, monkeypatch: pytest.MonkeyPatch
+    certificate: tuple[Path, Path], serve: Serve, token: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(ssl, "create_default_context", ssl._create_unverified_context)  # noqa: SLF001
     monkeypatch.setattr(ssl, "_create_default_https_context", ssl._create_unverified_context)  # noqa: SLF001
@@ -414,7 +402,7 @@ def test_a_replaced_context_factory_that_does_not_verify_is_refused(
 
 
 def test_a_private_authority_is_trusted_through_ssl_cert_file(
-    certificate: tuple[Path, Path], serve: Callable[..., Server], token: str, monkeypatch: pytest.MonkeyPatch
+    certificate: tuple[Path, Path], serve: Serve, token: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("SSL_CERT_FILE", str(certificate[0]))
     server = serve(reply(b'{"ok": 1}'), certificate)
@@ -425,7 +413,7 @@ def test_a_private_authority_is_trusted_through_ssl_cert_file(
 
 def test_a_trusted_certificate_of_another_host_is_refused(
     certificate_of_another_host: tuple[Path, Path],
-    serve: Callable[..., Server],
+    serve: Serve,
     token: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -433,6 +421,41 @@ def test_a_trusted_certificate_of_another_host_is_refused(
     monkeypatch.setattr(ssl, "_create_default_https_context", ssl._create_unverified_context)  # noqa: SLF001
     server = serve(reply(b"{}"), certificate_of_another_host)
     result = get(transport(server.base_uri, {"X-Api-Key": token}))
+    assert server.requests == []
+    assert result == ("tls", None, TLS_TEXT)
+
+
+def test_a_tls_server_may_have_any_address(
+    certificate: tuple[Path, Path], serve: Serve, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SSL_CERT_FILE", str(certificate[0]))
+    server = serve(reply(b"{}"), certificate)
+    connect_as(monkeypatch, server.port, ("203.0.113.9", 443))
+    assert get(transport(server.base_uri)) == ("ok", None, "{}")
+
+
+@pytest.mark.parametrize(
+    ("variable", "target"),
+    [
+        ("SSLKEYLOGFILE", "missing/file"),
+        ("SSLKEYLOGFILE", "."),
+        ("SSL_CERT_FILE", "missing/file"),
+        ("SSL_CERT_FILE", "."),
+        ("SSL_CERT_FILE", "garbage"),
+    ],
+)
+def test_a_wrong_tls_file_gives_the_tls_text(
+    variable: str,
+    target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    certificate: tuple[Path, Path],
+    serve: Serve,
+) -> None:
+    (tmp_path / "garbage").write_bytes(b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n")
+    monkeypatch.setenv(variable, str(tmp_path / target))
+    server = serve(reply(b"{}"), certificate)
+    result = get(transport(server.base_uri))
     assert server.requests == []
     assert result == ("tls", None, TLS_TEXT)
 
@@ -480,24 +503,24 @@ BODY = b'{"items": [], "padding": "xxxxxxxxxxxx"}'
     ],
 )
 def test_a_bad_answer_gives_a_fixed_text(
-    body: bytes, status: int, expected: tuple[str, int | None, str], serve: Callable[..., Server], token: str
+    body: bytes, status: int, expected: tuple[str, int | None, str], serve: Serve, token: str
 ) -> None:
     answer = reply(body.replace(b"TOKEN", token.encode()), status, reason=token, X_Echo=token)
     assert get(transport(serve(answer).base_uri, {"X-Api-Key": token})) == expected
 
 
-def test_an_answer_of_exactly_the_limit_is_read(serve: Callable[..., Server]) -> None:
+def test_an_answer_of_exactly_the_limit_is_read(serve: Serve) -> None:
     body = b'{"a": "%s"}' % (b"x" * (LIMIT - 9))
     assert len(body) == LIMIT
     assert get(transport(serve(reply(body)).base_uri)) == ("ok", None, repr(json.loads(body)))
 
 
-def test_an_answer_nested_too_deeply_gives_a_fixed_text(serve: Callable[..., Server]) -> None:
+def test_an_answer_nested_too_deeply_gives_a_fixed_text(serve: Serve) -> None:
     client = transport(serve(reply(b"[" * 200_000)).base_uri)
     assert get(client, max_bytes=300_000) == MALFORMED
 
 
-def test_an_object_is_refused_when_a_list_is_expected(serve: Callable[..., Server]) -> None:
+def test_an_object_is_refused_when_a_list_is_expected(serve: Serve) -> None:
     client = transport(serve(reply(b"{}")).base_uri)
     assert outcome(lambda: client.get_json("/x", None, LIMIT, WHAT, expect=list)) == MALFORMED
 
@@ -507,7 +530,7 @@ def test_an_object_is_refused_when_a_list_is_expected(serve: Callable[..., Serve
     [drip(HEAD + b"\r\n", BODY), drip(b"", HEAD + b"\r\n" + BODY)],
     ids=["body", "headers"],
 )
-def test_the_deadline_ends_an_answer_that_is_still_coming(answer: Answer, serve: Callable[..., Server]) -> None:
+def test_the_deadline_ends_an_answer_that_is_still_coming(answer: Answer, serve: Serve) -> None:
     deadline = ScanDeadline(0.4)
     client = ProviderTransport(serve(answer).base_uri, {}, deadline)
     assert get(client) == ("deadline", None, f"{WHAT} was cut short: the scan deadline was reached.")
@@ -519,14 +542,14 @@ def test_the_deadline_ends_an_answer_that_is_still_coming(answer: Answer, serve:
     [drip(HEAD + b"\r\n", BODY), drip(b"", HEAD + b"\r\n" + BODY)],
     ids=["body", "headers"],
 )
-def test_the_request_timeout_covers_the_whole_answer(answer: Answer, serve: Callable[..., Server]) -> None:
+def test_the_request_timeout_covers_the_whole_answer(answer: Answer, serve: Serve) -> None:
     deadline = ScanDeadline(30.0)
     client = ProviderTransport(serve(answer).base_uri, {}, deadline, timeout=0.4)
     assert get(client) == ("timeout", None, f"{WHAT} failed: no complete answer in time.")
     assert deadline.check_expired() is False
 
 
-def test_no_request_is_sent_after_the_deadline(serve: Callable[..., Server]) -> None:
+def test_no_request_is_sent_after_the_deadline(serve: Serve) -> None:
     server = serve(reply(b"{}"))
     now = [0.0]
     client = ProviderTransport(server.base_uri, {}, ScanDeadline(1.0, lambda: now[0]))  # type: ignore[arg-type]
@@ -536,9 +559,108 @@ def test_no_request_is_sent_after_the_deadline(serve: Callable[..., Server]) -> 
     assert result[0] == "deadline"
 
 
-def test_a_connection_closed_without_an_answer_gives_a_fixed_text(serve: Callable[..., Server]) -> None:
+def test_a_connection_closed_without_an_answer_gives_a_fixed_text(serve: Serve) -> None:
     server = serve(lambda handler: handler.wfile.write(b""))
     assert get(transport(server.base_uri)) == ("transport", None, f"{WHAT} failed: the connection broke.")
+
+
+def test_a_broken_status_line_gives_a_fixed_text(serve: Serve, token: str) -> None:
+    server = serve(lambda handler: handler.wfile.write(token.encode() + b"\r\n\r\n"))
+    assert get(transport(server.base_uri)) == ("transport", None, f"{WHAT} failed: the connection broke.")
+
+
+def test_a_timeout_cut_to_the_deadline_is_the_deadlines(serve: Serve) -> None:
+    server = serve(lambda _handler: time.sleep(0.6))
+    deadline = ScanDeadline(0.3, lambda: 0.0)  # type: ignore[arg-type]  # a coarse clock that has not moved yet
+    result = get(ProviderTransport(server.base_uri, {}, deadline))
+    assert result == ("deadline", None, f"{WHAT} was cut short: the scan deadline was reached.")
+    assert deadline.check_expired() is True
+
+
+@pytest.mark.parametrize(
+    ("head", "expected"),
+    [
+        (CHUNKED + b"-1\r\n", MALFORMED),
+        (CHUNKED + b"7FFFFFFF\r\n", ("too-large", None, f"{WHAT} returned more than {LIMIT} bytes.")),
+        (b"HTTP/1.1 200 OK\r\n\r\n", ("too-large", None, f"{WHAT} returned more than {LIMIT} bytes.")),
+    ],
+    ids=["negative-chunk", "large-chunk", "no-length"],
+)
+def test_no_more_than_the_limit_and_one_read_is_held(
+    head: bytes, expected: tuple[str, int | None, str], serve: Serve
+) -> None:
+    client = transport(serve(flood(head)).base_uri)
+    results: list[tuple[str, int | None, str]] = []
+    held = peak(lambda: results.append(get(client)))
+    assert held < 512 * 1024  # one read is at most io.DEFAULT_BUFFER_SIZE, 128 KiB on Python 3.14
+    assert results == [expected]
+
+
+def test_a_chunked_answer_is_read_whole(serve: Serve) -> None:
+    server = serve(lambda handler: handler.wfile.write(CHUNKED + b'5\r\n{"a":\r\n3\r\n 1}\r\n0\r\n\r\n'))
+    assert get(transport(server.base_uri)) == ("ok", None, "{'a': 1}")
+
+
+# --- one limit for the whole request ---------------------------------------------------------------------------------
+
+BUDGET = 0.6
+NOT_SENT = ("connect", None, f"{WHAT} failed: the server could not be reached.")
+
+
+def connect_slowly(monkeypatch: pytest.MonkeyPatch, seconds: float) -> list[float]:
+    """Connecting takes ``seconds``; the timeouts it was given."""
+    given: list[float] = []
+    connect = socket.create_connection
+
+    def slow(address: Any, timeout: float, *args: Any, **kwargs: Any) -> socket.socket:
+        given.append(timeout)
+        time.sleep(seconds)
+        return connect(address, timeout, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "create_connection", slow)
+    return given
+
+
+def elapsed_and(call: Callable[[], Any]) -> tuple[float, Any]:
+    started = time.monotonic()
+    result = call()
+    return time.monotonic() - started, result
+
+
+def test_connecting_waits_no_longer_than_the_budget(serve: Serve, monkeypatch: pytest.MonkeyPatch) -> None:
+    given = connect_slowly(monkeypatch, 0.0)
+    client = ProviderTransport(serve(reply(b"{}")).base_uri, {}, ScanDeadline(30.0), timeout=BUDGET)
+    assert get(client)[0] == "ok"
+    assert [0 < timeout <= BUDGET for timeout in given] == [True]
+
+
+def test_the_tls_handshake_has_what_connecting_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    connect_slowly(monkeypatch, BUDGET * 0.8)
+    with listening(lambda _connection: None) as port:
+        client = ProviderTransport(f"https://127.0.0.1:{port}", {}, ScanDeadline(30.0), timeout=BUDGET)
+        elapsed, result = elapsed_and(lambda: get(client))
+    assert elapsed < BUDGET * 1.5
+    assert result == NOT_SENT
+
+
+BIG = "x" * (4 * 1024 * 1024)
+
+
+def test_sending_has_what_connecting_left(certificate: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    def read_slowly(connection: socket.socket) -> None:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(*certificate)
+        with context.wrap_socket(connection, server_side=True) as tls:
+            while tls.recv(16384):
+                time.sleep(0.02)
+
+    connect_slowly(monkeypatch, BUDGET * 0.7)
+    monkeypatch.setenv("SSL_CERT_FILE", str(certificate[0]))
+    with listening(read_slowly) as port:
+        client = ProviderTransport(f"https://127.0.0.1:{port}", {}, ScanDeadline(30.0), timeout=BUDGET)
+        elapsed, result = elapsed_and(lambda: outcome(lambda: client.send_json("PUT", "/x", BIG, LIMIT, WHAT)))
+    assert elapsed < BUDGET * 1.5
+    assert result == NOT_SENT
 
 
 # --- the credential stays inside the transport -----------------------------------------------------------------------
@@ -558,8 +680,27 @@ def test_a_pickled_transport_holds_no_credential(token: str) -> None:
     assert token.encode() not in pickled
 
 
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_the_hosts_http_debug_mode_prints_nothing(
+    scheme: str,
+    certificate: tuple[Path, Path],
+    serve: Serve,
+    token: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("SSL_CERT_FILE", str(certificate[0]))
+    monkeypatch.setattr(http.client.HTTPConnection, "debuglevel", 1)
+    server = serve(reply(b"{}"), certificate if scheme == "https" else None)
+    result = get(transport(server.base_uri, {"X-Api-Key": token}))
+    printed = capfd.readouterr()
+    shown = {name for name, text in (("out", printed.out), ("err", printed.err)) if text}  # never the text itself
+    assert shown == set()
+    assert result == ("ok", None, "{}")
+
+
 @pytest.mark.parametrize("status", [200, 302, 401])
-def test_an_error_carries_no_other_exception(status: int, serve: Callable[..., Server], token: str) -> None:
+def test_an_error_carries_no_other_exception(status: int, serve: Serve, token: str) -> None:
     server = serve(reply(token.encode(), status, reason=token, Location=f"https://{token}.internal"))
     client = transport(server.base_uri, {"X-Api-Key": token})
     caught: list[BaseException] = []
@@ -583,9 +724,7 @@ def test_building_a_transport_opens_nothing(no_side_effects: SideEffectGuard, to
     assert no_side_effects.violations == []
 
 
-def test_the_default_context_is_the_transports_own(
-    monkeypatch: pytest.MonkeyPatch, serve: Callable[..., Server]
-) -> None:
+def test_the_default_context_is_the_transports_own(monkeypatch: pytest.MonkeyPatch, serve: Serve) -> None:
     built: list[ssl.SSLContext] = []
     create = ssl.create_default_context
 
@@ -597,7 +736,8 @@ def test_the_default_context_is_the_transports_own(
     plain = transport(serve(reply(b"{}")).base_uri)
     get(plain)
     assert built == []
-    secure = transport(f"https://127.0.0.1:{closed_port()}")
+    refuse_connections(monkeypatch)
+    secure = transport("https://127.0.0.1:1")
     get(secure)
     get(secure)
     assert len(built) == 1

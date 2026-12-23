@@ -414,7 +414,7 @@ def test_vuln_failures_raise_osv_error(no_side_effects, reply: Any):
 def test_default_opener_is_built_lazily(no_side_effects, monkeypatch: pytest.MonkeyPatch):
     built: list[FakeOpener] = []
 
-    def build_opener() -> FakeOpener:
+    def build_opener(*_handlers: object) -> FakeOpener:
         built.append(replies((200, '{"results":[{}]}')))
         return built[-1]
 
