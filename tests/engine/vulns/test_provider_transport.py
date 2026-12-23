@@ -203,6 +203,7 @@ def test_a_failed_connection_names_a_set_proxy_variable(name: str, monkeypatch: 
         "/a/%2e%2e%2fb",
         "/a/%2e%2e%3b/b",
         "/a/%25252525252525252525252e/b",
+        "/a/%252525252525252525252541/b",
         "/a?b=1",
         "/a#b",
         "/a b",
@@ -646,15 +647,15 @@ def test_the_tls_handshake_has_what_connecting_left(monkeypatch: pytest.MonkeyPa
 BIG = "x" * (4 * 1024 * 1024)
 
 
-def test_sending_has_what_connecting_left(certificate: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_sending_has_what_the_handshake_left(certificate: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
     def read_slowly(connection: socket.socket) -> None:
+        time.sleep(BUDGET * 0.7)  # the client waits in its handshake
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(*certificate)
         with context.wrap_socket(connection, server_side=True) as tls:
             while tls.recv(16384):
                 time.sleep(0.02)
 
-    connect_slowly(monkeypatch, BUDGET * 0.7)
     monkeypatch.setenv("SSL_CERT_FILE", str(certificate[0]))
     with listening(read_slowly) as port:
         client = ProviderTransport(f"https://127.0.0.1:{port}", {}, ScanDeadline(30.0), timeout=BUDGET)
