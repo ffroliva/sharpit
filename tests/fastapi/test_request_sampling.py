@@ -271,6 +271,21 @@ def test_an_unsampled_request_is_kept_when_the_client_left_before_the_answer_was
     assert len(world.http()) == kept
 
 
+def test_an_unsampled_request_is_only_counted_when_nothing_reads_that_the_client_left() -> None:
+    world = World(Fixed(False))
+
+    async def endpoint(_scope: Any, _receive: Any, send: Any) -> None:
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"x", "more_body": False})
+
+    async def gone() -> Message:
+        return {"type": "http.disconnect"}
+
+    asyncio.run(_with_endpoint(world, endpoint)(_scope("/x"), gone, _ignore))
+    assert world.http() == []
+    assert world.totals() == {None: (1, 0)}
+
+
 def test_requests_to_sharpit_itself_do_not_reach_the_sampler() -> None:
     sampler = Fixed(False)
     world = World(sampler)
