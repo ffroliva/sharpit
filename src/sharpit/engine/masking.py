@@ -139,9 +139,27 @@ DEFAULT_KEY_PATTERNS = (
 _PASS_SEGMENT = re.compile(r"(?:^|[_.-])(?:pass|pw)(?:$|[_.-])")
 
 
+# the two of BootUI's own header names (``SensitiveNames``) that no key pattern covers. The value is an identifier: it
+# holds no space. A bare ``assessment_id`` is an ordinary name
+_ASSESSMENT_NAME = re.compile(r"bootui[-_](?:assessment[-_]id|pentest[-_]self)", re.IGNORECASE | re.ASCII)
+_ASSESSMENT_PAIR = re.compile(
+    rf"""({_ASSESSMENT_NAME.pattern}\\?["']?\s*+[=:]\s*+\\?["']?)[^\s,;&'"\\]++""", re.IGNORECASE | re.ASCII
+)
+
+
 @functools.lru_cache(maxsize=1024)  # names repeat (headers, config keys) and are never secret themselves
 def is_sensitive_key(name: str) -> bool:
-    """Case-insensitive substring match on the default key patterns (KeywordPatternMasker.isSecret)."""
+    """Whether a value is hidden for its name: a header, a parameter, a setting or a span attribute."""
+    return _is_pair_key(name) or _ASSESSMENT_NAME.search(name) is not None
+
+
+@functools.lru_cache(maxsize=1024)
+def _is_pair_key(name: str) -> bool:
+    """Case-insensitive substring match on the default key patterns (KeywordPatternMasker.isSecret).
+
+    What the pair rules of the text passes read. The assessment names are not among them: a pair rule that hid the
+    scheme in ``<name>: Bearer <credential>`` would show the credential.
+    """
     if not name.strip():
         return False
     lowered = name.lower()
@@ -200,6 +218,7 @@ _SQL_PARAMETERS_MASKED = f"[parameters: {MASK}]"
 _AUTH_SCHEME_MASKED = rf"\1 {MASK}"
 _QUOTED_PAIR_MASKED = rf"\g<0>\1{MASK}\1"
 _PAIR_MASKED = rf"\g<0>{MASK}"
+_PAIR_VALUE_MASKED = rf"\g<1>{MASK}"
 _PAIR_TOKEN = re.compile(r"[^\s,;&'\"]+")  # 0.4.0's bare value: where a statement's value ends
 # a statement's ``name = name`` is SQL (0.4.0 shows it); a colon after a name is no operator SQL puts before a value
 _TEXT_COLON_PAIR = re.compile(r"(?<![\w.-])([\w.-]+)\s*:=?\s*", re.ASCII)
@@ -362,7 +381,7 @@ def _mask_pairs(pattern: re.Pattern[str], masked: str, tracked: Tracked, value: 
     while found := pattern.search(text, position):
         position = found.end()
         name = found.group(found.lastindex or 0)
-        if is_sensitive_key(name) or _is_secret_header(name):  # Cookie: session=abc
+        if _is_pair_key(name) or _is_secret_header(name):  # Cookie: session=abc
             if value is None:
                 line_end = text.find("\n", position)
                 end = len(text) if line_end < 0 else line_end
@@ -376,7 +395,7 @@ def _mask_pairs(pattern: re.Pattern[str], masked: str, tracked: Tracked, value: 
 
 
 def _mask_pair_v04(m: re.Match[str]) -> str:
-    if not (is_sensitive_key(m.group(1)) or _is_secret_header(m.group(1))):  # Cookie: session=abc
+    if not (_is_pair_key(m.group(1)) or _is_secret_header(m.group(1))):  # Cookie: session=abc
         return m.group(0)
     value = m.group(3)
     quote = value[0] if value[:1] in ("'", '"') else ""
@@ -384,7 +403,7 @@ def _mask_pair_v04(m: re.Match[str]) -> str:
 
 
 def _mask_quoted_pair_v04(m: re.Match[str]) -> str:
-    if not is_sensitive_key(m.group(2)):
+    if not _is_pair_key(m.group(2)):
         return m.group(0)
     quote = m.group(4) or m.group(1)  # a bare value takes the key's quote
     return f"{m.group(1)}{m.group(2)}{m.group(1)}{m.group(3)}{quote}{MASK}{quote}"
@@ -653,7 +672,7 @@ class Masker:
 
     def _run_passes(self, tracked: Tracked, strict: bool, final: bool = True) -> None:
         """The one pass chain. ``strict`` adds the two passes that guess a value runs to the end of its line. ``final``
-        is false when the result is rendered and masked again: an Oracle login waits for that read."""
+        is false when the result is rendered and masked again: the last two passes wait for that read."""
         for secret in self._never_shown:
             tracked.sub(re.compile(re.escape(secret)), MASK)
         if self._exposure is Exposure.FULL:
@@ -682,10 +701,11 @@ class Masker:
         _mask_tokens(tracked)
         if MASK in tracked.text:
             tracked.sub(_TEXT_TOKEN, _mask_glued)  # last: every pass above that reads a key has read it
-        if final and _may_hold_oracle_login(
-            tracked.text
-        ):  # after them all: a login's run can hold a key they must read
-            tracked.sub(_ORACLE_LOGIN, _mask_oracle_login)
+        if final:  # after every rule that reads a key: these two can only hide more
+            if _may_hold_oracle_login(tracked.text):
+                tracked.sub(_ORACLE_LOGIN, _mask_oracle_login)
+            if "bootui" in tracked.text.lower():
+                tracked.sub(_ASSESSMENT_PAIR, _PAIR_VALUE_MASKED)
 
     def mask_text(self, text: str | None) -> str | None:
         """Mask secrets inside free text: log lines, exception messages, SQL errors (spec §11)."""

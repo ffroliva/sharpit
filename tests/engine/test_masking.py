@@ -1,4 +1,5 @@
 import time
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -168,6 +169,27 @@ def test_an_assessment_name_hides_its_value_in_a_statement(name: str) -> None:
 @pytest.mark.parametrize("name", ASSESSMENT_NAMES)
 def test_an_assessment_name_hides_its_value_in_a_query(name: str) -> None:
     assert Masker(M, True).mask_query(f"{name}={RUN_VALUE}&page=2") == f"{name}={MASK}&page=2"
+
+
+@pytest.mark.parametrize(
+    "text", ['"{}": "run-41c9"', "{}=run-41c9&page=2", '{{\\"{}\\": \\"run-41c9\\"}}', "a\n{}:run-41c9"]
+)
+@pytest.mark.parametrize("name", ASSESSMENT_NAMES)
+def test_an_assessment_name_hides_its_value_however_it_is_written(name: str, text: str) -> None:
+    assert RUN_VALUE not in (Masker(M, True).mask_text(text.format(name)) or "")
+
+
+# guard: as a key of the pair rules, the name would hide the scheme or a nested key and show the credential after it
+@pytest.mark.parametrize("mask", [Masker(M, True).mask_text, Masker(M, True).mask_statement])
+@pytest.mark.parametrize("name", ASSESSMENT_NAMES)
+@pytest.mark.parametrize("text", ['"{}": Bearer hunter2', "{}:Token hunter2x9"])
+def test_an_assessment_name_uncovers_no_credential(mask: Callable[[str], str | None], name: str, text: str) -> None:
+    assert "hunter2" not in (mask(text.format(name)) or "")
+
+
+@pytest.mark.parametrize("name", ASSESSMENT_NAMES)
+def test_an_assessment_name_takes_no_key_from_the_next_line(name: str) -> None:
+    assert "hunter2" not in (Masker(M, True).mask_text(f"{name}: a:PWD=\nhunter2") or "")
 
 
 @pytest.mark.parametrize("name", ["assessment_id", "assessment-id", "pentest_self", "X-Attack-Id", "X-BootUI-Version"])
