@@ -243,12 +243,12 @@ def _limitations(
     measured = any(r.measured for r in repeats)
     total = sum(r.nanos for r in repeats)
     most = repeats[0].executions
-    limitations = ["Counts statements the request ran; a statement Hibernate batches counts once."]
+    limitations = ["Counts statements the request ran; a statement run with `executemany` counts once."]
     if has_unverified:
         limitations.append("Preparation-only or unknown SQL in these requests is not counted as executions.")
     limitations.extend(
         [
-            "JDBC row counts, when known, do not establish how many entities or response items a query produced.",
+            "DBAPI row counts, when known, do not establish how many entities or response items a query produced.",
             (
                 "SQL text in findings is named as a statement shape because secret-looking names can mask "
                 "the rest of a sentence."

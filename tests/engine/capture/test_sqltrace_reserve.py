@@ -5,8 +5,10 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator
 from typing import Any
 
+import pytest
+
 from sharpit.engine.capture.sqlinsights import insights_report
-from sharpit.engine.capture.sqltrace import SqlTraceRecorder
+from sharpit.engine.capture.sqltrace import ENTRY_KEYS, SqlTraceRecorder
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.sqltext import Dialect
 
@@ -42,6 +44,26 @@ def test_a_slow_background_flood_keeps_the_latest_slow_statements_of_requests():
     _record(recorder, "work", 3, millis=500, request_id="r1")
     _record(recorder, "job", 1000, millis=500)
     assert _names(recorder) == ["job"] * 197 + ["work"] * 3
+
+
+def test_a_flood_after_the_request_keeps_the_latest_request_statements():
+    recorder = _recorder()
+    _record(recorder, "work", 3, request_id="r1")
+    _record(recorder, "loop", 1000, request_id="r1", after_call=True)
+    assert _names(recorder) == ["loop"] * 197 + ["work"] * 3
+
+
+def test_a_failed_statement_after_the_request_is_still_kept():
+    recorder = _recorder()
+    _record(recorder, "loop_failed", success=False, request_id="r1", after_call=True)
+    _record(recorder, "job", 1000)
+    assert _names(recorder)[-1] == "loop_failed"
+
+
+def test_an_entry_does_not_show_the_internal_mark_of_a_late_statement():
+    recorder = _recorder()
+    _record(recorder, "loop", request_id="r1", after_call=True)
+    assert set(recorder.report([])["entries"][0]) == set(ENTRY_KEYS)
 
 
 def test_a_failed_row_survives_a_flood_of_request_rows():
@@ -98,7 +120,9 @@ def test_the_retention_reconciles_with_the_entries_the_stats_and_the_warning():
     assert report["stats"]["failedQueries"] == 1
     assert report["warnings"] == [
         "Older queries were dropped; the buffer keeps up to 4 executions, reserving 1 for the most recent failed or "
-        "slow ones and 1 for the most recent ones run in an HTTP request, so routine executions are dropped first."
+        "slow ones and 1 for the most recent ones run in an HTTP request before its ASGI call returned, so routine "
+        "executions are dropped first. The counts and the average cover the executions left, so those kept longer "
+        "weigh more in them than in the traffic."
     ]
 
 
@@ -190,15 +214,31 @@ def test_a_connection_release_visits_only_the_rows_recorded_since_the_checkout()
     assert rows.visited == 2
 
 
+def test_a_connection_release_visits_a_bounded_number_of_rows():
+    recorder = _recorder(max_entries=5000)
+    _record(recorder, "job", 5000)
+    rows = recorder._entries._rows = _VisitCounter(recorder._entries._rows)
+    recorder.count_for_connection("c1", 0)
+    assert rows.visited <= 1000
+
+
+@pytest.mark.parametrize(("statements", "counted"), [(1000, 1000), (1001, None)])
+def test_a_count_over_more_rows_than_the_bound_is_unknown(statements: int, counted: int | None):
+    recorder = _recorder(max_entries=2000)
+    _record(recorder, "job", statements)
+    assert recorder.count_for_connection("c1", 0) == counted
+
+
 def test_insights_say_that_reserved_statements_are_over_represented():
     # derived: SqlTraceInsightsService adds this note when executions were evicted and a share is reserved
     recorder = _recorder(max_entries=4)
     _record(recorder, "job", 5)
     notes = insights_report(recorder, None, None)["notes"]
     assert [note for note in notes if "over-represent" in note] == [
-        "Failed and slow executions, and those run in an HTTP request, are kept longer than routine ones (up to 1 and "
-        "1 of the buffer), so the window can over-represent them relative to the traffic that produced them, and an "
-        "older one can land in Unattributed once the request that issued it has aged out."
+        "Failed and slow executions, and those run in an HTTP request before its ASGI call returned, are kept longer "
+        "than routine ones (up to 1 and 1 of the buffer), so the window can over-represent them relative to the "
+        "traffic that produced them, and an older one can land in Unattributed once the request that issued it "
+        "has aged out."
     ]
 
 

@@ -288,6 +288,11 @@ def _attribution(rows: list[dict[str, Any]], exchanges: HttpExchangeBuffer | Non
         notes.append(
             "No retained statement carried a request id: none ran inside a request sharpit's capture middleware saw."
         )
+    if unattributed.executions:
+        notes.append(
+            "SQL run in a WebSocket handler has no request id, so it has no route here and no share of the buffer "
+            "reserved for requests."
+        )
     notes.append(
         "Routes are grouped by the route template the runtime reports or the application declares. A path no "
         "declared route matches is grouped by a masked path instead, where every segment that does not read like a "
@@ -364,10 +369,10 @@ def insights_report(
         reserved, requests = recorder.reserved_capacities
         if reserved > 0:
             notes.append(
-                "Failed and slow executions, and those run in an HTTP request, are kept longer than routine ones (up "
-                f"to {reserved} and {requests} of the buffer), so the window can over-represent them relative to the "
-                "traffic that produced them, and an older one can land in Unattributed once the request that issued "
-                "it has aged out."
+                "Failed and slow executions, and those run in an HTTP request before its ASGI call returned, are "
+                f"kept longer than routine ones (up to {reserved} and {requests} of the buffer), so the window can "
+                "over-represent them relative to the traffic that produced them, and an older one can land in "
+                "Unattributed once the request that issued it has aged out."
             )
     if not recorder.recording:
         notes.append("Recording is paused, so the window will not grow until it is resumed.")

@@ -30,7 +30,7 @@ DISCLAIMER = (
     "exhaustive schema access. Pool acquisition and network timeouts are separate from the cooperative 15-second read "
     "budget. No health score or complete-history claim."
 )
-NOT_READ_MESSAGE = "No MySQL read has run. Run MySQL read explicitly to contact existing JDBC datasources."
+NOT_READ_MESSAGE = "No MySQL read has run. Run MySQL read explicitly to contact existing MySQL datasources."
 NO_MYSQL = (
     "No MySQL datasource was found. This panel reads MySQL's own statistics views, "
     "so it has nothing to report for other database products."

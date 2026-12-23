@@ -179,13 +179,17 @@ def _ai_item(
     }
 
 
+# BootUI shows the value of Spring's enum; the journal field keeps it
+_PROPAGATION = {"REQUIRES_NEW": "separate transaction", "NESTED": "savepoint"}
+
+
 def _tx_detail(event: Mapping[str, object]) -> str:
     parts = [transaction_outcome(event) + (" (rollback-only)" if event.get("rollbackOnly") else "")]
     if event.get("readOnly"):
         parts.append("read-only")
     prop = text_or_none(event.get("propagation"))
     if prop and prop != "REQUIRED":
-        parts.append(prop)
+        parts.append(_PROPAGATION.get(prop, prop))
     if iso := text_or_none(event.get("isolation")):
         parts.append(iso)
     if fail := text_or_none(event.get("failureClass")):
@@ -218,12 +222,17 @@ def _connection_item(
     ds = text_or_none(event.get("dataSource"))
     if event.get("failed"):
         return _failed_checkout_item(event, ds, offset_ms, thread, thread_kind)
-    stmts = int_or(event.get("statements"), 0)
-    wait_us = int_or(event.get("waitNanos"), 0) // 1_000
+    wait, statements = int_or_none(event.get("waitNanos")), int_or_none(event.get("statements"))
+    waited = "wait not measured" if wait is None else f"waited {wait // 1_000} µs"
+    ran = (
+        "number of statements unknown"
+        if statements is None
+        else f"{statements} statement{'' if statements == 1 else 's'}"
+    )
     return {
         "source": "connection",
         "label": "Connection held" + ("" if ds is None else f" from {ds}"),
-        "detail": f"waited {wait_us} µs, {stmts} {'statement' if stmts == 1 else 'statements'}",
+        "detail": f"{waited}, {ran}",
         "offsetMillis": offset_ms,
         "durationMicros": dur_micros,
         "severity": "OK",

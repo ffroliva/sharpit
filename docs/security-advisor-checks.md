@@ -70,13 +70,13 @@ Titles of P rows are BootUI's, verbatim.
 | SEC-OAUTH-004 | JWT issuer and JWK endpoints should use HTTPS | OAuth2 / JWT | HIGH | P | production-like profile; an `OpenIdConnect` scheme whose `openIdConnectUrl` is `http://` to a non-loopback host |
 | SEC-OAUTH-005 | Opaque-token introspection must use HTTPS | OAuth2 / JWT | HIGH | D | identifying an Authlib URL as an introspection endpoint needs usage context beyond a bare HTTP URL |
 | SEC-OAUTH-006 | OAuth2 client provider endpoints must use HTTPS | OAuth2 / JWT | HIGH | P | production-like profile; an OAuth2 scheme flow URL (`authorizationUrl`, `tokenUrl`, `refreshUrl`) is `http://` to a non-loopback host |
-| SEC-CONFIG-001 | Spring Security debug mode should be off | Configuration | MEDIUM | P | `FastAPI(debug=True)`: Starlette returns tracebacks to the client |
+| SEC-CONFIG-001 | Debug mode should be off | Configuration | MEDIUM | P | `FastAPI(debug=True)`: Starlette returns tracebacks to the client |
 | SEC-CONFIG-002 | H2 console should not be enabled in production | Configuration | HIGH | D | [JVM] H2 console |
 | SEC-CONFIG-005 | Error responses should not leak stack traces or internal messages | Configuration | MEDIUM | D | Retired as duplicate of SPRING-WEB-004; ID remains reserved. |
 | SEC-CONFIG-006 | Application should enforce HTTPS in production | Configuration | LOW | P | production-like profile and no `HTTPSRedirectMiddleware` on the app's own stack (best effort: TLS may end at a proxy; proxy headers do not count) |
 | SEC-CONFIG-007 | Configuration should not hold literal secret values | Configuration | HIGH | P | `os.getenv("<secret-like key>", "<literal>")` or `os.environ.get(...)` with a literal default in the app source |
 | SEC-CONFIG-008 | StrictHttpFirewall should not relax its default URL protections | Configuration | HIGH | D | [JVM] `StrictHttpFirewall`; the Host-header analogue is SEC-FAPI-001 |
-| SEC-CONFIG-009 | Spring Security framework logging should not run at DEBUG/TRACE in production | Configuration | MEDIUM | P | production-like profile and the `fastapi`, `starlette`, `uvicorn` or `sqlalchemy.engine` logger at DEBUG (the level is read, never set) |
+| SEC-CONFIG-009 | Framework logging should not run at DEBUG/TRACE in production | Configuration | MEDIUM | P | production-like profile and the `fastapi`, `starlette`, `uvicorn` or `sqlalchemy.engine` logger at DEBUG (the level is read, never set) |
 | SEC-FAPI-001 | Host header should be restricted to known hosts | Transport and headers | MEDIUM | N | no `TrustedHostMiddleware` on the app's stack, or one with `allowed_hosts=["*"]` |
 | SEC-FAPI-002 | API documentation should not be public while the API is secured | Configuration | LOW | N | `openapi_url` is set and at least one route requires a security scheme |
 | SEC-FAPI-003 | Proxy headers should be trusted only from known proxies | Transport and headers | MEDIUM | N | uvicorn's `ProxyHeadersMiddleware(trusted_hosts="*")` on the app's stack |

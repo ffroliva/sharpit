@@ -264,7 +264,7 @@ def test_unbatched_insufficient_sentence_uses_threshold_for_one_and_five_route_r
         finding = run.findings("unbatched-write-loop")[0]
         assert finding["sentence"] == (
             "`GET /api/orders`: 1 of 2 requests needed to report `insert into orders values (?)` run 10 or more times "
-            "without a JDBC batch."
+            "without a DBAPI batch."
         )
 
 

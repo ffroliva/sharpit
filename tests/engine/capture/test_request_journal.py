@@ -246,6 +246,24 @@ def test_sql_monotonic_tie_break_does_not_move_ahead_of_non_sql() -> None:
     assert [item["label"] for item in timeline] == ["Connection held from orders", "select * from orders"]
 
 
+@pytest.mark.parametrize(
+    ("wait", "statements", "detail"),
+    [
+        (None, 2, "wait not measured, 2 statements"),
+        (None, 0, "wait not measured, 0 statements"),
+        (None, None, "wait not measured, number of statements unknown"),
+        (0, 1, "waited 0 µs, 1 statement"),
+    ],
+)
+def test_a_held_connection_never_shows_an_unmeasured_value_as_a_number(
+    wait: int | None, statements: int | None, detail: str
+) -> None:
+    journal = _journal()
+    journal.offer(_child("r1", "connection", 1_001, 5_000_000, waitNanos=wait, statements=statements))
+    journal.offer(_http("r1", 1_000, 30_000_000))
+    assert _profiles(journal).profile("r1")["timeline"][0]["detail"] == detail
+
+
 # ported: RequestJournalProfilesTests.aRequestsWorkIsPlacedAtItsStartOnOneTimelineWithItsResourcesPausesAndTouchedResources  # noqa: E501
 def test_requests_work_on_timeline_with_resources_pauses_and_touched_resources() -> None:
     # MASKED masks ``authority`` by key; FULL matches BootUI's unmasked rest-client labels
@@ -1210,6 +1228,29 @@ def test_characterization_timeline_items_for_sql_ai_log_mail_exception_are_uncha
         assert item is not None
         shown.append((item["label"], item["detail"], item["severity"]))
     assert shown == [expected for _, expected in _TIMELINE_CASES]
+
+
+@pytest.mark.parametrize(
+    ("propagation", "told"),
+    [
+        ("REQUIRES_NEW", "committed · separate transaction"),
+        ("NESTED", "committed · savepoint"),
+        ("REQUIRED", "committed"),
+    ],
+)
+def test_the_timeline_says_in_words_how_a_transaction_was_begun(propagation: str, told: str) -> None:
+    from sharpit.engine.capture.request_journal.timeline import timeline_item
+
+    event = {
+        "source": "transaction",
+        "begun": True,
+        "rolledBack": False,
+        "durationNanos": 1,
+        "propagation": propagation,
+    }
+    item = timeline_item(event, 0, Masker(Exposure.MASKED, True))
+    assert item is not None
+    assert item["detail"] == told
 
 
 def test_a_transaction_with_no_end_is_touched_as_outcome_unknown_not_committed() -> None:

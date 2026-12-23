@@ -56,22 +56,28 @@ and the project uses [Semantic Versioning](https://semver.org/).
   out at once of each, which is a lower bound. It also shows the share of hold time spent outside SQL per data source.
   SQLAlchemy does not report how long a checkout waited, so a data source whose waits are not ruled out is reported as
   undecided with the reason, such as a pool that was full at least once or a failed connect. For the others the check
-  states only what was recorded; a wait while connection attempts were failing is not seen. No larger pool size is
-  suggested.
+  states only what was recorded; a wait while connection attempts were failing is not seen. No pool size is suggested.
+  When a request held several connections at once, the finding says that such requests can wait for each other and
+  advises one connection or session per request.
 - `POST /sharpit/api/activity/journal/clear`, ported from BootUI's **Clear recording**, empties the runtime journal, the
   Side Effects rows and the retained HTTP exchanges. It needs the body `{"confirm": true}`; the counts since startup
   stay, and a running request that loses a recorded event to the clear is left out of Runtime Insights.
 - `SHARPIT_SQL_TRACE_RESERVED_SHARE_PERCENT` (default `25`), ported from BootUI, reserves a share of the SQL Trace buffer
   for the most recent failed and slow statements, and `retention` reports it. sharpit reserves the same share again for
   the most recent other statements of HTTP requests, so a background job no longer evicts those, whether its own
-  statements are fast, slow or failed (#476). Above `50` the second share gets only what the first leaves, less one slot
-  for the newest statement: of 200 slots, `75` reserves 150 and 49, and `100` reserves 199 and none. `0` evicts strictly
-  oldest first.
+  statements are fast, slow or failed (#476). A statement counts as one of a request until the request's ASGI call
+  returns, which is after the response has ended: the teardown of dependencies, such as a commit after `yield`, and
+  `BackgroundTasks` count. A task or a thread that outlives that call keeps the request id and takes none of that
+  share. Above `50` the second share gets only what the first leaves, less one slot for the newest statement: of 200
+  slots, `75` reserves 150 and 49, and `100` reserves 199 and none. `0` evicts strictly oldest first.
 - A transaction's `sqlStatementCount` is taken once, when the transaction completes, as in BootUI, and no longer changes
   as the SQL Trace buffer turns over. It is `null`, shown as a dash in the Transactions panel, when a statement recorded
   while the transaction ran had already left the buffer, or when SQL Trace was paused at any time during the
   transaction. Statements missed while SQL capture was suspended for an idle console are not detected when the
   transaction had none recorded before the suspension. A transaction still open counts the statements it ran so far.
+  This count and that of a released connection are also `null` when more than 1,000 statements, of any connection, were
+  recorded meanwhile: the request waits while they are counted. `warnings`, shown in the panel, names the possible
+  reasons while a listed transaction has an unknown count.
 - Request-value matching of the `security-sinks` sensor also checks the text given to `eval`, `exec` and `compile`,
   ported from BootUI's expression sink. The Side Effects row names the parameter and never the text, and appears once a
   second request with another value confirms it. Text compiled under a file name other than `<string>` is not observed,
@@ -96,7 +102,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - The `security-sinks` sensor lists a call of `hashlib.new` that asks for MD5, MD2 or SHA-1, as BootUI lists a weak
   `MessageDigest`, with its call site. `usedforsecurity=False` gives no row, and the digested data is not read. A direct
   `hashlib.md5()` or `hashlib.sha1()`, `hashlib.file_digest()`, `hmac` and the digests of other libraries are not
-  observed. `hashlib` is always loaded, so the sensor holds one `sys.monitoring` tool id while it is on.
+  observed; the Security advisor rule SEC-SRC-002 reads the application's source for the first two. `hashlib` is always
+  loaded, so the sensor holds one `sys.monitoring` tool id while it is on.
 - The `security-sinks` sensor lists a request for DES, Triple DES or RC4, and for AES, Blowfish or RC2 in ECB mode, as
   BootUI lists a weak `Cipher`, with its call site. It observes `Cipher` of `cryptography` and `new` of the
   PyCryptodome modules, under both package names; neither library is imported or required. No key, initialization
@@ -179,6 +186,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - `--sharpit-write-baseline` keeps the existing file when the run ended with an internal error, was stopped inside its
   last test, collected no test, could not import a test module, or could not write one of its reports. Such a run counted
   as complete, so the baseline was replaced without the findings that were not seen.
+- A value that sharpit does not measure is no longer shown as a number. The request timeline read "waited 0 µs" for every
+  connection and "-1 statements" while SQL Trace was paused; it now says "wait not measured" and "number of statements
+  unknown", and the `connection` journal event carries null for both. The slow-route check of Runtime Insights said that
+  an unexplained gap was outside the connection wait; it now names a wait for a pooled connection as a possible cause. A
+  transaction's statement count is null, not 0, while SQL Trace is off.
 - The body of a redirect from an OSV or EPSS server is no longer read. It was held in memory whatever its size, outside
   the limits for answers.
 - On current FastAPI versions, a route from `include_router` keeps its full template, prefix included, in HTTP Exchanges,
@@ -244,6 +256,15 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - SQL Trace shows `connections opened before capture started are not traced` for a `sqlite3` connection opened after one
   installation was uninstalled or shut down and before the next one in the same process. The second installation reused
   the first one's count for 60 seconds and left the line out.
+- The SQL Trace eviction warning says that the counts and the average cover the executions left in the buffer, in which
+  the failed, slow and request ones kept longer weigh more. The statements per minute of the Live Activity feed built
+  from the panel buffers leave out the executions kept only by a reserve, as the feed built from the runtime journal
+  already does. SQL Trace insights say that SQL run in a WebSocket handler has no route.
+- Texts name what a Python application has instead of Java's terms: DBAPI for JDBC, ORM flush for Hibernate flush,
+  two-phase commit for JTA/XA, a second session for `REQUIRES_NEW`, vendored library for shaded library, and the process
+  for the JVM. The rules ARCH-CODE-006, ARCH-CODE-007, SEC-CONFIG-001 and SEC-CONFIG-009 have new names and keep their
+  ids. The category of ARCH-SPRING-015 (immutable settings classes) is "Coding practices" instead of "Spring
+  stereotypes". The request timeline shows a savepoint or a separate transaction in words.
 
 ## [0.12.0] - 2026-12-14
 

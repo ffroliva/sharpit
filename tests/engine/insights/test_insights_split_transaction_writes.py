@@ -204,7 +204,7 @@ def test_writes_to_two_named_sources_inside_one_window_ask_about_atomicity_witho
     assert "auditDataSource" in joined_cells
     assert "autocommit" not in joined_cells
     assert "OrderService.place" not in joined_cells
-    assert any("XA" in limit and "ownership" in limit for limit in observation["limitations"])
+    assert any("two-phase commit" in limit and "ownership" in limit for limit in observation["limitations"])
 
 
 # ported: TransactionPlacementObservationsTests.oneKnownSourceOrAnUnknownSourceDoesNotInventAMultiResourceBoundary
@@ -270,7 +270,7 @@ def test_named_resource_facts_do_not_require_invented_transaction_placement(miss
     assert observation["eligible"] == 1
     assert observation["affected"] == 1
     assert "atomicity" in observation["sentence"]
-    assert any("not proven physical-resource" in limit for limit in observation["limitations"])
+    assert any("not proven database or session ownership" in limit for limit in observation["limitations"])
 
 
 # ported: TransactionPlacementObservationsTests.anUnprovenBoundaryIsNotAutocommitOrAnEligibleAbsenceOfSplitWrites
@@ -447,7 +447,7 @@ def test_the_autocommit_candidate_limitation_is_shown() -> None:
     assert len(observations) == 1
     observation = observations[0]
     assert (
-        "A write outside recorded transactions is an autocommit candidate, not proof; manual JDBC "
+        "A write outside recorded transactions is an autocommit candidate, not proof; manual DBAPI "
         "transactions and uncaptured boundaries are not recognized. A recorded commit or rollback does "
         "not establish the outcome of every resource's writes."
     ) in observation["limitations"]

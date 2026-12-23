@@ -20,7 +20,7 @@ from sharpit.engine.capture.activity_shape import entry as _entry
 from sharpit.engine.capture.activity_shape import kpis_from
 from sharpit.engine.capture.exchanges import DTO_KEYS as EXCHANGE_KEYS
 from sharpit.engine.capture.journal import DURABLE_STATUS_DEFAULTS, RuntimeJournal
-from sharpit.engine.capture.sqltrace import entry_dto
+from sharpit.engine.capture.sqltrace import entry_dto, unbroken
 from sharpit.engine.paging import BadRequest
 from sharpit.engine.sqltext import Dialect
 
@@ -302,10 +302,11 @@ def _kpis(
     groups: list[dict[str, Any]],
     statements: list[dict[str, Any]],
 ) -> dict[str, Any]:
+    """As in the journal feed, the statement rate leaves out what only a reserve kept; the slowest one does not."""
     return kpis_from(
         _health(ctx),
         exchanges,
-        [s["timestamp"] // 1_000_000 for s in statements],
+        [s["timestamp"] // 1_000_000 for s in unbroken(statements)],
         max((s["durationMillis"] for s in statements), default=None),
         sum(g["status"] == "OPEN" for g in groups),
     )
