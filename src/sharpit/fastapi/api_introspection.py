@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import re
 import types
 import typing
 from decimal import Decimal
@@ -15,6 +16,60 @@ from sharpit.engine.spi import ApiQueryParameterBound, ApiRouteInfo, RouteInfo
 from sharpit.fastapi.introspection_common import MAX_DEPTH
 from sharpit.fastapi.introspection_common import attrs as _attrs
 from sharpit.fastapi.introspection_security import authentication_auto_error
+
+_CONVERTER = re.compile(r":[A-Za-z_]\w*(?=\})")  # the schema writes "{name:path}" as "{name}"
+
+
+def _cached_openapi_operations(schema: object) -> set[tuple[str, str]] | None:
+    if type(schema) is not dict:
+        return None
+    paths = cast(dict[object, object], schema).get("paths")
+    if type(paths) is not dict:
+        return None
+    operations: set[tuple[str, str]] = set()
+    methods = ("get", "head", "post", "put", "patch", "delete", "options", "trace")
+    for path, item in cast(dict[object, object], paths).items():
+        if type(path) is not str or type(item) is not dict:
+            return None
+        values = cast(dict[object, object], item)
+        for method in methods:
+            if method in values:
+                if type(values[method]) is not dict:
+                    return None
+                operations.add((method.upper(), path))
+    return operations
+
+
+def openapi_state(app_values: dict[str, object]) -> tuple[bool, bool | None, set[tuple[str, str]] | None]:
+    schema = app_values.get("openapi_schema")
+    if schema is not None:
+        operations = _cached_openapi_operations(schema)
+        return True, operations is not None, operations
+    openapi_url = app_values.get("openapi_url")
+    if type(openapi_url) is str:
+        return False, bool(openapi_url), None
+    if openapi_url is None and "openapi_url" in app_values:
+        return False, False, None
+    return False, None, None
+
+
+def listed_methods(
+    methods: tuple[str, ...], path: str, cached_operations: set[tuple[str, str]] | None
+) -> frozenset[str] | None:
+    """The methods of ``path`` the cached schema lists, or None without a readable cached schema."""
+    if cached_operations is None:
+        return None
+    schema_path = _CONVERTER.sub("", path)
+    return frozenset(method.upper() for method in methods if (method, schema_path) in cached_operations)
+
+
+def documented(route: ApiRouteInfo, schema_present: bool, documentation_available: bool | None) -> bool | None:
+    """The route-level flag, for when no cached schema lists the operations one by one."""
+    if schema_present:
+        return None
+    if documentation_available is True:
+        return route.include_in_schema
+    return route.documented
 
 
 def _return_annotation(endpoint: object) -> object | None:
@@ -188,6 +243,7 @@ def api_route(info: RouteInfo, route: object, overridden: frozenset[tuple[int, i
     return ApiRouteInfo(
         methods=info.methods,
         path=info.path,
+        declared=info.declared,
         handler=info.handler,
         status_code=status_code if isinstance(status_code, int) else None,
         response_model=values.get("response_model"),

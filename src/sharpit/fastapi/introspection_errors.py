@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import inspect
 import types
+from collections.abc import Callable
 from typing import Any, cast
 
 from starlette.applications import Starlette
@@ -180,6 +181,7 @@ def _walk(
     visited: set[int],
     rows: list[ErrorHandlerInfo],
     limitations: list[str],
+    shown: Callable[[str], str],
 ) -> None:
     if id(app) in visited:
         return
@@ -194,15 +196,15 @@ def _walk(
     children, notes = _mounted_apps(app, target, excluded, depth)
     limitations.extend(notes)
     for child, path in children:
-        _walk(child, "SCOPED", path, depth + 1, excluded, visited | {id(app)}, rows, limitations)
+        _walk(child, "SCOPED", shown(path), depth + 1, excluded, visited | {id(app)}, rows, limitations, shown)
 
 
 def error_handler_infos(
-    app: object, exclude_mount: str | None = None
+    app: object, exclude_mount: str | None = None, shown: Callable[[str], str] = str
 ) -> tuple[tuple[ErrorHandlerInfo, ...], tuple[str, ...]]:
     """Read handler dictionaries and mounted app route tables using instance storage only."""
     rows: list[ErrorHandlerInfo] = []
     limitations: list[str] = []
-    _walk(app, "GLOBAL", None, 0, (exclude_mount or "").rstrip("/"), set(), rows, limitations)
+    _walk(app, "GLOBAL", None, 0, (exclude_mount or "").rstrip("/"), set(), rows, limitations, shown)
     rows.sort(key=lambda row: (row.scope, row.scope_target or "", row.key_type or "", row.key_status or -1))
     return tuple(rows), tuple(dict.fromkeys(limitations))

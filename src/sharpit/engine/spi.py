@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
 
@@ -25,13 +25,14 @@ class AppInfo:
 @dataclass(frozen=True)
 class RouteInfo:
     methods: tuple[str, ...]
-    path: str
+    path: str  # masked by the adapter as a request path is: every screen, finding and note quotes this one
     handler: str
     host: str | None
     produces: str | None
     consumes: str | None
     name: str | None
     exercise_supported: bool = True  # adapter can match its captured HTTP label to this declaration
+    declared: str = field(default="", repr=False, compare=False)  # ``path`` before masking: to match, never to show
 
 
 @dataclass(frozen=True)
@@ -65,6 +66,7 @@ class ApiRouteInfo:
     documentation_available: bool | None = None  # of the app serving the route; None: the model's
     documented_methods: frozenset[str] | None = None  # the methods a cached schema lists; None: no schema to compare
     authentication_auto_error: bool | None = None
+    declared: str = field(default="", repr=False, compare=False)  # as ``RouteInfo.declared``
 
 
 _OPAQUE_MOUNT_HEAD = "Mounted application at "

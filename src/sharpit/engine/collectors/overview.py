@@ -61,7 +61,7 @@ def overview_dto(ctx: SharpitContext, scope: Mapping[str, Any]) -> dict[str, Any
         "webApplicationType": "ASGI",
         "serverPort": server[1] if server else None,
         "managementPort": None,
-        "contextPath": root or None,
+        "contextPath": ctx.masker.mask_request_path(root) if root else None,
         "startupTimeMillis": ctx.startup_time_ms,
         "activation": ctx.activation.to_dto(),
         "openApiUrl": info.docs_url,

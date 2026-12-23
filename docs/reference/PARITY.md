@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (184 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (185 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -896,3 +896,4 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (184 entries):
 | text-sinks | security-sinks:template-not-observed | missing | Text a Jinja2 loader returns (DictLoader, FunctionLoader or a loader of the application) gives no row even when it was built from a request, and neither does Environment.compile or parse called directly. A subclass that replaces from_string without calling the original is not observed. Mako, string.Template, Django and Chameleon are not observed. |
 | text-sinks | security-sinks:template-plain-text | adapted | The source is read when it is exactly a str. A subclass such as markupsafe.Markup gives no row, because reading it could run the application's code; the sensor's reason counts such sources, and internal errors, as not checked. |
 | text-sinks | dto:SideEffectsRowDto.detail:template | adapted | The check names the template's context, the Jinja2 term, instead of the template model. |
+| declared-routes | mappings:declared-secret-masked | adapted | BootUI v2.8.0 shows a declared pattern as written in Mappings and Security (`MappingsService`, `SpringMappingProvider` and `SpringSecurityService` mask nothing). sharpit masks a secret-shaped segment or matrix value of a declared route, prefix or mount path before filtering, by the rule of a request path, on every screen, finding and note that quotes it; `FULL` exposure and disabled secret masking show it as written. The path as written is kept for matching only. |
