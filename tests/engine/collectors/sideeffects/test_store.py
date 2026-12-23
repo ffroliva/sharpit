@@ -619,7 +619,7 @@ def _targets(store: SideEffectsStore) -> set[str]:
 
 
 def test_at_the_cap_the_least_recently_seen_unconfirmed_match_makes_room() -> None:
-    # ported: SideEffectsStore.evictUnconfirmed (:1243-1260)
+    # adapted from: SideEffectsStore.evictUnconfirmed (:1243-1260)
     rings = FakeSensorRows()
     store = SideEffectsStore(rings, max_rows_per_sensor=3)
     for target, at in (("a", 30), ("b", 10), ("c", 20), ("b", 40)):
@@ -642,7 +642,7 @@ def test_a_match_seen_after_the_cap_is_confirmed_by_a_second_request() -> None:
 
 
 def test_at_the_cap_a_shown_match_never_makes_room() -> None:
-    # ported: SideEffectsStore.evictUnconfirmed (:1247), ``!row.shown()``
+    # adapted from: SideEffectsStore.evictUnconfirmed (:1247), ``!row.shown()``
     rings = FakeSensorRows()
     store = SideEffectsStore(rings, max_rows_per_sensor=2)
     rings.append(_waiting(1, "confirmed", at=1, raw_hash=11))
@@ -666,7 +666,7 @@ def test_the_run_cap_makes_room_among_the_matches_only() -> None:
 
 
 def test_a_match_that_made_room_leaves_none_while_other_rows_hold_the_run_cap() -> None:
-    # ported: SideEffectsStore.aggregate (:1196-1200)
+    # adapted from: SideEffectsStore.aggregate (:1196-1200)
     rings = FakeSensorRows()
     store = SideEffectsStore(rings, max_rows=1)
     rings.append(_waiting(1, "first", at=1))
@@ -680,7 +680,7 @@ def test_a_match_that_made_room_leaves_none_while_other_rows_hold_the_run_cap() 
 
 
 def test_a_match_that_made_room_no_longer_counts_against_its_sensor() -> None:
-    # ported: SideEffectsStore.evictUnconfirmed (:1256)
+    # adapted from: SideEffectsStore.evictUnconfirmed (:1256)
     rings = FakeSensorRows()
     store = SideEffectsStore(rings, max_rows=2, max_rows_per_sensor=2)
     rings.append(process_row("git", at=1))
@@ -695,7 +695,7 @@ def test_a_match_that_made_room_no_longer_counts_against_its_sensor() -> None:
 
 @pytest.mark.parametrize("whole", [True, False], ids=["recording", "sensor"])
 def test_a_clear_resets_the_matches_past_the_cap_and_the_order_they_make_room_in(whole: bool) -> None:
-    # ported: SideEffectsStore.clear (:896)
+    # adapted from: SideEffectsStore.clear (:896)
     rings = FakeSensorRows()
     store = SideEffectsStore(rings, max_rows_per_sensor=1)
     rings.append(_waiting(1, "a", at=1))
@@ -733,7 +733,7 @@ def test_a_match_waiting_for_its_route_counts_as_not_shown_and_a_check_does_not(
 
 
 def test_a_row_the_full_store_has_no_other_row_for_is_counted_as_dropped() -> None:
-    # ported: SideEffectsStore.aggregate (:1218-1220)
+    # adapted from: SideEffectsStore.aggregate (:1218-1220)
     rings = FakeSensorRows()
     store = SideEffectsStore(rings, max_rows=1)
     for index in range(6):

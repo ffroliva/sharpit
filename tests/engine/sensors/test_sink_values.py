@@ -747,7 +747,7 @@ def test_a_separator_outside_a_file_path_matches_only_as_given(kind: Any, more: 
 
 
 def test_a_parameter_name_may_hold_a_colon() -> None:
-    # ported: RequestValues.validName (:603-625)
+    # adapted from: RequestValues.validName (:603-625)
     match = RequestValues().match(info("filter:name=alpha"), "x/alpha", "file")
     assert match.names == ("filter:name",)
 
@@ -772,14 +772,14 @@ def test_a_request_with_credential_values_only_counts_no_check() -> None:
 
 
 def test_a_long_credential_value_is_no_gap_in_matching() -> None:
-    # ported: RequestValues.add (:562-566), which leaves the name out before it reads the length
+    # adapted from: RequestValues.add (:562-566), which leaves the name out before it reads the length
     held = RequestValues()
     held.match(info("token=" + "x" * 300), "x/none", "file")
     assert held.status()["valuesTooLong"] == 0
 
 
 def test_a_credential_value_past_the_last_one_kept_is_no_gap_in_matching() -> None:
-    # ported: RequestValues.add (:562-566)
+    # adapted from: RequestValues.add (:562-566)
     query = "&".join(f"p{i}=value{i:02d}" for i in range(MAX_VALUES))
     credential, other = RequestValues(), RequestValues()
     credential.match(info(f"{query}&token=plainword"), "x/none", "file")
@@ -799,7 +799,7 @@ def test_a_credential_value_past_the_last_one_kept_is_no_gap_in_matching() -> No
     ids=["undecodable", "long", "pairs", "decoded-pairs"],
 )
 def test_a_query_read_in_part_is_counted(query: str) -> None:
-    # ported: AgentRequestValues.Values.add and addQuery (:310-313, :638-640), the adapter's own skips
+    # adapted from: AgentRequestValues.Values.add and addQuery (:310-313, :638-640), the adapter's own skips
     held = RequestValues()
     held.match(info(query, path={"id": "charlie"}), "x/none", "file")
     assert held.status()["pairsSkipped"] == 1

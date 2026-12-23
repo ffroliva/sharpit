@@ -129,6 +129,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - Request-value matching of the `security-sinks` sensor gives no row for a parameter named exactly `password`, `passwd`,
   `secret`, `token`, `apikey`, `api-key`, `api_key`, `authorization`, `proxy-authorization` or `cookie`, as in BootUI. Its
   value is still redacted from process and file rows, which BootUI does not do.
+- Request-value matching of the `security-sinks` sensor treats `/` and `\` as one separator in a file path, ported from
+  BootUI, so `../etc/passwd` is found in a path that Windows wrote with `\`. A parameter name may hold a colon
+  (`filter:name`) and is shown as given instead of as `param#` and four digits.
 - At its row limit the Side Effects table replaces the least recently seen unconfirmed `security-sinks` match with a new
   one, ported from BootUI. It refused every new match, so one that a second request would have confirmed never appeared.
 - A baseline named by `--sharpit-baseline` that cannot be used (missing, unreadable, malformed) fails the run also with

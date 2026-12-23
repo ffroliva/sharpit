@@ -374,7 +374,7 @@ def test_collapsed_parameter_names_remain_intact_on_sink_rows(name: str, expecte
 
 
 def test_a_windows_joined_path_matches_the_value_given_with_slashes() -> None:
-    # ported: RequestValues.indexOfSink (:1169-1186)
+    # adapted from: RequestValues.indexOfSink (:1169-1186)
     path = PureWindowsPath("reports") / "quarterly/report.csv"
     rows = run(files("folder=quarterly/report"), "open", path, "r", 0)
     assert [row["target"] for row in rows] == ["./reports/{folder}.csv"] * 2

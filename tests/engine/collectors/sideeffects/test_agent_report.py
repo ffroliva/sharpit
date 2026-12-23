@@ -290,12 +290,12 @@ def _values(report: dict[str, object]) -> list[object]:
 
 
 def test_agent_report_defaults_when_unavailable() -> None:
-    # ported: SideEffectsAgentReport's short constructor (:53-63)
+    # adapted from: SideEffectsAgentReport's short constructor (:53-63)
     assert _values(SideEffectsService(None).agent_report(None, None)) == [None, 0, -1, -1, -1]
 
 
 def test_with_matching_off_the_counts_are_unknown_never_zero() -> None:
-    # ported: SideEffectsService.holderCount (:1211-1221)
+    # adapted from: SideEffectsService.holderCount (:1211-1221)
     service, _rows = _service()
     assert _values(service.agent_report(None, None)) == [False, 0, -1, -1, -1]
 
@@ -325,7 +325,7 @@ def test_every_gap_in_matching_counts_as_a_skipped_check(counter: str) -> None:
 
 
 def test_a_counter_that_is_missing_leaves_the_skipped_checks_unknown() -> None:
-    # ported: SideEffectsService.holderCount (:1211-1221)
+    # adapted from: SideEffectsService.holderCount (:1211-1221)
     status = _status()
     del status["expired"]
     service, _rows = _matching_service(status)
