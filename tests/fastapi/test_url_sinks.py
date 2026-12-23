@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import http.client
 import http.server
+import inspect
 import json
 import os
+import secrets
 import subprocess
 import sys
 import textwrap
@@ -16,16 +19,25 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from tests.conftest import SideEffectGuard
 
-from fastapi import BackgroundTasks, FastAPI
+from fastapi import BackgroundTasks, Depends, FastAPI
 from sharpit import install
 
 LOCAL = ("127.0.0.1", 50000)
 API = "/sharpit/api"
 SEEN_ONCE = " Seen in one request so far."
+LATER = "http://later.invalid"
+SAID = (
+    "body chunk shaped like an HTTP/1.x request line",
+    "http.client, urllib3, and requests are seen only after they connect, so a host that does not resolve gives no row",
+    "httpx, httpx2, and aiohttp are seen before they connect, from the first request after their import",
+    "httpx and httpx2 with the URL a call starts with, not one a redirect leads to",
+    "a call the application makes to itself in process (ASGITransport) is listed too",
+)
 
 
 class _RecordingHandler(http.server.BaseHTTPRequestHandler):
@@ -335,50 +347,25 @@ def test_numeric_url_value_waits_for_confirmation_across_two_requests(tmp_path: 
     assert SEEN_ONCE not in rows[0]["detail"]
 
 
-def test_b9_httpx_and_aiohttp_in_sys_modules_report_unobserved_status(
-    tmp_path: Path, live_audit: list[Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_every_surface_says_how_far_each_client_is_seen(tmp_path: Path, live_audit: list[Any]) -> None:
     del live_audit
     app, handle = _setup(tmp_path)
-    monkeypatch.setitem(sys.modules, "aiohttp", object())
-    with _client(app) as client:
-        report = client.get(f"{API}/side-effects").json()
-        sensor = _sensor(client, handle)
-        mcp = client.post(
-            f"{API}/mcp",
-            json={
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "tools/call",
-                "params": {"name": "get_side_effects", "arguments": {}},
-            },
-        ).json()
-    handle.uninstall_capture()
-
-    for limitations in (
-        report["limitations"],
-        sensor["limitations"],
-        mcp["result"]["structuredContent"]["limitations"],
-    ):
-        assert any("httpx and aiohttp use socket events" in line and "not observed" in line for line in limitations)
-        assert any("body chunk shaped like an HTTP/1.x request line" in line for line in limitations)
-
-
-def test_b9_neither_httpx_nor_aiohttp_in_sys_modules_omits_unobserved_line(
-    tmp_path: Path, live_audit: list[Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    del live_audit
-    from sharpit.engine.collectors.sideeffects.service import SideEffectsService
-
-    app, handle = _setup(tmp_path)
+    call = {"name": "get_side_effects", "arguments": {}}
     try:
-        monkeypatch.delitem(sys.modules, "httpx", raising=False)
-        monkeypatch.delitem(sys.modules, "aiohttp", raising=False)
-        lines = SideEffectsService(handle.context.capture, handle.context.masker).limitations()
+        with _client(app) as client:
+            report = client.get(f"{API}/side-effects").json()
+            sensor = _sensor(client, handle)
+            message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call}
+            mcp = client.post(f"{API}/mcp", json=message).json()["result"]["structuredContent"]
     finally:
         handle.uninstall_capture()
 
-    assert not any("not observed" in line for line in lines)
+    for limitations in (report["limitations"], sensor["limitations"], mcp["limitations"]):
+        line = next(line for line in limitations if line.startswith("Security sinks:"))
+        for said in SAID:
+            assert said in line
+        assert not any("not observed" in line or "not httpx" in line for line in limitations)
+    assert "; outbound URLs of httpx.Client; outbound URLs of httpx.AsyncClient;" in sensor["sensor"]["reason"]
 
 
 def test_url_sink_reads_have_no_side_effects(live_audit: list[Any], no_side_effects: SideEffectGuard) -> None:
@@ -682,3 +669,339 @@ def test_handed_off_url_checked_while_open_not_after_finish(tmp_path: Path, live
     assert status_after_post is not None
     assert status_after_post["checks"] == 4
     assert rows_after_post == []
+
+
+# --- httpx, watched by name: it raises no audit event that names a URL --------------------------------------------
+
+
+async def _get_async(url: str, **options: Any) -> None:
+    async with httpx.AsyncClient(trust_env=False, timeout=5) as client:
+        await client.get(url, **options)
+
+
+async def _stream_async(url: str) -> None:
+    async with httpx.AsyncClient(trust_env=False, timeout=5) as client, client.stream("GET", url) as answer:
+        await answer.aread()
+
+
+def _get_client(url: str) -> None:
+    with httpx.Client(trust_env=False, timeout=5) as client:
+        client.get(url)
+
+
+HTTPX_CALLS: dict[str, Any] = {
+    "get": lambda url: httpx.get(url, trust_env=False, timeout=5),
+    "client": _get_client,
+    "async": _get_async,
+    "async-stream": _stream_async,
+}
+
+
+async def _make(call: Any, url: str) -> None:
+    with contextlib.suppress(httpx.ConnectError):
+        if (sent := call(url)) is not None and inspect.isawaitable(sent):
+            await sent
+
+
+@pytest.mark.parametrize("answers", [True, False], ids=["reachable", "unresolved"])
+@pytest.mark.parametrize("call", HTTPX_CALLS)
+def test_a_request_value_in_an_httpx_url_gives_one_row(
+    tmp_path: Path, live_audit: list[Any], call: str, answers: bool
+) -> None:
+    del live_audit
+    app, handle = _setup(tmp_path)
+    with _local_server() as (local, _bodies, paths):
+        base = local if answers else "http://probe.invalid"
+
+        @app.get("/fetch")
+        async def fetch(q: str) -> str:
+            await _make(HTTPX_CALLS[call], f"{base}/items/{q}/42?token=held-back&search={q}#frag")
+            return "ok"
+
+        try:
+            with _client(app) as client:
+                assert client.get("/fetch?q=alice-smith").status_code == 200
+                rows = _sensor(client, handle)["rows"]
+        finally:
+            handle.uninstall_capture()
+
+    assert len(paths) == answers
+    assert [(row["kind"], row["target"], row["parameter"], row["count"]) for row in rows] == [
+        ("outbound URL", f"{base}/items/{{q}}/{{id}}?token&search", "q", 1)
+    ]
+
+
+def _dependency_fetch(q: str) -> None:
+    with contextlib.suppress(httpx.ConnectError):
+        httpx.get(f"http://probe.invalid/{q}", trust_env=False)
+
+
+def test_httpx_in_a_dependency_and_a_sync_endpoint_gives_rows(tmp_path: Path, live_audit: list[Any]) -> None:
+    del live_audit
+    app, handle = _setup(tmp_path)
+
+    @app.get("/dependency", dependencies=[Depends(_dependency_fetch)])
+    async def dependency() -> str:
+        return "ok"
+
+    @app.get("/sync/{q}")
+    def sync(q: str) -> str:
+        _dependency_fetch(q)
+        return "ok"
+
+    try:
+        with _client(app) as client:
+            client.get("/dependency?q=alice-smith")
+            client.get("/sync/carol-jones")
+            rows = _sensor(client, handle)["rows"]
+    finally:
+        handle.uninstall_capture()
+    assert {(row["attribution"], row["target"]) for row in rows} == {
+        ("GET /dependency", "http://probe.invalid/{q}"),
+        ("GET /sync/{q}", "http://probe.invalid/{q}"),
+    }
+
+
+def test_an_httpx_redirect_to_the_same_url_gives_one_row(tmp_path: Path, live_audit: list[Any]) -> None:
+    del live_audit
+    app, handle = _setup(tmp_path)
+    seen: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(302, headers={"Location": str(request.url)}) if len(seen) == 1 else httpx.Response(200)
+
+    @app.get("/fetch")
+    def fetch(q: str) -> str:
+        with httpx.Client(transport=httpx.MockTransport(answer), follow_redirects=True) as client:
+            client.get(f"http://up.invalid/{q}")
+        return "ok"
+
+    try:
+        with _client(app) as client:
+            client.get("/fetch?q=alice-smith")
+            rows = _sensor(client, handle)["rows"]
+    finally:
+        handle.uninstall_capture()
+    assert seen == ["http://up.invalid/alice-smith"] * 2
+    assert [(row["target"], row["count"]) for row in rows] == [("http://up.invalid/{q}", 1)]
+
+
+def test_a_later_httpx_redirect_hop_is_not_seen(tmp_path: Path, live_audit: list[Any]) -> None:
+    del live_audit
+    app, handle = _setup(tmp_path)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        later = request.url.host == "later.invalid"
+        return httpx.Response(200) if later else httpx.Response(302, headers={"Location": LATER + request.url.path})
+
+    @app.get("/fetch")
+    def fetch(q: str) -> str:
+        with httpx.Client(transport=httpx.MockTransport(answer), follow_redirects=True) as client:
+            return str(client.get(f"http://up.invalid/{q}").url)
+
+    try:
+        with _client(app) as client:
+            reached = client.get("/fetch?q=alice-smith").json()
+            rows = _sensor(client, handle)["rows"]
+    finally:
+        handle.uninstall_capture()
+    assert reached == "http://later.invalid/alice-smith"
+    assert [row["target"] for row in rows] == ["http://up.invalid/{q}"]
+
+
+ONE_CALL = ["urllib", "http.client", "requests", "urllib3", "httpx"]
+
+
+@pytest.mark.parametrize("name", ONE_CALL)
+def test_one_call_that_connects_and_sends_gives_one_row(tmp_path: Path, live_audit: list[Any], name: str) -> None:
+    events: list[str] = []
+    live_audit.append(lambda event, _args: events.append(event))
+    app, handle = _setup(tmp_path)
+
+    def request(url: str) -> None:
+        host, _, path = url.removeprefix("http://").partition("/")
+        if name == "urllib":
+            urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url, timeout=5).close()
+        elif name == "http.client":
+            with contextlib.closing(http.client.HTTPConnection(host, timeout=5)) as connection:
+                connection.request("GET", f"/{path}")
+                connection.getresponse().read()
+        elif name == "requests":
+            with pytest.importorskip("requests").Session() as session:
+                session.trust_env = False
+                session.get(url, timeout=5)
+        elif name == "urllib3":
+            pytest.importorskip("urllib3").PoolManager().request("GET", url, timeout=5)
+        else:
+            httpx.get(url, trust_env=False)
+
+    with _local_server() as (base, _bodies, _paths):
+
+        @app.get("/fetch")
+        def fetch(q: str) -> str:
+            request(f"{base}/items/{q}?k={q}")
+            return "ok"
+
+        try:
+            with _client(app) as client:
+                assert client.get("/fetch?q=alice-smith").status_code == 200
+                rows = _sensor(client, handle)["rows"]
+        finally:
+            handle.uninstall_capture()
+    connects = [event for event in events if event in ("http.client.connect", "http.client.send")]
+    assert connects == ([] if name == "httpx" else ["http.client.connect", "http.client.send"])
+    assert [(row["target"], row["count"]) for row in rows] == [(f"{base}/items/{{q}}?k", 1)]
+
+
+def test_concurrent_httpx_sends_keep_their_own_request(tmp_path: Path, live_audit: list[Any]) -> None:
+    del live_audit
+    app, handle = _setup(tmp_path)
+    both_sending = asyncio.Barrier(2)
+
+    async def answer(_request: httpx.Request) -> httpx.Response:
+        await both_sending.wait()  # neither send ends before the other one has begun
+        return httpx.Response(200)
+
+    upstream = httpx.AsyncClient(transport=httpx.MockTransport(answer), base_url="http://up.invalid")
+
+    @app.get("/first")
+    async def first(one: str) -> int:
+        return (await upstream.get("/a", params={"k": one})).status_code
+
+    @app.get("/second")
+    async def second(two: str) -> int:
+        return (await upstream.get(f"/b/{two}")).status_code
+
+    async def both() -> list[int]:
+        transport = httpx.ASGITransport(app, client=LOCAL)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as host:
+            sent = asyncio.gather(host.get("/first?one=alice-smith"), host.get("/second?two=carol-jones"))
+            return [answered.status_code for answered in await asyncio.wait_for(sent, 10)]
+
+    try:
+        statuses = asyncio.run(both())
+        rows = _sensor(_client(app), handle)["rows"]
+    finally:
+        handle.uninstall_capture()
+    assert statuses == [200, 200]
+    assert {(row["attribution"], row["target"], row["parameter"], row["count"]) for row in rows} == {
+        ("GET /first", "http://up.invalid/a?k", "one", 1),
+        ("GET /second", "http://up.invalid/b/{two}", "two", 1),
+    }
+
+
+def test_httpx_work_the_endpoint_hands_to_a_task_is_checked_but_gives_no_row(
+    tmp_path: Path, live_audit: list[Any]
+) -> None:
+    del live_audit
+    app, handle = _setup(tmp_path)
+
+    @app.get("/tasks")
+    async def tasks(q: str) -> str:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _request: httpx.Response(200))) as client:
+            await asyncio.gather(client.get(f"http://up.invalid/a/{q}"), client.get(f"http://up.invalid/b/{q}"))
+        return "ok"
+
+    try:
+        with _client(app) as client:
+            client.get("/tasks?q=alice-smith")
+            checks = handle.context.capture.sensors.holder_status()["checks"]
+            rows = _sensor(client, handle)["rows"]
+    finally:
+        handle.uninstall_capture()
+    assert checks == 2
+    assert rows == []
+
+
+def test_test_clients_and_the_probe_give_no_row_and_a_call_to_itself_does(
+    tmp_path: Path, live_audit: list[Any]
+) -> None:
+    del live_audit
+    app, handle = _setup(tmp_path)
+
+    @app.get("/plain")
+    async def plain(q: str) -> str:
+        return q
+
+    @app.get("/itself")
+    async def itself(q: str) -> int:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://itself.invalid") as client:
+            return (await client.get("/plain", params={"q": q})).status_code
+
+    try:
+        with _client(app) as client:
+            client.get("/plain?q=alice-smith")
+            probe = {"method": "GET", "path": "/plain?q=alice-smith"}
+            probed = client.post(f"{API}/http-probe", json=probe, headers={"Origin": "http://localhost"})
+            quiet = _sensor(client, handle)["rows"]
+            client.get("/itself?q=carol-jones")
+            rows = _sensor(client, handle)["rows"]
+    finally:
+        handle.uninstall_capture()
+    assert probed.json()["status"] == 200
+    assert quiet == []
+    assert [(row["attribution"], row["target"]) for row in rows] == [("GET /itself", "http://itself.invalid/plain?q")]
+
+
+def test_userinfo_and_query_secrets_of_an_httpx_url_reach_no_output(tmp_path: Path, live_audit: list[Any]) -> None:
+    del live_audit
+    app, handle = _setup(tmp_path, expose_values="FULL", mask_secrets=False, cli_enabled="ON")
+    user, password, key = (f"{name}-{secrets.token_hex(8)}" for name in ("user", "word", "key"))
+
+    @app.get("/fetch")
+    def fetch(q: str) -> str:
+        with contextlib.suppress(httpx.ConnectError):
+            url = f"http://{user}:{password}@probe.invalid/{q};sid={key}?api_key={key}&next={q}"
+            httpx.get(url, trust_env=False, auth=(user, password))
+        return "ok"
+
+    call = {"name": "get_side_effects", "arguments": {"query": "security-sinks", "limit": 100}}
+    try:
+        with _client(app) as client:
+            client.get("/fetch?q=alice-smith")
+            sensor = _sensor(client, handle)
+            message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call}
+            surfaces = {
+                "sensor": json.dumps(sensor),
+                "report": client.get(f"{API}/side-effects").text,
+                "mcp": client.post(f"{API}/mcp", json=message).text,
+                "cli": client.post(f"{API}/cli/tools/get_side_effects", json=call["arguments"]).text,
+                "journal": json.dumps(handle.context.capture.journal.records("security-sinks")),
+            }
+    finally:
+        handle.uninstall_capture()
+    target = "http://probe.invalid/{q};sid=******?api_key&next"
+    assert [row["target"] for row in sensor["rows"]] == [target]
+    assert [name for name, text in surfaces.items() if target not in text and name != "report"] == []
+    held = (user, password, key, "alice-smith")
+    assert [(name, value) for name, text in surfaces.items() for value in held if value in text] == []
+
+
+def test_aiohttp_urls_give_one_row_a_hop(tmp_path: Path, live_audit: list[Any]) -> None:
+    """Runs where aiohttp is installed; ``tests/engine/sensors/test_url_clients.py`` covers the same path without it."""
+    del live_audit
+    aiohttp = pytest.importorskip("aiohttp")
+    app, handle = _setup(tmp_path)
+    with _local_server() as (base, _bodies, paths):
+
+        @app.get("/fetch")
+        async def fetch(q: str) -> str:
+            async with aiohttp.ClientSession(base_url=base) as session:
+                await (await session.get(f"/items/{q}", params={"k": q})).read()
+            async with aiohttp.ClientSession() as session:
+                with contextlib.suppress(aiohttp.ClientConnectorError):
+                    await session.get(f"http://us:held-back@probe.invalid/{q}")
+            return "ok"
+
+        try:
+            with _client(app) as client:
+                assert client.get("/fetch?q=alice-smith").status_code == 200
+                rows = _sensor(client, handle)["rows"]
+        finally:
+            handle.uninstall_capture()
+    assert paths == ["/items/alice-smith?k=alice-smith"]
+    assert {(row["target"], row["count"]) for row in rows} == {
+        (f"{base}/items/{{q}}?k", 1),
+        ("http://probe.invalid/{q}", 1),
+    }

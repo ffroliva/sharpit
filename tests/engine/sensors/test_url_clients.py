@@ -1,0 +1,381 @@
+"""The URL sinks watched by name inside a lane: which requests of httpx, httpx2 and aiohttp are read, and how."""
+
+from __future__ import annotations
+
+import asyncio
+import secrets
+import sys
+from collections.abc import Callable, Iterator
+from types import ModuleType, SimpleNamespace
+from typing import Any, NamedTuple
+
+import httpx
+import pytest
+
+from sharpit.engine.capture.correlation import REQUEST, RequestInfo
+from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.engine.collectors.sideeffects.service import _sinks_reason
+from sharpit.engine.sensors.allocator import TOOL_IDS
+from sharpit.engine.sensors.audit import AuditHub
+from sharpit.engine.sensors.lane import SensorLane, build_lane
+from sharpit.engine.sensors.sinks.values import RequestValues
+
+CLIENTS = ("httpx", "httpx2", "aiohttp.connector", "aiohttp.client_reqrep", "yarl")
+SYNC, ASYNC = "outbound URLs of httpx.Client", "outbound URLs of httpx.AsyncClient"
+AIOHTTP = "outbound URLs of aiohttp.ClientSession"
+
+
+def _tools() -> list[str | None]:
+    return [sys.monitoring.get_tool(tool_id) for tool_id in TOOL_IDS]
+
+
+class Host(SimpleNamespace):
+    """One lane on a recorded hook; ``run`` calls something inside a request with the query ``q=alice``."""
+
+    lane: SensorLane
+    journal: RuntimeJournal
+    hooks: list[Any]
+
+    def run(self, call: Callable[..., Any], *args: Any, query: bytes = b"q=alice", request_id: str = "r1") -> Any:
+        self.lane.request_started()
+        request = RequestInfo(request_id, "ctx", "GET", "/", None, 0, None, scope={"query_string": query})
+        token = REQUEST.set(request)
+        try:
+            return call(*args)
+        finally:
+            REQUEST.reset(token)
+
+    def rows(self) -> list[dict[str, Any]]:
+        return [dict(row) for row in self.journal.records("security-sinks")]
+
+    def targets(self) -> list[Any]:
+        return [row["target"] for row in self.rows()]
+
+    def status(self, label: str) -> Any:
+        """The state of one watched client, or one that says it is not watched at all."""
+        found = [status for status in self.lane.text_sinks() if status.label == label]
+        return found[0] if found else SimpleNamespace(reason="not watched", waiting=(), unread=None, errors=None)
+
+
+@pytest.fixture
+def host(monkeypatch: pytest.MonkeyPatch) -> Iterator[Host]:
+    monkeypatch.delitem(sys.modules, "jinja2.environment", raising=False)
+    for name in CLIENTS[1:]:
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    before = _tools()
+    assert "sharpit" not in before, "an earlier test left its watch on"
+    if before != [None, None]:
+        pytest.skip(f"another tool holds the ids 3 and 4: {before}")
+    hooks: list[Any] = []
+    journal = RuntimeJournal(sources=["security-sinks"])
+    lane = build_lane(
+        ("security-sinks",),
+        journal,
+        str,
+        audit=AuditHub(hooks.append),
+        request_values=True,
+        context_id="ctx",
+        owner=lambda _scope: "app:handler",
+    )
+    assert lane is not None
+    lane.attach()
+    yield Host(lane=lane, journal=journal, hooks=hooks)
+    lane.detach()
+    assert _tools() == before
+
+
+def _answer(_request: httpx.Request) -> httpx.Response:
+    return httpx.Response(200)
+
+
+def _get(url: str, **options: Any) -> None:
+    with httpx.Client(transport=httpx.MockTransport(_answer), **options) as client:
+        client.get(url)
+
+
+def _get_async(url: str) -> None:
+    async def get() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_answer)) as client:
+            await client.get(url)
+
+    asyncio.run(get())
+
+
+@pytest.mark.parametrize("get", [_get, _get_async], ids=["sync", "async"])
+def test_a_value_in_the_url_is_one_row(host: Host, get: Callable[[str], None]) -> None:
+    # ported: SinkTextTests.urlsAreTheirOriginTheRedactedPathAndTheQueryKeysOnly
+    host.run(get, "https://api.example.test:8443/orders/alice/42?next=alice&state=held-back#alice")
+    assert [(row["kind"], row["target"], row["parameter"], row["callSite"]) for row in host.rows()] == [
+        ("outbound URL", "https://api.example.test:8443/orders/{q}/{id}?next&state", "q", "app:handler")
+    ]
+
+
+def test_a_value_in_the_host_gives_a_row_without_a_target(host: Host) -> None:
+    # ported: SinkTextTests.aValueInTheHostKeepsNoUrlTarget
+    host.run(_get, "https://alice.example.test/orders")
+    assert [(row["parameter"], row["target"]) for row in host.rows()] == [("q", None)]
+
+
+def test_the_same_url_in_one_request_is_one_row(host: Host) -> None:
+    for _ in range(3):
+        host.run(_get, "http://up.test/alice")
+    assert host.targets() == ["http://up.test/{q}"]
+
+
+def test_a_url_without_a_request_value_gives_no_row(host: Host) -> None:
+    host.run(_get, "http://up.test/other")
+    host.run(_get, "http://up.test/alice", request_id="r2")
+    assert [row["requestId"] for row in host.rows()] == ["r2"]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://up.test/alice",
+        "http://up.test/?q=alice",
+        "https://up.test:8443/a%20b/alice?x=1&y=alice%2B1&z=a+b",
+        "http://[::1]:8080/alice?k=v",
+        "http://up.test/alice/%C3%A9?name=%C3%A9",
+        "https://up.test/alice;sid=1?flag#fragment",
+    ],
+    ids=["path", "query only", "escapes", "ipv6", "not ascii", "matrix"],
+)
+def test_a_url_is_compared_as_urllib_s_is(host: Host, url: str) -> None:
+    host.run(host.hooks[0], "urllib.Request", (url, None, {}, "GET"))
+    host.run(_get, url, request_id="r2")
+    urllib_row, *client_rows = host.rows()
+    assert [(row["rawHash"], row["target"]) for row in client_rows] == [(urllib_row["rawHash"], urllib_row["target"])]
+
+
+def test_userinfo_is_not_even_compared(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    texts: list[str] = []
+    match: Callable[..., Any] = RequestValues.match
+
+    def recorded(self: Any, info: Any, text: str, kind: Any) -> Any:
+        texts.append(text)
+        return match(self, info, text, kind)
+
+    monkeypatch.setattr(RequestValues, "match", recorded)
+    word = secrets.token_hex(8)
+    host.run(_get, f"http://alice:{word}@up.test/alice")
+    assert texts == ["http://up.test\x00/alice"]
+
+
+def test_a_long_url_gives_a_row_without_a_target(host: Host) -> None:
+    host.run(_get, "http://up.test/alice/" + "a" * 20_000)
+    assert [(row["parameter"], row["target"]) for row in host.rows()] == [("q", None)]
+
+
+class _OwnRequest(httpx.Request):
+    @property
+    def __dict__(self) -> dict[str, Any]:  # pyright: ignore[reportIncompatibleVariableOverride]
+        raise AssertionError("the host's code ran")
+
+
+class _OwnUrl(httpx.URL):
+    def __str__(self) -> str:
+        raise AssertionError("the host's code ran")
+
+
+class _Sender(httpx.Client):
+    """Hands ``send`` whatever it is given, and never sends it."""
+
+    def _send_handling_auth(self, request: Any, **_options: Any) -> httpx.Response:
+        return httpx.Response(200)
+
+    def _set_timeout(self, request: Any) -> None: ...
+
+    def _build_request_auth(self, request: Any, auth: Any = None) -> Any: ...
+
+
+def _with_url(url: object) -> httpx.Request:
+    request = httpx.Request("GET", "http://up.test/")
+    request.url = url  # pyright: ignore[reportAttributeAccessIssue]
+    return request
+
+
+def _moved_parts(fields: tuple[str, ...]) -> httpx.Request:
+    """A request of a version that keeps the parts of a URL under other names."""
+
+    class Parts(NamedTuple):
+        first: str = "http"
+        second: str = "alice"
+
+    url = httpx.URL("http://up.test/alice")
+    if fields:
+        url._uri_reference = Parts()  # pyright: ignore[reportAttributeAccessIssue]
+    else:
+        del url._uri_reference
+    return _with_url(url)
+
+
+UNREAD: dict[str, Callable[[], object]] = {
+    "subclass": lambda: _OwnRequest("GET", "http://up.test/alice"),
+    "other object": lambda: "http://up.test/alice",
+    "none": lambda: None,
+    "url subclass": lambda: _with_url(_OwnUrl("http://up.test/alice")),
+    "url text": lambda: _with_url("http://up.test/alice"),
+    "other parts": lambda: _moved_parts(("first", "second")),
+    "no parts": lambda: _moved_parts(()),
+}
+
+
+@pytest.mark.parametrize("given", UNREAD)
+def test_a_request_that_cannot_be_read_is_counted_and_runs_no_host_code(host: Host, given: str) -> None:
+    sender = _Sender()
+    host.run(sender.send, UNREAD[given]())
+    unread = host.status(SYNC).unread
+    host.run(sender.send, httpx.Request("GET", "http://up.test/alice"), request_id="r2")
+    assert (unread, host.status(SYNC).unread, host.status(SYNC).errors) == (1, 1, 0)
+    assert [row["requestId"] for row in host.rows()] == ["r2"]
+
+
+def test_the_reason_counts_the_urls_that_were_not_read(host: Host) -> None:
+    host.run(_Sender().send, "http://up.test/alice")
+    reason = _sinks_reason(True, True, host.lane.text_sinks())
+    assert f"; {SYNC} (1 not checked: its request or URL is of another type or layout); {ASYNC}; " in reason
+
+
+def test_a_send_outside_a_request_is_not_even_read(host: Host) -> None:
+    sender = _Sender()
+    sender.send("http://up.test/alice")  # pyright: ignore[reportArgumentType]
+    outside = host.status(SYNC).unread
+    host.run(sender.send, "http://up.test/alice")
+    assert (outside, host.status(SYNC).unread) == (0, 1)
+
+
+def test_nothing_is_read_while_the_sensor_is_off(host: Host) -> None:
+    host.run(_get, "http://up.test/alice", request_id="r2")
+    host.lane.switch("security-sinks", False)
+    host.run(_get, "http://up.test/alice/again")
+    assert [row["requestId"] for row in host.rows()] == ["r2"]
+
+
+def test_a_row_waits_for_no_lock_of_the_journal(host: Host) -> None:
+    ring = host.lane.rows._rings["security-sinks"]
+    host.run(_get, "http://up.test/alice")
+    during = len(ring)
+    host.lane.request_ended("r1")
+    assert (during, len(ring)) == (0, 1)
+
+
+def _stand_in(name: str, source: str, **names: Any) -> ModuleType:
+    module = ModuleType(name)
+    module.__dict__.update(names)
+    exec(compile(source, f"/venv/site-packages/{name.replace('.', '/')}.py", "exec"), module.__dict__)
+    return module
+
+
+HTTPX = """
+class Client:
+    def send(self, request): return request
+class AsyncClient:
+    async def send(self, request): return request
+"""
+
+
+def test_a_function_renamed_in_one_client_leaves_the_other_watched(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = HTTPX.replace("async def send", "async def dispatch")
+    monkeypatch.setitem(sys.modules, "httpx", _stand_in("httpx", source, Request=httpx.Request, URL=httpx.URL))
+    host.lane.switch("security-sinks", False)
+    host.lane.switch("security-sinks", True)
+    host.run(sys.modules["httpx"].Client().send, httpx.Request("GET", "http://up.test/alice"))
+    assert host.status(ASYNC).reason == "httpx.AsyncClient.send was not found"
+    assert host.targets() == ["http://up.test/{q}"]
+
+
+def test_a_refused_coroutine_leaves_the_sync_client_watched(host: Host) -> None:
+    monitoring = sys.monitoring
+    monitoring.use_tool_id(monitoring.DEBUGGER_ID, "debugger")
+    try:
+        monitoring.set_events(monitoring.DEBUGGER_ID, monitoring.events.EXCEPTION_HANDLED)
+        host.run(_get, "http://up.test/alice")
+        reasons = [str(host.status(label).reason) for label in (SYNC, ASYNC)]
+    finally:
+        monitoring.set_events(monitoring.DEBUGGER_ID, 0)
+        monitoring.free_tool_id(monitoring.DEBUGGER_ID)
+    assert reasons[0] == "None"
+    assert "is a coroutine or a generator" in reasons[1]
+    assert host.targets() == ["http://up.test/{q}"]
+
+
+def test_httpx2_is_watched_from_the_request_after_its_import(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    waiting = host.status("outbound URLs of httpx2.Client").waiting
+    names = {"Request": httpx.Request, "URL": httpx.URL}
+    monkeypatch.setitem(sys.modules, "httpx2", _stand_in("httpx2", HTTPX, **names))
+    host.run(sys.modules["httpx2"].Client().send, httpx.Request("GET", "http://up.test/alice"))
+    assert waiting == ("httpx2",)
+    assert host.targets() == ["http://up.test/{q}"]
+
+
+YARL = """
+class URL:
+    __slots__ = ("_scheme", "_netloc", "_path", "_query")
+    def __init__(self, *parts):
+        self._scheme, self._netloc, self._path, self._query = parts
+    def __str__(self):
+        raise AssertionError("the library's code ran")
+"""
+REQREP = """
+class ClientRequest:
+    def __init__(self, url):
+        self.url = url
+"""
+CONNECTOR = """
+class BaseConnector:
+    async def connect(self, req, traces, timeout):
+        return req
+"""
+
+
+@pytest.fixture
+def aiohttp(monkeypatch: pytest.MonkeyPatch, host: Host) -> Callable[..., None]:
+    """Imports stand-ins for aiohttp and yarl; the call connects for a URL of the given parts, inside a request."""
+    modules = {"yarl": YARL, "aiohttp.client_reqrep": REQREP, "aiohttp.connector": CONNECTOR}
+    for name, source in modules.items():
+        monkeypatch.setitem(sys.modules, name, _stand_in(name, source))
+
+    def connect(*parts: object, request: object = None, request_id: str = "r1") -> None:
+        given = request or sys.modules["aiohttp.client_reqrep"].ClientRequest(sys.modules["yarl"].URL(*parts))
+        connector = sys.modules["aiohttp.connector"].BaseConnector()
+        host.run(lambda: asyncio.run(connector.connect(given, [], None)), request_id=request_id)
+
+    return connect
+
+
+def test_an_aiohttp_url_is_read_before_it_connects(host: Host, aiohttp: Callable[..., None]) -> None:
+    word = secrets.token_hex(8)
+    aiohttp("https", f"us:{word}@up.test:8443", "/a%20b/alice", "k=alice&flag=1")
+    assert host.targets() == ["https://up.test:8443/a b/{q}?k&flag"]
+
+
+def test_an_aiohttp_redirect_gives_a_row_for_another_url_only(host: Host, aiohttp: Callable[..., None]) -> None:
+    for path in ("/alice", "/alice", "/later/alice"):
+        aiohttp("http", "up.test", path, "")
+    assert host.targets() == ["http://up.test/{q}", "http://up.test/later/{q}"]
+
+
+@pytest.mark.parametrize("given", ["other object", "other url", "other parts"])
+def test_an_aiohttp_request_that_cannot_be_read_is_counted(
+    host: Host, aiohttp: Callable[..., None], given: str
+) -> None:
+    kind = sys.modules["aiohttp.client_reqrep"].ClientRequest
+    unset = sys.modules["yarl"].URL.__new__(sys.modules["yarl"].URL)  # as a version that names its parts otherwise
+    aiohttp(
+        request={"other object": object(), "other url": kind("http://up.test/alice"), "other parts": kind(unset)}[given]
+    )
+    aiohttp("http", "up.test", "/alice", "", request_id="r2")
+    assert (host.status(AIOHTTP).unread, host.status(AIOHTTP).errors) == (1, 0)
+    assert [row["requestId"] for row in host.rows()] == ["r2"]
+
+
+def test_clients_are_not_watched_without_request_value_matching(host: Host) -> None:
+    lane = build_lane(("security-sinks",), RuntimeJournal(), str, audit=AuditHub(lambda _hook: None), context_id="ctx")
+    assert lane is not None
+    watched = _tools()
+    host.lane.detach()
+    lane.attach()
+    lane.request_started()
+    without = _tools()
+    lane.detach()
+    assert (watched, without) == (["sharpit", None], [None, None])
