@@ -84,8 +84,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
   parser are not observed. The sensor is off by default.
 - The `security-sinks` sensor lists a call of `hashlib.new` that asks for MD5, MD2 or SHA-1, as BootUI lists a weak
   `MessageDigest`, with its call site. `usedforsecurity=False` gives no row, and the digested data is not read. A direct
-  `hashlib.md5()` or `hashlib.sha1()`, `hmac` and the digests of other libraries are not observed. `hashlib` is always
-  loaded, so the sensor holds one `sys.monitoring` tool id while it is on.
+  `hashlib.md5()` or `hashlib.sha1()`, `hashlib.file_digest()`, `hmac` and the digests of other libraries are not
+  observed. `hashlib` is always loaded, so the sensor holds one `sys.monitoring` tool id while it is on.
 - The `security-sinks` sensor lists a request for DES, Triple DES or RC4, and for AES, Blowfish or RC2 in ECB mode, as
   BootUI lists a weak `Cipher`, with its call site. It observes `Cipher` of `cryptography` and `new` of the
   PyCryptodome modules, under both package names; neither library is imported or required. No key, initialization

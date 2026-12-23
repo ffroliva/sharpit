@@ -80,10 +80,12 @@ records, and a file path only while the `files` sensor records.
 The sensor's security checks need no request-value matching. Its reason in `get_side_effects` names the checks that run
 and those that are off, with why; "none run" means that no check looked, not that nothing was found. A row names a call
 of `hashlib.new` that asked for MD5, MD2 or SHA-1 without `usedforsecurity=False`; one of `Cipher` in `cryptography` or
-of `new` in PyCryptodome that asked for DES, Triple DES, RC4 or ECB mode; or one that turned external entity resolution
-on for an `xml.sax` parser or filter. A direct `hashlib.md5()` or `hashlib.sha1()`, `hmac`, a cipher constructor written
-in C or Rust such as `AESGCM`, `lxml` (`resolve_entities=True`), another SAX reader, and a handler set on a `pyexpat`
-parser are not observed: search the source for them, and do not report their absence as clean.
+of `new` in PyCryptodome that asked for DES, Triple DES or RC4 in any mode, or for AES, Blowfish or RC2 in ECB mode; or
+one that turned external entity resolution on for an `xml.sax` parser or filter. A direct `hashlib.md5()` or
+`hashlib.sha1()`, `hashlib.file_digest()`, `hmac`, the digests of other libraries, another cipher in ECB mode, a
+constructor written in C or Rust such as `AESGCM`, what these libraries ask of themselves, the ciphers of other
+libraries, `lxml` (`resolve_entities=True`), another SAX reader, and a handler set on a `pyexpat` parser are not
+observed: search the source for them, and do not report their absence as clean.
 
 Check both the `toggles` of `get_agent_status` and the `security-sinks` coverage and limitations of `get_side_effects`
 (`--query security-sinks`), which is advertised only while a side-effects sensor records. A sensor that is off must be

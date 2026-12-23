@@ -77,6 +77,11 @@ def test_a_strong_or_unknown_digest_is_nothing_to_report(name: str) -> None:
     assert weak_digest(name, None) is None
 
 
+def test_a_letter_that_only_folds_to_an_ascii_one_names_no_digest() -> None:
+    assert weak_digest("sha1", None) == "sha1"
+    assert weak_digest("\u017fha1", None) is None  # a long s, upper case S; OpenSSL knows no digest of that name
+
+
 # ported: SecuritySinksTests.aWeakDigestTheApplicationAsksForIsRecordedWithItsCallSiteAndAStrongOneIsNot
 def test_a_weak_digest_the_application_asks_for_is_a_row_and_a_strong_one_is_not(lane: Lane, shop: ModuleType) -> None:
     shop.hash("sha256")

@@ -88,3 +88,15 @@ def _pycryptodome(package: str) -> tuple[Watch, ...]:
 
 
 CRYPTO, CRYPTODOME = _pycryptodome("Crypto"), _pycryptodome("Cryptodome")
+
+
+# the one copy of what the checks see and what they do not: the sensor's limitation and the tool's text both use it
+CHECKS_SCOPE = (
+    "A weak digest is seen where hashlib.new is asked for MD5, MD2, or SHA-1; hashlib.md5(), hashlib.sha1(),"
+    " hashlib.file_digest(), hmac, and the digests of other libraries are not seen. A weak cipher is seen where Cipher"
+    " of cryptography, or new of DES, DES3, ARC4, AES, Blowfish, or ARC2 in Crypto.Cipher or Cryptodome.Cipher, is"
+    " asked for DES, Triple DES, or RC4 in any mode, or for AES, Blowfish, or RC2 in ECB mode; another cipher in ECB"
+    " mode, a constructor written in C or Rust such as AESGCM, what these libraries ask of themselves, and the ciphers"
+    " of other libraries are not seen. An XML parser is seen where setFeature turns external entities on for an xml.sax"
+    " parser or filter; lxml, another SAX reader, and a handler set on a pyexpat parser are not seen."
+)

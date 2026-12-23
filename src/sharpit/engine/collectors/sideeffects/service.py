@@ -25,6 +25,7 @@ from sharpit.engine.sensors.floor import (
     SensorRefusal,
 )
 from sharpit.engine.sensors.sinks.checks import GroupStatus
+from sharpit.engine.sensors.sinks.libraries import CHECKS_SCOPE
 
 # SideEffectsService.holderLine (SV:1772-1790): after the two fixed counts, each skip only when it happened
 _HOLDER_SKIPS = (
@@ -81,16 +82,6 @@ def _checks_reason(groups: Mapping[str, GroupStatus]) -> str:
     return f"Security checks: {', '.join(on) or 'none run'}{f'; off: {"; ".join(off)}' if off else ''}. "
 
 
-_CHECKS_UNSEEN = (
-    " A weak digest is seen where hashlib.new is asked for MD5, MD2, or SHA-1; hashlib.md5(), hashlib.sha1(), hmac, and"
-    " the digests of other libraries are not seen. A weak cipher is seen where Cipher of cryptography, or new of DES,"
-    " DES3, ARC4, AES, Blowfish, or ARC2 in Crypto.Cipher or Cryptodome.Cipher, is asked for DES, Triple DES, RC4, or"
-    " ECB mode; a constructor written in C or Rust, such as AESGCM, what these libraries ask of themselves, and the"
-    " ciphers of other libraries are not seen. An XML parser is seen where setFeature turns external entities on"
-    " for an xml.sax parser or filter; lxml, another SAX reader, and a handler set on a pyexpat parser are not seen."
-)
-
-
 def checks_line(groups: Mapping[str, GroupStatus]) -> str:
     """What the check rows cannot show, with the counts of what was seen and left out."""
     runtime = sum(group.runtime_calls for group in groups.values())
@@ -99,7 +90,7 @@ def checks_line(groups: Mapping[str, GroupStatus]) -> str:
     return (
         "Security checks: a function is watched from the first request after its module was imported, and only while"
         " it is Python code. A call by a library is listed apart from the application's own."
-        f"{_CHECKS_UNSEEN}"
+        f" {CHECKS_SCOPE}"
         f" Not listed: {runtime} calls made by Python's standard library or sharpit, {unread} calls whose argument"
         f" was not of a type the check reads, {errors} internal errors."
     )
