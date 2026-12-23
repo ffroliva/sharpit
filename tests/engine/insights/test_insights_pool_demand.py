@@ -39,10 +39,10 @@ QUIET = PoolFacts(data_source="db", maximum=2, timeout_ms=30_000, most=1)
 FULL = replace(QUIET, most=2, doubts=(leases.FULL,))
 
 
-def connection(at_ms: float, held_ms: float, *, statements: int = 1, name: str = "db") -> Row:
+def connection(at_ms: float, held_ms: float, *, statements: int = 1, name: str = "db", thread: str = "worker-1") -> Row:
     return {
         "source": "connection", "epochMillis": 1, "durationNanos": int(held_ms * MS), "traceId": None,
-        "thread": "worker-1", "failedOrSlow": False, "dataSource": name, "waitNanos": 0, "statements": statements,
+        "thread": thread, "failedOrSlow": False, "dataSource": name, "waitNanos": 0, "statements": statements,
         "checkoutNanos": START + int(at_ms * MS),
     }  # fmt: skip
 
@@ -414,6 +414,38 @@ def test_the_hold_time_outside_sql_names_its_leading_route():
     )
     assert any("Outbound HTTP calls are not recorded" in text for text in run.only()["limitations"])
     assert any("does not explain a timeout" in text for text in run.only()["limitations"])
+
+
+WORKER = "AnyIO worker thread"  # the thread of a route declared with def; an async route runs on the event loop's
+
+
+def _nested(*threads: str) -> str:
+    """The advice on a request that held two connections at once, one request for each thread."""
+    run = Run(FULL)
+    for thread in threads:
+        run.request("GET /a", connection(0, 100, thread=thread), connection(10, 20, thread=thread), timeout())
+    return next(check for check in run.only()["whatToCheck"] if "held 2 connections of `db`" in check)
+
+
+def test_a_sync_route_that_held_two_connections_gets_a_pool_size_from_the_worker_limit():
+    advice = _nested(WORKER)
+    assert "`pool >= workers * (1) + 1`, where workers is AnyIO's worker thread limit, 40 by default" in advice
+
+
+@pytest.mark.parametrize("threads", [("MainThread",), (WORKER, "MainThread")])
+def test_an_async_route_that_held_two_connections_gets_no_pool_size(threads: tuple[str, ...]):
+    assert "pool >=" not in _nested(*threads)
+
+
+def test_an_async_route_that_held_two_connections_is_told_that_its_tasks_have_no_known_limit():
+    assert "the number of asyncio tasks that can do so at once is not known" in _nested("MainThread")
+
+
+def test_a_connection_still_open_on_an_unknown_thread_gets_no_pool_size():
+    opened = OpenConnections((Lease("db", 1, START + 5 * MS, "r1"),), START + 950 * MS)
+    run = Run(FULL, opened=opened)
+    run.request("GET /a", connection(0, 100, thread=WORKER), timeout())
+    assert not any("pool >=" in check for check in run.only()["whatToCheck"])
 
 
 @pytest.mark.parametrize("statements", [1, -1], ids=["counted", "unknown"])

@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (227 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (228 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -938,4 +938,5 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (227 entries):
 | runtime-wording | kind:route-latency-outliers:connection-wait | adapted | BootUI counts the connection wait as recorded, so its check on an unexplained gap excludes it. sharpit does not measure the wait, so the check names a wait for a pooled connection as a possible cause and refers to pool-demand. |
 | runtime-wording | dto:TransactionEntryDto.sqlStatementCount:no-sql-trace | adapted | The count is null while SQL Trace is not active, where BootUI reports 0. |
 | runtime-wording | feature:sql-trace-request-share-end | adapted | BootUI has no reserve for request statements. In sharpit a statement takes that share until the last part of the response is sent, or until the request fails. A statement of BackgroundTasks, or of an asyncio task that outlives its request, keeps the request id and is stored as a routine one. Transactions, Email and the runtime journal reserve nothing for requests, so their rows only keep the link. |
+| runtime-wording | kind:pool-demand:nested-checkout-formula | adapted | BootUI gives the pool size that rules out a hold-and-wait deadlock as `threads * (N - 1) + 1`. sharpit gives it with AnyIO's worker thread limit (40 by default), and only when every request that held two or more connections at once took them on AnyIO worker threads, as sync routes do. For an async route, or a connection whose thread is not known, it states that the number of asyncio tasks is not known and gives no size. |
 | weak-digest-source | rule:SEC-SRC-002 | new | BootUI has no source rule for weak digests: it records MessageDigest.getInstance at run time (SecuritySinks.weakDigest). In CPython hashlib.md5() and hashlib.sha1() are C functions that only a process-wide callback on every call could see, so a LOW Security advisor rule reads the application's source for them, and for hashlib.new with BootUI's algorithm names. The text keeps BootUI's wording that MD5 and SHA-1 remain fine for checksums and ETags. A call with the literal usedforsecurity=False is no finding; an algorithm that is not a literal is unknown, and the report names the first place only when the rule has no finding. |

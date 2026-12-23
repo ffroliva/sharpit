@@ -118,10 +118,20 @@ def _advice(m: Measurement) -> list[str]:
             "lease time before growing the pool)."
         )
     if m.most_per_request >= 2:
+        if m.nested_on_workers:
+            risk = (
+                f"deadlock unless `pool >= workers * ({m.most_per_request - 1}) + 1`, where workers is AnyIO's worker "
+                "thread limit, 40 by default"
+            )
+        else:
+            risk = (
+                "deadlock; the number of asyncio tasks that can do so at once is not known, so no pool size is given "
+                "that rules it out"
+            )
         advice.append(
             f"At least one request held {m.most_per_request} connections of `{m.data_source}` simultaneously "
             "(`connections-per-request`); verify whether those checkouts were nested (which risks hold-and-wait "
-            f"deadlock unless `pool >= threads * ({m.most_per_request - 1}) + 1`) or independent parallel work."
+            f"{risk}) or independent parallel work."
         )
     return advice
 
