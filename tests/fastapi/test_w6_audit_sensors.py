@@ -182,9 +182,16 @@ def test_a_switch_returns_the_report_a_read_returns_with_the_sensors_toggle(
         switched = client.post(f"{SWITCH}/files", json={"enabled": False}).json()
         after = client.get(f"{API}/java-agent").json()
     handle.uninstall_capture()
-    assert [(t["id"], t["configured"], t["enabled"], t["overridden"]) for t in before] == [("files", True, True, False)]
+    # every switchable sensor is listed, configured or not
+    # ported: JavaAgentServiceTests.theOptInSensorsAreSwitchedAtRunTimeOnlyWhileThisApplicationsClaimIsArmed
+    not_configured = ("security-sinks", False, False, False)
+    assert [(t["id"], t["configured"], t["enabled"], t["overridden"]) for t in before] == [
+        ("files", True, True, False),
+        not_configured,
+    ]
     assert [(t["id"], t["configured"], t["enabled"], t["overridden"]) for t in switched["toggles"]] == [
-        ("files", True, False, True)
+        ("files", True, False, True),
+        not_configured,
     ]
     assert after == switched
 
