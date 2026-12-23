@@ -16,6 +16,8 @@ import secrets
 from dataclasses import dataclass
 from typing import Any
 
+import pytest
+
 from sharpit.engine.capture.exchanges import DTO_KEYS, HttpExchangeBuffer, exchange_row, status_family
 from sharpit.engine.masking import MASK, Exposure, Masker
 
@@ -341,6 +343,16 @@ def test_capture_never_runs_a_display_name_property():
     row = _row(user=_NameProperty())
     assert _NameProperty.calls == []
     assert row["principal"] is None
+
+
+@pytest.mark.parametrize("own", [(), ("is_authenticated",), ("display_name",)])
+def test_a_simple_user_without_its_two_properties_is_never_named(own: tuple[str, ...]) -> None:
+    # a class that only looks like Starlette's: without both properties nothing says who is signed in
+    cls = type("SimpleUser", (), {"__module__": "starlette.authentication", **dict.fromkeys(own, property(bool))})
+    user = cls()
+    user.username = "alice"
+    with pytest.raises(KeyError):
+        _row(user=user)
 
 
 def test_a_simple_user_subclass_keeps_its_username():

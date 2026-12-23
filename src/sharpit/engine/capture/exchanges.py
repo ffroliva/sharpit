@@ -113,7 +113,7 @@ def _user_name(user: object) -> str | None:
     simple = _simple_user(type(user))
     if simple is not None:
         own = vars(simple)
-        if simple is type(user) or all(
+        if (simple is type(user) and {"is_authenticated", "display_name"} <= own.keys()) or all(
             inspect.getattr_static(type(user), n, None) is own[n] for n in ("is_authenticated", "display_name")
         ):
             return _plain(user, "username", str)  # those two properties only return True and this field
