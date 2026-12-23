@@ -13,7 +13,7 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
@@ -130,15 +130,24 @@ def _outcome(status: int | None, failed: bool, cancelled: bool, disconnected: bo
     return 500, True  # returned without a response: the server answers 500
 
 
-@contextlib.contextmanager
-def _request_end_guard(wiring: CaptureWiring, lost: SharpitContext | None = None) -> Generator[None]:
+class _request_end_guard:  # noqa: N801 - a context manager, entered several times a request: cheaper than a generator
     """``lost``: the context whose http completion a failure here loses (counted as an http drop)."""
-    try:
-        yield
-    except Exception as exc:  # noqa: BLE001
-        wiring.hook_failed("request end", exc)
-        if lost is not None:
-            _lose_http(lost)
+
+    __slots__ = ("_lost", "_wiring")
+
+    def __init__(self, wiring: CaptureWiring, lost: SharpitContext | None = None) -> None:
+        self._wiring, self._lost = wiring, lost
+
+    def __enter__(self) -> None:
+        return None
+
+    def __exit__(self, _kind: object, exc: BaseException | None, _traceback: object) -> bool:
+        if not isinstance(exc, Exception):  # nothing raised, or a cancellation, which goes on
+            return False
+        self._wiring.hook_failed("request end", exc)
+        if self._lost is not None:
+            _lose_http(self._lost)
+        return True
 
 
 def _lose_http(ctx: SharpitContext) -> None:
