@@ -237,6 +237,7 @@ def test_matching_that_is_set_but_has_no_sensor_reports_unknown_figures(tmp_path
     handle.uninstall_capture()
     keys = ("requestValueMatching", "requestValuesHeld", "requestValueChecksSkipped", "requestValueChecks")
     assert [report[key] for key in keys] == [False, -1, -1, -1]
+    assert [line for line in report["limitations"] if line.startswith("Request-value matching: ")] == []
 
 
 @pytest.mark.parametrize("how", ["sync", "async", "task", "thread"])
@@ -297,7 +298,7 @@ def test_a_credential_value_that_is_shown_as_it_is_is_told(tmp_path: Path, hook:
     handle.uninstall_capture()
     assert "plain" in report["rows"][0]["target"]
     told = [line for line in report["limitations"] if line.startswith("Request-value matching: ")]
-    assert " 1 values of a parameter named like a credential were not held and so not redacted" in told[0]
+    assert " 1 values of a parameter named exactly like a credential were not held and so not redacted" in told[0]
     assert report["requestValueChecksSkipped"] == 0
 
 

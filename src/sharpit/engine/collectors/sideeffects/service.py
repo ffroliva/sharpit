@@ -34,8 +34,8 @@ _HOLDER_SKIPS = (
     ("valuesOverCount", " values past 32 in a request were not held."),
     (
         "credentialsNotHeld",
-        " values of a parameter named like a credential were not held and so not redacted from process and file rows:"
-        " shorter than 4 characters, longer than 256, or past 32 in a request.",
+        " values of a parameter named exactly like a credential were not held and so not redacted from process and file"
+        " rows: shorter than 4 characters, longer than 256, or past 32 in a request.",
     ),
     ("tableFull", " requests held nothing: 128 requests held values already."),
     ("stopped", " requests reached their matching budget: later sinks were not checked."),
@@ -262,10 +262,11 @@ class SideEffectsService:
         return "recording" if running else "disabled", _checks_reason(groups) + values
 
     def _holder(self) -> dict[str, int] | None:
-        """The request-value holder's counters; None while the setting is off (the lane then has no such sensor)."""
+        """The request-value holder's counters; None while the setting is off (the lane then has no such sensor), and
+        while the sensor has not been on since the start: what was not measured is not zero."""
         lane = self.capture.sensors
         status = lane.holder_status()
-        if status is None:
+        if status is None or not (lane.is_on("security-sinks") or lane.interrupted):
             return None
         return {**status, "dropped": lane.rows.dropped("security-sinks")}
 
@@ -398,9 +399,8 @@ class SideEffectsService:
 
     def _request_values(self, store: SideEffectsStore) -> dict[str, int | None]:
         lane = self.capture.sensors
-        holder, on = self._holder(), lane.is_on("security-sinks")
-        if holder is None or not (on or lane.interrupted):  # never on since the start: not measured is not zero
+        if (holder := self._holder()) is None:
             return request_values(None, False, store.unconfirmed(), (), False)
         holder["dropped"] += store.dropped("security-sinks")
         interrupted = lane.interrupted or store.clears() > 0
-        return request_values(holder, on, store.unconfirmed(), lane.text_sinks(), interrupted)
+        return request_values(holder, lane.is_on("security-sinks"), store.unconfirmed(), lane.text_sinks(), interrupted)
