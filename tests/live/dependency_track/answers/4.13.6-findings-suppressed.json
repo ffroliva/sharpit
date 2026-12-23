@@ -1,0 +1,64 @@
+{
+  "request": "GET /api/v1/finding/project/00000000-0000-4000-8000-000000000001?suppressed=true&pageNumber=1&pageSize=200",
+  "status": 200,
+  "total": "2",
+  "body": [
+    {
+      "component": {
+        "uuid": "00000000-0000-4000-8000-000000000002",
+        "name": "Typing_Extensions",
+        "version": "4.12.2",
+        "purl": "pkg:pypi/typing-extensions@4.12.2",
+        "project": "00000000-0000-4000-8000-000000000001"
+      },
+      "vulnerability": {
+        "uuid": "00000000-0000-4000-8000-000000000005",
+        "source": "INTERNAL",
+        "vulnId": "INT-SAMPLE-1",
+        "title": "Sample finding INT-SAMPLE-1",
+        "description": "A sample finding of an internal advisory.",
+        "cvssV3BaseScore": 7.5,
+        "severity": "HIGH",
+        "severityRank": 1,
+        "aliases": []
+      },
+      "analysis": {
+        "isSuppressed": false
+      },
+      "attribution": {
+        "analyzerIdentity": "NONE",
+        "attributedOn": 1700000000000
+      },
+      "matrix": "00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000002:00000000-0000-4000-8000-000000000005"
+    },
+    {
+      "component": {
+        "uuid": "00000000-0000-4000-8000-000000000004",
+        "name": "torch",
+        "version": "2.1.0+cu121",
+        "purl": "pkg:pypi/torch@2.1.0%2Bcu121",
+        "project": "00000000-0000-4000-8000-000000000001"
+      },
+      "vulnerability": {
+        "uuid": "00000000-0000-4000-8000-000000000006",
+        "source": "INTERNAL",
+        "vulnId": "INT-SAMPLE-2",
+        "title": "Sample finding INT-SAMPLE-2",
+        "description": "A sample finding of an internal advisory.",
+        "cvssV3BaseScore": 7.5,
+        "severity": "HIGH",
+        "severityRank": 1,
+        "aliases": []
+      },
+      "analysis": {
+        "state": "NOT_AFFECTED",
+        "isSuppressed": true
+      },
+      "attribution": {
+        "analyzerIdentity": "NONE",
+        "attributedOn": 1700000000000
+      },
+      "matrix": "00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000004:00000000-0000-4000-8000-000000000006"
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "request": "GET /api/v1/component/project/00000000-0000-4000-8000-000000000001?pageNumber=2&pageSize=2",
+  "status": 200,
+  "total": "3",
+  "body": [
+    {
+      "authors": [],
+      "name": "torch",
+      "version": "2.1.0+cu121",
+      "classifier": "LIBRARY",
+      "purl": "pkg:pypi/torch@2.1.0%2Bcu121",
+      "purlCoordinates": "pkg:pypi/torch@2.1.0%2Bcu121",
+      "project": {
+        "name": "sample-app",
+        "version": "1.0.0",
+        "classifier": "APPLICATION",
+        "collectionLogic": "NONE",
+        "uuid": "00000000-0000-4000-8000-000000000001",
+        "properties": [],
+        "tags": [],
+        "lastBomImport": 1700000000000,
+        "lastBomImportFormat": "CycloneDX 1.6",
+        "active": true,
+        "isLatest": false
+      },
+      "uuid": "00000000-0000-4000-8000-000000000004",
+      "expandDependencyGraph": false,
+      "isInternal": false
+    }
+  ]
+}

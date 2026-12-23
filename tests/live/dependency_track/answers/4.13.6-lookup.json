@@ -1,0 +1,25 @@
+{
+  "request": "GET /api/v1/project/lookup?name=sample-app&version=1.0.0",
+  "status": 200,
+  "total": null,
+  "body": {
+    "name": "sample-app",
+    "version": "1.0.0",
+    "classifier": "APPLICATION",
+    "collectionLogic": "NONE",
+    "uuid": "00000000-0000-4000-8000-000000000001",
+    "properties": [],
+    "tags": [],
+    "lastBomImport": 1700000000000,
+    "lastBomImportFormat": "CycloneDX 1.6",
+    "active": true,
+    "isLatest": false,
+    "versions": [
+      {
+        "uuid": "00000000-0000-4000-8000-000000000001",
+        "version": "1.0.0",
+        "active": true
+      }
+    ]
+  }
+}

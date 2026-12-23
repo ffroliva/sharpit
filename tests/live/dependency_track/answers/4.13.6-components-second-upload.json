@@ -1,0 +1,55 @@
+{
+  "request": "GET /api/v1/component/project/00000000-0000-4000-8000-000000000001?pageNumber=1&pageSize=500",
+  "status": 200,
+  "total": "2",
+  "body": [
+    {
+      "authors": [],
+      "name": "Typing_Extensions",
+      "version": "4.12.2",
+      "classifier": "LIBRARY",
+      "purl": "pkg:pypi/typing-extensions@4.12.2",
+      "purlCoordinates": "pkg:pypi/typing-extensions@4.12.2",
+      "project": {
+        "name": "sample-app",
+        "version": "1.0.0",
+        "classifier": "APPLICATION",
+        "collectionLogic": "NONE",
+        "uuid": "00000000-0000-4000-8000-000000000001",
+        "properties": [],
+        "tags": [],
+        "lastBomImport": 1700000000000,
+        "lastBomImportFormat": "CycloneDX 1.6",
+        "active": true,
+        "isLatest": false
+      },
+      "uuid": "00000000-0000-4000-8000-000000000002",
+      "expandDependencyGraph": false,
+      "isInternal": false
+    },
+    {
+      "authors": [],
+      "name": "requests",
+      "version": "2.32.3",
+      "classifier": "LIBRARY",
+      "purl": "pkg:pypi/requests@2.32.3",
+      "purlCoordinates": "pkg:pypi/requests@2.32.3",
+      "project": {
+        "name": "sample-app",
+        "version": "1.0.0",
+        "classifier": "APPLICATION",
+        "collectionLogic": "NONE",
+        "uuid": "00000000-0000-4000-8000-000000000001",
+        "properties": [],
+        "tags": [],
+        "lastBomImport": 1700000000000,
+        "lastBomImportFormat": "CycloneDX 1.6",
+        "active": true,
+        "isLatest": false
+      },
+      "uuid": "00000000-0000-4000-8000-000000000003",
+      "expandDependencyGraph": false,
+      "isInternal": false
+    }
+  ]
+}
