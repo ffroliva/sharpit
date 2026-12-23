@@ -95,6 +95,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- On current FastAPI versions, a route from `include_router` keeps its full template, prefix included, in HTTP Exchanges,
+  Live Activity and Runtime Insights: `/api/items/{item_id}` instead of the masked path `/api/items/{value}`. Its
+  `routeSource` is `FRAMEWORK_TEMPLATE`.
 - Security sinks: a request parameter that stayed the same is no longer confirmed because another parameter of the same
   request changed. A match is confirmed when two requests change the parameter itself and the text it reaches.
 - The `*_violations` tools refuse `offset: null` with "Argument 'offset' must be an integer", as every tool refuses

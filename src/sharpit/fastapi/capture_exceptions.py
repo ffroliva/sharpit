@@ -126,8 +126,12 @@ def _mount_prefix(routes: Iterable[object], path: str, below: str) -> str | None
 
 def route_template(scope: Scope, root_path: str, app: object) -> str | None:
     """The matched route's template behind the templates of its mounts, only when it matches the real path; ``None``
-    (the masked path) otherwise: FastAPI 0.16x's ``route.path`` has no ``include_router`` prefix."""
-    template = getattr(scope.get("route"), "path", None)
+    (the masked path) otherwise. FastAPI 0.16x's ``route.path`` has no ``include_router`` prefix: the context it
+    leaves in the scope for that route has it."""
+    route = scope.get("route")
+    state = scope.get("fastapi")
+    context = cast("dict[str, Any]", state).get("effective_route_context") if isinstance(state, dict) else None
+    template = getattr(context if getattr(context, "original_route", None) is route else route, "path", None)
     if not isinstance(template, str):
         return None
     below = route_path(scope)
