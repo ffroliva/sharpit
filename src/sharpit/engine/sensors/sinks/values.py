@@ -420,8 +420,7 @@ class RequestValues:
                 entry.stopped = True
                 self._stopped += 1
                 return _STOPPED
-            if entry.matchable:
-                self._checks += 1
+            self._checks += entry.matchable > 0
             scanned, values, prefix = text, entry.values, entry.prefix
             if kind == "file" and entry.file_values != []:
                 scanned, values, prefix = entry.file_view(text)
@@ -459,8 +458,7 @@ class RequestValues:
                 entry.stopped = True
                 self._stopped += 1
                 return _STOPPED
-            if entry.matchable:
-                self._checks += 1
+            self._checks += entry.matchable > 0
             self._partial += 1
             values, prefix = entry.values, entry.prefix
             if kind == "file":
