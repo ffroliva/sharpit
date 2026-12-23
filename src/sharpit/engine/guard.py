@@ -216,10 +216,17 @@ def _is_blank(value: str | None) -> bool:
     return value is None or all(c in _BLANK for c in value)
 
 
+# the peer of almost every request to a local console, parsed once. A fixed table, not a cache: a proxy-aware server
+# takes the peer from a request header, and no header value is kept
+_LOOPBACK_LITERALS: Mapping[str, _IpAddress] = {text: ipaddress.ip_address(text) for text in ("127.0.0.1", "::1")}
+
+
 def _parse_ip(value: str | None) -> _IpAddress | None:
     """Numeric IP literal only (never DNS); IPv4-mapped IPv6 unwraps to IPv4, as Java's InetAddress does."""
     if not value:
         return None
+    if (loopback := _LOOPBACK_LITERALS.get(value)) is not None:
+        return loopback
     try:
         address = ipaddress.ip_address(value)  # no trimming: Java's getByName rejects padded input too
     except ValueError:
