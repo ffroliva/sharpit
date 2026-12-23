@@ -218,7 +218,11 @@ class ProviderTransport:
         raise ProviderHttpError(status, kind, text)
 
     def _exchange(self, request: urllib.request.Request, max_bytes: int, expect: type) -> Any:
-        """One request within one time budget, from the connection to the last byte (BootUI ``sendBounded``)."""
+        """One request (BootUI ``sendBounded``). The budget bounds the whole answer, from status line to last byte.
+
+        Connecting, the TLS handshake and sending each have it as their socket timeout, and a host name lookup has no
+        limit of its own, so the total can exceed the budget before the answer starts.
+        """
         try:
             budget = self._deadline.request_budget(self._timeout)
         except TimeoutError:

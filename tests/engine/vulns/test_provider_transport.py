@@ -355,6 +355,10 @@ def test_a_base_uri_that_may_not_receive_a_credential(raw: str | None) -> None:
     assert parse_credentialed_base_uri(raw) is None
 
 
+def test_unicode_whitespace_around_a_base_uri_is_removed() -> None:
+    assert parse_credentialed_base_uri("\u3000https://iq.internal/\x85") == "https://iq.internal"
+
+
 def test_the_transport_refuses_an_unsafe_base_uri_with_the_rule(token: str) -> None:
     kind, _status, text = outcome(lambda: transport(f"http://{token}.internal"))
     assert (kind, text) == ("ValueError", CREDENTIALED_BASE_URI_RULE)
@@ -449,6 +453,7 @@ BODY = b'{"items": [], "padding": "xxxxxxxxxxxx"}'
         (b'{"a": "TOKEN"', 200, MALFORMED),
         (b'{"a": "TOKEN\xff"}', 200, MALFORMED),
         ('{"a": "TOKEN"}'.encode("utf-16"), 200, MALFORMED),
+        (b"[" * 900, 200, MALFORMED),
         (b'["TOKEN"]', 200, MALFORMED),
         (b'"TOKEN"', 200, MALFORMED),
         (b"", 200, MALFORMED),
@@ -464,6 +469,7 @@ BODY = b'{"items": [], "padding": "xxxxxxxxxxxx"}'
         "invalid-json",
         "invalid-utf-8",
         "utf-16",
+        "deep",
         "list",
         "text",
         "empty",
