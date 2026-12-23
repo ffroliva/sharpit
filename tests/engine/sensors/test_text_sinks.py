@@ -139,12 +139,22 @@ def test_a_name_shaped_like_a_secret_is_masked_in_the_target(host: Host) -> None
     assert [(row["target"], row["parameter"]) for row in host.rows()] == [("{******}", "******")]
 
 
+# ported: RequestValues.bridgeSensitiveName (the names whose values BootUI does not hold, compared without case)
+BOOTUI_NAMES = [
+    "password", "passwd", "secret", "token", "apikey", "api-key", "api_key", "authorization", "proxy-authorization",
+    "cookie", "PASSWORD", "passWord", "header:cookie",
+]  # fmt: skip
+
+
 @pytest.mark.parametrize(
     "name",
-    ["password", "passwd", "token", "api_key", "apiKey", "X-API-Key", "Cookie", "client_secret", "accessToken",
-     "password_confirm", "passwordConfirm", "session_id", "credentials", "proxy-authorization", "user[password]",
-     "secrets", "tokens", "passwords", "cookies", "secretkey", "sessionId", "db_pass", "sort_key", "keyword",
-     "password$", "password%24", "user%7Bpassword%7D", "password" + "_" * 60, "password%zz"],
+    [*BOOTUI_NAMES, "new_password", "passwords", "passwordConfirm", "password_confirm", "password1", "password$",
+     "password%24", "password%zz", "password" + "_" * 60, "user[password]", "user%7Bpassword%7D", "user.password",
+     "passphrase", "pwd", "clientSecret", "client_secret", "secrets", "tokens", "accessToken", "credential",
+     "credentials", "cookies", "Cookie", "apiKey", "API_KEY", "x-api-key", "X-API-Key", "api+key", "api_keys",
+     "secretkey", "secret_key", "accesskey", "access_key", "privatekey", "privateKey", "session", "sessions",
+     "sessionid", "session_id", "sessionId", "jsessionid", "phpsessid", "sid", "auth", "auth_code", "jwt", "bearer",
+     "password%ff", "q%zz"],
 )  # fmt: skip
 def test_a_credential_name_gives_no_row(host: Host, name: str) -> None:
     host.fire(b"'alice' + 'bobby'", "<string>", query=f"{name}=alice&q=bobby".encode())
@@ -161,8 +171,10 @@ def test_a_credential_that_varies_does_not_confirm_another_parameter(host: Host)
 
 
 @pytest.mark.parametrize(
-    "name", ["q", "expression", "template", "count", "passenger", "compass", "sessions", "user[name]"]
-)
+    "name",
+    ["q", "expression", "template", "count", "passenger", "compass", "user[name]", "keyword", "keywords", "keyWord",
+     "author", "authors", "sort_key", "sortKey", "key", "monkey", "tokenizer", "secretary", "sidebar", "csrftoken"],
+)  # fmt: skip
 def test_an_ordinary_name_gives_a_row(host: Host, name: str) -> None:
     host.fire(b"'alice'", "<string>", query=f"{name}=alice".encode())
     assert [row["parameter"] for row in host.rows()] == [name]

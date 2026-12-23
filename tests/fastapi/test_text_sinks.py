@@ -84,6 +84,12 @@ def ordinary_(expression: str, passenger: str, compass: str):
     evaluate(f"'{expression}' + '{passenger}' + '{compass}'")
 
 
+@app.get("/keyword")
+def keyword_(keyword: str, author: str, sort_key: str):
+    evaluate(f"'{keyword}' + '{author}' + '{sort_key}'")
+    templates.from_string("Hi " + keyword).render()
+
+
 @app.get("/constant")
 def constant_(field: str, q: str):
     evaluate(f"'{field}' + '{q}'")
@@ -190,6 +196,8 @@ async def template_task(q: str):
     await asyncio.create_task(render())
 
 
+# escaped, so that the HTTP client's own log line does not hold it
+CANARY = "".join(f"%{ord(char):02X}" for char in reversed(SECRET))
 ROUNDS = {
     "/eval?q=1111%2B1": "/eval?q=2222%2B2",
     "/exec?q=1111%2B1": "/exec?q=2222%2B2",
@@ -201,6 +209,8 @@ ROUNDS = {
     "/only-credential?api_key=first-one": "/only-credential?api_key=second-one",
     "/ordinary?expression=alice&passenger=carol&compass=erika":
         "/ordinary?expression=bobby&passenger=david&compass=frank",
+    f"/keyword?keyword={CANARY}1&author=carol&sort_key=erika":
+        f"/keyword?keyword={CANARY}2&author=david&sort_key=frank",
     "/constant?field=name&q=alice": "/constant?field=name&q=bobby",
     "/short?q=1%2B1": "/short?q=2%2B2",
     "/literal?q=[1111]": "/literal?q=[2222]",
@@ -362,6 +372,21 @@ def test_a_credential_alone_leaves_nothing_in_the_journal(seen: dict[str, Any]) 
 
 def test_parameters_with_ordinary_names_are_reported(seen: dict[str, Any]) -> None:
     assert sorted(row[2] for row in _rows(seen["second"], "ordinary")) == ["compass", "expression", "passenger"]
+
+
+def test_a_parameter_that_only_resembles_a_credential_is_reported(seen: dict[str, Any]) -> None:
+    assert sorted((row[0], row[2]) for row in _rows(seen["second"], "keyword")) == [
+        ("expression", "author"),
+        ("expression", "keyword"),
+        ("expression", "sort_key"),
+        ("template", "keyword"),
+    ]
+
+
+@pytest.mark.parametrize("surface", ["sensor", "report", "mcp", "cli", "journal", "log"])
+def test_the_value_of_a_reported_parameter_never_leaves(seen: dict[str, Any], secret: str, surface: str) -> None:
+    assert "keyword" in {row[2] for row in _rows(seen["second"], "keyword")}
+    assert secret[::-1] not in seen["surfaces"][surface]
 
 
 def test_a_constant_parameter_is_not_confirmed_by_the_one_that_varies(seen: dict[str, Any]) -> None:
