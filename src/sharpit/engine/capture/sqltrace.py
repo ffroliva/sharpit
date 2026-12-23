@@ -55,6 +55,11 @@ MAX_PARAMETERS_PER_SET = 5
 MAX_CALL_SITE_FRAMES = 64
 MAX_ROWCOUNT = 2**63 - 1  # Java's Long.MAX_VALUE: a driver reports this or more for "not known"
 MAX_COUNTED_ROWS = 1000  # about 0.13 ms; a count over 20,000 rows took over 2 ms of the request
+UNKNOWN_COUNT = (
+    f"The SQL statement count of at least one transaction is unknown: since it began, more than {MAX_COUNTED_ROWS:,} "
+    "statements of any connection were recorded, one of them left the SQL Trace buffer, SQL Trace was paused, or the "
+    "connection could not be identified."
+)
 PAUSED = "Recording is paused. Resume it to capture new queries."
 PARAMETERS_SHOWN = (
     "Bound parameter values are captured in clear text. Set SHARPIT_SQL_TRACE_CAPTURE_PARAMETERS=false to hide them."

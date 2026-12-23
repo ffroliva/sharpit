@@ -14,7 +14,7 @@ from sharpit.engine import otel, sqla
 from sharpit.engine.capture import transaction_journal
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST
 from sharpit.engine.capture.journal import NULL_SINK, JournalSink
-from sharpit.engine.capture.sqltrace import SqlTraceRecorder, call_site
+from sharpit.engine.capture.sqltrace import UNKNOWN_COUNT, SqlTraceRecorder, call_site
 from sharpit.engine.capture.streams import ChangeStream
 from sharpit.engine.masking import Masker
 from sharpit.engine.sources import dispatch
@@ -548,6 +548,8 @@ class TransactionRecorder:
                     row["sqlStatementCount"] = source["sqlStatementCount"]
             for key in _INTERNAL_KEYS:
                 row.pop(key, None)
+        if not warnings and any(row["sqlStatementCount"] is None for row in rows):
+            warnings.append(UNKNOWN_COUNT)
         stats = _empty_stats()
         durations = [row["durationMillis"] for row in rows if row["endTimestamp"] is not None]
         stats.update(

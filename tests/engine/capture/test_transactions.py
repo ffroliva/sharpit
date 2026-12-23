@@ -4,8 +4,10 @@ import inspect
 
 import pytest
 
+from sharpit.engine.capture.sqltrace import SqlTraceRecorder
 from sharpit.engine.capture.transactions import TransactionRecorder
 from sharpit.engine.masking import Masker
+from sharpit.engine.sqltext import Dialect
 
 
 # ported: TransactionRecorderTests.recordsACommittedRootTransaction
@@ -115,6 +117,30 @@ def test_sql_trace_unavailable_warning() -> None:
     assert warnings == ["SQL Trace is not active, so SQL statement/connection counts are not correlated."], (
         "missing SQL Trace must explain why statement counts are unavailable"
     )
+
+
+@pytest.mark.parametrize(
+    ("statements", "warnings"),
+    [
+        (1000, []),
+        (
+            1001,
+            [
+                "The SQL statement count of at least one transaction is unknown: since it began, more than 1,000 "
+                "statements of any connection were recorded, one of them left the SQL Trace buffer, SQL Trace was "
+                "paused, or the connection could not be identified."
+            ],
+        ),
+    ],
+)
+def test_the_report_says_why_a_statement_count_is_unknown(statements: int, warnings: list[str]) -> None:
+    trace = SqlTraceRecorder(Masker("MASKED", True, None), max_entries=2000)
+    recorder = _recorder(sql_trace=trace)
+    entry_id = _begin(recorder)
+    for _ in range(statements):
+        trace.record("select 1", duration_ns=1, thread="job", connection_id="db-2", dialect=Dialect.SQLITE)
+    recorder.end(entry_id, "COMMITTED")
+    assert recorder.report()["warnings"] == warnings
 
 
 def test_the_statement_count_is_unknown_without_sql_trace() -> None:

@@ -70,7 +70,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
   transaction. Statements missed while SQL capture was suspended for an idle console are not detected when the
   transaction had none recorded before the suspension. A transaction still open counts the statements it ran so far.
   This count and that of a released connection are also `null` when more than 1,000 statements, of any connection, were
-  recorded meanwhile: the request waits while they are counted.
+  recorded meanwhile: the request waits while they are counted. `warnings`, shown in the panel, names the possible
+  reasons while a listed transaction has an unknown count.
 - Request-value matching of the `security-sinks` sensor also checks the text given to `eval`, `exec` and `compile`,
   ported from BootUI's expression sink. The Side Effects row names the parameter and never the text, and appears once a
   second request with another value confirms it. Text compiled under a file name other than `<string>` is not observed,
