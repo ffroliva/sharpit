@@ -87,8 +87,34 @@ def _has_pem_private_key(value: str) -> bool:
     return False
 
 
+# An Oracle login has no ``//`` before it, or a ``/`` where a URL has ``:`` (BootUI's ``ORACLE_JDBC_CREDENTIALS``, in a
+# linear-time form). The run is taken whole, ``@`` or not, so no text is read twice; a quoted part may hold spaces
+_ORACLE_LOGIN = re.compile(
+    r"(jdbc:(?:[a-z0-9_-]+:){0,4}oracle:[a-z0-9]+:|oracle(?:\+[a-z0-9_]+)?://(?=[^\s:/@]+/))"
+    r"""((?:(?<=[:/\[])\\?"[^"\r\n]*"|\S)++)""",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def _may_hold_oracle_login(text: str) -> bool:
+    return "@" in text and "oracle" in text.lower()
+
+
+def _mask_oracle_login(m: re.Match[str]) -> str:
+    """Hide up to the last ``@``: a password may hold one, a host may not."""
+    at = m[2].rfind("@")
+    return f"{m[1]}{MASK}{m[2][at:]}" if at > 0 else m[0]
+
+
 def is_secret_value(value: str) -> bool:
-    """True when the value matches a high-confidence secret pattern (SecretValueDetector)."""
+    """True when the value matches a high-confidence secret pattern (SecretValueDetector) or holds an Oracle login."""
+    return _is_secret_word(value) or (
+        _may_hold_oracle_login(value) and _ORACLE_LOGIN.sub(_mask_oracle_login, value) != value
+    )
+
+
+def _is_secret_word(value: str) -> bool:
+    """``is_secret_value`` for the text passes, which leave an Oracle login to its own pass: it keeps the host."""
     if _SECRET_HINT.search(value) is None:  # fast path: every pattern below needs one of them
         return False
     return bool(
@@ -277,7 +303,7 @@ class Tracked:
 
 
 def _mask_segments(path: str) -> str:
-    return "/".join(MASK if is_secret_value(seg) else seg for seg in path.split("/"))
+    return "/".join(MASK if _is_secret_word(seg) else seg for seg in path.split("/"))
 
 
 # A session id is a secret wherever it travels; a matrix parameter carries it as ``;jsessionid=...``
@@ -377,7 +403,7 @@ def _mask_token(m: re.Match[str]) -> str:
     lead, trail = token[: len(token) - len(stripped)], stripped[len(core) :]
     if not core or MASK in core:  # already masked by an earlier rule (userinfo, key=value)
         return token
-    if is_secret_value(core):
+    if _is_secret_word(core):
         return f"{lead}{MASK}{trail}"
     if "/" in core:  # a path such as an access-log "GET /reset/<jwt>"
         return f"{lead}{_mask_segments(core)}{trail}"
@@ -389,7 +415,7 @@ def _mask_glued(m: re.Match[str]) -> str:
     token = m.group(0)
     if MASK not in token:
         return token
-    return MASK.join(MASK if is_secret_value(part.strip(_GLUED_EDGES)) else part for part in token.split(MASK))
+    return MASK.join(MASK if _is_secret_word(part.strip(_GLUED_EDGES)) else part for part in token.split(MASK))
 
 
 def _mask_tokens(tracked: Tracked) -> None:
@@ -625,8 +651,9 @@ class Masker:
             return MASK, True
         return value, False
 
-    def _run_passes(self, tracked: Tracked, strict: bool) -> None:
-        """The one pass chain. ``strict`` adds the two passes that guess a value runs to the end of its line."""
+    def _run_passes(self, tracked: Tracked, strict: bool, final: bool = True) -> None:
+        """The one pass chain. ``strict`` adds the two passes that guess a value runs to the end of its line. ``final``
+        is false when the result is rendered and masked again: an Oracle login waits for that read."""
         for secret in self._never_shown:
             tracked.sub(re.compile(re.escape(secret)), MASK)
         if self._exposure is Exposure.FULL:
@@ -655,6 +682,10 @@ class Masker:
         _mask_tokens(tracked)
         if MASK in tracked.text:
             tracked.sub(_TEXT_TOKEN, _mask_glued)  # last: every pass above that reads a key has read it
+        if final and _may_hold_oracle_login(
+            tracked.text
+        ):  # after them all: a login's run can hold a key they must read
+            tracked.sub(_ORACLE_LOGIN, _mask_oracle_login)
 
     def mask_text(self, text: str | None) -> str | None:
         """Mask secrets inside free text: log lines, exception messages, SQL errors (spec §11)."""
@@ -677,7 +708,7 @@ class Masker:
         if self._exposure is Exposure.METADATA_ONLY:
             return None
         tracked = Tracked(text) if view is None else view
-        self._run_passes(tracked, strict)
+        self._run_passes(tracked, strict, final=strict)  # relaxed spans are a statement's, which is rendered from them
         return tracked.hidden()
 
     def mask_statement(self, text: str) -> str | None:

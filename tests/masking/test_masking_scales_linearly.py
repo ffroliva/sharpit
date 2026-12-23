@@ -295,6 +295,8 @@ ORACLE_GENERATORS: dict[str, Callable[[int], str]] = {
     "drivers": lambda size: "a@b oracle" + "jdbc:" * (size // 5),
     "logins": _repeat("jdbc:oracle:thin:a/b@c "),
     "long-driver": lambda size: "a@b oracle jdbc:" + "a" * size,
+    "scheme-logins": _repeat("oracle://a/b@c "),
+    "long-user": lambda size: "a@b oracle://" + "a" * size,
     "dialects": lambda size: "a@b " + "oracle+a" * (size // 8),
 }
 

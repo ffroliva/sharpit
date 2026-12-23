@@ -36,6 +36,10 @@ sharpit enforces strict safety invariants:
 - **Client address**: The trusted-source decision rests on the ASGI client address and the request's forwarding and client-address headers; the ASGI client address must be the real peer.
 - **Cross-site requests**: An `Origin` header must be a serialized `http` or `https` origin (`scheme://host[:port]`, no path, trailing slash, query, fragment or userinfo, no surrounding whitespace, port at most 65535), and its host must be the request's `Host`; an unreadable, empty or `null` origin is refused on every method. On an API path the origin must equal the request's own scheme, host and port. A write that carries `Sec-Fetch-Site` must send `same-origin` or `none`; `same-site`, `cross-site`, an empty value and any unknown value are refused. Every refusal is a 403 with the cross-site message, and a request whose own origin cannot be formed never passes the API-path comparison.
 
+### Oracle connect strings
+
+The user and password in `jdbc:oracle:<driver>:user/password@host` and `oracle[+driver]://user/password@host` are masked. A connect string without a scheme, `user/password@host[:port]/service`, is not: paths, package versions and image names share its shape, so sharpit shows it wherever an application logs it or stores it under a name that does not look secret. Pass the user and password to the driver separately, or keep the connect string in a setting with a name such as `ORACLE_PASSWORD_DSN`.
+
 ### Request input reaching commands, file paths, SQL and outbound URLs
 
 The `security-sinks` sensor is off by default and has two halves. Its security checks need no request value: a row names an algorithm or a parser and its call site. No check runs in this version. The other half, request-value matching, needs a further setting:

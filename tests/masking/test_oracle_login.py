@@ -8,6 +8,7 @@ from __future__ import annotations
 import pytest
 
 from sharpit.engine.masking import MASK, Exposure, Masker, is_secret_value
+from sharpit.engine.sqltext import Dialect, mask_error, statement_text
 
 MASKER = Masker(Exposure.MASKED, True)
 HOST = "//db.internal:1521/FREEPDB1"
@@ -101,7 +102,44 @@ def test_the_login_is_hidden_beside_what_another_rule_hides(text: str, shown: st
     [
         (f'{{"url":"{THIN}a/b","password":"p@ss word"}}', "ss word"),
         (f"x {THIN}a/b;password=x,y@z w", "z w"),
+        (f"a=/{THIN}u@h,token: x yy", "yy"),
     ],
 )
 def test_the_login_pass_takes_no_key_from_another_rule(text: str, value: str) -> None:
     assert value not in (MASKER.mask_text(text) or "")
+
+
+# the usual ``user:password@`` form is a URL's, and an address with no login keeps its host
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        (
+            '{"url":"oracle+oracledb://scott:tiger@h/s","mail":"a@b.c"}',
+            f'{{"url":"oracle+oracledb://{MASK}@h/s","mail":"a@b.c"}}',
+        ),
+        ("oracle://h:1521/s?x=a@b", "oracle://h:1521/s?x=a@b"),
+    ],
+)
+def test_the_scheme_form_starts_at_a_user_and_a_slash(text: str, shown: str) -> None:
+    assert MASKER.mask_text(text) == shown
+
+
+# a statement is rendered from its hidden spans and masked again: hiding the login first would take ``key-db:`` with it
+def test_a_statement_still_hides_what_the_name_after_a_login_hid() -> None:
+    sql = "SELECT 1 /oracle://scott/tiger@key-db:1521:XE', ''password'=hunter2|'x'"
+
+    assert "hunter2" not in (statement_text(MASKER, sql, Dialect.POSTGRESQL) or "")
+
+
+def test_a_rendered_statement_hides_the_login() -> None:
+    sql = f"SELECT 1 / {THIN}scott/tiger@h"
+
+    assert "scott" not in (statement_text(MASKER, sql, Dialect.POSTGRESQL) or "")
+
+
+def test_a_driver_error_hides_the_login() -> None:
+    text = f"(oracledb.DatabaseError) ORA-01017 on {THIN}scott/tiger@h\n[SQL: SELECT 1]"
+
+    assert mask_error(MASKER, text, Dialect.POSTGRESQL) == (
+        f"(oracledb.DatabaseError) ORA-01017 on {THIN}{MASK}@h\n[SQL: SELECT ?]"
+    )
