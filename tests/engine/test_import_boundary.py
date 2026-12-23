@@ -378,6 +378,34 @@ def gatekeeper_violations(root: Path | None = None) -> list[str]:
     return list(found.values())
 
 
+def tls_violations(root: Path | None = None) -> list[str]:
+    """``ssl`` serves one purpose: ``ssl.create_default_context()``. No other name of it, no argument that changes the
+    trusted authorities, and no change to a context's checks."""
+    found: list[str] = []
+    for path in sorted((root or SRC / "sharpit").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        aliases = _aliases(tree)
+        for node in ast.walk(tree):
+            used = None
+            if isinstance(node, ast.ImportFrom) and node.module == "ssl":
+                used = next((f"ssl.{a.name}" for a in node.names if a.name != "create_default_context"), None)
+            elif isinstance(node, ast.Attribute):
+                dotted = _dotted(node, aliases) or ""
+                if dotted.startswith("ssl.") and dotted != "ssl.create_default_context":
+                    used = dotted
+                elif node.attr in ("check_hostname", "verify_mode") and isinstance(node.ctx, ast.Store):
+                    used = f"a write to {node.attr}"
+            elif (
+                isinstance(node, ast.Call)
+                and _dotted(node.func, aliases) == "ssl.create_default_context"
+                and (node.args or node.keywords)
+            ):
+                used = "ssl.create_default_context with arguments"
+            if used is not None:
+                found.append(f"{_rel(path)} uses {used}")
+    return found
+
+
 def _aliases(tree: ast.Module) -> dict[str, str]:
     """Local name -> dotted name, from imports and plain ``name = a.b`` assignments anywhere in the module."""
     found: dict[str, str] = {}
@@ -629,6 +657,55 @@ def test_network_imports_are_confined_to_the_vulnerability_clients(
         "sharpit/engine/collectors/vulns/epss.py imports http.client",
         "sharpit/engine/collectors/vulns/report.py imports urllib.request",
     ]
+
+
+def test_the_credential_transport_is_the_only_other_network_module(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vulns = tmp_path / "src" / "sharpit" / "engine" / "collectors" / "vulns"
+    vulns.mkdir(parents=True)
+    planted = "import http.client\nimport ssl\nimport urllib.request\n"
+    (vulns / "provider_transport.py").write_text(planted, encoding="utf-8")
+    (vulns / "snyk.py").write_text(planted, encoding="utf-8")
+    (vulns / "osv.py").write_text("import ssl\n", encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "SRC", tmp_path / "src")
+
+    assert [v.split(": only")[0] for v in gatekeeper_violations()] == [
+        "sharpit/engine/collectors/vulns/osv.py imports ssl",
+        "sharpit/engine/collectors/vulns/snyk.py imports http.client",
+        "sharpit/engine/collectors/vulns/snyk.py imports ssl",
+        "sharpit/engine/collectors/vulns/snyk.py imports urllib.request",
+    ]
+
+
+def test_tls_checks_stay_on() -> None:
+    assert tls_violations() == []
+
+
+@pytest.mark.parametrize(
+    ("code", "used"),
+    [
+        ("import ssl\nssl._create_unverified_context()\n", "ssl._create_unverified_context"),
+        ("import ssl as tls\ntls.SSLContext()\n", "ssl.SSLContext"),
+        ("from ssl import CERT_NONE\n", "ssl.CERT_NONE"),
+        ("import ssl\nc = ssl.create_default_context()\nc.check_hostname = False\n", "a write to check_hostname"),
+        ("import ssl\nc = ssl.create_default_context()\nc.verify_mode = 0\n", "a write to verify_mode"),
+        (
+            "import ssl\nc = ssl.create_default_context(cafile='x')\n",
+            "ssl.create_default_context with arguments",
+        ),
+    ],
+)
+def test_switching_tls_checks_off_is_rejected(
+    code: str, used: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = tmp_path / "src" / "sharpit"
+    package.mkdir(parents=True)
+    (package / "leak.py").write_text(code, encoding="utf-8")
+    (package / "fine.py").write_text("import ssl\nc = ssl.create_default_context()\n", encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "SRC", tmp_path / "src")
+
+    assert tls_violations() == [f"sharpit/leak.py uses {used}"]
 
 
 def test_only_the_cli_client_may_use_urllib_in_the_cli_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
