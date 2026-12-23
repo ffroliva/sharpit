@@ -191,7 +191,7 @@ def test_connections_per_request_the_whole_finding_row() -> None:
     assert row["affected"] == 1
     assert row["exemplarRequestIds"] == ["r1"]
     assert row["whatToCheck"] == [
-        "Check whether these checkouts were nested, such as REQUIRES_NEW inside an open transaction, or parallel "
+        "Check whether these checkouts were nested, such as a second session opened inside a transaction, or parallel "
         "independent work (Transactions).",
         "Compare the pool's current maximum of 10 connections against the work that uses it. If checkouts are "
         "nested, could a request need another connection while holding one (Connection Pools)?",

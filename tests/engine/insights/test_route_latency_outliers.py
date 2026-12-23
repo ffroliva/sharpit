@@ -135,7 +135,7 @@ def test_orm_flushes_without_auto_flushes_are_reported(monkeypatch: Any) -> None
     _record_optional_sources(monkeypatch)
     finding = _evaluate_child_evidence("orm", {"flushes": 1, "partialFlushes": 0})
     assert finding is not None
-    assert "+1 Hibernate flush" in finding.sentence
+    assert "+1 ORM flush" in finding.sentence
 
 
 def test_orm_entity_counts_below_baseline_are_rows_but_not_highlights(monkeypatch: Any) -> None:

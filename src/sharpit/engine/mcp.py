@@ -159,8 +159,7 @@ through the CLI only:
 `sharpit rest-api scan` (`rest_api_scan`), and `sharpit fastapi scan` (`fastapi_scan`). Obtain approval for
 the applicable commands; the vulnerability scan sends package names and versions to the configured
 vulnerability provider (OSV.dev by default), and the database scan contacts the configured database
-for metadata. Sharpit has no memory scan, active attack probe, or method probe. Native-image and
-CRaC readiness are outside sharpit's observed capabilities. Do not generate traffic, install
+for metadata. Sharpit has no memory scan, active attack probe, or method probe. Do not generate traffic, install
 integrations, or loosen disabled/read-only policy to improve coverage.
 The sharpit agent's security-sinks sensor is opt-in: SHARPIT_AGENT_SENSORS lists security-sinks to record
 request input reaching SQL text, commands, file paths, outbound URLs, expressions, and templates, which also needs

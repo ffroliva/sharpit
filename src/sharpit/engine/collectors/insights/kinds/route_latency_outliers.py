@@ -351,7 +351,7 @@ def _orm_diff(target: _Metrics, base: _Metrics, snapshot: Snapshot) -> tuple[lis
     if flushes or auto:
         rows.append(
             [
-                "Hibernate (flushes / auto-flushes)",
+                "ORM (flushes / auto-flushes)",
                 f"{target.orm_flushes} / {target.orm_auto_flushes}",
                 f"{base.orm_flushes} / {base.orm_auto_flushes}",
                 f"{_signed(flushes)} flushes, {_signed(auto)} auto-flushes",
@@ -360,7 +360,7 @@ def _orm_diff(target: _Metrics, base: _Metrics, snapshot: Snapshot) -> tuple[lis
         if auto > 0:
             highlights.append(f"+{counted(auto, 'auto-flush', 'auto-flushes')}")
         elif flushes > 0:
-            highlights.append(f"+{counted(flushes, 'Hibernate flush', 'Hibernate flushes')}")
+            highlights.append(f"+{counted(flushes, 'ORM flush', 'ORM flushes')}")
     entity_highlights, entity_rows = _orm_entity_diff(target, base)
     highlights.extend(entity_highlights)
     rows.extend(entity_rows)
@@ -540,7 +540,7 @@ def _limitations(snapshot: Snapshot, target: _Metrics, baseline: _Metrics) -> li
             "request in this run."
         )
     if target.unverified_sql or baseline.unverified_sql:
-        result.append("Unverified SQL preparations do not establish JDBC execution counts or database time.")
+        result.append("Unverified SQL preparations do not establish DBAPI execution counts or database time.")
     if not snapshot.available("rest-client"):
         result.append("Outbound HTTP calls are not recorded, so their time is not compared here.")
     return result

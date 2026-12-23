@@ -1230,6 +1230,29 @@ def test_characterization_timeline_items_for_sql_ai_log_mail_exception_are_uncha
     assert shown == [expected for _, expected in _TIMELINE_CASES]
 
 
+@pytest.mark.parametrize(
+    ("propagation", "told"),
+    [
+        ("REQUIRES_NEW", "committed · separate transaction"),
+        ("NESTED", "committed · savepoint"),
+        ("REQUIRED", "committed"),
+    ],
+)
+def test_the_timeline_says_in_words_how_a_transaction_was_begun(propagation: str, told: str) -> None:
+    from sharpit.engine.capture.request_journal.timeline import timeline_item
+
+    event = {
+        "source": "transaction",
+        "begun": True,
+        "rolledBack": False,
+        "durationNanos": 1,
+        "propagation": propagation,
+    }
+    item = timeline_item(event, 0, Masker(Exposure.MASKED, True))
+    assert item is not None
+    assert item["detail"] == told
+
+
 def test_a_transaction_with_no_end_is_touched_as_outcome_unknown_not_committed() -> None:
     from sharpit.engine.capture.request_journal.dto import touched_resources
 

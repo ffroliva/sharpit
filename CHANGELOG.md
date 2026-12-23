@@ -230,6 +230,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
   the failed, slow and request ones kept longer weigh more. The statements per minute of the Live Activity feed built
   from the panel buffers leave out the executions kept only by a reserve, as the feed built from the runtime journal
   already does. SQL Trace insights say that SQL run in a WebSocket handler has no route.
+- Texts name what a Python application has instead of Java's terms: DBAPI for JDBC, ORM flush for Hibernate flush,
+  two-phase commit for JTA/XA, a second session for `REQUIRES_NEW`, vendored library for shaded library, and the process
+  for the JVM. The rules ARCH-CODE-006, ARCH-CODE-007, SEC-CONFIG-001 and SEC-CONFIG-009 have new names and keep their
+  ids. The request timeline shows a savepoint or a separate transaction in words.
 
 ## [0.12.0] - 2026-12-14
 

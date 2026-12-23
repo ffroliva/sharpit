@@ -179,13 +179,17 @@ def _ai_item(
     }
 
 
+# BootUI shows the value of Spring's enum; the journal field keeps it
+_PROPAGATION = {"REQUIRES_NEW": "separate transaction", "NESTED": "savepoint"}
+
+
 def _tx_detail(event: Mapping[str, object]) -> str:
     parts = [transaction_outcome(event) + (" (rollback-only)" if event.get("rollbackOnly") else "")]
     if event.get("readOnly"):
         parts.append("read-only")
     prop = text_or_none(event.get("propagation"))
     if prop and prop != "REQUIRED":
-        parts.append(prop)
+        parts.append(_PROPAGATION.get(prop, prop))
     if iso := text_or_none(event.get("isolation")):
         parts.append(iso)
     if fail := text_or_none(event.get("failureClass")):

@@ -62,7 +62,7 @@ RULES: tuple[RuleDefinition, ...] = (
     ),
     RuleDefinition(
         id="ARCH-CODE-006",
-        name="Classes should not forcibly terminate the JVM",
+        name="Classes should not forcibly terminate the process",
         category=_CODING_PRACTICES,
         severity="HIGH",
         description="Application classes outside entry points should not call sys.exit, os._exit, exit, or quit.",
@@ -71,7 +71,7 @@ RULES: tuple[RuleDefinition, ...] = (
     ),
     RuleDefinition(
         id="ARCH-CODE-007",
-        name="Classes should not access JDK-internal APIs",
+        name="Classes should not access private APIs of libraries",
         category=_CODING_PRACTICES,
         severity="MEDIUM",
         description=(
@@ -199,7 +199,7 @@ RULES: tuple[RuleDefinition, ...] = (
     RuleDefinition(
         id="ARCH-SPRING-015",
         name="Configuration properties classes should be immutable",
-        category="Spring stereotypes",
+        category="Layering",
         severity="INFO",
         description="Pydantic BaseSettings models should freeze their configuration with model_config.",
         recommendation="Set model_config frozen=True on BaseSettings models.",
