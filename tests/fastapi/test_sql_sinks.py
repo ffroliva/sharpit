@@ -483,6 +483,8 @@ def test_a9_handed_off_work_while_open_is_checked_unowned_and_after_request_ends
 def test_sql_over_16kb_and_reads_have_no_side_effects(
     tmp_path: Path, recorded_audit_hook: object, no_side_effects: SideEffectGuard
 ) -> None:
+    import jinja2.environment  # noqa: F401 - the sensor watches it, so shutdown releases a monitoring tool id
+
     del recorded_audit_hook
     sqla.detach_all()
     engine = sa.create_engine(
@@ -525,11 +527,11 @@ def test_sql_over_16kb_and_reads_have_no_side_effects(
             no_side_effects.block_network()
             report = _sensor(client)
             overview = client.get(f"{API}/side-effects").json()
+            no_side_effects.finish()
     finally:
         handle.uninstall_capture()
         sqla.detach_all()
 
-    no_side_effects.verify()
     assert len(report["rows"]) == 1
     assert report["rows"][0]["target"] == "(text not kept)"
     assert overview["available"] is True

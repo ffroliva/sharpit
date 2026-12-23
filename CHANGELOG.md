@@ -145,6 +145,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
   Both this scan and the HTTP Probe give up the event loop after every body chunk that announces more, so the time limit also cancels a
   handler that streams without a pause. The HTTP Probe now sends the disconnect when the response has ended, so a
   handler that waits for it after answering is no longer reported as timed out.
+- SQL Trace shows `connections opened before capture started are not traced` for a `sqlite3` connection opened after one
+  installation was uninstalled or shut down and before the next one in the same process. The second installation reused
+  the first one's count for 60 seconds and left the line out.
 
 ## [0.12.0] - 2026-12-14
 

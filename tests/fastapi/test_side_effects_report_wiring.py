@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,14 @@ from sharpit.fastapi.adapter import SharpitHandle
 API = "/sharpit/api"
 SINKS = ("processes", "files", "security-sinks")
 HOLDER = "Request-value matching: "
+_HANDLES: list[SharpitHandle] = []
+
+
+@pytest.fixture(autouse=True)
+def _uninstalled() -> Iterator[None]:
+    yield
+    while _HANDLES:
+        _HANDLES.pop().uninstall_capture()
 
 
 def _app(tmp_path: Path, **options: Any) -> tuple[FastAPI, SharpitHandle]:
@@ -24,6 +33,7 @@ def _app(tmp_path: Path, **options: Any) -> tuple[FastAPI, SharpitHandle]:
     handle = install(
         app, enabled="ON", show_banner=False, config_scan=False, state_dir=str(tmp_path / "state"), **options
     )
+    _HANDLES.append(handle)
     return app, handle
 
 

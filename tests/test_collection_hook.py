@@ -1,5 +1,6 @@
-"""The repo conftest's collection checks, end to end: the SQLAlchemy mark still bites and parses only collected modules,
-and a module that leaves ``sqlite3.connect`` replaced fails its own collection, not the tests of a later file."""
+"""The repo conftest's checks, end to end: the SQLAlchemy mark still bites and parses only collected modules, a module
+that leaves ``sqlite3.connect`` replaced fails its own collection, not the tests of a later file, and a test that leaves
+a sensor on fails itself."""
 
 import os
 import sqlite3
@@ -121,3 +122,38 @@ def test_reading_the_sample_apps_paths_leaves_sqlite3_unpatched() -> None:
     before = sqlite3.connect
     assert "/sharpit/api/overview" in get_paths()
     assert sqlite3.connect is before
+
+
+LEAVES_A_SENSOR_ON = """
+from fastapi import FastAPI
+
+from sharpit import install
+from sharpit.engine.sensors import audit
+
+kept = []
+
+
+def test_a(monkeypatch):
+    monkeypatch.setattr(audit.hub, "_add_hook", lambda hook: None)
+    monkeypatch.setattr(audit.hub, "_installed", False)
+    kept.append(install(FastAPI(), enabled="ON", show_banner=False, agent_sensors=(SENSOR,),
+                        agent_security_sinks_request_values=True))
+
+
+def test_b():
+    pass
+"""
+
+
+@pytest.mark.parametrize(
+    ("sensor", "left"),
+    [("security-sinks", "SecuritySinksSensor, TemplateSink"), ("processes", "ProcessesSensor")],
+    ids=["watch", "audit"],
+)
+def test_a_test_that_leaves_a_sensor_on_fails_by_name_and_the_next_one_passes(
+    nested: pytest.Pytester, sensor: str, left: str
+) -> None:
+    nested.makepyfile(test_planted=LEAVES_A_SENSOR_ON.replace("SENSOR", repr(sensor)))
+    result = nested.runpytest_subprocess("-p", "conftest", "-q", "-p", "no:cacheprovider")
+    assert result.parseoutcomes() == {"passed": 2, "errors": 1}
+    result.stdout.fnmatch_lines(["*ERROR at teardown of test_a*", f"*test left on *{left} (call *"])

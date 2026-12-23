@@ -382,6 +382,8 @@ def test_b9_neither_httpx_nor_aiohttp_in_sys_modules_omits_unobserved_line(
 
 
 def test_url_sink_reads_have_no_side_effects(live_audit: list[Any], no_side_effects: SideEffectGuard) -> None:
+    import jinja2.environment  # noqa: F401 - the sensor watches it, so shutdown releases a monitoring tool id
+
     del live_audit
     app, handle = _setup(no_side_effects.state_dir.parent, state_dir=str(no_side_effects.state_dir))
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -411,10 +413,10 @@ def test_url_sink_reads_have_no_side_effects(live_audit: list[Any], no_side_effe
                         "params": {"name": "get_side_effects", "arguments": {}},
                     },
                 ).json()
+                no_side_effects.finish()
         finally:
             handle.uninstall_capture()
 
-    no_side_effects.verify()
     assert len(sensor["rows"]) == 1
     assert overview["available"] is True
     assert "alice-smith" not in json.dumps([sensor, overview, mcp])
