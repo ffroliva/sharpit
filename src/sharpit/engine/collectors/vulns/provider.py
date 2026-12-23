@@ -15,12 +15,11 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from typing import Protocol
 
-from sharpit.engine.collectors.vulns.deadline import ScanDeadline
+from sharpit.engine.collectors.vulns.deadline import DEFAULT_REQUEST_TIMEOUT, ScanDeadline
 from sharpit.engine.collectors.vulns.interpreter import Finding
 from sharpit.engine.collectors.vulns.inventory import Package
 from sharpit.engine.masking import Masker
 
-DEFAULT_REQUEST_TIMEOUT = 10.0
 DEFAULT_SCAN_TIMEOUT = 60.0
 DEFAULT_SCANNER = "OSV.dev"
 OSV_ID = "osv"
