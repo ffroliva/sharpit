@@ -555,7 +555,8 @@ def test_withheld_checkouts_name_the_exposure_and_advise_no_traffic(tmp_path: pa
     assert "METADATA_ONLY exposure (SHARPIT_EXPOSE_VALUES)" in reasons[0]
     assert "More traffic does not change that" in reasons[0]
     assert not [step for step in pool["validationSteps"] if step.startswith("Drive representative")]
-    assert "MASKED exposure (SHARPIT_EXPOSE_VALUES)" in pool["validationSteps"][0]
+    assert pool["validationSteps"][0].startswith("Traffic is not counted under METADATA_ONLY exposure")
+    assert "The explanation is withheld under METADATA_ONLY exposure." in pool["limitations"]
 
 
 def test_readable_checkouts_name_no_exposure(tmp_path: pathlib.Path):

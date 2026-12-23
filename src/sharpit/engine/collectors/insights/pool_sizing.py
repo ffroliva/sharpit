@@ -38,8 +38,8 @@ CHANGED = "The runtime journal changed during this read. Refresh to try again."
 PAUSED = "Runtime journal recording is paused, for example by low-footprint mode, so no checkout is recorded."
 NO_WAIT = "SQLAlchemy does not report how long a checkout waited."
 WITHHELD = (
-    "The recorded checkouts are withheld under METADATA_ONLY exposure (SHARPIT_EXPOSE_VALUES), so they are neither "
-    "counted nor assigned to a pool. More traffic does not change that."
+    "Under METADATA_ONLY exposure (SHARPIT_EXPOSE_VALUES) recorded checkouts are withheld, so they are neither counted "
+    "nor assigned to a pool. More traffic does not change that."
 )
 UNTIL_RESTART = (
     "What is known of an earlier pool is kept: until the application restarts, this data source is not reported as "
@@ -463,8 +463,8 @@ def _validation_steps(pool: _Pool, status: str) -> list[str]:
         ]
     return [
         *steps,
-        "Traffic is counted only under MASKED exposure (SHARPIT_EXPOSE_VALUES), which is read when the application "
-        "starts."
+        "Traffic is not counted under METADATA_ONLY exposure. The default, MASKED, counts it; SHARPIT_EXPOSE_VALUES is "
+        "read when the application starts."
         if pool.capture.withheld
         else "Drive representative concurrent traffic against the application, then refresh Pool sizing or inspect "
         "Runtime Insights.",
