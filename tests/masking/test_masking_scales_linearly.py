@@ -303,6 +303,7 @@ LAST_PASS_GENERATORS: dict[str, Callable[[int], str]] = {
     "no-logins": _repeat("jdbc:oracle:thin:/@"),
     "closed-strings": _repeat('jdbc:oracle:thin:a/b@c","'),
     "encoded-at-signs": _repeat("jdbc:oracle:thin:a/b%40"),
+    "masked-ends": _repeat("jdbc:oracle:thin:a/b****** "),
     "assessment-names": _repeat("bootui-assessment-id"),
     "assessment-pairs": _repeat('bootui-assessment-id":"'),
     "assessment-spaces": lambda size: "bootui-assessment-id" + " " * size,

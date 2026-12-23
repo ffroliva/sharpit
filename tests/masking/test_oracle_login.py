@@ -148,6 +148,18 @@ def test_the_login_ends_inside_its_own_string(text: str, shown: str) -> None:
     assert MASKER.mask_text(text) == shown
 
 
+# another rule can hide the ``@`` with the text around it: what is left before that mask is still a login
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        (f"{THIN}scott/pw=tiger@h", f"{THIN}{MASK}"),
+        (f"{THIN}scott/tiger'{MASK}','a@b", f"{THIN}{MASK}','a@b"),
+    ],
+)
+def test_a_login_whose_at_sign_another_rule_hid_is_hidden(text: str, shown: str) -> None:
+    assert MASKER.mask_text(text) == shown
+
+
 # guard: run before the pair rules, the login pass would take their key and show the rest of its value
 @pytest.mark.parametrize(
     ("text", "value"),
