@@ -159,7 +159,7 @@ class ClientSink(CheckGroup):
         if given is None or given in f"{origin}{path}?{query}":
             return
         # the library resolved dot segments, encoded a host or dropped a port: the text it was given is compared too
-        if (asked := _given_url(given)) is not None and asked.text != text:
+        if (asked := _given_url(given)) is not None:
             self._report(request, asked, asked.text, matcher.match_trusted(request, asked.text, "url"), match.names)
 
     def _report(self, request: RequestInfo, url: Url, text: str, match: Match, reported: tuple[str, ...] = ()) -> None:

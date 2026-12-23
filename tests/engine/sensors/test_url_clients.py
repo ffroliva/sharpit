@@ -8,7 +8,7 @@ import sys
 from collections.abc import Callable, Iterator
 from functools import partial
 from types import ModuleType, SimpleNamespace
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 from urllib.parse import quote
 
 import httpx
@@ -139,8 +139,9 @@ def test_a_url_without_a_request_value_gives_no_row(host: Host) -> None:
         "http://[::1]:8080/alice?k=v",
         "http://up.test/alice/%C3%A9?name=%C3%A9",
         "https://up.test/alice;sid=1?flag#fragment",
+        "http://up.test/?next=x+alice",
     ],
-    ids=["path", "query only", "escapes", "ipv6", "not ascii", "matrix"],
+    ids=["path", "query only", "escapes", "ipv6", "not ascii", "matrix", "plus"],
 )
 def test_a_url_is_compared_as_urllib_s_is(host: Host, url: str) -> None:
     host.run(host.hooks[0], "urllib.Request", (url, None, {}, "GET"))
@@ -283,6 +284,15 @@ def test_only_a_plain_text_is_read_from_the_library_s_caller(
     assert host.targets() == targets
 
 
+@pytest.mark.parametrize(("between", "targets"), [(1, ["http://up.test/p/{q}"]), (2, [])])
+def test_the_library_s_functions_are_read_two_calls_up(host: Host, between: int, targets: list[str]) -> None:
+    source = "def get(url, between, send, made):\n    get(None, between - 1, send, made) if between else send(made)\n"
+    library = _stand_in("httpx", source, __name__="httpx._api")
+    made = httpx.Request("GET", "http://up.test/alice")
+    host.run(library.get, "http://up.test/p/../alice", between, _Sender().send, made, query=b"q=../alice")
+    assert host.targets() == targets
+
+
 def test_a_caller_that_is_read_raises_no_error(host: Host, ask: Callable[..., Any]) -> None:
     ask(_Trap("http://up.test/p/../alice"), httpx.Request("GET", "http://up.test/"))
     assert host.status(SYNC).errors == 0
@@ -307,6 +317,23 @@ def test_the_library_s_variables_are_not_kept(host: Host, ask: Callable[..., Any
         kept.append(sys.getrefcount(made))
         del frame
     assert kept[1] == kept[0]
+
+
+@pytest.mark.parametrize("url", ["../bob#../alice", "../" + "a" * 10_000 + "/../alice"], ids=["fragment", "long"])
+def test_what_is_not_sent_of_a_relative_url_is_not_compared(host: Host, url: str) -> None:
+    host.run(partial(_get, base_url="http://up.test/base/"), url, query=b"q=../alice")
+    host.run(partial(_get, base_url="http://up.test/base/"), "../alice", query=b"q=../alice", request_id="r2")
+    assert [row["requestId"] for row in host.rows()] == ["r2"]
+
+
+def test_a_path_parameter_found_later_is_compared_with_the_text_too(host: Host) -> None:
+    def fetch() -> None:
+        _get("http://up.test/bob")
+        cast("RequestInfo", REQUEST.get()).scope["path_params"] = {"path": "../alice"}
+        _get("http://up.test/p/../alice")
+
+    host.run(fetch, query=b"q=other")
+    assert host.targets() == ["http://up.test/p/{path}"]
 
 
 def test_a_value_of_small_letters_is_compared_with_the_url_that_is_sent(host: Host) -> None:
@@ -339,7 +366,7 @@ def test_userinfo_is_not_even_compared(host: Host, monkeypatch: pytest.MonkeyPat
 def test_a_long_url_gives_a_row_without_a_target(host: Host) -> None:
     host.run(_get, "http://up.test/alice/" + "a" * 20_000)
     host.run(_get, "http://up.test/alice?k=" + "a" * 20_000, request_id="r2")
-    host.run(_get, "http://up.test/" + "a" * 10_000 + "/alice", request_id="r3")
+    host.run(_get, "http://up.test/" + "a" * 10_000 + "/alice?k=v", request_id="r3")
     assert [(row["requestId"], row["target"]) for row in host.rows()] == [("r1", None), ("r2", None)]
 
 
@@ -512,10 +539,10 @@ def aiohttp(monkeypatch: pytest.MonkeyPatch, host: Host) -> Callable[..., None]:
     for name, source in modules.items():
         monkeypatch.setitem(sys.modules, name, _stand_in(name, source))
 
-    def connect(*parts: object, request: object = None, request_id: str = "r1") -> None:
+    def connect(*parts: object, request: object = None, **asked: Any) -> None:
         given = request or sys.modules["aiohttp.client_reqrep"].ClientRequest(sys.modules["yarl"].URL(*parts))
         connector = sys.modules["aiohttp.connector"].BaseConnector()
-        host.run(lambda: asyncio.run(connector.connect(given, [], None)), request_id=request_id)
+        host.run(lambda: asyncio.run(connector.connect(given, [], None)), **asked)
 
     return connect
 
@@ -542,16 +569,25 @@ def test_an_aiohttp_host_that_holds_the_separator_gives_no_row(host: Host, aioht
     assert [row["requestId"] for row in host.rows()] == ["r2"]
 
 
+def test_an_aiohttp_path_that_holds_the_separator_is_compared_as_urllib_s_is(
+    host: Host, aiohttp: Callable[..., None]
+) -> None:
+    aiohttp("http", "up.test", "/al\0ice", "k=v", query=b"q=al%00ice")
+    aiohttp("http", "up.test", "/alice", "k=v", request_id="r2")
+    assert [row["requestId"] for row in host.rows()] == ["r2"]
+
+
 def test_an_aiohttp_redirect_gives_a_row_for_another_url_only(host: Host, aiohttp: Callable[..., None]) -> None:
     for path in ("/alice", "/alice", "/later/alice"):
         aiohttp("http", "up.test", path, "")
     assert host.targets() == ["http://up.test/{q}", "http://up.test/later/{q}"]
 
 
-@pytest.mark.parametrize("given", ["other object", "other url", "url subclass", "other parts"])
+@pytest.mark.parametrize("given", ["other object", "other url", "url subclass", "other parts", 0, 1, 2, 3])
 def test_an_aiohttp_request_that_cannot_be_read_is_counted(
-    host: Host, aiohttp: Callable[..., None], given: str
+    host: Host, aiohttp: Callable[..., None], given: str | int
 ) -> None:
+    parts = ("http", "up.test", "/alice", "k=v")
     kind = sys.modules["aiohttp.client_reqrep"].ClientRequest
     unset = sys.modules["yarl"].URL.__new__(sys.modules["yarl"].URL)  # as a version that names its parts otherwise
     own = type("Own", (sys.modules["yarl"].URL,), {"_path": property(lambda _self: "/alice")})
@@ -562,6 +598,7 @@ def test_an_aiohttp_request_that_cannot_be_read_is_counted(
         "other url": kind("http://up.test/alice"),
         "url subclass": kind(own_url),
         "other parts": kind(unset),
+        **{n: kind(sys.modules["yarl"].URL(*parts[:n], parts[n].encode(), *parts[n + 1 :])) for n in range(4)},
     }
     aiohttp(request=requests[given])
     aiohttp("http", "up.test", "/alice", "", request_id="r2")

@@ -178,10 +178,7 @@ def _shown_origin(origin: str, intake: Masker) -> str:
     httpx and yarl store a host in lower case, so it is read in capitals too. What only a mix of both tells apart (a
     JWT, a Google API key) is not recognized in lower case.
     """
-    scheme, _, authority = origin.partition("://")
-    host, _, port = authority.rpartition(":")
-    if not host or not port.isdecimal():
-        host = authority
+    scheme, _, host = origin.partition("://")  # with its port, which changes no answer
     capitals = host.upper()
     if (
         is_secret_value(f"{host} {capitals}")  # two words, one scan

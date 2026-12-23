@@ -840,6 +840,13 @@ def test_an_ordinary_host_is_shown(authority: str) -> None:
     assert target == f"https://{authority}/{{q}}"
 
 
+def test_the_console_s_own_token_in_a_host_is_hidden_in_lower_case() -> None:
+    token = "OWN-" + "K7" * 8
+    url = Url.from_parts(f"https://{token.lower()}.example", "/alice", "")
+    target = url.target(_spans(url.text, ("alice", 0)), ("q",), Masker(Exposure.FULL, False, token))
+    assert target == "https://******/{q}"
+
+
 def test_an_ordinary_label_shaped_like_a_key_id_is_hidden() -> None:
     # the cost of reading a lower-case host in capitals: 20 letters and digits that start with "asia" or "akia"
     url = Url.from_parts("https://asiapacificregion001.example", "/alice", "")
