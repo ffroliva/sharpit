@@ -235,7 +235,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - Texts name what a Python application has instead of Java's terms: DBAPI for JDBC, ORM flush for Hibernate flush,
   two-phase commit for JTA/XA, a second session for `REQUIRES_NEW`, vendored library for shaded library, and the process
   for the JVM. The rules ARCH-CODE-006, ARCH-CODE-007, SEC-CONFIG-001 and SEC-CONFIG-009 have new names and keep their
-  ids. The request timeline shows a savepoint or a separate transaction in words.
+  ids. The category of ARCH-SPRING-015 (immutable settings classes) is "Coding practices" instead of "Spring
+  stereotypes". The request timeline shows a savepoint or a separate transaction in words.
 
 ## [0.12.0] - 2026-12-14
 

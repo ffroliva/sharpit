@@ -199,7 +199,7 @@ RULES: tuple[RuleDefinition, ...] = (
     RuleDefinition(
         id="ARCH-SPRING-015",
         name="Configuration properties classes should be immutable",
-        category="Layering",
+        category=_CODING_PRACTICES,
         severity="INFO",
         description="Pydantic BaseSettings models should freeze their configuration with model_config.",
         recommendation="Set model_config frozen=True on BaseSettings models.",
