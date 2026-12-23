@@ -46,8 +46,8 @@ TOOLS = (
         "vulnerability verdict. The security checks of security-sinks need no request-value matching: their rows name "
         "an algorithm or a parser and its call site, never a parameter, and the sensor's reason names the checks that "
         "run and those that are off, with why; none runs in this version. Request-value matching is off by default "
-        "and checks SQL text, commands, file paths, outbound URLs (through audit events: urllib, http.client, "
-        "urllib3, requests; not httpx or aiohttp), expressions given to eval, exec, and compile, and templates "
+        "and checks SQL text, commands, file paths, outbound URLs (urllib, http.client, urllib3, "
+        "requests, httpx, httpx2, aiohttp), expressions given to eval, exec, and compile, and templates "
         "given to Jinja2 as text.",
         _QUERY_LIMIT_20,
         "side-effects",

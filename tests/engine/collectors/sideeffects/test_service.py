@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -520,17 +521,8 @@ def test_the_sinks_limitation_names_the_per_request_sql_target_budget() -> None:
     assert "64 KiB" in line
 
 
-def test_b9_limitations_report_unobserved_httpx_or_aiohttp_only_when_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
-    import sys
-
-    monkeypatch.delitem(sys.modules, "httpx", raising=False)
-    monkeypatch.delitem(sys.modules, "aiohttp", raising=False)
-    assert not any("not observed" in line for line in SideEffectsService(None).limitations())
-
-    monkeypatch.setitem(sys.modules, "httpx", object())
-    only_httpx = SideEffectsService(None).limitations()
-    assert any("httpx" in line and "aiohttp" not in line and "not observed" in line for line in only_httpx)
-
-    monkeypatch.setitem(sys.modules, "aiohttp", object())
-    both = SideEffectsService(None).limitations()
-    assert any("httpx" in line and "aiohttp" in line and "not observed" in line for line in both)
+def test_no_limitation_calls_a_loaded_httpx_or_aiohttp_unobserved(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("httpx", "aiohttp"):
+        monkeypatch.setitem(sys.modules, name, object())
+    lines = SideEffectsService(None).limitations()
+    assert [line for line in lines if "not observed" in line or "not httpx" in line] == []

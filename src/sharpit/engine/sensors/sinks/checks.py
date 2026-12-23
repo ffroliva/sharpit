@@ -40,6 +40,7 @@ MAX_ERRORS = 100
 MAX_ALGORITHM = 64
 MAX_NAME = 200
 MAX_FRAMES = 64
+PLAIN = "not a plain str"
 _NOT_ALGORITHM = re.compile(r"[^A-Za-z0-9/_.\-]")
 
 
@@ -75,6 +76,7 @@ class GroupSpec:
     label: str
     kind: str
     watches: tuple[Watch, ...]
+    unread: str = PLAIN  # why a call was not read, for the sensor's reason
 
 
 # no group in this version: a group is listed here only together with the watches that record it
@@ -90,6 +92,7 @@ class GroupStatus:
     runtime_calls: int  # made by the standard library or by sharpit: counted, not listed
     unread: int  # an argument was not of a type the group reads
     replaced: tuple[str, ...] = ()  # functions replaced after they were first watched, the earlier one still alive
+    why_unread: str = PLAIN
 
 
 def _thread_name() -> str:
@@ -174,7 +177,14 @@ class CheckGroup:
             else self._reason
         )
         return GroupStatus(
-            self._spec.label, reason, self._waiting, self._errors, self._runtime_calls, self._unread, self._replaced()
+            self._spec.label,
+            reason,
+            self._waiting,
+            self._errors,
+            self._runtime_calls,
+            self._unread,
+            self._replaced(),
+            self._spec.unread,
         )
 
     def _replaced(self) -> tuple[str, ...]:
