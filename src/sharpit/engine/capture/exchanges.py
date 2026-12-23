@@ -188,10 +188,11 @@ def http_event(
     ``asyncStarted`` are not ported, except ``timing.startNanos``, written flat as ``startNanos`` (the request's
     ``perf_counter_ns`` start, the clock of the sql event's ``completedNanos``; the journal holds flat scalars);
     ``route`` is an extra label (BootUI derives it at read time with ``RouteLabel.of``); ``operation`` is null;
-    ``path`` carries path-parameter values as ``HttpPayload.path`` does (masked at read).
+    ``path`` carries path-parameter values as ``HttpPayload.path`` does (masked at read);
+    ``childrenSampled`` is present only when it is false: a request the sampler left out, kept because of how it ended.
     ``started_ns`` and ``finished_ns`` are monotonic."""
     route, _ = route_of(template, info.path)
-    return {
+    event: dict[str, str | int | bool | None] = {
         "source": "http",
         "epochMillis": started_epoch_ns // 1_000_000,
         "durationNanos": max(0, (info.finished_ns or info.started_ns) - info.started_ns),
@@ -206,6 +207,9 @@ def http_event(
         "status": status,
         "route": f"{info.method} {route}",
     }
+    if not info.sampled:
+        event["childrenSampled"] = False
+    return event
 
 
 def failed_or_slow(status: int, duration_ms: int, threshold_ms: int) -> bool:

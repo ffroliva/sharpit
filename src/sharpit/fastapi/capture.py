@@ -148,6 +148,23 @@ def _lose_http(ctx: SharpitContext) -> None:
         journal.count_dropped("http")
 
 
+def _names_event_stream(headers: Iterable[tuple[bytes, bytes]], name: bytes) -> bool:
+    for key, value in headers:
+        if key == name:
+            return b"text/event-stream" in value.lower()
+    return False
+
+
+def _sampled(journal: RuntimeJournal, scope: Scope, path: str) -> bool:
+    """Whether a request is recorded in full, with a sampler installed. A test session reads every request, so none is
+    left out of it; an event stream is one long answer, not one of many."""
+    return (
+        dispatch.session_sink() is not None
+        or _names_event_stream(scope["headers"], b"accept")
+        or journal.sample_request(scope["method"], path)
+    )
+
+
 def _start_request_sensors(ctx: SharpitContext) -> None:
     if ctx.capture.sensors is not None:
         ctx.capture.sensors.request_started()
@@ -583,7 +600,7 @@ class CaptureMiddleware:
         with contextlib.suppress(RuntimeError):
             self.ctx.capture.loop = asyncio.get_running_loop()
         buffer = self.ctx.capture.exchanges
-        if under(route_path(scope), self.ctx.settings.path):  # sharpit's own traffic: counted, never captured
+        if under(path := route_path(scope), self.ctx.settings.path):  # sharpit's own traffic: counted, never captured
             try:
                 if not wiring.started:
                     wiring.on_first_request(self.ctx)
@@ -612,6 +629,8 @@ class CaptureMiddleware:
                 scope=scope,
                 template=partial(capture_exceptions.route_template, scope, root_path, wiring.app, self.ctx.masker),
             )
+            if (journal := self.ctx.capture.journal) is not None and journal.sampler is not None:
+                info.sampled = _sampled(journal, scope, path)
         except Exception as exc:  # noqa: BLE001 - a capture failure never changes the host's response
             wiring.hook_failed(REQUEST_START, exc)
             _lose_http(self.ctx)
@@ -622,13 +641,14 @@ class CaptureMiddleware:
             response_headers: list[tuple[bytes, bytes]] = []
             size = 0
             end_ns: int | None = None
-            disconnected = False
+            disconnected = client_left = False  # client_left: before the answer was whole
 
             async def capture_receive() -> Message:
-                nonlocal disconnected
+                nonlocal disconnected, client_left
                 message = await receive()
                 if message["type"] == "http.disconnect":
                     disconnected = True
+                    client_left = client_left or end_ns is None
                 return message
 
             async def capture_send(message: Message) -> None:
@@ -708,6 +728,30 @@ class CaptureMiddleware:
                     template: str | None = None
                     if buffer is not None or journal is not None:
                         template = capture_exceptions.route_template(scope, root_path, wiring.app, self.ctx.masker)
+                    rescued = not info.sampled and (
+                        failed
+                        or cancelled
+                        or client_left
+                        or failed_or_slow(
+                            recorded,
+                            (finished - info.started_ns) // 1_000_000,
+                            self.ctx.settings.activity_request_slow_threshold_ms,
+                        )
+                    )
+                    if (
+                        journal is not None
+                        and not (info.sampled or rescued)
+                        and not _names_event_stream(response_headers, b"content-type")
+                    ):
+                        with _request_end_guard(wiring, self.ctx):
+                            journal.count_unsampled(
+                                info.method,
+                                template,
+                                recorded,
+                                finished - info.started_ns,
+                                started_epoch_ns // 1_000_000,
+                            )
+                        buffer = journal = None  # counted: no row and no event
                     if buffer is not None:
                         with _request_end_guard(wiring):  # a failing row must not lose the journal event
                             buffer.add(
@@ -735,7 +779,8 @@ class CaptureMiddleware:
                         with _request_end_guard(wiring, self.ctx):
                             journal.offer_flat(
                                 http_event(info, scope["headers"], started_epoch_ns, recorded, template),
-                                flagged=failed_or_slow(
+                                flagged=rescued
+                                or failed_or_slow(
                                     recorded,
                                     (finished - info.started_ns) // 1_000_000,
                                     self.ctx.settings.activity_request_slow_threshold_ms,
