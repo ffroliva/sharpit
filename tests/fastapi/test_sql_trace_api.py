@@ -26,7 +26,7 @@ from fastapi.responses import StreamingResponse  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from conftest import SideEffectGuard  # noqa: E402
-from fastapi import BackgroundTasks, FastAPI, WebSocket  # noqa: E402
+from fastapi import BackgroundTasks, Depends, FastAPI, WebSocket  # noqa: E402
 from sharpit import install  # noqa: E402
 from sharpit.engine import sqla, tools  # noqa: E402
 from sharpit.engine.capture.sqltrace import (  # noqa: E402
@@ -118,6 +118,56 @@ def test_request_statements_survive_a_flood_outside_a_request():
     assert report["retention"]["reservedCapacity"] == 50
 
 
+async def _endless() -> AsyncIterator[bytes]:
+    yield b"a"
+    await asyncio.Event().wait()
+
+
+async def _get_and_disconnect(app: FastAPI, path: str) -> None:
+    """A GET whose client leaves after the first part of the body."""
+    path, _, query = path.partition("?")
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http",
+        "path": path, "raw_path": path.encode(), "query_string": query.encode(), "root_path": "",
+        "headers": [(b"host", b"localhost")], "client": LOCAL, "server": ("localhost", 80),
+    }  # fmt: skip
+    received = asyncio.Event()
+    messages = iter([{"type": "http.request", "body": b"", "more_body": False}])
+
+    async def receive() -> Any:
+        if (message := next(messages, None)) is not None:
+            return message
+        await received.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: Any) -> None:
+        if message.get("body"):
+            received.set()
+
+    await asyncio.wait_for(app(scope, receive, send), 10)
+
+
+def _add_committing_dependency(app: FastAPI, url: str) -> None:
+    """A session per request that commits once the endpoint is done, so its INSERT runs in the commit."""
+    orm = pytest.importorskip("sqlalchemy.orm")
+    engine = sa.create_engine(url)
+    orders = sa.Table("orders", sa.MetaData(), sa.Column("id", sa.Integer, primary_key=True))
+    orders.create(engine)
+    order = type("Order", (), {})
+    orm.registry().map_imperatively(order, orders)
+
+    def session() -> Iterator[Any]:
+        with orm.Session(engine) as opened:
+            yield opened
+            opened.commit()
+
+    committed = Depends(session)
+
+    @app.get("/order")
+    def add_order(opened: Any = committed) -> None:  # pyright: ignore[reportUnusedFunction]
+        opened.add(order())
+
+
 def _add_loop(app: FastAPI, work: Callable[[str, int], Awaitable[None]]) -> None:
     """A task that starts in a request and goes on after its response."""
     loops: list[asyncio.Task[None]] = []
@@ -129,12 +179,13 @@ def _add_loop(app: FastAPI, work: Callable[[str, int], Awaitable[None]]) -> None
         await work("looped", 60)
 
     @app.get("/loop")
-    async def start_loop(fail: bool = False) -> None:  # pyright: ignore[reportUnusedFunction]
+    async def start_loop(fail: bool = False, endless: bool = False) -> Any:  # pyright: ignore[reportUnusedFunction]
         loops.append(asyncio.create_task(loop()))
         while (await asyncio.sleep(0.01)) or not _handle_rows("started", 2):
             pass
         if fail:
             raise RuntimeError("no response of its own")
+        return StreamingResponse(_endless()) if endless else None
 
     @app.get("/loop-end")
     async def end_loop() -> None:  # pyright: ignore[reportUnusedFunction]
@@ -154,6 +205,7 @@ def _task_app(tmp_path: Path) -> FastAPI:
                 await conn.execute(sa.text(f"select {name} from (select 1 as {name})"))
 
     _add_loop(app, work)
+    _add_committing_dependency(app, f"sqlite:///{tmp_path / 'orders.db'}")
 
     @app.get("/gather")
     async def gather() -> None:  # pyright: ignore[reportUnusedFunction]
@@ -192,7 +244,11 @@ def _rows_after(tmp_path: Path, *paths: str) -> dict[str, list[dict[str, Any]]]:
     _install(app, sql_trace_max_entries=40)
     with _client(app) as client:
         for path in paths:
-            client.get(path)
+            if "endless" in path:
+                assert client.portal is not None
+                client.portal.call(_get_and_disconnect, app, path)
+            else:
+                client.get(path)
         rows: dict[str, list[dict[str, Any]]] = {}
         for entry in client.get(API).json()["entries"]:
             rows.setdefault(entry["sql"].split()[1], []).append(entry)
@@ -209,8 +265,9 @@ def test_a_loop_started_in_a_request_that_fails_does_not_evict_the_statements_of
     assert len(rows.get("gathered", [])) == 2
 
 
-def test_a_task_is_part_of_its_request_only_until_the_response_ends(tmp_path: Path):
-    rows = _rows_after(tmp_path, "/loop", "/loop-end", "/job")
+@pytest.mark.parametrize("path", ["/loop", "/loop?fail=1", "/loop?endless=1"], ids=["answered", "failed", "left"])
+def test_a_task_is_part_of_its_request_only_until_the_request_ends(tmp_path: Path, path: str):
+    rows = _rows_after(tmp_path, path, "/loop-end", "/job")
     assert {name: len(entries) for name, entries in rows.items()} == {"started": 2, "job": 38}
 
 
@@ -219,9 +276,14 @@ def test_the_statements_of_gathered_tasks_keep_the_share_of_their_request(tmp_pa
     assert len(rows.get("gathered", [])) == 2
 
 
-def test_background_tasks_do_not_evict_the_statements_of_requests(tmp_path: Path):
-    rows = _rows_after(tmp_path, "/gather", "/background")
-    assert len(rows.get("gathered", [])) == 2
+def test_the_statements_of_background_tasks_keep_the_share_of_their_request(tmp_path: Path):
+    rows = _rows_after(tmp_path, "/background", "/job")
+    assert len(rows.get("background", [])) == 10
+
+
+def test_the_commit_of_a_dependency_after_the_response_keeps_the_share_of_its_request(tmp_path: Path):
+    rows = _rows_after(tmp_path, "/order", "/job")
+    assert len(rows.get("INTO", [])) == 1
 
 
 def test_background_tasks_keep_the_link_to_their_request(tmp_path: Path):

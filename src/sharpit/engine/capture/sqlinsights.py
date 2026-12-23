@@ -369,8 +369,8 @@ def insights_report(
         reserved, requests = recorder.reserved_capacities
         if reserved > 0:
             notes.append(
-                "Failed and slow executions, and those run in an HTTP request before its response ended, are kept "
-                f"longer than routine ones (up to {reserved} and {requests} of the buffer), so the window can "
+                "Failed and slow executions, and those run in an HTTP request before its ASGI call returned, are "
+                f"kept longer than routine ones (up to {reserved} and {requests} of the buffer), so the window can "
                 "over-represent them relative to the traffic that produced them, and an older one can land in "
                 "Unattributed once the request that issued it has aged out."
             )

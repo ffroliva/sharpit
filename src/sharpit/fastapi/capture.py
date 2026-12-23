@@ -652,7 +652,6 @@ class CaptureMiddleware:
                         size += len(message.get("body", b""))
                         if not message.get("more_body", False):
                             end_ns = time.perf_counter_ns()
-                            info.response_ended = True
                 except Exception as exc:  # noqa: BLE001
                     wiring.hook_failed("response", exc)
                 await send(message)  # every chunk goes out as it comes: nothing is buffered
@@ -682,7 +681,7 @@ class CaptureMiddleware:
                 try:
                     finished = end_ns or time.perf_counter_ns()
                     info.finished_ns = finished
-                    info.response_ended = True  # also a response that never ended: an error, a cancelled request
+                    info.call_returned = True  # dependency teardown and background tasks ran before this line
                     with _request_end_guard(wiring):
                         _end_request_sensors(self.ctx, info.id)
                         info.endpoint = capture_exceptions.endpoint_name(scope.get("endpoint"))

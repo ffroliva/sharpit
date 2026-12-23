@@ -59,8 +59,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - `SHARPIT_SQL_TRACE_RESERVED_SHARE_PERCENT` (default `25`), ported from BootUI, reserves a share of the SQL Trace buffer
   for the most recent failed and slow statements, and `retention` reports it. sharpit reserves the same share again for
   the most recent other statements of HTTP requests, so a background job no longer evicts those, whether its own
-  statements are fast, slow or failed (#476). A statement counts as one of a request until the response has ended:
-  `BackgroundTasks`, and a task that outlives the request that started it, keep their request id and take none of that
+  statements are fast, slow or failed (#476). A statement counts as one of a request until the request's ASGI call
+  returns, which is after the response has ended: the teardown of dependencies, such as a commit after `yield`, and
+  `BackgroundTasks` count. A task or a thread that outlives that call keeps the request id and takes none of that
   share. Above `50` the second share gets only what the first leaves, less one slot for the newest statement: of 200
   slots, `75` reserves 150 and 49, and `100` reserves 199 and none. `0` evicts strictly oldest first.
 - A transaction's `sqlStatementCount` is taken once, when the transaction completes, as in BootUI, and no longer changes

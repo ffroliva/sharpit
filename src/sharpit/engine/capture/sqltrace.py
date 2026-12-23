@@ -323,10 +323,10 @@ class SqlTraceRecorder:
         request_id: str | None = None,
         call_site: str | None = None,
         batch_size: int | None = None,
-        after_response: bool = False,
+        after_call: bool = False,
     ) -> str | None:
-        """Build the masked row once, at capture time; a paused recorder returns before any work. ``after_response``:
-        the request's response had ended, so the row keeps its request id and takes none of the share of requests.
+        """Build the masked row once, at capture time; a paused recorder returns before any work. ``after_call``:
+        the request's ASGI call had returned, so the row keeps its request id and takes none of the share of requests.
 
         Returns the literal-free statement text (never the raw SQL), which the journal event carries; ``None`` paused.
         """
@@ -363,7 +363,7 @@ class SqlTraceRecorder:
             "callSite": site,
             "shape": shape,
             "phase": self.lifespan_phase if request_id is None else None,
-            "inRequest": request_id is not None and not after_response,
+            "inRequest": request_id is not None and not after_call,
         }
         self._store(row, dialect, shape, category, millis, site)
         self.changes.signal()
@@ -471,9 +471,9 @@ class SqlTraceRecorder:
             return f"{warning}, newest first."
         return (
             f"{warning}, reserving {reserved} for the most recent failed or slow ones and {requests} for the most "
-            "recent ones run in an HTTP request before its response ended, so routine executions are dropped first. "
-            "The counts and the average cover the executions left, so those kept longer weigh more in them than in "
-            "the traffic."
+            "recent ones run in an HTTP request before its ASGI call returned, so routine executions are dropped "
+            "first. The counts and the average cover the executions left, so those kept longer weigh more in them than "
+            "in the traffic."
         )
 
     def report(self, data_sources: list[str]) -> dict[str, Any]:
