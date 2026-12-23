@@ -75,6 +75,19 @@ def test_literal_secret_in_source_message_has_no_value(run_rule: RuleRun, tmp_pa
     assert NAMED_SECRET not in repr(found)
 
 
+@pytest.mark.parametrize("url", ["jdbc:oracle:thin:scott/tiger@h", "oracle+oracledb://scott/tiger@h:1521/s"])
+def test_an_oracle_login_in_source_fires(run_rule: RuleRun, tmp_path: Path, url: str):
+    (_package(tmp_path) / "keys.py").write_text(f'URL = "{url}"\n', encoding="utf-8")
+
+    assert _targets(run_rule("SEC-SRC-001", FastAPI(), source=tmp_path / "shop")) == ["shop/keys.py:1"]
+
+
+def test_an_oracle_url_without_a_login_does_not_fire(run_rule: RuleRun, tmp_path: Path):
+    (_package(tmp_path) / "keys.py").write_text('URL = "jdbc:oracle:thin:@//h:1521/s"\n', encoding="utf-8")
+
+    assert run_rule("SEC-SRC-001", FastAPI(), source=tmp_path / "shop") == []
+
+
 def test_jwt_decode_with_audience_verification_disabled_fires(run_rule: RuleRun, tmp_path: Path):
     package = _package(tmp_path)
     (package / "auth.py").write_text(

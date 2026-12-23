@@ -1,0 +1,107 @@
+"""Oracle connection strings hold ``user/password@`` with no ``//`` before it, which no URL rule reads.
+
+The pass runs last, on text that is already masked, so it can hide more and never show more.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from sharpit.engine.masking import MASK, Exposure, Masker, is_secret_value
+
+MASKER = Masker(Exposure.MASKED, True)
+HOST = "//db.internal:1521/FREEPDB1"
+THIN = "jdbc:oracle:thin:"
+
+# ported: CredentialRedactionTests.redactsOracleJdbcCredentialsWithoutDoubleSlashAuthority
+PORTED = {
+    "thin": (f"{THIN}scott/tiger@{HOST}", f"{THIN}{MASK}@{HOST}"),
+    "quoted password": (f'{THIN}scott/"p@ssword"@db.internal:1521:XE', f"{THIN}{MASK}@db.internal:1521:XE"),
+    "wrapped driver": ("jdbc:p6spy:oracle:oci:scott/tiger@tnsalias", f"jdbc:p6spy:oracle:oci:{MASK}@tnsalias"),
+}
+# derived: shapes BootUI's test does not hold
+DERIVED = {
+    "two quoted parts": (f'{THIN}"sc ott"/"ti ger"@h:1521:XE', f"{THIN}{MASK}@h:1521:XE"),
+    "upper case": ("JDBC:ORACLE:THIN:scott/tiger@h", f"JDBC:ORACLE:THIN:{MASK}@h"),
+    "underscore in a wrapper": (
+        "jdbc:aws_wrapper:oracle:thin:scott/tiger@h",
+        f"jdbc:aws_wrapper:oracle:thin:{MASK}@h",
+    ),
+    "raw at signs": (f"{THIN}scott/p@ss@db", f"{THIN}{MASK}@db"),
+    "escaped quotes": (f'{THIN}scott/\\"p@s s\\"@h:1521:XE', f"{THIN}{MASK}@h:1521:XE"),
+    "SQLAlchemy driver": ("oracle+oracledb://scott/tiger@h:1521/s", f"oracle+oracledb://{MASK}@h:1521/s"),
+    "SQLAlchemy dialect": ("oracle://scott/tiger@tnsalias", f"oracle://{MASK}@tnsalias"),
+}
+LOGINS = PORTED | DERIVED
+NO_LOGIN = (
+    f"{THIN}@{HOST}",  # ported: CredentialRedactionTests.redactsOracleJdbcCredentialsWithoutDoubleSlashAuthority
+    f"{THIN}scott",
+    "oracle+oracledb://h:1521/s",
+    "an oracle: write to alice@example.com",
+)
+# what the connect-string form without a scheme shares its shape with
+SAME_SHAPE = (
+    "users/alice@example.com:8080/inbox",
+    "deploy/git@github.com:22/org/repo",
+    "library/redis@sha256:12345/layer",
+    "mod/gin@v1.9.1:12/x",
+    "pool/db@db.internal:5432/orders",
+    "npm i @scope/name@1.2",
+)
+
+
+@pytest.mark.parametrize("shape", LOGINS)
+def test_text_shows_the_host_and_hides_the_login(shape: str) -> None:
+    raw, shown = LOGINS[shape]
+
+    assert MASKER.mask_text(f"connect to {raw} failed") == f"connect to {shown} failed"
+
+
+@pytest.mark.parametrize("shape", LOGINS)
+def test_a_statement_hides_the_login(shape: str) -> None:
+    raw, shown = LOGINS[shape]
+
+    assert MASKER.mask_statement(f"-- {raw} x") == f"-- {shown} x"
+
+
+@pytest.mark.parametrize("shape", LOGINS)
+def test_a_configuration_value_with_a_login_is_masked(shape: str) -> None:
+    assert MASKER.mask("url", LOGINS[shape][0]) == (MASK, True)
+
+
+def test_the_hidden_span_is_the_login() -> None:
+    assert MASKER.mask_spans(f"{THIN}scott/tiger@h") == [(len(THIN), len(THIN) + len("scott/tiger"))]
+
+
+@pytest.mark.parametrize("text", NO_LOGIN + SAME_SHAPE)
+def test_text_without_a_login_is_unchanged(text: str) -> None:
+    assert MASKER.mask_text(text) == text
+
+
+@pytest.mark.parametrize("value", NO_LOGIN + SAME_SHAPE)
+def test_a_value_without_a_login_is_no_secret(value: str) -> None:
+    assert not is_secret_value(value)
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        (f"url={THIN}scott/tiger@h", f"url={THIN}{MASK}@h"),
+        (f"see {THIN}scott/tiger@h?password=x", f"see {MASK}"),  # the word rule hides the whole word
+        (f"{THIN}scott/tiger@//key-db:1521/X", f"{THIN}{MASK}@//key-db:{MASK}"),
+    ],
+)
+def test_the_login_is_hidden_beside_what_another_rule_hides(text: str, shown: str) -> None:
+    assert MASKER.mask_text(text) == shown
+
+
+# guard: run before the pair rules, the login pass would take their key and show the rest of its value
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        (f'{{"url":"{THIN}a/b","password":"p@ss word"}}', "ss word"),
+        (f"x {THIN}a/b;password=x,y@z w", "z w"),
+    ],
+)
+def test_the_login_pass_takes_no_key_from_another_rule(text: str, value: str) -> None:
+    assert value not in (MASKER.mask_text(text) or "")
