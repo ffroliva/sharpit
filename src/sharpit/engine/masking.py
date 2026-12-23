@@ -359,6 +359,14 @@ def _mask_matrix_parameter(parameter: str, every: bool) -> str:
     return parameter
 
 
+def _mask_named_segment(segment: str) -> str:
+    """Mask the value of a segment written ``name=value`` as a matrix parameter's; one that holds a query is left."""
+    head, sep, rest = segment.partition(";")
+    if "=" not in head or any(mark in head for mark in "&?#"):
+        return segment
+    return _mask_matrix_parameter(head, False) + sep + rest
+
+
 def _mask_segment_matrix(segment: str, every: bool) -> str:
     """Mask the ``&``/``;``-separated parameters after a segment's first ``;``, keeping its name and separators."""
     head, sep, rest = segment.partition(";")
@@ -752,30 +760,32 @@ class Masker:
     def mask_request_path(self, path: str) -> str:
         """``mask_path`` plus the matrix parameters of a URL request path (BootUI ``UriMasking.maskPath``).
 
+        The value of a segment written ``name=value`` is masked by the same rule, on its name and on its value.
+
         A ``;name=value`` parameter is masked when its name is sensitive or its value is secret-shaped; a bare sensitive
         ``;name`` is masked whole. Segment names stay visible. Under METADATA_ONLY every matrix value is masked
         (stricter than BootUI), with secret masking on or off; under MASKED only with secret masking on; FULL is
         untouched. Only for request paths: text and file patterns use ``mask_path``.
         """
         path = self.mask_path(path)
-        if ";" not in path or self._exposure is Exposure.FULL:
+        if (";" not in path and "=" not in path) or self._exposure is Exposure.FULL:
             return path
         if self._exposure is Exposure.MASKED and not self._mask_secrets:
             return path
         every = self._exposure is Exposure.METADATA_ONLY
-        return "/".join(_mask_segment_matrix(segment, every) for segment in path.split("/"))
+        return "/".join(_mask_segment_matrix(_mask_named_segment(segment), every) for segment in path.split("/"))
 
     def mask_path_every_matrix(self, path: str) -> str:
         """``mask_path`` with every ``;name=value`` matrix parameter masked whole (traces and journal)."""
         path = self.mask_path(path)
-        if ";" not in path:
+        if ";" not in path and "=" not in path:
             return path
         shown, masked = self.mask("password", "x")
         if shown is not None and not masked:  # the callers' former reveal probe: a console secret "x" keeps masking
             return path
         segments: list[str] = []
         for segment in path.split("/"):
-            head, *params = segment.split(";")
+            head, *params = _mask_named_segment(segment).split(";")
             shown = [f"{p.partition('=')[0]}={MASK}" if "=" in p else MASK for p in params]
             segments.append(";".join([head, *shown]))
         return "/".join(segments)

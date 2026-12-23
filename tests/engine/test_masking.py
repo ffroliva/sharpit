@@ -820,3 +820,36 @@ def test_masked_twin_returns_fresh_twin_without_capture_parameters() -> None:
     assert twin.holds_never_shown(token) is True
     assert twin.identity_key == key
     assert twin.mask_text("[parameters: secret]") == f"[parameters: {MASK}]"
+
+
+# a path segment written ``name=value``: the name rule hides the value, as it does after a ``;``
+NAMED_SEGMENT = "AKIA" + "Q7W3E8R2T5Y9U1P4" + "_password"
+
+
+@pytest.mark.parametrize("name", [NAMED_SEGMENT, "svc_password", "%70assword", "api-key"])
+def test_a_named_path_segment_hides_its_value(name: str) -> None:
+    assert Masker(M, True).mask_request_path(f"/proxy/{name}=hunter2/x") == f"/proxy/{name}={MASK}/x"
+
+
+@pytest.mark.parametrize("name", [NAMED_SEGMENT, "svc_password"])
+def test_a_trace_path_hides_the_value_of_a_named_segment(name: str) -> None:
+    assert Masker(M, True).mask_path_every_matrix(f"/proxy/{name}=hunter2;v=1") == f"/proxy/{name}={MASK};v={MASK}"
+
+
+def test_a_trace_path_without_a_matrix_parameter_hides_the_value_of_a_named_segment() -> None:
+    assert Masker(M, True).mask_path_every_matrix("/proxy/svc_password=hunter2") == f"/proxy/svc_password={MASK}"
+
+
+@pytest.mark.parametrize("path", ["/a/page=2/x", "/users/password", "/reset/password/x", "/a=b;v=1", "/x/YWJj=="])
+def test_an_ordinary_path_segment_is_shown(path: str) -> None:
+    assert Masker(M, True).mask_request_path(path) == path
+
+
+@pytest.mark.parametrize("masker", [Masker(FULL, True), Masker(M, False)])
+def test_a_named_path_segment_is_shown_when_nothing_is_masked(masker: Masker) -> None:
+    assert masker.mask_request_path("/proxy/svc_password=hunter2") == "/proxy/svc_password=hunter2"
+
+
+@pytest.mark.parametrize("masker", [Masker(FULL, True), Masker(M, False)])
+def test_a_trace_path_shows_a_named_segment_when_nothing_is_masked(masker: Masker) -> None:
+    assert masker.mask_path_every_matrix("/proxy/svc_password=hunter2") == "/proxy/svc_password=hunter2"

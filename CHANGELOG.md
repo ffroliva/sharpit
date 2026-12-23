@@ -105,6 +105,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
   name. SEC-SRC-001 reports one written in the source. A connect string without a scheme, `user/password@host:1521/service`,
   is still shown: it has the shape of ordinary paths and addresses.
 - The values of the `X-BootUI-Assessment-Id` and `X-BootUI-Pentest-Self` headers are masked, ported from BootUI.
+- A path segment written `name=value` with a sensitive name, such as `/proxy/svc_password=value`, has its value masked in
+  HTTP Exchanges, security logs, traces and the runtime journal.
 
 ### Removed
 

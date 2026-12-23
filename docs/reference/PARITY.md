@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (191 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (192 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -903,3 +903,4 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (191 entries):
 | oracle-jdbc | masking:oracle-sqlalchemy-url | new | `oracle://user/password@host` and `oracle+<driver>://user/password@host` are masked like the JDBC form, when the user holds no `:` or `@`. The usual `user:password@` form was already masked. |
 | oracle-jdbc | masking:oracle-connect-string | missing | The form without a scheme, `user/password@host[:port]/service`, which python-oracledb and SQL*Plus accept, is shown, as in BootUI. It cannot be told apart from ordinary text: of 33 constructed strings without an Oracle login (paths with an e-mail address, Git remotes, package versions, image digests, Kerberos principals), a rule that requires a host, a port and a service name matches 13, and a rule that requires a port or a service name matches 18. The first rule also misses a login without a port. Neither rule matched a line in 4,375 source and documentation files, 934 lines of which hold the looser `name/name@`, so the ordinary strings are rare as well. |
 | oracle-jdbc | masking:assessment-header-names | adapted | BootUI lists five of its own headers by exact name. A token keyword already covers three of them in sharpit. The other two, `X-BootUI-Assessment-Id` and `X-BootUI-Pentest-Self`, are matched here with `-` or `_` and inside a longer name, so a header, a query or matrix parameter, a setting and a span attribute of that name are masked. In text their value is hidden by a last pass, up to the first space, comma, semicolon, ampersand or quote. The pair rules of the text passes do not read the two names: in `<name>: Bearer <credential>` they would hide the scheme and show the credential. sharpit defines no such header of its own. |
+| oracle-jdbc | masking:named-path-segment | new | A path segment written `name=value` outside a matrix parameter (`/proxy/svc_password=value`) has its value masked when the name is sensitive or the value is secret-shaped, on request paths, traces and the runtime journal; BootUI reads names after a `;` only. A segment that holds `&`, `?` or `#` before any `;` is left as it was, and so is what follows a `/` inside the value. The file and URL targets of Side Effects rows do not apply the rule. |
