@@ -26,7 +26,7 @@ from fastapi.responses import StreamingResponse  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from conftest import SideEffectGuard  # noqa: E402
-from fastapi import BackgroundTasks, FastAPI  # noqa: E402
+from fastapi import BackgroundTasks, FastAPI, WebSocket  # noqa: E402
 from sharpit import install  # noqa: E402
 from sharpit.engine import sqla, tools  # noqa: E402
 from sharpit.engine.capture.sqltrace import (  # noqa: E402
@@ -232,6 +232,26 @@ def test_background_tasks_keep_the_link_to_their_request(tmp_path: Path):
 def test_the_statements_of_a_streamed_response_keep_the_share_of_their_request(tmp_path: Path):
     rows = _rows_after(tmp_path, "/stream", "/job")
     assert len(rows.get("streamed", [])) == 2
+
+
+def test_the_insights_say_why_the_sql_of_a_websocket_handler_has_no_route():
+    engine = sa.create_engine("sqlite://", poolclass=sa.pool.StaticPool, connect_args={"check_same_thread": False})
+    app = FastAPI()
+
+    @app.websocket("/ws")
+    async def ws(socket: WebSocket) -> None:  # pyright: ignore[reportUnusedFunction]
+        await socket.accept()
+        with engine.connect() as conn:
+            conn.execute(sa.text("select 1"))
+        await socket.close()
+
+    _install(app)
+    with _client(app) as client:
+        with client.websocket_connect("/ws"):
+            pass
+        assert [entry["requestId"] for entry in client.get(API).json()["entries"]] == [None]
+        notes = client.get(f"{API}/insights").json()["attribution"]["notes"]
+    assert any("WebSocket handler has no request id" in note for note in notes)
 
 
 def test_the_reserved_share_setting_reaches_the_buffer():
