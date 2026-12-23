@@ -31,7 +31,7 @@ from sharpit.engine.collectors.insights.service import DISABLED, InsightsService
 from sharpit.engine.collectors.insights.sqlcapture import PANEL_OFF, SqlCapture
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.sqla import leases
-from sharpit.engine.sqla.leases import Lease, OpenConnections, PoolFacts, Pools
+from sharpit.engine.sqla.leases import Leak, Lease, OpenConnections, PoolFacts, Pools
 
 INSUFFICIENT, NO_RESIZE, SHORTEN = "INSUFFICIENT_EVIDENCE", "NO_RESIZE_NEEDED", "SHORTEN_HOLD_TIME_FIRST"
 NOT_NAMED = "SQLAlchemy does not report at which pool"
@@ -212,7 +212,16 @@ def test_hold_times_of_a_window_with_gaps_do_not_say_to_shorten_them(gap: str):
         run.pools = replace(run.pools, known=(replace(FULL, doubts=(leases.FULL, leases.UNSEEN)),))
     pool = run.pool()
     assert pool["status"] == INSUFFICIENT
-    assert pool["observed"]["staleOrIncomplete"] is (gap != "unobserved")
+    assert pool["observed"]["staleOrIncomplete"] is True
+
+
+@pytest.mark.parametrize(("unseen", "stale"), [("db", True), ("orders", False)])
+def test_only_the_pools_of_a_data_source_make_its_report_incomplete(unseen: str, stale: bool):
+    """Events of an earlier pool that went unobserved belong to the data source too."""
+    run = Sizing(replace(QUIET, number=2), replace(QUIET, data_source="orders", number=3))
+    earlier = replace(QUIET, data_source=unseen, current=False, number=1, doubts=(leases.UNSEEN,))
+    run.pools = replace(run.pools, known=(*run.pools.known, earlier))
+    assert run.pool()["observed"]["staleOrIncomplete"] is stale
 
 
 @pytest.mark.parametrize(
@@ -262,6 +271,7 @@ def test_a_pool_at_which_a_wait_is_not_ruled_out_is_not_called_large_enough(doub
     assert pool["status"] == INSUFFICIENT
     assert doubt in pool["explanation"]
     assert "does not report how long a checkout waited" in pool["explanation"]
+    assert "earlier pool" not in pool["explanation"]
 
 
 def test_without_the_exception_source_a_pool_is_not_called_large_enough():
@@ -287,7 +297,8 @@ def test_a_pool_never_takes_the_traffic_of_another():
 
 # ported: PoolSizingRecommendationServiceTests.usesExistingPoolsWithoutLazyInitSeparatesParallelFanOutFromNestingAndIsolatesPerPoolLeaks  # noqa: E501
 def test_a_leak_says_to_shorten_the_holds_of_its_own_pool_only():
-    run = Sizing(QUIET, replace(QUIET, data_source="clean"), opened=OpenConnections((), START, leaked={"db": 2}))
+    opened = OpenConnections((), START, leaks=(Leak("db", None, 2),))
+    run = Sizing(QUIET, replace(QUIET, data_source="clean"), opened=opened)
     run.use(25)
     run.use(25, "clean")
     pools = run.sized()
@@ -299,11 +310,44 @@ def test_a_leak_says_to_shorten_the_holds_of_its_own_pool_only():
 
 
 def test_a_leak_of_a_pool_of_one_connection_is_reported():
-    run = Sizing(replace(FULL, maximum=1, most=1), opened=OpenConnections((), START, leaked={"db": 1}))
+    run = Sizing(replace(FULL, maximum=1, most=1), opened=OpenConnections((), START, leaks=(Leak("db", None, 1),)))
     run.use(3)
     pool = run.pool()
     assert pool["status"] == SHORTEN
     assert "1 connection of this pool was garbage-collected without close()" in pool["explanation"]
+
+
+def test_the_leak_of_the_pool_in_use_is_told_from_those_of_earlier_ones():
+    leaks = (Leak("db", 1, 3), Leak("db", 2, 1), Leak("orders", 3, 5))
+    run = Sizing(replace(QUIET, number=2), opened=OpenConnections((), START, leaks=leaks))
+    pool = run.pool()
+    assert pool["status"] == SHORTEN
+    assert "1 connection of this pool was garbage-collected without close()." in pool["limitations"]
+    assert any(t.startswith("3 connections of earlier pools of this data source were") for t in pool["limitations"])
+    assert not any("other data source" in t for t in pool["limitations"])
+
+
+def test_a_leak_is_reported_when_the_pools_cannot_be_read():
+    run = Sizing(opened=OpenConnections((), START, leaks=(Leak("db", 1, 1),)))
+    run.names, run.pools = ("db",), Pools()
+    assert "1 connection of this data source was garbage-collected without close()." in run.pool()["limitations"]
+
+
+@pytest.mark.parametrize("incomplete", ["leak-records", "pool-events"])
+def test_an_incomplete_record_hides_no_leak_full_pool_or_timeout(incomplete: str):
+    unseen = (leases.UNSEEN,) if incomplete == "pool-events" else ()
+    run = Sizing(
+        replace(QUIET, data_source="leaky", doubts=unseen),
+        replace(FULL, data_source="full", doubts=(leases.FULL, *unseen)),
+        opened=OpenConnections((), START, leaks=(Leak("leaky", None, 1),), leaks_lost=incomplete == "leak-records"),
+    )
+    run.use(25, "full")
+    run.request("GET /a", timeout())
+    pools = run.sized()
+    assert pools["leaky"]["status"] == SHORTEN
+    assert pools["full"]["status"] == INSUFFICIENT
+    assert "a pool was full at least once" in pools["full"]["explanation"]
+    assert any("At least 1 checkout of this process timed out" in text for text in pools["full"]["limitations"])
 
 
 # ported: PoolSizingRecommendationServiceTests.usesExistingPoolsWithoutLazyInitSeparatesParallelFanOutFromNestingAndIsolatesPerPoolLeaks  # noqa: E501
@@ -629,8 +673,7 @@ def test_what_the_sql_capture_misses_is_a_limitation():
 
 @pytest.mark.parametrize("shorten", [True, False])
 def test_the_next_steps_never_propose_a_larger_pool(shorten: bool):
-    leaked = {"db": 1} if shorten else {}
-    run = Sizing(opened=OpenConnections((), START, leaked=leaked))
+    run = Sizing(opened=OpenConnections((), START, leaks=(Leak("db", None, 1),) if shorten else ()))
     run.use(25)
     steps = " ".join(run.pool()["validationSteps"])
     assert ("before raising the pool size" in steps) is shorten

@@ -21,8 +21,10 @@ from fastapi.testclient import TestClient  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
 from sharpit import install  # noqa: E402
 from sharpit.engine import sqla  # noqa: E402
+from sharpit.engine.capture.correlation import internal  # noqa: E402
 from sharpit.engine.collectors.insights.service import insights_service  # noqa: E402
 from sharpit.engine.lowfootprint import LowFootprintService  # noqa: E402
+from sharpit.engine.sqla import leases  # noqa: E402
 
 pytestmark = pytest.mark.needs_sqlalchemy
 
@@ -342,7 +344,7 @@ def test_the_leak_of_an_earlier_pool_is_named_as_such_and_blocks_a_conclusion(tm
     shop.use(25)
     pool = shop.pools()[0]
     assert pool["status"] == INSUFFICIENT
-    assert "1 connection of an earlier pool of this data source was garbage-collected" in pool["explanation"]
+    assert "1 connection of earlier pools of this data source was garbage-collected" in pool["explanation"]
     assert pool["observed"]["staleOrIncomplete"] is True
     assert "of this pool was garbage-collected" not in pool["explanation"]
     assert (earlier is not None) is kept
@@ -360,6 +362,140 @@ def test_the_insights_do_not_list_a_replaced_pool_because_it_leaked(tmp_path: pa
     pools = insights_service(shop.context).pool_facts()
     assert len(pools.known) == 1
     assert pools.left_out is True
+
+
+def leak(db: Any) -> None:
+    held = db.connect()
+    del held
+    gc.collect()
+
+
+def leak_and_replace(db: Any, times: int) -> None:
+    """Each pool leaks one connection, was never full and is gone afterwards."""
+    for _ in range(times):
+        leak(db)
+        db.dispose()
+        gc.collect()
+
+
+def pool_demand(shop: Shop) -> str:
+    return next(c for c in insights_service(shop.context).report()["checks"] if c["kind"] == "pool-demand")["reason"]
+
+
+def test_pools_that_only_leaked_do_not_push_out_the_record_of_a_full_one(tmp_path: pathlib.Path):
+    """``pool-demand`` answers from the pools at which a caller may have waited, however many others leaked."""
+    shop = Shop(engine(tmp_path, pool_size=1), engine(tmp_path, "b", pool_size=5), engine(tmp_path, "c", pool_size=5))
+    shop.use(1)
+    shop.engines[0].dispose()
+    gc.collect()
+    leak_and_replace(shop.engines[1], 64)
+    shop.use(1, index=2)
+    facts = insights_service(shop.context).pool_facts()
+    assert [(f.maximum, f.most) for f in facts.known if not f.current] == [(1, 1)]
+    assert facts.gaps == ()
+    assert "1 data source is undecided: a pool was full at least once" in pool_demand(shop)
+
+
+def test_the_leaks_of_many_replaced_pools_are_all_counted_and_leave_other_pools_alone(tmp_path: pathlib.Path):
+    shop = Shop(engine(tmp_path, pool_size=5), engine(tmp_path, "b", pool_size=5))
+    leak_and_replace(shop.engines[0], 66)
+    shop.use(20)
+    shop.use(20, index=1)
+    leaky, clean = shop.pools()
+    assert clean["status"] == NO_RESIZE
+    assert leaky["status"] == INSUFFICIENT
+    assert "66 connections of earlier pools of this data source were garbage-collected" in leaky["explanation"]
+
+
+def test_past_the_bound_on_leak_records_the_report_says_so(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(leases, "MAX_LEAKS", 2)
+    shop = Shop(engine(tmp_path, pool_size=5), engine(tmp_path, "b", pool_size=5))
+    leak_and_replace(shop.engines[0], 3)
+    shop.use(20, index=1)
+    leaky, clean = shop.pools()
+    bound = "More than 1,024 replaced pools leaked connections, and the oldest records were given up"
+    assert any(bound in text for text in leaky["limitations"])
+    assert any(bound in text for text in clean["limitations"])
+    assert any("At least 2 connections of earlier pools" in text for text in leaky["limitations"])
+    assert clean["status"] == NO_RESIZE
+    assert clean["observed"]["staleOrIncomplete"] is True
+
+
+def test_the_leak_of_a_pool_replaced_during_the_read_is_not_said_to_be_of_the_new_one(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+):
+    shop = Shop(engine(tmp_path, pool_size=5))
+    leak(shop.engines[0])
+    service = insights_service(shop.context)
+    read = service.pool_facts
+
+    def replaced_first() -> Any:
+        shop.engines[0].dispose()
+        gc.collect()
+        return read()
+
+    monkeypatch.setattr(service, "pool_facts", replaced_first)
+    pool = service.pool_sizing()["pools"][0]
+    assert pool["status"] == INSUFFICIENT
+    assert any("1 connection of earlier pools of this data source" in text for text in pool["limitations"])
+
+
+@pytest.mark.parametrize("case", ["paused", "null-pool", "no-overflow-limit"])
+def test_the_leak_of_a_pool_that_is_not_judged_is_among_its_limitations(tmp_path: pathlib.Path, case: str):
+    options: Row = {"null-pool": {}, "no-overflow-limit": {"max_overflow": -1}}.get(case, {"pool_size": 5})
+    db = (
+        sa.create_engine(f"sqlite:///{tmp_path / 'a.db'}", poolclass=sa.pool.NullPool)
+        if case == "null-pool"
+        else engine(tmp_path, **options)
+    )
+    shop = Shop(db)
+    leak(db)
+    if case == "paused":
+        LowFootprintService(shop.context.capture.hooks).suspend()
+    pool = shop.pools()[0]
+    assert pool["status"] == INSUFFICIENT
+    assert "1 connection of this pool was garbage-collected without close()." in pool["limitations"]
+
+
+def test_a_failed_connect_of_sharpits_own_read_leaves_the_data_source_undecided_after_a_dispose(
+    tmp_path: pathlib.Path,
+):
+    """Nobody else used the pool, so only the failure can learn which data source it was."""
+    folder = tmp_path / "later"
+    shop = Shop(engine(folder, pool_size=5))
+    with internal(), pytest.raises(sa.exc.OperationalError):
+        shop.engines[0].connect()
+    folder.mkdir()
+    shop.engines[0].dispose()
+    gc.collect()
+    shop.use(20)
+    pool = shop.pools()[0]
+    assert pool["status"] == INSUFFICIENT
+    assert "at an earlier pool of this data source, a connect failed" in pool["explanation"]
+    assert pool["observed"]["connectionErrors"] == 0
+
+
+def test_a_connection_that_is_still_held_is_counted_for_its_pool(tmp_path: pathlib.Path):
+    shop = Shop(engine(tmp_path, pool_size=5))
+    with shop.engines[0].connect():
+        during = shop.pools()[0]["observed"]["inFlightCheckouts"]
+        shop.engines[0].dispose()
+        after = shop.pools()[0]["observed"]["inFlightCheckouts"]
+    assert (during, after) == (1, 0)
+
+
+def test_what_blocks_a_conclusion_until_the_application_restarts_is_said_to(tmp_path: pathlib.Path):
+    shop = Shop(engine(tmp_path, pool_size=2), engine(tmp_path, "b", pool_size=5))
+    with shop.engines[0].connect(), shop.engines[0].connect():
+        pass
+    leak(shop.engines[1])
+    for index in (0, 1):
+        shop.engines[index].dispose()
+        gc.collect()
+        shop.use(20, index=index)
+    pools = shop.pools()
+    assert [pool["status"] for pool in pools] == [INSUFFICIENT] * 2
+    assert ["until the application restarts" in pool["explanation"] for pool in pools] == [True] * 2
 
 
 def test_a_leaked_async_connection_is_reported_when_nothing_else_was_recorded(tmp_path: pathlib.Path):

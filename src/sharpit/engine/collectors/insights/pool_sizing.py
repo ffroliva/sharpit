@@ -26,7 +26,7 @@ from sharpit.engine.collectors.insights.pool_demand import (
 )
 from sharpit.engine.collectors.insights.snapshot import Snapshot
 from sharpit.engine.collectors.insights.text import counted
-from sharpit.engine.sqla.leases import CLASS_UNKNOWN, FULL, SUSPENDED, PoolFacts
+from sharpit.engine.sqla.leases import CLASS_UNKNOWN, FULL, MAX_LEAKS, SUSPENDED, UNSEEN, PoolFacts
 
 INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
 NO_RESIZE_NEEDED = "NO_RESIZE_NEEDED"
@@ -37,6 +37,10 @@ FRAMEWORK = "fastapi"  # the platform the panels report names
 CHANGED = "The runtime journal changed during this read. Refresh to try again."
 PAUSED = "Runtime journal recording is paused, for example by low-footprint mode, so no checkout is recorded."
 NO_WAIT = "SQLAlchemy does not report how long a checkout waited."
+UNTIL_RESTART = (
+    "What is known of an earlier pool is kept: until the application restarts, this data source is not reported as "
+    "needing no resize."
+)
 LIMITATIONS = (
     "Local development traffic may not match production concurrency, query mix, or network latency.",
     "This process only: every worker process has a pool of its own, so the database server can see workers × this "
@@ -122,11 +126,21 @@ class _Pool:
 
     @property
     def leaked(self) -> int:
-        return self.snapshot.open_connections.leaked.get(self.name, 0)
+        """By the pool in use now; by every pool of this name when none could be read."""
+        numbers = {facts.number for facts in self.current}
+        return sum(n for number, n in self._leaks if not numbers or number in numbers)
 
     @property
     def leaked_earlier(self) -> int:
-        return self.snapshot.open_connections.leaked_earlier.get(self.name, 0)
+        return sum(n for _, n in self._leaks) - self.leaked
+
+    @cached_property
+    def _leaks(self) -> list[tuple[int | None, int]]:
+        return [
+            (leak.pool, leak.connections)
+            for leak in self.snapshot.open_connections.leaks
+            if leak.data_source == self.name
+        ]
 
     @property
     def timeouts(self) -> int:
@@ -221,8 +235,7 @@ def _leak(pool: _Pool) -> _Decision | None:
     return _Decision(
         SHORTEN_HOLD_TIME_FIRST,
         "Shorten connection hold time before increasing capacity.",
-        f"{counted(pool.leaked, 'connection')} of this pool {_were(pool.leaked)} garbage-collected without close(): "
-        "fix unclosed connection leaks before raising the pool size.",
+        f"{_unclosed(pool.leaked, 'this pool')}: fix unclosed connection leaks before raising the pool size.",
     )
 
 
@@ -247,11 +260,13 @@ def _long_holds(pool: _Pool) -> _Decision | None:
     )
 
 
-def _earlier_leak(earlier: int) -> str:
-    return (
-        f"{counted(earlier, 'connection')} of an earlier pool of this data source {_were(earlier)} garbage-collected "
-        "without close()."
-    )
+def _unclosed(leaked: int, whose: str) -> str:
+    return f"{counted(leaked, 'connection')} of {whose} {_were(leaked)} garbage-collected without close()"
+
+
+def _earlier_leak(pool: _Pool) -> str:
+    least = "At least " if pool.snapshot.open_connections.leaks_lost else ""
+    return f"{least}{_unclosed(pool.leaked_earlier, 'earlier pools of this data source')}."
 
 
 def _leaked_before(pool: _Pool) -> _Decision | None:
@@ -260,8 +275,8 @@ def _leaked_before(pool: _Pool) -> _Decision | None:
         return None
     return _insufficient(
         "Insufficient evidence (an earlier pool leaked connections).",
-        f"{_earlier_leak(pool.leaked_earlier)} No leak of the pool in use now was seen. Fix unclosed connection leaks "
-        "before drawing a sizing conclusion.",
+        f"{_earlier_leak(pool)} No leak of the pool in use now was seen. Fix unclosed connection leaks before drawing "
+        f"a sizing conclusion. {UNTIL_RESTART}",
     )
 
 
@@ -271,7 +286,8 @@ def _undecided(pool: _Pool) -> _Decision | None:
         return None
     return _insufficient(
         "Insufficient evidence (a wait is not ruled out).",
-        f"Whether a caller waited for a connection is not known: {'; '.join(doubts)}. {NO_WAIT}",
+        f"Whether a caller waited for a connection is not known: {'; '.join(doubts)}. {NO_WAIT}"
+        + (f" {UNTIL_RESTART}" if pool.earlier_doubts else ""),
     )
 
 
@@ -303,8 +319,8 @@ def _decide(pool: _Pool) -> _Decision:
     return next((decision for rule in _RULES if (decision := rule(pool))), None) or _enough_checkouts(pool)
 
 
-def _lossy(snapshot: Snapshot) -> bool:
-    status = snapshot.status
+def _lossy(pool: _Pool) -> bool:
+    snapshot, status = pool.snapshot, pool.snapshot.status
     return bool(
         status.get("evictedEvents")
         or status.get("droppedEvents")
@@ -312,6 +328,8 @@ def _lossy(snapshot: Snapshot) -> bool:
         or snapshot.http_suspended
         or SUSPENDED in snapshot.pools.gaps
         or snapshot.open_connections.overflowed
+        or snapshot.open_connections.leaks_lost
+        or any(UNSEEN in facts.doubts for facts in snapshot.pools.known if facts.data_source == pool.name)
     )
 
 
@@ -342,7 +360,7 @@ def _observed(pool: _Pool) -> dict[str, object]:
     return {
         **dict.fromkeys(OBSERVED),
         "captureActive": pool.analysis is not None,
-        "staleOrIncomplete": bool(pool.leaked or pool.leaked_earlier) or _lossy(pool.snapshot),
+        "staleOrIncomplete": bool(pool.leaked or pool.leaked_earlier) or _lossy(pool),
         "peakActiveConnections": pool.facts.most if pool.analysis and pool.facts and pool.maximum else None,
         **_counts(pool),
     }
@@ -379,13 +397,19 @@ def _window_limitations(pool: _Pool) -> list[str]:
 def _pool_limitations(pool: _Pool) -> list[str]:
     snapshot = pool.snapshot
     limitations: list[str] = []
-    opened = snapshot.open_connections
-    if others := len({*opened.leaked, *opened.leaked_earlier} - {pool.name}):
+    if pool.leaked:
+        limitations.append(f"{_unclosed(pool.leaked, 'this pool' if pool.facts else 'this data source')}.")
+    elif others := len({leak.data_source for leak in snapshot.open_connections.leaks} - {pool.name}):
         limitations.append(
             f"Connections of {counted(others, 'other data source')} were garbage-collected without close()."
         )
     if pool.leaked_earlier:
-        limitations.append(_earlier_leak(pool.leaked_earlier))
+        limitations.append(_earlier_leak(pool))
+    if snapshot.open_connections.leaks_lost:
+        limitations.append(
+            f"More than {MAX_LEAKS:,} replaced pools leaked connections, and the oldest records were given up: a leak "
+            "of an earlier pool can be missing here."
+        )
     if earlier := pool.earlier_checkouts:
         limitations.append(
             f"{counted(earlier, 'recorded checkout')} {'is' if earlier == 1 else 'are'} of earlier pools of this data "

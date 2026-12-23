@@ -43,8 +43,9 @@ exception, stated first:
   the number of timeouts. `NO_RESIZE_NEEDED` needs 20 completed checkouts and none of the reasons above, and applies to
   the observed traffic only. A row is about the pool the engine uses now: the checkouts, failed connects and leaks of an
   earlier pool of the same name are not counted for it. A leak of an earlier pool, or a reason above that an earlier
-  pool has, is named as that pool's and leaves the row `INSUFFICIENT_EVIDENCE`, because the application that caused it is
-  the same. The `pool-demand` finding is unchanged and presents no pool as the source of a timeout.
+  pool has, is named as that pool's and leaves the row `INSUFFICIENT_EVIDENCE` until the application restarts, because
+  the application that caused it is the same. The report says so. The `pool-demand` finding is unchanged and presents no
+  pool as the source of a timeout.
 
 ## Rationale
 
@@ -83,13 +84,21 @@ An evaluator that reads the absent wait as zero reports a saturated pool as heal
   is then not undecided, and the report says that such a wait is not seen.
 - A pool of an unregistered engine that fired no event since the capture began is not listed, and no public function
   lists the pools of a process. An error can also come from a pool of another process.
-- A pool that was full once stays undecided until it is replaced. So does a pool with a single connection, and one that
-  had opened all the connections it keeps before it was observed. Once the capture has been suspended or the recording
-  cleared, every data source of that application stays undecided until it restarts.
+- A data source whose pool was full once stays undecided until the application restarts, also after the pool is
+  replaced. So does one whose pool has a single connection and was used, and one whose pool had opened all the
+  connections it keeps before it was observed. Once the capture has been suspended or the recording cleared, every data
+  source of that application stays undecided until it restarts.
 - A pool that is gone leaves a record only when a caller can have waited at it or it leaked a connection: numbers and
-  names, which keep no pool,
-  engine or connection alive. The last 64 are kept. The finding says when pools are left out, and shows at most ten, by
-  name; it counts the others and how many of them were seen at the limit.
+  names, which keep no pool, engine or connection alive. The two kinds are kept apart, so that pools that leaked push out
+  no pool at which a caller can have waited.
+  - Of the pools at which a caller can have waited, the last 64 are kept. The finding says when pools are left out, and
+    shows at most ten, by name; it counts the others and how many of them were seen at the limit.
+  - Of the pools that leaked, the last 1,024 are kept. Past that the sizing report says that the oldest records were
+    given up and gives the number of leaked connections as a minimum. It does not make other data sources undecided.
+- An engine made with `create_engine(pool=other.pool)` shares the pool under the data source name of the engine that was
+  registered first. When that one is disposed, it gets a new pool under the same name. The other engine then has no row in
+  the sizing report, and the pool it still uses is described as replaced or discarded. Engines made by
+  `execution_options()` are not affected, because disposing one replaces the pool of both.
 - Each checkout and release reads the pool's counters. The connection event charges its own size instead of being
   walked by the journal, which keeps the path within its unchanged 40 µs budget.
 

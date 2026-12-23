@@ -193,11 +193,15 @@ def failed(exception_context: Any) -> None:
     engine = exception_context.engine
     if engine is None or exception_context.is_pre_ping:  # a failed pre-ping reconnects: the checkout goes on
         return
-    leases.marks_of(engine.pool).unproven = leases.CONNECT_FAILED  # its slot came back without a ``checkin``
+    marks = leases.marks_of(engine.pool)
+    marks.unproven = leases.CONNECT_FAILED  # its slot came back without a ``checkin``
+    targets = dispatch.connection_targets(engine.pool, SOURCE)
+    for ctx in targets:
+        marks.name_for(ctx)  # also for sharpit's own read: the pool can be replaced before anybody asks for its name
     if INTERNAL.get():
         return
     error = exception_context.sqlalchemy_exception or exception_context.original_exception
-    for ctx in dispatch.connection_targets(engine.pool, SOURCE):
+    for ctx in targets:
         if _listeners.routes_statements(ctx):
             _offer_failure(ctx, engine.pool, error)
 

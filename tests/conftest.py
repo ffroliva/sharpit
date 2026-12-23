@@ -659,3 +659,5 @@ def no_earlier_pools(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(leases, "_gone", deque())
     monkeypatch.setattr(leases, "_left_out", False)
     monkeypatch.setattr(leases, "_lost", False)
+    monkeypatch.setattr(leases, "_leaks", deque())
+    monkeypatch.setattr(leases, "_leaks_lost", False)
