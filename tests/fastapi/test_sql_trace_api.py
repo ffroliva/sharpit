@@ -12,7 +12,7 @@ import re
 import subprocess
 import sys
 import textwrap
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -118,27 +118,15 @@ def test_request_statements_survive_a_flood_outside_a_request():
     assert report["retention"]["reservedCapacity"] == 50
 
 
-def _task_app(tmp_path: Path) -> FastAPI:
-    """Statements of an async engine at each place a request can start them: ``work`` names the place in the SQL."""
-    asyncio_ext = pytest.importorskip("sqlalchemy.ext.asyncio")
-    engine = asyncio_ext.create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'a.db'}", poolclass=sa.pool.NullPool)
-    app = FastAPI()
+def _add_loop(app: FastAPI, work: Callable[[str, int], Awaitable[None]]) -> None:
+    """A task that starts in a request and goes on after its response."""
     loops: list[asyncio.Task[None]] = []
     responded = asyncio.Event()
-
-    async def work(name: str, times: int) -> None:
-        async with engine.connect() as conn:
-            for _ in range(times):
-                await conn.execute(sa.text(f"select {name} from (select 1 as {name})"))
 
     async def loop() -> None:
         await work("started", 2)
         await responded.wait()
         await work("looped", 60)
-
-    @app.get("/gather")
-    async def gather() -> None:  # pyright: ignore[reportUnusedFunction]
-        await asyncio.gather(work("gathered", 1), work("gathered", 1))
 
     @app.get("/loop")
     async def start_loop(fail: bool = False) -> None:  # pyright: ignore[reportUnusedFunction]
@@ -152,6 +140,24 @@ def _task_app(tmp_path: Path) -> FastAPI:
     async def end_loop() -> None:  # pyright: ignore[reportUnusedFunction]
         responded.set()
         await loops[0]
+
+
+def _task_app(tmp_path: Path) -> FastAPI:
+    """Statements of an async engine at each place a request can start them: ``work`` names the place in the SQL."""
+    asyncio_ext = pytest.importorskip("sqlalchemy.ext.asyncio")
+    engine = asyncio_ext.create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'a.db'}", poolclass=sa.pool.NullPool)
+    app = FastAPI()
+
+    async def work(name: str, times: int) -> None:
+        async with engine.connect() as conn:
+            for _ in range(times):
+                await conn.execute(sa.text(f"select {name} from (select 1 as {name})"))
+
+    _add_loop(app, work)
+
+    @app.get("/gather")
+    async def gather() -> None:  # pyright: ignore[reportUnusedFunction]
+        await asyncio.gather(work("gathered", 1), work("gathered", 1))
 
     @app.get("/background")
     async def background(tasks: BackgroundTasks) -> None:  # pyright: ignore[reportUnusedFunction]
