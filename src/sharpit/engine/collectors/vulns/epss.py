@@ -25,6 +25,7 @@ from sharpit.engine.collectors.vulns.osv import (
     request_json,
 )
 from sharpit.engine.collectors.vulns.osv import text_field as _text
+from sharpit.engine.collectors.vulns.provider_transport import timed_opener
 
 CVE_PARAMETER_MAX_LENGTH = 2000  # FIRST.org's documented limit on the comma-joined cve parameter
 EPSS_MAX_BYTES = 1024 * 1024
@@ -79,7 +80,7 @@ class EpssClient:
 
     def _open(self) -> Opener:
         if self._opener is None:
-            self._opener = urllib.request.build_opener()
+            self._opener = timed_opener()
         return self._opener
 
     def scores(self, cve_ids: Sequence[str], deadline: ScanDeadline | None = None) -> EpssResult:

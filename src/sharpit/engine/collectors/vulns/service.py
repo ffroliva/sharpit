@@ -51,9 +51,9 @@ from sharpit.engine.collectors.vulns.provider import (
     ScanOutcome,
     ScanRequest,
     VulnerabilityProvider,
-    normalize_id,
     unknown_provider,
 )
+from sharpit.engine.collectors.vulns.provider_support import ProviderSpec, partial_message
 from sharpit.engine.collectors.vulns.vex import CycloneDxVexFile, VexError, VulnerabilityTriage
 from sharpit.engine.masking import Masker
 from sharpit.engine.singleflight import SingleFlight
@@ -64,33 +64,39 @@ OPERATION = "vulnerabilities-scan"
 EMPTY_MESSAGE = "No PyPI distributions were discovered to scan."
 _SOURCE = "importlib.metadata"
 _valid_withdrawal = valid_withdrawal
-# BootUI's other built-in providers: recognized, not implemented here
-_UNAVAILABLE_PROVIDERS = {
-    "nexus-iq": "Sonatype Nexus IQ",
-    "dependency-track": "OWASP Dependency-Track",
-    "snyk": "Snyk",
-}
+
+
+def _osv(settings: SharpitSettings) -> VulnerabilityProvider:
+    base_uri = settings.vulnerabilities_osv_base_uri
+    if base_uri is None:
+        message = "OSV scanning is disabled because SHARPIT_VULNERABILITIES_OSV_BASE_URI is invalid."
+        return DisabledProvider(OSV_ID, DEFAULT_SCANNER, message)
+    return OsvVulnerabilityProvider(OsvClient(base_uri, settings.vulnerabilities_request_timeout))
+
+
+PROVIDERS: tuple[ProviderSpec, ...] = (
+    ProviderSpec(OSV_ID, DEFAULT_SCANNER, ("", "osv.dev"), _osv),
+    ProviderSpec("nexus-iq", "Sonatype Nexus IQ"),
+    ProviderSpec("dependency-track", "OWASP Dependency-Track"),
+    ProviderSpec("snyk", "Snyk"),
+)
 
 
 def select_provider(settings: SharpitSettings, masker: Masker) -> VulnerabilityProvider:
     """BootUI ``SpringVulnerabilityProviders.create``: only an OSV id reaches OSV, any other value is disabled."""
     configured = settings.vulnerabilities_provider
-    provider_id = normalize_id(configured)
-    if provider_id == OSV_ID:
-        base_uri = settings.vulnerabilities_osv_base_uri
-        if base_uri is None:
-            message = "OSV scanning is disabled because SHARPIT_VULNERABILITIES_OSV_BASE_URI is invalid."
-            return DisabledProvider(OSV_ID, DEFAULT_SCANNER, message)
-        return OsvVulnerabilityProvider(OsvClient(base_uri, settings.vulnerabilities_request_timeout))
-    name = _UNAVAILABLE_PROVIDERS.get(provider_id)
-    if name is None:
-        return unknown_provider(configured, masker)
-    return DisabledProvider(
-        provider_id,
-        name,
-        f"{name} scanning is not available in this version of sharpit. "
-        f"Set SHARPIT_VULNERABILITIES_PROVIDER={OSV_ID} to scan with {DEFAULT_SCANNER}.",
-    )
+    name = configured.strip().lower()
+    spec = next((s for s in PROVIDERS if name == s.id or name in s.aliases), None)
+    if spec is None:
+        return unknown_provider(configured, masker, ", ".join(s.id for s in PROVIDERS if s.factory is not None))
+    if spec.factory is None:
+        return DisabledProvider(
+            spec.id,
+            spec.display_name,
+            f"{spec.display_name} scanning is not available in this version of sharpit. "
+            f"Set SHARPIT_VULNERABILITIES_PROVIDER={OSV_ID} to scan with {DEFAULT_SCANNER}.",
+        )
+    return spec.factory(settings)
 
 
 @dataclass(frozen=True)
@@ -159,7 +165,7 @@ class VulnerabilityService:
                 f"{self._scanner_name()} scanning is disabled. "
                 "Set SHARPIT_VULNERABILITIES_ENABLED=true to allow on-demand scans."
             )
-        if normalize_id(self._provider.id) == OSV_ID and not self._settings.vulnerabilities_osv_enabled:
+        if self._provider.id == OSV_ID and not self._settings.vulnerabilities_osv_enabled:
             return DISABLED_MESSAGE
         return None if self._provider.enabled else self._provider.disabled_message
 
@@ -276,8 +282,8 @@ class VulnerabilityService:
             status = "PARTIAL"
             if outcome.deadline_message is not None:
                 message = outcome.deadline_message
-            elif message == f"Scan completed against {scanner}.":
-                message = f"Scan completed against {scanner}, but the scan deadline was reached."
+            elif message == partial_message(scanner, ()):
+                message = partial_message(scanner, ("the scan deadline was reached",))
             elif "scan deadline" not in message:
                 message = f"{message} The scan deadline was reached."
         return status, message + epss_message

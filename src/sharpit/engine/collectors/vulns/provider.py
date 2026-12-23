@@ -15,12 +15,11 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from typing import Protocol
 
-from sharpit.engine.collectors.vulns.deadline import ScanDeadline
+from sharpit.engine.collectors.vulns.deadline import DEFAULT_REQUEST_TIMEOUT, ScanDeadline
 from sharpit.engine.collectors.vulns.interpreter import Finding
 from sharpit.engine.collectors.vulns.inventory import Package
 from sharpit.engine.masking import Masker
 
-DEFAULT_REQUEST_TIMEOUT = 10.0
 DEFAULT_SCAN_TIMEOUT = 60.0
 DEFAULT_SCANNER = "OSV.dev"
 OSV_ID = "osv"
@@ -136,12 +135,6 @@ class VulnerabilityProvider(Protocol):
     def scan(self, request: ScanRequest) -> ScanOutcome: ...
 
 
-def normalize_id(raw: str) -> str:
-    """BootUI ``normalizeId``: trimmed lower case; blank and ``osv.dev`` are ``osv``."""
-    normalized = raw.strip().lower()
-    return OSV_ID if normalized in ("", "osv.dev") else normalized
-
-
 @dataclass(frozen=True)
 class DisabledProvider:
     """A provider that never scans: one this version does not implement, or an unknown id."""
@@ -157,7 +150,7 @@ class DisabledProvider:
         return ScanOutcome.error(self.disabled_message, 0, deps)
 
 
-def unknown_provider(configured: str, masker: Masker) -> DisabledProvider:
+def unknown_provider(configured: str, masker: Masker, supported: str) -> DisabledProvider:
     """BootUI ``unknown``; the configured value is masked before it is cut, since a cut credential escapes the mask."""
     named = ""
     if masker.mask_text("") is not None:  # None: METADATA_ONLY shows no value
@@ -167,5 +160,5 @@ def unknown_provider(configured: str, masker: Masker) -> DisabledProvider:
     return DisabledProvider(
         "unknown",
         "Unconfigured scanner",
-        f"Unknown SHARPIT_VULNERABILITIES_PROVIDER{named}. Supported providers: {OSV_ID}.",
+        f"Unknown SHARPIT_VULNERABILITIES_PROVIDER{named}. Supported providers: {supported}.",
     )

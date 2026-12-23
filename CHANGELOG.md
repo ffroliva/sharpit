@@ -81,6 +81,13 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- A vulnerability scan that reaches its deadline returns after its advisory fetches have ended, so no fetch thread
+  outlives the scan. It could return while they were still running.
+- `SHARPIT_VULNERABILITIES_REQUEST_TIMEOUT` limits each OSV and EPSS request as a whole, from connecting to the last
+  byte of the answer and including its redirects, as in BootUI. It limited each wait, so a server that kept sending
+  slowly could hold a scan past its deadline without an upper bound. An answer that arrives steadily but takes longer
+  than the timeout (10 seconds by default) now fails; set a higher value for a slow connection. The host name lookup,
+  and trying several addresses of one name in turn, stay outside the limit.
 - Runtime Insights states why each of `heap-growth-after-gc`, `changed-code-not-executed`, `proxy-bypass`,
   `transactional-listener-skipped`, `after-commit-writes` and `paged-without-order` does not apply, instead of
   reporting that sharpit has not implemented it.
@@ -119,6 +126,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The body of a redirect from an OSV or EPSS server is no longer read. It was held in memory whatever its size, outside
+  the limits for answers.
 - On current FastAPI versions, a route from `include_router` keeps its full template, prefix included, in HTTP Exchanges,
   Live Activity and Runtime Insights: `/api/items/{item_id}` instead of the masked path `/api/items/{value}`. Its
   `routeSource` is `FRAMEWORK_TEMPLATE`. Outside `FULL` exposure, a validation error of such a route is recorded in
