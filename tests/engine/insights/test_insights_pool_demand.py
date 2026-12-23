@@ -39,7 +39,9 @@ QUIET = PoolFacts(data_source="db", maximum=2, timeout_ms=30_000, most=1)
 FULL = replace(QUIET, most=2, doubts=(leases.FULL,))
 
 
-def connection(at_ms: float, held_ms: float, *, statements: int = 1, name: str = "db", thread: str = "worker-1") -> Row:
+def connection(
+    at_ms: float, held_ms: float, *, statements: int | None = 1, name: str = "db", thread: str = "worker-1"
+) -> Row:
     return {
         "source": "connection", "epochMillis": 1, "durationNanos": int(held_ms * MS), "traceId": None,
         "thread": thread, "failedOrSlow": False, "dataSource": name, "waitNanos": 0, "statements": statements,
@@ -416,47 +418,21 @@ def test_the_hold_time_outside_sql_names_its_leading_route():
     assert any("does not explain a timeout" in text for text in run.only()["limitations"])
 
 
-WORKER = "AnyIO worker thread"  # the thread of a route declared with def; an async route runs on the event loop's
-
-
-def _nested(*threads: str) -> str:
-    """The advice on a request that held two connections at once, one request for each thread."""
+@pytest.mark.parametrize("thread", ["AnyIO worker thread", "MainThread"], ids=["sync-route", "async-route"])
+def test_a_request_that_held_two_connections_gets_the_risk_and_the_remedy_and_no_pool_size(thread: str):
+    """The thread of a checkout does not say how many requests can hold one at a time: AnyIO's worker is free again
+    when a sync dependency returns, with the connection still held."""
     run = Run(FULL)
-    for thread in threads:
-        run.request("GET /a", connection(0, 100, thread=thread), connection(10, 20, thread=thread), timeout())
-    return next(check for check in run.only()["whatToCheck"] if "held 2 connections of `db`" in check)
+    run.request("GET /a", connection(0, 100, thread=thread), connection(10, 20, thread=thread), timeout())
+    assert run.only()["whatToCheck"][2:] == [
+        "At least one request held 2 connections of `db` simultaneously (`connections-per-request`); verify whether "
+        "those checkouts were nested (which risks hold-and-wait deadlock: requests that each hold a connection can "
+        "wait for each other's) or independent parallel work. Use one connection or session per request."
+    ]
 
 
-def test_a_sync_route_that_held_two_connections_gets_a_pool_size_from_the_worker_limit():
-    advice = _nested(WORKER)
-    assert "`pool >= workers * (1) + 1`, where workers is AnyIO's worker thread limit, 40 by default" in advice
-
-
-@pytest.mark.parametrize("threads", [("MainThread",), (WORKER, "MainThread")])
-def test_an_async_route_that_held_two_connections_gets_no_pool_size(threads: tuple[str, ...]):
-    assert "pool >=" not in _nested(*threads)
-
-
-def test_an_async_route_that_held_two_connections_is_told_that_its_tasks_have_no_known_limit():
-    assert "the number of asyncio tasks that can do so at once is not known" in _nested("MainThread")
-
-
-def test_an_async_route_that_held_one_connection_leaves_the_pool_size_of_the_sync_route():
-    run = Run(FULL)
-    run.request("GET /a", connection(0, 100, thread=WORKER), connection(10, 20, thread=WORKER), timeout())
-    run.request("GET /b", connection(0, 100, thread="MainThread"))
-    assert any("pool >= workers * (1) + 1" in check for check in run.only()["whatToCheck"])
-
-
-def test_a_connection_still_open_on_an_unknown_thread_gets_no_pool_size():
-    opened = OpenConnections((Lease("db", 1, START + 5 * MS, "r1"),), START + 950 * MS)
-    run = Run(FULL, opened=opened)
-    run.request("GET /a", connection(0, 100, thread=WORKER), timeout())
-    assert not any("pool >=" in check for check in run.only()["whatToCheck"])
-
-
-@pytest.mark.parametrize("statements", [1, -1], ids=["counted", "unknown"])
-def test_a_hold_whose_statements_were_not_timed_is_left_out_of_the_hold_time(statements: int):
+@pytest.mark.parametrize("statements", [1, None], ids=["counted", "unknown"])
+def test_a_hold_whose_statements_were_not_timed_is_left_out_of_the_hold_time(statements: int | None):
     run = Run()
     run.request("GET /a", connection(0, 100, statements=statements))
     run.request("GET /idle", connection(200, 10, statements=0), spent("sql", 500, 1))
@@ -479,12 +455,12 @@ def test_a_request_that_held_two_connections_is_left_out_of_the_hold_time():
         (1, (spent("sql", 0, 2), spent("sql", 4, 400)), 406, 2),
         (0, (spent("sql", 4, 400),), 406, 0),
         (2, (spent("sql", 0, 2), spent("sql", 4, 200), spent("sql", 205, 199)), 0, 0),
-        (-1, (spent("sql", 0, 2), spent("sql", 4, 400)), 0, 0),
+        (None, (spent("sql", 0, 2), spent("sql", 4, 400)), 0, 0),
     ],
     ids=["all-its-own-placed", "ran-none", "one-could-be-either", "count-unknown"],
 )
 def test_sql_run_while_another_data_source_was_held_is_not_taken_for_this_ones(
-    statements: int, sql: tuple[Row, ...], held_ms: int, sql_ms: int
+    statements: int | None, sql: tuple[Row, ...], held_ms: int, sql_ms: int
 ):
     """A SQL event names no data source: it is this hold's only when the lease's own count leaves no other choice."""
     run = Run(FULL, replace(QUIET, data_source="reports"))

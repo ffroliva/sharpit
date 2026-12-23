@@ -26,8 +26,6 @@ from sharpit.engine.sqla.leases import SUSPENDED, PoolFacts
 
 POOL_TIMEOUT = "sqlalchemy.exc.TimeoutError"  # SQLAlchemy raises it for a pool timeout and nothing else
 
-ANYIO_WORKER = "AnyIO worker thread"  # the name AnyIO gives them; Starlette runs a sync endpoint on one
-
 Span = tuple[int, int]
 Owner = tuple[str | None, Request | None]  # the request id of an event, and its request when that was recorded
 
@@ -42,7 +40,6 @@ class Held(NamedTuple):
     request: Request | None
     still_open: bool
     reserved: bool = False  # kept by the journal only because it was held long: left out of the checkouts and medians
-    on_worker: bool = False  # taken on a worker thread of AnyIO, as by a sync route; False too when not known
 
 
 @dataclass(frozen=True)
@@ -69,7 +66,6 @@ class Measurement:
     connect_errors: int
     hold: HoldTime
     most_per_request: int
-    nested_on_workers: bool  # each request that held two or more at once took them all on worker threads of AnyIO
     leaked: int
 
 
@@ -191,7 +187,6 @@ def _measured(
     pools = tuple(facts for facts in snapshot.pools.known if facts.data_source == demand.data_source)
     doubts = [doubt for facts in pools for doubt in facts.doubts] if pools else ["its pool is not known"]
     completed = [lease for lease in demand.held if not lease.still_open]
-    at_once = [(most_at_once(_spans(leases)), leases) for leases in _by_request(demand.held).values()]
     return Measurement(
         data_source=demand.data_source,
         pools=pools,
@@ -200,8 +195,7 @@ def _measured(
         in_flight=len(demand.held) - len(completed),
         connect_errors=demand.connect_errors,
         hold=_hold_time(completed, elsewhere) if snapshot.available("sql") else HoldTime(),
-        most_per_request=max((most for most, _ in at_once), default=1),
-        nested_on_workers=all(lease.on_worker for most, leases in at_once if most >= 2 for lease in leases),
+        most_per_request=max((most_at_once(_spans(leases)) for leases in _by_request(demand.held).values()), default=1),
         leaked=snapshot.open_connections.leaked.get(demand.data_source, 0),
     )
 
@@ -264,7 +258,6 @@ class _Collector:
                 request,
                 False,
                 reserved,
-                event.get("thread") == ANYIO_WORKER,
             )  # fmt: skip
         )
 
