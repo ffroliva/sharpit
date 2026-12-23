@@ -94,7 +94,8 @@ An evaluator that reads the absent wait as zero reports a saturated pool as heal
   - Of the pools at which a caller can have waited, the last 64 are kept. The finding says when pools are left out, and
     shows at most ten, by name; it counts the others and how many of them were seen at the limit.
   - Of the pools that leaked, the last 1,024 are kept. Past that the sizing report says that the oldest records were
-    given up and gives the number of leaked connections as a minimum. It does not make other data sources undecided.
+    given up and gives the number of leaked connections as a minimum. It does not make other data sources undecided. A
+    data source whose only reason was a leak among the records given up is no longer undecided.
 - An engine made with `create_engine(pool=other.pool)` shares the pool under the data source name of the engine that was
   registered first. When that one is disposed, it gets a new pool under the same name. The other engine then has no row in
   the sizing report, and the pool it still uses is described as replaced or discarded. Engines made by
