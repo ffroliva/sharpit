@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import functools
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -27,8 +29,8 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from fastapi import APIRouter, Depends, FastAPI, Security, WebSocket
 from sharpit import install
 from sharpit.engine.advisors.dismissals import DismissalStore
-from sharpit.engine.collectors.security import Inputs, View
-from sharpit.engine.collectors.security.report import RULE_DEFINITIONS, SecurityService
+from sharpit.engine.collectors.security import Inputs, Unknown, View
+from sharpit.engine.collectors.security.report import RULE_DEFINITIONS, RULES, SecurityService
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.singleflight import SingleFlight
 from sharpit.fastapi.introspector import FastApiIntrospector
@@ -236,12 +238,21 @@ def _cors_of_the_application() -> type:
     return CORSMiddleware
 
 
+class _Keys:
+    async def __call__(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        return await _require_api_key(request, call_next)
+
+
 def _guarded(how: str) -> FastAPI:
     app = _app("POST /chat")
     if how == "decorator":
         app.middleware("http")(_require_api_key)
     elif how == "dispatch":
         app.add_middleware(BaseHTTPMiddleware, dispatch=_require_api_key)
+    elif how == "partial":
+        app.add_middleware(BaseHTTPMiddleware, dispatch=functools.partial(_require_api_key))
+    elif how == "callable object":
+        app.add_middleware(BaseHTTPMiddleware, dispatch=_Keys())
     elif how == "subclass":
         app.add_middleware(Gate)
     elif how == "asgi":
@@ -270,6 +281,8 @@ def test_the_guard_of_the_reproduction_refuses_the_request():
     [
         ("decorator", "_require_api_key"),
         ("dispatch", "_require_api_key"),
+        ("partial", "_require_api_key"),
+        ("callable object", "_Keys"),
         ("subclass", "Gate"),
         ("asgi", "Wrapper"),
         ("same name", "CORSMiddleware"),
@@ -402,3 +415,28 @@ def test_versioned_and_openai_compatible_paths_are_classified(run_rule: RuleRun,
 )
 def test_paths_that_only_look_alike_are_not_classified(run_rule: RuleRun, path: str):
     assert run_rule(RULE, _app(f"POST {path}")) == []
+
+
+def test_one_middleware_in_front_of_two_routes_is_named_once(check_rule: RuleEval):
+    app = _app("POST /chat", "POST /mcp")
+    app.add_middleware(Gate)
+    assert check_rule(RULE, app).reason == _why("Gate")
+
+
+def test_a_route_whose_stack_was_not_read_is_unknown(inputs_of: Callable[..., Inputs]):
+    inputs = inputs_of(_app("POST /chat"))
+    unread = replace(inputs, model=replace(inputs.model, chains=()))
+    rule = next(r for r in RULES if r.definition.id == RULE)
+    assert isinstance(rule.check(unread), Unknown)
+
+
+@pytest.mark.parametrize("beside_an_opaque_mount", [False, True])
+def test_the_report_names_the_middleware(
+    service_for: Callable[..., SecurityService], inputs_of: Callable[..., Inputs], beside_an_opaque_mount: bool
+):
+    app = _guarded("decorator")
+    if beside_an_opaque_mount:
+        app.router.routes.append(Mount("/legacy", app=Wrapper(FastAPI())))
+    limitations = service_for(lambda: inputs_of(app)).scan()["evidence"]["limitations"]
+    named = [item for item in limitations if item.endswith("middleware checks: _require_api_key.")]
+    assert len(named) == 2  # SEC-AI-001 and SEC-AUTHZ-002

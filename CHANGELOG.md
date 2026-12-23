@@ -19,9 +19,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - `SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE` (default `false`), ported from BootUI's `require-dismissal-note`, refuses a
   finding dismissal without a note. Whole-rule dismissal is unchanged. The console has no note input, so with the
   setting on it refuses to dismiss a single finding.
-- Security advisor rule SEC-AI-001 (high) reports an AI chat or MCP route that no security scheme guards. The rule
-  reads route paths and the security model only; a mounted app, a custom or optional dependency, or an authentication
-  middleware leaves the route unknown, and an application without such a route does not evaluate the rule.
+- Security advisor rule SEC-AI-001 (high) reports an AI chat or MCP route that no security scheme guards. Versioned
+  paths (`/v1/chat`, `/api/v1/chat`) and the OpenAI-compatible `…/chat/completions` are recognised. The rule reads
+  route paths and the security model only; a mounted app, a custom or optional dependency, or a middleware that could
+  refuse a request leaves the route unknown, and the skip reason names the middleware. CORS, GZip, HTTPS redirect,
+  session, trusted host, proxy header and sharpit's own middleware do not. An application without such a route does
+  not evaluate the rule.
 - Rule-based advisor panels (not Dependencies) have "Copy for AI" on each rule and "Copy visible findings" beside the severity filter, ported from BootUI. Both open a preview of the Markdown, list what it leaves out, and copy it to the clipboard. The export is built in the browser from what the panel already shows; no request is made.
 - Advisor reports compare each scan with the one before it, ported from BootUI: `violationDetails.changes` counts the
   new, resolved, unchanged and unverified findings, per datasource for the database advisor. A rule that failed, was
@@ -95,6 +98,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- SEC-AUTHZ-002 and the pentesting route exposure checks (PT-A05-016, PT-A05-040) no longer treat a route behind an
+  `@app.middleware("http")` function, or another middleware that could refuse a request, as unauthenticated.
 - Security sinks: a request parameter that stayed the same is no longer confirmed because another parameter of the same
   request changed. A match is confirmed when two requests change the parameter itself and the text it reaches.
 - The `*_violations` tools refuse `offset: null` with "Argument 'offset' must be an integer", as every tool refuses

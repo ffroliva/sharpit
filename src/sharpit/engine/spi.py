@@ -137,6 +137,7 @@ class SecurityChain:
 
     prefix: str | None
     middleware: tuple[str, ...]  # ``module.qualname`` of each middleware, outermost first
+    dispatches: tuple[str, ...] = ()  # function names behind the stack's ``BaseHTTPMiddleware`` entries
 
 
 @dataclass(frozen=True)
