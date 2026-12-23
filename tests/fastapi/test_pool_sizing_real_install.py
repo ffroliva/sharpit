@@ -228,6 +228,14 @@ def test_names_withheld_from_the_journal_leave_the_counts_unknown(tmp_path: path
     assert pool["explanation"] is None
 
 
+def test_without_sqlalchemy_the_report_says_that_there_is_no_pool_library(monkeypatch: pytest.MonkeyPatch):
+    shop = Shop()
+    monkeypatch.setattr(sqla, "sqlalchemy_module", lambda: None)
+    report = shop.report()
+    assert report["poolLibraryPresent"] is False
+    assert (report["total"], report["pools"]) == (0, [])
+
+
 def test_low_footprint_mode_pauses_the_report_and_leaves_it_undecided(tmp_path: pathlib.Path):
     shop = Shop(engine(tmp_path, pool_size=5))
     shop.use(20)

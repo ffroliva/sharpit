@@ -482,6 +482,13 @@ def test_connections_kept_only_for_their_long_hold_are_not_counted():
     assert run.pool()["observed"]["completedCheckouts"] == 4
 
 
+def test_connections_kept_only_for_their_long_hold_do_not_move_the_connections_in_use():
+    """The last connections are held for 5 ms of every 10 ms."""
+    run = Sizing(FULL)
+    run.journal = crowded().journal
+    assert run.pool()["observed"]["meanActiveConnections"] == 0.5
+
+
 def test_without_timed_sql_the_shares_of_the_hold_time_are_unknown():
     run = Sizing()
     run.use(3)
