@@ -67,8 +67,9 @@ compatible upgrades.
 
 With `security-sinks` in `SHARPIT_AGENT_SENSORS` and `SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true` (off by
 default), sharpit matches request query and path parameter values that arrive unchanged in a command, a file path, an
-outbound URL (`urllib` and `http.client`/`urllib3`; not `httpx` or `aiohttp`), an expression given to `eval`, `exec`, or
-`compile`, a template given to Jinja2 as text, or SQL statement text only while SQL Trace captures it (SQLAlchemy and `sqlite3`), with the values redacted.
+outbound URL (`urllib`, `http.client`, `requests`, `urllib3`, `httpx`, `httpx2`, or `aiohttp`), an expression given to
+`eval`, `exec`, or `compile`, a template given to Jinja2 as text, or SQL statement text only while SQL Trace captures it (SQLAlchemy and `sqlite3`), with the values redacted.
+`http.client`, `requests`, and `urllib3` are seen only once connected, so a host that does not resolve gives no row.
 An expression or template row appears only once a second request with another value confirms it. It does not check text a
 Jinja2 loader returns, another template engine, or directory lookups, and it does not follow a transformed value. A command is seen only while the `processes` sensor
 records, and a file path only while the `files` sensor records.

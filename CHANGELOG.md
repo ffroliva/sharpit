@@ -68,6 +68,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
   context variable gives no row. While Jinja2 is watched, the sensor holds one `sys.monitoring` tool id. Text that a
   loader returns (`DictLoader`, `FunctionLoader`), Mako, `string.Template`, Django and Chameleon are not observed. The
   sensor's reason counts the sources it could not check, such as `markupsafe.Markup`.
+- Request-value matching of the `security-sinks` sensor also checks the URLs given to `httpx`, `httpx2` and `aiohttp`,
+  before the call connects, so a host that does not resolve gives a row too. `requests`, `urllib3` and `http.client` are
+  still seen only once connected, and `httpx` only with the URL a call starts with, not one a redirect leads to. A call
+  the application makes to itself through `ASGITransport` gives a row. While one of the three libraries is watched, the
+  sensor holds one `sys.monitoring` tool id. The sensor's reason counts the requests it could not read.
 
 ### Changed
 

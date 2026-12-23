@@ -127,6 +127,7 @@ FRAGMENTS_0_13_0 = [
     ("request-values", "0.13.0-request-values.tsv"),
     ("sampling", "0.13.0-sampling.tsv"),
     ("text-sinks", "0.13.0-text-sinks.tsv"),
+    ("outbound-urls", "0.13.0-outbound-urls.tsv"),
 ]
 SECTION_HEADING_0_7_0 = "## 0.7.0 against BootUI 2.4.0: deviations"
 SECTION_HEADING_0_8_0 = "## 0.8.0 against BootUI 2.5.0: deviations"

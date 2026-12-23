@@ -2,7 +2,7 @@
 
 ## Status
 
-Implemented for command, file-path, SQL-statement and observed outbound-URL sinks in 0.11.0, and for expressions and templates in 0.13.0. Request-value matching remains opt-in and disabled by default.
+Implemented for command, file-path, SQL-statement and observed outbound-URL sinks in 0.11.0, and for expressions, templates and the URLs of `httpx`, `httpx2` and `aiohttp` in 0.13.0. Request-value matching remains opt-in and disabled by default.
 
 ## Decision
 
@@ -10,9 +10,11 @@ When `SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true` and the security-sinks s
 
 The Side Effects store retains only masked row fields and in-memory hashes used for confirmation. Hashes are never emitted. Secret-looking parameter names and path segments are masked at every output exposure. A request that has no route template is attributed using the path already reduced by capture, then masked per segment.
 
-The 0.11.0 security-sinks sensor checks command, file-path, SQL-statement and observed outbound-URL sinks. It does not observe outbound `httpx` or `aiohttp` calls, or work performed after the endpoint returns, including a `FileResponse` opening a file in a worker thread. Absence of a finding is not evidence that the application is safe.
+The security-sinks sensor checks command, file-path, SQL-statement and observed outbound-URL sinks. It does not observe work performed after the endpoint returns, including a `FileResponse` opening a file in a worker thread. Absence of a finding is not evidence that the application is safe.
 
 An expression row (`eval`, `exec`, `compile`) or a template row (the source given to Jinja2) holds the names of the matched parameters and never the text, which can hold a literal secret. The value's place in the text is not known, so the row is shown only once a second request confirms that the text varies with the value. A parameter named like a credential is redacted as before and gives neither row and no hash of its own. The rule is `is_credential_name` in `src/sharpit/engine/masking.py`, applied to the name as the request gave it, before a name that is not kept is replaced; a name that does not decode counts as one. It compares whole words, split at every character that is not a letter and at a change from lower to upper case: `new_password`, `apiKey` and `user[password]` are credentials, while `keyword`, `author` and `sort_key` are not and give rows. Words written together without a change of case are one word, so `csrftoken` gives a row. The rule decides only whether a row appears; what is masked follows the masking rules, whatever the parameter is called. A template source that could not be read is counted in the sensor's reason as not checked.
+
+`httpx`, `httpx2` and `aiohttp` raise no audit event that names a URL. One function of each is watched instead: `Client.send`, `AsyncClient.send` and `BaseConnector.connect`. A request is read only when it is exactly the library's own class, from the fields it stores, and none of its code runs. The user name and password are left out before the URL is compared; the values in its query are compared and never kept, and the row holds the query's names. A request that could not be read is counted in the sensor's reason as not checked.
 
 ## Rationale
 
@@ -20,10 +22,11 @@ Request-scoped, bounded retention allows sharpit to identify an unchanged reques
 
 ## Consequences
 
-The feature requires both the `security-sinks` sensor and `SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true`. It observes outbound URLs through `urllib` and `http.client`/`urllib3`, but not `httpx` or `aiohttp`; `http.client` requests are observed after connection succeeds. Work after the request ends and values transformed before reaching the sink are outside its coverage. A missing row must not be interpreted as a safety verdict.
+The feature requires both the `security-sinks` sensor and `SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true`. It observes outbound URLs through `urllib`, `http.client`, `requests`, `urllib3`, `httpx`, `httpx2` and `aiohttp`. `http.client`, `requests` and `urllib3` are observed only after the connection succeeds, so a call to a host that does not resolve gives no row. `httpx` and `httpx2` are observed with the URL a call starts with, not one that a redirect leads to. A call that the application makes to itself in process, through `ASGITransport`, gives a row as any other. Work after the request ends and values transformed before reaching the sink are outside its coverage. A missing row must not be interpreted as a safety verdict.
 
 ## Enforced by
 
 - `src/sharpit/engine/sensors/sinks/values.py` implements bounded request-value matching; the sensor and store tests cover retention, redaction, and confirmation.
 - `src/sharpit/engine/sensors/sinks/text.py` implements the expression and template sinks; `tests/fastapi/test_text_sinks.py` and `tests/engine/sensors/test_text_sinks.py` cover it.
+- `src/sharpit/engine/sensors/sinks/clients.py` reads the URLs of the watched HTTP clients; `tests/fastapi/test_url_sinks.py` and `tests/engine/sensors/test_url_clients.py` cover it.
 - `src/sharpit/engine/collectors/sideeffects/display.py` masks and presents Side Effects rows; `tests/engine/collectors/sideeffects/test_display.py` and `tests/safety/test_security_sinks_rows_safety.py` cover the output boundaries.
