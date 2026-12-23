@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from fastapi import APIRouter, FastAPI
 from sharpit import install
 from sharpit.engine.capture.journal import RuntimeJournal
-from sharpit.engine.capture.route_totals import MAX_ROUTES, RouteTotal, RouteTotals
+from sharpit.engine.capture.route_totals import MAX_ROUTES, RouteTotal, RouteTotals, RouteTotalsSnapshot
 from sharpit.engine.masking import Exposure, Masker
 
 
@@ -291,6 +291,25 @@ def test_an_http_event_without_its_fields_is_kept_and_counted_as_unmatched() -> 
 
     assert journal.offer({"source": "http"})
     assert [tuple(row) for row in journal.route_totals().routes] == [(None, False, 1, 0, 0, 0, 1)]
+
+
+def test_an_offer_made_while_the_totals_are_read_is_refused_and_never_waits_for_a_writer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A finalizer that logs inside the read: had the read only the totals' lock, the offer would wait for the
+    journal's, which a writer waiting for the totals holds."""
+    journal = RuntimeJournal()
+    totals = journal._route_totals  # pyright: ignore[reportPrivateUsage]
+    read = totals.snapshot
+
+    def interrupted() -> RouteTotalsSnapshot:
+        journal.offer_flat({"source": "log", "level": "WARN"})
+        return read()
+
+    monkeypatch.setattr(totals, "snapshot", interrupted)
+    journal.route_totals()
+
+    assert journal.status()["dropped"] == {"reentrant": 1}
 
 
 def test_events_of_other_sources_are_not_counted() -> None:

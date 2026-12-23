@@ -786,7 +786,8 @@ class RuntimeJournal:
     def route_totals(self) -> RouteTotalsSnapshot:
         """The requests of each route since the last clear, those of evicted events included, the route masked as
         ``records`` masks it."""
-        totals = self._route_totals.snapshot()
+        with self._lock:  # first, as a writer takes them: an offer a finalizer makes here is refused, never waits
+            totals = self._route_totals.snapshot()
         shown = self._masked("http", ({"route": row.route} for row in totals.routes))
         rows = zip(totals.routes, shown, strict=True)
         return totals._replace(routes=tuple(row._replace(route=cast("str | None", s["route"])) for row, s in rows))

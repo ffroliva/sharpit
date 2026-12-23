@@ -50,7 +50,9 @@ class RouteTotals:
     """At most ``MAX_ROUTES`` rows and one for the unmatched requests, whatever a client sends."""
 
     def __init__(self) -> None:
-        # an RLock: a finalizer that runs inside a method and records on the same thread must not wait on itself
+        # an RLock: a finalizer that runs inside a method and records on the same thread must not wait on itself.
+        # Lock order: the journal's lock, then this one. A caller that holds only this one can deadlock with a writer,
+        # when a finalizer logs on its thread and that offer waits for the journal's lock.
         self._lock = threading.RLock()
         self._reset(None)
 
