@@ -89,6 +89,7 @@ import re
 import time
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -98,6 +99,7 @@ from sharpit.engine.guard import (
     Denial,
     RequestFacts,
     _is_forwarding_name,
+    _parse_ip,
     decide_guard,
     detect_container_gateway,
     extract_origin_host,
@@ -1184,3 +1186,8 @@ def test_the_forwarding_name_cache_is_bounded_and_keeps_no_value() -> None:
     for i in range(1000):
         assert not has_forwarding_header({f"x-name-{i}": ""})
     assert _is_forwarding_name.cache_info().currsize <= 256
+
+
+@pytest.mark.parametrize("peer", [["127.0.0.1"], bytearray(b"127.0.0.1"), {"host": "127.0.0.1"}])
+def test_a_peer_address_that_is_no_text_is_not_an_address(peer: Any) -> None:
+    assert _parse_ip(peer) is None

@@ -229,7 +229,7 @@ def _parse_ip(value: str | None) -> _IpAddress | None:
     """Numeric IP literal only (never DNS); IPv4-mapped IPv6 unwraps to IPv4, as Java's InetAddress does."""
     if not value:
         return None
-    if (loopback := _LOOPBACK_LITERALS.get(value)) is not None:
+    if type(value) is str and (loopback := _LOOPBACK_LITERALS.get(value)) is not None:  # a server may send any type
         return loopback
     try:
         address = ipaddress.ip_address(value)  # no trimming: Java's getByName rejects padded input too

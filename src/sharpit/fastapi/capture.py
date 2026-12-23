@@ -141,8 +141,10 @@ class _request_end_guard:  # noqa: N801 - a context manager, entered several tim
     def __enter__(self) -> None:
         return None
 
-    def __exit__(self, _kind: object, exc: BaseException | None, _traceback: object) -> bool:
-        if not isinstance(exc, Exception):  # nothing raised, or a cancellation, which goes on
+    def __exit__(self, kind: type[BaseException] | None, exc: BaseException | None, _traceback: object) -> bool:
+        if (
+            exc is None or kind is None or not issubclass(kind, Exception)
+        ):  # nothing raised, or a cancellation, which goes on
             return False
         self._wiring.hook_failed("request end", exc)
         if self._lost is not None:

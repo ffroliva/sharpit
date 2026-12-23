@@ -746,11 +746,20 @@ def test_mask_request_path_keeps_the_path_segment_rules_of_mask_path() -> None:
     assert Masker(M, True, "tok-3f9a").mask_request_path("/hook/tok-3f9a;v=1") == f"/hook/{MASK}"
 
 
-@pytest.mark.parametrize("secret", [JWT, "AKIA" + "ABCDEFGHIJKLMNOP", "ghp" + "_" + "a" * 20, "x;password=y"])
+@pytest.mark.parametrize(
+    "secret", [JWT, "AKIA" + "ABCDEFGHIJKLMNOP", "ghp" + "_" + "a" * 20, "x;password=y", "BEGIN PRIVATE KEY"]
+)
 def test_a_secret_in_any_segment_is_masked_and_the_others_stay(secret: str) -> None:
     # the whole path is searched for a hint first: a hint in one segment must still have every segment read
     for path in (f"/{secret}/a/b", f"/a/{secret}/b", f"/a/b/{secret}"):
         assert Masker(M, True).mask_path(path) == path.replace(secret, MASK)
+
+
+def test_a_path_of_a_str_subclass_is_recorded_as_plain_str() -> None:
+    class FrameworkPath(str):
+        __slots__ = ()
+
+    assert type(Masker(M, True).mask_path(FrameworkPath("/a/b"))) is str
 
 
 def test_mask_path_leaves_text_with_semicolons_alone() -> None:
