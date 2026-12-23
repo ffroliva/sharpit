@@ -153,8 +153,8 @@ class _Entry:
         self.raw_names: list[str | None] = []  # as the request gave them, None for one that does not decode
         self.plain: bool | None = None  # asked for by the HTTP clients only
         self.prefix = ""
-        self.redact_only: list[bool] = []
-        self.matchable = False
+        self.redact_only: list[bool] = []  # one per value: held only to hide it, under a credential's name
+        self.matchable = False  # whether a value is held for more than redaction
         self.file_values: list[str] | None = None  # with ``/`` for ``\``; None when no value has a separator
         self.file_prefix = ""
         self.value_chars = 0
