@@ -360,13 +360,15 @@ def detach(holder: str = "api") -> bool:
 
 
 def detach_all(*, keep_scan: bool = False) -> None:
-    """Restore ``sqlite3.connect`` and forget holders, optionally retaining the cached scan."""
-    global _scanned_at
+    """Restore ``sqlite3.connect`` and forget holders, optionally retaining the cached scan as true of this moment."""
+    global _scanned_at, _scanned_references
     with _lock:
         _holders.clear()
     detach("")
     if not keep_scan:
         _scanned_at = None  # the next attach scans again
+    elif AVAILABLE:
+        _scanned_references = _references()  # only what comes or goes after this asks for a new scan
 
 
 def is_attached() -> bool:
