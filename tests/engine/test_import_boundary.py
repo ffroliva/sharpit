@@ -65,6 +65,7 @@ GATEKEEPERS: dict[str, set[str]] = {
     "arq": {"sharpit/engine/collectors/scheduled/arq.py"},
     "smtplib": {"sharpit/engine/capture/mail.py"},
     "aiosmtplib": {"sharpit/engine/capture/mail.py"},
+    "jinja2": set(),  # watched through sys.modules
     "pytest": {"sharpit/pytest_plugin"},
     "_pytest": {"sharpit/pytest_plugin"},
 }

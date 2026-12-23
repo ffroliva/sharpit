@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -197,7 +198,11 @@ def test_no_seeded_value_reaches_any_report_or_row_even_a_four_character_one(tmp
     assert all(SHORT not in _json(output) for output in outputs)
 
 
-def test_side_effects_reads_have_no_side_effects(no_side_effects: SideEffectGuard, hook: Hook) -> None:
+def test_side_effects_reads_have_no_side_effects(
+    no_side_effects: SideEffectGuard, hook: Hook, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # the application's own requests would start the watch of a Jinja2 that another test imported
+    monkeypatch.delitem(sys.modules, "jinja2.environment", raising=False)
     app, handle = _app(no_side_effects.state_dir.parent, hook, "MASKED", state_dir=str(no_side_effects.state_dir))
     no_side_effects.rebaseline()
     no_side_effects.unblock_network()

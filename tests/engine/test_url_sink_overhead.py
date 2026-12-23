@@ -260,7 +260,7 @@ def _result(off: list[float], on: list[float], rounds: int = ROUNDS) -> Any:
 
 def test_url_sink_subscribed_event_overhead_within_budget() -> None:
     measured = _measure()
-    assert tuple(measured["events"]) == ("urllib.Request", "http.client.send")
+    assert tuple(measured["events"]) == ("urllib.Request", "http.client.send", "compile")
     assert measured["checks_delta"] > 0
     assert measured["long_checks_delta"] == LONG_ROUNDS * LONG_EVENTS
     assert measured["long_stopped"] == 0

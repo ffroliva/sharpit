@@ -19,6 +19,7 @@ from sharpit.engine.sensors.processes import ProcessesSensor
 from sharpit.engine.sensors.rows import RINGED, HandOver, SensorRows, TeeSink
 from sharpit.engine.sensors.sinks import SecuritySinksSensor, SinkMatcher
 from sharpit.engine.sensors.sinks.checks import GroupStatus, SecurityChecks
+from sharpit.engine.sensors.sinks.text import TemplateSink
 
 if TYPE_CHECKING:
     from sharpit.engine.masking import Masker
@@ -98,6 +99,10 @@ class SensorLane:
 
     def check_groups(self) -> dict[str, GroupStatus]:
         return {} if self._checks is None else self._checks.groups
+
+    def text_sinks(self) -> tuple[GroupStatus, ...]:
+        """The watched request-value sinks; none while the setting is off."""
+        return () if self._checks is None else self._checks.text_sinks
 
     def request_started(self) -> None:
         """At the start of a host request, never of a console read."""
@@ -207,7 +212,6 @@ def build_lane(
     rows.before_read = hand_over.flush
     if isinstance(sink, RuntimeJournal):
         sink.before_read = hand_over.flush
-    checks = SecurityChecks(context_id, hand_over)
     matcher = (
         SinkMatcher(
             context_id,
@@ -215,10 +219,13 @@ def build_lane(
             owner=owner,
             masker=masker,
             publish=_publish_sink_row,
+            hand_over=hand_over.put,
         )
         if request_values
         else None
     )
+    text_sinks = () if matcher is None else (TemplateSink(matcher, hand_over),)
+    checks = SecurityChecks(context_id, hand_over, text_sinks=text_sinks)
     built: dict[str, Any] = {
         "processes": lambda: ProcessesSensor(matcher=matcher, context_id=context_id),
         "files": lambda: FilesSensor(mask_path, own=own, matcher=matcher, context_id=context_id),

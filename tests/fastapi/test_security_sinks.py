@@ -26,7 +26,7 @@ SWITCH = f"{API}/java-agent/sensors"
 SECURITY_SINKS_OPT_IN_REASON = (
     "Off by default: its security checks hold a sys.monitoring tool id while one of them runs, and its request-value"
     " matching, which also needs SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true, holds each request's query and path"
-    " values in memory while it runs."
+    " values in memory while it runs, and the same tool id while it watches Jinja2."
 )
 
 

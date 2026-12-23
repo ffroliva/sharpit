@@ -365,7 +365,7 @@ def test_the_security_sinks_label_names_commands_file_paths_and_outbound_urls() 
     from sharpit.engine.sensors.floor import SIDE_EFFECT_SENSORS
 
     label = next(item[2] for item in SIDE_EFFECT_SENSORS if item[0] == "security-sinks")
-    assert label == "Request input reaching SQL text, commands, file paths, and outbound URLs"
+    assert label == "Request input reaching SQL text, commands, file paths, outbound URLs, expressions, and templates"
 
 
 def test_the_security_sinks_limitation_names_commands_file_paths_and_outbound_urls() -> None:
@@ -386,9 +386,9 @@ def test_get_side_effects_tool_and_mcp_prompts_name_sql_text_and_outbound_urls()
     assert "SQL text" in desc
     assert "outbound URL" in desc
     assert "outbound URLs are not checked" not in desc
-    assert "SQL text, commands, file paths, and outbound URLs" in mcp._ASSESSMENT  # pyright: ignore[reportPrivateUsage]
+    assert "SQL text, commands, file paths, outbound URLs, expressions, and templates" in mcp._ASSESSMENT  # pyright: ignore[reportPrivateUsage]
     diagnose = next(p.text for p in mcp.PROMPTS if p.name == "diagnose_runtime_issue")
-    assert "SQL text, commands, file paths, and outbound URLs" in diagnose
+    assert "SQL text, commands, file paths, outbound URLs, expressions, and templates" in diagnose
     assert "Outbound URLs are not checked" not in diagnose
 
 

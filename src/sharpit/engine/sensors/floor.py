@@ -57,7 +57,7 @@ FILES_DEFAULT_REASON = (
 SECURITY_SINKS_DEFAULT_REASON = (
     "Off by default: its security checks hold a sys.monitoring tool id while one of them runs, and its request-value"
     " matching, which also needs SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true, holds each request's query and path"
-    " values in memory while it runs."
+    " values in memory while it runs, and the same tool id while it watches Jinja2."
 )
 DEFAULT_REASONS: dict[str, str] = {
     "files": FILES_DEFAULT_REASON,
@@ -77,7 +77,7 @@ SIDE_EFFECT_SENSORS = (
     (
         "security-sinks",
         "Security sinks",
-        "Request input reaching SQL text, commands, file paths, and outbound URLs",
+        "Request input reaching SQL text, commands, file paths, outbound URLs, expressions, and templates",
     ),
 )
 # SideEffectsService.LIMITATION_SCOPE, _VALUES, _NETWORK: the minimisation the sensors will keep, BootUI -> sharpit

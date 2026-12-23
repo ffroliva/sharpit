@@ -58,6 +58,16 @@ and the project uses [Semantic Versioning](https://semver.org/).
   while the transaction ran had already left the buffer, or when SQL Trace was paused at any time during the
   transaction. Statements missed while SQL capture was suspended for an idle console are not detected when the
   transaction had none recorded before the suspension. A transaction still open counts the statements it ran so far.
+- Request-value matching of the `security-sinks` sensor also checks the text given to `eval`, `exec` and `compile`,
+  ported from BootUI's expression sink. The Side Effects row names the parameter and never the text, and appears once a
+  second request with another value confirms it. Text compiled under a file name other than `<string>` is not observed,
+  as by `simpleeval` and `numexpr`. A parameter named like a credential (`new_password`,
+  `apiKey`) gives no row.
+- Request-value matching of the `security-sinks` sensor also checks the source given to Jinja2 (`Environment.from_string`,
+  `Template`, a sandboxed environment, `compile_expression`), ported from BootUI's template sink. A value passed as a
+  context variable gives no row. While Jinja2 is watched, the sensor holds one `sys.monitoring` tool id. Text that a
+  loader returns (`DictLoader`, `FunctionLoader`), Mako, `string.Template`, Django and Chameleon are not observed. The
+  sensor's reason counts the sources it could not check, such as `markupsafe.Markup`.
 
 ### Changed
 

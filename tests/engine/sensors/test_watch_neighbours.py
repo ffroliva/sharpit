@@ -57,7 +57,7 @@ class Recorder:
     def seen(self, watch: Watch, values: tuple[Any, ...], _caller: object, _request: object) -> None:
         self.values.append(watch.read(*values))
 
-    def unread(self) -> None:
+    def unread(self, _caller: FrameType | None) -> None:
         self.values.append("unread")
 
     def failed(self, error: BaseException) -> None:

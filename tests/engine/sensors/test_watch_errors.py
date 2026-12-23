@@ -52,7 +52,7 @@ class Recorder:
     ) -> None:
         self.values.append(watch.read(*values))
 
-    def unread(self) -> None:
+    def unread(self, _caller: FrameType | None) -> None:
         self.errors.append("unread")
 
     @as_own
