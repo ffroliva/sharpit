@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import secrets
-from collections.abc import Generator, Mapping, MutableMapping
+from collections.abc import Callable, Generator, Mapping, MutableMapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -13,7 +13,7 @@ from urllib.parse import parse_qs
 
 @dataclass(frozen=True)
 class PagingContext:
-    route: str
+    route: str  # as the route object has it: without the prefix of its mounts and included routers, not masked
     parameter_names: frozenset[str]
     page_size: int | None
 
@@ -54,6 +54,7 @@ class RequestInfo:
     finished_ns: int | None
     scope: MutableMapping[str, Any] | None = None
     paging: PagingContext | None = None
+    template: Callable[[], str | None] | None = None  # the matched route, whole and masked; read on demand
     loads: dict[object, dict[str, Any]] = field(default_factory=dict[object, dict[str, Any]])
 
 
