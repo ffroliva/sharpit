@@ -187,7 +187,7 @@ it('previews one pool for an agent, copies exactly the preview, and returns the 
 it('exports what the page shows, without the address of the database', () => {
   const { pools: [pool], framework } = copyOf('shorten');
   pool!.poolName = 'postgresql+asyncpg://secret-host:5432/orders';
-  const { markdown, omissions } = poolSizingMarkdown(pool!, framework);
+  const { markdown, omissions } = poolSizingMarkdown(pool!, framework, '1 of 1');
   expect(markdown).toContain('postgresql+asyncpg');
   expect(markdown).not.toContain('secret-host');
   expect(markdown).not.toContain('orders');
@@ -202,7 +202,7 @@ it('exports what the page shows, without the address of the database', () => {
 it('exports a pool whose whole name is masked', () => {
   const { pools: [pool], framework } = copyOf('few');
   pool!.poolName = '******';
-  expect(poolSizingMarkdown(pool!, framework).markdown).toContain('- Driver: not known');
+  expect(poolSizingMarkdown(pool!, framework, '1 of 1').markdown).toContain('- Driver: not known');
 });
 
 it('closes the preview on Refresh, because it shows the report that is replaced', async () => {
@@ -211,4 +211,64 @@ it('closes the preview on Refresh, because it shows the report that is replaced'
   expect(h.target.querySelector('textarea')).not.toBeNull();
   click('Refresh');
   expect(h.target.querySelector('textarea')).toBeNull();
+});
+
+/** Answers the next requests only when the test says so. */
+const held = (report: PoolSizingReport) => {
+  let answer = () => {};
+  const gate = new Promise<void>((resolve) => (answer = resolve));
+  h.fetchMock.mockImplementation(() => gate.then(() => json(200, report)));
+  return () => answer();
+};
+
+it('keeps Refresh focusable while it loads, and a second press starts no second request', async () => {
+  await show(copyOf('healthy'));
+  const answer = held(copyOf('few'));
+  button('Refresh')!.focus();
+  click('Refresh');
+  expect(button('Refresh')!.disabled).toBe(false); // a browser moves the focus of a disabled button to BODY
+  expect(button('Refresh')!.getAttribute('aria-disabled')).toBe('true');
+  click('Refresh');
+  expect(h.calls('GET')).toHaveLength(2); // the first report and one refresh
+  answer();
+  await until(() => expect(text()).toContain('Insufficient evidence'));
+  await until(() => expect(button('Refresh')!.getAttribute('aria-disabled')).toBe('false'));
+  expect(document.activeElement).toBe(button('Refresh'));
+  click('Refresh');
+  expect(h.calls('GET')).toHaveLength(3);
+  await until(() => expect(button('Refresh')!.getAttribute('aria-disabled')).toBe('false'));
+});
+
+it('names each pool by its position, on the page and in its export', async () => {
+  const report = copyOf('samename');
+  await show(report);
+  const markdown = [0, 1].map((i) => {
+    [...cards()[i]!.querySelectorAll('button')].find((b) => text(b) === 'Copy for AI')!.click();
+    flushSync();
+    const value = h.target.querySelector('textarea')!.value;
+    click('Back');
+    return value;
+  });
+  expect(cards().map((card) => text(card.querySelector('.position')))).toEqual(['Pool 1 of 2', 'Pool 2 of 2']);
+  expect(markdown[0]).toContain('- Pool: 1 of 2\n');
+  expect(markdown[1]).toContain('- Pool: 2 of 2\n');
+});
+
+it('previews only the pool whose button was pressed', async () => {
+  await show(copyOf('samename'));
+  click('Copy for AI');
+  expect(h.target.querySelectorAll('textarea')).toHaveLength(1);
+  expect(cards()[0]!.querySelector('textarea')).not.toBeNull();
+  expect(text(cards()[1]!)).toContain('Steps to verify');
+});
+
+it('escapes the lists of the exported text', () => {
+  const { pools: [pool], framework } = copyOf('few');
+  pool!.limitations = ['a [link](x) <b>'];
+  pool!.validationSteps = ['run *this* <i>'];
+  const { markdown } = poolSizingMarkdown(pool!, framework, '1 of 1');
+  expect(markdown).not.toContain('[link](x)');
+  expect(markdown).not.toContain('<b>');
+  expect(markdown).not.toContain('*this*');
+  expect(markdown).not.toContain('<i>');
 });

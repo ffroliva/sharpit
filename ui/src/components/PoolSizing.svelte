@@ -1,15 +1,25 @@
+<script module lang="ts">
+  import { get } from '../lib/api';
+  import type { PoolSizingReport } from '../lib/types';
+
+  // Building the report can take more than a second. It is shared while it loads, so opening the tab again or pressing
+  // Refresh twice waits for the same answer.
+  let pending: Promise<PoolSizingReport> | null = null;
+  const ask = () =>
+    (pending ??= get<PoolSizingReport>('database-connection-pools/sizing').finally(() => (pending = null)));
+</script>
+
 <script lang="ts">
   // The "Pool sizing" tab (BootUI 2.8.0 PoolSizingGuidance.vue): what the recorded checkouts say about each pool. It is
   // mounted only while its tab is open, because the report reads the whole recorded window.
   import { tick } from 'svelte';
   import AiExportPreview from './AiExportPreview.svelte';
-  import { get } from '../lib/api';
   import { loader } from '../lib/load.svelte';
   import { figures, poolSizingMarkdown, statusOf } from '../lib/poolSizing';
   import { href } from '../lib/route';
-  import type { PoolSizing, PoolSizingReport } from '../lib/types';
+  import type { PoolSizing } from '../lib/types';
 
-  const report = loader(() => get<PoolSizingReport>('database-connection-pools/sizing'));
+  const report = loader(ask);
   let busy = $state(false);
   let preview = $state<{ index: number; markdown: string; omissions: string[] } | null>(null);
   let opener: HTMLElement | null = null;
@@ -24,9 +34,10 @@
     void refresh();
   });
 
+  const positionOf = (index: number) => `${index + 1} of ${report.data!.pools.length}`;
   function openPreview(event: MouseEvent, pool: PoolSizing, index: number) {
     opener = event.currentTarget as HTMLElement;
-    preview = { index, ...poolSizingMarkdown(pool, report.data!.framework) };
+    preview = { index, ...poolSizingMarkdown(pool, report.data!.framework, positionOf(index)) };
   }
   async function closePreview() {
     preview = null;
@@ -38,11 +49,12 @@
 {#if report.error}
   <p class="notice danger" role="alert">
     {report.data ? 'This is the last loaded report; the refresh failed' : 'Could not load the pool sizing report'}: {report.error}
-    <button disabled={busy} onclick={refresh}>Retry</button>
+    <button aria-disabled={busy} onclick={refresh}>Retry</button>
   </p>
 {/if}
 {#if report.data}
-  <p class="actions"><button disabled={busy} aria-busy={busy} onclick={refresh}>Refresh</button></p>
+  <!-- aria-disabled, not disabled: a disabled button would drop keyboard focus to <body> -->
+  <p class="actions"><button aria-disabled={busy} aria-busy={busy} onclick={refresh}>Refresh</button></p>
   {#if !report.data.poolLibraryPresent}
     <div class="empty"><p class="lead">No pool library</p><p>SQLAlchemy 2.0 or later is not imported by this application.</p></div>
   {:else if report.data.pools.length === 0}
@@ -53,6 +65,7 @@
     <section class="block" aria-label={pool.poolName}>
       <header>
         <h2 class="mono">{pool.poolName}</h2>
+        <span class="sm muted position">Pool {positionOf(i)}</span>
         <span class="tag {status.tone}">{status.label}</span>
         <button onclick={(event) => openPreview(event, pool, i)}>Copy for AI</button>
         {#if pool.runtimeInsightsObservationId}<a href={href('runtime-insights')}>See pool-demand in Runtime Insights</a>{/if}

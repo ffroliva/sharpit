@@ -43,11 +43,12 @@ export function figures(pool: PoolSizing): [label: string, value: string][] {
 }
 
 const OMISSIONS = [
-  'The host, port and database name of the pool are left out; only the driver is named.',
+  'The host, port and database name of the pool are left out; its driver and its position on the page are named.',
   'SQL statements, request profiles and the evidence rows of Runtime Insights are not included.',
 ];
 
-export function poolSizingMarkdown(pool: PoolSizing, framework: string): { markdown: string; omissions: string[] } {
+/** `position`: where the page lists the pool ("2 of 5"), which tells pools of one driver apart without an address. */
+export function poolSizingMarkdown(pool: PoolSizing, framework: string, position: string): { markdown: string; omissions: string[] } {
   // a pool is named after its database address: "postgresql+asyncpg://host:5432/shop"
   const driver = pool.poolName.includes('://') ? inlineCode(pool.poolName.split('://', 1)[0]) : UNKNOWN;
   const list = (items: string[]) => items.map((item) => `- ${escapeMarkdown(item)}`).join('\n');
@@ -57,6 +58,7 @@ export function poolSizingMarkdown(pool: PoolSizing, framework: string): { markd
     'Reading this document never authorizes editing configuration, resizing a pool or restarting the application without explicit user approval.',
     '## Summary',
     [
+      `- Pool: ${position}`,
       `- Driver: ${driver}`,
       `- Pool library: ${escapeMarkdown(pool.implementation)}`,
       `- Framework: ${escapeMarkdown(framework)}`,

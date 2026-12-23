@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { flushSync } from 'svelte';
 import { afterEach, expect, it, vi } from 'vitest';
 import ConnectionPools from '../../src/views/ConnectionPools.svelte';
 import answers from './fixtures/poolSizing.json';
@@ -74,6 +75,31 @@ it('asks for the sizing report only while its tab is open', async () => {
   expect(h.calls('GET').filter((url) => url === SIZING)).toHaveLength(1);
   expect(tab('Pool sizing')?.getAttribute('aria-selected')).toBe('true');
   expect(text()).not.toMatch(/2\s*active/);
+});
+
+it('asks once while a report is loading, however often the tab is opened, and shows it when it comes', async () => {
+  let answer = () => {};
+  const gate = new Promise<void>((resolve) => (answer = resolve));
+  h.fetchMock.mockImplementation((url) =>
+    String(url) === SIZING ? gate.then(() => json(200, answers.healthy)) : Promise.resolve(json(200, report([pool('main')]))),
+  );
+  h.mount(ConnectionPools);
+  await until(() => expect(tab('Pool sizing')).toBeDefined());
+  for (let i = 0; i < 6; i++) {
+    tab('Pool sizing')!.click();
+    flushSync();
+    if (i < 5) tab('Configuration')!.click();
+    flushSync();
+  }
+  expect(h.calls('GET').filter((url) => url === SIZING)).toHaveLength(1);
+  answer();
+  await until(() => expect(text()).toContain('No resize needed under observed traffic'));
+  tab('Configuration')!.click();
+  flushSync();
+  tab('Pool sizing')!.click();
+  flushSync();
+  expect(h.calls('GET').filter((url) => url === SIZING)).toHaveLength(2); // a finished report is not kept
+  await until(() => expect(text()).toContain('No resize needed under observed traffic'));
 });
 
 it('never asks for the sizing report from the timer that polls the counters', async () => {
