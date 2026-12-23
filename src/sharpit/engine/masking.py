@@ -88,22 +88,27 @@ def _has_pem_private_key(value: str) -> bool:
 
 
 # An Oracle login has no ``//`` before it, or a ``/`` where a URL has ``:`` (BootUI's ``ORACLE_JDBC_CREDENTIALS``, in a
-# linear-time form). The run is taken whole, ``@`` or not, so no text is read twice; a quoted part may hold spaces
+# linear-time form). A run that starts with ``@`` or ``/@`` (a wallet) holds no login. The run is taken whole, ``@`` or
+# not, so no text is read twice. A quoted part may hold spaces; any other quote ends the run when it closes a string,
+# as in compact JSON (``]/`` ends a proxy user). After ``://``, ``host/service?name=``, ``host:port/`` and ``[`` (IPv6)
+# are an address
 _ORACLE_LOGIN = re.compile(
-    r"(jdbc:(?:[a-z0-9_-]+:){0,4}oracle:[a-z0-9]+:|oracle(?:\+[a-z0-9_]+)?://(?=[^\s:/@]+/))"
-    r"""((?:(?<=[:/\[])\\?"[^"\r\n]*"|\S)++)""",
+    r"""(jdbc:(?:[a-z0-9_-]+:){0,4}oracle:[a-z0-9]+:"""
+    r"""|oracle(?:\+[a-z0-9_]+)?://(?!\[|[^\s:/@?"]*/[^\s/?@"]*\?[\w.%-]+=)"""
+    r"""(?=(?:"[^"]*"|[^\s:/@])*+(?:/|:(?!\d+/)[^\s/@]*/)))"""
+    r"""(?!/?(?:@|%40))((?:(?<=[:/\[])\\?"[^"\r\n]*"|(?!["'](?:[,:}]|\](?!/)))\S)++)""",
     re.IGNORECASE | re.ASCII,
 )
 
 
 def _may_hold_oracle_login(text: str) -> bool:
-    return "@" in text and "oracle" in text.lower()
+    return ("@" in text or "%40" in text) and "oracle" in text.lower()
 
 
 def _mask_oracle_login(m: re.Match[str]) -> str:
-    """Hide up to the last ``@``: a password may hold one, a host may not. A lone ``/`` is a wallet's: no login."""
-    at = m[2].rfind("@")
-    return f"{m[1]}{MASK}{m[2][at:]}" if at > 0 and m[2][:at] != "/" else m[0]
+    """Hide up to the last ``@``, percent-encoded or not: a password may hold one, a host may not."""
+    at = max(m[2].rfind("@"), m[2].rfind("%40"))
+    return f"{m[1]}{MASK}{m[2][at:]}" if at > 0 else m[0]
 
 
 def is_secret_value(value: str) -> bool:
@@ -359,12 +364,29 @@ def _mask_matrix_parameter(parameter: str, every: bool) -> str:
     return parameter
 
 
+# the last word of a path segment's name. Narrower than ``is_sensitive_key``: ``author``, ``monkey`` and
+# ``partition_key`` are ordinary path names, and a hidden value cannot be searched for
+_SECRET_LAST_WORD = re.compile(
+    r"(?:^|[_.-])(?:password|passwd|pwd|passphrase|secret|token|credentials?|apikey|(?:api|access|private|secret)[_.-]key)$",
+    re.IGNORECASE,
+)
+
+
+def _mask_named_value(pair: str) -> str:
+    name, sep, value = pair.partition("=")
+    decoded = unquote_plus(name).strip()
+    # the name as it is too: ``passWord`` is two words once split at the change of case
+    named = any(_SECRET_LAST_WORD.search(text) for text in (decoded, _CASE_CHANGE.sub("_", decoded)))
+    return f"{name}={MASK}" if sep and (named or is_secret_value(unquote_plus(value))) else pair
+
+
 def _mask_named_segment(segment: str) -> str:
-    """Mask the value of a segment written ``name=value`` as a matrix parameter's; one that holds a query is left."""
+    """Mask the value of a segment written ``name=value``, before any ``;``. A ``{`` marks a route template: two routes
+    that differ in it must not become one."""
     head, sep, rest = segment.partition(";")
-    if "=" not in head or any(mark in head for mark in "&?#"):
+    if "=" not in head or "{" in segment:
         return segment
-    return _mask_matrix_parameter(head, False) + sep + rest
+    return "&".join(map(_mask_named_value, head.split("&"))) + sep + rest
 
 
 def _mask_segment_matrix(segment: str, every: bool) -> str:
@@ -475,9 +497,15 @@ def _mask_tokens(tracked: Tracked) -> None:
     tracked.sub(_TEXT_TOKEN, _mask_token)
 
 
-def _mask_shown(tracked: Tracked) -> None:
+def mask_shown(text: str) -> str:
     """The last two passes, on the text as it is shown. They run after every rule that reads a key, so they can only
     hide more."""
+    tracked = Tracked(text, track=False)
+    _mask_shown(tracked)
+    return tracked.text
+
+
+def _mask_shown(tracked: Tracked) -> None:
     if _may_hold_oracle_login(tracked.text):
         tracked.sub(_ORACLE_LOGIN, _mask_oracle_login)
     if "bootui" in tracked.text.lower():
@@ -689,7 +717,7 @@ class Masker:
 
     def _run_passes(self, tracked: Tracked, strict: bool, final: bool = True) -> None:
         """The one pass chain. ``strict`` adds the two passes that guess a value runs to the end of its line. ``final``
-        is false when the result is rendered and masked again: the last two passes wait for that read."""
+        is false for the spans of a statement: the last two passes read the rendered text instead."""
         for secret in self._never_shown:
             tracked.sub(re.compile(re.escape(secret)), MASK)
         if self._exposure is Exposure.FULL:
@@ -766,7 +794,8 @@ class Masker:
     def mask_request_path(self, path: str) -> str:
         """``mask_path`` plus the matrix parameters of a URL request path (BootUI ``UriMasking.maskPath``).
 
-        The value of a segment written ``name=value`` is masked by the same rule, on its name and on its value.
+        The value of a segment written ``name=value`` is masked when its name ends in a credential word or its value
+        is secret-shaped.
 
         A ``;name=value`` parameter is masked when its name is sensitive or its value is secret-shaped; a bare sensitive
         ``;name`` is masked whole. Segment names stay visible. Under METADATA_ONLY every matrix value is masked
