@@ -1,4 +1,5 @@
-"""Budgets of the text sinks: what the security-sinks sensor adds to a ``compile`` audit event or a template source.
+"""Budgets of the text and client sinks: what the security-sinks sensor adds to a ``compile`` audit event, a template
+source, or a URL given to httpx or aiohttp.
 
 Every import raises the event, so an ignored one is timed with 32 request values held and outside a request. One child
 interpreter times the sensor on against off, alternating round by round. See docs/development/overhead-budgets.md.
@@ -20,6 +21,7 @@ MATCHED = 20
 IGNORED_EVENT_BUDGET = 6.0e-6  # at most the processes-sensor budget, as for an ignored URL event
 UNMATCHED_EVENT_BUDGET = 7.5e-6  # as an outbound URL compared with 32 values: the same comparison
 MATCHED_EVENT_BUDGET = 120.0e-6  # as a matched outbound URL: one row, handed over
+UNMATCHED_CLIENT_BUDGET = 10.0e-6  # a frame and a request object are read before the same comparison: 5.2 us measured
 
 CHILD = (
     """
@@ -92,9 +94,60 @@ template_unmatched = rounds(lambda: templates(request(MANY), ["Hi {{ name }}"], 
 template_nothing = len(lane.rows.drain("security-sinks"))
 SOURCES = [text.decode() for text in TEXTS]
 template_matched = rounds(lambda: templates(request(b"q=alice-smith"), SOURCES, MATCHED))
-print(json.dumps({"template_outside": template_outside, "template_unmatched": template_unmatched,
+template_recorded = len(lane.rows.drain("security-sinks"))
+
+# the library's own request and URL, sent by a function that does nothing else
+import httpx
+HTTPX = ModuleType("httpx")
+exec("class Client:\\n def send(self, request): pass", HTTPX.__dict__)
+HTTPX.Request, HTTPX.URL = httpx.Request, httpx.URL
+sys.modules["httpx"] = HTTPX
+YARL, REQREP, CONNECTOR = map(ModuleType, ("yarl", "aiohttp.client_reqrep", "aiohttp.connector"))
+exec("class URL: __slots__ = ('_scheme', '_netloc', '_path', '_query')", YARL.__dict__)
+exec("class ClientRequest: pass", REQREP.__dict__)
+exec("class BaseConnector:\\n async def connect(self, req): pass", CONNECTOR.__dict__)
+sys.modules.update({module.__name__: module for module in (YARL, REQREP, CONNECTOR)})
+
+def aio_request(text):
+    url, made = YARL.URL(), REQREP.ClientRequest()
+    url._scheme, url._netloc, url._path, url._query = "http", "up.test", "/" + text, "k=v"
+    made.url = url
+    return made
+
+connect = CONNECTOR.BaseConnector().connect
+
+def aio_send(made):
+    try:
+        connect(made).send(None)
+    except StopIteration:
+        pass
+
+def sends(send, current, requests, count):
+    size = len(requests)
+    token = REQUEST.set(current)
+    try:
+        start = time.perf_counter()
+        for position in range(count):
+            send(requests[position % size])
+        return (time.perf_counter() - start) / count
+    finally:
+        REQUEST.reset(token)
+
+clients = {}
+for name, send, make in (
+    ("httpx", HTTPX.Client().send, lambda text: httpx.Request("GET", f"http://up.test/{text}?k=v")),
+    ("aiohttp", aio_send, aio_request),
+):
+    same, distinct = [make("other")], [make(f"alice-smith/{position}") for position in range(MATCHED)]
+    timed = {"outside": rounds(lambda: sends(send, None, same, EVENTS)),
+             "unmatched": rounds(lambda: sends(send, request(MANY), same, EVENTS))}
+    timed["nothing"] = len(lane.rows.drain("security-sinks"))
+    timed["matched"] = rounds(lambda: sends(send, request(b"q=alice-smith"), distinct, MATCHED))
+    timed["recorded"] = len(lane.rows.drain("security-sinks"))
+    clients[name] = timed
+print(json.dumps({"clients": clients, "template_outside": template_outside, "template_unmatched": template_unmatched,
                   "template_matched": template_matched, "template_nothing": template_nothing,
-                  "template_recorded": len(lane.rows.drain("security-sinks")),
+                  "template_recorded": template_recorded,
                   "outside": outside, "ignored": ignored, "unmatched": unmatched, "matched": matched,
                   "nothing": nothing, "recorded": events_recorded}))
 """.replace("@EVENTS@", str(EVENTS))
@@ -141,3 +194,23 @@ def test_matched_template_overhead(measured: dict[str, Any]) -> None:
     check_budget(
         "template source, one row", Paired(*measured["template_matched"]), MATCHED_EVENT_BUDGET, "us/call", 1e-6
     )
+
+
+@pytest.mark.parametrize("client", ["httpx", "aiohttp"])
+def test_client_url_outside_a_request_overhead(measured: dict[str, Any], client: str) -> None:
+    case = Paired(*measured["clients"][client]["outside"])
+    check_budget(f"{client} URL, no request", case, IGNORED_EVENT_BUDGET, "us/call", 1e-6)
+
+
+@pytest.mark.parametrize("client", ["httpx", "aiohttp"])
+def test_unmatched_client_url_overhead(measured: dict[str, Any], client: str) -> None:
+    assert measured["clients"][client]["nothing"] == 0
+    case = Paired(*measured["clients"][client]["unmatched"])
+    check_budget(f"{client} URL, no match", case, UNMATCHED_CLIENT_BUDGET, "us/call", 1e-6)
+
+
+@pytest.mark.parametrize("client", ["httpx", "aiohttp"])
+def test_matched_client_url_overhead(measured: dict[str, Any], client: str) -> None:
+    assert measured["clients"][client]["recorded"] == ROUNDS * MATCHED
+    case = Paired(*measured["clients"][client]["matched"])
+    check_budget(f"{client} URL, one row", case, MATCHED_EVENT_BUDGET, "us/call", 1e-6)

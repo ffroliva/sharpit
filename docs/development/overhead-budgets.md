@@ -184,6 +184,21 @@ in which case an absolute budget measured on CI's interpreter replaces it.
   measured on the Windows leg. A smaller regression than that passes this row; the other URL sink rows keep their
   absolute budgets.
 
+### URLs of httpx and aiohttp, 10.0 µs a call without a match (new rows, 2026-12-23)
+
+`tests/engine/test_text_sink_overhead.py` times what the watch of `httpx.Client.send` and of aiohttp's
+`BaseConnector.connect` adds to a call. Outside a request the budget is 6.0 µs and for a matched URL 120 µs, as for the
+other sinks. A URL compared with 32 values and not matched has a budget of its own, `UNMATCHED_CLIENT_BUDGET`.
+
+- **Measured.** Twelve alternating rounds (Windows 11, CPython 3.13.7, a machine at about 30 % load, medians): 0.67 and
+  0.69 µs outside a request, 4.93 and 5.20 µs without a match, 65 and 63 µs with one row, for httpx and aiohttp. The
+  rounds without a match spread from 3.9 to 10.2 µs, and the template row beside them from 2.3 to 6.6 µs.
+- **Why not the 7.5 µs of an audit event.** The event carries the URL's text. Here the caller's frame, the request and
+  the URL's stored parts are read first. At 7.5 µs the row would sit as close to its budget as the 32-value rows of the
+  audit event did before a slower runner moved them.
+- **Consequences.** The row fails when the path costs about 1.9 times its measured median. For scale, `httpx.Client.get`
+  over a mock transport, without a network, took 160 µs on the same machine.
+
 ## Removed budgets
 
 ### security-logs hook per request (removed 2026-11-04, owner's decision)
