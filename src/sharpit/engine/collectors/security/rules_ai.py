@@ -6,6 +6,8 @@ security model the other rules read; nothing is called and no file is opened.
 
 from __future__ import annotations
 
+import re
+
 from sharpit.engine.collectors.security import (
     Inputs,
     RuleOutcome,
@@ -14,21 +16,28 @@ from sharpit.engine.collectors.security import (
     outcome,
     route_label,
     rule,
+    with_unseen,
 )
+from sharpit.engine.routeguards import unjudged_middleware
 from sharpit.engine.spi import SecuredRoute
 
 _OWASP = "https://genai.owasp.org/"
 _CHAT_ROOTS = ("/ai", "/api/ai", "/chat", "/api/chat", "/assistant")
+_VERSION = re.compile(r"^((?:/api)?)/v[0-9]+")  # ``/v1/chat`` and ``/api/v1/chat`` name the roots above
+_OPENAI_CHAT = "/chat/completions/"  # the OpenAI-compatible chat operation, under any prefix
 _MOUNT_SUFFIX = "/{path}"  # the adapter's path for a mount row (``/mcp/{path}``): the mount's own path is classified
 _UNKNOWN = "Authentication of an AI or MCP route could not be fully determined."
 
 
 def _surface(path: str) -> str | None:
-    """BootUI ``SpringAgenticSecurityCollector.classifyAiRoute``: the kind of AI surface a path names, if any."""
-    lower = path.lower()
+    """BootUI ``SpringAgenticSecurityCollector.classifyAiRoute``: the kind of AI surface a path names, if any.
+
+    A leading version segment and the OpenAI-compatible chat path are read too.
+    """
+    lower = _VERSION.sub(r"\1", path.lower())
     if lower == "/mcp" or lower.startswith("/mcp/") or lower.endswith("/mcp"):
         return "MCP"
-    if any(lower == root or lower.startswith(f"{root}/") for root in _CHAT_ROOTS):
+    if any(lower == root or lower.startswith(f"{root}/") for root in _CHAT_ROOTS) or _OPENAI_CHAT in f"{lower}/":
         return "AI chat"
     return None
 
@@ -50,20 +59,22 @@ def _applies(inputs: Inputs) -> bool:
 
 
 def _public(inputs: Inputs) -> RuleOutcome:
-    model = inputs.model
-    # an authentication middleware, or middleware stacks that were not read, may guard a route no scheme names
-    guarded_elsewhere = bool(model.auth_backends) or not model.chains
-    unknown = guarded_elsewhere
+    unknown = False
+    unseen: list[str] = []
     found: list[Violation] = []
     for route, kind in _candidates(inputs):
         if any(scheme.auto_error for scheme in route.schemes):
             continue
+        middleware = unjudged_middleware(inputs.model, route.chain)
         if route.opaque or route.unknown_dependency or route.unchecked_dependency or route.schemes:
             unknown = True  # an unreadable guard, or only optional schemes: not proof of a public route
-        elif not guarded_elsewhere:
+        elif middleware is None or middleware:  # an unread stack, or a middleware that could refuse the request
+            unknown = True
+            unseen += middleware or ()
+        else:
             label = route_label(route)
             found.append(Violation(label, f"{label} ({kind}) permits unauthenticated access."))
-    return outcome(found, unknown, _UNKNOWN)
+    return outcome(found, unknown, with_unseen(_UNKNOWN, unseen))
 
 
 RULES: tuple[SecurityRule, ...] = (
