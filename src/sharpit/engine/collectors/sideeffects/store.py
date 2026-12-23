@@ -347,8 +347,8 @@ class SideEffectsStore:
 
     def _evict_unconfirmed(self) -> bool:
         """Remove the least recently seen match that is not shown, counted as not shown; whether there was one."""
-        # ported: SideEffectsStore.evictUnconfirmed (:1243-1260); its scan of every row for each new one took 8 s
-        # for 10,000 of them. A row is only ever seen later and never hidden again, so an entry is corrected when met.
+        # ported: SideEffectsStore.evictUnconfirmed (:1243-1260), which scans every row for each new one; the heap finds
+        # the same row. A row is only ever seen later and never hidden again, so an entry is corrected when met.
         while self._waiting:
             seen, order, row = self._waiting[0]
             if row.shown():
