@@ -338,6 +338,11 @@ def test_figures_a_sensor_measured_before_it_was_switched_off_are_kept_with_the_
     assert _values(service.agent_report(None, None)) == [False, 0, 3, 1, 5]
 
 
+def test_figures_read_while_the_sensor_is_being_switched_off_are_kept() -> None:
+    service, _rows = _matching_service(_status(), on=False)  # off already, the interruption not noted yet
+    assert _values(service.agent_report(None, None)) == [False, 0, 3, 0, 5]
+
+
 @pytest.mark.parametrize("counter", _COUNTERS)
 def test_every_gap_in_matching_counts_as_a_skipped_check(counter: str) -> None:
     # ported: SecuritySinksServiceTests.theAgentReportCountsTruncatedChecksAndExcludedValuesAsIncomplete

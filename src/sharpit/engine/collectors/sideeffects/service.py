@@ -263,10 +263,11 @@ class SideEffectsService:
 
     def _holder(self) -> dict[str, int] | None:
         """The request-value holder's counters; None while the setting is off (the lane then has no such sensor), and
-        while the sensor has not been on since the start: what was not measured is not zero."""
+        while the sensor has not been on since the start: what was not measured is not zero. A count above zero was
+        measured, also while the sensor is being switched off and the lane has not noted the interruption yet."""
         lane = self.capture.sensors
         status = lane.holder_status()
-        if status is None or not (lane.is_on("security-sinks") or lane.interrupted):
+        if status is None or not (lane.is_on("security-sinks") or lane.interrupted or any(status.values())):
             return None
         return {**status, "dropped": lane.rows.dropped("security-sinks")}
 
