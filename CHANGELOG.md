@@ -130,7 +130,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - Request-value matching of the `security-sinks` sensor gives no row for a parameter named exactly `password`, `passwd`,
   `secret`, `token`, `apikey`, `api-key`, `api_key`, `authorization`, `proxy-authorization` or `cookie`, as in BootUI. Its
   value is still redacted from process and file rows, which BootUI does not do. A value that is too short, too long or
-  past the 32nd of its request cannot be held and is not redacted: the limitations state how many there were.
+  past the 32nd of its request cannot be held, and a process, file, SQL or outbound URL row can show it: the limitations
+  state how many there were.
 - Request-value matching of the `security-sinks` sensor treats `/` and `\` as one separator in a file path, ported from
   BootUI, so `../etc/passwd` is found in a path that Windows wrote with `\`. A parameter name may hold a colon
   (`filter:name`) and is shown as given instead of as `param#` and four digits.

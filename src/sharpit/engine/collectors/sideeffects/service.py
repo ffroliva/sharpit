@@ -34,8 +34,8 @@ _HOLDER_SKIPS = (
     ("valuesOverCount", " values past 32 in a request were not held."),
     (
         "credentialsNotHeld",
-        " values of a parameter named exactly like a credential were not held and so not redacted from process and file"
-        " rows: shorter than 4 characters, longer than 256, or past 32 in a request.",
+        " values of a parameter named exactly like a credential were not held and can be shown in a process, file, SQL,"
+        " or outbound URL row: shorter than 4 characters, longer than 256, or past 32 in a request.",
     ),
     ("tableFull", " requests held nothing: 128 requests held values already."),
     ("stopped", " requests reached their matching budget: later sinks were not checked."),
@@ -308,7 +308,8 @@ class SideEffectsService:
             " session, auth, cookie, or similar) gives neither an expression nor a template row, and one named "
             "exactly password, passwd, secret, token, apikey, api-key, api_key, authorization, proxy-authorization, "
             "or cookie gives no row of any kind: its value is only redacted, and only when it was held, so one of "
-            "under 4 or over 256 characters, or past the 32 values, stays in a process or file row. Work the request "
+            "under 4 or over 256 characters, past the 32 values, or in a part of the query that was not read, can be "
+            "shown in a process, file, SQL, or outbound URL row. Work the request "
             "hands off, to a thread, a task, a background task, or a streamed body, is checked only while the request"
             " is live: work that runs after the response completes, or after 60 seconds, is not checked and its rows "
             "keep the raw text. Hand-off work publishes no security-sinks row: only the request's own endpoint and "

@@ -298,7 +298,45 @@ def test_a_credential_value_that_is_shown_as_it_is_is_told(tmp_path: Path, hook:
     handle.uninstall_capture()
     assert "plain" in report["rows"][0]["target"]
     told = [line for line in report["limitations"] if line.startswith("Request-value matching: ")]
-    assert " 1 values of a parameter named exactly like a credential were not held and so not redacted" in told[0]
+    assert " 1 values of a parameter named exactly like a credential were not held and can be shown" in told[0]
+    assert report["requestValueChecksSkipped"] == 0
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "&".join(f"p{i}=v{i % 3}" for i in range(64)) + "&token=plainword",
+        "&".join(["p=" + "y" * 250] * 34) + "&token=plainword",
+        "token=plain%zzword",
+    ],
+    ids=["65th parameter", "past 8 KB", "not decodable"],
+)
+def test_a_credential_value_that_was_not_read_is_a_skipped_check(tmp_path: Path, hook: Hook, query: str) -> None:
+    app, handle = _sinks_app(tmp_path, hook)
+
+    @app.get("/open")
+    def open_token(token: str) -> None:
+        hook.fire("open", f"reports/{token}.csv", "r", 0)
+
+    with _client(app) as client:
+        assert client.get(f"/open?{query}").status_code == 200
+        report = _mcp_call(client, query="files")
+    handle.uninstall_capture()
+    assert "plain" in report["rows"][0]["target"]
+    told = [line for line in report["limitations"] if line.startswith("Request-value matching: ")]
+    assert "named exactly like a credential" not in told[0]
+    assert " 1 query strings or parameters were not read" in told[0]
+    assert report["requestValueChecksSkipped"] == 1
+
+
+def test_a_short_value_that_reaches_a_file_is_in_no_figure(tmp_path: Path, hook: Hook) -> None:
+    app, handle = _sinks_app(tmp_path, hook)
+    with _client(app) as client:
+        assert client.get("/read?q=../&other=alpha").status_code == 200
+        report = _mcp_call(client, query="security-sinks")
+    handle.uninstall_capture()
+    assert {row["parameter"] for row in report["rows"]} == {"other"}
+    assert report["requestValueChecks"] == 2
     assert report["requestValueChecksSkipped"] == 0
 
 
