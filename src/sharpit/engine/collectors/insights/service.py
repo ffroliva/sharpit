@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from sharpit.engine import sqla
 from sharpit.engine.capture import transactions
+from sharpit.engine.capture.route_totals import RouteTotalsSnapshot
 from sharpit.engine.collectors.insights import listing, not_exercised
 from sharpit.engine.collectors.insights import pool_sizing as sizing
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
@@ -263,20 +264,40 @@ def _window(snapshot: Snapshot) -> Row:
         "retainedEvents": status["retainedEvents"], "requests": len(snapshot.records.get("http", ())) - left_out,
         "evictedEvents": status["evictedEvents"], "droppedEvents": status["droppedEvents"],
         "recordingClears": snapshot.clears, "captureInterrupted": _capture_interrupted(snapshot),
-        "unsampledRequests": 0,
+        "unsampledRequests": None,  # ``report`` counts them
     }  # fmt: skip
 
 
-def _exercised_owner_counts(snapshot: Snapshot, mask: Mask) -> dict[str, int]:
-    """SHA-256 digests of masked exercised routes mapped to retained request counts, each route masked once.
+def _unsampled_reason(unsampled: int | None, totals: RouteTotalsSnapshot | None) -> str | None:
+    if unsampled is None:
+        return (
+            "How many requests were not recorded in full is not known: the observations may lack the evidence of some."
+        )
+    if not unsampled or totals is None:
+        return None
+    requests = counted(sum(row.requests for row in totals.routes), "request")
+    return (
+        f"Request sampling did not record {unsampled} of {requests} in full: they count for their "
+        "route, but the observations may lack their evidence."
+    )
+
+
+def _exercised_owner_counts(snapshot: Snapshot, totals: RouteTotalsSnapshot | None, mask: Mask) -> dict[str, int]:
+    """SHA-256 digests of masked exercised routes mapped to their requests, each route masked once: those of the whole
+    run where ``totals`` counts the route, else the retained ones.
 
     Fails closed to ``{}`` under METADATA_ONLY exposure or when distinct digests exceed ``MAX_EXERCISED_OWNERS``.
     BootUI also counts a transaction that is read-only or did ORM work: the capture records neither, so none qualifies.
     """
     if mask("") is None:
         return {}
+    run = Counter[str]()
+    for row in totals.routes if totals is not None else ():
+        if row.route and not row.route.endswith(" "):  # an empty template names no route
+            run[row.route] += row.requests  # two routes can be masked to one label
     counts: dict[str, int] = {}
-    for route, requests in Counter(request.route for request in snapshot.requests).items():
+    # the larger count of each route: the run's includes the retained requests
+    for route, requests in (run | Counter(request.route for request in snapshot.requests)).items():
         owner = mask(route) if route.strip() else None
         if not owner or not owner.strip():
             continue
@@ -394,18 +415,39 @@ class InsightsService:
         report, _, snapshot = self._build()
         if snapshot is None:
             return report
-        report["exercisedOwnerCounts"] = _exercised_owner_counts(snapshot, self._mask)
+        limitations = cast("list[str]", report["limitations"])
+        totals = self._route_totals(snapshot)
+        unsampled = self._unsampled(totals)
+        cast("Row", report["window"])["unsampledRequests"] = unsampled
+        if reason := _unsampled_reason(unsampled, totals):
+            limitations.append(reason)
+        report["exercisedOwnerCounts"] = _exercised_owner_counts(snapshot, totals, self._mask)
         if self.declared_routes is not None:
             missing = not_exercised.list_for(
                 snapshot,
                 self.declared_routes,
-                cast("list[str]", report["limitations"]),
+                limitations,
+                totals,
                 metadata_only=self._mask("") is None,
             )
             shown = sorted({self._mask(label) or "" for label in missing})  # masked first: two secrets are one label
             report["notExercised"] = shown[:100]  # RuntimeInsightsReportDto.MAX_NOT_EXERCISED
             report["notExercisedOmitted"] = max(0, len(shown) - 100)
         return report
+
+    def _route_totals(self, snapshot: Snapshot) -> RouteTotalsSnapshot | None:
+        """The run's requests per route; ``None`` when http is no evidence here or was cleared after ``snapshot``."""
+        if not snapshot.available("http"):
+            return None
+        totals = self.journal.route_totals()
+        return totals if self._recording()[0] == snapshot.clears else None
+
+    def _unsampled(self, totals: RouteTotalsSnapshot | None) -> int | None:
+        """The requests not recorded in full, ``None`` when that is not known: a route beyond the counted ones does not
+        say how many of its requests were sampled."""
+        if self.journal.sampler is not None and (totals is None or totals.overflow):
+            return None
+        return sum(row.requests - row.sampled for row in totals.routes) if totals is not None else 0
 
     def insight(self, observation_id: str) -> Row:
         """One observation with its evidence (``RuntimeInsightsService.insight``): at most 20 masked rows."""

@@ -1,6 +1,9 @@
 """Declared route coverage (BootUI v2.5.0 NotExercisedRoutesTests)."""
 
+import pytest
+
 from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.engine.capture.route_totals import MAX_ROUTES
 from sharpit.engine.collectors.insights.agent_view import Steps, agent_list
 from sharpit.engine.collectors.insights.not_exercised import of
 from sharpit.engine.collectors.insights.service import InsightsService
@@ -107,18 +110,108 @@ def test_dropped_http_or_a_clear_cannot_prove_declared_routes_were_not_exercised
         assert "clears" not in journal.status()
 
 
+def _called(path, method="GET", **fields):
+    return {
+        "source": "http", "route": f"{method} {path}", "method": method, "path": path, "routeTemplate": path,
+        "status": 200, "requestId": "r1", **fields,
+    }  # fmt: skip
+
+
 # ported: NotExercisedRoutesTests.theReportCountsEvictedRequestsThroughTheRunsAggregates
-def test_an_evicted_event_lists_no_route():
-    for source in ("http", "sql"):
-        journal = RuntimeJournal(max_events=1)
-        journal.offer({"source": source, "route": "GET /called"})
-        journal.offer({"source": source, "route": "GET /other"})
-        report = service(journal).report()
-        assert report["notExercised"] == []
-        assert (
-            "The journal evicted events during this run, so declared routes cannot "
-            "be classified as not exercised: this journal keeps no run-wide route counts."
-        ) in report["limitations"]
+def test_a_route_called_before_its_event_was_evicted_is_not_listed():
+    journal = RuntimeJournal(max_events=50)
+    journal.offer(_called("/once"))
+    for _ in range(5_000):
+        journal.offer(_called("/busy"))
+    assert "GET /once" not in {r["route"] for r in journal.records("http")}
+    report = service(journal, [route("/once"), route("/busy"), route()]).report()
+    assert report["notExercised"] == ["GET /uncalled"]
+
+
+def test_evicted_events_of_another_source_keep_the_list():
+    journal = RuntimeJournal(max_events=1)
+    for _ in range(3):
+        journal.offer({"source": "sql"})
+    assert journal.status()["evictedEvents"] == 2
+    assert service(journal).report()["notExercised"] == ["GET /uncalled"]
+
+
+@pytest.mark.parametrize("beyond", [1, 2])
+def test_requests_beyond_the_counted_routes_refuse_the_list_with_their_number(beyond):
+    journal = RuntimeJournal()
+    for i in range(MAX_ROUTES):
+        journal.offer(_called(f"/r/{i}"))
+    for _ in range(beyond):
+        journal.offer(_called("/beyond"))
+    report = service(journal).report()
+    assert report["notExercised"] == []
+    assert (
+        f"{beyond} request{'s' if beyond > 1 else ''} went to routes beyond the {MAX_ROUTES} this run counts one by "
+        "one, so declared routes cannot be classified as not exercised."
+    ) in report["limitations"]
+
+
+def test_as_many_routes_as_the_run_counts_keep_the_list():
+    journal = RuntimeJournal()
+    for i in range(MAX_ROUTES):
+        journal.offer(_called(f"/r/{i}"))
+    assert service(journal).report()["notExercised"] == ["GET /uncalled"]
+
+
+def test_an_evicted_request_without_a_matched_route_refuses_the_list_with_its_number():
+    journal = RuntimeJournal(max_events=1)
+    journal.offer(_template_less("GET", "/elsewhere"))
+    journal.offer(_template_less("GET", "/elsewhere"))
+    report = service(journal).report()
+    assert report["notExercised"] == []
+    assert (
+        "1 request without a matched route has no recorded event to compare with the declared routes, so these cannot "
+        "be classified as not exercised."
+    ) in report["limitations"]
+
+
+class _CountedOnly:
+    """A sampler that records no request in full."""
+
+    def sample(self, method, path):
+        return False
+
+
+def test_a_route_whose_requests_were_only_counted_is_not_listed():
+    journal = RuntimeJournal(sampler=_CountedOnly())
+    journal.count_unsampled("GET", "/counted", 200, 1_000, 1)
+    report = service(journal, [route("/counted"), route()]).report()
+    assert report["notExercised"] == ["GET /uncalled"]
+
+
+def test_a_secret_looking_route_that_was_only_counted_keeps_the_masking_limitation():
+    secret_route = "/hooks/" + "AKIA" + "IOSFODNN7EXAMPLE"
+    journal = RuntimeJournal(sampler=_CountedOnly())
+    journal.count_unsampled("GET", secret_route, 200, 1_000, 1)
+    report = service(journal, [route(secret_route)]).report()
+    assert (
+        "Some captured route labels were masked and could not be matched to declarations, so "
+        "routes listed as not exercised may have been reached."
+    ) in report["limitations"]
+
+
+def test_a_clear_while_the_report_is_built_refuses_the_list(monkeypatch):
+    journal = RuntimeJournal(max_events=1)
+    journal.offer(_called("/once"))
+    journal.offer(_called("/busy"))
+    read = journal.route_totals
+
+    def cleared_first():
+        journal.discard()
+        return read()
+
+    monkeypatch.setattr(journal, "route_totals", cleared_first)
+    report = service(journal, [route("/once")]).report()
+    assert report["notExercised"] == []
+    assert (
+        "The recording was cleared during this run, so declared routes absent from the remaining counts "
+        "cannot be classified as not exercised."
+    ) in report["limitations"]
 
 
 def test_a_low_footprint_suspend_during_the_run_lists_no_route():

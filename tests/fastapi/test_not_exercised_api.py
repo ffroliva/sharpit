@@ -3,8 +3,10 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from sharpit import install
+from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
+from sharpit.engine.collectors.insights.service import owner_digest
 from sharpit.fastapi.capture import CAPTURE_TOO_LATE_REASON
 
 API = "/sharpit/api/runtime-insights"
@@ -92,8 +94,6 @@ def test_template_less_traffic_outside_declared_fastapi_routes_keeps_the_list(tr
 
 
 def test_included_router_and_mounted_fastapi_routes_match_their_labels():
-    from fastapi import APIRouter
-
     app = FastAPI()
     router = APIRouter()
     router.add_api_route("/items/{id:int}", lambda id: {})
@@ -238,3 +238,29 @@ def test_a_request_passed_through_after_a_probe_strip_failure_refuses_classifica
         report = client.get(API).json()
         assert report["notExercised"] == []
         assert HTTP_DROPPED in report["limitations"]
+
+
+class CountedOnly(RequestSampler):
+    """Records no request in full."""
+
+    def sample(self, method, path):
+        return False
+
+
+@pytest.mark.parametrize("sampled", [True, False], ids=["recorded", "only-counted"])
+def test_a_called_route_is_exercised_whether_its_request_was_recorded_or_only_counted(sampled):
+    app = FastAPI()
+    router = APIRouter()
+    router.add_api_route("/items/{id:int}", lambda id: {})
+    app.include_router(router, prefix="/api")
+    app.add_api_route("/uncalled", lambda: {})
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False)
+    if not sampled:
+        handle.context.capture.journal.sampler = CountedOnly(SamplingSettings())
+    with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
+        assert client.get("/api/items/7").status_code == 200
+        report = client.get(API).json()
+    assert report["window"]["requests"] == int(sampled)
+    assert report["window"]["unsampledRequests"] == int(not sampled)
+    assert report["notExercised"] == ["GET /uncalled"]
+    assert report["exercisedOwnerCounts"] == {owner_digest("GET /api/items/{id:int}"): 1}

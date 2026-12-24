@@ -5,8 +5,10 @@ import re
 from collections.abc import Callable, Collection, Iterator, Sequence
 
 from sharpit.engine.capture.journal import FAILED, REENTRANT
+from sharpit.engine.capture.route_totals import MAX_ROUTES, RouteTotalsSnapshot
 from sharpit.engine.capture.securitylogs import CAPTURE_UNAVAILABLE_REASON
 from sharpit.engine.collectors.insights.snapshot import Snapshot
+from sharpit.engine.collectors.insights.text import counted
 from sharpit.engine.spi import RouteInfo
 
 UNRECORDED = (
@@ -17,15 +19,21 @@ INVENTORY_UNAVAILABLE = (
     "The application's declared routes could not be read, so the routes no request reached are not listed: "
     "that does not mean every route was exercised."
 )
+CLEARED = (
+    "The recording was cleared during this run, so declared routes absent from the remaining counts "
+    "cannot be classified as not exercised."
+)
 
 
 def list_for(
     snapshot: Snapshot,
     declared: Callable[[], Sequence[RouteInfo] | None],
     limitations: list[str],
+    totals: RouteTotalsSnapshot | None,
     *,
     metadata_only: bool = False,
 ) -> list[str]:
+    """``totals``: the run's requests per route, read after ``snapshot``; ``None`` when a clear came between the two."""
     if reason := refusal(snapshot):
         limitations.append(reason)
         return []
@@ -34,6 +42,12 @@ def list_for(
             "Request ids are withheld at METADATA_ONLY exposure, so declared routes cannot be classified as "
             "not exercised (SHARPIT_EXPOSE_VALUES)."
         )
+        return []
+    if totals is None:
+        limitations.append(CLEARED)
+        return []
+    if reason := _uncounted(snapshot, totals):
+        limitations.append(reason)
         return []
     try:
         routes = declared()
@@ -56,6 +70,7 @@ def list_for(
         return []
     # a template-less label is the request path, not a declaration (``/a/`` redirected is labelled ``/a``)
     exercised = {str(r["route"]) for r in snapshot.records.get("http", ()) if r.get("route") and _templated(r)}
+    exercised.update(row.route for row in totals.routes if row.route)
     if any("******" in label for label in exercised):
         limitations.append(
             "Some captured route labels were masked and could not be matched to declarations, so "
@@ -74,10 +89,7 @@ def refusal(snapshot: Snapshot) -> str | None:
     if snapshot.http_suspended:
         return "HTTP recording was suspended during this run, so declared routes cannot be classified as not exercised."
     if snapshot.clears:
-        return (
-            "The recording was cleared during this run, so declared routes absent from the remaining counts "
-            "cannot be classified as not exercised."
-        )
+        return CLEARED
     if snapshot.dropped("http"):
         return (
             "The http source dropped completion events, so declared routes absent from its counts "
@@ -88,10 +100,21 @@ def refusal(snapshot: Snapshot) -> str | None:
             f"The journal dropped events of an unknown source ({key}), so declared routes "
             "cannot be classified as not exercised."
         )
-    if snapshot.status["evictedEvents"]:
+    return None
+
+
+def _uncounted(snapshot: Snapshot, totals: RouteTotalsSnapshot) -> str | None:
+    """Why the run's counts leave open which routes were reached: requests they give no route, and no event shows."""
+    if totals.overflow:
         return (
-            "The journal evicted events during this run, so declared routes cannot be classified as not exercised: "
-            "this journal keeps no run-wide route counts."
+            f"{counted(totals.overflow, 'request')} went to routes beyond the {MAX_ROUTES} this run counts one by one, "
+            "so declared routes cannot be classified as not exercised."
+        )
+    held = sum(not _templated(r) for r in snapshot.records.get("http", ()))  # ``_unmatched_declared`` reads their paths
+    if (unseen := sum(row.requests for row in totals.routes if not row.matched) - held) > 0:
+        return (
+            f"{counted(unseen, 'request')} without a matched route {'has' if unseen == 1 else 'have'} no recorded "
+            "event to compare with the declared routes, so these cannot be classified as not exercised."
         )
     return None
 
