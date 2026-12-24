@@ -18,6 +18,7 @@ import tokenize
 import tracemalloc
 from collections import deque
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +47,26 @@ _REPO_STATE_SNAPSHOT: dict[str, tuple[int, int] | None] = {}
 # once is seen again, and a slow runner is not a failure (design section 8).
 settings.register_profile("sharpit", derandomize=True, deadline=None, database=None, print_blob=False)
 settings.load_profile("sharpit")
+
+
+@contextmanager
+def kept_tracer_provider() -> Iterator[None]:
+    """FastAPI records a span per request while a provider is set, and every installed console adds a processor that the
+    SDK cannot remove: one module that leaves its provider behind slows each request of all modules after it."""
+    trace = sys.modules.get("opentelemetry.trace")
+    before = getattr(trace, "_TRACER_PROVIDER", None)
+    yield
+    trace = sys.modules.get("opentelemetry.trace")
+    once = getattr(trace, "_TRACER_PROVIDER_SET_ONCE", None)  # absent: not imported, or a stand-in of a test
+    if trace is not None and once is not None and trace._TRACER_PROVIDER is not before:
+        trace._TRACER_PROVIDER = before
+        once._done = before is not None
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _own_tracer_provider() -> Iterator[None]:
+    with kept_tracer_provider():
+        yield
 
 
 @pytest.fixture(autouse=True)
