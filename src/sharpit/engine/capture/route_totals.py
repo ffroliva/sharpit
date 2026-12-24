@@ -26,11 +26,13 @@ class RouteTotal(NamedTuple):
 
 class RouteTotalsSnapshot(NamedTuple):
     """``overflow``: requests of the routes beyond ``MAX_ROUTES``, those that crossed the last clear included.
-    ``since``: epoch milliseconds of the last clear, ``None`` while the totals cover the whole run."""
+    ``since``: epoch milliseconds of the last clear, ``None`` while the totals cover the whole run.
+    ``no_route``: how many of the unmatched requests reached no declared route for certain."""
 
     routes: tuple[RouteTotal, ...]
     overflow: int
     since: int | None
+    no_route: int
 
 
 class _Cell:
@@ -55,23 +57,36 @@ class RouteTotals:
     def _reset(self, since: int | None) -> None:
         self._cells: dict[tuple[str, str], _Cell] = {}
         self._unmatched = _Cell()  # outside the cap: a full table still tells these from an overflow
-        self._overflow = 0
+        self._overflow = self._no_route = 0
         self._since = since
 
     def record(
-        self, method: str, route: str | None, status: int, duration_ns: int, sampled: bool, started_at: int
+        self,
+        method: str,
+        route: str | None,
+        status: int,
+        duration_ns: int,
+        sampled: bool,
+        started_at: int,
+        no_route: bool = False,
     ) -> None:
         """Count one finished request, unless it crossed the last clear. ``route`` is the matched template, never the
-        request's path; ``started_at`` is epoch milliseconds."""
+        request's path; ``started_at`` is epoch milliseconds; ``no_route``: the router looked and found none."""
         crossed = self._since is not None and (started_at <= self._since or duration_ns < 0)  # or may have
-        cell = self._unmatched if route is None else self._cell((method, route))
+        if route is None:
+            cell = self._unmatched
+            self._no_route += no_route and not crossed
+        else:
+            cell = self._cell((method, route))
         if cell is None:
             self._overflow += 1
         elif not crossed:  # else the route keeps its label, and nothing more
             cell.requests += 1
             cell.server_errors += status >= 500
-            cell.total += max(0, duration_ns)
-            cell.longest = max(cell.longest, duration_ns)
+            if duration_ns > 0:  # no ``max()``: a call costs more than the rest of the row
+                cell.total += duration_ns
+                if duration_ns > cell.longest:
+                    cell.longest = duration_ns
             cell.sampled += sampled
 
     def _cell(self, key: tuple[str, str]) -> _Cell | None:
@@ -90,6 +105,7 @@ class RouteTotals:
             _integer(event.get("durationNanos"), -1),
             event.get("childrenSampled") is not False,
             _integer(event.get("epochMillis"), 0),
+            route is None and event.get("noRoute") is True,
         )
 
     def clear(self) -> None:
@@ -101,7 +117,7 @@ class RouteTotals:
         rows = [cell.total_of(f"{method} {route}") for (method, route), cell in self._cells.items()]
         if self._unmatched.requests:
             rows.append(self._unmatched.total_of(None))
-        return RouteTotalsSnapshot(tuple(rows), self._overflow, self._since)
+        return RouteTotalsSnapshot(tuple(rows), self._overflow, self._since, self._no_route)
 
 
 def _integer(value: object, unknown: int) -> int:

@@ -72,6 +72,8 @@ def list_for(
             "Some captured route labels were masked and could not be matched to declarations, so "
             "routes listed as not exercised may have been reached."
         )
+    if reason := _unseen(snapshot, totals):
+        limitations.append(reason)
     return of(routes, exercised)
 
 
@@ -100,7 +102,7 @@ def refusal(snapshot: Snapshot) -> str | None:
 
 
 def _uncounted(snapshot: Snapshot, totals: RouteTotalsSnapshot) -> str | None:
-    """Why the run's counts leave open which routes were reached: requests they give no route, and no event shows."""
+    """Why the run's counts name too few routes: some went beyond the counted ones, and events are missing."""
     records = snapshot.records.get("http", ())
     held = sum(map(_templated, records))
     counted_apart = sum(row.requests for row in totals.routes if row.matched)
@@ -112,13 +114,20 @@ def _uncounted(snapshot: Snapshot, totals: RouteTotalsSnapshot) -> str | None:
             "exercised. Restart the application with a larger journal (SHARPIT_RUNTIME_JOURNAL_MAX_EVENTS, "
             "SHARPIT_RUNTIME_JOURNAL_MAX_BYTES) and run again: clearing the recording does not bring the list back."
         )
-    held = len(records) - held  # ``_unmatched_declared`` reads their paths
-    if (unseen := sum(row.requests for row in totals.routes if not row.matched) - held) > 0:
-        return (
-            f"{counted(unseen, 'request')} without a matched route {'has' if unseen == 1 else 'have'} no recorded "
-            "event to compare with the declared routes, so these cannot be classified as not exercised."
-        )
     return None
+
+
+def _unseen(snapshot: Snapshot, totals: RouteTotalsSnapshot) -> str | None:
+    """The requests that may have reached a listed route: no matched route, and no event that shows their path."""
+    held = sum(not _templated(r) and not _no_route(r) for r in snapshot.records.get("http", ()))
+    unseen = sum(row.requests for row in totals.routes if not row.matched) - totals.no_route - held
+    if unseen <= 0:
+        return None
+    return (
+        f"{counted(unseen, 'request')} without a matched route {'has' if unseen == 1 else 'have'} no recorded event "
+        "left to compare with the declared routes, so a route listed as not exercised may have been reached by "
+        f"{'it' if unseen == 1 else 'one of them'}."
+    )
 
 
 def of(declared: Sequence[RouteInfo], exercised: Collection[str]) -> list[str]:
@@ -143,11 +152,15 @@ def _templated(record: dict[str, object]) -> bool:
     return record.get("routeTemplate") is not None
 
 
+def _no_route(record: dict[str, object]) -> bool:
+    return record.get("noRoute") is True
+
+
 def _unmatched_declared(record: dict[str, object], declared: Sequence[RouteInfo]) -> bool:
     """A completed request with no captured template whose path a listed route could have answered (an included
     router's prefix lost at capture). A masked path cannot be matched, so it counts; other traffic (a CORS preflight,
-    a static file, a redirect, a plain Starlette route) is ignored, as an unmatched 404 is."""
-    if _templated(record) or record.get("status") == 404:
+    a static file, a redirect, a plain Starlette route) is ignored, as a 404 that no route gave is."""
+    if _templated(record) or _no_route(record):
         return False
     path, method = record.get("path"), str(record.get("method") or "").upper()
     if not isinstance(path, str) or "******" in path:

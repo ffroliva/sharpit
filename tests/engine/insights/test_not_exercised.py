@@ -189,16 +189,45 @@ def test_as_many_routes_as_the_run_counts_keep_the_list():
     assert service(journal).report()["notExercised"] == ["GET /uncalled"]
 
 
-def test_an_evicted_request_without_a_matched_route_refuses_the_list_with_its_number():
+@pytest.mark.parametrize(
+    ("unseen", "text"),
+    [
+        (
+            1,
+            "1 request without a matched route has no recorded event left to compare with the declared routes, so a "
+            "route listed as not exercised may have been reached by it.",
+        ),
+        (
+            2,
+            "2 requests without a matched route have no recorded event left to compare with the declared routes, so a "
+            "route listed as not exercised may have been reached by one of them.",
+        ),
+    ],
+)
+def test_evicted_requests_without_a_matched_route_keep_the_list_and_state_their_number(unseen, text):
     journal = RuntimeJournal(max_events=1)
-    journal.offer(_template_less("GET", "/elsewhere"))
-    journal.offer(_template_less("GET", "/elsewhere"))
+    for _ in range(unseen + 1):
+        journal.offer(_template_less("GET", "/elsewhere"))
+    report = service(journal).report()
+    assert report["notExercised"] == ["GET /uncalled"]
+    assert text in report["limitations"]
+
+
+def test_requests_that_no_route_answered_leave_the_list_without_a_doubt():
+    journal = RuntimeJournal(max_events=1)
+    for _ in range(3):
+        journal.offer({**_template_less("GET", "/elsewhere", 404), "noRoute": True})
+    report = service(journal).report()
+    assert report["notExercised"] == ["GET /uncalled"]
+    assert not [text for text in report["limitations"] if "without a matched route" in text]
+
+
+def test_a_stored_404_that_may_come_from_a_declared_route_refuses_the_list():
+    journal = RuntimeJournal()
+    journal.offer(_template_less("GET", "/uncalled", 404))
     report = service(journal).report()
     assert report["notExercised"] == []
-    assert (
-        "1 request without a matched route has no recorded event to compare with the declared routes, so these cannot "
-        "be classified as not exercised."
-    ) in report["limitations"]
+    assert MISSING_TEMPLATE in report["limitations"]
 
 
 class _CountedOnly:
@@ -350,7 +379,7 @@ def test_a_called_secret_looking_route_is_listed_with_a_masking_limitation():
 
 def test_an_unmatched_404_does_not_exercise_a_declared_route():
     journal = RuntimeJournal()
-    journal.offer({"source": "http", "route": "GET /uncalled", "requestId": "r1", "status": 404, "routeTemplate": None})
+    journal.offer({**_template_less("GET", "/uncalled", 404), "noRoute": True})
     assert service(journal).report()["notExercised"] == ["GET /uncalled"]
 
 

@@ -178,7 +178,12 @@ def exchange_row(
 
 
 def http_event(
-    info: RequestInfo, request_headers: RawHeaders, started_epoch_ns: int, status: int, template: str | None
+    info: RequestInfo,
+    request_headers: RawHeaders,
+    started_epoch_ns: int,
+    status: int,
+    template: str | None,
+    no_route: bool = False,
 ) -> dict[str, str | int | bool | None]:
     """The ``http`` journal event of one finished request (BootUI ``RequestCorrelationFilter.publish``): the envelope
     and ``HttpPayload`` fields plus the route label the insights read. Metadata only: no header, query, body or
@@ -189,7 +194,8 @@ def http_event(
     ``perf_counter_ns`` start, the clock of the sql event's ``completedNanos``; the journal holds flat scalars);
     ``route`` is an extra label (BootUI derives it at read time with ``RouteLabel.of``); ``operation`` is null;
     ``path`` carries path-parameter values as ``HttpPayload.path`` does (masked at read);
-    ``childrenSampled`` is present only when it is false: a request the sampler left out, kept because of how it ended.
+    ``childrenSampled`` is present only when it is false: a request the sampler left out, kept because of how it ended;
+    ``noRoute`` is present only when it is true: a 404 that no declared route gave.
     ``started_ns`` and ``finished_ns`` are monotonic."""
     route, _ = route_of(template, info.path)
     event: dict[str, str | int | bool | None] = {
@@ -209,6 +215,8 @@ def http_event(
     }
     if not info.sampled:
         event["childrenSampled"] = False
+    if no_route:
+        event["noRoute"] = True
     return event
 
 

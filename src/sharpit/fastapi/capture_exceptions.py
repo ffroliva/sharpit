@@ -151,6 +151,14 @@ def route_template(scope: Scope, root_path: str, app: object, masker: Masker) ->
         return None
 
 
+def no_route(scope: Scope, status: int) -> bool:
+    """Whether a request without a template got its 404 because no declared route matched. The application's router
+    writes ``router`` into the scope, then ``endpoint`` when a route or a mount takes the request. Anything else may
+    hide a route that answered 404 itself: a middleware that hands on a copy of the scope, or one inside a mounted
+    application. A middleware that answers before the router looks the same as the first."""
+    return status == 404 and "router" in scope and "endpoint" not in scope
+
+
 def _wrapped_key(key: object) -> bool:
     """Handlers that see real failures: ``Exception`` classes and 500. HTTP errors and validation errors are
     answers, not failures (FastAPI's classes are found without importing FastAPI)."""

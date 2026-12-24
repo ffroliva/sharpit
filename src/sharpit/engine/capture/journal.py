@@ -594,12 +594,14 @@ class RuntimeJournal:
         """Whether a request that arrives is recorded in full (BootUI ``RuntimeJournal.sampleRequest``)."""
         return self.sampler is None or not self._accepting or self.sampler.sample(method, path)
 
-    def count_unsampled(self, method: str, route: str | None, status: int, duration_ns: int, started_at: int) -> None:
+    def count_unsampled(
+        self, method: str, route: str | None, status: int, duration_ns: int, started_at: int, no_route: bool = False
+    ) -> None:
         """Count a finished request of which no event is kept (BootUI ``recordUnsampledRequest``). ``route`` is the
-        matched template; ``started_at`` is epoch milliseconds."""
+        matched template; ``started_at`` is epoch milliseconds; ``no_route`` as the event's ``noRoute``."""
         with self._lock:
             if self.accepts("http"):
-                self._route_totals.record(method, route, status, duration_ns, False, started_at)
+                self._route_totals.record(method, route, status, duration_ns, False, started_at, no_route)
             else:
                 self._dropped["http"] += 1
 
