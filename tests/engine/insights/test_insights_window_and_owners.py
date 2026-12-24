@@ -338,6 +338,17 @@ def test_a_redirect_labelled_like_a_route_never_changes_the_count_of_the_route(m
     }
 
 
+def test_a_request_without_a_matched_route_counts_only_while_its_event_is_stored() -> None:
+    def counts(max_events: int) -> dict[str, int]:
+        journal = RuntimeJournal(sources=JOURNAL_SOURCES, max_events=max_events)
+        journal.offer({**_http("r1", "GET /a"), "routeTemplate": None, "path": "/a/", "status": 307})
+        journal.offer(_http("r2", "GET /b"))
+        return InsightsService(journal).report()["exercisedOwnerCounts"]
+
+    assert counts(max_events=10) == {_sha256("owner:", "GET /a"): 1, _sha256("owner:", "GET /b"): 1}
+    assert counts(max_events=1) == {_sha256("owner:", "GET /b"): 1}
+
+
 def test_a_route_only_a_request_that_crossed_a_clear_asked_for_has_no_count() -> None:
     journal = RuntimeJournal(sources=JOURNAL_SOURCES, sampler=_CountedOnly())
     journal.discard()
