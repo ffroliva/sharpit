@@ -326,6 +326,18 @@ def test_an_evicted_route_whose_label_is_masked_still_counts() -> None:
     assert InsightsService(journal).report()["exercisedOwnerCounts"] == {_sha256("owner:", "******"): 2}
 
 
+@pytest.mark.parametrize("max_events", [10, 2], ids=["stored", "evicted"])
+def test_a_redirect_labelled_like_a_route_never_changes_the_count_of_the_route(max_events: int) -> None:
+    journal = RuntimeJournal(sources=JOURNAL_SOURCES, max_events=max_events)
+    journal.offer({**_http("r1", "GET /a"), "routeTemplate": None, "path": "/a/", "status": 307})
+    journal.offer(_http("r2", "GET /a"))
+    journal.offer(_http("r3", "GET /b"))
+    assert InsightsService(journal).report()["exercisedOwnerCounts"] == {
+        _sha256("owner:", "GET /a"): 1,
+        _sha256("owner:", "GET /b"): 1,
+    }
+
+
 def test_a_route_only_a_request_that_crossed_a_clear_asked_for_has_no_count() -> None:
     journal = RuntimeJournal(sources=JOURNAL_SOURCES, sampler=_CountedOnly())
     journal.discard()
@@ -356,22 +368,31 @@ def test_a_finding_names_only_requests_the_journal_still_holds() -> None:
     assert named <= held
 
 
-def test_a_window_says_how_many_requests_were_not_recorded_in_full() -> None:
+def test_a_window_says_how_many_requests_were_not_selected() -> None:
     journal = RuntimeJournal(sources=JOURNAL_SOURCES, sampler=_CountedOnly())
     journal.offer(_http("r1", "GET /api/orders"))
     _counted(journal, "/api/orders", 2)
     report = InsightsService(journal).report()
     assert report["window"]["unsampledRequests"] == 2
     assert (
-        "Request sampling did not record 2 of 3 requests in full: they count for their route, but the observations "
-        "may lack their evidence."
+        "Request sampling did not select 2 of 3 requests: one that failed, was slow or was cancelled keeps its event "
+        "and is in `requests`, any other only counts for its route, so the observations may lack their evidence."
     ) in report["limitations"]
     assert _complete(report) is False
 
 
-UNKNOWN_UNSAMPLED = (
-    "How many requests were not recorded in full is not known: the observations may lack the evidence of some."
-)
+def test_a_stored_failure_that_was_not_selected_does_not_read_as_an_unrecorded_request() -> None:
+    journal = RuntimeJournal(sources=JOURNAL_SOURCES, sampler=_CountedOnly())
+    journal.offer({**_http("r1", "GET /api/orders"), "status": 500, "childrenSampled": False})
+    report = InsightsService(journal).report()
+    assert (report["window"]["requests"], report["window"]["unsampledRequests"]) == (1, 1)
+    assert (
+        "Request sampling did not select 1 of 1 request: one that failed, was slow or was cancelled keeps its event "
+        "and is in `requests`, any other only counts for its route, so the observations may lack their evidence."
+    ) in report["limitations"]
+
+
+UNKNOWN_UNSAMPLED = "How many requests the request sampling did not select is not known: the observations may lack the evidence of some."
 
 
 def _overflowed(sampler: RequestSampler | None) -> RuntimeJournal:

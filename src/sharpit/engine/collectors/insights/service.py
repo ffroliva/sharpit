@@ -271,20 +271,23 @@ def _window(snapshot: Snapshot) -> Row:
 def _unsampled_reason(unsampled: int | None, totals: RouteTotalsSnapshot | None) -> str | None:
     if unsampled is None:
         return (
-            "How many requests were not recorded in full is not known: the observations may lack the evidence of some."
+            "How many requests the request sampling did not select is not known: the observations may lack the "
+            "evidence of some."
         )
     if not unsampled or totals is None:
         return None
     requests = counted(sum(row.requests for row in totals.routes), "request")
     return (
-        f"Request sampling did not record {unsampled} of {requests} in full: they count for their "
-        "route, but the observations may lack their evidence."
+        f"Request sampling did not select {unsampled} of {requests}: one that failed, was slow or was cancelled keeps "
+        "its event and is in `requests`, any other only counts for its route, so the observations may lack their "
+        "evidence."
     )
 
 
 def _exercised_owner_counts(snapshot: Snapshot, totals: RouteTotalsSnapshot | None, mask: Mask) -> dict[str, int]:
     """SHA-256 digests of masked exercised routes mapped to their requests, each route masked once: those of the whole
-    run where ``totals`` counts the route, else the retained ones.
+    run where ``totals`` counts the route, else the retained ones. A redirect (``/a/`` to ``/a``) carries the label of
+    its target without having matched it, so it adds nothing to a route the run counts, stored or evicted.
 
     Fails closed to ``{}`` under METADATA_ONLY exposure or when distinct digests exceed ``MAX_EXERCISED_OWNERS``.
     BootUI also counts a transaction that is read-only or did ORM work: the capture records neither, so none qualifies.
@@ -293,11 +296,11 @@ def _exercised_owner_counts(snapshot: Snapshot, totals: RouteTotalsSnapshot | No
         return {}
     run = Counter[str]()
     for row in totals.routes if totals is not None else ():
-        if row.route and not row.route.endswith(" "):  # an empty template names no route
+        # an empty template names no route; no request: one that crossed the last clear named it
+        if row.requests and row.route and not row.route.endswith(" "):
             run[row.route] += row.requests  # two routes can be masked to one label
     counts: dict[str, int] = {}
-    # the larger count of each route: the run's includes the retained requests
-    for route, requests in (run | Counter(request.route for request in snapshot.requests)).items():
+    for route, requests in {**Counter(request.route for request in snapshot.requests), **run}.items():
         owner = mask(route) if route.strip() else None
         if not owner or not owner.strip():
             continue
@@ -435,8 +438,8 @@ class InsightsService:
         return report
 
     def _unsampled(self, totals: RouteTotalsSnapshot | None) -> int | None:
-        """The requests not recorded in full, ``None`` when that is not known: a route beyond the counted ones does not
-        say how many of its requests were sampled."""
+        """The requests the sampler did not select, those kept for how they ended included; ``None`` when that is not
+        known: a route beyond the counted ones does not say how many of its requests were sampled."""
         if self.journal.sampler is not None and (totals is None or totals.overflow):
             return None
         return sum(row.requests - row.sampled for row in totals.routes) if totals is not None else 0
