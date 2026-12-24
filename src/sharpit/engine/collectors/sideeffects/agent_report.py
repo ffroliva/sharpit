@@ -6,6 +6,8 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+from sharpit.engine.sensors.sinks.checks import GroupStatus
+
 # SideEffectsService.LIMITATION_VALUES, _NETWORK and _FILES, BootUI -> sharpit (see the adaptation table, F11)
 LIMITATION_VALUES = (
     "A process row shows the command's file name only, never its arguments or its environment, which can hold "
@@ -25,6 +27,31 @@ LIMITATION_SENSORS: Mapping[str, frozenset[str]] = {
     LIMITATION_NETWORK: frozenset({"network"}),
     LIMITATION_FILES: frozenset({"files"}),
 }
+# SideEffectsAgentReport's last five keys, and what its short constructor gives them: not known, never zero
+REQUEST_VALUES_UNKNOWN: Mapping[str, int | None] = {
+    "requestValueMatching": None,
+    "unconfirmedSinkMatches": 0,
+    "requestValuesHeld": -1,
+    "requestValueChecksSkipped": -1,
+    "requestValueChecks": -1,
+}
+REQUEST_VALUE_KEYS = tuple(REQUEST_VALUES_UNKNOWN)
+# SideEffectsService.agentReport (:1171-1187): the counters of what matching left out
+_SKIPPED = (
+    "tableFull",
+    "valuesTooLong",
+    "valuesOverCount",
+    "pairsSkipped",
+    "expired",
+    "partial",
+    "overflow",
+    "stopped",
+    "busy",
+    "refusedHandoff",
+    "dropped",
+    "notKept",
+    "errors",
+)
 DEFAULT_LIMIT, MAX_LIMIT = 20, 500  # SideEffectsAgentReport.DEFAULT_LIMIT, SideEffectsService.MAX_LIMIT
 _REQUEST_ID = re.compile(r"[0-9a-f]{16}")
 # SideEffectsService.matches: the fields of a built row DTO a query is compared with, never ``detail``
@@ -62,6 +89,32 @@ def no_match_line(asked: str) -> str:
     return f'No row matched "{asked}": call get_side_effects without a query to list them.{clause}'
 
 
+def _count(holder: Mapping[str, int], *keys: str) -> int:
+    """A sum of the holder's counters; -1 when one is missing, which cannot say that nothing was left out."""
+    # ported: SideEffectsService.holderCount (:1211-1221)
+    counts = [holder.get(key, -1) for key in keys]
+    return -1 if min(counts) < 0 else sum(counts)
+
+
+def request_values(
+    holder: Mapping[str, int] | None, on: bool, unconfirmed: int, sinks: Sequence[GroupStatus], interrupted: bool
+) -> dict[str, int | None]:
+    """How far request values were matched, for a reader that must tell "nothing reached a sink" from "not checked"."""
+    counters = holder or {}
+    skipped = _count(counters, *_SKIPPED)
+    if any(sink.reason is not None for sink in sinks):  # off: the calls it did not see are not counted anywhere
+        skipped = -1
+    if skipped >= 0:
+        skipped += sum(sink.errors + sink.unread for sink in sinks) + interrupted
+    return {
+        "requestValueMatching": on and holder is not None,
+        "unconfirmedSinkMatches": unconfirmed,
+        "requestValuesHeld": _count(counters, "values"),
+        "requestValueChecksSkipped": skipped,
+        "requestValueChecks": _count(counters, "checks"),
+    }
+
+
 def agent_dto(
     available: bool,
     reason: str | None,
@@ -70,6 +123,7 @@ def agent_dto(
     listed: Sequence[Mapping[str, Any]],
     matched: int,
     limitations: list[str],
+    values: Mapping[str, int | None] = REQUEST_VALUES_UNKNOWN,
 ) -> dict[str, Any]:
     """``SideEffectsAgentReport``, keys in BootUI's order."""
     return {
@@ -81,4 +135,5 @@ def agent_dto(
         "rows": list(listed),
         "omitted": matched - len(listed),
         "limitations": limitations,
+        **values,
     }

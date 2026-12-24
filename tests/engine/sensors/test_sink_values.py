@@ -25,6 +25,7 @@ from sharpit.engine.sensors.sinks.values import (
     F_SEEN,
     F_STOPPED,
     MAX_CHECKS,
+    MAX_LENGTH,
     MAX_QUERY,
     MAX_SCAN,
     MAX_VALUES,
@@ -512,10 +513,15 @@ def test_status_keys_are_exactly_the_ones_an_output_reads() -> None:
         "tableFull",
         "valuesTooLong",
         "valuesOverCount",
+        "credentialsNotHeld",
         "checks",
         "partial",
         "stopped",
         "busy",
+        "values",
+        "expired",
+        "overflow",
+        "pairsSkipped",
         "notKept",
         "dropped",
     )
@@ -551,10 +557,15 @@ def test_a_fixed_event_sequence_pins_the_holder_counters() -> None:
         "tableFull": 0,
         "valuesTooLong": 0,
         "valuesOverCount": 0,
+        "credentialsNotHeld": 0,
         "checks": MAX_CHECKS + 1,
         "partial": 3,
         "stopped": 1,
         "busy": 0,
+        "values": 2,
+        "expired": 0,
+        "overflow": 0,
+        "pairsSkipped": 0,
         "notKept": 0,
         "dropped": 0,
     }
@@ -644,3 +655,216 @@ def test_no_parameter_hash_is_kept_when_the_spans_may_not_cover_the_text() -> No
     match = RequestValues().match(info("a=alpha&b=bravo"), "alpha bravo " + "alpha " * 20, "file")
     assert match.flags & F_OVERFLOW
     assert match.hashes == ()
+
+
+CREDENTIAL_NAMES = (
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "apikey",
+    "api-key",
+    "api_key",
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+)
+
+
+@pytest.mark.parametrize("name", [*CREDENTIAL_NAMES, "Token", "API_KEY", "to%6Ben"])
+def test_a_value_named_like_a_credential_is_held_for_redaction_only(name: str) -> None:
+    # adapted from: RequestValues.bridgeSensitiveName and AgentRequestValues.isExactCredentialName, which hold no value
+    match = RequestValues().match(info(f"{name}=plainword"), "/srv/plainword/a.txt", "file")
+    assert match.redact_only == frozenset(match.names)
+    assert match.redacted == f"/srv/{{{match.names[0]}}}/a.txt"
+
+
+@pytest.mark.parametrize("name", ["session_id", "auth", "access_token", "tokens", "keyword", "author", "%ZZ", "a b"])
+def test_only_the_exact_credential_names_are_held_for_redaction_only(name: str) -> None:
+    # ported: AgentRequestValuesTests.structuredBodiesCustomHeadersAndCrossPlatformFilePathsPreserveRedactionAndFilterSecrets  # noqa: E501
+    match = RequestValues().match(info(f"{name}=plainword"), "/srv/plainword/a.txt", "file")
+    assert len(match.names) == 1
+    assert match.redact_only == frozenset()
+
+
+@pytest.mark.parametrize("query", ["token=plainword&q=plainword", "q=plainword&token=plainword"])
+def test_a_value_given_under_a_credential_name_and_another_one_belongs_to_the_other(query: str) -> None:
+    held = RequestValues()
+    match = held.match(info(query), "/srv/plainword", "file")
+    assert match.names == ("q",)
+    assert match.redact_only == frozenset()
+    assert held.status()["values"] == 1
+
+
+def test_a_credential_value_has_no_hash_and_leaves_the_one_of_another_parameter() -> None:
+    def hashes(token: str, q: str) -> tuple[int, ...]:
+        return RequestValues().match(info(f"token={token}&q={q}"), f"/srv/{token}/{q}", "file").hashes
+
+    first, other_token, other_q = (
+        hashes("plainword", "alpha"),
+        hashes("otherword", "alpha"),
+        hashes("plainword", "bravo"),
+    )
+    assert first[0] == 0
+    assert first[1] == other_token[1] != 0
+    assert first[1] != other_q[1]
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [("../../etc/passwd", "a\\..\\..\\etc\\passwd"), ("..\\x\\y", "a/../x/y")],
+    ids=["slashes given", "backslashes given"],
+)
+def test_a_separator_of_a_file_path_matches_either_way_and_keeps_the_length(value: str, text: str) -> None:
+    # ported: AgentRequestValuesTests.structuredBodiesCustomHeadersAndCrossPlatformFilePathsPreserveRedactionAndFilterSecrets  # noqa: E501
+    match = RequestValues().match(info(path={"f": value}), text, "file")
+    assert match.spans == ((0, 2, len(text)),)
+    assert match.redacted == text[:2] + "{f}"
+
+
+def test_file_separators_match_with_a_common_prefix() -> None:
+    # the prefix the values share is written with the separator the path does not have
+    match = RequestValues().match(info(path={"a": "in\\q3\\x", "b": "in\\q3\\y"}), "/srv/in/q3/y", "file")
+    assert match.names == ("b",)
+
+
+def test_file_separators_match_in_a_partly_scanned_path() -> None:
+    match = RequestValues().match(info(path={"f": "..\\etc"}), "../etc" + "x" * MAX_SCAN, "file")
+    assert match.names == ("f",)
+
+
+def test_a_path_value_set_after_the_first_file_check_matches_with_either_separator() -> None:
+    held, request = RequestValues(), info("a=zzzz")
+    held.match(request, "in/quarterly", "file")
+    assert request.scope is not None
+    request.scope["path_params"] = {"name": "in\\quarterly"}
+    assert held.match(request, "in/quarterly", "file").names == ("name",)
+
+
+@pytest.mark.parametrize("more", ["", "x" * MAX_SCAN], ids=["whole", "partly scanned"])
+@pytest.mark.parametrize("kind", ["sql", "command", "url", "expression", "template"])
+def test_a_separator_outside_a_file_path_matches_only_as_given(kind: Any, more: str) -> None:
+    held, text = RequestValues(), "x ../etc" + more
+    assert held.match(info(path={"f": "..\\etc"}), text, kind).names == ()
+    assert held.match(info(path={"f": "../etc"}, request_id="b" * 16), text, kind).names == ("f",)
+
+
+def test_a_parameter_name_may_hold_a_colon() -> None:
+    # adapted from: RequestValues.validName (:603-625)
+    match = RequestValues().match(info("filter:name=alpha"), "x/alpha", "file")
+    assert match.names == ("filter:name",)
+
+
+def test_the_status_counts_the_values_kept_for_matching() -> None:
+    held, request = RequestValues(), info("a=alpha&b=bravo&short=abc&again=alpha&token=plainword")
+    held.match(request, "x/none", "file")
+    assert held.status()["values"] == 2
+    assert request.scope is not None
+    request.scope["path_params"] = {"id": "charlie"}
+    held.match(request, "x/other", "file")
+    assert held.status()["values"] == 3
+    held.end(request.id)
+    assert held.status()["values"] == 3
+
+
+def test_a_request_with_credential_values_only_counts_no_check() -> None:
+    held, request = RequestValues(), info("token=plainword")
+    held.match(request, "x/none", "file")
+    held.match(request, "y" * (MAX_SCAN + 1), "file")
+    assert held.status()["checks"] == 0
+
+
+def test_a_long_credential_value_is_no_gap_in_matching() -> None:
+    # adapted from: RequestValues.add (:562-566), which leaves the name out before it reads the length
+    held = RequestValues()
+    held.match(info("token=" + "x" * 300), "x/none", "file")
+    assert held.status()["valuesTooLong"] == 0
+
+
+def test_a_credential_value_past_the_last_one_kept_is_no_gap_in_matching() -> None:
+    # adapted from: RequestValues.add (:562-566)
+    query = "&".join(f"p{i}=value{i:02d}" for i in range(MAX_VALUES))
+    credential, other = RequestValues(), RequestValues()
+    credential.match(info(f"{query}&token=plainword"), "x/none", "file")
+    other.match(info(f"{query}&q=plainword"), "x/none", "file")
+    assert credential.status()["valuesOverCount"] == 0
+    assert other.status()["valuesOverCount"] == 1
+
+
+_FULL = "&".join(f"p{i}=value{i:02d}" for i in range(MAX_VALUES))
+
+
+@pytest.mark.parametrize(
+    ("query", "count"),
+    [
+        ("token=" + "x" * (MAX_LENGTH + 1), 1),
+        ("token=abc&password=" + "x" * 300, 2),
+        (f"{_FULL}&token=plainword", 1),
+        (f"{_FULL}&token=value00", 0),
+        ("token=" + "x" * MAX_LENGTH, 0),
+        ("token=&password=plainword", 0),
+        ("q=abc&name=" + "x" * 300, 0),
+        (f"{_FULL}&q=plainword", 0),
+    ],
+    ids=[
+        "long",
+        "short and long",
+        "past the last",
+        "held already",
+        "held",
+        "empty",
+        "not credentials",
+        "no credential",
+    ],
+)
+def test_a_credential_value_that_cannot_be_held_has_a_count_of_its_own(query: str, count: int) -> None:
+    # adapted from: RequestValues.add (:562-566): BootUI holds and redacts no such value, so it has nothing to count
+    held = RequestValues()
+    held.match(info(query), "x/none", "file")
+    assert held.status().get("credentialsNotHeld") == count
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "a=alpha&b=%ZZbad",
+        "a=alpha&" + "x=" + "y" * MAX_QUERY,
+        "&".join(f"p{i}=v{i % 3}" for i in range(65)),
+        "&".join(f"p{i}=v+{i % 3}" for i in range(65)),
+    ],
+    ids=["undecodable", "long", "pairs", "decoded-pairs"],
+)
+def test_a_query_read_in_part_is_counted(query: str) -> None:
+    # adapted from: AgentRequestValues.Values.add and addQuery (:310-313, :638-640), the adapter's own skips
+    held = RequestValues()
+    held.match(info(query, path={"id": "charlie"}), "x/none", "file")
+    assert held.status()["pairsSkipped"] == 1
+
+
+def test_a_request_whose_only_value_cannot_be_read_is_counted_once() -> None:
+    held, request = RequestValues(), info("b=%ZZbad", path={})
+    held.match(request, "x/none", "file")
+    held.match(request, "x/other", "file")
+    assert held.status()["pairsSkipped"] == 1
+
+
+def test_a_query_read_whole_is_no_gap() -> None:
+    held = RequestValues()
+    held.match(info("a=alpha&b=b+c&flag&short=1"), "x/none", "file")
+    assert held.status()["pairsSkipped"] == 0
+
+
+def test_a_path_value_of_another_type_is_counted() -> None:
+    held = RequestValues()
+    held.match(info(path={"id": "charlie", "when": object()}), "x/none", "file")
+    assert held.status()["pairsSkipped"] == 1
+
+
+def test_an_expired_request_and_an_overflowed_text_are_counted() -> None:
+    now = [0.0]
+    held = RequestValues(clock=lambda: now[0])
+    held.match(info("v=needle"), "needle " * 9, "command")
+    assert held.status()["overflow"] == 1
+    now[0] = DEADLINE_SECONDS + 1
+    held.end("b" * 16)
+    assert held.status()["expired"] == 1

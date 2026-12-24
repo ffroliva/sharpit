@@ -194,6 +194,7 @@ TIMING_MODULES = (
     "test_url_sink_overhead.py",  # lane L3.10b: security-sinks outbound URL subscribed-event budgets
     "test_security_checks_overhead.py",  # the security checks: a watched call, a request start and a request end
     "test_text_sink_overhead.py",  # the security-sinks text sinks: a compile event, ignored and matched
+    "test_store_overhead.py",  # the Side Effects store: a new match when the table is full
     "test_http_journal_overhead.py",  # lane W5a P-http: journal on vs off per request
     "test_log_journal_overhead.py",  # lane W5a P-log: journal on vs off per WARN record
     "test_connection_journal_overhead.py",  # lane W5a P-connection: journal on vs off per released connection

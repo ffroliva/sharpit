@@ -13,7 +13,7 @@ import pytest
 
 from sharpit.engine.capture import frames
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST, RequestInfo
-from sharpit.engine.collectors.sideeffects.store import Row, RowKey
+from sharpit.engine.collectors.sideeffects.store import Row, RowKey, _stands_alone
 from sharpit.engine.sensors.sinks import (
     F_BUSY,
     F_SEEN,
@@ -25,7 +25,8 @@ from sharpit.engine.sensors.sinks import (
     unchecked,
 )
 from sharpit.engine.sensors.sinks.matcher import _KIND_LABELS
-from sharpit.engine.sensors.sinks.values import _KIND_SALTS, Kind
+from sharpit.engine.sensors.sinks.values import _KIND_SALTS, MAX_VALUES, Kind
+from sharpit.engine.sqltext import Dialect
 from sharpit.fastapi import sink_ownership
 
 
@@ -365,7 +366,6 @@ def test_sql_sink_row_size_matches_flat_walk() -> None:
 
 
 def test_check_sql_drops_target_on_partial_scan() -> None:
-    from sharpit.engine.sqltext import Dialect
 
     matcher = SinkMatcher("ctx", on=True, owner=lambda _scope: "app:fn")
     pad = "SELECT * FROM t WHERE n = 'alice' AND c IN (" + "1," * 8200
@@ -379,7 +379,6 @@ def test_check_sql_drops_target_on_partial_scan() -> None:
 @pytest.mark.parametrize("case", ["partial", "overflow"])
 def test_check_sql_skips_secret_pass_and_drops_target_when_not_kept(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
     from sharpit.engine.sensors.sinks import sql as sql_module
-    from sharpit.engine.sqltext import Dialect
 
     calls: list[str] = []
     real_secret_spans = sql_module.secret_spans
@@ -405,7 +404,6 @@ def test_check_sql_skips_secret_pass_and_drops_target_when_not_kept(monkeypatch:
 
 
 def test_check_sql_drops_target_and_keeps_positions_after_per_request_render_budget() -> None:
-    from sharpit.engine.sqltext import Dialect
 
     matcher = SinkMatcher("ctx", on=True, owner=lambda _scope: "app:fn")
     req = info("name=alice&sort=created_at", request_id="b" * 16)
@@ -615,3 +613,101 @@ def test_every_sink_kind_has_a_repeat_key_and_a_label() -> None:
     assert set(_KIND_SALTS) == kinds
     assert set(_KIND_LABELS) == kinds
     assert len(set(_KIND_SALTS.values())) == len(kinds)
+
+
+@pytest.mark.parametrize(
+    ("query", "parameters"),
+    [("token=plainword", []), ("token=plainword&q=alpha", ["q"]), ("token=plainword&session_id=alpha", ["session_id"])],
+)
+def test_a_credential_parameter_gives_no_sql_row_and_its_value_is_redacted(query: str, parameters: list[str]) -> None:
+    # adapted from: RequestValues.bridgeSensitiveName
+    req = info(query)
+    matcher = SinkMatcher("ctx", on=True, owner=lambda scope: "")
+    rows = matcher.check_sql("SELECT * FROM t WHERE a = 'plainword' AND b = 'alpha'", Dialect.POSTGRESQL, req)
+    assert [row["parameter"] for row in rows] == parameters
+    assert "plainword" not in repr(rows)
+
+
+def test_a_credential_only_statement_spends_no_masking_budget() -> None:
+    req = info("token=plainword&q=alpha")
+    matcher = SinkMatcher("ctx", on=True, owner=lambda scope: "")
+    for i in range(20):
+        matcher.check_sql(f"SELECT 'plainword', {i}, '{'x' * 8000}'", Dialect.POSTGRESQL, req)
+    rows = matcher.check_sql("SELECT * FROM t WHERE b = 'alpha'", Dialect.POSTGRESQL, req)
+    assert [row["target"] for row in rows] == ["SELECT * FROM t WHERE b = '{q}'"]
+
+
+_NEEDLES = ", ".join(["'needle'"] * 8)
+
+
+@pytest.mark.parametrize(
+    ("credentials", "before", "last"),
+    [
+        ("&".join(f"token=secret{i:02d}" for i in range(MAX_VALUES)), [], "SELECT 'alice'"),
+        ("token=needle", [], f"SELECT 'alice', {_NEEDLES}"),
+        ("token=needle", [f"SELECT 'needle', {i % 10}" for i in range(300)], "SELECT 'alice'"),
+    ],
+    ids=["the values held", "the places of a text", "the checks of a request"],
+)
+def test_a_held_credential_takes_room_from_another_parameter(credentials: str, before: list[str], last: str) -> None:
+    # adapted from: RequestValues.bridgeSensitiveName: BootUI holds no credential, so each of these gives a row there
+    shown: list[list[object]] = []
+    for query in (f"{credentials}&q=alice", "q=alice"):
+        matcher, req = SinkMatcher("ctx", on=True, owner=lambda scope: ""), info(query)
+        for statement in before:
+            matcher.check_sql(statement, Dialect.POSTGRESQL, req)
+        rows = matcher.check_sql(last, Dialect.POSTGRESQL, req)
+        shown.append([row["parameter"] for row in rows if _stands_alone(row)])
+    assert shown == [[], ["q"]]
+
+
+@pytest.mark.parametrize(
+    ("query", "parameters"),
+    [("api_key=plainword", []), ("api_key=plainword&q=alpha", ["q"]), ("api_key=plainword&auth=alpha", ["auth"])],
+)
+def test_a_credential_parameter_gives_no_url_row(query: str, parameters: list[str]) -> None:
+    # adapted from: RequestValues.bridgeSensitiveName
+    REQUEST.set(info(query))
+    sensor = SecuritySinksSensor(SinkMatcher("ctx", on=True, owner=lambda scope: ""))
+    rows = sensor.record("urllib.Request", ("http://example.test/plainword/alpha", None, {}, "GET"))
+    assert [row["parameter"] for row in rows] == parameters
+    assert "plainword" not in repr(rows)
+
+
+def test_a_match_the_endpoint_does_not_own_and_an_internal_error_are_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+    # adapted from: RequestValues.callerRequest (:1466-1496), which counts the work it refuses
+    req, values = info("q=alpha"), RequestValues()
+    matcher = SinkMatcher("ctx", on=True, values=values, owner=lambda scope: None)
+    matcher.check_sql("SELECT 'alpha'", Dialect.POSTGRESQL, req)
+    assert matcher.holder_status()["refusedHandoff"] == 1
+
+    def broken(*_args: Any) -> NoReturn:
+        raise RuntimeError
+
+    monkeypatch.setattr(values, "match", broken)
+    matcher.check("SELECT 'alpha'", "sql", req)
+    assert matcher.holder_status()["errors"] == 1
+
+
+def test_an_unowned_match_of_a_credential_parameter_is_no_gap() -> None:
+    matcher = SinkMatcher("ctx", on=True, owner=lambda scope: None)
+    matcher.check_sql("SELECT 'plainword'", Dialect.POSTGRESQL, info("token=plainword"))
+    assert matcher.holder_status()["refusedHandoff"] == 0
+
+
+@pytest.mark.parametrize("kind", ["sql", "url", "file"])
+def test_a_parameter_name_with_a_colon_is_shown_whole(kind: Kind) -> None:
+    REQUEST.set(request := info("filter:name=alpha"))
+    matcher = SinkMatcher("ctx", on=True, owner=lambda scope: "")
+    if kind == "sql":
+        rows = matcher.check_sql("SELECT * FROM t WHERE b = 'alpha'", Dialect.POSTGRESQL, request)
+        target = "SELECT * FROM t WHERE b = '{filter:name}'"
+    elif kind == "url":
+        rows = SecuritySinksSensor(matcher).record("urllib.Request", ("http://example.test/x/alpha", None, {}, "GET"))
+        target = "http://example.test/x/{filter:name}"
+    else:
+        match = matcher.check("x/alpha", "file")
+        assert match is not None
+        target = "x/{filter:name}"
+        rows = matcher.rows("file", match, "x/alpha", match.redacted)
+    assert [(row["parameter"], row["target"]) for row in rows] == [("filter:name", target)]

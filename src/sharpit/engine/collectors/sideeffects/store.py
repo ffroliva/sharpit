@@ -8,9 +8,10 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
+from heapq import heappop, heappush, heapreplace
 from itertools import combinations
-from typing import Protocol, cast, runtime_checkable
+from typing import NamedTuple, Protocol, cast, runtime_checkable
 
 from sharpit.engine.collectors.sideeffects import wording
 from sharpit.engine.collectors.sideeffects.pending import Pending
@@ -29,6 +30,8 @@ def epoch_ms() -> int:
 
 
 def _as_int(value: object, default: int = 0) -> int:
+    if type(value) is int:
+        return value
     if isinstance(value, int):
         return value
     if isinstance(value, str):
@@ -71,8 +74,7 @@ class StoreRow:
     standalone: bool = False
 
 
-@dataclass(frozen=True, slots=True)
-class RowKey:
+class RowKey(NamedTuple):  # built and hashed for every row a read drains
     scope: str
     attribution: str
     sensor: str
@@ -181,7 +183,7 @@ class Row:
         )
 
     def shown(self) -> bool:
-        return self.standalone or self.confirmed()
+        return self.standalone or (len(self.confirmations) > 1 and self.confirmed())
 
     def _add_exemplar(self, request_id: str | None) -> None:
         if request_id is not None and len(self.exemplars) < EXEMPLARS and request_id not in self.exemplars:
@@ -306,7 +308,10 @@ class SideEffectsStore:
         self._clears = 0
         self._cleared = 0
         self._unconfirmed_past_cap = 0
+        self._waiting: list[tuple[int, int, Row]] = []  # a heap of the matches not shown when added: seen, order, row
+        self._added = 0
         self._folded = 0
+        self._lost: dict[str, int] = {}
 
     def _view(self, sensor: str) -> list[Row]:
         """The store's rows as a read shows them (ST:1334-1363): without HTTP Exchanges route rows merge under
@@ -317,7 +322,7 @@ class SideEffectsStore:
             if row.key.sensor != sensor:
                 continue
             hide_route = hide and row.key.scope == "route"
-            key = replace(row.key, attribution=ROUTE_HIDDEN) if hide_route else row.key
+            key = row.key._replace(attribution=ROUTE_HIDDEN) if hide_route else row.key
             target = merged.get(key)
             if target is None:
                 target = merged[key] = Row(key)
@@ -338,12 +343,36 @@ class SideEffectsStore:
         self._rows_per_sensor[sensor] = 0
         if sensor == "security-sinks":
             self._unconfirmed_past_cap = 0
+            self._waiting.clear()
+
+    def _evict_unconfirmed(self) -> bool:
+        """Remove the least recently seen match that is not shown, counted as not shown; whether there was one."""
+        # ported: SideEffectsStore.evictUnconfirmed (:1243-1260), which scans every row for each new one; the heap finds
+        # the same row. A row is only ever seen later and never hidden again, so an entry is corrected when met.
+        while self._waiting:
+            seen, order, row = self._waiting[0]
+            if row.shown():
+                heappop(self._waiting)
+            elif row.last_seen != seen:
+                heapreplace(self._waiting, (row.last_seen, order, row))
+            else:
+                heappop(self._waiting)
+                del self._store_rows[row.key]
+                self._rows_per_sensor["security-sinks"] -= 1
+                self._unconfirmed_past_cap += row.count
+                return True
+        return False
+
+    def _at_cap(self, sensor: str) -> bool:
+        full = self._rows_per_sensor.get(sensor, 0) >= self._max_rows_per_sensor
+        return full or len(self._store_rows) >= self._max_rows
 
     def _fold_other(self, row: Mapping[str, object], sensor: str, kind: str, count: int) -> None:
         other_key = RowKey("other", OTHER, sensor, kind, OTHER, None, None, None)
         other_row = self._store_rows.get(other_key)
         if other_row is None:
             if len(self._store_rows) >= self._max_rows + len(RINGED):
+                self._lost[sensor] = self._lost.get(sensor, 0) + count
                 return
             other_row = Row(other_key)
             self._store_rows[other_key] = other_row
@@ -379,19 +408,21 @@ class SideEffectsStore:
             existing.add(row, req_id_str, clock=self._clock)
             return
 
-        per_sensor = self._rows_per_sensor.get(sensor, 0)
-        at_cap = per_sensor >= self._max_rows_per_sensor or len(self._store_rows) >= self._max_rows
-        if at_cap:
-            if sensor == "security-sinks" and not _stands_alone(row):
+        if self._at_cap(sensor):
+            if _stands_alone(row):
+                self._fold_other(row, sensor, kind, count)
+                return
+            if not self._evict_unconfirmed() or len(self._store_rows) >= self._max_rows:
                 self._unconfirmed_past_cap += count
                 return
-            self._fold_other(row, sensor, kind, count)
-            return
 
         new_row = Row(key)
         new_row.add(row, req_id_str, clock=self._clock)
         self._store_rows[key] = new_row
-        self._rows_per_sensor[sensor] = per_sensor + 1
+        self._rows_per_sensor[sensor] = self._rows_per_sensor.get(sensor, 0) + 1
+        if not new_row.shown():
+            self._added += 1
+            heappush(self._waiting, (new_row.last_seen, self._added, new_row))
 
     def _offer(self, row: dict[str, object]) -> None:
         """Aggregate a row now, or queue it for its route; a row with no request needs no route (ST:970-978)."""
@@ -443,12 +474,15 @@ class SideEffectsStore:
         return len(visible), sum(r.count for r in visible)
 
     def unconfirmed(self) -> int:
-        """Return the count of unconfirmed security-sinks matches."""
-        return self._unconfirmed_past_cap + sum(1 for row in self._view("security-sinks") if not self._is_visible(row))
+        """Return the count of security-sinks matches waiting for their route or for a second request."""
+        waiting = self.pending.unconfirmed() if self.pending is not None else 0
+        hidden = sum(1 for row in self._view("security-sinks") if not self._is_visible(row))
+        return self._unconfirmed_past_cap + waiting + hidden
 
     def dropped(self, sensor: str) -> int:
-        """Return the observations of sensor the pending list had no room for (SideEffectsStore.dropped)."""
-        return self.pending.dropped_by_sensor.get(sensor, 0) if self.pending is not None else 0
+        """Return the observations of sensor that the pending list or the table had no room for."""
+        waiting = self.pending.dropped_by_sensor.get(sensor, 0) if self.pending is not None else 0
+        return waiting + self._lost.get(sensor, 0)
 
     def folded(self) -> int:
         """Return operations counted in Other rows."""
@@ -467,6 +501,7 @@ class SideEffectsStore:
         self._store_rows.clear()
         self._rows_per_sensor.clear()
         self._unconfirmed_past_cap = 0
+        self._waiting.clear()
         self._folded = 0
         self._cleared_at = now
         if self.pending is not None:

@@ -2,6 +2,9 @@
 
 A row names the parameters and never the text around them, which may hold a literal secret. Where a value stands in the
 text is not known, so a row is shown only once a second request confirms that the text varies with the value.
+
+Jinja2 is watched from the first request after its import: a template that the importing request parses is not checked,
+and no counter tells.
 """
 
 from __future__ import annotations

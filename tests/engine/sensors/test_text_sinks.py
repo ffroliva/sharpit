@@ -310,6 +310,19 @@ def test_a_template_library_imported_late_is_read_from_the_next_request(host: Ho
     assert [(row["kind"], row["target"], row["positionUnknown"]) for row in host.rows()] == [("template", "{q}", True)]
 
 
+def test_the_request_that_imports_the_template_library_is_not_read_and_no_counter_tells(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host.lane.request_started()
+    module = ModuleType(JINJA)
+    exec(JINJA_SOURCE, module.__dict__)
+    monkeypatch.setitem(sys.modules, JINJA, module)
+    before = host.lane.holder_status()
+    _in_request(module.Environment().from_string, "Hi alice")
+    assert host.rows() == []
+    assert host.lane.holder_status() == before
+
+
 def test_a_template_expression_is_one_row(host: Host, jinja: Callable[..., Any]) -> None:
     environment = jinja()
     _in_request(environment.compile_expression, "alice == 1")
