@@ -101,12 +101,18 @@ def refusal(snapshot: Snapshot) -> str | None:
 
 def _uncounted(snapshot: Snapshot, totals: RouteTotalsSnapshot) -> str | None:
     """Why the run's counts leave open which routes were reached: requests they give no route, and no event shows."""
-    if totals.overflow:
+    records = snapshot.records.get("http", ())
+    held = sum(map(_templated, records))
+    counted_apart = sum(row.requests for row in totals.routes if row.matched)
+    if totals.overflow and (lost := counted_apart + totals.overflow - held) > 0:
         return (
-            f"{counted(totals.overflow, 'request')} went to routes beyond the {MAX_ROUTES} this run counts one by one, "
-            "so declared routes cannot be classified as not exercised."
+            f"{counted(totals.overflow, 'request')} went to routes beyond the {MAX_ROUTES} this run counts one by one "
+            f"(a method and a route together are one), and {counted(lost, 'request')} of the run "
+            f"{'has' if lost == 1 else 'have'} no recorded event left, so declared routes cannot be classified as not "
+            "exercised. Restart the application with a larger journal (SHARPIT_RUNTIME_JOURNAL_MAX_EVENTS, "
+            "SHARPIT_RUNTIME_JOURNAL_MAX_BYTES) and run again: clearing the recording does not bring the list back."
         )
-    held = sum(not _templated(r) for r in snapshot.records.get("http", ()))  # ``_unmatched_declared`` reads their paths
+    held = len(records) - held  # ``_unmatched_declared`` reads their paths
     if (unseen := sum(row.requests for row in totals.routes if not row.matched) - held) > 0:
         return (
             f"{counted(unseen, 'request')} without a matched route {'has' if unseen == 1 else 'have'} no recorded "

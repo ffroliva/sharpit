@@ -136,19 +136,50 @@ def test_evicted_events_of_another_source_keep_the_list():
     assert service(journal).report()["notExercised"] == ["GET /uncalled"]
 
 
-@pytest.mark.parametrize("beyond", [1, 2])
-def test_requests_beyond_the_counted_routes_refuse_the_list_with_their_number(beyond):
+def test_requests_beyond_the_counted_routes_keep_the_list_while_every_request_is_stored():
     journal = RuntimeJournal()
-    for i in range(MAX_ROUTES):
+    for i in range(MAX_ROUTES + 1):
         journal.offer(_called(f"/r/{i}"))
-    for _ in range(beyond):
-        journal.offer(_called("/beyond"))
-    report = service(journal).report()
+    report = service(journal, [*(route(f"/r/{i}") for i in range(MAX_ROUTES + 1)), route()]).report()
+    assert report["notExercised"] == ["GET /uncalled"]
+
+
+def test_refused_methods_beyond_the_counted_routes_keep_the_list_while_every_request_is_stored():
+    journal = RuntimeJournal()
+    paths = [f"/r/{i}" for i in range(70)]
+    for path in paths:
+        for method in ("POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD", "TRACE", "CONNECT"):
+            journal.offer(_called(path, method, status=405))
+    report = service(journal, [*map(route, paths), route()]).report()
+    assert len(report["notExercised"]) == 71
+
+
+@pytest.mark.parametrize(("beyond", "went"), [(1, "1 request"), (2, "2 requests")])
+def test_requests_beyond_the_counted_routes_refuse_the_list_once_a_request_has_no_event(beyond, went):
+    def reported(max_events):
+        journal = RuntimeJournal(max_events=max_events)
+        for i in range(MAX_ROUTES):
+            journal.offer(_called(f"/r/{i}"))
+        for _ in range(beyond):
+            journal.offer(_called("/beyond"))
+        return service(journal, [route("/beyond"), route()]).report()
+
+    report = reported(max_events=MAX_ROUTES + beyond - 1)
     assert report["notExercised"] == []
     assert (
-        f"{beyond} request{'s' if beyond > 1 else ''} went to routes beyond the {MAX_ROUTES} this run counts one by "
-        "one, so declared routes cannot be classified as not exercised."
+        f"{went} went to routes beyond the {MAX_ROUTES} this run counts one by one (a method and a route together are "
+        "one), and 1 request of the run has no recorded event left, so declared routes cannot be classified as not "
+        "exercised. Restart the application with a larger journal (SHARPIT_RUNTIME_JOURNAL_MAX_EVENTS, "
+        "SHARPIT_RUNTIME_JOURNAL_MAX_BYTES) and run again: clearing the recording does not bring the list back."
     ) in report["limitations"]
+    assert reported(max_events=MAX_ROUTES + beyond)["notExercised"] == ["GET /uncalled"]
+
+
+def test_requests_beyond_the_counted_routes_that_were_only_counted_refuse_the_list():
+    journal = RuntimeJournal(sampler=_CountedOnly())
+    for i in range(MAX_ROUTES + 1):
+        journal.count_unsampled("GET", f"/r/{i}", 200, 1_000, 1)
+    assert service(journal).report()["notExercised"] == []
 
 
 def test_as_many_routes_as_the_run_counts_keep_the_list():
