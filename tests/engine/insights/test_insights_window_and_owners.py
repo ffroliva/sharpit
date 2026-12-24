@@ -392,7 +392,8 @@ def test_a_stored_failure_that_was_not_selected_does_not_read_as_an_unrecorded_r
     ) in report["limitations"]
 
 
-UNKNOWN_UNSAMPLED = "How many requests the request sampling did not select is not known: the observations may lack the evidence of some."
+UNKNOWN_UNSAMPLED = "How many requests the request sampling did not select is not known: the observations may lack "
+    "the evidence of some."
 
 
 def _overflowed(sampler: RequestSampler | None) -> RuntimeJournal:

@@ -109,9 +109,9 @@ def _uncounted(snapshot: Snapshot, totals: RouteTotalsSnapshot) -> str | None:
     if totals.overflow and (lost := counted_apart + totals.overflow - held) > 0:
         return (
             f"{counted(totals.overflow, 'request')} went to routes beyond the {MAX_ROUTES} this run counts one by one "
-            f"(a method and a route together are one), and {counted(lost, 'request')} of the run "
-            f"{'has' if lost == 1 else 'have'} no recorded event left, so declared routes cannot be classified as not "
-            "exercised. Restart the application with a larger journal (SHARPIT_RUNTIME_JOURNAL_MAX_EVENTS, "
+            f"(a method and a route together are one), and {counted(lost, 'request')} with a matched "
+            f"route {'has' if lost == 1 else 'have'} no recorded event left, so declared routes cannot be classified as "
+            "not exercised. Restart the application with a larger journal (SHARPIT_RUNTIME_JOURNAL_MAX_EVENTS, "
             "SHARPIT_RUNTIME_JOURNAL_MAX_BYTES) and run again: clearing the recording does not bring the list back."
         )
     return None

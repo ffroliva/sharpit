@@ -168,7 +168,7 @@ def test_requests_beyond_the_counted_routes_refuse_the_list_once_a_request_has_n
     assert report["notExercised"] == []
     assert (
         f"{went} went to routes beyond the {MAX_ROUTES} this run counts one by one (a method and a route together are "
-        "one), and 1 request of the run has no recorded event left, so declared routes cannot be classified as not "
+        "one), and 1 request with a matched route has no recorded event left, so declared routes cannot be classified as not "
         "exercised. Restart the application with a larger journal (SHARPIT_RUNTIME_JOURNAL_MAX_EVENTS, "
         "SHARPIT_RUNTIME_JOURNAL_MAX_BYTES) and run again: clearing the recording does not bring the list back."
     ) in report["limitations"]
