@@ -6,6 +6,7 @@ adapted from: AbstractCliConformanceTest.testCliAgentCommandsSayTheAgentIsNotAtt
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Iterator
 from pathlib import Path
@@ -206,6 +207,137 @@ def test_the_tool_leaks_neither_a_request_value_nor_a_secret_looking_name(tmp_pa
     assert all(SEEDED not in body for body in bodies)
     assert all(SECRET_NAME not in body for body in bodies)
     assert asked["matched"] == 0
+
+
+@pytest.mark.parametrize("request_values", [True, False])
+def test_the_tools_state_how_far_request_values_were_matched(tmp_path: Path, hook: Hook, request_values: bool) -> None:
+    # adapted from: SideEffectsService.agentReport
+    app, handle = _app(
+        tmp_path,
+        hook,
+        agent_sensors=("processes", "files", "security-sinks"),
+        agent_security_sinks_request_values=request_values,
+    )
+    with _client(app) as client:
+        _seed(client)
+        reports = [call(client, query="security-sinks") for call in (_mcp_call, _cli_call)]
+    handle.uninstall_capture()
+    told = [
+        [report[key] for key in ("requestValueMatching", "requestValuesHeld", "requestValueChecks")]
+        for report in reports
+    ]
+    assert told == [[True, 2, 2] if request_values else [False, -1, -1]] * 2
+
+
+def test_matching_that_is_set_but_has_no_sensor_reports_unknown_figures(tmp_path: Path, hook: Hook) -> None:
+    app, handle = _app(tmp_path, hook, agent_sensors=("files",), agent_security_sinks_request_values=True)
+    with _client(app) as client:
+        _seed(client)
+        report = _mcp_call(client)
+    handle.uninstall_capture()
+    keys = ("requestValueMatching", "requestValuesHeld", "requestValueChecksSkipped", "requestValueChecks")
+    assert [report[key] for key in keys] == [False, -1, -1, -1]
+    assert [line for line in report["limitations"] if line.startswith("Request-value matching: ")] == []
+
+
+@pytest.mark.parametrize("how", ["sync", "async", "task", "thread"])
+def test_a_credential_value_is_redacted_wherever_the_request_runs_its_code(
+    tmp_path: Path, hook: Hook, how: str
+) -> None:
+    # adapted from: RequestValues.bridgeSensitiveName, whose value BootUI does not hold and so does not redact
+    app, handle = _sinks_app(tmp_path, hook)
+
+    def read(value: str) -> None:
+        hook.fire("open", f"reports/{value}.csv", "r", 0)
+
+    async def read_async(value: str) -> None:
+        await asyncio.sleep(0)
+        read(value)
+
+    @app.get("/sync")
+    def in_sync(token: str) -> None:
+        read(token)
+
+    @app.get("/async")
+    async def in_async(token: str) -> None:
+        await read_async(token)
+
+    @app.get("/task")
+    async def in_task(token: str) -> None:
+        await asyncio.create_task(read_async(token))
+
+    @app.get("/thread")
+    async def in_thread(token: str) -> None:
+        await asyncio.to_thread(read, token)
+
+    with _client(app) as client:
+        assert client.get(f"/{how}?token={SEEDED}").status_code == 200
+        files = _mcp_call(client, query="files")
+        sinks = _mcp_call(client, query="security-sinks")
+    handle.uninstall_capture()
+    assert files["matched"] == 1
+    assert SEEDED not in json.dumps(files)
+    assert sinks["rows"] == []
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["token=" + "plain-" * 50, "&".join(f"p{i}=value{i:02d}" for i in range(32)) + "&token=plainword"],
+    ids=["too long", "past the last value held"],
+)
+def test_a_credential_value_that_is_shown_as_it_is_is_told(tmp_path: Path, hook: Hook, query: str) -> None:
+    app, handle = _sinks_app(tmp_path, hook)
+
+    @app.get("/open")
+    def open_token(token: str) -> None:
+        hook.fire("open", f"reports/{token}.csv", "r", 0)
+
+    with _client(app) as client:
+        assert client.get(f"/open?{query}").status_code == 200
+        report = _mcp_call(client, query="files")
+    handle.uninstall_capture()
+    assert "plain" in report["rows"][0]["target"]
+    told = [line for line in report["limitations"] if line.startswith("Request-value matching: ")]
+    assert " 1 values of a parameter named exactly like a credential were not held and can be shown" in told[0]
+    assert report["requestValueChecksSkipped"] == 0
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "&".join(f"p{i}=v{i % 3}" for i in range(64)) + "&token=plainword",
+        "&".join(["p=" + "y" * 250] * 34) + "&token=plainword",
+        "token=plain%zzword",
+    ],
+    ids=["65th parameter", "past 8 KB", "not decodable"],
+)
+def test_a_credential_value_that_was_not_read_is_a_skipped_check(tmp_path: Path, hook: Hook, query: str) -> None:
+    app, handle = _sinks_app(tmp_path, hook)
+
+    @app.get("/open")
+    def open_token(token: str) -> None:
+        hook.fire("open", f"reports/{token}.csv", "r", 0)
+
+    with _client(app) as client:
+        assert client.get(f"/open?{query}").status_code == 200
+        report = _mcp_call(client, query="files")
+    handle.uninstall_capture()
+    assert "plain" in report["rows"][0]["target"]
+    told = [line for line in report["limitations"] if line.startswith("Request-value matching: ")]
+    assert "named exactly like a credential" not in told[0]
+    assert " 1 query strings or parameters were not read" in told[0]
+    assert report["requestValueChecksSkipped"] == 1
+
+
+def test_a_short_value_that_reaches_a_file_is_in_no_figure(tmp_path: Path, hook: Hook) -> None:
+    app, handle = _sinks_app(tmp_path, hook)
+    with _client(app) as client:
+        assert client.get("/read?q=../&other=alpha").status_code == 200
+        report = _mcp_call(client, query="security-sinks")
+    handle.uninstall_capture()
+    assert {row["parameter"] for row in report["rows"]} == {"other"}
+    assert report["requestValueChecks"] == 2
+    assert report["requestValueChecksSkipped"] == 0
 
 
 def test_the_limit_argument_is_validated_and_clamped(tmp_path: Path, hook: Hook) -> None:

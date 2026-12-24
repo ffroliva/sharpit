@@ -5,7 +5,9 @@ from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 
+from sharpit.engine.collectors.sideeffects.wording import is_check
 from sharpit.engine.masking import Exposure, Masker
+from sharpit.engine.sensors.sinks.checks import SECURITY_SINKS
 
 PENDING_MILLIS = 30_000
 MAX_PENDING = 10_000
@@ -70,6 +72,11 @@ class Pending:
             return None
         self._waiting.append(_Waiting(dict(observation), request_id))
         return None
+
+    def unconfirmed(self) -> int:
+        """The security-sinks matches among the waiting rows, not its checks (SideEffectsStore.unconfirmed)."""
+        rows = [item.observation for item in self._waiting]
+        return sum(1 for row in rows if row.get("source") == SECURITY_SINKS and not is_check(str(row.get("kind"))))
 
     def unowned(self, observation: Mapping[str, object]) -> dict[str, object]:
         """A row with no request needs no route: attributed at once (ST:970-978)."""

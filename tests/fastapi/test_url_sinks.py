@@ -1175,6 +1175,54 @@ def test_aiohttp_is_compared_with_the_url_it_was_given(
     assert {(row["attribution"], row["target"]) for row in rows} == {(route, target) for route in asked}
 
 
+@pytest.mark.parametrize("make", [str, httpx.URL], ids=["text", "object"])
+@pytest.mark.parametrize(
+    ("path", "text_row", "object_row"),
+    [
+        ("/files/{token}/{q}", "/Geheim/{q}", "/Geheim/{q}"),
+        ("/files/{q}/{token}", "/files/{q}/{token}", None),
+    ],
+    ids=["q stays", "q is removed"],
+)
+def test_httpx_shows_a_credential_value_it_rewrote(  # as SECURITY.md says
+    tmp_path: Path, live_audit: list[Any], make: Any, path: str, text_row: str, object_row: str | None
+) -> None:
+    del live_audit
+    app, handle = _setup(tmp_path)
+
+    @app.get("/fetch")
+    async def fetch(q: str, token: str) -> None:
+        await _httpx_get(make("http://probe.invalid" + path.format(q=q, token=token)))
+
+    try:
+        with _client(app) as client:
+            client.get("/fetch", params={"q": "report", "token": "../Geheim"})
+            rows = _sensor(client, handle)["rows"]
+    finally:
+        handle.uninstall_capture()
+    shown = text_row if make is str else object_row
+    assert [row["target"] for row in rows] == ([] if shown is None else [f"http://probe.invalid{shown}"])
+
+
+def test_a_long_credential_value_is_shown_in_the_url_row_of_another_parameter(
+    tmp_path: Path, live_audit: list[Any]
+) -> None:
+    del live_audit
+    app, handle = _setup(tmp_path)
+
+    @app.get("/fetch")
+    async def fetch(q: str, token: str) -> None:
+        await _httpx_get(f"http://probe.invalid/{q}/{token}/end")
+
+    try:
+        with _client(app) as client:
+            client.get("/fetch", params={"q": "wordword", "token": "plain-" * 50})
+            rows = _sensor(client, handle)["rows"]
+    finally:
+        handle.uninstall_capture()
+    assert [row["target"].partition("-")[0] for row in rows] == ["http://probe.invalid/{q}/plain"]
+
+
 def test_aiohttp_compares_a_relative_url_and_keeps_no_target(tmp_path: Path, live_audit: list[Any]) -> None:
     del live_audit
     pytest.importorskip("aiohttp")
@@ -1191,3 +1239,34 @@ def test_aiohttp_compares_a_relative_url_and_keeps_no_target(tmp_path: Path, liv
     finally:
         handle.uninstall_capture()
     assert [(row["parameter"], row["target"], row["count"]) for row in rows] == [("q", "(text not kept)", 1)]
+
+
+@pytest.mark.parametrize("value", ["Plain.word", "../Plain.word"], ids=["kept by the client", "resolved by the client"])
+@pytest.mark.parametrize("name", ["httpx", "aiohttp"])
+def test_a_credential_parameter_before_another_one_never_takes_or_hides_its_row(
+    tmp_path: Path, live_audit: list[Any], name: str, value: str
+) -> None:
+    # adapted from: RequestValues.bridgeSensitiveName: the row must carry the name of the parameter it stands for
+    del live_audit
+    pytest.importorskip(name)
+    send = _aiohttp_get if name == "aiohttp" else _httpx_get
+    app, handle = _setup(tmp_path)
+
+    with _local_server() as (base, _bodies, _paths):
+
+        @app.get("/fetch")
+        async def fetch(token: str, q: str) -> str:
+            await send(f"{base}/drop/../{token}/{q}")
+            return "ok"
+
+        try:
+            with _client(app) as client:
+                assert client.get(f"/fetch?token={value}&q=alice-smith").status_code == 200
+                rows = _sensor(client, handle)["rows"]
+        finally:
+            handle.uninstall_capture()
+
+    assert [(row["parameter"], row["count"]) for row in rows] == [("q", 1)]
+    assert value not in json.dumps(rows)
+    # a value the client rewrote is no longer the one held: what is left of it stays in the row of the other parameter
+    assert ("Plain.word" in rows[0]["target"]) is value.startswith("../")

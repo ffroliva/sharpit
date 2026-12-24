@@ -149,6 +149,9 @@ class SinkMatcher:
         self._masker = masker
         self._publish = publish
         self.hand_over = hand_over  # leaves a row without a lock, for a check inside the host's own call
+        # shortcut: two threads counting at once may lose one count; the counts are advisory
+        self._refused = 0
+        self._errors = 0
 
     @property
     def context_id(self) -> str:
@@ -172,6 +175,17 @@ class SinkMatcher:
             return None
         return request, call_site
 
+    def _publishable(self, match: Match, request: RequestInfo | None) -> tuple[RequestInfo, str] | None:
+        """The request and call site ``match`` is published for; None for a text seen before, or with no row to give."""
+        if match.flags & F_SEEN or not match.names:
+            return None
+        silent = match.redact_only.issuperset(match.names)
+        if (resolved := self._resolve_request_and_owner(request)) is None:
+            self._refused += not silent
+            return None
+        self._values.mark_seen(resolved[0].id, match)
+        return None if silent else resolved
+
     def check(self, text: str, kind: Kind, request: RequestInfo | None = _UNSET) -> Match | None:
         # ported: RequestValues.java:680-725, check order per spec
         if not self.enabled:
@@ -187,18 +201,15 @@ class SinkMatcher:
         try:
             return self._values.match(request, text, kind)
         except Exception:  # noqa: BLE001
+            self._errors += 1
             return _BUSY
 
     def check_sql(self, sql: str, dialect: Dialect, request: RequestInfo | None = _UNSET) -> tuple[Row, ...]:
         """Check an SQL statement against request values and publish matching security-sinks rows."""
         match = self.check(sql, "sql", request)
-        if match is None or match.flags & F_SEEN or not match.names:
-            return ()
-        resolved = self._resolve_request_and_owner(request)
-        if resolved is None:
+        if match is None or (resolved := self._publishable(match, request)) is None:
             return ()
         req, call_site = resolved
-        self._values.mark_seen(req.id, match)
         keep_target = _keep(match) and self._values.charge_render_budget(
             req.id, min(len(sql), MAX_SCAN), MAX_REQUEST_RENDER_CHARS
         )
@@ -209,6 +220,8 @@ class SinkMatcher:
         redacted_hash = keyed_hash(match.redacted) if keep_target and match.redacted is not None else 0
         built: list[dict[str, object]] = []
         for idx, name in enumerate(match.names):
+            if name in match.redact_only:
+                continue
             loc, bare, crosses, unknown = _position_bits(positions[idx], unreported=name in match.unreported)
             built.append(
                 _build_row(
@@ -244,7 +257,6 @@ class SinkMatcher:
         *,
         keep_redacted_hash: bool = True,
     ) -> tuple[Row, ...]:
-        self._values.mark_seen(req.id, match)
         at = time.time_ns() // 1_000_000
         raw_hash = keyed_hash(text)
         redacted_hash = keyed_hash(match.redacted) if keep_redacted_hash and match.redacted is not None else 0
@@ -266,6 +278,7 @@ class SinkMatcher:
                 redacted_hash=redacted_hash,
             )
             for idx, name in enumerate(match.names)
+            if name not in match.redact_only
         )
 
     def check_url(
@@ -277,10 +290,7 @@ class SinkMatcher:
         matched_text: str | None = None,
     ) -> tuple[Row, ...]:
         """Check a parsed outbound URL against request values and return matching security-sinks rows."""
-        if match.flags & F_SEEN or not match.names:
-            return ()
-        resolved = self._resolve_request_and_owner(request)
-        if resolved is None:
+        if (resolved := self._publishable(match, request)) is None:
             return ()
         req, call_site = resolved
         keep_target = (
@@ -304,16 +314,13 @@ class SinkMatcher:
     def rows(
         self, kind: Kind, match: Match, text: str, target: str | None, request: RequestInfo | None = _UNSET
     ) -> tuple[Row, ...]:
-        if match.flags & F_SEEN or not match.names:
-            return ()
-        resolved = self._resolve_request_and_owner(request)
-        if resolved is None:
+        if (resolved := self._publishable(match, request)) is None:
             return ()
         req, call_site = resolved
         return self._build_rows(_KIND_LABELS[kind], match, text, target, req, call_site)
 
     def holder_status(self) -> dict[str, int]:
-        return self._values.status()
+        return {**self._values.status(), "refusedHandoff": self._refused, "errors": self._errors}
 
     def request_ended(self, request_id: str) -> None:
         self._values.end(request_id)

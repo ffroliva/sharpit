@@ -165,6 +165,7 @@ class ClientSink(CheckGroup):
     def _report(self, request: RequestInfo, url: Url, text: str, match: Match, reported: tuple[str, ...] = ()) -> None:
         """One row for each matched parameter that is not ``reported`` yet."""
         rows = self._matcher.check_url(url, request, match, matched_text=text)
-        for name, row in zip(match.names, rows, strict=False):  # no rows at all for a text seen before
+        names = [name for name in match.names if name not in match.redact_only]  # those with a row
+        for name, row in zip(names, rows, strict=False):  # no rows at all for a text seen before
             if name not in reported:
                 self._matcher.hand_over(dict(row))

@@ -32,6 +32,7 @@ os.environ["SHARPIT_STATE_DIR"] = str(Path(tempfile.gettempdir()) / f"sharpit-py
 from hypothesis import settings
 
 import sharpit.settings as sharpit_settings
+from _tracer_provider import kept_tracer_provider
 from sharpit.engine import sqla
 from sharpit.engine.appsource import SourceIndex
 from sharpit.engine.capture import transactions
@@ -46,6 +47,12 @@ _REPO_STATE_SNAPSHOT: dict[str, tuple[int, int] | None] = {}
 # once is seen again, and a slow runner is not a failure (design section 8).
 settings.register_profile("sharpit", derandomize=True, deadline=None, database=None, print_blob=False)
 settings.load_profile("sharpit")
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _own_tracer_provider() -> Iterator[None]:
+    with kept_tracer_provider():
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -194,6 +201,7 @@ TIMING_MODULES = (
     "test_url_sink_overhead.py",  # lane L3.10b: security-sinks outbound URL subscribed-event budgets
     "test_security_checks_overhead.py",  # the security checks: a watched call, a request start and a request end
     "test_text_sink_overhead.py",  # the security-sinks text sinks: a compile event, ignored and matched
+    "test_store_overhead.py",  # the Side Effects store: a new match when the table is full
     "test_http_journal_overhead.py",  # lane W5a P-http: journal on vs off per request
     "test_log_journal_overhead.py",  # lane W5a P-log: journal on vs off per WARN record
     "test_connection_journal_overhead.py",  # lane W5a P-connection: journal on vs off per released connection

@@ -119,9 +119,24 @@ and the project uses [Semantic Versioning](https://semver.org/).
   PyCryptodome modules, under both package names; neither library is imported or required. No key, initialization
   vector or text is read. A constructor written in C or Rust, such as `AESGCM`, and what a library asks of itself are
   not observed.
+- `get_side_effects` and `sharpit side-effects` end with `requestValueMatching`, `unconfirmedSinkMatches`,
+  `requestValuesHeld`, `requestValueChecksSkipped` and `requestValueChecks`, ported from BootUI, so that "no request value
+  reached a sink" can be told from "not checked". A figure that is not known is `-1`, also while matching is set
+  but the sensor has not been on. The sensor's reason names four more
+  causes of a check that was not made.
 
 ### Changed
 
+- Request-value matching of the `security-sinks` sensor gives no row for a parameter named exactly `password`, `passwd`,
+  `secret`, `token`, `apikey`, `api-key`, `api_key`, `authorization`, `proxy-authorization` or `cookie`, as in BootUI. Its
+  value is still redacted from process and file rows, which BootUI does not do. A value that is too short, too long or
+  past the 32nd of its request cannot be held, and a process, file, SQL or outbound URL row can show it: the limitations
+  state how many there were.
+- Request-value matching of the `security-sinks` sensor treats `/` and `\` as one separator in a file path, ported from
+  BootUI, so `../etc/passwd` is found in a path that Windows wrote with `\`. A parameter name may hold a colon
+  (`filter:name`) and is shown as given instead of as `param#` and four digits.
+- At its row limit the Side Effects table replaces the least recently seen unconfirmed `security-sinks` match with a new
+  one, ported from BootUI. It refused every new match, so one that a second request would have confirmed never appeared.
 - A baseline named by `--sharpit-baseline` that cannot be used (missing, unreadable, malformed) fails the run also with
   `--sharpit-allow-unknown`, which let such a run pass, and the terminal and every report say why. A baseline is now also
   refused when it is not strict UTF-8 JSON, is larger than 1 MiB, holds more than 10,000 entries, repeats a key, is empty,

@@ -373,12 +373,11 @@ def test_collapsed_parameter_names_remain_intact_on_sink_rows(name: str, expecte
     assert rows[1]["parameter"] == name
 
 
-def test_a_windows_joined_path_does_not_match_the_original_slash_value() -> None:
-    # scenario: plan-1 row 23
+def test_a_windows_joined_path_matches_the_value_given_with_slashes() -> None:
+    # adapted from: RequestValues.indexOfSink (:1169-1186)
     path = PureWindowsPath("reports") / "quarterly/report.csv"
     rows = run(files("folder=quarterly/report"), "open", path, "r", 0)
-    assert len(rows) == 1
-    assert rows[0]["target"] == "./reports/quarterly/report.csv"
+    assert [row["target"] for row in rows] == ["./reports/{folder}.csv"] * 2
 
 
 def test_a_case_folded_file_system_does_not_case_fold_request_value_matching(
@@ -839,3 +838,49 @@ def test_files_record_flat_size_and_started_match_its_row() -> None:
     row, size, started = offered.pop()
     assert size == row_size(row)
     assert started == row["at"]
+
+
+def test_a_credential_value_in_a_path_is_redacted_and_gives_no_sink_row() -> None:
+    # adapted from: RequestValues.bridgeSensitiveName: BootUI holds no such value and so does not redact it either
+    rows = run(files("token=plainword"), "open", "/srv/plainword/a.txt", "r", 0)
+    assert [(row["source"], row["target"]) for row in rows] == [("files", "/srv/{token}/a.txt")]
+    assert "plainword" not in repr(rows)
+
+
+def test_a_credential_value_in_a_repeated_path_is_redacted_each_time() -> None:
+    sensor = files("token=plainword")
+    rows = [row for _ in range(MAX_CHECKS + 44) for row in run(sensor, "open", "/srv/plainword/a.txt", "r", 0)]
+    assert {(row["source"], row["target"]) for row in rows} == {("files", "/srv/{token}/a.txt")}
+
+
+@pytest.mark.parametrize(
+    ("event", "args"),
+    [
+        ("subprocess.Popen", (None, ["plainword", "x"], None, None)),
+        ("subprocess.Popen", ("plainword", "plainword x", None, None)),
+        ("os.system", ("plainword x",)),
+    ],
+)
+def test_a_credential_value_in_a_program_is_redacted_and_gives_no_sink_row(event: str, args: tuple[Any, ...]) -> None:
+    rows = run(processes("password=plainword"), event, *args)
+    assert [(row["source"], row["target"]) for row in rows] == [("processes", FROM_REQUEST_INPUT)]
+    assert "plainword" not in repr(rows)
+
+
+def test_another_parameter_beside_a_credential_still_gives_its_row() -> None:
+    rows = run(files("token=plainword&name=report"), "open", "/srv/plainword/report", "r", 0)
+    assert [(row["source"], row.get("parameter"), row["target"]) for row in rows] == [
+        ("files", None, "/srv/{token}/{name}"),
+        ("security-sinks", "name", "/srv/{token}/{name}"),
+    ]
+
+
+def test_a_file_path_matches_with_the_other_separator() -> None:
+    rows = run(files("name=..%5C..%5Cetc%5Cpasswd"), "open", "reports/../../etc/passwd", "r", 0)
+    assert [row["target"] for row in rows] == ["./reports/{name}", "./reports/{name}"]
+
+
+def test_a_parameter_name_with_a_colon_is_shown_whole_in_a_path() -> None:
+    rows = run(files("filter:name=quarterly"), "open", "reports/quarterly.csv", "r", 0)
+    assert [row["target"] for row in rows] == ["./reports/{filter:name}.csv"] * 2
+    assert rows[1]["parameter"] == "filter:name"

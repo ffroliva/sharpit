@@ -87,12 +87,29 @@ constructor written in C or Rust such as `AESGCM`, what these libraries ask of t
 libraries, `lxml` (`resolve_entities=True`), another SAX reader, and a handler set on a `pyexpat` parser are not
 observed: search the source for them, and do not report their absence as clean.
 
-Check both the `toggles` of `get_agent_status` and the `security-sinks` coverage and limitations of `get_side_effects`
-(`--query security-sinks`), which is advertised only while a side-effects sensor records. A sensor that is off must be
-reported as unavailable input-to-sink coverage rather than a clean result. Enabling either setting changes how the
-application is launched, costs throughput, and installs an audit hook that cannot be removed from the process; explain
-what it adds and obtain the user's approval before enabling it. Never enable it merely to fill a panel, and never in a
-production process.
+Check both the `toggles` of `get_agent_status` and `requestValueMatching` on `get_side_effects`
+(`--query security-sinks`), which is advertised only while a side-effects sensor records: the sensor can record its
+security checks while request-value matching is off, which must be reported as unavailable input-to-sink coverage rather
+than a clean result. With matching on, no row is evidence only when `requestValueChecks` is above 0,
+`requestValueChecksSkipped` is 0 and `unconfirmedSinkMatches` is 0; `-1` means the figure is not known. A parameter named
+exactly like a credential (`password`, `token`, `api_key`) never gives a row. A value shorter than 4 characters is
+never matched, and no figure counts it: `q=../` can reach a file path and leave `requestValueChecksSkipped` at 0, so
+send values of 4 characters or more, such as `../x`.
+
+These figures do not say which sinks were watched: with the `files` sensor off, `../../etc/passwd` reaches a file path
+and leaves every one of them as it was. No row is evidence for one sink only, and only when that sink was watched while
+the request ran. Read `sensors` in the same answer before and after the requests:
+
+- `processes` (commands) and `files` (file paths) must have the `state` `recording`.
+- The `reason` of `security-sinks` names each sink it checks, each it does not (`not file paths: the files sensor is
+  off`), and each library it is still `waiting for`.
+- SQL text is checked only while SQL Trace captures it: confirm that `get_sql_traces` lists the statement.
+- The request that first imports Jinja2, `httpx`, `httpx2`, or `aiohttp` is not checked for that library, and no figure
+  counts it: judge only later requests.
+
+Report every other sink as not checked. Enabling either setting changes how the application is launched, costs
+throughput, and installs an audit hook that cannot be removed from the process; explain what it adds and obtain the
+user's approval before enabling it. Never enable it merely to fill a panel, and never in a production process.
 
 ### Rank what matters
 
