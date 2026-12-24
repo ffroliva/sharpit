@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (271 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (272 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -982,4 +982,5 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (271 entries):
 | ci-reports | ci:sarif-file | adapted | CiSarif of BootUI 2.8.0 truncates the output file and writes into it, refusing a symbolic link as the file or its directory. sharpit refuses the same two, and a Windows junction as the directory, but writes a new file beside the output and renames it, so a write that fails keeps the previous log. |
 | not-exercised | insights:not-exercised-route-totals | adapted | As in BootUI, a route is exercised when a retained request or the run's route totals name it, so an evicted request and one that was only counted still count. When requests went to routes beyond the 500 counted ones, sharpit lists no route and states the number of those requests, where BootUI lists the routes and adds a limitation, because a listed route could be one of them. |
 | not-exercised | insights:not-exercised-unseen-unmatched | adapted | sharpit lists no route while requests without a matched route were evicted or only counted, and states their number: the route totals keep no path, so they cannot be compared with the declared routes as retained ones are. BootUI does not compare them. |
-| not-exercised | insights:unsampled-limitation | adapted | The report states how many of the counted requests were not recorded in full, or that the number is not known. BootUI's sentence names the threshold of the sampler, and no setting of sharpit installs one yet. |
+| not-exercised | insights:unsampled-limitation | adapted | The report states how many of the counted requests were not recorded in full, or that the number is not known. BootUI's sentence says that latency percentiles, errors and slow requests cover all traffic, which sharpit has not measured. |
+| not-exercised | insights:unsampled-requests-zero | adapted | When no recorded request is left but some were only counted, or their number is not known, the agent view says that request sampling was on and that 0 requests is not proof of an idle run. BootUI has no such sentence. |

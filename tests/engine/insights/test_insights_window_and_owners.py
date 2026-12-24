@@ -326,6 +326,14 @@ def test_an_evicted_route_whose_label_is_masked_still_counts() -> None:
     assert InsightsService(journal).report()["exercisedOwnerCounts"] == {_sha256("owner:", "******"): 2}
 
 
+def test_a_route_only_a_request_that_crossed_a_clear_asked_for_has_no_count() -> None:
+    journal = RuntimeJournal(sources=JOURNAL_SOURCES, sampler=_CountedOnly())
+    journal.discard()
+    _counted(journal, "/api/orders")  # it began before the clear
+    assert [row.requests for row in journal.route_totals().routes] == [0]
+    assert InsightsService(journal).report()["exercisedOwnerCounts"] == {}
+
+
 def test_an_evicted_route_that_counts_as_exercised_keeps_the_window_incomplete() -> None:
     journal = RuntimeJournal(sources=JOURNAL_SOURCES, max_events=1)
     journal.offer(_http("r1", "GET /api/old"))
