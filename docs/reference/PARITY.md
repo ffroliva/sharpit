@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (272 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (276 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
