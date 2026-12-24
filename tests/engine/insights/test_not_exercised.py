@@ -195,23 +195,34 @@ def test_a_secret_looking_route_that_was_only_counted_keeps_the_masking_limitati
     ) in report["limitations"]
 
 
-def test_a_clear_while_the_report_is_built_refuses_the_list(monkeypatch):
-    journal = RuntimeJournal(max_events=1)
+def _after_the_events_are_read(journal, monkeypatch, action):
+    """Run ``action`` once, right after a report has read the journal's events."""
+    read = journal.view
+    pending = [action]
+
+    def view(*args, **kwargs):
+        answer = read(*args, **kwargs)
+        if pending:
+            pending.pop()()
+        return answer
+
+    monkeypatch.setattr(journal, "view", view)
+
+
+def test_a_clear_after_the_events_were_read_does_not_change_the_list(monkeypatch):
+    journal = RuntimeJournal()
     journal.offer(_called("/once"))
-    journal.offer(_called("/busy"))
-    read = journal.route_totals
+    _after_the_events_are_read(journal, monkeypatch, journal.discard)
+    report = service(journal, [route("/once"), route()]).report()
+    assert report["notExercised"] == ["GET /uncalled"]
 
-    def cleared_first():
-        journal.discard()
-        return read()
 
-    monkeypatch.setattr(journal, "route_totals", cleared_first)
-    report = service(journal, [route("/once")]).report()
-    assert report["notExercised"] == []
-    assert (
-        "The recording was cleared during this run, so declared routes absent from the remaining counts "
-        "cannot be classified as not exercised."
-    ) in report["limitations"]
+def test_a_request_that_ends_while_the_report_is_built_does_not_count_as_lost(monkeypatch):
+    journal = RuntimeJournal()
+    _after_the_events_are_read(journal, monkeypatch, lambda: journal.offer(_template_less("GET", "/elsewhere")))
+    report = service(journal).report()
+    assert not [text for text in report["limitations"] if "recorded event" in text]
+    assert report["notExercised"] == ["GET /uncalled"]
 
 
 def test_a_low_footprint_suspend_during_the_run_lists_no_route():

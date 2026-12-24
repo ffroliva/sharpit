@@ -416,7 +416,7 @@ class InsightsService:
         if snapshot is None:
             return report
         limitations = cast("list[str]", report["limitations"])
-        totals = self._route_totals(snapshot)
+        totals = snapshot.route_totals
         unsampled = self._unsampled(totals)
         cast("Row", report["window"])["unsampledRequests"] = unsampled
         if reason := _unsampled_reason(unsampled, totals):
@@ -427,20 +427,12 @@ class InsightsService:
                 snapshot,
                 self.declared_routes,
                 limitations,
-                totals,
                 metadata_only=self._mask("") is None,
             )
             shown = sorted({self._mask(label) or "" for label in missing})  # masked first: two secrets are one label
             report["notExercised"] = shown[:100]  # RuntimeInsightsReportDto.MAX_NOT_EXERCISED
             report["notExercisedOmitted"] = max(0, len(shown) - 100)
         return report
-
-    def _route_totals(self, snapshot: Snapshot) -> RouteTotalsSnapshot | None:
-        """The run's requests per route; ``None`` when http is no evidence here or was cleared after ``snapshot``."""
-        if not snapshot.available("http"):
-            return None
-        totals = self.journal.route_totals()
-        return totals if self._recording()[0] == snapshot.clears else None
 
     def _unsampled(self, totals: RouteTotalsSnapshot | None) -> int | None:
         """The requests not recorded in full, ``None`` when that is not known: a route beyond the counted ones does not

@@ -29,22 +29,18 @@ def list_for(
     snapshot: Snapshot,
     declared: Callable[[], Sequence[RouteInfo] | None],
     limitations: list[str],
-    totals: RouteTotalsSnapshot | None,
     *,
     metadata_only: bool = False,
 ) -> list[str]:
-    """``totals``: the run's requests per route, read after ``snapshot``; ``None`` when a clear came between the two."""
-    if reason := refusal(snapshot):
-        limitations.append(reason)
+    totals = snapshot.route_totals
+    if (reason := refusal(snapshot)) or totals is None:
+        limitations.append(reason or UNRECORDED)
         return []
     if snapshot.ids_withheld or metadata_only:
         limitations.append(
             "Request ids are withheld at METADATA_ONLY exposure, so declared routes cannot be classified as "
             "not exercised (SHARPIT_EXPOSE_VALUES)."
         )
-        return []
-    if totals is None:
-        limitations.append(CLEARED)
         return []
     if reason := _uncounted(snapshot, totals):
         limitations.append(reason)

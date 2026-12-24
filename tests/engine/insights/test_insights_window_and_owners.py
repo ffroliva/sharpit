@@ -15,7 +15,7 @@ from sharpit import install
 from sharpit.engine.capture import transaction_journal
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
-from sharpit.engine.capture.route_totals import MAX_ROUTES, RouteTotalsSnapshot
+from sharpit.engine.capture.route_totals import MAX_ROUTES
 from sharpit.engine.collectors.insights import service as service_module
 from sharpit.engine.collectors.insights.agent_view import Steps, agent_list
 from sharpit.engine.collectors.insights.service import InsightsService, insights_service
@@ -402,19 +402,20 @@ def test_a_hidden_http_panel_shows_no_count_of_the_run() -> None:
     assert report["exercisedOwnerCounts"] == {}
 
 
-def test_a_clear_between_the_two_reads_leaves_the_number_of_unsampled_requests_unknown(
+def test_a_clear_after_the_events_were_read_keeps_the_number_of_unsampled_requests(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     journal = RuntimeJournal(sources=JOURNAL_SOURCES, sampler=_CountedOnly())
     _counted(journal, "/api/orders", 2)
-    read = journal.route_totals
+    read = journal.view
 
-    def cleared_first() -> RouteTotalsSnapshot:
+    def cleared_after(*args: Any, **kwargs: Any) -> Any:
+        answer = read(*args, **kwargs)
         journal.discard()
-        return read()
+        return answer
 
-    monkeypatch.setattr(journal, "route_totals", cleared_first)
-    assert InsightsService(journal).report()["window"]["unsampledRequests"] is None
+    monkeypatch.setattr(journal, "view", cleared_after)
+    assert InsightsService(journal).report()["window"]["unsampledRequests"] == 2
 
 
 def test_zero_recorded_requests_do_not_read_as_an_idle_run_when_some_were_only_counted() -> None:
