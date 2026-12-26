@@ -148,6 +148,7 @@ class State:
     container_open_time: str | None = None
     rac_cluster: bool | None = None
     statistics_level: str = UNKNOWN
+    timed: bool | None = None  # whether the server measures times; None is unknown
     open_cursors_limit: str | None = None
     sections: dict[str, SectionState] = field(default_factory=lambda: {})
     capabilities: list[Capability] = field(default_factory=lambda: [])
@@ -196,6 +197,9 @@ class State:
 
     def exposed(self, key: str, value: object) -> str | None:
         return exposed(key, value, self.masker, self.exposure)
+
+    def micros(self, value: object) -> str | None:
+        return counter(value)
 
     def query(self, section: str, source: str, sql: str, binds: Mapping[str, Any], cap: int, scope: str) -> Outcome:
         """Send one statement for a section; a refusal by the server is an outcome. An error without an Oracle code is
