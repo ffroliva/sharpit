@@ -13,7 +13,7 @@ import sys
 from typing import Any
 
 import pytest
-from tests.overhead import Paired, check_budget
+from tests.overhead import Paired, check_budget, skip_under_coverage
 
 CALLS = 2_000
 ROUNDS = 15
@@ -161,11 +161,13 @@ def _run(child: str) -> dict[str, Any]:
 
 @pytest.fixture(scope="module")
 def built_in() -> dict[str, Any]:
+    skip_under_coverage()
     return _run(BUILT_IN_CHILD)
 
 
 @pytest.fixture(scope="module")
 def measured() -> dict[str, Any]:
+    skip_under_coverage()
     return _run(CHILD)
 
 

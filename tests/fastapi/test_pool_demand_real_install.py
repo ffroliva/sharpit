@@ -152,7 +152,10 @@ class Shop:
     def collect(self, name: str) -> None:
         """The application drops the engine without ``dispose()``."""
         pool = weakref.ref(self.engines.pop(name).pool)
-        gc.collect()
+        deadline = time.monotonic() + 5
+        while pool() is not None and time.monotonic() < deadline:  # a worker thread reports before it lets go of a call
+            gc.collect()
+            time.sleep(0.01)
         assert pool() is None
 
     def name(self, name: str) -> str:
