@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `SHARPIT_VULNERABILITIES_PROVIDER=snyk`, ported from BootUI, asks the REST API of Snyk for the issues of each installed
+  package. It needs an API token, the id of the organization and, outside the default region, the address of the region
+  (`SHARPIT_VULNERABILITIES_SNYK_*`). Snyk limits this API to Enterprise plans and to 180 requests per minute; when Snyk
+  refuses a request for one of these reasons, the scan stops and keeps what it has. The provider was checked against
+  Snyk's documentation and local test servers, not against a real Snyk account.
 - `SHARPIT_VULNERABILITIES_PROVIDER=nexus-iq`, ported from BootUI, asks a Sonatype Nexus IQ server (Sonatype Lifecycle)
   for the advisories of the installed packages. It needs the server address, a user name and a token
   (`SHARPIT_VULNERABILITIES_NEXUS_IQ_*`), and no registered application. A package that Nexus IQ does not recognize, or

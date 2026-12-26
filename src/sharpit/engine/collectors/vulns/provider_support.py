@@ -35,8 +35,8 @@ class ProviderSpec:
 
     id: str
     display_name: str
+    factory: Callable[[SharpitSettings], VulnerabilityProvider]
     aliases: tuple[str, ...] = ()
-    factory: Callable[[SharpitSettings], VulnerabilityProvider] | None = None  # None: not available in this version
 
 
 def run_workers[T](calls: Sequence[Callable[[], T]], workers: int, deadline: ScanDeadline) -> list[T | None]:

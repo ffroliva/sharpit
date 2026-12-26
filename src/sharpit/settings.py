@@ -86,6 +86,10 @@ class SharpitSettings:
     vulnerabilities_nexus_iq_token: str | None = field(default=None, repr=False)
     vulnerabilities_nexus_iq_application_id: str | None = None
     vulnerabilities_nexus_iq_stage_id: str | None = None
+    vulnerabilities_snyk_base_uri: str = field(default="https://api.snyk.io/rest", repr=False)
+    vulnerabilities_snyk_token: str | None = field(default=None, repr=False)
+    vulnerabilities_snyk_org_id: str | None = None
+    vulnerabilities_snyk_api_version: str = "2026-09-09"
     vulnerabilities_epss_enabled: bool | None = None  # None: the provider's public_network_default
     vulnerabilities_epss_base_uri: str | None = "https://api.first.org"  # None: an invalid value, EPSS is skipped
     mcp_enabled: str = "OFF"

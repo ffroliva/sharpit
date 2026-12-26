@@ -40,9 +40,6 @@ OSV_ENABLED = "SHARPIT_VULNERABILITIES_OSV_ENABLED"
 EPSS_ENABLED = "SHARPIT_VULNERABILITIES_EPSS_ENABLED"
 OSV_BASE_URI = "SHARPIT_VULNERABILITIES_OSV_BASE_URI"
 EPSS_BASE_URI = "SHARPIT_VULNERABILITIES_EPSS_BASE_URI"
-UNAVAILABLE = [
-    ("snyk", "Snyk"),
-]
 
 
 @pytest.fixture
@@ -79,23 +76,7 @@ def test_osv_aliases_select_osv(raw: str, requests: list[str], tmp_state_dir: Pa
     assert requests == ["osv"]
 
 
-@pytest.mark.parametrize(("raw", "name"), [*UNAVAILABLE, (" Snyk ", "Snyk")])
-def test_recognized_but_unavailable_provider_is_disabled(
-    raw: str, name: str, requests: list[str], tmp_state_dir: Path
-) -> None:
-    svc = _installed(tmp_state_dir, {PROVIDER: raw})
-    unscanned = svc.report()
-    assert unscanned["scanningEnabled"] is False
-    assert unscanned["scan"]["scanner"] == name
-    refused = svc.scan()["scan"]
-    assert svc.provider.id == raw.strip().lower()
-    assert refused["status"] == "DISABLED"
-    assert refused["message"].startswith(f"{name} scanning is not available in this version of sharpit.")
-
-
-@pytest.mark.parametrize(
-    "raw", [*(row[0] for row in UNAVAILABLE), "dependency-track", "nexus-iq", "acme", "osv,snyk", "https://osv.dev"]
-)
+@pytest.mark.parametrize("raw", ["dependency-track", "nexus-iq", "snyk", "acme", "osv,snyk", "https://osv.dev"])
 def test_unimplemented_provider_never_reaches_osv(
     raw: str, requests: list[str], no_side_effects: SideEffectGuard, tmp_state_dir: Path
 ) -> None:
@@ -114,28 +95,23 @@ def test_unknown_provider_is_disabled_and_named(requests: list[str], tmp_state_d
     assert refused["scan"]["scanner"] == "Unconfigured scanner"
     assert refused["scan"]["status"] == "DISABLED"
     assert refused["scan"]["message"] == (
-        "Unknown SHARPIT_VULNERABILITIES_PROVIDER 'acme[31m'. Supported providers: osv, nexus-iq, dependency-track."
+        "Unknown SHARPIT_VULNERABILITIES_PROVIDER 'acme[31m'. Supported providers: "
+        "osv, nexus-iq, dependency-track, snyk."
     )
 
 
 def test_the_provider_table_drives_selection_and_the_supported_list(
     requests: list[str], tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    acme = ProviderSpec("acme", "Acme SCA", ("acme.io",), lambda _settings: FakeProvider())
-    planned = ProviderSpec("planned", "Planned SCA")
-    monkeypatch.setattr(vuln_service, "PROVIDERS", (*vuln_service.PROVIDERS, acme, planned))
+    acme = ProviderSpec("acme", "Acme SCA", lambda _settings: FakeProvider(), ("acme.io",))
+    monkeypatch.setattr(vuln_service, "PROVIDERS", (*vuln_service.PROVIDERS, acme))
     unknown = _installed(tmp_state_dir, {PROVIDER: "other"}).scan()["scan"]
     assert unknown["message"] == (
-        "Unknown SHARPIT_VULNERABILITIES_PROVIDER 'other'. Supported providers: osv, nexus-iq, dependency-track, acme."
+        "Unknown SHARPIT_VULNERABILITIES_PROVIDER 'other'. Supported providers: "
+        "osv, nexus-iq, dependency-track, snyk, acme."
     )
     by_alias = _installed(tmp_state_dir, {PROVIDER: " Acme.IO "})
     assert by_alias.provider.id == "acme-sca"
-    unavailable = _installed(tmp_state_dir, {PROVIDER: "planned"}).scan()["scan"]
-    assert unavailable["scanner"] == "Planned SCA"
-    assert unavailable["message"] == (
-        "Planned SCA scanning is not available in this version of sharpit. "
-        "Set SHARPIT_VULNERABILITIES_PROVIDER=osv to scan with OSV.dev."
-    )
 
 
 def test_unknown_provider_value_is_cut_at_64_characters(requests: list[str], tmp_state_dir: Path) -> None:
@@ -159,7 +135,7 @@ def test_unknown_provider_value_never_shows_the_identity_key(
     message = svc.scan()["scan"]["message"]
     assert "plum" not in message
     assert message == (
-        "Unknown SHARPIT_VULNERABILITIES_PROVIDER '******'. Supported providers: osv, nexus-iq, dependency-track."
+        "Unknown SHARPIT_VULNERABILITIES_PROVIDER '******'. Supported providers: osv, nexus-iq, dependency-track, snyk."
     )
 
 
@@ -230,7 +206,7 @@ def test_non_text_provider_does_not_fall_back_to_osv(requests: list[str], tmp_st
     [
         ("osv", "OSV.dev"),
         ("dependency-track", "OWASP Dependency-Track"),
-        *UNAVAILABLE,
+        ("snyk", "Snyk"),
         ("acme", "Unconfigured scanner"),
     ],
 )
