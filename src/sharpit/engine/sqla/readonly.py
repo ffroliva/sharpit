@@ -23,7 +23,8 @@ _SHARING_POOLS = frozenset({"StaticPool", "SingletonThreadPool", "AssertionPool"
 _ORACLE_ADMINISTRATORS = frozenset({"SYS", "SYSBACKUP", "SYSDG", "SYSKM", "SYSRAC", "PUBLIC"})
 _ORACLE_SELECT = re.compile(r"\s*(?:/\*[^*]*\*/\s*)?SELECT\s", re.IGNORECASE)
 # BootUI's OracleQuery.fatal and timedOut, in python-oracledb's codes: not connected, connection closed, call timeout
-_ORACLE_LOST_OR_TIMED_OUT = frozenset({28, 1012, 1013, 3113, 3114, 3135, "DPY-1001", "DPY-4011", "DPY-4024"})
+ORACLE_LOST = frozenset[int | str]({28, 1012, 3113, 3114, 3135, "DPY-1001", "DPY-4011"})
+ORACLE_TIMED_OUT = frozenset[int | str]({1013, "DPY-4024"})
 ORACLE_DRIVER_REFUSED = "sharpit reads Oracle only through the python-oracledb driver, so it skipped this read"
 ORACLE_ACCOUNT_REFUSED = (
     "The connection uses SYS, SYSDBA or another administrative account, or its account could not be read. Oracle does "
@@ -175,7 +176,7 @@ def _mysql_read_only[T](conn: Any, fn: Callable[[Any], T], statement_timeout: fl
         _restore(conn, [f"SET SESSION {name} = {saved[name]}" for name in names])
 
 
-def _oracle_code(exc: Exception) -> int | str:
+def oracle_code(exc: Exception) -> int | str:
     """``1453`` for ORA-01453, ``"DPY-4024"`` for an error of python-oracledb itself, below SQLAlchemy's wrapper."""
     args = getattr(getattr(exc, "orig", exc), "args", ())
     info = args[0] if args else None
@@ -188,7 +189,7 @@ def _oracle_refusal(reason: str) -> Generator[None]:
     try:
         yield
     except Exception as exc:
-        if _oracle_code(exc) in _ORACLE_LOST_OR_TIMED_OUT:
+        if oracle_code(exc) in ORACLE_LOST | ORACLE_TIMED_OUT:
             raise
         raise ReadOnlyUnavailable(reason) from exc
 
@@ -210,7 +211,7 @@ def _oracle_set_read_only(conn: Any, rollback: Callable[[], None]) -> None:
         try:
             conn.exec_driver_sql("SET TRANSACTION READ ONLY")
         except Exception as exc:
-            if _oracle_code(exc) != 1453:  # a transaction is open, so this is not its first statement
+            if oracle_code(exc) != 1453:  # a transaction is open, so this is not its first statement
                 raise
             rollback()
             conn.exec_driver_sql("SET TRANSACTION READ ONLY")
