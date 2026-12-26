@@ -32,7 +32,8 @@ Not in `ci.yml`: the Playwright end-to-end suites (`ui/`, `npx playwright test` 
 Where one runner would take well over two minutes, the suite is split by test file: `SHARPIT_SHARD=i/n` makes
 `tests/_shard.py` (a plugin loaded by `tests/conftest.py`) skip collecting every test file outside shard `i`. A file
 with a measured weight for the runner's platform in `tests/shard_weights.json` goes longest first onto the lightest
-shard; any other file goes by a hash of its path, so adding a file never moves the others. `tests/test_shard.py` proves
+shard; any other file goes by a hash of its path, so adding a file never moves the others. The last shard starts with
+the load of the budget step it runs afterwards (`BUDGET_STEP_LOAD`). `tests/test_shard.py` proves
 the shards are disjoint, their union is the unsharded collection, no shard of the real suite is empty, and the weighted
 split stays within the longest-first bound. The weights come from the shards' JUnit artifacts (`junit-*`, kept 7 days):
 refresh them with `gh run download <run id> -p 'junit-*' -D <dir> && python scripts/ci/shard_weights.py <dir>` when a

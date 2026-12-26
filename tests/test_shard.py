@@ -61,7 +61,7 @@ def test_measured_weights_balance_the_shards_within_the_longest_first_bound(plat
     weights: dict[str, float] = WEIGHTS[platform]
     splits = split_files(n, platform)
     split_each = sum(weights[rel] for rel in splits) / (n - 1)
-    loads = [*([split_each] * (n - 1)), 0.0]
+    loads = [*([split_each] * (n - 1)), _shard.BUDGET_STEP_LOAD[platform]]
     for rel, seconds in weights.items():
         if rel not in splits:
             loads[shard_of(rel, n, platform) - 1] += seconds
@@ -69,6 +69,15 @@ def test_measured_weights_balance_the_shards_within_the_longest_first_bound(plat
     floor = max(unsplit_max, sum(weights.values()) / n)
     assert loads == pytest.approx(shard_loads(n, platform))
     assert max(loads) <= floor * 4 / 3, f"shard loads {[round(x) for x in loads]}, floor {floor:.0f}"
+
+
+@pytest.mark.parametrize(("platform", "n"), [("win32", 6), ("linux", 5), ("linux", 4), ("linux", 3)])
+def test_the_shard_that_reruns_the_budget_files_gets_less_of_the_parallel_work(platform: str, n: int) -> None:
+    """It had an even share and then the budget step on top (60 s in run 49843286868, whose longest job it was)."""
+    *others, last = shard_loads(n, platform)
+    placed = sum(seconds for rel, seconds in WEIGHTS[platform].items() if shard_of(rel, n, platform) == n)
+    assert placed <= min(others) - 0.9 * _shard.BUDGET_STEP_LOAD[platform]
+    assert last == pytest.approx(placed + _shard.BUDGET_STEP_LOAD[platform])
 
 
 UNWEIGHTED_SHARE = 0.10  # 75 of 396 files unweighted (19%) put one CI shard at 2-4x the planner's prediction
