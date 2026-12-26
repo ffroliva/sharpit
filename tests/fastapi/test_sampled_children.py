@@ -316,6 +316,35 @@ def test_a_kept_row_whose_statements_were_left_out_does_not_know_their_number(tm
     assert [row["sqlStatementCount"] for row in world.transactions()["entries"]] == [None]
 
 
+@pytest.mark.parametrize("answer", [True, False], ids=["sampled", "left-out"])
+def test_a_commit_that_fails_after_a_clear_is_not_recorded(
+    tmp_path: Path, answer: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = World(tmp_path, Fixed(answer))
+    recorder = world.handle.context.capture.transactions
+    assert recorder is not None
+
+    def clear_and_commit(connection: Any) -> None:
+        recorder.clear()
+        connection.commit()
+
+    @world.app.get("/commit")
+    def commit() -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+        with world.engine.connect() as conn:
+            conn.exec_driver_sql("PRAGMA foreign_keys = ON")
+            conn.exec_driver_sql(
+                "CREATE TABLE pets (owner INTEGER REFERENCES owners(id) DEFERRABLE INITIALLY DEFERRED)"
+            )
+            conn.exec_driver_sql("INSERT INTO pets VALUES (12345)")
+            monkeypatch.setattr(world.engine.dialect, "do_commit", clear_and_commit)
+            with contextlib.suppress(sa.exc.IntegrityError):
+                conn.commit()
+        return {"ok": True}
+
+    assert world.client.get("/commit").status_code == 200
+    assert [row["status"] for row in world.transactions()["entries"]] == []
+
+
 def test_a_commit_that_fails_in_an_unsampled_request_is_kept(tmp_path: Path) -> None:
     world = World(tmp_path, Fixed(False))
 
