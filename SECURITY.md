@@ -24,7 +24,8 @@ sharpit enforces strict safety invariants:
 - **Local read surface**: HTTP GET routes (under `/sharpit` and `/sharpit/api`) and Model Context Protocol (MCP) read tools open no sockets.
 - **Database panels and health checks**:
   - The health check (POST) pings configured database engines and runs user health callables.
-  - Database panels run read-only SQL through the app's own engines.
+  - Database panels run read-only SQL through the app's own engines. A read runs only after its session was made read-only: PostgreSQL, MySQL, MariaDB and SQLite confirm the state when asked. Any other database is refused.
+  - The read-only path for Oracle is in place, but no panel uses it in this version. Oracle has no query that returns the state, so a read needs all of these: `SET TRANSACTION READ ONLY` succeeded, driver autocommit is off, the account is neither SYS, SYSDBA nor another administrative account, and the read sends only SELECT statements inside that transaction. Limit: sharpit checks that a statement is a SELECT, not what a function called by it does.
 - **Vulnerability scan network egress**: Outbound network requests occur only during an explicit vulnerability scan (POST), which sends installed package names and versions (up to 500) to OSV, the default provider, or reads a project from the configured OWASP Dependency-Track server, and, when EPSS is enabled, sends CVE IDs to FIRST EPSS:
   - The OSV client in `src/sharpit/engine/collectors/vulns/osv.py` queries OSV;
   - The EPSS client in `src/sharpit/engine/collectors/vulns/epss.py` queries FIRST EPSS;

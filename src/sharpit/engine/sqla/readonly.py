@@ -18,6 +18,22 @@ SHARED_CONNECTION_REFUSED = "This engine's pool shares its connection with the a
 # Pools that hand the app and sharpit one connection, by class name (SQLAlchemy is not imported here): sharpit's session
 # state and rollback would land on the app's own work. AssertionPool has one too, and raises on the app's checkout.
 _SHARING_POOLS = frozenset({"StaticPool", "SingletonThreadPool", "AssertionPool"})
+# Oracle does not bind SYS to a read-only transaction. Whether it binds the others was not measured: refused too.
+_ORACLE_ADMINISTRATORS = frozenset({"SYS", "SYSBACKUP", "SYSDG", "SYSKM", "SYSRAC", "PUBLIC"})
+_ORACLE_SELECT = re.compile(r"\s*(?:/\*[^*]*\*/\s*)?SELECT\s", re.IGNORECASE)
+ORACLE_DRIVER_REFUSED = "sharpit reads Oracle only through the python-oracledb driver, so it skipped this read"
+ORACLE_ACCOUNT_REFUSED = (
+    "The connection uses SYS, SYSDBA or another administrative account, or its account could not be read. Oracle does "
+    "not enforce read-only transactions for SYS, so sharpit skipped this read. Prefer a least-privilege application "
+    "account."
+)
+ORACLE_STATEMENT_REFUSED = (
+    "An Oracle read may only send SELECT statements inside its read-only transaction, so sharpit stopped this read"
+)
+ORACLE_SESSION = (
+    "/* sharpit:oracle */ SELECT SYS_CONTEXT('USERENV', 'SESSION_USER') AS session_user,"
+    " SYS_CONTEXT('USERENV', 'ISDBA') AS is_dba FROM SYS.DUAL"
+)
 
 
 class ReadOnlyUnavailable(Exception):
@@ -42,12 +58,15 @@ def bounded_read_only[T](
     fn: Callable[[Any], T],
     statement_timeout: float,
     lock_timeout: float = 2.0,
+    *,
+    oracle: bool = False,
 ) -> T:
     """Run ``fn(conn)`` read-only as the server confirmed it, else raise ``ReadOnlyUnavailable`` without running it.
 
     PostgreSQL: a verified read-only transaction with statement and lock timeouts. SQLite: ``PRAGMA query_only``,
-    verified and put back. MySQL/MariaDB: the session's read-only variable and timeouts, verified and put back. Any
-    other dialect is refused, and so is any pool that shares its connection with the app.
+    verified and put back. MySQL/MariaDB: the session's read-only variable and timeouts, verified and put back. Oracle,
+    only for a caller that passes ``oracle``: ``_oracle_read_only``. Any other dialect is refused, and so is any pool
+    that shares its connection with the app.
     """
     if _shares_its_connection(getattr(conn, "engine", None)):
         raise ReadOnlyUnavailable(SHARED_CONNECTION_REFUSED)
@@ -56,6 +75,8 @@ def bounded_read_only[T](
         return _sqlite_read_only(conn, fn)
     if name in ("mysql", "mariadb"):
         return _mysql_read_only(conn, fn, statement_timeout, lock_timeout)
+    if name == "oracle" and oracle:
+        return _oracle_read_only(conn, fn, statement_timeout)
     if name != "postgresql":
         raise ReadOnlyUnavailable(READ_ONLY_REFUSED)
     stmt_ms = max(1, int(statement_timeout * 1000))
@@ -78,12 +99,14 @@ def bounded_read_only[T](
             conn.rollback()
 
 
-def _restore(conn: Any, statements: list[str]) -> None:
+def _restore(conn: Any, statements: list[str], put_back: Callable[[], None] | None = None) -> None:
     """End the read's transaction and put the session back; a connection that cannot be put back is invalidated."""
     try:
         conn.rollback()
         for statement in statements:
             conn.exec_driver_sql(statement)
+        if put_back is not None:
+            put_back()
     except BaseException:
         conn.invalidate()  # never hand the app's pool a connection that keeps sharpit's read-only session
         raise
@@ -151,6 +174,88 @@ def _mysql_read_only[T](conn: Any, fn: Callable[[Any], T], statement_timeout: fl
         _restore(conn, [f"SET SESSION {name} = {saved[name]}" for name in names])
 
 
+def _oracle_transaction_is_open(exc: Exception) -> bool:
+    """ORA-01453: a transaction is open, so ``SET TRANSACTION`` is not its first statement."""
+    args = getattr(getattr(exc, "orig", None), "args", ())
+    return bool(args) and getattr(args[0], "code", None) == 1453
+
+
+def _oracle_set_read_only(conn: Any) -> None:
+    """``SET TRANSACTION READ ONLY``; an open transaction is rolled back once and the statement sent once more."""
+    try:
+        try:
+            conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+        except Exception as exc:
+            if not _oracle_transaction_is_open(exc):
+                raise
+            _restore(conn, [])
+            conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+    except Exception as exc:
+        raise ReadOnlyUnavailable(READ_ONLY_REFUSED) from exc
+
+
+def _oracle_check_account(conn: Any) -> None:
+    """Oracle accepts the read-only transaction for SYS and lets it write all the same."""
+    try:
+        user, is_dba = conn.exec_driver_sql(ORACLE_SESSION).one()
+    except Exception as exc:
+        raise ReadOnlyUnavailable(ORACLE_ACCOUNT_REFUSED) from exc
+    if not user or str(user).upper() in _ORACLE_ADMINISTRATORS or is_dba != "FALSE":
+        raise ReadOnlyUnavailable(ORACLE_ACCOUNT_REFUSED)
+
+
+def _oracle_select_only(conn: Any) -> None:
+    """Stop, before it is sent, any statement but a SELECT inside the transaction that is open now.
+
+    Oracle runs DDL inside a read-only transaction and ends it, and SQLAlchemy opens a new, writable transaction after a
+    commit, a rollback or a reconnect. The listener belongs to this ``Connection`` object, which ends with the read.
+    """
+    from sqlalchemy import event  # noqa: PLC0415 - only once the app imported it
+
+    opened = conn.get_transaction()
+
+    def check(current: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        if current.get_transaction() is not opened or not _ORACLE_SELECT.match(statement):
+            raise ReadOnlyUnavailable(ORACLE_STATEMENT_REFUSED)
+
+    event.listen(conn, "before_cursor_execute", check)
+
+
+def _oracle_read_only[T](conn: Any, fn: Callable[[Any], T], statement_timeout: float) -> T:
+    """Oracle has no query that returns "this transaction is read-only", so every condition of it is checked instead.
+
+    Autocommit is read from the driver: ``SET TRANSACTION READ ONLY`` succeeds under it and protects nothing. The
+    ``call_timeout`` (milliseconds for each round trip) lives below SQLAlchemy's asyncio adapter and stays on the pooled
+    connection, so it is put back; a shorter one of the application is kept.
+    """
+    if conn.dialect.driver != "oracledb":  # the name of the sync and the async dialect alike
+        raise ReadOnlyUnavailable(ORACLE_DRIVER_REFUSED)
+    driver = conn.connection.driver_connection
+    if getattr(driver, "autocommit", None) is not False:
+        raise ReadOnlyUnavailable(READ_ONLY_REFUSED)
+    limit = max(1, int(statement_timeout * 1000))
+    try:
+        saved = driver.call_timeout
+        driver.call_timeout = min(saved, limit) if saved > 0 else limit
+    except Exception as exc:
+        raise ReadOnlyUnavailable(READ_ONLY_REFUSED) from exc
+
+    def put_back() -> None:
+        # a lost connection does not go back to the pool, and the one that replaced it was never changed
+        if not conn.invalidated and conn.connection.driver_connection is driver:
+            driver.call_timeout = saved
+
+    try:
+        _oracle_set_read_only(conn)
+        if driver.autocommit is not False:  # the application's own listeners ran when the transaction began
+            raise ReadOnlyUnavailable(READ_ONLY_REFUSED)
+        _oracle_check_account(conn)
+        _oracle_select_only(conn)
+        return fn(conn)
+    finally:
+        _restore(conn, [], put_back)
+
+
 def bounded[T](conn: Any, fn: Callable[[Any], T], timeout: float) -> T:
     """``fn(conn)`` with the server-side statement timeout set to ``timeout`` where the dialect has one.
 
@@ -193,6 +298,7 @@ async def run_db_read[T](
     statement_timeout: float | None = None,
     read_only: bool = False,
     lock_timeout: float | None = None,
+    oracle: bool = False,
 ) -> T:
     """Run ``fn(connection)`` for sharpit's own read, off the event loop and invisible to SQL Trace.
 
@@ -201,11 +307,13 @@ async def run_db_read[T](
     (``ReadOnlyUnavailable``). The statement timeout is set inside the read (``bounded``). The connect wait is the
     driver's own connect timeout: setting one would need a hook on every app connection or a copy of the app's engine.
     ``done`` runs once the read really ended: a sync read that timed out keeps its thread (Python cannot stop it), so
-    ``done`` waits for that thread when it runs on ``executor``; single-flight callers release on it.
+    ``done`` waits for that thread when it runs on ``executor``; single-flight callers release on it. ``oracle`` lets a
+    ``read_only`` read run on Oracle, for a caller whose statements were written for it.
     """
     wall = budget if wall_timeout is None else wall_timeout
     stmt = budget if statement_timeout is None else statement_timeout
     lock = () if lock_timeout is None else (lock_timeout,)  # bounded_read_only's own default otherwise
+    switch = {"oracle": True} if oracle else {}
     sync = getattr(engine, "sync_engine", engine)
     with internal():  # the thread and the greenlet copy this context, so the listeners see the marker
         try:
@@ -220,12 +328,14 @@ async def run_db_read[T](
                     async_engine = engine if isinstance(engine, AsyncEngine) else AsyncEngine(sync)
                     async with async_engine.connect() as conn:
                         if read_only:
-                            return await conn.run_sync(bounded_read_only, fn, stmt, *lock)
+                            return await conn.run_sync(bounded_read_only, fn, stmt, *lock, **switch)
                         return await conn.run_sync(bounded, fn, stmt)
 
                 def read() -> T:
                     with sync.connect() as conn:
-                        return bounded_read_only(conn, fn, stmt, *lock) if read_only else bounded(conn, fn, stmt)
+                        if read_only:
+                            return bounded_read_only(conn, fn, stmt, *lock, **switch)
+                        return bounded(conn, fn, stmt)
 
                 if executor is None:
                     return await asyncio.to_thread(read)
