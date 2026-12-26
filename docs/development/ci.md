@@ -133,6 +133,7 @@ the last `completed_at` minus the first `created_at`, runner-minutes the sum of 
 | 43187639646 (PR #156) | worksteal reverted | 8.1 | 96.5 | `test shard (ubuntu, 3.14, 1/4)` 4.5 min |
 | 43199441634 (PR #156) | sqlite heap-walk fix | 6.7 | 77.5 | `test shard (windows, 6/6)` 3.3 min; jobs queued up to 2.9 min, 20 at once |
 | 43201435266 (PR #156) | weights refreshed after the fix | 6.7 | 77.7 | `test shard (ubuntu, 3.14, 4/4)` 4.3 min; queued up to 3.0 min |
+| 51944680047, 51946035134, 51947467133, 51949507998 (pushes to release/0.13.0) | Windows 6, coverage 5, one wave | 10.4, 10.4, 10.7, 8.6 | 86.8, 85.5, 84.4, 83.0 | a coverage shard that starts up to 5.8 min late, then `sonar` (2.0-3.2 min in the three runs that scanned) |
 
 Row to add once measured: the first PR run on this layout (Windows 6 + coverage 5 + lowest 4 + no-sqlalchemy 3 +
 masking and live rows; 8 shard rows fewer than 43201435266).
@@ -155,6 +156,9 @@ What the numbers say:
   pushes on 2026-12-26 with one wave took 8.6-10.7 min for 83-87 runner-min: their own jobs held 8.6-15.9 runners on
   average while jobs waited, other workflows of this repository 2.1-3.0, and other repositories of the account 0-7.9.
   Two waves are predicted to save 75-85 s; not yet measured.
+- **The chain `changes`, slowest coverage shard, `sonar` has a floor near 6 minutes** (predicted by replaying the four
+  runs' job times on 20 free runners, even with a third of the work removed). A push under 5 minutes needs a
+  shorter chain as well as fewer jobs; more coverage shards alone do not help while jobs wait for runners.
 - **Shard times swing with what shares a worker, not with the weights.** The same `tests/test_safety_matrix.py`
   slice cost 33-69 s on five Windows shards and 464 s on the sixth: its tests ran at ~0.8 s each, then ~11 s each
   after some earlier test on that worker. Same file, 92 s on `lowest` and 382 s on Ubuntu 3.12 in one run. Candidate
