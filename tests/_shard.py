@@ -94,7 +94,7 @@ def _plan(n: int, platform: str, weights: Path) -> tuple[frozenset[str], dict[st
         loads = [*([split_share] * (n - 1)), 0.0]
     else:
         loads = [0.0] * n
-    if n > 1 and not timing.isdisjoint(durations):
+    if n > 1:
         loads[-1] += BUDGET_STEP_LOAD.get(platform, BUDGET_STEP_LOAD["linux"])
     owners: dict[str, int] = {}
     for rel, seconds in sorted(durations.items(), key=lambda kv: (-kv[1], kv[0])):
