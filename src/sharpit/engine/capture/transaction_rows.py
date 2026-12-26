@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 
@@ -33,6 +34,19 @@ def build_row(
     row["_requestId"] = request_id
     row["_otelTraceId"] = otel_trace_id
     return row
+
+
+def failed(row: dict[str, Any], status: str) -> bool:
+    """Whether the row of a request that is not sampled ends without a known outcome, or is rolled back by an exception
+    that was not being handled when it began. SQLAlchemy also rolls back what is closed without a commit, as every
+    session that only read, so a rollback alone is no failure.
+
+    shortcut: the exception is known by its address, to hold no frame of the application, and an async engine rolls back
+    in a greenlet that sees none; the outcome of the request decides then. Upgrade when SQLAlchemy hands it to the
+    event.
+    """
+    raised = sys.exception()
+    return status == "UNKNOWN" or (status == "ROLLED_BACK" and raised is not None and id(raised) != row["_handling"])
 
 
 # Every row key in order, the constant fields set: ``build_row`` copies it, which is cheaper than a display of more
@@ -68,6 +82,7 @@ _ROW_TEMPLATE: dict[str, Any] = {
     "_sqlStart": None,
     "_sqlEpoch": None,
     "_sampled": True,
+    "_handling": None,
 }
 
 INTERNAL_KEYS = (
@@ -84,4 +99,5 @@ INTERNAL_KEYS = (
     "_sqlStart",
     "_sqlEpoch",
     "_sampled",
+    "_handling",
 )

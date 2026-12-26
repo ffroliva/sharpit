@@ -338,7 +338,7 @@ def test_a_commit_that_fails_in_an_unsampled_request_is_kept(tmp_path: Path) -> 
     assert [event["failureClass"] for event in world.events("transaction")] == ["sqlalchemy.exc.IntegrityError"]
     recorder = world.handle.context.capture.transactions
     assert recorder is not None
-    assert recorder._unsettled == {}  # pyright: ignore[reportPrivateUsage] - nothing waits once the commits returned
+    assert recorder._committing == {}  # pyright: ignore[reportPrivateUsage] - nothing waits once the commits returned
 
 
 def test_a_failed_transaction_is_kept_while_the_panel_is_paused(tmp_path: Path) -> None:
@@ -391,7 +391,7 @@ def test_the_commits_that_are_waited_for_are_bounded() -> None:
             key, parent=None, method="m", thread="t", trace_id=None, connection_id=None, sampled=False
         )
         recorder.end(entry, "COMMITTED", settle=True)
-    assert len(recorder._unsettled) == 6  # pyright: ignore[reportPrivateUsage]
+    assert len(recorder._committing) == 6  # pyright: ignore[reportPrivateUsage]
 
 
 def test_a_connect_that_fails_in_an_unsampled_request_is_kept_with_its_request(tmp_path: Path) -> None:

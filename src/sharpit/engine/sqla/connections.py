@@ -43,7 +43,14 @@ import weakref
 from typing import TYPE_CHECKING, Any
 
 from sharpit.engine import otel
-from sharpit.engine.capture.correlation import INTERNAL, REQUEST, RequestInfo, children_wanted, keep_request
+from sharpit.engine.capture.correlation import (
+    INTERNAL,
+    REQUEST,
+    RequestInfo,
+    children_wanted,
+    keep_request,
+    request_ended,
+)
 from sharpit.engine.capture.journal import SCALAR_BYTES
 from sharpit.engine.sources import dispatch  # the module, not its names: dispatch imports this package
 from sharpit.engine.sqla import leases
@@ -82,7 +89,7 @@ class Checkout:
         self.proxy: weakref.ref[Any] | None = None  # set, with ``tracked``, by ``leases.track``
         self.tracked = True
         self.request_id = None if request is None else request.id  # not the request: a record's info outlives it
-        self.sampled = request is None or request.sampled
+        self.sampled = request is None or request.sampled or request.call_returned
         self.epoch_ms = time.time_ns() // 1_000_000
         self.thread = threading.current_thread().name
         self.trace_id = otel.current_trace_id()
@@ -242,7 +249,7 @@ def _offer(ctx: SharpitContext, state: Checkout, held: int, connection_id: str) 
     try:  # the event is built inside the guard: a failure loses this event, never the host's release
         slow = recorder.slow_held(held)
         if not state.sampled:  # its lease was followed and released all the same
-            if not slow:
+            if not slow and not request_ended(state.request_id):
                 return
             keep_request(state.request_id)
         name = state.marks.name_for(ctx)

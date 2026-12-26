@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
-from sharpit.engine.capture.correlation import INTERNAL, REQUEST, RequestInfo
+from sharpit.engine.capture.correlation import INTERNAL, REQUEST, RequestInfo, left_out
 from sharpit.engine.sensors.sinks.sql import (
     FLAG_BARE_LITERAL,
     FLAG_CROSSES_LITERAL,
@@ -203,7 +203,7 @@ class SinkMatcher:
 
     def match_trusted(self, request: RequestInfo, text: str, kind: Kind) -> Match:
         """Match ``text`` for an already-validated ``request``."""
-        if not request.sampled and kind in _NO_OWN_ROW:
+        if not request.sampled and kind in _NO_OWN_ROW and left_out(request):
             self.skipped(request)
             return _NOT_SAMPLED
         try:

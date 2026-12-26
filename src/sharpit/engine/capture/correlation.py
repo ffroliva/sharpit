@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import secrets
+from collections import deque
 from collections.abc import Callable, Generator, Mapping, MutableMapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeGuard
 from urllib.parse import parse_qs
+
+MAX_UNDECIDED = 16
 
 
 @dataclass(frozen=True)
@@ -63,6 +66,8 @@ class RequestInfo:
     # of a request that is not sampled: it left a failed or slow event, so its own event is kept as that one's parent
     rescued: bool = False
     unchecked: bool = False  # of a request that is not sampled: a check of its values was skipped
+    # of a request that is not sampled: records its work that failed only if the request fails (``record_if_failed``)
+    undecided: deque[Callable[[], None]] | None = None
 
 
 REQUEST: ContextVar[RequestInfo | None] = ContextVar("sharpit_request", default=None)
@@ -71,10 +76,16 @@ TEST: ContextVar[tuple[str, int, str] | None] = ContextVar("sharpit_test", defau
 INTERNAL: ContextVar[bool] = ContextVar("sharpit_internal", default=False)
 
 
+def left_out(info: RequestInfo | None) -> TypeGuard[RequestInfo]:
+    """Whether work done now belongs to a request that is not sampled. The decision ends with the request: what a task
+    or a thread does after it is recorded, as work outside a request is. A background task still runs in its request."""
+    return info is not None and not info.sampled and not info.call_returned
+
+
 def children_wanted(info: RequestInfo | None, failed_or_slow: bool) -> bool:
     """Whether an event of ``info``'s work is recorded (BootUI ``context.sampled() || failedOrSlow``). Work outside a
     request has no decision: it is always recorded."""
-    if info is None or info.sampled:
+    if not left_out(info):
         return True
     info.rescued = info.rescued or failed_or_slow
     return failed_or_slow
@@ -85,6 +96,31 @@ def keep_request(request_id: str | None) -> None:
     info = REQUEST.get()
     if info is not None and info.id == request_id:
         info.rescued = True
+
+
+def request_ended(request_id: str | None) -> bool:
+    """Whether the current request is ``request_id`` and has ended: work that began in it is recorded when it ends."""
+    info = REQUEST.get()
+    return info is not None and info.id == request_id and info.call_returned
+
+
+def record_if_failed(request_id: str | None, record: Callable[[], None]) -> None:
+    """Call ``record`` when the current request is ``request_id`` and fails. The last ``MAX_UNDECIDED`` are kept: the
+    work that failed a request is among its last."""
+    info = REQUEST.get()
+    if info is None or info.id != request_id:
+        return
+    if info.undecided is None:
+        info.undecided = deque(maxlen=MAX_UNDECIDED)
+    info.undecided.append(record)
+
+
+def decide_failed(info: RequestInfo, failed: bool) -> None:
+    """The request ended: record the work that waited for its outcome, or forget it."""
+    undecided, info.undecided = info.undecided, None
+    if undecided and failed:
+        for record in undecided:
+            record()
 
 
 def new_request_id() -> str:
