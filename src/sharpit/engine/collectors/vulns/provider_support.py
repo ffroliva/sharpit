@@ -106,8 +106,13 @@ def coordinate(name: str, version: str) -> Coordinate:
 
 
 def pypi_coordinate(purl: str) -> Coordinate | None:
-    """BootUI ``PackageUrls.mavenCoordinates``, for PyPI: no qualifiers, no subpath; None for the package URL of another
-    ecosystem, or without a name or a version.
+    package = pypi_package(purl)
+    return coordinate(*package) if package is not None else None
+
+
+def pypi_package(purl: str) -> tuple[str, str] | None:
+    """BootUI ``PackageUrls.mavenCoordinates``, for PyPI: the name and version as written, without qualifiers and
+    subpath; None for the package URL of another ecosystem, or without a name or a version.
 
     A namespace stays in the name, which then equals no package.
     """
@@ -116,4 +121,4 @@ def pypi_coordinate(purl: str) -> Coordinate | None:
     path = purl[len(_PYPI) :].partition("#")[0].partition("?")[0]
     raw_name, _, raw_version = path.rpartition("@")
     name, version = unquote(raw_name).strip(), unquote(raw_version).strip()
-    return coordinate(name, version) if name and version else None
+    return (name, version) if name and version else None

@@ -7,25 +7,35 @@ installed package does not say whether it came from a wheel or an archive.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 from urllib.parse import quote
 
 from sharpit.engine.collectors.vulns.cvss import score_vector, severity_for
-from sharpit.engine.collectors.vulns.interpreter import Finding, order_aliases
+from sharpit.engine.collectors.vulns.interpreter import Finding, fix_available, order_aliases, order_fixed_versions
 from sharpit.engine.collectors.vulns.inventory import Package
 from sharpit.engine.collectors.vulns.provider_support import (
     Coordinate,
     as_object,
     coordinate,
     number_field,
-    pypi_coordinate,
+    pypi_package,
     text_field,
 )
 
 _MATCHED = ("exact", "similar")
-_ANOTHER_PACKAGE: Coordinate = ("", "")  # equals no package
+_ANOTHER_PACKAGE = ("", "")  # equals no package
+_REMEDIATION_TYPES = (
+    "recommended-non-breaking-with-dependencies",
+    "recommended-non-breaking",
+    "next-no-violations-with-dependencies",
+    "next-no-violations",
+    "next-non-failing-with-dependencies",
+    "next-non-failing",
+)
+_APPLICATION_ID = re.compile(r"[A-Za-z0-9_-]+", re.ASCII)
 _THREAT_CATEGORIES = {
     "critical": "CRITICAL",
     "severe": "HIGH",
@@ -93,7 +103,8 @@ def _component(entry: dict[str, Any], asked: Coordinate) -> Component:
     known = (text_field(entry, "matchState") or "").lower() in _MATCHED
     listed = as_object(entry.get("securityData")).get("securityIssues")
     issues = list(map(as_object, cast("list[Any]", listed))) if isinstance(listed, list) else []
-    returned = _returned_package(as_object(entry.get("component")))
+    named = _returned_package(as_object(entry.get("component")))
+    returned = coordinate(*named) if named is not None else None
     # an entry may leave its package out only when it says nothing about it either
     nameless = returned is None and bool(entry) and not known and not issues
     if returned != asked and not nameless:
@@ -110,11 +121,11 @@ def _component(entry: dict[str, Any], asked: Coordinate) -> Component:
     return Component(tuple(readable.values()), known, not unreadable)
 
 
-def _returned_package(component: dict[str, Any]) -> Coordinate | None:
-    """The package that ``component`` names, or None when it names none."""
+def _returned_package(component: dict[str, Any]) -> tuple[str, str] | None:
+    """The name and version of the package that ``component`` names, or None when it names none."""
     purl = text_field(component, "packageUrl")
     if purl is not None:
-        return pypi_coordinate(purl) or _ANOTHER_PACKAGE
+        return pypi_package(purl) or _ANOTHER_PACKAGE
     identifier = as_object(component.get("componentIdentifier"))
     if not identifier:
         return None
@@ -122,7 +133,7 @@ def _returned_package(component: dict[str, Any]) -> Coordinate | None:
     name, version = text_field(coordinates, "name"), text_field(coordinates, "version")
     if text_field(identifier, "format") != "pypi" or name is None or version is None:
         return _ANOTHER_PACKAGE
-    return coordinate(name, version)
+    return name, version
 
 
 def read_detail(answer: dict[str, Any], reference: str) -> Detail | None:
@@ -173,7 +184,42 @@ def _web_addresses(urls: Sequence[str | None]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(web))[:_MAX_REFERENCES]
 
 
-def to_finding(issue: Issue, detail: Detail | None) -> Finding:
+def read_application(answer: dict[str, Any], public_id: str) -> str | None:
+    """The internal id of the application, or None when there is none. BootUI takes the first entry that fits; with
+    several, the versions could come from the policies of another application."""
+    listed = answer.get("applications")
+    if not isinstance(listed, list):
+        raise UnexpectedAnswer("Sonatype Nexus IQ response did not contain an applications array.")
+    applications = [as_object(entry) for entry in cast("list[Any]", listed)]
+    if len(applications) > 1:
+        raise UnexpectedAnswer(f"Sonatype Nexus IQ returned {len(applications)} applications for one application id.")
+    if not applications:
+        return None
+    internal_id = text_field(applications[0], "id") or ""
+    if text_field(applications[0], "publicId") != public_id or not _APPLICATION_ID.fullmatch(internal_id):
+        raise UnexpectedAnswer("Sonatype Nexus IQ did not return the requested application.")
+    return internal_id
+
+
+def read_remediation(answer: dict[str, Any], name: str, installed: str) -> list[str]:
+    """The suggested versions of the package that are newer than the installed one. BootUI keeps every other version,
+    but Nexus IQ can suggest the installed one or, when a release was withdrawn, an older one."""
+    listed = as_object(answer.get("remediation")).get("versionChanges")
+    if not isinstance(listed, list):
+        raise UnexpectedAnswer("Sonatype Nexus IQ response did not contain a versionChanges array.")
+    changes = [as_object(entry) for entry in cast("list[Any]", listed)]
+    versions: list[str] = []
+    for kind in _REMEDIATION_TYPES:
+        for change in changes:
+            named = _returned_package(as_object(as_object(change.get("data")).get("component")))
+            if text_field(change, "type") != kind or named is None or not fix_available(installed, [named[1]]):
+                continue
+            if coordinate(*named)[0] == coordinate(name, installed)[0]:
+                versions.append(named[1])
+    return order_fixed_versions(versions)
+
+
+def to_finding(issue: Issue, detail: Detail | None, fixed_versions: Sequence[str] = ()) -> Finding:
     """BootUI ``toVulnerabilityDto``; without a detail, what the component answer says about the issue."""
     found = detail if detail is not None else Detail(None, None, None, None, (), ())
     score = issue.score if found.score is None else found.score
@@ -189,7 +235,7 @@ def to_finding(issue: Issue, detail: Detail | None) -> Finding:
         cvss_version=found.cvss_version,
         aliases=order_aliases(found.aliases, _MAX_ALIASES),
         references=list(_web_addresses((issue.url, *found.references))),
-        fixed_versions=[],
-        fix_available=False,
+        fixed_versions=list(fixed_versions),
+        fix_available=bool(fixed_versions),
         raw_aliases=tuple(order_aliases(found.aliases, _MAX_RAW_ALIASES)),
     )

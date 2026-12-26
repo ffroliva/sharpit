@@ -12,6 +12,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
   (`SHARPIT_VULNERABILITIES_NEXUS_IQ_*`), and no registered application. A package that Nexus IQ does not recognize, or
   an answer that cannot be matched to the request, makes the scan `PARTIAL`. The provider was checked against Sonatype's
   documentation and test servers, not against a real Nexus IQ server.
+- With `SHARPIT_VULNERABILITIES_NEXUS_IQ_APPLICATION_ID`, and optionally `SHARPIT_VULNERABILITIES_NEXUS_IQ_STAGE_ID`, the
+  Nexus IQ provider also lists the newer versions that Nexus IQ suggests for each affected package, ported from BootUI.
+  When the application is not found or a lookup fails, the findings stay and the scan is `PARTIAL`.
 - `SHARPIT_VULNERABILITIES_PROVIDER=dependency-track`, ported from BootUI, reads the findings of one OWASP
   Dependency-Track project for the installed packages. It needs the server address, an API key with `VIEW_PORTFOLIO` and
   `VIEW_VULNERABILITY`, and the project (`SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_*`). It only reads: no bill of

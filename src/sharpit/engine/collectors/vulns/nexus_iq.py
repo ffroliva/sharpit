@@ -1,15 +1,16 @@
 """Sonatype Nexus IQ (Sonatype Lifecycle) provider (port of BootUI ``NexusIqVulnerabilityProvider``).
 
 Asks the server for the security data of the installed packages in batches, then for the details of each advisory. It
-needs no registered application. User name and token are held by closures only, so no attribute or ``repr`` shows them,
-and the transport replaces both, and the pair as the Basic header sends it, in every text the server sends.
+needs no registered application; with the id of one, it also asks for the versions that Nexus IQ suggests. User name and
+token are held by closures only, so no attribute or ``repr`` shows them, and the transport replaces both, and the pair
+as the Basic header sends it, in every text the server sends.
 """
 
 from __future__ import annotations
 
 import base64
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from urllib.parse import quote
@@ -21,8 +22,10 @@ from sharpit.engine.collectors.vulns.nexus_iq_wire import (
     Detail,
     UnexpectedAnswer,
     package_url,
+    read_application,
     read_components,
     read_detail,
+    read_remediation,
     to_finding,
 )
 from sharpit.engine.collectors.vulns.provider import (
@@ -79,12 +82,25 @@ class _Details:
     note: str | None
 
 
+@dataclass
+class _Remediation:
+    """The suggested versions; ``missing`` packages have advisories and got no usable answer."""
+
+    versions: dict[Package, list[str]] = field(default_factory=dict[Package, "list[str]"])
+    missing: set[Package] = field(default_factory=set[Package])
+    capped: bool = False
+    reason: str | None = None
+    note: str | None = None
+
+
 def create_nexus_iq(settings: SharpitSettings) -> VulnerabilityProvider:
     """The provider, or a disabled one that names the first setting that is missing or invalid."""
     base_uri = settings.vulnerabilities_nexus_iq_base_uri or ""
     username = settings.vulnerabilities_nexus_iq_username or ""
     token = settings.vulnerabilities_nexus_iq_token or ""
-    reason = _disabled_reason(base_uri, username, token)
+    application = settings.vulnerabilities_nexus_iq_application_id or ""
+    stage = settings.vulnerabilities_nexus_iq_stage_id or ""
+    reason = _disabled_reason(base_uri, username, token, {"APPLICATION_ID": application, "STAGE_ID": stage})
     if reason is not None:
         return DisabledProvider(NEXUS_IQ_ID, NEXUS_IQ_NAME, f"{NEXUS_IQ_NAME} scanning {reason}")
 
@@ -95,10 +111,10 @@ def create_nexus_iq(settings: SharpitSettings) -> VulnerabilityProvider:
         secrets = (username, token, pair.rstrip("="))
         return ProviderTransport(base_uri, headers, deadline, timeout=timeout, secrets=secrets)
 
-    return NexusIqVulnerabilityProvider(connect)
+    return NexusIqVulnerabilityProvider(connect, application, stage)
 
 
-def _disabled_reason(base_uri: str, username: str, token: str) -> str | None:
+def _disabled_reason(base_uri: str, username: str, token: str, others: Mapping[str, str]) -> str | None:
     if not base_uri:
         return f"requires {_SETTING}BASE_URI."
     if parse_credentialed_base_uri(base_uri) is None:
@@ -107,7 +123,7 @@ def _disabled_reason(base_uri: str, username: str, token: str) -> str | None:
         return f"requires {_SETTING}USERNAME and {_SETTING}TOKEN."
     if ":" in username:
         return f"is disabled because {_SETTING}USERNAME contains a colon, which ends the user name of a Basic login."
-    for name, value in (("USERNAME", username), ("TOKEN", token)):
+    for name, value in {"USERNAME": username, "TOKEN": token, **others}.items():
         if _NOT_A_CREDENTIAL.search(value):
             return f"is disabled because {_SETTING}{name} contains a control character or invalid text."
     return None
@@ -120,8 +136,10 @@ class NexusIqVulnerabilityProvider:
     disabled_message = ""
     public_network_default = False
 
-    def __init__(self, connect: Callable[[ScanDeadline, float], ProviderTransport]) -> None:
-        self._connect = connect
+    def __init__(
+        self, connect: Callable[[ScanDeadline, float], ProviderTransport], application: str = "", stage: str = ""
+    ) -> None:
+        self._connect, self._application, self._stage = connect, application, stage
 
     def scan(self, request: ScanRequest) -> ScanOutcome:
         deadline = request.deadline if request.deadline is not None else ScanDeadline(request.scan_timeout)
@@ -130,7 +148,55 @@ class NexusIqVulnerabilityProvider:
         if components.note is not None and not components.by_package:
             return failure(NEXUS_IQ_NAME, request, components.note)
         details = _fetch_details(transport, components, request.max_advisories, deadline)
-        return _outcome(request, components, details, deadline.check_expired())
+        remediation = _Remediation()
+        vulnerable = [package for package, component in components.by_package.items() if component.issues]
+        if self._application and vulnerable:
+            remediation = self._fetch_remediation(transport, vulnerable, request.max_advisories)
+        return _outcome(request, components, details, remediation, deadline.check_expired())
+
+    def _fetch_remediation(self, transport: ProviderTransport, packages: list[Package], limit: int) -> _Remediation:
+        """BootUI ``fetchRemediations``, one package at a time."""
+        result = _Remediation(missing=set(packages), capped=len(packages) > limit)
+        try:
+            application = self._resolve_application(transport)
+        except (ProviderHttpError, UnexpectedAnswer) as error:
+            result.reason, result.note = "the Nexus IQ remediation lookup failed", _cause(error)
+            return result
+        if application is None:
+            result.reason = (
+                f"the application of {_SETTING}APPLICATION_ID was not found and remediation versions were skipped"
+            )
+            return result
+        asked = packages[: max(1, limit)]
+        for package in asked:
+            try:
+                result.versions[package] = self._remediation(transport, application, package)
+                result.missing.discard(package)
+            except (ProviderHttpError, UnexpectedAnswer) as error:
+                result.note = result.note or _cause(error)
+        failures = len(asked) - len(result.versions)
+        if failures:
+            result.reason = f"{failures} remediation {'lookup' if failures == 1 else 'lookups'} failed"
+        return result
+
+    def _resolve_application(self, transport: ProviderTransport) -> str | None:
+        what = f"{NEXUS_IQ_NAME} application lookup"
+        query = {"publicId": self._application}
+        answer = transport.get_json("/api/v2/applications", query, _MAX_DETAIL_BYTES, what)
+        return read_application(answer, transport.clean(self._application))
+
+    def _remediation(self, transport: ProviderTransport, application: str, package: Package) -> list[str]:
+        what = f"{NEXUS_IQ_NAME} component remediation lookup"
+        path = f"/api/v2/components/remediation/application/{application}"
+        query = {"stageId": self._stage} if self._stage else None
+        answer = transport.send_json(
+            "POST", path, {"packageUrl": package_url(package)}, _MAX_DETAIL_BYTES, what, query=query
+        )
+        return read_remediation(answer, transport.clean(package.name), package.version)
+
+
+def _cause(error: ProviderHttpError | UnexpectedAnswer) -> str:
+    return failure_text(error, _STATUS_CAUSES) if isinstance(error, ProviderHttpError) else str(error)
 
 
 def _query_components(transport: ProviderTransport, candidates: Sequence[Package]) -> _Components:
@@ -145,11 +211,8 @@ def _query_components(transport: ProviderTransport, candidates: Sequence[Package
         try:
             answer = transport.send_json("POST", "/api/v2/components/details", body, _MAX_RESPONSE_BYTES, what)
             result.by_package.update(zip(batch, read_components(answer, asked), strict=True))
-        except ProviderHttpError as error:
-            result.note = failure_text(error, _STATUS_CAUSES)
-        except UnexpectedAnswer as error:
-            result.note = str(error)
-        if result.note is not None:
+        except (ProviderHttpError, UnexpectedAnswer) as error:
+            result.note = _cause(error)
             result.failed = len(candidates) - start
             break
     return result
@@ -175,11 +238,13 @@ def _detail(transport: ProviderTransport, reference: str) -> Detail | str:
             f"/api/v2/vulnerabilities/{quote(reference, safe='')}", None, _MAX_DETAIL_BYTES, what
         )
     except ProviderHttpError as error:
-        return failure_text(error, _STATUS_CAUSES)
+        return _cause(error)
     return read_detail(answer, reference) or f"{what} did not return the requested advisory."
 
 
-def _outcome(request: ScanRequest, components: _Components, details: _Details, expired: bool) -> ScanOutcome:
+def _outcome(
+    request: ScanRequest, components: _Components, details: _Details, remediation: _Remediation, expired: bool
+) -> ScanOutcome:
     dependencies: list[ScannedDependency] = []
     for package in request.dependencies:
         component = components.by_package.get(package)
@@ -188,11 +253,15 @@ def _outcome(request: ScanRequest, components: _Components, details: _Details, e
             continue
         found = [(issue, details.by_reference.get(issue.reference)) for issue in component.issues]
         detailed = component.complete and component.known and all(detail is not None for _issue, detail in found)
-        findings = [to_finding(issue, detail) for issue, detail in found]
+        detailed = detailed and package not in remediation.missing
+        versions = remediation.versions.get(package, [])
+        findings = [to_finding(issue, detail, versions) for issue, detail in found]
         dependencies.append(ScannedDependency(package, findings, component.complete, detailed))
-    limited = len(set(request.candidates)) < len(set(request.dependencies)) or details.capped
+    limited = len(set(request.candidates)) < len(set(request.dependencies)) or details.capped or remediation.capped
     reasons = _reasons(limited, expired, components, details)
-    notes = dict.fromkeys(filter(None, (components.note, details.note)))
+    if remediation.reason is not None:
+        reasons.append(remediation.reason)
+    notes = dict.fromkeys(filter(None, (components.note, details.note, remediation.note)))
     message = " ".join((partial_message(NEXUS_IQ_NAME, reasons), *notes))
     return ScanOutcome("PARTIAL" if reasons else "SCANNED", message, len(components.by_package), dependencies)
 

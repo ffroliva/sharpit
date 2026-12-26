@@ -467,12 +467,20 @@ def test_the_advisory_limit_keeps_every_finding(serve: Serve, scan: Scan) -> Non
     assert row(capped)["assessment"]["detailAssessmentComplete"] is False
 
 
+TOP_CVSS3 = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"  # 9.8
+
+
 @pytest.mark.parametrize(
     ("listed", "answered", "expected"),
     [
         ({"severity": 5.0}, {"mainSeverity": {"vector": CVSS3}}, ("HIGH", 7.5, "3.1")),
         ({}, {"mainSeverity": {"vector": CVSS3}, "severityScores": [{"vector": CVSS4}]}, ("CRITICAL", 9.3, "4.0")),
         ({}, {"mainSeverity": {"vector": CVSS3}, "customData": {"cvssVector": CVSS4}}, ("CRITICAL", 9.3, "4.0")),
+        (
+            {},
+            {"mainSeverity": {"vector": TOP_CVSS3}, "severityScores": [{"vector": CVSS4}]},
+            ("CRITICAL", 9.3, "4.0"),
+        ),
         ({}, {"mainSeverity": {"score": 4.2, "vector": "AV:N/AC:L"}}, ("MEDIUM", 4.2, None)),
         ({"severity": 3.1}, {"mainSeverity": {"score": 11}}, ("LOW", 3.1, None)),
         ({"severity": None, "threatCategory": "Severe"}, {}, ("HIGH", None, None)),

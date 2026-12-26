@@ -84,6 +84,8 @@ class SharpitSettings:
     vulnerabilities_nexus_iq_base_uri: str | None = field(default=None, repr=False)
     vulnerabilities_nexus_iq_username: str | None = field(default=None, repr=False)
     vulnerabilities_nexus_iq_token: str | None = field(default=None, repr=False)
+    vulnerabilities_nexus_iq_application_id: str | None = None
+    vulnerabilities_nexus_iq_stage_id: str | None = None
     vulnerabilities_epss_enabled: bool | None = None  # None: the provider's public_network_default
     vulnerabilities_epss_base_uri: str | None = "https://api.first.org"  # None: an invalid value, EPSS is skipped
     mcp_enabled: str = "OFF"

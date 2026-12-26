@@ -32,7 +32,7 @@ sharpit enforces strict safety invariants:
   - The OSV client in `src/sharpit/engine/collectors/vulns/osv.py` queries OSV;
   - The EPSS client in `src/sharpit/engine/collectors/vulns/epss.py` queries FIRST EPSS;
   - The Dependency-Track provider in `src/sharpit/engine/collectors/vulns/dependency_track.py` only reads: it asks for one project, its components and its findings. It sends the API key and the configured project name and version or UUID, and no package name or version.
-  - The Nexus IQ provider in `src/sharpit/engine/collectors/vulns/nexus_iq.py` sends the package names and versions, and the identifier of each reported advisory, to the configured server only. It reads and changes nothing there.
+  - The Nexus IQ provider in `src/sharpit/engine/collectors/vulns/nexus_iq.py` sends the package names and versions, and the identifier of each reported advisory, to the configured server only, and the configured application and stage when an application is set. It reads and changes nothing there.
   - Destinations are configurable via `SHARPIT_VULNERABILITIES_OSV_BASE_URI`, `SHARPIT_VULNERABILITIES_EPSS_BASE_URI`, `SHARPIT_VULNERABILITIES_NEXUS_IQ_BASE_URI` and `SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_BASE_URI`.
   - `SHARPIT_VULNERABILITIES_PROVIDER` selects the provider. `osv`, `nexus-iq` and `dependency-track` are available; any other value disables scanning and never falls back to OSV.
   - `SHARPIT_VULNERABILITIES_ENABLED=false` disables scans for every provider, `SHARPIT_VULNERABILITIES_OSV_ENABLED=false` disables OSV scans, and `SHARPIT_VULNERABILITIES_EPSS_ENABLED=false` disables EPSS enrichment. An invalid value of any of the three disables what it controls. An unset EPSS setting enables enrichment for OSV only.

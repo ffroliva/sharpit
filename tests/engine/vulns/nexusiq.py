@@ -23,6 +23,7 @@ from sharpit.settings import load_settings
 NAME = "Sonatype Nexus IQ"
 FAILED = f"{NAME} scan failed: {NAME}"
 PREFIX = "SHARPIT_VULNERABILITIES_NEXUS_IQ_"
+APPLICATION = "4537e6fe68c24dd5ac83efd97d4fc2f4"
 CVSS3 = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"
 CVSS4 = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
 
@@ -39,13 +40,22 @@ def issue(reference: str = "CVE-2026-0001", **fields: Any) -> dict[str, Any]:
     return {"source": "cve", "reference": reference, "severity": 7.5, "threatCategory": "critical", **fields}
 
 
+def change(version: str, kind: str = "next-no-violations", name: str = "lib") -> dict[str, Any]:
+    return {"type": kind, "data": {"component": {"packageUrl": f"pkg:pypi/{name}@{version}"}}}
+
+
+def remediation(*changes: object) -> dict[str, Any]:
+    return {"remediation": {"versionChanges": list(changes)}}
+
+
 def detail(identifier: str = "CVE-2026-0001", **fields: Any) -> dict[str, Any]:
     return {"identifier": identifier, "vulnIds": [identifier], **fields}
 
 
 class NexusIq:
     """Answers the component query with ``components``, or with ``echo`` a clean entry for each requested package, and
-    an advisory lookup with the entry of ``details`` that has its identifier (or its place in ``asked``)."""
+    an advisory lookup with the entry of ``details`` that has its identifier (or its place in ``asked``), and the
+    remediation of a package URL with its entry of ``remediations``, for ``APPLICATION`` only."""
 
     def __init__(
         self,
@@ -55,7 +65,10 @@ class NexusIq:
         asked: Sequence[str] = (),
         prefix: str = "",
         echo: bool = False,
+        applications: object = None,
+        remediations: dict[str, Any] | None = None,
     ) -> None:
+        self.applications, self.remediations = applications, remediations or {}
         self.components, self.echo, self.prefix = components, echo, prefix
         self.details = dict(zip(asked or [str(entry["identifier"]) for entry in details], details, strict=True))
 
@@ -70,6 +83,10 @@ class NexusIq:
                 body = {"componentDetails": listed[::-1] if backwards else listed}
         elif path.startswith("/api/v2/vulnerabilities/"):
             body = self.details.get(unquote(path.removeprefix("/api/v2/vulnerabilities/")))
+        elif path.startswith("/api/v2/applications?"):
+            body = None if self.applications is None else {"applications": self.applications}
+        elif path.partition("?")[0] == f"/api/v2/components/remediation/application/{APPLICATION}":
+            body = self.remediations.get(json.loads(handler.sent)["packageUrl"])
         reply(json.dumps(body).encode(), 404 if body is None else 200)(handler)
 
 
