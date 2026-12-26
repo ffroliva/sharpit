@@ -38,9 +38,9 @@ OWN_JOB = (  # each heavier than a shard ceiling alone (487, 386, 418 s): the CI
 )
 # The last shard also reruns the timing files alone (-n 0) after its parallel step: 36 and 60 s of wall on Windows, 23
 # to 38 s on Ubuntu (runs 50795230508 and 49843286868). At 0.31 and 0.27 s of wall per weighted second that is a load
-# of 116 to 190 and 85 to 140. Windows counts the low end: with more, the other shards pass their ceiling in
-# tests/test_ci_layout.py
-BUDGET_STEP_LOAD = {"win32": 120.0, "linux": 110.0}
+# of 116 to 190 and 85 to 140; on Ubuntu 38 to 56 s, 140 to 207, in runs 51944680047 and 51946035134. Windows counts
+# the low end: with more, the other shards pass their ceiling in tests/test_ci_layout.py
+BUDGET_STEP_LOAD = {"win32": 120.0, "linux": 150.0}
 _TIMING_CALL = re.compile(r"^\s+check_(?:wall_)?budget\(", re.MULTILINE)
 
 
