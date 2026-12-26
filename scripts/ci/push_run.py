@@ -19,7 +19,7 @@ from typing import Any
 APPEARS_SECONDS = 180  # both events of one git push arrive within seconds; an older head commit has its run already
 POLL_SECONDS = 20
 SUITE_JOB = "test shard ("  # a docs-only push is green without one: it proved nothing about the commits before it
-COVERAGE_DATA = "coverage-data-"  # what the pull request's own Sonar analysis reads from the push run
+COVERAGE_DATA = "coverage-data-0"  # the first shard's: the pull request's own Sonar analysis reads them all
 
 Get = Callable[[str], Any]
 
@@ -47,9 +47,9 @@ def ran_the_suite(get: Get, run_id: int) -> bool:
     """Every suite shard passed (none skipped), and the coverage data is still there to analyse."""
     jobs = get(f"actions/runs/{run_id}/jobs?per_page=100")["jobs"]
     shards = [job["conclusion"] for job in jobs if job["name"].startswith(SUITE_JOB)]
-    artifacts = get(f"actions/runs/{run_id}/artifacts?per_page=100")["artifacts"]
-    data = [a for a in artifacts if a["name"].startswith(COVERAGE_DATA) and not a["expired"]]
-    return bool(shards) and set(shards) == {"success"} and bool(data)
+    # by name: a run has more than one page of artifacts
+    data = get(f"actions/runs/{run_id}/artifacts?name={COVERAGE_DATA}")["artifacts"]
+    return bool(shards) and set(shards) == {"success"} and any(not artifact["expired"] for artifact in data)
 
 
 def main(get: Get, sha: str, branch: str, sleep: Callable[[float], object] = time.sleep) -> int:

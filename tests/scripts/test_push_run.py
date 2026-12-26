@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from tests.scripts._load import load_script
@@ -27,13 +28,24 @@ def _run(answers: list[list[dict[str, Any]]], jobs: Any = SHARDS, artifacts: Any
         if "workflows/ci.yml/runs" in path:
             seen = next(polls, seen)
             return {"workflow_runs": seen}
-        return {"jobs": jobs, "artifacts": artifacts}
+        if "/jobs?" in path:
+            return {"jobs": jobs}
+        query = parse_qs(urlsplit(path).query)
+        named = [a for a in artifacts if a["name"] in query.get("name", [a["name"]])]
+        return {"artifacts": named[: int(query.get("per_page", ["30"])[0])]}
 
     return push_run.main(get, "abc", "release/1", waits.append), len(waits)
 
 
 def test_a_green_push_run_that_ran_the_suite_is_the_result(capsys: pytest.CaptureFixture[str]) -> None:
     assert _run([[RUN]]) == (0, 0)
+    assert capsys.readouterr().out == "run=7\n"
+
+
+def test_the_coverage_data_is_found_behind_a_full_page_of_other_artifacts(capsys: pytest.CaptureFixture[str]) -> None:
+    """Run 51934058425 kept 103 artifacts, and the API answers with 100 at most."""
+    others = [{"name": f"speed-{n}", "expired": False} for n in range(102)]
+    assert _run([[RUN]], artifacts=others + COVERAGE) == (0, 0)
     assert capsys.readouterr().out == "run=7\n"
 
 
@@ -54,10 +66,11 @@ def test_a_push_run_that_is_not_green_fails_the_pull_request(conclusion: str | N
     [
         ([], COVERAGE),
         ([{**SHARDS[0], "conclusion": "skipped"}], COVERAGE),
+        ([*SHARDS, {**SHARDS[0], "conclusion": "skipped"}], COVERAGE),
         (SHARDS, []),
         (SHARDS, [{**COVERAGE[0], "expired": True}]),
     ],
-    ids=["no-shard", "docs-only-push", "no-coverage-data", "expired-coverage-data"],
+    ids=["no-shard", "docs-only-push", "one-shard-skipped", "no-coverage-data", "expired-coverage-data"],
 )
 def test_a_green_push_run_that_proves_nothing_runs_the_matrix_here(jobs: Any, artifacts: Any, capsys) -> None:
     assert _run([[RUN]], jobs, artifacts) == (0, 0)

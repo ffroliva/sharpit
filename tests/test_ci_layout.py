@@ -461,7 +461,9 @@ def test_a_docs_only_push_skips_expensive_ci_and_keeps_required_checks() -> None
         assert "if: needs.changes.outputs.code == 'true'" in JOBS[job], job
 
 
-def _run_change_detector(output: Path, base: str, changed: str = "") -> subprocess.CompletedProcess[str]:
+def _run_change_detector(
+    output: Path, base: str, changed: str = "", *, ref: str = "main", repo: Path = CI_PATH.parents[2]
+) -> subprocess.CompletedProcess[str]:
     lines = CI.splitlines()
     start = lines.index("        run: |", lines.index("      - id: filter")) + 1
     end = next(index for index in range(start, len(lines)) if re.match(r"  [a-z-]+:$|      [#-] ", lines[index]))
@@ -470,9 +472,10 @@ def _run_change_detector(output: Path, base: str, changed: str = "") -> subproce
         run = 'git() { printf "%s\\n" "$CHANGED"; }\n' + run
     return subprocess.run(
         [shutil.which("bash") or "bash", "-e", "-c", run],
-        cwd=CI_PATH.parents[2],
+        cwd=repo,
         env={
             **os.environ,
+            "GITHUB_REF_NAME": ref,
             "BASE": base,
             "CHANGED": changed,
             "HEAD": "HEAD",
@@ -510,6 +513,43 @@ def test_change_detector_runs_only_the_wheel_for_bundled_doc_changes(tmp_path, c
     result = _run_change_detector(output, "HEAD", changed)
     assert result.returncode == 0, result.stderr
     assert set(output.read_text(encoding="utf-8").splitlines()) == {f"code={code}", f"wheel={wheel}"}
+
+
+@pytest.mark.parametrize(
+    ("ref", "release_files", "main_known", "code"),
+    [
+        ("release/1", ["src/code.py", "docs/note.md"], True, "true"),
+        ("release/1", ["docs/other.md", "docs/note.md"], True, "false"),
+        ("release/1", ["docs/other.md", "docs/note.md"], False, "true"),
+        ("main", ["src/code.py", "docs/note.md"], True, "false"),
+        ("mvp", ["src/code.py", "docs/note.md"], True, "false"),
+    ],
+    ids=["release-with-code", "release-docs-only", "release-without-merge-base", "main", "mvp"],
+)
+def test_a_docs_only_push_to_a_release_branch_that_holds_code_runs_the_suite(
+    tmp_path: Path, ref: str, release_files: list[str], main_known: bool, code: str
+) -> None:
+    """The last push only adds documentation; the one before it may have been red."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args: str) -> None:
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+        subprocess.run(["git", *identity, *args], cwd=repo, check=True, capture_output=True)
+
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "main")
+    if main_known:
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+    for name in release_files:
+        (repo / name).parent.mkdir(exist_ok=True)
+        (repo / name).write_text("x", encoding="utf-8")
+        git("add", name)
+        git("commit", "-q", "-m", name)
+    output = tmp_path / "change-output"
+    result = _run_change_detector(output, "HEAD~1", ref=ref, repo=repo)
+    assert result.returncode == 0, result.stderr
+    assert f"code={code}" in output.read_text(encoding="utf-8").splitlines()
 
 
 PUSH_RUN_STEP = JOBS["changes"].split("      - id: push-run\n", 1)[-1]

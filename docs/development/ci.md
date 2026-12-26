@@ -72,6 +72,9 @@ full matrix runs on every merge before anything ships.
 | Ubuntu 3.13 under coverage, 5 shards (`coverage-shard`), `sonar`, `coverage` | yes | yes |
 | `lowest` (3.12), `no-sqlalchemy`, masking gates, `live`, `lint`, `ui`, `vitest`, `wheel` | yes | yes |
 
+- A push to `release/**` counts as documentation only when nothing but documentation changed since the merge base with
+  `main`: a documentation push on top of a failing code push runs the suite again. A push to `main` or `mvp` is compared
+  with the commit before it, and a pull request with its base.
 - A release commit has one full run. A push to `release/**` starts the full matrix, and its open pull request would start
   most of it again for the same runners. The pull request's `changes` job waits for the push run of the head commit
   (`scripts/ci/push_run.py`) and the other jobs then pass without repeating it; `sonar` still analyses the pull request,

@@ -42,6 +42,10 @@ jobs:
           HEAD: ${{ github.sha }}
         shell: bash
         run: |
+          # A release branch is judged whole: a docs-only push must not turn the checks of a red code push green.
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" == release/* ]]; then
+            BASE=$(git merge-base origin/main "$HEAD") || BASE=
+          fi
           if [[ "$GITHUB_EVENT_NAME" != pull_request && "$GITHUB_EVENT_NAME" != push ]] || [[ -z "$BASE" || -z "$HEAD" || "$BASE" =~ ^0+$ ]]; then
             printf 'code=true\nwheel=true\n' >> "$GITHUB_OUTPUT"
             exit 0
