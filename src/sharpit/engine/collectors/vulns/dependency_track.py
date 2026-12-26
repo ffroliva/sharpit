@@ -82,15 +82,10 @@ class _Pages:
         seen: set[int] = set()
         received, counts = 0, set[int | None]()
         for page in range(1, _MAX_PAGES + 1):
-            try:
-                query = {**self._query, "pageNumber": page, "pageSize": self._size}
-                items, total = self._transport.get_page(self._path, query, _MAX_RESPONSE_BYTES, self._what)
-            except ProviderHttpError as error:
-                if error.kind == "too-large":
-                    self.cause = f"an answer was larger than {_MAX_RESPONSE_BYTES} bytes"
-                if error.kind == "too-large" or (error.kind == "deadline" and page > 1):
-                    return
-                raise
+            fetched = self._fetch(page)
+            if fetched is None:
+                return
+            items, total = fetched
             counts.add(total)
             if len(counts) > 1:
                 self.cause = "the server's count changed between two pages"
@@ -106,6 +101,18 @@ class _Pages:
                 counted = total is not None and total > received
                 self.complete = self.cause is None and not counted and len(items) < self._size
                 return
+
+    def _fetch(self, page: int) -> tuple[list[Any], int | None] | None:
+        """One page and the server's count; None when the list is cut off here, which leaves the pages before it."""
+        query = {**self._query, "pageNumber": page, "pageSize": self._size}
+        try:
+            return self._transport.get_page(self._path, query, _MAX_RESPONSE_BYTES, self._what)
+        except ProviderHttpError as error:
+            if error.kind == "too-large":
+                self.cause = f"an answer was larger than {_MAX_RESPONSE_BYTES} bytes"
+            if error.kind == "too-large" or (error.kind == "deadline" and page > 1):
+                return None
+            raise
 
 
 def create_dependency_track(settings: SharpitSettings) -> VulnerabilityProvider:
@@ -207,8 +214,25 @@ def _outcome(
         assessed = complete and package in candidates
         detailed = assessed and in_project and not findings.capped
         dependencies.append(ScannedDependency(package, list((found or {}).values()), assessed, detailed))
+    limited = len(candidates) < len(set(request.dependencies)) or findings.capped
+    reasons = _reasons(components, pages, findings, missing, limited=limited, expired=expired, complete=complete)
+    status = "PARTIAL" if reasons else "SCANNED"
+    return ScanOutcome(status, partial_message(DISPLAY_NAME, reasons), len(candidates), dependencies)
+
+
+def _reasons(
+    components: _Pages,
+    pages: _Pages,
+    findings: Findings,
+    missing: set[Coordinate],
+    *,
+    limited: bool,
+    expired: bool,
+    complete: bool,
+) -> list[str]:
+    """Why the answer is not complete; empty when it is."""
     reasons: list[str] = []
-    if len(candidates) < len(set(request.dependencies)) or findings.capped:
+    if limited:
         reasons.append("configured package or advisory limits were applied")
     if expired:
         reasons.append("the scan deadline was reached")
@@ -220,5 +244,4 @@ def _outcome(
     if missing and components.complete:  # else a package may be on a page that was not read
         noun = "local dependency is" if len(missing) == 1 else "local dependencies are"
         reasons.append(f"{len(missing)} {noun} not present in the Dependency-Track project BOM")
-    status = "PARTIAL" if reasons else "SCANNED"
-    return ScanOutcome(status, partial_message(DISPLAY_NAME, reasons), len(candidates), dependencies)
+    return reasons

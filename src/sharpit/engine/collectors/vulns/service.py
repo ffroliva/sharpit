@@ -312,15 +312,9 @@ class VulnerabilityService:
             return ""
         result = self._epss.scores(cves, deadline)
         for finding in findings:
-            best: tuple[str, tuple[float, float]] | None = None
-            for cve in _cve_ids(finding):
-                score = result.scores.get(cve)
-                if score is not None and (
-                    best is None or score[0] > best[1][0] or (score[0] == best[1][0] and cve < best[0])
-                ):
-                    best = (cve, score)
+            best = _best_score(finding, result.scores)
             if best is not None:
-                finding.epss_score, finding.epss_percentile = best[1]
+                finding.epss_score, finding.epss_percentile = best
         tail = (
             "enrichment was incomplete or unavailable." if result.failed else "remaining CVEs have no available data."
         )
@@ -334,6 +328,16 @@ def _not_scanned_message(scanner: str) -> str:
 def _cve_ids(finding: Finding) -> list[str]:
     """The finding's own id (OSV records may be CVE records) then its aliases, canonical and distinct."""
     return list(dict.fromkeys(c for c in map(canonical_cve_id, [finding.id, *finding.aliases]) if c is not None))
+
+
+def _best_score(finding: Finding, scores: Mapping[str, tuple[float, float]]) -> tuple[float, float] | None:
+    """The score and percentile of the finding's highest-scored CVE; the id that sorts first decides between equals."""
+    best: tuple[str, tuple[float, float]] | None = None
+    for cve in _cve_ids(finding):
+        score = scores.get(cve)
+        if score is not None and (best is None or score[0] > best[1][0] or (score[0] == best[1][0] and cve < best[0])):
+            best = (cve, score)
+    return None if best is None else best[1]
 
 
 # --- rendering (DependencyReports.report / applyDismissals / evidence) ---
