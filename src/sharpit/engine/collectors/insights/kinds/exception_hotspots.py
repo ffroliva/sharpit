@@ -17,7 +17,7 @@ from dataclasses import dataclass, field, replace
 from typing import cast
 
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
-from sharpit.engine.collectors.insights.requests import Request, ids_withheld, project_requests, text_or_none
+from sharpit.engine.collectors.insights.requests import Request, ids_withheld, project_failures, text_or_none
 from sharpit.engine.collectors.insights.snapshot import Snapshot
 from sharpit.engine.collectors.insights.text import counted, simple_name, stable_hash, unit
 
@@ -204,7 +204,7 @@ def _behind_4xx(named: list[tuple[Finding, str]]) -> Finding | None:
 
 def evaluate(snapshot: Snapshot) -> Evaluation:
     by_route: dict[str, list[Request]] = {}
-    for request in project_requests(snapshot, SOURCE):
+    for request in project_failures(snapshot, SOURCE):
         by_route.setdefault(request.route, []).append(request)
     named: list[tuple[Finding, str]] = []
     for route, requests in by_route.items():

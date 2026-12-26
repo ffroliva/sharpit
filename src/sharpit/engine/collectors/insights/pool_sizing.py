@@ -330,6 +330,7 @@ def _lossy(pool: _Pool) -> bool:
         status.get("evictedEvents")
         or status.get("droppedEvents")
         or snapshot.cleared_events
+        or snapshot.unsampled
         or snapshot.http_suspended
         or SUSPENDED in snapshot.pools.gaps
         or snapshot.open_connections.overflowed
@@ -379,6 +380,11 @@ def _window_limitations(pool: _Pool) -> list[str]:
         limitations.append(
             f"The runtime journal evicted {counted(evicted, 'older event')} and dropped {dropped} at admission; a "
             "connection that it kept only because it was held long is not counted."
+        )
+    if snapshot.unsampled:
+        limitations.append(
+            f"Request sampling left out {counted(snapshot.unsampled, 'request')}, whose routine checkouts are not in "
+            "these figures."
         )
     if snapshot.open_connections.overflowed:
         limitations.append(

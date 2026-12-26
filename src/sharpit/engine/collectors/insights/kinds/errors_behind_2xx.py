@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
-from sharpit.engine.collectors.insights.requests import Request, project_requests
+from sharpit.engine.collectors.insights.requests import Request, project_failures
 from sharpit.engine.collectors.insights.snapshot import Snapshot
 from sharpit.engine.collectors.insights.sql_readability import read_statement
 from sharpit.engine.collectors.insights.text import counted
@@ -167,7 +167,7 @@ def _finding(route: str, behind: list[tuple[Request, dict[str, list[str]]]], eli
 
 def evaluate(snapshot: Snapshot) -> Evaluation:
     by_route: dict[str, list[Request]] = {}
-    for request in project_requests(snapshot, *EVIDENCE_SOURCES, "sql"):
+    for request in project_failures(snapshot, *EVIDENCE_SOURCES, "sql"):
         if request.status is not None and 200 <= request.status < 300:
             by_route.setdefault(request.route, []).append(request)
     findings: list[Finding] = []

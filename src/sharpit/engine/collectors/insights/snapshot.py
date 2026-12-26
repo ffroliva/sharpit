@@ -94,6 +94,7 @@ class Snapshot:
 
     @property
     def requests(self) -> tuple[Request, ...]:
+        """The requests whose work was recorded; ``request_index.all_requests`` has the others that were kept."""
         return self.request_index.requests
 
     @property
@@ -101,7 +102,7 @@ class Snapshot:
         """http events were recorded but none kept its request id (the exposure withheld them). A request left out
         before a loss kept its id, so it is not this."""
         index = self.request_index
-        return not index.requests and not index.left_out and bool(self.records.get("http"))
+        return not index.all_requests and not index.left_out and bool(self.records.get("http"))
 
     def journaled(self, source: str) -> bool:
         """BootUI ``records``: the journal records ``source`` (a source with its panel off is still journaled)."""
@@ -129,6 +130,11 @@ class Snapshot:
             return self.shared_pools(data_source)
         except Exception:  # noqa: BLE001 - as ``pool_size``: unknown is not shared
             return None
+
+    @property
+    def unsampled(self) -> int:
+        """The requests that sampling left out: their routine work is in no record."""
+        return int(self.status.get("unsampledRequests", 0))
 
     def dropped(self, source: str) -> int:
         return int(self.status["dropped"].get(source, 0))

@@ -24,7 +24,7 @@ from bisect import bisect_left
 from dataclasses import dataclass, field, replace
 
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
-from sharpit.engine.collectors.insights.requests import Request, count, ids_withheld, project_requests, text_or_none
+from sharpit.engine.collectors.insights.requests import Request, count, ids_withheld, project_failures, text_or_none
 from sharpit.engine.collectors.insights.snapshot import LOSS_HORIZON_SLACK_MILLIS, Snapshot
 from sharpit.engine.collectors.insights.text import counted, quoted, stable_hash, unit
 
@@ -184,7 +184,7 @@ def _failures(snapshot: Snapshot) -> dict[tuple[str, str], list[int]]:
     """The ends, in epoch milliseconds and sorted, of the requests that answered 5xx, by thread and by the class of an
     exception recorded for them."""
     failed: dict[tuple[str, str], list[int]] = {}
-    for request in project_requests(snapshot, "exception"):
+    for request in project_failures(snapshot, "exception"):
         if request.thread and request.started_at is not None and (request.status or 0) >= 500:
             end = request.started_at + (request.duration_nanos or 0) // 1_000_000
             for cls in {text_or_none(e.get("exceptionClass")) for e in request.children["exception"]} - {None}:
@@ -265,7 +265,7 @@ def _unowned(snapshot: Snapshot) -> Finding | None:
 
 def evaluate(snapshot: Snapshot) -> Evaluation:
     by_route: dict[str, list[Request]] = {}
-    for request in project_requests(snapshot, SOURCE):
+    for request in project_failures(snapshot, SOURCE):
         by_route.setdefault(request.route, []).append(request)
     findings: list[Finding] = []
     exceptions = snapshot.available("exception")

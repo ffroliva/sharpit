@@ -189,7 +189,10 @@ class SinkMatcher:
             self._refused += not silent
             return None
         self._values.mark_seen(resolved[0].id, match)
-        return None if silent else resolved
+        if silent:
+            return None
+        resolved[0].rescued = True  # the row takes its route from the event of the request, sampled or not
+        return resolved
 
     def check(self, text: str, kind: Kind, request: RequestInfo | None = _UNSET) -> Match | None:
         # ported: RequestValues.java:680-725, check order per spec

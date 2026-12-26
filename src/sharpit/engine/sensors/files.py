@@ -160,8 +160,6 @@ def _other_home(path: str) -> int:
 
 def _file_row(kind: str, target: str, location: str, context_id: str | None, req: RequestInfo | None) -> dict[str, Any]:
     req_id = req.id if req is not None and (context_id is None or req.context_id == context_id) else None
-    if req is not None and not req.sampled:
-        req.rescued = True  # the row takes its route from the event of the request
     return {
         "source": SOURCE,
         "kind": kind,

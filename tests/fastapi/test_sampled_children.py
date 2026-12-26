@@ -48,6 +48,7 @@ class Fixed(RequestSampler):
 
     def sample(self, method: str, path: str) -> bool:
         del method, path
+        self.unsampled += not self.answer
         return self.answer
 
 
@@ -545,6 +546,46 @@ def test_a_kept_statement_has_its_parent_in_live_activity(tmp_path: Path) -> Non
     assert [row["parentId"] for row in rows if row["type"] == "SQL"] == requests
 
 
+LEFT_OUT_WARNING = (
+    "Adaptive sampling kept 0 of 2 routine requests: the others and their work are not listed, and the rates per "
+    "minute are not known."
+)
+
+
+def test_live_activity_does_not_know_the_rates_once_requests_were_left_out(tmp_path: Path) -> None:
+    world = World(tmp_path, Fixed(False))
+    for path in ("/owners/1", "/handled"):
+        world.client.get(path)
+    report = world.client.get("/sharpit/api/activity").json()
+    assert report["kpis"]["sqlPerMinute"] is None
+    assert report["kpis"]["requestsPerMinute"] is None
+    assert report["warnings"] == [LEFT_OUT_WARNING]
+
+
+def test_a_request_that_was_kept_does_not_move_the_percentiles_of_live_activity(tmp_path: Path) -> None:
+    world = World(tmp_path, Fixed(True))
+    world.client.get("/owners/1")
+    world.journal.sampler = Fixed(False)
+    world.client.get("/owners/999")
+    kpis = world.client.get("/sharpit/api/activity").json()["kpis"]
+    assert (kpis["latencySampleCount"], kpis["errorRatePercent"]) == (1, 0.0)
+
+
+NOT_SAMPLED_NOTE = (
+    "Request sampling did not select this request: only its failed and slow work and its evidence were recorded, so "
+    "the timeline and the touched resources are incomplete."
+)
+
+
+@pytest.mark.parametrize("answer", [True, False], ids=["sampled", "left-out"])
+def test_the_profile_of_a_request_says_that_its_routine_work_was_not_recorded(tmp_path: Path, answer: bool) -> None:
+    world = World(tmp_path, Fixed(answer))
+    world.client.get("/owners/999")
+    request_id = world.events("http")[0]["requestId"]
+    notes = world.client.get(f"/sharpit/api/activity/request/{request_id}/journal").json()["notes"]
+    assert (NOT_SAMPLED_NOTE in notes) is not answer
+
+
 @pytest.mark.parametrize("sampler", [None, Fixed(True)], ids=["no-sampler", "sampled"])
 def test_a_sampled_request_records_its_work(tmp_path: Path, sampler: RequestSampler | None) -> None:
     world = World(tmp_path, sampler)
@@ -621,6 +662,27 @@ def test_the_file_of_an_unsampled_request_is_recorded_and_its_value_redacted(
     assert any(target.endswith("{name}") for target in targets), targets
     assert {row["attribution"] for row in rows} == {"GET /file"}, "its row has its route at once"
     assert not any(VALUE in target for target in targets), targets
+
+
+def test_a_file_without_a_request_value_does_not_keep_its_request(
+    tmp_path: Path, recorded_audit_hook: list[Any]
+) -> None:
+    """Every static response opens a file. Its row is shown without a route once none can come, as in BootUI."""
+    world = World(tmp_path, Fixed(False), **SINKS)
+    world.hooks = recorded_audit_hook
+
+    @world.app.get("/logo")
+    def logo() -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+        world.audit("open", (str(world.folder / "logo.png"), "r", 0))
+        return {"ok": True}
+
+    world.client.get("/logo")
+    assert world.events("http") == []
+    assert _rows(world, "files") == [], "it waits for its route"
+    effects = world.handle.context.capture.side_effects
+    assert effects is not None
+    effects.store._clock = lambda: time.time_ns() // 1_000_000 + 60_000  # pyright: ignore[reportPrivateUsage]
+    assert {row["attribution"] for row in _rows(world, "files")} == {"(unknown route)"}
 
 
 def test_the_process_of_an_unsampled_request_is_recorded(tmp_path: Path, recorded_audit_hook: list[Any]) -> None:

@@ -279,8 +279,9 @@ def _unsampled_reason(unsampled: int | None, totals: RouteTotalsSnapshot | None)
     requests = counted(sum(row.requests for row in totals.routes), "request")
     return (
         f"Request sampling did not select {unsampled} of {requests}: one that failed, was slow or was cancelled, or "
-        "whose work failed, was slow or used a file or a process, keeps its event and is in `requests`, any other only "
-        "counts for its route, so the observations may lack their evidence."
+        "that has a recorded failed or slow statement, transaction, connection or AI call, a started process or a "
+        "security finding, keeps its event and is in `requests`, any other only counts for its route, so the "
+        "observations may lack their evidence."
     )
 
 
@@ -300,7 +301,7 @@ def _exercised_owner_counts(snapshot: Snapshot, totals: RouteTotalsSnapshot | No
         if row.requests and row.route and not row.route.endswith(" "):
             run[row.route] += row.requests  # two routes can be masked to one label
     counts: dict[str, int] = {}
-    for route, requests in {**Counter(request.route for request in snapshot.requests), **run}.items():
+    for route, requests in {**Counter(request.route for request in snapshot.request_index.all_requests), **run}.items():
         owner = mask(route) if route.strip() else None
         if not owner or not owner.strip():
             continue
