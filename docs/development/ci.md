@@ -32,7 +32,8 @@ Not in `ci.yml`: the Playwright end-to-end suites (`ui/`, `npx playwright test` 
 Where one runner would take well over two minutes, the suite is split by test file: `SHARPIT_SHARD=i/n` makes
 `tests/_shard.py` (a plugin loaded by `tests/conftest.py`) skip collecting every test file outside shard `i`. A file
 with a measured weight for the runner's platform in `tests/shard_weights.json` goes longest first onto the lightest
-shard; any other file goes by a hash of its path, so adding a file never moves the others. `tests/test_shard.py` proves
+shard; any other file goes by a hash of its path, so adding a file never moves the others. The last shard starts with
+the load of the budget step it runs afterwards (`BUDGET_STEP_LOAD`). `tests/test_shard.py` proves
 the shards are disjoint, their union is the unsharded collection, no shard of the real suite is empty, and the weighted
 split stays within the longest-first bound. The weights come from the shards' JUnit artifacts (`junit-*`, kept 7 days):
 refresh them with `gh run download <run id> -p 'junit-*' -D <dir> && python scripts/ci/shard_weights.py <dir>` when a
@@ -71,6 +72,16 @@ full matrix runs on every merge before anything ships.
 | Ubuntu 3.13 under coverage, 5 shards (`coverage-shard`), `sonar`, `coverage` | yes | yes |
 | `lowest` (3.12), `no-sqlalchemy`, masking gates, `live`, `lint`, `ui`, `vitest`, `wheel` | yes | yes |
 
+- A push to `release/**` counts as documentation only when nothing but documentation changed since the merge base with
+  `main`: a documentation push on top of a failing code push runs the suite again. A push to `main` or `mvp` is compared
+  with the commit before it, and a pull request with its base.
+- A release commit has one full run. A push to `release/**` starts the full matrix, and its open pull request would start
+  most of it again for the same runners. The pull request's `changes` job waits for the push run of the head commit
+  (`scripts/ci/push_run.py`) and the other jobs then pass without repeating it; `sonar` still analyses the pull request,
+  with the push run's coverage, and `wheel` still builds. A red push run fails `changes`, and with it every required check:
+  fix or rerun the push run first, then rerun the pull request's failed jobs. The pull request runs everything itself when
+  its merge with the base differs from the head commit, when the push ran no suite (documentation only), when no push run
+  or no coverage data is found, and always for a fork or any other branch.
 - GitHub Actions cannot read `matrix` in a job-level `if`, so the push-only rows are a second job, `test-shard-locked`,
   with `test-shard`'s steps line for line; `tests/test_ci_layout.py` fails when the two drift.
 - The required `test (ubuntu-latest, 3.12)` and `(..., 3.14)` checks keep their names. On a PR they pass with a note

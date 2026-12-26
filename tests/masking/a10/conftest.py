@@ -5,13 +5,15 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+
+import pytest
+from tests.masking.scratch_tree import restored, shared_copy
 
 from sharpit.engine.sqltext import Dialect
 
@@ -92,29 +94,30 @@ def a10_surface(name: str, drive: Callable[[], Iterable[tuple[str, Dialect, Dial
     return report
 
 
-def scratch_package(tmp_path: Path) -> Path:
-    package = ROOT / "src" / "sharpit"
-    copy = tmp_path / "src" / "sharpit"
-    shutil.copytree(package, copy, ignore=shutil.ignore_patterns("__pycache__", "static"))
-    return copy
+@pytest.fixture(scope="package")
+def scratch_package(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    """The copy of the package the planted builds take turns on: ``plant_fails`` puts the planted module back."""
+    with shared_copy(ROOT / "src" / "sharpit", tmp_path_factory.mktemp("a10") / "src" / "sharpit") as copy:
+        yield copy
 
 
 def plant_fails(copy: Path, node: str, module: str, anchor: str, replacement: str) -> None:
     target = copy / module
     source = target.read_text(encoding="utf-8")
     assert source.count(anchor) == 1
-    target.write_text(source.replace(anchor, replacement, 1), encoding="utf-8")
     env = os.environ.copy()
     env["PYTHONPATH"] = os.pathsep.join((str(copy.parent), str(ROOT), env.get("PYTHONPATH", "")))
-    result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", node],
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-    )
+    with restored(target):
+        target.write_text(source.replace(anchor, replacement, 1), encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", node],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
     output = result.stdout + result.stderr
     assert result.returncode == 1, output[-2000:]
     assert "AssertionError" in output, output[-2000:]

@@ -36,6 +36,11 @@ OWN_JOB = (  # each heavier than a shard ceiling alone (487, 386, 418 s): the CI
     "tests/scripts/test_lane_gate.py",
     "tests/masking/test_gates_bite.py",
 )
+# The last shard also reruns the timing files alone (-n 0) after its parallel step: 36 and 60 s of wall on Windows, 23
+# to 38 s on Ubuntu (runs 50795230508 and 49843286868). At 0.31 and 0.27 s of wall per weighted second that is a load
+# of 116 to 190 and 85 to 140. Windows counts the low end: with more, the other shards pass their ceiling in
+# tests/test_ci_layout.py
+BUDGET_STEP_LOAD = {"win32": 120.0, "linux": 110.0}
 _TIMING_CALL = re.compile(r"^\s+check_(?:wall_)?budget\(", re.MULTILINE)
 
 
@@ -76,7 +81,8 @@ def _plan(n: int, platform: str, weights: Path) -> tuple[frozenset[str], dict[st
     """Split files heavier than ``total / n`` across shards ``1..n-1``; place the rest longest first.
 
     Heavy whole files and split files never go on the last shard, and timing files go only there, so a budget test
-    never shares a runner with CPU-heavy work (with ``n == 1`` there is nothing to separate).
+    never shares a runner with CPU-heavy work (with ``n == 1`` there is nothing to separate). The last shard starts with
+    the load of its budget step, so it gets that much less of the parallel work.
     """
     durations = _durations(platform, weights)
     timing = timing_files()
@@ -88,6 +94,8 @@ def _plan(n: int, platform: str, weights: Path) -> tuple[frozenset[str], dict[st
         loads = [*([split_share] * (n - 1)), 0.0]
     else:
         loads = [0.0] * n
+    if n > 1:
+        loads[-1] += BUDGET_STEP_LOAD.get(platform, BUDGET_STEP_LOAD["linux"])
     owners: dict[str, int] = {}
     for rel, seconds in sorted(durations.items(), key=lambda kv: (-kv[1], kv[0])):
         if rel in splits:
@@ -105,7 +113,7 @@ def split_files(n: int, platform: str = sys.platform) -> frozenset[str]:
 
 
 def shard_loads(n: int, platform: str = sys.platform) -> tuple[float, ...]:
-    """Predicted weighted test-seconds on each shard (1..n)."""
+    """Predicted weighted test-seconds on each shard (1..n), the last one's budget step included."""
     return _plan(n, platform, WEIGHTS)[2]
 
 

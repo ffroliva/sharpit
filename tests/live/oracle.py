@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Collection
 from dataclasses import dataclass
 from functools import cache
 from itertools import count
@@ -248,9 +249,9 @@ def drive(server: LiveServer, session: str, sql: str) -> Observed:
     )
 
 
-def leaking(server: LiveServer, session: str) -> list[str]:
-    """The texts of a leg that the server returned and sharpit showed."""
-    rows = rows_for(server.key, session)
+def leaking(server: LiveServer, session: str, texts: Collection[str] | None = None) -> list[str]:
+    """The texts of a leg, or those of ``texts``, that the server returned and sharpit showed."""
+    rows = [row for row in rows_for(server.key, session) if texts is None or row.text in texts]
     return [row.text for row in rows if drive(server, session, row.text).leaks(row.marker)]
 
 

@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
-from tests.masking.a10.conftest import plant_fails, scratch_package
+from tests.masking.a10.conftest import plant_fails
 
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.sqla import orm
@@ -138,10 +138,9 @@ def test_session_bind_remains_a_dialect_source_without_event_dialect() -> None:
         engine.dispose()
 
 
-def test_a_binds_map_regression_plant_fails(tmp_path: Path) -> None:
-    copy = scratch_package(tmp_path)
+def test_a_binds_map_regression_plant_fails(scratch_package: Path) -> None:
     plant_fails(
-        copy,
+        scratch_package,
         NODE,
         "engine/sqla/orm.py",
         "session.get_bind(mapper=mapper)",
