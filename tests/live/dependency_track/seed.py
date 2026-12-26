@@ -4,7 +4,9 @@
 
 The server is the one of ``compose.yaml``, fresh: the forced first password change works once. ``--out`` saves the
 answers as ``<server version>-<name>.json``, with identifiers and times replaced by fixed ones; ``--check`` compares
-them with the saved ones and exits 1 when one differs. Standard library only.
+them with the saved ones and exits 1 when one differs. ``--provider`` lets sharpit's own provider read the large project
+and exits 1 when it does not see every package and finding. Standard library only, except for ``--provider``, which
+imports sharpit.
 """
 
 from __future__ import annotations
@@ -251,6 +253,30 @@ def large_project(admin: Client) -> list[str]:
     return lines
 
 
+def read_with_the_provider(admin: Client) -> str:
+    """sharpit's provider on the project of ``large_project``, with a key that may only read."""
+    from sharpit.engine.collectors.vulns.dependency_track import create_dependency_track
+    from sharpit.engine.collectors.vulns.inventory import Package
+    from sharpit.engine.collectors.vulns.provider import ScanRequest
+    from sharpit.settings import load_settings
+
+    reader = team_key(admin, "provider", "VIEW_PORTFOLIO", "VIEW_VULNERABILITY")
+    values = {
+        "base_uri": admin.base,
+        "api_key": reader.headers["X-Api-Key"],
+        "project_name": "large",
+        "project_version": VERSION,
+    }
+    settings = load_settings({f"vulnerabilities_dependency_track_{name}": value for name, value in values.items()}, {})
+    packages = [Package(f"package-{n}", "1.0", None) for n in range(LARGE)]
+    request = ScanRequest(packages, packages, max_packages=LARGE, max_advisories=LARGE)
+    outcome = create_dependency_track(settings).scan(request)
+    affected = sum(bool(dependency.findings) for dependency in outcome.dependencies)
+    if (outcome.status, affected) != ("SCANNED", AFFECTED):
+        sys.exit(f"provider: {outcome.status}, {affected} affected packages, {outcome.message}")
+    return f"{outcome.packages_scanned} packages, {affected} affected, {outcome.message}"
+
+
 def without_background_values(item: dict[str, Any]) -> dict[str, Any]:
     """A JSON object without what the server computes later, in its own time."""
     return {key: value for key, value in item.items() if key not in BACKGROUND}
@@ -278,6 +304,7 @@ def main() -> None:
     parser.add_argument("base", help="base address of a fresh server, for example http://127.0.0.1:8081")
     parser.add_argument("--out", type=Path, help="folder to save the answers in")
     parser.add_argument("--check", type=Path, help="folder of saved answers to compare with")
+    parser.add_argument("--provider", action="store_true", help="also read the large project with sharpit's provider")
     options = parser.parse_args()
     base = options.base.rstrip("/")
     version = wait_until_ready(base)
@@ -291,6 +318,8 @@ def main() -> None:
         fresh[f"{version}-{name}.json"] = json.dumps(vars(answer), indent=2) + "\n"
     for line in large_project(admin):
         print(f"large | {line}")
+    if options.provider:
+        print(f"provider | {read_with_the_provider(admin)}")
     if options.out:
         options.out.mkdir(parents=True, exist_ok=True)
         for file, content in fresh.items():

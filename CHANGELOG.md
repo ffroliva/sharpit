@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `SHARPIT_VULNERABILITIES_PROVIDER=dependency-track`, ported from BootUI, reads the findings of one OWASP
+  Dependency-Track project for the installed packages. It needs the server address, an API key with `VIEW_PORTFOLIO` and
+  `VIEW_VULNERABILITY`, and the project (`SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_*`). It only reads: no bill of
+  materials is uploaded. A package that is not in the project, or a list that was not read in full, makes the scan
+  `PARTIAL`.
 - `GET /sharpit/api/database-connection-pools/sizing`, the read tool `get_database_connection_pool_sizing` and
   `sharpit db pool-sizing`, ported from BootUI, say for each SQLAlchemy pool what the recorded checkouts show about its
   maximum size: `INSUFFICIENT_EVIDENCE`, `NO_RESIZE_NEEDED` under the observed traffic, or `SHORTEN_HOLD_TIME_FIRST`.

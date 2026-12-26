@@ -75,6 +75,12 @@ class SharpitSettings:
     vulnerabilities_max_advisories: int = 200
     vulnerabilities_vex_file: str = "sharpit-vex.cdx.json"
     vulnerabilities_osv_base_uri: str | None = "https://api.osv.dev"  # None: an invalid value, OSV is disabled
+    vulnerabilities_dependency_track_base_uri: str | None = field(default=None, repr=False)
+    vulnerabilities_dependency_track_api_key: str | None = field(default=None, repr=False)
+    vulnerabilities_dependency_track_project_uuid: str | None = None
+    vulnerabilities_dependency_track_project_name: str | None = None
+    vulnerabilities_dependency_track_project_version: str | None = None
+    vulnerabilities_dependency_track_include_suppressed: bool = False
     vulnerabilities_epss_enabled: bool | None = None  # None: the provider's public_network_default
     vulnerabilities_epss_base_uri: str | None = "https://api.first.org"  # None: an invalid value, EPSS is skipped
     mcp_enabled: str = "OFF"

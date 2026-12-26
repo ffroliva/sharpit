@@ -139,7 +139,7 @@ keyword is the same name in lower case.
 | `SHARPIT_STATE_DIR` | `state_dir` | `.sharpit` | holds `sharpit.yml` (dismissals, created on first write) and `identity.key` (created by an active `install()` or `pytest --sharpit`, with a `.gitignore` naming it) |
 | `SHARPIT_IDENTITY_KEY` | `identity_key` | unset | optional shared UTF-8 key (at least 32 bytes) for stable SQLite statement identities, overriding `identity.key`; masked by value in every exposure, `FULL` included. One repeated character warns |
 | `SHARPIT_VULNERABILITIES_ENABLED` | `vulnerabilities_enabled` | `true` | allow on-demand vulnerability scans, whichever provider is selected; an invalid value disables them |
-| `SHARPIT_VULNERABILITIES_PROVIDER` | `vulnerabilities_provider` | `osv` | vulnerability provider; `osv` is the only one available. Any other value, `nexus-iq`, `dependency-track` and `snyk` included, disables scanning and never falls back to OSV |
+| `SHARPIT_VULNERABILITIES_PROVIDER` | `vulnerabilities_provider` | `osv` | vulnerability provider; `osv` or `dependency-track`. Any other value, `nexus-iq` and `snyk` included, disables scanning and never falls back to OSV; `dependency-track` needs the `SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_*` settings |
 | `SHARPIT_VULNERABILITIES_OSV_ENABLED` | `vulnerabilities_osv_enabled` | `true` | allow the scan when the provider is `osv` |
 | `SHARPIT_MCP_ENABLED` | `mcp_enabled` | `OFF` | turn on the MCP endpoint (read tools and `pentest_scan`) |
 | `SHARPIT_FREE_ON_IDLE_ENABLED` / `SHARPIT_FREE_ON_IDLE_TIMEOUT` | `free_on_idle_enabled` / `free_on_idle_timeout` | `true` / `300` | suspend capture hooks after API inactivity |

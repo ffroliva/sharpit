@@ -275,6 +275,12 @@ SPECS: dict[str, tuple[_Parser, Any]] = {
     "vulnerabilities_max_advisories": (_int, None),
     "vulnerabilities_vex_file": (_str, None),
     "vulnerabilities_osv_base_uri": (safe_base_uri, UNSET),  # never the public default: OSV is disabled
+    "vulnerabilities_dependency_track_base_uri": (safe_base_uri, "invalid"),  # the provider is disabled and says why
+    "vulnerabilities_dependency_track_api_key": (_str, UNSET),
+    "vulnerabilities_dependency_track_project_uuid": (_str, UNSET),  # the provider checks its form
+    "vulnerabilities_dependency_track_project_name": (_str, UNSET),
+    "vulnerabilities_dependency_track_project_version": (_str, UNSET),
+    "vulnerabilities_dependency_track_include_suppressed": (parse_bool, None),
     "vulnerabilities_epss_enabled": (parse_bool, False),
     "vulnerabilities_epss_base_uri": (safe_base_uri, UNSET),  # never the public default: EPSS is skipped
     "mcp_enabled": (_mode, "OFF"),
@@ -374,6 +380,8 @@ NEVER_ECHOED = {
     "identity_key",
     "vulnerabilities_osv_base_uri",
     "vulnerabilities_epss_base_uri",
+    "vulnerabilities_dependency_track_base_uri",
+    "vulnerabilities_dependency_track_api_key",
     "vulnerabilities_provider",
 }
 
@@ -439,6 +447,10 @@ _NON_CREDENTIAL_FIELDS = {
     "vulnerabilities_max_packages": "Package count limit, not a credential.",
     "vulnerabilities_max_advisories": "Advisory count limit, not a credential.",
     "vulnerabilities_vex_file": "Local CycloneDX VEX file path, not a credential.",
+    "vulnerabilities_dependency_track_project_uuid": "Project identifier, not a credential.",
+    "vulnerabilities_dependency_track_project_name": "Project name, not a credential.",
+    "vulnerabilities_dependency_track_project_version": "Project version, not a credential.",
+    "vulnerabilities_dependency_track_include_suppressed": _FLAG,
     "vulnerabilities_epss_enabled": _FLAG,
     "mcp_enabled": "Boolean feature mode, not a credential.",
     "mcp_max_results": "Result count limit, not a credential.",

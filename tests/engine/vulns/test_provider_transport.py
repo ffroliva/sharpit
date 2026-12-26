@@ -107,6 +107,37 @@ def test_a_list_is_returned_when_a_list_is_expected(serve: Serve) -> None:
     assert outcome(lambda: client.get_json("/x", None, LIMIT, WHAT, expect=list)) == ("ok", None, "[1, 2]")
 
 
+# ported: DependencyTrackVulnerabilityProvider.reachedTotalCount (the header; its reader decides what a count means)
+@pytest.mark.parametrize(
+    ("header", "total"),
+    [
+        ("2", 2),
+        (" 620 ", 620),
+        ("0", 0),
+        (None, None),
+        ("", None),
+        ("-1", None),
+        ("2.0", None),
+        ("many", None),
+        ("\u00b2", None),
+        ("9" * 19, None),
+    ],
+)
+def test_a_page_comes_with_the_total_count_of_its_header(header: str | None, total: int | None, serve: Serve) -> None:
+    headers = {} if header is None else {"X_Total_Count": header}
+    client: Any = transport(serve(reply(b"[1, 2]", **headers)).base_uri)
+    assert outcome(lambda: client.get_page("/x", {"page": 1}, LIMIT, WHAT)) == ("ok", None, repr(([1, 2], total)))
+
+
+def test_a_page_keeps_the_limits_of_a_request(serve: Serve, token: str) -> None:
+    second = serve(reply(b"[]"))
+    answers = [reply(b"[]", 302, Location=second.base_uri), reply(b"[" + b"1," * LIMIT + b"1]"), reply(b"{}")]
+    client: Any = transport(serve(lambda handler: answers.pop(0)(handler)).base_uri, {"X-Api-Key": token})
+    kinds = [outcome(lambda: client.get_page("/x", None, LIMIT, WHAT))[0] for _ in range(3)]
+    assert kinds == ["redirect", "too-large", "malformed"]
+    assert second.requests == []
+
+
 def test_requests_are_marked_as_sharpits_own(serve: Serve, monkeypatch: pytest.MonkeyPatch) -> None:
     server = serve(reply(b"{}"))
     marks: list[bool] = []

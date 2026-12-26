@@ -29,6 +29,11 @@ from sharpit.engine.advisors.report import evidence, severity_counts
 from sharpit.engine.collectors.vulns.assessment import assessment as make_assessment
 from sharpit.engine.collectors.vulns.cvss import SEVERITIES
 from sharpit.engine.collectors.vulns.deadline import ScanDeadline
+from sharpit.engine.collectors.vulns.dependency_track import (
+    DEPENDENCY_TRACK_ID,
+    DISPLAY_NAME,
+    create_dependency_track,
+)
 from sharpit.engine.collectors.vulns.epss import EpssClient, canonical_cve_id
 from sharpit.engine.collectors.vulns.interpreter import Finding, compare_versions
 from sharpit.engine.collectors.vulns.inventory import Package
@@ -77,7 +82,7 @@ def _osv(settings: SharpitSettings) -> VulnerabilityProvider:
 PROVIDERS: tuple[ProviderSpec, ...] = (
     ProviderSpec(OSV_ID, DEFAULT_SCANNER, ("", "osv.dev"), _osv),
     ProviderSpec("nexus-iq", "Sonatype Nexus IQ"),
-    ProviderSpec("dependency-track", "OWASP Dependency-Track"),
+    ProviderSpec(DEPENDENCY_TRACK_ID, DISPLAY_NAME, factory=create_dependency_track),
     ProviderSpec("snyk", "Snyk"),
 )
 

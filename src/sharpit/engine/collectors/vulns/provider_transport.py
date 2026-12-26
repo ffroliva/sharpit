@@ -51,6 +51,7 @@ _SEPARATOR = re.compile(r"[/\\]")
 _MAX_ENCODINGS = 5  # a path still encoded after so many rounds is refused
 _READ_SIZE = 64 * 1024
 _NOT_A_HEADER_VALUE = re.compile(r"[^\x20-\x7e\xa0-\xff]")
+_COUNT = re.compile(r"[0-9]{1,18}")
 _REDIRECTS = (301, 302, 303, 307, 308)
 _PROXY_VARIABLES = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
 _TEXTS: dict[Kind, str] = {
@@ -102,6 +103,11 @@ def parse_credentialed_base_uri(text: str | None) -> str | None:
     if scheme != "https" and not _is_loopback(parts.hostname or ""):
         return None
     return f"{scheme}://{parts.netloc}{parts.path.rstrip('/')}"
+
+
+def is_header_value(text: str) -> bool:
+    """Whether an HTTP header can carry ``text``."""
+    return _NOT_A_HEADER_VALUE.search(text) is None
 
 
 def _is_loopback(host: str) -> bool:
@@ -256,7 +262,7 @@ class ProviderTransport:
         base = parse_credentialed_base_uri(base_uri)
         if base is None:
             raise ValueError(CREDENTIALED_BASE_URI_RULE)
-        if any(_NOT_A_HEADER_VALUE.search(value) for value in headers.values()):
+        if not all(map(is_header_value, headers.values())):
             raise ValueError("A credential contains a character that an HTTP header cannot carry.")
         credentials = dict(headers)
 
@@ -285,6 +291,13 @@ class ProviderTransport:
         target = path + ("?" + urlencode(query, quote_via=quote) if query else "")
         return self._json("GET", path, target, None, max_bytes, what, expect)
 
+    def get_page(
+        self, path: str, query: Mapping[str, str | int] | None, max_bytes: int, what: str
+    ) -> tuple[list[Any], int | None]:
+        """The JSON list at ``path`` and its ``X-Total-Count``, or None when that header holds no count."""
+        target = path + ("?" + urlencode(query, quote_via=quote) if query else "")
+        return self._json("GET", path, target, None, max_bytes, what, list, _with_total_count)
+
     def send_json(
         self,
         method: str,
@@ -298,12 +311,20 @@ class ProviderTransport:
         return self._json(method, path, path, json.dumps(body).encode("utf-8"), max_bytes, what, expect)
 
     def _json(
-        self, method: str, path: str, target: str, data: bytes | None, max_bytes: int, what: str, expect: type
+        self,
+        method: str,
+        path: str,
+        target: str,
+        data: bytes | None,
+        max_bytes: int,
+        what: str,
+        expect: type,
+        read: Callable[[http.client.HTTPResponse, Any], Any] = lambda _response, value: value,
     ) -> Any:
         try:
             if not _PATH.fullmatch(path) or _leaves_base(path):
                 raise _Refused("address")
-            return self._exchange(self._request(method, target, data), max_bytes, expect)
+            return self._exchange(self._request(method, target, data), max_bytes, expect, read)
         except _Refused as refusal:
             kind, status, connected = refusal.kind, refusal.status, refusal.connected
         text = _TEXTS[kind].format(what=what, status=status, limit=max_bytes)
@@ -312,7 +333,13 @@ class ProviderTransport:
         # raised outside the handler: a chained exception would carry the request, the address and the answer
         raise ProviderHttpError(status, kind, text)
 
-    def _exchange(self, request: urllib.request.Request, max_bytes: int, expect: type) -> Any:
+    def _exchange(
+        self,
+        request: urllib.request.Request,
+        max_bytes: int,
+        expect: type,
+        read: Callable[[http.client.HTTPResponse, Any], Any],
+    ) -> Any:
         """One request (BootUI ``sendBounded``). The budget bounds connecting, the TLS handshake, sending and the
         whole answer together.
 
@@ -334,7 +361,7 @@ class ProviderTransport:
                     else _LoopbackHandler(debuglevel=0)
                 )
                 with opener.open(request, timeout=budget.timeout) as response:
-                    return _read_json(response, max_bytes, expect)
+                    return read(response, _read_json(response, max_bytes, expect))
         except (OSError, ValueError, http.client.HTTPException) as error:
             raise self._refusal(error, budget) from None
 
@@ -362,6 +389,11 @@ class ProviderTransport:
         if type(reason).__module__ in ("ssl", "_ssl"):
             return _Refused("tls")
         return _Refused("connect", connected=False)
+
+
+def _with_total_count(response: http.client.HTTPResponse, items: list[Any]) -> tuple[list[Any], int | None]:
+    text = (response.headers.get("X-Total-Count") or "").strip()
+    return items, int(text) if _COUNT.fullmatch(text) else None
 
 
 def _read_json(response: http.client.HTTPResponse, max_bytes: int, expect: type) -> Any:
