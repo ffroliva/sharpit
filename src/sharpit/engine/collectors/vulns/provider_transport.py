@@ -47,7 +47,8 @@ Kind = Literal[
     "too-large",
     "transport",
 ]
-_PATH = re.compile(r"/(?!/)(?:[A-Za-z0-9\-._~:/@!$&'()*+,;=]|%[0-9A-Fa-f]{2})*")
+# what no path holds: a start other than one slash, a character no path has, a percent sign that starts no escape
+_NOT_A_PATH = re.compile(r"\A(?!/(?!/))|[^A-Za-z0-9\-._~:/@!$&'()*+,;=%]|%(?![0-9A-Fa-f]{2})")
 _SEPARATOR = re.compile(r"[/\\]")
 _MAX_ENCODINGS = 5  # a path still encoded after so many rounds is refused
 _READ_SIZE = 64 * 1024
@@ -55,7 +56,7 @@ _NOT_A_HEADER_VALUE = re.compile(r"[^\x20-\x7e\xa0-\xff]")
 _AUTH_SCHEME = re.compile(r"\A(?:Basic|Bearer|token) +", re.IGNORECASE)
 _SURROGATE = re.compile("[\ud800-\udfff]")  # left alone by ``json``, and no answer of the console can carry it
 _HIDDEN = "******"
-_COUNT = re.compile(r"[0-9]{1,18}")
+_COUNT = re.compile(r"\d{1,18}", re.ASCII)
 _REDIRECTS = (301, 302, 303, 307, 308)
 _PROXY_VARIABLES = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
 _TEXTS: dict[Kind, str] = {
@@ -331,7 +332,7 @@ class ProviderTransport:
         read: Callable[[http.client.HTTPResponse, Any], Any] = lambda _response, value: value,
     ) -> Any:
         try:
-            if not _PATH.fullmatch(path) or _leaves_base(path):
+            if _NOT_A_PATH.search(path) or _leaves_base(path):
                 raise _Refused("address")
             return self._exchange(self._request(method, target, data), max_bytes, expect, read)
         except _Refused as refusal:

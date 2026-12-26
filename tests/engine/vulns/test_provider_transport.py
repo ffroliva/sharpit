@@ -376,6 +376,29 @@ def test_unicode_whitespace_around_a_base_uri_is_removed() -> None:
     assert parse_credentialed_base_uri("\u3000https://iq.internal/\x85") == "https://iq.internal"
 
 
+@pytest.mark.parametrize("unit", ["a", "%41", "a%41", "%4a%"])
+@pytest.mark.parametrize(
+    "refused",
+    [
+        lambda text: get(transport("https://iq.internal"), f"/{text}")[0] == "address",
+        lambda text: parse_credentialed_base_uri(f"https://iq.internal/{text}") is None,
+    ],
+    ids=["path", "base-uri"],
+)
+def test_refusing_a_long_address_takes_time_in_proportion_to_its_length(
+    refused: Callable[[str], bool], unit: str
+) -> None:
+    def fastest(length: int) -> float:
+        text, times = unit * (length // len(unit)) + " x", list[float]()
+        for _ in range(5):
+            start = time.perf_counter()
+            assert refused(text)
+            times.append(time.perf_counter() - start)
+        return min(times)
+
+    assert fastest(16_000) < 10 * fastest(4_000)  # 4 times when linear, 16 times when quadratic
+
+
 def test_the_transport_refuses_an_unsafe_base_uri_with_the_rule(token: str) -> None:
     kind, _status, text = outcome(lambda: transport(f"http://{token}.internal"))
     assert (kind, text) == ("ValueError", CREDENTIALED_BASE_URI_RULE)

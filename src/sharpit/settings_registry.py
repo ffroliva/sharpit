@@ -191,14 +191,15 @@ def _uuid(raw: object) -> str:
     return str(raw) if isinstance(raw, UUID) else _str(raw)
 
 
-# The URI characters without ``?`` and ``#``: no query, fragment, blank, control character or stray percent sign
-_BASE_URI = re.compile(r"(?:[A-Za-z0-9\-._~:/@!$&'()*+,;=\[\]]|%[0-9A-Fa-f]{2})+")
+# What no base URI holds: anything but the URI characters without ``?`` and ``#``, so a query, fragment, blank or
+# control character, and a percent sign that starts no escape
+_NOT_A_BASE_URI = re.compile(r"[^A-Za-z0-9\-._~:/@!$&'()*+,;=\[\]%]|%(?![0-9A-Fa-f]{2})")
 
 
 def safe_base_uri(raw: object) -> str:
     """BootUI ``ScanDeadline.parseSafeBaseUri``: an absolute http(s) URI without user info, query or fragment."""
     value = _str(raw)
-    if not _BASE_URI.fullmatch(value):
+    if _NOT_A_BASE_URI.search(value):
         raise ValueError(raw)
     parts = urlsplit(value)
     # urllib's default opener also reads file: and ftp:, and it decodes "%40" or "%3A" in the authority
