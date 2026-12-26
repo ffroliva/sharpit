@@ -259,27 +259,6 @@ class TransactionRecorder:
             else:
                 self._open.pop(stale["id"], None)
 
-    def _build_incomplete_packet_locked(
-        self, row: dict[str, Any]
-    ) -> tuple[dict[str, str | int | bool | None], int, int]:
-        return transaction_journal.event_packet(
-            epoch_millis=int(row["startTimestamp"]),
-            duration_nanos=-1,
-            trace_id=row["_otelTraceId"],
-            request_id=row["_requestId"],
-            thread=str(row["thread"]),
-            end_thread=None,
-            failed_or_slow=False,
-            method=str(row["methodName"]),
-            rolled_back=False,
-            nested=row["parentId"] is not None,
-            savepoint=bool(row["_savepoint"]),
-            start_nanos=int(row["_startNanos"]),
-            fail_cls=None,
-            begun=True,
-            boundary_known=False,
-        )
-
     def _evict_for_begin_locked(
         self, panel: bool
     ) -> tuple[int, Sequence[tuple[dict[str, str | int | bool | None], int, int]]]:
@@ -294,7 +273,7 @@ class TransactionRecorder:
             if bool(evicted.get("_journal", True)):
                 dropped += 1
                 if evicted["_requestId"] is not None or evicted["_otelTraceId"] is not None:
-                    stubs.append(self._build_incomplete_packet_locked(evicted))
+                    stubs.append(transaction_journal.incomplete_packet(evicted))
         return dropped, stubs
 
     def begin(
@@ -523,7 +502,7 @@ class TransactionRecorder:
         """Incomplete stubs for journal-eligible transactions still open at snapshot read time."""
         with self._lock:
             return tuple(
-                cast("dict[str, object]", self._build_incomplete_packet_locked(row)[0])
+                cast("dict[str, object]", transaction_journal.incomplete_packet(row)[0])
                 for row in self._open.values()
                 if bool(row.get("_journal", True))
                 and (row["_requestId"] is not None or row["_otelTraceId"] is not None)
