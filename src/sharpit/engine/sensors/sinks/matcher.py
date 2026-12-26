@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
-from sharpit.engine.capture.correlation import INTERNAL, REQUEST, RequestInfo
+from sharpit.engine.capture.correlation import INTERNAL, REQUEST, RequestInfo, left_out
 from sharpit.engine.sensors.sinks.sql import (
     FLAG_BARE_LITERAL,
     FLAG_CROSSES_LITERAL,
@@ -38,6 +38,10 @@ if TYPE_CHECKING:
 Row = Mapping[str, object]
 _EMPTY_SCOPE: Mapping[str, Any] = {}
 _BUSY = Match((), (), F_BUSY, None, frozenset())
+_NOT_SAMPLED = Match((), (), 0, None, frozenset())
+# the kinds whose check gives only security-sinks rows. A file, a process or a kept statement has its own row, which
+# the check redacts, so it is checked whatever the sampler answered for its request.
+_NO_OWN_ROW: frozenset[Kind] = frozenset({"url", "expression", "template"})
 _INTERNAL_GET = INTERNAL.get
 _REQUEST_GET = REQUEST.get
 _UNSET: Any = object()
@@ -152,6 +156,7 @@ class SinkMatcher:
         # shortcut: two threads counting at once may lose one count; the counts are advisory
         self._refused = 0
         self._errors = 0
+        self._not_sampled = 0
 
     @property
     def context_id(self) -> str:
@@ -184,7 +189,10 @@ class SinkMatcher:
             self._refused += not silent
             return None
         self._values.mark_seen(resolved[0].id, match)
-        return None if silent else resolved
+        if silent:
+            return None
+        resolved[0].rescued = True  # the row takes its route from the event of the request, sampled or not
+        return resolved
 
     def check(self, text: str, kind: Kind, request: RequestInfo | None = _UNSET) -> Match | None:
         # ported: RequestValues.java:680-725, check order per spec
@@ -198,11 +206,21 @@ class SinkMatcher:
 
     def match_trusted(self, request: RequestInfo, text: str, kind: Kind) -> Match:
         """Match ``text`` for an already-validated ``request``."""
+        if not request.sampled and kind in _NO_OWN_ROW and left_out(request):
+            self.skipped(request)
+            return _NOT_SAMPLED
         try:
             return self._values.match(request, text, kind)
         except Exception:  # noqa: BLE001
             self._errors += 1
             return _BUSY
+
+    def skipped(self, request: RequestInfo) -> None:
+        """Count ``request`` once: it is not sampled, and a text of it was not checked (BootUI
+        ``AgentRequestValues.recordUnsampledRequest``)."""
+        if self.enabled and not request.unchecked:
+            request.unchecked = True
+            self._not_sampled += 1
 
     def check_sql(self, sql: str, dialect: Dialect, request: RequestInfo | None = _UNSET) -> tuple[Row, ...]:
         """Check an SQL statement against request values and publish matching security-sinks rows."""
@@ -320,7 +338,12 @@ class SinkMatcher:
         return self._build_rows(_KIND_LABELS[kind], match, text, target, req, call_site)
 
     def holder_status(self) -> dict[str, int]:
-        return {**self._values.status(), "refusedHandoff": self._refused, "errors": self._errors}
+        return {
+            **self._values.status(),
+            "refusedHandoff": self._refused,
+            "errors": self._errors,
+            "requestsNotSampled": self._not_sampled,
+        }
 
     def request_ended(self, request_id: str) -> None:
         self._values.end(request_id)

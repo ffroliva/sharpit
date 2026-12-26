@@ -128,7 +128,7 @@ def test_sql_trace_unavailable_warning() -> None:
             [
                 "The SQL statement count of at least one transaction is unknown: since it began, more than 1,000 "
                 "statements of any connection were recorded, one of them left the SQL Trace buffer, SQL Trace was "
-                "paused, or the connection could not be identified."
+                "paused, the connection could not be identified, or request sampling left out its request."
             ],
         ),
     ],

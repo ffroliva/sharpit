@@ -47,6 +47,7 @@ _HOLDER_SKIPS = (
     ("errors", " checks failed with an internal error."),
     ("notKept", " targets or names were not kept: too many distinct ones in this run."),
     ("dropped", " matches were dropped: the agent's ring was full."),
+    ("requestsNotSampled", " requests that the request sampling did not select were not checked in full."),
 )
 
 

@@ -269,7 +269,7 @@ def in_use(snapshot: Snapshot, demand: Demand, measurement: Measurement) -> InUs
     The journal evicts the oldest releases first, so after an eviction only the time since the oldest release it still
     has is complete. BootUI measures the whole window then."""
     held = [lease for lease in demand.held if not lease.reserved]
-    if not held or snapshot.open_connections.overflowed or GAPS.intersection(measurement.doubts):
+    if not held or snapshot.unsampled or snapshot.open_connections.overflowed or GAPS.intersection(measurement.doubts):
         return InUse()
     since = min(lease.ended_ns if snapshot.status.get("evictedEvents") else lease.obtained_ns for lease in held)
     spans = [(max(since, lease.obtained_ns), lease.ended_ns) for lease in held]
@@ -356,6 +356,9 @@ class _Collector:
             self.unplaced += 1
             return
         request_id, request = self._owner(event)
+        index = self.snapshot.request_index
+        # that of a request that sampling left out was kept only because it was slow
+        reserved = reserved or (request is None and index.owner(event) is not None)
         statements = count(event.get("statements"))
         self._demand(name, pool).held.append(
             Held(

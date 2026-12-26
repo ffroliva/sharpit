@@ -10,7 +10,7 @@ from collections.abc import Sized
 from typing import TYPE_CHECKING, NamedTuple, Protocol
 
 from sharpit.engine import otel
-from sharpit.engine.capture.correlation import INTERNAL, REQUEST, TEST, RequestInfo
+from sharpit.engine.capture.correlation import INTERNAL, REQUEST, TEST, RequestInfo, children_wanted
 from sharpit.engine.capture.journal import SCALAR_BYTES
 from sharpit.engine.capture.sqltrace import call_site, category_of, known_rowcount
 from sharpit.engine.context import application_family
@@ -294,8 +294,22 @@ def _check_sql_sinks(
         _context_failed(ctx, exc, "security-sinks")
 
 
+def _kept(ctx: SharpitContext, event: SqlEvent, info: RequestInfo) -> bool:
+    """Whether ``ctx`` records a statement of a request that is not sampled (BootUI ``SqlTraceRecorder.capture``)."""
+    recorder = ctx.capture.sql_trace
+    if recorder is None:
+        return False
+    if children_wanted(info, event.error is not None or recorder.slow_held(event.duration_ns)):
+        return True
+    if (matcher := ctx.capture.sink_matcher) is not None:
+        matcher.skipped(info)
+    return False
+
+
 def _record(event: SqlEvent, targets: list[SharpitContext]) -> None:
     info = REQUEST.get()
+    if info is not None and not info.sampled:  # inline: a statement of a sampled request takes no extra call
+        targets = [ctx for ctx in targets if _kept(ctx, event, info)]
     site = call_site(None) if _captures_call_site(targets, event.source) else None
     thread = threading.current_thread().name
     for ctx in targets:

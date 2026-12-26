@@ -23,7 +23,7 @@ import sharpit.fastapi.capture_exceptions as capture_exceptions
 import sharpit.fastapi.sink_ownership as sink_ownership
 from sharpit.engine import sqla
 from sharpit.engine.capture import route_path, under
-from sharpit.engine.capture.correlation import REQUEST, RequestInfo, new_request_id
+from sharpit.engine.capture.correlation import REQUEST, RequestInfo, decide_failed, new_request_id
 from sharpit.engine.capture.exchanges import exchange_row, failed_or_slow, http_event
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.capture.logtail import SharpitLogHandler
@@ -749,7 +749,7 @@ class CaptureMiddleware:
                     )
                     if (
                         journal is not None
-                        and not (info.sampled or flagged)
+                        and not (info.sampled or flagged or info.rescued)
                         and not journal.paused  # its row is kept then, as a sampled request's is
                         and b"text/event-stream" not in _header(response_headers, b"content-type")
                     ):
@@ -784,6 +784,7 @@ class CaptureMiddleware:
                                     endpoint=info.endpoint,
                                     finished_epoch_ns=started_epoch_ns + finished - info.started_ns,
                                     route=template,
+                                    sampled=info.sampled,
                                 )
                             )
                     if journal is not None:
@@ -792,6 +793,7 @@ class CaptureMiddleware:
                                 http_event(info, scope["headers"], started_epoch_ns, recorded, template, no_route),
                                 flagged=flagged,
                             )
+                            decide_failed(info, failed or cancelled or client_left or (recorded or 0) >= 500)
                 # a failure here comes before the journal offer, the last step: that completion is lost
                 except Exception as exc:  # noqa: BLE001
                     wiring.hook_failed("request end", exc)

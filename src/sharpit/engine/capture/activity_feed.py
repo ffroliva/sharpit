@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from functools import partial
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypeGuard, cast
 
 from sharpit.engine.capture.activity_decision import Decision, Memo, ShownValues, decide, duration_ms
 from sharpit.engine.capture.activity_rows import RENDERERS, RowContext, readable, render, row_severity, row_time
@@ -25,6 +25,7 @@ from sharpit.engine.sqltext import is_select_fingerprint
 
 if TYPE_CHECKING:
     from sharpit.engine.capture.journal import FeedEvent, FeedWindow, RuntimeJournal
+    from sharpit.engine.capture.request_sampler import RequestSampler
     from sharpit.settings import SharpitSettings
 
 MAX_SELECTS_PER_REQUEST = 16  # JournalActivityFeed.java:83-84
@@ -35,6 +36,10 @@ JOURNAL_SOURCE = "Runtime journal"  # JournalActivityReports.SOURCE
 WINDOW_WARNING = (
     "Searched the newest {searched} of {retained} retained entries; older ones may match too. Narrow the query, or "
     "open Live Activity."
+)
+LEFT_OUT_WARNING = (  # BootUI says how many it kept in Runtime Insights only
+    "Adaptive sampling kept {kept} of {total} routine requests: the others and their work are not listed, and the "
+    "rates per minute are not known."
 )
 
 Decided = tuple["FeedEvent", Decision]
@@ -385,13 +390,20 @@ def _decided(
     return window, rows, default
 
 
-def _warnings(window: FeedWindow, window_warning: bool) -> list[str]:
+def _warnings(window: FeedWindow, window_warning: bool, sampler: RequestSampler | None) -> list[str]:
     """BootUI's sentence on a filtered agent read when the ring retains more events than the read examined
-    (D-window, D-warning; ``McpAgentViews.java:283-293``); the report itself carries none
-    (``JournalActivityReports.java:114-120``)."""
-    if not window_warning or window.examined >= window.retained:
-        return []
-    return [WINDOW_WARNING.format(searched=window.examined, retained=window.retained)]
+    (D-window, D-warning; ``McpAgentViews.java:283-293``), and that sampling left requests out, which BootUI's report
+    does not say (``JournalActivityReports.java:114-120``)."""
+    found: list[str] = []
+    if _left_out(sampler):
+        found.append(LEFT_OUT_WARNING.format(kept=sampler.sampled, total=sampler.sampled + sampler.unsampled))
+    if window_warning and window.examined < window.retained:
+        found.append(WINDOW_WARNING.format(searched=window.examined, retained=window.retained))
+    return found
+
+
+def _left_out(sampler: RequestSampler | None) -> TypeGuard[RequestSampler]:
+    return sampler is not None and sampler.unsampled > 0
 
 
 def _exchange(decision: Decision) -> dict[str, Any]:
@@ -411,14 +423,17 @@ def _shown_route(exchange: dict[str, Any], shown: Mapping[str, object]) -> None:
         exchange["route"], exchange["routeSource"] = route_of(template, path or "")
 
 
-def _kpis(decided: list[Decided], unbroken_from: int, masked: _Masked, health: str | None) -> dict[str, Any]:
+def _kpis(
+    decided: list[Decided], unbroken_from: int, masked: _Masked, health: str | None, left_out: bool
+) -> dict[str, Any]:
     """``JournalActivityFeed.kpis`` (``JournalActivityFeed.java:330-426``) over the window's decisions, oldest first
     as BootUI walks its entries; only the slowest request is masked whole, for its path and route. The rates and the
     percentiles leave out the events older than the unbroken run, which the journal kept because they failed or were
     slow; the slowest request, the slowest statement and the exceptions are facts of every event. A rate whose events
-    are all of that older kind is ``None``: nothing was measured."""
+    are all of that older kind is ``None``: nothing was measured. So are both rates once ``left_out``: sampling left out
+    requests with their work, and the percentiles leave out those of them that were kept."""
     oldest = decided[::-1]
-    requests = [(feed, _exchange(d)) for feed, d in oldest if d.source == "http" and readable(d, feed.stamp)]
+    requests = [(feed, _exchange(d), d.sampled) for feed, d in oldest if d.source == "http" and readable(d, feed.stamp)]
     slowest = max(requests, key=lambda item: item[1]["durationMs"], default=None)  # the first of a tie, as kpis_from
     if slowest is not None:
         _shown_route(slowest[1], masked("http", slowest[0].event))
@@ -428,15 +443,20 @@ def _kpis(decided: list[Decided], unbroken_from: int, masked: _Masked, health: s
     max_sql_ms = max((ms for ms in statement_durations if ms is not None), default=None)
     stamped = [(feed, d.epoch_millis) for feed, d in statements if d.epoch_millis is not None]
     sql_stamps = [stamp for feed, stamp in stamped if feed.sequence >= unbroken_from]
+    exchanges = [exchange for feed, exchange, sampled in requests if sampled and feed.sequence >= unbroken_from]
     kpis = kpis_from(
         health,
-        [exchange for feed, exchange in requests if feed.sequence >= unbroken_from],
+        exchanges,
         sql_stamps,
         max_sql_ms,
         len(groups),
         None if slowest is None else slowest[1],
     )
-    if stamped and not sql_stamps:
+    if left_out:
+        kpis["requestsPerMinute"] = None
+        if not exchanges:
+            kpis["errorRatePercent"] = None
+    if left_out or (stamped and not sql_stamps):
         kpis["sqlPerMinute"] = None
     return kpis
 
@@ -481,8 +501,8 @@ def render_feed(
     report = partial(
         Feed,
         type_counts=_type_counts(ordered if default is decided else _ordered(default)),
-        kpis=_kpis(default, window.unbroken_from, masked, health),
-        warnings=_warnings(window, window_warning),
+        kpis=_kpis(default, window.unbroken_from, masked, health, _left_out(journal.sampler)),
+        warnings=_warnings(window, window_warning, journal.sampler),
         sources=[JOURNAL_SOURCE],
     )
     if query.run is not None and query.run != journal.run_id:

@@ -56,6 +56,8 @@ class CheckRow:
     location: str | None
 
     def journal_row(self, request: RequestInfo | None) -> dict[str, str | int | bool | None]:
+        if request is not None and not request.sampled:
+            request.rescued = True  # the row takes its route from the event of the request
         return {
             "source": SECURITY_SINKS,
             "kind": self.kind,
