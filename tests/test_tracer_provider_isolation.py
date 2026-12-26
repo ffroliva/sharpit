@@ -1,8 +1,7 @@
 """A test module that sets OpenTelemetry's global tracer provider does not leave it to the modules after it."""
 
 import pytest
-
-from _tracer_provider import kept_tracer_provider
+from tests._tracer_provider import kept_tracer_provider
 
 trace = pytest.importorskip("opentelemetry.trace")
 sdk = pytest.importorskip("opentelemetry.sdk.trace")

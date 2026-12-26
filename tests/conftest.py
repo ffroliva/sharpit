@@ -30,9 +30,9 @@ os.environ.setdefault("HYPOTHESIS_STORAGE_DIRECTORY", str(Path(tempfile.gettempd
 os.environ["SHARPIT_STATE_DIR"] = str(Path(tempfile.gettempdir()) / f"sharpit-pytest-{os.getpid()}")
 
 from hypothesis import settings
+from tests._tracer_provider import kept_tracer_provider
 
 import sharpit.settings as sharpit_settings
-from _tracer_provider import kept_tracer_provider
 from sharpit.engine import sqla
 from sharpit.engine.appsource import SourceIndex
 from sharpit.engine.capture import transactions
