@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import fields
 from typing import Any, cast
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from sharpit.engine.masking import Exposure
 
@@ -178,6 +179,10 @@ def _str(raw: object) -> str:
     raise ValueError(raw)
 
 
+def _uuid(raw: object) -> str:
+    return str(raw) if isinstance(raw, UUID) else _str(raw)
+
+
 # The URI characters without ``?`` and ``#``: no query, fragment, blank, control character or stray percent sign
 _BASE_URI = re.compile(r"(?:[A-Za-z0-9\-._~:/@!$&'()*+,;=\[\]]|%[0-9A-Fa-f]{2})+")
 
@@ -277,7 +282,10 @@ SPECS: dict[str, tuple[_Parser, Any]] = {
     "vulnerabilities_osv_base_uri": (safe_base_uri, UNSET),  # never the public default: OSV is disabled
     "vulnerabilities_dependency_track_base_uri": (safe_base_uri, "invalid"),  # the provider is disabled and says why
     "vulnerabilities_dependency_track_api_key": (_str, UNSET),
-    "vulnerabilities_dependency_track_project_uuid": (_str, UNSET),  # the provider checks its form
+    "vulnerabilities_dependency_track_project_uuid": (
+        _uuid,
+        "invalid",
+    ),  # never unset: the name would be used
     "vulnerabilities_dependency_track_project_name": (_str, UNSET),
     "vulnerabilities_dependency_track_project_version": (_str, UNSET),
     "vulnerabilities_dependency_track_include_suppressed": (parse_bool, None),

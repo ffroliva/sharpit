@@ -1,29 +1,20 @@
 """OWASP Dependency-Track provider, read mode (port of BootUI ``DependencyTrackVulnerabilityProvider``).
 
 Reads one project's components and findings with the configured API key and never writes to the server. The key is held
-by closures only, so no attribute or ``repr`` shows it, and it is replaced in every text the server sends back.
+by closures only, so no attribute or ``repr`` shows it, and the transport replaces it in every text the server sends.
 
-Adaptation: Dependency-Track 4 answers a findings request with every finding, whatever page is asked for, so they are
-read with one request. A list that was not read in full is ``PARTIAL``, never complete.
+A list that was not read in full is ``PARTIAL``, never complete.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from typing import Any
 
 from sharpit.engine.collectors.vulns.deadline import ScanDeadline
-from sharpit.engine.collectors.vulns.dependency_track_wire import (
-    Coordinate,
-    Findings,
-    as_object,
-    component_coordinate,
-    coordinate,
-    read_findings,
-    text_field,
-)
-from sharpit.engine.collectors.vulns.interpreter import Finding
+from sharpit.engine.collectors.vulns.dependency_track_wire import Findings, component_coordinate, read_findings
 from sharpit.engine.collectors.vulns.provider import (
     DisabledProvider,
     ScannedDependency,
@@ -31,7 +22,14 @@ from sharpit.engine.collectors.vulns.provider import (
     ScanRequest,
     VulnerabilityProvider,
 )
-from sharpit.engine.collectors.vulns.provider_support import partial_message
+from sharpit.engine.collectors.vulns.provider_support import (
+    Coordinate,
+    as_object,
+    coordinate,
+    failure,
+    partial_message,
+    text_field,
+)
 from sharpit.engine.collectors.vulns.provider_transport import (
     CREDENTIALED_BASE_URI_RULE,
     ProviderHttpError,
@@ -39,7 +37,6 @@ from sharpit.engine.collectors.vulns.provider_transport import (
     is_header_value,
     parse_credentialed_base_uri,
 )
-from sharpit.engine.masking import Exposure, Masker
 from sharpit.settings import SharpitSettings
 
 DEPENDENCY_TRACK_ID = "dependency-track"
@@ -65,10 +62,44 @@ class _Project:
     version: str
 
 
-@dataclass(frozen=True)
-class _Components:
-    coordinates: set[Coordinate]
-    complete: bool
+class _Pages:
+    """The pages of one project list, without the entries an earlier page held.
+
+    Dependency-Track 4 answers every page of the findings with the whole list, and a server may send fewer entries than
+    asked for. So the list ends at the server's count; without a usable count it ends at an empty page, or at a repeated
+    one that is shorter than asked for. After the iteration, ``complete`` says whether that end was reached.
+    """
+
+    def __init__(self, transport: ProviderTransport, path: str, query: dict[str, str], size: int, what: str) -> None:
+        self._transport, self._path, self._query, self._size = transport, path, query, size
+        self._what = f"{DISPLAY_NAME} {what} lookup"
+        self.complete = False
+        self.too_large = False
+
+    def __iter__(self) -> Iterator[list[Any]]:
+        seen: set[int] = set()
+        received = 0
+        for page in range(1, _MAX_PAGES + 1):
+            try:
+                query = {**self._query, "pageNumber": page, "pageSize": self._size}
+                items, total = self._transport.get_page(self._path, query, _MAX_RESPONSE_BYTES, self._what)
+            except ProviderHttpError as error:
+                self.too_large = error.kind == "too-large"
+                if self.too_large or (error.kind == "deadline" and page > 1):
+                    return
+                raise
+            entries = [(hash(repr(item)), item) for item in items]
+            fresh = [item for entry, item in entries if entry not in seen]
+            seen.update(entry for entry, _item in entries)
+            received += len(fresh)
+            yield fresh
+            if received == total:
+                self.complete = True
+                return
+            if not fresh:
+                counted = total is not None and total > received
+                self.complete = not counted and len(items) < self._size
+                return
 
 
 def create_dependency_track(settings: SharpitSettings) -> VulnerabilityProvider:
@@ -83,16 +114,12 @@ def create_dependency_track(settings: SharpitSettings) -> VulnerabilityProvider:
         return DisabledProvider(DEPENDENCY_TRACK_ID, DISPLAY_NAME, f"{DISPLAY_NAME} {reason}")
     base_uri = settings.vulnerabilities_dependency_track_base_uri or ""
     api_key = settings.vulnerabilities_dependency_track_api_key or ""
-    masker = Masker(Exposure.FULL, False, api_key)
 
     def connect(deadline: ScanDeadline, timeout: float) -> ProviderTransport:
         return ProviderTransport(base_uri, {"X-Api-Key": api_key}, deadline, timeout=timeout)
 
-    def hide(text: str) -> str:
-        return masker.mask_text(text) or ""
-
     include_suppressed = settings.vulnerabilities_dependency_track_include_suppressed
-    return DependencyTrackVulnerabilityProvider(connect, hide, project, include_suppressed)
+    return DependencyTrackVulnerabilityProvider(connect, project, include_suppressed)
 
 
 def _disabled_reason(settings: SharpitSettings, project: _Project) -> str | None:
@@ -124,12 +151,10 @@ class DependencyTrackVulnerabilityProvider:
     def __init__(
         self,
         connect: Callable[[ScanDeadline, float], ProviderTransport],
-        hide: Callable[[str], str],
         project: _Project,
         include_suppressed: bool,
     ) -> None:
         self._connect = connect
-        self._hide = hide
         self._project = project
         self._include_suppressed = include_suppressed
 
@@ -139,12 +164,18 @@ class DependencyTrackVulnerabilityProvider:
         try:
             project_uuid = self._project.uuid or self._lookup_project(transport)
             if project_uuid is None:
-                return _failure(request, f"{DISPLAY_NAME} project lookup did not return a valid project UUID.")
-            components = _fetch_components(transport, project_uuid)
-            findings = self._fetch_findings(transport, project_uuid, request.max_advisories)
+                cause = f"{DISPLAY_NAME} project lookup did not return a valid project UUID."
+                return failure(DISPLAY_NAME, request, cause)
+            path = f"/api/v1/component/project/{project_uuid}"
+            components = _Pages(transport, path, {}, _COMPONENT_PAGE_SIZE, "project components")
+            in_bom = {key for page in components for item in page if (key := component_coordinate(as_object(item)))}
+            path = f"/api/v1/finding/project/{project_uuid}"
+            query = {"suppressed": str(self._include_suppressed).lower()}
+            pages = _Pages(transport, path, query, _FINDING_PAGE_SIZE, "project findings")
+            findings = read_findings(pages, self._include_suppressed, request.max_advisories)
         except ProviderHttpError as error:
-            return _failure(request, _failure_text(error))
-        return _outcome(request, components, findings, deadline.check_expired())
+            return failure(DISPLAY_NAME, request, _failure_text(error))
+        return _outcome(request, components, in_bom, pages, findings, deadline.check_expired())
 
     def _lookup_project(self, transport: ProviderTransport) -> str | None:
         query = {"name": self._project.name, "version": self._project.version}
@@ -152,104 +183,40 @@ class DependencyTrackVulnerabilityProvider:
         found = text_field(transport.get_json("/api/v1/project/lookup", query, _MAX_RESPONSE_BYTES, what), "uuid")
         return found if found is not None and _UUID.fullmatch(found) else None
 
-    def _fetch_findings(self, transport: ProviderTransport, project_uuid: str, max_advisories: int) -> Findings:
-        suppressed = "true" if self._include_suppressed else "false"
-        query = {"suppressed": suppressed, "pageNumber": 1, "pageSize": _FINDING_PAGE_SIZE}
-        what = f"{DISPLAY_NAME} project findings lookup"
-        try:
-            items, total = transport.get_page(
-                f"/api/v1/finding/project/{project_uuid}", query, _MAX_RESPONSE_BYTES, what
-            )
-        except ProviderHttpError as error:
-            if error.kind != "too-large":
-                raise
-            return Findings({}, False, False)
-        findings = read_findings(items, self._include_suppressed, max_advisories)
-        shown = {
-            package: {vuln_id: self._hidden(finding) for vuln_id, finding in found.items()}
-            for package, found in findings.by_package.items()
-        }
-        # a total below what was received says nothing, and a full page may then be a cut list
-        cut = total > len(items) if total is not None and total >= len(items) else len(items) == _FINDING_PAGE_SIZE
-        return Findings(shown, findings.complete and not cut, findings.capped)
-
-    def _hidden(self, finding: Finding) -> Finding:
-        """``finding`` without the API key, for a server that repeats it."""
-        hide = self._hide
-        return replace(
-            finding,
-            id=hide(finding.id),
-            summary=hide(finding.summary or "") or None,
-            details=hide(finding.details or "") or None,
-            aliases=[hide(alias) for alias in finding.aliases],
-            references=[hide(url) for url in finding.references],
-            raw_aliases=tuple(hide(alias) for alias in finding.raw_aliases),
-        )
-
-
-def _fetch_components(transport: ProviderTransport, project_uuid: str) -> _Components:
-    path = f"/api/v1/component/project/{project_uuid}"
-    coordinates: set[Coordinate] = set()
-    received, previous = 0, None
-    for page in range(1, _MAX_PAGES + 1):
-        query = {"pageNumber": page, "pageSize": _COMPONENT_PAGE_SIZE}
-        try:
-            items, total = transport.get_page(
-                path, query, _MAX_RESPONSE_BYTES, f"{DISPLAY_NAME} project components lookup"
-            )
-        except ProviderHttpError as error:
-            if error.kind == "too-large" or (error.kind == "deadline" and page > 1):
-                return _Components(coordinates, False)
-            raise
-        if items == previous:  # a server that ignores the page: more pages would hold nothing new
-            return _Components(coordinates, False)
-        coordinates.update(key for item in items if (key := component_coordinate(as_object(item))) is not None)
-        received, previous = received + len(items), items
-        if received == total or len(items) < _COMPONENT_PAGE_SIZE:
-            return _Components(coordinates, total is None or total <= received)
-    return _Components(coordinates, False)
-
-
-def _failure(request: ScanRequest, cause: str) -> ScanOutcome:
-    packages = [ScannedDependency(package, []) for package in request.dependencies]
-    return ScanOutcome.error(f"{DISPLAY_NAME} scan failed: {cause}", 0, packages)
-
 
 def _failure_text(error: ProviderHttpError) -> str:
     cause = _STATUS_CAUSES.get(error.status or 0)
     return str(error) if cause is None else f"{str(error).removesuffix('.')} ({cause})."
 
 
-def _outcome(request: ScanRequest, components: _Components, findings: Findings, expired: bool) -> ScanOutcome:
-    complete = components.complete and findings.complete
+def _outcome(
+    request: ScanRequest, components: _Pages, in_bom: set[Coordinate], pages: _Pages, findings: Findings, expired: bool
+) -> ScanOutcome:
+    # the pages after the advisory limit are left out by the limit, which has its own reason
+    complete = components.complete and findings.complete and (pages.complete or findings.capped)
     candidates = set(request.candidates)
     dependencies: list[ScannedDependency] = []
     missing: set[Coordinate] = set()
     for package in request.dependencies:
         key = coordinate(package.name, package.version)
         found = findings.by_package.get(key)
-        in_project = found is not None or key in components.coordinates
+        in_project = found is not None or key in in_bom
         if package in candidates and not in_project:
             missing.add(key)
         assessed = complete and package in candidates
         detailed = assessed and in_project and not findings.capped
         dependencies.append(ScannedDependency(package, list((found or {}).values()), assessed, detailed))
-    limited = len(candidates) < len(set(request.dependencies)) or findings.capped
-    # a package may be on a page that was not read
-    reasons = _reasons(limited, expired, complete, len(missing) if components.complete else 0)
-    status = "PARTIAL" if reasons else "SCANNED"
-    return ScanOutcome(status, partial_message(DISPLAY_NAME, reasons), len(candidates), dependencies)
-
-
-def _reasons(limited: bool, expired: bool, complete: bool, missing: int) -> list[str]:
     reasons: list[str] = []
-    if limited:
+    if len(candidates) < len(set(request.dependencies)) or findings.capped:
         reasons.append("configured package or advisory limits were applied")
     if expired:
         reasons.append("the scan deadline was reached")
     if not complete:
-        reasons.append("the project's components or findings were not read in full")
-    if missing:
-        noun = "local dependency is" if missing == 1 else "local dependencies are"
-        reasons.append(f"{missing} {noun} not present in the Dependency-Track project BOM")
-    return reasons
+        size = f" (an answer was larger than {_MAX_RESPONSE_BYTES} bytes)"
+        cause = size if components.too_large or pages.too_large else ""
+        reasons.append(f"the project's components or findings were not read in full{cause}")
+    if missing and components.complete:  # else a package may be on a page that was not read
+        noun = "local dependency is" if len(missing) == 1 else "local dependencies are"
+        reasons.append(f"{len(missing)} {noun} not present in the Dependency-Track project BOM")
+    status = "PARTIAL" if reasons else "SCANNED"
+    return ScanOutcome(status, partial_message(DISPLAY_NAME, reasons), len(candidates), dependencies)

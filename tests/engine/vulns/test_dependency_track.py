@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import secrets
+import time
+import uuid
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -21,6 +23,7 @@ from loopback import Answer, Serve, Server, reply, serving
 import sharpit.engine.tools as tools
 from conftest import SideEffectGuard
 from sharpit.engine.activation import ActivationStatus
+from sharpit.engine.collectors.vulns.dependency_track_wire import read_findings
 from sharpit.engine.collectors.vulns.epss import EpssClient, EpssResult
 from sharpit.engine.collectors.vulns.inventory import Package
 from sharpit.engine.collectors.vulns.service import VulnerabilityService
@@ -218,6 +221,14 @@ def test_the_key_and_the_base_uri_are_in_no_repr_and_no_warning(token: str) -> N
     assert settings.warnings == (f"Ignoring invalid {PREFIX}BASE_URI value",)
 
 
+@pytest.mark.parametrize("given", ["uuid", "number"])
+def test_a_project_uuid_that_is_no_text_never_selects_the_project_by_name(given: str) -> None:
+    value: object = uuid.UUID(UUID) if given == "uuid" else 7
+    named = {f"vulnerabilities_dependency_track_project_{part}": "1" for part in ("name", "version")}
+    settings = load_settings({"vulnerabilities_dependency_track_project_uuid": value, **named}, {})
+    assert settings.vulnerabilities_dependency_track_project_uuid == (UUID if given == "uuid" else "invalid")
+
+
 # --- reading a project -----------------------------------------------------------------------------------------------
 
 LOG4J_LIKE: list[dict[str, Any]] = [
@@ -338,6 +349,10 @@ def test_a_lookup_without_a_project_uuid_sends_nothing_more(serve: Serve, scan: 
         (LIB, component("PKG:PyPI/lib@1.0")),
         (LIB, component(None, name="Lib", version="1.0.0")),
         (Package("lib", "not a version", None), component(None, name="lib", version="not a version")),
+        (Package("zope-interface", "7.2", None), component("pkg:pypi/zope%2Einterface@7.2")),
+        (LIB, component("pkg:pypi/lib", name="Lib", version="1.0.0")),
+        (LIB, component("pkg:pypi/@1.0.0", name="lib", version="1.0.0")),
+        (LIB, component("not a package URL", name="lib", version="1.0.0")),
     ],
     ids=str,
 )
@@ -352,9 +367,10 @@ def test_a_component_is_the_same_package(package: Package, remote: dict[str, Any
     "remote",
     [
         component("pkg:npm/lib@1.0.0", name="lib", version="1.0.0"),
-        component("pkg:pypi/@1.0.0", name="lib", version="1.0.0"),
+        component("pkg:npm/lib", name="lib", version="1.0.0"),
         component("pkg:pypi/other/lib@1.0.0", name="lib", version="1.0.0"),
-        component("pkg:pypi/lib", name="lib", version="1.0.0"),
+        component("pkg:pypi/lib"),
+        component("pkg:pypi/lib", name="lib", version="1.0.0", group="org.example"),
         component("pkg:pypi/lib@1.0.1", name="lib", version="1.0.0"),
         component("pkg:pypi/lib@" + "9" * 5000),
         component(None, name="lib", version="1.0.0", group="org.example"),
@@ -368,6 +384,12 @@ def test_a_component_is_not_the_same_package(remote: dict[str, Any], serve: Serv
     report = scan(serve(DependencyTrack([items([remote], 1)], [items([affected], 1)])))
     assert report["scan"]["status"] == "PARTIAL"
     assert ids(report) == []
+
+
+def test_a_package_that_only_a_finding_names_is_in_the_project(serve: Serve, scan: Scan) -> None:
+    report = scan(serve(DependencyTrack([items([], 0)], [items([finding()], 1)])))
+    assert report["scan"]["status"] == "SCANNED"
+    assert row(report)["assessment"]["detailAssessmentComplete"] is True
 
 
 def test_a_project_without_a_local_package_is_partial_with_the_count(serve: Serve, scan: Scan) -> None:
@@ -386,13 +408,16 @@ CUT = "the project's components or findings were not read in full"
 FULL_PAGE = [component(f"pkg:pypi/other-{n}@1") for n in range(500)]
 
 
-@pytest.mark.parametrize("total", [501, None, "0", "3", "-1", "many"])
-def test_a_second_component_page_is_read_whatever_the_first_total_says(total: object, serve: Serve, scan: Scan) -> None:
+# without a usable count, only a page with nothing new shows that the list has ended
+@pytest.mark.parametrize(("total", "requests"), [(501, 3), (None, 4), ("0", 4), ("3", 4), ("-1", 4), ("many", 4)])
+def test_a_second_component_page_is_read_whatever_the_first_total_says(
+    total: object, requests: int, serve: Serve, scan: Scan
+) -> None:
     pages = [items(FULL_PAGE, total), items([component()], total)]
     server = serve(DependencyTrack(pages, [items([], 0)]))
     report = scan(server)
     assert report["scan"]["status"] == "SCANNED"
-    assert len(server.requests) == 3
+    assert len(server.requests) == requests
 
 
 @pytest.mark.parametrize("total", [500, 900, None])
@@ -451,9 +476,70 @@ def test_an_answer_above_five_mebibytes_is_partial(kind: str, serve: Serve, scan
     dt.pages[kind] = [large]
     report = scan(serve(dt))
     assert report["scan"]["status"] == "PARTIAL"
-    assert CUT in report["scan"]["message"]
+    assert report["scan"]["message"] == (
+        f"Scan completed against {NAME}, but {CUT} (an answer was larger than 5242880 bytes)."
+    )
     assert row(report)["assessment"]["queryComplete"] is False
     assert ids(report) == (["CVE-2026-0001"] if kind == "component" else [])
+
+
+def many(count: int, first: int = 0) -> list[dict[str, Any]]:
+    return [finding(f"CVE-2026-{n:04}") for n in range(first, first + count)]
+
+
+@pytest.mark.parametrize("size", [200, 100])
+@pytest.mark.parametrize("total", [450, None])
+def test_every_finding_page_is_read(total: object, size: int, serve: Serve, scan: Scan) -> None:
+    pages = [items(many(min(size, 450 - first), first), total) for first in range(0, 450, size)]
+    server = serve(DependencyTrack([items([component()], 1)], [*pages, items([], total)]))
+    report = scan(server, limits={"MAX_ADVISORIES": "1000"})
+    assert report["scan"]["status"] == "SCANNED"
+    assert len(ids(report)) == 450
+
+
+def test_a_finding_page_that_repeats_in_another_order_is_no_more_data(serve: Serve, scan: Scan) -> None:
+    server = serve(DependencyTrack([items([component()], 1)], [items(many(150), 300), items(many(150)[::-1], 300)]))
+    report = scan(server, limits={"MAX_ADVISORIES": "1000"})
+    assert report["scan"]["status"] == "PARTIAL"
+    assert CUT in report["scan"]["message"]
+    assert len(server.requests) == 3
+
+
+def test_an_active_finding_of_a_later_page_wins_over_a_suppressed_one(serve: Serve, scan: Scan) -> None:
+    muted = finding("INT-1", analysis={"isSuppressed": True})
+    pages = [items([muted], 2), items([finding("INT-1")], 2)]
+    report = scan(serve(DependencyTrack([items([component()], 1)], pages)), INCLUDE_SUPPRESSED="true")
+    assert ids(report) == ["INT-1"]
+    assert only(report)["details"] is None
+
+
+def test_no_more_than_twenty_finding_pages_are_read(serve: Serve, scan: Scan) -> None:
+    pages = [items(many(5, 5 * page), 1000) for page in range(30)]
+    server = serve(DependencyTrack([items([component()], 1)], pages))
+    report = scan(server, limits={"MAX_ADVISORIES": "1000"})
+    assert paths(server).count(f"/api/v1/finding/project/{UUID}") == 20
+    assert report["scan"]["status"] == "PARTIAL"
+    assert len(ids(report)) == 100
+
+
+def test_no_finding_page_is_read_after_the_advisory_limit(serve: Serve, scan: Scan) -> None:
+    pages = [items(many(200, 200 * page), 600) for page in range(3)]
+    server = serve(DependencyTrack([items([component()], 1)], pages))
+    report = scan(server, limits={"MAX_ADVISORIES": "100"})
+    assert paths(server).count(f"/api/v1/finding/project/{UUID}") == 1
+    assert report["scan"]["message"].endswith("but configured package or advisory limits were applied.")
+    assert len(ids(report)) == 100
+
+
+def test_the_findings_read_before_the_deadline_are_shown(serve: Serve, scan: Scan) -> None:
+    def late(_handler: BaseHTTPRequestHandler) -> None:
+        time.sleep(3)
+
+    server = serve(DependencyTrack([items([component()], 1)], [items(many(200), 250), late]))
+    report = scan(server, limits={"SCAN_TIMEOUT": "2s", "MAX_ADVISORIES": "1000"})
+    assert report["scan"]["status"] == "PARTIAL"
+    assert report["scan"]["message"] == (f"Scan completed against {NAME}, but the scan deadline was reached; {CUT}.")
+    assert len(ids(report)) == 200
 
 
 def test_the_advisory_limit_is_partial(serve: Serve, scan: Scan) -> None:
@@ -470,14 +556,20 @@ def test_the_advisory_limit_is_partial(serve: Serve, scan: Scan) -> None:
     assert row(capped)["assessment"]["detailAssessmentComplete"] is False
 
 
+def test_the_advisory_limit_leaves_out_a_suppressed_finding_first(serve: Serve, scan: Scan) -> None:
+    listed = [finding("INT-1", analysis={"isSuppressed": True}), finding("INT-2")]
+    server = serve(DependencyTrack([items([component()], 1)], [items(listed, 2)]))
+    assert ids(scan(server, limits={"MAX_ADVISORIES": "1"}, INCLUDE_SUPPRESSED="true")) == ["INT-2"]
+
+
 def test_the_package_limit_is_partial(serve: Serve, scan: Scan) -> None:
-    held = [component(), component("pkg:pypi/other@2")]
-    server = serve(DependencyTrack([items(held, 2)], [items([], 0)]))
+    server = serve(DependencyTrack([items([component()], 1)], [items([], 0)]))
     report = scan(server, LIB, Package("other", "2", None), limits={"MAX_PACKAGES": "1"})
     assert report["scan"]["status"] == "PARTIAL"
     assert report["scan"]["message"] == (
         f"Scan completed against {NAME}, but configured package or advisory limits were applied."
     )
+    assert "not present" not in report["scan"]["message"]  # "other" was not compared, so nothing is known about it
     assert report["scan"]["packagesScanned"] == 1
     assert row(report)["assessment"]["detailAssessmentComplete"] is True
     assert row(report, "other")["assessment"]["queryComplete"] is False
@@ -490,6 +582,47 @@ def test_twenty_aliases_are_kept_the_cve_first(serve: Serve, scan: Scan) -> None
     shown = only(report).get("aliases", [])
     assert len(shown) == 20
     assert shown[:3] == ["CVE-2026-9999", "GHSA-aaaa-bbbb-cccc", "SNYK-0"]
+
+
+def test_the_aliases_kept_to_compare_advisories_are_limited() -> None:
+    listed = finding(vulnerability={"aliases": [f"SNYK-{n}" for n in range(600)]})
+    found = read_findings([[listed]], False, 10).by_package[("lib", "1")]["CVE-2026-0001"]
+    assert len(found.raw_aliases) == 500
+
+
+def test_a_long_alias_list_is_read_in_linear_time() -> None:
+    aliases = [""] * (512 * 1024 // 4)  # 512 KiB of JSON
+    listed = finding(vulnerability={"aliases": [*aliases, "GHSA-aaaa-bbbb-cccc"]})
+    started = time.perf_counter()
+    found = read_findings([[listed]], False, 10).by_package[("lib", "1")]["CVE-2026-0001"]
+    assert time.perf_counter() - started < 1.0
+    assert found.aliases == ["GHSA-aaaa-bbbb-cccc"]
+
+
+# --- what the server repeats ------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("before", [150, 170, 190, 199])
+@pytest.mark.parametrize("split", ["", ")", "\\"])
+def test_a_key_that_the_server_repeats_is_shown_in_no_part(
+    split: str, before: int, serve: Serve, scan: Scan, token: str
+) -> None:
+    key = token[:24] + split + token[24:]
+    texts = {"description": "x" * before + key, "references": f"https://example.org/?k={key}&n=1 <{key}>"}
+    listed = [finding(f"INT-{key.upper()}", vulnerability=texts, attribution={"referenceUrl": f"https://e.org/{key}"})]
+    report = scan(serve(DependencyTrack([items([component()], 1)], [items(listed, 1)])), API_KEY=key)
+    shown = json.dumps(report).lower()
+    assert len(row(report)["vulnerabilities"]) == 1
+    assert [key[at : at + 8] for at in range(len(key) - 7) if json.dumps(key[at : at + 8])[1:-1] in shown] == []
+
+
+def test_a_lone_surrogate_is_replaced(serve: Serve, scan: Scan) -> None:
+    lone = chr(0xD800)
+    texts = {"title": f"a{lone}b", "description": f"{lone}", "references": f"https://example.org/{lone}"}
+    listed = [finding("CVE-2026-0001", vulnerability=texts)]
+    report = scan(serve(DependencyTrack([items([component()], 1)], [items(listed, 1)])))
+    assert ascii(only(report).get("summary")) == ascii("a\ufffdb")  # ascii: a worker cannot send a surrogate
+    assert "\\ud800" not in json.dumps(report)
 
 
 # --- findings --------------------------------------------------------------------------------------------------------
@@ -655,8 +788,6 @@ def test_a_redirect_with_the_key_is_refused(serve: Serve, scan: Scan, token: str
 
 def test_a_scan_past_its_deadline_is_an_error(serve: Serve, scan: Scan) -> None:
     def late(handler: BaseHTTPRequestHandler) -> None:
-        import time
-
         time.sleep(0.6)
         items([], 0)(handler)
 

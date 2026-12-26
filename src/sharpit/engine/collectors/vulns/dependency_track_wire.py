@@ -1,6 +1,7 @@
 """Reads Dependency-Track's JSON (the parsing half of BootUI ``DependencyTrackVulnerabilityProvider``). No I/O.
 
-PyPI adaptations: a component is matched by its ``pkg:pypi/`` package URL, or by name and version when it has none.
+PyPI adaptations: a component is matched by its ``pkg:pypi/`` package URL, or by name and version when that URL is
+missing or has no version. The package URL of another ecosystem never matches.
 Names are compared in their PEP 503 form and versions by PEP 440 on both sides, because the server keeps the spelling of
 an upload in ``name`` and rewrites the package URL by its own rules (``zope.interface``, ``foo--bar``).
 """
@@ -8,18 +9,21 @@ an upload in ``name`` and rewrites the package URL by its own rules (``zope.inte
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any, cast
 from urllib.parse import unquote
 
-from packaging.utils import canonicalize_name, canonicalize_version
-
 from sharpit.engine.collectors.vulns.cvss import parse_cvss, severity_for
 from sharpit.engine.collectors.vulns.interpreter import Finding, order_aliases
-from sharpit.engine.collectors.vulns.osv import text_field as raw_text_field
+from sharpit.engine.collectors.vulns.provider_support import (
+    Coordinate,
+    as_object,
+    coordinate,
+    number_field,
+    text_field,
+)
 
-Coordinate = tuple[str, str]
 _PYPI = "pkg:pypi/"
 _URL = re.compile(r"https?://[^\s)\]>\"']+")
 _ALIAS_FIELDS = ("cveId", "ghsaId", "sonatypeId", "osvId", "snykId", "vulnDbId")
@@ -39,24 +43,15 @@ class Findings:
     capped: bool
 
 
-def text_field(node: dict[str, Any], key: str) -> str | None:
-    """BootUI ``text``: a non-blank string without the space around it, else None."""
-    value = raw_text_field(node, key)
-    return None if value is None else value.strip()
-
-
-def coordinate(name: str, version: str) -> Coordinate:
-    try:
-        return canonicalize_name(name), canonicalize_version(version)
-    except ValueError:  # a number with more digits than Python converts
-        return canonicalize_name(name), version
-
-
 def component_coordinate(component: dict[str, Any]) -> Coordinate | None:
-    """None for a component that is no PyPI package."""
-    purl = text_field(component, "purl")
-    if purl is not None:
-        return _pypi_coordinate(purl)
+    """None for a component that is no PyPI package, or has no version."""
+    purl = text_field(component, "purl") or ""
+    if purl.lower().startswith("pkg:"):
+        if not purl.lower().startswith(_PYPI):
+            return None
+        parsed = _pypi_coordinate(purl)
+        if parsed is not None:
+            return parsed
     name, version = text_field(component, "name"), text_field(component, "version")
     if name is None or version is None or text_field(component, "group") is not None:
         return None
@@ -64,31 +59,22 @@ def component_coordinate(component: dict[str, Any]) -> Coordinate | None:
 
 
 def _pypi_coordinate(purl: str) -> Coordinate | None:
-    """BootUI ``PackageUrls.mavenCoordinates``, for PyPI: no qualifiers, no subpath.
+    """BootUI ``PackageUrls.mavenCoordinates``, for PyPI: no qualifiers, no subpath; None without a name or a version.
 
     A namespace stays in the name, which then equals no package.
     """
-    if not purl.lower().startswith(_PYPI):
-        return None
     path = purl[len(_PYPI) :].partition("#")[0].partition("?")[0]
     raw_name, _, raw_version = path.rpartition("@")
     name, version = unquote(raw_name).strip(), unquote(raw_version).strip()
-    if not name or not version:
-        return None
-    return coordinate(name, version)
+    return coordinate(name, version) if name and version else None
 
 
-def as_object(value: Any) -> dict[str, Any]:
-    return cast("dict[str, Any]", value) if isinstance(value, dict) else {}
-
-
-def read_findings(items: list[Any], include_suppressed: bool, limit: int) -> Findings:
+def read_findings(pages: Iterable[list[Any]], include_suppressed: bool, limit: int) -> Findings:
+    """The findings of ``pages`` by package; no further page is asked for once ``limit`` findings are read."""
     by_package: dict[Coordinate, dict[str, Finding]] = {}
+    muted: set[tuple[Coordinate, str]] = set()
     complete, count = True, 0
-    # an active finding wins over a suppressed one of the same advisory, and the limit drops suppressed ones first
-    for finding in sorted(map(as_object, items), key=_suppressed):
-        if _suppressed(finding) and not include_suppressed:
-            continue
+    for finding in _active_first(pages, include_suppressed):
         component = as_object(finding.get("component"))
         key = component_coordinate(component)
         vuln_id = text_field(as_object(finding.get("vulnerability")), "vulnId")
@@ -97,13 +83,23 @@ def read_findings(items: list[Any], include_suppressed: bool, limit: int) -> Fin
         if key is None or vuln_id is None:
             continue
         known = by_package.setdefault(key, {})
-        if vuln_id in known:  # two components that are one package
+        if vuln_id not in known:
+            if count >= limit:
+                return Findings(by_package, complete, True)
+            count += 1
+        elif (key, vuln_id) not in muted:  # two components that are one package
             continue
-        if count >= limit:
-            return Findings(by_package, complete, True)
         known[vuln_id] = _finding(finding, vuln_id)
-        count += 1
+        (muted.add if _suppressed(finding) else muted.discard)((key, vuln_id))
     return Findings(by_package, complete, False)
+
+
+def _active_first(pages: Iterable[list[Any]], include_suppressed: bool) -> Iterator[dict[str, Any]]:
+    """In each page the active findings come first, so that the limit leaves out suppressed ones before them."""
+    for page in pages:
+        for finding in sorted(map(as_object, page), key=_suppressed):
+            if include_suppressed or not _suppressed(finding):
+                yield finding
 
 
 def _suppressed(finding: dict[str, Any]) -> bool:
@@ -128,8 +124,8 @@ def _finding(finding: dict[str, Any], vuln_id: str) -> Finding:
         fixed_versions=[],
         fix_available=False,
         raw_aliases=tuple(order_aliases(aliases, _MAX_RAW_ALIASES)),
-        epss_score=_number(vulnerability, "epssScore", 1.0),
-        epss_percentile=_number(vulnerability, "epssPercentile", 1.0),
+        epss_score=number_field(vulnerability, "epssScore", 1.0),
+        epss_percentile=number_field(vulnerability, "epssPercentile", 1.0),
     )
 
 
@@ -150,9 +146,10 @@ def _details(finding: dict[str, Any], description: str | None, recommendation: s
 
 
 def _aliases(raw: Any, alternate: str | None, vuln_id: str) -> list[str]:
-    values: list[Any] = [alternate]
-    for alias in reversed(cast("list[Any]", raw) if isinstance(raw, list) else []):
-        values[:0] = [as_object(alias).get(field) for field in _ALIAS_FIELDS] if isinstance(alias, dict) else [alias]
+    values: list[Any] = []
+    for alias in cast("list[Any]", raw) if isinstance(raw, list) else []:
+        values.extend(map(as_object(alias).get, _ALIAS_FIELDS) if isinstance(alias, dict) else [alias])
+    values.append(alternate)
     own = vuln_id.casefold()
     return [value for value in values if isinstance(value, str) and value.strip().casefold() != own]
 
@@ -175,8 +172,8 @@ def _score(vulnerability: dict[str, Any]) -> tuple[float | None, str | None]:
         scored = parse_cvss("CVSS_V4" if vector.startswith("CVSS:4.0/") else "CVSS_V3", vector)
         if scored is not None:
             return scored
-    score = _number(vulnerability, "cvssV4Score", 10.0)
-    return (_number(vulnerability, "cvssV3BaseScore", 10.0) if score is None else score), None
+    score = number_field(vulnerability, "cvssV4Score", 10.0)
+    return (number_field(vulnerability, "cvssV3BaseScore", 10.0) if score is None else score), None
 
 
 def _severity(label: str | None, score: float | None) -> str:
@@ -184,18 +181,6 @@ def _severity(label: str | None, score: float | None) -> str:
     if severity in ("CRITICAL", "HIGH", "MEDIUM", "LOW"):
         return severity
     return "NONE" if severity == "INFO" else severity_for(score)
-
-
-def _number(node: dict[str, Any], field: str, highest: float) -> float | None:
-    """A number from 0 to ``highest``, also when it is sent as a text."""
-    value = node.get(field)
-    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
-        return None
-    try:
-        number = float(value)
-    except (ValueError, OverflowError):
-        return None
-    return number if 0.0 <= number <= highest else None
 
 
 def _first_line(text: str | None) -> str | None:

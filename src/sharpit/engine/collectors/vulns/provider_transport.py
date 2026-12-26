@@ -3,7 +3,8 @@
 
 A credential goes to the configured origin only: over a verified TLS connection, or to a loopback address. No redirect
 is followed (the default of BootUI's ``HttpClient`` as well) and no proxy is used. A failure is a fixed text: it holds
-no address, no header and no byte of the answer.
+no address, no header and no byte of the answer. In an answer, the credential is replaced in every text before anything
+else reads it: a text that is cut or taken apart later would keep a part of it.
 
 ``time_limit`` and ``timed_opener`` give the OSV and EPSS requests, which carry no credential, the same total limit.
 """
@@ -19,7 +20,7 @@ import ssl
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from ipaddress import IPv4Address, IPv6Address, ip_address
@@ -51,6 +52,9 @@ _SEPARATOR = re.compile(r"[/\\]")
 _MAX_ENCODINGS = 5  # a path still encoded after so many rounds is refused
 _READ_SIZE = 64 * 1024
 _NOT_A_HEADER_VALUE = re.compile(r"[^\x20-\x7e\xa0-\xff]")
+_AUTH_SCHEME = re.compile(r"\A(?:Basic|Bearer|token) +", re.IGNORECASE)
+_SURROGATE = re.compile("[\ud800-\udfff]")  # left alone by ``json``, and no answer of the console can carry it
+_HIDDEN = "******"
 _COUNT = re.compile(r"[0-9]{1,18}")
 _REDIRECTS = (301, 302, 303, 307, 308)
 _PROXY_VARIABLES = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
@@ -273,6 +277,7 @@ class ProviderTransport:
             return urllib.request.Request(base + target, data=data, headers=sent, method=method)  # noqa: S310
 
         self._request = request
+        self._clean = _cleaner(credentials.values())
         self._secure = base.startswith("https:")
         self._context: Any = None
         self._deadline = deadline
@@ -361,7 +366,7 @@ class ProviderTransport:
                     else _LoopbackHandler(debuglevel=0)
                 )
                 with opener.open(request, timeout=budget.timeout) as response:
-                    return read(response, _read_json(response, max_bytes, expect))
+                    return read(response, _read_json(response, max_bytes, expect, self._clean))
         except (OSError, ValueError, http.client.HTTPException) as error:
             raise self._refusal(error, budget) from None
 
@@ -396,21 +401,47 @@ def _with_total_count(response: http.client.HTTPResponse, items: list[Any]) -> t
     return items, int(text) if _COUNT.fullmatch(text) else None
 
 
-def _read_json(response: http.client.HTTPResponse, max_bytes: int, expect: type) -> Any:
+def _cleaner(credentials: Iterable[str]) -> Callable[[Any], Any]:
+    """Replaces the credentials, also percent-encoded, and lone surrogates in every string and key of a JSON value."""
+    secrets = {secret for value in credentials if (secret := _AUTH_SCHEME.sub("", value).strip())}
+    forms = {form for secret in secrets for form in (secret, quote(secret), quote(secret, safe=""))}
+    longest_first = sorted(forms, key=len, reverse=True)
+    pattern = re.compile("|".join(map(re.escape, longest_first)) or "(?!)", re.IGNORECASE)
+
+    def clean(value: Any) -> Any:
+        if isinstance(value, str):
+            return pattern.sub(_HIDDEN, _SURROGATE.sub("\ufffd", value))
+        if isinstance(value, list):
+            return [clean(item) for item in cast("list[Any]", value)]
+        if isinstance(value, dict):
+            return {clean(key): clean(item) for key, item in cast("dict[str, Any]", value).items()}
+        return value
+
+    return clean
+
+
+def _read_part(response: http.client.HTTPResponse, size: int) -> bytes:
+    try:
+        return response.read1(size)
+    finally:
+        # http.client accepts the chunk size "-1" and reads without end, or until the connection breaks
+        if response.chunked and (response.chunk_left or 0) < 0:
+            raise _Refused("malformed")
+
+
+def _read_json(response: http.client.HTTPResponse, max_bytes: int, expect: type, clean: Callable[[Any], Any]) -> Any:
     status = response.status
     if status in _REDIRECTS:
         raise _Refused("redirect", status)
     if not 200 <= status < 300:
         raise _Refused("status", status)
     body = bytearray()
-    while part := response.read1(min(_READ_SIZE, max_bytes + 1 - len(body))):
-        if response.chunked and (response.chunk_left or 0) < 0:  # http.client accepts "-1" and reads without end
-            raise _Refused("malformed")
+    while part := _read_part(response, min(_READ_SIZE, max_bytes + 1 - len(body))):
         body += part
         if len(body) > max_bytes:
             raise _Refused("too-large")
     try:
-        value = json.loads(body.decode("utf-8"))
+        value = clean(json.loads(body.decode("utf-8")))
     except (ValueError, RecursionError):
         value = None
     if not isinstance(value, expect):
