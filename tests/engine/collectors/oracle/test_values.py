@@ -146,6 +146,11 @@ def test_the_cut_comes_after_the_masking() -> None:
     assert PASSWORD not in str(text("x" * 380 + f" scott/{PASSWORD}" + "y" * 40 + "@host", MASKERS["full"]))
 
 
+@pytest.mark.parametrize("name", ["masked", "metadata only"])
+def test_a_text_passes_the_general_masker_too(name: str) -> None:
+    assert text(f"job password={PASSWORD}", MASKERS[name]) == f"job password={MASK}"
+
+
 def test_sharpits_own_token_is_never_shown() -> None:
     token = "".join(["own", "-", "token", "-", "1"])
     assert text(f"module {token}", Masker(Exposure.FULL, True, token)) == MASK

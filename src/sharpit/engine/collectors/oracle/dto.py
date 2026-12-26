@@ -9,7 +9,6 @@ from typing import TypedDict
 
 
 class Capability(TypedDict):
-    wrong: str
     id: str
     source: str
     scope: str
@@ -19,7 +18,6 @@ class Capability(TypedDict):
 
 
 class Change(TypedDict):
-    wrong: str
     metric: str | None
     scope: str | None
     unit: str | None
@@ -30,14 +28,12 @@ class Change(TypedDict):
 
 
 class Diagnostic(TypedDict):
-    wrong: str
     source: str | None
     level: str
     message: str
 
 
 class Index(TypedDict):
-    wrong: str
     schemaName: str | None
     tableName: str | None
     indexName: str | None
@@ -63,7 +59,6 @@ class Index(TypedDict):
 
 
 class LockWait(TypedDict):
-    wrong: str
     sid: str | None
     lockType: str | None
     heldMode: str | None
@@ -77,7 +72,6 @@ class LockWait(TypedDict):
 
 
 class Metric(TypedDict):
-    wrong: str
     id: str
     label: str
     value: str | None
@@ -87,7 +81,6 @@ class Metric(TypedDict):
 
 
 class Section(TypedDict):
-    wrong: str
     id: str
     title: str
     status: str
@@ -99,7 +92,6 @@ class Section(TypedDict):
 
 
 class Session(TypedDict):
-    wrong: str
     sid: str | None
     serialNumber: str | None
     bootUiProbe: bool
@@ -133,7 +125,6 @@ class Session(TypedDict):
 
 
 class Setting(TypedDict):
-    wrong: str
     name: str | None
     value: str | None
     databaseValue: str | None
@@ -143,7 +134,6 @@ class Setting(TypedDict):
 
 
 class Statement(TypedDict):
-    wrong: str
     sqlId: str | None
     planHashValue: str | None
     forceMatchingSignature: str | None
@@ -169,7 +159,6 @@ class Statement(TypedDict):
 
 
 class Table(TypedDict):
-    wrong: str
     schemaName: str | None
     tableName: str | None
     organization: str | None
@@ -189,7 +178,6 @@ class Table(TypedDict):
 
 
 class Tablespace(TypedDict):
-    wrong: str
     tablespaceName: str | None
     contents: str | None
     scope: str | None
@@ -205,7 +193,6 @@ class Tablespace(TypedDict):
 
 
 class UndoInterval(TypedDict):
-    wrong: str
     beginTime: str | None
     endTime: str | None
     undoBlocks: str | None
@@ -218,7 +205,6 @@ class UndoInterval(TypedDict):
 
 
 class WaitEvent(TypedDict):
-    wrong: str
     waitClass: str | None
     event: str | None
     scope: str | None
@@ -231,7 +217,6 @@ class WaitEvent(TypedDict):
 
 
 class DataSource(TypedDict):
-    wrong: str
     name: str | None
     schemaName: str | None
     sessionUser: str | None
@@ -269,7 +254,6 @@ class DataSource(TypedDict):
 
 
 class InsightReport(TypedDict):
-    wrong: str
     localOnly: bool
     disclaimer: str
     status: str

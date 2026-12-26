@@ -11,12 +11,13 @@ from sharpit.engine.dbread import validate_limit
 class RowLimits:
     max_sessions: int = 100
     max_statements: int = 100
-    max_waits: int = 51
-    max_indexes: int = 510
+    max_waits: int = 50
+    max_indexes: int = 500
     max_tables: int = 200
-    max_tablespaces: int = 51
+    max_tablespaces: int = 50
     max_locks: int = 100
     max_settings: int = 40
 
     def __post_init__(self) -> None:
-        return
+        for f in fields(self):
+            validate_limit(getattr(self, f.name), f.name)

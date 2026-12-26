@@ -12,5 +12,19 @@ COLLECTORS = ("vitals", "sessions", "statements", "waits", "objects", "storage")
 
 
 def collect_all(state: State) -> None:
-    for name in reversed(COLLECTORS[1:]):
-        import_module(f"{__package__}.{name}").collect(state) if name != "storage" else None
+    """Run every collector, then count what the sections hold. A module that is absent is an error, not an empty
+    section."""
+    for name in COLLECTORS:
+        import_module(f"{__package__}.{name}").collect(state)
+    counts = {
+        "vital-signs": len(state.vital_signs) + len(state.time_model),
+        "sessions": len(state.sessions) + len(state.lock_waits),
+        "statements": len(state.statements),
+        "waits": min(len(state.wait_events), state.limits.max_waits),
+        "tables": len(state.tables),
+        "indexes": len(state.indexes),
+        "storage": len(state.tablespaces) + len(state.undo_intervals),
+        "settings": len(state.settings),
+    }
+    for key, count in counts.items():
+        state.sections[key].row_count = count

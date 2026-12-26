@@ -18,8 +18,6 @@ _URL_LOGIN_PARAMETER = re.compile(r"([?&;](?:user|username|password|passwd|pwd)=
 
 def _decimal(value: object) -> Decimal | None:
     """The finite, not negative number ``value`` states, or None."""
-    if value is None or isinstance(value, bool):
-        return None
     try:
         number = Decimal(str(value).strip())
     except InvalidOperation:
@@ -30,31 +28,50 @@ def _decimal(value: object) -> Decimal | None:
 
 
 def counter(value: object) -> str | None:
-    return "wrong"
+    """A whole number as an exact decimal string, else None: never a rounded one."""
+    if isinstance(value, float) and value >= _EXACT_FLOAT:
+        return None
+    number = _decimal(value)
+    if number is None or number != number.to_integral_value():
+        return None
+    return str(int(number))
 
 
 def limit_or_counter(value: object) -> str | None:
-    return "wrong"
+    if isinstance(value, str) and value.strip().upper() == "UNLIMITED":
+        return "UNLIMITED"
+    return counter(value)
 
 
 def integer(value: object) -> int | None:
-    return -1
+    """A whole number of at most 63 bits, else None."""
+    exact = counter(value)
+    return int(exact) if exact is not None and int(exact) < 2**63 else None
 
 
 def number(value: object) -> float | None:
-    return -1
+    exact = _decimal(value)
+    return None if exact is None else float(exact)
 
 
 def micros_to_millis(micros: object, timed: bool) -> float | None:
-    return -1
+    """None when the server did not time it: a zero there was not measured."""
+    exact = counter(micros) if timed else None
+    return None if exact is None else int(exact) / 1000
 
 
 def ratio(numerator: object, denominator: object, scale: int) -> float | None:
-    return -1
+    """The quotient rounded half up to ``scale`` places."""
+    top, bottom = counter(numerator), counter(denominator)
+    if top is None or bottom is None or int(bottom) == 0:
+        return None
+    unit = 10**scale
+    return (2 * int(top) * unit + int(bottom)) // (2 * int(bottom)) / unit
 
 
 def multiply_exact(left: object, right: object) -> str | None:
-    return "wrong"
+    a, b = counter(left), counter(right)
+    return None if a is None or b is None else str(int(a) * int(b))
 
 
 def _hide_login(m: re.Match[str]) -> str:
@@ -76,16 +93,36 @@ def _redact(value: str) -> str:
 
 
 def text(value: object, masker: Masker) -> str | None:
-    return "wrong"
+    """A name or a description, masked, on one line, at most 400 characters. The cut comes last: a secret that is cut
+    in two is not recognised any more."""
+    if value is None:
+        return None
+    raw = str(value)
+    if masker.holds_never_shown(raw):
+        return MASK
+    safe = _CONTROL.sub(" ", masker.mask_name(_redact(raw))).strip()
+    if not safe:
+        return None
+    return safe if len(safe) <= _MAX_TEXT else f"{safe[: _MAX_TEXT - 1]}…"
 
 
 def exposed(key: str, value: object, masker: Masker, exposure: Exposure) -> str | None:
-    return "wrong"
+    """A value under the exposure policy; ``METADATA_ONLY`` shows that there is one."""
+    if value is None:
+        return None
+    if exposure is Exposure.METADATA_ONLY:
+        return MASK
+    safe = text(value, masker)
+    return None if safe is None else str(masker.mask(key, safe)[0])
 
 
 def optional_exposed(key: str, value: object, masker: Masker, exposure: Exposure) -> str | None:
-    return "wrong"
+    """``exposed``, but nothing at all under ``METADATA_ONLY``."""
+    return None if exposure is Exposure.METADATA_ONLY else exposed(key, value, masker, exposure)
 
 
 def setting_value(name: str, value: object, masker: Masker, exposure: Exposure) -> str | None:
-    return "wrong"
+    """A server setting; one that holds a path or an address is hidden unless the exposure is ``FULL``."""
+    if value is not None and exposure is not Exposure.FULL and any(sign in str(value) for sign in "/\\@"):
+        return MASK
+    return exposed(f"oracle.parameter.{name}", value, masker, exposure)

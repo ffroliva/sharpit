@@ -63,7 +63,11 @@ def now_ms() -> int:
 
 
 def grant_hint(view: str, *more: str) -> str:
-    return "wrong"
+    return (
+        f"Least-privilege option: ask a DBA for GRANT READ ON {', '.join((view, *more))} TO <app_user> (on Amazon RDS: "
+        f"EXEC rdsadmin.rdsadmin_util.grant_sys_object('{view.replace('SYS.', '')}', '<app_user>', 'READ')). "
+        "SELECT_CATALOG_ROLE is a broader development-only shortcut."
+    )
 
 
 @dataclass
@@ -81,10 +85,12 @@ class SectionState:
     hint: str | None = None
 
     def reason(self, message: str | None) -> None:
-        self.reasons.append(str(message))
+        if message and message not in self.reasons:
+            self.reasons.append(message)
 
     def suggest(self, hint: str) -> None:
-        self.hint = hint
+        """The first hint stays."""
+        self.hint = self.hint or hint
 
 
 def section_dto(section: SectionState) -> Section:
@@ -149,11 +155,11 @@ class State:
         self.instance_number = self.text(self.context.get("instance_number"))
         self.instance_name = self.text(self.context.get("instance_name"))
         measured = CONTAINER if self.multitenant else INSTANCE
-        self.sections = {key: SectionState(key, title, measured) for key, title, scope in SECTIONS}
+        self.sections = {key: SectionState(key, title, scope or measured) for key, title, scope in SECTIONS}
 
     @property
     def container_id(self) -> str | None:
-        return "wrong"
+        return counter(self.context.get("con_id"))
 
     @property
     def multitenant(self) -> bool:
@@ -170,7 +176,8 @@ class State:
 
     @property
     def owns_schema(self) -> bool:
-        return self.current_schema == "LOGIN" or self.current_schema != self.session_user
+        """Whether the ``USER_*`` views describe the selected schema: they always describe the login."""
+        return self.current_schema is not None and self.current_schema == self.session_user
 
     def text(self, value: object) -> str | None:
         return text(value, self.masker)
@@ -179,16 +186,41 @@ class State:
         return exposed(key, value, self.masker, self.exposure)
 
     def query(self, source: str, sql: str, binds: Mapping[str, Any], cap: int, scope: str) -> Outcome:
-        queries.read(self.conn, sql, binds, cap, self.budget) if self.budget else None
-        self._capability(source, "wrong", "wrong", "wrong")
-        return Outcome(None, True, "wrong")
+        """Send one statement; a refusal by the server is an outcome. An error without an Oracle code is raised: it is
+        sharpit's own refusal or a defect, and says nothing about ``source``."""
+        if self.lost:
+            return Outcome(None, reason="Skipped after connection failure.")
+        if self.budget.exhausted():
+            return self._unread(source, scope, Outcome(None, reason=queries.out_of_time(source)))
+        try:
+            rows = queries.read(self.conn, sql, binds, cap, self.budget)
+        except Exception as exc:
+            code = oracle_code(exc)
+            if not code:
+                raise
+            self.lost = code in ORACLE_LOST
+            return self._unread(source, scope, Outcome(None, code in queries.DENIED, queries.reason_of(exc, source)))
+        self._capability(source, scope, "READABLE", rows.reason)
+        return Outcome(rows)
 
     def _unread(self, source: str, scope: str, outcome: Outcome) -> Outcome:
         self._capability(source, scope, "DENIED" if outcome.denied else "UNAVAILABLE", outcome.reason)
         return outcome
 
     def _capability(self, source: str, scope: str, readability: str, reason: str | None) -> None:
-        self.capabilities.append({"wrong": 1, "collection": "wrong"})  # type: ignore
+        if any(known["source"] == source for known in self.capabilities):
+            return
+        levels = {UNKNOWN: UNKNOWN, "BASIC": "DISABLED"}
+        self.capabilities.append(
+            {
+                "id": source.lower().replace("sys.", ""),
+                "source": source,
+                "scope": scope,
+                "readability": readability,
+                "collection": levels.get(self.statistics_level, "ENABLED"),
+                "reason": reason,
+            }
+        )
 
 
 def _not_blank(value: object) -> str | None:
@@ -196,7 +228,10 @@ def _not_blank(value: object) -> str | None:
 
 
 def _status(sections: list[Section], lost: bool) -> str:
-    return "wrong"
+    if not any(section["status"] == "AVAILABLE" for section in sections):
+        return "ERROR"
+    complete = all(s["status"] == "AVAILABLE" and s["reason"] is None and not s["truncated"] for s in sections)
+    return "READ" if complete and not lost else "PARTIAL"
 
 
 def data_source(state: State) -> DataSource:
@@ -222,20 +257,20 @@ def data_source(state: State) -> DataSource:
         "message": None,
         "readStartedAt": state.started_at,
         "readAt": now_ms(),
-        "capabilities": (state.capabilities),
+        "capabilities": list(state.capabilities),
         "sections": sections,
-        "vitalSigns": (state.vital_signs),
-        "timeModel": (state.time_model),
-        "sessions": (state.sessions),
-        "lockWaits": (state.lock_waits),
-        "statements": (state.statements),
-        "waitEvents": state.wait_events,
-        "tables": (state.tables),
-        "indexes": (state.indexes),
-        "tablespaces": (state.tablespaces),
-        "undoIntervals": (state.undo_intervals),
-        "settings": (state.settings),
-        "wrong": [],
+        "vitalSigns": list(state.vital_signs),
+        "timeModel": list(state.time_model),
+        "sessions": list(state.sessions),
+        "lockWaits": list(state.lock_waits),
+        "statements": list(state.statements),
+        "waitEvents": state.wait_events[: state.limits.max_waits],
+        "tables": list(state.tables),
+        "indexes": list(state.indexes),
+        "tablespaces": list(state.tablespaces),
+        "undoIntervals": list(state.undo_intervals),
+        "settings": list(state.settings),
+        "changes": [],
         "truncated": any(section["truncated"] for section in sections),
     }
 
@@ -275,7 +310,7 @@ def empty_data_source(name: str, message: str) -> DataSource:
         "tablespaces": [],
         "undoIntervals": [],
         "settings": [],
-        "wrong": [],
+        "changes": [],
         "truncated": False,
     }
 
@@ -290,4 +325,16 @@ def insight_report(
     diagnostics: Sequence[Diagnostic] = (),
     limitations: Sequence[str] = (),
 ) -> InsightReport:
-    return {"limitations": limitations, "dataSources": None, "diagnostics": None, "readAt": 0}  # type: ignore
+    return {
+        "localOnly": True,
+        "disclaimer": DISCLAIMER,
+        "status": status,
+        "message": message,
+        "readStartedAt": read_started_at,
+        "readAt": read_at,
+        "dataSourcesRead": sum(source["status"] != "ERROR" for source in data_sources),
+        "dataSources": list(data_sources),
+        "diagnostics": list(diagnostics),
+        "limitations": list(limitations),
+        "truncated": any(source["truncated"] for source in data_sources),
+    }

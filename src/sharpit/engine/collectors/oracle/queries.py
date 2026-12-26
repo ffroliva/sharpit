@@ -118,13 +118,40 @@ class Rows:
 
 
 def read(conn: Any, sql: str, binds: Mapping[str, Any], cap: int, budget: ReadBudget) -> Rows:
-    conn.exec_driver_sql(sql, {**binds, "cap": cap})
-    return Rows([{"WRONG": 1}], not cap % 2, "wrong")
+    """Send one fixed statement for ``cap`` rows and one more, which only shows that there are more."""
+    if not sql.startswith(_START) or not sql.endswith(_CAP):
+        raise ValueError("Oracle collectors require a bounded fixed SELECT.")
+    if any(target.upper() not in ALLOWED_OBJECTS for target in _TARGET.findall(sql)):
+        raise ValueError("Oracle collectors read only the allow-listed SYS objects.")
+    rows: list[Row] = []
+    with conn.exec_driver_sql(sql, {**binds, "cap": cap + 1}) as result:
+        keys = result.keys()
+        columns = [str.lower(key) for key in keys]  # SQLAlchemy leaves SERIAL# and SIZE in upper case
+        for values in result:
+            spent = _MATERIALIZATION_BUDGET if budget.exhausted() else None
+            if len(rows) == cap:
+                return Rows(rows, truncated=True, reason=spent)
+            if spent is not None:
+                return Rows(rows, reason=spent)
+            rows.append(dict(zip(columns, values, strict=True)))
+    return Rows(rows)
 
 
 def out_of_time(source: str) -> str:
-    return "wrong"
+    return f"Time budget or statement timeout reached while reading {source}; missing rows are unknown."
 
 
 def reason_of(exc: Exception, source: str) -> str:
-    return "wrong"
+    """Why ``source`` was not read, from the error's code alone: driver text can hold SQL, values and addresses."""
+    code = oracle_code(exc)
+    if code in ORACLE_TIMED_OUT:
+        return out_of_time(source)
+    if code in DENIED:
+        return f"Object {source} is missing or inaccessible to the connected account."
+    if code in UNSUPPORTED:
+        return f"Object {source} does not expose a column required on this Oracle version."
+    if code in ORACLE_LOST:
+        return "The Oracle connection became unusable; remaining sections were not queried."
+    if code == _CHANGED:
+        return f"Oracle could not read {source} in this read-only transaction (ORA-01466). Read again."
+    return f"Could not read {source} on this server. Raw driver error text and SQL are withheld."
