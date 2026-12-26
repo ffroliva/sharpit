@@ -12,31 +12,24 @@ import json
 import secrets
 import threading
 import time
-from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote
 
 import pytest
-from loopback import Serve, reply, serving
-from nexusiq import CVSS3, CVSS4, FAILED, NAME, PREFIX, NexusIq, Scan, component, detail, ids, issue, only, row
 
 from conftest import SideEffectGuard
 from sharpit.engine.collectors.vulns.epss import EpssClient, EpssResult
 from sharpit.engine.collectors.vulns.inventory import Package
 from sharpit.engine.collectors.vulns.provider_support import coordinate
 from sharpit.settings import load_settings
+from vulns.loopback import Serve, reply
+from vulns.nexusiq import CVSS3, CVSS4, FAILED, NAME, PREFIX, NexusIq, Scan, component, detail, ids, issue, only, row
 
 LIB = Package("lib", "1.0.0", None)
 DONE = f"Scan completed against {NAME}"
 UNORDERED = f"{NAME} did not return the requested components in their order."
-
-
-@pytest.fixture
-def serve() -> Iterator[Serve]:
-    with serving() as start:
-        yield start
 
 
 @pytest.fixture

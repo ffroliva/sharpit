@@ -39,6 +39,7 @@ from sharpit.engine.collectors.vulns.provider_support import (
     coordinate,
     failure,
     failure_text,
+    limit_reasons,
     partial_message,
     run_workers,
 )
@@ -143,7 +144,7 @@ class NexusIqVulnerabilityProvider:
         self._connect, self._application, self._stage = connect, application, stage
 
     def scan(self, request: ScanRequest) -> ScanOutcome:
-        deadline = request.deadline if request.deadline is not None else ScanDeadline(request.scan_timeout)
+        deadline = request.active_deadline()
         transport = self._connect(deadline, request.request_timeout)
         components = _query_components(transport, request.candidates)
         if components.note is not None and not components.by_package:
@@ -278,11 +279,7 @@ def _outcome(
 
 def _reasons(limited: bool, expired: bool, components: _Components, details: _Details) -> list[str]:
     """BootUI ``buildMessage``."""
-    reasons: list[str] = []
-    if limited:
-        reasons.append("configured package or advisory limits were applied")
-    if expired:
-        reasons.append("the scan deadline was reached")
+    reasons = limit_reasons(limited, expired)
     if components.failed:
         noun = "component query was" if components.failed == 1 else "component queries were"
         reasons.append(f"{components.failed} {noun} not completed")

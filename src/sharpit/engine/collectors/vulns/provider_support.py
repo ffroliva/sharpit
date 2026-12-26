@@ -3,7 +3,8 @@ reading of JSON fields. No I/O."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+import re
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, cast
@@ -12,6 +13,7 @@ from urllib.parse import unquote
 from packaging.utils import canonicalize_name, canonicalize_version
 
 from sharpit.engine.collectors.vulns.deadline import ScanDeadline
+from sharpit.engine.collectors.vulns.interpreter import MAX_REFERENCES
 from sharpit.engine.collectors.vulns.osv import text_field as raw_text_field
 from sharpit.engine.collectors.vulns.provider import (
     ScannedDependency,
@@ -23,6 +25,7 @@ from sharpit.engine.collectors.vulns.provider_transport import ProviderHttpError
 from sharpit.settings import SharpitSettings
 
 Coordinate = tuple[str, str]
+UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
 _PYPI = "pkg:pypi/"
 
 
@@ -63,6 +66,16 @@ def partial_message(name: str, reasons: Sequence[str]) -> str:
     return f"{completed}, but {'; '.join(reasons)}." if reasons else f"{completed}."
 
 
+def limit_reasons(limited: bool, expired: bool) -> list[str]:
+    """The first reasons of BootUI ``buildMessage``, the same in each provider."""
+    reasons: list[str] = []
+    if limited:
+        reasons.append("configured package or advisory limits were applied")
+    if expired:
+        reasons.append("the scan deadline was reached")
+    return reasons
+
+
 def failure(name: str, request: ScanRequest, cause: str) -> ScanOutcome:
     """The outcome of a scan that could not be done: no package was assessed."""
     packages = [ScannedDependency(package, []) for package in request.dependencies]
@@ -77,6 +90,11 @@ def failure_text(error: ProviderHttpError, causes: Mapping[int, str]) -> str:
 
 def as_object(value: Any) -> dict[str, Any]:
     return cast("dict[str, Any]", value) if isinstance(value, dict) else {}
+
+
+def objects(value: Any) -> list[dict[str, Any]]:
+    """The entries of a JSON list, an empty object for one that is no object; no entries for any other value."""
+    return list(map(as_object, cast("list[Any]", value))) if isinstance(value, list) else []
 
 
 def text_field(node: dict[str, Any], key: str) -> str | None:
@@ -95,6 +113,11 @@ def number_field(node: dict[str, Any], key: str, highest: float) -> float | None
     except (ValueError, OverflowError):
         return None
     return number if 0.0 <= number <= highest else None
+
+
+def web_addresses(urls: Iterable[str | None]) -> tuple[str, ...]:
+    web = (url for url in urls if url is not None and url.lower().startswith(("https://", "http://")))
+    return tuple(dict.fromkeys(web))[:MAX_REFERENCES]
 
 
 def coordinate(name: str, version: str) -> Coordinate:

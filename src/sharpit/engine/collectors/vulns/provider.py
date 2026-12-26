@@ -59,6 +59,10 @@ class ScanRequest:
         object.__setattr__(self, "max_packages", max(1, self.max_packages))
         object.__setattr__(self, "max_advisories", max(1, self.max_advisories))
 
+    def active_deadline(self) -> ScanDeadline:
+        """The deadline of the scan, or a new one for a provider that is called on its own."""
+        return self.deadline if self.deadline is not None else ScanDeadline(self.scan_timeout)
+
 
 @dataclass(frozen=True)
 class ScanOutcome:

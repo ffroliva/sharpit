@@ -13,7 +13,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from vulnfakes import FakeOpener, FakeProvider
 
 import sharpit.engine.collectors.vulns.service as vuln_service
 import sharpit.engine.tools as tools
@@ -31,6 +30,7 @@ from sharpit.engine.collectors.vulns.service import VulnerabilityService
 from sharpit.engine.context import SharpitContext
 from sharpit.engine.singleflight import SingleFlight
 from sharpit.settings import SharpitSettings, load_settings
+from vulns.vulnfakes import FakeOpener, FakeProvider
 
 LIB = Package("lib", "1.0.0", None)
 OTHER = Package("other", "2.0.0", None)

@@ -11,7 +11,6 @@ from typing import Any
 from urllib.parse import unquote
 
 import pytest
-from loopback import Server, reply
 
 import sharpit.engine.tools as tools
 from sharpit.engine.activation import ActivationStatus
@@ -19,6 +18,7 @@ from sharpit.engine.collectors.vulns.inventory import Package
 from sharpit.engine.collectors.vulns.service import VulnerabilityService
 from sharpit.engine.context import SharpitContext
 from sharpit.settings import load_settings
+from vulns.loopback import Server, reply
 
 NAME = "Sonatype Nexus IQ"
 FAILED = f"{NAME} scan failed: {NAME}"
