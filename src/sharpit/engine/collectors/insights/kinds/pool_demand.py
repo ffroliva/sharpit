@@ -15,7 +15,7 @@ from collections import Counter
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
 from sharpit.engine.collectors.insights.pool_demand import Analysis, Held, Measurement, Owner, analyse
 from sharpit.engine.collectors.insights.snapshot import Snapshot
-from sharpit.engine.collectors.insights.text import counted, median, millis
+from sharpit.engine.collectors.insights.text import checkouts_left_out, counted, median, millis
 from sharpit.engine.sqla.leases import PoolFacts, Pools
 
 KIND = "pool-demand"
@@ -148,6 +148,8 @@ def _limitations(snapshot: Snapshot, measurements: list[Measurement], held: list
             f"The runtime journal evicted {evicted} events and dropped {dropped} at admission; reserved timeout events "
             "survive longer than routine checkouts."
         )
+    if snapshot.unsampled:
+        limitations.append(checkouts_left_out(snapshot.unsampled))
     if reserved := sum(lease.reserved for lease in held):
         limitations.append(
             f"Left out of the checkouts and the median holds: {counted(reserved, 'connection')} that the journal kept "
@@ -210,7 +212,7 @@ def _finding(snapshot: Snapshot, analysis: Analysis) -> Finding:
             f"At least {total}: {_where(timeouts)}. SQLAlchemy does not report "
             f"which pool a timeout came from. {_pools(snapshot.pools)}{_holds(analysis)}"
         ),
-        eligible=max(1, len(asked)),
+        eligible=None if snapshot.unsampled else max(1, len(asked)),
         affected=max(1, len(timed_out)),
         what_to_check=[
             "Check which engine the routes that timed out use, and pass every engine to `install(engines=[...])` so "

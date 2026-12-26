@@ -384,6 +384,17 @@ def test_route_comparison_gives_standing_once_route_has_minimum_requests() -> No
     assert "resources source" in profile["notes"][0]
 
 
+def test_a_route_is_compared_over_its_sampled_requests() -> None:
+    """One that sampling left out is stored only because it failed or was slow."""
+    journal = _journal()
+    for i in range(5):
+        journal.offer(_http(f"w{i}", 1_000, 10_000_000))
+    journal.offer({**_http("kept", 1_000, 900_000_000), "childrenSampled": False})
+    comparison = _profiles(journal).profile("w0")["routeComparison"]
+    assert comparison is not None
+    assert comparison["requests"] == 5
+
+
 # ported: RequestJournalProfilesTests.aRouteWithFewRequestsGetsNoStandingAndADisabledPanelsRowsAreLeftOut
 def test_route_with_few_requests_has_no_standing_and_disabled_panel_hides_rows() -> None:
     journal = _journal()

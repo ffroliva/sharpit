@@ -23,8 +23,8 @@ dto:RuntimeResourceProfileDto.baselinePinned	partial	sharpit has no resource sam
 dto:RuntimeResourceProfileDto.baselineStartedAt	partial	sharpit has no resource sampler, so no profile baseline can be pinned and the key is always null.
 dto:RuntimeResourceProfileDto.baselineFinishedAt	partial	sharpit has no resource sampler, so no profile baseline can be pinned and the key is always null.
 dto:RuntimeResourceProfileDto.comparison	partial	sharpit has no resource sampler, so no profile baseline can be pinned and the key is always null.
-dto:RuntimeJournalStatusDto.adaptiveSamplingActive	partial	sharpit does not sample requests, so the key is always false.
-dto:RuntimeJournalStatusDto.samplingThresholdPerSecond	partial	sharpit does not sample requests, so the key is always 0.
-dto:RuntimeJournalStatusDto.sampledRequests	partial	sharpit does not sample requests, so the key is always 0.
-dto:RuntimeJournalStatusDto.unsampledRequests	partial	sharpit does not sample requests, so the key is always 0.
+dto:RuntimeJournalStatusDto.adaptiveSamplingActive	partial	The key has the value of the request sampler, which no setting installs yet; without one it is false.
+dto:RuntimeJournalStatusDto.samplingThresholdPerSecond	partial	The key has the value of the request sampler, which no setting installs yet; without one it is 0.
+dto:RuntimeJournalStatusDto.sampledRequests	partial	The key has the value of the request sampler, which no setting installs yet; without one it is 0.
+dto:RuntimeJournalStatusDto.unsampledRequests	partial	The key has the value of the request sampler, which no setting installs yet; without one it is 0.
 route:GET /metrics/detail (masked names)	adapted	BootUI v2.8.0 shows meter names as registered, so a name finds one meter. sharpit masks a secret-shaped name: the lookup matches the real name first, then the name as shown, and refuses a shown name that several metrics share with status 400.

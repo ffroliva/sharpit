@@ -3,19 +3,28 @@
 from __future__ import annotations
 
 import itertools
+import sys
 import threading
 import time
 import weakref
 from collections import deque
 from collections.abc import Callable, Sequence
+from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 from sharpit.engine import otel, sqla
 from sharpit.engine.capture import transaction_journal
-from sharpit.engine.capture.correlation import INTERNAL, REQUEST
+from sharpit.engine.capture.correlation import (
+    INTERNAL,
+    REQUEST,
+    keep_request,
+    record_if_failed,
+    request_ended,
+)
 from sharpit.engine.capture.journal import NULL_SINK, JournalSink
 from sharpit.engine.capture.sqltrace import UNKNOWN_COUNT, SqlTraceRecorder, call_site
 from sharpit.engine.capture.streams import ChangeStream
+from sharpit.engine.capture.transaction_rows import INTERNAL_KEYS, build_row, failed
 from sharpit.engine.masking import Masker
 from sharpit.engine.sources import dispatch
 from sharpit.engine.sqla.dialect_source import exception_dialect
@@ -78,71 +87,6 @@ def _normalized_status(status: str) -> str:
     return status if status in {"COMMITTED", "ROLLED_BACK", "UNKNOWN"} else "UNKNOWN"
 
 
-def _build_row(
-    entry_id: int,
-    key: int,
-    parent: int | None,
-    method: str,
-    thread: str,
-    trace_id: str | None,
-    connection_id: str | None,
-    request_id: str | None,
-    otel_trace_id: str | None,
-    now: int,
-    start_ns: int,
-) -> dict[str, Any]:
-    row = _ROW_TEMPLATE.copy()
-    row["id"] = entry_id
-    row["methodName"] = method or "unknown"
-    row["propagation"] = "PARTICIPATING" if parent is not None else "NEW"
-    row["startTimestamp"] = now // 1_000_000
-    row["parentId"] = parent
-    row["thread"] = thread
-    row["traceId"] = trace_id
-    row["_startedNs"] = now
-    row["_startNanos"] = start_ns
-    row["_connectionId"] = connection_id
-    row["_key"] = key
-    row["_requestId"] = request_id
-    row["_otelTraceId"] = otel_trace_id
-    return row
-
-
-# Every row key in order, the constant fields set: ``_build_row`` copies it, which is cheaper than a display of more
-# than 15 keys (CPython builds those pair by pair).
-_ROW_TEMPLATE: dict[str, Any] = {
-    "id": None,
-    "methodName": None,
-    "propagation": None,
-    "isolation": "UNKNOWN",  # never queried; BootUI reports UNKNOWN when it cannot tell
-    "status": "OPEN",
-    "startTimestamp": None,
-    "endTimestamp": None,
-    "durationMillis": 0,
-    "parentId": None,
-    "thread": None,
-    "traceId": None,
-    "sqlStatementCount": 0,
-    "connectionCount": 1,
-    "readOnly": None,
-    "slow": False,
-    "connectionHeld": False,
-    "errorMessage": None,
-    "_startedNs": None,
-    "_startNanos": None,
-    "_connectionId": None,
-    "_key": None,
-    "_requestId": None,
-    "_otelTraceId": None,
-    "_panel": None,
-    "_inBuffer": None,
-    "_savepoint": None,
-    "_journal": None,
-    "_sqlStart": None,
-    "_sqlEpoch": None,
-}
-
-
 def _empty_stats() -> dict[str, int | float]:
     return dict.fromkeys(STATS_KEYS, 0)
 
@@ -175,22 +119,6 @@ def context_report(ctx: SharpitContext) -> dict[str, Any]:
     return recorder.report()
 
 
-_INTERNAL_KEYS = (
-    "_startedNs",
-    "_startNanos",
-    "_connectionId",
-    "_key",
-    "_requestId",
-    "_otelTraceId",
-    "_panel",
-    "_inBuffer",
-    "_savepoint",
-    "_journal",
-    "_sqlStart",
-    "_sqlEpoch",
-)
-
-
 class TransactionRecorder:
     """A bounded transaction ring. Event callbacks mutate rows; report-time work only reads cached rows."""
 
@@ -219,6 +147,7 @@ class TransactionRecorder:
         self._entries: deque[dict[str, Any]] = deque()
         self._open: dict[int, dict[str, Any]] = {}
         self._unsettled: dict[int, dict[str, Any]] = {}
+        self._committing: dict[int, dict[str, Any]] = {}  # of requests that are not sampled
         self._ids = itertools.count(1)
         self._total = 0
         self._evicted = 0
@@ -259,34 +188,7 @@ class TransactionRecorder:
             else:
                 self._open.pop(stale["id"], None)
 
-    def _build_incomplete_packet_locked(
-        self, row: dict[str, Any]
-    ) -> tuple[dict[str, str | int | bool | None], int, int]:
-        return transaction_journal.event_packet(
-            epoch_millis=int(row["startTimestamp"]),
-            duration_nanos=-1,
-            trace_id=row["_otelTraceId"],
-            request_id=row["_requestId"],
-            thread=str(row["thread"]),
-            end_thread=None,
-            failed_or_slow=False,
-            method=str(row["methodName"]),
-            rolled_back=False,
-            nested=row["parentId"] is not None,
-            savepoint=bool(row["_savepoint"]),
-            start_nanos=int(row["_startNanos"]),
-            fail_cls=None,
-            begun=True,
-            boundary_known=False,
-        )
-
-    def _evict_for_begin_locked(
-        self, panel: bool
-    ) -> tuple[int, Sequence[tuple[dict[str, str | int | bool | None], int, int]]]:
-        if panel:
-            self._evict_panel_for_begin_locked()
-        if len(self._open) < 2 * self.max_entries:
-            return 0, ()
+    def _evict_open_locked(self) -> tuple[int, Sequence[tuple[dict[str, str | int | bool | None], int, int]]]:
         dropped = 0
         stubs: list[tuple[dict[str, str | int | bool | None], int, int]] = []
         while len(self._open) >= 2 * self.max_entries:
@@ -294,7 +196,7 @@ class TransactionRecorder:
             if bool(evicted.get("_journal", True)):
                 dropped += 1
                 if evicted["_requestId"] is not None or evicted["_otelTraceId"] is not None:
-                    stubs.append(self._build_incomplete_packet_locked(evicted))
+                    stubs.append(transaction_journal.incomplete_packet(evicted))
         return dropped, stubs
 
     def begin(
@@ -311,7 +213,9 @@ class TransactionRecorder:
         savepoint: bool = False,
         journal_offer: bool = True,
         journal_accepts: bool | None = None,
+        sampled: bool = True,
     ) -> int:
+        """Open a row. That of a request that is not sampled is not listed or counted until it ends failed or slow."""
         panel = self.recording
         journal, has_offer_flat = self._journal_binding
         if not panel and not (
@@ -323,8 +227,12 @@ class TransactionRecorder:
         start_ns = time.perf_counter_ns()
         with self._lock:
             entry_id = next(self._ids)
-            dropped, stubs = self._evict_for_begin_locked(panel)
-            row = _build_row(
+            buffered = panel and sampled
+            if buffered and len(self._entries) >= self.max_entries:
+                self._evict_panel_for_begin_locked()
+            # the condition of the helper's loop, repeated here to save its call: keep them in step
+            dropped, stubs = self._evict_open_locked() if len(self._open) >= 2 * self.max_entries else (0, ())
+            row = build_row(
                 entry_id,
                 key,
                 parent,
@@ -338,10 +246,13 @@ class TransactionRecorder:
                 start_ns,
             )
             row["_panel"] = panel
-            row["_inBuffer"] = panel
+            row["_inBuffer"] = buffered
+            if not sampled:
+                row["_sampled"] = False
+                row["_handling"] = id(sys.exception())
             row["_savepoint"] = savepoint
             row["_journal"] = journal_offer
-            if panel:
+            if buffered:
                 if self._sql_trace is not None:
                     row["_sqlStart"] = self._sql_trace.checkout_cursor()
                     row["_sqlEpoch"] = self._sql_trace.recording_epoch
@@ -385,13 +296,9 @@ class TransactionRecorder:
             else:
                 dispatch.routing_failed(exc)
 
-    def end(self, entry_id: int, status: str, error: BaseException | None = None, *, settle: bool = False) -> None:
-        """Close an open row; ``settle=True`` lets ``settle`` re-close it once the DBAPI commit has returned."""
-        self._finish(entry_id, status, error, settle=settle, begun=True)
-
     def fail_begin(self, entry_id: int, error: BaseException | None = None) -> None:
         """Close an open row whose DBAPI begin failed, offering it once with ``begun=False``."""
-        self._finish(entry_id, "UNKNOWN", error, settle=False, begun=False)
+        self.end(entry_id, "UNKNOWN", error, begun=False)
 
     def _build_journal_packet_locked(
         self,
@@ -418,13 +325,13 @@ class TransactionRecorder:
             duration_nanos,
             row["_otelTraceId"],
             row["_requestId"],
-            str(row["thread"]),
+            row["thread"],
             end_thread,
             failed_or_slow,
-            str(row["methodName"]),
+            row["methodName"],
             final_status == "ROLLED_BACK",
             row["parentId"] is not None,
-            bool(row["_savepoint"]),
+            row["_savepoint"],
             start_nanos,
             None if error is None else transaction_journal.failure_class(error),
             begun,
@@ -441,36 +348,117 @@ class TransactionRecorder:
             return None
         return trace.count_for_connection(row["_connectionId"], row["_sqlStart"])
 
-    def _finish(self, entry_id: int, status: str, error: BaseException | None, *, settle: bool, begun: bool) -> None:
+    def _left_out_locked(
+        self, entry_id: int, row: dict[str, Any], status: str, error: BaseException | None, end_ns: int, settle: bool
+    ) -> bool:
+        """Whether the transaction of a request that is not sampled is left out: it is routine, or not decided yet."""
+        request_id: str | None = row["_requestId"]
+        if request_ended(request_id):
+            return False
+        slow = 0 < self.slow_threshold_ms * 1_000_000 <= end_ns - row["_startNanos"]
+        if slow or error is not None or failed(row, _normalized_status(status)):
+            keep_request(request_id)
+            return False
+        if status == "ROLLED_BACK":
+            thread = threading.current_thread().name
+            record_if_failed(request_id, partial(self._record_rollback, entry_id, row, end_ns, time.time_ns(), thread))
+        elif settle:
+            self._await_commit_locked(entry_id, row)
+        return True
+
+    def _await_commit_locked(self, entry_id: int, row: dict[str, Any]) -> None:
+        """Hold a routine row until its commit has returned: that can still fail.
+
+        shortcut: SQLAlchemy has no event for a commit that returned, so one that only the commit itself made slow is
+        left out, and the journal event of a sampled one does not show it; upgrade when SQLAlchemy gives that event.
+        """
+        while len(self._committing) >= 2 * self.max_entries:  # a connection that never comes back settles nothing
+            self._committing.pop(next(iter(self._committing)))
+        self._committing[entry_id] = row
+
+    def _record_rollback(self, entry_id: int, row: dict[str, Any], end_ns: int, now: int, thread: str) -> None:
+        """Record what was rolled back in a request that is not sampled: the request has failed since."""
+        journal, has_offer_flat = self._journal_binding
+        accepts_journal = journal.accepts(transaction_journal.SOURCE)
+        with self._lock:
+            packet = self._record_locked(
+                entry_id, row, "ROLLED_BACK", None, end_ns, now, thread, accepts_journal, settle=False, begun=True
+            )
+        if packet is not None:
+            self._offer_journal(journal, has_offer_flat, *packet)
+        if row["_panel"]:
+            self.changes.signal()
+
+    def _record_locked(
+        self,
+        entry_id: int,
+        row: dict[str, Any],
+        status: str,
+        error: BaseException | None,
+        end_ns: int,
+        now: int | None,
+        thread: str,
+        accepts_journal: bool,
+        *,
+        settle: bool,
+        begun: bool,
+    ) -> tuple[dict[str, str | int | bool | None], int, int] | None:
+        """List the row that ended at ``end_ns`` (monotonic), ``now`` (epoch, or None to read it); its journal event."""
+        panel: bool = row["_panel"]
+        if panel:
+            self._total += not row["_sampled"]  # a sampled one was counted when it began
+            self._close_panel_locked(entry_id, row, status, error, settle=settle, now=now)
+        if accepts_journal and row.get("_journal", True):
+            return self._build_journal_packet_locked(row, status, end_ns, thread, error, panel, begun)
+        return None
+
+    def end(
+        self,
+        entry_id: int,
+        status: str,
+        error: BaseException | None = None,
+        *,
+        settle: bool = False,
+        begun: bool = True,
+    ) -> None:
+        """Close an open row; ``settle=True`` lets ``settle`` re-close it once the DBAPI commit has returned."""
         if entry_id < 0:
             return
         journal, has_offer_flat = self._journal_binding
         accepts_journal = journal.accepts(transaction_journal.SOURCE)
-        packet: tuple[dict[str, str | int | bool | None], int, int] | None = None
         end_ns = time.perf_counter_ns()
         ending = self._open.get(entry_id)
-        statements = self._count_statements(ending) if ending is not None and ending["_panel"] else None
+        # a request that is not sampled left its statements out of the SQL Trace rows: their number is unknown
+        statements = (
+            self._count_statements(ending) if ending is not None and ending["_panel"] and ending["_sampled"] else None
+        )
         with self._lock:
             row = self._open.pop(entry_id, None)
             if row is None:
                 return
-            panel: bool = row["_panel"]
-            if panel:
-                row["sqlStatementCount"] = statements  # before the end: a report reads it once the row has ended
-                self._close_panel_locked(entry_id, row, status, error, settle=settle)
-            if accepts_journal and row.get("_journal", True):
-                packet = self._build_journal_packet_locked(
-                    row, status, end_ns, threading.current_thread().name, error, panel, begun
-                )
+            if not row["_sampled"] and self._left_out_locked(entry_id, row, status, error, end_ns, settle):
+                return
+            row["sqlStatementCount"] = statements  # before the end: a report reads it once the row has ended
+            thread = threading.current_thread().name
+            packet = self._record_locked(
+                entry_id, row, status, error, end_ns, None, thread, accepts_journal, settle=settle, begun=begun
+            )
         if packet is not None:
-            self._offer_journal(journal, has_offer_flat, packet[0], packet[1], packet[2])
-        if panel:
+            self._offer_journal(journal, has_offer_flat, *packet)
+        if row["_panel"]:
             self.changes.signal()
 
     def _close_panel_locked(
-        self, entry_id: int, row: dict[str, Any], status: str, error: BaseException | None, *, settle: bool
+        self,
+        entry_id: int,
+        row: dict[str, Any],
+        status: str,
+        error: BaseException | None,
+        *,
+        settle: bool,
+        now: int | None = None,
     ) -> None:
-        self._close_locked(row, status, error)
+        self._close_locked(row, status, error, now)
         if not row.get("_inBuffer", True):
             row["_inBuffer"] = True
             self._entries.append(row)
@@ -482,6 +470,8 @@ class TransactionRecorder:
 
     def settle(self, entry_id: int, error: BaseException | None = None) -> None:
         """The DBAPI commit returned (``error`` None) or failed: re-close the row so its duration includes it."""
+        if self._committing:
+            self._settle_left_out(entry_id, error)
         with self._lock:
             row = self._unsettled.pop(entry_id, None)
             if row is None:
@@ -489,8 +479,19 @@ class TransactionRecorder:
             self._close_locked(row, "COMMITTED" if error is None else "UNKNOWN", error)
         self.changes.signal()
 
-    def _close_locked(self, row: dict[str, Any], status: str, error: BaseException | None) -> None:
-        now = time.time_ns()
+    def _settle_left_out(self, entry_id: int, error: BaseException | None) -> None:
+        """Record the row that waited for its commit only when that failed: until this call its connection was held."""
+        with self._lock:
+            row = self._committing.pop(entry_id, None)
+            if row is None or error is None:
+                return
+            self._open[entry_id] = row
+        self.end(entry_id, "UNKNOWN", error)
+
+    def _close_locked(
+        self, row: dict[str, Any], status: str, error: BaseException | None, now: int | None = None
+    ) -> None:
+        now = time.time_ns() if now is None else now
         duration = max(0, (now - row["_startedNs"]) // 1_000_000)
         row["endTimestamp"] = now // 1_000_000
         row["durationMillis"] = duration
@@ -515,6 +516,7 @@ class TransactionRecorder:
         with self._lock:
             self._entries.clear()
             self._unsettled.clear()
+            self._committing.clear()
             for row in self._open.values():
                 row["_inBuffer"] = False
         self.changes.signal()
@@ -523,7 +525,7 @@ class TransactionRecorder:
         """Incomplete stubs for journal-eligible transactions still open at snapshot read time."""
         with self._lock:
             return tuple(
-                cast("dict[str, object]", self._build_incomplete_packet_locked(row)[0])
+                cast("dict[str, object]", transaction_journal.incomplete_packet(row)[0])
                 for row in self._open.values()
                 if bool(row.get("_journal", True))
                 and (row["_requestId"] is not None or row["_otelTraceId"] is not None)
@@ -546,7 +548,7 @@ class TransactionRecorder:
                 row["sqlStatementCount"] = self._count_statements(row)
                 if source["endTimestamp"] is not None:  # ended since: that count can hold a later transaction's
                     row["sqlStatementCount"] = source["sqlStatementCount"]
-            for key in _INTERNAL_KEYS:
+            for key in INTERNAL_KEYS:
                 row.pop(key, None)
         if not warnings and any(row["sqlStatementCount"] is None for row in rows):
             warnings.append(UNKNOWN_COUNT)
@@ -604,9 +606,7 @@ def _targets(conn: Any, info: Any = _UNSET) -> list[SharpitContext]:
     if req_info is not None:
         return [ctx for ctx in contexts if ctx.context_id == req_info.context_id]
     engine = getattr(conn, "engine", None)
-    held = [
-        ctx for ctx in contexts if ctx.capture.engine_registry is not None and ctx.capture.engine_registry.holds(engine)
-    ]
+    held = [ctx for ctx in contexts if (registry := ctx.capture.engine_registry) is not None and registry.holds(engine)]
     if held:
         return held
     fallback: list[SharpitContext] = []
@@ -630,6 +630,7 @@ def _connection_id(conn: Any) -> str | None:
 Tracked = tuple["weakref.ref[TransactionRecorder]", int]
 PENDING_COMMIT = "sharpit_tx_pending_commit"
 LAST_ERROR = "sharpit_tx_error"
+SAVEPOINTS = "sharpit_tx_savepoints"
 
 
 def _stack(info: dict[str, Any]) -> list[Tracked]:
@@ -638,7 +639,7 @@ def _stack(info: dict[str, Any]) -> list[Tracked]:
 
 def _savepoints(info: dict[str, Any]) -> list[tuple[str | None, list[Tracked]]]:
     """Open savepoints, innermost last; one frame per savepoint event, empty when nothing was recorded."""
-    return info.setdefault("sharpit_tx_savepoints", [])
+    return info.setdefault(SAVEPOINTS, [])
 
 
 def _close(
@@ -668,13 +669,10 @@ def _settle(info: dict[str, Any], error: BaseException | None = None) -> None:
 def _is_autocommit(conn: Any) -> bool:
     """Detect SQLAlchemy AUTOCOMMIT mode defensively (D-auto); never crash on dialect drift."""
     try:
-        get_options = getattr(conn, "get_execution_options", None)
-        options: Any = get_options() if callable(get_options) else None
-        opt: object = options.get("isolation_level") if options is not None else None
-        if opt is not None:
-            return opt == "AUTOCOMMIT"
-        dialect = getattr(conn, "dialect", None) or getattr(getattr(conn, "engine", None), "dialect", None)
-        return getattr(dialect, "_on_connect_isolation_level", None) == "AUTOCOMMIT"
+        opt: object = conn.get_execution_options().get("isolation_level")
+        if opt is None:
+            opt = getattr(conn.dialect, "_on_connect_isolation_level", None)
+        return opt == "AUTOCOMMIT"
     except Exception:  # noqa: BLE001 - never affect the application's transaction
         return False
 
@@ -689,24 +687,26 @@ def _begin(  # NOSONAR - per-transaction hot path with a budget; a split adds a 
     resolved_info = conn.info if conn_info is None else conn_info  # a property chain: one read per listener
     stack = _stack(resolved_info)
     if parent_ids is None:
-        _close(stack, "UNKNOWN")
-        stack.clear()
-        _savepoints(resolved_info).clear()
+        if stack:
+            _close(stack, "UNKNOWN")
+            stack.clear()
+        if savepoints := resolved_info.get(SAVEPOINTS):
+            savepoints.clear()
         resolved_info.pop(LAST_ERROR, None)
     req_info = REQUEST.get()
     targets = [(ctx, recorder) for ctx in _targets(conn, req_info) if (recorder := _enabled(ctx)) is not None]
     if not targets:
         return
-    parents = parent_ids or {}
     otel_trace_id = otel.current_trace_id()
     connection_id = _connection_id(conn)
     journal_offer = not _is_autocommit(conn)
     thread_name = threading.current_thread().name
+    sampled = req_info is None or req_info.sampled or req_info.call_returned
     for ctx, recorder in targets:
         if not recorder.recording and not journal_offer:
             continue
         try:
-            parent = parents.get(id(recorder))
+            parent = parent_ids.get(id(recorder)) if parent_ids else None
             method = call_site(None) if ctx.settings.sql_trace_capture_call_site else "unknown"
             request_id = req_info.id if req_info is not None and req_info.context_id == ctx.context_id else None
             entry_id = recorder.begin(
@@ -721,6 +721,7 @@ def _begin(  # NOSONAR - per-transaction hot path with a budget; a split adds a 
                 savepoint=savepoint,
                 journal_offer=journal_offer,
                 journal_accepts=None if recorder.recording else True,
+                sampled=sampled,
             )
             if entry_id >= 0:
                 stack.append((weakref.ref(recorder), entry_id))
@@ -741,12 +742,16 @@ def _pop_last_error(info: dict[str, Any], min_depth: int = 0) -> BaseException |
     return entry[1]
 
 
-def _end(info: dict[str, Any], status: str) -> None:
+def _end(info: dict[str, Any], status: str) -> list[Tracked]:
+    """End every open row of the connection; the rows it ended."""
     stack = _stack(info)
-    closing, stack[:] = stack[:], []
-    _savepoints(info).clear()
-    error = _pop_last_error(info)
+    closing = stack[:]
+    stack.clear()
+    if savepoints := info.get(SAVEPOINTS):
+        savepoints.clear()
+    error = _pop_last_error(info) if LAST_ERROR in info else None
     _close(closing, status, error=error if status == "ROLLED_BACK" else None)
+    return closing
 
 
 def _end_savepoint(conn_info: dict[str, Any], name: str, status: str) -> None:
@@ -778,8 +783,7 @@ def tx_begin(conn: Any) -> None:
 def tx_commit(conn: Any) -> None:
     try:
         info = conn.info  # a property chain: one read per listener
-        info[PENDING_COMMIT] = list(_stack(info))
-        _end(info, "COMMITTED")
+        info[PENDING_COMMIT] = _end(info, "COMMITTED")
     except Exception as exc:  # noqa: BLE001
         dispatch.routing_failed(exc)
 

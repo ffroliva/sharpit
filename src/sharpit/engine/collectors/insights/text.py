@@ -92,3 +92,9 @@ ANONYMOUS_ACCESS_NOT_APPLICABLE = (
     "of this statically: SEC-AUTHZ-002 when no route is secured, SEC-AUTHZ-001 for an unsecured "
     "state-changing route in an otherwise secured app."
 )
+
+
+def checkouts_left_out(requests: int) -> str:
+    return (
+        f"Request sampling left out {counted(requests, 'request')}, whose routine checkouts are not in these figures."
+    )

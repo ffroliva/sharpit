@@ -62,6 +62,7 @@ class Decision:
     completed_nanos: int | None = None
     failed: bool = False
     executed: bool = True
+    sampled: bool = True  # False: a request kept only for how it, or work of it, ended
     sent: bool = True
     length_limited: bool = False
     level: str | None = None
@@ -216,6 +217,7 @@ def decide(event: Mapping[str, object], shown: Shown) -> Decision | None:
         completed_nanos=number("completedNanos"),
         failed=flag("failed") is True,
         executed=flag("executed") is not False and provenance in (None, "EXECUTION"),  # is_sql_executed, shown
+        sampled=flag("childrenSampled") is not False,
         sent=flag("sent") is not False,  # an absent sent means sent, as the timeline reads it
         length_limited=flag("lengthLimited") is True or (finish is not None and finish.lower() in LENGTH_LIMITS),
         level=texts.get("level"),
