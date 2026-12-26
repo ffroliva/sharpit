@@ -1,5 +1,5 @@
-"""Which servers the panel reads. The banners are those of BootUI's ``FakeOracleServer`` and of Oracle's "Database
-Reference" (V$VERSION); no server answered here."""
+"""Which servers the panel reads. ``BANNER``, the product row and the OceanBase banner are those of BootUI's
+``OracleInsightServiceTests``. The other banners are constructed for one rule each; no server answered here."""
 
 from __future__ import annotations
 
@@ -67,7 +67,7 @@ def test_the_legacy_form_is_not_sent_when_the_view_is_denied() -> None:
     [
         ("Oracle Database 11g Enterprise Edition Release 11.2.0.4.0 - 64bit Production", "11.2.0.4.0"),
         ("Oracle Database 18c Express Edition Release 18.0.0.0.0 - Production", "18.0.0.0.0"),
-        ("Oracle9i Enterprise Edition Database Release 9.2.0.1.0 - Production", "9.2.0.1.0"),
+        ("Oracle Database Release 9.2.0.1.0", "9.2.0.1.0"),
     ],
 )
 def test_a_server_before_19c_is_refused_and_its_session_is_not_read(banner: str, version: str) -> None:

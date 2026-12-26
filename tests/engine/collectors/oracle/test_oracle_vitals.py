@@ -1,4 +1,5 @@
-"""The settings and the vital signs. The rows are those of BootUI's ``FakeOracleServer``; no server answered here."""
+"""The settings and the vital signs. ``ANSWERS`` starts from the rows of BootUI's
+``FakeOracleServer``. The other rows are constructed for one rule each; no server answered here."""
 
 from __future__ import annotations
 

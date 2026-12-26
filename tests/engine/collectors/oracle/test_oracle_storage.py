@@ -1,5 +1,5 @@
-"""The tablespaces, quotas and undo intervals. The rows are those of BootUI's ``FakeOracleServer``, completed after
-Oracle's "Database Reference"; no server answered here."""
+"""The tablespaces, quotas and undo intervals. ``ANSWERS`` starts from the rows of BootUI's ``FakeOracleServer``.
+The other rows are constructed for one rule each; no server answered here."""
 
 from __future__ import annotations
 

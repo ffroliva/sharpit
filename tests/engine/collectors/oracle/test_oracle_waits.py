@@ -1,4 +1,5 @@
-"""The wait events. The rows are those of BootUI's ``FakeOracleServer``; no server answered here."""
+"""The wait events. ``LOCK`` is the row of BootUI's ``FakeOracleServer``. The other rows are constructed for one
+rule each; no server answered here."""
 
 from __future__ import annotations
 
