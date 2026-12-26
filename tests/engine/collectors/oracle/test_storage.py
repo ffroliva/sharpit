@@ -224,3 +224,9 @@ def test_after_a_lost_connection_the_storage_is_skipped() -> None:
     storage.collect(current)
     assert (_section(current)["status"], current.conn.sent) == ("SKIPPED", [])
     assert _section(current)["reason"] == "Not queried after connection failure."
+
+
+def test_a_denied_undo_view_does_not_hide_denied_data_files() -> None:
+    reason = _section(_collect({sql.DBA_DATA_FILES_ROLLUP: DENIED, sql.UNDO_INTERVALS: DENIED}))["reason"]
+    assert "SYS.DBA_DATA_FILES is missing or inaccessible" in reason
+    assert "SYS.V_$UNDOSTAT is inaccessible" in reason

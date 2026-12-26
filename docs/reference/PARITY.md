@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (321 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (327 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -1033,3 +1033,9 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (321 entries):
 | oracle | oracle:unmeasured-times | adapted | BootUI reports no times when STATISTICS_LEVEL is BASIC. sharpit also reports none when TIMED_STATISTICS is FALSE, and reports a time of zero as null while the level was not read, because a server that does not measure times reports zero. A STATISTICS_LEVEL that Oracle does not document counts as not read. |
 | oracle | oracle:setting-comparison | adapted | BootUI reports an NLS setting as not modified when the value of the session or of the database is hidden or missing, and a parameter as not modified when the view does not say so. sharpit reports null. |
 | oracle | oracle:failed-vital-signs | adapted | BootUI reports the vital signs as available when no statement was answered and none was denied. sharpit reports the section as FAILED. |
+| oracle | oracle:unknown-objects | adapted | BootUI reports 0 unusable partitions, false for a foreign key an index supports, and a total of unusable indexes when the rows behind them were denied or cut. sharpit reports null for each of them. A foreign key whose last rows were cut supports no index, and LOB bytes are null when a part of the sum may be missing. Flags that the view leaves empty are null too: orphaned entries, a truncation since the last analysis, and a data file that can grow. |
+| oracle | oracle:segment-statistics | adapted | BootUI shows a segment statistic of zero while STATISTICS_LEVEL was not read. sharpit reports null, because the server collects none with the level BASIC. |
+| oracle | oracle:foreign-index | adapted | BootUI finds the size and the usage of an index by its name alone. An index can belong to another schema than its table, and sharpit reports null for it, because the size and usage were read for the selected schema only. |
+| oracle | oracle:object-schema | adapted | BootUI shows the schema name of an index and a table under every exposure. sharpit gives it the exposure of the schema name of the data source, which METADATA_ONLY hides. |
+| oracle | oracle:tablespace-quota | adapted | BootUI reports that a tablespace of the whole container has no unlimited quota, although that view has no quotas, and takes the privilege UNLIMITED TABLESPACE as absent when it was not read. sharpit reports null, and no percentage without that privilege's answer. |
+| oracle | oracle:inaccessible-tablespaces | adapted | BootUI calls the tablespace view inaccessible after every error. sharpit does so when the server denied it, and otherwise gives the reason, for example a timeout. |

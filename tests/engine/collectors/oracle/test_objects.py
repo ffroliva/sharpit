@@ -6,7 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from tests.engine.collectors.oracle.fakes import FakeOracleConnection, oracle_error, state
+from tests.engine.collectors.oracle.fakes import FakeOracleConnection, budget, oracle_error, state
 
 from sharpit.engine.collectors.oracle import objects
 from sharpit.engine.collectors.oracle import sql_objects as sql
@@ -417,3 +417,27 @@ def test_a_secret_in_a_name_is_hidden() -> None:
     secret = "tiger" + "9" * 6
     current = _collect({sql.TABLES_CATALOG: (TABLE, [_table(f"scott/{secret}@db")])})
     assert current.tables[0]["tableName"] == "******@db"
+
+
+def test_support_is_unknown_when_the_time_ended_in_the_index_columns() -> None:
+    current = _collect(budget=budget(free_looks=6))  # the seventh look is that at the only index column
+    assert current.indexes[0]["supportsForeignKey"] is None
+
+
+def test_denied_usage_does_not_hide_denied_foreign_keys() -> None:
+    reason = _section(_collect({sql.DBA_INDEX_USAGE_BY_OWNER: DENIED, sql.FOREIGN_KEY_COLUMNS: DENIED}), "indexes")
+    assert "SYS.DBA_INDEX_USAGE is inaccessible" in reason["reason"]
+    assert "Object SYS.ALL_CONSTRAINTS is missing or inaccessible" in reason["reason"]
+
+
+def test_the_owner_without_any_size_is_not_told_that_the_users_differ() -> None:
+    current = _collect({sql.DBA_SEGMENT_SIZES: DENIED, sql.USER_SEGMENT_SIZES: DENIED})
+    assert _section(current, "tables")["reason"] == (
+        "Object SYS.USER_SEGMENTS is missing or inaccessible to the connected account."
+    )
+
+
+def test_denied_segment_statistics_are_named_in_both_sections() -> None:
+    current = _collect({sql.SEGMENT_STATISTICS: DENIED})
+    denied = "Object SYS.V_$SEGMENT_STATISTICS is missing or inaccessible to the connected account."
+    assert (_section(current, "indexes")["reason"], _section(current, "tables")["reason"]) == (denied, denied)
