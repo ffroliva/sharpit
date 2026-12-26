@@ -21,11 +21,13 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException
 from mailsink import harness, isolated_mail_registry
 from sharpit import install
 from sharpit.engine import sqla
+from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
 from sharpit.engine.capture.traces import span_buffer
 from sharpit.engine.capture.transactions import TransactionRecorder
 from sharpit.engine.masking import Exposure, Masker
+from sharpit.engine.sensors.sinks.checks import WEAK_DIGEST, CheckRow
 from sharpit.engine.sqla import leases
 
 sa = pytest.importorskip("sqlalchemy")
@@ -131,6 +133,7 @@ class World:
 
         @app.get("/expression")
         def expression(q: str) -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+            self.audit("compile", (repr(q).encode(), "<string>"))
             self.audit("compile", (repr(q).encode(), "<string>"))
             return {"ok": True}
 
@@ -386,6 +389,19 @@ def test_every_checkout_of_an_unsampled_request_is_a_lease_until_it_is_released(
     assert after.leaked == {}
 
 
+def test_a_connection_an_unsampled_request_never_closes_is_a_leak(tmp_path: Path) -> None:
+    world = World(tmp_path, Fixed(False))
+
+    @world.app.get("/leaks")
+    def leak() -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+        connection = world.engine.raw_connection()
+        del connection  # collected at once: only this reference held it
+        return {"ok": True}
+
+    world.client.get("/leaks")
+    assert list(leases.open_connections(world.handle.context).leaked.values()) == [1]
+
+
 def test_a_warning_of_an_unsampled_request_is_kept(tmp_path: Path) -> None:
     # ported: RuntimeJournalLogAppender.append, which asks no sampling decision; a routine record is no journal event
     world = World(tmp_path, Fixed(False))
@@ -566,6 +582,12 @@ def test_the_process_of_an_unsampled_request_is_recorded(tmp_path: Path, recorde
 
     world.client.get("/convert")
     assert [row["attribution"] for row in _rows(world, "processes")] == ["GET /convert"]
+
+
+def test_a_security_check_of_an_unsampled_request_keeps_its_request() -> None:
+    request = RequestInfo("r1", "ctx", "GET", "/sign", None, 0, None, sampled=False)
+    CheckRow(WEAK_DIGEST, "MD5", "application", None, None).journal_row(request)
+    assert request.rescued
 
 
 @pytest.mark.parametrize("sampler", [None, Fixed(True)], ids=["no-sampler", "sampled"])
