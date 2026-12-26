@@ -464,19 +464,19 @@ def _strings(node: Any) -> list[str]:
 
 
 def _aliases(doc: dict[str, Any], own_id: str) -> list[str]:
-    aliases = list(
-        dict.fromkeys(
-            alias.strip() for key in ("aliases", "upstream") for alias in _strings(doc.get(key)) if alias.strip()
-        )
-    )
-    aliases = [alias for alias in aliases if alias != own_id]
-    return sorted(aliases, key=_alias_priority)[:_MAX_ALIASES]
+    aliases = [alias for key in ("aliases", "upstream") for alias in _strings(doc.get(key)) if alias.strip() != own_id]
+    return order_aliases(aliases, _MAX_ALIASES)
 
 
 def _raw_aliases(doc: dict[str, Any], own_id: str) -> tuple[str, ...]:
-    aliases = [alias.strip() for alias in _strings(doc.get("aliases")) if alias.strip()]
-    aliases = [alias for alias in aliases if alias.casefold() != own_id.casefold()]
-    return tuple(sorted(aliases, key=_alias_priority)[:_MAX_RAW_ALIASES])
+    aliases = [alias for alias in _strings(doc.get("aliases")) if alias.strip().casefold() != own_id.casefold()]
+    return tuple(order_aliases(aliases, _MAX_RAW_ALIASES))
+
+
+def order_aliases(aliases: Iterable[str], limit: int) -> list[str]:
+    """Distinct aliases, CVE ids first, then GHSA ids; at most ``limit``."""
+    distinct = dict.fromkeys(alias.strip() for alias in aliases if alias.strip())
+    return sorted(distinct, key=_alias_priority)[:limit]
 
 
 def _alias_priority(alias: str) -> int:

@@ -16,6 +16,7 @@ import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 from loopback import CHUNKED, Answer, Serve, drip, flood, listening, peak, reply, serving
@@ -32,6 +33,7 @@ from sharpit.engine.collectors.vulns.provider_transport import (
 )
 
 WHAT = "Acme SCA query"
+HIDDEN = "******"
 LIMIT = 1000
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
 
@@ -105,6 +107,53 @@ def test_send_posts_json(method: str, serve: Serve, token: str) -> None:
 def test_a_list_is_returned_when_a_list_is_expected(serve: Serve) -> None:
     client = transport(serve(reply(b"[1, 2]")).base_uri)
     assert outcome(lambda: client.get_json("/x", None, LIMIT, WHAT, expect=list)) == ("ok", None, "[1, 2]")
+
+
+@pytest.mark.parametrize("scheme", ["", "Bearer ", "token "])
+@pytest.mark.parametrize("split", ["", "/) "])
+def test_an_answer_never_holds_a_credential_that_was_sent(scheme: str, split: str, serve: Serve, token: str) -> None:
+    secret = token[:20] + split + token[20:]
+    body = {f"k {secret}": [secret, {"url": f"https://e.org/?k={quote(secret, safe='')}", "n": 1}], "keep": "é"}
+    client = transport(serve(reply(json.dumps(body).encode())).base_uri, {"Authorization": scheme + secret})
+    kept = f"https://e.org/?k={HIDDEN}"
+    assert client.get_json("/x", None, LIMIT, WHAT) == {f"k {HIDDEN}": [HIDDEN, {"url": kept, "n": 1}], "keep": "é"}
+
+
+def test_an_answer_never_holds_a_lone_surrogate(serve: Serve) -> None:
+    server = serve(reply(rb'{"a\ud800": ["\udfff", "\ud83d\ude00"]}'))
+    answer = transport(server.base_uri).get_json("/x", None, LIMIT, WHAT)
+    assert ascii(answer) == ascii({"a\ufffd": ["\ufffd", "\U0001f600"]})
+
+
+# BootUI DependencyTrackVulnerabilityProvider.reachedTotalCount reads this header; its reader decides what a count means
+@pytest.mark.parametrize(
+    ("header", "total"),
+    [
+        ("2", 2),
+        (" 620 ", 620),
+        ("0", 0),
+        (None, None),
+        ("", None),
+        ("-1", None),
+        ("2.0", None),
+        ("many", None),
+        ("\u00b2", None),
+        ("9" * 19, None),
+    ],
+)
+def test_a_page_comes_with_the_total_count_of_its_header(header: str | None, total: int | None, serve: Serve) -> None:
+    headers = {} if header is None else {"X_Total_Count": header}
+    client: Any = transport(serve(reply(b"[1, 2]", **headers)).base_uri)
+    assert outcome(lambda: client.get_page("/x", {"page": 1}, LIMIT, WHAT)) == ("ok", None, repr(([1, 2], total)))
+
+
+def test_a_page_keeps_the_limits_of_a_request(serve: Serve, token: str) -> None:
+    second = serve(reply(b"[]"))
+    answers = [reply(b"[]", 302, Location=second.base_uri), reply(b"[" + b"1," * LIMIT + b"1]"), reply(b"{}")]
+    client: Any = transport(serve(lambda handler: answers.pop(0)(handler)).base_uri, {"X-Api-Key": token})
+    kinds = [outcome(lambda: client.get_page("/x", None, LIMIT, WHAT))[0] for _ in range(3)]
+    assert kinds == ["redirect", "too-large", "malformed"]
+    assert second.requests == []
 
 
 def test_requests_are_marked_as_sharpits_own(serve: Serve, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -595,6 +644,11 @@ def test_no_more_than_the_limit_and_one_read_is_held(
     held = peak(lambda: results.append(get(client)))
     assert held < 512 * 1024  # one read is at most io.DEFAULT_BUFFER_SIZE, 128 KiB on Python 3.14
     assert results == [expected]
+
+
+def test_a_negative_chunk_size_is_refused_when_the_connection_ends_there(serve: Serve) -> None:
+    server = serve(lambda handler: handler.wfile.write(CHUNKED + b"-1\r\n"))
+    assert get(transport(server.base_uri)) == MALFORMED
 
 
 def test_a_chunked_answer_is_read_whole(serve: Serve) -> None:

@@ -25,13 +25,14 @@ sharpit enforces strict safety invariants:
 - **Database panels and health checks**:
   - The health check (POST) pings configured database engines and runs user health callables.
   - Database panels run read-only SQL through the app's own engines.
-- **Vulnerability scan network egress**: Outbound network requests occur only during an explicit vulnerability scan (POST), which sends installed package names and versions (up to 500) to the configured vulnerability provider (OSV by default) and, when EPSS is enabled, CVE IDs to FIRST EPSS:
+- **Vulnerability scan network egress**: Outbound network requests occur only during an explicit vulnerability scan (POST), which sends installed package names and versions (up to 500) to OSV, the default provider, or reads a project from the configured OWASP Dependency-Track server, and, when EPSS is enabled, sends CVE IDs to FIRST EPSS:
   - The OSV client in `src/sharpit/engine/collectors/vulns/osv.py` queries OSV;
-  - The EPSS client in `src/sharpit/engine/collectors/vulns/epss.py` queries FIRST EPSS.
-  - Destinations are configurable via `SHARPIT_VULNERABILITIES_OSV_BASE_URI` and `SHARPIT_VULNERABILITIES_EPSS_BASE_URI`.
-  - `SHARPIT_VULNERABILITIES_PROVIDER` selects the provider. OSV is the only one available; any other value disables scanning and never falls back to OSV.
+  - The EPSS client in `src/sharpit/engine/collectors/vulns/epss.py` queries FIRST EPSS;
+  - The Dependency-Track provider in `src/sharpit/engine/collectors/vulns/dependency_track.py` only reads: it asks for one project, its components and its findings. It sends the API key and the configured project name and version or UUID, and no package name or version.
+  - Destinations are configurable via `SHARPIT_VULNERABILITIES_OSV_BASE_URI`, `SHARPIT_VULNERABILITIES_EPSS_BASE_URI` and `SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_BASE_URI`.
+  - `SHARPIT_VULNERABILITIES_PROVIDER` selects the provider. `osv` and `dependency-track` are available; any other value disables scanning and never falls back to OSV.
   - `SHARPIT_VULNERABILITIES_ENABLED=false` disables scans for every provider, `SHARPIT_VULNERABILITIES_OSV_ENABLED=false` disables OSV scans, and `SHARPIT_VULNERABILITIES_EPSS_ENABLED=false` disables EPSS enrichment. An invalid value of any of the three disables what it controls. An unset EPSS setting enables enrichment for OSV only.
-- **Requests with a credential**: No provider available in this version needs a credential. The transport for providers that do, `src/sharpit/engine/collectors/vulns/provider_transport.py`, applies these rules:
+- **Requests with a credential**: The Dependency-Track provider sends the API key of `SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_API_KEY`, which needs the permissions `VIEW_PORTFOLIO` and `VIEW_VULNERABILITY` only. The key appears in no report, error or log. The Configuration panel masks it; `SHARPIT_EXPOSE_VALUES=FULL` or `SHARPIT_MASK_SECRETS=false` shows it there, like every other environment variable. The same two settings show a login written into `SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_BASE_URI`, although an address with a login is rejected and never used. The transport, `src/sharpit/engine/collectors/vulns/provider_transport.py`, applies these rules:
   - The credential is sent only to the configured base URI: over `https` to any host, or over `http` to `127.0.0.0/8`, `[::1]` or `localhost`. A base URI with user info, a query or a fragment is refused. When `http://localhost` leads to an address that is not a loopback address, the connection is closed before anything is sent.
   - No redirect is followed.
   - TLS certificates and host names are always verified, also when the application has switched off Python's default checks. There is no setting that disables this. A private certificate authority is trusted through `SSL_CERT_FILE`.

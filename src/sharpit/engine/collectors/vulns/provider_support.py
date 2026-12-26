@@ -1,14 +1,26 @@
-"""Parts shared by the vulnerability providers: a provider's table row, its worker threads and its closing message."""
+"""Parts shared by the vulnerability providers: a provider's table row, its worker threads, its closing message and the
+reading of JSON fields. No I/O."""
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from typing import Any, cast
+
+from packaging.utils import canonicalize_name, canonicalize_version
 
 from sharpit.engine.collectors.vulns.deadline import ScanDeadline
-from sharpit.engine.collectors.vulns.provider import VulnerabilityProvider
+from sharpit.engine.collectors.vulns.osv import text_field as raw_text_field
+from sharpit.engine.collectors.vulns.provider import (
+    ScannedDependency,
+    ScanOutcome,
+    ScanRequest,
+    VulnerabilityProvider,
+)
 from sharpit.settings import SharpitSettings
+
+Coordinate = tuple[str, str]
 
 
 @dataclass(frozen=True)
@@ -46,3 +58,39 @@ def partial_message(name: str, reasons: Sequence[str]) -> str:
     """BootUI ``buildMessage``, the same in each provider."""
     completed = f"Scan completed against {name}"
     return f"{completed}, but {'; '.join(reasons)}." if reasons else f"{completed}."
+
+
+def failure(name: str, request: ScanRequest, cause: str) -> ScanOutcome:
+    """The outcome of a scan that could not be done: no package was assessed."""
+    packages = [ScannedDependency(package, []) for package in request.dependencies]
+    return ScanOutcome.error(f"{name} scan failed: {cause}", 0, packages)
+
+
+def as_object(value: Any) -> dict[str, Any]:
+    return cast("dict[str, Any]", value) if isinstance(value, dict) else {}
+
+
+def text_field(node: dict[str, Any], key: str) -> str | None:
+    """BootUI ``text``: a non-blank string without the space around it, else None."""
+    value = raw_text_field(node, key)
+    return None if value is None else value.strip()
+
+
+def number_field(node: dict[str, Any], key: str, highest: float) -> float | None:
+    """A number from 0 to ``highest``, also when it is sent as a text."""
+    value = node.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        number = float(value)
+    except (ValueError, OverflowError):
+        return None
+    return number if 0.0 <= number <= highest else None
+
+
+def coordinate(name: str, version: str) -> Coordinate:
+    """A PyPI package, its name compared by PEP 503 and its version by PEP 440."""
+    try:
+        return canonicalize_name(name), canonicalize_version(version)
+    except ValueError:  # a number with more digits than Python converts
+        return canonicalize_name(name), version

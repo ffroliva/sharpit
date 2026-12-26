@@ -96,6 +96,12 @@ pytestmark = [
     pytest.mark.bootui("prop:bootui.transactions.slow-transaction-threshold-millis"),
     pytest.mark.bootui("prop:bootui.trust-container-gateway"),
     pytest.mark.bootui("prop:bootui.trusted-proxies"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.dependency-track.api-key"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.dependency-track.base-uri"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.dependency-track.include-suppressed"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.dependency-track.project-name"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.dependency-track.project-uuid"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.dependency-track.project-version"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.enabled"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.epss-base-uri"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.epss-enabled"),
@@ -158,6 +164,15 @@ def _expected_default(value: Any) -> Any:
     return value
 
 
+_TEXT_FIELDS = {
+    "authentication_token",
+    "vulnerabilities_dependency_track_api_key",
+    "vulnerabilities_dependency_track_project_name",
+    "vulnerabilities_dependency_track_project_uuid",
+    "vulnerabilities_dependency_track_project_version",
+}
+
+
 def _samples(default: Any, field: str) -> tuple[str, Any, str | None] | None:
     if isinstance(default, bool):
         return ("false" if default else "true"), not default, "invalid-bool"
@@ -165,13 +180,13 @@ def _samples(default: Any, field: str) -> tuple[str, Any, str | None] | None:
         return str(default + 1), default + 1, "invalid-int"
     if isinstance(default, float):
         return f"{default + 1}s", default + 1, "invalid-duration"
-    if isinstance(default, tuple) or field == "authentication_token":
+    if isinstance(default, tuple) or field in _TEXT_FIELDS:
         return "parity-item", ("parity-item",) if isinstance(default, tuple) else "parity-item", None
     if field in {"enabled", "trust_container_gateway", "mcp_enabled"}:
         return "ON", "ON", "invalid-mode"
     if field == "expose_values":
         return "FULL", Exposure.FULL, "invalid-exposure"
-    if field in {"vulnerabilities_osv_base_uri", "vulnerabilities_epss_base_uri"}:
+    if field.startswith("vulnerabilities_") and field.endswith("_base_uri"):
         return "https://parity.test", "https://parity.test", "file:///invalid"
     if field == "vulnerabilities_epss_enabled":  # a tri-state: unset follows the provider
         return "true", True, "invalid-bool"

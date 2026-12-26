@@ -11,8 +11,9 @@ from pathlib import Path
 PARITY = Path(__file__).parent
 ROUTES_MATCHED_PIN = 5
 # 84 = 106 less 22 matched rows BootUI 2.8.0 removed (copilot, claude-code and github panel properties). 87 adds
-# advisors.require-dismissal-note, vulnerabilities.enabled and vulnerabilities.provider.
-PROPERTIES_MATCHED_PIN = 88
+# advisors.require-dismissal-note, vulnerabilities.enabled and vulnerabilities.provider. 94 adds
+# the six vulnerabilities.dependency-track properties that read a project.
+PROPERTIES_MATCHED_PIN = 94
 
 
 def test_matched_routes_ratchet() -> None:

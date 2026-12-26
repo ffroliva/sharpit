@@ -1058,9 +1058,8 @@
     },
     {
       "name": "bootui.vulnerabilities.dependency-track.api-key",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for vulnerabilities_dependency_track_api_key",
-      "reason": "Dependency providers (BootUI 2.8.0, PR #1898); sharpit ports them in 0.13.0."
+      "status": "matched",
+      "difference": null
     },
     {
       "name": "bootui.vulnerabilities.dependency-track.auto-create",
@@ -1070,33 +1069,28 @@
     },
     {
       "name": "bootui.vulnerabilities.dependency-track.base-uri",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for vulnerabilities_dependency_track_base_uri",
-      "reason": "Dependency providers (BootUI 2.8.0, PR #1898); sharpit ports them in 0.13.0."
+      "status": "matched",
+      "difference": null
     },
     {
       "name": "bootui.vulnerabilities.dependency-track.include-suppressed",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for vulnerabilities_dependency_track_include_suppressed",
-      "reason": "Dependency providers (BootUI 2.8.0, PR #1898); sharpit ports them in 0.13.0."
+      "status": "matched",
+      "difference": null
     },
     {
       "name": "bootui.vulnerabilities.dependency-track.project-name",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for vulnerabilities_dependency_track_project_name",
-      "reason": "Dependency providers (BootUI 2.8.0, PR #1898); sharpit ports them in 0.13.0."
+      "status": "matched",
+      "difference": null
     },
     {
       "name": "bootui.vulnerabilities.dependency-track.project-uuid",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for vulnerabilities_dependency_track_project_uuid",
-      "reason": "Dependency providers (BootUI 2.8.0, PR #1898); sharpit ports them in 0.13.0."
+      "status": "matched",
+      "difference": null
     },
     {
       "name": "bootui.vulnerabilities.dependency-track.project-version",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for vulnerabilities_dependency_track_project_version",
-      "reason": "Dependency providers (BootUI 2.8.0, PR #1898); sharpit ports them in 0.13.0."
+      "status": "matched",
+      "difference": null
     },
     {
       "name": "bootui.vulnerabilities.dependency-track.upload-bom",
