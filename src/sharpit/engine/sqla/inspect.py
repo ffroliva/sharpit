@@ -335,7 +335,10 @@ class EngineRegistry:
             self._snapshot = tuple((weakref.ref(key), value) for key, value in self._names.items())
 
     def holds(self, engine: object) -> bool:
-        return any(ref() is engine for ref, _ in self._snapshot)
+        for ref, _ in self._snapshot:  # noqa: SIM110 - runs per transaction; ``any`` adds a generator
+            if ref() is engine:
+                return True
+        return False
 
     def name_of_pool(self, pool: object) -> str | None:
         """The display name of the registered engine that owns ``pool`` (what the connection-pools panel shows).
