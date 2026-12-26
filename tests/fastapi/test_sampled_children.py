@@ -21,7 +21,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException
 from mailsink import harness, isolated_mail_registry
 from sharpit import install
 from sharpit.engine import sqla
-from sharpit.engine.capture.correlation import RequestInfo
+from sharpit.engine.capture.correlation import REQUEST, RequestInfo
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
 from sharpit.engine.capture.traces import span_buffer
@@ -62,6 +62,7 @@ class World:
         _open.append(self)
         self.app = FastAPI()
         self._routine_routes()
+        self._sink_routes()
         self._failing_routes()
         self._slow_routes()
         self.handle = install(
@@ -114,6 +115,9 @@ class World:
         def warns() -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
             logging.getLogger("shop").warning("low stock")
             return {"ok": True}
+
+    def _sink_routes(self) -> None:
+        app, engine = self.app, self.engine
 
         @app.get("/file")
         def file(name: str) -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
@@ -347,6 +351,39 @@ def test_a_failed_transaction_is_kept_while_the_panel_is_paused(tmp_path: Path) 
     assert world.transactions()["totalCaptured"] == 0
 
 
+def test_a_client_error_raised_over_an_open_connection_keeps_its_transaction(tmp_path: Path) -> None:
+    world = World(tmp_path, Fixed(False))
+
+    @world.app.get("/missing")
+    def missing() -> None:  # pyright: ignore[reportUnusedFunction]
+        with world.engine.connect() as conn:
+            conn.execute(sa.text(QUERY), {"id": 1})
+            raise HTTPException(404)
+
+    world.client.get("/missing")
+    assert len(world.events("transaction")) == 1
+
+
+@pytest.mark.parametrize(("fails", "kept"), [(True, 1), (False, 0)], ids=["statement-error", "read"])
+def test_an_async_transaction_is_kept_when_a_statement_failed(tmp_path: Path, fails: bool, kept: int) -> None:
+    pytest.importorskip("aiosqlite")
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    world = World(tmp_path, Fixed(False))
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'async.db'}")
+
+    @world.app.get("/async")
+    async def run() -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+        with contextlib.suppress(sa.exc.OperationalError):
+            async with engine.connect() as conn:
+                await conn.execute(sa.text("SELECT 1 FROM nowhere" if fails else "SELECT 1"))
+        await engine.dispose()
+        return {"ok": True}
+
+    world.client.get("/async")
+    assert len(world.events("transaction")) == kept
+
+
 def test_the_commits_that_are_waited_for_are_bounded() -> None:
     recorder = TransactionRecorder(Masker(Exposure.MASKED, True), application=lambda: None, max_entries=3)
     for key in range(20):
@@ -403,7 +440,7 @@ def test_a_connection_an_unsampled_request_never_closes_is_a_leak(tmp_path: Path
 
 
 def test_a_warning_of_an_unsampled_request_is_kept(tmp_path: Path) -> None:
-    # ported: RuntimeJournalLogAppender.append, which asks no sampling decision; a routine record is no journal event
+    # as BootUI RuntimeJournalLogAppender.append, which asks no sampling decision; a routine record is no journal event
     world = World(tmp_path, Fixed(False))
     world.client.get("/warns")
     assert [event["template"] for event in world.events("log")] == ["low stock"]
@@ -482,6 +519,21 @@ def test_a_kept_row_keeps_the_request_it_belongs_to(tmp_path: Path, path: str) -
     world.client.get(path)
     assert [(event["status"], event.get("childrenSampled")) for event in world.events("http")] == [(200, False)]
     assert {event["requestId"] for event in world.events("transaction")} == {world.events("http")[0]["requestId"]}
+
+
+def test_a_request_kept_for_its_work_takes_no_place_of_the_failed_ones(tmp_path: Path) -> None:
+    world = World(tmp_path, Fixed(False))
+
+    @world.app.get("/chat")
+    def chat() -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+        info = REQUEST.get()
+        assert info is not None
+        info.rescued = True
+        return {"ok": True}
+
+    world.client.get("/chat")
+    assert len(world.events("http")) == 1
+    assert world.journal.status()["reservedEvents"] == 0
 
 
 def test_a_kept_statement_has_its_parent_in_live_activity(tmp_path: Path) -> None:

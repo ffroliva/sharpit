@@ -242,7 +242,8 @@ class TransactionRecorder:
             )
             row["_panel"] = panel
             row["_inBuffer"] = buffered
-            row["_sampled"] = sampled
+            if not sampled:
+                row["_sampled"] = False
             row["_savepoint"] = savepoint
             row["_journal"] = journal_offer
             if buffered:
@@ -348,7 +349,11 @@ class TransactionRecorder:
     def _rescued(self, row: dict[str, Any], status: str, error: BaseException | None, end_ns: int) -> bool:
         """Whether the transaction of a request that is not sampled failed or was slow. SQLAlchemy also rolls back what
         is closed without a commit, as every session that only read, so a rollback alone is no failure: a database error
-        or an exception that is being handled tells one."""
+        or an exception that is being handled tells one.
+
+        shortcut: an async engine rolls back in a greenlet, which does not see the exception of the application, so only
+        a database error keeps such a transaction; upgrade when SQLAlchemy hands the exception to its rollback event.
+        """
         slow = 0 < self.slow_threshold_ms * 1_000_000 <= end_ns - row["_startNanos"]
         failed = error is not None or _normalized_status(status) == "UNKNOWN"
         if not (slow or failed or (status == "ROLLED_BACK" and sys.exception() is not None)):
@@ -375,8 +380,9 @@ class TransactionRecorder:
         end_ns = time.perf_counter_ns()
         ending = self._open.get(entry_id)
         # a request that is not sampled left its statements out of the SQL Trace rows: their number is unknown
-        counted = ending is not None and ending["_panel"] and ending["_sampled"]
-        statements = self._count_statements(ending) if counted else None
+        statements = (
+            self._count_statements(ending) if ending is not None and ending["_panel"] and ending["_sampled"] else None
+        )
         with self._lock:
             row = self._open.pop(entry_id, None)
             if row is None:

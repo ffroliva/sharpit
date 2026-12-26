@@ -3,6 +3,7 @@
 import pytest
 
 from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
 from sharpit.engine.capture.route_totals import MAX_ROUTES
 from sharpit.engine.collectors.insights.agent_view import Steps, agent_list
 from sharpit.engine.collectors.insights.not_exercised import of
@@ -230,8 +231,11 @@ def test_a_stored_404_that_may_come_from_a_declared_route_refuses_the_list():
     assert MISSING_TEMPLATE in report["limitations"]
 
 
-class _CountedOnly:
-    """A sampler that records no request in full."""
+class _CountedOnly(RequestSampler):
+    """Records no request in full."""
+
+    def __init__(self):
+        super().__init__(SamplingSettings())
 
     def sample(self, method, path):
         return False
