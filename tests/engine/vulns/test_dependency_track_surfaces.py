@@ -13,34 +13,21 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from loopback import Serve, reply, serving
+from surfaces import CONFIGURATION, read_surfaces
 
 from fastapi import FastAPI
 from sharpit import install
 from sharpit.engine import tools
 from sharpit.engine.collectors.vulns.inventory import Package
 
-API = "/sharpit/api"
 UUID = "38640b33-4ba9-4733-bdab-cbfc40c6f8aa"
 PREFIX = "SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_"
-CONFIGURATION = {"config", "mcp get_config", "cli get_config"}
-SURFACES = ("get_config", "get_vulnerabilities_report", "vulnerabilities_scan", "get_overview")
 
 
 @pytest.fixture
 def serve() -> Iterator[Serve]:
     with serving() as start:
         yield start
-
-
-def _surfaces(client: TestClient) -> dict[str, str]:
-    texts = {"scan": client.post(f"{API}/vulnerabilities/scan").text}
-    for path in ("vulnerabilities", "config", "config/overrides", "panels", "overview"):
-        texts[path] = client.get(f"{API}/{path}").text
-    for tool in SURFACES:
-        call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": {}}}
-        texts[f"mcp {tool}"] = client.post(f"{API}/mcp", json=call).text
-        texts[f"cli {tool}"] = client.post(f"{API}/cli/tools/{tool}", json={}).text
-    return texts
 
 
 def _echoing(token: str) -> tuple[bytes, bytes]:
@@ -83,7 +70,7 @@ def test_no_surface_shows_a_planted_credential(
     install(app, authentication_token=access_token, **options)
     with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
         client.headers["Authorization"] = f"Bearer {access_token}"
-        texts = _surfaces(client)
+        texts = read_surfaces(client)
     status = {"refused": "ERROR", "echoed": "SCANNED", "in the base URI": "DISABLED"}[case]
     assert json.loads(texts["scan"])["scan"]["status"] == status
     assert "SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_API_KEY" in texts["config"]

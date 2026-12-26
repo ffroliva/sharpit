@@ -197,6 +197,80 @@ def test_an_ordinary_name_beside_the_assessment_names_is_shown(name: str) -> Non
     assert Masker(M, True).mask_header(name, [RUN_VALUE]) == ([RUN_VALUE], False)
 
 
+# sharpit widening: the Nexus IQ user name may be the user code of a user token, which is half of a credential
+NEXUS_IQ_USER_NAMES = [
+    "SHARPIT_VULNERABILITIES_NEXUS_IQ_USERNAME",
+    "sharpit_vulnerabilities_nexus_iq_username",
+    "sharpit.vulnerabilities.nexus-iq.username",
+    "sharpit-vulnerabilities-nexus-iq-username",
+    "sharpitVulnerabilitiesNexusIqUsername",
+    "bootui.vulnerabilities.nexus-iq.username",
+    "BOOTUI_VULNERABILITIES_NEXUS_IQ_USERNAME",
+    "vulnerabilities_nexus_iq_username",
+    "vulnerabilitiesNexusIqUsername",
+]
+USER_CODE = "Kx41 c9,z"
+
+
+@pytest.mark.parametrize("name", NEXUS_IQ_USER_NAMES)
+def test_the_nexus_iq_user_name_is_masked(name: str) -> None:
+    masker = Masker(M, True)
+    assert masker.mask(name, USER_CODE) == (MASK, True)
+    assert masker.mask_header(name, [USER_CODE]) == ([MASK], True)
+    assert masker.mask_query(f"{name}=Kx41c9&page=2") == f"{name}={MASK}&page=2"
+
+
+@pytest.mark.parametrize("name", NEXUS_IQ_USER_NAMES)
+@pytest.mark.parametrize(
+    "text",
+    ["{}={}", "a\n{}: {}\nb", '{{"{}": "{}"}}', "{{'{}': '{}'}}", '{{\\"{}\\": \\"{}\\"}}', "env {} = {}", "{}:\n  {}"],
+)
+def test_the_nexus_iq_user_name_is_masked_in_text(text: str, name: str) -> None:
+    for mask in (Masker(M, True).mask_text, Masker(M, True).mask_statement):
+        shown = mask(text.format(name, USER_CODE)) or ""
+        assert name in shown
+        assert [part for part in ("Kx41", "c9", "z") if part in shown.replace(name, "")] == []
+
+
+@pytest.mark.parametrize("name", NEXUS_IQ_USER_NAMES)
+@pytest.mark.parametrize("text", ['"{}": Bearer hunter2', "{}:Token hunter2x9", "{}: a:PWD=\nhunter2"])
+def test_the_nexus_iq_user_name_uncovers_no_credential(text: str, name: str) -> None:
+    for mask in (Masker(M, True).mask_text, Masker(M, True).mask_statement):
+        if "\n" not in text or mask.__name__ == "mask_text":
+            assert "hunter2" not in (mask(text.format(name)) or "")
+
+
+@pytest.mark.parametrize("name", NEXUS_IQ_USER_NAMES)
+def test_the_nexus_iq_user_name_is_shown_when_nothing_is_masked(name: str) -> None:
+    for masker in (Masker(FULL, True), Masker(M, False)):
+        assert masker.mask(name, USER_CODE) == (USER_CODE, False)
+        assert masker.mask_text(f"{name}={USER_CODE}") == f"{name}={USER_CODE}"
+
+
+# guard: the rule is for this one name. A user name is otherwise shown, as in BootUI
+@pytest.mark.parametrize(
+    "name",
+    [
+        "DB_USERNAME",
+        "USERNAME",
+        "spring.datasource.username",
+        "NEXUS_IQ_USERNAME",
+        "NEXUS_USERNAME",
+        "SHARPIT_VULNERABILITIES_USERNAME",
+        "SHARPIT_VULNERABILITIES_NEXUS_IQ_BASE_URI",
+        "SHARPIT_VULNERABILITIES_NEXUS_IQ_USERNAMES",
+        "SHARPIT_VULNERABILITIES_NEXUS_IQ_USERNAME_HINT",
+        "MY_SHARPIT_VULNERABILITIES_NEXUS_IQ_USERNAME",
+        "other.vulnerabilities.nexus-iq.username",
+    ],
+)
+def test_another_user_name_is_shown(name: str) -> None:
+    masker = Masker(M, True)
+    assert masker.mask(name, "reader") == ("reader", False)
+    assert masker.mask_text(f"{name}=reader") == f"{name}=reader"
+    assert masker.mask_statement(f"{name}: reader") == f"{name}: reader"
+
+
 # derived: KeywordPatternMasker.isSecret (blank and non-matching branches)
 @pytest.mark.parametrize("name", ["", "   ", "server.port", "spring.application.name"])
 def test_non_sensitive_keys(name: str) -> None:

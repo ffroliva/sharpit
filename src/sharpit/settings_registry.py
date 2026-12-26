@@ -297,6 +297,11 @@ SPECS: dict[str, tuple[_Parser, Any]] = {
     "vulnerabilities_dependency_track_project_name": (_str, UNSET),
     "vulnerabilities_dependency_track_project_version": (_str, UNSET),
     "vulnerabilities_dependency_track_include_suppressed": (parse_bool, None),
+    "vulnerabilities_nexus_iq_base_uri": (safe_base_uri, "invalid"),  # the provider is disabled and says why
+    "vulnerabilities_nexus_iq_username": (_str, UNSET),
+    "vulnerabilities_nexus_iq_token": (_api_key, UNSET),
+    "vulnerabilities_nexus_iq_application_id": (_str, UNSET),
+    "vulnerabilities_nexus_iq_stage_id": (_str, UNSET),
     "vulnerabilities_epss_enabled": (parse_bool, False),
     "vulnerabilities_epss_base_uri": (safe_base_uri, UNSET),  # never the public default: EPSS is skipped
     "mcp_enabled": (_mode, "OFF"),
@@ -398,6 +403,9 @@ NEVER_ECHOED = {
     "vulnerabilities_epss_base_uri",
     "vulnerabilities_dependency_track_base_uri",
     "vulnerabilities_dependency_track_api_key",
+    "vulnerabilities_nexus_iq_base_uri",
+    "vulnerabilities_nexus_iq_username",
+    "vulnerabilities_nexus_iq_token",
     "vulnerabilities_provider",
 }
 
@@ -458,6 +466,8 @@ _NON_CREDENTIAL_FIELDS = {
     "config_scan": "Configuration scan selection, not credentials.",
     "vulnerabilities_enabled": _FLAG,
     "vulnerabilities_osv_enabled": _FLAG,
+    "vulnerabilities_nexus_iq_application_id": "Public id of an application, not a credential.",
+    "vulnerabilities_nexus_iq_stage_id": "Name of a policy stage, not a credential.",
     "vulnerabilities_request_timeout": "Request timeout, not a credential.",
     "vulnerabilities_scan_timeout": "Whole scan deadline, not a credential.",
     "vulnerabilities_max_packages": "Package count limit, not a credential.",

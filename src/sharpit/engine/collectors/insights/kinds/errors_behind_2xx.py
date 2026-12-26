@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
-from sharpit.engine.collectors.insights.requests import Request, project_failures
+from sharpit.engine.collectors.insights.requests import Request, among, project_failures, route_total
 from sharpit.engine.collectors.insights.snapshot import Snapshot
 from sharpit.engine.collectors.insights.sql_readability import read_statement
 from sharpit.engine.collectors.insights.text import counted
@@ -148,7 +148,9 @@ def _describe(found: dict[str, list[str]]) -> str:
     )
 
 
-def _finding(route: str, behind: list[tuple[Request, dict[str, list[str]]]], eligible: int) -> Finding:
+def _finding(
+    route: str, behind: list[tuple[Request, dict[str, list[str]]]], kept: int, eligible: int | None
+) -> Finding:
     counts = {kind: sum(kind in found for _, found in behind) for kind in EVIDENCE}
     parts = [f"{counted(n, 'request')} {EVIDENCE[kind][0]}" for kind, n in counts.items() if n]
     ordered = sorted(behind, key=lambda pair: list(EVIDENCE).index(next(iter(pair[1]))))
@@ -157,7 +159,7 @@ def _finding(route: str, behind: list[tuple[Request, dict[str, list[str]]]], eli
         checks.append("If the transaction rolled back, the response may describe data that was never saved.")
     return Finding(
         key=f"{route}:unrecovered", subject=route, sufficient=True,
-        sentence=f"`{route}` answered 2xx in {len(behind)} of {counted(eligible, 'successful request')}: "
+        sentence=f"`{route}` answered 2xx in {among(len(behind), kept, eligible, 'successful request')}: "
         f"{', '.join(parts)}.",
         eligible=eligible, affected=len(behind), what_to_check=checks,
         exemplar_request_ids=[r.request_id for r, _ in ordered[:3]], columns=COLUMNS,
@@ -167,12 +169,16 @@ def _finding(route: str, behind: list[tuple[Request, dict[str, list[str]]]], eli
 
 def evaluate(snapshot: Snapshot) -> Evaluation:
     by_route: dict[str, list[Request]] = {}
+    kept: dict[str, list[Request]] = {}
     for request in project_failures(snapshot, *EVIDENCE_SOURCES, "sql"):
+        kept.setdefault(request.route, []).append(request)
         if request.status is not None and 200 <= request.status < 300:
             by_route.setdefault(request.route, []).append(request)
     findings: list[Finding] = []
     for route, successes in by_route.items():
         behind = [(r, found) for r in successes if (found := _behind(r))]
         if behind:
-            findings.append(_finding(route, behind, len(successes)))
+            # the total of a route does not say how many answered 2xx, unless every request was kept
+            complete = route_total(snapshot, route, kept[route]) == len(kept[route])
+            findings.append(_finding(route, behind, len(successes), len(successes) if complete else None))
     return Evaluation(sum(map(len, by_route.values())), findings)

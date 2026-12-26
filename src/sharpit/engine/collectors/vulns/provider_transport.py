@@ -262,7 +262,9 @@ class ProviderTransport:
         deadline: ScanDeadline,
         *,
         timeout: float = DEFAULT_REQUEST_TIMEOUT,
+        secrets: Iterable[str] = (),
     ) -> None:
+        """``secrets``: what an answer must not show either, when ``headers`` hold it in another form (Basic)."""
         base = parse_credentialed_base_uri(base_uri)
         if base is None:
             raise ValueError(CREDENTIALED_BASE_URI_RULE)
@@ -277,7 +279,7 @@ class ProviderTransport:
             return urllib.request.Request(base + target, data=data, headers=sent, method=method)  # noqa: S310
 
         self._request = request
-        self._clean = _cleaner(credentials.values())
+        self._clean = _cleaner((*credentials.values(), *secrets))
         self._secure = base.startswith("https:")
         self._context: Any = None
         self._deadline = deadline
@@ -311,9 +313,11 @@ class ProviderTransport:
         max_bytes: int,
         what: str,
         *,
+        query: Mapping[str, str | int] | None = None,
         expect: type[dict[str, Any]] | type[list[Any]] = dict,
     ) -> Any:
-        return self._json(method, path, path, json.dumps(body).encode("utf-8"), max_bytes, what, expect)
+        target = path + ("?" + urlencode(query, quote_via=quote) if query else "")
+        return self._json(method, path, target, json.dumps(body).encode("utf-8"), max_bytes, what, expect)
 
     def _json(
         self,

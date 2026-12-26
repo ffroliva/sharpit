@@ -10,7 +10,8 @@ from sqlalchemy import engine_from_config, pool
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # alembic can also run inside a process that already logs: keep its loggers
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 db_dir = os.environ.get("SHARPIT_SQLA_DB_DIR")
 resolved_db_dir = Path(db_dir).resolve() if db_dir else Path(__file__).resolve().parent.parent

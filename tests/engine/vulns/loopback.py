@@ -30,6 +30,7 @@ class Server:
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 headers = {name.lower(): value for name, value in self.headers.items()}
                 recorded.append((self.command, self.path, headers, body))
+                self.sent = body
                 answer(self)
 
             do_GET = do_PUT = do_POST = do_CONNECT = handle_any

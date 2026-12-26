@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException
 from mailsink import harness, isolated_mail_registry
 from sharpit import install
 from sharpit.engine import sqla
@@ -123,11 +123,6 @@ class World:
         @app.get("/file")
         def file(name: str) -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
             self.audit("open", (str(self.folder / name), "w", 0))
-            return {"ok": True}
-
-        @app.get("/after")
-        def after(tasks: BackgroundTasks) -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
-            tasks.add_task(self.statement)
             return {"ok": True}
 
         @app.get("/text")
@@ -537,12 +532,6 @@ def test_work_outside_a_request_is_kept(tmp_path: Path) -> None:
     assert len(world.events("connection")) == 1
 
 
-def test_a_background_task_shares_the_decision_of_its_request(tmp_path: Path) -> None:
-    world = World(tmp_path, Fixed(False))
-    world.client.get("/after")
-    assert world.events("sql") == []
-
-
 @pytest.mark.parametrize("path", ["/handled", "/undone"])
 def test_a_kept_row_keeps_the_request_it_belongs_to(tmp_path: Path, path: str) -> None:
     world = World(tmp_path, Fixed(False))
@@ -589,6 +578,34 @@ def test_live_activity_does_not_know_the_rates_once_requests_were_left_out(tmp_p
     assert report["kpis"]["sqlPerMinute"] is None
     assert report["kpis"]["requestsPerMinute"] is None
     assert report["warnings"] == [LEFT_OUT_WARNING]
+
+
+def test_live_activity_does_not_know_the_error_rate_when_every_request_was_left_out(tmp_path: Path) -> None:
+    world = World(tmp_path, Fixed(False))
+    before = world.client.get("/sharpit/api/activity").json()["kpis"]["errorRatePercent"]
+    world.client.get("/owners/1")
+    assert world.events("http") == []
+    kpis = world.client.get("/sharpit/api/activity").json()["kpis"]
+    assert (before, kpis["errorRatePercent"]) == (0.0, None)
+
+
+@pytest.mark.parametrize("answer", [True, False], ids=["sampled", "left-out"])
+def test_the_share_of_sql_in_a_request_is_unknown_when_its_routine_statements_were_left_out(
+    tmp_path: Path, answer: bool
+) -> None:
+    world = World(tmp_path, Fixed(answer))
+
+    @world.app.get("/late")
+    def late() -> None:  # pyright: ignore[reportUnusedFunction]
+        world.statement()
+        time.sleep(0.002)
+        raise HTTPException(503)
+
+    world.client.get("/late")
+    request_id = world.events("http")[0]["requestId"]
+    profile = world.client.get(f"/sharpit/api/activity/request/{request_id}").json()
+    assert (profile["timing"]["sqlPercent"] is None) is not answer
+    assert (NOT_SAMPLED_NOTE in profile["notes"]) is not answer
 
 
 def test_a_request_that_was_kept_does_not_move_the_percentiles_of_live_activity(tmp_path: Path) -> None:

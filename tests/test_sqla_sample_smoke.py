@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
 import sys
@@ -98,8 +99,10 @@ def test_db_path_matches_alembic_env_when_unset(monkeypatch: pytest.MonkeyPatch)
     cfg = Config(str(ini_path))
     script = ScriptDirectory.from_config(cfg)
     env = EnvironmentContext(cfg, script, fn=lambda rev, ctx: [], as_sql=True)
+    existing = logging.getLogger("tests.sample.existing")
     with env:
         script.run_env()
+    assert not existing.disabled, "a migration run in the application's process must leave its loggers on"
     alembic_url = cfg.get_main_option("sqlalchemy.url")
     assert alembic_url is not None
     alembic_db = Path(make_url(alembic_url).database).resolve()

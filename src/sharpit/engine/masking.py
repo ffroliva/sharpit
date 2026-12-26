@@ -155,12 +155,24 @@ _ASSESSMENT_NAME = re.compile(r"bootui[-_](?:assessment[-_]id|pentest[-_]self)",
 _ASSESSMENT_PAIR = re.compile(
     rf"""({_ASSESSMENT_NAME.pattern}\\?["']?\s*+[=:]\s*+\\?["']?)[^\s,;&'"\\]++""", re.IGNORECASE | re.ASCII
 )
+# sharpit widening: the user name for Nexus IQ may be the user code of a user token, which is half of a credential. This
+# one setting only, in every spelling; other user names are shown. It may hold a space, so in text its line is hidden
+_NEXUS_IQ_USER_NAME = re.compile(
+    r"(?:(?:sharpit|bootui)[-_.]?)?vulnerabilities[-_.]?nexus[-_.]?iq[-_.]?username", re.IGNORECASE | re.ASCII
+)
+_NEXUS_IQ_USER_PAIR = re.compile(
+    rf"""(?<![\w.-])({_NEXUS_IQ_USER_NAME.pattern}\\?["']?\s*+[=:]\s*+)[^\r\n]++""", re.IGNORECASE | re.ASCII
+)
 
 
 @functools.lru_cache(maxsize=1024)  # names repeat (headers, config keys) and are never secret themselves
 def is_sensitive_key(name: str) -> bool:
     """Whether a value is hidden for its name: a header, a parameter, a setting or a span attribute."""
-    return _is_pair_key(name) or _ASSESSMENT_NAME.search(name) is not None
+    return (
+        _is_pair_key(name)
+        or _ASSESSMENT_NAME.search(name) is not None
+        or _NEXUS_IQ_USER_NAME.fullmatch(name) is not None
+    )
 
 
 @functools.lru_cache(maxsize=1024)
@@ -515,8 +527,11 @@ def mask_shown(text: str) -> str:
 def _mask_shown(tracked: Tracked) -> None:
     if _may_hold_oracle_login(tracked.text):
         tracked.sub(_ORACLE_LOGIN, _mask_oracle_login)
-    if "bootui" in tracked.text.lower():
+    lowered = tracked.text.lower()
+    if "bootui" in lowered:
         tracked.sub(_ASSESSMENT_PAIR, _PAIR_VALUE_MASKED)
+    if "nexus" in lowered:
+        tracked.sub(_NEXUS_IQ_USER_PAIR, _PAIR_VALUE_MASKED)
 
 
 _GLUED_EDGES = f"{_TOKEN_LEAD}{_TOKEN_TRAIL}="  # a key's ``=`` beside a mask is no connection-string credential

@@ -320,8 +320,9 @@ def test_junit_never_carries_captured_output() -> None:
 
 def test_live_runs_one_job_per_server() -> None:
     live = JOBS["live"]
-    for server in ("mysql84", "mysql80", "mariadb", "postgresql", "controls"):
+    for server in ("mysql84", "mysql80", "mariadb", "postgresql"):
         assert f"server: {server}," in live
+    assert "sqlite-default=2817" in live, "the SQLite rows run in the mysql84 job, whose server the example app needs"
     assert "services:" in live
     for key in ("MYSQL84", "MYSQL80", "MARIADB", "POSTGRESQL"):
         assert f"SHARPIT_LIVE_{key}_URL:" in live
@@ -351,7 +352,8 @@ def test_live_leg_pins_keep_the_old_case_totals() -> None:
     assert sum("test_example_app_records_its_server_family=1" in pins for pins in required) == 2
     assert sum("test_oracle_control=3" in pins for pins in required) == 2
     assert sum("test_a_server_answers=1" in pins for pins in required) == 4
-    assert sum("test_a_refused_statement_keeps_its_value_hidden=1" in pins for pins in required) == 5
+    refused = "test_a_refused_statement_keeps_its_value_hidden="
+    assert sum(int(pin.removeprefix(refused)) for pins in required for pin in pins if pin.startswith(refused)) == 5
 
 
 def _live_leg_filters() -> dict[str, str]:
@@ -458,7 +460,7 @@ def test_a_docs_only_push_skips_expensive_ci_and_keeps_required_checks() -> None
         "masking-gates",
         "live",
     ):
-        assert "if: needs.changes.outputs.code == 'true'" in JOBS[job], job
+        assert re.search(r"^    if: .*needs\.changes\.outputs\.code == 'true'", JOBS[job], re.MULTILINE), job
 
 
 def _run_change_detector(
@@ -801,7 +803,26 @@ def _matrix_jobs(body: str) -> int:
 def test_the_job_count_never_rises() -> None:
     """Every job pays setup and a slot in a 20-runner pool: lower these pins when a job goes, never raise them."""
     assert len(JOBS) == 19
-    assert sum(_matrix_jobs(body) for body in JOBS.values()) == 52
+    assert sum(_matrix_jobs(body) for body in JOBS.values()) == 51
+
+
+SECOND_WAVE = {"test-shard-locked", "lowest-shard", "no-sqlalchemy-shard", "live"}
+
+
+def test_the_jobs_that_set_the_wall_are_queued_before_the_other_legs() -> None:
+    """GitHub serves an older batch of jobs first: the second wave waits for `ui`, whatever its result."""
+    heavy = {name for name, body in JOBS.items() if _matrix_jobs(body) > 1} - {"test"} | {"lint", "vitest", "wheel"}
+    assert heavy >= SECOND_WAVE
+    for name in heavy:
+        needs, condition = (
+            next(line for line in JOBS[name].splitlines() if line.startswith(f"    {key}: ")).split(": ", 1)[1]
+            for key in ("needs", "if")
+        )
+        if name in SECOND_WAVE:
+            assert needs.startswith("[changes, ui]"), name
+            assert condition.startswith("${{ !cancelled() && needs.changes.outputs.code == 'true'"), name
+        else:
+            assert needs.split(" #")[0] == "changes", name
 
 
 def test_the_required_critical_path_is_listed_before_live() -> None:
@@ -1016,7 +1037,7 @@ def test_locked_ubuntu_312_and_314_run_on_push_only() -> None:
         "ubuntu-latest3.12": [(i, 4) for i in range(1, 5)],
         "ubuntu-latest3.14": [(i, 4) for i in range(1, 5)],
     }
-    assert "if: needs.changes.outputs.code == 'true' && github.event_name != 'pull_request'" in locked
+    assert "needs.changes.outputs.code == 'true' && github.event_name != 'pull_request' }}" in locked
     assert set(_legs("test-shard")) == {"windows-latest3.14"}, "the pull-request job is the Windows leg alone"
     assert "github.event_name" not in JOBS["test-shard"]
     assert re.search(r"^  workflow_dispatch:", _on_header(), re.MULTILINE), "dispatch must run the locked legs too"
@@ -1130,7 +1151,8 @@ def test_the_nightly_passes_its_matrix_legs_to_the_check() -> None:
 
 
 def test_the_nightly_pins_the_oracle_legs_ci_pins() -> None:
-    ci = {key: legs for key, _, legs in _live_rows(CI)}
+    # The SQLite leg needs no server, so only CI runs it (in its mysql84 job).
+    ci = {key: legs.replace(" sqlite-default=2817", "") for key, _, legs in _live_rows(CI)}
     assert _live_rows(NIGHTLY_LIVE) == [(key, image, ci[key]) for key, image in NIGHTLY_IMAGES]
 
 

@@ -12,15 +12,15 @@ import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any, cast
-from urllib.parse import unquote
 
-from sharpit.engine.collectors.vulns.cvss import parse_cvss, severity_for
+from sharpit.engine.collectors.vulns.cvss import score_vector, severity_for
 from sharpit.engine.collectors.vulns.interpreter import Finding, order_aliases
 from sharpit.engine.collectors.vulns.provider_support import (
     Coordinate,
     as_object,
     coordinate,
     number_field,
+    pypi_coordinate,
     text_field,
 )
 
@@ -48,10 +48,9 @@ def component_coordinate(component: dict[str, Any]) -> Coordinate | None:
     if _of_another_ecosystem(component):
         return None
     purl = text_field(component, "purl") or ""
-    if purl.lower().startswith(_PYPI):
-        parsed = _pypi_coordinate(purl)
-        if parsed is not None:
-            return parsed
+    parsed = pypi_coordinate(purl)
+    if parsed is not None:
+        return parsed
     name, version = text_field(component, "name"), text_field(component, "version")
     if name is None or version is None or text_field(component, "group") is not None:
         return None
@@ -63,17 +62,6 @@ def _of_another_ecosystem(component: dict[str, Any]) -> bool:
     if purl.startswith("pkg:"):
         return not purl.startswith(_PYPI)
     return text_field(component, "group") is not None
-
-
-def _pypi_coordinate(purl: str) -> Coordinate | None:
-    """BootUI ``PackageUrls.mavenCoordinates``, for PyPI: no qualifiers, no subpath; None without a name or a version.
-
-    A namespace stays in the name, which then equals no package.
-    """
-    path = purl[len(_PYPI) :].partition("#")[0].partition("?")[0]
-    raw_name, _, raw_version = path.rpartition("@")
-    name, version = unquote(raw_name).strip(), unquote(raw_version).strip()
-    return coordinate(name, version) if name and version else None
 
 
 def read_findings(pages: Iterable[list[Any]], include_suppressed: bool, limit: int) -> Findings:
@@ -175,8 +163,7 @@ def _references(text: str | None, attribution: str | None) -> list[str]:
 def _score(vulnerability: dict[str, Any]) -> tuple[float | None, str | None]:
     """The score of the CVSS 4 vector, else the CVSS 3 one, else the server's number, whose CVSS version is unknown."""
     for field in ("cvssV4Vector", "cvssV3Vector"):
-        vector = text_field(vulnerability, field) or ""
-        scored = parse_cvss("CVSS_V4" if vector.startswith("CVSS:4.0/") else "CVSS_V3", vector)
+        scored = score_vector(text_field(vulnerability, field))
         if scored is not None:
             return scored
     score = number_field(vulnerability, "cvssV4Score", 10.0)

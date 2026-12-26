@@ -25,7 +25,7 @@ from sharpit.engine.collectors.insights.pool_demand import (
     in_use,
 )
 from sharpit.engine.collectors.insights.snapshot import Snapshot
-from sharpit.engine.collectors.insights.text import counted
+from sharpit.engine.collectors.insights.text import checkouts_left_out, counted
 from sharpit.engine.sqla.leases import CLASS_UNKNOWN, FULL, MAX_LEAKS, SUSPENDED, UNSEEN, PoolFacts
 
 INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
@@ -382,10 +382,7 @@ def _window_limitations(pool: _Pool) -> list[str]:
             "connection that it kept only because it was held long is not counted."
         )
     if snapshot.unsampled:
-        limitations.append(
-            f"Request sampling left out {counted(snapshot.unsampled, 'request')}, whose routine checkouts are not in "
-            "these figures."
-        )
+        limitations.append(checkouts_left_out(snapshot.unsampled))
     if snapshot.open_connections.overflowed:
         limitations.append(
             "In-flight open-connection tracking reached its 4,096-lease cap; active concurrency is a lower bound."

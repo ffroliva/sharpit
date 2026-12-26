@@ -474,7 +474,7 @@ def test_a_wait_while_connects_fail_is_not_called_absent(tmp_path: pathlib.Path)
         shop.engines["slow"].raw_connection().close()
         waited.append(time.perf_counter() - began)
 
-    connecting = Connecting(shop, "slow", pool_timeout=20)
+    connecting = Connecting(shop, "slow", pool_timeout=3)  # a failed connect wakes no waiter: it waits all of this
     with connecting:
         waiter = threading.Thread(target=wait)
         waiter.start()

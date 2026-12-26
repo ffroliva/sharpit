@@ -27,6 +27,7 @@ from sharpit.engine.collectors.vulns.provider_support import (
     as_object,
     coordinate,
     failure,
+    failure_text,
     partial_message,
     text_field,
 )
@@ -179,7 +180,7 @@ class DependencyTrackVulnerabilityProvider:
             pages = _Pages(transport, path, query, _FINDING_PAGE_SIZE, "project findings")
             findings = read_findings(pages, self._include_suppressed, request.max_advisories)
         except ProviderHttpError as error:
-            return failure(DISPLAY_NAME, request, _failure_text(error))
+            return failure(DISPLAY_NAME, request, failure_text(error, _STATUS_CAUSES))
         return _outcome(request, components, in_bom, pages, findings, deadline.check_expired())
 
     def _lookup_project(self, transport: ProviderTransport) -> str | None:
@@ -187,11 +188,6 @@ class DependencyTrackVulnerabilityProvider:
         what = f"{DISPLAY_NAME} project lookup"
         found = text_field(transport.get_json("/api/v1/project/lookup", query, _MAX_RESPONSE_BYTES, what), "uuid")
         return found if found is not None and _UUID.fullmatch(found) else None
-
-
-def _failure_text(error: ProviderHttpError) -> str:
-    cause = _STATUS_CAUSES.get(error.status or 0)
-    return str(error) if cause is None else f"{str(error).removesuffix('.')} ({cause})."
 
 
 def _outcome(

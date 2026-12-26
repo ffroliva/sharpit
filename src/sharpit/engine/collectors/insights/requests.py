@@ -15,10 +15,11 @@ the caller says so rather than guess a route. The projection and each source's j
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 
 from sharpit.engine.collectors.insights.snapshot import LOSS_HORIZON_SLACK_MILLIS, Snapshot
+from sharpit.engine.collectors.insights.text import counted
 
 
 @dataclass(frozen=True)
@@ -120,6 +121,32 @@ def project_requests(snapshot: Snapshot, *sources: str) -> tuple[Request, ...]:
     """The retained http requests, each with its children from ``sources`` (recorded ones only), in journal order: those
     whose work was recorded. Shared per snapshot: read, never mutate."""
     return snapshot.request_index.project(snapshot, sources)
+
+
+def route_total(snapshot: Snapshot, route: str, kept: Sequence[Request]) -> int | None:
+    """How many requests of ``route`` ended in the window, of which those ``kept`` have an event: ``None`` when sampling
+    left requests out and the totals per route do not cover the window. They start at the last clear, so nothing may
+    have been lost since, and no kept request may have begun before."""
+    if not snapshot.unsampled:
+        return len(kept)
+    totals = snapshot.route_totals
+    if totals is None or totals.overflow or snapshot.dropped("http"):
+        return None
+    since = totals.since or 0
+    if (snapshot.loss_horizon or 0) > since:
+        return None
+    if any((request.started_at or 0) <= since for request in kept):
+        return None
+    total = sum(row.requests for row in totals.routes if row.route == route)
+    return total if total >= len(kept) else None
+
+
+def among(affected: int, kept: int, total: int | None, noun: str) -> str:
+    """``affected`` of the requests of a route. The evidence of a request that was not kept has no request, so with some
+    left out the number is a lower bound."""
+    if total is None:
+        return f"at least {counted(affected, noun)} (request sampling left others out, so their total is not known)"
+    return f"{'at least ' if total > kept else ''}{affected} of {counted(total, noun)}"
 
 
 def project_failures(snapshot: Snapshot, *sources: str) -> tuple[Request, ...]:

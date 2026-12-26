@@ -11,7 +11,7 @@ class Finding:
     subject: str
     sufficient: bool
     sentence: str
-    eligible: int
+    eligible: int | None  # None: the requests that sampling left out are not known, so neither is their number
     affected: int
     what_to_check: list[str]
     exemplar_request_ids: list[str]

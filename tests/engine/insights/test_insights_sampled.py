@@ -15,6 +15,9 @@ from tests.engine.insights.test_pool_sizing import INSUFFICIENT, Sizing
 from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.exchanges import http_event
 from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
+from sharpit.engine.capture.route_totals import RouteTotal, RouteTotalsSnapshot
+from sharpit.engine.collectors.insights.requests import route_total
+from sharpit.engine.collectors.insights.snapshot import Snapshot
 
 
 class Sampled(Sizing):
@@ -32,6 +35,15 @@ class Sampled(Sizing):
         info = RequestInfo(request_id, "ctx", method, template, None, 0, took_ms * MS, sampled=False)
         self.journal.offer({**http_event(info, [], MS, status, template), "thread": thread})
         return request_id
+
+    def routine(self, route: str, times: int) -> None:
+        """Requests that sampling left out and that nothing kept: each only counts for its route."""
+        if self.journal.sampler is None:
+            self.journal.sampler = RequestSampler(SamplingSettings(True, 10, 5, 2))
+        method, _, template = route.partition(" ")
+        for _ in range(times):
+            self.journal.sampler.unsampled += 1
+            self.journal.count_unsampled(method, template, 200, MS, 1, False)
 
     def of_kind(self, kind: str) -> list[Row]:
         return [row for row in self.service().report()["observations"] if row["kind"] == kind]
@@ -123,6 +135,103 @@ def test_the_server_log_line_of_a_left_out_request_that_failed_is_explained_by_i
     }
     run.offer({**line, "epochMillis": 40})
     assert [row["subject"] for row in run.of_kind("framework-warnings-by-route")] == []
+
+
+OF_ALL = "at least 3 of 203 requests"
+UNKNOWN = "at least 3 {}requests (request sampling left others out, so their total is not known)"
+
+
+@pytest.mark.parametrize("lost", [False, True], ids=["complete", "crossed-a-clear"])
+@pytest.mark.parametrize(
+    ("kind", "child", "status", "sentence", "eligible", "unknown"),
+    [
+        ("exception-hotspots", _raised(), 500, OF_ALL, 203, UNKNOWN.format("")),
+        ("framework-warnings-by-route", _warned(), 500, OF_ALL, 203, UNKNOWN.format("")),
+        # the totals of a route do not count its 2xx answers
+        ("errors-behind-2xx", _raised(), 200, UNKNOWN.format("successful "), None, UNKNOWN.format("successful ")),
+        ("pool-demand", timeout(), 500, "At least 3 checkouts timed out", None, "At least 3 checkouts timed out"),
+    ],
+)
+def test_a_share_is_not_taken_over_the_kept_requests_only(
+    kind: str, child: Row, status: int, sentence: str, eligible: int | None, unknown: str, lost: bool
+) -> None:
+    run = Sampled(QUIET)
+    run.routine("GET /items", 200)
+    if lost:
+        run.journal.discard()  # the requests below began before it: the totals leave them out
+    for _ in range(3):
+        run.left_out("GET /items", {**child}, status=status)
+    row = run.of_kind(kind)[0]
+    assert (unknown if lost else sentence) in row["sentence"]
+    assert row["eligible"] == (None if lost else eligible)
+    assert row["affected"] == 3
+
+
+def test_the_demand_on_a_pool_says_that_routine_checkouts_were_left_out() -> None:
+    run = Sampled(QUIET)
+    run.routine("GET /items", 200)
+    run.left_out("GET /items", timeout(), status=500)
+    row = run.of_kind("pool-demand")[0]
+    said = "Request sampling left out 201 requests, whose routine checkouts are not in these figures."
+    assert said in row["limitations"]
+
+
+def _totals(**changes: Any) -> RouteTotalsSnapshot:
+    row = RouteTotal("GET /items", True, 203, 0, 0, 0, 0)
+    return RouteTotalsSnapshot((row,), 0, None, 0)._replace(**changes)
+
+
+@pytest.mark.parametrize(
+    ("totals", "horizon", "dropped", "total"),
+    [
+        (_totals(), None, 0, 203),
+        (_totals(since=50), 50, 0, 203),
+        (_totals(since=50), 60, 0, None),
+        (_totals(since=100), None, 0, None),
+        (_totals(), 60, 0, None),
+        (_totals(), None, 1, None),
+        (_totals(overflow=1), None, 0, None),
+        (_totals(routes=()), None, 0, None),
+        (None, None, 0, None),
+    ],
+    ids=[
+        "complete",
+        "clear",
+        "loss-after-clear",
+        "request-across-clear",
+        "loss",
+        "dropped",
+        "overflow",
+        "route-not-counted",
+        "no-totals",
+    ],
+)
+def test_the_total_of_a_route_is_known_only_when_the_totals_cover_the_window(
+    totals: RouteTotalsSnapshot | None, horizon: int | None, dropped: int, total: int | None
+) -> None:
+    kept = {"requestId": "r1", "route": "GET /items", "epochMillis": 100}
+    status = {"unsampledRequests": 200, "dropped": {"http": dropped}}
+    snapshot = Snapshot(status, {"http": (kept,)}, loss_horizon=horizon, route_totals=totals)
+    requests = snapshot.request_index.all_requests
+    assert route_total(snapshot, "GET /items", requests) == total
+
+
+def test_a_client_error_is_not_on_every_request_when_the_others_were_left_out() -> None:
+    run = Sampled()
+    run.routine("GET /items", 200)
+    for _ in range(12):
+        run.left_out("GET /items", _raised(), status=404)
+    assert [row["listed"] for row in run.of_kind("exception-hotspots") if row["subject"] == "GET /items"] == [False]
+
+
+def test_a_route_none_of_whose_requests_was_left_out_has_an_exact_share() -> None:
+    run = Sampled()
+    run.routine("GET /others", 200)
+    run.request("GET /items", _raised())
+    run.request("GET /items")
+    row = run.of_kind("errors-behind-2xx")[0]
+    assert "in 1 of 2 successful requests" in row["sentence"]
+    assert row["eligible"] == 2
 
 
 # --- pool sizing -----------------------------------------------------------------------------------------------------
