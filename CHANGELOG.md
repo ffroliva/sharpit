@@ -153,6 +153,14 @@ and the project uses [Semantic Versioning](https://semver.org/).
   slowly could hold a scan past its deadline without an upper bound. An answer that arrives steadily but takes longer
   than the timeout (10 seconds by default) now fails; set a higher value for a slow connection. The host name lookup,
   and trying several addresses of one name in turn, stay outside the limit.
+- Runtime Insights lists the routes no request reached also after the journal evicted events: an evicted request still
+  counts for its route, as in BootUI. Evicted requests that matched no route, such as a CORS preflight or a static
+  file, no longer empty the list: a limitation states their number and that a listed route may have been reached by one
+  of them. A 404 for a path that no route and no mount takes leaves no such doubt. A 404 that a middleware hides from
+  the router now empties the list while it is stored, when its path fits a declared route: the route may have given it.
+  No route is listed when the run called more than 500 routes, a method and a route together being one, and a request
+  has no recorded event left; the report then names the settings that enlarge the journal. `exercisedOwnerCounts`
+  counts the requests of the whole run instead of the retained ones.
 - Runtime Insights states why each of `heap-growth-after-gc`, `changed-code-not-executed`, `proxy-bypass`,
   `transactional-listener-skipped`, `after-commit-writes` and `paged-without-order` does not apply, instead of
   reporting that sharpit has not implemented it.

@@ -594,12 +594,14 @@ class RuntimeJournal:
         """Whether a request that arrives is recorded in full (BootUI ``RuntimeJournal.sampleRequest``)."""
         return self.sampler is None or not self._accepting or self.sampler.sample(method, path)
 
-    def count_unsampled(self, method: str, route: str | None, status: int, duration_ns: int, started_at: int) -> None:
+    def count_unsampled(
+        self, method: str, route: str | None, status: int, duration_ns: int, started_at: int, no_route: bool = False
+    ) -> None:
         """Count a finished request of which no event is kept (BootUI ``recordUnsampledRequest``). ``route`` is the
-        matched template; ``started_at`` is epoch milliseconds."""
+        matched template; ``started_at`` is epoch milliseconds; ``no_route`` as the event's ``noRoute``."""
         with self._lock:
             if self.accepts("http"):
-                self._route_totals.record(method, route, status, duration_ns, False, started_at)
+                self._route_totals.record(method, route, status, duration_ns, False, started_at, no_route)
             else:
                 self._dropped["http"] += 1
 
@@ -671,11 +673,15 @@ class RuntimeJournal:
         return self._masked(source, events, memo)
 
     def view(
-        self, sources: Iterable[str], *, completeness: dict[str, int] | None = None
+        self,
+        sources: Iterable[str],
+        *,
+        completeness: dict[str, int] | None = None,
+        totals: list[RouteTotalsSnapshot] | None = None,
     ) -> tuple[dict[str, Any], dict[str, tuple[dict[str, object], ...]], int | None, int | None]:
         """``status()``, ``records(s)`` per source, the newest event's epoch ms and the loss horizon (BootUI
         ``lossHorizonMillis``: the latest start of an evicted or cleared unit-of-work event, None while none was lost)
-        from ONE lock acquisition."""
+        from ONE lock acquisition. ``totals`` receives the ``route_totals()`` of the same moment."""
         self.before_read()
         held: dict[str, list[dict[str, object]]] = {s: [] for s in sources}
         with self._clearing, self._lock:  # a clear still walking what it dropped has not raised the horizon: wait
@@ -687,12 +693,15 @@ class RuntimeJournal:
                 apart = itertools.islice(self._kept, self._apart())
                 completeness.update(Counter(f"reserved:{entry[0].get('source')}" for _, entry in apart))
             horizon = self._loss_horizon
+            counted = self._route_totals.snapshot() if totals is not None else None
             newest = None
             for event, _, stamp, _, _ in self._retained():  # one pass, whatever the number of sources read
                 if (bucket := held.get(cast("str", event.get("source")))) is not None:
                     bucket.append(event)
                 newest = stamp if newest is None or stamp > newest else newest  # BootUI takes the max epoch
         memo: dict[tuple[str, str | None], object] = {}
+        if totals is not None and counted is not None:
+            totals.append(self._masked_totals(counted, memo))
         return status, {s: self._masked(s, events, memo) for s, events in held.items()}, newest, horizon
 
     def evicted_request_of(self, trace_id: str | None) -> bool:
@@ -808,7 +817,12 @@ class RuntimeJournal:
         ``records`` masks it."""
         with self._lock:  # first, as a writer takes them: an offer a finalizer makes here is refused, never waits
             totals = self._route_totals.snapshot()
-        shown = self._masked("http", ({"route": row.route} for row in totals.routes))
+        return self._masked_totals(totals)
+
+    def _masked_totals(
+        self, totals: RouteTotalsSnapshot, memo: dict[tuple[str, str | None], object] | None = None
+    ) -> RouteTotalsSnapshot:
+        shown = self._masked("http", ({"route": row.route} for row in totals.routes), memo)
         rows = zip(totals.routes, shown, strict=True)
         return totals._replace(routes=tuple(row._replace(route=cast("str | None", s["route"])) for row, s in rows))
 

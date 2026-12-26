@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
+from sharpit.engine.capture.route_totals import RouteTotalsSnapshot
 from sharpit.engine.sqla.leases import OpenConnections, Pools
 from sharpit.settings_registry import JOURNAL_SOURCES
 
@@ -81,6 +82,8 @@ class Snapshot:
     # how many of a source's first records the journal kept only because they failed or were slow. A statistic over
     # ``records`` leaves them out; ``requests`` has none: every request that started after the loss horizon is retained.
     reserved: Mapping[str, int] = field(default_factory=dict[str, int])
+    # the run's requests per route at the moment ``records`` was read; None while http is no evidence here
+    route_totals: RouteTotalsSnapshot | None = None
 
     @cached_property
     def request_index(self) -> RequestIndex:
@@ -161,7 +164,10 @@ def project(
     unarmed = frozenset(enabled_produced) - set(produced) - set(disabled)
     hidden = {s: off for s in produced if (off := hidden_panels(s, panel_enabled))}
     completeness: dict[str, int] = {}
-    status, records, newest, horizon = journal.view([s for s in produced if s not in hidden], completeness=completeness)
+    totals: list[RouteTotalsSnapshot] = []
+    status, records, newest, horizon = journal.view(
+        [s for s in produced if s not in hidden], completeness=completeness, totals=totals
+    )
     # BootUI's journal refuses an event of a disabled source without counting it; sharpit's counts it, so it is left out
     dropped = {s: n for s, n in status["dropped"].items() if s in enabled or s not in JOURNAL_SOURCES}
     return Snapshot(
@@ -179,4 +185,5 @@ def project(
         bool(completeness["httpSuspended"]),
         bool(completeness.get("clearedEvents", 0)),
         reserved={s: completeness.get(f"reserved:{s}", 0) for s in records},
+        route_totals=totals[0] if "http" in records else None,
     )

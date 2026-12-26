@@ -741,6 +741,7 @@ class CaptureMiddleware:
                         if buffer is None and journal is None
                         else capture_exceptions.route_template(scope, root_path, wiring.app, self.ctx.masker)
                     )
+                    no_route = template is None and capture_exceptions.no_route(scope, recorded)
                     duration_ms = (finished - info.started_ns) // 1_000_000
                     flagged = journal is not None and (
                         failed_or_slow(recorded, duration_ms, self.ctx.settings.activity_request_slow_threshold_ms)
@@ -759,6 +760,7 @@ class CaptureMiddleware:
                                 recorded,
                                 finished - info.started_ns,
                                 started_epoch_ns // 1_000_000,
+                                no_route,
                             )
                         buffer = journal = None  # counted: no row and no event
                     if buffer is not None:
@@ -787,7 +789,7 @@ class CaptureMiddleware:
                     if journal is not None:
                         with _request_end_guard(wiring, self.ctx):
                             journal.offer_flat(
-                                http_event(info, scope["headers"], started_epoch_ns, recorded, template),
+                                http_event(info, scope["headers"], started_epoch_ns, recorded, template, no_route),
                                 flagged=flagged,
                             )
                 # a failure here comes before the journal offer, the last step: that completion is lost

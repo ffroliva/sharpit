@@ -180,6 +180,11 @@ def _requests_zero(report: Row) -> str:
         )
     if window and window["evictedEvents"] > 0:
         return "The journal evicted older events, so requests 0 is not proof the run was idle."
+    if window and not _is_zero(window.get("unsampledRequests", 0)):
+        return (
+            "requests counts recorded HTTP exchanges only, and request sampling was on, so requests 0 is not proof "
+            "the run was idle."
+        )
     if any(t.startswith(NON_HTTP_PREFIX) for t in limitations):
         return (
             f'requests counts completed HTTP exchanges only. See the limitation that starts with "{NON_HTTP_PREFIX}".'

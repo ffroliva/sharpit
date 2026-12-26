@@ -137,6 +137,7 @@ FRAGMENTS_0_13_0 = [
     ("weak-digest-source", "0.13.0-weak-digest-source.tsv"),
     ("pool-sizing", "0.13.0-pool-sizing.tsv"),
     ("ci-reports", "0.13.0-ci-reports.tsv"),
+    ("not-exercised", "0.13.0-not-exercised.tsv"),
 ]
 SECTION_HEADING_0_7_0 = "## 0.7.0 against BootUI 2.4.0: deviations"
 SECTION_HEADING_0_8_0 = "## 0.8.0 against BootUI 2.5.0: deviations"

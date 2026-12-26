@@ -14,6 +14,8 @@ from fastapi import FastAPI
 from sharpit import install
 from sharpit.engine.capture import transaction_journal
 from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
+from sharpit.engine.capture.route_totals import MAX_ROUTES
 from sharpit.engine.collectors.insights import service as service_module
 from sharpit.engine.collectors.insights.agent_view import Steps, agent_list
 from sharpit.engine.collectors.insights.service import InsightsService, insights_service
@@ -289,6 +291,177 @@ def test_one_insight_digests_no_owner(monkeypatch: pytest.MonkeyPatch) -> None:
     digested = _digested(monkeypatch)
     InsightsService(journal).insight("latency:none")
     assert digested == []
+
+
+class _CountedOnly(RequestSampler):
+    """Records no request in full."""
+
+    def __init__(self) -> None:
+        super().__init__(SamplingSettings())
+
+    def sample(self, method: str, path: str) -> bool:
+        return False
+
+
+def _counted(journal: RuntimeJournal, route: str, times: int = 1) -> None:
+    for _ in range(times):
+        journal.count_unsampled("GET", route, 200, 1_000, 1_700_000_000_000)
+
+
+def test_exercised_owner_counts_cover_evicted_and_only_counted_requests() -> None:
+    journal = RuntimeJournal(sources=JOURNAL_SOURCES, max_events=1, sampler=_CountedOnly())
+    for i in range(3):
+        journal.offer(_http(f"r{i}", "GET /api/orders"))
+    _counted(journal, "/api/items", 2)
+    assert InsightsService(journal).report()["exercisedOwnerCounts"] == {
+        _sha256("owner:", "GET /api/orders"): 3,
+        _sha256("owner:", "GET /api/items"): 2,
+    }
+
+
+def test_an_evicted_route_whose_label_is_masked_still_counts() -> None:
+    journal = RuntimeJournal(sources=JOURNAL_SOURCES, max_events=1, masker=Masker(Exposure.MASKED, True))
+    journal.offer(_http("r1", "GET /hooks/" + "AKIA" + "IOSFODNN7EXAMPLE"))
+    journal.offer(_http("r2", "GET /hooks/" + "AKIA" + "I44QH8DHBEXAMPLE"))
+    assert InsightsService(journal).report()["exercisedOwnerCounts"] == {_sha256("owner:", "******"): 2}
+
+
+@pytest.mark.parametrize("max_events", [10, 2], ids=["stored", "evicted"])
+def test_a_redirect_labelled_like_a_route_never_changes_the_count_of_the_route(max_events: int) -> None:
+    journal = RuntimeJournal(sources=JOURNAL_SOURCES, max_events=max_events)
+    journal.offer({**_http("r1", "GET /a"), "routeTemplate": None, "path": "/a/", "status": 307})
+    journal.offer(_http("r2", "GET /a"))
+    journal.offer(_http("r3", "GET /b"))
+    assert InsightsService(journal).report()["exercisedOwnerCounts"] == {
+        _sha256("owner:", "GET /a"): 1,
+        _sha256("owner:", "GET /b"): 1,
+    }
+
+
+def test_a_request_without_a_matched_route_counts_only_while_its_event_is_stored() -> None:
+    def counts(max_events: int) -> dict[str, int]:
+        journal = RuntimeJournal(sources=JOURNAL_SOURCES, max_events=max_events)
+        journal.offer({**_http("r1", "GET /a"), "routeTemplate": None, "path": "/a/", "status": 307})
+        journal.offer(_http("r2", "GET /b"))
+        return InsightsService(journal).report()["exercisedOwnerCounts"]
+
+    assert counts(max_events=10) == {_sha256("owner:", "GET /a"): 1, _sha256("owner:", "GET /b"): 1}
+    assert counts(max_events=1) == {_sha256("owner:", "GET /b"): 1}
+
+
+def test_a_route_only_a_request_that_crossed_a_clear_asked_for_has_no_count() -> None:
+    journal = RuntimeJournal(sources=JOURNAL_SOURCES, sampler=_CountedOnly())
+    journal.discard()
+    _counted(journal, "/api/orders")  # it began before the clear
+    assert [row.requests for row in journal.route_totals().routes] == [0]
+    assert InsightsService(journal).report()["exercisedOwnerCounts"] == {}
+
+
+def test_an_evicted_route_that_counts_as_exercised_keeps_the_window_incomplete() -> None:
+    journal = RuntimeJournal(sources=JOURNAL_SOURCES, max_events=1)
+    journal.offer(_http("r1", "GET /api/old"))
+    journal.offer(_http("r2", "GET /api/new"))
+    listed = agent_list(InsightsService(journal).report(), "all", None, STEPS)
+    assert listed["exercisedOwnerCounts"].get(_sha256("owner:", "GET /api/old")) == 1
+    assert listed["completeWindow"] is False
+
+
+def test_a_finding_names_only_requests_the_journal_still_holds() -> None:
+    journal = RuntimeJournal(sources=JOURNAL_SOURCES, max_events=20)
+    for i in range(40):
+        event = _http(f"r{i}", "GET /api/slow", epoch_ms=1_700_000_000_000 + i * 10_000)
+        journal.offer({**event, "durationNanos": 3_000_000_000})
+    report = InsightsService(journal).report()
+    held = {r["requestId"] for r in journal.records("http")}
+    named = {i for o in report["observations"] for i in o["exemplarRequestIds"]}
+    assert report["exercisedOwnerCounts"] == {_sha256("owner:", "GET /api/slow"): 40}
+    assert named
+    assert named <= held
+
+
+def test_a_window_says_how_many_requests_were_not_selected() -> None:
+    journal = RuntimeJournal(sources=JOURNAL_SOURCES, sampler=_CountedOnly())
+    journal.offer(_http("r1", "GET /api/orders"))
+    _counted(journal, "/api/orders", 2)
+    report = InsightsService(journal).report()
+    assert report["window"]["unsampledRequests"] == 2
+    assert (
+        "Request sampling did not select 2 of 3 requests: one that failed, was slow or was cancelled keeps its event "
+        "and is in `requests`, any other only counts for its route, so the observations may lack their evidence."
+    ) in report["limitations"]
+    assert _complete(report) is False
+
+
+def test_a_stored_failure_that_was_not_selected_does_not_read_as_an_unrecorded_request() -> None:
+    journal = RuntimeJournal(sources=JOURNAL_SOURCES, sampler=_CountedOnly())
+    journal.offer({**_http("r1", "GET /api/orders"), "status": 500, "childrenSampled": False})
+    report = InsightsService(journal).report()
+    assert (report["window"]["requests"], report["window"]["unsampledRequests"]) == (1, 1)
+    assert (
+        "Request sampling did not select 1 of 1 request: one that failed, was slow or was cancelled keeps its event "
+        "and is in `requests`, any other only counts for its route, so the observations may lack their evidence."
+    ) in report["limitations"]
+
+
+UNKNOWN_UNSAMPLED = (
+    "How many requests the request sampling did not select is not known: the observations may lack the "
+    "evidence of some."
+)
+
+
+def _overflowed(sampler: RequestSampler | None) -> RuntimeJournal:
+    journal = RuntimeJournal(sources=JOURNAL_SOURCES, sampler=sampler)
+    for i in range(MAX_ROUTES + 1):
+        journal.offer(_http(f"r{i}", f"GET /api/r/{i}"))
+    return journal
+
+
+def test_the_number_of_unsampled_requests_is_unknown_when_routes_were_not_counted() -> None:
+    report = InsightsService(_overflowed(_CountedOnly())).report()
+    assert report["window"]["unsampledRequests"] is None
+    assert UNKNOWN_UNSAMPLED in report["limitations"]
+    assert _complete(report) is False
+
+
+def test_without_a_sampler_no_request_is_unsampled_however_many_routes_there_are() -> None:
+    report = InsightsService(_overflowed(None)).report()
+    assert report["window"]["unsampledRequests"] == 0
+    assert UNKNOWN_UNSAMPLED not in report["limitations"]
+
+
+def test_a_hidden_http_panel_shows_no_count_of_the_run() -> None:
+    journal = RuntimeJournal(sources=JOURNAL_SOURCES, sampler=_CountedOnly())
+    _counted(journal, "/api/orders", 2)
+    report = InsightsService(journal, panel_enabled=lambda p: p != "http-exchanges").report()
+    assert report["window"]["unsampledRequests"] is None
+    assert report["exercisedOwnerCounts"] == {}
+
+
+def test_a_clear_after_the_events_were_read_keeps_the_number_of_unsampled_requests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    journal = RuntimeJournal(sources=JOURNAL_SOURCES, sampler=_CountedOnly())
+    _counted(journal, "/api/orders", 2)
+    read = journal.view
+
+    def cleared_after(*args: Any, **kwargs: Any) -> Any:
+        answer = read(*args, **kwargs)
+        journal.discard()
+        return answer
+
+    monkeypatch.setattr(journal, "view", cleared_after)
+    assert InsightsService(journal).report()["window"]["unsampledRequests"] == 2
+
+
+def test_zero_recorded_requests_do_not_read_as_an_idle_run_when_some_were_only_counted() -> None:
+    journal = RuntimeJournal(sources=JOURNAL_SOURCES, sampler=_CountedOnly())
+    _counted(journal, "/api/orders", 2)
+    listed = agent_list(InsightsService(journal).report(), None, None, STEPS)
+    assert listed["requests"] == 0
+    assert listed["limitations"][0] == (
+        "requests counts recorded HTTP exchanges only, and request sampling was on, so requests 0 is not proof the "
+        "run was idle."
+    )
 
 
 def test_exercised_owner_counts_respects_panel_visibility() -> None:
