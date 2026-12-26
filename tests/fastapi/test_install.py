@@ -347,8 +347,10 @@ def test_startup_time_set_after_lifespan():
     def flag(request: Request) -> str:  # pyright: ignore[reportUnusedFunction]
         return request.state.flag
 
+    # not ``lifespan`` itself: FastAPI >= 0.166 merges its own dependency startup into the router's context
+    before = app.router.lifespan_context
     handle = install(app, enabled="ON", show_banner=False)
-    assert handle.original_lifespan is lifespan
+    assert handle.original_lifespan is before
     assert _client(app).get("/sharpit/api/overview").json()["startupTimeMillis"] is None
     with _client(app) as client:
         assert client.get("/flag").json() == "host-state"

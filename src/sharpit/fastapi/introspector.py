@@ -194,12 +194,15 @@ def _classify(name: str) -> Literal["APPLICATION", "FRAMEWORK", "PLATFORM", "BOO
 
 _STDLIB = Path(sysconfig.get_paths()["stdlib"])
 _MERGED_LIFESPAN = "_merge_lifespan_context.<locals>.merged_lifespan"
+_DEPENDENCY_LIFESPAN = "APIRouter._lifespan_dependencies"
 
 
 def _host_lifespan(lifespan: object) -> object:
     """Unwrap FastAPI's per-``include_router`` merged lifespan back to the host's own (closure read, never called).
 
-    shortcut: relies on FastAPI-private ``merged_lifespan``/``original_context``; any drift returns the input unchanged.
+    FastAPI >= 0.166 also merges its own start of lifespan dependencies in front of the host's lifespan.
+    shortcut: relies on FastAPI-private ``merged_lifespan``/``original_context``/``nested_context`` and
+    ``_lifespan_dependencies``; any drift returns the input unchanged.
     """
     try:
         current = lifespan
@@ -211,6 +214,8 @@ def _host_lifespan(lifespan: object) -> object:
             if "original_context" not in cells:
                 return current
             current = cells["original_context"].cell_contents
+            if getattr(current, "__qualname__", "") == _DEPENDENCY_LIFESPAN:
+                current = cells["nested_context"].cell_contents
         return current
     except Exception:  # noqa: BLE001 - private layout drifted: show what the router holds
         return lifespan
@@ -221,6 +226,16 @@ def _dependant_of(call: object) -> object | None:
     from fastapi.dependencies.utils import get_dependant  # noqa: PLC0415 - FastAPI is optional for sharpit
 
     return get_dependant(path="", call=call)  # pyright: ignore[reportArgumentType]
+
+
+def _dependency_call(dependency: object) -> object | None:
+    """The callable of a ``dependencies=[...]`` item; FastAPI >= 0.167 also takes ``Annotated[T, Depends(call)]``."""
+    from fastapi.dependencies.utils import get_parameterless_sub_dependant  # noqa: PLC0415 - FastAPI is optional
+    from fastapi.params import Depends  # noqa: PLC0415
+
+    if issubclass(type(dependency), Depends):
+        return getattr(dependency, "dependency", None)
+    return get_parameterless_sub_dependant(depends=dependency, path="").call  # pyright: ignore[reportArgumentType]
 
 
 def _produces(route: object) -> str | None:
@@ -287,7 +302,8 @@ def _path_regex(path: str, prefix_only: bool) -> str | None:
         if not prefix_only:
             return compile_path(path)[0].pattern
         pattern = compile_path(path.removesuffix(_MOUNT_SUFFIX) or "/")[0].pattern
-        return pattern.removesuffix("$").removesuffix("/") + "(?:/.*)?$"
+        # Starlette >= 1.11.1 ends a pattern with ``\Z``, older versions with ``$``
+        return pattern.removesuffix("$").removesuffix(r"\Z").removesuffix("/") + "(?:/.*)?$"
     except Exception:  # noqa: BLE001 - an unknown convertor: the route cannot be matched statically
         return None
 
@@ -332,7 +348,7 @@ def _secured_route(
         unchecked = False
         dependencies: list[object] = list(getattr(_attrs(route).get("dependant"), "dependencies", None) or ())
         for dependency in inherited_dependencies:
-            call = getattr(dependency, "dependency", None)
+            call = _dependency_call(dependency)
             if call is not None:
                 dependencies.append(_dependant_of(call))
         for sub in dependencies:
@@ -825,7 +841,7 @@ class FastApiIntrospector:
             try:
                 graph.visit(_attrs(route).get("dependant") if route is not None else None, None, 0)
                 for dependency in self._included_dependencies_by_route.get(id(route), ()):
-                    call = getattr(dependency, "dependency", None)
+                    call = _dependency_call(dependency)
                     if call is not None:
                         key, new = graph.add(call, "request")
                         if new:

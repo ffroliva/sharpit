@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any
+from typing import Annotated, Any
 
+import fastapi.params
 import fastapi.routing
 import pytest
 from fastapi.routing import APIRoute
@@ -19,6 +20,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.routing import BaseRoute, Match, Mount
+from starlette.testclient import TestClient
 
 from fastapi import APIRouter, Depends, FastAPI, Security
 from sharpit import install
@@ -130,6 +132,28 @@ def test_route_level_dependency_without_scheme_is_unknown():
 
     model = FastApiIntrospector(app).security_model()
     assert [(r.path, r.unknown_dependency) for r in model.routes] == [("/guarded", True), ("/plain", False)]
+
+
+@pytest.mark.skipif(not hasattr(fastapi.params, "Dependency"), reason="FastAPI < 0.167 takes Depends() items only")
+def test_annotated_dependency_of_an_included_router_guards_its_routes():
+    oauth2 = OAuth2PasswordBearer(tokenUrl="token")
+    router = APIRouter()
+
+    @router.get("/items")
+    def items() -> str:  # pyright: ignore[reportUnusedFunction]
+        return "items"
+
+    def app_with(dependency: Any) -> FastAPI:
+        app = FastAPI()
+        app.include_router(router, dependencies=[dependency])
+        return app
+
+    annotated = app_with(Annotated[str, Depends(oauth2)])
+    assert TestClient(annotated).get("/items").status_code == 401  # FastAPI enforces it
+    assert _rows(annotated) == [("/items", ("GET",), ((BEARER, True, ()),))]
+    assert _rows(annotated) == _rows(app_with(Depends(oauth2)))
+    beans = {p.name for p in FastApiIntrospector(annotated).providers()}
+    assert "fastapi.security.oauth2:OAuth2PasswordBearer" in beans
 
 
 def test_middleware_and_backend_types_read():
