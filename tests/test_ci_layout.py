@@ -464,7 +464,7 @@ def test_a_docs_only_push_skips_expensive_ci_and_keeps_required_checks() -> None
 def _run_change_detector(output: Path, base: str, changed: str = "") -> subprocess.CompletedProcess[str]:
     lines = CI.splitlines()
     start = lines.index("        run: |", lines.index("      - id: filter")) + 1
-    end = next(index for index in range(start, len(lines)) if re.fullmatch(r"  [a-z-]+:", lines[index]))
+    end = next(index for index in range(start, len(lines)) if re.match(r"  [a-z-]+:$|      [#-] ", lines[index]))
     run = textwrap.dedent("\n".join(lines[start:end]))
     if changed:
         run = 'git() { printf "%s\\n" "$CHANGED"; }\n' + run
@@ -510,6 +510,64 @@ def test_change_detector_runs_only_the_wheel_for_bundled_doc_changes(tmp_path, c
     result = _run_change_detector(output, "HEAD", changed)
     assert result.returncode == 0, result.stderr
     assert set(output.read_text(encoding="utf-8").splitlines()) == {f"code={code}", f"wheel={wheel}"}
+
+
+PUSH_RUN_STEP = JOBS["changes"].split("      - id: push-run\n", 1)[-1]
+
+
+def test_a_release_commit_has_one_full_run_and_its_pull_request_takes_the_result() -> None:
+    """Run 51931957004 took 11 minutes beside the push run of the same commit: 96 jobs for one pool of 20 runners."""
+    assert 'branches: [main, mvp, "release/**"]' in CI
+    assert "code: ${{ steps.push-run.outputs.run && 'false' || steps.filter.outputs.code }}" in JOBS["changes"]
+    assert "push_run.py" in PUSH_RUN_STEP
+    assert "continue-on-error" not in JOBS["changes"], "a red push run must fail changes, and every required check"
+
+
+@pytest.mark.parametrize(
+    "guard",
+    [
+        "steps.filter.outputs.code == 'true'",
+        "github.event_name == 'pull_request'",
+        "github.event.pull_request.head.repo.full_name == github.repository",
+        "startsWith(github.event.pull_request.head.ref, 'release/')",
+    ],
+)
+def test_only_a_release_pull_request_of_this_repository_skips_its_own_run(guard: str) -> None:
+    condition = PUSH_RUN_STEP.split("env:", 1)[0]
+    assert guard in condition
+    assert "||" not in condition
+
+
+@pytest.mark.parametrize(
+    ("differs", "push_run_exit", "expected"),
+    [(1, 0, (0, "")), (128, 0, (0, "")), (0, 0, (0, "run=7\n")), (0, 1, (1, ""))],
+    ids=["merge-differs", "diff-fails", "push-run-green", "push-run-red"],
+)
+def test_the_push_run_step_never_hides_a_red_run_or_an_untested_merge(
+    tmp_path: Path, differs: int, push_run_exit: int, expected: tuple[int, str]
+) -> None:
+    lines = PUSH_RUN_STEP.split("        run: |\n", 1)[1].splitlines()
+    script = textwrap.dedent("\n".join(line for line in lines if line.startswith("          ")))
+    answer = "echo run=7" if push_run_exit == 0 else f"return {push_run_exit}"
+    stubs = f"git() {{ return {differs}; }}\npython3() {{ {answer}; }}\n"
+    output = tmp_path / "out"
+    output.touch()
+    done = subprocess.run(
+        [shutil.which("bash") or "bash", "-e", "-c", stubs + script],
+        env={**os.environ, "GITHUB_OUTPUT": output.as_posix(), "GITHUB_REPOSITORY": "o/r", "GITHUB_SHA": "m",
+             "HEAD_SHA": "h", "HEAD_REF": "release/1"},
+        capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    assert (done.returncode, output.read_text(encoding="utf-8")) == expected, done.stderr
+
+
+def test_a_release_pull_request_keeps_its_own_sonar_analysis() -> None:
+    """The gate and the ratchet read the pull request, not the branch: only the coverage comes from the push run."""
+    assert "sonar: ${{ steps.filter.outputs.code }}" in JOBS["changes"]
+    assert "run-id: ${{ needs.changes.outputs.push-run }}" in JOBS["sonar"]
+    for step in ("SonarCloud scan", "Sonar ratchet"):
+        condition = JOBS["sonar"].split(f"- name: {step}", 1)[1].split("needs.changes.outputs.", 1)[1]
+        assert condition.startswith("sonar != 'false'"), step
 
 
 def test_wheel_uses_its_own_change_output() -> None:
@@ -629,7 +687,7 @@ def test_the_sonar_scanner_cache_is_keyed_and_pinned() -> None:
 
 def test_coverage_still_checks_the_coverage_leg_after_the_docs_only_exit() -> None:
     body = JOBS["coverage"]
-    assert "Docs-only change; coverage check is a no-op." in body
+    assert "Docs-only change, or passed in the push run of this commit; coverage check is a no-op." in body
     assert 'test "${{ needs.coverage-shard.result }}" = success' in body.split("Docs-only change", 1)[1]
 
 
