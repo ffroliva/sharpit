@@ -199,7 +199,25 @@ class State:
         return exposed(key, value, self.masker, self.exposure)
 
     def micros(self, value: object) -> str | None:
-        return counter(value)
+        """A time of the server in microseconds. A server that does not measure times reports 0: where that is so, or
+        could be so, the time is unknown."""
+        exact = None if self.timed is False else counter(value)
+        return None if exact == "0" and self.timed is None else exact
+
+    def is_lost(self, section: str) -> bool:
+        """Whether the connection was lost before this section, which is then skipped."""
+        if self.lost:
+            self.sections[section].skipped = True
+            self.sections[section].reason("Not queried after connection failure.")
+        return self.lost
+
+    def give_up(self, section: str, outcome: Outcome, *views: str) -> None:
+        """End a section whose statement gave no rows; ``views`` are those a DBA can grant."""
+        ended = self.sections[section]
+        ended.skipped, ended.failed = outcome.denied, not outcome.denied
+        ended.reason(outcome.reason)
+        if outcome.denied and views:
+            ended.suggest(grant_hint(*views))
 
     def query(self, section: str, source: str, sql: str, binds: Mapping[str, Any], cap: int, scope: str) -> Outcome:
         """Send one statement for a section; a refusal by the server is an outcome. An error without an Oracle code is

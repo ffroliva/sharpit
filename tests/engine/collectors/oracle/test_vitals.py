@@ -302,6 +302,12 @@ def test_a_denied_object_catalog_leaves_the_invalid_objects_unknown() -> None:
     )
 
 
+def test_a_denied_server_view_does_not_hide_a_denied_object_catalog() -> None:
+    reason = _section(_collect({sql.SCHEMA_INVALID_OBJECTS: DENIED, sql.SGA_INFO: DENIED}), "vital-signs")["reason"]
+    assert "Object SYS.ALL_OBJECTS is missing" in reason
+    assert "because SYS.V_$SGAINFO is inaccessible" in reason
+
+
 @pytest.mark.parametrize(("error", "status"), [(DENIED, "SKIPPED"), (TIMEOUT, "FAILED")])
 def test_vital_signs_without_any_answer_are_not_available(error: Exception, status: str) -> None:
     section = _section(_collect(dict.fromkeys(ANSWERS, error)), "vital-signs")
