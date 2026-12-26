@@ -623,6 +623,7 @@ def _replaced(lane: Lane) -> tuple[str, ...]:
 
 
 @pytest.mark.parametrize("switched", [False, True], ids=["before-a-switch", "after-a-switch"])
+@pytest.mark.uncovered  # coverage keeps every code object it has seen
 def test_a_reload_with_the_old_function_still_in_use_is_said(
     build: Callable[..., Lane], crypto: ModuleType, switched: bool
 ) -> None:

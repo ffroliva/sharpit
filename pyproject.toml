@@ -167,6 +167,7 @@ junit_logging = "no"
 markers = [
     "bootui: tracker row key this test is evidence for",
     "needs_sqlalchemy: needs SQLAlchemy, aiosqlite or greenlet installed (the no-sqlalchemy CI job deselects it)",
+    "uncovered: coverage changes what the test checks; skipped under coverage, run without it by the coverage job",
     "live: runs against a real database server (tests/live, collected only with --live)",
 ]
 

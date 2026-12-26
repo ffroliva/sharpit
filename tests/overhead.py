@@ -167,7 +167,11 @@ def paired_reading(
     if journal is None:
         return paired(off, on, rounds)
     with feed_reader(journal) as reader:
-        result = paired(off, on, rounds)
+        for _ in range(5):  # a busy machine may not run the reader during a short timing: time again, with a read
+            before = reader.reads
+            result = paired(off, on, rounds)
+            if reader.reads > before or reader.errors:
+                break
     assert reader.errors == [], "the feed reader failed during the timing"
-    assert reader.reads > 0, "the feed reader never read during the timing: the number means nothing"
+    assert reader.reads > before, "the feed reader never read during the timing: the number means nothing"
     return result

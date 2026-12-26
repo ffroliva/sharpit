@@ -229,10 +229,11 @@ jobs:
       # The budget tests alone (-n 0) after the parallel step: next to xdist workers still draining they fail on CI
       # only. The coverage run above keeps these files (their ordinary tests are coverage input; the tracer skips only
       # the budget assertions), so they run again here, unmeasured: no coverage, no SHARPIT_SHARD.
+      # The tests marked "uncovered" are skipped under coverage and run here too.
       - if: ${{ !cancelled() && (matrix.shard == '5/5') }}
         env:
           SHARPIT_OVERHEAD_LOG: ${{ runner.temp }}/overhead-budgets.jsonl
-        run: uv run --no-sync python -m pytest -q -n 0 "@${{ runner.temp }}/budgets.args" -p scripts.pytest_speed.fixture_timer --fixture-times="${{ runner.temp }}/speed/ft-budgets.jsonl" -p scripts.pytest_speed.rebuild_log --rebuild-log="${{ runner.temp }}/speed/rb-budgets.json" --junitxml="${{ runner.temp }}/junit-budgets.xml"
+        run: uv run --no-sync python -m pytest -q -n 0 "@${{ runner.temp }}/budgets.args" "@${{ runner.temp }}/uncovered.args" -p scripts.pytest_speed.fixture_timer --fixture-times="${{ runner.temp }}/speed/ft-budgets.jsonl" -p scripts.pytest_speed.rebuild_log --rebuild-log="${{ runner.temp }}/speed/rb-budgets.json" --junitxml="${{ runner.temp }}/junit-budgets.xml"
       - id: scan-junit-budgets
         if: always()
         run: uv run --no-sync python scripts/ci/artifact_scan.py --values-file "${{ runner.temp }}/sharpit-canary.txt" "${{ runner.temp }}/junit-budgets.xml"

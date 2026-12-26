@@ -251,6 +251,12 @@ class WatchHub:
         self._beside: bool | None = None
         self._lock = threading.Lock()
 
+    def hold_during_fork(self) -> None:
+        """A child forked during another thread's switch would wait for the lock for ever, so a fork waits."""
+        if sys.platform != "win32":
+            lock = self._lock
+            os.register_at_fork(before=lock.acquire, after_in_parent=lock.release, after_in_child=lock.release)
+
     def enable(self, watcher: Watcher) -> None:
         with self._lock:
             self._watchers[id(watcher)] = weakref.ref(watcher, self._gone)
@@ -471,5 +477,4 @@ class WatchHub:
 
 
 hub = WatchHub()
-if sys.platform != "win32":  # else a child forked during another thread's switch waits for the lock for ever
-    os.register_at_fork(before=hub._lock.acquire, after_in_parent=hub._lock.release, after_in_child=hub._lock.release)
+hub.hold_during_fork()

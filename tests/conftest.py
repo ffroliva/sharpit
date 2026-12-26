@@ -30,9 +30,9 @@ os.environ.setdefault("HYPOTHESIS_STORAGE_DIRECTORY", str(Path(tempfile.gettempd
 os.environ["SHARPIT_STATE_DIR"] = str(Path(tempfile.gettempdir()) / f"sharpit-pytest-{os.getpid()}")
 
 from hypothesis import settings
-from tests._tracer_provider import kept_tracer_provider
 
 import sharpit.settings as sharpit_settings
+from _tracer_provider import kept_tracer_provider
 from sharpit.engine import sqla
 from sharpit.engine.appsource import SourceIndex
 from sharpit.engine.capture import transactions
@@ -235,6 +235,12 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         live = [i for i in items if "live" in i.path.parts[-2:-1] and i.path.parent.parent.name == "tests"]
         config.hook.pytest_deselected(items=live)
         items[:] = [i for i in items if i not in live]
+    coverage = sys.modules.get("coverage")
+    if coverage is not None and coverage.Coverage.current() is not None:
+        # skipped, not paused: coverage deadlocks on its own lock when a freed object calls back while it restarts
+        for item in items:
+            if item.get_closest_marker("uncovered"):
+                item.add_marker(pytest.mark.skip(reason="coverage changes what this checks; it also runs without it"))
     items.sort(key=lambda item: item.path.name in TIMING_MODULES)  # stable: everything else keeps its order
 
 

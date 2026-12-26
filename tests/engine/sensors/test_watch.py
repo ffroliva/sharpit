@@ -941,6 +941,7 @@ def test_a_tool_that_leaves_while_a_request_looks_never_reaches_the_request(
 # ---- nothing is kept alive -----------------------------------------------------------------------------------------
 
 
+@pytest.mark.uncovered  # coverage keeps every code object it has seen
 def test_a_reloaded_module_is_freed_and_its_new_function_watched(hub: WatchHub) -> None:
     recorder = Recorder()
     old = _library()

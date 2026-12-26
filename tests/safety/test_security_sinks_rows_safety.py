@@ -22,7 +22,7 @@ from sharpit.fastapi.adapter import SharpitHandle
 LOCAL = ("127.0.0.1", 50000)
 API = "/sharpit/api"
 CANARY = "cnry7Q4x"
-SHORT = "abcd"
+SHORT = "qzvk"  # no hex digits: a random id must not contain it
 SECRET_NAME = "AKIAIOSFODNN7EXAMPLE"
 SENSORS = (
     "network",
