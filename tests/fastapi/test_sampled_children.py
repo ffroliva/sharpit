@@ -565,10 +565,14 @@ def test_live_activity_does_not_know_the_rates_once_requests_were_left_out(tmp_p
 def test_a_request_that_was_kept_does_not_move_the_percentiles_of_live_activity(tmp_path: Path) -> None:
     world = World(tmp_path, Fixed(True))
     world.client.get("/owners/1")
+    before = world.client.get("/sharpit/api/activity").json()
+    assert before["warnings"] == []
+    assert before["kpis"]["requestsPerMinute"] is not None
     world.journal.sampler = Fixed(False)
     world.client.get("/owners/999")
     kpis = world.client.get("/sharpit/api/activity").json()["kpis"]
     assert (kpis["latencySampleCount"], kpis["errorRatePercent"]) == (1, 0.0)
+    assert kpis["requestsPerMinute"] is None
 
 
 NOT_SAMPLED_NOTE = (

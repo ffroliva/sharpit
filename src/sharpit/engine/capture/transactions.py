@@ -513,7 +513,6 @@ class TransactionRecorder:
         with self._lock:
             self._entries.clear()
             self._unsettled.clear()
-            self._committing.clear()
             for row in self._open.values():
                 row["_inBuffer"] = False
         self.changes.signal()

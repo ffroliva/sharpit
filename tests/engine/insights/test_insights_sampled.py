@@ -64,6 +64,13 @@ def test_a_route_with_no_sampled_request_has_no_time_breakdown() -> None:
     assert run.service().report()["window"]["requests"] == 30
 
 
+def test_the_owner_of_a_left_out_request_counts_as_exercised_while_its_event_is_stored() -> None:
+    run = Sampled()
+    info = RequestInfo("r1", "ctx", "GET", "/a/", None, 0, 30 * MS, sampled=False)
+    run.journal.offer({**http_event(info, [], MS, 307, "/a"), "routeTemplate": None})
+    assert list(run.service().report()["exercisedOwnerCounts"].values()) == [1]
+
+
 def test_a_request_without_its_connections_is_not_said_to_have_had_none() -> None:
     run = Sampled()
     run.request("GET /items", connection(0, 5))

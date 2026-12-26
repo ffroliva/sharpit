@@ -12,13 +12,14 @@ from typing import Any
 
 import pytest
 from starlette.responses import StreamingResponse
-from tests.fastapi.test_sampled_children import QUERY, Fixed, World, _nothing_left
+from tests.fastapi.test_sampled_children import QUERY, SINKS, Fixed, World, _holder, _nothing_left
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException
 from sharpit import install
 from sharpit.engine.capture.correlation import REQUEST
 from sharpit.engine.capture.transactions import TransactionRecorder
 from sharpit.engine.masking import Exposure, Masker
+from sharpit.engine.sensors.sinks.text import check_text
 
 sa = pytest.importorskip("sqlalchemy")
 
@@ -70,6 +71,28 @@ def test_a_task_records_its_work_after_the_request_ended(tmp_path: Path, answer:
     world = World(tmp_path, Fixed(answer))
     assert _late_work(world, world.statement) == [True]
     assert _counts(world) == dict.fromkeys(SOURCES, 1)
+    assert [event["statements"] for event in world.events("connection")] == [1]
+    assert [row["sqlStatementCount"] for row in world.transactions()["entries"]] == [1]
+
+
+def test_a_template_read_after_the_request_ended_is_not_a_check_that_sampling_left_out(
+    tmp_path: Path, recorded_audit_hook: list[Any]
+) -> None:
+    """The values of a request are gone when it ended, so a sampled request has no check of it either."""
+    world = World(tmp_path, Fixed(False), **SINKS)
+    world.hooks = recorded_audit_hook
+
+    matcher = world.handle.context.capture.sink_matcher
+    assert matcher is not None
+
+    @world.app.get("/template")
+    def template() -> None:  # pyright: ignore[reportUnusedFunction]
+        check_text(matcher, "template", "a template that is read", REQUEST.get())
+
+    world.client.get("/template")
+    assert _holder(world)["requestsNotSampled"] == 1, "the control: the same read inside a request is one"
+    assert _late_work(world, template) == [True]
+    assert _holder(world)["requestsNotSampled"] == 1
 
 
 @pytest.mark.parametrize("answer", [True, False], ids=["sampled", "left-out"])
@@ -281,6 +304,22 @@ def test_the_rollback_of_an_async_engine_is_kept_when_its_request_fails(
     assert report["totalCaptured"] == kept
 
 
+def test_a_request_that_is_kept_without_a_failure_does_not_record_its_reads(tmp_path: Path) -> None:
+    world = World(tmp_path, Fixed(False))
+
+    @world.app.get("/mixed")
+    def mixed() -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+        with world.engine.connect() as conn:
+            conn.execute(sa.text(QUERY), {"id": 1})
+        with contextlib.suppress(sa.exc.OperationalError), world.engine.connect() as conn:
+            conn.exec_driver_sql("SELECT 1 FROM nowhere")
+        return {"ok": True}
+
+    world.client.get("/mixed")
+    assert len(world.events("http")) == 1
+    assert [event["failureClass"] for event in world.events("transaction")] == ["sqlalchemy.exc.OperationalError"]
+
+
 def test_the_rollbacks_that_wait_for_the_end_of_their_request_are_bounded(tmp_path: Path) -> None:
     world = World(tmp_path, Fixed(False))
     requests: list[Any] = []
@@ -336,6 +375,32 @@ def test_a_streamed_body_that_fails_keeps_its_request_and_transaction(tmp_path: 
     world.client.get("/stream")
     assert [event["rolledBack"] for event in world.events("transaction")] == [True]
     assert [event["childrenSampled"] for event in world.events("http")] == [False]
+
+
+def test_a_streamed_body_of_an_async_engine_that_fails_keeps_its_transaction(tmp_path: Path) -> None:
+    """The status was sent before the failure, so only the exception that escapes tells that the request failed."""
+    pytest.importorskip("aiosqlite")
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    world = World(tmp_path, Fixed(False))
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'async.db'}")
+
+    @world.app.get("/stream")
+    async def stream() -> StreamingResponse:  # pyright: ignore[reportUnusedFunction]
+        async def body() -> AsyncIterator[str]:
+            yield "x"
+            try:
+                async with engine.begin() as conn:
+                    await conn.execute(sa.text("SELECT 1"))
+                    raise ValueError("no")
+            finally:
+                await engine.dispose()
+
+        return StreamingResponse(body())
+
+    world.client.get("/stream")
+    assert [event["status"] for event in world.events("http")] == [200]
+    assert [event["rolledBack"] for event in world.events("transaction")] == [True]
 
 
 def test_an_event_stream_that_is_left_out_keeps_its_request_and_not_its_work(tmp_path: Path) -> None:
