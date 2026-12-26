@@ -745,7 +745,8 @@ V3 = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"
 def test_severity_and_score(fields: dict[str, Any], expected: tuple[object, ...], serve: Serve, scan: Scan) -> None:
     listed = [finding(vulnerability=fields)]
     found = only(scan(serve(DependencyTrack([items([component()], 1)], [items(listed, 1)]))))
-    assert (found.get("severity"), found.get("score"), found.get("cvssVersion")) == expected
+    shown = (found.get("severity"), found.get("score"), found.get("cvssVersion"))
+    assert shown == expected
 
 
 @pytest.mark.parametrize(

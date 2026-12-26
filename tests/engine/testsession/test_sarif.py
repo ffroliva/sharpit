@@ -646,9 +646,10 @@ def test_a_failed_write_keeps_the_previous_file_and_leaves_no_temporary_file(
     def _refuse(*_args: object) -> None:
         raise OSError("the rename failed")
 
+    data, masker = _data(_finding()), report_masker()
     monkeypatch.setattr("os.replace", _refuse)
     with pytest.raises(OSError, match="the rename failed"):
-        write_sarif(target, _data(_finding()), report_masker())
+        write_sarif(target, data, masker)
 
     assert [path.name for path in tmp_path.iterdir()] == ["sharpit.sarif"]
     assert target.read_text(encoding="utf-8") == "previous"
