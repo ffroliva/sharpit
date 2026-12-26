@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 import sqlalchemy as sa
-from tests.masking.a10.conftest import a10_surface, fixture_rows, plant_fails, scratch_package
+from tests.masking.a10.conftest import a10_surface, fixture_rows, plant_fails
 
 from sharpit.engine import sqltext
 from sharpit.engine.capture.sqltrace import SqlTraceRecorder
@@ -144,17 +144,19 @@ def test_the_recorder_uses_the_sqlite_engine_family() -> None:
         engine.dispose()
 
 
-def test_a_build_without_the_chain_walk_fails_a10(tmp_path: Path) -> None:
-    copy = scratch_package(tmp_path)
+def test_a_build_without_the_chain_walk_fails_a10(scratch_package: Path) -> None:
     plant_fails(
-        copy, FAMILY_TEST, "engine/sqla/dialect_source.py", "reading = read_chain(error)", "return Dialect.UNSUPPORTED"
+        scratch_package,
+        FAMILY_TEST,
+        "engine/sqla/dialect_source.py",
+        "reading = read_chain(error)",
+        "return Dialect.UNSUPPORTED",
     )
 
 
-def test_a_build_that_resolves_nothing_fails_a10(tmp_path: Path) -> None:
-    copy = scratch_package(tmp_path)
+def test_a_build_that_resolves_nothing_fails_a10(scratch_package: Path) -> None:
     plant_fails(
-        copy,
+        scratch_package,
         FAMILY_TEST,
         "engine/sqltext/dialect.py",
         "        proof: set[Dialect] = set()",
@@ -162,10 +164,9 @@ def test_a_build_that_resolves_nothing_fails_a10(tmp_path: Path) -> None:
     )
 
 
-def test_a_build_that_hides_every_statement_fails_a10(tmp_path: Path) -> None:
-    copy = scratch_package(tmp_path)
+def test_a_build_that_hides_every_statement_fails_a10(scratch_package: Path) -> None:
     plant_fails(
-        copy,
+        scratch_package,
         "tests/masking/a10/test_gate.py::test_statement_text_keeps_a_known_word",
         "engine/sqltext/__init__.py",
         "return _statement_text(masker, sql, LEXER.scan(sql, dialect))",
@@ -173,10 +174,9 @@ def test_a_build_that_hides_every_statement_fails_a10(tmp_path: Path) -> None:
     )
 
 
-def test_a_build_that_hides_every_error_fails_a10(tmp_path: Path) -> None:
-    copy = scratch_package(tmp_path)
+def test_a_build_that_hides_every_error_fails_a10(scratch_package: Path) -> None:
     plant_fails(
-        copy,
+        scratch_package,
         "tests/masking/a10/test_gate.py::test_error_text_keeps_a_known_word_in_errors",
         "engine/sqltext/__init__.py",
         "return render_error_text(masker, source, dialect, known, keep_frames)",
@@ -184,12 +184,11 @@ def test_a_build_that_hides_every_error_fails_a10(tmp_path: Path) -> None:
     )
 
 
-def test_a_sqlite_only_input_is_refused(tmp_path: Path) -> None:
-    copy = scratch_package(tmp_path)
+def test_a_sqlite_only_input_is_refused(scratch_package: Path) -> None:
     # Restricting the fixture corpus models a SQLite-only run; the same A10 row must reject it.
     env = os.environ.copy()
     env["SHARPIT_A10_SQLITE_ONLY"] = "1"
-    env["PYTHONPATH"] = os.pathsep.join((str(copy.parent), str(ROOT), env.get("PYTHONPATH", "")))
+    env["PYTHONPATH"] = os.pathsep.join((str(scratch_package.parent), str(ROOT), env.get("PYTHONPATH", "")))
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", FAMILY_TEST],
         cwd=ROOT,
@@ -277,10 +276,10 @@ def test_every_surface_is_wired(surface: str) -> None:
     assert _forwarding_uses(tree, surface) == []
 
 
-def test_a_surface_calling_a_forwarder_fails_wiring(tmp_path: Path) -> None:
+def test_a_surface_calling_a_forwarder_fails_wiring(scratch_package: Path) -> None:
     anchor = '    return error_text(ctx.masker, text, dialect) or text.split(" (", 1)[0]'
     plant_fails(
-        scratch_package(tmp_path),
+        scratch_package,
         "tests/masking/a10/test_gate.py::test_every_surface_is_wired[engine/collectors/data.py]",
         "engine/collectors/data.py",
         anchor,
@@ -300,9 +299,9 @@ FORWARDER_FORMS = {
 
 
 @pytest.mark.parametrize("form", FORWARDER_FORMS)
-def test_a_forwarder_reached_by_another_import_form_fails_wiring(form: str, tmp_path: Path) -> None:
+def test_a_forwarder_reached_by_another_import_form_fails_wiring(form: str, scratch_package: Path) -> None:
     plant_fails(
-        scratch_package(tmp_path),
+        scratch_package,
         "tests/masking/a10/test_gate.py::test_every_surface_is_wired[engine/collectors/data.py]",
         "engine/collectors/data.py",
         DATA_ANCHOR,
@@ -327,11 +326,10 @@ def test_fixture_rows_reach_unsupported_no_more_than_the_ceiling() -> None:
     assert len(hidden) <= UNSUPPORTED_CEILING, hidden[:5]
 
 
-def test_a_blanket_hide_build_fails_a10(tmp_path: Path) -> None:
+def test_a_blanket_hide_build_fails_a10(scratch_package: Path) -> None:
     """``resolve`` is correct and ``statement_text`` hides every statement: A10 must fail, not pass on nothing."""
-    copy = scratch_package(tmp_path)
     plant_fails(
-        copy,
+        scratch_package,
         "tests/masking/a10/test_gate.py::test_statement_text_keeps_a_known_word",
         "engine/sqltext/__init__.py",
         "        if dialect is Dialect.UNSUPPORTED:  # after the None check",
@@ -339,11 +337,10 @@ def test_a_blanket_hide_build_fails_a10(tmp_path: Path) -> None:
     )
 
 
-def test_a_hide_on_an_unwired_site_is_caught(tmp_path: Path) -> None:
+def test_a_hide_on_an_unwired_site_is_caught(scratch_package: Path) -> None:
     """A surface that passes ``UNSUPPORTED`` by hand hides a proven PostgreSQL span: A10's span row must fail."""
-    copy = scratch_package(tmp_path)
     plant_fails(
-        copy,
+        scratch_package,
         "tests/masking/a10/test_spans.py::test_span_rows_read_names_and_application_evidence",
         "engine/capture/traces.py",
         "    return statement_text(masker, text, dialect)\n",
@@ -351,11 +348,10 @@ def test_a_hide_on_an_unwired_site_is_caught(tmp_path: Path) -> None:
     )
 
 
-def test_a_build_without_the_strict_pass_fails_a2(tmp_path: Path) -> None:
+def test_a_build_without_the_strict_pass_fails_a2(scratch_package: Path) -> None:
     """The table's ``MUTE`` build: the last pass over raw text removed, so a secret a literal split shows its tail."""
-    copy = scratch_package(tmp_path)
     plant_fails(
-        copy,
+        scratch_package,
         "tests/masking/test_unsupported_identity.py::test_the_strict_last_pass_keeps_the_tail_hidden[userinfo-POSTGRESQL]",
         "engine/sqltext/__init__.py",
         "    rendered = normalized if not relaxed and sql.isascii() else shown(sql, scan, relaxed, MASK, secret, cuts)",

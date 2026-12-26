@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tests.masking.a10.conftest import plant_fails, scratch_package
+from tests.masking.a10.conftest import plant_fails
 
 from sharpit.engine.capture.traces import SpanBuffer
 from sharpit.engine.masking import Exposure, Masker
@@ -95,17 +95,16 @@ def test_a_mysql_span_error_and_status_use_span_dialect() -> None:
     assert "[SQL: select " in detail["spans"][0]["statusMessage"]
 
 
-def test_a_span_error_and_status_dialect_routes_fail_when_planted(tmp_path: Path) -> None:
-    package = scratch_package(tmp_path)
+def test_a_span_error_and_status_dialect_routes_fail_when_planted(scratch_package: Path) -> None:
     plant_fails(
-        package,
+        scratch_package,
         "tests/masking/a10/test_spans.py::test_a_mysql_span_error_and_status_use_span_dialect",
         "engine/capture/traces.py",
         "error_text(masker, value if isinstance(value, (str, BaseException)) else _text(value), dialect)",
         "error_text(masker, value if isinstance(value, (str, BaseException)) else _text(value), Dialect.UNSUPPORTED)",
     )
     plant_fails(
-        package,
+        scratch_package,
         "tests/masking/a10/test_spans.py::test_a_mysql_span_error_and_status_use_span_dialect",
         "engine/capture/traces.py",
         "None if span.status.description is None else error_text(self.masker, span.status.description, dialect)",

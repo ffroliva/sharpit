@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 import sqlalchemy as sa
-from tests.masking.a10.conftest import a10_surface, fixture_rows, plant_fails, scratch_package
+from tests.masking.a10.conftest import a10_surface, fixture_rows, plant_fails
 
 from engine.testsession.tsfakes import NODE, event
 from sharpit.engine import sqltext
@@ -67,10 +67,9 @@ def test_a_session_sql_uses_its_engine_dialect(monkeypatch: pytest.MonkeyPatch) 
         engine.dispose()
 
 
-def test_a_build_that_skips_the_session_exception_chain_fails_a10(tmp_path: Path) -> None:
-    copy = scratch_package(tmp_path)
+def test_a_build_that_skips_the_session_exception_chain_fails_a10(scratch_package: Path) -> None:
     plant_fails(
-        copy,
+        scratch_package,
         EXCEPTION_TEST,
         "engine/testsession/sink.py",
         "resolve(exc, (ExceptionDialectSource(),), DialectContext(lambda: None))",
@@ -78,10 +77,9 @@ def test_a_build_that_skips_the_session_exception_chain_fails_a10(tmp_path: Path
     )
 
 
-def test_a_build_that_skips_the_session_sql_event_fails_a10(tmp_path: Path) -> None:
-    copy = scratch_package(tmp_path)
+def test_a_build_that_skips_the_session_sql_event_fails_a10(scratch_package: Path) -> None:
     plant_fails(
-        copy,
+        scratch_package,
         SQL_TEST,
         "engine/testsession/sink.py",
         "event_dialect(event, lambda: None)",

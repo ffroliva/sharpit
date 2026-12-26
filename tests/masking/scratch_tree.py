@@ -18,12 +18,17 @@ def compiled(copy: Path) -> Path:
 def restored(target: Path) -> Iterator[None]:
     """The module ``target`` is read from its source for one run, then gets its own bytes back.
 
-    A run on the tree sets ``PYTHONDONTWRITEBYTECODE``: bytecode of a planted module must not outlive the plant.
+    Its bytecode goes before the run and after it, so neither the pristine nor the planted one is ever read instead.
     """
     pristine = target.read_bytes()
-    for cached in (target.parent / "__pycache__").glob(f"{target.stem}.*.pyc"):
-        cached.unlink()
+    _forget_bytecode(target)
     try:
         yield
     finally:
         target.write_bytes(pristine)
+        _forget_bytecode(target)
+
+
+def _forget_bytecode(target: Path) -> None:
+    for cached in (target.parent / "__pycache__").glob(f"{target.stem}.*.pyc"):
+        cached.unlink()
