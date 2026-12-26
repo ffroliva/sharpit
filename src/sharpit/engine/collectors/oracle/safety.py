@@ -7,6 +7,7 @@ is out of reach: a bare word without parentheses can be a column or a stored fun
 
 from __future__ import annotations
 
+import functools
 import re
 
 MARKER = "/* sharpit:oracle */ "
@@ -110,14 +111,68 @@ FORBIDDEN = (
     r"\bHOST_NAME\b",
     r"\bSERVER_HOST\b",
 )
-_TARGET = re.compile(r"\b(?:FROM|JOIN)\s+([^\s,()]+)", re.IGNORECASE)
+_FORBIDDEN = re.compile("|".join(FORBIDDEN), re.IGNORECASE)
+_START = MARKER + "SELECT "
+_CAP = " FETCH FIRST :cap ROWS ONLY"
+_OWN_CONTAINER = "con_id = TO_NUMBER(SYS_CONTEXT('USERENV', 'CON_ID'))"
+_CLAUSES = frozenset({"SELECT", "FROM", "WHERE", "GROUP", "HAVING", "ORDER", "UNION"})
+_BEFORE_A_SOURCE = frozenset({"FROM", "JOIN", "APPLY"})
+_FUNCTIONS = "COUNT DECODE GREATEST LEAST MAX MIN NVL ROUND SUM SYS_CONTEXT TO_CHAR TO_NUMBER UPPER"
+_BEFORE_A_PARENTHESIS = frozenset(f"{_FUNCTIONS} AND EXISTS FROM IN JOIN NOT ON OR WHERE".split())
+_LITERAL = re.compile(r"'[^']*+'")
+_WORD = re.compile(r"[\w$#]++(?:\s*\.\s*[\w$#]++)*+|\S")  # a name with its dots is one word
+_FOREIGN_SIGN = re.compile(r"""[^\w\s$#.:,()=<>!+*/|-]|--|/\*""")  # quotes, ";", "@", comments and hints
 
 
+def _words(body: str) -> list[str]:
+    return ["".join(word.split()).upper() for word in _WORD.findall(body)]
+
+
+def _known_source(source: str, following: str) -> bool:
+    return source in ALLOWED_OBJECTS or (source == "(" and following == "SELECT")
+
+
+def _joins_by_comma(words: list[str]) -> bool:
+    """Whether a FROM clause has a comma of its own, behind which a source would go unseen."""
+    clauses = [""]  # the clause at each depth of parentheses
+    for word in words:
+        if word in _CLAUSES:
+            clauses[-1] = word
+        elif word == "(":
+            clauses.append("")
+        elif word == ")" and len(clauses) > 1:
+            clauses.pop()
+        elif word == "," and clauses[-1] == "FROM":
+            return True
+    return False
+
+
+def _unknown_names(words: list[str]) -> bool:
+    """Whether a dotted name is neither an allow-listed object nor a column of one: it can be a call of a package."""
+    aliases = {alias for source, alias in zip(words, words[1:], strict=False) if source in ALLOWED_OBJECTS}
+    dotted = [word for word in words if "." in word[1:] and not word[0].isdigit()]
+    return any(word not in ALLOWED_OBJECTS and word.rpartition(".")[0] not in aliases for word in dotted)
+
+
+@functools.lru_cache(maxsize=256)
 def violations(sql: str) -> tuple[str, ...]:
     """The rules a statement breaks, by name and without its text; none for a statement that may be sent."""
-    if not sql.startswith(MARKER + "SELECT "):
-        return ("marker",)
-    if not sql.endswith(" FETCH FIRST :cap ROWS ONLY"):
-        return ("row cap",)
-    known = all(target.upper() in ALLOWED_OBJECTS for target in _TARGET.findall(sql))
-    return () if known else ("source",)
+    body = _LITERAL.sub(" 0 ", sql.removeprefix(MARKER))
+    words = _words(body)
+    sources = zip(words, words[1:], [*words[2:], ""], strict=False)
+    con_views = sum(word.startswith("SYS.V_$CON_") for word in words)
+    broken = {
+        "marker": not sql.startswith(_START),
+        "row cap": not sql.endswith(_CAP),
+        "licence or privacy": _FORBIDDEN.search(sql) is not None,
+        "sign": _FOREIGN_SIGN.search(body) is not None,
+        "source": any(word in _BEFORE_A_SOURCE and not _known_source(*after) for word, *after in sources),
+        "comma join": _joins_by_comma(words),
+        "name": _unknown_names(words),
+        "call": any(
+            after == "(" and word[0].isalnum() and word not in _BEFORE_A_PARENTHESIS
+            for word, after in zip(words, words[1:], strict=False)
+        ),
+        "own container": sql.count(_OWN_CONTAINER) < con_views,
+    }
+    return tuple(rule for rule, is_broken in broken.items() if is_broken)

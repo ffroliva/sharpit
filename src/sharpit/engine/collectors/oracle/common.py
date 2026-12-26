@@ -28,7 +28,7 @@ from sharpit.engine.collectors.oracle.dto import (
 from sharpit.engine.collectors.oracle.limits import RowLimits
 from sharpit.engine.collectors.oracle.queries import Row, Rows
 from sharpit.engine.collectors.oracle.values import counter, exposed, text
-from sharpit.engine.dbread import ReadBudget
+from sharpit.engine.dbread import ReadBudget, datasource_status
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.sqla.readonly import ORACLE_LOST, oracle_code
 
@@ -89,7 +89,9 @@ class SectionState:
             self.reasons.append(message)
 
     def took(self, rows: Rows) -> None:
-        """What a statement says about its rows."""
+        """What a statement says about its rows: that there are more, or that the time ended before the last one."""
+        self.truncated = self.truncated or rows.truncated
+        self.reason(rows.reason)
 
     def suggest(self, hint: str) -> None:
         """The first hint stays."""
@@ -190,7 +192,10 @@ class State:
 
     def query(self, source: str, sql: str, binds: Mapping[str, Any], cap: int, scope: str) -> Outcome:
         """Send one statement; a refusal by the server is an outcome. An error without an Oracle code is raised: it is
-        sharpit's own refusal or a defect, and says nothing about ``source``."""
+        sharpit's own refusal or a defect, and says nothing about ``source``.
+
+        SQLAlchemy gives the connection up for more codes than ``ORACLE_LOST`` names, and then refuses every statement
+        with an error of its own. What was read before stays in the report."""
         if self.lost:
             return Outcome(None, reason="Skipped after connection failure.")
         if self.budget.exhausted():
@@ -199,10 +204,11 @@ class State:
             rows = queries.read(self.conn, sql, binds, cap, self.budget)
         except Exception as exc:
             code = oracle_code(exc)
-            if not code:
+            self.lost = code in ORACLE_LOST or self.conn.invalidated
+            if not code and not self.lost:
                 raise
-            self.lost = code in ORACLE_LOST
-            return self._unread(source, scope, Outcome(None, code in queries.DENIED, queries.reason_of(exc, source)))
+            reason = queries.CONNECTION_LOST if self.lost else queries.reason_of(exc, source)
+            return self._unread(source, scope, Outcome(None, code in queries.DENIED, reason))
         self._capability(source, scope, "READABLE", rows.reason)
         return Outcome(rows)
 
@@ -213,14 +219,13 @@ class State:
     def _capability(self, source: str, scope: str, readability: str, reason: str | None) -> None:
         if any(known["source"] == source for known in self.capabilities):
             return
-        levels = {UNKNOWN: UNKNOWN, "BASIC": "DISABLED"}
         self.capabilities.append(
             {
                 "id": source.lower().replace("sys.", ""),
                 "source": source,
                 "scope": scope,
                 "readability": readability,
-                "collection": levels.get(self.statistics_level, "ENABLED"),
+                "collection": UNKNOWN,  # data_source fills it in: a view states the level, and is read itself
                 "reason": reason,
             }
         )
@@ -230,16 +235,11 @@ def _not_blank(value: object) -> str | None:
     return str(value) if value is not None and str(value).strip() else None
 
 
-def _status(sections: list[Section], lost: bool) -> str:
-    if not any(section["status"] == "AVAILABLE" for section in sections):
-        return "ERROR"
-    complete = all(s["status"] == "AVAILABLE" and s["reason"] is None and not s["truncated"] for s in sections)
-    return "READ" if complete and not lost else "PARTIAL"
-
-
 def data_source(state: State) -> DataSource:
     """The report's entry for a finished read; it owns its lists. ``changes`` come from a comparison of two reads."""
     sections = [section_dto(section) for section in state.sections.values()]
+    truncated = any(section["truncated"] for section in sections)
+    collection = {UNKNOWN: UNKNOWN, "BASIC": "DISABLED"}.get(state.statistics_level, "ENABLED")
     return {
         "name": state.name,
         "schemaName": state.exposed("oracle.schema", state.current_schema),
@@ -256,11 +256,11 @@ def data_source(state: State) -> DataSource:
         "statisticsLevel": state.statistics_level,
         "racCluster": state.rac_cluster,
         "probeSid": counter(state.context.get("sid")),
-        "status": _status(sections, state.lost),
+        "status": datasource_status(sections, truncated or state.lost),
         "message": None,
         "readStartedAt": state.started_at,
         "readAt": now_ms(),
-        "capabilities": list(state.capabilities),
+        "capabilities": [{**known, "collection": collection} for known in state.capabilities],
         "sections": sections,
         "vitalSigns": list(state.vital_signs),
         "timeModel": list(state.time_model),
@@ -274,48 +274,16 @@ def data_source(state: State) -> DataSource:
         "undoIntervals": list(state.undo_intervals),
         "settings": list(state.settings),
         "changes": [],
-        "truncated": any(section["truncated"] for section in sections),
+        "truncated": truncated,
     }
 
 
 def empty_data_source(name: str, message: str) -> DataSource:
     """The report's entry for a data source that could not be read."""
-    return {
-        "name": name,
-        "schemaName": None,
-        "sessionUser": None,
-        "containerName": None,
-        "containerId": None,
-        "instanceName": None,
-        "instanceNumber": None,
-        "databaseName": None,
-        "databaseRole": None,
-        "serviceName": None,
-        "serverVersion": None,
-        "serverBanner": None,
-        "statisticsLevel": None,
-        "racCluster": None,
-        "probeSid": None,
-        "status": "ERROR",
-        "message": message,
-        "readStartedAt": None,
-        "readAt": now_ms(),
-        "capabilities": [],
-        "sections": [],
-        "vitalSigns": [],
-        "timeModel": [],
-        "sessions": [],
-        "lockWaits": [],
-        "statements": [],
-        "waitEvents": [],
-        "tables": [],
-        "indexes": [],
-        "tablespaces": [],
-        "undoIntervals": [],
-        "settings": [],
-        "changes": [],
-        "truncated": False,
-    }
+    policy = Exposure.MASKED
+    unread = data_source(State(None, ReadBudget(0.0), RowLimits(), Masker(policy, True), policy, name, {}))
+    nothing: DataSource = {**unread, "sections": [], "statisticsLevel": None, "readStartedAt": None}
+    return {**nothing, "status": "ERROR", "message": message}
 
 
 def insight_report(

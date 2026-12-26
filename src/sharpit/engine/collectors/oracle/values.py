@@ -11,9 +11,8 @@ _MAX_TEXT = 400
 _MAX_DIGITS = 200  # an Oracle NUMBER has at most 126 digits before the point
 _EXACT_FLOAT = 2**53  # from here on a float may stand for a neighbour of the number the server sent
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\s]+")
-_RUN = re.compile(r'(?:"[^"]*"|\S)++')  # a word; a quoted part may hold spaces
 _SCHEME = re.compile(r"[a-z][\w+.-]*://", re.IGNORECASE | re.ASCII)
-_URL_LOGIN_PARAMETER = re.compile(r"([?&;](?:user|username|password|passwd|pwd)=)[^&;\s]*", re.IGNORECASE)
+_LOGIN_PARAMETER = re.compile(r"([?&;]user(?:name)?=|(?:passw(?:or)?d|pwd)=)[^&;\s]*", re.IGNORECASE)
 
 
 def _decimal(value: object) -> Decimal | None:
@@ -74,22 +73,26 @@ def multiply_exact(left: object, right: object) -> str | None:
     return None if a is None or b is None else str(int(a) * int(b))
 
 
-def _hide_login(m: re.Match[str]) -> str:
-    """Hide what stands before the last ``@`` of a word that has a ``/`` there: ``user/password@host``, the form
-    python-oracledb and SQL*Plus take. A path with an ``@`` in it is hidden too."""
-    run = m[0]
-    at = run.rfind("@")
-    scheme = _SCHEME.match(run)
-    start = scheme.end() if scheme else 0
-    if at <= start or run[start:at] == MASK or "/" not in run[:at]:
-        return run
-    return f"{run[:start]}{MASK}{run[at:]}"
+def _hide_login(value: str) -> str:
+    """Hide from the first word with a ``/`` up to the last ``@``: ``user/password@host``, the form python-oracledb and
+    SQL*Plus take, where a password can hold spaces, quotes, ``/`` and ``@``. What else stands between is hidden too.
+
+    ``user/password`` without an ``@`` is shown: nothing tells it from a path."""
+    at = value.rfind("@")
+    slash = value.find("/", 0, max(at, 0))
+    if slash < 0:
+        return value
+    before = value[:slash]
+    start = 0 if not before else slash if before[-1].isspace() else slash - len(before.rsplit(None, 1)[-1])
+    if '"' in before:  # a quoted name can hold spaces
+        start = min(start, before.index('"'))
+    scheme = _SCHEME.match(value, start)
+    return f"{value[: scheme.end() if scheme else start]}{MASK}{value[at:]}"
 
 
 def _redact(value: str) -> str:
     """Hide credentials of a connection string, under every exposure (BootUI's ``CredentialRedaction``)."""
-    shown = _URL_LOGIN_PARAMETER.sub(rf"\1{MASK}", mask_shown(value))
-    return _RUN.sub(_hide_login, shown) if "@" in shown else shown
+    return _hide_login(_LOGIN_PARAMETER.sub(rf"\1{MASK}", mask_shown(value)))
 
 
 def text(value: object, masker: Masker) -> str | None:
