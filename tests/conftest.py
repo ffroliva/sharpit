@@ -167,16 +167,19 @@ class _CheckedModule(pytest.Module):
         found = sqlalchemy_imports_without_marker(self.path.read_text(encoding="utf-8"))
         if found:
             pytest.fail(f"{self.path.name} {NEEDS_SQLALCHEMY_MISSING.format(', '.join(found))}", pytrace=False)
+        return super().collect()
+
+    def _getobj(self) -> Any:  # imports the module; not in collect, before which an older pytest-asyncio imports it
         connect = sqlite3.connect
         try:
-            collected = super().collect()  # imports the module; its own error is the one to show
+            module = super()._getobj()  # its own error is the one to show
         finally:
             if patched := sqlite3.connect is not connect:
                 reset_sqlite_source()
                 sqlite3.connect = connect  # the files collected after this one are not the ones at fault
         if patched:
             pytest.fail(f"{self.path.name} {SQLITE_LEFT_PATCHED}", pytrace=False)
-        return collected
+        return module
 
 
 def pytest_pycollect_makemodule(module_path: Path, parent: Any) -> pytest.Module:
