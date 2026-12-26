@@ -1131,9 +1131,8 @@
     },
     {
       "name": "bootui.vulnerabilities.nexus-iq.base-uri",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for vulnerabilities_nexus_iq_base_uri",
-      "reason": "Dependency providers (BootUI 2.8.0, PR #1898); sharpit ports them in 0.13.0."
+      "status": "matched",
+      "difference": null
     },
     {
       "name": "bootui.vulnerabilities.nexus-iq.stage-id",
@@ -1143,15 +1142,13 @@
     },
     {
       "name": "bootui.vulnerabilities.nexus-iq.token",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for vulnerabilities_nexus_iq_token",
-      "reason": "Dependency providers (BootUI 2.8.0, PR #1898); sharpit ports them in 0.13.0."
+      "status": "matched",
+      "difference": null
     },
     {
       "name": "bootui.vulnerabilities.nexus-iq.username",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for vulnerabilities_nexus_iq_username",
-      "reason": "Dependency providers (BootUI 2.8.0, PR #1898); sharpit ports them in 0.13.0."
+      "status": "matched",
+      "difference": null
     },
     {
       "name": "bootui.vulnerabilities.osv-base-uri",

@@ -37,6 +37,7 @@ from sharpit.engine.collectors.vulns.dependency_track import (
 from sharpit.engine.collectors.vulns.epss import EpssClient, canonical_cve_id
 from sharpit.engine.collectors.vulns.interpreter import Finding, compare_versions
 from sharpit.engine.collectors.vulns.inventory import Package
+from sharpit.engine.collectors.vulns.nexus_iq import NEXUS_IQ_ID, NEXUS_IQ_NAME, create_nexus_iq
 from sharpit.engine.collectors.vulns.osv import OsvClient
 from sharpit.engine.collectors.vulns.osv_provider import (
     ADVISORY_FETCH_CONCURRENCY as ADVISORY_FETCH_CONCURRENCY,
@@ -81,7 +82,7 @@ def _osv(settings: SharpitSettings) -> VulnerabilityProvider:
 
 PROVIDERS: tuple[ProviderSpec, ...] = (
     ProviderSpec(OSV_ID, DEFAULT_SCANNER, ("", "osv.dev"), _osv),
-    ProviderSpec("nexus-iq", "Sonatype Nexus IQ"),
+    ProviderSpec(NEXUS_IQ_ID, NEXUS_IQ_NAME, factory=create_nexus_iq),
     ProviderSpec(DEPENDENCY_TRACK_ID, DISPLAY_NAME, factory=create_dependency_track),
     ProviderSpec("snyk", "Snyk"),
 )

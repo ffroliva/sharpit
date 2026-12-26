@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `SHARPIT_VULNERABILITIES_PROVIDER=nexus-iq`, ported from BootUI, asks a Sonatype Nexus IQ server (Sonatype Lifecycle)
+  for the advisories of the installed packages. It needs the server address, a user name and a token
+  (`SHARPIT_VULNERABILITIES_NEXUS_IQ_*`), and no registered application. A package that Nexus IQ does not recognize, or
+  an answer that cannot be matched to the request, makes the scan `PARTIAL`. The provider was checked against Sonatype's
+  documentation and test servers, not against a real Nexus IQ server.
 - `SHARPIT_VULNERABILITIES_PROVIDER=dependency-track`, ported from BootUI, reads the findings of one OWASP
   Dependency-Track project for the installed packages. It needs the server address, an API key with `VIEW_PORTFOLIO` and
   `VIEW_VULNERABILITY`, and the project (`SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_*`). It only reads: no bill of

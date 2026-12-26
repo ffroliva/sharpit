@@ -154,7 +154,8 @@ def test_metadata_only_does_not_echo_the_provider_setting(tmp_state_dir: Path):
     }
     for name, response in surfaces.items():
         assert (
-            "Unknown SHARPIT_VULNERABILITIES_PROVIDER. Supported providers: osv, dependency-track." in response.text
+            "Unknown SHARPIT_VULNERABILITIES_PROVIDER. "
+            "Supported providers: osv, nexus-iq, dependency-track." in response.text
         ), name
         assert "pasted-value" not in response.text, name
 
