@@ -225,3 +225,15 @@ def test_harness_never_imports_the_bare_conftest_module() -> None:
     tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
     bare = [node.lineno for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module == "conftest"]
     assert bare == [], f"test_overhead_harness.py imports the bare 'conftest' module at lines {bare}"
+
+
+def test_a_module_that_times_in_a_child_process_is_skipped_while_a_coverage_tracer_runs() -> None:
+    here = Path(__file__).resolve()
+    sources = {path: path.read_text(encoding="utf-8") for path in here.parent.rglob("test_*.py") if path != here}
+    in_child = {path.name: text for path, text in sources.items() if "Paired(*" in text}
+    assert in_child, "no module builds a Paired from a child's numbers: this check looks for the wrong text"
+    fixtures = {name: (text.count("def measured("), text.count("def built_in(")) for name, text in in_child.items()}
+    unguarded = [
+        name for name, text in in_child.items() if text.count("    skip_under_coverage()") < sum(fixtures[name])
+    ]
+    assert unguarded == []
