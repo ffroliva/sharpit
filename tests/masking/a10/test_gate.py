@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 import sqlalchemy as sa
 from tests.masking.a10.conftest import a10_surface, fixture_rows, plant_fails
+from tests.masking.scratch_tree import shared_copy
 
 from sharpit.engine import sqltext
 from sharpit.engine.capture.sqltrace import SqlTraceRecorder
@@ -357,3 +358,18 @@ def test_a_build_without_the_strict_pass_fails_a2(scratch_package: Path) -> None
         "    rendered = normalized if not relaxed and sql.isascii() else shown(sql, scan, relaxed, MASK, secret, cuts)",
         "    rendered = normalized",
     )
+
+
+@pytest.mark.parametrize("stays", [False, True], ids=["put-back", "stays"])
+def test_a_plant_that_stays_in_the_shared_copy_fails_the_folder(tmp_path: Path, stays: bool) -> None:
+    package = tmp_path / "package"
+    package.mkdir()
+    (package / "module.py").write_text("own", encoding="utf-8")
+    shared = shared_copy(package, tmp_path / "copy")
+    copy = shared.__enter__()
+    if stays:
+        (copy / "module.py").write_text("planted", encoding="utf-8")
+        with pytest.raises(AssertionError, match=r"module\.py"):
+            shared.__exit__(None, None, None)
+    else:
+        shared.__exit__(None, None, None)

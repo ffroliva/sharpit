@@ -29,7 +29,7 @@ from typing import NamedTuple
 import pytest
 from tests.masking import mutant_worker, sql_corpus
 from tests.masking import test_statement_surfaces as gates
-from tests.masking.scratch_tree import compiled, restored
+from tests.masking.scratch_tree import compiled, restored, sources
 
 from sharpit.engine import sqltext
 from sharpit.engine.capture import sqlscan, sqltrace
@@ -332,19 +332,11 @@ def _kill(mutant: Mutant, tree: Path, seeds: tuple[int, ...] = SEEDS) -> tuple[i
         return _base(mutant.surface, seeds)[mutant.gate], _run_worker(src, mutant.surface, seeds)[mutant.gate]
 
 
-def _sources(package: Path) -> dict[Path, bytes]:
-    return {
-        path.relative_to(package): path.read_bytes()
-        for path in package.rglob("*")
-        if path.is_file() and "__pycache__" not in path.parts and "static" not in path.parts
-    }
-
-
 def test_each_mutant_runs_on_an_otherwise_pristine_tree(tmp_path: Path) -> None:
     package = Path(sqltrace.__file__).resolve().parents[2]
     copy = _scratch_copy(tmp_path)
     target = _mutate(copy, MUTANTS["array_space"]).relative_to(copy)
-    expected = _sources(package)
+    expected = sources(package)
     actual = {path.relative_to(copy): path.read_bytes() for path in copy.rglob("*") if path.is_file()}
     assert {path: contents for path, contents in actual.items() if path != target} == {
         path: contents for path, contents in expected.items() if path != target
@@ -389,17 +381,17 @@ def test_mutants_take_turns_on_one_tree_and_leave_it_pristine(
         raise AssertionError("a mutant copied the package again")
 
     monkeypatch.setattr(shutil, "copytree", no_copy)
-    pristine = _sources(Path(sqltrace.__file__).resolve().parents[2])
+    pristine = sources(Path(sqltrace.__file__).resolve().parents[2])
     for name in ("true", "exponent"):  # the lexer, and a module the mutant names
         target = _relative_module(MUTANTS[name])
         with _planted(mutant_tree, MUTANTS[name]):
-            planted = _sources(mutant_tree)
+            planted = sources(mutant_tree)
             assert {path for path in pristine if planted[path] != pristine[path]} == {target}
             assert not list((mutant_tree / target).parent.glob(f"__pycache__/{target.stem}.*.pyc"))
-        assert _sources(mutant_tree) == pristine
+        assert sources(mutant_tree) == pristine
     base, mutated = _kill(MUTANTS["true"], mutant_tree)
     assert mutated > base
-    assert _sources(mutant_tree) == pristine
+    assert sources(mutant_tree) == pristine
 
 
 def test_the_unmutated_counts_are_computed_once_per_surface(mutant_tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
