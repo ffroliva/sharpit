@@ -69,7 +69,7 @@ class MonitoringTool:
             monitoring, tool_id = self.monitoring, self.tool_id
             steps: list[Callable[[], object]] = [partial(monitoring.set_events, tool_id, 0)]
             # below 3.14 freeing the id leaves local events set for its next owner
-            codes = [code for ref in list(self._local.values()) if (code := ref()) is not None]
+            codes = [code for ref in self._local.values() if (code := ref()) is not None]
             steps += [partial(monitoring.set_local_events, tool_id, code, 0) for code in codes]
             steps += [partial(monitoring.register_callback, tool_id, event, None) for event in self._events]
             if (clear_tool_id := getattr(monitoring, "clear_tool_id", None)) is not None:
