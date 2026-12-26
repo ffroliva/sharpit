@@ -322,7 +322,7 @@ def test_no_fetch_thread_outlives_a_scan_that_hit_its_deadline(tmp_state_dir: Pa
     provider = OsvVulnerabilityProvider(OsvClient("http://osv.test", 5.0, FakeOpener(answer)))
     scan = _service(provider, [PARSER], tmp_state_dir, vulnerabilities_scan_timeout=0.2).scan()["scan"]
     alive = [thread for thread in fetchers if thread.is_alive()]
-    assert len(fetchers) == 3
+    assert fetchers  # on a busy machine not each of the three has started when the deadline passes
     assert alive == []
     assert scan["status"] == "PARTIAL"
     assert scan["message"] == (

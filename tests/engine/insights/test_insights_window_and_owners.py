@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import logging
 from collections.abc import Iterator
@@ -183,6 +184,7 @@ def test_dropped_events_mark_capture_interrupted() -> None:
 
 def test_a_disabled_source_is_refused_without_marking_the_window_incomplete(handles: list[Any]) -> None:
     # derived: BootUI v2.8.0 RuntimeJournal.offer returns before counting when settings.records(source) is false
+    gc.collect()  # a failed task that an earlier test left behind is logged when it is collected: not during this test
     app = _app()
     handle = _installed(handles, app, runtime_journal_sources=("http",))
     with TestClient(app) as client:
