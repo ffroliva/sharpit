@@ -458,7 +458,7 @@ def test_a_docs_only_push_skips_expensive_ci_and_keeps_required_checks() -> None
         "masking-gates",
         "live",
     ):
-        assert "if: needs.changes.outputs.code == 'true'" in JOBS[job], job
+        assert re.search(r"^    if: .*needs\.changes\.outputs\.code == 'true'", JOBS[job], re.MULTILINE), job
 
 
 def _run_change_detector(
@@ -804,6 +804,25 @@ def test_the_job_count_never_rises() -> None:
     assert sum(_matrix_jobs(body) for body in JOBS.values()) == 52
 
 
+SECOND_WAVE = {"test-shard-locked", "lowest-shard", "no-sqlalchemy-shard", "live"}
+
+
+def test_the_jobs_that_set_the_wall_are_queued_before_the_other_legs() -> None:
+    """GitHub serves an older batch of jobs first: the second wave waits for `ui`, whatever its result."""
+    heavy = {name for name, body in JOBS.items() if _matrix_jobs(body) > 1} - {"test"} | {"lint", "vitest", "wheel"}
+    assert heavy >= SECOND_WAVE
+    for name in heavy:
+        needs, condition = (
+            next(line for line in JOBS[name].splitlines() if line.startswith(f"    {key}: ")).split(": ", 1)[1]
+            for key in ("needs", "if")
+        )
+        if name in SECOND_WAVE:
+            assert needs.startswith("[changes, ui]"), name
+            assert condition.startswith("${{ !cancelled() && needs.changes.outputs.code == 'true'"), name
+        else:
+            assert needs.split(" #")[0] == "changes", name
+
+
 def test_the_required_critical_path_is_listed_before_live() -> None:
     """The shards (Windows first) and the coverage leg set the required wall; the not-required live legs go last."""
     names = list(JOBS)
@@ -1016,7 +1035,7 @@ def test_locked_ubuntu_312_and_314_run_on_push_only() -> None:
         "ubuntu-latest3.12": [(i, 4) for i in range(1, 5)],
         "ubuntu-latest3.14": [(i, 4) for i in range(1, 5)],
     }
-    assert "if: needs.changes.outputs.code == 'true' && github.event_name != 'pull_request'" in locked
+    assert "needs.changes.outputs.code == 'true' && github.event_name != 'pull_request' }}" in locked
     assert set(_legs("test-shard")) == {"windows-latest3.14"}, "the pull-request job is the Windows leg alone"
     assert "github.event_name" not in JOBS["test-shard"]
     assert re.search(r"^  workflow_dispatch:", _on_header(), re.MULTILINE), "dispatch must run the locked legs too"

@@ -148,6 +148,13 @@ What the numbers say:
 - **The pool is.** ~52 jobs share an account-wide pool of ~20 runners with every other lane's runs; in 43183266267
   only 10-14 of ours ran at once and Windows shards started 4-8 minutes in. Job order in the file does not change
   which job gets a runner first.
+- **An older batch of jobs is served first.** Jobs created together start in random order, but in six push runs the
+  older of two waiting batches went first in 68 of 68 cases. So `ci.yml` queues two waves: the Windows shards, the
+  coverage shards (`sonar` waits for all of them) and the masking gates need only `changes`; the locked 3.12 and 3.14
+  legs, `lowest`, `no-sqlalchemy` and `live` also need `ui`, the shortest job, and run whatever its result. Four release
+  pushes on 2026-12-26 with one wave took 8.6-10.7 min for 83-87 runner-min: their own jobs held 8.6-15.9 runners on
+  average while jobs waited, other workflows of this repository 2.1-3.0, and other repositories of the account 0-7.9.
+  Two waves are predicted to save 75-85 s; not yet measured.
 - **Shard times swing with what shares a worker, not with the weights.** The same `tests/test_safety_matrix.py`
   slice cost 33-69 s on five Windows shards and 464 s on the sixth: its tests ran at ~0.8 s each, then ~11 s each
   after some earlier test on that worker. Same file, 92 s on `lowest` and 382 s on Ubuntu 3.12 in one run. Candidate
