@@ -449,6 +449,137 @@ def s9_given_back(server: Server) -> None:
     clear(server)
 
 
+def s11_two_statements(server: Server) -> None:
+    """Whether the driver takes a second statement behind a SELECT in one call."""
+
+    table = f"probe_owner.two_{server.driver}"
+
+    def both(conn: sa.Connection) -> str:
+        conn.exec_driver_sql(READ_ONLY)
+        return attempt(conn, f"{ONE}; DROP TABLE {table}")
+
+    def count(conn: sa.Connection) -> str:
+        return attempt(conn, f"SELECT COUNT(*) FROM {table}")
+
+    server.once("probe_owner", lambda c: c.exec_driver_sql(f"CREATE TABLE {table} (id NUMBER(19))"))
+    server.say("S11", f"the table before: {count.__name__}", server.once("probe_owner", count))
+    server.say("S11", f"{READ_ONLY}; '{ONE}; DROP TABLE {table}' in one call", server.once("probe_owner", both))
+    server.say("S11", f"the table afterwards: {count.__name__}", server.once("probe_owner", count))
+
+
+@contextmanager
+def driver_pool(server: Server) -> Generator[sa.Engine | AsyncEngine]:
+    """An engine without a pool of its own over one session of python-oracledb's pool."""
+    options: dict[str, Any] = {
+        "user": "probe_owner",
+        "password": server.password,
+        "dsn": f"127.0.0.1:{server.port}/FREEPDB1",
+        "min": 1,
+        "max": 1,
+    }
+    if server.is_async:
+
+        async def create() -> Any:
+            return oracledb.create_pool_async(**options)
+
+        pool = server.runner.run(create())
+        engine: sa.Engine | AsyncEngine = create_async_engine(
+            "oracle+oracledb_async://", async_creator=pool.acquire, poolclass=sa.NullPool
+        )
+    else:
+        pool = oracledb.create_pool(**options)
+        engine = sa.create_engine("oracle+oracledb://", creator=pool.acquire, poolclass=sa.NullPool)
+    try:
+        yield engine
+    finally:
+        server.dispose(engine)
+        if server.is_async:
+            server.runner.run(pool.close(force=True))
+        else:
+            pool.close(force=True)
+
+
+def session_state(conn: sa.Connection) -> str:
+    """The session (its SID), the limit that stayed on it, and whether it still refuses a write."""
+    outcome = f"SID {scalar(conn, SID)}, call_timeout {driver_connection(conn).call_timeout}"
+    outcome += f", INSERT {attempt(conn, INSERT)}"
+    conn.rollback()
+    return outcome
+
+
+def s12_driver_pool(server: Server) -> None:
+    """What the next user of a driver's pool gets after a release, an invalidate(), a drop and a failed rollback."""
+
+    def begin(conn: sa.Connection) -> Any:
+        conn.exec_driver_sql(READ_ONLY)
+        driver = driver_connection(conn)
+        driver.call_timeout = 5000
+        return driver
+
+    def release(conn: sa.Connection) -> None:
+        begin(conn)
+
+    def invalidate(conn: sa.Connection) -> None:
+        begin(conn)
+        conn.invalidate()
+
+    def drop(conn: sa.Connection) -> None:
+        driver = begin(conn)
+        dropped = driver._pool.drop(driver)
+        if server.is_async:
+            sa.util.await_only(dropped)
+        conn.invalidate()
+
+    def failed_rollback(conn: sa.Connection) -> None:
+        begin(conn).call_timeout = 1  # a round trip that cannot finish in time
+        server.say("S12", "ROLLBACK with call_timeout = 1", rollback(conn))
+        server.say("S12", "the same connection after it", attempt(conn, ONE))
+
+    for end in (release, invalidate, drop, failed_rollback):
+        with driver_pool(server) as engine:
+            before = server.run(engine, session_state)
+            server.run(engine, end)
+            server.say("S12", f"{end.__name__}: the pool's session before", before)
+            server.say("S12", f"{end.__name__}: the pool's session after", server.run(engine, session_state))
+
+
+def rollback(conn: sa.Connection) -> str:
+    try:
+        conn.rollback()
+    except DBAPIError as error:
+        return code(error)
+    return "ok"
+
+
+def s13_cancelled(server: Server) -> None:
+    """What the next user of a driver's pool gets after a cancelled read (asyncio only)."""
+    if not server.is_async:
+        return
+    with driver_pool(server) as engine:
+        assert isinstance(engine, AsyncEngine)
+
+        def read(conn: sa.Connection) -> None:
+            conn.exec_driver_sql(READ_ONLY)
+            driver_connection(conn).call_timeout = 60_000
+            conn.exec_driver_sql(SLOW)
+
+        async def cancelled() -> str:
+            async with engine.connect() as conn:
+                async with asyncio.timeout(2):
+                    await conn.run_sync(read)
+            return "finished"
+
+        before = server.run(engine, session_state)
+        try:
+            outcome = server.runner.run(cancelled())
+        except TimeoutError:
+            outcome = "cancelled"
+        server.say("S13", "the pool's session before", before)
+        server.say(
+            "S13", f"a slow SELECT, {outcome} after 2 s; the pool's session after", server.run(engine, session_state)
+        )
+
+
 def docker(*args: str) -> str:
     return subprocess.run(["docker", *args], check=True, capture_output=True, text=True).stdout.strip()
 
@@ -495,6 +626,9 @@ def main() -> None:
         s6_timeout,
         s7_denied_view,
         s8_statement_cache,
+        s12_driver_pool,
+        s13_cancelled,
+        s11_two_statements,
     )
     print(f"SQLAlchemy {sa.__version__}, oracledb {oracledb.__version__}")
     with container(options.image) as sync:
