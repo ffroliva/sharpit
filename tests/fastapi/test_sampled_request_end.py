@@ -403,6 +403,43 @@ def test_a_streamed_body_of_an_async_engine_that_fails_keeps_its_transaction(tmp
     assert [event["rolledBack"] for event in world.events("transaction")] == [True]
 
 
+def test_a_client_that_leaves_a_stream_of_an_async_engine_keeps_the_rollback(tmp_path: Path) -> None:
+    pytest.importorskip("aiosqlite")
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    world = World(tmp_path, Fixed(False))
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'async.db'}")
+
+    async def stream(_scope: Any, receive: Any, send: Any) -> None:
+        # it reads the disconnect itself: a cancelled aiosqlite connection can block the end of the event loop
+        async with engine.connect() as conn:
+            await conn.execute(sa.text("SELECT 1"))
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"x", "more_body": True})
+            await receive()
+
+    world.app.mount("/stream", stream)
+
+    async def main() -> None:
+        async def receive() -> dict[str, str]:
+            return {"type": "http.disconnect"}
+
+        async def send(_message: Any) -> None:
+            return None
+
+        scope = {
+            "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "http_version": "1.1", "method": "GET",
+            "scheme": "http", "path": "/stream/", "raw_path": b"/stream/", "root_path": "", "query_string": b"",
+            "headers": [], "client": ("127.0.0.1", 50000), "server": ("127.0.0.1", 80),
+        }  # fmt: skip
+        await asyncio.wait_for(world.app(scope, receive, send), 30)
+        await engine.dispose()
+
+    asyncio.run(main())
+    assert len(world.events("http")) == 1
+    assert [event["rolledBack"] for event in world.events("transaction")] == [True]
+
+
 def test_an_event_stream_that_is_left_out_keeps_its_request_and_not_its_work(tmp_path: Path) -> None:
     """Its request is never routine: how long it was open says nothing of its speed."""
     world = World(tmp_path, Fixed(False))

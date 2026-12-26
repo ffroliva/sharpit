@@ -24,7 +24,15 @@ from bisect import bisect_left
 from dataclasses import dataclass, field, replace
 
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
-from sharpit.engine.collectors.insights.requests import Request, count, ids_withheld, project_failures, text_or_none
+from sharpit.engine.collectors.insights.requests import (
+    Request,
+    among,
+    count,
+    ids_withheld,
+    project_failures,
+    route_total,
+    text_or_none,
+)
 from sharpit.engine.collectors.insights.snapshot import LOSS_HORIZON_SLACK_MILLIS, Snapshot
 from sharpit.engine.collectors.insights.text import counted, quoted, stable_hash, unit
 
@@ -161,12 +169,12 @@ def _groups(requests: list[Request]) -> dict[str, _Group]:
     return groups
 
 
-def _finding(route: str, key: str, group: _Group, eligible: int, exceptions: bool) -> Finding:
+def _finding(route: str, key: str, group: _Group, kept: int, eligible: int | None, exceptions: bool) -> Finding:
     template = group.template or ""
     shown = None if group.template is None else message_key(group.template)
     sentence = (
-        f"`{route}` logged `{group.level}` from `{group.logger}` in {len(group.rows)} of "
-        f"{counted(eligible, unit(route))} ({counted(group.events, 'event')})"
+        f"`{route}` logged `{group.level}` from `{group.logger}` in "
+        f"{among(len(group.rows), kept, eligible, unit(route))} ({counted(group.events, 'event')})"
         + ("." if shown is None else f': "{quoted(shown)}".')
     )
     checks = _checks(template, exceptions)
@@ -270,7 +278,8 @@ def evaluate(snapshot: Snapshot) -> Evaluation:
     findings: list[Finding] = []
     exceptions = snapshot.available("exception")
     for route, requests in by_route.items():
-        findings += [_finding(route, key, group, len(requests), exceptions) for key, group in _groups(requests).items()]
+        kept, total = len(requests), route_total(snapshot, route, requests)
+        findings += [_finding(route, key, group, kept, total, exceptions) for key, group in _groups(requests).items()]
     if (unowned := _unowned(snapshot)) is not None:
         findings.append(unowned)
     return Evaluation(sum(map(len, by_route.values())), findings)

@@ -443,9 +443,10 @@ def _kpis(
     max_sql_ms = max((ms for ms in statement_durations if ms is not None), default=None)
     stamped = [(feed, d.epoch_millis) for feed, d in statements if d.epoch_millis is not None]
     sql_stamps = [stamp for feed, stamp in stamped if feed.sequence >= unbroken_from]
+    exchanges = [exchange for feed, exchange, sampled in requests if sampled and feed.sequence >= unbroken_from]
     kpis = kpis_from(
         health,
-        [exchange for feed, exchange, sampled in requests if sampled and feed.sequence >= unbroken_from],
+        exchanges,
         sql_stamps,
         max_sql_ms,
         len(groups),
@@ -453,6 +454,8 @@ def _kpis(
     )
     if left_out:
         kpis["requestsPerMinute"] = None
+        if not exchanges:
+            kpis["errorRatePercent"] = None
     if left_out or (stamped and not sql_stamps):
         kpis["sqlPerMinute"] = None
     return kpis
