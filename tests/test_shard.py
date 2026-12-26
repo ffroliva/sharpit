@@ -1,6 +1,7 @@
 """SHARPIT_SHARD=i/n splits the suite across shards: every test runs in exactly one shard."""
 
 import json
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -199,3 +200,9 @@ def test_predicted_last_shard_load_holds_no_split_weight(tmp_path: Path, monkeyp
     assert shard_loads(3) == pytest.approx((40.0, 40.0, 20.0))
     assert shard_loads(3)[-1] == pytest.approx(20.0)
     assert shard_loads(1) == pytest.approx((100.0,))
+
+
+def test_no_two_test_files_outside_a_package_share_a_name() -> None:
+    """pytest imports such files by their bare name: in one shard the second is an import error, and never runs."""
+    names = Counter(path.name for path in TESTS.rglob("test_*.py") if not (path.parent / "__init__.py").exists())
+    assert [name for name, uses in names.items() if uses > 1] == []
