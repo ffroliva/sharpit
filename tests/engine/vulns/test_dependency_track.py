@@ -167,22 +167,22 @@ REQUIRES_PROJECT = f"{NAME} scanning requires either {PREFIX}PROJECT_UUID or bot
     ("settings", "reason"),
     [
         ({}, REQUIRES_URI),
-        ({"API_KEY": "k", "PROJECT_UUID": UUID}, REQUIRES_URI),
+        ({"API_KEY": "eight-ch", "PROJECT_UUID": UUID}, REQUIRES_URI),
         ({"BASE_URI": "dt.internal"}, INVALID_URI),
-        ({"BASE_URI": "https://user:canary-pw@dt.internal", "API_KEY": "k", "PROJECT_UUID": UUID}, INVALID_URI),
-        ({"BASE_URI": "http://dt.internal", "API_KEY": "k", "PROJECT_UUID": UUID}, INVALID_URI),
+        ({"BASE_URI": "https://user:canary-pw@dt.internal", "API_KEY": "eight-ch", "PROJECT_UUID": UUID}, INVALID_URI),
+        ({"BASE_URI": "http://dt.internal", "API_KEY": "eight-ch", "PROJECT_UUID": UUID}, INVALID_URI),
         ({"BASE_URI": "https://dt.internal"}, REQUIRES_KEY),
         ({"BASE_URI": "https://dt.internal", "PROJECT_UUID": "canary-uuid"}, REQUIRES_KEY),
         ({"BASE_URI": "https://dt.internal", "API_KEY": "canary\r\nX-Evil: 1", "PROJECT_UUID": UUID}, UNSENDABLE_KEY),
-        ({"BASE_URI": "https://dt.internal", "API_KEY": "k", "PROJECT_UUID": "canary-uuid"}, INVALID_UUID),
+        ({"BASE_URI": "https://dt.internal", "API_KEY": "eight-ch", "PROJECT_UUID": "canary-uuid"}, INVALID_UUID),
         (
-            {"BASE_URI": "https://dt.internal", "API_KEY": "k", "PROJECT_UUID": "../canary", "PROJECT_NAME": "a"}
+            {"BASE_URI": "https://dt.internal", "API_KEY": "eight-ch", "PROJECT_UUID": "../canary", "PROJECT_NAME": "a"}
             | {"PROJECT_VERSION": "1"},
             INVALID_UUID,
         ),
-        ({"BASE_URI": "https://dt.internal", "API_KEY": "k"}, REQUIRES_PROJECT),
-        ({"BASE_URI": "https://dt.internal", "API_KEY": "k", "PROJECT_NAME": "canary"}, REQUIRES_PROJECT),
-        ({"BASE_URI": "https://dt.internal", "API_KEY": "k", "PROJECT_VERSION": "1"}, REQUIRES_PROJECT),
+        ({"BASE_URI": "https://dt.internal", "API_KEY": "eight-ch"}, REQUIRES_PROJECT),
+        ({"BASE_URI": "https://dt.internal", "API_KEY": "eight-ch", "PROJECT_NAME": "canary"}, REQUIRES_PROJECT),
+        ({"BASE_URI": "https://dt.internal", "API_KEY": "eight-ch", "PROJECT_VERSION": "1"}, REQUIRES_PROJECT),
     ],
 )
 def test_a_setting_that_is_missing_or_invalid_is_named(
@@ -219,6 +219,16 @@ def test_the_key_and_the_base_uri_are_in_no_repr_and_no_warning(token: str) -> N
     assert getattr(settings, "vulnerabilities_dependency_track_api_key", None) == token
     assert token not in repr(settings)
     assert settings.warnings == (f"Ignoring invalid {PREFIX}BASE_URI value",)
+
+
+@pytest.mark.parametrize("source", ["install", "environment"])
+def test_an_api_key_below_eight_characters_is_invalid(source: str) -> None:
+    name, short = "vulnerabilities_dependency_track_api_key", secrets.token_hex(4)[:7]
+    given = {name: short}, {PREFIX + "API_KEY": short}
+    settings = load_settings(given[0], {}) if source == "install" else load_settings({}, given[1])
+    assert settings.vulnerabilities_dependency_track_api_key is None
+    assert settings.warnings == (f"Ignoring invalid {PREFIX}API_KEY value",)
+    assert load_settings({name: short + "x"}, {}).vulnerabilities_dependency_track_api_key == short + "x"
 
 
 @pytest.mark.parametrize("given", ["uuid", "number"])
@@ -505,6 +515,19 @@ def test_a_finding_page_that_repeats_in_another_order_is_no_more_data(serve: Ser
     assert len(server.requests) == 3
 
 
+@pytest.mark.parametrize("kind", ["component", "finding"])
+def test_a_count_that_changes_between_two_pages_is_partial(kind: str, serve: Serve, scan: Scan) -> None:
+    dt = DependencyTrack([items([component()], 1)], [items([], 0)])
+    first, second = (FULL_PAGE, [component()]) if kind == "component" else (many(200), many(199, 201))
+    received = len(first) + len(second)
+    dt.pages[kind] = [items(first, received + 1), items(second, received)]
+    report = scan(serve(dt), limits={"MAX_ADVISORIES": "1000"})
+    assert report["scan"]["status"] == "PARTIAL"
+    assert report["scan"]["message"] == (
+        f"Scan completed against {NAME}, but {CUT} (the server's count changed between two pages)."
+    )
+
+
 def test_an_active_finding_of_a_later_page_wins_over_a_suppressed_one(serve: Serve, scan: Scan) -> None:
     muted = finding("INT-1", analysis={"isSuppressed": True})
     pages = [items([muted], 2), items([finding("INT-1")], 2)]
@@ -634,6 +657,31 @@ def test_a_finding_that_cannot_be_read_never_looks_clean(unreadable: object, ser
     assert report["scan"]["status"] == "PARTIAL"
     assert CUT in report["scan"]["message"]
     assert row(report)["assessment"]["queryComplete"] is False
+
+
+@pytest.mark.parametrize(
+    "remote",
+    [component("pkg:pypi/lib", name="lib"), component("pkg:pypi/lib", group="a"), component(None, name="lib")],
+    ids=str,
+)
+def test_a_finding_without_a_version_is_partial(remote: dict[str, Any], serve: Serve, scan: Scan) -> None:
+    listed = [{**finding(), "component": remote}]
+    report = scan(serve(DependencyTrack([items([component()], 1)], [items(listed, 1)])))
+    assert report["scan"]["status"] == "PARTIAL"
+    assert report["scan"]["message"] == (
+        f"Scan completed against {NAME}, but {CUT} (a finding has no package, version or advisory id)."
+    )
+
+
+@pytest.mark.parametrize(
+    "remote", [component("pkg:npm/lib"), component(None, name="lib", group="org.example")], ids=str
+)
+def test_a_finding_of_another_ecosystem_without_a_version_is_left_out(
+    remote: dict[str, Any], serve: Serve, scan: Scan
+) -> None:
+    listed = [{**finding(), "component": remote}]
+    report = scan(serve(DependencyTrack([items([component()], 1)], [items(listed, 1)])))
+    assert report["scan"]["status"] == "SCANNED"
 
 
 def test_one_advisory_of_two_equal_components_is_listed_once_the_active_one(serve: Serve, scan: Scan) -> None:

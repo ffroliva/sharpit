@@ -45,10 +45,10 @@ class Findings:
 
 def component_coordinate(component: dict[str, Any]) -> Coordinate | None:
     """None for a component that is no PyPI package, or has no version."""
+    if _of_another_ecosystem(component):
+        return None
     purl = text_field(component, "purl") or ""
-    if purl.lower().startswith("pkg:"):
-        if not purl.lower().startswith(_PYPI):
-            return None
+    if purl.lower().startswith(_PYPI):
         parsed = _pypi_coordinate(purl)
         if parsed is not None:
             return parsed
@@ -56,6 +56,13 @@ def component_coordinate(component: dict[str, Any]) -> Coordinate | None:
     if name is None or version is None or text_field(component, "group") is not None:
         return None
     return coordinate(name, version)
+
+
+def _of_another_ecosystem(component: dict[str, Any]) -> bool:
+    purl = (text_field(component, "purl") or "").lower()
+    if purl.startswith("pkg:"):
+        return not purl.startswith(_PYPI)
+    return text_field(component, "group") is not None
 
 
 def _pypi_coordinate(purl: str) -> Coordinate | None:
@@ -78,9 +85,9 @@ def read_findings(pages: Iterable[list[Any]], include_suppressed: bool, limit: i
         component = as_object(finding.get("component"))
         key = component_coordinate(component)
         vuln_id = text_field(as_object(finding.get("vulnerability")), "vulnId")
-        if not component or (key is not None and vuln_id is None):
-            complete = False  # BootUI skips it, and its package would look clean
         if key is None or vuln_id is None:
+            # BootUI skips it, and its package would look clean
+            complete = complete and _of_another_ecosystem(component)
             continue
         known = by_package.setdefault(key, {})
         if vuln_id not in known:

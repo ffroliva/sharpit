@@ -179,6 +179,14 @@ def _str(raw: object) -> str:
     raise ValueError(raw)
 
 
+def _api_key(raw: object) -> str:
+    """A provider key. It is replaced wherever a server repeats it, and a shorter one would destroy other texts."""
+    value = _str(raw)
+    if len(value) < 8:
+        raise ValueError(raw)
+    return value
+
+
 def _uuid(raw: object) -> str:
     return str(raw) if isinstance(raw, UUID) else _str(raw)
 
@@ -281,7 +289,7 @@ SPECS: dict[str, tuple[_Parser, Any]] = {
     "vulnerabilities_vex_file": (_str, None),
     "vulnerabilities_osv_base_uri": (safe_base_uri, UNSET),  # never the public default: OSV is disabled
     "vulnerabilities_dependency_track_base_uri": (safe_base_uri, "invalid"),  # the provider is disabled and says why
-    "vulnerabilities_dependency_track_api_key": (_str, UNSET),
+    "vulnerabilities_dependency_track_api_key": (_api_key, UNSET),
     "vulnerabilities_dependency_track_project_uuid": (
         _uuid,
         "invalid",

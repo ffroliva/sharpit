@@ -67,38 +67,43 @@ class _Pages:
 
     Dependency-Track 4 answers every page of the findings with the whole list, and a server may send fewer entries than
     asked for. So the list ends at the server's count; without a usable count it ends at an empty page, or at a repeated
-    one that is shorter than asked for. After the iteration, ``complete`` says whether that end was reached.
+    one that is shorter than asked for. A count that changes means that entries moved between the pages, and one may
+    be in none of them. After the iteration, ``complete`` says whether that end was reached.
     """
 
     def __init__(self, transport: ProviderTransport, path: str, query: dict[str, str], size: int, what: str) -> None:
         self._transport, self._path, self._query, self._size = transport, path, query, size
         self._what = f"{DISPLAY_NAME} {what} lookup"
         self.complete = False
-        self.too_large = False
+        self.cause: str | None = None
 
     def __iter__(self) -> Iterator[list[Any]]:
         seen: set[int] = set()
-        received = 0
+        received, counts = 0, set[int | None]()
         for page in range(1, _MAX_PAGES + 1):
             try:
                 query = {**self._query, "pageNumber": page, "pageSize": self._size}
                 items, total = self._transport.get_page(self._path, query, _MAX_RESPONSE_BYTES, self._what)
             except ProviderHttpError as error:
-                self.too_large = error.kind == "too-large"
-                if self.too_large or (error.kind == "deadline" and page > 1):
+                if error.kind == "too-large":
+                    self.cause = f"an answer was larger than {_MAX_RESPONSE_BYTES} bytes"
+                if error.kind == "too-large" or (error.kind == "deadline" and page > 1):
                     return
                 raise
+            counts.add(total)
+            if len(counts) > 1:
+                self.cause = "the server's count changed between two pages"
             entries = [(hash(repr(item)), item) for item in items]
             fresh = [item for entry, item in entries if entry not in seen]
             seen.update(entry for entry, _item in entries)
             received += len(fresh)
             yield fresh
             if received == total:
-                self.complete = True
+                self.complete = self.cause is None
                 return
             if not fresh:
                 counted = total is not None and total > received
-                self.complete = not counted and len(items) < self._size
+                self.complete = self.cause is None and not counted and len(items) < self._size
                 return
 
 
@@ -212,9 +217,10 @@ def _outcome(
     if expired:
         reasons.append("the scan deadline was reached")
     if not complete:
-        size = f" (an answer was larger than {_MAX_RESPONSE_BYTES} bytes)"
-        cause = size if components.too_large or pages.too_large else ""
-        reasons.append(f"the project's components or findings were not read in full{cause}")
+        unread = None if findings.complete else "a finding has no package, version or advisory id"
+        causes = list(dict.fromkeys(filter(None, (components.cause, pages.cause, unread))))
+        shown = f" ({', '.join(causes)})" if causes else ""
+        reasons.append(f"the project's components or findings were not read in full{shown}")
     if missing and components.complete:  # else a package may be on a page that was not read
         noun = "local dependency is" if len(missing) == 1 else "local dependencies are"
         reasons.append(f"{len(missing)} {noun} not present in the Dependency-Track project BOM")
