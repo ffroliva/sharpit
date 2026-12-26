@@ -30,7 +30,7 @@ def serve() -> Iterator[Serve]:
 
 
 def _echoing(shown: str) -> NexusIq:
-    """A server that repeats the login in every text."""
+    """A server that repeats the token and the encoded pair in every text."""
     texts: dict[str, Any] = dict.fromkeys(("description", "explanationMarkdown", "recommendationMarkdown"), shown)
     link = f"https://e.org/?k={shown.replace(' ', '+')}"
     answered = detail(vulnIds=["CVE-2026-0001", f"ALIAS-{shown}"], vulnerabilityLink=link, **texts)
@@ -51,7 +51,7 @@ def test_no_surface_shows_a_planted_login(
     caplog.set_level(logging.DEBUG)
     user, token, access_token, password = (prefix + secrets.token_hex(20) for prefix in ("user", "iqt", "tok", "pw"))
     pair = base64.b64encode(f"{user}:{token}".encode()).decode().rstrip("=")
-    shown = f"{user} {token} {pair}"
+    shown = f"{token} {pair}"
     server = serve(reply(f"denied {shown}".encode(), 401) if case == "refused" else _echoing(shown))
     base_uri = f"https://x:{password}@iq.internal" if case == "in the base URI" else server.base_uri
     monkeypatch.setattr(tools, "inventory", lambda: [Package("lib", "1.0.0", None)])

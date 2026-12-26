@@ -289,6 +289,33 @@ def test_a_list_that_does_not_fit_the_request_is_an_error(listed: Any, cause: st
     assert report["scan"]["packagesScanned"] == 0
 
 
+THREE = tuple(Package(name, "1", None) for name in ("a", "b", "c"))
+
+
+def test_one_entry_for_another_package_leaves_the_others(serve: Serve, scan: Scan) -> None:
+    listed = [component("a", "1", issue("A-1")), component("other", "1", issue("X-1")), component("c", "1")]
+    report = scan(serve(NexusIq(listed, [detail("A-1"), detail("X-1")])), *THREE)
+    assert report["scan"]["message"] == f"{DONE}, but 1 component query was not completed. {UNORDERED}"
+    assert report["scan"]["status"] == "PARTIAL"
+    assert report["scan"]["packagesScanned"] == 2
+    assert ids(report, "a") == ["A-1"]
+    assert ids(report, "b") == []
+    assert row(report, "b")["assessment"]["queryComplete"] is False
+    assert row(report, "c")["assessment"]["detailAssessmentComplete"] is True
+
+
+@pytest.mark.parametrize("order", ["acb", "bac", "bca", "cab", "cba"])
+def test_a_reordered_answer_gives_no_package_the_findings_of_another(order: str, serve: Serve, scan: Scan) -> None:
+    listed = [component(name, "1", issue(f"{name}-1")) for name in order]
+    report = scan(serve(NexusIq(listed, [detail(f"{name}-1") for name in order])), *THREE)
+    kept = {name for name, asked in zip(order, "abc", strict=True) if name == asked}
+    assert {name: ids(report, name) for name in "abc"} == {
+        name: [f"{name}-1"] if name in kept else [] for name in "abc"
+    }
+    assert {name for name in "abc" if row(report, name)["assessment"]["queryComplete"]} == kept
+    assert report["scan"]["status"] == ("PARTIAL" if kept else "ERROR")
+
+
 @pytest.mark.parametrize("state", ["unknown", "UNKNOWN", None, "", "new-state", 1])
 def test_only_a_known_match_state_can_be_clean(state: object, serve: Serve, scan: Scan) -> None:
     report = scan(serve(NexusIq([{**component(), "matchState": state}])))
@@ -336,29 +363,41 @@ def test_packages_are_asked_for_in_batches_of_one_hundred(serve: Serve, scan: Sc
     assert report["scan"]["packagesScanned"] == 250
 
 
-@pytest.mark.parametrize("fault", ["refused", "reordered"])
-def test_a_later_batch_that_fails_is_partial(fault: str, serve: Serve, scan: Scan) -> None:
+def test_a_later_batch_that_fails_is_partial(serve: Serve, scan: Scan) -> None:
     iq = NexusIq(echo=True)
-
-    def answer(handler: BaseHTTPRequestHandler) -> None:
-        if len(server.requests) < 2:
-            iq(handler)
-        elif fault == "refused":
-            reply(b"", 429)(handler)
-        else:
-            iq(handler, backwards=True)
-
-    server = serve(answer)
+    server = serve(lambda handler: (iq if len(server.requests) < 2 else reply(b"", 429))(handler))
     report = scan(server, *MANY)
-    note = (
-        f"{NAME} component details query returned HTTP 429 (rate limit exceeded)." if fault == "refused" else UNORDERED
-    )
+    note = f"{NAME} component details query returned HTTP 429 (rate limit exceeded)."
     assert len(server.requests) == 2
     assert report["scan"]["status"] == "PARTIAL"
     assert report["scan"]["message"] == f"{DONE}, but 150 component queries were not completed. {note}"
     assert report["scan"]["packagesScanned"] == 100
     assert row(report, "package-99")["assessment"]["detailAssessmentComplete"] is True
     assert row(report, "package-100")["assessment"]["queryComplete"] is False
+
+
+def test_a_reordered_batch_does_not_stop_the_next_one(serve: Serve, scan: Scan) -> None:
+    iq = NexusIq(echo=True)
+    server = serve(lambda handler: iq(handler, backwards=len(server.requests) == 2))
+    report = scan(server, *MANY)
+    assert report["scan"]["message"] == f"{DONE}, but 100 component queries were not completed. {UNORDERED}"
+    assert report["scan"]["status"] == "PARTIAL"
+    assert report["scan"]["packagesScanned"] == 150
+    assert row(report, "package-100")["assessment"]["queryComplete"] is False
+    assert row(report, "package-200")["assessment"]["detailAssessmentComplete"] is True
+
+
+def test_a_refused_batch_after_a_reordered_one_counts_both(serve: Serve, scan: Scan) -> None:
+    iq = NexusIq(echo=True)
+
+    def answer(handler: BaseHTTPRequestHandler) -> None:
+        sent = len(server.requests)
+        reply(b"", 429)(handler) if sent == 3 else iq(handler, backwards=sent == 2)
+
+    server = serve(answer)
+    message = scan(server, *MANY)["scan"]["message"]
+    assert message.startswith(f"{DONE}, but 150 component queries were not completed. ")
+    assert message.endswith("returned HTTP 429 (rate limit exceeded).")
 
 
 def test_an_answer_above_five_mebibytes_is_an_error_that_says_so(serve: Serve, scan: Scan) -> None:
@@ -591,30 +630,19 @@ def test_a_redirect_with_the_credentials_is_refused(serve: Serve, scan: Scan) ->
 
 
 def test_no_form_of_the_credentials_reaches_the_report(serve: Serve, scan: Scan) -> None:
-    user, token = "Usér/" + secrets.token_hex(9), "Tök/" + secrets.token_hex(17)
-    pair = base64.b64encode(f"{user}:{token}".encode()).decode()
-    forms = [user, token, pair, pair.rstrip("="), f"{user}:{token}"]
+    user, token = "us/" + secrets.token_hex(4), "~~~???ö/" + secrets.token_hex(8)
+    login = f"{user}:{token}"
+    pair, url_safe = base64.b64encode(login.encode()).decode(), base64.urlsafe_b64encode(login.encode()).decode()
+    assert {"+", "/", "="} < set(pair)
+    forms = [token, pair, pair.rstrip("="), url_safe, url_safe.rstrip("="), login]
     forms += [quote(form, safe="") for form in forms]
     text = " | ".join([*forms, *map(str.upper, forms)])
     texts: dict[str, Any] = dict.fromkeys(("description", "explanationMarkdown", "recommendationMarkdown"), text)
     links = [{"url": f"https://e.org/{quote(form, safe='')}"} for form in forms]
     answered = detail(f"INT-{token}", vulnIds=[f"INT-{token}", *forms], advisories=links, **texts)
-    listed = [component("lib", "1.0.0", issue(f"INT-{token}", threatCategory=user, url=f"https://e.org/?u={user}"))]
+    listed = [
+        component("lib", "1.0.0", issue(f"INT-{token}", threatCategory=token, url=f"https://e.org/?u={url_safe}"))
+    ]
     shown = json.dumps(scan(serve(NexusIq(listed, [answered], asked=["INT-******"])), USERNAME=user, TOKEN=token))
     assert json.loads(shown)["scan"]["status"] == "SCANNED"
     assert [form for form in forms if json.dumps(form)[1:-1].lower() in shown.lower()] == []
-
-
-@pytest.mark.parametrize("user", ["admin", "django", "3.2"])
-def test_a_package_that_is_named_like_the_user_is_still_assessed(user: str, serve: Serve, scan: Scan) -> None:
-    listed = [component("django-admin", "3.2.1", issue())]
-    report = scan(serve(NexusIq(listed, [detail()])), Package("django-admin", "3.2.1", None), USERNAME=user)
-    assert report["scan"]["status"] == "SCANNED"
-    assert ids(report, "django-admin") == ["CVE-2026-0001"]
-
-
-@pytest.mark.parametrize("user", ["pypi", "exact", "securityIssues", "a"])
-def test_a_user_name_that_is_part_of_the_answer_never_gives_a_clean_result(user: str, serve: Serve, scan: Scan) -> None:
-    report = scan(serve(NexusIq([component()])), USERNAME=user)
-    assert report["scan"]["status"] in ("ERROR", "PARTIAL")
-    assert row(report)["assessment"]["detailAssessmentComplete"] is False

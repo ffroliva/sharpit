@@ -117,7 +117,7 @@ def test_nothing_is_asked_without_an_application_or_a_finding(vulnerable: bool, 
 
 UNKNOWN = f"the application of {PREFIX}APPLICATION_ID was not found and remediation versions were skipped."
 LOOKUP = "the Nexus IQ remediation lookup failed."
-NOT_REQUESTED = f"{LOOKUP} {NAME} did not return the requested application."
+NOT_REQUESTED = f"{LOOKUP} {NAME} did not return exactly one usable application with the configured id."
 OTHER = {"id": "ffff", "publicId": "other"}
 
 
@@ -125,9 +125,10 @@ OTHER = {"id": "ffff", "publicId": "other"}
     ("applications", "reason"),
     [
         ([], UNKNOWN),
-        ([BILLING, OTHER], f"{LOOKUP} {NAME} returned 2 applications for one application id."),
-        ([OTHER, BILLING], f"{LOOKUP} {NAME} returned 2 applications for one application id."),
+        ([BILLING, BILLING], NOT_REQUESTED),
+        ([BILLING, {**BILLING, "id": "ffff"}], NOT_REQUESTED),
         ([OTHER], NOT_REQUESTED),
+        ([OTHER, {**OTHER, "publicId": "Billing"}], NOT_REQUESTED),
         ([{"id": APPLICATION}], NOT_REQUESTED),
         ([{"publicId": "billing"}], NOT_REQUESTED),
         ([{**BILLING, "id": "../../users"}], NOT_REQUESTED),
@@ -149,10 +150,35 @@ def test_an_application_that_is_not_clear_is_never_asked(
     assert row(report)["assessment"]["detailAssessmentComplete"] is False
 
 
-def test_an_application_that_is_named_like_the_user_is_found(serve: Serve, scan: Scan) -> None:
-    report = scan(serve(iq(remediation(change("2.0")))), APPLICATION_ID="billing", USERNAME="bill")
-    assert report["scan"]["status"] == "SCANNED"
+@pytest.mark.parametrize("applications", [[BILLING, OTHER], [OTHER, None, BILLING]], ids=["first", "last"])
+def test_the_one_application_with_the_configured_id_is_used(
+    applications: list[object], serve: Serve, scan: Scan
+) -> None:
+    report = scan(serve(iq(remediation(change("2.0")), applications)), APPLICATION_ID="billing")
+    assert report["scan"]["message"] == f"{DONE}."
     assert only(report).get("fixedVersions") == ["2.0"]
+
+
+NAMES = "severity type next no https ci id component a url admin java requests exact pypi securityIssues billing 1.0"
+
+
+@pytest.mark.parametrize("user", NAMES.split())
+def test_a_user_name_that_is_in_the_answer_changes_nothing(user: str, serve: Serve, scan: Scan) -> None:
+    text = f"The admin api of java and requests: {NAMES}"
+    vector = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+    answered = detail(
+        description=text, mainSeverity={"vector": vector}, advisories=[{"url": "https://e.org/admin/requests"}]
+    )
+    asked = {"pkg:pypi/requests@1.0": remediation(change("2.0", name="requests"))}
+    listed = [component("requests", "1.0", issue(url="https://e.org/java"))]
+    server = serve(NexusIq(listed, [answered], applications=[BILLING], remediations=asked))
+    package = Package("requests", "1.0", None)
+    neutral = scan(server, package, APPLICATION_ID="billing", USERNAME="zqx-neutral")
+    report = scan(server, package, APPLICATION_ID="billing", USERNAME=user)
+    assert (report["scan"]["status"], report["scan"]["message"]) == ("SCANNED", f"{DONE}.")
+    assert report["dependencies"] == neutral["dependencies"]
+    found = row(report, "requests")["vulnerabilities"][0]
+    assert (found["score"], found["fixedVersions"], found["summary"]) == (9.8, ["2.0"], text)
 
 
 @pytest.mark.parametrize("name", ["APPLICATION_ID", "STAGE_ID"])

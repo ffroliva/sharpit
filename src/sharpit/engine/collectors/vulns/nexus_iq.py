@@ -2,8 +2,8 @@
 
 Asks the server for the security data of the installed packages in batches, then for the details of each advisory. It
 needs no registered application; with the id of one, it also asks for the versions that Nexus IQ suggests. User name and
-token are held by closures only, so no attribute or ``repr`` shows them, and the transport replaces both, and the pair
-as the Basic header sends it, in every text the server sends.
+token are held by closures only, so no attribute or ``repr`` shows them. The transport replaces the token and the
+encoded pair in every text the server sends, but not the user name: it can be a word that the answer needs.
 """
 
 from __future__ import annotations
@@ -107,8 +107,9 @@ def create_nexus_iq(settings: SharpitSettings) -> VulnerabilityProvider:
     def connect(deadline: ScanDeadline, timeout: float) -> ProviderTransport:
         pair = base64.b64encode(f"{username}:{token}".encode()).decode("ascii")
         headers = {"Authorization": f"Basic {pair}"}
-        # the pair also without its padding, which some encoders leave out
-        secrets = (username, token, pair.rstrip("="))
+        # the pair also in the URL-safe alphabet, and both without the padding, which some encoders leave out
+        unpadded = pair.rstrip("=")
+        secrets = (token, unpadded, unpadded.replace("+", "-").replace("/", "_"))
         return ProviderTransport(base_uri, headers, deadline, timeout=timeout, secrets=secrets)
 
     return NexusIqVulnerabilityProvider(connect, application, stage)
@@ -183,7 +184,7 @@ class NexusIqVulnerabilityProvider:
         what = f"{NEXUS_IQ_NAME} application lookup"
         query = {"publicId": self._application}
         answer = transport.get_json("/api/v2/applications", query, _MAX_DETAIL_BYTES, what)
-        return read_application(answer, transport.clean(self._application))
+        return read_application(answer, self._application)
 
     def _remediation(self, transport: ProviderTransport, application: str, package: Package) -> list[str]:
         what = f"{NEXUS_IQ_NAME} component remediation lookup"
@@ -192,7 +193,7 @@ class NexusIqVulnerabilityProvider:
         answer = transport.send_json(
             "POST", path, {"packageUrl": package_url(package)}, _MAX_DETAIL_BYTES, what, query=query
         )
-        return read_remediation(answer, transport.clean(package.name), package.version)
+        return read_remediation(answer, package.name, package.version)
 
 
 def _cause(error: ProviderHttpError | UnexpectedAnswer) -> str:
@@ -206,15 +207,18 @@ def _query_components(transport: ProviderTransport, candidates: Sequence[Package
     for start in range(0, len(candidates), _COMPONENT_BATCH_SIZE):
         batch = candidates[start : start + _COMPONENT_BATCH_SIZE]
         body = {"components": [{"packageUrl": package_url(package)} for package in batch]}
-        # an answer has the credentials replaced, so a package that is named like the user is compared in that form
-        asked = [coordinate(transport.clean(package.name), transport.clean(package.version)) for package in batch]
+        asked = [coordinate(package.name, package.version) for package in batch]
         try:
             answer = transport.send_json("POST", "/api/v2/components/details", body, _MAX_RESPONSE_BYTES, what)
-            result.by_package.update(zip(batch, read_components(answer, asked), strict=True))
+            read = read_components(answer, asked)
         except (ProviderHttpError, UnexpectedAnswer) as error:
             result.note = _cause(error)
-            result.failed = len(candidates) - start
+            result.failed += len(candidates) - start
             break
+        result.by_package |= {package: found for package, found in zip(batch, read, strict=True) if found is not None}
+        if None in read:
+            result.note = f"{NEXUS_IQ_NAME} did not return the requested components in their order."
+            result.failed += read.count(None)
     return result
 
 

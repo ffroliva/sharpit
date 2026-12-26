@@ -1,8 +1,9 @@
 """Reads Sonatype Nexus IQ's JSON (the parsing half of BootUI ``NexusIqVulnerabilityProvider``). No I/O.
 
 PyPI adaptations: a component is asked for by its ``pkg:pypi/`` package URL, and an answer counts only when each entry
-names the package that was asked for at its position. The package URL has no ``extension`` or ``qualifier``, because an
-installed package does not say whether it came from a wheel or an archive.
+names the package that was asked for at its position. Sonatype asks for the ``extension`` in a package URL, for more
+precise results. The package URL has none, because an installed package does not say which distribution file it came
+from; a package that Nexus IQ does not recognize without it makes the scan partial.
 """
 
 from __future__ import annotations
@@ -27,13 +28,15 @@ from sharpit.engine.collectors.vulns.provider_support import (
 
 _MATCHED = ("exact", "similar")
 _ANOTHER_PACKAGE = ("", "")  # equals no package
-_REMEDIATION_TYPES = (
-    "recommended-non-breaking-with-dependencies",
-    "recommended-non-breaking",
-    "next-no-violations-with-dependencies",
-    "next-no-violations",
-    "next-non-failing-with-dependencies",
-    "next-non-failing",
+_REMEDIATION_TYPES = frozenset(
+    {
+        "recommended-non-breaking-with-dependencies",
+        "recommended-non-breaking",
+        "next-no-violations-with-dependencies",
+        "next-no-violations",
+        "next-non-failing-with-dependencies",
+        "next-non-failing",
+    }
 )
 _APPLICATION_ID = re.compile(r"[A-Za-z0-9_-]+", re.ASCII)
 _THREAT_CATEGORIES = {
@@ -85,9 +88,9 @@ def package_url(package: Package) -> str:
     return f"pkg:pypi/{quote(package.name, safe='')}@{quote(package.version, safe='')}"
 
 
-def read_components(answer: dict[str, Any], asked: Sequence[Coordinate]) -> list[Component]:
-    """One component for each of ``asked``. BootUI compares the count only: a list in another order would give a package
-    the security data of another one."""
+def read_components(answer: dict[str, Any], asked: Sequence[Coordinate]) -> list[Component | None]:
+    """One component for each of ``asked``, or None where the entry is for another package. BootUI compares the count
+    only: a list in another order would give a package the security data of another one."""
     entries = answer.get("componentDetails")
     if not isinstance(entries, list):
         raise UnexpectedAnswer("Sonatype Nexus IQ response did not contain a componentDetails array.")
@@ -99,7 +102,7 @@ def read_components(answer: dict[str, Any], asked: Sequence[Coordinate]) -> list
     return [_component(as_object(entry), package) for entry, package in zip(details, asked, strict=True)]
 
 
-def _component(entry: dict[str, Any], asked: Coordinate) -> Component:
+def _component(entry: dict[str, Any], asked: Coordinate) -> Component | None:
     known = (text_field(entry, "matchState") or "").lower() in _MATCHED
     listed = as_object(entry.get("securityData")).get("securityIssues")
     issues = list(map(as_object, cast("list[Any]", listed))) if isinstance(listed, list) else []
@@ -108,7 +111,7 @@ def _component(entry: dict[str, Any], asked: Coordinate) -> Component:
     # an entry may leave its package out only when it says nothing about it either
     nameless = returned is None and bool(entry) and not known and not issues
     if returned != asked and not nameless:
-        raise UnexpectedAnswer("Sonatype Nexus IQ did not return the requested components in their order.")
+        return None
     readable: dict[str, Issue] = {}
     unreadable = known and not isinstance(listed, list)
     for issue in issues:
@@ -185,20 +188,20 @@ def _web_addresses(urls: Sequence[str | None]) -> tuple[str, ...]:
 
 
 def read_application(answer: dict[str, Any], public_id: str) -> str | None:
-    """The internal id of the application, or None when there is none. BootUI takes the first entry that fits; with
-    several, the versions could come from the policies of another application."""
+    """The internal id of the application, or None when there is none. BootUI takes the first entry that fits, also
+    one without a public id: the versions could come from the policies of another application."""
     listed = answer.get("applications")
     if not isinstance(listed, list):
         raise UnexpectedAnswer("Sonatype Nexus IQ response did not contain an applications array.")
     applications = [as_object(entry) for entry in cast("list[Any]", listed)]
-    if len(applications) > 1:
-        raise UnexpectedAnswer(f"Sonatype Nexus IQ returned {len(applications)} applications for one application id.")
     if not applications:
         return None
-    internal_id = text_field(applications[0], "id") or ""
-    if text_field(applications[0], "publicId") != public_id or not _APPLICATION_ID.fullmatch(internal_id):
-        raise UnexpectedAnswer("Sonatype Nexus IQ did not return the requested application.")
-    return internal_id
+    ids = [text_field(entry, "id") or "" for entry in applications if text_field(entry, "publicId") == public_id]
+    if len(ids) != 1 or not _APPLICATION_ID.fullmatch(ids[0]):
+        raise UnexpectedAnswer(
+            "Sonatype Nexus IQ did not return exactly one usable application with the configured id."
+        )
+    return ids[0]
 
 
 def read_remediation(answer: dict[str, Any], name: str, installed: str) -> list[str]:
@@ -207,15 +210,14 @@ def read_remediation(answer: dict[str, Any], name: str, installed: str) -> list[
     listed = as_object(answer.get("remediation")).get("versionChanges")
     if not isinstance(listed, list):
         raise UnexpectedAnswer("Sonatype Nexus IQ response did not contain a versionChanges array.")
-    changes = [as_object(entry) for entry in cast("list[Any]", listed)]
+    own = coordinate(name, installed)[0]
     versions: list[str] = []
-    for kind in _REMEDIATION_TYPES:
-        for change in changes:
-            named = _returned_package(as_object(as_object(change.get("data")).get("component")))
-            if text_field(change, "type") != kind or named is None or not fix_available(installed, [named[1]]):
-                continue
-            if coordinate(*named)[0] == coordinate(name, installed)[0]:
-                versions.append(named[1])
+    for change in map(as_object, cast("list[Any]", listed)):
+        if text_field(change, "type") not in _REMEDIATION_TYPES:
+            continue
+        named = _returned_package(as_object(as_object(change.get("data")).get("component")))
+        if named is not None and coordinate(*named)[0] == own and fix_available(installed, [named[1]]):
+            versions.append(named[1])
     return order_fixed_versions(versions)
 
 
