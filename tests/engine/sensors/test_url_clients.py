@@ -303,6 +303,7 @@ def test_a_caller_that_is_read_raises_no_error(host: Host, ask: Callable[..., An
     assert host.status(SYNC).errors == 0
 
 
+@pytest.mark.uncovered  # coverage reads the module's name itself
 def test_a_module_name_of_the_host_s_own_type_runs_no_host_code(host: Host) -> None:
     caller = _stand_in("host", "def get(url, send, made):\n    send(made)\n", __name__=_Trap("httpx._api"))
     made = httpx.Request("GET", "http://up.test/")

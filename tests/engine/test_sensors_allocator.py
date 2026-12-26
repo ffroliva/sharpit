@@ -324,6 +324,7 @@ def test_release_leaves_a_new_owners_local_events_alone() -> None:
     assert events == start
 
 
+@pytest.mark.uncovered  # coverage keeps every code object it has seen
 def test_a_local_event_keeps_no_code_object_alive() -> None:
     monitoring, tool = _claimed()
     function = _watched()

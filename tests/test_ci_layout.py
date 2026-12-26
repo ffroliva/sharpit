@@ -1073,3 +1073,16 @@ def test_release_sbom_is_built_outside_the_publishing_job() -> None:
     assert "cyclonedx" not in publish
     release_files = publish.split("files:", 1)[1].split("generate_release_notes:", 1)[0]
     assert ".cdx.json" in release_files
+
+
+def test_the_tests_skipped_under_coverage_run_in_the_coverage_job_without_it() -> None:
+    from scripts.ci.timing_files import uncovered_tests
+
+    budgets = [step for step in _split_steps(JOBS["coverage-shard"]) if BUDGETS_ARGS in step]
+    assert "@${{ runner.temp }}/uncovered.args" in budgets[0]
+    marked = sum(
+        len(re.findall(r"^@pytest\.mark\.uncovered\b", path.read_text(encoding="utf-8"), re.MULTILINE))
+        for path in Path(__file__).parent.rglob("test_*.py")
+    )
+    assert marked > 0
+    assert len(uncovered_tests()) == marked

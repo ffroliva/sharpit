@@ -192,6 +192,7 @@ def test_a_function_that_is_not_python_code_is_said_to_be_unwatched(
     assert lane.status(spec.id).reason == f"{name} is not a Python function, so its calls cannot be watched"
 
 
+@pytest.mark.uncovered  # coverage keeps every code object it has seen
 @every_watch
 def test_a_replaced_function_is_freed(build: Callable[..., Lane], monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     spec, watch = _spec(name)
