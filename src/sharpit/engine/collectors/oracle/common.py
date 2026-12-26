@@ -190,7 +190,7 @@ class State:
     def exposed(self, key: str, value: object) -> str | None:
         return exposed(key, value, self.masker, self.exposure)
 
-    def query(self, source: str, sql: str, binds: Mapping[str, Any], cap: int, scope: str) -> Outcome:
+    def query(self, section: str, source: str, sql: str, binds: Mapping[str, Any], cap: int, scope: str) -> Outcome:
         """Send one statement; a refusal by the server is an outcome. An error without an Oracle code is raised: it is
         sharpit's own refusal or a defect, and says nothing about ``source``.
 

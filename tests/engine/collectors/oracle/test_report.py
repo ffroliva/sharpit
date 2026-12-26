@@ -30,7 +30,7 @@ def test_a_record_has_the_keys_of_the_java_record_in_its_order(record: str) -> N
 
 def test_the_dicts_that_are_built_have_the_keys_of_the_java_records() -> None:
     current = state()
-    current.query("SYS.V_$VERSION", VERSION_V_DOLLAR, {}, 1, "INSTANCE")
+    current.query("waits", "SYS.V_$VERSION", VERSION_V_DOLLAR, {}, 1, "INSTANCE")
     source = common.data_source(current)
     assert list(source) == RECORDS["OracleDataSourceDto"]
     assert list(common.empty_data_source("orders", "why")) == RECORDS["OracleDataSourceDto"]
@@ -106,9 +106,8 @@ def test_a_read_that_the_budget_ends_between_two_rows_is_partial(
 ) -> None:
     conn = FakeOracleConnection({VERSION_V_DOLLAR: (["banner"], [("a",), ("b",), ("c",)])})
     current = state(conn, budget=budget(free_looks))
-    rows = current.query("SYS.V_$VERSION", VERSION_V_DOLLAR, {}, cap, "INSTANCE").rows
+    rows = current.query("waits", "SYS.V_$VERSION", VERSION_V_DOLLAR, {}, cap, "INSTANCE").rows
     assert rows is not None
-    current.sections["waits"].took(rows)
     source = common.data_source(current)
     shown = next(section for section in source["sections"] if section["id"] == "waits")
     reason = (
@@ -117,6 +116,17 @@ def test_a_read_that_the_budget_ends_between_two_rows_is_partial(
     assert len(rows.values) == kept
     assert (shown["reason"], shown["truncated"], source["status"]) == (reason, truncated, "PARTIAL")
     assert [capability["reason"] for capability in current.capabilities] == [reason]
+
+
+@pytest.mark.parametrize(("own", "shown"), [(None, "Object"), ("Ages are unknown.", "Ages are unknown.")])
+def test_a_read_that_failed_is_named_even_when_the_collector_says_nothing(own: str | None, shown: str) -> None:
+    current = state(FakeOracleConnection({VERSION_V_DOLLAR: oracle_error("ORA-00942")}))
+    current.query("waits", "SYS.V_$VERSION", VERSION_V_DOLLAR, {}, 1, "INSTANCE")
+    current.sections["waits"].reason(own)
+    source = common.data_source(current)
+    reasons = {section["id"]: section["reason"] for section in source["sections"] if section["reason"]}
+    assert (list(reasons), source["status"]) == (["waits"], "PARTIAL")
+    assert reasons["waits"].startswith(shown)
 
 
 def test_a_cut_section_is_shown_on_every_level() -> None:
@@ -169,7 +179,7 @@ def test_a_read_without_an_available_section_is_an_error() -> None:
 
 def test_a_lost_connection_is_never_a_complete_read() -> None:
     current = state(FakeOracleConnection({VERSION_V_DOLLAR: oracle_error("DPY-4011")}))
-    current.query("SYS.V_$VERSION", VERSION_V_DOLLAR, {}, 1, "INSTANCE")
+    current.query("waits", "SYS.V_$VERSION", VERSION_V_DOLLAR, {}, 1, "INSTANCE")
     assert common.data_source(current)["status"] == "PARTIAL"
 
 
@@ -183,8 +193,8 @@ def test_what_was_read_stays_when_sqlalchemy_gives_the_connection_up(code: str) 
 
     def collect(conn: Any) -> Any:
         current = state(conn)
-        done = current.query("SYS.V_$VERSION", VERSION_V_DOLLAR, {}, 1, "INSTANCE")
-        after = [current.query("SYS.V_$SESSION", sql, {}, 1, "INSTANCE") for sql in (LEGACY, VERSION_V_DOLLAR)]
+        done = current.query("waits", "SYS.V_$VERSION", VERSION_V_DOLLAR, {}, 1, "INSTANCE")
+        after = [current.query("waits", "SYS.V_$SESSION", sql, {}, 1, "INSTANCE") for sql in (LEGACY, VERSION_V_DOLLAR)]
         return len(done.rows.values if done.rows else []), [outcome.reason for outcome in after], current.lost
 
     result, _ran = _outcome(_engine(server), server, collect)
@@ -200,7 +210,7 @@ def test_an_error_without_a_code_on_a_connection_that_was_given_up_ends_the_read
     current = state(conn)
     raised, reason = "", None
     try:
-        reason = current.query("SYS.V_$VERSION", VERSION_V_DOLLAR, {}, 1, "INSTANCE").reason
+        reason = current.query("waits", "SYS.V_$VERSION", VERSION_V_DOLLAR, {}, 1, "INSTANCE").reason
     except RuntimeError as error:
         raised = str(error)
     assert raised == ""
@@ -210,11 +220,11 @@ def test_an_error_without_a_code_on_a_connection_that_was_given_up_ends_the_read
 @pytest.mark.parametrize(("level", "collection"), [(None, "UNKNOWN"), ("BASIC", "DISABLED"), ("ALL", "ENABLED")])
 def test_collection_follows_the_statistics_level_also_for_the_view_that_states_it(level: Any, collection: str) -> None:
     current = state()
-    current.query("SYS.V_$PARAMETER", VERSION_V_DOLLAR, {}, 1, "INSTANCE")
+    current.query("waits", "SYS.V_$PARAMETER", VERSION_V_DOLLAR, {}, 1, "INSTANCE")
     if level is not None:
         current.statistics_level = level  # known only once the view was read
-    current.query("SYS.V_$VERSION", VERSION_V_DOLLAR, {}, 1, "INSTANCE")
-    current.query("SYS.V_$VERSION", VERSION_V_DOLLAR, {}, 1, "INSTANCE")
+    current.query("waits", "SYS.V_$VERSION", VERSION_V_DOLLAR, {}, 1, "INSTANCE")
+    current.query("waits", "SYS.V_$VERSION", VERSION_V_DOLLAR, {}, 1, "INSTANCE")
     assert [(shown["source"], shown["collection"]) for shown in common.data_source(current)["capabilities"]] == [
         ("SYS.V_$PARAMETER", collection),
         ("SYS.V_$VERSION", collection),

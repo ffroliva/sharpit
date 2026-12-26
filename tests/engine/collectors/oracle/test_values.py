@@ -107,6 +107,16 @@ def test_numbers_are_exact_or_unknown(function: Any, arguments: tuple[Any, ...],
         ("a/{0}@one and b/{0}@two", "******@two"),
         ("host/service?x=1&wallet_password={}", "host/service?x=1&wallet_password=******"),
         ("wallet_password={}", "wallet_password=******"),
+        ("wallet_password=ti;{}", "wallet_password=******"),
+        ("password = {}", "password = ******"),
+        ("PASSWORD: {}", "PASSWORD: ******"),
+        ('password="my {}"', "password=******"),
+        ("password='my ''{}'", "password=******"),
+        ('password="my {}', "password=******"),
+        ('scott/"{}@x"', "******"),
+        ("ALTER USER a IDENTIFIED BY {}", "ALTER USER a IDENTIFIED BY ******"),
+        ("identified /**/ by VALUES 'S:{}'", "identified /**/ by ******"),
+        ('IDENTIFIED BY "a b" REPLACE {}', "IDENTIFIED BY ******"),
     ],
 )
 def test_a_login_is_hidden_under_every_exposure(masker: Masker, template: str, shown: str) -> None:
@@ -128,6 +138,8 @@ def test_a_login_in_url_parameters_is_hidden_under_every_exposure(masker: Masker
         "ana@example.com",
         "@//host:1521/service",
         "ana@example.com wrote orders/list",
+        "user=scott",
+        "identified by_name",
         "Oracle Database 23ai Free Release 23.0.0.0.0",
         "SYS.V_$SESSION",
     ],
@@ -150,6 +162,21 @@ def test_a_text_without_a_login_is_shown_whole(value: str) -> None:
 )
 def test_a_text_is_one_line_of_at_most_400_characters(value: object, shown: str | None) -> None:
     assert text(value, STRICT) == shown
+
+
+@pytest.mark.parametrize("masker", MASKERS.values(), ids=MASKERS)
+@pytest.mark.parametrize(
+    ("template", "start"),
+    [
+        ("(PASSWORD = {})(HOST=db)", "(PASSWORD = ******"),
+        ("password => 'my {}' x", "password ="),
+        (r"{{\"password\":\"{}\"}}", r"{\"password\":"),
+    ],
+)
+def test_a_password_is_hidden_whatever_follows_it(masker: Masker, template: str, start: str) -> None:
+    shown = str(text(template.format(PASSWORD), masker))
+    assert shown.startswith(start)
+    assert PASSWORD not in shown
 
 
 def test_the_cut_comes_after_the_masking() -> None:
@@ -205,7 +232,27 @@ def test_a_required_text_says_with_metadata_only_that_it_is_there() -> None:
 
 @pytest.mark.parametrize(
     "unit",
-    ["a/", "@", '"', 'a/"', '" ', "a/b@", "?user=", "x://", "/ ", "jdbc:oracle:", 'a/b "', "pwd=", " a/b@"],
+    [
+        "a/",
+        "@",
+        '"',
+        'a/"',
+        '" ',
+        "a/b@",
+        "?user=",
+        "x://",
+        "/ ",
+        "jdbc:oracle:",
+        'a/b "',
+        "pwd=",
+        " a/b@",
+        'pwd="',
+        "pwd='a",
+        "pwd ",
+        "pwd= ",
+        "identified ",
+        'a/"@',
+    ],
     ids=lambda unit: repr(unit),
 )
 def test_hiding_a_login_takes_linear_time(unit: str) -> None:

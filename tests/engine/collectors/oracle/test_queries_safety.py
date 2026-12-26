@@ -142,9 +142,26 @@ REFUSED = [
     ("SELECT SYS.UTL_HTTP.REQUEST('http://host') FROM SYS.DUAL" + END, ["name", "call"]),
     ("SELECT UTL_INADDR . GET_HOST_ADDRESS FROM SYS.DUAL" + END, ["name"]),
     ("SELECT HTTPURITYPE('http://host') FROM SYS.DUAL" + END, ["call"]),
+    ("SELECT 1FROM DBA_USERS" + END, ["number"]),
+    ("SELECT 1 FROM SYS.DUAL WHERE 0=1UNION SELECT 1FROM DBA_USERS" + END, ["number"]),
+    ("SELECT 1 FROM SYS.DUAL CROSS 1JOIN DBA_USERS" + END, ["number"]),
+    ("SELECT 1e5FROM DBA_USERS" + END, ["number"]),
+    ("SELECT 1.FROM DBA_USERS" + END, ["number"]),
+    ("SELECT 0x1FROM DBA_USERS" + END, ["number"]),
+    ("SELECT .5FROM DBA_USERS" + END, ["number", "name"]),
+    ("SELECT d.1FROM DBA_USERS, (SELECT 1 FROM SYS.DUAL d)" + END, ["number"]),
+    ("SELECT 'x'FROM DBA_USERS" + END, ["source"]),
+    ("SELECT :cap FROM DBA_USERS" + END, ["source"]),
+    ("SELECT COUNT(1)FROM DBA_USERS" + END, ["source"]),
+    ("SELECT q'a ' a' FROM DBA_USERS WHERE 1 = q'a ' a'" + END, ["sign", "source"]),
+    ("SELECT 1 FROM SYS.DUAL\u3000d" + END, ["sign"]),
     ("SELECT 1 FROM SYS.DUAL", ["row cap"]),
     ("DELETE FROM SYS.DUAL" + END, ["marker"]),
     ("SELECT name FROM SYS.V_$CON_SYSSTAT" + END, ["own container"]),
+    (f"SELECT name FROM SYS.V_$CON_SYSSTAT WHERE 1=1 OR {OWN_CONTAINER}" + END, ["own container"]),
+    (f"SELECT name FROM SYS.V_$CON_SYSSTAT WHERE {OWN_CONTAINER} OR 1=1" + END, ["own container"]),
+    (f"SELECT name FROM SYS.V_$CON_SYSSTAT WHERE NOT (1=1 AND {OWN_CONTAINER})" + END, ["own container"]),
+    (f"SELECT 1 AS x, {OWN_CONTAINER} FROM SYS.V_$CON_SYSSTAT" + END, ["own container"]),
     (
         f"SELECT a.name FROM SYS.V_$CON_SYSSTAT a JOIN SYS.V_$CON_SYSTEM_EVENT b ON b.x = a.x WHERE a.{OWN_CONTAINER}"
         + END,
@@ -173,6 +190,7 @@ def test_a_statement_without_the_marker_is_not_sent() -> None:
     "body",
     [
         "SELECT name FROM SYS.V_$CON_SYSSTAT WHERE " + OWN_CONTAINER,
+        "SELECT s.name FROM SYS.V_$CON_SYSSTAT s WHERE s.name IN ('a') AND s." + OWN_CONTAINER,
         "SELECT 'a, b; \"c\" /* d */ @ -- e', TO_CHAR(t.x, 'YYYY-MM-DD\"T\"HH24') FROM SYS.ALL_TABLES t ORDER BY 1, 2",
         "SELECT t.a, NVL(m.b, 0) / 1.5 FROM SYS.ALL_TABLES t LEFT JOIN SYS.ALL_TAB_MODIFICATIONS m ON m.a = t.a"
         " WHERE t.owner = :owner AND EXISTS (SELECT 1 FROM SYS.ALL_LOBS l WHERE l.a = t.a) GROUP BY t.a, m.b",
@@ -311,7 +329,7 @@ def test_the_codes_of_a_lost_connection_and_of_a_timeout_are_apart() -> None:
 
 
 def _ask(current: State) -> Any:
-    return current.query(SOURCE, VERSION_V_DOLLAR, {}, 1, "CONTAINER")
+    return current.query("waits", SOURCE, VERSION_V_DOLLAR, {}, 1, "CONTAINER")
 
 
 @pytest.mark.parametrize(("code", "reason", "readability"), CODES)
