@@ -508,7 +508,7 @@ def session_state(conn: sa.Connection) -> str:
 
 
 def s12_driver_pool(server: Server) -> None:
-    """What the next user of a driver's pool gets after a release, an invalidate(), a drop and a failed rollback."""
+    """What the next user of a driver's pool gets after a release, an invalidate() and a failed rollback."""
 
     def begin(conn: sa.Connection) -> Any:
         conn.exec_driver_sql(READ_ONLY)
@@ -523,19 +523,12 @@ def s12_driver_pool(server: Server) -> None:
         begin(conn)
         conn.invalidate()
 
-    def drop(conn: sa.Connection) -> None:
-        driver = begin(conn)
-        dropped = driver._pool.drop(driver)
-        if server.is_async:
-            sa.util.await_only(dropped)
-        conn.invalidate()
-
     def failed_rollback(conn: sa.Connection) -> None:
         begin(conn).call_timeout = 1  # a round trip that cannot finish in time
         server.say("S12", "ROLLBACK with call_timeout = 1", rollback(conn))
         server.say("S12", "the same connection after it", attempt(conn, ONE))
 
-    for end in (release, invalidate, drop, failed_rollback):
+    for end in (release, invalidate, failed_rollback):
         with driver_pool(server) as engine:
             before = server.run(engine, session_state)
             server.run(engine, end)

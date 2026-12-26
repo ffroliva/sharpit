@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
-import copy
+import functools
 import math
 import re
 from collections.abc import Callable, Generator
@@ -22,11 +22,8 @@ _SHARING_POOLS = frozenset({"StaticPool", "SingletonThreadPool", "AssertionPool"
 # Oracle does not bind SYS to a read-only transaction. Whether it binds the others was not measured: refused too.
 _ORACLE_ADMINISTRATORS = frozenset({"SYS", "SYSBACKUP", "SYSDG", "SYSKM", "SYSRAC", "PUBLIC"})
 _ORACLE_SELECT = re.compile(r"\s*(?:/\*[^*]*\*/\s*)?SELECT\s", re.IGNORECASE)
-_ORACLE_READ_ONLY = re.compile(
-    r"\s*(?:/\*[^*]*\*/\s*)?SET\s+TRANSACTION\s+READ\s+ONLY\s*(?:/\*[^*]*\*/\s*)?", re.IGNORECASE
-)
 # BootUI's OracleQuery.fatal and timedOut, in python-oracledb's codes: not connected, connection closed, call timeout
-_ORACLE_LOST_OR_TIMED_OUT = frozenset({28, 1012, 1013, 3113, 3114, "DPY-1001", "DPY-4011", "DPY-4024"})
+_ORACLE_LOST_OR_TIMED_OUT = frozenset({28, 1012, 1013, 3113, 3114, 3135, "DPY-1001", "DPY-4011", "DPY-4024"})
 ORACLE_DRIVER_REFUSED = "sharpit reads Oracle only through the python-oracledb driver, so it skipped this read"
 ORACLE_ACCOUNT_REFUSED = (
     "The connection uses SYS, SYSDBA or another administrative account, or its account could not be read. Oracle does "
@@ -190,116 +187,59 @@ def _oracle_refusal(reason: str) -> Generator[None]:
     """An error refuses the read with ``reason``; a timeout and a lost connection stay the error they are."""
     try:
         yield
-    except ReadOnlyUnavailable:
-        raise
     except Exception as exc:
-        if getattr(exc, "connection_invalidated", False) or _oracle_code(exc) in _ORACLE_LOST_OR_TIMED_OUT:
+        if _oracle_code(exc) in _ORACLE_LOST_OR_TIMED_OUT:
             raise
         raise ReadOnlyUnavailable(reason) from exc
 
 
-class _OracleSession:
-    """sharpit's own connection during one read: what it lets through, and what the application gets back."""
+def _oracle_rollback(conn: Any, driver: Any, call_timeout: int) -> None:
+    """Roll back under sharpit's limit, so that it cannot hang; a connection that fails it is discarded."""
+    try:
+        conn.rollback()
+    except BaseException:
+        with contextlib.suppress(Exception):  # first: closing a connection of a driver's pool gives the session back
+            driver.call_timeout = call_timeout
+        conn.invalidate()
+        raise
 
-    def __init__(self, conn: Any, driver: Any, call_timeout: int) -> None:
-        self.conn, self.driver, self.call_timeout = conn, driver, call_timeout  # the application's value
-        self.opened: Any = None  # the read-only transaction, once it is open
-        # A listener of the application may replace a statement after sharpit's listener saw it. The dialect hands the
-        # final text to the driver, so this Connection, and no other, gets a copy of it that checks the text again.
-        dialect = copy.copy(conn.dialect)
-        for name in ("do_execute", "do_executemany", "do_execute_no_params"):
-            setattr(dialect, name, self._checked(getattr(conn.dialect, name)))
-        conn.dialect = dialect
-        conn.execution_options(compiled_cache=None)  # the engine's cache would keep an entry for each such copy
-        # SQLAlchemy too calls this one, on a lost connection and a cancelled read
-        self._invalidate, conn.invalidate = conn.invalidate, self.invalidate
 
-    def _checked(self, execute: Callable[..., Any]) -> Callable[..., Any]:
-        def run(cursor: Any, statement: str, *rest: Any) -> Any:
-            if self.opened is None and not _ORACLE_READ_ONLY.fullmatch(statement):
-                raise ReadOnlyUnavailable(READ_ONLY_REFUSED)
-            self.check(statement)
-            return execute(cursor, statement, *rest)
+def _oracle_set_read_only(conn: Any, rollback: Callable[[], None]) -> None:
+    """``SET TRANSACTION READ ONLY``; an open transaction is rolled back once and the statement sent once more."""
+    with _oracle_refusal(READ_ONLY_REFUSED):
+        try:
+            conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+        except Exception as exc:
+            if _oracle_code(exc) != 1453:  # a transaction is open, so this is not its first statement
+                raise
+            rollback()
+            conn.exec_driver_sql("SET TRANSACTION READ ONLY")
 
-        return run
 
-    def check(self, statement: str) -> None:
-        """Once the transaction is open: only a SELECT, and only inside it.
+def _oracle_check_account(conn: Any) -> None:
+    """Oracle accepts the read-only transaction for SYS and lets it write all the same."""
+    with _oracle_refusal(ORACLE_ACCOUNT_REFUSED):
+        user, is_dba = conn.exec_driver_sql(ORACLE_SESSION).one()
+    if not user or str(user).upper() in _ORACLE_ADMINISTRATORS or is_dba != "FALSE":
+        raise ReadOnlyUnavailable(ORACLE_ACCOUNT_REFUSED)
 
-        Oracle runs DDL inside a read-only transaction and ends it, and SQLAlchemy opens a new, writable transaction
-        after a commit, a rollback or a reconnect.
-        """
-        if self.opened is not None and (
-            self.conn.get_transaction() is not self.opened or not _ORACLE_SELECT.match(statement)
-        ):
+
+def _oracle_select_only(conn: Any) -> None:
+    """Stop, before it is sent, any statement but a SELECT inside the transaction that is open now.
+
+    Oracle runs DDL inside a read-only transaction and ends it, and SQLAlchemy opens a new, writable transaction after a
+    commit, a rollback or a reconnect. The listener belongs to this ``Connection`` object, which ends with the read. It
+    runs before the application's own listeners: a statement that one of those replaces is the application's.
+    """
+    from sqlalchemy import event  # noqa: PLC0415 - only once the app imported it
+
+    opened = conn.get_transaction()
+
+    def check(current: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        if current.get_transaction() is not opened or not _ORACLE_SELECT.match(statement):
             raise ReadOnlyUnavailable(ORACLE_STATEMENT_REFUSED)
 
-    def open(self) -> None:
-        """``SET TRANSACTION READ ONLY``; an open transaction is rolled back once and the statement sent once more."""
-        from sqlalchemy import event  # noqa: PLC0415 - only once the app imported it
-
-        with _oracle_refusal(READ_ONLY_REFUSED):
-            try:
-                self.conn.exec_driver_sql("SET TRANSACTION READ ONLY")
-            except Exception as exc:
-                if _oracle_code(exc) != 1453:
-                    raise
-                self._rollback()
-                self.conn.exec_driver_sql("SET TRANSACTION READ ONLY")
-        if self.driver.autocommit is not False:  # the application's own listeners ran when the transaction began
-            raise ReadOnlyUnavailable(READ_ONLY_REFUSED)
-        self.opened = self.conn.get_transaction()
-
-        def early(_conn: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
-            self.check(statement)
-
-        event.listen(self.conn, "before_cursor_execute", early)
-
-    def check_account(self) -> None:
-        """Oracle accepts the read-only transaction for SYS and lets it write all the same."""
-        with _oracle_refusal(ORACLE_ACCOUNT_REFUSED):
-            user, is_dba = self.conn.exec_driver_sql(ORACLE_SESSION).one()
-        if not user or str(user).upper() in _ORACLE_ADMINISTRATORS or is_dba != "FALSE":
-            raise ReadOnlyUnavailable(ORACLE_ACCOUNT_REFUSED)
-
-    def close(self) -> None:
-        """End the transaction and put ``call_timeout`` back; a connection that keeps either is discarded."""
-        self._rollback()
-        if self.conn.invalidated or self.conn.connection.driver_connection is not self.driver:
-            return  # lost or cancelled during the read: ``invalidate`` did it
-        try:
-            self.driver.call_timeout = self.call_timeout
-        except BaseException:
-            self._discard()
-            raise
-
-    def invalidate(self, exception: BaseException | None = None) -> None:
-        """Put ``call_timeout`` back first: closing a connection of a driver's pool gives the session back to it."""
-        with contextlib.suppress(Exception):  # a dead connection keeps nothing
-            self.driver.call_timeout = self.call_timeout
-        self._invalidate(exception)
-
-    def _rollback(self) -> None:
-        try:
-            self.conn.rollback()
-        except BaseException:
-            self._discard()
-            raise
-
-    def _discard(self) -> None:
-        """Never hand the application a connection that keeps sharpit's session, from either pool."""
-        from sqlalchemy.util import await_only  # noqa: PLC0415 - only once the app imported it
-
-        try:
-            with contextlib.suppress(Exception):  # no pool of the driver: closing the connection ends the session
-                # shortcut: python-oracledb names a connection's own pool only here, and before 3.2 not at all: the
-                # session then goes back to that pool with call_timeout restored if the driver allows it; use a public
-                # way when there is one
-                dropped = self.driver._pool.drop(self.driver)
-                if self.conn.dialect.is_async:
-                    await_only(dropped)
-        finally:
-            self.conn.invalidate()
+    event.listen(conn, "before_cursor_execute", check)
 
 
 def _oracle_read_only[T](conn: Any, fn: Callable[[Any], T], statement_timeout: float) -> T:
@@ -307,7 +247,8 @@ def _oracle_read_only[T](conn: Any, fn: Callable[[Any], T], statement_timeout: f
 
     Autocommit is read from the driver: ``SET TRANSACTION READ ONLY`` succeeds under it and protects nothing. The
     ``call_timeout`` (milliseconds for each round trip) lives below SQLAlchemy's asyncio adapter and stays on the pooled
-    connection, so it is put back; a shorter one of the application is kept.
+    connection, so it is put back; a shorter one of the application is kept. SQLAlchemy discards the connection of a
+    cancelled read by itself, and python-oracledb has ended that session by then, so nothing is put back there.
     """
     if conn.dialect.driver != "oracledb":  # the name of the sync and the async dialect alike
         raise ReadOnlyUnavailable(ORACLE_DRIVER_REFUSED)
@@ -317,14 +258,24 @@ def _oracle_read_only[T](conn: Any, fn: Callable[[Any], T], statement_timeout: f
     limit = max(1, int(statement_timeout * 1000))
     with _oracle_refusal(READ_ONLY_REFUSED):
         saved = driver.call_timeout
-        session = _OracleSession(conn, driver, saved)
         driver.call_timeout = min(saved, limit) if saved > 0 else limit
+    rollback = functools.partial(_oracle_rollback, conn, driver, saved)
     try:
-        session.open()
-        session.check_account()
+        _oracle_set_read_only(conn, rollback)
+        if driver.autocommit is not False:  # the application's own listeners ran when the transaction began
+            raise ReadOnlyUnavailable(READ_ONLY_REFUSED)
+        _oracle_check_account(conn)
+        _oracle_select_only(conn)
         return fn(conn)
     finally:
-        session.close()
+        rollback()
+        # a lost connection does not go back to the pool, and the one that replaced it was never changed
+        if not conn.invalidated and conn.connection.driver_connection is driver:
+            try:
+                driver.call_timeout = saved
+            except BaseException:
+                conn.invalidate()  # never hand the app's pool a connection that keeps sharpit's timeout
+                raise
 
 
 def bounded[T](conn: Any, fn: Callable[[Any], T], timeout: float) -> T:

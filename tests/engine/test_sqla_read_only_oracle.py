@@ -83,14 +83,15 @@ class _Server:
     log: list[str] = field(default_factory=list)
     connections: list[_Connection] = field(default_factory=list)
     slow: Callable[[], None] = lambda: None
+    rollback_limits: list[int] = field(default_factory=list)  # call_timeout at each ROLLBACK
     pool: _DriverPool | None = None
 
 
 class _DriverPool:
-    """``oracledb.create_pool()``: ``close()`` gives the session back and kills the handle, only ``drop`` ends it."""
+    """``oracledb.create_pool()``: ``close()`` gives the session back and kills the handle."""
 
     def __init__(self, server: _Server) -> None:
-        self.server, self.free, self.dropped = server, list[_Connection](), list[_Connection]()
+        self.server, self.free = server, list[_Connection]()
         server.pool = self
 
     def acquire(self) -> _Connection:
@@ -98,16 +99,6 @@ class _DriverPool:
 
     async def acquire_async(self) -> _Connection:
         return self.free.pop() if self.free else _AsyncConnection(self.server)
-
-    def drop(self, connection: _Connection) -> Any:
-        async def awaited() -> None:
-            self._end(connection)
-
-        return awaited() if isinstance(connection, _AsyncConnection) else self._end(connection)
-
-    def _end(self, connection: _Connection) -> None:
-        connection.closed = True
-        self.dropped.append(connection)
 
 
 class _Connection:
@@ -119,7 +110,7 @@ class _Connection:
 
     def __init__(self, server: _Server) -> None:
         self.server, self.closed, self.transaction = server, False, ""
-        self._pool = self._home = server.pool
+        self._home = server.pool
         self._autocommit, self._timeout, self._touched = server.autocommit, server.timeout, False
         server.connections.append(self)
 
@@ -179,6 +170,7 @@ class _Connection:
 
     def rollback(self) -> None:
         self.server.log.append("ROLLBACK")
+        self.server.rollback_limits.append(self._timeout)
         codes = self.server.fail.get("ROLLBACK")
         if codes and self.server.armed:
             raise _ora(codes.pop(0))
@@ -212,9 +204,6 @@ class _Cursor:
         self.rows = self.connection.run(sql)
         columns = len(self.rows[0]) if self.rows else 0
         self.description = [(f"C{n}", None, None, None, None, None, None) for n in range(columns)] or None
-
-    def executemany(self, sql: str, _parameters: Any = None) -> None:
-        self.connection.run(sql)
 
     def fetchone(self) -> Any:
         return self.rows.pop(0) if self.rows else None
@@ -561,103 +550,44 @@ def test_only_a_select_reaches_the_server(sql: str, driver: str) -> None:
     assert sql not in server.log
 
 
-def _rewrite(engine: Any, before: str, after: str) -> None:
-    """A listener of the application that replaces a statement, as ``retval=True`` lets it."""
-
-    @sa.event.listens_for(getattr(engine, "sync_engine", engine), "before_cursor_execute", retval=True)
-    def replace(_conn: Any, _cursor: Any, sql: str, parameters: Any, _context: Any, _many: bool) -> tuple[str, Any]:
-        return (after if sql == before else sql), parameters
-
-
-def test_a_select_that_a_listener_replaced_is_not_sent(driver: str) -> None:
+def test_a_listener_that_begins_each_transaction_with_its_own_query_does_not_stop_the_read(driver: str) -> None:
     server = _Server()
     engine = _engine(server, driver)
-    _rewrite(engine, SELECT, "CREATE TABLE d (id NUMBER)")
-
-    outcome, _ran = _outcome(engine, server)
-
-    assert _reason(outcome) == readonly.ORACLE_STATEMENT_REFUSED
-    assert server.log == [SET, readonly.ORACLE_SESSION, "ROLLBACK"]
-
-
-@pytest.mark.parametrize(
-    "read",
-    [
-        lambda c: c.exec_driver_sql(SELECT, [{"a": 1}, {"a": 2}]),
-        lambda c: c.execution_options(no_parameters=True).exec_driver_sql(SELECT),
-    ],
-    ids=["executemany", "no parameters"],
-)
-def test_a_replaced_select_is_not_sent_by_another_way_to_the_driver(read: Callable[[Any], Any]) -> None:
-    server = _Server()
-    engine = _engine(server)
-    _rewrite(engine, SELECT, "CREATE TABLE d (id NUMBER)")
-
-    outcome, _ran = _outcome(engine, server, read)
-
-    assert _reason(outcome) == readonly.ORACLE_STATEMENT_REFUSED
-    assert server.log == [SET, readonly.ORACLE_SESSION, "ROLLBACK"]
-
-
-def test_an_account_query_that_a_listener_replaced_is_not_sent() -> None:
-    server = _Server()
-    engine = _engine(server)
-    _rewrite(engine, readonly.ORACLE_SESSION, INSERT)
-
-    outcome, ran = _outcome(engine, server)
-
-    assert _reason(outcome) == readonly.ORACLE_STATEMENT_REFUSED
-    assert ran == []
-    assert INSERT not in server.log
-
-
-def test_a_read_only_statement_that_a_listener_replaced_refuses_the_read() -> None:
-    server = _Server()
-    engine = _engine(server)
-    _rewrite(engine, SET, "SET TRANSACTION READ WRITE")
-
-    outcome, ran = _outcome(engine, server)
-
-    assert _reason(outcome) == sqla.READ_ONLY_REFUSED
-    assert ran == []
-    assert "SET TRANSACTION READ WRITE" not in server.log
-
-
-def test_a_refused_statement_does_not_reach_the_listeners_of_the_application() -> None:
-    server = _Server()
-    engine = _engine(server)
-    seen: list[str] = []
-    sa.event.listen(engine, "before_cursor_execute", lambda _c, _cursor, sql, *_rest: seen.append(sql))
-
-    outcome, _ran = _outcome(engine, server, lambda c: c.exec_driver_sql(INSERT))
-
-    assert _reason(outcome) == readonly.ORACLE_STATEMENT_REFUSED
-    assert INSERT not in seen
-
-
-def test_a_read_leaves_the_engine_of_the_application_as_it_was() -> None:
-    server = _Server()
-    engine = _engine(server)
-    dialect = engine.dialect
-
-    outcome, _ran = _outcome(engine, server, lambda c: c.execute(sa.text(SELECT)).scalar())
-
-    assert outcome == "1.1"
-    assert len(engine._compiled_cache) == 0  # an entry would hold the read's own dialect
-    assert engine.dialect is dialect
-    with engine.begin() as conn:
-        conn.exec_driver_sql(INSERT)
-    assert server.log[-2:] == [INSERT, "COMMIT"]
-
-
-def test_a_listener_may_add_a_comment_to_each_statement() -> None:
-    server = _Server()
-    engine = _engine(server)
-    _rewrite(engine, SELECT, f"/* app:orders */ {SELECT}")
+    own = "SELECT tenant FROM SYS.DUAL"
+    sa.event.listen(getattr(engine, "sync_engine", engine), "begin", lambda conn: conn.exec_driver_sql(own))
 
     outcome, _ran = _outcome(engine, server)
 
     assert outcome == "1.1"
+    assert server.log == [own, SET, readonly.ORACLE_SESSION, SELECT, "ROLLBACK"]
+
+
+def test_a_type_first_used_by_the_read_keeps_the_dialect_of_the_application() -> None:
+    server = _Server()
+    engine = _engine(server)
+    seen: list[Any] = []
+
+    class Money(sa.types.TypeDecorator[Any]):
+        impl = sa.String
+        cache_ok = True
+
+        def load_dialect_impl(self, dialect: Any) -> Any:
+            seen.append(dialect)
+            return super().load_dialect_impl(dialect)
+
+        def process_result_value(self, value: Any, dialect: Any) -> Any:
+            seen.append(dialect)
+            return value
+
+    query = sa.select(sa.literal_column("1", Money()).label("amount"))
+
+    outcome, _ran = _outcome(engine, server, lambda c: c.execute(query).scalar())
+    with engine.connect() as conn:
+        conn.execute(query).scalar()
+
+    assert outcome == "1.1"
+    assert seen
+    assert all(dialect is engine.dialect for dialect in seen)
 
 
 def test_a_marked_select_reaches_the_server() -> None:
@@ -786,52 +716,24 @@ def test_a_call_timeout_that_cannot_be_put_back_discards_the_connection() -> Non
     assert _pooled(engine) is not server.connections[0]
 
 
-@pytest.mark.parametrize(
-    "fail",
-    [{"ROLLBACK": ["ORA-00603"]}, {SET: ["ORA-01453"], "ROLLBACK": ["ORA-00603"]}],
-    ids=["after the read", "before the retry"],
-)
-def test_a_failed_rollback_ends_the_session_of_a_driver_pool(fail: dict[str, list[str]], driver: str) -> None:
-    server = _Server(timeout=9000, fail=copy.deepcopy(fail))  # the faults are used up
+def test_the_rollback_runs_under_the_limit_of_the_read(driver: str) -> None:
+    server = _Server()
+    engine = _engine(server, driver)
+
+    outcome, _ran = _outcome(engine, server)
+
+    assert outcome == "1.1"
+    assert server.rollback_limits[-1] == 5000
+
+
+@pytest.mark.parametrize("retry", [False, True], ids=["after the read", "before the retry"])
+def test_a_failed_rollback_gives_a_driver_pool_the_call_timeout_back(retry: bool, driver: str) -> None:
+    server = _Server(timeout=9000, fail={SET: ["ORA-01453"] if retry else [], "ROLLBACK": ["ORA-00603"]})
     pool = _DriverPool(server)
 
     outcome, _ran = _outcome(_engine(server, driver, poolclass=NullPool), server)
 
     assert isinstance(outcome, Exception)
-    assert pool.free == []
-    assert len(pool.dropped) == 1
-
-
-def test_a_failed_rollback_gives_the_call_timeout_back_when_the_session_cannot_be_dropped(driver: str) -> None:
-    server = _Server(timeout=9000, fail={"ROLLBACK": ["ORA-00603"]})
-    pool = _DriverPool(server)
-    engine = _engine(server, driver, poolclass=NullPool)
-
-    def forget_the_pool(conn: Any) -> None:  # python-oracledb before 3.2 keeps no reference to it
-        conn.connection.driver_connection._pool = None
-
-    _outcome(engine, server, forget_the_pool)
-
-    assert [c.call_timeout for c in pool.free] == [9000]
-
-
-def test_a_call_timeout_that_cannot_be_put_back_ends_the_session_of_a_driver_pool(driver: str) -> None:
-    server = _Server(timeout=9000, timeout_fault="restore")
-    pool = _DriverPool(server)
-
-    outcome, _ran = _outcome(_engine(server, driver, poolclass=NullPool), server)
-
-    assert "DPY-3001" in str(outcome)
-    assert pool.free == []
-    assert len(pool.dropped) == 1
-
-
-def test_an_invalidated_connection_gives_the_call_timeout_back() -> None:
-    server = _Server(timeout=9000)
-    pool = _DriverPool(server)
-
-    _outcome(_engine(server, poolclass=NullPool), server, lambda c: c.invalidate())
-
     assert [c.call_timeout for c in pool.free] == [9000]
 
 
@@ -856,9 +758,12 @@ def test_a_lost_connection_is_reported_as_the_read_met_it() -> None:
     assert _pooled(engine) is not server.connections[0]
 
 
-def test_a_cancelled_read_discards_the_connection() -> None:
+@pytest.mark.parametrize("driver_pool", [False, True], ids=["SQLAlchemy's pool", "the driver's pool"])
+def test_a_cancelled_read_discards_the_connection(driver_pool: bool) -> None:
     server = _Server()
-    engine = _engine(server, "oracledb_async")
+    if driver_pool:
+        _DriverPool(server)
+    engine = _engine(server, "oracledb_async", **({"poolclass": NullPool} if driver_pool else {}))
 
     async def scenario() -> tuple[Any, _Connection]:
         started = asyncio.Event()
