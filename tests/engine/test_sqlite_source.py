@@ -349,6 +349,7 @@ class _AppConnection(sqlite3.Connection):
 @pytest.mark.parametrize("factory", [sqlite3.Connection, _AppConnection])
 def test_a_connection_opened_between_a_detach_and_the_next_attach_is_counted(factory: type[sqlite3.Connection]):
     sqlite.detach_all()
+    gc.collect()  # garbage from earlier tests must not leave between the two scans
     sqlite.attach(HOLDER)
     before = sqlite.preexisting_connections()
     sqlite.detach(HOLDER)
