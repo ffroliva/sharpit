@@ -745,7 +745,7 @@ class CaptureMiddleware:
                     duration_ms = (finished - info.started_ns) // 1_000_000
                     flagged = journal is not None and (
                         failed_or_slow(recorded, duration_ms, self.ctx.settings.activity_request_slow_threshold_ms)
-                        or (not info.sampled and (failed or cancelled or client_left))
+                        or (not info.sampled and (failed or cancelled or client_left or info.rescued))
                     )
                     if (
                         journal is not None

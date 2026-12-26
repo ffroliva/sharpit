@@ -810,6 +810,17 @@ class RuntimeJournal:
             "previousRunsUnavailable": None,
             "agentEvidence": None,
             **DURABLE_STATUS_DEFAULTS,
+            **self._sampling_status(),
+        }
+
+    def _sampling_status(self) -> dict[str, int | bool]:
+        if (sampler := self.sampler) is None:
+            return {}
+        return {
+            "adaptiveSamplingActive": sampler.active,
+            "samplingThresholdPerSecond": sampler.settings.threshold_per_second if sampler.settings.enabled else 0,
+            "sampledRequests": sampler.sampled,
+            "unsampledRequests": sampler.unsampled,
         }
 
     def route_totals(self) -> RouteTotalsSnapshot:

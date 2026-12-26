@@ -278,9 +278,9 @@ def _unsampled_reason(unsampled: int | None, totals: RouteTotalsSnapshot | None)
         return None
     requests = counted(sum(row.requests for row in totals.routes), "request")
     return (
-        f"Request sampling did not select {unsampled} of {requests}: one that failed, was slow or was cancelled keeps "
-        "its event and is in `requests`, any other only counts for its route, so the observations may lack their "
-        "evidence."
+        f"Request sampling did not select {unsampled} of {requests}: one that failed, was slow or was cancelled, or "
+        "whose work failed, was slow or used a file or a process, keeps its event and is in `requests`, any other only "
+        "counts for its route, so the observations may lack their evidence."
     )
 
 

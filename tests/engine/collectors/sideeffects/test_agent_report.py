@@ -266,6 +266,7 @@ _COUNTERS = (
     "notKept",
     "errors",
     "pairsSkipped",
+    "requestsNotSampled",
 )
 
 

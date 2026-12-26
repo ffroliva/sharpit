@@ -60,12 +60,31 @@ class RequestInfo:
     # or a thread that the request left behind still runs with this request as its own
     call_returned: bool = False
     sampled: bool = True  # whether the request is recorded in full: decided once, when it arrives
+    # of a request that is not sampled: it left a failed or slow event, so its own event is kept as that one's parent
+    rescued: bool = False
+    unchecked: bool = False  # of a request that is not sampled: a check of its values was skipped
 
 
 REQUEST: ContextVar[RequestInfo | None] = ContextVar("sharpit_request", default=None)
 # the running test as the pytest plugin tags it: (nodeid, attempt, phase); None outside a test (spec 0.3.0 §6.4)
 TEST: ContextVar[tuple[str, int, str] | None] = ContextVar("sharpit_test", default=None)
 INTERNAL: ContextVar[bool] = ContextVar("sharpit_internal", default=False)
+
+
+def children_wanted(info: RequestInfo | None, failed_or_slow: bool) -> bool:
+    """Whether an event of ``info``'s work is recorded (BootUI ``context.sampled() || failedOrSlow``). Work outside a
+    request has no decision: it is always recorded."""
+    if info is None or info.sampled:
+        return True
+    info.rescued = info.rescued or failed_or_slow
+    return failed_or_slow
+
+
+def keep_request(request_id: str | None) -> None:
+    """Keep the event of the current request when it is ``request_id``: a failed or slow event of it was kept."""
+    info = REQUEST.get()
+    if info is not None and info.id == request_id:
+        info.rescued = True
 
 
 def new_request_id() -> str:
