@@ -23,6 +23,7 @@ from loopback import Serve, reply, serving
 from nexusiq import CVSS3, CVSS4, FAILED, NAME, PREFIX, NexusIq, Scan, component, detail, ids, issue, only, row
 
 from conftest import SideEffectGuard
+from sharpit.engine.collectors.vulns.epss import EpssClient, EpssResult
 from sharpit.engine.collectors.vulns.inventory import Package
 from sharpit.engine.collectors.vulns.provider_support import coordinate
 from sharpit.settings import load_settings
@@ -538,6 +539,25 @@ def test_a_long_answer_is_read_in_linear_time() -> None:
         return best
 
     assert seconds(16_000) < 10 * seconds(4_000)  # four times the size; quadratic is sixteen
+
+
+# BootUI VulnerabilityProvider.publicNetworkDefault: a private server is no consent to send identifiers to FIRST
+@pytest.mark.parametrize(("enabled", "asked"), [("", []), ("false", []), ("true", ["CVE-2026-0001"])])
+def test_epss_is_asked_only_when_it_is_switched_on(
+    enabled: str, asked: list[str], serve: Serve, scan: Scan, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+
+    def scores(_self: EpssClient, cves: list[str], _deadline: object) -> EpssResult:
+        calls.extend(cves)
+        return EpssResult(dict.fromkeys(cves, (0.7, 0.8)), False)
+
+    monkeypatch.setattr(EpssClient, "scores", scores)
+    server = serve(NexusIq([component("lib", "1.0.0", issue())], [detail()]))
+    report = scan(server, limits={"EPSS_ENABLED": enabled})
+    assert report["scan"]["status"] == "SCANNED"
+    assert calls == asked
+    assert only(report).get("epssScore") == (0.7 if asked else None)
 
 
 # --- failures --------------------------------------------------------------------------------------------------------
