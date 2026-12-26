@@ -1,6 +1,7 @@
 """SHARPIT_SHARD=i/n splits the suite across shards: every test runs in exactly one shard."""
 
 import json
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -61,7 +62,7 @@ def test_measured_weights_balance_the_shards_within_the_longest_first_bound(plat
     weights: dict[str, float] = WEIGHTS[platform]
     splits = split_files(n, platform)
     split_each = sum(weights[rel] for rel in splits) / (n - 1)
-    loads = [*([split_each] * (n - 1)), 0.0]
+    loads = [*([split_each] * (n - 1)), _shard.BUDGET_STEP_LOAD[platform]]
     for rel, seconds in weights.items():
         if rel not in splits:
             loads[shard_of(rel, n, platform) - 1] += seconds
@@ -69,6 +70,15 @@ def test_measured_weights_balance_the_shards_within_the_longest_first_bound(plat
     floor = max(unsplit_max, sum(weights.values()) / n)
     assert loads == pytest.approx(shard_loads(n, platform))
     assert max(loads) <= floor * 4 / 3, f"shard loads {[round(x) for x in loads]}, floor {floor:.0f}"
+
+
+@pytest.mark.parametrize(("platform", "n"), [("win32", 6), ("linux", 5), ("linux", 4), ("linux", 3)])
+def test_the_shard_that_reruns_the_budget_files_gets_less_of_the_parallel_work(platform: str, n: int) -> None:
+    """It had an even share and then the budget step on top (60 s in run 49843286868, whose longest job it was)."""
+    *others, last = shard_loads(n, platform)
+    placed = sum(seconds for rel, seconds in WEIGHTS[platform].items() if shard_of(rel, n, platform) == n)
+    assert placed <= min(others) - 0.9 * _shard.BUDGET_STEP_LOAD[platform]
+    assert last == pytest.approx(placed + _shard.BUDGET_STEP_LOAD[platform])
 
 
 UNWEIGHTED_SHARE = 0.10  # 75 of 396 files unweighted (19%) put one CI shard at 2-4x the planner's prediction
@@ -89,17 +99,19 @@ def _file_items(items: set[str], rel: str) -> set[str]:
     return {item for item in items if item.startswith(f"{rel}::")}
 
 
-def _write_weights(folder: Path, weights: dict[str, float]) -> Path:
+def _plan_from(monkeypatch: pytest.MonkeyPatch, folder: Path, weights: dict[str, float]) -> None:
+    """Plan from ``weights`` alone: no budget step on the last shard."""
     path = folder / "weights.json"
     path.write_text(json.dumps({"linux": weights, "win32": weights}), encoding="utf-8")
-    return path
+    monkeypatch.setattr(_shard, "WEIGHTS", path)
+    monkeypatch.setattr(_shard, "BUDGET_STEP_LOAD", {"linux": 0.0})
 
 
 def test_split_file_items_over_non_last_shards_partition_all_items(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     weights = {"test_big.py": 90.0, "test_s1.py": 10.0, "test_s2.py": 10.0, "test_s3.py": 10.0}
-    monkeypatch.setattr(_shard, "WEIGHTS", _write_weights(pytester.path, weights))
+    _plan_from(monkeypatch, pytester.path, weights)
     pytester.makepyfile(
         test_big="\n".join(f"def test_{k}(): pass" for k in range(8)) + "\n",
         test_s1="def test_a(): pass\n",
@@ -139,7 +151,7 @@ def test_no_item_of_a_split_file_lands_on_the_last_shard(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, n: int
 ) -> None:
     weights = {"test_big.py": 90.0, "test_small.py": 10.0}
-    monkeypatch.setattr(_shard, "WEIGHTS", _write_weights(pytester.path, weights))
+    _plan_from(monkeypatch, pytester.path, weights)
     pytester.makepyfile(
         test_big="\n".join(f"def test_{k}(): pass" for k in range(6)) + "\n",
         test_small="def test_s(): pass\n",
@@ -157,7 +169,7 @@ def test_a_file_over_the_share_is_split_and_a_file_under_it_is_not(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     weights = {"test_over.py": 61.0, "test_at.py": 40.0, "test_under.py": 19.0}  # total 120, share 40 for n=3
-    monkeypatch.setattr(_shard, "WEIGHTS", _write_weights(pytester.path, weights))
+    _plan_from(monkeypatch, pytester.path, weights)
     body = "def test_1(): pass\ndef test_2(): pass\ndef test_3(): pass\n"
     pytester.makepyfile(test_over=body, test_at=body, test_under=body, test_unweighted=body)
     shards: list[set[str]] = []
@@ -176,7 +188,7 @@ def test_predicted_loads_spread_split_weight_over_non_last_shards(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     weights = {"test_over.py": 58.0, "test_fill.py": 29.0, "test_a.py": 10.0, "test_b.py": 10.0, "test_c.py": 10.0}
-    monkeypatch.setattr(_shard, "WEIGHTS", _write_weights(tmp_path, weights))
+    _plan_from(monkeypatch, tmp_path, weights)
     assert shard_loads(3) == pytest.approx((39.0, 39.0, 39.0))
     assert shard_of("test_fill.py", 3) == 3
     assert {shard_of(f, 3) for f in ("test_a.py", "test_b.py", "test_c.py")} == {1, 2, 3}
@@ -184,7 +196,13 @@ def test_predicted_loads_spread_split_weight_over_non_last_shards(
 
 def test_predicted_last_shard_load_holds_no_split_weight(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     weights = {"test_over.py": 80.0, "test_unsplit.py": 20.0}
-    monkeypatch.setattr(_shard, "WEIGHTS", _write_weights(tmp_path, weights))
+    _plan_from(monkeypatch, tmp_path, weights)
     assert shard_loads(3) == pytest.approx((40.0, 40.0, 20.0))
     assert shard_loads(3)[-1] == pytest.approx(20.0)
     assert shard_loads(1) == pytest.approx((100.0,))
+
+
+def test_no_two_test_files_outside_a_package_share_a_name() -> None:
+    """pytest imports such files by their bare name: in one shard the second is an import error, and never runs."""
+    names = Counter(path.name for path in TESTS.rglob("test_*.py") if not (path.parent / "__init__.py").exists())
+    assert [name for name, uses in names.items() if uses > 1] == []

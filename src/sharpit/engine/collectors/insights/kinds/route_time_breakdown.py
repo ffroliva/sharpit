@@ -10,7 +10,7 @@ Deviations (proposed, by field; the phase maths is ``route_phases``):
   clock. The stack never marks phases (BootUI's WebFlux branch): no handler-unmarked split, no ``Other filters``,
   ``Handler`` or ``Response write`` phase, and the WebFlux limitation names sharpit. The sql text is never read.
 - ``rest-client``, ``authorization``, ``orm`` and ``messaging`` have no producer (``connection`` has, but its
-  ``waitNanos`` is always 0, so its wait phase is absent): their phases, the
+  ``waitNanos`` is always null, so its wait phase is absent): their phases, the
   authorization-share and decision-count prominence triggers and the Kafka limitation are absent. ``ai`` events carry
   no wall-clock start, so their time stays unattributed and a limitation names the requests that made AI calls.
 - ``resources`` (CPU and allocation) and virtual-thread limitations: http carries neither. The code-paths handler
@@ -112,7 +112,7 @@ def _ai(snapshot: Snapshot, warm: list[Breakdown]) -> list[str]:
 
 
 def _pool_wait(warm: list[Breakdown]) -> list[str]:
-    """The ``connection`` events' ``waitNanos`` is always 0: a pool wait is not a phase. Named only for a route whose
+    """The ``connection`` events' ``waitNanos`` is always null: a pool wait is not a phase. Named only for a route whose
     requests took pooled connections."""
     if not any(b.request.children["connection"] for b in warm):
         return []

@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, cast
 
 from sharpit.engine.collectors.sideeffects import display
@@ -18,6 +17,7 @@ from sharpit.engine.collectors.sideeffects.agent_report import (
     clamp,
     matching,
     no_match_line,
+    request_values,
 )
 from sharpit.engine.collectors.sideeffects.store import RINGED, SideEffectsStore
 from sharpit.engine.sensors.floor import (
@@ -25,35 +25,86 @@ from sharpit.engine.sensors.floor import (
     SIDE_EFFECTS_LIMITATIONS,
     SensorRefusal,
 )
+from sharpit.engine.sensors.sinks.checks import GroupStatus
+from sharpit.engine.sensors.sinks.libraries import CHECKS_SCOPE
 
 # SideEffectsService.holderLine (SV:1772-1790): after the two fixed counts, each skip only when it happened
 _HOLDER_SKIPS = (
     ("valuesTooLong", " values longer than 256 characters were not held."),
     ("valuesOverCount", " values past 32 in a request were not held."),
+    (
+        "credentialsNotHeld",
+        " values of a parameter named exactly like a credential were not held and can be shown in a process, file, SQL,"
+        " or outbound URL row: shorter than 4 characters, longer than 256, or past 32 in a request.",
+    ),
     ("tableFull", " requests held nothing: 128 requests held values already."),
     ("stopped", " requests reached their matching budget: later sinks were not checked."),
     ("partial", " texts were checked in their first 16 KB only."),
     ("busy", " checks were skipped while another check of the same request ran."),
+    ("pairsSkipped", " query strings or parameters were not read: too long, too many, or not decodable."),
+    ("expired", " requests ran for over 60 seconds: their later sinks were not checked."),
+    ("refusedHandoff", " matches gave no row: not made by the request's own endpoint or its dependencies."),
+    ("errors", " checks failed with an internal error."),
     ("notKept", " targets or names were not kept: too many distinct ones in this run."),
     ("dropped", " matches were dropped: the agent's ring was full."),
+    ("requestsNotSampled", " requests that the request sampling did not select were not checked in full."),
 )
 
 
 SINKS_OFF_REASON = (
     "Request-value matching is off: set SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true and restart the application "
-    "to check whether request input reaches SQL text, a command, a file path, or an outbound URL."
+    "to check whether request input reaches SQL text, a command, a file path, an outbound URL, an expression, or "
+    "a template."
 )
 
 
-def _sinks_reason(processes: bool, files: bool) -> str:
+def _sinks_reason(processes: bool, files: bool, text_sinks: Sequence[GroupStatus] = ()) -> str:
     """JavaAgentService.securitySinksCoverage (JavaAgentService.java:289-336), adapted to audit events."""
     base = (
         "Checks SQL text where SQL Trace captures it and outbound URLs through audit events"
-        " (urllib, http.client, urllib3, requests)"
+        " (urllib, http.client, urllib3, requests); expressions given to eval, exec, and compile"
     )
+    for sink in text_sinks:
+        unchecked = [f"{sink.unread} not checked: {sink.why_unread}"] if sink.unread else []
+        if sink.errors:
+            unchecked.append(f"{sink.errors} not checked: internal error")
+        notes = _notes(sink, unchecked)
+        base += f"; {sink.label}{notes}" if sink.reason is None else f"; not {sink.label} ({sink.reason})"
     proc = "; commands through the processes sensor" if processes else "; not commands: the processes sensor is off"
     fil = "; file paths through the files sensor." if files else "; not file paths: the files sensor is off."
     return base + proc + fil
+
+
+def _notes(group: GroupStatus, unchecked: Sequence[str] = ()) -> str:
+    notes = [f"waiting for {', '.join(group.waiting)}"] if group.waiting else []
+    notes += unchecked
+    if group.replaced:
+        notes.append(
+            f"{', '.join(group.replaced)} was replaced after it was first watched: a call to the earlier or the new"
+            " one can be missing, or listed as a library's"
+        )
+    return f" ({'; '.join(notes)})" if notes else ""
+
+
+def _checks_reason(groups: Mapping[str, GroupStatus]) -> str:
+    """JavaAgentService.securitySinksReason: the check groups that run, then those that do not and why."""
+    on = [group.label + _notes(group) for group in groups.values() if group.reason is None]
+    off = [f"{group.label} ({group.reason})" for group in groups.values() if group.reason is not None]
+    return f"Security checks: {', '.join(on) or 'none run'}{f'; off: {"; ".join(off)}' if off else ''}. "
+
+
+def checks_line(groups: Mapping[str, GroupStatus]) -> str:
+    """What the check rows cannot show, with the counts of what was seen and left out."""
+    runtime = sum(group.runtime_calls for group in groups.values())
+    unread = sum(group.unread for group in groups.values())
+    errors = sum(group.errors for group in groups.values())
+    return (
+        "Security checks: a function is watched from the first request after its module was imported, and only while"
+        " it is Python code. A call by a library is listed apart from the application's own."
+        f" {CHECKS_SCOPE}"
+        f" Not listed: {runtime} calls made by Python's standard library or sharpit, {unread} calls whose argument"
+        f" was not of a type the check reads, {errors} internal errors."
+    )
 
 
 def holder_line(holder: Mapping[str, int]) -> str:
@@ -111,6 +162,7 @@ class SideEffectsService:
                 cleared=store.clears() > 0,
                 unconfirmed=store.unconfirmed(),
                 holder=self._holder(),
+                checks=self.capture.sensors.check_groups(),
                 routes_hidden=self._routes_hidden(),
             ),
         }
@@ -157,6 +209,7 @@ class SideEffectsService:
                     cleared=store.clears() > 0,
                     unconfirmed=store.unconfirmed(),
                     holder=self._holder(),
+                    checks=self.capture.sensors.check_groups(),
                     routes_hidden=self._routes_hidden(),
                 ),
             }
@@ -190,19 +243,32 @@ class SideEffectsService:
 
     def _state(self, sensor_id: str) -> tuple[str, str | None]:
         lane = self.capture.sensors
-        if sensor_id == "security-sinks" and lane.is_on(sensor_id):
-            return "recording", _sinks_reason(lane.is_on("processes"), lane.is_on("files"))
+        if sensor_id == "security-sinks":
+            return self._sinks_state()
         if lane.is_on(sensor_id):
             return "recording", None
-        if sensor_id == "security-sinks" and self._holder() is None:
-            return "disabled", SINKS_OFF_REASON
         return "disabled", "The sensor is off."
 
+    def _sinks_state(self) -> tuple[str, str]:
+        """The checks run without request-value matching, so each half names its own state."""
+        lane = self.capture.sensors
+        matching = lane.holder_status() is not None
+        if not lane.is_on("security-sinks"):
+            return "disabled", "The sensor is off." + ("" if matching else f" {SINKS_OFF_REASON}")
+        groups = lane.check_groups()
+        values = SINKS_OFF_REASON
+        if matching:
+            values = _sinks_reason(lane.is_on("processes"), lane.is_on("files"), lane.text_sinks())
+        running = matching or any(group.reason is None for group in groups.values())
+        return "recording" if running else "disabled", _checks_reason(groups) + values
+
     def _holder(self) -> dict[str, int] | None:
-        """The request-value holder's counters; None while the setting is off (the lane then has no such sensor)."""
+        """The request-value holder's counters; None while the setting is off (the lane then has no such sensor), and
+        while the sensor has not been on since the start: what was not measured is not zero. A count above zero was
+        measured, also while the sensor is being switched off and the lane has not noted the interruption yet."""
         lane = self.capture.sensors
         status = lane.holder_status()
-        if status is None:
+        if status is None or not (lane.is_on("security-sinks") or lane.interrupted or any(status.values())):
             return None
         return {**status, "dropped": lane.rows.dropped("security-sinks")}
 
@@ -213,25 +279,49 @@ class SideEffectsService:
         cleared: bool = False,
         unconfirmed: int = 0,
         holder: Mapping[str, int] | None = None,
+        checks: Mapping[str, GroupStatus] | None = None,
         routes_hidden: bool = False,
     ) -> list[str]:
         sinks = (
             "Security sinks: request input is matched only while SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES is on, "
             "against the current request's query and path parameter values of 4 to 256 characters, at most 32 of "
-            "them, never form values, headers, or bodies, and only verbatim: a value encoded, trimmed, or changed "
-            "in case is not seen. The values are compared, never stored, and forgotten when the response completes. "
-            "SQL text is checked where SQL Trace captures a statement; a command where the processes sensor sees it "
-            "start; a file path only with the files sensor; an outbound URL through audit events (urllib, http.client, "
-            "urllib3, requests; not httpx or aiohttp; a body chunk shaped like an HTTP/1.x request line is also "
-            "read as one). Work the request hands "
-            "off, to a thread, a task, a background task, or a streamed body, is checked only while the request is "
-            "live: work that runs after the response completes, or after 60 seconds, is not checked and its rows "
-            "keep the raw text. Hand-off work publishes no security-sinks row: only the request's own endpoint and its "
-            "dependencies do. A row's target is the redacted text, the value replaced by the parameter's name, and "
-            "SQL literals masked; when a text was scanned only in part, held more matches than could be redacted, "
-            "or exceeded a request's 64 KiB SQL-target masking budget, no text is kept. A value outside an SQL "
-            "literal, made of digits only, or one whose place in the text is not known, is shown once a second "
-            "request confirms the text varies with it."
+            "them, never form values, headers, or bodies, and only verbatim: a value encoded, trimmed, or changed in "
+            "case is not seen; only a file path may write / for \\ or \\ for /. The values are compared, never stored, "
+            "and forgotten when the response completes. SQL "
+            "text is checked where SQL Trace captures a statement; a command where the processes sensor sees it "
+            "start; a file path only with the files sensor; an outbound URL through audit events (urllib, "
+            "http.client, urllib3, requests; a body chunk shaped like an HTTP/1.x request line is also read as one), "
+            "where http.client, urllib3, and requests are seen only after they connect, so a host that does not "
+            "resolve gives no row, or where httpx, httpx2, and aiohttp are seen before they connect, from the first "
+            "request after their import, httpx and httpx2 with the URL a call starts with, not one a redirect leads "
+            "to, and a call the application makes to itself in process (ASGITransport) is listed too. These clients, "
+            "requests, and urllib3 rewrite a URL before they send it: they resolve ../, write the host in small "
+            "letters, encode an international host, and may drop a default port. A call of httpx, httpx2, or aiohttp "
+            "is also compared with the URL text it was given; a URL object, a request built before the call, and any "
+            "call of requests or urllib3 are compared only as rewritten, so a value such as ../admin gives no row "
+            "there. Input is also matched in an expression where eval, exec, or compile with the file name <string> "
+            "is given text, not in code Python's standard library writes itself, under another file name, or in a "
+            "parser that compiles under another name (simpleeval, numexpr); a template where Jinja2 is given its "
+            "source as a plain str (from_string, Template, compile_expression) from the first request after its "
+            "import (the request that imports it is not checked), not text a loader returns (DictLoader, "
+            "FunctionLoader), and not Mako, string.Template, Django, "
+            "or Chameleon; a parameter named like a credential (one of its words is password, secret, token, API key,"
+            " session, auth, cookie, or similar) gives neither an expression nor a template row, and one named "
+            "exactly password, passwd, secret, token, apikey, api-key, api_key, authorization, proxy-authorization, "
+            "or cookie gives no row of any kind: its value is only redacted, and only when it was held, so one of "
+            "under 4 or over 256 characters, past the 32 values, or in a part of the query that was not read, can be "
+            "shown in a process, file, SQL, or outbound URL row. Work the request "
+            "hands off, to a thread, a task, a background task, or a streamed body, is checked only while the request"
+            " is live: work that runs after the response completes, or after 60 seconds, is not checked and its rows "
+            "keep the raw text. Hand-off work publishes no security-sinks row: only the request's own endpoint and "
+            "its dependencies do. A row's target is the redacted text, the value replaced by the parameter's name, "
+            "and SQL literals masked; a host that holds a secret is hidden, except a JWT or a Google API key (AIza) "
+            "in a host the client wrote in small letters, which only its capitals tell; an expression or template row"
+            " holds the parameters' names only, none of its text; when a text was scanned only in part, held more "
+            "matches than could be redacted, or exceeded a request's 64 KiB SQL-target masking budget, no text is "
+            "kept. A value outside an SQL literal, made of digits only, or one whose place in the text is not known, "
+            "is shown once a second request confirms the text varies with it. An expression or template row always "
+            "waits for that second request, and is never shown for a text over 16 KB or with more than 8 matches."
         )
         attribution = (
             "A row is attributed to its request's route as HTTP Exchanges names it, else to startup, or to its "
@@ -261,22 +351,16 @@ class SideEffectsService:
                 "The recording was cleared: rows recorded before then were dropped, and so is a record the agent "
                 "still held whose first occurrence came before the clear."
             )
+        if checks:
+            lines.append(checks_line(checks))
         if holder is not None:
             lines.append(holder_line(holder))
         if unconfirmed:
             noun = "match is" if unconfirmed == 1 else "matches are"
             lines.append(
                 f"{unconfirmed} security-sinks {noun} not shown yet: a value outside an SQL literal, a number, or "
-                "one whose place in the text is not known may be a word the text always holds, until a second request "
-                "confirms the text varies with it."
-            )
-        unobserved = tuple(client for client in ("httpx", "aiohttp") if client in sys.modules)
-        if unobserved:
-            clients = " and ".join(unobserved)
-            verb = "use" if len(unobserved) > 1 else "uses"
-            lines.append(
-                f"Outbound URLs from {clients} are not observed: {clients} {verb} socket events without request "
-                "paths or queries."
+                "one whose place in the text is not known, as in an expression or a template, may be a word the "
+                "text always holds, until a second request confirms the text varies with it."
             )
         return lines
 
@@ -305,6 +389,7 @@ class SideEffectsService:
                 if sensor_id in RINGED and (not by_sensor or sensor_id == asked)
                 for row in store.rows_of(sensor_id)
             ]
+            values = self._request_values(store)
         found = matching(built, asked, by_sensor)
         listed = found[: clamp(limit)]
         shown: set[str] = {str(row["sensor"]) for row in listed}
@@ -313,4 +398,12 @@ class SideEffectsService:
         limitations = agent_limitations(report["limitations"], shown)
         if asked and not found:
             limitations.append(no_match_line(asked))
-        return agent_dto(True, None, asked, sensors, listed, len(found), limitations)
+        return agent_dto(True, None, asked, sensors, listed, len(found), limitations, values)
+
+    def _request_values(self, store: SideEffectsStore) -> dict[str, int | None]:
+        lane = self.capture.sensors
+        if (holder := self._holder()) is None:
+            return request_values(None, False, store.unconfirmed(), (), False)
+        holder["dropped"] += store.dropped("security-sinks")
+        interrupted = lane.interrupted or store.clears() > 0
+        return request_values(holder, lane.is_on("security-sinks"), store.unconfirmed(), lane.text_sinks(), interrupted)

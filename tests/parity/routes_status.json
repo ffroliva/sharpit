@@ -1,11 +1,11 @@
 {
-  "fixture": "tests/fixtures/bootui/2.7.0",
+  "fixture": "tests/fixtures/bootui/2.8.0",
   "counts": {
     "matched": 5,
-    "partial": 37,
+    "partial": 36,
     "missing": 14,
-    "n-a": 41,
-    "total": 97
+    "n-a": 39,
+    "total": 94
   },
   "actionRoutes": [
     {
@@ -123,13 +123,6 @@
       "difference": "sharpit has no route at /sharpit/api/cache (HTTP 404)"
     },
     {
-      "golden": "claude-code/dashboard.captured.json",
-      "panel": "claude-code",
-      "route": "/sharpit/api/claude-code/dashboard",
-      "status": "n-a",
-      "difference": "golden contains an empty list; item shape cannot establish matched parity"
-    },
-    {
       "golden": "cli/captured.json",
       "panel": "cli",
       "route": "/sharpit/api/cli",
@@ -205,13 +198,6 @@
       "route": "/sharpit/api/config",
       "status": "partial",
       "difference": "config/captured.json parity: activeProfiles: non-empty golden list requires a non-empty payload list"
-    },
-    {
-      "golden": "copilot/dashboard.captured.json",
-      "panel": "copilot",
-      "route": "/sharpit/api/copilot/dashboard",
-      "status": "n-a",
-      "difference": "golden contains an empty list; item shape cannot establish matched parity"
     },
     {
       "golden": "crac/captured.json",
@@ -349,14 +335,6 @@
       "route": "/sharpit/api/fault-tolerance",
       "status": "missing",
       "difference": "sharpit has no route at /sharpit/api/fault-tolerance (HTTP 404)"
-    },
-    {
-      "golden": "github/captured.json",
-      "panel": "github",
-      "route": "/sharpit/api/github",
-      "status": "partial",
-      "difference": "github/captured.json parity: unavailableReason: null in payload, golden has string; not listed in nullable.json",
-      "reason": "BootUI 2.6.0 repositoryContext is emitted on every GitHub report; status remains partial against the 2.3.0 golden because the test workspace is a git checkout (unavailableReason is null) and the 2.3.0 golden predates repositoryContext."
     },
     {
       "golden": "graalvm/captured.json",
@@ -672,7 +650,7 @@
       "panel": "sql-trace",
       "route": "/sharpit/api/sql-trace",
       "status": "partial",
-      "difference": "sql-trace/captured.json parity: entries: non-empty golden list requires a non-empty payload list; retention.reserved: null in payload, golden has number; not listed in nullable.json; retention.reservedCapacity: null in payload, golden has number; not listed in nullable.json; topStatements: non-empty golden list requires a non-empty payload list"
+      "difference": "sql-trace/captured.json parity: entries: non-empty golden list requires a non-empty payload list; topStatements: non-empty golden list requires a non-empty payload list"
     },
     {
       "golden": "sql-trace/insights.captured.json",

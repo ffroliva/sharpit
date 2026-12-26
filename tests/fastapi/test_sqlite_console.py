@@ -79,6 +79,20 @@ def test_console_shows_early_connections_limitation():
     early.close()
 
 
+def test_console_shows_a_connection_opened_between_two_installations(monkeypatch: pytest.MonkeyPatch):
+    """The second installation counts again: the first one's count is older than the connection."""
+    monkeypatch.setattr(sqlite, "early_aliases", list)  # this module's REAL_CONNECT is one, and shows the same line
+    sqlite.detach_all()
+    first = _install()
+    before = sqlite.preexisting_connections()  # another test of this process may still hold one
+    first.uninstall_capture()
+    early = sqlite3.connect(":memory:")
+    second = _install()
+    assert sqlite.preexisting_connections() == before + 1
+    assert sqlite.EARLY_CONNECTIONS in tools.sql_trace_report(second.context)["warnings"]
+    early.close()
+
+
 def test_console_positional_secret_masked_when_capture_on():
     """A4: a vendor token as a positional parameter is masked by its shape."""
     handle = _install(sql_trace_capture_parameters=True)

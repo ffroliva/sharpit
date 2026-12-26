@@ -103,7 +103,8 @@ class AlembicState:
 
 def _error(masker: Masker, path: Path, exc: BaseException) -> str:
     # a configparser error can quote the line it failed on, sqlalchemy.url included
-    return masker.mask_text(f"Cannot read {path}: {type(exc).__name__}: {exc}") or f"Cannot read {path}"
+    text = masker.mask_text(f"Cannot read {path}: {type(exc).__name__}: {exc}")
+    return text or f"Cannot read {masker.mask_name(str(path))}"
 
 
 def _config(ini_path: Path, masker: Masker) -> tuple[AlembicFiles, dict[str, Any], Path]:
@@ -539,9 +540,13 @@ def _answer(status: int, result: str, message: str, name: str | None, executed: 
 
 
 def _capped(ctx: SharpitContext, text: str | None) -> str:
-    """Masked first (a secret is never cut in half), then the last ``MAX_ERROR_BYTES`` bytes."""
-    masked = ctx.masker.mask_text(text) or ""
-    return masked.encode("utf-8")[-MAX_ERROR_BYTES:].decode("utf-8", "ignore").strip()
+    """Masked first (a secret is never cut in half), then the last ``MAX_ERROR_BYTES`` bytes from a whole word on: a
+    key the masker does not know must not lose the start that tells what it is."""
+    masked = (ctx.masker.mask_text(text) or "").encode("utf-8")
+    kept = masked[-MAX_ERROR_BYTES:].decode("utf-8", "ignore")
+    if len(masked) > MAX_ERROR_BYTES:
+        kept = "".join(kept.split(None, 1)[1:])
+    return kept.strip()
 
 
 def _executed(output: str) -> int | None:

@@ -218,6 +218,17 @@ def test_a3_code_credentials_and_token_are_masked_under_full_keeping_placeholder
     assert positions == [POSITION_IN_LITERAL, POSITION_OUTSIDE_LITERAL]
 
 
+@pytest.mark.parametrize(
+    ("code", "shown"),
+    [
+        ("jdbc:oracle:thin:scott/tiger@h", f"jdbc:oracle:thin:{MASK}@h"),
+        ("bootui-assessment-id=run41", f"bootui-assessment-id={MASK}"),
+    ],
+)
+def test_the_rules_for_shown_text_read_a_statement_outside_its_literals(code: str, shown: str) -> None:
+    assert mask_sql(f"SELECT 1 /{code}", Dialect.POSTGRESQL, (), ())[0] == f"SELECT ? /{shown}"
+
+
 def test_a4_parameter_names_mask_secrets_and_console_tokens() -> None:
     token = "console_tok_" + "xyz789"
     secret_param = "_".join(("sk", "live", "abcdef1234567890abcdef12"))

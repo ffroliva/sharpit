@@ -8,7 +8,7 @@ import re
 import sys
 import sysconfig
 import types
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -33,7 +33,13 @@ from sharpit.engine.spi import (
     SecurityScheme,
     opaque_mount_limitation,
 )
-from sharpit.fastapi.api_introspection import api_route, query_parameter_bound
+from sharpit.fastapi.api_introspection import (
+    api_route,
+    documented,
+    listed_methods,
+    openapi_state,
+    query_parameter_bound,
+)
 from sharpit.fastapi.capture_exceptions import WrappingHandlers
 from sharpit.fastapi.introspection_common import (
     MAX_DEPTH,
@@ -52,12 +58,17 @@ from sharpit.fastapi.introspection_common import (
 )
 from sharpit.fastapi.introspection_errors import error_handler_infos, handler_name
 from sharpit.fastapi.introspection_security import (
+    may_be_replaced,
+    overridden_calls,
+    stack_middleware,
+    wrapped_middleware,
+)
+from sharpit.fastapi.introspection_security import (
     middleware_facts as _middleware_facts,
 )
 from sharpit.fastapi.introspection_security import (
     middleware_instance_fact as _middleware_instance_fact,
 )
-from sharpit.fastapi.introspection_security import overridden_calls
 from sharpit.fastapi.introspection_security import (
     scheme_objects as _scheme_objects,
 )
@@ -94,7 +105,6 @@ def _version(dist: str) -> str | None:
 
 
 _MOUNT_SUFFIX = "/{path}"
-_CONVERTER = re.compile(r":[A-Za-z_]\w*(?=\})")  # the schema writes "{name:path}" as "{name}"
 _UNEXPANDED_ROUTER = "<unexpanded include_router>"
 _ANY_PATH = "(any)"
 
@@ -106,69 +116,17 @@ def _known_routes() -> tuple[type, ...]:
     return (*fastapi.routes, *fastapi.websocket_routes, WebSocketRoute, Route)
 
 
-def _cached_openapi_operations(schema: object) -> set[tuple[str, str]] | None:
-    if type(schema) is not dict:
-        return None
-    paths = cast(dict[object, object], schema).get("paths")
-    if type(paths) is not dict:
-        return None
-    operations: set[tuple[str, str]] = set()
-    methods = ("get", "head", "post", "put", "patch", "delete", "options", "trace")
-    for path, item in cast(dict[object, object], paths).items():
-        if type(path) is not str or type(item) is not dict:
-            return None
-        values = cast(dict[object, object], item)
-        for method in methods:
-            if method in values:
-                if type(values[method]) is not dict:
-                    return None
-                operations.add((method.upper(), path))
-    return operations
-
-
-def _openapi_state(app_values: dict[str, object]) -> tuple[bool, bool | None, set[tuple[str, str]] | None]:
-    schema = app_values.get("openapi_schema")
-    if schema is not None:
-        operations = _cached_openapi_operations(schema)
-        return True, operations is not None, operations
-    openapi_url = app_values.get("openapi_url")
-    if type(openapi_url) is str:
-        return False, bool(openapi_url), None
-    if openapi_url is None and "openapi_url" in app_values:
-        return False, False, None
-    return False, None, None
-
-
 def _schema_of(app: object) -> tuple[bool, bool | None, set[tuple[str, str]] | None]:
     """The OpenAPI state of an app: only a FastAPI app serves a schema."""
     if not issubclass(type(app), _fastapi_classes().apps):
         return False, False, None
-    return _openapi_state(_attrs(app))
-
-
-def _listed_methods(
-    methods: tuple[str, ...], path: str, cached_operations: set[tuple[str, str]] | None
-) -> frozenset[str] | None:
-    """The methods of ``path`` the cached schema lists, or None without a readable cached schema."""
-    if cached_operations is None:
-        return None
-    schema_path = _CONVERTER.sub("", path)
-    return frozenset(method.upper() for method in methods if (method, schema_path) in cached_operations)
-
-
-def _documented(route: ApiRouteInfo, schema_present: bool, documentation_available: bool | None) -> bool | None:
-    """The route-level flag, for when no cached schema lists the operations one by one."""
-    if schema_present:
-        return None
-    if documentation_available is True:
-        return route.include_in_schema
-    return route.documented
+    return openapi_state(_attrs(app))
 
 
 def _qualified(obj: object) -> str:
     """``module:qualname`` of a callable (a class for instances); never ``repr``, which can carry closure values."""
-    while isinstance(obj, functools.partial):
-        obj = obj.func  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    while issubclass(type(obj), functools.partial):  # type(): a mounted object's ``__class__`` is host code
+        obj = cast("functools.partial[object]", obj).func
     if inspect.getattr_static(obj, "__qualname__", None) is None:  # static: an instance's ``__getattr__`` never runs
         obj = type(obj)
     return f"{getattr(obj, '__module__', None) or '?'}:{getattr(obj, '__qualname__', '?')}"
@@ -241,12 +199,16 @@ def _classify(name: str) -> Literal["APPLICATION", "FRAMEWORK", "PLATFORM", "BOO
 
 _STDLIB = Path(sysconfig.get_paths()["stdlib"])
 _MERGED_LIFESPAN = "_merge_lifespan_context.<locals>.merged_lifespan"
+_Overridden = frozenset[tuple[int, int]] | None  # what ``overridden_calls`` returns
+_DEPENDENCY_LIFESPAN = "APIRouter._lifespan_dependencies"
 
 
 def _host_lifespan(lifespan: object) -> object:
     """Unwrap FastAPI's per-``include_router`` merged lifespan back to the host's own (closure read, never called).
 
-    shortcut: relies on FastAPI-private ``merged_lifespan``/``original_context``; any drift returns the input unchanged.
+    FastAPI >= 0.166 also merges its own start of lifespan dependencies in front of the host's lifespan.
+    shortcut: relies on FastAPI-private ``merged_lifespan``/``original_context``/``nested_context`` and
+    ``_lifespan_dependencies``; any drift returns the input unchanged.
     """
     try:
         current = lifespan
@@ -258,6 +220,8 @@ def _host_lifespan(lifespan: object) -> object:
             if "original_context" not in cells:
                 return current
             current = cells["original_context"].cell_contents
+            if getattr(current, "__qualname__", "") == _DEPENDENCY_LIFESPAN:
+                current = cells["nested_context"].cell_contents
         return current
     except Exception:  # noqa: BLE001 - private layout drifted: show what the router holds
         return lifespan
@@ -268,6 +232,13 @@ def _dependant_of(call: object) -> object | None:
     from fastapi.dependencies.utils import get_dependant  # noqa: PLC0415 - FastAPI is optional for sharpit
 
     return get_dependant(path="", call=call)  # pyright: ignore[reportArgumentType]
+
+
+def _dependency_node(dependency: object) -> object:
+    """The tree of a ``dependencies=[...]`` item with its scopes; FastAPI >= 0.167 also takes ``Annotated`` items."""
+    from fastapi.dependencies.utils import get_parameterless_sub_dependant  # noqa: PLC0415 - FastAPI is optional
+
+    return get_parameterless_sub_dependant(depends=dependency, path="")  # pyright: ignore[reportArgumentType]
 
 
 def _produces(route: object) -> str | None:
@@ -286,51 +257,9 @@ def _framework(handler: str) -> bool:
     return handler.partition(":")[0].partition(".")[0] in ("fastapi", "starlette", "sharpit")
 
 
-def _backend(entry: object) -> object | None:
-    """``AuthenticationMiddleware``'s backend: the only option read, and only its type leaves."""
-    kwargs: Any = getattr(entry, "kwargs", None)
-    if isinstance(kwargs, dict) and "backend" in kwargs:
-        return cast(object, kwargs["backend"])
-    args: Any = getattr(entry, "args", None)
-    return cast(object, args[0]) if isinstance(args, tuple | list) and args else None
-
-
-def _middleware(app: object) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """(middleware, auth backends) as dotted class names, outermost first; option values are never read."""
-    entries: Any = inspect.getattr_static(app, "user_middleware", None)
-    names: list[str] = []
-    backends: list[str] = []
-    listed: list[object] = list(cast(list[object], entries)) if isinstance(entries, list | tuple) else []
-    for entry in listed:
-        cls: Any = getattr(entry, "cls", None)
-        if cls is None or str(getattr(cls, "__module__", "")).startswith(_OWN_MODULE_PREFIX):  # sharpit's own: hidden
-            continue
-        names.append(_dotted(cls))
-        if isinstance(cls, type) and issubclass(cls, AuthenticationMiddleware):
-            backend = _backend(entry)
-            if backend is not None:
-                backends.append(_dotted(type(backend)))
-    return tuple(names), tuple(backends)
-
-
-def _wrapped_middleware(app: object) -> tuple[tuple[object, ...], object]:
-    """(types in a mounted middleware wrapper chain, the innermost app); only instance dictionaries are read."""
-    names: list[object] = []
-    current = app
-    seen: set[int] = set()
-    while id(current) not in seen:
-        seen.add(id(current))
-        inner = _attrs(current).get("app")
-        if inner is None:
-            break
-        names.append(current)
-        current = inner
-    return tuple(names), current
-
-
 def _served_as_is(app: object) -> bool:
     """A framework app with no security of its own (``StaticFiles``); a wrapped or Starlette app is the user's."""
-    inner = _wrapped_middleware(app)[1]
+    inner = wrapped_middleware(app)[1]
     return not issubclass(type(inner), Starlette) and _framework(_qualified(inner))
 
 
@@ -340,19 +269,29 @@ def _scopes(node: object) -> tuple[str, ...]:
     return tuple(str(s) for s in raw)
 
 
-def _schemes_in(node: object, scopes: tuple[str, ...], depth: int, out: list[SecurityScheme], base: type) -> bool:
+def _schemes_in(
+    node: object,
+    scopes: tuple[str, ...],
+    depth: int,
+    out: list[SecurityScheme],
+    base: type,
+    overridden: _Overridden,
+    replaced: bool = False,
+) -> bool:
     """Append every scheme in ``node``'s tree to ``out``; True when one was found. Nothing is called."""
     scopes = (*scopes, *_scopes(node))
     call: object = getattr(node, "call", None)
+    replaced = replaced or may_be_replaced(call, overridden)
     if issubclass(type(call), base):  # type(), not isinstance(): a user ``__class__`` property is never run
         auto: object = inspect.getattr_static(call, "auto_error", True)  # a user property is not run either
         unique = tuple(sorted(set(scopes)))  # FastAPI 0.115's security_scopes already hold the parents' scopes
-        out.append(SecurityScheme(_dotted(type(call)), auto if isinstance(auto, bool) else True, unique))
+        required = auto if isinstance(auto, bool) else True
+        out.append(SecurityScheme(_dotted(type(call)), required and not replaced, unique, replaced))
         return True
     found = False
     if depth < MAX_DEPTH:
         for sub in getattr(node, "dependencies", None) or ():
-            found = _schemes_in(sub, scopes, depth + 1, out, base) or found
+            found = _schemes_in(sub, scopes, depth + 1, out, base, overridden, replaced) or found
     return found
 
 
@@ -376,7 +315,8 @@ def _path_regex(path: str, prefix_only: bool) -> str | None:
         if not prefix_only:
             return compile_path(path)[0].pattern
         pattern = compile_path(path.removesuffix(_MOUNT_SUFFIX) or "/")[0].pattern
-        return pattern.removesuffix("$").removesuffix("/") + "(?:/.*)?$"
+        # Starlette >= 1.11.1 ends a pattern with ``\Z``, older versions with ``$``
+        return pattern.removesuffix("$").removesuffix(r"\Z").removesuffix("/") + "(?:/.*)?$"
     except Exception:  # noqa: BLE001 - an unknown convertor: the route cannot be matched statically
         return None
 
@@ -412,21 +352,19 @@ def _secured_route(
     chain: int,
     base: type,
     limitations: list[str],
+    overridden: _Overridden,
     inherited_dependencies: tuple[object, ...] = (),
 ) -> SecuredRoute:
-    regex = _path_regex(info.path, False)
+    regex = _path_regex(info.declared, False)
     try:
         schemes: list[SecurityScheme] = []
         unknown = False
         unchecked = False
         dependencies: list[object] = list(getattr(_attrs(route).get("dependant"), "dependencies", None) or ())
-        for dependency in inherited_dependencies:
-            call = getattr(dependency, "dependency", None)
-            if call is not None:
-                dependencies.append(_dependant_of(call))
+        dependencies.extend(map(_dependency_node, inherited_dependencies))
         for sub in dependencies:
             # route/router/app ``dependencies=[...]`` have no parameter name: a guard whose meaning is unknown
-            found = _schemes_in(sub, (), 0, schemes, base)
+            found = _schemes_in(sub, (), 0, schemes, base, overridden)
             if not found:
                 if getattr(sub, "name", "") is None:
                     unknown = True
@@ -437,8 +375,11 @@ def _secured_route(
     except Exception as exc:  # noqa: BLE001 - FastAPI internals drifted: list the route as unknown; never crash
         limitations.append(f"Route {info.path} could not be inspected ({type(exc).__name__}).")
         return SecuredRoute(info.methods, info.path, info.handler, opaque=True, path_regex=regex, chain=chain)
+    replaced = any(scheme.replaced for scheme in schemes)  # what runs instead is not read
+    opaque = replaced and not any(scheme.auto_error for scheme in schemes)
+    unchecked = unchecked or replaced
     return SecuredRoute(
-        info.methods, info.path, info.handler, tuple(dict.fromkeys(schemes)), unknown, False, regex, chain, unchecked
+        info.methods, info.path, info.handler, tuple(dict.fromkeys(schemes)), unknown, opaque, regex, chain, unchecked
     )
 
 
@@ -471,8 +412,15 @@ class _ProviderGraph:
 
 
 class FastApiIntrospector:
-    def __init__(self, app: object, exclude_mount: str | None = None, lifespan: object | None = None) -> None:
+    def __init__(
+        self,
+        app: object,
+        exclude_mount: str | None = None,
+        lifespan: object | None = None,
+        shown: Callable[[str], str] = str,
+    ) -> None:
         self.app = app
+        self.shown = shown  # how a declared path leaves this class: ``Masker.mask_request_path``, segment by segment
         # The host's own lifespan: install() passes it before wrapping ``router.lifespan_context``.
         raw = lifespan if lifespan is not None else _attrs(_attrs(app).get("router")).get("lifespan_context")
         self.lifespan = _host_lifespan(raw) if raw is not None else None
@@ -480,17 +428,36 @@ class FastApiIntrospector:
             "/"
         ) or None  # sharpit's own mount path: its rows are not the host's
 
+    def _framework(self) -> tuple[str, str | None]:
+        app_type = type(self.app)  # type(): a user ``__class__`` or property is never run
+        if issubclass(app_type, _fastapi_classes().apps):
+            return "FastAPI", _version("fastapi")
+        if issubclass(app_type, Starlette):
+            return "Starlette", _version("starlette")
+        return "Unknown", None
+
+    def serves_fastapi(self) -> bool:
+        """True when a walked route is FastAPI's: its class, or the mounted app that serves it; nothing is called."""
+        classes = _fastapi_classes()
+        owned = (*classes.routes, *classes.websocket_routes)
+        for info, route in self._entries():
+            owner = self._mount_owners.get(id(info))  # recorded as each row is yielded
+            if issubclass(type(route), owned) or (owner is not None and issubclass(type(owner[0]), classes.apps)):
+                return True
+        return False
+
     def app_info(self) -> AppInfo:
         values = _attrs(self.app)  # a FastAPI subclass's properties are never run
         title = values.get("title")
         docs_url = values.get("docs_url")
         root_path = values.get("root_path")
+        framework, framework_version = self._framework()
         return AppInfo(
             title if isinstance(title, str) else None,
-            "FastAPI",
-            _version("fastapi"),
+            framework,
+            framework_version,
             docs_url if isinstance(docs_url, str) else None,
-            root_path if isinstance(root_path, str) else "",
+            self.shown(root_path) if isinstance(root_path, str) else "",
         )
 
     def routes(self) -> list[RouteInfo]:
@@ -502,14 +469,14 @@ class FastApiIntrospector:
         self, info: RouteInfo, route: ApiRouteInfo, root_schema: tuple[bool, bool | None, set[tuple[str, str]] | None]
     ) -> tuple[bool | None, bool | None, frozenset[str] | None]:
         """The documented flag, availability and listed methods, from the app that serves the route."""
-        schema, path = root_schema, route.path
+        schema, path = root_schema, info.declared
         owner = self._mount_owners.get(id(info))
         if owner is not None:
             app, base = owner
             schema, path = _schema_of(app), path.removeprefix(base.rstrip("/"))
         present, available, operations = schema
-        listed = _listed_methods(route.methods, path, operations)
-        return _documented(route, present, available), available, listed
+        listed = listed_methods(route.methods, path, operations)
+        return documented(route, present, available), available, listed
 
     def api_model(self) -> ApiModel:
         """Route metadata for the REST API advisor: ``APIRoute`` attributes only, never ``app.openapi()``."""
@@ -540,7 +507,7 @@ class FastApiIntrospector:
             if type(handlers) is dict or type(handlers) is WrappingHandlers
             else ()
         )
-        error_handlers, error_limitations = error_handler_infos(self.app, self.exclude_mount)
+        error_handlers, error_limitations = error_handler_infos(self.app, self.exclude_mount, self.shown)
         return ApiModel(tuple(routes), names, (*limitations, *error_limitations), error_handlers, root_schema[1], True)
 
     def _entries(self) -> Iterator[tuple[RouteInfo, object | None]]:
@@ -598,13 +565,13 @@ class FastApiIntrospector:
                 continue
             if not issubclass(route_type, _known_routes()):  # issubclass(type()): a user ``__class__`` is never run
                 # Unknown BaseRoute implementations are opaque; do not inspect even their descriptors.
-                yield RouteInfo((), prefix or _ANY_PATH, "custom route", host, None, None, None), None
+                yield self._row(RouteInfo((), prefix or _ANY_PATH, "custom route", host, None, None, None)), None
                 continue
             self._mounts_by_route[id(route)] = mounts
             self._included_dependencies_by_route[id(route)] = included_dependencies
             if in_fastapi:
                 self._fastapi_routes.add(id(route))
-            info = self._leaf(cast(BaseRoute, route), prefix, host)
+            info = self._row(self._leaf(cast(BaseRoute, route), prefix, host))
             # Plain Starlette templates are absent on FastAPI and on older Starlette versions.
             yield replace(info, exercise_supported=issubclass(route_type, _fastapi_classes().routes)), route
 
@@ -645,7 +612,7 @@ class FastApiIntrospector:
                 in_fastapi=in_fastapi,
             )
         else:
-            yield RouteInfo((), base or "/", _UNEXPANDED_ROUTER, host, None, None, None), None
+            yield self._row(RouteInfo((), base or "/", _UNEXPANDED_ROUTER, host, None, None, None)), None
 
     def _owned(
         self, rows: Iterator[tuple[RouteInfo, object | None]], owner: tuple[object, str]
@@ -697,17 +664,23 @@ class FastApiIntrospector:
             yield from self._owned(rows, (base_app, base))
         else:
             route_name = values.get("name")
-            info = RouteInfo(
-                (),
-                base + _MOUNT_SUFFIX,
-                _qualified(child_app),
-                inner_host,
-                None,
-                None,
-                route_name if isinstance(route_name, str) else None,
+            info = self._row(
+                RouteInfo(
+                    (),
+                    base + _MOUNT_SUFFIX,
+                    _qualified(child_app),
+                    inner_host,
+                    None,
+                    None,
+                    route_name if isinstance(route_name, str) else None,
+                )
             )
             self._opaque_rows[id(info)] = (mounts, id(route), _served_as_is(child_app))
             yield info, None
+
+    def _row(self, info: RouteInfo) -> RouteInfo:
+        """The one place a declared path is masked; the template as written stays beside it, for matching only."""
+        return replace(info, path=self.shown(info.path), declared=info.path)
 
     @staticmethod
     def _leaf(route: BaseRoute, prefix: str, host: str | None) -> RouteInfo:
@@ -738,10 +711,14 @@ class FastApiIntrospector:
         chains: list[SecurityChain] = []
         backends: list[str] = []
         self._chain_by_mount: dict[int, int] = {}
+        self._mount_backends: list[str] = []
         self._chains(self.app, None, chains, backends, frozenset(), 0)
         routes: list[SecuredRoute] = []
         limitations: list[str] = []
-        for info, route in self._entries():
+        websocket_schemes: list[str] = []
+        entries = list(self._entries())  # the walk is complete before any route's overrides are judged
+        self._overridden = overridden_calls(self._walked_apps)
+        for info, route in entries:
             if route is None:  # an opaque mount row: its own mount picks the chain, its path_regex matches it
                 mounts, own, served = self._opaque_rows.get(id(info), ((), None, False))
             else:
@@ -751,7 +728,25 @@ class FastApiIntrospector:
             row = self._security_row(info, route, chain, SecurityBase, limitations, served)
             if row is not None:
                 routes.append(replace(row, mounts=mounts))
-        return SecurityModel(True, tuple(chains), tuple(backends), tuple(routes), tuple(limitations))
+                websocket_schemes += self._websocket_schemes(info, route, SecurityBase, limitations)
+        return SecurityModel(
+            True,
+            tuple(chains),
+            tuple(backends),
+            tuple(routes),
+            tuple(limitations),
+            tuple(websocket_schemes),
+            tuple(self._mount_backends),
+        )
+
+    def _websocket_schemes(
+        self, info: RouteInfo, route: object | None, security_base: type, limitations: list[str]
+    ) -> list[str]:
+        if not issubclass(type(route), _fastapi_classes().websocket_routes) or id(route) not in self._fastapi_routes:
+            return []
+        inherited = self._included_dependencies_by_route.get(id(route), ())
+        row = _secured_route(info, route, 0, security_base, limitations, self._overridden, inherited)
+        return [s.type_name for s in row.schemes]
 
     def _security_row(
         self,
@@ -776,11 +771,12 @@ class FastApiIntrospector:
                 chain,
                 security_base,
                 limitations,
+                self._overridden,
                 self._included_dependencies_by_route.get(id(route), ()),
             )
         if issubclass(type(route), Route):  # a Starlette route, or an APIRoute outside FastAPI: unknown
             return SecuredRoute(
-                (), info.path, info.handler, opaque=True, path_regex=_path_regex(info.path, False), chain=chain
+                (), info.path, info.handler, opaque=True, path_regex=_path_regex(info.declared, False), chain=chain
             )
         return SecuredRoute((), info.path, info.handler, opaque=True, path_regex=None, chain=chain)
 
@@ -796,11 +792,13 @@ class FastApiIntrospector:
         mount_id: int | None = None,
         parent_chain: int = 0,
     ) -> None:
-        middleware, found = _middleware(app)
+        middleware, found, dispatches = stack_middleware(app)
         stack = (*inherited, *middleware)
         own_chain = parent_chain  # a mount that adds no middleware stays on its parent's chain, never a sibling's
         if prefix is None or stack:
-            chains.append(SecurityChain(prefix, stack))
+            above = chains[parent_chain].dispatches if prefix is not None else ()
+            shown = None if prefix is None else self.shown(prefix)
+            chains.append(SecurityChain(shown, stack, (*above, *dispatches)))
             backends.extend(found)
             own_chain = len(chains) - 1
         if mount_id is not None:
@@ -808,8 +806,14 @@ class FastApiIntrospector:
         for route, is_mount, child, child_path in self._children(app, prefix is None):
             if id(child) not in seen and depth < MAX_DEPTH:
                 # the wrapper's types join the stack; the walk goes on in the sub-app it wraps (nested mounts)
-                wrappers, inner = _wrapped_middleware(child)
+                wrappers, inner = wrapped_middleware(child)
                 mount_names = wrappers if is_mount else ()
+                self._mount_backends.extend(
+                    _dotted(type(backend))
+                    for w in wrappers
+                    if issubclass(type(w), AuthenticationMiddleware)
+                    and (backend := _attrs(w).get("backend")) is not None
+                )
                 self._chains(
                     inner,
                     (prefix or "") + child_path,
@@ -843,11 +847,11 @@ class FastApiIntrospector:
         if info.path == _ANY_PATH:
             return SecuredRoute((), info.path, info.handler, opaque=True, chain=chain)
         if served:  # StaticFiles and other framework apps: served as is, no security of their own
-            return SecuredRoute((), info.path, info.handler, path_regex=_path_regex(info.path, True), chain=chain)
+            return SecuredRoute((), info.path, info.handler, path_regex=_path_regex(info.declared, True), chain=chain)
         base = info.path.removesuffix(_MOUNT_SUFFIX) or "/"
         limitations.append(opaque_mount_limitation(base))
         return SecuredRoute(
-            (), info.path, info.handler, opaque=True, path_regex=_path_regex(info.path, True), chain=chain
+            (), info.path, info.handler, opaque=True, path_regex=_path_regex(info.declared, True), chain=chain
         )
 
     def _collect_route_providers(self, graph: _ProviderGraph) -> None:
@@ -855,11 +859,10 @@ class FastApiIntrospector:
             try:
                 graph.visit(_attrs(route).get("dependant") if route is not None else None, None, 0)
                 for dependency in self._included_dependencies_by_route.get(id(route), ()):
-                    call = getattr(dependency, "dependency", None)
-                    if call is not None:
-                        key, new = graph.add(call, "request")
-                        if new:
-                            graph.visit(_dependant_of(call), key, 1)
+                    node = _dependency_node(dependency)
+                    key, new = graph.add(getattr(node, "call", None), "request")
+                    if new:
+                        graph.visit(node, key, 1)
             except Exception:  # noqa: S112 - one odd route must not empty the panel
                 continue
 
@@ -958,8 +961,8 @@ class FastApiIntrospector:
                     continue
                 seen.add(id(child))
                 here = prefix + path
-                label = here or "/"
-                wrappers, inner = _wrapped_middleware(child)
+                label = self.shown(here) or "/"
+                wrappers, inner = wrapped_middleware(child)
                 found.extend(
                     fact
                     for wrapper in wrappers

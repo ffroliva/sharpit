@@ -173,9 +173,11 @@ def with_statements(data: list[dict[str, Any]], seed: int) -> list[dict[str, Any
     names = {"postgresql": "postgresql", "mysql_family": "mysql"}
     half = (len(data) + 1) // 2
     pools = {d: module.rows(seed, half, names[d]) for d in STATEMENT_DIALECTS}
+    # one row in ten names an identifier that ends in a keyword; ``rows`` holds none, and its rows stay where they were
+    keyword_names = {d: module.keyword_name_rows(seed, len(data) // 20 + 1, names[d]) for d in STATEMENT_DIALECTS}
     for index, row in enumerate(data):
         dialect = STATEMENT_DIALECTS[index % 2]
-        found = pools[dialect][index // 2]
+        found = keyword_names[dialect][index // 20] if index % 20 < 2 else pools[dialect][index // 2]
         row.update(st=found.text, ss=list(found.markers), sd=dialect)
     return data
 

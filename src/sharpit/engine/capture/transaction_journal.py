@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from sharpit.engine.capture.journal import SCALAR_BYTES
 
 SOURCE = "transaction"
@@ -107,3 +109,24 @@ def event_packet(
     )
     started = epoch_millis if request_id is not None or trace_id is not None else 0
     return event, size, started
+
+
+def incomplete_packet(row: dict[str, Any]) -> tuple[dict[str, str | int | bool | None], int, int]:
+    """The event of a recorder's row that has not ended: no duration, and an unknown boundary."""
+    return event_packet(
+        epoch_millis=int(row["startTimestamp"]),
+        duration_nanos=-1,
+        trace_id=row["_otelTraceId"],
+        request_id=row["_requestId"],
+        thread=str(row["thread"]),
+        end_thread=None,
+        failed_or_slow=False,
+        method=str(row["methodName"]),
+        rolled_back=False,
+        nested=row["parentId"] is not None,
+        savepoint=bool(row["_savepoint"]),
+        start_nanos=int(row["_startNanos"]),
+        fail_cls=None,
+        begun=True,
+        boundary_known=False,
+    )

@@ -46,6 +46,7 @@ class ResourceProfile:
             "finishedAt": None, "maxDurationSeconds": int(self.max_duration), "cpuSamples": 0, "outsideSamples": 0,
             "requests": 0, "virtualThreadPinningSupported": False, "pinnedEvents": 0, "outsidePinnedEvents": 0,
             "pinnedDurationMicros": 0, "routes": [], "routesOmitted": 0, "limitations": [],
+            "baselinePinned": False, "baselineStartedAt": None, "baselineFinishedAt": None, "comparison": None,
         }  # fmt: skip
 
 

@@ -18,10 +18,11 @@ def selection_requested(args: Sequence[str]) -> bool:
 
 
 def partial_run(worker_facts: Sequence[Mapping[str, Any]], controller_facts: Mapping[str, Any]) -> bool:
-    """Any selection, deselection, stop, interrupt, or missing collection/run fact makes a run partial."""
+    """Any selection, collection error, stop, interrupt, or missing collection/run fact makes a run partial."""
     if any(
         facts.get("deselected", 0)
         or facts.get("selection", False)
+        or facts.get("uncollected", False)
         or facts.get("interrupted", False)
         or (facts.get("collected") is not None and facts.get("run") is not None and facts["collected"] != facts["run"])
         for facts in worker_facts
@@ -30,6 +31,7 @@ def partial_run(worker_facts: Sequence[Mapping[str, Any]], controller_facts: Map
     return bool(
         controller_facts.get("deselected", 0)
         or controller_facts.get("selection")
+        or controller_facts.get("uncollected")
         or controller_facts.get("maxfail")
         or controller_facts.get("stopped")
         or controller_facts.get("interrupted")

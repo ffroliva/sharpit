@@ -74,6 +74,7 @@ def test_sqlalchemy_not_imported_after_install(tmp_path: Path):
             client.get("/host")
             client.get("/sharpit/api/sql-trace")
             client.get("/sharpit/api/database-connection-pools/pools")
+            client.get("/sharpit/api/database-connection-pools/sizing")
             client.get("/sharpit/api/panels")
             client.post("/sharpit/api/cli/tools/clear_sql_traces", json={})
         loaded = sorted(m for m in sys.modules if m.split(".")[0] in ("sqlalchemy", "aiosqlite", "alembic", "greenlet"))
@@ -164,6 +165,8 @@ def test_sqlalchemy_absent_empty_state():
         client = _client(app)
         report = client.get("/sharpit/api/database-connection-pools/pools").json()
         assert report == {"poolLibraryPresent": False, "total": 0, "pools": []}
+        sizing = client.get("/sharpit/api/database-connection-pools/sizing").json()
+        assert (sizing["poolLibraryPresent"], sizing["total"], sizing["pools"]) == (False, 0, [])
         panel = next(
             p for p in client.get("/sharpit/api/panels").json()["panels"] if p["id"] == "database-connection-pools"
         )

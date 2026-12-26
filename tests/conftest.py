@@ -11,10 +11,12 @@ import linecache
 import logging
 import os
 import socket
+import sqlite3
 import sys
 import tempfile
 import tokenize
 import tracemalloc
+from collections import deque
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -26,14 +28,11 @@ import pytest
 os.environ.setdefault("HYPOTHESIS_STORAGE_DIRECTORY", str(Path(tempfile.gettempdir()) / "sharpit-hypothesis"))
 # pytest's session hooks run before function-scoped fixtures, so give them an out-of-tree state location too.
 os.environ["SHARPIT_STATE_DIR"] = str(Path(tempfile.gettempdir()) / f"sharpit-pytest-{os.getpid()}")
-os.environ["SHARPIT_COPILOT_SESSION_STATE_DIR"] = str(Path(tempfile.gettempdir()) / f"sharpit-copilot-{os.getpid()}")
-os.environ["SHARPIT_CLAUDE_CODE_SESSION_STATE_DIR"] = str(
-    Path(tempfile.gettempdir()) / f"sharpit-claude-code-{os.getpid()}"
-)
 
 from hypothesis import settings
 
 import sharpit.settings as sharpit_settings
+from _tracer_provider import kept_tracer_provider
 from sharpit.engine import sqla
 from sharpit.engine.appsource import SourceIndex
 from sharpit.engine.capture import transactions
@@ -48,6 +47,12 @@ _REPO_STATE_SNAPSHOT: dict[str, tuple[int, int] | None] = {}
 # once is seen again, and a slow runner is not a failure (design section 8).
 settings.register_profile("sharpit", derandomize=True, deadline=None, database=None, print_blob=False)
 settings.load_profile("sharpit")
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _own_tracer_provider() -> Iterator[None]:
+    with kept_tracer_provider():
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -96,6 +101,25 @@ def _real_audit_hook_not_armed() -> Iterator[None]:
         )
 
 
+@pytest.fixture(autouse=True)
+def _no_sensor_left_on() -> Iterator[None]:
+    """Fail the test that leaves a sensor on: the collector would switch it off inside a later test, and fail that."""
+    from sharpit.engine.sensors import audit
+    from sharpit.engine.sensors.sinks import watch
+
+    watchers, subscriptions = dict(watch.hub._watchers), dict(audit.hub._subs)
+    yield
+    refs = [ref for key, ref in watch.hub._watchers.items() if ref is not watchers.get(key)]
+    left: list[Any] = [watcher for ref in refs if (watcher := ref()) is not None]
+    for watcher in left:
+        watch.hub.disable(watcher)
+    subscribed = [sub.sensor for key, sub in audit.hub._subs.items() if sub is not subscriptions.get(key)]
+    for sensor in subscribed:
+        audit.hub.release(sensor)
+    names = sorted(type(sensor).__name__ for sensor in (*left, *subscribed))
+    assert names == [], f"test left on {', '.join(names)} (call handle.uninstall_capture())"
+
+
 FIXTURES = Path(__file__).parent / "fixtures" / "bootui"
 _SKIP_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache", ".pyright"}
 _BLOCKED = ("connect", "create_connection", "getaddrinfo", "gethostbyname")
@@ -103,6 +127,7 @@ _BLOCKED = ("connect", "create_connection", "getaddrinfo", "gethostbyname")
 
 _SQLALCHEMY_MODULES = {"sqlalchemy", "aiosqlite", "alembic", "greenlet"}
 NEEDS_SQLALCHEMY_MISSING = "imports {} at module level without pytestmark = pytest.mark.needs_sqlalchemy"
+SQLITE_LEFT_PATCHED = "left sqlite3.connect patched when it was collected: uninstall what it installs at import"
 
 
 def sqlalchemy_imports_without_marker(source: str) -> list[str]:
@@ -134,8 +159,9 @@ def needs_sqlalchemy_marker(source: str) -> bool:
     )
 
 
-class _SqlaCheckedModule(pytest.Module):
-    """Checks the mark when pytest collects the module (before import), not for every sibling ``Dir.collect`` builds."""
+class _CheckedModule(pytest.Module):
+    """Checks the mark when pytest collects the module (before import), not for every sibling ``Dir.collect`` builds,
+    and that the import left ``sqlite3.connect`` as it was: a file collected later would keep the patched function."""
 
     def collect(self) -> Any:
         found = sqlalchemy_imports_without_marker(self.path.read_text(encoding="utf-8"))
@@ -143,9 +169,21 @@ class _SqlaCheckedModule(pytest.Module):
             pytest.fail(f"{self.path.name} {NEEDS_SQLALCHEMY_MISSING.format(', '.join(found))}", pytrace=False)
         return super().collect()
 
+    def _getobj(self) -> Any:  # imports the module; not in collect, before which an older pytest-asyncio imports it
+        connect = sqlite3.connect
+        try:
+            module = super()._getobj()  # its own error is the one to show
+        finally:
+            if patched := sqlite3.connect is not connect:
+                reset_sqlite_source()
+                sqlite3.connect = connect  # the files collected after this one are not the ones at fault
+        if patched:
+            pytest.fail(f"{self.path.name} {SQLITE_LEFT_PATCHED}", pytrace=False)
+        return module
+
 
 def pytest_pycollect_makemodule(module_path: Path, parent: Any) -> pytest.Module:
-    return _SqlaCheckedModule.from_parent(parent, path=module_path)
+    return _CheckedModule.from_parent(parent, path=module_path)
 
 
 TIMING_MODULES = (
@@ -164,10 +202,14 @@ TIMING_MODULES = (
     "test_sql_journal_overhead.py",  # lane W5a P-sql: journal on vs off per statement
     "test_sensors_overhead.py",  # lane W6-S3: the audit hook and processes sensor, per event
     "test_url_sink_overhead.py",  # lane L3.10b: security-sinks outbound URL subscribed-event budgets
+    "test_security_checks_overhead.py",  # the security checks: a watched call, a request start and a request end
+    "test_text_sink_overhead.py",  # the security-sinks text sinks: a compile event, ignored and matched
+    "test_store_overhead.py",  # the Side Effects store: a new match when the table is full
     "test_http_journal_overhead.py",  # lane W5a P-http: journal on vs off per request
     "test_log_journal_overhead.py",  # lane W5a P-log: journal on vs off per WARN record
     "test_connection_journal_overhead.py",  # lane W5a P-connection: journal on vs off per released connection
     "test_mail_overhead.py",  # lane W7 E: the sendmail wrapper, suspended
+    "test_request_sampler_overhead.py",  # the request sampler: one decision below and above the threshold
     "test_live_activity_overhead.py",  # lane L3.13: the Live Activity read over a full journal, wall budget
 )  # every module that times a budget (tests/test_overhead_harness.py keeps this complete)
 
@@ -196,6 +238,12 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         live = [i for i in items if "live" in i.path.parts[-2:-1] and i.path.parent.parent.name == "tests"]
         config.hook.pytest_deselected(items=live)
         items[:] = [i for i in items if i not in live]
+    coverage = sys.modules.get("coverage")
+    if coverage is not None and coverage.Coverage.current() is not None:
+        # skipped, not paused: coverage deadlocks on its own lock when a freed object calls back while it restarts
+        for item in items:
+            if item.get_closest_marker("uncovered"):
+                item.add_marker(pytest.mark.skip(reason="coverage changes what this checks; it also runs without it"))
     items.sort(key=lambda item: item.path.name in TIMING_MODULES)  # stable: everything else keeps its order
 
 
@@ -223,7 +271,9 @@ def get_paths() -> list[str]:
 
     from sharpit.fastapi.adapter import SharpitMount
 
-    mount = next(r for r in create_app(show_banner=False).router.routes if isinstance(r, SharpitMount))
+    app = create_app(show_banner=False)
+    app.state.sharpit.uninstall_capture()  # only the route table is read: called at import, no hook may outlive it
+    mount = next(r for r in app.router.routes if isinstance(r, SharpitMount))
     assert all(isinstance(r, Route) for r in mount.routes)  # a Mount or WebSocketRoute would escape the sweep
     from safety import load, sample_params
 
@@ -337,6 +387,7 @@ class SideEffectGuard:
         self._source_roots: list[str] = []
         self._spies: list[tuple[Any, str, Any]] = []
         self.source_reads: list[str] = []
+        self.finished = False
         self.rebaseline()
 
     def rebaseline(self) -> None:
@@ -449,6 +500,11 @@ class SideEffectGuard:
         problems.extend(f"app source read: {path}" for path in self.source_reads)
         assert not problems, "side effects detected: " + "; ".join(problems)
 
+    def finish(self) -> None:
+        """Check the reads now: the shutdown a test runs next releases what the installation held, and is no read."""
+        self.verify()
+        self.finished = True
+
 
 def reset_sqlite_source() -> bool:
     """Detach the sqlite3 source between tests, keeping a clean scan cache; True when the test left it attached."""
@@ -494,7 +550,8 @@ def no_side_effects(tmp_state_dir: Path) -> Iterator[SideEffectGuard]:
         guard.unblock_network()
         guard.unwatch_sources()
         try:
-            guard.verify()
+            if not guard.finished:
+                guard.verify()
         finally:
             guard.restore_runtime_state()
 
@@ -609,3 +666,16 @@ def _logging_unchanged(request: pytest.FixtureRequest) -> Iterator[None]:
 def readable_source(monkeypatch: pytest.MonkeyPatch) -> None:
     """For apps built inside a test function: no module holds them, so their source would count as not evaluated."""
     monkeypatch.setattr("sharpit.engine.tools.pentesting_source_index", lambda _ctx: SourceIndex())
+
+
+@pytest.fixture
+def no_earlier_pools(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The connection pools of earlier tests are the process's: a finding lists them all."""
+    from sharpit.engine.sqla import leases
+
+    monkeypatch.setattr(leases, "_marks", {})
+    monkeypatch.setattr(leases, "_gone", deque())
+    monkeypatch.setattr(leases, "_left_out", False)
+    monkeypatch.setattr(leases, "_lost", False)
+    monkeypatch.setattr(leases, "_leaks", deque())
+    monkeypatch.setattr(leases, "_leaks_lost", False)

@@ -19,10 +19,11 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
+from sharpit.engine.advisors.changes import Coverage, FindingKey, comparison_key
 from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.advisors.findings import Finding
 from sharpit.engine.advisors.report import apply_dismissals, evidence, severity_counts
-from sharpit.engine.advisors.retention import MAX_PAGE_LIMIT, ViolationRetention
+from sharpit.engine.advisors.retention import MAX_PAGE_LIMIT, Tracking, ViolationRetention
 from sharpit.engine.advisors.rules import SEVERITIES, RuleDefinition, RuleResult, Severity, severity_rank
 from sharpit.engine.masking import Masker
 from sharpit.engine.singleflight import SingleFlight
@@ -53,6 +54,7 @@ class Evaluation:
     skipped: tuple[str, ...] = ()  # ids reported SKIPPED: counted in rulesEvaluated, never evaluated (BootUI skipped())
     analyzer: str | None = None
     disclaimer: str | None = None
+    coverage: Coverage | None = None  # what the scan comparison may claim; None derives it from ``evidence``
 
 
 @dataclass(frozen=True)
@@ -69,7 +71,7 @@ def no_extra_sections(_done: Evaluation | None) -> Mapping[str, Any]:
 
 def mask(masker: Masker, text: str) -> str:
     masked = masker.mask_text(text)
-    return masked if masked is not None else masker.mask_path(text)  # METADATA_ONLY: paths stay visible
+    return masker.mask_name(masker.mask_path(text)) if masked is None else masked  # METADATA_ONLY: paths stay visible
 
 
 def _mask_tree(masker: Masker, value: Any) -> Any:
@@ -128,9 +130,10 @@ def build_report(
 
 
 @dataclass(frozen=True)
-class _Scan:
+class CachedScan:
     report: dict[str, Any]  # as built, before dismissals
     occurrences: dict[str, list[tuple[str, str, str, Severity]]]  # (fingerprint, text, identity or target, severity)
+    coverage: Coverage
 
 
 class AdvisorScan:
@@ -156,7 +159,7 @@ class AdvisorScan:
         self._masker = masker
         self.single_flight = single_flight
         self._retention = ViolationRetention(max_retained)
-        self._cached: _Scan | None = None
+        self._cached: CachedScan | None = None
         self._swap = threading.Lock()  # retention and cache are replaced (and read) together
 
     def report(self) -> dict[str, Any]:
@@ -165,14 +168,20 @@ class AdvisorScan:
             cached = self._cached
             details = self._details()
         if cached is not None:
-            return self._dismiss(cached.report, cached.occurrences)
+            return self._dismiss(cached.report, cached)
         base = self._build("NOT_SCANNED", self.spec.not_scanned_message, None, None, [], evidence())
         return self._dismiss({**base, "violationDetails": details}, None)
+
+    def last_scan(self) -> Mapping[str, Any] | None:
+        """The cached report's ``scan`` block, or None before the first scan; no dismissal is read."""
+        with self._swap:
+            cached = self._cached
+        return None if cached is None else cached.report["scan"]
 
     def scan(self, request: Any = None) -> dict[str, Any]:
         """Run the rules (single-flight ``ActionBusy``) and cache the result."""
         scanned = self.single_flight.run(self.spec.operation, lambda: self._scan_once(request))
-        return self._dismiss(scanned.report, scanned.occurrences)
+        return self._dismiss(scanned.report, scanned)
 
     def violations(
         self,
@@ -185,13 +194,16 @@ class AdvisorScan:
         """One page of the cached scan's retained violations for ``rule_id``. Never scans."""
         return self._retention.page(scan_id, rule_id, offset, limit, max_results)
 
-    def _dismiss(
-        self, report: dict[str, Any], occurrences: dict[str, list[tuple[str, str, str, Severity]]] | None
-    ) -> dict[str, Any]:
+    def _dismiss(self, report: dict[str, Any], scan: CachedScan | None) -> dict[str, Any]:
+        occurrences = None if scan is None else scan.occurrences
         return apply_dismissals(report, set(self.dismissals.list()), occurrences, self.dismissals.dismissed_pairs())
 
     def _details(self) -> dict[str, Any]:
-        return {**self._retention.details(), "locationNotes": [], "changes": None}  # AdvisorViolationDetailsDto
+        return {
+            **self._retention.details(),
+            "locationNotes": [],
+            "changes": self._retention.changes,
+        }  # AdvisorViolationDetailsDto
 
     def _build(
         self,
@@ -219,7 +231,16 @@ class AdvisorScan:
             disclaimer=disclaimer,
         )
 
-    def _scan_once(self, request: Any) -> _Scan:
+    def _coverage(self, done: Evaluation) -> Coverage:
+        """The advisor's own coverage, notes masked; else every evaluated rule concluded, unless evidence is missing."""
+        coverage = done.coverage
+        if coverage is None:
+            limitations = done.evidence["limitations"]
+            complete = done.evidence["coverageComplete"] and not limitations
+            coverage = Coverage.of(done.evaluated if complete else (), limitations)
+        return replace(coverage, notes=tuple(mask(self._masker, note) for note in coverage.notes))
+
+    def _scan_once(self, request: Any) -> CachedScan:
         scanned_at = int(time.time() * 1000)
         done = self._run(request)
         findings = [
@@ -229,7 +250,9 @@ class AdvisorScan:
         found: dict[str, list[str]] = {rule_id: [] for rule_id in done.evaluated}
         finding_severities: dict[str, list[Severity]] = {}
         occurrences: dict[str, list[tuple[str, str, str, Severity]]] = {}
+        keys: dict[str, list[FindingKey]] = {}
         for finding in findings:
+            keys.setdefault(finding.rule_id, []).append((comparison_key(finding), finding.scope))
             found.setdefault(finding.rule_id, []).append(finding.message)
             finding_severities.setdefault(finding.rule_id, []).append(finding.severity)
             occurrences.setdefault(finding.rule_id, []).append(
@@ -252,12 +275,14 @@ class AdvisorScan:
             if rule.id in found or rule.id in done.skipped
         ]
         result = self._build(done.status, done.message, scanned_at, done, results, done.evidence)
-        scan = _Scan(result, occurrences)
+        coverage = self._coverage(done)
+        scan = CachedScan(result, occurrences, coverage)
         with self._swap:  # build first: a failed build must leave retention and cache as they were
             self._retention.store(
                 found,
                 {rule: [fp for fp, _, _, _ in pairs] for rule, pairs in occurrences.items()},
                 skipped=done.skipped,
+                tracking=Tracking(coverage, keys),
             )
             result["violationDetails"] = self._details()
             self._cached = scan

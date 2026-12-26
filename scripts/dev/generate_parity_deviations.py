@@ -72,7 +72,6 @@ FRAGMENTS_0_10_0 = [
 FRAGMENTS_0_11_0 = [
     ("guard", "0.11.0-guard.tsv"),
     ("activation", "0.11.0-activation.tsv"),
-    ("github", "0.11.0-github.tsv"),
     ("vulns", "0.11.0-vulns.tsv"),
     ("rules", "0.11.0-rules.tsv"),
     ("insights", "0.11.0-insights.tsv"),
@@ -101,12 +100,53 @@ FRAGMENTS_0_12_0 = [
     ("release", "0.12.0-release.tsv"),
 ]
 
+FRAGMENTS_0_13_0 = [
+    ("contract", "0.13.0-contract.tsv"),
+    ("l8a", "0.13.0-l8a.tsv"),
+    ("rules", "0.13.0-rules.tsv"),
+    ("removals", "0.13.0-removals.tsv"),
+    ("triage", "0.13.0-triage.tsv"),
+    ("vuln-provider", "0.13.0-vuln-provider.tsv"),
+    ("framework-overview", "0.13.0-framework-overview.tsv"),
+    ("insights-window", "0.13.0-insights-window.tsv"),
+    ("insights-kinds", "0.13.0-insights-kinds.tsv"),
+    ("insights-listing", "0.13.0-insights-listing.tsv"),
+    ("advisor-changes", "0.13.0-advisor-changes.tsv"),
+    ("advisor-copy-for-ai", "0.13.0-advisor-copy-for-ai.tsv"),
+    ("large-result-set", "0.13.0-large-result-set.tsv"),
+    ("connections", "0.13.0-connections.tsv"),
+    ("pool-demand", "0.13.0-pool-demand.tsv"),
+    ("python-fields", "0.13.0-python-fields.tsv"),
+    ("rest-api", "0.13.0-rest-api.tsv"),
+    ("clear-recording", "0.13.0-clear-recording.tsv"),
+    ("offset", "0.13.0-offset.tsv"),
+    ("sql-reserve", "0.13.0-sql-reserve.tsv"),
+    ("sensor-foundation", "0.13.0-sensor-foundation.tsv"),
+    ("insights-rest", "0.13.0-insights-rest.tsv"),
+    ("journal-reserve", "0.13.0-journal-reserve.tsv"),
+    ("request-values", "0.13.0-request-values.tsv"),
+    ("sampling", "0.13.0-sampling.tsv"),
+    ("text-sinks", "0.13.0-text-sinks.tsv"),
+    ("declared-routes", "0.13.0-declared-routes.tsv"),
+    ("ai-routes", "0.13.0-ai-routes.tsv"),
+    ("providers", "0.13.0-providers.tsv"),
+    ("oracle-jdbc", "0.13.0-oracle-jdbc.tsv"),
+    ("outbound-urls", "0.13.0-outbound-urls.tsv"),
+    ("security-checks", "0.13.0-security-checks.tsv"),
+    ("runtime-wording", "0.13.0-runtime-wording.tsv"),
+    ("weak-digest-source", "0.13.0-weak-digest-source.tsv"),
+    ("pool-sizing", "0.13.0-pool-sizing.tsv"),
+    ("ci-reports", "0.13.0-ci-reports.tsv"),
+    ("not-exercised", "0.13.0-not-exercised.tsv"),
+    ("oracle", "0.13.0-oracle.tsv"),
+]
 SECTION_HEADING_0_7_0 = "## 0.7.0 against BootUI 2.4.0: deviations"
 SECTION_HEADING_0_8_0 = "## 0.8.0 against BootUI 2.5.0: deviations"
 SECTION_HEADING_0_9_0 = "## 0.9.0 against BootUI 2.5.0: deviations"
 SECTION_HEADING_0_10_0 = "## 0.10.0 against BootUI 2.5.0: deviations"
 SECTION_HEADING_0_11_0 = "## 0.11.0 against BootUI 2.6.0: deviations"
 SECTION_HEADING_0_12_0 = "## 0.12.0 against BootUI 2.7.0: deviations"
+SECTION_HEADING_0_13_0 = "## 0.13.0 against BootUI 2.8.0: deviations"
 _RELEASES = {
     "0.7.0": (SECTION_HEADING_0_7_0, FRAGMENTS_0_7_0),
     "0.8.0": (SECTION_HEADING_0_8_0, FRAGMENTS_0_8_0),
@@ -114,6 +154,7 @@ _RELEASES = {
     "0.10.0": (SECTION_HEADING_0_10_0, FRAGMENTS_0_10_0),
     "0.11.0": (SECTION_HEADING_0_11_0, FRAGMENTS_0_11_0),
     "0.12.0": (SECTION_HEADING_0_12_0, FRAGMENTS_0_12_0),
+    "0.13.0": (SECTION_HEADING_0_13_0, FRAGMENTS_0_13_0),
 }
 
 

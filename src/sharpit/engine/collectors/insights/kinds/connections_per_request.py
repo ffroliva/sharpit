@@ -20,7 +20,7 @@ Deviations (proposed, by field):
 from __future__ import annotations
 
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
-from sharpit.engine.collectors.insights.requests import Request, ids_withheld, project_requests
+from sharpit.engine.collectors.insights.requests import Request, ids_withheld, most_at_once, project_requests
 from sharpit.engine.collectors.insights.snapshot import Snapshot
 from sharpit.engine.collectors.insights.text import counted, stable_hash
 
@@ -50,27 +50,19 @@ def _span(event: dict[str, object]) -> tuple[str, int, int] | None:
     return data_source, checkout, checkout + max(0, hold)
 
 
-def _most_at_once(spans: list[tuple[int, int]]) -> int:
-    """The most spans open at once; at equal instants a release comes before a checkout (``maxHeldTogether``)."""
-    edges = sorted([(start, 1) for start, _ in spans] + [(end, -1) for _, end in spans])
-    open_now = most = 0
-    for _, step in edges:
-        open_now += step
-        most = max(most, open_now)
-    return most
-
-
 def max_held_together(request: Request) -> tuple[dict[str, int], int]:
     """The most connections of each data source the request held at once, and how many it could not place."""
     spans: dict[str, list[tuple[int, int]]] = {}
     unplaced = 0
     for event in request.children.get("connection", []):
+        if event.get("failed"):  # a failed checkout held no connection
+            continue
         span = _span(event)
         if span is None:
             unplaced += 1
         else:
             spans.setdefault(span[0], []).append((span[1], span[2]))
-    return {data_source: _most_at_once(held) for data_source, held in spans.items()}, unplaced
+    return {data_source: most_at_once(held) for data_source, held in spans.items()}, unplaced
 
 
 def _finding(
@@ -88,10 +80,10 @@ def _finding(
         f"{counted(eligible, 'request')}.",
         eligible=eligible, affected=len(rows),
         what_to_check=[
-            "Check whether these checkouts were nested, such as REQUIRES_NEW inside an open transaction, or parallel "
-            "independent work (Transactions).",
+            "Check whether these checkouts were nested, such as a second session opened inside a transaction, or "
+            "parallel independent work (Transactions).",
             f"{pool_check} against the work that uses it. If checkouts are nested, could a request need another "
-            "connection while holding one (Database Connection Pools)?",
+            "connection while holding one (Connection Pools)?",
         ],
         exemplar_request_ids=[request_id for request_id, _ in rows[:3]], columns=COLUMNS,
         rows=[[request_id, str(count)] for request_id, count in rows],

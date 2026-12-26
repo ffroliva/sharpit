@@ -18,7 +18,7 @@ from typing import Any, cast
 
 from sharpit.engine import otel
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST
-from sharpit.engine.capture.exceptions import class_name
+from sharpit.engine.capture.exceptions import class_name, without_cut_word
 from sharpit.engine.capture.journal import REENTRANT, JournalSink
 from sharpit.engine.capture.lockfree import LockFreeHandler
 from sharpit.engine.capture.streams import LineStream
@@ -250,12 +250,17 @@ class SharpitLogHandler(LockFreeHandler):
         family = self.application()
         return Dialect.UNSUPPORTED if family is None else family
 
-    def _masked(self, engine_log: bool, message: str, dialect: Dialect, limit: int = 4 * MAX_MESSAGE) -> str | None:
+    def _masked(
+        self, engine_log: bool, message: str, dialect: Dialect, limit: int = 4 * MAX_MESSAGE, cap: int = MAX_MESSAGE
+    ) -> str | None:
         # mask before the cut so a cut cannot hide a secret; the generous pre-cut bounds the regex work
         shown = message[:limit]
         # capture on shows a known dialect's raw text, but never one sharpit cannot read (owner, item 7)
         statement = engine_log and (not self.masker.capture_parameters or dialect is Dialect.UNSUPPORTED)
-        return log_statement(self.masker, shown, dialect) if statement else error_text(self.masker, shown, dialect)
+        render = log_statement if statement else error_text
+        masked = render(self.masker, shown, dialect)
+        # ``>=``: a cached template arrives cut at the limit
+        return without_cut_word(masked, cap) if masked and len(message) >= limit else masked
 
     def _offer_journal(self, record: logging.LogRecord) -> None:
         """BootUI ``RuntimeJournalLogAppender.append``: a WARN-or-above record becomes one ``log`` event. Built here,
@@ -315,7 +320,7 @@ class SharpitLogHandler(LockFreeHandler):
         }
 
     def _template(self, text: str, engine_log: bool, dialect: Dialect) -> str | None:
-        masked = self._masked(engine_log, text, dialect, MAX_TEMPLATE + TEMPLATE_MARGIN)
+        masked = self._masked(engine_log, text, dialect, MAX_TEMPLATE + TEMPLATE_MARGIN, MAX_TEMPLATE)
         return None if masked is None else masked[:MAX_TEMPLATE]
 
     def _cached_template(self, text: str, engine_log: bool, dialect: Dialect, masker_state: object) -> str | None:

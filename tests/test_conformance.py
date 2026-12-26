@@ -45,10 +45,20 @@ NOT_COMPARED = {"health", "meta", "mappings"}
 
 # fixture -> {recursive key path: reason} for keys BootUI added after the 1.17.0 capture; they must be present in ours
 NEWER_THAN_GOLDEN: dict[str, dict[str, str]] = {
-    "overview": dict.fromkeys(
-        ("run", "run.instanceId", "run.runId", "run.ordinal", "run.startedAt"),
-        "BootUI 2.2.0 OverviewDto.run; the 1.17.0 golden predates it",
-    ),
+    "overview": {
+        **dict.fromkeys(
+            ("run", "run.instanceId", "run.runId", "run.ordinal", "run.startedAt"),
+            "BootUI 2.2.0 OverviewDto.run; the 1.17.0 golden predates it",
+        ),
+        **dict.fromkeys(
+            ("securityAdvisorStatus", "securityAdvisorReason"),
+            "sharpit 0.13.0 additive overview fields reporting Security advisor availability without scanning",
+        ),
+        **dict.fromkeys(
+            ("sharpitVersion", "pythonVersion", "pythonImplementation"),
+            "sharpit 0.13.0 Python-named overview fields emitted alongside deprecated BootUI aliases",
+        ),
+    },
     "vulnerabilities": {
         **dict.fromkeys(
             (
@@ -90,8 +100,8 @@ NEWER_THAN_GOLDEN: dict[str, dict[str, str]] = {
 # the record stays complete, and their keys must exist on both sides.
 DEVIATIONS: dict[str, dict[str, str]] = {
     "overview": {
-        "javaVersion": "value only: the Python version under the contract key (spec §14)",
-        "javaVendor": "value only: the Python implementation under the contract key (spec §14)",
+        "javaVersion": "value only: deprecated alias for pythonVersion under the contract key (spec §14)",
+        "javaVendor": "value only: deprecated alias for pythonImplementation under the contract key (spec §14)",
         "webApplicationType": "value only: ASGI (spec §14)",
     },
     "panels": {"platform": "value only: fastapi, not spring-boot (spec §14)"},

@@ -281,7 +281,7 @@ export interface MetricSample { tags: { key: string; value: string }[]; measurem
 export interface MetricDetail { metricsAvailable: boolean; name: string; description: string | null; baseUnit: string | null; type: string; measurements: MetricMeasurement[]; availableTags: MetricTag[]; samples: MetricSample[]; totalSamples: number; samplePage: MetricPage; samplesTruncated: boolean; provenance: unknown }
 
 export interface RuntimeInsightCheck { kind: string; title: string; status: string; eligibleRequests: number; findings: number; reason: string | null }
-export interface RuntimeInsightObservation { id: string; kind: string; subject: string; status: string; sentence: string; eligible: number; affected: number; minimumTier: string; whatToCheck: string[]; exemplarRequestIds: string[]; evidenceRows: number; limitations: string[]; listed: boolean; unlistedReason: string | null }
+export interface RuntimeInsightObservation { id: string; kind: string; subject: string; status: string; sentence: string; eligible: number | null; affected: number; minimumTier: string; whatToCheck: string[]; exemplarRequestIds: string[]; evidenceRows: number; limitations: string[]; listed: boolean; unlistedReason: string | null }
 export interface RuntimeInsightCoverage { source: string; events: number; byRequestId: number; byExecutionId: number; byTraceId: number; unlinked: number; dropped: number }
 export interface RuntimeInsightWindow { runId: string | null; firstEventAt: number | null; lastEventAt: number | null; retainedEvents: number; requests: number; evictedEvents: number; droppedEvents: number }
 export interface RuntimeInsightsReport { available: boolean; unavailableReason: string | null; window: RuntimeInsightWindow | null; coverage: RuntimeInsightCoverage[]; checks: RuntimeInsightCheck[]; observations: RuntimeInsightObservation[]; limitations: string[]; notExercised: string[]; notExercisedOmitted: number }
@@ -382,6 +382,39 @@ export interface Pool {
 }
 export interface PoolsReport { hikariPresent: boolean; total: number; pools: Pool[] }
 
+/** What was recorded of a pool's checkouts. Null: not measured, never zero. */
+export interface PoolSizingObserved {
+  captureActive: boolean;
+  staleOrIncomplete: boolean;
+  completedCheckouts: number | null;
+  inFlightCheckouts: number | null;
+  poolTimeoutFailures: number | null;
+  connectionErrors: number | null;
+  peakActiveConnections: number | null;
+  p99ActiveConnections: number | null;
+  meanActiveConnections: number | null;
+  peakQueuedWaiters: number | null;
+  p99QueueWaitMs: number | null;
+  nonSqlHoldPercent: number | null;
+  outboundCallHoldPercent: number | null;
+  maxConcurrentConnectionsPerRequest: number | null;
+}
+export interface PoolSizing {
+  poolName: string;
+  implementation: string;
+  currentMaximumPoolSize: number | null;
+  connectionTimeoutMs: number | null;
+  status: string;
+  headline: string;
+  explanation: string | null;
+  runtimeInsightsObservationId: string | null;
+  observed: PoolSizingObserved;
+  configuration: { mappingNote: string; reloadRequirement: string };
+  limitations: string[];
+  validationSteps: string[];
+}
+export interface PoolSizingReport { poolLibraryPresent: boolean; framework: string; total: number; pools: PoolSizing[] }
+
 export interface AlembicMigration { version: string; description: string | null; script: string | null; state: string }
 export interface AlembicDatabase {
   name: string;
@@ -465,7 +498,7 @@ export interface RestApiReport extends AdvisorReport {
     retentionLimit: number;
     truncated: boolean;
     locationNotes: string[];
-    changes: null;
+    changes: Record<string, unknown> | null;
   };
   exposure: RestApiExposure | null;
 }

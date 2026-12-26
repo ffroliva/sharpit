@@ -282,7 +282,7 @@ def test_evicts_oldest_and_counts_evictions():
     report = recorder.report([])
     assert [e["sql"] for e in report["entries"]] == ["select third", "select second"]
     assert (report["totalCaptured"], report["stats"]["evicted"]) == (3, 1)
-    assert "Older queries were dropped; the buffer keeps the most recent 2." in report["warnings"]
+    assert "Older queries were dropped; the buffer keeps up to 2 executions, newest first." in report["warnings"]
 
 
 def test_sqlite_without_an_identity_key_explains_missing_group_identities() -> None:
@@ -321,6 +321,18 @@ def test_flags_slow_queries_by_threshold():
     off = _recorder(slow_query_threshold_millis=0)
     _record(off, duration_ns=5_000_000_000)
     assert _entries(off)[0]["slow"] is False
+
+
+@pytest.mark.parametrize(
+    ("rowcount", "shown"),
+    [(3, 3), (0, 0), (2**63 - 1, None), (2**64 - 1, None), (-1, None)],
+    ids=["exact", "none", "signed-sentinel", "unbuffered-pymysql", "unknown"],
+)
+def test_affected_rows_never_shows_a_driver_sentinel(rowcount: int, shown: int | None):
+    """PyMySQL's unbuffered cursor sets ``rowcount`` to 18446744073709551615 before its rows are read."""
+    recorder = _recorder()
+    _record(recorder, "select", rowcount=rowcount)
+    assert _entries(recorder)[0]["affectedRows"] == shown
 
 
 def test_computes_aggregate_stats():
@@ -726,9 +738,9 @@ def test_sql_trace_entry_includes_duration_micros_and_report_retention():
     assert report.get("retention") == {
         "applicationManaged": False,
         "capacity": 2,
-        "reservedCapacity": None,
+        "reservedCapacity": 0,
         "retained": 2,
-        "reserved": None,
+        "reserved": 0,
         "evicted": 1,
         "slowThresholdMillis": 100,
     }

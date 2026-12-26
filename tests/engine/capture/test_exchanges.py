@@ -12,6 +12,7 @@ it, see ``test_hidden_self_counts_sharpit_requests``).
 from __future__ import annotations
 
 import re
+import secrets
 from dataclasses import dataclass
 from typing import Any
 
@@ -109,6 +110,14 @@ def test_header_value_cut():
     value = _header(row, "requestHeaders", "x-long")["values"][0]
     assert (len(value), value[-1]) == (1024, "…")
     assert _header(row, "responseHeaders", "x-short")["values"] == ["ok"]
+
+
+def test_a_header_name_is_read_whole_before_it_is_cut():
+    value = secrets.token_hex(12)
+    row = _row(request_headers=[(b"x" * 2000 + b"-token", value.encode())])
+    (header,) = row["requestHeaders"]
+    assert len(header["name"]) == 1024
+    assert header["values"] == [MASK]
 
 
 def test_path_query_and_header_count_caps():

@@ -29,7 +29,7 @@ from sharpit.engine.collectors.vulns.osv import OsvClient
 
 _API = "/sharpit/api"
 _FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "bootui" / "2.3.0"
-_BOOTUI_27 = _FIXTURES_DIR.with_name("2.7.0")
+_BOOTUI_28 = _FIXTURES_DIR.with_name("2.8.0")
 _STATUS_FILE = Path(__file__).with_name("routes_status.json")
 _TRACE_ID = 1
 
@@ -225,7 +225,7 @@ def test_every_golden_file_is_classified() -> None:
             continue
         golden_files.append(p.relative_to(_FIXTURES_DIR).as_posix())
 
-    assert len(golden_files) == 97
+    assert len(golden_files) == 94
     classified_goldens = [r["golden"] for r in _ROUTES]
     assert set(golden_files).issubset(set(classified_goldens))
     assert [g for g in classified_goldens if g in set(golden_files)] == golden_files
@@ -235,7 +235,7 @@ def test_every_golden_file_is_classified() -> None:
         status: sum(item["status"] == status for item in _ROUTES) for status in ("matched", "partial", "missing", "n-a")
     }
     assert _STATUS_DATA["counts"] == {**counts, "total": len(_ROUTES)}
-    assert len(_ROUTES) == 97
+    assert len(_ROUTES) == 94
 
 
 def _route_template(path: str) -> str:
@@ -244,7 +244,7 @@ def _route_template(path: str) -> str:
 
 @pytest.fixture(scope="module")
 def bootui_route_catalog() -> dict[str, Any]:
-    return json.loads((_BOOTUI_27 / "routes.json").read_text(encoding="utf-8"))
+    return json.loads((_BOOTUI_28 / "routes.json").read_text(encoding="utf-8"))
 
 
 def test_inventory_uses_canonical_paths(bootui_route_catalog: dict[str, Any]) -> None:
@@ -260,16 +260,8 @@ def test_inventory_uses_canonical_paths(bootui_route_catalog: dict[str, Any]) ->
     assert not unknown, f"GET routes absent from the BootUI catalogue: {unknown}"
 
 
-def test_github_route_status_records_repository_context_parity() -> None:
-    status = json.loads(_STATUS_FILE.read_text(encoding="utf-8"))
-    row = next(route for route in status["routes"] if route["route"] == f"{_API}/github")
-    assert row["status"] == "partial"
-    assert "repositoryContext" in row["reason"]
-    assert "2.6.0" in row["reason"]
-
-
 def test_vex_triage_action_routes_match_bootui_27(tmp_path: Path) -> None:
-    declared = json.loads((_BOOTUI_27 / "routes.json").read_text(encoding="utf-8"))["actions"]
+    declared = json.loads((_BOOTUI_28 / "routes.json").read_text(encoding="utf-8"))["actions"]
     expected = {(row["method"], f"{_API}{row['path']}") for row in declared if row["path"] == "/vulnerabilities/triage"}
     status = json.loads(_STATUS_FILE.read_text(encoding="utf-8"))["actionRoutes"]
     actual = {(row["method"], row["route"]) for row in status if row["status"] == "implemented"}
@@ -288,7 +280,7 @@ def _installed_routes(state_dir: Path) -> dict[str, set[str]]:
         handle.uninstall_capture()
 
 
-def test_bootui_25_starter_declares_143_api_get_routes(bootui_route_catalog: dict[str, Any]) -> None:
+def test_bootui_28_starter_declares_140_api_get_routes(bootui_route_catalog: dict[str, Any]) -> None:
     cross_check = bootui_route_catalog["crossCheck"]
     starter = [row for row in cross_check["starterMappings"] if row["verb"] == "GET"]
     # Session bases are expanded in inheritedMappings. The index serves the UI and GET /mcp answers 405.
@@ -302,7 +294,7 @@ def test_bootui_25_starter_declares_143_api_get_routes(bootui_route_catalog: dic
     }
     assert len(advisor_prefixes) == len(_ADVISOR_CONTROLLERS)
     mounted.update(f"{prefix}{path}" for prefix in advisor_prefixes for path in advisor_paths)
-    assert len({_route_template(path) for path in mounted}) == 143
+    assert len({_route_template(path) for path in mounted}) == 140
 
 
 def test_inventory_pins_served_scenario_setup() -> None:

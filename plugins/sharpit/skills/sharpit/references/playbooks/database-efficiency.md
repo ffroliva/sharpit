@@ -27,6 +27,7 @@ change SQL capture without approval.
 | `get_transactions` | `sharpit tx list --json` | Retained transaction boundaries (when available) |
 | `get_sqlalchemy_statistics` | `sharpit sqlalchemy-statistics list --json` | SQLAlchemy pool and execution counters, if enabled |
 | `get_database_connection_pools` | `sharpit db pools --json` | Connection pool status and active/idle connections |
+| `get_database_connection_pool_sizing` | `sharpit db pool-sizing --json` | What the recorded checkouts say about each pool's maximum size, in this process; never a size to set |
 | `get_alembic_migrations` | `sharpit db alembic --json` | Applied Alembic migrations and head revisions |
 
 1. Record SQL counts, fingerprints, affected rule/target identities, timestamps, response assertions, and workload.
@@ -48,6 +49,21 @@ change SQL capture without approval.
 6. If the hypothesis needs operational evidence, read `get_mysql_report` or `get_postgresql_report`. Raw live reads (`sharpit db mysql read --json`, `sharpit db postgres read --json`) are CLI-only actions and require explicit user approval first. Server-wide counters include other clients; absent observed index activity never authorizes dropping an index.
    Follow [the database recipe](../runtime-recipes.md#read-mysql-and-postgresql-operational-evidence).
 7. BootUI’s lazy-SQL-after-handler check is not applicable: sharpit reports this insight kind as `NOT_APPLICABLE` (`lazy_sql_after_handler.py`), so it cannot establish that behavior.
+8. For connection-pool contention or sizing, read `get_database_connection_pool_sizing` (`sharpit db pool-sizing --json`)
+   and, when `runtimeInsightsObservationId` is present, open `get_runtime_insight` (`sharpit insights show <id> --json`).
+   Respect the three statuses strictly:
+   - `INSUFFICIENT_EVIDENCE`: do not propose a number; resolve paused or inactive capture, or exercise representative
+     concurrent traffic. An explanation that keeps the status until a restart is not settled by more traffic. Neither is
+     a limitation that names METADATA_ONLY exposure: the recorded checkouts are withheld, and a changed exposure is the
+     user's decision.
+   - `NO_RESIZE_NEEDED`: report that no resize is needed under the retained window; never claim that this proves the
+     pool is optimal for production peak load.
+   - `SHORTEN_HOLD_TIME_FIRST`: fix unclosed connections and the time a connection is held outside SQL before raising
+     `pool_size` or `max_overflow`. A session dependency with `yield` holds its connection for the whole handler.
+
+   sharpit never proposes a size: SQLAlchemy reports neither how long a checkout waited nor which pool timed out. A null
+   figure is not known; do not read it as zero. The report covers one process, and every worker has a pool of its own:
+   check workers × `currentMaximumPoolSize` against the server's connection limit (`DB-POOL-002`).
 
 ## Fix and verify
 
@@ -55,6 +71,9 @@ Validate the mechanism and read runtime impact before editing, as taught by [Ver
 Consider a focused eager loading strategy (`selectinload` for collections, `joinedload` for many-to-one), batched writes,
 or transaction scope fix only when evidence supports it. Do not mechanically add `joinedload`: on collections it may
 multiply result rows and disrupt pagination. Do not hide statements or move work outside capture to improve a result.
+
+Reading pool-sizing evidence never authorizes editing configuration or restarting the application: propose the change,
+and apply it only with explicit user approval.
 
 In review-first mode propose the fix and stop. Under approved execution, add focused test assertions, reload the
 application, and replay the same data/request. Require correct response contents, order, pagination, expected SQL work,

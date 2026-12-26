@@ -20,7 +20,8 @@ from sharpit.engine.capture.activity_shape import entry as _entry
 from sharpit.engine.capture.activity_shape import kpis_from
 from sharpit.engine.capture.exchanges import DTO_KEYS as EXCHANGE_KEYS
 from sharpit.engine.capture.journal import DURABLE_STATUS_DEFAULTS, RuntimeJournal
-from sharpit.engine.capture.sqltrace import entry_dto
+from sharpit.engine.capture.request_journal.profiles import NOT_SAMPLED_NOTE
+from sharpit.engine.capture.sqltrace import entry_dto, unbroken
 from sharpit.engine.paging import BadRequest
 from sharpit.engine.sqltext import Dialect
 
@@ -69,6 +70,11 @@ JOURNAL_UNAVAILABLE = (  # JournalActivityReports.JOURNAL_UNAVAILABLE
 METADATA_ONLY_BUFFERS = (  # D-metadata
     "The runtime journal withholds its events under metadata-only exposure, so Live Activity is showing the buffers."
 )
+CLEAR_CONFIRMATION_REQUIRED = (  # RuntimeJournalService.CONFIRMATION_REQUIRED
+    "Clear recording requires confirm=true because it drops every recorded event and aggregate of this run, and the "
+    "sharpit agent's evidence recorded with them."
+)
+JOURNAL_DISABLED = "The runtime journal is disabled (SHARPIT_RUNTIME_JOURNAL_ENABLED=false)."
 NO_RESOURCES = "sharpit records no resource track or CPU ledger; the memory figures stay empty until it samples them."
 DURABLE_HISTORY_UNAVAILABLE = (
     "Durable Live Activity history is not available; namespace:, application:, and instance: qualifiers apply only "
@@ -297,10 +303,11 @@ def _kpis(
     groups: list[dict[str, Any]],
     statements: list[dict[str, Any]],
 ) -> dict[str, Any]:
+    """As in the journal feed, the statement rate leaves out what only a reserve kept; the slowest one does not."""
     return kpis_from(
         _health(ctx),
         exchanges,
-        [s["timestamp"] // 1_000_000 for s in statements],
+        [s["timestamp"] // 1_000_000 for s in unbroken(statements)],
         max((s["durationMillis"] for s in statements), default=None),
         sum(g["status"] == "OPEN" for g in groups),
     )
@@ -473,6 +480,9 @@ def request_profile(ctx: SharpitContext, request_id: str) -> dict[str, Any]:
     approximate = any(s["timestamp"] > row["endNs"] for s in statements)
     sql_ms = sum(s["durationMillis"] for s in statements)
     total = row["durationMs"]
+    sampled = row.get("childrenSampled") is not False
+    share = round(10000 * sql_ms / total) / 100 if sampled and total > 0 else None
+    notes = [*([] if sampled else [NOT_SAMPLED_NOTE]), *([APPROXIMATE] if approximate else [])]
     return {
         "available": True,
         "unavailableReason": None,
@@ -487,9 +497,9 @@ def request_profile(ctx: SharpitContext, request_id: str) -> dict[str, Any]:
             "totalMs": total,
             "sqlMs": sql_ms,
             "sqlCount": len(statements),
-            "sqlPercent": round(10000 * sql_ms / total) / 100 if total > 0 else None,
+            "sqlPercent": share,
         },
-        "notes": [APPROXIMATE] if approximate else [],
+        "notes": notes,
         "restCalls": [],  # no outbound-call or cache capture in sharpit: the 2.2.0 collections stay empty
         "cacheAccesses": [],
         "sections": [],
@@ -524,6 +534,33 @@ def journal_status_dto(journal: RuntimeJournal | None = None) -> dict[str, Any]:
         "agentEvidence": None,
         **DURABLE_STATUS_DEFAULTS,
     }
+
+
+def clear_recording(ctx: SharpitContext, confirmed: bool) -> tuple[int, dict[str, Any]]:
+    """``RuntimeJournalService.clear``: the HTTP status and the ``RuntimeJournalClearResult``.
+
+    BootUI's journal tells its listeners to forget what they kept; here the Side Effects rows and the retained HTTP
+    exchanges are dropped by name. Counts since startup stay, and ``discard`` moves the loss horizon, so a request
+    that lost events to the clear is never judged as complete.
+    """
+    capture = ctx.capture
+    journal = capture.journal
+    if journal is None:
+        return 404, _clear_result("unavailable", JOURNAL_DISABLED, 0)
+    if not confirmed:
+        return 400, _clear_result("blocked", CLEAR_CONFIRMATION_REQUIRED, 0)
+    cleared: int = journal.status()["retainedEvents"]
+    journal.discard()
+    if capture.side_effects is not None:
+        capture.side_effects.clear_recording()
+    if capture.exchanges is not None:
+        capture.exchanges.clear()
+    noun = "event" if cleared == 1 else "events"
+    return 200, _clear_result("cleared", f"Cleared {cleared} recorded {noun} and the aggregates of this run.", cleared)
+
+
+def _clear_result(status: str, message: str, cleared: int) -> dict[str, Any]:
+    return {"status": status, "message": message, "clearedEvents": cleared}
 
 
 def resources_dto() -> dict[str, Any]:

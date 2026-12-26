@@ -19,6 +19,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from sharpit.engine import guard, tools
 from sharpit.engine import probe as probe_engine
 from sharpit.engine.advisors.retention import MAX_PAGE_LIMIT, AdvisorViolationError, parse_integer
+from sharpit.engine.advisors.scan import mask
 from sharpit.engine.capture import activity
 from sharpit.engine.capture.exceptions import ExceptionStore, unknown_group
 from sharpit.engine.capture.sqltrace import SqlTraceRecorder
@@ -27,6 +28,7 @@ from sharpit.engine.collectors import alembic, alembic_cli, pools
 from sharpit.engine.collectors.beans import beans_report
 from sharpit.engine.collectors.config import config_report
 from sharpit.engine.collectors.health import health_service
+from sharpit.engine.collectors.insights.service import insights_service
 from sharpit.engine.collectors.loggers import loggers_report, set_level
 from sharpit.engine.collectors.mappings import mappings_flat
 from sharpit.engine.collectors.overview import overview_dto
@@ -501,6 +503,9 @@ def _pool_routes(ctx: SharpitContext) -> list[BaseRoute]:
     def connection_pools(_request: Request) -> Response:
         return json_response(pools.pools_report(ctx))
 
+    def connection_pool_sizing(_request: Request) -> Response:
+        return json_response(insights_service(ctx).pool_sizing())
+
     def connection_pool_snapshot(request: Request) -> Response:
         snapshot = pools.pool_snapshot(ctx, request.path_params["name"])
         if snapshot is None:
@@ -509,6 +514,7 @@ def _pool_routes(ctx: SharpitContext) -> list[BaseRoute]:
 
     return [
         Route(f"{api}/database-connection-pools/pools", connection_pools, methods=["GET"]),
+        Route(f"{api}/database-connection-pools/sizing", connection_pool_sizing, methods=["GET"]),
         Route(
             f"{api}/database-connection-pools/pools/{{name:path}}/snapshot", connection_pool_snapshot, methods=["GET"]
         ),
@@ -616,7 +622,9 @@ def _rest_api_routes(ctx: SharpitContext) -> list[BaseRoute]:
         introspector = cast(Any, ctx.introspector)
         index = tools.rest_api_source_index(ctx)
         model = getattr(introspector, "api_model")()  # noqa: B009 - the adapter model is duck-typed
-        return json_response(error_contract_report(model, index, params.get("q"), offset, limit))
+        report = error_contract_report(model, index, params.get("q"), offset, limit)
+        report["limitations"] = [mask(ctx.masker, item) for item in report["limitations"]]
+        return json_response(report)
 
     return [
         Route(f"{api}/rest-api", rest_api, methods=["GET"]),
@@ -636,7 +644,10 @@ def _dismissed_routes(ctx: SharpitContext) -> list[BaseRoute]:
     def dismissed_rule(request: Request) -> Response:
         store = tools.dismissal_store(ctx)
         rule: str = request.path_params["rule_id"]
-        ids = store.add(rule) if request.method == "POST" else store.remove(rule)
+        try:
+            ids = store.add(rule) if request.method == "POST" else store.remove(rule)
+        except AdvisorViolationError as exc:  # BootUI AdvisorViolationExceptionHandler
+            return error(exc.status, exc.message)
         return json_response({"dismissed": ids})
 
     return [

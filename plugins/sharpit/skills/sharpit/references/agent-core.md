@@ -82,8 +82,8 @@ switch) runs only through the `sharpit` CLI or `POST {api}/cli/tools/<tool>`.
   captures its playbook names, one at a time, and reports each one's coverage. Ownership also covers read-only GET
   requests to the application's own endpoints on localhost, to reproduce a slow or failing route; requests that change
   data wait for approval. Without that grant the agent sends no request to the application's own endpoints, with
-  `curl` or any other tool. `vulnerabilities_scan` sends package names and versions to OSV.dev and, when EPSS is
-  enabled, CVE identifiers to FIRST: run it only when the delegation also permits outbound lookups. `mysql_read` and
+  `curl` or any other tool. `vulnerabilities_scan` sends package names and versions to the configured
+  vulnerability provider (OSV.dev by default) and, when EPSS is enabled, CVE identifiers to FIRST: run it only when the delegation also permits outbound lookups. `mysql_read` and
   `postgresql_read` query the database server: run them only when the delegation names them. Clears, pauses, resumes,
   low-footprint mode, sensor switches, and SQLAlchemy statistics change what the application records for everyone
   using it: list them under Approval even then.
@@ -97,7 +97,7 @@ switch) runs only through the `sharpit` CLI or `POST {api}/cli/tools/<tool>`.
   an audit hook that cannot be removed from the process: propose it and stop. Never arm sensors in a production
   process.
 - **Bounded collection.** Declare a budget (by default 30 diagnostic calls; reading a log, build file, or source file
-  counts as one), use `--limit` and `--query` on paginated reads, and record each report's timestamp and collection
+  counts as one), use `--limit`, `--query` and, where offered, `--offset` on paginated reads, and record each report's timestamp and collection
   window. At the budget, stop and list what is left unchecked under Coverage. The client may also end the agent at a
   turn limit, so write the report as soon as the evidence answers the question, and stop collecting well before then.
 - **Measured before inferred.** A gap between two log lines is not a cause. Rank an option on an inferred cause below

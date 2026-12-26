@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 from functools import cache
@@ -164,6 +165,7 @@ def test_location_is_root_relative() -> None:
         ("./src/app.py", "src/app.py"),
         ("src/my file#1.py", "src/my%20file%231.py"),
         ("src/caf\u00e9.py", "src/caf%C3%A9.py"),
+        ("src/100%25.py", "src/100%2525.py"),  # a percent sign in a file name is never read as an escape
     ],
 )
 def test_artifact_uri_is_posix_and_percent_encoded(path: str, uri: str) -> None:
@@ -181,6 +183,7 @@ def test_artifact_uri_is_posix_and_percent_encoded(path: str, uri: str) -> None:
         "C:\\Users\\dev\\app.py",
         "C:app.py",
         "c:/app.py",
+        "./C:/app.py",
         "\\\\server\\share\\app.py",
         "file:///etc/passwd",
         "https://example.com/app.py",
@@ -188,6 +191,15 @@ def test_artifact_uri_is_posix_and_percent_encoded(path: str, uri: str) -> None:
 )
 def test_artifact_uri_rejects_paths_outside_the_root(path: str) -> None:
     assert artifact_uri(path) is None
+
+
+def test_a_file_name_that_is_not_text_has_no_uri() -> None:
+    uri: str | None = "raised"
+
+    with contextlib.suppress(UnicodeEncodeError):
+        uri = artifact_uri("src/\udcff.py")
+
+    assert uri is None
 
 
 def test_escaping_location_is_dropped_but_the_finding_kept() -> None:
@@ -429,3 +441,267 @@ def test_the_coverage_properties_change_no_result_and_leave_the_report_untouched
 
     assert results == _run(plain)["results"]
     assert gaps == before
+
+
+# --- the rules of the driver ---------------------------------------------------------------------------------------
+
+
+def _rules(*findings: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    driver = to_sarif(_data(*findings), report_masker())["runs"][0]["tool"]["driver"]
+    return {rule["id"]: rule for rule in driver["rules"]}
+
+
+def _security(rule_id: str, severity: str) -> dict[str, Any]:
+    return _finding(ruleId=rule_id, advisor="security", severity=severity)
+
+
+# ported: CiSarifTests.indexesEachRuleOnceAndTagsOnlySecurityRulesWithASecuritySeverity
+def test_a_rule_carries_its_name_short_text_level_and_advisor_tag() -> None:
+    rule = _rules(_finding(ruleId="ARCH-CODE-001", advisor="architecture", severity="MEDIUM"))["ARCH-CODE-001"]
+
+    assert rule.get("name") == "ARCH-CODE-001"
+    assert rule.get("shortDescription") == {"text": "sharpit architecture rule ARCH-CODE-001"}
+    assert rule.get("defaultConfiguration") == {"level": "warning"}
+    assert rule.get("properties") == {"tags": ["architecture"]}
+
+
+# ported: CiSarifTests.indexesEachRuleOnceAndTagsOnlySecurityRulesWithASecuritySeverity
+@pytest.mark.parametrize(
+    ("severity", "number"), [("CRITICAL", "9.5"), ("HIGH", "8.0"), ("MEDIUM", "5.5"), ("LOW", "2.0")]
+)
+def test_a_security_rule_carries_the_security_severity_of_its_severity(severity: str, number: str) -> None:
+    rule = _rules(_security("SEC-CORS-001", severity))["SEC-CORS-001"]
+
+    assert rule.get("properties") == {"tags": ["security"], "security-severity": number}
+
+
+# ported: CiSarifTests.indexesEachRuleOnceAndTagsOnlySecurityRulesWithASecuritySeverity
+def test_an_informational_security_rule_has_no_security_severity() -> None:
+    rule = _rules(_security("SEC-CORS-001", "INFO"))["SEC-CORS-001"]
+
+    assert rule.get("properties") == {"tags": ["security"]}
+
+
+@pytest.mark.parametrize("severities", [("INFO", "HIGH"), ("HIGH", "INFO")])
+def test_a_rule_takes_its_level_from_its_most_severe_finding(severities: tuple[str, str]) -> None:
+    rule = _rules(*(_security("SEC-CORS-001", severity) for severity in severities))["SEC-CORS-001"]
+
+    assert rule.get("defaultConfiguration") == {"level": "error"}
+    assert rule.get("properties", {}).get("security-severity") == "8.0"
+
+
+# ported: CiSarifTests.indexesEachRuleOnceAndTagsOnlySecurityRulesWithASecuritySeverity
+def test_each_result_points_at_its_rule_by_index() -> None:
+    run = to_sarif(_data(_finding(ruleId="b"), _finding(ruleId="a"), _finding(ruleId="b")), report_masker())["runs"][0]
+
+    assert [result.get("ruleIndex") for result in run["results"]] == [1, 0, 1]
+    assert [rule["id"] for rule in run["tool"]["driver"]["rules"]] == ["a", "b"]
+
+
+# ported: CiSarifTests.gateRulesCarryTheirCweAndOwaspClassification
+def test_a_runtime_observation_rule_carries_its_cwe_and_owasp_classification() -> None:
+    rule = _rules(_finding(ruleId="request-input-in-sink"))["request-input-in-sink"]
+
+    properties = rule.get("properties", {})
+    assert properties.get("tags") == [
+        "security-sinks",
+        "security",
+        "external/cwe/cwe-74",
+        "external/owasp/owasp-a03",
+    ]
+    assert properties.get("cwe") == ["CWE-74"]
+    assert properties.get("owasp") == ["A03:2021-Injection"]
+    assert properties.get("evidence") == "runtime-observation"
+    assert "security-severity" not in properties
+    assert "not proof of an exploitable vulnerability" in rule.get("fullDescription", {}).get("text", "")
+
+
+def test_a_log_with_every_kind_of_rule_is_schema_valid() -> None:
+    findings = (_finding(), _security("SEC-CORS-001", "HIGH"), _finding(ruleId="request-input-in-sink"))
+
+    assert _errors(to_sarif(_data(*findings), report_masker())) == []
+
+
+# --- what the run did not exercise ---------------------------------------------------------------------------------
+
+RUNTIME_COVERAGE = "SHARPIT-RUNTIME-COVERAGE"
+COVERAGE_KEYS = ("routesNotExercised", "checksNotRun", "eventsDropped", "requestsNotSampled")
+
+
+def _measured(**counts: Any) -> dict[str, Any]:
+    return _report(*map(_passed, ASSESSING)) | {"runtimeCoverage": dict.fromkeys(COVERAGE_KEYS, 0) | counts}
+
+
+def _counts(data: dict[str, Any]) -> list[Any]:
+    properties = _properties(data)
+    return [properties.get(key, "absent") for key in COVERAGE_KEYS]
+
+
+def test_a_run_that_measured_no_runtime_coverage_says_null_and_never_zero() -> None:
+    data = _report(*map(_passed, ASSESSING))
+
+    assert _counts(data) == [None, None, None, None]
+    assert _notifications(data) == []
+
+
+# ported: CiSarifTests.carriesUnexercisedRoutesChecksNotRunAndDroppedEventsIntoRunPropertiesAndNoteNotification
+def test_coverage_gaps_are_run_properties_and_one_note() -> None:
+    data = _measured(routesNotExercised=7, checksNotRun=3, eventsDropped=2, requestsNotSampled=5)
+
+    assert _counts(data) == [7, 3, 2, 5]
+    assert _run(data)["results"] == []
+    notes = _notifications(data)
+    assert [(note["level"], note["descriptor"]["id"]) for note in notes] == [("note", RUNTIME_COVERAGE)]
+    assert notes[0]["message"]["text"] == (
+        "Runtime coverage recorded routesNotExercised=7, checksNotRun=3, eventsDropped=2, requestsNotSampled=5; "
+        "having no finding from unexercised routes or skipped checks is not proof there is none."
+    )
+
+
+# ported: CiSarifTests.carriesUnexercisedRoutesChecksNotRunAndDroppedEventsIntoRunPropertiesAndNoteNotification
+def test_complete_runtime_coverage_is_zero_without_a_note() -> None:
+    data = _measured()
+
+    assert _counts(data) == [0, 0, 0, 0]
+    assert _notifications(data) == []
+
+
+@pytest.mark.parametrize("key", COVERAGE_KEYS)
+def test_one_coverage_gap_is_enough_for_the_note(key: str) -> None:
+    notes = _notifications(_measured(**{key: 1}))
+
+    assert [note["descriptor"]["id"] for note in notes] == [RUNTIME_COVERAGE]
+
+
+@pytest.mark.parametrize("value", [None, -1, True, 1.5, "7", [1]])
+def test_a_count_that_is_no_count_is_unknown_never_zero(value: Any) -> None:
+    data = _measured(eventsDropped=value)
+
+    assert _counts(data) == [0, 0, None, 0]
+    assert ["eventsDropped=unknown" in note["message"]["text"] for note in _notifications(data)] == [True]
+
+
+def test_a_coverage_note_is_schema_valid() -> None:
+    assert _errors(to_sarif(_measured(eventsDropped=2, checksNotRun=None), report_masker())) == []
+
+
+# --- the output file -----------------------------------------------------------------------------------------------
+
+
+def _link(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=target.is_dir())
+    except OSError:
+        pytest.skip("this machine cannot create symbolic links")
+
+
+def test_a_symbolic_link_as_output_is_refused_and_its_target_kept(tmp_path: Path) -> None:
+    victim = tmp_path / "victim.txt"
+    victim.write_text("kept", encoding="utf-8")
+    link = tmp_path / "sharpit.sarif"
+    _link(link, victim)
+    refusal = None
+
+    try:
+        write_sarif(link, _data(_finding()), report_masker())
+    except OSError as exc:
+        refusal = str(exc)
+
+    assert "symbolic link" in (refusal or "")
+    assert link.is_symlink()
+    assert victim.read_text(encoding="utf-8") == "kept"
+
+
+def test_a_symbolic_link_as_output_directory_is_refused(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _link(tmp_path / "out", outside)
+    refusal = None
+
+    try:
+        write_sarif(tmp_path / "out" / "sharpit.sarif", _data(_finding()), report_masker())
+    except OSError as exc:
+        refusal = str(exc)
+
+    assert "symbolic link" in (refusal or "")
+    assert list(outside.iterdir()) == []
+
+
+def test_a_link_planted_at_a_predictable_temporary_name_is_not_written_through(tmp_path: Path) -> None:
+    victim = tmp_path / "victim.txt"
+    victim.write_text("kept", encoding="utf-8")
+    _link(tmp_path / "sharpit.sarif.tmp", victim)
+
+    write_sarif(tmp_path / "sharpit.sarif", _data(_finding()), report_masker())
+
+    assert victim.read_text(encoding="utf-8") == "kept"
+
+
+def test_a_failed_write_keeps_the_previous_file_and_leaves_no_temporary_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "sharpit.sarif"
+    target.write_text("previous", encoding="utf-8")
+
+    def _refuse(*_args: object) -> None:
+        raise OSError("the rename failed")
+
+    monkeypatch.setattr("os.replace", _refuse)
+    with pytest.raises(OSError, match="the rename failed"):
+        write_sarif(target, _data(_finding()), report_masker())
+
+    assert [path.name for path in tmp_path.iterdir()] == ["sharpit.sarif"]
+    assert target.read_text(encoding="utf-8") == "previous"
+
+
+# --- the baseline summary ------------------------------------------------------------------------------------------
+
+INCONCLUSIVE = "SHARPIT-BASELINE-INCONCLUSIVE"
+
+
+def _baselined(**counts: Any) -> dict[str, Any]:
+    summary: dict[str, Any] = {"path": "b.json", "sha256": "ab" * 32, "existing": 4, "new": 1, "fixed": 2}
+    return _report(*map(_passed, ASSESSING)) | {"baseline": summary | {"inconclusive": 0} | counts}
+
+
+# ported: CiBaselineTests.bundleEvaluatorAndSarifEnforceExactBaselineDigestAndReportInconclusiveNotes
+def test_the_baseline_summary_is_a_run_property() -> None:
+    assert _properties(_baselined(inconclusive=3)).get("baseline") == {
+        "baselineSha256": "ab" * 32,
+        "new": 1,
+        "present": 4,
+        "fixed": 2,
+        "inconclusive": 3,
+    }
+
+
+# ported: CiBaselineTests.bundleEvaluatorAndSarifEnforceExactBaselineDigestAndReportInconclusiveNotes
+def test_inconclusive_baseline_entries_raise_one_note() -> None:
+    notes = _notifications(_baselined(inconclusive=3))
+
+    assert [(note["level"], note["descriptor"]["id"]) for note in notes] == [("note", INCONCLUSIVE)]
+    assert notes[0]["message"]["text"] == (
+        "Baseline comparison marked 3 absent finding(s) as inconclusive because the run did not prove them fixed; "
+        "they were not marked fixed."
+    )
+
+
+def test_a_baseline_without_inconclusive_entries_raises_no_note() -> None:
+    assert _notifications(_baselined()) == []
+
+
+def test_a_partial_run_leaves_the_fixed_and_inconclusive_counts_unknown() -> None:
+    data = _baselined(fixed=None, inconclusive=None)
+
+    summary = _properties(data).get("baseline", {})
+    assert summary.get("fixed", "absent") is None
+    assert summary.get("inconclusive", "absent") is None
+    assert _notifications(data) == []
+
+
+def test_a_run_without_a_baseline_has_no_baseline_summary() -> None:
+    assert "baseline" not in _properties(_report(*map(_passed, ASSESSING)) | {"baseline": None})
+
+
+def test_a_log_with_a_baseline_summary_is_schema_valid() -> None:
+    assert _errors(to_sarif(_baselined(inconclusive=2, fixed=None), report_masker())) == []

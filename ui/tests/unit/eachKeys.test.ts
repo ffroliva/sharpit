@@ -37,7 +37,6 @@ const ALLOWED: Record<string, string> = {
   "views/Beans.svelte b.name": UNCHECKED,
   "views/Config.svelte p.name": UNCHECKED,
   "views/Config.svelte r.kind + name(r)": UNCHECKED,
-  "views/ConnectionPools.svelte p.poolName": UNCHECKED,
   "views/Data.svelte m.name": UNCHECKED,
   "views/Data.svelte rel.name": UNCHECKED,
   "views/DatabaseAdvisor.svelte source.name": UNCHECKED,

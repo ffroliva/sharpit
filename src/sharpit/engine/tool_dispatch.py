@@ -15,6 +15,7 @@ from sharpit.engine.panels import PANELS, disabled_reason, read_only_reason
 from sharpit.engine.sensors.floor import AGENT_SENSOR_TOOLS, ID_SOURCES, PANEL_REASONS
 from sharpit.engine.sensors.rows import RINGED
 from sharpit.engine.singleflight import ActionBusy
+from sharpit.engine.tools_lowfootprint import with_capture_notice
 from sharpit.settings import PanelSettings
 
 logger = logging.getLogger("sharpit")
@@ -138,16 +139,25 @@ def _check_arguments(args: object) -> dict[str, Any]:
     return checked
 
 
+def _checked_offset(checked: dict[str, Any]) -> int | None:
+    if "offset" not in checked:
+        return None
+    contracts = _contracts()
+    offset = checked["offset"]
+    if not _is_int32(offset):
+        raise contracts.RpcError(contracts.INVALID_PARAMS, "Argument 'offset' must be an integer")
+    if offset < 0:
+        raise contracts.RpcError(contracts.INVALID_PARAMS, "Argument 'offset' must be at least 0")
+    return offset
+
+
 def _rule_violation_arguments(checked: dict[str, Any], raw_limit: object, max_results: int) -> dict[str, Any]:
     """``scanId``/``offset`` of the RULE_VIOLATIONS schema; the raw limit (None: 100) is capped by the page itself."""
     contracts = _contracts()
-    scan_id, offset = checked.get("scanId"), checked.get("offset")
+    scan_id = checked.get("scanId")
     if scan_id is not None and not isinstance(scan_id, str):
         raise contracts.RpcError(contracts.INVALID_PARAMS, "Argument 'scanId' must be a string")
-    if offset is not None and not _is_int32(offset):
-        raise contracts.RpcError(contracts.INVALID_PARAMS, "Argument 'offset' must be an integer")
-    if isinstance(offset, int) and offset < 0:
-        raise contracts.RpcError(contracts.INVALID_PARAMS, "Argument 'offset' must be at least 0")
+    offset = _checked_offset(checked)
     if not (scan_id or "").strip():
         raise contracts.RpcError(contracts.INVALID_PARAMS, "Missing required argument: scanId")
     return {"scanId": (scan_id or "").strip(), "offset": offset, "pageLimit": raw_limit, "maxResults": max_results}
@@ -215,6 +225,8 @@ def _normalized_arguments(tool: Tool, checked: dict[str, Any], max_results: int,
         suffix = f" ({source})" if source else ""
         raise contracts.RpcError(contracts.INVALID_PARAMS, "Missing required argument: id" + suffix)
     normalized = {"query": query, "limit": limit, **({"id": gid} if "id" in tool.input_schema["properties"] else {})}
+    if "offset" in tool.input_schema["properties"]:
+        normalized["offset"] = _checked_offset(checked)
     if "scanId" in tool.input_schema["properties"]:  # RULE_VIOLATIONS: checked only on the tool that declares them
         normalized.update(_rule_violation_arguments(checked, raw_limit, max_results))
     return normalized
@@ -236,7 +248,7 @@ def call_tool(
         raise contracts.ToolCallError(read_only_reason(tool.panel, settings.read_only), 403)
     gate = contracts.tool_gate(call.ctx, via)
     normalized = _normalized_arguments(tool, checked, gate.max_results, contracts)
-    return gate.run(tool.name, lambda: tool.handler(call, normalized))
+    return gate.run(tool.name, lambda: with_capture_notice(call, tool.name, lambda: tool.handler(call, normalized)))
 
 
 # --- CLI (CliService, CliOutcomes) ----------------------------------------------------------------------------------

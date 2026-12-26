@@ -16,6 +16,7 @@ from tests.overhead import check_wall_budget
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.collectors.insights import snapshot as snapshot_module
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
+from sharpit.engine.collectors.insights.kinds import proxy_bypass
 from sharpit.engine.collectors.insights.registry import KINDS, KindSpec
 from sharpit.engine.collectors.insights.service import DISABLED, InsightsService, id_of
 from sharpit.settings_registry import JOURNAL_SOURCES
@@ -45,7 +46,7 @@ def _checks(journal: RuntimeJournal) -> dict[str, dict[str, object]]:
 # ported: RuntimeInsightsServiceTests.anEmptySnapshotLeavesEveryCheckWithoutEligibleWork
 def test_an_empty_snapshot_leaves_every_check_without_eligible_work() -> None:
     checks = InsightsService(_journal()).report()["checks"]
-    assert len(checks) == 29
+    assert len(checks) == 31
     assert {check["eligibleRequests"] for check in checks} == {0}
     assert {check["status"] for check in checks}.isdisjoint({"EVALUATED", "PARTIAL"})
 
@@ -215,15 +216,16 @@ def test_insights_report_golden_keys_23() -> None:
     assert report["available"] is True
     assert list(report) == [
         "available", "unavailableReason", "window", "coverage", "checks", "observations", "limitations",
-        "notExercised", "notExercisedOmitted",
+        "notExercised", "notExercisedOmitted", "exercisedOwnerCounts",
     ]  # fmt: skip
     assert list(report["window"]) == [
         "runId", "firstEventAt", "lastEventAt", "retainedEvents", "requests", "evictedEvents", "droppedEvents",
+        "recordingClears", "captureInterrupted", "unsampledRequests",
     ]  # fmt: skip
     assert {tuple(row) for row in report["coverage"]} == {
         ("source", "events", "byRequestId", "byExecutionId", "byTraceId", "unlinked", "dropped")
     }
-    assert len(report["checks"]) == 29
+    assert len(report["checks"]) == 31
     assert {tuple(check) for check in report["checks"]} == {
         ("kind", "title", "status", "eligibleRequests", "findings", "reason")
     }
@@ -411,9 +413,10 @@ def test_stubs_that_read_transaction_stay_not_implemented() -> None:
     journal.offer({"source": "sql", "sql": "insert into t values (?)", "requestId": "r1"})
     journal.offer({"source": "transaction", "requestId": "r1", "begun": True, "boundaryKnown": True})
     checks = _checks(journal)
-    for kind in ("transaction-across-remote-call", "proxy-bypass"):
-        assert checks[kind]["status"] == "NOT_APPLICABLE"
-        assert checks[kind]["reason"] == "sharpit has not implemented this observation yet."
+    assert checks["transaction-across-remote-call"]["status"] == "NOT_APPLICABLE"
+    assert checks["transaction-across-remote-call"]["reason"] == "sharpit has not implemented this observation yet."
+    assert checks["proxy-bypass"]["status"] == "NOT_APPLICABLE"
+    assert checks["proxy-bypass"]["reason"] == proxy_bypass.NOT_APPLICABLE_REASON
     assert checks["split-transaction-writes"]["reason"] != "sharpit has not implemented this observation yet."
     for kind in ("after-commit-writes", "readonly-candidate-transaction", "connection-reacquisition"):
         assert checks[kind]["status"] == "NOT_APPLICABLE"

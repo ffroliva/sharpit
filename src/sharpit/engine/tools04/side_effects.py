@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from sharpit.engine.sensors.sinks.libraries import CHECKS_SCOPE
 from sharpit.engine.tools import Tool  # pyright: ignore[reportPrivateUsage]
 
 _LIMIT_20: dict[str, Any] = {
@@ -30,8 +31,8 @@ TOOLS = (
         "get_side_effects",
         "Return Side Effects: what the application does outside the process, from the sharpit agent's side-effect "
         "sensors; this version records the processes it starts, the files it opens, deletes, moves, and copies, and, "
-        "opt-in, request input reaching SQL text, a command, a file path, or an outbound URL (security-sinks, "
-        "request-input-in-sink). "
+        "opt-in, request input reaching SQL text, a command, a file path, an outbound URL, an expression, "
+        "or a template (security-sinks, request-input-in-sink). "
         "Advertised only while a side-effects sensor records. Every sensor first, with its coverage (recording, "
         "disabled, not-available in this version), without its hooks or, when none of its rows is listed, its fixed "
         "limitations unless query names that sensor, then at most limit (20) rows, most frequent first, matching "
@@ -40,10 +41,17 @@ TOOLS = (
         "times, and up to three request ids. A process row names the command's file name only, never its arguments "
         "or environment; a file row a path pattern with its kind, location, and origin, never contents; a "
         "security-sinks row the SQL text, command and argument index, file path pattern, or outbound URL that a "
-        "request parameter's value reached unchanged, with that value redacted to {name}, the parameter's name, and a "
+        "request parameter's value reached unchanged, with that value redacted to {name} (an expression or template "
+        "row holds only the names, never the text), the parameter's name, and a "
         "sentence stating the fact (for SQL, inside or outside a literal), a check to perform in the code and never a "
-        "vulnerability verdict. Request-value matching is off by default and checks SQL text, commands, file paths, "
-        "and outbound URLs (through audit events: urllib, http.client, urllib3, requests; not httpx or aiohttp).",
+        "vulnerability verdict. The security checks of security-sinks need no request-value matching: their rows name "
+        "a digest, a cipher, or a parser and its call site, never a parameter, and the sensor's reason names the "
+        "checks that run and those that are off, with why. "
+        + CHECKS_SCOPE
+        + " Request-value matching is off by default and checks SQL text, commands, file paths, "
+        "outbound URLs (urllib, http.client, urllib3, "
+        "requests, httpx, httpx2, aiohttp), expressions given to eval, exec, and compile, and templates "
+        "given to Jinja2 as text.",
         _QUERY_LIMIT_20,
         "side-effects",
         False,

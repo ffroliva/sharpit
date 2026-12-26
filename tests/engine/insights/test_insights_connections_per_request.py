@@ -191,10 +191,10 @@ def test_connections_per_request_the_whole_finding_row() -> None:
     assert row["affected"] == 1
     assert row["exemplarRequestIds"] == ["r1"]
     assert row["whatToCheck"] == [
-        "Check whether these checkouts were nested, such as REQUIRES_NEW inside an open transaction, or parallel "
+        "Check whether these checkouts were nested, such as a second session opened inside a transaction, or parallel "
         "independent work (Transactions).",
         "Compare the pool's current maximum of 10 connections against the work that uses it. If checkouts are "
-        "nested, could a request need another connection while holding one (Database Connection Pools)?",
+        "nested, could a request need another connection while holding one (Connection Pools)?",
     ]
     assert row["limitations"] == [
         "Counts logical connections the application obtained, not physical connections. Overlap does not establish "
@@ -378,3 +378,17 @@ def test_connections_per_request_a_request_that_lost_an_event_is_left_out() -> N
     assert check["eligibleRequests"] == 1  # only r2 is judged
     assert "1 request or execution started before events the journal evicted or cleared" in str(check["reason"])
     assert not run.rows()  # r1's retained connection alone is not a pair, and its lost one is not guessed at
+
+
+def test_a_failed_checkout_is_neither_held_nor_counted_as_unplaced():
+    """It held no connection: it must not read as one without a checkout time (``ConnectionsPerRequest`` skips it)."""
+    failure = {
+        "source": "connection", "durationNanos": 0, "traceId": None, "thread": "MainThread", "failedOrSlow": True,
+        "dataSource": "db", "waitNanos": None, "failed": True, "exceptionClass": "sqlalchemy.exc.OperationalError",
+        "sqlState": None,
+    }  # fmt: skip
+    run = Run()
+    run.request("GET /a", connection("db", 0, 5 * MS), failure)
+    check = run.check()
+    assert (check["eligibleRequests"], check["findings"]) == (1, 0)
+    assert "no data source name or checkout time" not in (check["reason"] or "")

@@ -11,7 +11,7 @@ import pytest
 from sharpit.engine import appsource
 from sharpit.engine.collectors.architecture.contracts import Contract, find_pyproject_path, read_contracts
 from sharpit.engine.collectors.architecture.graph import build_graph
-from sharpit.engine.collectors.architecture.rules import evaluate_rules
+from sharpit.engine.collectors.architecture.rules import RULES, evaluate_rules
 
 
 def _write(path: Path, text: str = "") -> Path:
@@ -422,3 +422,8 @@ def test_rule_test_frameworks_evaluates_production_package_named_test_utils(tmp_
     targets = {finding.target for finding in findings.get("ARCH-CODE-013", [])}
     assert "test_utils:1" in targets
     assert "test_utils.helpers:1" in targets
+
+
+def test_the_rule_on_immutable_settings_is_a_coding_practice() -> None:
+    rule = next(rule for rule in RULES if rule.id == "ARCH-SPRING-015")
+    assert rule.category == "Coding practices"

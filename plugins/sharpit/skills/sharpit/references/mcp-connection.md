@@ -45,6 +45,7 @@ When sharpit MCP tools are available:
 Read tools honor panel enablement. Scan tools also honor panel and global read-only settings (`SHARPIT_READ_ONLY=true`).
 Results are masked and paginated reads are capped. Large reads (SQL traces, startup timeline, log tail, sessions, the
 vulnerabilities report, activity, exchanges, configuration, beans, metrics, threads) return a short first page without
-`limit`; when `page.hasMore` is true, narrow `query` or raise `limit` instead of assuming you saw everything. Log and
+`limit`; when `page.hasMore` is true, narrow `query`, raise `limit` or, where the tool takes it, advance `offset` by
+`page.returned` instead of assuming you saw everything. Log and
 exception messages have secret-like assignments and authorization credentials masked, and are omitted under
 `SHARPIT_EXPOSE_VALUES=METADATA_ONLY`.

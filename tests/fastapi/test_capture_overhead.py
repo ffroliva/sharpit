@@ -80,6 +80,9 @@ def test_request_overhead_budget():
     assert exchanges is not None
     report = exchanges.report(None, None, None, None, None)
     assert report["total"] > 0, "capture never ran: the number means nothing"
+    journal = on_handle.context.capture.journal
+    assert journal is not None
+    assert journal.sampler is None, "this budget is for a request that is recorded in full"
     assert any(
         header["name"].lower() == "x-sharpit-request-id"
         for row in report["exchanges"]

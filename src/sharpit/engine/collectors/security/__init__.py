@@ -44,6 +44,7 @@ class Violation:
     message: str
     identity: str | None = None  # a stable identity for the fingerprint, when the target is not one
     severity: Severity | None = None  # None: use the rule's declared severity
+    scope: str | None = None  # the mount whose middleware it is about; None: the root application
 
 
 @dataclass(frozen=True)
@@ -57,10 +58,14 @@ class Unknown:
 RuleOutcome = list[Violation] | Unknown
 
 
+class PartialViolations(list[Violation]):
+    """Findings of a rule that could not judge everything: one it does not list may still exist."""
+
+
 def outcome(found: list[Violation], unknown: bool, reason: str, *, noted: bool = False) -> RuleOutcome:
     """Findings proven from readable input come first; unknown skips only when nothing was found."""
     if found:
-        return found
+        return PartialViolations(found) if unknown else found
     return Unknown(reason, noted=noted) if unknown else []
 
 
@@ -69,6 +74,7 @@ class SecurityRule:
     definition: RuleDefinition
     check: Callable[[Inputs], RuleOutcome]
     needs_source: bool = False  # not evaluated when the source is unavailable
+    applies: Callable[[Inputs], bool] | None = None  # False: not applicable, neither evaluated nor skipped
 
 
 def simple(name: str) -> str:
@@ -84,6 +90,13 @@ def chain_has(model: SecurityModel, chain: int, middleware: str) -> bool:
     if not 0 <= chain < len(model.chains):
         return False
     return any(simple(m) == middleware for m in model.chains[chain].middleware)
+
+
+def with_unseen(reason: str, middleware: list[str]) -> str:
+    """``reason``, naming the middleware that could refuse a request and so keeps the answer unknown."""
+    if not middleware:
+        return reason
+    return f"{reason} sharpit cannot see what the middleware checks: {', '.join(dict.fromkeys(middleware))}."
 
 
 def rule(

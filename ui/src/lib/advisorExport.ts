@@ -24,7 +24,7 @@ export interface ExportContext {
   scanInProgress?: boolean; panelError?: string | null;
 }
 
-const INTRO =
+export const INTRO =
   'Exported from sharpit, a local developer console. Values appear exactly as the panel showed them, masked values included.';
 
 type Scalar = string | number | boolean | null | undefined;
@@ -41,12 +41,12 @@ function longestRun(text: string, character: string): number {
   return longest;
 }
 
-function escapeMarkdown(value: Scalar): string {
+export function escapeMarkdown(value: Scalar): string {
   const text = oneLine(value).trimStart().replace(/[\\`*_[\]<>|~&]/g, String.raw`\$&`);
   return text.replace(/^([-+#>=])/, String.raw`\$1`).replace(/^(\d+)([.)])/, String.raw`$1\$2`);
 }
 
-function inlineCode(value: Scalar): string {
+export function inlineCode(value: Scalar): string {
   const text = oneLine(value);
   if (!text) return '';
   const fence = '`'.repeat(longestRun(text, '`') + 1);

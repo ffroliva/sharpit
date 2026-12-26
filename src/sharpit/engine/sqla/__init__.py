@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from sharpit.engine.context import SharpitContext
 
 logger = logging.getLogger("sharpit")
+SQLA_LISTENERS = "sqla-listeners"  # the capture hook of these listeners, as low-footprint mode lists it
 UNAVAILABLE = "SQLAlchemy is not imported by this application"
 TRACING_DISABLED = "SQL tracing is disabled via SHARPIT_SQL_TRACE_ENABLED=false"
 _lock = threading.Lock()  # one lock for the whole package (listeners, ORM facts, connection events)
@@ -52,7 +53,7 @@ def sqlite3_traced(ctx: SharpitContext) -> bool:
 
 
 SQLALCHEMY, SQLITE3 = "sqlalchemy", "sqlite3"  # the two SQL sources, as ``dispatch`` names them
-NOT_WRAPPED = "No DataSource has been wrapped for tracing yet."
+NOT_WRAPPED = "No SQLAlchemy engine is traced yet."
 # SqlCapture.NOT_RECORDED with sharpit's recorders
 NOT_RECORDED = (
     "This application's database access is not recorded: sharpit records statements through SQLAlchemy (2.0+) and"

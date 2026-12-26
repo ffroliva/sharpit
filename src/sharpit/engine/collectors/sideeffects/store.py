@@ -8,8 +8,10 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass, field, replace
-from typing import Protocol, cast, runtime_checkable
+from dataclasses import dataclass, field
+from heapq import heappop, heappush, heapreplace
+from itertools import combinations
+from typing import NamedTuple, Protocol, cast, runtime_checkable
 
 from sharpit.engine.collectors.sideeffects import wording
 from sharpit.engine.collectors.sideeffects.pending import Pending
@@ -28,6 +30,8 @@ def epoch_ms() -> int:
 
 
 def _as_int(value: object, default: int = 0) -> int:
+    if type(value) is int:
+        return value
     if isinstance(value, int):
         return value
     if isinstance(value, str):
@@ -70,8 +74,7 @@ class StoreRow:
     standalone: bool = False
 
 
-@dataclass(frozen=True, slots=True)
-class RowKey:
+class RowKey(NamedTuple):  # built and hashed for every row a read drains
     scope: str
     attribution: str
     sensor: str
@@ -80,6 +83,7 @@ class RowKey:
     call_site: str | None
     location: str | None
     parameter: str | None
+    origin: str | None = None
 
 
 def _stands_alone(row: Mapping[str, object]) -> bool:
@@ -112,7 +116,7 @@ def _attribution_and_scope(row: Mapping[str, object], request_id: str | None) ->
 
 
 _SUMMED = ("count", "failed", "completed", "non_zero_exits", "total_millis", "left_running", "requests")
-_FIRST = ("origin", "client", "capture", "captured_by")
+_FIRST = ("client", "capture", "captured_by")
 _DEFAULT_KIND = {"processes": "process", "files": "read"}
 
 
@@ -133,7 +137,6 @@ class Row:
         "first_seen",
         "last_seen",
         "exemplars",
-        "origin",
         "client",
         "capture",
         "captured_by",
@@ -155,36 +158,32 @@ class Row:
         self.first_seen = 0
         self.last_seen = 0
         self.exemplars: list[str] = []
-        self.origin: str | None = None
         self.client: str | None = None
         self.capture: str | None = None
         self.captured_by: str | None = None
         self.left_running = 0
         self.requests = 0
         self.standalone = False
-        self.confirmations: list[tuple[int, int, str]] = []
+        self.confirmations: list[tuple[int, int, int, str]] = []
 
-    def remember(self, raw_hash: int, redacted_hash: int, request_id: str | None) -> None:
+    def remember(self, raw_hash: int, parameter_hash: int, redacted_hash: int, request_id: str | None) -> None:
         if raw_hash == 0 or redacted_hash == 0 or request_id is None:
             return
-        for r_h, red_h, _ in self.confirmations:
-            if r_h == raw_hash and red_h == redacted_hash:
+        for _, param, red, _ in self.confirmations:
+            if param == parameter_hash and red == redacted_hash:  # the parameter did not vary: nothing more to confirm
                 return
         if len(self.confirmations) < CONFIRMATIONS:
-            self.confirmations.append((raw_hash, redacted_hash, request_id))
+            self.confirmations.append((raw_hash, parameter_hash, redacted_hash, request_id))
 
     def confirmed(self) -> bool:
-        n = len(self.confirmations)
-        for i in range(n):
-            r1, red1, req1 = self.confirmations[i]
-            for j in range(i + 1, n):
-                r2, red2, req2 = self.confirmations[j]
-                if red1 == red2 and r1 != r2 and req1 != req2:
-                    return True
-        return False
+        """Whether two requests gave one redacted text and two raw texts; ``remember`` keeps no unchanged parameter."""
+        return any(
+            red1 == red2 and raw1 != raw2 and req1 != req2
+            for (raw1, _, red1, req1), (raw2, _, red2, req2) in combinations(self.confirmations, 2)
+        )
 
     def shown(self) -> bool:
-        return self.standalone or self.confirmed()
+        return self.standalone or (len(self.confirmations) > 1 and self.confirmed())
 
     def _add_exemplar(self, request_id: str | None) -> None:
         if request_id is not None and len(self.exemplars) < EXEMPLARS and request_id not in self.exemplars:
@@ -196,22 +195,20 @@ class Row:
         at = _as_int(row.get("at")) or clock()
         self.first_seen = at if self.first_seen == 0 else min(self.first_seen, at)
         self.last_seen = max(self.last_seen, at)
-        if self.origin is None and (o := row.get("origin")):
-            self.origin = str(o)
         self._add_exemplar(request_id)
         if self.key.sensor == "security-sinks":
             self.standalone |= _stands_alone(row)
             raw_hash = _as_int(row.get("rawHash"))
-            redacted_hash = _as_int(row.get("redactedHash"))
-            self.remember(raw_hash, redacted_hash, request_id)
+            parameter_hash = _as_int(row.get("parameterHash")) or raw_hash
+            self.remember(raw_hash, parameter_hash, _as_int(row.get("redactedHash")), request_id)
         else:
             self.standalone = True
 
     def merge(self, other: Row, with_exemplars: bool) -> None:
         """Fold other into this copy (ST:683-720): the confirmations are kept, the exemplars only on request."""
         self.standalone |= other.standalone
-        for raw_hash, redacted_hash, request_id in other.confirmations:
-            self.remember(raw_hash, redacted_hash, request_id)
+        for confirmation in other.confirmations:
+            self.remember(*confirmation)
         if other.last_exit_status is not None and (self.last_exit_status is None or other.last_seen >= self.last_seen):
             self.last_exit_status = other.last_exit_status
         for name in _SUMMED:
@@ -229,11 +226,15 @@ class Row:
     def detail(self) -> str | None:
         if self.key.sensor != "security-sinks":
             return None
-        if self.key.scope == "other":
-            return wording.OTHER
-        mapped_kind = "file path" if self.key.kind in ("file-path", "file path") else self.key.kind
-        return wording.detail(
-            mapped_kind, self.key.parameter, self.key.target, confirmed=self.confirmed(), location=self.key.location
+        return wording.row_detail(
+            "file path" if self.key.kind == "file-path" else self.key.kind,
+            self.key.parameter,
+            self.key.target,
+            other=self.key.scope == "other",
+            confirmed=self.confirmed(),
+            call_site=self.key.call_site,
+            origin=self.key.origin,
+            location=self.key.location,
         )
 
     def to_store_row(self) -> StoreRow:
@@ -245,7 +246,7 @@ class Row:
             target=self.key.target,
             call_site=self.key.call_site,
             inside_method=None,
-            origin=self.origin,
+            origin=self.key.origin,
             location=self.key.location,
             count=self.count,
             failed=self.failed,
@@ -307,7 +308,10 @@ class SideEffectsStore:
         self._clears = 0
         self._cleared = 0
         self._unconfirmed_past_cap = 0
+        self._waiting: list[tuple[int, int, Row]] = []  # a heap of the matches not shown when added: seen, order, row
+        self._added = 0
         self._folded = 0
+        self._lost: dict[str, int] = {}
 
     def _view(self, sensor: str) -> list[Row]:
         """The store's rows as a read shows them (ST:1334-1363): without HTTP Exchanges route rows merge under
@@ -318,7 +322,7 @@ class SideEffectsStore:
             if row.key.sensor != sensor:
                 continue
             hide_route = hide and row.key.scope == "route"
-            key = replace(row.key, attribution=ROUTE_HIDDEN) if hide_route else row.key
+            key = row.key._replace(attribution=ROUTE_HIDDEN) if hide_route else row.key
             target = merged.get(key)
             if target is None:
                 target = merged[key] = Row(key)
@@ -339,12 +343,36 @@ class SideEffectsStore:
         self._rows_per_sensor[sensor] = 0
         if sensor == "security-sinks":
             self._unconfirmed_past_cap = 0
+            self._waiting.clear()
+
+    def _evict_unconfirmed(self) -> bool:
+        """Remove the least recently seen match that is not shown, counted as not shown; whether there was one."""
+        # ported: SideEffectsStore.evictUnconfirmed (:1243-1260), which scans every row for each new one; the heap finds
+        # the same row. A row is only ever seen later and never hidden again, so an entry is corrected when met.
+        while self._waiting:
+            seen, order, row = self._waiting[0]
+            if row.shown():
+                heappop(self._waiting)
+            elif row.last_seen != seen:
+                heapreplace(self._waiting, (row.last_seen, order, row))
+            else:
+                heappop(self._waiting)
+                del self._store_rows[row.key]
+                self._rows_per_sensor["security-sinks"] -= 1
+                self._unconfirmed_past_cap += row.count
+                return True
+        return False
+
+    def _at_cap(self, sensor: str) -> bool:
+        full = self._rows_per_sensor.get(sensor, 0) >= self._max_rows_per_sensor
+        return full or len(self._store_rows) >= self._max_rows
 
     def _fold_other(self, row: Mapping[str, object], sensor: str, kind: str, count: int) -> None:
         other_key = RowKey("other", OTHER, sensor, kind, OTHER, None, None, None)
         other_row = self._store_rows.get(other_key)
         if other_row is None:
             if len(self._store_rows) >= self._max_rows + len(RINGED):
+                self._lost[sensor] = self._lost.get(sensor, 0) + count
                 return
             other_row = Row(other_key)
             self._store_rows[other_key] = other_row
@@ -372,6 +400,7 @@ class SideEffectsStore:
             call_site=_opt_str(row.get("callSite") or row.get("call_site")),
             location=_opt_str(row.get("location")),
             parameter=_opt_str(row.get("parameter")),
+            origin=_opt_str(row.get("origin")),
         )
 
         existing = self._store_rows.get(key)
@@ -379,19 +408,21 @@ class SideEffectsStore:
             existing.add(row, req_id_str, clock=self._clock)
             return
 
-        per_sensor = self._rows_per_sensor.get(sensor, 0)
-        at_cap = per_sensor >= self._max_rows_per_sensor or len(self._store_rows) >= self._max_rows
-        if at_cap:
-            if sensor == "security-sinks" and not _stands_alone(row):
+        if self._at_cap(sensor):
+            if _stands_alone(row):
+                self._fold_other(row, sensor, kind, count)
+                return
+            if not self._evict_unconfirmed() or len(self._store_rows) >= self._max_rows:
                 self._unconfirmed_past_cap += count
                 return
-            self._fold_other(row, sensor, kind, count)
-            return
 
         new_row = Row(key)
         new_row.add(row, req_id_str, clock=self._clock)
         self._store_rows[key] = new_row
-        self._rows_per_sensor[sensor] = per_sensor + 1
+        self._rows_per_sensor[sensor] = self._rows_per_sensor.get(sensor, 0) + 1
+        if not new_row.shown():
+            self._added += 1
+            heappush(self._waiting, (new_row.last_seen, self._added, new_row))
 
     def _offer(self, row: dict[str, object]) -> None:
         """Aggregate a row now, or queue it for its route; a row with no request needs no route (ST:970-978)."""
@@ -443,12 +474,15 @@ class SideEffectsStore:
         return len(visible), sum(r.count for r in visible)
 
     def unconfirmed(self) -> int:
-        """Return the count of unconfirmed security-sinks matches."""
-        return self._unconfirmed_past_cap + sum(1 for row in self._view("security-sinks") if not self._is_visible(row))
+        """Return the count of security-sinks matches waiting for their route or for a second request."""
+        waiting = self.pending.unconfirmed() if self.pending is not None else 0
+        hidden = sum(1 for row in self._view("security-sinks") if not self._is_visible(row))
+        return self._unconfirmed_past_cap + waiting + hidden
 
     def dropped(self, sensor: str) -> int:
-        """Return the observations of sensor the pending list had no room for (SideEffectsStore.dropped)."""
-        return self.pending.dropped_by_sensor.get(sensor, 0) if self.pending is not None else 0
+        """Return the observations of sensor that the pending list or the table had no room for."""
+        waiting = self.pending.dropped_by_sensor.get(sensor, 0) if self.pending is not None else 0
+        return waiting + self._lost.get(sensor, 0)
 
     def folded(self) -> int:
         """Return operations counted in Other rows."""
@@ -467,6 +501,7 @@ class SideEffectsStore:
         self._store_rows.clear()
         self._rows_per_sensor.clear()
         self._unconfirmed_past_cap = 0
+        self._waiting.clear()
         self._folded = 0
         self._cleared_at = now
         if self.pending is not None:

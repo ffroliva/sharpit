@@ -4,8 +4,10 @@ import inspect
 
 import pytest
 
+from sharpit.engine.capture.sqltrace import SqlTraceRecorder
 from sharpit.engine.capture.transactions import TransactionRecorder
 from sharpit.engine.masking import Masker
+from sharpit.engine.sqltext import Dialect
 
 
 # ported: TransactionRecorderTests.recordsACommittedRootTransaction
@@ -16,7 +18,7 @@ def test_records_committed_root() -> None:
     )
     assert entry_id > 0, "a captured transaction must receive a positive id"
     recorder.end(entry_id, "COMMITTED")
-    report = recorder.report([])
+    report = recorder.report()
     assert report["entries"][0]["status"] == "COMMITTED", "committing a root transaction must retain its status"
 
 
@@ -25,7 +27,7 @@ def test_records_rolled_back() -> None:
     recorder = _recorder()
     entry_id = _begin(recorder)
     recorder.end(entry_id, "ROLLED_BACK", RuntimeError("rolled back"))
-    assert recorder.report([])["entries"][0]["status"] == "ROLLED_BACK", (
+    assert recorder.report()["entries"][0]["status"] == "ROLLED_BACK", (
         "rolling back a root transaction must retain its status"
     )
 
@@ -47,7 +49,7 @@ def test_bounded_entries_report_stats() -> None:
     recorder.end(first, "COMMITTED")
     second = _begin(recorder)
     recorder.end(second, "ROLLED_BACK")
-    report = recorder.report([])
+    report = recorder.report()
     assert report["bufferSize"] == 1, "the transaction ring must respect max_entries"
     assert report["totalCaptured"] == 2, "totalCaptured must include evicted transactions"
     assert report["stats"]["evicted"] == 1, "the report must count evicted transactions"
@@ -57,14 +59,14 @@ def test_bounded_entries_report_stats() -> None:
 
 def test_buffer_size_reports_capacity_when_empty() -> None:
     recorder = _recorder(max_entries=7)
-    assert recorder.report([])["bufferSize"] == 7, "bufferSize must report the configured ring capacity"
+    assert recorder.report()["bufferSize"] == 7, "bufferSize must report the configured ring capacity"
 
 
 def test_flags_slow_and_held() -> None:
     recorder = _recorder(slow_threshold_ms=0, hold_threshold_ms=0)
     entry_id = _begin(recorder)
     recorder.end(entry_id, "COMMITTED")
-    row = recorder.report([])["entries"][0]
+    row = recorder.report()["entries"][0]
     assert row["slow"] is False, "a zero slow threshold must disable slow transaction flags"
     assert row["connectionHeld"] is False, "a zero hold threshold must disable held connection flags"
 
@@ -75,7 +77,7 @@ def test_paused_records_nothing() -> None:
     recorder = _recorder(recording=False)
     entry_id = _begin(recorder)
     assert entry_id == -1, "a paused recorder must return the sentinel id"
-    assert recorder.report([])["entries"] == [], "a paused recorder must not retain transactions"
+    assert recorder.report()["entries"] == [], "a paused recorder must not retain transactions"
 
 
 # ported: TransactionRecorderTests.clearEmptiesTheBufferWithoutResettingTotalCaptured
@@ -83,7 +85,7 @@ def test_clear_empties_the_buffer_without_resetting_total_captured() -> None:
     recorder = _recorder()
     recorder.end(_begin(recorder), "COMMITTED")
     recorder.clear()
-    report = recorder.report([])
+    report = recorder.report()
     assert report["entries"] == [], "clear must empty the transaction buffer"
     assert report["totalCaptured"] == 1, "clear must not reset totalCaptured"
 
@@ -94,7 +96,7 @@ def test_unknown_end_ignored() -> None:
     entry_id = _begin(recorder)
     recorder.end(-1, "COMMITTED")
     recorder.end(entry_id + 1, "COMMITTED")
-    assert recorder.report([])["entries"][0]["id"] == entry_id, "an unknown completion must leave entries unchanged"
+    assert recorder.report()["entries"][0]["id"] == entry_id, "an unknown completion must leave entries unchanged"
 
 
 # derived: masked transaction error message
@@ -102,7 +104,7 @@ def test_error_message_is_masked() -> None:
     recorder = _recorder()
     entry_id = _begin(recorder)
     recorder.end(entry_id, "UNKNOWN", RuntimeError("failed postgresql://user:secret@db.local/app"))
-    message = recorder.report([])["entries"][0]["errorMessage"]
+    message = recorder.report()["entries"][0]["errorMessage"]
     assert "secret" not in message, "transaction errors must not expose connection passwords"
     assert "******" in message, "masked transaction errors must show the configured mask"
 
@@ -111,10 +113,40 @@ def test_sql_trace_unavailable_warning() -> None:
     recorder = _recorder()
     entry_id = _begin(recorder)
     recorder.end(entry_id, "COMMITTED")
-    warnings = recorder.report(None)["warnings"]
+    warnings = recorder.report()["warnings"]
     assert warnings == ["SQL Trace is not active, so SQL statement/connection counts are not correlated."], (
         "missing SQL Trace must explain why statement counts are unavailable"
     )
+
+
+@pytest.mark.parametrize(
+    ("statements", "warnings"),
+    [
+        (1000, []),
+        (
+            1001,
+            [
+                "The SQL statement count of at least one transaction is unknown: since it began, more than 1,000 "
+                "statements of any connection were recorded, one of them left the SQL Trace buffer, SQL Trace was "
+                "paused, the connection could not be identified, or request sampling left out its request."
+            ],
+        ),
+    ],
+)
+def test_the_report_says_why_a_statement_count_is_unknown(statements: int, warnings: list[str]) -> None:
+    trace = SqlTraceRecorder(Masker("MASKED", True, None), max_entries=2000)
+    recorder = _recorder(sql_trace=trace)
+    entry_id = _begin(recorder)
+    for _ in range(statements):
+        trace.record("select 1", duration_ns=1, thread="job", connection_id="db-2", dialect=Dialect.SQLITE)
+    recorder.end(entry_id, "COMMITTED")
+    assert recorder.report()["warnings"] == warnings
+
+
+def test_the_statement_count_is_unknown_without_sql_trace() -> None:
+    recorder = _recorder()
+    recorder.end(_begin(recorder), "COMMITTED")
+    assert recorder.report()["entries"][0]["sqlStatementCount"] is None
 
 
 # ported: TransactionRecorderTests.tracksParentChildNestingOnTheSameThread
@@ -141,7 +173,7 @@ def test_savepoint_is_a_child_entry(monkeypatch) -> None:
     tx_savepoint(connection, "sa_savepoint_1")
     tx_release_savepoint(connection, "sa_savepoint_1", None)
     tx_commit(connection)
-    rows = recorder.report([])["entries"]
+    rows = recorder.report()["entries"]
     assert len(rows) == 2, "a savepoint must be represented as a child transaction entry"
     child = next(row for row in rows if row["parentId"] is not None)
     assert child["parentId"] == outer_id, "the savepoint entry must point to its outer transaction"
@@ -179,7 +211,7 @@ def test_connection_event_slot_records_real_sqlite_transaction(monkeypatch) -> N
     finally:
         remove()
         engine.dispose()
-    report = recorder.report([])
+    report = recorder.report()
     assert report["totalCaptured"] == 1, "the real SQLite begin event must be captured once"
     assert report["entries"][0]["status"] == "COMMITTED", "the real SQLite commit event must close the entry"
 
@@ -231,7 +263,7 @@ def test_failed_commit_is_unknown_with_masked_error_and_commit_duration(monkeypa
         engine.dispose()
         base_engine.dispose()
 
-    row = recorder.report([])["entries"][0]
+    row = recorder.report()["entries"][0]
     assert row["status"] == "UNKNOWN", "a failed DBAPI commit must never be reported as committed"
     assert "secret" not in row["errorMessage"], "a failed commit must not expose connection passwords"
     assert row["durationMillis"] >= 10, "failed transaction duration must include time spent in DBAPI commit"
@@ -287,7 +319,7 @@ def test_untracked_savepoint_end_does_not_close_root(monkeypatch) -> None:
     root_id = connection.info["sharpit_tx"][0][1]
     tx_rollback_savepoint(connection, "not-tracked", None)
     tx_commit(connection)
-    row = recorder.report([])["entries"][0]
+    row = recorder.report()["entries"][0]
     assert row["id"] == root_id, "an untracked savepoint event must leave the root transaction on the stack"
     assert row["status"] == "COMMITTED", "an untracked savepoint release must not close the root transaction"
 
@@ -313,7 +345,7 @@ def test_begin_over_open_entry_closes_it_unknown(monkeypatch) -> None:
     tx_begin(connection)
     first_id = connection.info["sharpit_tx"][0][1]
     tx_begin(connection)
-    rows = {row["id"]: row for row in recorder.report([])["entries"]}
+    rows = {row["id"]: row for row in recorder.report()["entries"]}
     assert rows[first_id]["status"] == "UNKNOWN", "a new begin must close an orphaned open entry as unknown"
     assert rows[max(rows)]["status"] == "OPEN", "an in-flight transaction must be reported as open"
 
@@ -322,7 +354,7 @@ def test_oldest_open_entry_is_not_evicted() -> None:
     recorder = _recorder(max_entries=1)
     first_id = _begin(recorder)
     second_id = _begin(recorder)
-    rows = {row["id"]: row for row in recorder.report([])["entries"]}
+    rows = {row["id"]: row for row in recorder.report()["entries"]}
     assert first_id in rows, "the oldest open transaction must remain retained"
     assert second_id in rows, "a newly opened transaction must be retained even when the ring is full"
 
@@ -349,7 +381,7 @@ def test_internal_transaction_callbacks_are_skipped(monkeypatch) -> None:
     with internal():
         tx_begin(connection)
         tx_commit(connection)
-    assert recorder.report([])["entries"] == [], (
+    assert recorder.report()["entries"] == [], (
         "sharpit's internal database reads must stay out of the transaction report"
     )
 
@@ -404,17 +436,6 @@ def test_listener_never_executes_sql() -> None:
     finally:
         handle.uninstall_capture()
         engine.dispose()
-
-
-def test_sql_counts_correlate_at_report_time() -> None:
-    import time
-
-    recorder = _recorder()
-    entry_id = _begin(recorder, "db-1")
-    midpoint = time.time_ns() // 1_000_000
-    recorder.end(entry_id, "COMMITTED")
-    report = recorder.report([{"connectionId": "db-1", "timestamp": midpoint}])
-    assert report["entries"][0]["sqlStatementCount"] == 1, "matching SQL Trace rows must be correlated when reporting"
 
 
 @pytest.mark.asyncio
@@ -559,7 +580,7 @@ def test_nested_unnamed_savepoint_rollback_is_rolled_back(monkeypatch) -> None:
     finally:
         remove()
         engine.dispose()
-    rows = {row["id"]: row for row in recorder.report([])["entries"]}
+    rows = {row["id"]: row for row in recorder.report()["entries"]}
     assert rows[first_id]["status"] == "ROLLED_BACK", "a rolled-back outer savepoint must never be reported committed"
     assert rows[second_id]["status"] == "COMMITTED", "the released inner savepoint must be reported committed"
 
@@ -582,7 +603,7 @@ def test_transaction_and_savepoint_method_name_is_the_application_call_site(monk
         remove()
         engine.dispose()
 
-    rows = {row["id"]: row for row in recorder.report([])["entries"]}
+    rows = {row["id"]: row for row in recorder.report()["entries"]}
     method = f"{__name__}:{test_transaction_and_savepoint_method_name_is_the_application_call_site.__name__}"
     assert rows[root_id]["methodName"] == f"{method}:{root_line}"
     assert rows[savepoint_id]["methodName"] == f"{method}:{savepoint_line}"
@@ -600,7 +621,7 @@ def test_untracked_inner_savepoint_does_not_close_tracked_outer(monkeypatch) -> 
             untracked = connection.begin_nested()
             recorder.set_recording(True)
             untracked.commit()
-            status_after_inner = {row["id"]: row for row in recorder.report([])["entries"]}[tracked_id]["status"]
+            status_after_inner = {row["id"]: row for row in recorder.report()["entries"]}[tracked_id]["status"]
             tracked.rollback()
             outer.commit()
     finally:
@@ -613,14 +634,14 @@ def test_ring_stays_bounded_when_every_entry_is_open() -> None:
     recorder = _recorder(max_entries=3)
     for _ in range(30):
         _begin(recorder)
-    assert len(recorder.report([])["entries"]) <= 6, "open transactions must not grow the ring past twice its capacity"
+    assert len(recorder.report()["entries"]) <= 6, "open transactions must not grow the ring past twice its capacity"
 
 
 def test_evicted_open_row_counts_unknown() -> None:
     recorder = _recorder(max_entries=1)
     for _ in range(3):
         _begin(recorder)
-    stats = recorder.report([])["stats"]
+    stats = recorder.report()["stats"]
     assert stats["evicted"] == 1, "an open row evicted past the hard cap must be counted as evicted"
     assert stats["unknownCount"] == 1, "an open row evicted past the hard cap must be counted as unknown"
 
@@ -682,7 +703,7 @@ def test_commit_duration_includes_dbapi_commit(monkeypatch) -> None:
         remove()
         engine.dispose()
         base_engine.dispose()
-    row = recorder.report([])["entries"][0]
+    row = recorder.report()["entries"][0]
     assert row["durationMillis"] >= 50, "a committed transaction's duration must include the DBAPI commit"
 
 
@@ -702,7 +723,7 @@ def test_later_non_statement_error_does_not_rewrite_committed_row(monkeypatch) -
     finally:
         remove()
         engine.dispose()
-    row = recorder.report([])["entries"][0]
+    row = recorder.report()["entries"][0]
     assert row["status"] == "COMMITTED", "an error after a successful commit must not rewrite the row to UNKNOWN"
 
 
@@ -758,7 +779,7 @@ def test_classified_driver_exception_in_transaction_falls_back_to_class_name(cas
     entry_id = _begin(recorder)
     exc = getattr(psycopg_errors, kind)('invalid input syntax for type integer: "hunter2secret"')
     recorder.end(entry_id, "ROLLED_BACK", exc)
-    message = recorder.report([])["entries"][0]["errorMessage"]
+    message = recorder.report()["entries"][0]["errorMessage"]
     assert message == wanted
 
 
@@ -814,7 +835,7 @@ def test_paused_recorder_with_a_journal_accepting_transaction_creates_a_journal_
     entry_id = _begin(recorder)
     assert entry_id > 0
     recorder.end(entry_id, "COMMITTED")
-    report = recorder.report([])
+    report = recorder.report()
     assert report["totalCaptured"] == 0
     assert report["entries"] == []
 
@@ -974,7 +995,7 @@ def test_failed_begin_closes_the_panel_row_unknown_with_a_masked_message() -> No
             conn.close()
         recorder = handle.context.capture.transactions
         assert recorder is not None
-        entries = recorder.report([])["entries"]  # type: ignore[attr-defined]
+        entries = recorder.report()["entries"]  # type: ignore[attr-defined]
         assert len(entries) == 1
         row = entries[0]
         assert row["status"] == "UNKNOWN"

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
 
@@ -25,13 +25,14 @@ class AppInfo:
 @dataclass(frozen=True)
 class RouteInfo:
     methods: tuple[str, ...]
-    path: str
+    path: str  # masked by the adapter as a request path is: every screen, finding and note quotes this one
     handler: str
     host: str | None
     produces: str | None
     consumes: str | None
     name: str | None
     exercise_supported: bool = True  # adapter can match its captured HTTP label to this declaration
+    declared: str = field(default="", repr=False, compare=False)  # ``path`` before masking: to match, never to show
 
 
 @dataclass(frozen=True)
@@ -65,6 +66,7 @@ class ApiRouteInfo:
     documentation_available: bool | None = None  # of the app serving the route; None: the model's
     documented_methods: frozenset[str] | None = None  # the methods a cached schema lists; None: no schema to compare
     authentication_auto_error: bool | None = None
+    declared: str = field(default="", repr=False, compare=False)  # as ``RouteInfo.declared``
 
 
 _OPAQUE_MOUNT_HEAD = "Mounted application at "
@@ -129,6 +131,7 @@ class SecurityScheme:
     type_name: str  # ``module.qualname`` of the scheme class
     auto_error: bool  # False: the scheme lets anonymous requests through (optional auth)
     scopes: tuple[str, ...]  # scopes from ``Security(..., scopes=[...])`` on the path to the scheme, sorted
+    replaced: bool = False  # ``dependency_overrides`` replaces it or a dependency above it: it may not run at all
 
 
 @dataclass(frozen=True)
@@ -137,6 +140,7 @@ class SecurityChain:
 
     prefix: str | None
     middleware: tuple[str, ...]  # ``module.qualname`` of each middleware, outermost first
+    dispatches: tuple[str, ...] = ()  # function names behind the stack's ``BaseHTTPMiddleware`` entries
 
 
 @dataclass(frozen=True)
@@ -156,6 +160,7 @@ class SecuredRoute:
 
 
 NOT_FASTAPI = "FastAPI security dependencies are not available: the app is not a FastAPI app"
+SECURITY_ADVISOR_DISABLED_MESSAGE = "No FastAPI application was found to inspect."
 
 
 @dataclass(frozen=True)
@@ -165,6 +170,12 @@ class SecurityModel:
     auth_backends: tuple[str, ...]  # ``module.qualname`` of each ``AuthenticationMiddleware`` backend
     routes: tuple[SecuredRoute, ...]  # route-table order (the order Starlette matches in)
     limitations: tuple[str, ...]
+    # ``type_name`` of each scheme on a WebSocket route: the route itself stays opaque, as whether the scheme rejects a
+    # handshake is not established
+    websocket_schemes: tuple[str, ...] = ()
+    # ``auth_backends`` of an ``AuthenticationMiddleware`` wrapped around a mount: it guards that mount only, so no rule
+    # may read it as the application's
+    mount_backends: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

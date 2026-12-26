@@ -6,6 +6,7 @@ import time
 from dataclasses import dataclass
 
 DEFAULT_SCAN_TIMEOUT = 60.0
+DEFAULT_REQUEST_TIMEOUT = 10.0
 SCAN_DEADLINE_EXCEEDED = "OSV scan deadline exceeded"
 
 
@@ -41,7 +42,7 @@ class ScanDeadline:
         remaining = self.remaining()
         if remaining <= 0:
             raise TimeoutError(SCAN_DEADLINE_EXCEEDED)
-        timeout = per_request if per_request > 0 else 10.0
+        timeout = per_request if per_request > 0 else DEFAULT_REQUEST_TIMEOUT
         return RequestBudget(min(timeout, remaining), remaining <= timeout)
 
     def check_expired(self) -> bool:

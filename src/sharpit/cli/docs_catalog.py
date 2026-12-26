@@ -52,10 +52,20 @@ TOPICS = {
         "SARIF run coverage",
         "What a SARIF log carries about the advisors a pytest run did not check",
     ),
+    "decision-security-checks": (
+        "docs/decisions/security-checks.md",
+        "Security checks",
+        "The process-wide watch of named functions and the checks that need no request values",
+    ),
     "decision-sql-row-limit-facts": (
         "docs/decisions/sql-row-limit-facts.md",
         "SQL row-limit facts",
         "Why the row-limit verdict is read before masking and why 0.11.0 does not compute it at capture",
+    ),
+    "decision-connection-pool-evidence": (
+        "docs/decisions/connection-pool-evidence.md",
+        "Connection pool evidence",
+        "Why pool waits stay unknown and why a pool timeout is given to no pool",
     ),
 }
 

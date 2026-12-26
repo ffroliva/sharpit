@@ -6,15 +6,20 @@ journal lock. Insight text is built only from journal fields, which are masked a
 
 from __future__ import annotations
 
+import hashlib
 import logging
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from sharpit.engine import sqla
 from sharpit.engine.capture import transactions
+from sharpit.engine.capture.route_totals import RouteTotalsSnapshot
 from sharpit.engine.collectors.insights import listing, not_exercised
+from sharpit.engine.collectors.insights import pool_sizing as sizing
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
+from sharpit.engine.collectors.insights.kinds import pool_demand
 from sharpit.engine.collectors.insights.registry import KINDS
 from sharpit.engine.collectors.insights.requests import project_requests
 from sharpit.engine.collectors.insights.snapshot import (
@@ -28,11 +33,13 @@ from sharpit.engine.collectors.insights.snapshot import (
     Snapshot,
     project,
 )
-from sharpit.engine.collectors.insights.sqlcapture import NOT_RECORDED_SUFFIX, SQL_SOURCES, SqlCapture
+from sharpit.engine.collectors.insights.sqlcapture import NOT_RECORDED_SUFFIX, SQL_SOURCES, SWITCHED_OFF, SqlCapture
 from sharpit.engine.collectors.insights.sqlcapture import UNREADABLE as SQL_CAPTURE_UNREADABLE
 from sharpit.engine.collectors.insights.sqlcapture import for_context as sql_capture_for
 from sharpit.engine.collectors.insights.text import UNDER_DEFAULT_FLOOR, counted, stable_hash
 from sharpit.engine.spi import RouteInfo
+from sharpit.engine.sqla import leases
+from sharpit.engine.sqla.leases import OpenConnections, Pools
 
 if TYPE_CHECKING:
     from sharpit.engine.context import SharpitContext
@@ -46,7 +53,9 @@ UNKNOWN_PREFIX = "No observation "
 UNKNOWN_SUFFIX = " in this run's retained events: it may have been evicted or cleared."
 UNCOUNTED_WITHHELD = "Some recorded work was not counted; the detail is withheld under METADATA_ONLY exposure."
 TEXT_OMITTED = "The text of this observation is withheld under METADATA_ONLY exposure: counts, ids and statuses only."
+EXPLANATION_OMITTED = "The explanation is withheld under METADATA_ONLY exposure."
 MAX_EXEMPLARS, MAX_EVIDENCE_ROWS = 3, 20  # RuntimeInsightsService.MAX_EXEMPLARS, MAX_EVIDENCE_ROWS
+MAX_EXERCISED_OWNERS = 1024  # RuntimeInsightsReportDto.MAX_EXERCISED_OWNERS
 
 Row = dict[str, object]
 Mask = Callable[[str], str | None]  # None: METADATA_ONLY shows no text
@@ -71,6 +80,11 @@ class Observation(Protocol):
 
 def id_of(kind: str, key: str) -> str:
     return f"{kind}:{stable_hash(key)}"
+
+
+def owner_digest(owner: str) -> str:
+    """SHA-256 digest of a masked route owner (``RuntimeInsightsService.ownerDigest``)."""
+    return hashlib.sha256(f"owner:{owner}".encode()).hexdigest()
 
 
 def _not_recorded(source: str) -> str:
@@ -229,13 +243,73 @@ def _coverage(snapshot: Snapshot) -> list[Row]:
     return rows
 
 
+def _capture_interrupted(snapshot: Snapshot) -> bool:
+    """Whether capture is paused, request capture is not armed, or any event was lost or cleared (BootUI
+    ``captureInterrupted``)."""
+    status = snapshot.status
+    return bool(
+        snapshot.http_suspended
+        or "http" in snapshot.unarmed
+        or snapshot.loss_horizon is not None
+        or snapshot.cleared_events
+        or int(status["evictedEvents"]) > 0
+        or int(status["droppedEvents"]) > 0
+    )
+
+
 def _window(snapshot: Snapshot) -> Row:
     status, left_out = snapshot.status, snapshot.request_index.left_out
     return {
         "runId": status["runId"], "firstEventAt": status["oldestRetainedAt"], "lastEventAt": snapshot.newest_at,
         "retainedEvents": status["retainedEvents"], "requests": len(snapshot.records.get("http", ())) - left_out,
         "evictedEvents": status["evictedEvents"], "droppedEvents": status["droppedEvents"],
+        "recordingClears": snapshot.clears, "captureInterrupted": _capture_interrupted(snapshot),
+        "unsampledRequests": None,  # ``report`` counts them
     }  # fmt: skip
+
+
+def _unsampled_reason(unsampled: int | None, totals: RouteTotalsSnapshot | None) -> str | None:
+    if unsampled is None:
+        return (
+            "How many requests the request sampling did not select is not known: the observations may lack the "
+            "evidence of some."
+        )
+    if not unsampled or totals is None:
+        return None
+    requests = counted(sum(row.requests for row in totals.routes), "request")
+    return (
+        f"Request sampling did not select {unsampled} of {requests}: one that failed, was slow or was cancelled, or "
+        "that has a recorded failed or slow statement, transaction, connection or AI call, a started process or a "
+        "security finding, keeps its event and is in `requests`, any other only counts for its route, so the "
+        "observations may lack their evidence."
+    )
+
+
+def _exercised_owner_counts(snapshot: Snapshot, totals: RouteTotalsSnapshot | None, mask: Mask) -> dict[str, int]:
+    """SHA-256 digests of masked exercised routes mapped to their requests, each route masked once: those of the whole
+    run where ``totals`` counts the route, else the retained ones. A redirect (``/a/`` to ``/a``) carries the label of
+    its target without having matched it, so it adds nothing to a route the run counts, stored or evicted.
+
+    Fails closed to ``{}`` under METADATA_ONLY exposure or when distinct digests exceed ``MAX_EXERCISED_OWNERS``.
+    BootUI also counts a transaction that is read-only or did ORM work: the capture records neither, so none qualifies.
+    """
+    if mask("") is None:
+        return {}
+    run = Counter[str]()
+    for row in totals.routes if totals is not None else ():
+        # an empty template names no route; no request: one that crossed the last clear named it
+        if row.requests and row.route and not row.route.endswith(" "):
+            run[row.route] += row.requests  # two routes can be masked to one label
+    counts: dict[str, int] = {}
+    for route, requests in {**Counter(request.route for request in snapshot.request_index.all_requests), **run}.items():
+        owner = mask(route) if route.strip() else None
+        if not owner or not owner.strip():
+            continue
+        digest = owner_digest(owner)
+        counts[digest] = counts.get(digest, 0) + requests  # two routes can mask to one owner
+        if len(counts) > MAX_EXERCISED_OWNERS:
+            return {}
+    return dict(sorted(counts.items()))
 
 
 def _left_out(units: int) -> str | None:
@@ -274,7 +348,7 @@ def _report(
     return {
         "available": available, "unavailableReason": reason, "window": window, "coverage": coverage,
         "checks": checks, "observations": observations, "limitations": limitations, "notExercised": [],
-        "notExercisedOmitted": 0,
+        "notExercisedOmitted": 0, "exercisedOwnerCounts": {},
     }  # fmt: skip
 
 
@@ -291,6 +365,20 @@ def _with_capture(snapshot: Snapshot, capture: SqlCapture, open_tx: tuple[dict[s
     )
 
 
+def _checkout_capture(snapshot: Snapshot, capture: SqlCapture, paused: bool) -> sizing.Capture:
+    """``evaluateCapture``: why no checkout is recorded now, else what the capture misses. What a setting switched off
+    comes before a pause: resuming would not record it."""
+    if capture.reason in SWITCHED_OFF:
+        return sizing.Capture(capture.reason)
+    if paused and "connection" not in snapshot.hidden:
+        return sizing.Capture(paused=True)
+    if not capture.recorded:
+        return sizing.Capture(capture.reason)
+    if not snapshot.available("connection"):
+        return sizing.Capture(_missing(snapshot, "connection"))
+    return sizing.Capture(limitation=capture.limitation)
+
+
 class InsightsService:
     def __init__(
         self,
@@ -305,6 +393,9 @@ class InsightsService:
         declared_routes: Callable[[], Sequence[RouteInfo] | None] | None = None,
         disabled_reason: DisabledReason | None = None,
         open_transactions: Callable[[], tuple[dict[str, object], ...]] | None = None,
+        open_connections: Callable[[], OpenConnections] | None = None,
+        pool_facts: Callable[[], Pools] | None = None,
+        pool_names: Callable[[], Sequence[str] | None] | None = None,
     ) -> None:
         self.journal = journal
         self.declared_routes = declared_routes
@@ -313,6 +404,9 @@ class InsightsService:
         self.producing = producing  # None: every produced source's producer can run
         self.disabled_reason = disabled_reason
         self.open_transactions = open_transactions
+        self.open_connections = open_connections or OpenConnections  # default: none is known to be open
+        self.pool_facts = pool_facts or Pools  # default: no pool is known
+        self.pool_names = pool_names  # the registered pools by data source name; None: no pool library
         self.sql_capture = sql_capture or SqlCapture.capturing  # RuntimeInsightsService.sqlCapture, default capturing
         self.panel_enabled = panel_enabled  # None: every panel counts as enabled
         # BootUI rejects a non-positive threshold at startup; sharpit takes the default (settings fail-safe)
@@ -323,17 +417,33 @@ class InsightsService:
 
     def report(self) -> Row:
         report, _, snapshot = self._build()
-        if snapshot is not None and self.declared_routes is not None:
+        if snapshot is None:
+            return report
+        limitations = cast("list[str]", report["limitations"])
+        totals = snapshot.route_totals
+        unsampled = self._unsampled(totals)
+        cast("Row", report["window"])["unsampledRequests"] = unsampled
+        if reason := _unsampled_reason(unsampled, totals):
+            limitations.append(reason)
+        report["exercisedOwnerCounts"] = _exercised_owner_counts(snapshot, totals, self._mask)
+        if self.declared_routes is not None:
             missing = not_exercised.list_for(
                 snapshot,
                 self.declared_routes,
-                cast("list[str]", report["limitations"]),
+                limitations,
                 metadata_only=self._mask("") is None,
             )
             shown = sorted({self._mask(label) or "" for label in missing})  # masked first: two secrets are one label
             report["notExercised"] = shown[:100]  # RuntimeInsightsReportDto.MAX_NOT_EXERCISED
             report["notExercisedOmitted"] = max(0, len(shown) - 100)
         return report
+
+    def _unsampled(self, totals: RouteTotalsSnapshot | None) -> int | None:
+        """The requests the sampler did not select, those kept for how they ended included; ``None`` when that is not
+        known: a route beyond the counted ones does not say how many of its requests were sampled."""
+        if self.journal.sampler is not None and (totals is None or totals.overflow):
+            return None
+        return sum(row.requests - row.sampled for row in totals.routes) if totals is not None else 0
 
     def insight(self, observation_id: str) -> Row:
         """One observation with its evidence (``RuntimeInsightsService.insight``): at most 20 masked rows."""
@@ -350,21 +460,45 @@ class InsightsService:
         )
         return _detail(True, None, row, finding.columns, shown, len(finding.rows) - len(shown))
 
+    def pool_sizing(self) -> Row:
+        """``PoolSizingRecommendationService.report``: what the recorded checkouts say about each registered pool."""
+        names = self.pool_names() if self.pool_names is not None else None
+        if self.journal is None:
+            snapshot, state = Snapshot({}, {}, pools=self._pools()), sizing.Capture(DISABLED)
+        else:
+            before = self._recording()
+            snapshot, capture = self._snapshot()
+            state = _checkout_capture(snapshot, capture, self._paused())
+            if state.inactive_reason is None and self._recording() != before:
+                state = sizing.Capture(sizing.CHANGED)
+        report = sizing.sizing_report(
+            snapshot,
+            names,
+            replace(state, withheld=self._mask("") is None),
+            insights_available=self.journal is not None
+            and (self.panel_enabled is None or self.panel_enabled("runtime-insights")),
+            observation_id=id_of(pool_demand.KIND, pool_demand.SUBJECT),
+        )
+        for pool in cast("list[Row]", report["pools"]):  # an explanation can name a route; every other text is fixed
+            if (explanation := self._mask(str(pool["explanation"]))) is None:
+                cast("list[str]", pool["limitations"]).append(EXPLANATION_OMITTED)
+            pool["explanation"] = explanation
+        return report
+
+    def _recording(self) -> tuple[int, bool]:
+        """``RuntimeJournal.pollingBoundary``: it changes when the recording is cleared, paused or resumed."""
+        completeness: dict[str, int] = {}
+        self.journal.view((), completeness=completeness)
+        return completeness["clears"], self._paused()
+
+    def _paused(self) -> bool:
+        sources = self.journal.sources
+        return (sources is None or "connection" in sources) and not self.journal.accepts("connection")
+
     def _build(self) -> tuple[Row, Details, Snapshot | None]:
         if self.journal is None:
             return _report(False, DISABLED, None, [], [], [], []), {}, None
-        open_tx = self.open_transactions() if self.open_transactions is not None else ()
-        snapshot = project(
-            self.journal,
-            self.ai_token_threshold,
-            self.panel_enabled,
-            self.producing,
-            self.pool_sizes,
-            self.shared_pools,
-            self.disabled_reason,
-        )
-        capture = self._capture()
-        snapshot = _with_capture(snapshot, capture, open_tx)
+        snapshot, capture = self._snapshot()
         checks: list[Row] = []
         found: list[tuple[Row, Finding]] = []
         for observation in self.observations:
@@ -376,10 +510,43 @@ class InsightsService:
         )
         rows = [row for row, _ in found]
         return (
-            _report(True, None, _window(snapshot), _coverage(snapshot), checks, rows, _limitations(snapshot)),
+            _report(
+                True,
+                None,
+                _window(snapshot),
+                _coverage(snapshot),
+                checks,
+                rows,
+                _limitations(snapshot),
+            ),
             {str(row["id"]): (row, finding) for row, finding in found},
             snapshot,
         )
+
+    def _snapshot(self) -> tuple[Snapshot, SqlCapture]:
+        open_tx = self.open_transactions() if self.open_transactions is not None else ()
+        open_connections = self.open_connections()  # before the journal: a lease that ends in between is in both
+        snapshot = project(
+            self.journal,
+            self.ai_token_threshold,
+            self.panel_enabled,
+            self.producing,
+            self.pool_sizes,
+            self.shared_pools,
+            self.disabled_reason,
+        )
+        # after the journal: a pool that fills in between then reads as full, never as proof that nobody waited
+        snapshot = replace(snapshot, open_connections=open_connections, pools=self._pools())
+        capture = self._capture()
+        return _with_capture(snapshot, capture, open_tx), capture
+
+    def _pools(self) -> Pools:
+        """The pools are the host's objects: when one cannot be read, every wait is unknown and the report goes on."""
+        try:
+            return self.pool_facts()
+        except Exception as error:  # noqa: BLE001 - the report never fails over this question
+            logger.debug("the connection pools could not be read (%s)", type(error).__name__)
+            return Pools()
 
     def _capture(self) -> SqlCapture:
         """RuntimeInsightsService.sqlCapture: asked once per report; null is capturing, a failure is not recorded."""
@@ -469,6 +636,17 @@ def _producing(ctx: SharpitContext, panel_enabled: Callable[[str], bool], source
     return source != "connection" or ctx.capture.sql_trace is None or sqla.following_connections(ctx)
 
 
+def _pool_names(ctx: SharpitContext) -> list[str] | None:
+    """The data source name of each registered pool; None: SQLAlchemy is not there."""
+    if sqla.sqlalchemy_module() is None:
+        return None
+    registry = ctx.capture.engine_registry
+    if registry is None:
+        return []
+    # an engine made by ``execution_options()`` shares its parent's pool, and so its name
+    return list(dict.fromkeys(registry.name_of_pool(engine.pool) or name for name, engine in registry.engines()))
+
+
 def insights_service(ctx: SharpitContext) -> InsightsService:
     """The install's service over its journal, shared by the routes and the tools (a test seeds it through ``lazy``)."""
     threshold = ctx.settings.runtime_insights_ai_token_threshold
@@ -511,5 +689,8 @@ def insights_service(ctx: SharpitContext) -> InsightsService:
             ctx.introspector.routes,
             disabled_reason,
             open_transactions,
+            lambda: leases.open_connections(ctx),
+            lambda: leases.pool_facts(ctx),
+            lambda: _pool_names(ctx),
         ),
     )

@@ -13,7 +13,8 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -22,8 +23,8 @@ import sharpit.fastapi.capture_exceptions as capture_exceptions
 import sharpit.fastapi.sink_ownership as sink_ownership
 from sharpit.engine import sqla
 from sharpit.engine.capture import route_path, under
-from sharpit.engine.capture.correlation import REQUEST, RequestInfo, new_request_id
-from sharpit.engine.capture.exchanges import exchange_row, http_event
+from sharpit.engine.capture.correlation import REQUEST, RequestInfo, decide_failed, new_request_id
+from sharpit.engine.capture.exchanges import exchange_row, failed_or_slow, http_event
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.capture.logtail import SharpitLogHandler
 from sharpit.engine.capture.mail import HOOK as MAIL_HOOK
@@ -35,6 +36,7 @@ from sharpit.engine.collectors.sideeffects.arming import arm_sensors
 from sharpit.engine.context import application_family
 from sharpit.engine.panels import panel_is_implemented
 from sharpit.engine.sources import dispatch, sqlite
+from sharpit.engine.sqla import SQLA_LISTENERS
 from sharpit.fastapi.request_id_header import with_request_id_header
 
 if TYPE_CHECKING:
@@ -84,7 +86,7 @@ HOOK_CAPTURE_MIDDLEWARE = "capture-middleware"
 HOOK_SECURITY_LOG = "security-log"
 REQUEST_START = "request start"  # hook name in the one-time capture warning
 HOOK_LOG_HANDLER = "log-handler"
-HOOK_SQLA_LISTENERS = "sqla-listeners"
+HOOK_SQLA_LISTENERS = SQLA_LISTENERS
 HOOK_SQLITE_LISTENERS = "sqlite-listeners"
 HOOK_TRACES = "traces"
 HOOK_TRANSACTIONS = TRANSACTIONS_SOURCE
@@ -129,21 +131,54 @@ def _outcome(status: int | None, failed: bool, cancelled: bool, disconnected: bo
     return 500, True  # returned without a response: the server answers 500
 
 
-@contextlib.contextmanager
-def _request_end_guard(wiring: CaptureWiring, lost: SharpitContext | None = None) -> Generator[None]:
+class _request_end_guard:  # noqa: N801 - a context manager, entered several times a request: cheaper than a generator
     """``lost``: the context whose http completion a failure here loses (counted as an http drop)."""
-    try:
-        yield
-    except Exception as exc:  # noqa: BLE001
-        wiring.hook_failed("request end", exc)
-        if lost is not None:
-            _lose_http(lost)
+
+    __slots__ = ("_lost", "_wiring")
+
+    def __init__(self, wiring: CaptureWiring, lost: SharpitContext | None = None) -> None:
+        self._wiring, self._lost = wiring, lost
+
+    def __enter__(self) -> None:
+        return None
+
+    def __exit__(self, kind: type[BaseException] | None, exc: BaseException | None, _traceback: object) -> bool:
+        if (
+            exc is None or kind is None or not issubclass(kind, Exception)
+        ):  # nothing raised, or a cancellation, which goes on
+            return False
+        self._wiring.hook_failed("request end", exc)
+        if self._lost is not None:
+            _lose_http(self._lost)
+        return True
 
 
 def _lose_http(ctx: SharpitContext) -> None:
     """A request the capture could not journal is an http drop, so a route is never reported absent because of it."""
     if (journal := ctx.capture.journal) is not None:
         journal.count_dropped("http")
+
+
+def _header(headers: Iterable[tuple[bytes, bytes]], name: bytes) -> bytes:
+    return b",".join([value for key, value in headers if key == name]).strip().lower()
+
+
+def _sampled(journal: RuntimeJournal, scope: Scope, path: str) -> bool:
+    """Whether a request is recorded in full, with a sampler installed. A test session reads every request, so none is
+    left out of it; the probe answers with the id of its request; an event stream is one long answer, not one of many.
+    Only the ``Accept`` a browser's ``EventSource`` sends asks for one: other clients list the type beside others."""
+    extensions: dict[str, Any] = scope.get("extensions") or {}
+    return (
+        dispatch.session_sink() is not None
+        or bool(extensions.get(PROBE_EXTENSION))
+        or _header(scope["headers"], b"accept") == b"text/event-stream"
+        or journal.sample_request(scope["method"], path)
+    )
+
+
+def _start_request_sensors(ctx: SharpitContext) -> None:
+    if ctx.capture.sensors is not None:
+        ctx.capture.sensors.request_started()
 
 
 def _end_request_sensors(ctx: SharpitContext, request_id: str) -> None:
@@ -288,6 +323,8 @@ class CaptureWiring:
         self._attach_sql(ctx)  # steps 4a/4b: listeners trace outside requests too, so a too-late install still traces
         self._run_attachers(ctx)
         if not any(_panel_enabled(ctx, p) for p in CAPTURE_PANELS):
+            if journal is not None and journal.accepts("http"):
+                journal.mark_http_suspended()  # no middleware: the source is enabled but records no request
             return
         try:
             app.add_middleware(CaptureMiddleware, ctx=ctx)
@@ -574,7 +611,7 @@ class CaptureMiddleware:
         with contextlib.suppress(RuntimeError):
             self.ctx.capture.loop = asyncio.get_running_loop()
         buffer = self.ctx.capture.exchanges
-        if under(route_path(scope), self.ctx.settings.path):  # sharpit's own traffic: counted, never captured
+        if under(path := route_path(scope), self.ctx.settings.path):  # sharpit's own traffic: counted, never captured
             try:
                 if not wiring.started:
                     wiring.on_first_request(self.ctx)
@@ -589,6 +626,7 @@ class CaptureMiddleware:
             if not wiring.started:
                 wiring.on_first_request(self.ctx)
             ensure_mail_wrapped()  # the host's traffic only: a read of sharpit's own routes patches nothing
+            _start_request_sensors(self.ctx)
             started_epoch_ns = time.time_ns()
             root_path = scope.get("root_path", "")
             info = RequestInfo(
@@ -600,7 +638,10 @@ class CaptureMiddleware:
                 time.perf_counter_ns(),
                 None,
                 scope=scope,
+                template=partial(capture_exceptions.route_template, scope, root_path, wiring.app, self.ctx.masker),
             )
+            journal = self.ctx.capture.journal
+            info.sampled = journal is None or journal.sampler is None or _sampled(journal, scope, path)
         except Exception as exc:  # noqa: BLE001 - a capture failure never changes the host's response
             wiring.hook_failed(REQUEST_START, exc)
             _lose_http(self.ctx)
@@ -611,13 +652,14 @@ class CaptureMiddleware:
             response_headers: list[tuple[bytes, bytes]] = []
             size = 0
             end_ns: int | None = None
-            disconnected = False
+            disconnected = client_left = False  # client_left: before the answer was whole
 
             async def capture_receive() -> Message:
-                nonlocal disconnected
+                nonlocal disconnected, client_left
                 message = await receive()
                 if message["type"] == "http.disconnect":
                     disconnected = True
+                    client_left = client_left or end_ns is None
                 return message
 
             async def capture_send(message: Message) -> None:
@@ -671,6 +713,7 @@ class CaptureMiddleware:
                 try:
                     finished = end_ns or time.perf_counter_ns()
                     info.finished_ns = finished
+                    info.call_returned = True  # dependency teardown and background tasks ran before this line
                     with _request_end_guard(wiring):
                         _end_request_sensors(self.ctx, info.id)
                         info.endpoint = capture_exceptions.endpoint_name(scope.get("endpoint"))
@@ -693,9 +736,33 @@ class CaptureMiddleware:
                                 store.forget_request(info.id)
                     recorded, error = _outcome(status, failed, cancelled, disconnected)
                     journal = self.ctx.capture.journal
-                    template: str | None = None
-                    if buffer is not None or journal is not None:
-                        template = capture_exceptions.route_template(scope, root_path, wiring.app)
+                    template = (
+                        None
+                        if buffer is None and journal is None
+                        else capture_exceptions.route_template(scope, root_path, wiring.app, self.ctx.masker)
+                    )
+                    no_route = template is None and capture_exceptions.no_route(scope, recorded)
+                    duration_ms = (finished - info.started_ns) // 1_000_000
+                    flagged = journal is not None and (
+                        failed_or_slow(recorded, duration_ms, self.ctx.settings.activity_request_slow_threshold_ms)
+                        or (not info.sampled and (failed or cancelled or client_left))
+                    )
+                    if (
+                        journal is not None
+                        and not (info.sampled or flagged or info.rescued)
+                        and not journal.paused  # its row is kept then, as a sampled request's is
+                        and b"text/event-stream" not in _header(response_headers, b"content-type")
+                    ):
+                        with _request_end_guard(wiring, self.ctx):
+                            journal.count_unsampled(
+                                info.method,
+                                template,
+                                recorded,
+                                finished - info.started_ns,
+                                started_epoch_ns // 1_000_000,
+                                no_route,
+                            )
+                        buffer = journal = None  # counted: no row and no event
                     if buffer is not None:
                         with _request_end_guard(wiring):  # a failing row must not lose the journal event
                             buffer.add(
@@ -707,7 +774,7 @@ class CaptureMiddleware:
                                     path=scope["path"],
                                     query_string=scope.get("query_string", b""),
                                     status=recorded,
-                                    duration_ms=(finished - info.started_ns) // 1_000_000,
+                                    duration_ms=duration_ms,
                                     size=size,
                                     client=scope.get("client"),
                                     user=scope.get("user"),
@@ -717,11 +784,16 @@ class CaptureMiddleware:
                                     endpoint=info.endpoint,
                                     finished_epoch_ns=started_epoch_ns + finished - info.started_ns,
                                     route=template,
+                                    sampled=info.sampled,
                                 )
                             )
                     if journal is not None:
                         with _request_end_guard(wiring, self.ctx):
-                            journal.offer_flat(http_event(info, scope["headers"], started_epoch_ns, recorded, template))
+                            journal.offer_flat(
+                                http_event(info, scope["headers"], started_epoch_ns, recorded, template, no_route),
+                                flagged=flagged,
+                            )
+                            decide_failed(info, failed or cancelled or client_left or (recorded or 0) >= 500)
                 # a failure here comes before the journal offer, the last step: that completion is lost
                 except Exception as exc:  # noqa: BLE001
                     wiring.hook_failed("request end", exc)

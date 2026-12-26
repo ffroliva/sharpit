@@ -17,6 +17,9 @@ A3 allows that on a row marked ambiguous); ``mysql_escaped`` (D7), ``executable_
 ``family_dollar`` in ``mysql``.
 ``quiet_trigger`` rows read one way and are never marked: a statement that loses its tail there fails A3.
 
+``keyword_name_rows`` is a stream of its own, for identifiers that end in a keyword (``check_in``): one more template in
+``rows`` would move every row a seed gives.
+
 ``expected`` is exact on ``plain`` rows. Elsewhere a hit may render ``******``, so ``tail`` carries the part of the
 statement that must survive it (spec A3: a statement on a sensitive column keeps its other clauses).
 """
@@ -39,6 +42,7 @@ SCAN_LIMIT = 20_000  # the scanner's limit, restated: past it nothing is scanned
 LONG_EVERY = 100  # one row in this many is a statement over the limit
 MASKED = "******"
 
+KEYWORDS = ("in", "values", "like", "ilike", "array")  # what ``keyword_name_rows`` ends an identifier in
 _COLUMNS = ("name", "note", "title", "bio", "label", "descr", "status", "city", "col1", "x2", "is_True", "not_False")
 _SENSITIVE_NAMES = ("basic", "bearer", "token", "password", "pwd", "api_key", "secret", "auth")
 # the separator beside a sensitive name, as written and as shown
@@ -597,3 +601,37 @@ def rows(seed: int, n: int, dialect: str = GENERIC) -> list[Row]:
         return long_templates[index // LONG_EVERY % len(long_templates)]  # in turn: each must land in a mutant's rows
 
     return [pick(index)() for index in range(n)]
+
+
+def _keyword_name_row(rng: random.Random, keyword: str, dialect: str) -> Row:
+    """An identifier ending in ``keyword`` before a ``"..."`` run: a name on PostgreSQL, a string on MySQL."""
+    m, name, hides = _mark(rng), rng.choice(("x_", "user_", "a€")) + keyword, dialect == MYSQL
+    run = _mark(rng) if hides else rng.choice(_COLUMNS)
+    quoted = "?" if hides else f'"{run}"'
+    number, value, in_list = "?", "?", "(?)"
+    if dialect == POSTGRESQL:
+        number, value, in_list = MASKED, f"'{MASKED}'", f"({MASKED}, {MASKED})"
+    if keyword == "array":  # MySQL keeps the word in a bracket after a name; the number is PostgreSQL's value
+        head, shown = (f"{name} [TRUE]", f"{name} [TRUE]") if hides else (f"{name} [5]", f"{name} [{number}]")
+    elif keyword in ("in", "values"):
+        head = f'{name}("{run}", 5), {name}(6, 7)'
+        shown = f"{name}({quoted}, {number}), {name}({number}, {number})"
+    else:
+        head, shown = f'{name} "{run}"', f"{name} {quoted}"
+    tail = f"FROM t WHERE id IN {in_list}"
+    return Row(
+        f"SELECT {head}, '{m}' FROM t WHERE id IN (1, 2)",
+        (m, run) if hides and keyword != "array" else (m,),
+        f"keyword_name_{keyword}",
+        True,
+        f"SELECT {shown}, {value} {tail}",
+        tail=tail,
+    )
+
+
+def keyword_name_rows(seed: int, n: int, dialect: str) -> list[Row]:
+    """``n`` statements naming an identifier that ends in a keyword, each keyword in turn; apart from ``rows``."""
+    if dialect not in (MYSQL, POSTGRESQL, POSTGRESQL_LEXER):
+        raise ValueError(dialect)
+    rng = random.Random(seed)
+    return [_keyword_name_row(rng, KEYWORDS[index % len(KEYWORDS)], dialect) for index in range(n)]

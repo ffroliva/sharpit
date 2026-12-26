@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -77,6 +78,7 @@ def test_sql_journal_event_offered_once_per_statement_with_bootui_fields():
         "provenance",
         "batchSize",
         "callSite",
+        "rowCount",
     }
     assert record["source"] == "sql"
     assert record["sql"] == "select * from (select ? as n) where ? = ? or n = ?"
@@ -179,6 +181,7 @@ def test_sql_journal_event_content_is_this_exact_dict(monkeypatch: pytest.Monkey
             "provenance": "EXECUTION",
             "batchSize": 1,
             "callSite": None,
+            "rowCount": None,  # no driver known to buffer the whole result
         },
     )
 
@@ -231,6 +234,43 @@ def _event(**fields: Any) -> Any:
         "dialect": Dialect.SQLITE,
     }  # fmt: skip
     return dispatch.SqlEvent(**(values | fields))
+
+
+def _engine(driver: str) -> Any:
+    return SimpleNamespace(dialect=SimpleNamespace(name="postgresql", driver=driver))
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({"engine": _engine("psycopg")}, 700),
+        ({"engine": _engine("asyncpg")}, 700),
+        ({"engine": _engine("pymysql")}, 700),
+        ({"engine": _engine("psycopg"), "rowcount": 0}, 0),
+        ({"engine": _engine("psycopg"), "sql": "with t as (select 1) select * from t"}, 700),
+        ({"engine": _engine("psycopg"), "rowcount": -1}, None),
+        ({"engine": _engine("pymysql"), "rowcount": 2**64 - 1}, None),
+        ({"engine": _engine("psycopg"), "sql": "update t set a = 1"}, None),
+        ({"engine": _engine("psycopg"), "error": RuntimeError("boom")}, None),
+        ({"engine": _engine("psycopg"), "executemany": True, "batch_size": 2}, None),
+        ({"engine": _engine("oracledb"), "rowcount": 0}, None),
+        ({"engine": None}, None),
+    ],
+    ids=[
+        "psycopg", "asyncpg", "pymysql", "empty", "with", "server-side", "unbuffered-pymysql", "update", "failed",
+        "batch", "unlisted-driver", "no-engine",
+    ],
+)  # fmt: skip
+def test_sql_journal_row_count_is_only_what_a_buffering_driver_returned_for_a_select(
+    fields: dict[str, Any], expected: int | None
+):
+    """A driver that is not listed may report 0 before its first fetch, so its count is unknown, never zero."""
+    from sharpit.engine.sources import dispatch  # noqa: PLC0415
+    from sharpit.engine.sqltext import Dialect  # noqa: PLC0415
+
+    handle, _ = _install()
+    dispatch.deliver(_event(**({"rowcount": 700, "dialect": Dialect.POSTGRESQL} | fields)), [handle.context])
+    assert _records(handle)[0].get("rowCount", "absent") == expected
 
 
 # ported: PausedPanelPublishingTests.aPausedOrIdleSqlTracePanelKeepsPublishingStatementsAndConnections
@@ -332,6 +372,6 @@ def test_the_loss_start_the_sql_producer_hands_the_ring_is_the_one_the_ring_woul
             REQUEST.reset(token)
     ring = journal._events  # pyright: ignore[reportPrivateUsage]
     assert len(ring) == 1
-    event, _, at, started = ring[0]
+    event, _, at, started, _ = ring[0]
     assert started == _started(event, at)
     assert (started > 0) is in_request

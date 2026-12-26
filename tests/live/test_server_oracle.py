@@ -34,7 +34,7 @@ from .conftest import LiveServer
 pytestmark = [pytest.mark.live, pytest.mark.needs_sqlalchemy]
 
 ROOT = Path(__file__).resolve().parents[2]
-PLANT_SECONDS = 900  # a leg twice: the base here, the plant in a child
+PLANT_SECONDS = 900  # a leg in a child on the planted build, then its leaking rows here on the real one
 
 
 def _leg_id(key: str, session: str) -> str:
@@ -203,7 +203,10 @@ CONTROLS: dict[str, tuple[str, str, Mutant]] = {
 
 
 def _gained(server: LiveServer, session: str, mutant: Mutant, tmp: Path) -> set[str]:
-    """The rows the plant leaks and the real build does not. The real build is red already: leaking proves nothing."""
+    """The rows the plant leaks and the real build does not. The real build is red already: leaking proves nothing.
+
+    The real build drives only the rows the plant leaked: no other row can be in the difference.
+    """
     _mutate(_scratch_copy(tmp), mutant)
     spec = json.dumps({"server": asdict(server), "session": session})
     env = {**os.environ, "PYTHONPATH": str(tmp / "src"), "PYTHONDONTWRITEBYTECODE": "1"}
@@ -213,7 +216,8 @@ def _gained(server: LiveServer, session: str, mutant: Mutant, tmp: Path) -> set[
         cwd=ROOT, env=env, capture_output=True, text=True, check=False, timeout=PLANT_SECONDS,
     )  # fmt: skip
     assert done.returncode == 0, done.stderr[-2000:]
-    return set(json.loads(done.stdout.strip().splitlines()[-1])) - set(oracle.leaking(server, session))
+    planted = set(json.loads(done.stdout.strip().splitlines()[-1]))
+    return planted - set(oracle.leaking(server, session, planted))
 
 
 @pytest.mark.timeout(2 * PLANT_SECONDS)

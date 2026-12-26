@@ -23,6 +23,9 @@ BOOTUI_KINDS = (
      {"transaction", "exception", "log", "rest-client", "sql"}),  # sql per D-rollback; fault-tolerance unread here
     ("repeated-selects", "Repeated SELECTs", REQ, {"sql"}, {"transaction"}),
     ("connections-per-request", "Connections held together", REQ, {"connection"}, set()),
+    ("pool-demand", "Connection pool demand", REQ, {"connection"},
+     # exception: a pool timeout fires no pool event; no rest-client: sharpit records none
+     {"sql", "transaction", "ai", "exception"}),
     ("safe-method-dml", "Writes in GET requests", REQ, {"http", "sql"}, set()),
     ("proxy-bypass", "Proxy bypass", REQ, {"sql"}, {"transaction", "cache"}),
     ("anonymous-data-reach", "Anonymous writes", REQ, {"http", "sql", "authorization"}, set()),
@@ -32,13 +35,14 @@ BOOTUI_KINDS = (
     ("unbatched-write-loop", "Unbatched write loops", REQ, {"sql"}, {"transaction"}),
     ("transactional-listener-skipped", "Transactional listeners skipped", REQ, {"app-event"}, set()),
     ("after-commit-writes", "Writes after commit", REQ, {"app-event", "sql", "transaction"}, set()),
-    ("orm-auto-flush", "Hibernate auto-flushes", REQ, {"orm"}, set()),
-    ("large-persistence-context", "Large persistence contexts", REQ, {"orm"}, set()),
-    ("slow-flush", "Slow Hibernate flushes", REQ, {"orm"}, set()),
+    ("orm-auto-flush", "ORM auto-flushes", REQ, {"orm"}, set()),
+    ("large-persistence-context", "Large ORM sessions", REQ, {"orm"}, set()),
+    ("slow-flush", "Slow ORM flushes", REQ, {"orm"}, set()),
     ("connection-reacquisition", "Connections re-acquired in a session", REQ, {"orm"}, {"sql", "transaction"}),
     ("readonly-candidate-transaction", "Read-write transactions that only read", REQ,
      {"orm", "transaction", "sql"}, set()),
     ("paged-without-order", "Paged without ORDER BY", REQ, {"sql"}, set()),
+    ("large-result-set", "Large SQL result sets", REQ, {"sql"}, set()),
     ("transaction-across-remote-call", "Transactions open across remote calls", REQ, {"transaction"},
      {"connection", "rest-client", "ai"}),
     ("lazy-sql-after-handler", "SQL after the handler returned", REQ, {"http", "sql"}, {"transaction"}),
@@ -53,7 +57,7 @@ BOOTUI_KINDS = (
 )  # fmt: skip
 
 
-def test_insights_registry_lists_29_kinds_in_bootui_order() -> None:
+def test_insights_registry_lists_30_kinds_in_bootui_order() -> None:
     assert len(registry.KINDS) == len(BOOTUI_KINDS)
     assert [spec.kind for spec in registry.KINDS] == [row[0] for row in BOOTUI_KINDS]
 

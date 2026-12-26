@@ -10,9 +10,9 @@ from collections.abc import Sized
 from typing import TYPE_CHECKING, NamedTuple, Protocol
 
 from sharpit.engine import otel
-from sharpit.engine.capture.correlation import INTERNAL, REQUEST, TEST, RequestInfo
+from sharpit.engine.capture.correlation import INTERNAL, REQUEST, TEST, RequestInfo, children_wanted
 from sharpit.engine.capture.journal import SCALAR_BYTES
-from sharpit.engine.capture.sqltrace import call_site
+from sharpit.engine.capture.sqltrace import call_site, category_of, known_rowcount
 from sharpit.engine.context import application_family
 from sharpit.engine.sqla.dialect_source import event_dialect
 from sharpit.engine.sqltext import Dialect
@@ -164,11 +164,24 @@ def recording(engine: object | None, source: str = "sqlalchemy") -> list[Sharpit
 
 _SQL_KEYS = (
     "source", "sql", "traceId", "requestId", "thread", "durationNanos", "startedAt", "dataSource", "failed", "phase",
-    "completedNanos", "codePathStamp", "provenance", "batchSize", "callSite",
+    "completedNanos", "codePathStamp", "provenance", "batchSize", "callSite", "rowCount",
 )  # fmt: skip
-# every key's length, the two constant texts ("sql", "EXECUTION") and the eight scalar fields (``phase`` is always
+# every key's length, the two constant texts ("sql", "EXECUTION") and the nine scalar fields (``phase`` is always
 # None): what ``_flat`` charges
-_SQL_EVENT_BYTES = sum(map(len, _SQL_KEYS)) + len("sql") + len("EXECUTION") + 8 * SCALAR_BYTES
+_SQL_EVENT_BYTES = sum(map(len, _SQL_KEYS)) + len("sql") + len("EXECUTION") + 9 * SCALAR_BYTES
+
+
+# the drivers that hold a SELECT's whole result when the statement ends, so ``rowcount`` is the rows it returned
+_BUFFERING_DRIVERS = frozenset({"asyncpg", "psycopg", "pymysql"})
+
+
+def _row_count(event: SqlEvent) -> int | None:
+    """``SqlPayload.rowCount`` for a SELECT; None when unknown, never 0 (another driver may say 0 before a fetch)."""
+    if getattr(getattr(event.engine, "dialect", None), "driver", None) not in _BUFFERING_DRIVERS:
+        return None
+    if event.error is not None or event.executemany or category_of(event.sql) != "SELECT":
+        return None
+    return known_rowcount(event.rowcount)
 
 
 def _batch(event: SqlEvent) -> int:
@@ -217,6 +230,7 @@ def _journal_event(
         "provenance": "EXECUTION",
         "batchSize": _batch(event),
         "callSite": site,
+        "rowCount": _row_count(event),
     }
     size = (
         _SQL_EVENT_BYTES
@@ -251,6 +265,7 @@ def _trace_text(
         error=event.error,
         rowcount=event.rowcount,
         request_id=info.id if info is not None else None,
+        after_call=info is not None and info.call_returned,
         call_site=site,
         batch_size=event.batch_size,
         dialect=dialect,
@@ -279,8 +294,22 @@ def _check_sql_sinks(
         _context_failed(ctx, exc, "security-sinks")
 
 
+def _kept(ctx: SharpitContext, event: SqlEvent, info: RequestInfo) -> bool:
+    """Whether ``ctx`` records a statement of a request that is not sampled (BootUI ``SqlTraceRecorder.capture``)."""
+    recorder = ctx.capture.sql_trace
+    if recorder is None:
+        return False
+    if children_wanted(info, event.error is not None or recorder.slow_held(event.duration_ns)):
+        return True
+    if (matcher := ctx.capture.sink_matcher) is not None:
+        matcher.skipped(info)
+    return False
+
+
 def _record(event: SqlEvent, targets: list[SharpitContext]) -> None:
     info = REQUEST.get()
+    if info is not None and not info.sampled:  # inline: a statement of a sampled request takes no extra call
+        targets = [ctx for ctx in targets if _kept(ctx, event, info)]
     site = call_site(None) if _captures_call_site(targets, event.source) else None
     thread = threading.current_thread().name
     for ctx in targets:
@@ -314,7 +343,8 @@ def _offer_to_journal(
 ) -> None:
     try:  # its own guard: a journal failure is never reported as the SQL hook's
         record, size, started = _journal_event(ctx, recorder, event, text, info, thread, site)
-        journal.offer_flat(record, size, started)
+        # SqlTraceRecorder.isFailedOrSlow; the event carries no flag (D-sqlslow)
+        journal.offer_flat(record, size, started, event.error is not None or recorder.slow_held(event.duration_ns))
     except Exception as exc:  # noqa: BLE001
         _context_failed(ctx, exc, "sql journal")
 

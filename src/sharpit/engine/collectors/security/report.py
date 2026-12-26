@@ -9,12 +9,13 @@ from __future__ import annotations
 import logging
 import os
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
 from typing import Any
 
 from sharpit.engine import appsource
 from sharpit.engine.activation import active_profiles
+from sharpit.engine.advisors.changes import ALL_SCOPES, Coverage
 from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.advisors.findings import Finding
 from sharpit.engine.advisors.report import evidence
@@ -23,10 +24,12 @@ from sharpit.engine.advisors.scan import AdvisorScan, Evaluation, ScanSpec, Scop
 from sharpit.engine.collectors.security import (
     ADVISOR,
     Inputs,
+    PartialViolations,
     SecurityRule,
     Unknown,
     View,
     Violation,
+    rules_ai,
     rules_auth,
     rules_config,
     rules_source,
@@ -42,7 +45,14 @@ from sharpit.engine.collectors.security.static_analysis import (
 )
 from sharpit.engine.masking import Masker
 from sharpit.engine.singleflight import SingleFlight
-from sharpit.engine.spi import NOT_FASTAPI, SecurityChain, SecurityFacts, SecurityModel
+from sharpit.engine.spi import (
+    NOT_FASTAPI,
+    SECURITY_ADVISOR_DISABLED_MESSAGE,
+    SecurityChain,
+    SecurityFacts,
+    SecurityModel,
+    is_opaque_mount_limitation,
+)
 from sharpit.settings import SharpitSettings
 
 ANALYZER = "sharpit FastAPI Security Advisor"
@@ -61,7 +71,7 @@ NOT_SCANNED_MESSAGE = (
     " scan), to inspect the middleware stacks."
 )
 
-DISABLED_MESSAGE = "No FastAPI application was found to inspect."
+DISABLED_MESSAGE = SECURITY_ADVISOR_DISABLED_MESSAGE
 PARTIAL_TAIL = " Unsupported or incomplete evidence remains unknown; skipped checks are not security passes."
 WEBSOCKET_ORIGIN_LIMITATION = (
     "WebSocket origin policy coverage is incomplete: only supported, already-held native declarations are inspected; "
@@ -69,7 +79,13 @@ WEBSOCKET_ORIGIN_LIMITATION = (
 )
 FRAMEWORK_LOGGERS = ("fastapi", "starlette", "uvicorn", "sqlalchemy.engine")
 
-RULES: tuple[SecurityRule, ...] = (*rules_source.RULES, *rules_auth.RULES, *rules_transport.RULES, *rules_config.RULES)
+RULES: tuple[SecurityRule, ...] = (
+    *rules_source.RULES,
+    *rules_auth.RULES,
+    *rules_transport.RULES,
+    *rules_config.RULES,
+    *rules_ai.RULES,
+)
 
 
 def check(rule_id: str, inputs: Inputs) -> list[Violation]:
@@ -182,12 +198,41 @@ def _non_present_model_evaluation(model: SecurityModel, inspection: Inspection) 
         _Done(()),
         analyzer=analyzer,
         disclaimer=disclaimer,
+        coverage=Coverage.of(evaluated, ev["limitations"], (RULE_ID,)),
     )
 
 
 def _note_unknown(limitations: list[str], found: Unknown) -> None:
     if not found.noted and found.reason not in limitations:
         limitations.append(found.reason)
+
+
+def _in_scope(rule: SecurityRule, inputs: Inputs) -> bool:
+    """Whether the scan evaluates the rule; a rule that needs unreadable source (unknown, never a pass: the limitation
+    says why) or does not apply (BootUI leaves such a rule out of every count) is neither evaluated nor skipped."""
+    if rule.needs_source and inputs.source is None:
+        return False
+    try:
+        return rule.applies is None or rule.applies(inputs)
+    except Exception:  # noqa: BLE001 - unreadable applicability: evaluate, so the check reports its own failure
+        return True
+
+
+def _coverage(inputs: Inputs, settled: Iterable[SecurityRule], static: bool, limitations: Iterable[str]) -> Coverage:
+    """The rules whose answer is complete: the model was read in full, and the source too for a rule that reads it.
+    Beside a mounted application without readable routes, a middleware rule still concludes for the root application."""
+    source_read = inputs.source is not None and not inputs.limitations and not inputs.source.limitations
+    settled_ids = [r.definition.id for r in settled if source_read or not r.needs_source]
+    concluded: set[tuple[str, str | None]] = set()
+    if not inputs.model.limitations and not inputs.facts.limitations:
+        concluded.update((rule_id, ALL_SCOPES) for rule_id in settled_ids)
+    elif not inputs.facts.limitations and all(map(is_opaque_mount_limitation, inputs.model.limitations)):
+        concluded.update((rule_id, None) for rule_id in settled_ids if rule_id in rules_transport.MIDDLEWARE_RULES)
+    if static:
+        concluded.add((RULE_ID, ALL_SCOPES))
+    # the standing WebSocket limitation names what no rule reports on, so it says nothing about a finding
+    notes = tuple(item for item in limitations if item != WEBSOCKET_ORIGIN_LIMITATION)
+    return Coverage(frozenset(concluded), notes, frozenset({RULE_ID}))
 
 
 def scan_evaluation(inputs: Inputs) -> Evaluation:
@@ -204,10 +249,11 @@ def scan_evaluation(inputs: Inputs) -> Evaluation:
     skip_reasons: dict[str, str] = {}
     findings: list[Finding] = []
     errors: list[RuleDefinition] = []
+    settled: list[SecurityRule] = []
     for rule in RULES:
         definition = rule.definition
-        if rule.needs_source and inputs.source is None:
-            continue  # unknown, never a pass: the limitation says why
+        if not _in_scope(rule, inputs):
+            continue
         try:
             found = rule.check(inputs)
         except Exception:  # noqa: BLE001 - one rule's failure is an analysis error; never a failed scan
@@ -219,8 +265,17 @@ def scan_evaluation(inputs: Inputs) -> Evaluation:
             _note_unknown(limitations, found)
             continue
         evaluated.append(definition.id)
+        settled += [] if isinstance(found, PartialViolations) else [rule]
         findings.extend(
-            Finding(definition.id, ADVISOR, v.severity or definition.severity, v.target, v.message, identity=v.identity)
+            Finding(
+                definition.id,
+                ADVISOR,
+                v.severity or definition.severity,
+                v.target,
+                v.message,
+                identity=v.identity,
+                scope=v.scope,
+            )
             for v in found
         )
 
@@ -245,6 +300,7 @@ def scan_evaluation(inputs: Inputs) -> Evaluation:
         report_evidence,
         _Done(chains, tuple(errors), skip_reasons),
         skipped=tuple(skipped),
+        coverage=_coverage(inputs, settled, inspection.evaluated, limitations),
     )
 
 
@@ -266,10 +322,14 @@ def build_inputs(
     app: object,
     settings: SharpitSettings,
     environ: Mapping[str, str] = os.environ,
+    *,
+    endpoints: Sequence[object] = (),
 ) -> Inputs:
     """One scan's inputs: the app source through the one package-root resolver (``engine/appsource.py``)."""
     reasons: list[str] = []
-    root = appsource.resolve_app_root(app, sys.modules, app_package=settings.app_package, reasons=reasons)
+    root = appsource.resolve_app_root(
+        app, sys.modules, app_package=settings.app_package, reasons=reasons, endpoints=endpoints
+    )
     index = appsource.build_index(root) if root is not None else None  # dropped with the inputs after the scan
     project_root = appsource.find_project_root(root) if root is not None else None
     return Inputs(model, facts, index, view_of(settings, environ), tuple(reasons), project_root=project_root)

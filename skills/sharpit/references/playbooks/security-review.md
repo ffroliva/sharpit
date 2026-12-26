@@ -56,7 +56,7 @@ through the `sharpit` CLI or `POST {api}/cli/tools/<tool>`. A read-only sharpit 
 | --- | --- | --- |
 | `security_scan` / `sharpit security scan` | Re-runs the Security advisor's configuration and source rules locally | Local only; replaces the cached report |
 | `pentest_scan` / `sharpit pentest scan` | Sends one synthetic GET and one OPTIONS request through the application in process, reads its source files, then checks headers, CORS preflight, cookie flags, session middleware options, and registered documentation routes | The application handles the probes like any request, so they appear in Capture and may create log entries |
-| `vulnerabilities_scan` / `sharpit vulnerabilities scan` | Sends package names and versions to OSV.dev and, when `SHARPIT_VULNERABILITIES_EPSS_ENABLED` is on (the default), CVE identifiers to FIRST for EPSS | Always outbound; needs explicit approval, or a delegated scope that permits outbound lookups |
+| `vulnerabilities_scan` / `sharpit vulnerabilities scan` | Sends package names and versions to the configured vulnerability provider (OSV.dev by default) and, when EPSS is enabled (the default for OSV, `SHARPIT_VULNERABILITIES_EPSS_ENABLED`), CVE identifiers to FIRST for EPSS | Always outbound; needs explicit approval, or a delegated scope that permits outbound lookups |
 
 Run permitted scans sequentially and inspect partial results: UNKNOWN severity, skipped packages, and incomplete coverage
 are limitations, not clean results. The pentest evidence is ASGI-only, with no TLS edge, and it reports what is
@@ -67,17 +67,49 @@ compatible upgrades.
 
 With `security-sinks` in `SHARPIT_AGENT_SENSORS` and `SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true` (off by
 default), sharpit matches request query and path parameter values that arrive unchanged in a command, a file path, an
-outbound URL (`urllib` and `http.client`/`urllib3`; not `httpx` or `aiohttp`), or SQL statement text only while SQL
-Trace captures it (SQLAlchemy and `sqlite3`), with the values redacted. It does not check expressions, templates, or
-directory lookups, and it does not follow a transformed value. A command is seen only while the `processes` sensor
+outbound URL (`urllib`, `http.client`, `requests`, `urllib3`, `httpx`, `httpx2`, or `aiohttp`), an expression given to
+`eval`, `exec`, or `compile`, a template given to Jinja2 as text, or SQL statement text only while SQL Trace captures it (SQLAlchemy and `sqlite3`), with the values redacted.
+`http.client`, `requests`, and `urllib3` are seen only once connected, so a host that does not resolve gives no row.
+A value with `../` that reaches a URL gives no row through `requests` or `urllib3`, nor through `httpx`, `httpx2`, or
+`aiohttp` when the call was given a `URL` object or a request built before it: these clients resolve the path first. Read
+that code for path traversal; no row is not a clean result.
+An expression or template row appears only once a second request with another value confirms it. It does not check text a
+Jinja2 loader returns, another template engine, or directory lookups, and it does not follow a transformed value. A command is seen only while the `processes` sensor
 records, and a file path only while the `files` sensor records.
 
-Check both the `toggles` of `get_agent_status` and the `security-sinks` coverage and limitations of `get_side_effects`
-(`--query security-sinks`), which is advertised only while a side-effects sensor records. A sensor that is off must be
-reported as unavailable input-to-sink coverage rather than a clean result. Enabling either setting changes how the
-application is launched, costs throughput, and installs an audit hook that cannot be removed from the process; explain
-what it adds and obtain the user's approval before enabling it. Never enable it merely to fill a panel, and never in a
-production process.
+The sensor's security checks need no request-value matching. Its reason in `get_side_effects` names the checks that run
+and those that are off, with why; "none run" means that no check looked, not that nothing was found. A row names a call
+of `hashlib.new` that asked for MD5, MD2 or SHA-1 without `usedforsecurity=False`; one of `Cipher` in `cryptography` or
+of `new` in PyCryptodome that asked for DES, Triple DES or RC4 in any mode, or for AES, Blowfish or RC2 in ECB mode; or
+one that turned external entity resolution on for an `xml.sax` parser or filter. A direct `hashlib.md5()` or
+`hashlib.sha1()`, `hashlib.file_digest()`, `hmac`, the digests of other libraries, another cipher in ECB mode, a
+constructor written in C or Rust such as `AESGCM`, what these libraries ask of themselves, the ciphers of other
+libraries, `lxml` (`resolve_entities=True`), another SAX reader, and a handler set on a `pyexpat` parser are not
+observed: search the source for them, and do not report their absence as clean.
+
+Check both the `toggles` of `get_agent_status` and `requestValueMatching` on `get_side_effects`
+(`--query security-sinks`), which is advertised only while a side-effects sensor records: the sensor can record its
+security checks while request-value matching is off, which must be reported as unavailable input-to-sink coverage rather
+than a clean result. With matching on, no row is evidence only when `requestValueChecks` is above 0,
+`requestValueChecksSkipped` is 0 and `unconfirmedSinkMatches` is 0; `-1` means the figure is not known. A parameter named
+exactly like a credential (`password`, `token`, `api_key`) never gives a row. A value shorter than 4 characters is
+never matched, and no figure counts it: `q=../` can reach a file path and leave `requestValueChecksSkipped` at 0, so
+send values of 4 characters or more, such as `../x`.
+
+These figures do not say which sinks were watched: with the `files` sensor off, `../../etc/passwd` reaches a file path
+and leaves every one of them as it was. No row is evidence for one sink only, and only when that sink was watched while
+the request ran. Read `sensors` in the same answer before and after the requests:
+
+- `processes` (commands) and `files` (file paths) must have the `state` `recording`.
+- The `reason` of `security-sinks` names each sink it checks, each it does not (`not file paths: the files sensor is
+  off`), and each library it is still `waiting for`.
+- SQL text is checked only while SQL Trace captures it: confirm that `get_sql_traces` lists the statement.
+- The request that first imports Jinja2, `httpx`, `httpx2`, or `aiohttp` is not checked for that library, and no figure
+  counts it: judge only later requests.
+
+Report every other sink as not checked. Enabling either setting changes how the application is launched, costs
+throughput, and installs an audit hook that cannot be removed from the process; explain what it adds and obtain the
+user's approval before enabling it. Never enable it merely to fill a panel, and never in a production process.
 
 ### Rank what matters
 
@@ -85,7 +117,7 @@ Prioritize by exploitability in the application's real deployment, not by count:
 
 1. Exposed sensitive endpoints (documentation, debug, or administrative routes), and missing authentication or
    authorization on state-changing routes, confirmed against the source.
-2. Request input confirmed to reach SQL, commands, file paths, or outbound URLs.
+2. Request input confirmed to reach SQL, commands, expressions, templates, file paths, or outbound URLs.
 3. CSRF, CORS, cookie, session, and header weaknesses on routes that serve browsers.
 4. Vulnerable dependencies that are reachable from the application's code paths, with available fixed versions.
 5. Hardening and informational findings.

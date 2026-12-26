@@ -5,15 +5,16 @@ Each sharpit release targets one BootUI tag: 0.6.0 targets BootUI 2.3.0, 0.7.0 t
 
 ## Where it stands
 
-| | sharpit 0.5.0 | sharpit 0.6.0 | sharpit 0.7.0 | sharpit 0.8.0 | sharpit 0.9.0 | sharpit 0.10.0 | sharpit 0.11.0 | sharpit 0.12.0 | BootUI 2.3.0 | BootUI 2.4.0 | BootUI 2.5.0 |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| MCP/CLI tools | 54 | 71 | 71 | 73 | 73 | 74 | 74 | 74 | 116 | 116 | 116 |
-| Tools under BootUI's exact names | 45 | 62 | 62 | 64 | 64 | 65 | 65 | 65 | - | - | - |
-| Panels | 31 | 48 (46 listed in the console) | 48 (46 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 65 (Spring) | 65 (Spring) | 65 (Spring) |
-| Runtime insight kinds that evaluate | none | 8 of 28 registered | 10 of 28 registered | 11 of 29 registered | 11 of 29 registered | 11 of 29 registered | 12 of 29 registered | 12 of 29 registered | 28 | 28 | 29 |
-| Applicable BootUI GET fixture cases served | not measured | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 41 across 38 routes (5 shape-identical, 36 partial) | 42 across 39 routes (5 shape-identical, 37 partial) | 42 across 39 routes (5 shape-identical, 37 partial) | 65 | not captured | 56 |
+| | sharpit 0.5.0 | sharpit 0.6.0 | sharpit 0.7.0 | sharpit 0.8.0 | sharpit 0.9.0 | sharpit 0.10.0 | sharpit 0.11.0 | sharpit 0.12.0 | sharpit 0.13.0 (unreleased) | BootUI 2.3.0 | BootUI 2.4.0 | BootUI 2.5.0 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| MCP/CLI tools | 54 | 71 | 71 | 73 | 73 | 74 | 74 | 74 | 72 | 116 | 116 | 116 |
+| Tools under BootUI's exact names | 45 | 62 | 62 | 64 | 64 | 65 | 65 | 65 | 62 | - | - | - |
+| Panels | 31 | 48 (46 listed in the console) | 48 (46 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 46 (44 listed in the console) | 65 (Spring) | 65 (Spring) | 65 (Spring) |
+| Runtime insight kinds that evaluate | none | 8 of 28 registered | 10 of 28 registered | 11 of 29 registered | 11 of 29 registered | 11 of 29 registered | 12 of 29 registered | 12 of 29 registered | 14 of 31 registered | 28 | 28 | 29 |
+| Applicable BootUI GET fixture cases served | not measured | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 41 across 38 routes (5 shape-identical, 36 partial) | 42 across 39 routes (5 shape-identical, 37 partial) | 42 across 39 routes (5 shape-identical, 37 partial) | 41 across 38 routes (5 shape-identical, 36 partial) | 65 | not captured | 56 |
 
-`tests/docs/test_parity_matrix.py` recomputes the sharpit 0.12.0 column from the code and the fixtures on every run.
+`tests/docs/test_parity_matrix.py` recomputes the unreleased sharpit 0.13.0 column
+from the code and the fixtures on every run.
 Released sharpit columns preserve their published counts, and BootUI columns use their respective tags.
 The 2.5.0 static fixtures pin tools, properties, and rule identifiers. Route shape comparisons use the 2.3.0 live
 goldens while 2.5.0 live goldens await the reference app and databases.
@@ -25,20 +26,24 @@ How each row is counted:
   "Exact names" counts the sharpit tools whose name is also a BootUI tool name.
 - **Panels:** sharpit's panel registry, and the panels `GET /sharpit/api/panels` lists. BootUI's count is the Spring
   sample app's (the live capture fixture, `tests/fixtures/bootui/2.5.0/panels.json`; at BootUI's tags,
-  `bootui-conformance/.../expected-panels-spring.json`). Some BootUI panels are Java-only, so 48 of 65 is not a
+  `bootui-conformance/.../expected-panels-spring.json`). Some BootUI panels are Java-only, so 46 of 65 is not a
   percentage of the work left.
 - **Runtime insights:** sharpit registers all 28 of BootUI's insight kinds; 10 evaluate in 0.7.0; of the other 18, `proxy-bypass` and
   `event-loop-blocking` are recorded as not applicable (sharpit has no evidence source for them) and 16 are not
   implemented yet.
   A kind evaluates when it is implemented and every journal source it requires is one sharpit produces (all 10 do).
   BootUI counts the classes implementing `Observation`.
-- **Routes** count the 97 fixture cases in `tests/parity/routes_status.json`, including cases that use the same GET
-  route after an action. Sharpit 0.12.0 serves 42 of 56 applicable fixture cases across 39 GET routes. Of these cases,
+- **Routes** count 97 fixture cases at 0.12.0 and 94 at 0.13.0 in `tests/parity/routes_status.json`, including
+  cases that use the same GET route after an action. Sharpit 0.12.0 serves 42 of 56 applicable fixture cases across 39 GET routes. Of these cases,
   5 match BootUI's shape and 37 have recorded differences. 14 applicable cases are missing. Of the 41 cases marked
   `n-a`, 10 are classified as JVM-only and 31 are served with fixtures that cannot establish parity.
+  Sharpit 0.13.0 (unreleased) serves 41 of 55 applicable fixture cases across 38 GET routes. Of these cases,
+  5 match BootUI's shape and 36 have recorded differences. 14 applicable cases are missing. Of the 39 cases marked
+  `n-a`, 10 are classified as JVM-only and 29 are served with fixtures that cannot establish parity.
+  The GitHub, Copilot and Claude Code cases leave with their panels in 0.13.0.
   The increase from 33 to 41 reflects an inventory correction for existing routes. The sharpit 0.6.0 to 0.8.0
   counts use the BootUI 2.3.0 inventory with 65 applicable cases. The inventory introduced against BootUI 2.5.0 and used by sharpit 0.9.0 to
-  0.12.0 classifies 10 cases as JVM-only and adds the request journal case, leaving 56 applicable cases.
+  0.12.0 classifies 10 cases as JVM-only and adds the request journal case, leaving 56 applicable cases in 0.12.0 and 55 in 0.13.0.
 
 ## The 8 insight kinds that evaluate in 0.6.0 and the 10 that evaluate in 0.7.0
 

@@ -79,6 +79,7 @@ ROWS = [
     ("health", "GET", "/sharpit/api/health", 200, True),
     ("pools", "GET", "/sharpit/api/database-connection-pools/pools", 200, True),
     ("pool-snapshot", "GET", "/sharpit/api/database-connection-pools/pools/nope/snapshot", 404, True),  # unknown name
+    ("pool-sizing", "GET", "/sharpit/api/database-connection-pools/sizing", 200, True),
     ("threads", "GET", "/sharpit/api/threads", 200, True),
     ("live-memory-footprint", "GET", "/sharpit/api/live-memory/footprint", 200, True),
     ("log-tail", "GET", "/sharpit/api/log-tail/recent", 200, True),
@@ -252,6 +253,7 @@ PANEL_TOOLS = [
     ("get_alembic_migrations", "alembic", {}),
     ("get_health", "health", {}),
     ("get_database_connection_pools", "database-connection-pools", {}),
+    ("get_database_connection_pool_sizing", "database-connection-pools", {}),
     ("get_threads", "threads", {}),
     ("get_rest_api_report", "rest-api", {}),
     ("get_rest_api_rule_violations", "rest-api", {"id": "RAPI-MAP-001", "scanId": "x"}),
@@ -330,6 +332,7 @@ WRITES = [
     ),
     ("vulnerabilities", "DELETE", "/sharpit/api/vulnerabilities/triage", {"key": "CVE-2026-0001::pypi:requests"}),
     ("mcp-server", "POST", "/sharpit/api/mcp-server/toggle", {"enabled": True}),
+    ("activity", "POST", "/sharpit/api/activity/journal/clear", {"confirm": True}),
     ("exceptions", "DELETE", "/sharpit/api/exceptions", None),
     ("exceptions", "POST", f"/sharpit/api/exceptions/{GROUP_ID}/status", {"status": "RESOLVED"}),
     ("sql-trace", "POST", "/sharpit/api/sql-trace/clear", None),

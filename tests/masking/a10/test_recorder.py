@@ -6,7 +6,7 @@ import re
 from types import SimpleNamespace
 
 import pytest
-from tests.masking.a10.conftest import a10_surface, fixture_rows, plant_fails, scratch_package
+from tests.masking.a10.conftest import a10_surface, fixture_rows, plant_fails
 
 from sharpit.engine import sqltext
 from sharpit.engine.capture.sqltrace import SqlTraceRecorder
@@ -115,9 +115,9 @@ def test_keyed_sqlite_recorder_identity_cannot_contain_a_hidden_name() -> None:
     ],
     ids=["listener-no-chain", "recorder-unsupported"],
 )
-def test_error_dialect_plants_fail_a10(tmp_path, module: str, anchor: str, replacement: str) -> None:
+def test_error_dialect_plants_fail_a10(scratch_package, module: str, anchor: str, replacement: str) -> None:
     plant_fails(
-        scratch_package(tmp_path),
+        scratch_package,
         "tests/masking/a10/test_recorder.py::test_each_fixture_error_is_recorded_with_its_family",
         module,
         anchor,

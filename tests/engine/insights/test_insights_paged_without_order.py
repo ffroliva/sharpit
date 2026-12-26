@@ -86,8 +86,8 @@ def test_an_unordered_page_is_reported_per_route_but_not_listed_by_default() -> 
     assert any("ORDER BY" in check for check in observation["whatToCheck"])
     assert any("key lookup" in text for text in observation["limitations"])
     assert any("arbitrary" in text for text in observation["limitations"])
-    assert observation["listed"] is False
-    assert observation["unlistedReason"]
+    assert observation["listed"] is True
+    assert observation["unlistedReason"] is None
     assert run.check()["status"] == "EVALUATED"
     assert run.check()["reason"] is None
 

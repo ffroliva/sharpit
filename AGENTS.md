@@ -58,7 +58,9 @@ uv run python scripts/dev/active_plan.py      # where are we?
 CI (`.github/workflows/ci.yml`) runs the same four gates on Python 3.12–3.14 plus Windows, a
 `--resolution lowest-direct` job, and a UI build-drift job. A pull request runs Windows 3.14, Ubuntu 3.13 (coverage)
 and `lowest` (3.12); the locked-deps Ubuntu 3.12 and 3.14 legs (`test-shard-locked`) run on push to `main`, `mvp`
-and `release/**` and on `workflow_dispatch` only (owner, 2026-11-12), so every merge gets the full matrix.
+and `release/**` and on `workflow_dispatch` only (owner, 2026-11-12), so every merge gets the full matrix. A
+pull request from `release/**` takes the result of the push run of its head commit when the merge with its base holds
+the same files (`docs/development/ci.md`).
 
 ## Global constraints
 
@@ -94,7 +96,7 @@ and `release/**` and on `workflow_dispatch` only (owner, 2026-11-12), so every m
 4. **No side effects on reads; actions only behind BootUI's gates** (above). Every read uses the `no_side_effects`
    fixture; every action has a test that a read-only panel refuses it.
 5. **Introspection is defensive**: FastAPI/Starlette internals change between versions; degrade, never crash the host.
-6. **Network** is used only by actions that call out in BootUI too (the OSV/EPSS scan, the GitHub refresh); their
+6. **Network** is used only by an action that calls out in BootUI too (the OSV/EPSS scan); its
    failures are reported in the action's status and release the lock.
    The command-line client (`sharpit/cli/`) runs only when a user starts `sharpit <command>`; no module of the console
    installed in a host application imports it (`tests/engine/test_import_boundary.py`). It connects directly, without
@@ -127,11 +129,13 @@ to loosen. Change a rule only in that test and here, in the same PR, with the re
    and `dotenv` only in
    `engine/collectors/config/settings_source.py`, OpenTelemetry only in `engine/otel.py`, `prometheus_client` only in
    `engine/collectors/metrics/prometheus.py`, `urllib.request` only in `engine/collectors/vulns/osv.py`,
-   `engine/collectors/vulns/epss.py`, `engine/collectors/github/client.py` and `sharpit/cli/client.py`;
-   `http.client` only in `engine/collectors/vulns/osv.py`, `engine/collectors/github/client.py` and
-   `sharpit/cli/client.py`, `subprocess` only in `engine/collectors/github/token.py` (`gh auth token`) and
+   `engine/collectors/vulns/epss.py`, `engine/collectors/vulns/provider_transport.py` and `sharpit/cli/client.py`;
+   `http.client` only in `engine/collectors/vulns/osv.py`, `engine/collectors/vulns/provider_transport.py` and
+   `sharpit/cli/client.py`, `ssl` only in `engine/collectors/vulns/provider_transport.py` and only as
+   `ssl.create_default_context()` (requests with a credential verify TLS even when the host switched off Python's
+   default checks), `subprocess` only in
    `engine/collectors/alembic_cli.py` (`python -m alembic`), APScheduler, Celery and arq only in their own module under
-   `engine/collectors/scheduled/` (observed through `sys.modules`, never imported), `smtplib` and `aiosmtplib` only in `engine/capture/mail.py`, and `pytest`/`_pytest` may be imported only by modules under `sharpit/pytest_plugin/`. `alembic`, `socket`, `_socket`, `ssl` and `_ssl` are imported nowhere.
+   `engine/collectors/scheduled/` (observed through `sys.modules`, never imported), `smtplib` and `aiosmtplib` only in `engine/capture/mail.py`, and `pytest`/`_pytest` may be imported only by modules under `sharpit/pytest_plugin/`. `alembic`, `jinja2`, `cryptography`, `Crypto`, `Cryptodome`, `socket`, `_socket` and `_ssl` are imported nowhere.
    The AST gate covers `sys.addaudithook`, `sys.monitoring.use_tool_id`, `free_tool_id`, `clear_tool_id`, `set_events`, `set_local_events`, `register_callback`, and `restart_events`, plus `os.system`, `os.spawn*`, and `os.exec*`; these calls live only under `engine/sensors/`. `sys.settrace` and mutations of `gc.callbacks` are allowed only in `pytest_plugin/` and `engine/testsession/`. `subprocess`, `os.posix_spawn`, `os.fork`, and `os.popen` are not gated.
 5. **Performance.** ruff's `PERF`, `C4` and `FURB` rules run in CI (`pyproject.toml`). Hot paths (capture middleware,
    SQL listener) keep their overhead budget tests; a budget is never raised to pass, and a budget test is never marked

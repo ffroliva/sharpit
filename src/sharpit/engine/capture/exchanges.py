@@ -48,18 +48,18 @@ def status_family(status: int) -> str:
 
 def _iso(epoch_ns: int) -> str:
     """ISO-8601 UTC with milliseconds and ``Z``, as Jackson writes an ``Instant``."""
-    stamp = datetime.fromtimestamp(epoch_ns // 1_000_000_000, UTC).strftime("%Y-%m-%dT%H:%M:%S")
+    stamp = datetime.fromtimestamp(epoch_ns // 1_000_000_000, UTC).isoformat()[:19]  # cheaper than strftime
     return f"{stamp}.{epoch_ns // 1_000_000 % 1000:03d}Z"
 
 
 def _headers(masker: Masker, raw: RawHeaders) -> list[dict[str, Any]]:
     grouped: dict[str, list[str]] = {}
     for name, value in raw[:MAX_HEADERS]:
-        grouped.setdefault(_cut(name.decode("latin-1"), MAX_VALUE), []).append(value.decode("latin-1"))
+        grouped.setdefault(name.decode("latin-1"), []).append(value.decode("latin-1"))
     rows: list[dict[str, Any]] = []
     for name in sorted(grouped, key=str.lower):
         values, masked = masker.mask_header(name, grouped[name])  # mask first: a cut must not hide a secret
-        rows.append({"name": name, "values": [_cut(v, MAX_VALUE) for v in values], "masked": masked})
+        rows.append({"name": _cut(name, MAX_VALUE), "values": [_cut(v, MAX_VALUE) for v in values], "masked": masked})
     return rows
 
 
@@ -140,9 +140,11 @@ def exchange_row(
     endpoint: str | None = None,
     finished_epoch_ns: int | None = None,
     route: str | None = None,
+    sampled: bool = True,
 ) -> dict[str, Any]:
     """One masked, capped row: the ``HttpExchangeDto`` keys plus ``error``, ``endpoint``, ``startNs`` and ``endNs``
-    (epoch ns, for Live Activity's ordering and its after-the-response check). ``route`` is the matched template."""
+    (epoch ns, for Live Activity's ordering and its after-the-response check). ``route`` is the matched template.
+    ``childrenSampled``, as in the journal: false for a request kept only for how it, or work of it, ended."""
     shown_path = _cut(masker.mask_request_path(path), MAX_PATH)
     route_label, route_source = route_of(route, shown_path)
     raw_query = query_string.decode("latin-1")
@@ -173,12 +175,18 @@ def exchange_row(
         "error": error,
         "endpoint": endpoint,
         "startNs": started_epoch_ns,
+        "childrenSampled": sampled,
         "endNs": finished_epoch_ns if finished_epoch_ns is not None else started_epoch_ns + duration_ms * 1_000_000,
     }
 
 
 def http_event(
-    info: RequestInfo, request_headers: RawHeaders, started_epoch_ns: int, status: int, template: str | None
+    info: RequestInfo,
+    request_headers: RawHeaders,
+    started_epoch_ns: int,
+    status: int,
+    template: str | None,
+    no_route: bool = False,
 ) -> dict[str, str | int | bool | None]:
     """The ``http`` journal event of one finished request (BootUI ``RequestCorrelationFilter.publish``): the envelope
     and ``HttpPayload`` fields plus the route label the insights read. Metadata only: no header, query, body or
@@ -188,10 +196,12 @@ def http_event(
     ``asyncStarted`` are not ported, except ``timing.startNanos``, written flat as ``startNanos`` (the request's
     ``perf_counter_ns`` start, the clock of the sql event's ``completedNanos``; the journal holds flat scalars);
     ``route`` is an extra label (BootUI derives it at read time with ``RouteLabel.of``); ``operation`` is null;
-    ``path`` carries path-parameter values as ``HttpPayload.path`` does (masked at read).
+    ``path`` carries path-parameter values as ``HttpPayload.path`` does (masked at read);
+    ``childrenSampled`` is present only when it is false: a request the sampler left out, kept because of how it ended;
+    ``noRoute`` is present only when it is true: a 404 that no declared route gave.
     ``started_ns`` and ``finished_ns`` are monotonic."""
     route, _ = route_of(template, info.path)
-    return {
+    event: dict[str, str | int | bool | None] = {
         "source": "http",
         "epochMillis": started_epoch_ns // 1_000_000,
         "durationNanos": max(0, (info.finished_ns or info.started_ns) - info.started_ns),
@@ -206,6 +216,16 @@ def http_event(
         "status": status,
         "route": f"{info.method} {route}",
     }
+    if not info.sampled:
+        event["childrenSampled"] = False
+    if no_route:
+        event["noRoute"] = True
+    return event
+
+
+def failed_or_slow(status: int, duration_ms: int, threshold_ms: int) -> bool:
+    """``RequestSlowThreshold.isFailedOrSlow``: a 5xx response, or a request at or above a positive threshold."""
+    return status >= 500 or 0 < threshold_ms <= duration_ms
 
 
 def unavailable_report(reason: str) -> dict[str, Any]:

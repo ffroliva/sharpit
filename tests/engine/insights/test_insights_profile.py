@@ -15,6 +15,7 @@ KEYS = [
     "state", "reason", "sampler", "startedAt", "endsAt", "finishedAt", "maxDurationSeconds", "cpuSamples",
     "outsideSamples", "requests", "virtualThreadPinningSupported", "pinnedEvents", "outsidePinnedEvents",
     "pinnedDurationMicros", "routes", "routesOmitted", "limitations",
+    "baselinePinned", "baselineStartedAt", "baselineFinishedAt", "comparison",
 ]  # fmt: skip
 
 
@@ -54,4 +55,6 @@ def test_resource_profile_floor_starts_nothing(call: str) -> None:
     assert shown["pinnedDurationMicros"] == 0
     assert (shown["cpuSamples"], shown["outsideSamples"], shown["requests"]) == (0, 0, 0)
     assert (shown["routes"], shown["routesOmitted"], shown["limitations"]) == ([], 0, [])
+    assert shown["baselinePinned"] is False
+    assert [shown[key] for key in ("baselineStartedAt", "baselineFinishedAt", "comparison")] == [None, None, None]
     assert threading.active_count() == threads

@@ -16,13 +16,13 @@ Then point a streamable-HTTP MCP client at `http://127.0.0.1:8000/sharpit/api/mc
 
 ## Tools
 
-52 read tools, grouped by what they answer. Search tools take a `query` and a `limit`; every result is capped by
-`SHARPIT_MCP_MAX_RESULTS`. The names and the read or action split match BootUI 2.3.0 wherever BootUI has the same
+50 read tools, grouped by what they answer. Search tools take a `query` and a `limit`, and `get_config`,
+`get_mappings`, `get_loggers` and `get_beans` also an `offset`; every result is capped by `SHARPIT_MCP_MAX_RESULTS`. The names and the read or action split match BootUI 2.3.0 wherever BootUI has the same
 tool.
 
 ### The app
 
-- `get_overview`: app identity, Python and package versions, active profiles and sharpit's status. Call it first.
+- `get_overview`: app identity, Python and package versions (`sharpitVersion`, `pythonVersion`, `pythonImplementation`; the BootUI-named aliases `bootUiVersion`, `javaVersion` and `javaVendor` are deprecated and retained for compatibility), active profiles and sharpit's status. Call it first.
 - `get_config`: search the effective configuration by name or value, with the source each value came from. Secrets are masked.
 - `get_profile_diff`: compare configuration across active profiles using masked local data.
 - `get_mappings`: search routes and their handlers by path, HTTP method or handler name.
@@ -48,13 +48,10 @@ tool.
 - `get_sqlalchemy_statistics`: lifetime statement counts, the slowest statement and N+1 candidates per route, from the SQL Trace recorder.
 - `get_transactions`: recent SQLAlchemy transactions with status, duration, savepoint depth and connection hold time.
 - `get_database_connection_pools`: each SQLAlchemy engine's pool settings and live counters. Never borrows a connection.
+- `get_database_connection_pool_sizing`: what the recorded checkouts say about each pool's maximum size: `INSUFFICIENT_EVIDENCE`, `NO_RESIZE_NEEDED` under the observed traffic, or `SHORTEN_HOLD_TIME_FIRST`. It proposes no size, because SQLAlchemy does not report how long a checkout waited, and covers this process only. Under `METADATA_ONLY` exposure the recorded checkouts are withheld, so their counts are null and more traffic does not change that. Never opens a connection.
 - `get_alembic_migrations`: migration history from the revision files and each database's last read version. Never connects to a database.
 - `get_postgresql_report`: the last completed PostgreSQL runtime view. Before the first read its `status` is `NOT_READ`, which means nothing has been looked at. Does not query the server.
 - `get_mysql_report`: the same for MySQL and MariaDB.
-
-### GitHub
-
-- `get_github_dashboard` (`github` on the CLI endpoint): local repository identity and the last cached dashboard report. This passive read never calls GitHub.
 
 ### Runtime
 
@@ -67,11 +64,6 @@ tool.
 - `get_low_footprint`: low-footprint mode status and capture hook outcomes.
 - `get_runtime_insights`: what this run did that no single panel shows, compacted: coverage first, the checks that did not fully run, then at most `limit` (8) observations, each with an exemplar request id. Search by `query`.
 - `get_runtime_insight`: one observation by `id`, with every check to verify and at most 20 masked evidence rows.
-
-### Agent sessions
-
-- `get_copilot_sessions`: the bounded, sanitized Copilot CLI session inventory read from local session files; search by `query`, capped by `limit`. Raw prompts, tool arguments, command output and diffs are left out.
-- `get_claude_code_sessions`: the same for Claude Code sessions.
 
 ### AI Framework
 
@@ -102,19 +94,19 @@ Each advisor has a cached report tool and a tool that pages the retained violati
 - `get_database_advisor_report`, `get_database_advisor_rule_violations`: the database advisor.
 - `get_architecture_report`, `get_architecture_rule_violations`: the architecture advisor.
 - `get_fastapi_report`, `get_fastapi_rule_violations`: the FastAPI advisor.
-- `get_fastapi_security`: the FastAPI security configuration: routes, their security dependencies and scopes. Sends no request through any of them.
+- `get_fastapi_security`: the FastAPI security configuration: routes, their security dependencies and scopes, and `authenticationMechanismFound` (`springSecurityPresent` is a separate field: whether a FastAPI application was found to inspect). Sends no request through any of them.
 
 ## Actions
 
 22 action tools change state, send data off the machine, or start a scan. **One is served over MCP**, `pentest_scan`,
-as BootUI serves it: the `tools/list` answer holds the 52 read tools above and `pentest_scan`. The other 21 are listed
+as BootUI serves it: the `tools/list` answer holds the 50 read tools above and `pentest_scan`. The other 21 are listed
 here because each is part of the tool catalogue. All 22 are available through the CLI endpoint,
 `POST /sharpit/api/cli/tools/<tool>` (`SHARPIT_CLI_ENABLED`, on by default), behind the same guard chain.
 An action is refused when sharpit is read-only (`SHARPIT_READ_ONLY=true`: "sharpit is read-only via SHARPIT_READ_ONLY=true") or its panel is read-only (`SHARPIT_PANELS_<ID>_READ_ONLY=true`: "Panel is read-only via SHARPIT_PANELS_<ID>_READ_ONLY=true"), and when its panel is disabled; a read tool still answers on a read-only panel.
 
 Scans and reads that call out:
 
-- `vulnerabilities_scan`: query OSV.dev (and FIRST for EPSS scores) for known vulnerabilities in the dependencies. Sends package names and versions off the machine.
+- `vulnerabilities_scan`: query the configured vulnerability provider (OSV.dev by default, and FIRST for EPSS scores) for known vulnerabilities in the dependencies. Sends package names and versions off the machine.
 - `rest_api_scan`: inspect the routes and API design.
 - `security_scan`: review the security configuration.
 - `database_advisor_scan`: introspect the schema of every registered engine through a verified read-only connection.

@@ -75,6 +75,7 @@ _preexisting = 0
 _count_failed = False
 _early: list[str] = []  # early aliases, found once per attach (limitations() runs on every SQL Trace GET)
 _scanned_at: float | None = None  # monotonic time of the last heap and module scan
+_scanned_references: tuple[int, ...] = ()  # what ``_references`` answered then
 _passed_through = False
 # shortcut: one derived class per caller factory class, unbounded; factories are few per process
 _derived: dict[tuple[type, type], type] = {}
@@ -289,6 +290,18 @@ def _referenced(obj: object, ids: Container[int]) -> set[int]:
     return {id(ref) for ref in gc.get_referents(obj) if id(ref) in ids}
 
 
+def _references() -> tuple[int, ...]:
+    """Changes when a connection the source does not trace, or a name bound to ``connect``, comes or goes: a connection
+    refers to its class. No walk, so every attach can ask whether the last scan still holds.
+
+    shortcut: one that comes while another goes is not noticed; count per connection when that is not enough.
+    """
+    kinds: list[type] = [sqlite3.Connection]
+    for kind in kinds:  # grows as it is read: a caller's factory classes, at any depth
+        kinds += [sub for sub in type.__subclasses__(kind) if not issubclass(sub, _TracedConnectionMixin)]
+    return (*(sys.getrefcount(kind) for kind in kinds), sys.getrefcount(dbapi2.connect))
+
+
 def _scan() -> tuple[int, bool, list[str]]:
     """``(pre-existing connections, count failed, early aliases)``; both walks are best effort."""
     try:
@@ -304,14 +317,16 @@ def _scan() -> tuple[int, bool, list[str]]:
 
 def attach(holder: str = "api") -> bool:
     """Patch ``sqlite3.connect`` for ``holder``; True when this call did the patching (a second holder shares it)."""
-    global _real, _patched, _preexisting, _count_failed, _early, _scanned_at
+    global _real, _patched, _preexisting, _count_failed, _early, _scanned_at, _scanned_references
     if not AVAILABLE:
         return False
     with _lock:
         _holders.add(holder)
         if _real is not None:
             return False
-        fresh = _scanned_at is not None and time.monotonic() - _scanned_at < _RESCAN_SECONDS
+        references = _references()
+        recent = _scanned_at is not None and time.monotonic() - _scanned_at < _RESCAN_SECONDS
+        fresh = recent and references == _scanned_references
     # the heap walk runs outside the lock; a re-attach right after a detach reuses the last scan
     scanned = (_preexisting, _count_failed, _early) if fresh else _scan()
     with _lock:
@@ -323,7 +338,7 @@ def attach(holder: str = "api") -> bool:
         _real, _patched = real, patched  # state only once the patch is in
         _preexisting, _count_failed, _early = scanned
         if not fresh:
-            _scanned_at = time.monotonic()
+            _scanned_at, _scanned_references = time.monotonic(), references
         return True
 
 
@@ -345,13 +360,15 @@ def detach(holder: str = "api") -> bool:
 
 
 def detach_all(*, keep_scan: bool = False) -> None:
-    """Restore ``sqlite3.connect`` and forget holders, optionally retaining the cached scan."""
-    global _scanned_at
+    """Restore ``sqlite3.connect`` and forget holders, optionally retaining the cached scan as true of this moment."""
+    global _scanned_at, _scanned_references
     with _lock:
         _holders.clear()
     detach("")
     if not keep_scan:
         _scanned_at = None  # the next attach scans again
+    elif AVAILABLE:
+        _scanned_references = _references()  # only what comes or goes after this asks for a new scan
 
 
 def is_attached() -> bool:

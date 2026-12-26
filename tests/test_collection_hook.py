@@ -1,9 +1,14 @@
-"""The repo conftest's SQLAlchemy-mark check, end to end: it still bites, and it parses only collected modules."""
+"""The repo conftest's checks, end to end: the SQLAlchemy mark still bites and parses only collected modules, a module
+that leaves ``sqlite3.connect`` replaced fails its own collection, not the tests of a later file, and a test that leaves
+a sensor on fails itself."""
 
 import os
+import sqlite3
 from pathlib import Path
 
 import pytest
+
+from conftest import get_paths
 
 TESTS = Path(__file__).parent
 PLANTED_LINE = "test_planted.py imports sqlalchemy at module level without pytestmark = pytest.mark.needs_sqlalchemy"
@@ -56,3 +61,99 @@ def test_a_single_node_id_run_parses_only_its_own_module(nested: pytest.Pytester
     )
     assert result.ret == pytest.ExitCode.OK
     assert int((nested.path / "count.txt").read_text()) == 1
+
+
+PATCHES_AT_IMPORT = """
+import sqlite3
+
+real = sqlite3.connect
+sqlite3.connect = lambda *args, **kwargs: real(*args, **kwargs)
+
+
+def test_a():
+    pass
+"""
+INSTALLS_AT_IMPORT = """
+from fastapi import FastAPI
+
+from sharpit import install
+
+install(FastAPI(), enabled="ON", show_banner=False)
+
+
+def test_a():
+    pass
+"""
+READS_CONNECT_AT_IMPORT = """
+import sqlite3
+
+CONNECT = sqlite3.connect
+
+
+def test_the_file_collected_next_sees_the_real_connect():
+    assert type(CONNECT).__name__ == "builtin_function_or_method"
+"""
+
+
+@pytest.mark.parametrize("planted", [PATCHES_AT_IMPORT, INSTALLS_AT_IMPORT], ids=["patch", "install"])
+def test_a_module_that_leaves_sqlite3_patched_fails_its_own_collection(nested: pytest.Pytester, planted: str) -> None:
+    nested.makepyfile(test_a_planted=planted, test_b_reader=READS_CONNECT_AT_IMPORT)
+    result = nested.runpytest_subprocess(
+        "-p", "conftest", "-q", "-p", "no:cacheprovider", "--continue-on-collection-errors"
+    )
+    assert "test_a_planted.py left sqlite3.connect patched when it was collected" in result.stdout.str()
+    assert result.parseoutcomes() == {"passed": 1, "errors": 1}
+
+
+def test_a_module_that_patches_sqlite3_and_then_fails_to_import_does_not_fail_the_next_file(
+    nested: pytest.Pytester,
+) -> None:
+    raises = PATCHES_AT_IMPORT.replace("def test_a", 'raise RuntimeError("planted import failure")\n\n\ndef test_a')
+    nested.makepyfile(test_a_planted=raises, test_b_reader=READS_CONNECT_AT_IMPORT)
+    result = nested.runpytest_subprocess(
+        "-p", "conftest", "-q", "-p", "no:cacheprovider", "--continue-on-collection-errors"
+    )
+    assert result.parseoutcomes() == {"passed": 1, "errors": 1}
+    assert "RuntimeError: planted import failure" in result.stdout.str()
+    assert "left sqlite3.connect patched" not in result.stdout.str()
+
+
+def test_reading_the_sample_apps_paths_leaves_sqlite3_unpatched() -> None:
+    before = sqlite3.connect
+    assert "/sharpit/api/overview" in get_paths()
+    assert sqlite3.connect is before
+
+
+LEAVES_A_SENSOR_ON = """
+from fastapi import FastAPI
+
+from sharpit import install
+from sharpit.engine.sensors import audit
+
+kept = []
+
+
+def test_a(monkeypatch):
+    monkeypatch.setattr(audit.hub, "_add_hook", lambda hook: None)
+    monkeypatch.setattr(audit.hub, "_installed", False)
+    kept.append(install(FastAPI(), enabled="ON", show_banner=False, agent_sensors=(SENSOR,),
+                        agent_security_sinks_request_values=True))
+
+
+def test_b():
+    pass
+"""
+
+
+@pytest.mark.parametrize(
+    ("sensor", "left"),
+    [("security-sinks", "SecuritySinksSensor, TemplateSink"), ("processes", "ProcessesSensor")],
+    ids=["watch", "audit"],
+)
+def test_a_test_that_leaves_a_sensor_on_fails_by_name_and_the_next_one_passes(
+    nested: pytest.Pytester, sensor: str, left: str
+) -> None:
+    nested.makepyfile(test_planted=LEAVES_A_SENSOR_ON.replace("SENSOR", repr(sensor)))
+    result = nested.runpytest_subprocess("-p", "conftest", "-q", "-p", "no:cacheprovider")
+    assert result.parseoutcomes() == {"passed": 2, "errors": 1}
+    result.stdout.fnmatch_lines(["*ERROR at teardown of test_a*", f"*test left on *{left} (call *"])

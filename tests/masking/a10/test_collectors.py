@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 import sqlalchemy as sa
-from tests.masking.a10.conftest import plant_fails, scratch_package
+from tests.masking.a10.conftest import plant_fails
 
 from sharpit.engine.collectors.alembic import AlembicFiles
 from sharpit.engine.collectors.alembic import _read as read_alembic
@@ -33,9 +33,8 @@ def test_postgresql_catalog_hides_unicode_space_before_dollar_quote() -> None:
     assert secret not in (shown or "")
 
 
-def test_postgresql_catalog_rule_fails_when_planted(tmp_path: Path) -> None:
-    package = scratch_package(tmp_path)
-    plant_fails(package, NODE, MODULE, ANCHOR, "return truncate(masker.mask_text(sql), max_length)")
+def test_postgresql_catalog_rule_fails_when_planted(scratch_package: Path) -> None:
+    plant_fails(scratch_package, NODE, MODULE, ANCHOR, "return truncate(masker.mask_text(sql), max_length)")
 
 
 def test_mysql_catalog_masks_a10_literal() -> None:
@@ -44,10 +43,9 @@ def test_mysql_catalog_masks_a10_literal() -> None:
     assert token not in (shown or "")
 
 
-def test_mysql_catalog_dialect_route_fails_when_planted(tmp_path: Path) -> None:
-    package = scratch_package(tmp_path)
+def test_mysql_catalog_dialect_route_fails_when_planted(scratch_package: Path) -> None:
     plant_fails(
-        package,
+        scratch_package,
         "tests/masking/a10/test_collectors.py::test_mysql_catalog_masks_a10_literal",
         "engine/collectors/mysql/querytext.py",
         "return truncate(statement_text(masker, sql, dialect=Dialect.MYSQL_FAMILY), max_length)",
@@ -61,10 +59,9 @@ def test_mysql_section_error_masks_a10_literal() -> None:
     assert token not in shown
 
 
-def test_mysql_section_error_route_fails_when_planted(tmp_path: Path) -> None:
-    package = scratch_package(tmp_path)
+def test_mysql_section_error_route_fails_when_planted(scratch_package: Path) -> None:
     plant_fails(
-        package,
+        scratch_package,
         "tests/masking/a10/test_collectors.py::test_mysql_section_error_masks_a10_literal",
         "engine/collectors/mysql/common.py",
         "return error_text(masker, exc, Dialect.MYSQL_FAMILY, known=True) or type(exc).__name__",
@@ -82,10 +79,9 @@ def test_postgresql_section_error_masks_a10_literal() -> None:
     assert token not in shown
 
 
-def test_postgresql_section_error_route_fails_when_planted(tmp_path: Path) -> None:
-    package = scratch_package(tmp_path)
+def test_postgresql_section_error_route_fails_when_planted(scratch_package: Path) -> None:
     plant_fails(
-        package,
+        scratch_package,
         "tests/masking/a10/test_collectors.py::test_postgresql_section_error_masks_a10_literal",
         "engine/collectors/postgresql/sections.py",
         "masked = error_text(ctx.masker, exc, Dialect.POSTGRESQL, known=True)",
@@ -118,10 +114,9 @@ def test_postgresql_service_error_masks_a10_literal(monkeypatch: pytest.MonkeyPa
     assert token not in str(result)
 
 
-def test_postgresql_service_error_route_fails_when_planted(tmp_path: Path) -> None:
-    package = scratch_package(tmp_path)
+def test_postgresql_service_error_route_fails_when_planted(scratch_package: Path) -> None:
     plant_fails(
-        package,
+        scratch_package,
         "tests/masking/a10/test_collectors.py::test_postgresql_service_error_masks_a10_literal",
         "engine/collectors/postgresql/service.py",
         "error_text(ctx.masker, exc, Dialect.POSTGRESQL, known=True) or type(exc).__name__",
@@ -154,10 +149,9 @@ def test_mysql_service_error_masks_a10_literal(monkeypatch: pytest.MonkeyPatch) 
     assert token not in str(result)
 
 
-def test_mysql_service_error_route_fails_when_planted(tmp_path: Path) -> None:
-    package = scratch_package(tmp_path)
+def test_mysql_service_error_route_fails_when_planted(scratch_package: Path) -> None:
     plant_fails(
-        package,
+        scratch_package,
         "tests/masking/a10/test_collectors.py::test_mysql_service_error_masks_a10_literal",
         "engine/collectors/mysql/service.py",
         "error_text(ctx.masker, exc, Dialect.MYSQL_FAMILY, known=True) or type(exc).__name__",
@@ -190,10 +184,9 @@ async def test_alembic_event_error_masks_a10_literal(monkeypatch: pytest.MonkeyP
         engine.dispose()
 
 
-def test_alembic_error_route_fails_when_planted(tmp_path: Path) -> None:
-    package = scratch_package(tmp_path)
+def test_alembic_error_route_fails_when_planted(scratch_package: Path) -> None:
     plant_fails(
-        package,
+        scratch_package,
         "tests/masking/a10/test_collectors.py::test_alembic_event_error_masks_a10_literal",
         "engine/collectors/alembic.py",
         "reason = error_text(ctx.masker, exc, dialect) or type(exc).__name__",

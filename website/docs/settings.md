@@ -24,7 +24,7 @@ The request id response header is enabled by default when the `http-exchanges` p
 | `SHARPIT_AUTHENTICATION_TOKEN` | `authentication_token` | generated | bearer token for untrusted sources |
 | `SHARPIT_READ_ONLY` | `read_only` | `false` | refuse every write action |
 | `SHARPIT_PANELS_<ID>_ENABLED` | `panels={"<id>": {"enabled": ...}}` | `true` | per-panel switch |
-| `SHARPIT_PANELS_<ID>_READ_ONLY` | `panels={"<id>": {"read_only": ...}}` | `false` | per-panel read-only; `<ID>` is the panel id in capitals with `-` as `_`: `OVERVIEW`, `CONFIG`, `MAPPINGS`, `LOGGERS`, `BEANS`, `VULNERABILITIES`, `MCP_SERVER`, `CLI`, `ACTIVITY`, `HTTP_EXCHANGES`, `EXCEPTIONS`, `SQL_TRACE`, `LOG_TAIL`, `ALEMBIC`, `DATABASE_CONNECTION_POOLS`, `HEALTH`, `THREADS`, `REST_API`, `HTTP_PROBE`, `LIVE_MEMORY`, `DATA`, `TRANSACTIONS`, `POSTGRESQL`, `MYSQL`, `TRACES`, `SECURITY`, `SECURITY_LOGS`, `DATABASE_ADVISOR`, `ARCHITECTURE`, `SQLALCHEMY_STATISTICS`, `FASTAPI_SECURITY`, `FASTAPI`, `METRICS`, `STARTUP`, `PROFILE_DIFF`, `SCHEDULED`, `COPILOT`, `CLAUDE_CODE`, `GITHUB`, `AI`, `JAVA_AGENT`, `CODE_INVENTORY`, `CODE_PATHS`, `SIDE_EFFECTS`, `EMAIL`, `PENTESTING`, `CACHE`, `DEV_SERVICES`, `RUNTIME_INSIGHTS` |
+| `SHARPIT_PANELS_<ID>_READ_ONLY` | `panels={"<id>": {"read_only": ...}}` | `false` | per-panel read-only; `<ID>` is the panel id in capitals with `-` as `_`: `OVERVIEW`, `CONFIG`, `MAPPINGS`, `LOGGERS`, `BEANS`, `VULNERABILITIES`, `MCP_SERVER`, `CLI`, `ACTIVITY`, `HTTP_EXCHANGES`, `EXCEPTIONS`, `SQL_TRACE`, `LOG_TAIL`, `ALEMBIC`, `DATABASE_CONNECTION_POOLS`, `HEALTH`, `THREADS`, `REST_API`, `HTTP_PROBE`, `LIVE_MEMORY`, `DATA`, `TRANSACTIONS`, `POSTGRESQL`, `MYSQL`, `TRACES`, `SECURITY`, `SECURITY_LOGS`, `DATABASE_ADVISOR`, `ARCHITECTURE`, `SQLALCHEMY_STATISTICS`, `FASTAPI_SECURITY`, `FASTAPI`, `METRICS`, `STARTUP`, `PROFILE_DIFF`, `SCHEDULED`, `AI`, `JAVA_AGENT`, `CODE_INVENTORY`, `CODE_PATHS`, `SIDE_EFFECTS`, `EMAIL`, `PENTESTING`, `CACHE`, `DEV_SERVICES`, `RUNTIME_INSIGHTS` |
 | `SHARPIT_EXPOSE_VALUES` | `expose_values` | `MASKED` | `MASKED`, `METADATA_ONLY` or `FULL` (FULL logs a warning) |
 | `SHARPIT_MASK_SECRETS` | `mask_secrets` | `true` | mask secret-looking names and values; sharpit's own token is masked even when `false` |
 | `SHARPIT_SHOW_BANNER` | `show_banner` | `true` | print the startup banner to stderr |
@@ -32,17 +32,29 @@ The request id response header is enabled by default when the `http-exchanges` p
 | `SHARPIT_IDENTITY_KEY` | `identity_key` | unset | optional shared key (at least 32 UTF-8 bytes) for stable SQLite statement identities, overriding `identity.key`, so CI and laptops share baselines; masked by value in every exposure, `FULL` included. One repeated character warns |
 | `SHARPIT_CONFIG_SCAN` | `config_scan` | `true` | `true` scans your top-level package for `os.getenv` keys, `false` disables, or a list of package names |
 | `SHARPIT_APP_PACKAGE` | `app_package` | unset | the dotted package the advisors and the Config scan read; resolved through `sys.modules` only, never imported. Unset: sharpit infers it from the app |
-| `SHARPIT_VULNERABILITIES_OSV_ENABLED` | `vulnerabilities_osv_enabled` | `true` | allow the OSV scan |
+| `SHARPIT_VULNERABILITIES_ENABLED` | `vulnerabilities_enabled` | `true` | allow on-demand vulnerability scans, whichever provider is selected; an invalid value disables them |
+| `SHARPIT_VULNERABILITIES_PROVIDER` | `vulnerabilities_provider` | `osv` | vulnerability provider; `osv`, `nexus-iq` or `dependency-track`. Any other value, `snyk` included, disables scanning and never falls back to OSV |
+| `SHARPIT_VULNERABILITIES_OSV_ENABLED` | `vulnerabilities_osv_enabled` | `true` | allow the scan when the provider is `osv` |
 | `SHARPIT_VULNERABILITIES_VEX_FILE` | `vulnerabilities_vex_file` | `sharpit-vex.cdx.json` | CycloneDX VEX file for triage decisions; relative paths resolve from the working directory and become absolute when settings load. Concurrent writes by multiple server workers or processes are unsupported and can lose updates; the in-process lock does not coordinate them |
-| `SHARPIT_VULNERABILITIES_OSV_BASE_URI` | `vulnerabilities_osv_base_uri` | `https://api.osv.dev` | OSV endpoint, `http` or `https` only |
-| `SHARPIT_VULNERABILITIES_EPSS_ENABLED` | `vulnerabilities_epss_enabled` | `true` | enrich findings with EPSS scores |
-| `SHARPIT_VULNERABILITIES_EPSS_BASE_URI` | `vulnerabilities_epss_base_uri` | `https://api.first.org` | EPSS endpoint, `http` or `https` only |
+| `SHARPIT_VULNERABILITIES_OSV_BASE_URI` | `vulnerabilities_osv_base_uri` | `https://api.osv.dev` | OSV endpoint: an absolute `http` or `https` URI without user info, query or fragment. An invalid value disables OSV scanning and never falls back to the public endpoint |
+| `SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_BASE_URI` | `vulnerabilities_dependency_track_base_uri` | unset | address of the OWASP Dependency-Track server, for the provider `dependency-track`: `https`, or `http` to `127.0.0.1`, `[::1]` or `localhost` only, without user info, query or fragment. Missing or invalid: scanning is disabled |
+| `SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_API_KEY` | `vulnerabilities_dependency_track_api_key` | unset | API key of at least 8 characters, sent only to that address; a shorter one is ignored with a warning; `VIEW_PORTFOLIO` and `VIEW_VULNERABILITY` are enough. Masked in the Configuration panel unless `SHARPIT_EXPOSE_VALUES=FULL` or `SHARPIT_MASK_SECRETS=false`, and in no report, error or log |
+| `SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_PROJECT_UUID` | `vulnerabilities_dependency_track_project_uuid` | unset | the project to read. An invalid UUID disables scanning |
+| `SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_PROJECT_NAME`, `SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_PROJECT_VERSION` | `vulnerabilities_dependency_track_project_name`, `vulnerabilities_dependency_track_project_version` | unset | the project to read when no UUID is set; both are needed |
+| `SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_INCLUDE_SUPPRESSED` | `vulnerabilities_dependency_track_include_suppressed` | `false` | also list the findings suppressed in Dependency-Track, marked as such |
+| `SHARPIT_VULNERABILITIES_NEXUS_IQ_BASE_URI` | `vulnerabilities_nexus_iq_base_uri` | unset | address of the Sonatype Nexus IQ server, for the provider `nexus-iq`, with a path such as `/platform` when the server has one; the same forms as for Dependency-Track. Missing or invalid: scanning is disabled |
+| `SHARPIT_VULNERABILITIES_NEXUS_IQ_USERNAME` | `vulnerabilities_nexus_iq_username` | unset | user name, or the user code of a user token, sent only to that address; it cannot contain a colon. Masked like the API key above |
+| `SHARPIT_VULNERABILITIES_NEXUS_IQ_TOKEN` | `vulnerabilities_nexus_iq_token` | unset | password, or the pass code of a user token, of at least 8 characters, sent only to that address; a shorter one is ignored with a warning. Masked like the API key above |
+| `SHARPIT_VULNERABILITIES_NEXUS_IQ_APPLICATION_ID` | `vulnerabilities_nexus_iq_application_id` | unset | public id of an application in Nexus IQ; with it, the scan also asks for the versions that Nexus IQ suggests |
+| `SHARPIT_VULNERABILITIES_NEXUS_IQ_STAGE_ID` | `vulnerabilities_nexus_iq_stage_id` | unset | policy stage for the suggested versions, such as `build`; unset leaves the choice to Nexus IQ |
+| `SHARPIT_VULNERABILITIES_EPSS_ENABLED` | `vulnerabilities_epss_enabled` | unset | enrich findings with EPSS scores, which sends their CVE identifiers to FIRST. Unset follows the provider: on for `osv`, off for `nexus-iq`, and off for `dependency-track`, whose own EPSS values are shown. An invalid value turns it off |
+| `SHARPIT_VULNERABILITIES_EPSS_BASE_URI` | `vulnerabilities_epss_base_uri` | `https://api.first.org` | EPSS endpoint, with the same rules. An invalid value skips enrichment and never falls back to the public endpoint |
 | `SHARPIT_VULNERABILITIES_REQUEST_TIMEOUT` | `vulnerabilities_request_timeout` | `10s` | per-request timeout |
 | `SHARPIT_VULNERABILITIES_SCAN_TIMEOUT` | `vulnerabilities_scan_timeout` | `60s` | whole vulnerability scan deadline; durations accept `Ns`, `Nms` or bare seconds; invalid values use the fail-safe 60 s and record a warning. When it expires, the scan reports `PARTIAL` with results read so far |
 | `SHARPIT_REST_API_NAMING_EXTRA_ACTION_WORDS` | `rest_api_naming_extra_action_words` | empty | comma-separated action words recognized by RAPI-NAME-001; invalid entries use the empty list and mark the scan partial |
 | `SHARPIT_REST_API_NAMING_IGNORED_WORDS` | `rest_api_naming_ignored_words` | empty | comma-separated resource words that take precedence over action words; invalid entries use the empty list and mark the scan partial |
-| `SHARPIT_VULNERABILITIES_MAX_PACKAGES` | `vulnerabilities_max_packages` | `500` | packages sent to OSV |
-| `SHARPIT_VULNERABILITIES_MAX_ADVISORIES` | `vulnerabilities_max_advisories` | `200` | advisories kept per scan |
+| `SHARPIT_VULNERABILITIES_MAX_PACKAGES` | `vulnerabilities_max_packages` | `500` | packages sent to OSV or Nexus IQ, or compared with the Dependency-Track project |
+| `SHARPIT_VULNERABILITIES_MAX_ADVISORIES` | `vulnerabilities_max_advisories` | `200` | advisories kept per scan; the Nexus IQ provider keeps all of them and limits the advisories and the packages that it looks up |
 | `SHARPIT_MCP_ENABLED` | `mcp_enabled` | `OFF` | `ON` enables the MCP endpoint |
 | `SHARPIT_FREE_ON_IDLE_ENABLED` | `free_on_idle_enabled` | `true` | suspend capture hooks after API inactivity |
 | `SHARPIT_FREE_ON_IDLE_TIMEOUT` | `free_on_idle_timeout` | `300` | idle seconds before suspending capture hooks |
@@ -65,7 +77,8 @@ The request id response header is enabled by default when the `http-exchanges` p
 | `SHARPIT_SQL_TRACE_RECORDING` | `sql_trace_recording` | `true` | initial SQL trace recording state |
 | `SHARPIT_SQL_TRACE_CAPTURE_PARAMETERS` | `sql_trace_capture_parameters` | `false` | capture SQL bind parameters |
 | `SHARPIT_SQL_TRACE_CAPTURE_CALL_SITE` | `sql_trace_capture_call_site` | `true` | capture call-site stack frame |
-| `SHARPIT_SQL_TRACE_MAX_ENTRIES` | `sql_trace_max_entries` | `200` | SQL trace ring buffer size |
+| `SHARPIT_SQL_TRACE_MAX_ENTRIES` | `sql_trace_max_entries` | `200` | SQL trace buffer size |
+| `SHARPIT_SQL_TRACE_RESERVED_SHARE_PERCENT` | `sql_trace_reserved_share_percent` | `25` | percentage of the SQL trace buffer reserved for the most recent failed and slow statements, and the same again for the most recent other statements of HTTP requests; the remaining statements are evicted first (0 evicts strictly oldest first). Above 50 the second share gets only what the first leaves, less one slot for the newest statement: of 200 slots, 75 reserves 150 and 49, and 100 reserves 199 and none |
 | `SHARPIT_SQL_TRACE_SLOW_QUERY_THRESHOLD_MILLIS` | `sql_trace_slow_query_threshold_millis` | `100` | slow query threshold in milliseconds (0 disables) |
 | `SHARPIT_SQL_TRACE_MAX_SQL_LENGTH` | `sql_trace_max_sql_length` | `2000` | max character length of captured SQL |
 | `SHARPIT_SQL_TRACE_MAX_PARAMETER_LENGTH` | `sql_trace_max_parameter_length` | `200` | max character length of captured parameter values |
@@ -81,6 +94,7 @@ The request id response header is enabled by default when the `http-exchanges` p
 | `SHARPIT_HEALTH_TIMEOUT` | `health_timeout` | `5s` | timeout per health check |
 | `SHARPIT_THREADS_MAX_STACK_FRAMES` | `threads_max_stack_frames` | `64` | max stack frames per thread or task |
 | `SHARPIT_ADVISORS_MAX_RETAINED_VIOLATIONS` | `advisors_max_retained_violations` | `10000` | max retained violations per advisor scan |
+| `SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE` | `advisors_require_dismissal_note` | `false` | refuse a finding dismissal without a note; whole-rule dismissal is unchanged, and the console cannot yet enter a note, so it cannot dismiss a single finding while this is on |
 | `SHARPIT_STREAM_MAX_SECONDS` | `stream_max_seconds` | `3s` | duration before closing and rotating SSE streams |
 | `SHARPIT_AI_TOKEN_SERIES_MINUTES` | `ai_token_series_minutes` | `60` | default AI token-series window in minutes |
 | `SHARPIT_AI_MAX_RECENT_CHATS` | `ai_max_recent_chats` | `100` | maximum recent chats in the AI overview |
@@ -96,29 +110,6 @@ The request id response header is enabled by default when the `http-exchanges` p
 | `SHARPIT_RESOURCES_JFR_MAX_DURATION` | `resources_jfr_max_duration` | `30s` | how long a Runtime Insights resource profile records once started, `1s` to `600s` (outside the range: the default, with a warning); sharpit has no sampler yet, so no profile starts |
 | `SHARPIT_STARTUP_ENABLED` | `startup_enabled` | `true` | record the host's startup timeline for the Startup panel |
 | `SHARPIT_STARTUP_CAPACITY` | `startup_capacity` | `4096` | startup steps the timeline retains |
-| `SHARPIT_COPILOT_ENABLED` | `copilot_enabled` | `AUTO` | Copilot panel; `AUTO` turns it on only when the session-state directory exists |
-| `SHARPIT_COPILOT_SESSION_STATE_DIR` | `copilot_session_state_dir` | `~/.copilot/session-state` | directory scanned for Copilot CLI sessions |
-| `SHARPIT_COPILOT_MAX_EVENTS_PER_SESSION` | `copilot_max_events_per_session` | `2000` | activity events retained per session |
-| `SHARPIT_COPILOT_MAX_SESSIONS` | `copilot_max_sessions` | `100` | recent sessions returned to the session explorer |
-| `SHARPIT_COPILOT_MAX_PARSED_SESSIONS` | `copilot_max_parsed_sessions` | `100` | recent session files parsed and kept in memory |
-| `SHARPIT_COPILOT_STREAM_DEBOUNCE` | `copilot_stream_debounce` | `400ms` | wait after a file change before refreshing sessions and notifying stream subscribers |
-| `SHARPIT_COPILOT_ALLOW_RAW_REVEAL` | `copilot_allow_raw_reveal` | `false` | serve the opt-in raw-event endpoint; `false` answers 404 |
-| `SHARPIT_CLAUDE_CODE_ENABLED` | `claude_code_enabled` | `AUTO` | Claude Code panel; `AUTO` turns it on only when the session directory exists |
-| `SHARPIT_CLAUDE_CODE_SESSION_STATE_DIR` | `claude_code_session_state_dir` | `~/.claude/projects` | directory scanned for Claude Code sessions |
-| `SHARPIT_CLAUDE_CODE_MAX_EVENTS_PER_SESSION` | `claude_code_max_events_per_session` | `2000` | activity events retained per session |
-| `SHARPIT_CLAUDE_CODE_MAX_SESSIONS` | `claude_code_max_sessions` | `100` | recent sessions returned to the session explorer |
-| `SHARPIT_CLAUDE_CODE_MAX_PARSED_SESSIONS` | `claude_code_max_parsed_sessions` | `100` | recent session files parsed and kept in memory |
-| `SHARPIT_CLAUDE_CODE_STREAM_DEBOUNCE` | `claude_code_stream_debounce` | `400ms` | wait after a file change before refreshing sessions and notifying stream subscribers |
-| `SHARPIT_CLAUDE_CODE_ALLOW_RAW_REVEAL` | `claude_code_allow_raw_reveal` | `false` | serve the opt-in raw-event endpoint; `false` answers 404 |
-| `SHARPIT_GITHUB_API_ENABLED` | `github_api_enabled` | `true` | allow the GitHub refresh action to call GitHub APIs |
-| `SHARPIT_GITHUB_REQUEST_TIMEOUT` | `github_request_timeout` | `5s` | timeout per GitHub API request |
-| `SHARPIT_GITHUB_MAX_PULL_REQUESTS` | `github_max_pull_requests` | `10` | pull requests returned by a dashboard refresh |
-| `SHARPIT_GITHUB_MAX_ISSUES` | `github_max_issues` | `25` | issues returned by a dashboard refresh |
-| `SHARPIT_GITHUB_MAX_SECURITY_ALERTS` | `github_max_security_alerts` | `50` | Dependabot alert details listed by one refresh |
-| `SHARPIT_GITHUB_MAX_WORKFLOW_RUNS` | `github_max_workflow_runs` | `20` | workflow runs returned by one refresh |
-| `SHARPIT_GITHUB_QUOTA_SAFETY_THRESHOLD` | `github_quota_safety_threshold` | `10` | threshold below which optional API calls are skipped |
-| `SHARPIT_GITHUB_MAX_API_CALLS` | `github_max_api_calls` | `17` | API requests issued by one refresh |
-| `SHARPIT_GITHUB_ALLOWED_API_HOSTS` | `github_allowed_api_hosts` | `api.github.com` | comma-separated, lower-cased GitHub Enterprise API hosts |
 | `SHARPIT_OVERRIDES_FILE` | `overrides_file` | `{state_dir}/overrides.env` | file the Configuration panel's runtime overrides persist to; never read by sharpit's own settings |
 | `SHARPIT_ALEMBIC_CLEAN_ENABLED` | `alembic_clean_enabled` | `false` | allow the Alembic panel's clean action (`downgrade base`); an invalid value keeps it off. The command cleans the database that Alembic's `env.py` / `sqlalchemy.url` resolves, while the answer names the registered engine |
 | `SHARPIT_DEV_SERVICES_RESTART_ENABLED` | `dev_services_restart_enabled` | `false` | allow restarting a dev-services container; an invalid value keeps it off |
@@ -162,3 +153,7 @@ The first Config load scans your package's source for `os.getenv` keys and cache
 that one-time scan can take several seconds. Set `SHARPIT_CONFIG_SCAN=false` to skip it, or narrow it to the smaller
 top-level packages that read settings (`SHARPIT_CONFIG_SCAN=billing_config,accounts`; a dotted name scans its whole
 top-level package).
+
+The 23 settings (`copilot_*`, `claude_code_*`, `github_*`), three panel ids (`copilot`, `claude-code`, `github`), and
+corresponding `SHARPIT_*` environment variables removed in 0.13.0 are accepted with a startup warning and ignored so
+applications upgrading from 0.12.0 continue to start.

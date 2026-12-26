@@ -188,7 +188,7 @@ class Out:
             return False
         if "".join(self.chars[start : end_inclusive + 1]).lower() != keyword:
             return False
-        return start == 0 or not self.chars[start - 1].isalnum()
+        return start == 0 or not _name_char(self.chars[start - 1])
 
     def predicate_position(self) -> bool:
         cursor = self.last_non_space()

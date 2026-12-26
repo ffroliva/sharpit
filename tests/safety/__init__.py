@@ -91,7 +91,7 @@ def _tool_names() -> frozenset[str]:
     from sharpit.engine.tools import TOOLS
 
     names = {t.name for t in TOOLS}
-    for panel in panels04.MODULE_PANEL_IDS:  # an unimplemented panel's tools are not in the live catalogue yet
+    for panel in panels04.TOOL_MODULE_IDS:  # an unimplemented panel's tools are not in the live catalogue yet
         names |= {t.name for t in importlib.import_module(f"sharpit.engine.tools04.{panel.replace('-', '_')}").TOOLS}
     return frozenset(names)
 
@@ -148,8 +148,8 @@ def load(package: str = "safety") -> Lanes:
             continue
         params.update(getattr(module, "PATH_PARAMS", {}))
         panel = getattr(module, "PANEL", None)
-        if panel is not None and panel not in panels04.MODULE_PANEL_IDS:
-            invalid.append(f"{path.name}: PANEL {panel!r} is not one of {panels04.MODULE_PANEL_IDS}")
+        if panel is not None and panel not in panels04.TOOL_MODULE_IDS:
+            invalid.append(f"{path.name}: PANEL {panel!r} is not one of {panels04.TOOL_MODULE_IDS}")
             continue
         if panel is not None and not panels04.module_implemented(panel):
             continue

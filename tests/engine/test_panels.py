@@ -5,7 +5,7 @@ RO = "sharpit is read-only via SHARPIT_READ_ONLY=true"
 
 
 def test_registry_rows_0_2_0():
-    # spec §13.1: MVP rows first, then the 0.2.0 rows; health is action-capable, threads and activity are not
+    # spec §13.1: MVP rows first, then the 0.2.0 rows; health and activity are action-capable, threads is not
     assert [(p.id, p.title, p.action_capable, p.api_prefix) for p in PANELS[:19]] == [
         ("overview", "Scorecard", None, None),
         ("config", "Configuration", True, "/config"),  # W8 A0: BootUiPanels.java:105
@@ -15,13 +15,13 @@ def test_registry_rows_0_2_0():
         ("vulnerabilities", "Dependencies", True, "/vulnerabilities"),
         ("mcp-server", "MCP Server", True, "/mcp-server"),
         ("cli", "CLI", None, None),
-        ("activity", "Live Activity", False, "/activity"),
+        ("activity", "Live Activity", True, "/activity"),
         ("http-exchanges", "HTTP Exchanges", False, "/http-exchanges"),
         ("exceptions", "Exceptions", True, "/exceptions"),
         ("sql-trace", "SQL Trace", True, "/sql-trace"),
         ("log-tail", "Log Tail", False, "/log-tail"),
         ("alembic", "Alembic", True, "/alembic"),
-        ("database-connection-pools", "Database Connection Pools", False, "/database-connection-pools"),
+        ("database-connection-pools", "Connection Pools", False, "/database-connection-pools"),
         ("health", "Health", True, "/health"),
         ("threads", "Threads", False, "/threads"),
         ("rest-api", "REST API", True, "/rest-api"),
@@ -136,9 +136,6 @@ def test_w7_wave1_panel_rows_match_bootui(no_side_effects: SideEffectGuard):
     from sharpit import install
 
     expected = {
-        "copilot": ("Copilot", False, "/copilot"),
-        "claude-code": ("Claude Code", False, "/claude-code"),
-        "github": ("GitHub", True, "/github"),
         "ai": ("AI Framework", False, "/ai"),
     }
     assert {
@@ -151,10 +148,6 @@ def test_w7_wave1_panel_rows_match_bootui(no_side_effects: SideEffectGuard):
     with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
         no_side_effects.block_network()
         listed = {panel["id"] for panel in client.get("/sharpit/api/panels").json()["panels"]}
-    assert listed.isdisjoint(expected.keys() - {"github", "ai", "copilot", "claude-code"})
-    assert "github" in listed
-    assert "copilot" in listed
-    assert "claude-code" in listed
     assert "ai" in listed  # W7 A implements the AI Framework panel
     assert no_side_effects.violations == []
 

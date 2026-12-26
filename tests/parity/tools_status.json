@@ -1,5 +1,5 @@
 {
-  "fixture": "tests/fixtures/bootui/2.7.0/tools.json",
+  "fixture": "tests/fixtures/bootui/2.8.0/tools.json",
   "tools": [
     {
       "name": "get_live_activity",
@@ -45,6 +45,156 @@
       "name": "vulnerabilities_scan",
       "status": "partial",
       "reason": "Sharpit names the Dependencies advisor and documents its OSV and EPSS scan; BootUI-specific compact summary fields are not returned by this tool."
+    },
+    {
+      "name": "clear_code_paths_baseline",
+      "status": "missing",
+      "reason": "JFR and Java-agent based (n-a): the tool needs the JVM Flight Recorder or the BootUI Java agent, which a Python process does not have."
+    },
+    {
+      "name": "pin_code_paths_baseline",
+      "status": "missing",
+      "reason": "JFR and Java-agent based (n-a): the tool needs the JVM Flight Recorder or the BootUI Java agent, which a Python process does not have."
+    },
+    {
+      "name": "compare_code_paths",
+      "status": "missing",
+      "reason": "JFR and Java-agent based (n-a): the tool needs the JVM Flight Recorder or the BootUI Java agent, which a Python process does not have."
+    },
+    {
+      "name": "oracle_read",
+      "status": "missing",
+      "reason": "Oracle panel tool added in BootUI 2.8.0 (PR #1890); sharpit ports it in 0.13.0."
+    },
+    {
+      "name": "get_oracle_report",
+      "status": "missing",
+      "reason": "Oracle panel tool added in BootUI 2.8.0 (PR #1890); sharpit ports it in 0.13.0."
+    },
+    {
+      "name": "get_database_connection_pool_sizing",
+      "status": "partial",
+      "reason": "The description names three statuses and states that no pool size is proposed: BootUI's text promises a candidate size, an arrival replay and a configuration snippet, which need the checkout wait that SQLAlchemy does not report."
+    },
+    {
+      "name": "get_jvm_tuning_advisor",
+      "status": "missing",
+      "reason": "JVM-only (n-a): the tool reports JVM start-up and garbage collector settings, which a Python process does not have."
+    },
+    {
+      "name": "get_startup_check",
+      "status": "missing",
+      "reason": "JVM-only (n-a): the tool reports JVM start-up and garbage collector settings, which a Python process does not have."
+    },
+    {
+      "name": "pentest_abort",
+      "status": "missing",
+      "reason": "Glass-Box Pentesting tool added in BootUI 2.8.0 (PRs #1869 and #1885); sharpit ports it in 0.13.0."
+    },
+    {
+      "name": "pentest_bola_scan",
+      "status": "missing",
+      "reason": "Glass-Box Pentesting tool added in BootUI 2.8.0 (PRs #1869 and #1885); sharpit ports it in 0.13.0."
+    },
+    {
+      "name": "get_pentest_findings",
+      "status": "missing",
+      "reason": "Glass-Box Pentesting tool added in BootUI 2.8.0 (PRs #1869 and #1885); sharpit ports it in 0.13.0."
+    },
+    {
+      "name": "get_pentest_personas",
+      "status": "missing",
+      "reason": "Glass-Box Pentesting tool added in BootUI 2.8.0 (PRs #1869 and #1885); sharpit ports it in 0.13.0."
+    },
+    {
+      "name": "pentest_probe",
+      "status": "missing",
+      "reason": "Glass-Box Pentesting tool added in BootUI 2.8.0 (PRs #1869 and #1885); sharpit ports it in 0.13.0."
+    },
+    {
+      "name": "pentest_retest",
+      "status": "missing",
+      "reason": "Glass-Box Pentesting tool added in BootUI 2.8.0 (PRs #1869 and #1885); sharpit ports it in 0.13.0."
+    },
+    {
+      "name": "get_pentest_status",
+      "status": "missing",
+      "reason": "Glass-Box Pentesting tool added in BootUI 2.8.0 (PRs #1869 and #1885); sharpit ports it in 0.13.0."
+    },
+    {
+      "name": "get_pentest_surface",
+      "status": "missing",
+      "reason": "Glass-Box Pentesting tool added in BootUI 2.8.0 (PRs #1869 and #1885); sharpit ports it in 0.13.0."
+    },
+    {
+      "name": "clear_pentest_targets",
+      "status": "missing",
+      "reason": "Glass-Box Pentesting tool added in BootUI 2.8.0 (PRs #1869 and #1885); sharpit ports it in 0.13.0."
+    },
+    {
+      "name": "start_pentest_targets",
+      "status": "missing",
+      "reason": "Glass-Box Pentesting tool added in BootUI 2.8.0 (PRs #1869 and #1885); sharpit ports it in 0.13.0."
+    },
+    {
+      "name": "get_pentest_targets",
+      "status": "missing",
+      "reason": "Glass-Box Pentesting tool added in BootUI 2.8.0 (PRs #1869 and #1885); sharpit ports it in 0.13.0."
+    },
+    {
+      "name": "stop_pentest_targets",
+      "status": "missing",
+      "reason": "Glass-Box Pentesting tool added in BootUI 2.8.0 (PRs #1869 and #1885); sharpit ports it in 0.13.0."
+    },
+    {
+      "name": "clear_resource_profile_baseline",
+      "status": "missing",
+      "reason": "JFR and Java-agent based (n-a): the tool needs the JVM Flight Recorder or the BootUI Java agent, which a Python process does not have."
+    },
+    {
+      "name": "pin_resource_profile_baseline",
+      "status": "missing",
+      "reason": "JFR and Java-agent based (n-a): the tool needs the JVM Flight Recorder or the BootUI Java agent, which a Python process does not have."
+    },
+    {
+      "name": "start_resource_profile",
+      "status": "missing",
+      "reason": "JFR and Java-agent based (n-a): the tool needs the JVM Flight Recorder or the BootUI Java agent, which a Python process does not have."
+    },
+    {
+      "name": "get_resource_profile",
+      "status": "missing",
+      "reason": "JFR and Java-agent based (n-a): the tool needs the JVM Flight Recorder or the BootUI Java agent, which a Python process does not have."
+    },
+    {
+      "name": "stop_resource_profile",
+      "status": "missing",
+      "reason": "JFR and Java-agent based (n-a): the tool needs the JVM Flight Recorder or the BootUI Java agent, which a Python process does not have."
+    },
+    {
+      "name": "get_pentest_report",
+      "status": "partial",
+      "reason": "BootUI 2.8.0 drops the word 'advisor' from the description and the summary; sharpit adopts the wording with the Glass-Box Pentesting port in 0.13.0."
+    },
+    {
+      "name": "get_runtime_insights",
+      "status": "partial",
+      "reason": "Sharpit adopts the BootUI 2.8.0 review-candidate default sentence and names the equivalent sharpit command; BootUI's trailing Java-agent low-footprint note is omitted."
+    },
+    {
+      "name": "get_database_connection_pools",
+      "status": "partial",
+      "reason": "The pointer that BootUI 2.8.0 adds names get_database_connection_pool_sizing and leaves out the maximum-pool-size candidates and configuration snippets, which sharpit does not produce."
+    },
+    {
+      "name": "get_devtools_status",
+      "status": "missing",
+      "reason": "Spring DevTools only (n-a): BootUI 2.8.0 drops the LiveReload fields from the description; sharpit has no DevTools panel."
+    },
+    {
+      "name": "get_code_paths",
+      "status": "missing",
+      "reason": "JFR and Java-agent based (n-a): the Code Paths description changes in BootUI 2.8.0; sharpit has no JVM Flight Recorder."
     }
   ]
 }

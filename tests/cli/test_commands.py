@@ -8,6 +8,8 @@ import shlex
 import threading
 from typing import Any
 
+import pytest
+
 from sharpit.cli.client import ClientError, ToolResult
 from sharpit.cli.commands import main, run
 from sharpit.cli.exit_codes import ExitCodes
@@ -898,3 +900,81 @@ def test_every_example_in_the_help_runs_its_tool_with_exactly_the_arguments_it_s
         if code != 0 or len(client.invocations) != 1 or client.invocations[0][0] != tool.name:
             failures[tool.command] = f"exit {code}, err: {err.strip()}, calls: {[c[0] for c in client.invocations]}"
     assert not failures, f"examples that did not reach their tool: {failures}"
+
+
+@pytest.mark.parametrize("command", ["mappings", "config", "loggers", "beans"])
+def test_offset_is_sent_to_the_tool(command: str):
+    code, _, _, client = _run_cli([command, "--offset", "50"])
+    assert code == 0
+    assert client.invocations == [(f"get_{command}", {"offset": 50})]
+
+
+class PagedClient(FakeClient):
+    def __init__(self, returned: int, matched: int) -> None:
+        super().__init__(None)
+        page = {"offset": 0, "returned": returned, "matched": matched, "hasMore": returned < matched}
+        self.payload: dict[str, Any] = {"rows": ["kept-row"], "page": page}
+
+    def invoke(self, tool: str, arguments: dict[str, Any]) -> ToolResult:
+        return ToolResult(tool, 200, json.dumps(self.payload), self.payload)
+
+
+def test_a_page_with_more_names_the_next_offset():
+    _, out, _, _ = _run_cli(["mappings"], terminal=True, client=PagedClient(200, 254))
+    assert out.endswith("200 of 254 shown; use --offset 200\n")
+
+
+def test_a_complete_page_has_no_footer():
+    _, out, _, _ = _run_cli(["mappings"], terminal=True, client=PagedClient(3, 3))
+    assert "--offset" not in out
+
+
+@pytest.mark.parametrize(
+    ("argv", "terminal"),
+    [(["logs", "tail"], True), (["mappings", "--json"], True), (["mappings"], False)],
+)
+def test_no_footer_without_offset_support_or_plain_text(argv: list[str], terminal: bool):
+    _, out, _, _ = _run_cli(argv, terminal=terminal, client=PagedClient(200, 254))
+    assert "kept-row" in out
+    assert "use --offset" not in out
+
+
+def _paged(page: object) -> PagedClient:
+    client = PagedClient(200, 254)
+    client.payload["page"] = page
+    return client
+
+
+FULL_PAGE = {"offset": 0, "returned": 200, "matched": 254, "hasMore": True}
+MALFORMED_PAGES = {
+    "a-list": [FULL_PAGE],
+    "no-offset": {key: value for key, value in FULL_PAGE.items() if key != "offset"},
+    "no-matched": {key: value for key, value in FULL_PAGE.items() if key != "matched"},
+    "text-offset": FULL_PAGE | {"offset": "0"},
+    "text-returned": FULL_PAGE | {"returned": "200"},
+    "text-matched": FULL_PAGE | {"matched": "254"},
+    "boolean-offset": FULL_PAGE | {"offset": True},
+    "negative-offset": FULL_PAGE | {"offset": -300},
+    "numbers-too-long-to-print": FULL_PAGE | {"offset": 9 * 10**4299, "returned": 9 * 10**4299},
+}
+
+
+@pytest.mark.parametrize("name", MALFORMED_PAGES)
+def test_a_malformed_page_shows_the_result_without_a_footer(name: str):
+    code, out, _, _ = _run_cli(["mappings"], terminal=True, client=_paged(MALFORMED_PAGES[name]))
+    assert code == 0
+    assert "kept-row" in out
+    assert "use --offset" not in out
+
+
+@pytest.mark.parametrize("matched", ["env-secret", 254])
+def test_the_footer_never_shows_the_token(matched: object):
+    client = _paged(FULL_PAGE | {"matched": matched})
+    _, out, _, _ = _run_cli(["mappings"], {"SHARPIT_TOKEN": str(matched)}, terminal=True, client=client)
+    assert str(matched) not in out
+
+
+def test_the_footer_never_carries_a_terminal_escape():
+    client = _paged(FULL_PAGE | {"matched": "\x1b]0;owned\x07"})
+    _, out, _, _ = _run_cli(["mappings"], terminal=True, client=client)
+    assert "\x1b]0;" not in out

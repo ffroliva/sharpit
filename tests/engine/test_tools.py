@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import threading
 import uuid
 from collections.abc import Callable
@@ -63,6 +62,10 @@ QUERY_LIMIT_SCHEMA: dict[str, Any] = {
         "limit": {"type": "integer", "minimum": 1, "description": LIMIT_DESCRIPTION},
     },
     "additionalProperties": False,
+}
+QUERY_LIMIT_OFFSET_SCHEMA: dict[str, Any] = {
+    **QUERY_LIMIT_SCHEMA,
+    "properties": {**QUERY_LIMIT_SCHEMA["properties"], "offset": {"type": "integer", "minimum": 0, "default": 0}},
 }
 VULNERABILITIES_QUERY_LIMIT_SCHEMA = {
     **QUERY_LIMIT_SCHEMA,
@@ -146,16 +149,8 @@ class FakeIntrospector:
         return []
 
 
-# conftest.py points the session dirs at temp folders through the environment, which a bare load_settings(..., {})
-# does not read: pass them on, so no tool sweep scans the developer's real ~/.claude or ~/.copilot.
-_ISOLATED_SESSIONS = {
-    field: os.environ["SHARPIT_" + field.upper()]
-    for field in ("copilot_session_state_dir", "claude_code_session_state_dir")
-}
-
-
 def _ctx(**options: Any) -> SharpitContext:
-    settings = load_settings({"config_scan": False, **_ISOLATED_SESSIONS, **options}, {})
+    settings = load_settings({"config_scan": False, **options}, {})
     ctx = SharpitContext(settings, ACTIVATION, FakeIntrospector())
     if settings.agent_sensors:
         from sharpit.engine.capture.journal import RuntimeJournal
@@ -186,10 +181,10 @@ def test_catalogue_names_panels_actions_and_schemas():
     ]
     assert rows[:26] == [
         ("get_overview", "overview", False, NONE_SCHEMA),
-        ("get_config", "config", False, QUERY_LIMIT_SCHEMA),
-        ("get_mappings", "mappings", False, QUERY_LIMIT_SCHEMA),
-        ("get_loggers", "loggers", False, QUERY_LIMIT_SCHEMA),
-        ("get_beans", "beans", False, QUERY_LIMIT_SCHEMA),
+        ("get_config", "config", False, QUERY_LIMIT_OFFSET_SCHEMA),
+        ("get_mappings", "mappings", False, QUERY_LIMIT_OFFSET_SCHEMA),
+        ("get_loggers", "loggers", False, QUERY_LIMIT_OFFSET_SCHEMA),
+        ("get_beans", "beans", False, QUERY_LIMIT_OFFSET_SCHEMA),
         ("get_http_exchanges", "http-exchanges", False, LIMIT_SCHEMA),
         ("get_log_tail", "log-tail", False, QUERY_LIMIT_SCHEMA),
         ("get_exceptions", "exceptions", False, NONE_SCHEMA),
@@ -274,7 +269,11 @@ def test_descriptions_ported_with_names_substituted():
     )
     assert "findings or unassessed candidates" in by_name["get_vulnerabilities_report"]
     assert "Lists vulnerable dependencies only" not in by_name["get_vulnerabilities_report"]
-    assert by_name["vulnerabilities_scan"].startswith("Run the Dependencies advisor's explicit OSV.dev scan")
+    assert by_name["vulnerabilities_scan"].startswith(
+        "Run the Dependencies advisor's explicit vulnerability scan (OSV.dev by default)"
+    )
+    assert "sends package names/versions to the configured vulnerability provider" in by_name["vulnerabilities_scan"]
+    assert "without contacting the configured vulnerability provider" in by_name["get_vulnerabilities_report"]
     assert by_name["get_rest_api_report"].startswith("Return the last completed REST API advisor report")
     assert by_name["get_rest_api_rule_violations"].startswith("Read one page of retained violations")
     assert by_name["rest_api_scan"].startswith("Actively inspect this application's routes")
@@ -343,7 +342,9 @@ def test_bootui_pentest_scan_is_the_mcp_action_tool():
         ("get_config", {"limit": 2**31}, "Argument 'limit' must be an integer"),
         ("get_config", {"limit": 0}, "Argument 'limit' must be at least 1"),  # ported: rejectsNonPositiveLimit
         ("get_config", {"scanId": 1}, "Unexpected tool argument: scanId"),
-        ("get_config", {"offset": -1}, "Unexpected tool argument: offset"),
+        ("get_log_tail", {"offset": 1}, "Unexpected tool argument: offset"),
+        ("get_config", {"offset": -1}, "Argument 'offset' must be at least 0"),
+        ("get_mappings", {"offset": "1"}, "Argument 'offset' must be an integer"),
         ("get_rest_api_rule_violations", {"scanId": "x"}, "Missing required argument: id"),
         ("get_rest_api_rule_violations", {"id": "RAPI-MAP-001"}, "Missing required argument: scanId"),
         ("get_rest_api_rule_violations", {"id": "RAPI-MAP-001", "scanId": " "}, "Missing required argument: scanId"),
@@ -416,6 +417,44 @@ def test_limit_defaults_to_and_is_capped_by_max_results_per_via():
         {"query": "pets", "limit": 3},
         {"query": None, "limit": 7},
     ]
+
+
+def _mapping_page(ctx: SharpitContext, **args: Any) -> dict[str, Any]:
+    return call_tool(_call(ctx), "get_mappings", args, via="cli")
+
+
+def test_offset_pages_join_to_the_whole_list():
+    ctx = _ctx()
+    whole = _mapping_page(ctx)["mappings"]
+    first = _mapping_page(ctx, limit=1)["mappings"]
+    rest = _mapping_page(ctx, offset=1)["mappings"]
+    assert first + rest == whole
+
+
+def test_offset_past_the_end_is_an_empty_page():
+    page = _mapping_page(_ctx(), offset=10_000)
+    assert page["mappings"] == []
+
+
+# adapted: CliService.parseArguments (a present argument that is not an integer is refused, null included)
+@pytest.mark.parametrize("argument", ["offset", "limit"])
+@pytest.mark.parametrize("tool", ["get_config", "get_mappings", "get_loggers", "get_beans"])
+def test_a_null_page_argument_is_refused(tool: str, argument: str):
+    message = ""
+    try:
+        call_tool(_call(_ctx()), tool, {argument: None}, via="mcp")
+    except RpcError as error:
+        message = str(error)
+    assert message == f"Argument '{argument}' must be an integer"
+
+
+def test_a_null_offset_is_refused_by_a_violations_tool():
+    message = ""
+    try:
+        call_tool(_call(_ctx()), "get_rest_api_rule_violations", {"id": "r", "scanId": "s", "offset": None}, via="mcp")
+    except (RpcError, ToolCallError) as error:
+        message = str(error)
+    assert message == "Argument 'offset' must be an integer"
 
 
 def test_handlers_return_the_rest_dtos():
@@ -600,25 +639,6 @@ def test_mcp_tools_no_side_effects(
     no_side_effects.rebaseline()
     result = call_tool(_call(ctx, {"server": ("127.0.0.1", 8000)}), name, arguments, via="mcp")
     assert isinstance(result, dict)
-
-
-@pytest.mark.parametrize(
-    ("name", "sub"),
-    [("get_claude_code_sessions", ".claude/projects/p"), ("get_copilot_sessions", ".copilot/session-state/s")],
-)
-def test_mcp_session_sweep_never_reads_the_real_home(
-    name: str, sub: str, tmp_path: Path, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
-):
-    # new: the sweep above timed out on a developer's real ~/.claude/projects; no test may read the real home
-    home = tmp_path / "home"
-    huge = home / sub / "huge.jsonl"
-    huge.parent.mkdir(parents=True)
-    with huge.open("wb") as f:  # sparse: a 40 MiB file that takes no disk
-        f.truncate(40 * 1024 * 1024)
-    for var in ("HOME", "USERPROFILE"):
-        monkeypatch.setenv(var, str(home))
-    result = call_tool(_call(_ctx(state_dir=str(tmp_state_dir))), name, {}, via="mcp")
-    assert not result["sessionStateDir"].startswith("~")
 
 
 def _mcp_arguments(name: str, ctx: SharpitContext) -> dict[str, Any]:

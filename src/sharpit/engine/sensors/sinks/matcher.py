@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
-from sharpit.engine.capture.correlation import INTERNAL, REQUEST, RequestInfo
+from sharpit.engine.capture.correlation import INTERNAL, REQUEST, RequestInfo, left_out
 from sharpit.engine.sensors.sinks.sql import (
     FLAG_BARE_LITERAL,
     FLAG_CROSSES_LITERAL,
@@ -18,6 +18,7 @@ from sharpit.engine.sensors.sinks.sql import (
     display_name,
     mask_sql,
 )
+from sharpit.engine.sensors.sinks.text import check_text, expression_text
 from sharpit.engine.sensors.sinks.url import SEPARATOR, Url, send_match_text, url_match_text
 from sharpit.engine.sensors.sinks.values import (
     F_BUSY,
@@ -37,6 +38,10 @@ if TYPE_CHECKING:
 Row = Mapping[str, object]
 _EMPTY_SCOPE: Mapping[str, Any] = {}
 _BUSY = Match((), (), F_BUSY, None, frozenset())
+_NOT_SAMPLED = Match((), (), 0, None, frozenset())
+# the kinds whose check gives only security-sinks rows. A file, a process or a kept statement has its own row, which
+# the check redacts, so it is checked whatever the sampler answered for its request.
+_NO_OWN_ROW: frozenset[Kind] = frozenset({"url", "expression", "template"})
 _INTERNAL_GET = INTERNAL.get
 _REQUEST_GET = REQUEST.get
 _UNSET: Any = object()
@@ -46,6 +51,8 @@ _KIND_LABELS: dict[Kind, str] = {
     "command": "command",
     "sql": "SQL text",
     "url": "outbound URL",
+    "expression": "expression",
+    "template": "template",
 }
 _LOCATION_LABELS = {
     POSITION_IN_LITERAL: "inside a literal",
@@ -96,6 +103,7 @@ def _build_row(
     at: int,
     request_id: str,
     raw_hash: int,
+    parameter_hash: int,
     redacted_hash: int,
 ) -> dict[str, object]:
     return {
@@ -112,8 +120,13 @@ def _build_row(
         "at": at,
         "requestId": request_id,
         "rawHash": raw_hash,
+        "parameterHash": parameter_hash,
         "redactedHash": redacted_hash,
     }
+
+
+def _not_handed_over(row: dict[str, Any]) -> None:
+    del row
 
 
 def _no_owner(scope: Mapping[str, Any]) -> str | None:
@@ -130,17 +143,28 @@ class SinkMatcher:
         owner: Callable[[Mapping[str, Any]], str | None] = _no_owner,
         masker: Masker | None = None,
         publish: Callable[[dict[str, Any]], object] | None = None,
+        hand_over: Callable[[dict[str, Any]], object] = _not_handed_over,
     ) -> None:
         self._context_id = context_id
         self.enabled = on
         self._values = values if values is not None else RequestValues()
+        self.plain = self._values.plain
         self._owner = owner
         self._masker = masker
         self._publish = publish
+        self.hand_over = hand_over  # leaves a row without a lock, for a check inside the host's own call
+        # shortcut: two threads counting at once may lose one count; the counts are advisory
+        self._refused = 0
+        self._errors = 0
+        self._not_sampled = 0
 
     @property
     def context_id(self) -> str:
         return self._context_id
+
+    @property
+    def masker(self) -> Masker | None:
+        return self._masker
 
     def _resolve_request_and_owner(self, request: RequestInfo | None) -> tuple[RequestInfo, str] | None:
         if request is _UNSET:
@@ -156,6 +180,20 @@ class SinkMatcher:
             return None
         return request, call_site
 
+    def _publishable(self, match: Match, request: RequestInfo | None) -> tuple[RequestInfo, str] | None:
+        """The request and call site ``match`` is published for; None for a text seen before, or with no row to give."""
+        if match.flags & F_SEEN or not match.names:
+            return None
+        silent = match.redact_only.issuperset(match.names)
+        if (resolved := self._resolve_request_and_owner(request)) is None:
+            self._refused += not silent
+            return None
+        self._values.mark_seen(resolved[0].id, match)
+        if silent:
+            return None
+        resolved[0].rescued = True  # the row takes its route from the event of the request, sampled or not
+        return resolved
+
     def check(self, text: str, kind: Kind, request: RequestInfo | None = _UNSET) -> Match | None:
         # ported: RequestValues.java:680-725, check order per spec
         if not self.enabled:
@@ -168,21 +206,28 @@ class SinkMatcher:
 
     def match_trusted(self, request: RequestInfo, text: str, kind: Kind) -> Match:
         """Match ``text`` for an already-validated ``request``."""
+        if not request.sampled and kind in _NO_OWN_ROW and left_out(request):
+            self.skipped(request)
+            return _NOT_SAMPLED
         try:
             return self._values.match(request, text, kind)
         except Exception:  # noqa: BLE001
+            self._errors += 1
             return _BUSY
+
+    def skipped(self, request: RequestInfo) -> None:
+        """Count ``request`` once: it is not sampled, and a text of it was not checked (BootUI
+        ``AgentRequestValues.recordUnsampledRequest``)."""
+        if self.enabled and not request.unchecked:
+            request.unchecked = True
+            self._not_sampled += 1
 
     def check_sql(self, sql: str, dialect: Dialect, request: RequestInfo | None = _UNSET) -> tuple[Row, ...]:
         """Check an SQL statement against request values and publish matching security-sinks rows."""
         match = self.check(sql, "sql", request)
-        if match is None or match.flags & F_SEEN or not match.names:
-            return ()
-        resolved = self._resolve_request_and_owner(request)
-        if resolved is None:
+        if match is None or (resolved := self._publishable(match, request)) is None:
             return ()
         req, call_site = resolved
-        self._values.mark_seen(req.id, match)
         keep_target = _keep(match) and self._values.charge_render_budget(
             req.id, min(len(sql), MAX_SCAN), MAX_REQUEST_RENDER_CHARS
         )
@@ -193,6 +238,8 @@ class SinkMatcher:
         redacted_hash = keyed_hash(match.redacted) if keep_target and match.redacted is not None else 0
         built: list[dict[str, object]] = []
         for idx, name in enumerate(match.names):
+            if name in match.redact_only:
+                continue
             loc, bare, crosses, unknown = _position_bits(positions[idx], unreported=name in match.unreported)
             built.append(
                 _build_row(
@@ -208,6 +255,7 @@ class SinkMatcher:
                     at=at,
                     request_id=req.id,
                     raw_hash=raw_hash,
+                    parameter_hash=match.hashes[idx] if match.hashes else raw_hash,
                     redacted_hash=redacted_hash,
                 )
             )
@@ -227,7 +275,6 @@ class SinkMatcher:
         *,
         keep_redacted_hash: bool = True,
     ) -> tuple[Row, ...]:
-        self._values.mark_seen(req.id, match)
         at = time.time_ns() // 1_000_000
         raw_hash = keyed_hash(text)
         redacted_hash = keyed_hash(match.redacted) if keep_redacted_hash and match.redacted is not None else 0
@@ -245,9 +292,11 @@ class SinkMatcher:
                 at=at,
                 request_id=req.id,
                 raw_hash=raw_hash,
+                parameter_hash=match.hashes[idx] if match.hashes else raw_hash,
                 redacted_hash=redacted_hash,
             )
-            for name in match.names
+            for idx, name in enumerate(match.names)
+            if name not in match.redact_only
         )
 
     def check_url(
@@ -259,10 +308,7 @@ class SinkMatcher:
         matched_text: str | None = None,
     ) -> tuple[Row, ...]:
         """Check a parsed outbound URL against request values and return matching security-sinks rows."""
-        if match.flags & F_SEEN or not match.names:
-            return ()
-        resolved = self._resolve_request_and_owner(request)
-        if resolved is None:
+        if (resolved := self._publishable(match, request)) is None:
             return ()
         req, call_site = resolved
         keep_target = (
@@ -286,16 +332,18 @@ class SinkMatcher:
     def rows(
         self, kind: Kind, match: Match, text: str, target: str | None, request: RequestInfo | None = _UNSET
     ) -> tuple[Row, ...]:
-        if match.flags & F_SEEN or not match.names:
-            return ()
-        resolved = self._resolve_request_and_owner(request)
-        if resolved is None:
+        if (resolved := self._publishable(match, request)) is None:
             return ()
         req, call_site = resolved
         return self._build_rows(_KIND_LABELS[kind], match, text, target, req, call_site)
 
     def holder_status(self) -> dict[str, int]:
-        return self._values.status()
+        return {
+            **self._values.status(),
+            "refusedHandoff": self._refused,
+            "errors": self._errors,
+            "requestsNotSampled": self._not_sampled,
+        }
 
     def request_ended(self, request_id: str) -> None:
         self._values.end(request_id)
@@ -313,7 +361,7 @@ _HTTP_SEND = "http.client.send"
 
 class SecuritySinksSensor:
     name = "security-sinks"
-    events: tuple[str, ...] = ("urllib.Request", _HTTP_SEND)
+    events: tuple[str, ...] = ("urllib.Request", _HTTP_SEND, "compile")
     matcher: SinkMatcher
 
     def __init__(self, matcher: SinkMatcher) -> None:
@@ -355,7 +403,7 @@ class SecuritySinksSensor:
         elif event == "urllib.Request" and args and type(args[0]) is str:
             text = url_match_text(args[0])
         else:
-            text = None
+            return self._record_expression(event, args, req)
         if text is None or len(text) < MIN_LENGTH:
             return ()
         if self._seen:
@@ -370,6 +418,12 @@ class SecuritySinksSensor:
         if seen_key is None:
             seen_key = _canonical_seen_key(req.id, text)
         return self._publish_url(event, args, req, text, seen_key, match)
+
+    def _record_expression(self, event: str, args: tuple[Any, ...], req: RequestInfo) -> tuple[Row, ...]:
+        """The rows are handed over, not returned: the hub would wait for the journal's lock."""
+        if event == "compile" and (source := expression_text(args)) is not None:
+            check_text(self.matcher, "expression", source, req)
+        return ()
 
     def _publish_url(
         self,

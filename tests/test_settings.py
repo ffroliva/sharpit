@@ -41,31 +41,6 @@ def test_gateway_trust_default_off():
     assert load_settings({}, {}).trust_container_gateway == "OFF"
 
 
-def test_github_setting_defaults_and_parsers():
-    defaults = SharpitSettings()
-    assert getattr(defaults, "github_api_enabled", None) is True
-    assert getattr(defaults, "github_request_timeout", None) == 5.0
-    assert getattr(defaults, "github_max_pull_requests", None) == 10
-    assert getattr(defaults, "github_max_issues", None) == 25
-    assert getattr(defaults, "github_max_security_alerts", None) == 50
-    assert getattr(defaults, "github_max_workflow_runs", None) == 20
-    assert getattr(defaults, "github_quota_safety_threshold", None) == 10
-    assert getattr(defaults, "github_max_api_calls", None) == 17
-    assert getattr(defaults, "github_allowed_api_hosts", None) == ("api.github.com",)
-
-    loaded = load_settings(
-        {},
-        {
-            "SHARPIT_GITHUB_API_ENABLED": "false",
-            "SHARPIT_GITHUB_REQUEST_TIMEOUT": "2500ms",
-            "SHARPIT_GITHUB_ALLOWED_API_HOSTS": "API.GITHUB.COM, GHE.EXAMPLE.COM",
-        },
-    )
-    assert getattr(loaded, "github_api_enabled", None) is False
-    assert getattr(loaded, "github_request_timeout", None) == 2.5
-    assert getattr(loaded, "github_allowed_api_hosts", None) == ("api.github.com", "ghe.example.com")
-
-
 @pytest.mark.parametrize(("raw", "expected"), [("2s", 2.0), ("500ms", 0.5), ("2.5", 2.5)])
 def test_vulnerability_scan_timeout_parses_duration_env(raw: str, expected: float):
     loaded = load_settings({}, {"SHARPIT_VULNERABILITIES_SCAN_TIMEOUT": raw})
@@ -173,6 +148,7 @@ FAIL_SAFE: list[tuple[str, str, str, Any]] = [
     ("allow_non_localhost", "SHARPIT_ALLOW_NON_LOCALHOST", "2", False),
     ("trust_container_gateway", "SHARPIT_TRUST_CONTAINER_GATEWAY", "all", "OFF"),
     ("show_banner", "SHARPIT_SHOW_BANNER", "later", True),
+    ("vulnerabilities_enabled", "SHARPIT_VULNERABILITIES_ENABLED", "?", False),
     ("vulnerabilities_osv_enabled", "SHARPIT_VULNERABILITIES_OSV_ENABLED", "?", False),
     ("vulnerabilities_epss_enabled", "SHARPIT_VULNERABILITIES_EPSS_ENABLED", "?", False),
     ("vulnerabilities_max_packages", "SHARPIT_VULNERABILITIES_MAX_PACKAGES", "many", 500),
@@ -217,17 +193,6 @@ def test_expose_metadata_only_no_warning():
     s = load_settings({}, {"SHARPIT_EXPOSE_VALUES": "metadata_only"})
     assert s.expose_values is Exposure.METADATA_ONLY
     assert s.warnings == ()
-
-
-def test_session_dirs_isolated_in_tests():
-    import os
-    import tempfile
-    from pathlib import Path
-
-    for name in ("SHARPIT_COPILOT_SESSION_STATE_DIR", "SHARPIT_CLAUDE_CODE_SESSION_STATE_DIR"):
-        path = Path(os.environ.get(name, ""))
-        assert path.is_relative_to(tempfile.gettempdir())
-        assert not path.exists() or not list(path.iterdir())
 
 
 def test_path_must_start_with_slash():
@@ -301,6 +266,8 @@ PROPERTIES = {
     "bootui.free-on-idle.timeout": ("free_on_idle_timeout", "45s"),
     "bootui.state-dir": ("state_dir", ".x"),
     "bootui.config-scan": ("config_scan", "false"),
+    "bootui.vulnerabilities.enabled": ("vulnerabilities_enabled", "false"),
+    "bootui.vulnerabilities.provider": ("vulnerabilities_provider", "nexus-iq"),
     "bootui.vulnerabilities.osv-enabled": ("vulnerabilities_osv_enabled", "false"),
     "bootui.vulnerabilities.request-timeout": ("vulnerabilities_request_timeout", "3s"),
     "bootui.vulnerabilities.scan-timeout": ("vulnerabilities_scan_timeout", "2s"),
@@ -308,6 +275,23 @@ PROPERTIES = {
     "bootui.vulnerabilities.max-advisories": ("vulnerabilities_max_advisories", "8"),
     "bootui.vulnerabilities.vex-file": ("vulnerabilities_vex_file", "custom-vex.cdx.json"),
     "bootui.vulnerabilities.osv-base-uri": ("vulnerabilities_osv_base_uri", "http://osv.test"),
+    "bootui.vulnerabilities.dependency-track.base-uri": ("vulnerabilities_dependency_track_base_uri", "http://dt.test"),
+    "bootui.vulnerabilities.dependency-track.api-key": ("vulnerabilities_dependency_track_api_key", "parity-item"),
+    "bootui.vulnerabilities.dependency-track.project-uuid": ("vulnerabilities_dependency_track_project_uuid", "u"),
+    "bootui.vulnerabilities.dependency-track.project-name": ("vulnerabilities_dependency_track_project_name", "orders"),
+    "bootui.vulnerabilities.dependency-track.project-version": (
+        "vulnerabilities_dependency_track_project_version",
+        "1.0",
+    ),
+    "bootui.vulnerabilities.dependency-track.include-suppressed": (
+        "vulnerabilities_dependency_track_include_suppressed",
+        "true",
+    ),
+    "bootui.vulnerabilities.nexus-iq.base-uri": ("vulnerabilities_nexus_iq_base_uri", "http://iq.test"),
+    "bootui.vulnerabilities.nexus-iq.username": ("vulnerabilities_nexus_iq_username", "reader"),
+    "bootui.vulnerabilities.nexus-iq.token": ("vulnerabilities_nexus_iq_token", "parity-item"),
+    "bootui.vulnerabilities.nexus-iq.application-id": ("vulnerabilities_nexus_iq_application_id", "billing"),
+    "bootui.vulnerabilities.nexus-iq.stage-id": ("vulnerabilities_nexus_iq_stage_id", "build"),
     "bootui.vulnerabilities.epss-enabled": ("vulnerabilities_epss_enabled", "false"),
     "bootui.vulnerabilities.epss-base-uri": ("vulnerabilities_epss_base_uri", "http://epss.test"),
     "bootui.mcp.enabled": ("mcp_enabled", "ON"),
@@ -332,6 +316,7 @@ PROPERTIES = {
     "bootui.sql-trace.capture-parameters": ("sql_trace_capture_parameters", "true"),
     "bootui.sql-trace.capture-call-site": ("sql_trace_capture_call_site", "false"),
     "bootui.sql-trace.max-entries": ("sql_trace_max_entries", "21"),
+    "bootui.sql-trace.reserved-share-percent": ("sql_trace_reserved_share_percent", "40"),
     "bootui.sql-trace.slow-query-threshold-millis": ("sql_trace_slow_query_threshold_millis", "22"),
     "bootui.sql-trace.max-sql-length": ("sql_trace_max_sql_length", "23"),
     "bootui.sql-trace.max-parameter-length": ("sql_trace_max_parameter_length", "24"),
@@ -346,6 +331,7 @@ PROPERTIES = {
     "bootui.health.timeout": ("health_timeout", "32s"),
     "bootui.threads.max-stack-frames": ("threads_max_stack_frames", "33"),
     "bootui.advisors.max-retained-violations": ("advisors_max_retained_violations", "34"),
+    "bootui.advisors.require-dismissal-note": ("advisors_require_dismissal_note", "true"),
     "bootui.stream.max-seconds": ("stream_max_seconds", "35s"),
     "bootui.ai.token-series-minutes": ("ai_token_series_minutes", "24"),
     "bootui.ai.max-recent-chats": ("ai_max_recent_chats", "12"),
@@ -392,32 +378,7 @@ PROPERTIES = {
     "bootui.architecture.max-file-bytes": ("architecture_max_file_bytes", "47"),
     "bootui.startup.enabled": ("startup_enabled", "false"),
     "bootui.startup.capacity": ("startup_capacity", "17"),
-    "bootui.github.api-enabled": ("github_api_enabled", "false"),
-    "bootui.github.request-timeout": ("github_request_timeout", "33s"),
-    "bootui.github.max-pull-requests": ("github_max_pull_requests", "11"),
-    "bootui.github.max-issues": ("github_max_issues", "26"),
-    "bootui.github.max-security-alerts": ("github_max_security_alerts", "51"),
-    "bootui.github.max-workflow-runs": ("github_max_workflow_runs", "21"),
-    "bootui.github.quota-safety-threshold": ("github_quota_safety_threshold", "11"),
-    "bootui.github.max-api-calls": ("github_max_api_calls", "18"),
-    "bootui.github.allowed-api-hosts": ("github_allowed_api_hosts", "GHE.EXAMPLE.COM,API.GITHUB.COM"),
     "bootui.app-package": ("app_package", "myapp"),
-    # 0.6.0 agent-sessions (Copilot)
-    "bootui.copilot.enabled": ("copilot_enabled", "OFF"),
-    "bootui.copilot.session-state-dir": ("copilot_session_state_dir", "/custom/copilot"),
-    "bootui.copilot.max-events-per-session": ("copilot_max_events_per_session", "500"),
-    "bootui.copilot.max-sessions": ("copilot_max_sessions", "50"),
-    "bootui.copilot.max-parsed-sessions": ("copilot_max_parsed_sessions", "50"),
-    "bootui.copilot.stream-debounce": ("copilot_stream_debounce", "0.5s"),
-    "bootui.copilot.allow-raw-reveal": ("copilot_allow_raw_reveal", "true"),
-    # 0.6.0 agent-sessions (Claude Code)
-    "bootui.claude-code.enabled": ("claude_code_enabled", "OFF"),
-    "bootui.claude-code.session-state-dir": ("claude_code_session_state_dir", "/custom/claude"),
-    "bootui.claude-code.max-events-per-session": ("claude_code_max_events_per_session", "500"),
-    "bootui.claude-code.max-sessions": ("claude_code_max_sessions", "50"),
-    "bootui.claude-code.max-parsed-sessions": ("claude_code_max_parsed_sessions", "50"),
-    "bootui.claude-code.stream-debounce": ("claude_code_stream_debounce", "0.5s"),
-    "bootui.claude-code.allow-raw-reveal": ("claude_code_allow_raw_reveal", "true"),
     # 0.6.0 W8 A0: the action gates (P:118,357,1009); alembic clean-enabled is sharpit-only (Q9, P-M2)
     "bootui.overrides-file": ("overrides_file", "/custom/overrides.env"),
     "bootui.alembic.clean-enabled": ("alembic_clean_enabled", "true"),
@@ -440,6 +401,7 @@ NEW_DEFAULTS_0_2_0: dict[str, Any] = {
     "sql_trace_capture_parameters": False,
     "sql_trace_capture_call_site": True,
     "sql_trace_max_entries": 200,
+    "sql_trace_reserved_share_percent": 25,
     "sql_trace_slow_query_threshold_millis": 100,
     "sql_trace_max_sql_length": 2000,
     "sql_trace_max_parameter_length": 200,
@@ -517,6 +479,7 @@ NEW_FAIL_SAFE: list[tuple[str, str, str, Any]] = [
     ("sql_trace_capture_parameters", "SHARPIT_SQL_TRACE_CAPTURE_PARAMETERS", "maybe", False),
     ("sql_trace_capture_call_site", "SHARPIT_SQL_TRACE_CAPTURE_CALL_SITE", "maybe", True),
     ("sql_trace_max_entries", "SHARPIT_SQL_TRACE_MAX_ENTRIES", "many", 200),
+    ("sql_trace_reserved_share_percent", "SHARPIT_SQL_TRACE_RESERVED_SHARE_PERCENT", "lots", 25),
     ("sql_trace_slow_query_threshold_millis", "SHARPIT_SQL_TRACE_SLOW_QUERY_THRESHOLD_MILLIS", "-5", 100),
     ("sql_trace_max_sql_length", "SHARPIT_SQL_TRACE_MAX_SQL_LENGTH", "long", 2000),
     ("sql_trace_max_parameter_length", "SHARPIT_SQL_TRACE_MAX_PARAMETER_LENGTH", "0", 200),
@@ -530,6 +493,7 @@ NEW_FAIL_SAFE: list[tuple[str, str, str, Any]] = [
     ("health_timeout", "SHARPIT_HEALTH_TIMEOUT", "0s", 5.0),
     ("threads_max_stack_frames", "SHARPIT_THREADS_MAX_STACK_FRAMES", "x", 64),
     ("advisors_max_retained_violations", "SHARPIT_ADVISORS_MAX_RETAINED_VIOLATIONS", "x", 10000),
+    ("advisors_require_dismissal_note", "SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE", "maybe", False),
     ("stream_max_seconds", "SHARPIT_STREAM_MAX_SECONDS", "forever", 3.0),
     ("runtime_journal_enabled", "SHARPIT_RUNTIME_JOURNAL_ENABLED", "maybe", False),
     ("runtime_journal_max_events", "SHARPIT_RUNTIME_JOURNAL_MAX_EVENTS", "0", 50_000),
@@ -762,12 +726,18 @@ def test_invalid_settings_warning_order_matches_pre_split_registry():
         "SHOW_BANNER",
         "FREE_ON_IDLE_ENABLED",
         "FREE_ON_IDLE_TIMEOUT",
+        "VULNERABILITIES_ENABLED",
         "VULNERABILITIES_OSV_ENABLED",
         "VULNERABILITIES_REQUEST_TIMEOUT",
         "VULNERABILITIES_SCAN_TIMEOUT",
         "VULNERABILITIES_MAX_PACKAGES",
         "VULNERABILITIES_MAX_ADVISORIES",
         "VULNERABILITIES_OSV_BASE_URI",
+        "VULNERABILITIES_DEPENDENCY_TRACK_BASE_URI",
+        "VULNERABILITIES_DEPENDENCY_TRACK_API_KEY",
+        "VULNERABILITIES_DEPENDENCY_TRACK_INCLUDE_SUPPRESSED",
+        "VULNERABILITIES_NEXUS_IQ_BASE_URI",
+        "VULNERABILITIES_NEXUS_IQ_TOKEN",
         "VULNERABILITIES_EPSS_ENABLED",
         "VULNERABILITIES_EPSS_BASE_URI",
         "MCP_ENABLED",
@@ -791,6 +761,7 @@ def test_invalid_settings_warning_order_matches_pre_split_registry():
         "SQL_TRACE_CAPTURE_PARAMETERS",
         "SQL_TRACE_CAPTURE_CALL_SITE",
         "SQL_TRACE_MAX_ENTRIES",
+        "SQL_TRACE_RESERVED_SHARE_PERCENT",
         "SQL_TRACE_SLOW_QUERY_THRESHOLD_MILLIS",
         "SQL_TRACE_MAX_SQL_LENGTH",
         "SQL_TRACE_MAX_PARAMETER_LENGTH",
@@ -805,6 +776,7 @@ def test_invalid_settings_warning_order_matches_pre_split_registry():
         "HEALTH_TIMEOUT",
         "THREADS_MAX_STACK_FRAMES",
         "ADVISORS_MAX_RETAINED_VIOLATIONS",
+        "ADVISORS_REQUIRE_DISMISSAL_NOTE",
         "STREAM_MAX_SECONDS",
         "AI_TOKEN_SERIES_MINUTES",
         "AI_MAX_RECENT_CHATS",
@@ -846,27 +818,7 @@ def test_invalid_settings_warning_order_matches_pre_split_registry():
         "ARCHITECTURE_MAX_FILE_BYTES",
         "STARTUP_ENABLED",
         "STARTUP_CAPACITY",
-        "GITHUB_API_ENABLED",
-        "GITHUB_REQUEST_TIMEOUT",
-        "GITHUB_MAX_PULL_REQUESTS",
-        "GITHUB_MAX_ISSUES",
-        "GITHUB_MAX_SECURITY_ALERTS",
-        "GITHUB_MAX_WORKFLOW_RUNS",
-        "GITHUB_QUOTA_SAFETY_THRESHOLD",
-        "GITHUB_MAX_API_CALLS",
         "APP_PACKAGE",
-        "COPILOT_ENABLED",
-        "COPILOT_MAX_EVENTS_PER_SESSION",
-        "COPILOT_MAX_SESSIONS",
-        "COPILOT_MAX_PARSED_SESSIONS",
-        "COPILOT_STREAM_DEBOUNCE",
-        "COPILOT_ALLOW_RAW_REVEAL",
-        "CLAUDE_CODE_ENABLED",
-        "CLAUDE_CODE_MAX_EVENTS_PER_SESSION",
-        "CLAUDE_CODE_MAX_SESSIONS",
-        "CLAUDE_CODE_MAX_PARSED_SESSIONS",
-        "CLAUDE_CODE_STREAM_DEBOUNCE",
-        "CLAUDE_CODE_ALLOW_RAW_REVEAL",
         "ALEMBIC_CLEAN_ENABLED",
         "DEV_SERVICES_RESTART_ENABLED",
         "CACHE_CLEAR_ENABLED",
@@ -1073,3 +1025,15 @@ def test_a_vex_file_location_that_cannot_be_read_does_not_stop_the_host(monkeypa
     loaded = load_settings({"vulnerabilities_vex_file": "locked/vex.json"}, {})
 
     assert loaded.vulnerabilities_vex_file == str(Path("locked/vex.json").absolute())
+
+
+def test_advisors_require_dismissal_note_is_off_by_default_and_fails_safe_when_invalid():
+    env = "SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE"
+    assert getattr(load_settings({}, {}), "advisors_require_dismissal_note", None) is False
+    assert getattr(load_settings({}, {env: "true"}), "advisors_require_dismissal_note", None) is True
+    assert getattr(
+        load_settings({"advisors_require_dismissal_note": True}, {}), "advisors_require_dismissal_note", None
+    )
+    invalid = load_settings({}, {env: "maybe"})
+    assert getattr(invalid, "advisors_require_dismissal_note", None) is False
+    assert f"Ignoring invalid {env} value 'maybe'" in invalid.warnings

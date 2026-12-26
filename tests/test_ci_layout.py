@@ -320,8 +320,9 @@ def test_junit_never_carries_captured_output() -> None:
 
 def test_live_runs_one_job_per_server() -> None:
     live = JOBS["live"]
-    for server in ("mysql84", "mysql80", "mariadb", "postgresql", "controls"):
+    for server in ("mysql84", "mysql80", "mariadb", "postgresql"):
         assert f"server: {server}," in live
+    assert "sqlite-default=2817" in live, "the SQLite rows run in the mysql84 job, whose server the example app needs"
     assert "services:" in live
     for key in ("MYSQL84", "MYSQL80", "MARIADB", "POSTGRESQL"):
         assert f"SHARPIT_LIVE_{key}_URL:" in live
@@ -351,7 +352,8 @@ def test_live_leg_pins_keep_the_old_case_totals() -> None:
     assert sum("test_example_app_records_its_server_family=1" in pins for pins in required) == 2
     assert sum("test_oracle_control=3" in pins for pins in required) == 2
     assert sum("test_a_server_answers=1" in pins for pins in required) == 4
-    assert sum("test_a_refused_statement_keeps_its_value_hidden=1" in pins for pins in required) == 5
+    refused = "test_a_refused_statement_keeps_its_value_hidden="
+    assert sum(int(pin.removeprefix(refused)) for pins in required for pin in pins if pin.startswith(refused)) == 5
 
 
 def _live_leg_filters() -> dict[str, str]:
@@ -458,21 +460,24 @@ def test_a_docs_only_push_skips_expensive_ci_and_keeps_required_checks() -> None
         "masking-gates",
         "live",
     ):
-        assert "if: needs.changes.outputs.code == 'true'" in JOBS[job], job
+        assert re.search(r"^    if: .*needs\.changes\.outputs\.code == 'true'", JOBS[job], re.MULTILINE), job
 
 
-def _run_change_detector(output: Path, base: str, changed: str = "") -> subprocess.CompletedProcess[str]:
+def _run_change_detector(
+    output: Path, base: str, changed: str = "", *, ref: str = "main", repo: Path = CI_PATH.parents[2]
+) -> subprocess.CompletedProcess[str]:
     lines = CI.splitlines()
     start = lines.index("        run: |", lines.index("      - id: filter")) + 1
-    end = next(index for index in range(start, len(lines)) if re.fullmatch(r"  [a-z-]+:", lines[index]))
+    end = next(index for index in range(start, len(lines)) if re.match(r"  [a-z-]+:$|      [#-] ", lines[index]))
     run = textwrap.dedent("\n".join(lines[start:end]))
     if changed:
         run = 'git() { printf "%s\\n" "$CHANGED"; }\n' + run
     return subprocess.run(
         [shutil.which("bash") or "bash", "-e", "-c", run],
-        cwd=CI_PATH.parents[2],
+        cwd=repo,
         env={
             **os.environ,
+            "GITHUB_REF_NAME": ref,
             "BASE": base,
             "CHANGED": changed,
             "HEAD": "HEAD",
@@ -510,6 +515,101 @@ def test_change_detector_runs_only_the_wheel_for_bundled_doc_changes(tmp_path, c
     result = _run_change_detector(output, "HEAD", changed)
     assert result.returncode == 0, result.stderr
     assert set(output.read_text(encoding="utf-8").splitlines()) == {f"code={code}", f"wheel={wheel}"}
+
+
+@pytest.mark.parametrize(
+    ("ref", "release_files", "main_known", "code"),
+    [
+        ("release/1", ["src/code.py", "docs/note.md"], True, "true"),
+        ("release/1", ["docs/other.md", "docs/note.md"], True, "false"),
+        ("release/1", ["docs/other.md", "docs/note.md"], False, "true"),
+        ("main", ["src/code.py", "docs/note.md"], True, "false"),
+        ("mvp", ["src/code.py", "docs/note.md"], True, "false"),
+    ],
+    ids=["release-with-code", "release-docs-only", "release-without-merge-base", "main", "mvp"],
+)
+def test_a_docs_only_push_to_a_release_branch_that_holds_code_runs_the_suite(
+    tmp_path: Path, ref: str, release_files: list[str], main_known: bool, code: str
+) -> None:
+    """The last push only adds documentation; the one before it may have been red."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args: str) -> None:
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+        subprocess.run(["git", *identity, *args], cwd=repo, check=True, capture_output=True)
+
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "main")
+    if main_known:
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+    for name in release_files:
+        (repo / name).parent.mkdir(exist_ok=True)
+        (repo / name).write_text("x", encoding="utf-8")
+        git("add", name)
+        git("commit", "-q", "-m", name)
+    output = tmp_path / "change-output"
+    result = _run_change_detector(output, "HEAD~1", ref=ref, repo=repo)
+    assert result.returncode == 0, result.stderr
+    assert f"code={code}" in output.read_text(encoding="utf-8").splitlines()
+
+
+PUSH_RUN_STEP = JOBS["changes"].split("      - id: push-run\n", 1)[-1]
+
+
+def test_a_release_commit_has_one_full_run_and_its_pull_request_takes_the_result() -> None:
+    """Run 51931957004 took 11 minutes beside the push run of the same commit: 96 jobs for one pool of 20 runners."""
+    assert 'branches: [main, mvp, "release/**"]' in CI
+    assert "code: ${{ steps.push-run.outputs.run && 'false' || steps.filter.outputs.code }}" in JOBS["changes"]
+    assert "push_run.py" in PUSH_RUN_STEP
+    assert "continue-on-error" not in JOBS["changes"], "a red push run must fail changes, and every required check"
+
+
+@pytest.mark.parametrize(
+    "guard",
+    [
+        "steps.filter.outputs.code == 'true'",
+        "github.event_name == 'pull_request'",
+        "github.event.pull_request.head.repo.full_name == github.repository",
+        "startsWith(github.event.pull_request.head.ref, 'release/')",
+    ],
+)
+def test_only_a_release_pull_request_of_this_repository_skips_its_own_run(guard: str) -> None:
+    condition = PUSH_RUN_STEP.split("env:", 1)[0]
+    assert guard in condition
+    assert "||" not in condition
+
+
+@pytest.mark.parametrize(
+    ("differs", "push_run_exit", "expected"),
+    [(1, 0, (0, "")), (128, 0, (0, "")), (0, 0, (0, "run=7\n")), (0, 1, (1, ""))],
+    ids=["merge-differs", "diff-fails", "push-run-green", "push-run-red"],
+)
+def test_the_push_run_step_never_hides_a_red_run_or_an_untested_merge(
+    tmp_path: Path, differs: int, push_run_exit: int, expected: tuple[int, str]
+) -> None:
+    lines = PUSH_RUN_STEP.split("        run: |\n", 1)[1].splitlines()
+    script = textwrap.dedent("\n".join(line for line in lines if line.startswith("          ")))
+    answer = "echo run=7" if push_run_exit == 0 else f"return {push_run_exit}"
+    stubs = f"git() {{ return {differs}; }}\npython3() {{ {answer}; }}\n"
+    output = tmp_path / "out"
+    output.touch()
+    done = subprocess.run(
+        [shutil.which("bash") or "bash", "-e", "-c", stubs + script],
+        env={**os.environ, "GITHUB_OUTPUT": output.as_posix(), "GITHUB_REPOSITORY": "o/r", "GITHUB_SHA": "m",
+             "HEAD_SHA": "h", "HEAD_REF": "release/1"},
+        capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    assert (done.returncode, output.read_text(encoding="utf-8")) == expected, done.stderr
+
+
+def test_a_release_pull_request_keeps_its_own_sonar_analysis() -> None:
+    """The gate and the ratchet read the pull request, not the branch: only the coverage comes from the push run."""
+    assert "sonar: ${{ steps.filter.outputs.code }}" in JOBS["changes"]
+    assert "run-id: ${{ needs.changes.outputs.push-run }}" in JOBS["sonar"]
+    for step in ("SonarCloud scan", "Sonar ratchet"):
+        condition = JOBS["sonar"].split(f"- name: {step}", 1)[1].split("needs.changes.outputs.", 1)[1]
+        assert condition.startswith("sonar != 'false'"), step
 
 
 def test_wheel_uses_its_own_change_output() -> None:
@@ -629,7 +729,7 @@ def test_the_sonar_scanner_cache_is_keyed_and_pinned() -> None:
 
 def test_coverage_still_checks_the_coverage_leg_after_the_docs_only_exit() -> None:
     body = JOBS["coverage"]
-    assert "Docs-only change; coverage check is a no-op." in body
+    assert "Docs-only change, or passed in the push run of this commit; coverage check is a no-op." in body
     assert 'test "${{ needs.coverage-shard.result }}" = success' in body.split("Docs-only change", 1)[1]
 
 
@@ -703,7 +803,26 @@ def _matrix_jobs(body: str) -> int:
 def test_the_job_count_never_rises() -> None:
     """Every job pays setup and a slot in a 20-runner pool: lower these pins when a job goes, never raise them."""
     assert len(JOBS) == 19
-    assert sum(_matrix_jobs(body) for body in JOBS.values()) == 52
+    assert sum(_matrix_jobs(body) for body in JOBS.values()) == 51
+
+
+SECOND_WAVE = {"test-shard-locked", "lowest-shard", "no-sqlalchemy-shard", "live"}
+
+
+def test_the_jobs_that_set_the_wall_are_queued_before_the_other_legs() -> None:
+    """GitHub serves an older batch of jobs first: the second wave waits for `ui`, whatever its result."""
+    heavy = {name for name, body in JOBS.items() if _matrix_jobs(body) > 1} - {"test"} | {"lint", "vitest", "wheel"}
+    assert heavy >= SECOND_WAVE
+    for name in heavy:
+        needs, condition = (
+            next(line for line in JOBS[name].splitlines() if line.startswith(f"    {key}: ")).split(": ", 1)[1]
+            for key in ("needs", "if")
+        )
+        if name in SECOND_WAVE:
+            assert needs.startswith("[changes, ui]"), name
+            assert condition.startswith("${{ !cancelled() && needs.changes.outputs.code == 'true'"), name
+        else:
+            assert needs.split(" #")[0] == "changes", name
 
 
 def test_the_required_critical_path_is_listed_before_live() -> None:
@@ -918,7 +1037,7 @@ def test_locked_ubuntu_312_and_314_run_on_push_only() -> None:
         "ubuntu-latest3.12": [(i, 4) for i in range(1, 5)],
         "ubuntu-latest3.14": [(i, 4) for i in range(1, 5)],
     }
-    assert "if: needs.changes.outputs.code == 'true' && github.event_name != 'pull_request'" in locked
+    assert "needs.changes.outputs.code == 'true' && github.event_name != 'pull_request' }}" in locked
     assert set(_legs("test-shard")) == {"windows-latest3.14"}, "the pull-request job is the Windows leg alone"
     assert "github.event_name" not in JOBS["test-shard"]
     assert re.search(r"^  workflow_dispatch:", _on_header(), re.MULTILINE), "dispatch must run the locked legs too"
@@ -1032,7 +1151,8 @@ def test_the_nightly_passes_its_matrix_legs_to_the_check() -> None:
 
 
 def test_the_nightly_pins_the_oracle_legs_ci_pins() -> None:
-    ci = {key: legs for key, _, legs in _live_rows(CI)}
+    # The SQLite leg needs no server, so only CI runs it (in its mysql84 job).
+    ci = {key: legs.replace(" sqlite-default=2817", "") for key, _, legs in _live_rows(CI)}
     assert _live_rows(NIGHTLY_LIVE) == [(key, image, ci[key]) for key, image in NIGHTLY_IMAGES]
 
 
@@ -1073,3 +1193,16 @@ def test_release_sbom_is_built_outside_the_publishing_job() -> None:
     assert "cyclonedx" not in publish
     release_files = publish.split("files:", 1)[1].split("generate_release_notes:", 1)[0]
     assert ".cdx.json" in release_files
+
+
+def test_the_tests_skipped_under_coverage_run_in_the_coverage_job_without_it() -> None:
+    from scripts.ci.timing_files import uncovered_tests
+
+    budgets = [step for step in _split_steps(JOBS["coverage-shard"]) if BUDGETS_ARGS in step]
+    assert "@${{ runner.temp }}/uncovered.args" in budgets[0]
+    marked = sum(
+        len(re.findall(r"^@pytest\.mark\.uncovered\b", path.read_text(encoding="utf-8"), re.MULTILINE))
+        for path in Path(__file__).parent.rglob("test_*.py")
+    )
+    assert marked > 0
+    assert len(uncovered_tests()) == marked

@@ -276,6 +276,13 @@ def test_header_attribute_values_go_through_text_masking():
     assert "hunter2" not in attribute(first_span(buf), "http.request.header.x_note")
 
 
+@pytest.mark.parametrize("name", ["x-bootui-assessment-id", "x_bootui_pentest_self"])
+def test_an_assessment_header_attribute_is_masked(name: str):
+    buf = buffer()
+    buf.add(span(attributes={f"http.request.header.{name}": ("run-41c9",)}))
+    assert "run-41c9" not in attribute(first_span(buf), f"http.request.header.{name}")
+
+
 SQL_ERROR = (
     "IntegrityError: (psycopg.errors.UniqueViolation) duplicate key value violates unique constraint\n"
     "DETAIL:  Key (email)=(alice@example.com) already exists.\n"

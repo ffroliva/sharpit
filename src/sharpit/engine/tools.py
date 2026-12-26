@@ -13,9 +13,8 @@ from __future__ import annotations
 
 import asyncio
 import sys
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Final, Literal, cast
 
 from sharpit.engine import appsource, sqla
@@ -40,15 +39,17 @@ from sharpit.engine.collectors.restapi.service import RestApiService
 from sharpit.engine.collectors.threads import threads_report
 from sharpit.engine.collectors.vulns.epss import EpssClient
 from sharpit.engine.collectors.vulns.inventory import inventory
-from sharpit.engine.collectors.vulns.osv import OsvClient
-from sharpit.engine.collectors.vulns.service import VulnerabilityService
+from sharpit.engine.collectors.vulns.service import VulnerabilityService, select_provider
 from sharpit.engine.context import SharpitContext
+from sharpit.engine.endpoints import endpoint_targets
 from sharpit.engine.lowfootprint import LowFootprintService
 from sharpit.engine.paging import paged
 from sharpit.engine.singleflight import SingleFlight
 from sharpit.engine.sources import sqlite
 from sharpit.engine.spi import ApiModel, HostLoopProvider
 from sharpit.engine.sqla import sql_trace_unavailable_reason
+from sharpit.engine.tools_lowfootprint import RESUME_HINT
+from sharpit.engine.vulnerability_view import VULNERABILITIES_DEFAULT_LIMIT, vulnerabilities_view
 
 Via = Literal["mcp", "cli"]
 
@@ -86,13 +87,6 @@ class ToolCallError(Exception):
         super().__init__(message)
         self.message = message
         self.status = status
-
-
-RESUME_HINT = (
-    "Recording is held by low-footprint mode, not a quiet application. "
-    "Call disable_low_footprint (sharpit low-footprint disable) to resume; cleared data is gone. "
-    "Native statistics and Java-agent instrumentation may still run."
-)
 
 
 def low_footprint_resume_error(tool_name: str) -> ToolCallError:
@@ -151,6 +145,8 @@ _QUERY_LIMIT: dict[str, Any] = {
     },
     "additionalProperties": False,
 }
+_OFFSET: dict[str, Any] = {"type": "integer", "minimum": 0, "default": 0}
+_QUERY_LIMIT_OFFSET: dict[str, Any] = {**_QUERY_LIMIT, "properties": {**_QUERY_LIMIT["properties"], "offset": _OFFSET}}
 _VULNERABILITIES_QUERY_LIMIT: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -186,7 +182,7 @@ _RULE_VIOLATIONS: dict[str, Any] = {  # BootUiMcpService.schema RULE_VIOLATIONS
             "minLength": 1,
             "description": "The cached report's violationDetails.scanId. Never starts a scan.",
         },
-        "offset": {"type": "integer", "minimum": 0, "default": 0},
+        "offset": _OFFSET,
         "limit": {
             "type": "integer",
             "minimum": 1,
@@ -202,6 +198,7 @@ _SCHEMA_NAMES = {
     ("limit",): "LIMIT",
     ("query",): "QUERY",
     ("query", "limit"): "QUERY_LIMIT",
+    ("query", "limit", "offset"): "QUERY_LIMIT_OFFSET",
     ("id",): "ID",
     ("id", "scanId", "offset", "limit"): "RULE_VIOLATIONS",
 }
@@ -221,13 +218,13 @@ _ADVISOR_GUIDANCE = (  # McpToolDescriptions.advisorGuidance
 def vulnerability_service(ctx: SharpitContext) -> VulnerabilityService:
     """The per-install service, shared by the REST routes and the tools (seeded in tests under the same key)."""
     settings = ctx.settings
-    timeout = settings.vulnerabilities_request_timeout
+    epss_uri = settings.vulnerabilities_epss_base_uri
     return ctx.lazy(
         "vulnerabilities",
         lambda: VulnerabilityService(
             settings,
-            OsvClient(settings.vulnerabilities_osv_base_uri, timeout),
-            EpssClient(settings.vulnerabilities_epss_base_uri, timeout),
+            select_provider(settings, ctx.masker),
+            None if epss_uri is None else EpssClient(epss_uri, settings.vulnerabilities_request_timeout),
             inventory,
             dismissal_store(ctx),
             ctx.single_flight,
@@ -237,7 +234,7 @@ def vulnerability_service(ctx: SharpitContext) -> VulnerabilityService:
 
 def dismissal_store(ctx: SharpitContext) -> DismissalStore:
     """The one per-install store every advisor and the dismissed-rules routes share."""
-    return ctx.lazy("dismissals", lambda: DismissalStore(Path(ctx.settings.state_dir)))
+    return ctx.lazy("dismissals", lambda: DismissalStore.for_settings(ctx.settings))
 
 
 _NO_ROUTE_MODEL = ApiModel((), (), ("This framework adapter does not expose route details.",), exposure_available=False)
@@ -246,8 +243,20 @@ _NO_ROUTE_MODEL = ApiModel((), (), ("This framework adapter does not expose rout
 def rest_api_source_index(ctx: SharpitContext) -> appsource.SourceIndex | None:
     """The host's source index the error-contract panel and the REST API rules both read; None: no app root found."""
     app = getattr(ctx.introspector, "app", None)
-    root = appsource.resolve_app_root(app, sys.modules, app_package=ctx.settings.app_package)
-    return appsource.build_index(root) if root is not None else None
+    reasons: list[str] = []
+    root = appsource.resolve_app_root(
+        app,
+        sys.modules,
+        app_package=ctx.settings.app_package,
+        reasons=reasons,
+        endpoints=endpoint_targets(ctx.introspector),
+    )
+    if root is None:
+        return None
+    index = appsource.build_index(root)
+    if reasons:
+        index.limitations[:0] = reasons
+    return index
 
 
 def pentesting_source_index(ctx: SharpitContext) -> appsource.SourceIndex | None:
@@ -383,210 +392,7 @@ def _log_tail_view(ctx: SharpitContext, query: str | None, limit: int) -> dict[s
     return {"entries": lines[::-1], "page": page}
 
 
-VULNERABILITIES_DEFAULT_LIMIT: Final[int] = 10  # McpAgentViews constants
-ADVISORIES_PER_DEPENDENCY: Final[int] = 5
-ADVISORY_LIST_ITEMS: Final[int] = 3
-CANDIDATE_PREVIEW_ITEMS: Final[int] = 2
 INVENTORY_DEFAULT_LIMIT: Final[int] = 25
-_EMPTY_ASSESSMENT: Mapping[str, Any] = {}
-
-
-def _unassessed_count(dep: dict[str, Any]) -> int:
-    return int(_assessment(dep).get("unassessedAdvisoryCount", 0))
-
-
-def _mapping(value: Any) -> Mapping[str, Any]:
-    """``value``, which the caller has already checked is a mapping, as a typed one."""
-    return cast("Mapping[str, Any]", value)
-
-
-def _assessment(dep: dict[str, Any]) -> Mapping[str, Any]:
-    raw = dep.get("assessment")
-    return _mapping(raw) if isinstance(raw, Mapping) else _EMPTY_ASSESSMENT
-
-
-def _vulnerability_sort_key(dep: dict[str, Any]) -> int:
-    if dep["vulnerabilityCount"] > 0:
-        return 0
-    return 1 if _unassessed_count(dep) > 0 else 2
-
-
-def _compact_candidates(
-    ids: list[str],
-    count: int,
-    needle: str,
-    mask: Callable[[str | None], str | None],
-) -> tuple[list[str], int, int]:
-    ranked = sorted(ids, key=lambda cid: not (bool(needle) and needle in cid.lower()))
-    kept = [m for cid in ranked[:CANDIDATE_PREVIEW_ITEMS] if (m := mask(cid)) is not None]
-    return kept, len(kept), max(0, count - len(kept))
-
-
-def _advisories_summary(
-    listed: int,
-    omitted: int,
-    details_omitted: int,
-    unassessed_candidates: int,
-    candidate_ids_listed: int,
-    candidate_ids_omitted: int,
-) -> dict[str, Any]:
-    hint = (
-        None
-        if omitted == 0 and details_omitted == 0 and unassessed_candidates == 0
-        else (
-            f"Each listed dependency keeps at most {ADVISORIES_PER_DEPENDENCY} advisories with masked details "
-            f"(detailsOmitted is 0) and at most {ADVISORY_LIST_ITEMS} aliases, references, and fixedVersions; "
-            "listed and omitted include dismissed advisories. Without query, clean dependencies are omitted; "
-            "a query matches packageName, version, advisory IDs, aliases, and unassessedAdvisoryIds "
-            "(case-insensitive substring) across all dependencies without lifting the "
-            f"{ADVISORIES_PER_DEPENDENCY}-advisory cap. unassessedCandidates counts candidate associations across "
-            "the full report before filtering or paging, not findings. candidateIdsListed and "
-            "candidateIdsOmitted describe the listed dependencies; each keeps at most "
-            f"{CANDIDATE_PREVIEW_ITEMS} candidate IDs, query matches first (dropped under METADATA_ONLY exposure). "
-            "Query a candidate ID to bring it into the preview."
-        )
-    )
-    return {
-        "listed": listed,
-        "omitted": omitted,
-        "detailsOmitted": details_omitted,
-        "perDependency": ADVISORIES_PER_DEPENDENCY,
-        "unassessedCandidates": unassessed_candidates,
-        "candidateIdsListed": candidate_ids_listed,
-        "candidateIdsOmitted": candidate_ids_omitted,
-        "hint": hint,
-    }
-
-
-def _vulnerabilities_view(ctx: SharpitContext, query: str | None, limit: int) -> dict[str, Any]:
-    """``McpAgentViews.vulnerabilities``: dependencies with findings or unassessed candidates (any dependency
-    under a ``query``), capped, each with at most 5 advisories and 3 items per advisory list, plus ``advisories``
-    and ``page``. Free text is masked; the cached report is never mutated."""
-    report = vulnerability_service(ctx).report()
-    raw_deps: list[dict[str, Any]] = report["dependencies"]
-    needle = (query or "").strip().lower()
-    deps = raw_deps if needle else [d for d in raw_deps if d["vulnerabilityCount"] > 0 or _unassessed_count(d) > 0]
-    ordered = sorted(deps, key=_vulnerability_sort_key)
-    page_deps, page = paged(ordered, query, None, limit, _dependency_text)
-    mask = ctx.masker.mask_text
-    compacted: list[dict[str, Any]] = []
-    listed = omitted = candidate_listed = candidate_omitted = 0
-    for dep in page_deps:
-        item, dep_listed, dep_omitted, dep_c_listed, dep_c_omitted = _compact_dependency(dep, mask, needle)
-        compacted.append(item)
-        listed += dep_listed
-        omitted += dep_omitted
-        candidate_listed += dep_c_listed
-        candidate_omitted += dep_c_omitted
-    unassessed_total = sum(_unassessed_count(d) for d in raw_deps)
-    advisories = _advisories_summary(listed, omitted, 0, unassessed_total, candidate_listed, candidate_omitted)
-    return {
-        **report,
-        "scan": {**report["scan"], "message": mask(report["scan"]["message"])},
-        "dependencies": compacted,
-        "advisories": advisories,
-        "page": page,
-    }
-
-
-def _dependency_text(dep: dict[str, Any]) -> list[str | None]:
-    vulns = dep["vulnerabilities"]
-    aliases = (a for v in vulns for a in v["aliases"])
-    assessment = _assessment(dep)
-    unassessed = cast("Sequence[str]", assessment.get("unassessedAdvisoryIds") or ())
-    return [
-        dep["packageName"],
-        dep.get("version"),
-        *(v["id"] for v in vulns),
-        *aliases,
-        *unassessed,
-        *_license_terms(dep),
-    ]
-
-
-def _license_terms(dep: Mapping[str, Any]) -> list[str | None]:
-    evidence = dep.get("license")
-    if not isinstance(evidence, Mapping):
-        return []
-    license_evidence = _mapping(evidence)
-    entries = license_evidence.get("entries", ())
-    if not isinstance(entries, Sequence):
-        return []
-    terms: list[str | None] = []
-    for raw_entry in cast("Sequence[Any]", entries):
-        if not isinstance(raw_entry, Mapping):
-            continue
-        entry = _mapping(raw_entry)
-        terms.extend((entry.get("value"), entry.get("spdxId")))
-        category = entry.get("category")
-        if isinstance(category, str):
-            terms.extend((category, category.replace("_", " ")))
-    return terms
-
-
-def _compact_dependency(
-    dep: dict[str, Any], mask: Callable[[str | None], str | None], needle: str
-) -> tuple[dict[str, Any], int, int, int, int]:
-    vulns = dep["vulnerabilities"]
-    kept = vulns[:ADVISORIES_PER_DEPENDENCY]
-    advisories = [
-        {
-            **v,
-            "summary": mask(v["summary"]),
-            "details": mask(v["details"]),
-            **{key: v[key][:ADVISORY_LIST_ITEMS] for key in ("aliases", "references", "fixedVersions")},
-        }
-        for v in kept
-    ]
-    summary = {"total": len(vulns), "returned": len(kept), "truncated": len(kept) < len(vulns)}
-    result: dict[str, Any] = {**dep, "vulnerabilities": advisories, "advisories": summary}
-    evidence = dep.get("license")
-    if isinstance(evidence, Mapping):
-        result["license"] = _compact_license(_mapping(evidence), needle)
-    assessment = _assessment(dep)
-    c_listed = c_omitted = 0
-    if assessment is not _EMPTY_ASSESSMENT:
-        ids = [str(item) for item in cast("Iterable[Any]", assessment.get("unassessedAdvisoryIds") or ())]
-        count = int(assessment.get("unassessedAdvisoryCount", 0))
-        kept_ids, c_listed, c_omitted = _compact_candidates(ids, count, needle, mask)
-        result["assessment"] = {**assessment, "unassessedAdvisoryIds": kept_ids}
-    return result, len(kept), len(vulns) - len(kept), c_listed, c_omitted
-
-
-def _license_matches(entry: Mapping[str, Any], needle: str) -> bool:
-    category = entry.get("category")
-    return any(
-        isinstance(value, str) and needle in value.lower()
-        for value in (
-            entry.get("value"),
-            entry.get("spdxId"),
-            category,
-            category.replace("_", " ") if isinstance(category, str) else None,
-        )
-    )
-
-
-def _compact_license(evidence: Mapping[str, Any], needle: str) -> dict[str, Any]:
-    raw_entries = evidence.get("entries", ())
-    entries: list[Mapping[str, Any]] = []
-    if isinstance(raw_entries, Sequence) and not isinstance(raw_entries, (str, bytes)):
-        entries.extend(
-            _mapping(raw_entry) for raw_entry in cast("Sequence[Any]", raw_entries) if isinstance(raw_entry, Mapping)
-        )
-    matching = sorted(entries, key=lambda entry: not (bool(needle) and _license_matches(entry, needle)))
-    incomplete = bool(evidence.get("incomplete")) or len(matching) > 1
-    compacted: list[dict[str, Any]] = []
-    for entry in matching[:1]:
-        value = entry.get("value")
-        if isinstance(value, str) and len(value) > 40:
-            value = value[:40]
-            incomplete = True
-        spdx_id = entry.get("spdxId")
-        if isinstance(spdx_id, str) and len(spdx_id) > 40:
-            spdx_id = None
-            incomplete = True
-        compacted.append({**entry, "value": value, "spdxId": spdx_id})
-    return {"entries": compacted, "incomplete": incomplete}
 
 
 def log_tail_lines(ctx: SharpitContext) -> list[dict[str, Any]]:
@@ -638,40 +444,43 @@ _BASE_TOOLS: tuple[Tool, ...] = (
         "query hits, so `matched: 0` means this query found nothing, not that the property is "
         "absent — retry with a shorter query before concluding it is unset. Secret-like "
         "configuration values are masked; prefer a narrow query.",
-        _QUERY_LIMIT,
+        _QUERY_LIMIT_OFFSET,
         "config",
         False,
         # BootUI McpAgentViews.config: the browser's completion metadata is dropped, every other key kept
-        lambda c, a: {**config_report(c.ctx, a["query"], None, False, None, a["limit"]), "propertySuggestions": []},
+        lambda c, a: {
+            **config_report(c.ctx, a["query"], None, False, a["offset"], a["limit"]),
+            "propertySuggestions": [],
+        },
     ),
     Tool(
         "get_mappings",
         "Search request routes and handlers and return a bounded result, including the application's effective "
         "`basePath` prefix when configured. Use a path, HTTP concept, or handler name as the query when locating "
         "an endpoint.",
-        _QUERY_LIMIT,
+        _QUERY_LIMIT_OFFSET,
         "mappings",
         False,
-        lambda c, a: mappings_flat(c.ctx, a["query"], None, a["limit"]),
+        lambda c, a: mappings_flat(c.ctx, a["query"], a["offset"], a["limit"]),
     ),
     Tool(
         "get_loggers",
         "Search configured loggers by case-insensitive name and return their configured and effective "
         "levels, bounded by limit. Use to confirm actual logging levels before or after a code or "
         "configuration change.",
-        _QUERY_LIMIT,
+        _QUERY_LIMIT_OFFSET,
         "loggers",
         False,
-        lambda _c, a: loggers_report(a["query"], None, a["limit"]),
+        lambda _c, a: loggers_report(a["query"], a["offset"], a["limit"]),
     ),
     Tool(
         "get_beans",
         "Search FastAPI beans (dependency providers, middleware and the lifespan handler) by name or type and "
         "return a bounded result. Use this to verify runtime wiring, not as proof that a bean is exercised.",
-        _QUERY_LIMIT,
+        _QUERY_LIMIT_OFFSET,
         "beans",
         False,
-        lambda c, a: beans_report(c.ctx, a["query"], None, None, a["limit"]),
+        lambda c, a: beans_report(c.ctx, a["query"], None, a["offset"], a["limit"]),
     ),
     Tool(
         "get_http_exchanges",
@@ -789,7 +598,8 @@ _BASE_TOOLS: tuple[Tool, ...] = (
         "get_database_connection_pools",
         "Return each registered SQLAlchemy engine's connection pool: settings and live counters (checked out, idle, "
         "total). Reads counters only; never borrows a connection. A pool class that keeps no statistics is listed as "
-        "unavailable.",
+        "unavailable. The counters are those of this moment; call get_database_connection_pool_sizing (sharpit db "
+        "pool-sizing) for what the recorded checkouts say about each pool's maximum size and hold times.",
         _NONE,
         "database-connection-pools",
         False,
@@ -808,33 +618,36 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         "get_vulnerabilities_report",
-        "Return the Dependencies advisor's cached vulnerability report, or the local dependency inventory before "
-        "the first scan, without contacting OSV.dev or any other network service. Inspect `scan.status`, "
-        "`scan.message`, `coverage` and `scan.packagesSkipped` before interpreting absent findings. Partial results "
-        "retain available evidence; UNKNOWN severity is not zero risk. Coverage describes the inventory provider's "
-        "accounting, not shaded-library discovery or exploitability. Triage decisions are CycloneDX VEX statements: "
-        "CONFIRMED stays active; ACCEPTED_RISK is not resolved and projects to VEX exploitable with will_not_fix; "
-        "legacy DISMISSED has no inferred VEX state. Local licence evidence is informational and does not change "
-        "vulnerability scoring; an empty or incomplete preview is not clearance. Each dependency retains at most "
-        "one licence entry in this compact view. Lists dependencies with findings or unassessed candidates unless "
-        "`query` is given (default limit 10), at most 5 advisories each. Query matches package names, versions, "
-        "advisory IDs and aliases, licence values, SPDX identifiers, and categories.",
+        "Return the Dependencies advisor's cached vulnerability report, or the local dependency inventory before the "
+        "first scan, without contacting the configured vulnerability provider or any other network service. Inspect "
+        "`scan.status`, `scan.message`, `coverage` and `scan.packagesSkipped` before interpreting absent findings. "
+        "Partial results retain available evidence; UNKNOWN severity is not zero risk. Coverage describes the "
+        "inventory provider's accounting, not vendored-library discovery or exploitability. Triage decisions are "
+        "CycloneDX VEX statements: CONFIRMED stays active; ACCEPTED_RISK is not resolved and projects to VEX "
+        "exploitable with will_not_fix; legacy DISMISSED has no inferred VEX state. Local licence evidence is "
+        "informational and does not change vulnerability scoring; an empty or incomplete preview is not clearance. "
+        "Each dependency retains at most one licence entry in this compact view. Lists dependencies with findings or "
+        "unassessed candidates unless `query` is given (default limit 10), at most 5 advisories each. Query matches "
+        "package names, versions, advisory IDs and aliases, licence values, SPDX identifiers, and categories.",
         _VULNERABILITIES_QUERY_LIMIT,
         "vulnerabilities",
         False,
-        lambda c, a: _vulnerabilities_view(c.ctx, a["query"], a["limit"]),
+        lambda c, a: vulnerabilities_view(
+            vulnerability_service(c.ctx).report(), a["query"], a["limit"], c.ctx.masker.mask_text
+        ),
         VULNERABILITIES_DEFAULT_LIMIT,
     ),
     Tool(
         "vulnerabilities_scan",
-        "Run the Dependencies advisor's explicit OSV.dev scan for known vulnerabilities in this application's "
-        "dependencies and return severity-ranked findings. This sends package names/versions to OSV and, when "
-        "enabled, CVE ids to FIRST for optional EPSS enrichment; run only with approval. Check `scan.status`, "
-        "`scan.message`, `coverage` and `scan.packagesSkipped`: partial or unknown evidence is not a clean result, "
-        "and inventory coverage does not prove reachability. Fixed versions are supported affected-interval "
-        "candidates, not verified installable upgrades. Verify compatibility before changing a dependency. EPSS is "
-        "the highest available per-CVE probability, not a combined probability or severity; optional enrichment "
-        "failure retains OSV findings. Read the cached report with get_vulnerabilities_report without scanning again.",
+        "Run the Dependencies advisor's explicit vulnerability scan (OSV.dev by default) for known vulnerabilities "
+        "in this application's dependencies and return severity-ranked findings. This sends package names/versions "
+        "to the configured vulnerability provider and, when enabled, CVE ids to FIRST for optional EPSS enrichment; "
+        "run only with approval. Check `scan.status`, `scan.message`, `coverage` and `scan.packagesSkipped`: partial "
+        "or unknown evidence is not a clean result, and inventory coverage does not prove reachability. Fixed "
+        "versions are supported affected-interval candidates, not verified installable upgrades. Verify "
+        "compatibility before changing a dependency. EPSS is the highest available per-CVE probability, not a "
+        "combined probability or severity; optional enrichment failure retains provider findings. Read the cached "
+        "report with get_vulnerabilities_report without scanning again.",
         _NONE,
         "vulnerabilities",
         True,

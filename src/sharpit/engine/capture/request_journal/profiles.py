@@ -230,9 +230,20 @@ def _index_entries(
     return entries, anchor, ai_calls, collections, ai_owners
 
 
+NOT_SAMPLED_NOTE = (
+    "Request sampling did not select this request: only its failed and slow work and its evidence were recorded, so "
+    "the timeline and the touched resources are incomplete."
+)
+
+
+def _sampled(event: Mapping[str, object]) -> bool:
+    return event.get("childrenSampled") is not False
+
+
 def _append_notes(
     notes: list[str],
     *,
+    sampled: bool,
     is_http: bool,
     usage: object,
     children: list[tuple[int, dict[str, object]]],
@@ -240,6 +251,8 @@ def _append_notes(
     horizon: int | None,
     start: int,
 ) -> None:
+    if not sampled:
+        notes.append(NOT_SAMPLED_NOTE)
     if any(ev.get("source") == "sql" and not is_sql_executed(ev) for _, ev in children):
         notes.append("Unverified SQL captures do not establish execution, database time, or touched tables.")
     if not is_http:
@@ -314,13 +327,25 @@ def profile_from_events(
         route = http_route(anchor)
         route_label = route
         status_code = int_or_none(anchor.get("status"))
-        comparison = route_comparison(route, duration_micros, records.get("http", ()))
+        # a negative sequence or a request that is not sampled: kept only because it failed or was slow, so it would
+        # move the route's percentiles
+        sample = [ev for seq, ev in entries if seq >= 0 and ev.get("source") == "http" and _sampled(ev)]
+        comparison = route_comparison(route, duration_micros, sample)
     else:
         usage = None
         route_label = execution_label(anchor)
         status_code = None
         comparison = None
-    _append_notes(notes, is_http=is_http, usage=usage, children=children, status=status, horizon=horizon, start=start)
+    _append_notes(
+        notes,
+        sampled=_sampled(anchor),
+        is_http=is_http,
+        usage=usage,
+        children=children,
+        status=status,
+        horizon=horizon,
+        start=start,
+    )
     return {
         "available": True,
         "unavailableReason": None,

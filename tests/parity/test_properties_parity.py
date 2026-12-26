@@ -1,4 +1,4 @@
-"""Sharpit settings parity against the BootUI 2.7.0 property fixture."""
+"""Sharpit settings parity against the BootUI 2.8.0 property fixture."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from sharpit.engine.masking import Exposure
 from sharpit.settings import load_settings
 from sharpit.settings_registry import SPECS, UNSET
 
-_FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "bootui" / "2.7.0" / "properties.json"
+_FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "bootui" / "2.8.0" / "properties.json"
 _STATUS = Path(__file__).with_name("properties_status.json")
 
 pytestmark = [
@@ -22,6 +22,7 @@ pytestmark = [
     pytest.mark.bootui("prop:bootui.activity.n-plus-one-threshold"),
     pytest.mark.bootui("prop:bootui.activity.request-slow-threshold-ms"),
     pytest.mark.bootui("prop:bootui.advisors.max-retained-violations"),
+    pytest.mark.bootui("prop:bootui.advisors.require-dismissal-note"),
     pytest.mark.bootui("prop:bootui.agent.security-sinks.request-values"),
     pytest.mark.bootui("prop:bootui.ai.max-recent-chats"),
     pytest.mark.bootui("prop:bootui.ai.show-content-capture-banner"),
@@ -29,23 +30,10 @@ pytestmark = [
     pytest.mark.bootui("prop:bootui.allow-non-localhost"),
     pytest.mark.bootui("prop:bootui.allowed-hosts"),
     pytest.mark.bootui("prop:bootui.authentication.token"),
-    pytest.mark.bootui("prop:bootui.claude-code.allow-raw-reveal"),
-    pytest.mark.bootui("prop:bootui.claude-code.enabled"),
-    pytest.mark.bootui("prop:bootui.claude-code.max-events-per-session"),
-    pytest.mark.bootui("prop:bootui.claude-code.max-parsed-sessions"),
-    pytest.mark.bootui("prop:bootui.claude-code.max-sessions"),
-    pytest.mark.bootui("prop:bootui.claude-code.session-state-dir"),
-    pytest.mark.bootui("prop:bootui.claude-code.stream-debounce"),
     pytest.mark.bootui("prop:bootui.cli.enabled"),
     pytest.mark.bootui("prop:bootui.cli.execution-timeout"),
     pytest.mark.bootui("prop:bootui.cli.max-concurrent-calls"),
     pytest.mark.bootui("prop:bootui.cli.max-results"),
-    pytest.mark.bootui("prop:bootui.copilot.enabled"),
-    pytest.mark.bootui("prop:bootui.copilot.max-events-per-session"),
-    pytest.mark.bootui("prop:bootui.copilot.max-parsed-sessions"),
-    pytest.mark.bootui("prop:bootui.copilot.max-sessions"),
-    pytest.mark.bootui("prop:bootui.copilot.session-state-dir"),
-    pytest.mark.bootui("prop:bootui.copilot.stream-debounce"),
     pytest.mark.bootui("prop:bootui.dev-services.restart-enabled"),
     pytest.mark.bootui("prop:bootui.disabled-profiles"),
     pytest.mark.bootui("prop:bootui.email.dev-trap"),
@@ -58,15 +46,6 @@ pytestmark = [
     pytest.mark.bootui("prop:bootui.exceptions.max-stack-frames"),
     pytest.mark.bootui("prop:bootui.expose-values"),
     pytest.mark.bootui("prop:bootui.free-on-idle.enabled"),
-    pytest.mark.bootui("prop:bootui.github.allowed-api-hosts"),
-    pytest.mark.bootui("prop:bootui.github.api-enabled"),
-    pytest.mark.bootui("prop:bootui.github.max-api-calls"),
-    pytest.mark.bootui("prop:bootui.github.max-issues"),
-    pytest.mark.bootui("prop:bootui.github.max-pull-requests"),
-    pytest.mark.bootui("prop:bootui.github.max-security-alerts"),
-    pytest.mark.bootui("prop:bootui.github.max-workflow-runs"),
-    pytest.mark.bootui("prop:bootui.github.quota-safety-threshold"),
-    pytest.mark.bootui("prop:bootui.github.request-timeout"),
     pytest.mark.bootui("prop:bootui.http-exchanges.max-exchanges"),
     pytest.mark.bootui("prop:bootui.http-exchanges.expose-request-id-header"),
     pytest.mark.bootui("prop:bootui.mask-secrets"),
@@ -106,6 +85,7 @@ pytestmark = [
     pytest.mark.bootui("prop:bootui.sql-trace.max-sql-length"),
     pytest.mark.bootui("prop:bootui.sql-trace.n-plus-one-threshold"),
     pytest.mark.bootui("prop:bootui.sql-trace.recording"),
+    pytest.mark.bootui("prop:bootui.sql-trace.reserved-share-percent"),
     pytest.mark.bootui("prop:bootui.sql-trace.slow-query-threshold-millis"),
     pytest.mark.bootui("prop:bootui.startup.capacity"),
     pytest.mark.bootui("prop:bootui.startup.enabled"),
@@ -116,12 +96,25 @@ pytestmark = [
     pytest.mark.bootui("prop:bootui.transactions.slow-transaction-threshold-millis"),
     pytest.mark.bootui("prop:bootui.trust-container-gateway"),
     pytest.mark.bootui("prop:bootui.trusted-proxies"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.dependency-track.api-key"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.dependency-track.base-uri"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.dependency-track.include-suppressed"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.dependency-track.project-name"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.dependency-track.project-uuid"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.dependency-track.project-version"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.enabled"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.epss-base-uri"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.epss-enabled"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.max-advisories"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.max-packages"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.nexus-iq.application-id"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.nexus-iq.base-uri"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.nexus-iq.stage-id"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.nexus-iq.token"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.nexus-iq.username"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.osv-base-uri"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.osv-enabled"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.provider"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.request-timeout"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.scan-timeout"),
 ]
@@ -176,6 +169,19 @@ def _expected_default(value: Any) -> Any:
     return value
 
 
+_TEXT_FIELDS = {
+    "authentication_token",
+    "vulnerabilities_dependency_track_api_key",
+    "vulnerabilities_dependency_track_project_name",
+    "vulnerabilities_dependency_track_project_uuid",
+    "vulnerabilities_dependency_track_project_version",
+    "vulnerabilities_nexus_iq_application_id",
+    "vulnerabilities_nexus_iq_stage_id",
+    "vulnerabilities_nexus_iq_token",
+    "vulnerabilities_nexus_iq_username",
+}
+
+
 def _samples(default: Any, field: str) -> tuple[str, Any, str | None] | None:
     if isinstance(default, bool):
         return ("false" if default else "true"), not default, "invalid-bool"
@@ -183,16 +189,18 @@ def _samples(default: Any, field: str) -> tuple[str, Any, str | None] | None:
         return str(default + 1), default + 1, "invalid-int"
     if isinstance(default, float):
         return f"{default + 1}s", default + 1, "invalid-duration"
-    if isinstance(default, tuple) or field == "authentication_token":
+    if isinstance(default, tuple) or field in _TEXT_FIELDS:
         return "parity-item", ("parity-item",) if isinstance(default, tuple) else "parity-item", None
-    if field in {"enabled", "trust_container_gateway", "mcp_enabled", "copilot_enabled", "claude_code_enabled"}:
+    if field in {"enabled", "trust_container_gateway", "mcp_enabled"}:
         return "ON", "ON", "invalid-mode"
-    if field in {"copilot_session_state_dir", "claude_code_session_state_dir"}:
-        return "/custom/dir", "/custom/dir", None
     if field == "expose_values":
         return "FULL", Exposure.FULL, "invalid-exposure"
-    if field in {"vulnerabilities_osv_base_uri", "vulnerabilities_epss_base_uri"}:
+    if field.startswith("vulnerabilities_") and field.endswith("_base_uri"):
         return "https://parity.test", "https://parity.test", "file:///invalid"
+    if field == "vulnerabilities_epss_enabled":  # a tri-state: unset follows the provider
+        return "true", True, "invalid-bool"
+    if field == "vulnerabilities_provider":
+        return "nexus-iq", "nexus-iq", None
     return None
 
 

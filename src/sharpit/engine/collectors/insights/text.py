@@ -7,6 +7,7 @@ from collections import Counter
 from collections.abc import Sequence
 
 from sharpit.engine.capture.journal import display_shape
+from sharpit.engine.sqltext import MASK
 
 _FNV_BASIS, _FNV_PRIME, _MASK64 = 0xCBF29CE484222325, 0x100000001B3, (1 << 64) - 1
 
@@ -43,6 +44,12 @@ def quoted(text: str | None) -> str:
 def statement_text(sql: str | None) -> str:
     """``InsightText.statement``: literal-free display shape, quoted to 80 characters."""
     return quoted(display_shape(sql or ""))
+
+
+def statement_ref(sql: str | None) -> str:
+    """``statement_text`` in backticks, or neutral words: a mask inside a sentence would hide everything after it."""
+    shape = display_shape(sql or "")
+    return "a statement with a masked value" if MASK in shape else f"`{quoted(shape)}`"
 
 
 # repeated-selects' default floor (RepeatedSelects.java:44-61); the kind's lane shares these literals, not a copy
@@ -85,3 +92,9 @@ ANONYMOUS_ACCESS_NOT_APPLICABLE = (
     "of this statically: SEC-AUTHZ-002 when no route is secured, SEC-AUTHZ-001 for an unsecured "
     "state-changing route in an otherwise secured app."
 )
+
+
+def checkouts_left_out(requests: int) -> str:
+    return (
+        f"Request sampling left out {counted(requests, 'request')}, whose routine checkouts are not in these figures."
+    )

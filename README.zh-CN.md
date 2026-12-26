@@ -69,7 +69,7 @@ sharpit 默认关闭，只有检测到开发模式时才会启用：`fastapi dev
 
 ![sharpit 总览页](ui/tests/e2e/screenshots/overview-light.png)
 
-**功能概览：** 共 47 个面板。可以在应用运行时调整日志级别、按路由发现 N+1 查询，并按需扫描已安装依赖包中的已知漏洞。
+**功能概览：** 共 44 个面板。可以在应用运行时调整日志级别、按路由发现 N+1 查询，并按需扫描已安装依赖包中的已知漏洞。
 全部面板的浅色和深色截图见 [截图目录](docs/screenshots.md)。
 
 > **状态：alpha（0.12.0；控制台支持 FastAPI 与 Starlette，Flask 支持测试门禁）。** 不支持 Django。更新记录见 [CHANGELOG.md](CHANGELOG.md)。
@@ -85,7 +85,7 @@ sharpit 默认关闭，只有检测到开发模式时才会启用：`fastapi dev
 - 浏览器用令牌换取 `HttpOnly; SameSite=Strict` 的会话 Cookie。开启远程访问但未设置 `SHARPIT_AUTHENTICATION_TOKEN` 时，每个进程会自动生成一个令牌。
 - 看起来像密钥的配置名和值默认脱敏。要显示原值必须显式开启（`SHARPIT_EXPOSE_VALUES=FULL`，或开启 SQL 参数采集），
   开启后 sharpit 会在启动时给出警告。带用户信息的 URL（例如 DSN 里的密钥）同样会被脱敏。
-- 读取面板不会发起网络请求、不会写文件，也不会修改日志级别。只有你主动触发的两个操作会联网：漏洞扫描（OSV 和 EPSS）和 GitHub 信息刷新。
+- 读取面板不会发起网络请求、不会写文件，也不会修改日志级别。只有你主动触发的一个操作会联网：漏洞扫描（OSV 和 EPSS）。
 - 即使上线时忘了删掉 `sharpit.install(app)`：只要环境配置是 `prod` 或 `production`，或者没有开发模式信号，sharpit
   就完全不起作用，`/sharpit` 下所有路径返回 404，也不会挂载任何监听器。这一行为有专门的测试保证。
 
@@ -180,8 +180,8 @@ http://127.0.0.1:8000/sharpit/api/mcp
 
 ## 网络说明
 
-- 读取面板不会访问网络。只有你主动触发的两个操作会联网：依赖漏洞扫描（访问 OSV 和 EPSS 接口）和 GitHub 信息刷新
-  （访问 GitHub API）。在国内网络环境下这两个操作可能较慢或超时，失败原因会显示在操作状态里，不影响其他面板。
+- 读取面板不会访问网络。只有你主动触发的一个操作会联网：依赖漏洞扫描（访问 OSV 和 EPSS 接口）。
+  在国内网络环境下这个操作可能较慢或超时，失败原因会显示在操作状态里，不影响其他面板。
 - 文档站点托管在 GitHub Pages（`ffroliva.github.io`）。访问较慢时，可以在本地离线查看随包附带的文档：
   `sharpit docs` 列出主题，`sharpit docs cli` 阅读某一页，`sharpit docs --search <关键词>` 全文搜索。
 

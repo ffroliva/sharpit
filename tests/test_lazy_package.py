@@ -6,10 +6,8 @@ process running this file has imported everything already.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
-import re
 import subprocess
 import sys
 import textwrap
@@ -46,9 +44,9 @@ STARLETTE_MAPPINGS = {
 }
 
 
-def _python(script: str, **env: str) -> subprocess.CompletedProcess[str]:
+def _python(script: str, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-c", textwrap.dedent(script)],
+        [sys.executable, "-c", textwrap.dedent(script), *args],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -215,12 +213,42 @@ MODULES = sorted(
 )
 
 
-@pytest.mark.parametrize("module", MODULES)
-def test_every_module_imports_as_the_first_sharpit_import(module: str) -> None:
-    # base had none failing: the eager package import loaded the adapter first and hid the cycles
-    done = _python(f"import {module}\n")
-    missing = re.search(r"ModuleNotFoundError: No module named '([^'.]+)", done.stderr)
-    if done.returncode and missing and importlib.util.find_spec(missing[1]) is None:
-        pytest.skip(f"{module} needs the optional {missing[1]!r}, which this environment lacks")
+FIRST_IMPORTS = """
+    import importlib, importlib.util, json, sys, traceback
 
-    assert done.returncode == 0, done.stderr[-2000:]
+    failed = {}
+    for module in json.loads(sys.argv[1]):
+        for name in [name for name in sys.modules if name.partition(".")[0] == "sharpit"]:
+            del sys.modules[name]
+        try:
+            importlib.import_module(module)
+        except BaseException as exc:
+            missing = (exc.name or "").partition(".")[0] if isinstance(exc, ModuleNotFoundError) else ""
+            if not missing or importlib.util.find_spec(missing) is not None:  # else: an optional package is absent
+                failed[module] = traceback.format_exc()[-1500:]
+    print(json.dumps(failed))
+"""
+CHUNKS = 8
+
+
+@pytest.mark.parametrize("chunk", range(CHUNKS))
+def test_every_module_imports_as_the_first_sharpit_import(chunk: int) -> None:
+    # base had none failing: the eager package import loaded the adapter first and hid the cycles. Each import starts
+    # without a sharpit module; a process of its own for each of them cost three minutes on Windows.
+    modules = MODULES[chunk::CHUNKS]
+
+    assert len(modules) > 1
+    assert _last_json(_python(FIRST_IMPORTS, json.dumps(modules))) == {}
+
+
+def test_a_cycle_that_only_a_first_import_shows_is_found(tmp_path: Path) -> None:
+    package = tmp_path / "sharpit"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "one.py").write_text("from sharpit.two import B\nA = 1\n")
+    (package / "two.py").write_text("B = 2\nfrom sharpit.one import A\n")  # imported first, it hides the cycle
+
+    failed = _last_json(_python(FIRST_IMPORTS, json.dumps(["sharpit.two", "sharpit.one"]), PYTHONPATH=str(tmp_path)))
+
+    assert isinstance(failed, dict)
+    assert list(failed) == ["sharpit.one"]

@@ -12,6 +12,7 @@ import threading
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from typing import Any
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -1359,7 +1360,7 @@ def test_a_suspended_transactions_hook_records_nothing_while_another_context_kee
     _hook(handle, "transactions").suspend()
     with engine.connect() as connection, connection.begin():
         pass
-    recorded = recorder.report([])["totalCaptured"]
+    recorded = recorder.report()["totalCaptured"]
     handle.uninstall_capture()
     other.uninstall_capture()
     engine.dispose()
@@ -1374,3 +1375,18 @@ def test_install_gives_the_journal_the_contexts_run_id() -> None:
         assert journal.run_id == handle.context.run_id
     finally:
         handle.uninstall_capture()
+
+
+@pytest.mark.parametrize("raised", [asyncio.CancelledError, GeneratorExit, KeyboardInterrupt, SystemExit])
+def test_the_request_end_guard_lets_everything_but_an_exception_through(raised: type[BaseException]) -> None:
+    wiring = Mock()
+    with pytest.raises(raised), capture_mod._request_end_guard(wiring):
+        raise raised
+    assert wiring.hook_failed.call_count == 0
+
+
+def test_the_request_end_guard_reports_an_exception_and_goes_on() -> None:
+    wiring, error = Mock(), ValueError("x")
+    with capture_mod._request_end_guard(wiring):
+        raise error
+    wiring.hook_failed.assert_called_once_with("request end", error)

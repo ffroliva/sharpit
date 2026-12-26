@@ -5,8 +5,10 @@ import re
 from collections.abc import Callable, Collection, Iterator, Sequence
 
 from sharpit.engine.capture.journal import FAILED, REENTRANT
+from sharpit.engine.capture.route_totals import MAX_ROUTES, RouteTotalsSnapshot
 from sharpit.engine.capture.securitylogs import CAPTURE_UNAVAILABLE_REASON
 from sharpit.engine.collectors.insights.snapshot import Snapshot
+from sharpit.engine.collectors.insights.text import counted
 from sharpit.engine.spi import RouteInfo
 
 UNRECORDED = (
@@ -17,6 +19,10 @@ INVENTORY_UNAVAILABLE = (
     "The application's declared routes could not be read, so the routes no request reached are not listed: "
     "that does not mean every route was exercised."
 )
+CLEARED = (
+    "The recording was cleared during this run, so declared routes absent from the remaining counts "
+    "cannot be classified as not exercised."
+)
 
 
 def list_for(
@@ -26,14 +32,18 @@ def list_for(
     *,
     metadata_only: bool = False,
 ) -> list[str]:
-    if reason := refusal(snapshot):
-        limitations.append(reason)
+    totals = snapshot.route_totals
+    if (reason := refusal(snapshot)) or totals is None:
+        limitations.append(reason or UNRECORDED)
         return []
     if snapshot.ids_withheld or metadata_only:
         limitations.append(
             "Request ids are withheld at METADATA_ONLY exposure, so declared routes cannot be classified as "
             "not exercised (SHARPIT_EXPOSE_VALUES)."
         )
+        return []
+    if reason := _uncounted(snapshot, totals):
+        limitations.append(reason)
         return []
     try:
         routes = declared()
@@ -56,11 +66,14 @@ def list_for(
         return []
     # a template-less label is the request path, not a declaration (``/a/`` redirected is labelled ``/a``)
     exercised = {str(r["route"]) for r in snapshot.records.get("http", ()) if r.get("route") and _templated(r)}
+    exercised.update(row.route for row in totals.routes if row.route)
     if any("******" in label for label in exercised):
         limitations.append(
             "Some captured route labels were masked and could not be matched to declarations, so "
             "routes listed as not exercised may have been reached."
         )
+    if reason := _unseen(snapshot, totals):
+        limitations.append(reason)
     return of(routes, exercised)
 
 
@@ -74,10 +87,7 @@ def refusal(snapshot: Snapshot) -> str | None:
     if snapshot.http_suspended:
         return "HTTP recording was suspended during this run, so declared routes cannot be classified as not exercised."
     if snapshot.clears:
-        return (
-            "The recording was cleared during this run, so declared routes absent from the remaining counts "
-            "cannot be classified as not exercised."
-        )
+        return CLEARED
     if snapshot.dropped("http"):
         return (
             "The http source dropped completion events, so declared routes absent from its counts "
@@ -88,12 +98,36 @@ def refusal(snapshot: Snapshot) -> str | None:
             f"The journal dropped events of an unknown source ({key}), so declared routes "
             "cannot be classified as not exercised."
         )
-    if snapshot.status["evictedEvents"]:
+    return None
+
+
+def _uncounted(snapshot: Snapshot, totals: RouteTotalsSnapshot) -> str | None:
+    """Why the run's counts name too few routes: some went beyond the counted ones, and events are missing."""
+    records = snapshot.records.get("http", ())
+    held = sum(map(_templated, records))
+    counted_apart = sum(row.requests for row in totals.routes if row.matched)
+    if totals.overflow and (lost := counted_apart + totals.overflow - held) > 0:
         return (
-            "The journal evicted events during this run, so declared routes cannot be classified as not exercised: "
-            "this journal keeps no run-wide route counts."
+            f"{counted(totals.overflow, 'request')} went to routes beyond the {MAX_ROUTES} this run counts one by one "
+            f"(a method and a route together are one), and {counted(lost, 'request')} with a matched "
+            f"route {'has' if lost == 1 else 'have'} no recorded event left, so declared routes cannot be classified "
+            "as not exercised. Restart the application with a larger journal (SHARPIT_RUNTIME_JOURNAL_MAX_EVENTS, "
+            "SHARPIT_RUNTIME_JOURNAL_MAX_BYTES) and run again: clearing the recording does not bring the list back."
         )
     return None
+
+
+def _unseen(snapshot: Snapshot, totals: RouteTotalsSnapshot) -> str | None:
+    """The requests that may have reached a listed route: no matched route, and no event that shows their path."""
+    held = sum(not _templated(r) and not _no_route(r) for r in snapshot.records.get("http", ()))
+    unseen = sum(row.requests for row in totals.routes if not row.matched) - totals.no_route - held
+    if unseen <= 0:
+        return None
+    return (
+        f"{counted(unseen, 'request')} without a matched route {'has' if unseen == 1 else 'have'} no recorded event "
+        "left to compare with the declared routes, so a route listed as not exercised may have been reached by "
+        f"{'it' if unseen == 1 else 'one of them'}."
+    )
 
 
 def of(declared: Sequence[RouteInfo], exercised: Collection[str]) -> list[str]:
@@ -118,11 +152,15 @@ def _templated(record: dict[str, object]) -> bool:
     return record.get("routeTemplate") is not None
 
 
+def _no_route(record: dict[str, object]) -> bool:
+    return record.get("noRoute") is True
+
+
 def _unmatched_declared(record: dict[str, object], declared: Sequence[RouteInfo]) -> bool:
     """A completed request with no captured template whose path a listed route could have answered (an included
     router's prefix lost at capture). A masked path cannot be matched, so it counts; other traffic (a CORS preflight,
-    a static file, a redirect, a plain Starlette route) is ignored, as an unmatched 404 is."""
-    if _templated(record) or record.get("status") == 404:
+    a static file, a redirect, a plain Starlette route) is ignored, as a 404 that no route gave is."""
+    if _templated(record) or _no_route(record):
         return False
     path, method = record.get("path"), str(record.get("method") or "").upper()
     if not isinstance(path, str) or "******" in path:
@@ -151,7 +189,7 @@ def _template_regex(template: str) -> re.Pattern[str]:
 def application_route(route: RouteInfo) -> bool:
     return (
         route.path.startswith("/")
-        and "*" not in route.path
+        and "*" not in (route.declared or route.path)  # as written: the mask is made of asterisks
         and ":path}" not in route.path
         and not route.handler.startswith(("fastapi.", "starlette."))
         and route.handler != "custom route"

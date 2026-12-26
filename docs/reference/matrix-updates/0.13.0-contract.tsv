@@ -1,0 +1,30 @@
+tool:get_jvm_tuning_advisor	n-a	The tool reports advice on JVM garbage collectors, heap flags and JVM start-up; a Python process has none of those.
+tool:get_startup_check	n-a	The tool reports advice on JVM garbage collectors, heap flags and JVM start-up; a Python process has none of those.
+tool:compare_code_paths	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
+tool:pin_code_paths_baseline	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
+tool:clear_code_paths_baseline	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
+tool:get_resource_profile	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
+tool:start_resource_profile	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
+tool:stop_resource_profile	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
+tool:pin_resource_profile_baseline	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
+tool:clear_resource_profile_baseline	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
+route:GET /jvm-tuning/advisor	n-a	The route reports advice on JVM garbage collectors, heap flags and JVM start-up; a Python process has none of those.
+route:GET /jvm-tuning/startup-check	n-a	The route reports advice on JVM garbage collectors, heap flags and JVM start-up; a Python process has none of those.
+route:POST /code-paths/baseline	n-a	A baseline pins route trees recorded by the BootUI Java agent; sharpit records none, so there is no action to perform, while the Code Paths reads answer unavailable so that the panel can show why.
+route:DELETE /code-paths/baseline	n-a	A baseline pins route trees recorded by the BootUI Java agent; sharpit records none, so there is no action to perform, while the Code Paths reads answer unavailable so that the panel can show why.
+route:POST /runtime-insights/resource-profile/baseline	n-a	A baseline pins a finished JVM Flight Recorder profile; sharpit never starts one, so there is no action to perform, while the profile status, start and stop routes answer unavailable so that the panel can show why.
+route:DELETE /runtime-insights/resource-profile/baseline	n-a	A baseline pins a finished JVM Flight Recorder profile; sharpit never starts one, so there is no action to perform, while the profile status, start and stop routes answer unavailable so that the panel can show why.
+route:POST /devtools/livereload	n-a	BootUI 2.8.0 removes the Spring DevTools LiveReload controls; sharpit has no DevTools panel.
+tool:trigger_devtools_livereload	n-a	BootUI 2.8.0 removes the Spring DevTools LiveReload controls; sharpit has no DevTools panel.
+dto:CodePathsReport.baseline	partial	sharpit records no route trees, so the key is always null.
+dto:CodePathsRouteTreeReport.baseline	partial	sharpit records no route trees, so the key is always null.
+dto:CodePathsRouteTreeReport.routeDiff	partial	sharpit records no route trees, so the key is always null.
+dto:RuntimeResourceProfileDto.baselinePinned	partial	sharpit has no resource sampler, so no profile baseline can be pinned and the key is always false.
+dto:RuntimeResourceProfileDto.baselineStartedAt	partial	sharpit has no resource sampler, so no profile baseline can be pinned and the key is always null.
+dto:RuntimeResourceProfileDto.baselineFinishedAt	partial	sharpit has no resource sampler, so no profile baseline can be pinned and the key is always null.
+dto:RuntimeResourceProfileDto.comparison	partial	sharpit has no resource sampler, so no profile baseline can be pinned and the key is always null.
+dto:RuntimeJournalStatusDto.adaptiveSamplingActive	partial	The key has the value of the request sampler, which no setting installs yet; without one it is false.
+dto:RuntimeJournalStatusDto.samplingThresholdPerSecond	partial	The key has the value of the request sampler, which no setting installs yet; without one it is 0.
+dto:RuntimeJournalStatusDto.sampledRequests	partial	The key has the value of the request sampler, which no setting installs yet; without one it is 0.
+dto:RuntimeJournalStatusDto.unsampledRequests	partial	The key has the value of the request sampler, which no setting installs yet; without one it is 0.
+route:GET /metrics/detail (masked names)	adapted	BootUI v2.8.0 shows meter names as registered, so a name finds one meter. sharpit masks a secret-shaped name: the lookup matches the real name first, then the name as shown, and refuses a shown name that several metrics share with status 400.

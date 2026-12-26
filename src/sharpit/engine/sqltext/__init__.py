@@ -38,6 +38,9 @@ from sharpit.engine.sqltext.render import (
     shown,
 )
 from sharpit.engine.sqltext.row_limits import UNREADABLE_REASONS
+from sharpit.engine.sqltext.row_limits import Analysis as RowLimitFacts
+from sharpit.engine.sqltext.row_limits import analyze as row_limit_facts
+from sharpit.engine.sqltext.sqlstate import sql_state
 
 if TYPE_CHECKING:
     from sharpit.engine.masking import Masker
@@ -193,7 +196,23 @@ def log_statement(masker: Masker, text: str, dialect: Dialect) -> str | None:
     return render_statement(masker, text, dialect)
 
 
+def is_select_fingerprint(fingerprint: str | None) -> bool:
+    """Whether the first word of a comment-free statement fingerprint is ``SELECT``.
+
+    Port of BootUI ``SqlStatementNormalizer.isSelectFingerprint`` (``SqlStatementNormalizer.java:308``).
+    """
+    if fingerprint is None or len(fingerprint) < 6 or fingerprint[:6].lower() != "select":
+        return False
+    if len(fingerprint) == 6:
+        return True
+    following = fingerprint[6]
+    return not (following.isalnum() or following in ("_", "$"))
+
+
 __all__ = [
+    "sql_state",
+    "RowLimitFacts",
+    "row_limit_facts",
     "LEXER",
     "MASK",
     "MASK_MARGIN",
@@ -219,6 +238,7 @@ __all__ = [
     "fingerprint",
     "hidden_flags",
     "is_database_exception",
+    "is_select_fingerprint",
     "load_key",
     "quoted_body",
     "read_chain",

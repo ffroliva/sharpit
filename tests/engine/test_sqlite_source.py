@@ -329,6 +329,58 @@ def test_detaching_between_test_installs_reuses_the_sqlite_scan(monkeypatch: pyt
     assert calls == scans_before_reset
 
 
+def _scan_calls(monkeypatch: pytest.MonkeyPatch) -> list[None]:
+    calls: list[None] = []
+    real_scan = sqlite._scan
+
+    def counting_scan() -> tuple[int, bool, list[str]]:
+        calls.append(None)
+        return real_scan()
+
+    monkeypatch.setattr(sqlite, "_scan", counting_scan)
+    sqlite.detach_all()
+    return calls
+
+
+class _AppConnection(sqlite3.Connection):
+    """An application's own connection factory."""
+
+
+@pytest.mark.parametrize("factory", [sqlite3.Connection, _AppConnection])
+def test_a_connection_opened_between_a_detach_and_the_next_attach_is_counted(factory: type[sqlite3.Connection]):
+    sqlite.detach_all()
+    gc.collect()  # garbage from earlier tests must not leave between the two scans
+    sqlite.attach(HOLDER)
+    before = sqlite.preexisting_connections()
+    sqlite.detach(HOLDER)
+    early = sqlite3.connect(":memory:", factory=factory)
+    sqlite.attach(HOLDER)
+    assert sqlite.preexisting_connections() == before + 1
+    early.close()
+
+
+def test_a_name_bound_to_connect_between_a_detach_and_the_next_attach_is_found(monkeypatch: pytest.MonkeyPatch):
+    sqlite.detach_all()
+    sqlite.attach(HOLDER)
+    sqlite.detach(HOLDER)
+    imported = types.ModuleType("imported_between")
+    imported.connect = sqlite3.connect  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "imported_between", imported)
+    sqlite.attach(HOLDER)
+    assert "imported_between.connect" in sqlite._early
+
+
+def test_an_application_restarted_with_nothing_opened_in_between_is_not_scanned_again(monkeypatch: pytest.MonkeyPatch):
+    """Every lifespan restart attaches again: a scan each time would cost a heap walk per restart."""
+    calls = _scan_calls(monkeypatch)
+    for _ in range(3):
+        sqlite.attach(HOLDER)
+        traced = sqlite3.connect(":memory:")  # traced: its own class, never early
+        sqlite.detach(HOLDER)
+    traced.close()
+    assert len(calls) == 1
+
+
 def _owner_in(module: str, *, slots: bool = False) -> Any:
     """An instance of a class from ``module`` holding a fresh connection in ``con`` (``__slots__`` or ``__dict__``)."""
     namespace: dict[str, Any] = {"__name__": module}

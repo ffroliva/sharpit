@@ -1,6 +1,6 @@
 mcp:prompt-diagnose_runtime_issue	partial	Replaces BootUI-only code-path inventory and request-input sink evidence with available request profiles, traces, SQL traces, logs, and an explicit unavailable-evidence statement.
-mcp:prompt-diagnose_runtime_issue	partial	Changes Java-agent wording and BootUI evidence references to sharpit runtime evidence; sharpit does not collect the named code-path or sink signals.
-mcp:prompt-diagnose_runtime_issue	partial	Omits JDK-only deserialization filters, weak-algorithm and trust-manager checks because sharpit has no matching runtime sensor; security findings remain source/configuration checks.
+mcp:prompt-diagnose_runtime_issue	partial	Changes Java-agent wording and BootUI evidence references to sharpit runtime evidence; sharpit does not collect the named code-path signals.
+mcp:prompt-diagnose_runtime_issue	partial	Omits JDK-only deserialization filters and trust managers; names the security-sinks sensor's checks by their reason.
 mcp:prompt-diagnose_runtime_issue	partial	Applies sharpit's text masker to supplied argument values before rendering, as required by sharpit's MCP secret-masking invariant.
 mcp:prompt-verify_after_change	partial	Sharpit has no changed-code inventory, method probes, runtime-impact query, or previous-run comparison; the prompt directs users to runtime/SQL evidence and states these limits.
 mcp:prompt-verify_after_change	partial	Changes Java-agent and Java method-signature examples to Python/FastAPI-neutral change, dependency, and route wording.
@@ -11,12 +11,12 @@ mcp:prompt-review_application	partial	Changes BootUI advisor terminology to shar
 mcp:prompt-review_application	partial	Keeps BootUI's bounded-context and relevant-advisor workflow while omitting Java-specific scan side effects unavailable in sharpit.
 mcp:prompt-review_application	partial	Applies sharpit's text masker to supplied argument values before rendering, as required by sharpit's MCP secret-masking invariant.
 mcp:prompt-assess_application	partial	Replaces BootUI-only memory scan and method probe actions with sharpit's vulnerability, database-advisor, and enabled advisor scans, and keeps pentest_scan as an in-process GET and OPTIONS; each remains subject to approval.
-mcp:prompt-assess_application	partial	Replaces BootUI agent security-sinks sensor settings with an explicit unavailable-evidence note because sharpit has no matching sensor.
+mcp:prompt-assess_application	partial	Names sharpit's own security-sinks settings; the sensor's security checks need no request-value matching, as in BootUI.
 mcp:prompt-assess_application	partial	Adapts JVM identity, snapshot, and tracing wording to Python/FastAPI runtime identity, process snapshots, and sharpit's available exception, trace, request, and SQL evidence.
 mcp:prompt-assess_application	partial	Limits application identity to sharpit's FastAPI adapter and marks Spring MVC, WebFlux, Quarkus, native-image, and CRaC readiness as outside this lane's observed capabilities.
 mcp:prompt-assess_application	partial	Replaces BootUI agent-only code inventory and advisor detail with sharpit's bounded reports, identifiers, and enabled advisor scans.
 mcp:prompt-assess_application	partial	Applies sharpit's text masker to supplied argument values before rendering, as required by sharpit's MCP secret-masking invariant.
-mcp:prompt-diagnose_runtime_issue	partial	Calls get_low_footprint first because sharpit reports low-footprint state through that tool rather than a lowFootprint field on result rows.
+mcp:prompt-diagnose_runtime_issue	partial	Calls get_low_footprint first because, of the tools that read recorded evidence, only get_database_connection_pool_sizing names the paused captures in a lowFootprint field; for the others that tool reports the state.
 mcp:prompt-verify_after_change	partial	Removes BootUI's previous-run comparison promise because sharpit has no runtime-run comparison or prior-run identifier.
 mcp:prompt-verify_after_change	partial	Rewords the route argument for exercising the changed route and using it as a Runtime Insights query; it is not a prior-run comparison key.
 mcp:prompt-verify_after_change	partial	Uses sharpit's implemented repeated-selects and lazy-sql-after-handler Runtime Insights queries to check repeated SQL evidence.

@@ -58,6 +58,8 @@ class FlaskIntrospector:
     def app_info(self) -> AppInfo:
         values = _app_values(self.app)
         title = values.get("import_name")
+        if not issubclass(type(self.app), Flask):
+            return AppInfo(title if isinstance(title, str) else None, "Unknown", None, None)
         try:
             flask_version = version("flask")
         except PackageNotFoundError:
@@ -98,6 +100,11 @@ class FlaskIntrospector:
             return result
         except Exception:
             return None
+
+    def view_functions(self) -> tuple[object, ...]:
+        """The view callables: a rule only names its endpoint (``engine/endpoints.py``)."""
+        views = _app_values(self.app).get("view_functions")
+        return tuple(cast(dict[str, object], views).values()) if type(views) is dict else ()
 
     def providers(self) -> list[ProviderInfo]:
         return []

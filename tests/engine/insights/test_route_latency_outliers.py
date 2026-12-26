@@ -14,6 +14,7 @@ from sharpit import install
 from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.exchanges import http_event
 from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.engine.capture.request_journal import sql_tables
 from sharpit.engine.collectors.insights import snapshot as snapshot_module
 from sharpit.engine.collectors.insights.registry import KINDS
 from sharpit.engine.collectors.insights.snapshot import project
@@ -65,6 +66,21 @@ def test_connection_evidence_requires_a_recorded_child_and_reports_wait(monkeypa
     finding = _evaluate_child_evidence("connection", {"waitNanos": 20_000_000})
     assert finding is not None
     assert "20 ms connection wait" in finding.sentence
+
+
+def test_the_check_names_the_unmeasured_connection_wait_beside_recorded_http_calls(monkeypatch: Any) -> None:
+    _record_optional_sources(monkeypatch)
+    calls = ("rest-client", {"durationNanos": 1_000_000})
+    finding = _evaluate_child_evidence("connection", {"waitNanos": None}, calls)
+    assert finding is not None
+    assert "A wait for a pooled connection is not measured and can be part of it" in finding.what_to_check[-1]
+
+
+def test_an_unmeasured_connection_wait_is_no_difference(monkeypatch: Any) -> None:
+    _record_optional_sources(monkeypatch)
+    finding = _evaluate_child_evidence("connection", {"waitNanos": None}, ("cache", {"operation": "MISS"}))
+    assert finding is not None
+    assert not [row for row in finding.rows if row[0].startswith("Connection wait")]
 
 
 def test_cache_evidence_requires_a_recorded_child_and_reports_misses(monkeypatch: Any) -> None:
@@ -119,7 +135,7 @@ def test_orm_flushes_without_auto_flushes_are_reported(monkeypatch: Any) -> None
     _record_optional_sources(monkeypatch)
     finding = _evaluate_child_evidence("orm", {"flushes": 1, "partialFlushes": 0})
     assert finding is not None
-    assert "+1 Hibernate flush" in finding.sentence
+    assert "+1 ORM flush" in finding.sentence
 
 
 def test_orm_entity_counts_below_baseline_are_rows_but_not_highlights(monkeypatch: Any) -> None:
@@ -157,8 +173,14 @@ def test_route_latency_outliers_uses_warm_median_threshold_and_excludes_first_re
         assert row["exemplarRequestIds"] == [outlier, warm_ids[-1]]
         assert "+2 SQL executions" in row["sentence"]
         rows = run.cells(row)
-        assert [cells[0] for cells in rows] == ["Request", "Duration (ms)", "SQL executions", "Distinguishing SQL"]
-        assert rows[-1][1] == "select ?"
+        assert [cells[0] for cells in rows] == [
+            "Request",
+            "Duration (ms)",
+            "SQL executions",
+            "Distinguishing SQL",
+            "Unattributed gap (ms)",
+        ]
+        assert rows[-2][1] == "select ?"
     finally:
         run.close()
 
@@ -252,3 +274,146 @@ def test_route_latency_outliers_read_has_no_side_effects(no_side_effects: Any) -
     client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000), follow_redirects=False)
     assert client.get(API).status_code == 200
     assert no_side_effects.violations == []
+
+
+# ported: RouteLatencyOutliersTests.doesNotCompareARedirectWriteAgainstValidationError200RerendersAndCallsOutUnattributedHandlerGap  # noqa: E501
+def test_does_not_compare_redirect_write_against_200_rerenders_and_calls_out_unattributed_gap() -> None:
+    run = Run()
+    try:
+        reg = "POST /registration"
+        run.request(reg, 140, status=302)
+        for _ in range(5):
+            run.request(reg, 6, status=200)
+        run.request(reg, 128, (1, 3), (5, 2.9), status=302, text="insert into users (id, email) values (?, ?)")
+        assert _row(run) is None
+
+        cat = "GET /api/catalog/{id}"
+        run.request(cat, 300, status=200)
+        for _ in range(5):
+            run.request(cat, 15, (1, 2), status=200, text="select * from catalog where id = ?")
+        run.request(cat, 300, (1, 2), status=200, text="select * from catalog where id = ?")  # no child diff
+        cat_bcrypt = run.request(cat, 220, (1, 2), (4, 6), status=200, text="select * from catalog_audit where id = ?")
+
+        outlier = _row(run)
+        assert outlier is not None
+        assert outlier["subject"] == cat
+        assert outlier["exemplarRequestIds"][0] == cat_bcrypt
+        assert "slow request" in outlier["sentence"]
+        assert "outside recorded child calls" in outlier["sentence"]
+        assert len(outlier["whatToCheck"]) == 3
+        assert "handler CPU work" in outlier["whatToCheck"][-1]
+        assert "A wait for a pooled connection is not measured and can be part of it" in outlier["whatToCheck"][-1]
+        assert any(cells[0] == "Unattributed gap (ms)" for cells in run.cells(outlier))
+    finally:
+        run.close()
+
+
+def test_post_write_request_is_not_compared_against_non_write_200_cohort_and_3xx_uses_3xx_cohort() -> None:
+    run = Run()
+    try:
+        submit = "POST /api/submit"
+        run.request(submit, 200, status=200)
+        for _ in range(5):
+            run.request(submit, 5, status=200)
+        run.request(submit, 150, (1, 2), status=200, text="insert into orders (id) values (?)")
+        assert _row(run) is None
+
+        redir = "GET /api/redirect"
+        run.request(redir, 300, status=302)
+        for _ in range(5):
+            run.request(redir, 15, (1, 2), status=302, text="select * from routes where id = ?")
+        run.request(redir, 200, (1, 50), (55, 50), (110, 50), status=302, text="select * from routes where id = ?")
+        outlier = _row(run)
+        assert outlier is not None
+        assert outlier["subject"] == redir
+        assert "warm 3xx requests" in outlier["sentence"]
+        assert "outside recorded child calls" not in outlier["sentence"]
+        assert len(outlier["whatToCheck"]) == 2
+    finally:
+        run.close()
+
+
+def test_write_classification_does_not_parse_every_statement_again_for_each_candidate(monkeypatch: Any) -> None:
+    parses: list[str] = []
+    real = sql_tables._sanitize
+
+    def counting(sql: str, *, target_lists: bool) -> tuple[str, bool]:
+        parses.append(sql)
+        return real(sql, target_lists=target_lists)
+
+    monkeypatch.setattr(sql_tables, "_sanitize", counting)
+    run = Run()
+    try:
+        for _ in range(20):
+            run.request("POST /api/search", 5, *[(1, 0.1)] * 5, text="select * from orders where id = ?")
+        run.request("POST /api/search", 400, *[(1, 0.1)] * 6, text="select * from orders where id = ?")
+        parses.clear()
+        assert _row(run) is not None
+        assert len(parses) <= 1  # one distinct statement
+    finally:
+        run.close()
+
+
+def test_a_write_to_a_quoted_table_is_not_compared_with_requests_that_wrote_nothing() -> None:
+    for text in ('update "order" set total = 1', 'select 1; update "order" set total = 1'):
+        run = Run()
+        try:
+            submit = "POST /api/submit"
+            run.request(submit, 200)
+            for _ in range(5):
+                run.request(submit, 5)
+            run.request(submit, 150, (1, 2), text=text)
+            assert "update ? set total" in str(run.journal.records("sql")[0]["sql"])
+            assert _row(run) is None
+        finally:
+            run.close()
+
+
+def test_under_full_exposure_a_semicolon_in_a_literal_or_comment_never_makes_a_read_a_write() -> None:
+    for text in (
+        "select id from t where note = 'a; update b set c'",
+        "select id from t -- a; delete from b",
+        "select id from t /* a; insert into b */",
+    ):
+        run = Run(expose_values="FULL")
+        try:
+            submit = "POST /api/submit"
+            run.request(submit, 200)
+            for _ in range(5):
+                run.request(submit, 5)
+            run.request(submit, 150, (1, 2), text=text)
+            stored = str(run.journal.records("sql")[0]["sql"])
+            assert ";" not in stored, stored  # FULL shows literals elsewhere, never in the journal's statement
+            assert _row(run) is not None, text
+        finally:
+            run.close()
+
+
+def test_the_latency_gap_check_says_outbound_http_calls_are_not_recorded() -> None:
+    run = Run()
+    try:
+        run.request(ORDERS, 350)
+        for _ in range(5):
+            run.request(ORDERS, 15, (2, 1))
+        run.request(ORDERS, 240, (2, 1), (4, 1))
+        row = _row(run)
+        assert row is not None
+        assert "HTTP client calls" not in row["whatToCheck"][-1]
+        assert "outbound HTTP" in row["whatToCheck"][-1]
+        assert "Outbound HTTP calls are not recorded, so their time is not compared here." in row["limitations"]
+    finally:
+        run.close()
+
+
+def test_a_secret_looking_statement_does_not_cut_off_the_outlier_sentence() -> None:
+    run = Run()
+    try:
+        run.request(ORDERS, 350)
+        for _ in range(5):
+            run.request(ORDERS, 15, (2, 1))
+        run.request(ORDERS, 240, (2, 1), text="select id from users where password = 'x'")
+        row = _row(run)
+        assert row is not None
+        assert row["sentence"].endswith("ms outside recorded child calls.")
+    finally:
+        run.close()

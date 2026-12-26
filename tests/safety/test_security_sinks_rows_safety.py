@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,7 @@ from sharpit.fastapi.adapter import SharpitHandle
 LOCAL = ("127.0.0.1", 50000)
 API = "/sharpit/api"
 CANARY = "cnry7Q4x"
-SHORT = "abcd"
+SHORT = "qzvk"  # no hex digits: a random id must not contain it
 SECRET_NAME = "AKIAIOSFODNN7EXAMPLE"
 SENSORS = (
     "network",
@@ -79,6 +80,8 @@ def _app(tmp_path: Path, hook: Hook, exposure: str, *, state_dir: str | None = N
         if value is None:
             value = request.query_params["file"]
         hook.fire("open", f"reports/{value}.csv", "r", 0)
+        if (other := request.query_params.get("file", value)) != value:
+            hook.fire("open", f"reports/{value}/{other}.csv", "r", 0)
         hook.fire("subprocess.Popen", None, [value, f"--input={value}"], None, None)
         return "ok"
 
@@ -156,15 +159,17 @@ def test_a_seeded_value_and_the_hashes_reach_no_side_effects_output_at_any_expos
         assert client.get(f"/work?{SECRET_NAME}={CANARY}x&file={CANARY}x").status_code == 200
         assert client.get(f"/work?{SECRET_NAME}={SHORT}&file={SHORT}").status_code == 200
         assert client.get(f"/work?{SECRET_NAME}={SHORT}x&file={SHORT}x").status_code == 200
+        assert client.get(f"/work?{SECRET_NAME}={CANARY}&file=second-{SHORT}").status_code == 200
         lane = handle.context.capture.sensors
         assert lane is not None
         hashes = {
             str(row[key])
             for row in lane.rows._rings["security-sinks"]  # pyright: ignore[reportPrivateUsage]
-            for key in ("rawHash", "redactedHash")
+            for key in ("rawHash", "parameterHash", "redactedHash")
             if row.get(key) is not None
         }
         assert hashes
+        assert any(row["parameterHash"] != row["rawHash"] for row in lane.rows._rings["security-sinks"])  # pyright: ignore[reportPrivateUsage]
         outputs = _outputs(client)
         asked = _rpc(client, "tools/call", {"name": "get_side_effects", "arguments": {"query": CANARY}})
         asked_cli = client.post(f"{API}/cli/tools/get_side_effects", json={"query": CANARY}).json()
@@ -178,6 +183,7 @@ def test_a_seeded_value_and_the_hashes_reach_no_side_effects_output_at_any_expos
     assert all(SHORT not in output for output in serialized)
     assert all(SECRET_NAME not in output for output in serialized)
     assert all("rawHash" not in output and "redactedHash" not in output for output in serialized)
+    assert all("parameterHash" not in output for output in serialized)
     assert all(value not in output for output in serialized for value in hashes)
 
 
@@ -192,7 +198,11 @@ def test_no_seeded_value_reaches_any_report_or_row_even_a_four_character_one(tmp
     assert all(SHORT not in _json(output) for output in outputs)
 
 
-def test_side_effects_reads_have_no_side_effects(no_side_effects: SideEffectGuard, hook: Hook) -> None:
+def test_side_effects_reads_have_no_side_effects(
+    no_side_effects: SideEffectGuard, hook: Hook, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # the application's own requests would start the watch of a Jinja2 that another test imported
+    monkeypatch.delitem(sys.modules, "jinja2.environment", raising=False)
     app, handle = _app(no_side_effects.state_dir.parent, hook, "MASKED", state_dir=str(no_side_effects.state_dir))
     no_side_effects.rebaseline()
     no_side_effects.unblock_network()
@@ -201,8 +211,10 @@ def test_side_effects_reads_have_no_side_effects(no_side_effects: SideEffectGuar
         client.get(f"/work?{SECRET_NAME}={CANARY}x&file={CANARY}x")
         no_side_effects.block_network()
         _outputs(client)
+        during = list(no_side_effects.violations)
     handle.uninstall_capture()
-    assert no_side_effects.violations == []
+    no_side_effects.rebaseline()  # releasing the watch of httpx at shutdown is no read
+    assert during == []
 
 
 @pytest.mark.parametrize(

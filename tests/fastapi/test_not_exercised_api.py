@@ -3,8 +3,11 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI, HTTPException
 from sharpit import install
+from sharpit.cli.render import render
+from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
+from sharpit.engine.collectors.insights.service import owner_digest
 from sharpit.fastapi.capture import CAPTURE_TOO_LATE_REASON
 
 API = "/sharpit/api/runtime-insights"
@@ -92,8 +95,6 @@ def test_template_less_traffic_outside_declared_fastapi_routes_keeps_the_list(tr
 
 
 def test_included_router_and_mounted_fastapi_routes_match_their_labels():
-    from fastapi import APIRouter
-
     app = FastAPI()
     router = APIRouter()
     router.add_api_route("/items/{id:int}", lambda id: {})
@@ -179,7 +180,7 @@ def test_declared_secret_route_labels_are_masked_in_http_and_mcp_output(surface)
             response = client.post("/sharpit/api/mcp", json=call)
             body = response.json()["result"]["structuredContent"]
         assert secret not in response.text
-        assert body["notExercised"] == ["GET ******"]
+        assert body["notExercised"] == ["GET /k/******"]
 
 
 HTTP_DROPPED = (
@@ -238,3 +239,139 @@ def test_a_request_passed_through_after_a_probe_strip_failure_refuses_classifica
         report = client.get(API).json()
         assert report["notExercised"] == []
         assert HTTP_DROPPED in report["limitations"]
+
+
+class CountedOnly(RequestSampler):
+    """Records no request in full."""
+
+    def sample(self, method, path):
+        return False
+
+
+@pytest.mark.parametrize("sampled", [True, False], ids=["recorded", "only-counted"])
+def test_a_called_route_is_exercised_whether_its_request_was_recorded_or_only_counted(sampled):
+    app = FastAPI()
+    router = APIRouter()
+    router.add_api_route("/items/{id:int}", lambda id: {})
+    app.include_router(router, prefix="/api")
+    app.add_api_route("/uncalled", lambda: {})
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False)
+    if not sampled:
+        handle.context.capture.journal.sampler = CountedOnly(SamplingSettings())
+    with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
+        assert client.get("/api/items/7").status_code == 200
+        report = client.get(API).json()
+    assert report["window"]["requests"] == int(sampled)
+    assert report["window"]["unsampledRequests"] == int(not sampled)
+    assert report["notExercised"] == ["GET /uncalled"]
+    assert report["exercisedOwnerCounts"] == {owner_digest("GET /api/items/{id:int}"): 1}
+
+
+class _CopiesScope:
+    """Hands the application a copy of the scope: what the router writes into it never reaches the capture."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        await self.app(dict(scope), receive, send)
+
+
+class _AnswersFirst(_CopiesScope):
+    async def __call__(self, scope, receive, send):
+        from starlette.responses import PlainTextResponse
+
+        early = scope["type"] == "http" and scope["path"].startswith("/items")
+        await (PlainTextResponse("", 404) if early else self.app)(scope, receive, send)
+
+
+def _items(middleware=None):
+    app = FastAPI()
+
+    @app.get("/items/{item}")
+    def missing(item: str):
+        raise HTTPException(404)
+
+    if middleware:
+        app.add_middleware(middleware)
+    return app
+
+
+def _with_mount(path, mounted):
+    app = _items()
+    app.mount(path, mounted)
+    return app
+
+
+LIMITED = "1 request without a matched route has no recorded event left"
+
+
+@pytest.mark.parametrize("sampled", [True, False], ids=["evicted", "only-counted"])
+@pytest.mark.parametrize(
+    ("make", "path", "listed", "doubt"),
+    [
+        (_items, "/items/1", [], False),
+        (_items, "/nowhere", ["GET /items/{item}"], False),
+        (lambda: _with_mount("/sub", _items()), "/sub/items/1", ["GET /items/{item}"], False),
+        (lambda: _with_mount("/sub", _items()), "/sub/nowhere", ["GET /items/{item}", "GET /sub/items/{item}"], True),
+        (
+            lambda: _with_mount("/sub", _items(_CopiesScope)),
+            "/sub/items/1",
+            ["GET /items/{item}", "GET /sub/items/{item}"],
+            True,
+        ),
+        (lambda: _items(_CopiesScope), "/items/1", ["GET /items/{item}"], True),
+        (lambda: _items(_AnswersFirst), "/items/1", ["GET /items/{item}"], True),
+    ],
+    ids=[
+        "handler", "no-route", "handler-of-a-mounted-app", "no-route-in-a-mounted-app",
+        "scope-copied-in-a-mounted-app", "scope-copied", "answered-before-routing",
+    ],
+)  # fmt: skip
+def test_a_404_without_an_event_leaves_a_doubt_only_where_a_declared_route_may_have_given_it(
+    make, path, listed, doubt, sampled
+):
+    app = make()
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False)
+    if not sampled:
+        handle.context.capture.journal.sampler = CountedOnly(SamplingSettings())
+    with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
+        assert client.get(path).status_code == 404
+        handle.context.capture.journal.max_events = 0  # the next event evicts it
+        handle.context.capture.journal.offer({"source": "log"})
+        assert handle.context.capture.journal.records("http") == ()
+        report = client.get(API).json()
+    assert report["notExercised"] == listed
+    assert any(LIMITED in text for text in report["limitations"]) is doubt
+
+
+def test_a_stored_404_of_a_declared_route_whose_scope_was_copied_refuses_the_list():
+    app = _items(_CopiesScope)
+    install(app, enabled="ON", show_banner=False, config_scan=False)
+    with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
+        assert client.get("/items/1").status_code == 404
+        assert client.get(API).json()["notExercised"] == []
+
+
+@pytest.mark.parametrize("surface", ["console", "tool", "command-line"])
+def test_every_output_that_shows_the_list_states_the_requests_it_cannot_place(surface):
+    app = FastAPI()
+    app.add_api_route("/uncalled", lambda: {})
+    app.mount("/opaque", _opaque_asgi)
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False, mcp_enabled="ON", cli_enabled="ON")
+    with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
+        assert client.get("/opaque/x").status_code == 200
+        handle.context.capture.journal.max_events = 0
+        handle.context.capture.journal.offer({"source": "log"})
+        if surface == "console":
+            shown = client.get(API).text
+        elif surface == "tool":
+            call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_runtime_insights"}}
+            shown = client.post("/sharpit/api/mcp", json=call).text
+        else:
+            shown = render(client.post("/sharpit/api/cli/tools/get_runtime_insights", json={}).json(), color=False)
+    assert "GET /uncalled" in shown
+    assert (
+        "1 request without a matched route has no recorded event left to compare with the declared routes, so a route "
+        "listed as not exercised may have been reached by it."
+    ) in shown

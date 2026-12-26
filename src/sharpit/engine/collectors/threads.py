@@ -186,10 +186,9 @@ def _tasks(
 
 def _thread_name(ctx: SharpitContext, name: str) -> str:
     """BootUI ``maskName``: a secret-looking name is masked; under ``METADATA_ONLY`` too (a name is metadata)."""
-    shown = ctx.masker.mask_text(name)
-    if shown is not None:
-        return shown
-    return MASK if ctx.settings.mask_secrets and is_secret_value(name) else name
+    if ctx.masker.mask_text("") is None and is_secret_value(name):
+        return MASK
+    return ctx.masker.mask_name(name)
 
 
 def _thread_rows(

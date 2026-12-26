@@ -6,7 +6,6 @@ Every string in the facts was masked when the sink recorded it; the writers add 
 from __future__ import annotations
 
 import json
-import os
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, cast
@@ -14,6 +13,7 @@ from typing import Any, cast
 from sharpit.engine.advisors.report import severity_counts
 from sharpit.engine.advisors.rules import SEVERITIES, severity_rank
 from sharpit.engine.testsession.facts import PHASES, PhaseFacts, TestFacts
+from sharpit.engine.testsession.files import replace_text
 from sharpit.engine.testsession.filters import FILTER_RULES
 from sharpit.engine.testsession.gates import ADVISOR as TEST_RUNTIME  # its findings already failed their test
 from sharpit.engine.testsession.outcome import (
@@ -115,18 +115,8 @@ def render(
     }
 
 
-def _write_atomic(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f"{path.name}.tmp")
-    try:
-        temporary.write_text(text, encoding="utf-8")
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def write_json(path: Path, data: dict[str, Any]) -> None:
-    """UTF-8, ``indent=2``, atomic (a temporary file, then ``os.replace``); serialised before anything is touched."""
+def json_text(data: dict[str, Any]) -> str:
+    """``data`` as indented JSON, each character XML cannot hold replaced."""
 
     def clean(value: Any) -> Any:
         if isinstance(value, str):
@@ -139,7 +129,12 @@ def write_json(path: Path, data: dict[str, Any]) -> None:
             return {clean(key): clean(item) for key, item in mapping.items()}
         return value
 
-    _write_atomic(path, json.dumps(clean(data), indent=2, ensure_ascii=False) + "\n")
+    return json.dumps(clean(data), indent=2, ensure_ascii=False) + "\n"
+
+
+def write_json(path: Path, data: dict[str, Any]) -> None:
+    """UTF-8, ``indent=2``, atomic (a temporary file, then ``os.replace``); serialised before anything is touched."""
+    replace_text(path, json_text(data))
 
 
 def clean_text(text: str) -> str:
@@ -187,4 +182,4 @@ def write_junit(path: Path, data: dict[str, Any], *, allow_unknown: bool) -> Non
     suite.set("failures", str(failures))
     suite.set("errors", "0")
     ET.indent(suite)
-    _write_atomic(path, f'<?xml version="1.0" encoding="UTF-8"?>\n{ET.tostring(suite, encoding="unicode")}\n')
+    replace_text(path, f'<?xml version="1.0" encoding="UTF-8"?>\n{ET.tostring(suite, encoding="unicode")}\n')

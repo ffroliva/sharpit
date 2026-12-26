@@ -207,12 +207,12 @@ def _sentence(
     shown_statement = f"`{statement}`" if MASK not in statement else "one write statement shape"
     if sufficient:
         return (
-            f"`{route}` ran {shown_statement} {MIN_STATEMENTS} or more times, each without a JDBC batch, "
+            f"`{route}` ran {shown_statement} {MIN_STATEMENTS} or more times, each without a DBAPI batch, "
             f"in {len(loops)} of {counted(eligible, 'request')}, up to {loops[0].executions} times in one."
         )
     return (
         f"`{route}`: {len(loops)} of {MIN_REQUESTS} requests needed to report {shown_statement} run "
-        f"{MIN_STATEMENTS} or more times without a JDBC batch."
+        f"{MIN_STATEMENTS} or more times without a DBAPI batch."
     )
 
 
@@ -227,7 +227,7 @@ def _total_time_text(total: int, unknown_time: bool) -> str:
 def _limitations(loops: list[_Loop], total: int, unknown_time: bool) -> list[str]:
     groupings = dict.fromkeys(loop.grouping for loop in loops)
     return [
-        "Counts executions the database ran with a batch size of one: a statement sent in a JDBC batch is "
+        "Counts executions the database ran with a batch size of one: a statement sent in a DBAPI batch is "
         "not counted, and neither is one whose batch size is unknown.",
         *(grouping.value for grouping in groupings),
         _total_time_text(total, unknown_time),

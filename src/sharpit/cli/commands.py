@@ -56,13 +56,14 @@ class _JsonNumber(str):
     pass
 
 
-def _emit(out: TextIO, raw_body: str, payload: object, options: _Emission) -> None:
+def _emit(out: TextIO, raw_body: str, payload: object, options: _Emission, footer: str = "") -> None:
     if options.json_output or not options.terminal:
         text = redact_json(raw_body or (json.dumps(payload) if payload is not None else ""), options.token)
         if options.terminal:
             text = _escape_json_controls(text)
     else:
         text = render(redact_payload(payload, options.token), color=options.color)
+        text += redact_payload(footer, options.token)
     if text:
         (write_utf8 if options.json_output or not options.terminal else write)(
             out, text if text.endswith("\n") else f"{text}\n"
@@ -544,6 +545,20 @@ def _emit_result(
     return outcome.exit_code
 
 
+def _next_page_footer(tool: ManifestTool, payload: Any) -> str:
+    """Where the next page starts; only for the list commands whose rows keep their position between calls."""
+    if tool.schema != "QUERY_LIMIT_OFFSET" or not isinstance(payload, dict):
+        return ""
+    page = cast("dict[str, Any]", payload).get("page")
+    if not isinstance(page, dict) or cast("dict[str, Any]", page).get("hasMore") is not True:
+        return ""
+    counts = [cast("dict[str, Any]", page).get(key) for key in ("offset", "returned", "matched")]
+    if not all(type(count) is int and 0 <= count < 2**31 for count in counts):  # the response is not trusted
+        return ""
+    offset, returned, matched = cast("list[int]", counts)
+    return f"\n{returned} of {matched} shown; use --offset {offset + returned}"
+
+
 def _emit_success_result(
     result: ToolResult,
     client_options: ClientOptions,
@@ -559,7 +574,8 @@ def _emit_success_result(
     payload = result.payload
     if not json_output and terminal and body:
         payload = json.loads(body, parse_int=_JsonNumber, parse_float=_JsonNumber)
-    _emit(out, body, payload, _Emission(client_options.token, json_output, terminal, color))
+    footer = _next_page_footer(tool, result.payload)
+    _emit(out, body, payload, _Emission(client_options.token, json_output, terminal, color), footer)
     if criterion is None:
         return ExitCodes.SUCCESS
     verdict = evaluate(result.payload, criterion, tool.name)

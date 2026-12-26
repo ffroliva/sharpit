@@ -82,15 +82,23 @@ def check_budget(name: str, result: Paired, budget: float, unit: str, scale: flo
     )
 
 
+def skip_under_coverage() -> None:
+    """Skip a timing while coverage traces; the budget step of the same job repeats its file without coverage.
+
+    ``paired`` calls it. A module that times its rounds in a child process calls it before it starts the child.
+    """
+    coverage = sys.modules.get("coverage")
+    if coverage is not None and coverage.Coverage.current() is not None:
+        pytest.skip("timing is meaningless under the coverage tracer; the budget steps enforce it without coverage")
+
+
 def check_wall_budget(name: str, seconds: float, budget: float) -> None:
     """Assert an absolute wall time is within ``budget`` seconds; ``tests/_shard.py`` runs its file with the budgets.
 
     A wall time is meaningless under the coverage tracer (as for ``paired``) and beside busy xdist workers, so the file
     runs alone in each leg's ``-n 0`` budget step and the coverage leg skips the assertion.
     """
-    coverage = sys.modules.get("coverage")
-    if coverage is not None and coverage.Coverage.current() is not None:
-        pytest.skip("wall-time budgets are meaningless under the coverage tracer; the plain test jobs enforce them")
+    skip_under_coverage()
     verdict = "ok" if seconds <= budget else "OVER"
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a", encoding="utf-8") as out:
@@ -107,10 +115,7 @@ def paired(off: Callable[[], float], on: Callable[[], float], rounds: int) -> Pa
     The sides alternate, so a machine that slows down for a while slows both alike, and the side that goes first
     swaps every round, so the cost of whatever runs first after a switch is not always charged to one side.
     """
-    coverage = sys.modules.get("coverage")
-    if coverage is not None and coverage.Coverage.current() is not None:
-        # every budget test, current and future: the coverage job traces each line, the plain test jobs enforce
-        pytest.skip("overhead timing is meaningless under the coverage tracer; the plain test jobs enforce the budget")
+    skip_under_coverage()
     off_rounds: list[float] = []
     on_rounds: list[float] = []
     for i in range(rounds):
@@ -167,7 +172,11 @@ def paired_reading(
     if journal is None:
         return paired(off, on, rounds)
     with feed_reader(journal) as reader:
-        result = paired(off, on, rounds)
+        for _ in range(5):  # a busy machine may not run the reader during a short timing: time again, with a read
+            before = reader.reads
+            result = paired(off, on, rounds)
+            if reader.reads > before or reader.errors:
+                break
     assert reader.errors == [], "the feed reader failed during the timing"
-    assert reader.reads > 0, "the feed reader never read during the timing: the number means nothing"
+    assert reader.reads > before, "the feed reader never read during the timing: the number means nothing"
     return result

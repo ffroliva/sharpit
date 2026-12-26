@@ -78,8 +78,8 @@ def test_request_routes_filters_outside_the_journal_lock() -> None:
             lock_states.append(journal._lock._is_owned())
             return super().get(key, default)
 
-    event, size, at, source = journal._events[0]
-    journal._events[0] = (LockCheckingEvent(event), size, at, source)
+    event, *stored = journal._events[0]
+    journal._events[0] = (LockCheckingEvent(event), *stored)
 
     routes = journal.request_routes({"r1"})
 
@@ -680,6 +680,11 @@ def test_runtime_journal_status_emits_2_6_0_keys_in_bootui_order() -> None:
         "durableCaptureDropped": 0,
         "durableCaptureQuarantined": 0,
         "durableCaptureWatermark": 0,
+        # BootUI 2.8.0 RuntimeJournalStatusDto: the values without adaptive sampling.
+        "adaptiveSamplingActive": False,
+        "samplingThresholdPerSecond": 0,
+        "sampledRequests": 0,
+        "unsampledRequests": 0,
     }
     expected_keys = [*golden_keys, *added_values]
 
