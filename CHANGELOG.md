@@ -221,6 +221,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- With FastAPI 0.166 and later, the Beans page lists the application's own lifespan again instead of a FastAPI internal.
+  With FastAPI 0.167 and later, a route guarded by `include_router(..., dependencies=[Annotated[T, Depends(...)]])` is no
+  longer shown as unsecured. With Starlette 1.11.1 and later, the security explanation finds a mounted application again.
+- A route whose security scheme, or a dependency that contains it, is replaced in `app.dependency_overrides` is no longer
+  shown as `authenticated`: its rule is `unknown` and best-effort. Scopes of `Security(..., scopes=[...])` given to
+  `include_router` or a router are shown as required roles.
 - `--sharpit-write-baseline` keeps the existing file when the run ended with an internal error, was stopped inside its
   last test, collected no test, could not import a test module, or could not write one of its reports. Such a run counted
   as complete, so the baseline was replaced without the findings that were not seen.

@@ -131,6 +131,7 @@ class SecurityScheme:
     type_name: str  # ``module.qualname`` of the scheme class
     auto_error: bool  # False: the scheme lets anonymous requests through (optional auth)
     scopes: tuple[str, ...]  # scopes from ``Security(..., scopes=[...])`` on the path to the scheme, sorted
+    replaced: bool = False  # ``dependency_overrides`` replaces it or a dependency above it: it may not run at all
 
 
 @dataclass(frozen=True)

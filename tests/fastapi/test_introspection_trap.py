@@ -105,7 +105,11 @@ CLI_TOOLS = sorted({"rest_api_scan"} | set(_lane_surfaces("CLI_TOOLS")))
 
 
 def test_trap_route_untouched_by_every_introspecting_surface():
+    # FastAPI >= 0.166 checks the class of every route at startup; the same app without sharpit says how often
+    plain = _trap_app()
     TOUCHED.clear()
+    with TestClient(plain):
+        fastapi_touches = list(TOUCHED)
     app = _trap_app()
     install(
         app,
@@ -119,6 +123,8 @@ def test_trap_route_untouched_by_every_introspecting_surface():
     )
     TOUCHED.clear()  # install() itself is not a read surface
     with TestClient(app, base_url="http://localhost", client=LOCAL) as client:
+        assert fastapi_touches == TOUCHED  # sharpit's own startup adds none
+        TOUCHED.clear()
         for path in GET_PATHS:
             client.get(path)
         client.get("/sharpit/api/fastapi-security/explain", params={"method": "GET", "path": "/trap"})

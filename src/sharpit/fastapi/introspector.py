@@ -58,12 +58,17 @@ from sharpit.fastapi.introspection_common import (
 )
 from sharpit.fastapi.introspection_errors import error_handler_infos, handler_name
 from sharpit.fastapi.introspection_security import (
+    may_be_replaced,
+    overridden_calls,
+    stack_middleware,
+    wrapped_middleware,
+)
+from sharpit.fastapi.introspection_security import (
     middleware_facts as _middleware_facts,
 )
 from sharpit.fastapi.introspection_security import (
     middleware_instance_fact as _middleware_instance_fact,
 )
-from sharpit.fastapi.introspection_security import overridden_calls, stack_middleware, wrapped_middleware
 from sharpit.fastapi.introspection_security import (
     scheme_objects as _scheme_objects,
 )
@@ -194,12 +199,16 @@ def _classify(name: str) -> Literal["APPLICATION", "FRAMEWORK", "PLATFORM", "BOO
 
 _STDLIB = Path(sysconfig.get_paths()["stdlib"])
 _MERGED_LIFESPAN = "_merge_lifespan_context.<locals>.merged_lifespan"
+_Overridden = frozenset[tuple[int, int]] | None  # what ``overridden_calls`` returns
+_DEPENDENCY_LIFESPAN = "APIRouter._lifespan_dependencies"
 
 
 def _host_lifespan(lifespan: object) -> object:
     """Unwrap FastAPI's per-``include_router`` merged lifespan back to the host's own (closure read, never called).
 
-    shortcut: relies on FastAPI-private ``merged_lifespan``/``original_context``; any drift returns the input unchanged.
+    FastAPI >= 0.166 also merges its own start of lifespan dependencies in front of the host's lifespan.
+    shortcut: relies on FastAPI-private ``merged_lifespan``/``original_context``/``nested_context`` and
+    ``_lifespan_dependencies``; any drift returns the input unchanged.
     """
     try:
         current = lifespan
@@ -211,6 +220,8 @@ def _host_lifespan(lifespan: object) -> object:
             if "original_context" not in cells:
                 return current
             current = cells["original_context"].cell_contents
+            if getattr(current, "__qualname__", "") == _DEPENDENCY_LIFESPAN:
+                current = cells["nested_context"].cell_contents
         return current
     except Exception:  # noqa: BLE001 - private layout drifted: show what the router holds
         return lifespan
@@ -221,6 +232,13 @@ def _dependant_of(call: object) -> object | None:
     from fastapi.dependencies.utils import get_dependant  # noqa: PLC0415 - FastAPI is optional for sharpit
 
     return get_dependant(path="", call=call)  # pyright: ignore[reportArgumentType]
+
+
+def _dependency_node(dependency: object) -> object:
+    """The tree of a ``dependencies=[...]`` item with its scopes; FastAPI >= 0.167 also takes ``Annotated`` items."""
+    from fastapi.dependencies.utils import get_parameterless_sub_dependant  # noqa: PLC0415 - FastAPI is optional
+
+    return get_parameterless_sub_dependant(depends=dependency, path="")  # pyright: ignore[reportArgumentType]
 
 
 def _produces(route: object) -> str | None:
@@ -251,19 +269,29 @@ def _scopes(node: object) -> tuple[str, ...]:
     return tuple(str(s) for s in raw)
 
 
-def _schemes_in(node: object, scopes: tuple[str, ...], depth: int, out: list[SecurityScheme], base: type) -> bool:
+def _schemes_in(
+    node: object,
+    scopes: tuple[str, ...],
+    depth: int,
+    out: list[SecurityScheme],
+    base: type,
+    overridden: _Overridden,
+    replaced: bool = False,
+) -> bool:
     """Append every scheme in ``node``'s tree to ``out``; True when one was found. Nothing is called."""
     scopes = (*scopes, *_scopes(node))
     call: object = getattr(node, "call", None)
+    replaced = replaced or may_be_replaced(call, overridden)
     if issubclass(type(call), base):  # type(), not isinstance(): a user ``__class__`` property is never run
         auto: object = inspect.getattr_static(call, "auto_error", True)  # a user property is not run either
         unique = tuple(sorted(set(scopes)))  # FastAPI 0.115's security_scopes already hold the parents' scopes
-        out.append(SecurityScheme(_dotted(type(call)), auto if isinstance(auto, bool) else True, unique))
+        required = auto if isinstance(auto, bool) else True
+        out.append(SecurityScheme(_dotted(type(call)), required and not replaced, unique, replaced))
         return True
     found = False
     if depth < MAX_DEPTH:
         for sub in getattr(node, "dependencies", None) or ():
-            found = _schemes_in(sub, scopes, depth + 1, out, base) or found
+            found = _schemes_in(sub, scopes, depth + 1, out, base, overridden, replaced) or found
     return found
 
 
@@ -287,7 +315,8 @@ def _path_regex(path: str, prefix_only: bool) -> str | None:
         if not prefix_only:
             return compile_path(path)[0].pattern
         pattern = compile_path(path.removesuffix(_MOUNT_SUFFIX) or "/")[0].pattern
-        return pattern.removesuffix("$").removesuffix("/") + "(?:/.*)?$"
+        # Starlette >= 1.11.1 ends a pattern with ``\Z``, older versions with ``$``
+        return pattern.removesuffix("$").removesuffix(r"\Z").removesuffix("/") + "(?:/.*)?$"
     except Exception:  # noqa: BLE001 - an unknown convertor: the route cannot be matched statically
         return None
 
@@ -323,6 +352,7 @@ def _secured_route(
     chain: int,
     base: type,
     limitations: list[str],
+    overridden: _Overridden,
     inherited_dependencies: tuple[object, ...] = (),
 ) -> SecuredRoute:
     regex = _path_regex(info.declared, False)
@@ -331,13 +361,10 @@ def _secured_route(
         unknown = False
         unchecked = False
         dependencies: list[object] = list(getattr(_attrs(route).get("dependant"), "dependencies", None) or ())
-        for dependency in inherited_dependencies:
-            call = getattr(dependency, "dependency", None)
-            if call is not None:
-                dependencies.append(_dependant_of(call))
+        dependencies.extend(map(_dependency_node, inherited_dependencies))
         for sub in dependencies:
             # route/router/app ``dependencies=[...]`` have no parameter name: a guard whose meaning is unknown
-            found = _schemes_in(sub, (), 0, schemes, base)
+            found = _schemes_in(sub, (), 0, schemes, base, overridden)
             if not found:
                 if getattr(sub, "name", "") is None:
                     unknown = True
@@ -348,8 +375,11 @@ def _secured_route(
     except Exception as exc:  # noqa: BLE001 - FastAPI internals drifted: list the route as unknown; never crash
         limitations.append(f"Route {info.path} could not be inspected ({type(exc).__name__}).")
         return SecuredRoute(info.methods, info.path, info.handler, opaque=True, path_regex=regex, chain=chain)
+    replaced = any(scheme.replaced for scheme in schemes)  # what runs instead is not read
+    opaque = replaced and not any(scheme.auto_error for scheme in schemes)
+    unchecked = unchecked or replaced
     return SecuredRoute(
-        info.methods, info.path, info.handler, tuple(dict.fromkeys(schemes)), unknown, False, regex, chain, unchecked
+        info.methods, info.path, info.handler, tuple(dict.fromkeys(schemes)), unknown, opaque, regex, chain, unchecked
     )
 
 
@@ -686,7 +716,9 @@ class FastApiIntrospector:
         routes: list[SecuredRoute] = []
         limitations: list[str] = []
         websocket_schemes: list[str] = []
-        for info, route in self._entries():
+        entries = list(self._entries())  # the walk is complete before any route's overrides are judged
+        self._overridden = overridden_calls(self._walked_apps)
+        for info, route in entries:
             if route is None:  # an opaque mount row: its own mount picks the chain, its path_regex matches it
                 mounts, own, served = self._opaque_rows.get(id(info), ((), None, False))
             else:
@@ -713,7 +745,8 @@ class FastApiIntrospector:
         if not issubclass(type(route), _fastapi_classes().websocket_routes) or id(route) not in self._fastapi_routes:
             return []
         inherited = self._included_dependencies_by_route.get(id(route), ())
-        return [s.type_name for s in _secured_route(info, route, 0, security_base, limitations, inherited).schemes]
+        row = _secured_route(info, route, 0, security_base, limitations, self._overridden, inherited)
+        return [s.type_name for s in row.schemes]
 
     def _security_row(
         self,
@@ -738,6 +771,7 @@ class FastApiIntrospector:
                 chain,
                 security_base,
                 limitations,
+                self._overridden,
                 self._included_dependencies_by_route.get(id(route), ()),
             )
         if issubclass(type(route), Route):  # a Starlette route, or an APIRoute outside FastAPI: unknown
@@ -825,11 +859,10 @@ class FastApiIntrospector:
             try:
                 graph.visit(_attrs(route).get("dependant") if route is not None else None, None, 0)
                 for dependency in self._included_dependencies_by_route.get(id(route), ()):
-                    call = getattr(dependency, "dependency", None)
-                    if call is not None:
-                        key, new = graph.add(call, "request")
-                        if new:
-                            graph.visit(_dependant_of(call), key, 1)
+                    node = _dependency_node(dependency)
+                    key, new = graph.add(getattr(node, "call", None), "request")
+                    if new:
+                        graph.visit(node, key, 1)
             except Exception:  # noqa: S112 - one odd route must not empty the panel
                 continue
 
