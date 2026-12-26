@@ -5,6 +5,7 @@ The servers are real loopback sockets, because urllib's redirect, proxy and TLS 
 
 from __future__ import annotations
 
+import base64
 import gzip
 import http.client
 import json
@@ -117,6 +118,27 @@ def test_an_answer_never_holds_a_credential_that_was_sent(scheme: str, split: st
     client = transport(serve(reply(json.dumps(body).encode())).base_uri, {"Authorization": scheme + secret})
     kept = f"https://e.org/?k={HIDDEN}"
     assert client.get_json("/x", None, LIMIT, WHAT) == {f"k {HIDDEN}": [HIDDEN, {"url": kept, "n": 1}], "keep": "é"}
+
+
+def test_an_answer_never_holds_a_secret_that_the_header_has_in_another_form(serve: Serve, token: str) -> None:
+    user, pair = "us/er", base64.b64encode(f"us/er:{token}".encode()).decode()
+    body = json.dumps([f"{user} {token} {pair}", quote(user, safe=""), pair.rstrip("="), "kept"]).encode()
+    client: Any = ProviderTransport(
+        serve(reply(body)).base_uri,
+        {"Authorization": f"Basic {pair}"},
+        ScanDeadline(30.0),
+        **{"secrets": (user, token, pair.rstrip("="))},
+    )
+    answer = client.get_json("/x", None, LIMIT, WHAT, expect=list)
+    assert [text.replace("=", "") for text in answer] == [f"{HIDDEN} {HIDDEN} {HIDDEN}", HIDDEN, HIDDEN, "kept"]
+    assert client._clean(f"a {user} b") == f"a {HIDDEN} b"
+
+
+def test_a_sent_body_can_have_a_query(serve: Serve) -> None:
+    server = serve(reply(b"{}"))
+    client: Any = transport(server.base_uri)
+    client.send_json("POST", "/x", {}, LIMIT, WHAT, query={"stage": "a b&c"})
+    assert server.requests[0][1] == "/x?stage=a%20b%26c"
 
 
 def test_an_answer_never_holds_a_lone_surrogate(serve: Serve) -> None:

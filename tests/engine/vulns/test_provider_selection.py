@@ -41,7 +41,6 @@ EPSS_ENABLED = "SHARPIT_VULNERABILITIES_EPSS_ENABLED"
 OSV_BASE_URI = "SHARPIT_VULNERABILITIES_OSV_BASE_URI"
 EPSS_BASE_URI = "SHARPIT_VULNERABILITIES_EPSS_BASE_URI"
 UNAVAILABLE = [
-    ("nexus-iq", "Sonatype Nexus IQ"),
     ("snyk", "Snyk"),
 ]
 
@@ -80,7 +79,7 @@ def test_osv_aliases_select_osv(raw: str, requests: list[str], tmp_state_dir: Pa
     assert requests == ["osv"]
 
 
-@pytest.mark.parametrize(("raw", "name"), [*UNAVAILABLE, (" Nexus-IQ ", "Sonatype Nexus IQ")])
+@pytest.mark.parametrize(("raw", "name"), [*UNAVAILABLE, (" Snyk ", "Snyk")])
 def test_recognized_but_unavailable_provider_is_disabled(
     raw: str, name: str, requests: list[str], tmp_state_dir: Path
 ) -> None:
@@ -95,7 +94,7 @@ def test_recognized_but_unavailable_provider_is_disabled(
 
 
 @pytest.mark.parametrize(
-    "raw", [*(row[0] for row in UNAVAILABLE), "dependency-track", "acme", "osv,snyk", "https://osv.dev"]
+    "raw", [*(row[0] for row in UNAVAILABLE), "dependency-track", "nexus-iq", "acme", "osv,snyk", "https://osv.dev"]
 )
 def test_unimplemented_provider_never_reaches_osv(
     raw: str, requests: list[str], no_side_effects: SideEffectGuard, tmp_state_dir: Path
@@ -115,7 +114,7 @@ def test_unknown_provider_is_disabled_and_named(requests: list[str], tmp_state_d
     assert refused["scan"]["scanner"] == "Unconfigured scanner"
     assert refused["scan"]["status"] == "DISABLED"
     assert refused["scan"]["message"] == (
-        "Unknown SHARPIT_VULNERABILITIES_PROVIDER 'acme[31m'. Supported providers: osv, dependency-track."
+        "Unknown SHARPIT_VULNERABILITIES_PROVIDER 'acme[31m'. Supported providers: osv, nexus-iq, dependency-track."
     )
 
 
@@ -127,7 +126,7 @@ def test_the_provider_table_drives_selection_and_the_supported_list(
     monkeypatch.setattr(vuln_service, "PROVIDERS", (*vuln_service.PROVIDERS, acme, planned))
     unknown = _installed(tmp_state_dir, {PROVIDER: "other"}).scan()["scan"]
     assert unknown["message"] == (
-        "Unknown SHARPIT_VULNERABILITIES_PROVIDER 'other'. Supported providers: osv, dependency-track, acme."
+        "Unknown SHARPIT_VULNERABILITIES_PROVIDER 'other'. Supported providers: osv, nexus-iq, dependency-track, acme."
     )
     by_alias = _installed(tmp_state_dir, {PROVIDER: " Acme.IO "})
     assert by_alias.provider.id == "acme-sca"
@@ -159,7 +158,9 @@ def test_unknown_provider_value_never_shows_the_identity_key(
     svc = _installed(tmp_state_dir, {PROVIDER: key, "SHARPIT_IDENTITY_KEY": key})
     message = svc.scan()["scan"]["message"]
     assert "plum" not in message
-    assert message == "Unknown SHARPIT_VULNERABILITIES_PROVIDER '******'. Supported providers: osv, dependency-track."
+    assert message == (
+        "Unknown SHARPIT_VULNERABILITIES_PROVIDER '******'. Supported providers: osv, nexus-iq, dependency-track."
+    )
 
 
 @pytest.mark.parametrize("raw", ["osv.internal:8080", "https://user:pass@osv.internal", "https://osv.internal?key=1"])

@@ -107,6 +107,11 @@ pytestmark = [
     pytest.mark.bootui("prop:bootui.vulnerabilities.epss-enabled"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.max-advisories"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.max-packages"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.nexus-iq.application-id"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.nexus-iq.base-uri"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.nexus-iq.stage-id"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.nexus-iq.token"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.nexus-iq.username"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.osv-base-uri"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.osv-enabled"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.provider"),
@@ -170,6 +175,10 @@ _TEXT_FIELDS = {
     "vulnerabilities_dependency_track_project_name",
     "vulnerabilities_dependency_track_project_uuid",
     "vulnerabilities_dependency_track_project_version",
+    "vulnerabilities_nexus_iq_application_id",
+    "vulnerabilities_nexus_iq_stage_id",
+    "vulnerabilities_nexus_iq_token",
+    "vulnerabilities_nexus_iq_username",
 }
 
 

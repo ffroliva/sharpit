@@ -307,6 +307,9 @@ LAST_PASS_GENERATORS: dict[str, Callable[[int], str]] = {
     "assessment-names": _repeat("bootui-assessment-id"),
     "assessment-pairs": _repeat('bootui-assessment-id":"'),
     "assessment-spaces": lambda size: "bootui-assessment-id" + " " * size,
+    "nexus-names": _repeat("vulnerabilities_nexus_iq_username"),
+    "nexus-pairs": _repeat("vulnerabilities_nexus_iq_username: a\n"),
+    "nexus-spaces": lambda size: "vulnerabilities_nexus_iq_username" + " " * size,
     "dialects": lambda size: "a@b " + "oracle+a" * (size // 8),
 }
 
