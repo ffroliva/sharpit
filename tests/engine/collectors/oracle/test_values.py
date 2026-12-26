@@ -110,6 +110,8 @@ def test_numbers_are_exact_or_unknown(function: Any, arguments: tuple[Any, ...],
         ("wallet_password=ti;{}", "wallet_password=******"),
         ("password = {}", "password = ******"),
         ("PASSWORD: {}", "PASSWORD: ******"),
+        ("passwd={}", "passwd=******"),
+        ("pwd: {}", "pwd: ******"),
         ('password="my {}"', "password=******"),
         ("password='my ''{}'", "password=******"),
         ('password="my {}', "password=******"),
@@ -125,7 +127,9 @@ def test_a_login_is_hidden_under_every_exposure(masker: Masker, template: str, s
 
 @pytest.mark.parametrize("masker", MASKERS.values(), ids=MASKERS)
 def test_a_login_in_url_parameters_is_hidden_under_every_exposure(masker: Masker) -> None:
-    assert PASSWORD not in str(text(f"host/service?user=scott&password={PASSWORD}", masker))
+    shown = str(text(f"host/service?user=scott&password={PASSWORD}", masker))
+    assert PASSWORD not in shown
+    assert "scott" not in shown
 
 
 @pytest.mark.parametrize(

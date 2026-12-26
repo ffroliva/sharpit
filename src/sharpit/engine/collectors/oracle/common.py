@@ -72,7 +72,13 @@ def grant_hint(view: str, *more: str) -> str:
 
 @dataclass
 class SectionState:
-    """A section while it is read. Partial evidence keeps ``AVAILABLE`` and states its reasons."""
+    """A section while it is read. Partial evidence keeps ``AVAILABLE`` and states its reasons.
+
+    How a collector writes a section: it names the section in ``state.query``, which takes over that rows were cut and
+    why, and fills the lists of ``State``. When ``Outcome.rows`` is None it sets ``skipped`` (denied, or not asked) or
+    ``failed`` if nothing is left to show, and says with ``reason`` what is missing, with ``suggest`` what helps. If it
+    says nothing, the section states why the statement was not read, so it never looks complete. ``collect_all`` counts
+    the rows."""
 
     id: str
     title: str
@@ -82,6 +88,7 @@ class SectionState:
     truncated: bool = False
     row_count: int = 0
     reasons: list[str] = field(default_factory=lambda: [])
+    unread: list[str] = field(default_factory=lambda: [])  # shown when the collector gives no reason itself
     hint: str | None = None
 
     def reason(self, message: str | None) -> None:
@@ -103,7 +110,7 @@ def section_dto(section: SectionState) -> Section:
         "id": section.id,
         "title": section.title,
         "status": "FAILED" if section.failed else "SKIPPED" if section.skipped else "AVAILABLE",
-        "reason": " ".join(section.reasons) or None,
+        "reason": " ".join(section.reasons or dict.fromkeys(section.unread)) or None,
         "hint": section.hint,
         "scope": section.scope,
         "rowCount": section.row_count,
@@ -191,11 +198,19 @@ class State:
         return exposed(key, value, self.masker, self.exposure)
 
     def query(self, section: str, source: str, sql: str, binds: Mapping[str, Any], cap: int, scope: str) -> Outcome:
-        """Send one statement; a refusal by the server is an outcome. An error without an Oracle code is raised: it is
-        sharpit's own refusal or a defect, and says nothing about ``source``.
+        """Send one statement for a section; a refusal by the server is an outcome. An error without an Oracle code is
+        raised: it is sharpit's own refusal or a defect, and says nothing about ``source``.
 
         SQLAlchemy gives the connection up for more codes than ``ORACLE_LOST`` names, and then refuses every statement
         with an error of its own. What was read before stays in the report."""
+        outcome = self._ask(source, sql, binds, cap, scope)
+        if outcome.rows is not None:
+            self.sections[section].took(outcome.rows)
+        elif outcome.reason:
+            self.sections[section].unread.append(outcome.reason)
+        return outcome
+
+    def _ask(self, source: str, sql: str, binds: Mapping[str, Any], cap: int, scope: str) -> Outcome:
         if self.lost:
             return Outcome(None, reason="Skipped after connection failure.")
         if self.budget.exhausted():

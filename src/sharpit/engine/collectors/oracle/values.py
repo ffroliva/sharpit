@@ -12,7 +12,12 @@ _MAX_DIGITS = 200  # an Oracle NUMBER has at most 126 digits before the point
 _EXACT_FLOAT = 2**53  # from here on a float may stand for a neighbour of the number the server sent
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\s]+")
 _SCHEME = re.compile(r"[a-z][\w+.-]*://", re.IGNORECASE | re.ASCII)
-_LOGIN_PARAMETER = re.compile(r"([?&;]user(?:name)?=|(?:passw(?:or)?d|pwd)=)[^&;\s]*", re.IGNORECASE)
+_USER_PARAMETER = re.compile(r"([?&;]user(?:name)?=)[^&;\s]*", re.IGNORECASE)
+# the masker has these pairs too, but not when values are shown in full or masking is off
+_PASSWORD = re.compile(
+    r"""((?:passw(?:or)?d|pwd)["'\\]*+\s*+(?::?=>?|:)\s*+)(?:"[^"]*"?|'[^']*'?|[^\s)\]}"'])++""", re.IGNORECASE
+)
+_IDENTIFIED_BY = re.compile(r"(identified\W++by\b).*", re.IGNORECASE | re.DOTALL)
 
 
 def _decimal(value: object) -> Decimal | None:
@@ -87,12 +92,16 @@ def _hide_login(value: str) -> str:
     if '"' in before:  # a quoted name can hold spaces
         start = min(start, before.index('"'))
     scheme = _SCHEME.match(value, start)
-    return f"{value[: scheme.end() if scheme else start]}{MASK}{value[at:]}"
+    quoted = value.count('"', at) % 2  # that "@" stands in a quoted password, and no host follows it
+    return f"{value[: scheme.end() if scheme else start]}{MASK}{value[value.rindex('"') + 1 if quoted else at :]}"
 
 
 def _redact(value: str) -> str:
-    """Hide credentials of a connection string, under every exposure (BootUI's ``CredentialRedaction``)."""
-    return _hide_login(_LOGIN_PARAMETER.sub(rf"\1{MASK}", mask_shown(value)))
+    """Hide credentials of a connection string, under every exposure (BootUI's ``CredentialRedaction``), and the value
+    of a password: a quoted one to its last quote, another to the next space or closing bracket. ``IDENTIFIED BY`` hides
+    the rest of the text, where a second password can stand."""
+    shown = _USER_PARAMETER.sub(rf"\1{MASK}", mask_shown(value))
+    return _hide_login(_IDENTIFIED_BY.sub(rf"\1 {MASK}", _PASSWORD.sub(rf"\1{MASK}", shown)))
 
 
 def text(value: object, masker: Masker) -> str | None:

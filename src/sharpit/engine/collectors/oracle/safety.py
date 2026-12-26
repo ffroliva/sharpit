@@ -114,14 +114,17 @@ FORBIDDEN = (
 _FORBIDDEN = re.compile("|".join(FORBIDDEN), re.IGNORECASE)
 _START = MARKER + "SELECT "
 _CAP = " FETCH FIRST :cap ROWS ONLY"
-_OWN_CONTAINER = "con_id = TO_NUMBER(SYS_CONTEXT('USERENV', 'CON_ID'))"
 _CLAUSES = frozenset({"SELECT", "FROM", "WHERE", "GROUP", "HAVING", "ORDER", "UNION"})
 _BEFORE_A_SOURCE = frozenset({"FROM", "JOIN", "APPLY"})
 _FUNCTIONS = "COUNT DECODE GREATEST LEAST MAX MIN NVL ROUND SUM SYS_CONTEXT TO_CHAR TO_NUMBER UPPER"
 _BEFORE_A_PARENTHESIS = frozenset(f"{_FUNCTIONS} AND EXISTS FROM IN JOIN NOT ON OR WHERE".split())
-_LITERAL = re.compile(r"'[^']*+'")
+_LITERAL = re.compile(r"(?<![\w$#])'[^']*+'")  # after a letter it is another kind, such as q'a ... a': its quote stays
 _WORD = re.compile(r"[\w$#]++(?:\s*\.\s*[\w$#]++)*+|\S")  # a name with its dots is one word
-_FOREIGN_SIGN = re.compile(r"""[^\w\s$#.:,()=<>!+*/|-]|--|/\*""")  # quotes, ";", "@", comments and hints
+_GLUED_NUMBER = re.compile(r"^\d[\d.]*[^\d.]|\.\d+[^\d.]")  # Oracle reads 1FROM as 1 FROM
+_FOREIGN_SIGN = re.compile(r"""[^\w\s$#.:,()=<>!+*/|-]|--|/\*""", re.ASCII)  # quotes, ";", "@", comments and hints
+_OWN_CONTAINER = re.compile(
+    r"\b(?:WHERE|AND)\s+(?:\w+\.)?con_id = TO_NUMBER\(SYS_CONTEXT\('USERENV', 'CON_ID'\)\)", re.IGNORECASE
+)
 
 
 def _words(body: str) -> list[str]:
@@ -154,18 +157,25 @@ def _unknown_names(words: list[str]) -> bool:
     return any(word not in ALLOWED_OBJECTS and word.rpartition(".")[0] not in aliases for word in dotted)
 
 
+def _reads_other_containers(sql: str, words: list[str]) -> bool:
+    """Whether a ``V_$CON_*`` view lacks its own condition on ``con_id``, or the statement has a word that can undo one.
+    An ``AND`` in the ``ON`` of an outer join passes, although it filters nothing."""
+    views = sum(word.startswith("SYS.V_$CON_") for word in words)
+    return views > 0 and (len(_OWN_CONTAINER.findall(sql)) < views or "OR" in words or "NOT" in words)
+
+
 @functools.lru_cache(maxsize=256)
 def violations(sql: str) -> tuple[str, ...]:
     """The rules a statement breaks, by name and without its text; none for a statement that may be sent."""
     body = _LITERAL.sub(" 0 ", sql.removeprefix(MARKER))
     words = _words(body)
     sources = zip(words, words[1:], [*words[2:], ""], strict=False)
-    con_views = sum(word.startswith("SYS.V_$CON_") for word in words)
     broken = {
         "marker": not sql.startswith(_START),
         "row cap": not sql.endswith(_CAP),
         "licence or privacy": _FORBIDDEN.search(sql) is not None,
         "sign": _FOREIGN_SIGN.search(body) is not None,
+        "number": any(_GLUED_NUMBER.search(word) for word in words),
         "source": any(word in _BEFORE_A_SOURCE and not _known_source(*after) for word, *after in sources),
         "comma join": _joins_by_comma(words),
         "name": _unknown_names(words),
@@ -173,6 +183,6 @@ def violations(sql: str) -> tuple[str, ...]:
             after == "(" and word[0].isalnum() and word not in _BEFORE_A_PARENTHESIS
             for word, after in zip(words, words[1:], strict=False)
         ),
-        "own container": sql.count(_OWN_CONTAINER) < con_views,
+        "own container": _reads_other_containers(sql, words),
     }
     return tuple(rule for rule, is_broken in broken.items() if is_broken)

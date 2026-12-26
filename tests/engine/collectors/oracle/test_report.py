@@ -118,7 +118,13 @@ def test_a_read_that_the_budget_ends_between_two_rows_is_partial(
     assert [capability["reason"] for capability in current.capabilities] == [reason]
 
 
-@pytest.mark.parametrize(("own", "shown"), [(None, "Object"), ("Ages are unknown.", "Ages are unknown.")])
+@pytest.mark.parametrize(
+    ("own", "shown"),
+    [
+        (None, "Object SYS.V_$VERSION is missing or inaccessible to the connected account."),
+        ("Ages are unknown.", "Ages are unknown."),
+    ],
+)
 def test_a_read_that_failed_is_named_even_when_the_collector_says_nothing(own: str | None, shown: str) -> None:
     current = state(FakeOracleConnection({VERSION_V_DOLLAR: oracle_error("ORA-00942")}))
     current.query("waits", "SYS.V_$VERSION", VERSION_V_DOLLAR, {}, 1, "INSTANCE")
@@ -126,7 +132,7 @@ def test_a_read_that_failed_is_named_even_when_the_collector_says_nothing(own: s
     source = common.data_source(current)
     reasons = {section["id"]: section["reason"] for section in source["sections"] if section["reason"]}
     assert (list(reasons), source["status"]) == (["waits"], "PARTIAL")
-    assert reasons["waits"].startswith(shown)
+    assert reasons["waits"] == shown
 
 
 def test_a_cut_section_is_shown_on_every_level() -> None:
