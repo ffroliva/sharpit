@@ -320,6 +320,13 @@ def overridden_calls(apps: Iterable[object]) -> frozenset[tuple[int, int]] | Non
     return frozenset(found)
 
 
+def may_be_replaced(call: object, overridden: frozenset[tuple[int, int]] | None) -> bool:
+    """Whether an override may run instead of ``call``; ``overridden`` is what ``overridden_calls`` returned."""
+    if overridden is None:
+        return True
+    return bool(overridden) and (_identity(call) in overridden or not _matches_by_identity(call))
+
+
 def _rejects_without_credentials(call: object) -> bool:
     """An ``auto_error=True`` scheme whose ``__call__`` is FastAPI's own; a replaced one may never reject."""
     from fastapi.security.base import SecurityBase  # noqa: PLC0415 - FastAPI is optional
@@ -343,7 +350,7 @@ def authentication_auto_error(dependant: object, overridden: frozenset[tuple[int
                 continue
             visited.add(id(node))
             call = getattr(node, "call", None)
-            if call is not None and overridden and (_identity(call) in overridden or not _matches_by_identity(call)):
+            if call is not None and may_be_replaced(call, overridden):
                 continue  # neither it nor what it declares is known to run
             if call is not None and _rejects_without_credentials(call):
                 return True

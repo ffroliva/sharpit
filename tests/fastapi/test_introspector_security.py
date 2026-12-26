@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 
 import fastapi.params
 import fastapi.routing
@@ -154,6 +154,90 @@ def test_annotated_dependency_of_an_included_router_guards_its_routes():
     assert _rows(annotated) == _rows(app_with(Depends(oauth2)))
     beans = {p.name for p in FastApiIntrospector(annotated).providers()}
     assert "fastapi.security.oauth2:OAuth2PasswordBearer" in beans
+
+
+def _verdict(app: FastAPI, path: str) -> tuple[str, list[str], bool]:
+    result = explain(FastApiIntrospector(app, "/sharpit").security_model(), "GET", path, "/sharpit")
+    return result["rule"], result["roles"], result["bestEffort"]
+
+
+def test_scopes_of_an_included_router_dependency_are_required_roles():
+    router = APIRouter()
+    router.get("/items")(lambda: "items")
+    app = FastAPI()
+    app.include_router(router, dependencies=[Security(OAuth2PasswordBearer(tokenUrl="token"), scopes=["admin"])])
+    assert _verdict(app, "/items") == ("hasAuthority", ["admin"], False)
+
+
+@pytest.mark.skipif(not hasattr(fastapi.params, "Dependency"), reason="FastAPI < 0.167 takes Depends() items only")
+def test_scopes_of_an_annotated_router_dependency_are_required_roles():
+    router = APIRouter()
+    router.get("/items")(lambda: "items")
+    guard = Annotated[str, Security(OAuth2PasswordBearer(tokenUrl="token"), scopes=["admin"])]
+    app = FastAPI()
+    app.include_router(router, dependencies=[cast(Any, guard)])
+    assert _verdict(app, "/items") == ("hasAuthority", ["admin"], False)
+
+
+OVERRIDE_SCHEME = OAuth2PasswordBearer(tokenUrl="token")
+
+
+def _current_user(token: str = Depends(OVERRIDE_SCHEME)) -> str:
+    return token
+
+
+def _unrelated() -> str:
+    return "db"
+
+
+def _guarded_app() -> FastAPI:
+    """One scheme on a route, behind a user dependency, and on an included router."""
+    app = FastAPI()
+    app.get("/scheme", dependencies=[Depends(OVERRIDE_SCHEME)])(lambda: "s")
+    app.get("/nested", dependencies=[Depends(_current_user)])(lambda: "n")
+    app.get("/other", dependencies=[Depends(APIKeyHeader(name="x-key"))])(lambda: "o")
+    router = APIRouter()
+    router.get("/included")(lambda: "i")
+    app.include_router(router, dependencies=[Depends(_current_user)])
+    return app
+
+
+CERTAIN = ("authenticated", [], False)
+UNKNOWN = ("unknown", [], True)
+
+
+@pytest.mark.parametrize(
+    ("overridden", "open_paths"),
+    [
+        (OVERRIDE_SCHEME, {"/scheme", "/nested", "/included"}),
+        (_current_user, {"/nested", "/included"}),
+        (_unrelated, set[str]()),
+    ],
+    ids=["scheme", "dependency-with-the-scheme", "unrelated"],
+)
+def test_overridden_guard_is_never_certain(overridden: Any, open_paths: set[str]):
+    app = _guarded_app()
+    app.dependency_overrides[overridden] = lambda: "test-user"
+    client = TestClient(app)
+    for path in ("/scheme", "/nested", "/included", "/other"):
+        is_open = client.get(path).status_code == 200  # what the application really answers
+        assert is_open == (path in open_paths)
+        assert _verdict(app, path) == (UNKNOWN if is_open else CERTAIN)
+
+
+def test_override_is_never_called_by_the_report():
+    app = _guarded_app()
+    app.dependency_overrides[OVERRIDE_SCHEME] = lambda: pytest.fail("an override was called")
+    assert _verdict(app, "/scheme") == UNKNOWN
+
+
+def test_guard_beside_an_overridden_one_still_requires_authentication():
+    app = FastAPI()
+    guards = [Depends(OVERRIDE_SCHEME), Depends(APIKeyHeader(name="x-key"))]
+    app.get("/both", dependencies=guards)(lambda: "b")
+    app.dependency_overrides[OVERRIDE_SCHEME] = lambda: "test-user"
+    assert TestClient(app).get("/both").status_code in (401, 403)
+    assert _verdict(app, "/both") == ("authenticated", [], True)
 
 
 def test_middleware_and_backend_types_read():
