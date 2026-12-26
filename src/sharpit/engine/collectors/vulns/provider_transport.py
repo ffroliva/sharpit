@@ -424,9 +424,9 @@ def _read_part(response: http.client.HTTPResponse, size: int) -> bytes:
     try:
         return response.read1(size)
     finally:
-        # http.client accepts the chunk size "-1" and reads without end, or until the connection breaks
+        # Before Python 3.14, http.client accepts the chunk size "-1" and reads without end; 3.14 breaks the connection
         if response.chunked and (response.chunk_left or 0) < 0:
-            raise _Refused("malformed")
+            raise _Refused("transport")
 
 
 def _read_json(response: http.client.HTTPResponse, max_bytes: int, expect: type, clean: Callable[[Any], Any]) -> Any:

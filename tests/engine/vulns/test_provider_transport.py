@@ -513,6 +513,7 @@ def test_a_wrong_tls_file_gives_the_tls_text(
 # --- failures say a fixed text ---------------------------------------------------------------------------------------
 
 MALFORMED = ("malformed", None, f"{WHAT} did not return the expected JSON.")
+BROKEN = ("transport", None, f"{WHAT} failed: the connection broke.")
 HEAD = b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\n"
 BODY = b'{"items": [], "padding": "xxxxxxxxxxxx"}'
 
@@ -630,7 +631,7 @@ def test_a_timeout_cut_to_the_deadline_is_the_deadlines(serve: Serve) -> None:
 @pytest.mark.parametrize(
     ("head", "expected"),
     [
-        (CHUNKED + b"-1\r\n", MALFORMED),
+        (CHUNKED + b"-1\r\n", BROKEN),
         (CHUNKED + b"7FFFFFFF\r\n", ("too-large", None, f"{WHAT} returned more than {LIMIT} bytes.")),
         (b"HTTP/1.1 200 OK\r\n\r\n", ("too-large", None, f"{WHAT} returned more than {LIMIT} bytes.")),
     ],
@@ -648,7 +649,7 @@ def test_no_more_than_the_limit_and_one_read_is_held(
 
 def test_a_negative_chunk_size_is_refused_when_the_connection_ends_there(serve: Serve) -> None:
     server = serve(lambda handler: handler.wfile.write(CHUNKED + b"-1\r\n"))
-    assert get(transport(server.base_uri)) == MALFORMED
+    assert get(transport(server.base_uri)) == BROKEN
 
 
 def test_a_chunked_answer_is_read_whole(serve: Serve) -> None:
@@ -698,7 +699,7 @@ def test_the_tls_handshake_has_what_connecting_left(monkeypatch: pytest.MonkeyPa
     assert result == NOT_SENT
 
 
-BIG = "x" * (4 * 1024 * 1024)
+BIG = "x" * (16 * 1024 * 1024)  # more than the socket buffers of both ends hold: sending has to wait
 
 
 def test_sending_has_what_the_handshake_left(certificate: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
