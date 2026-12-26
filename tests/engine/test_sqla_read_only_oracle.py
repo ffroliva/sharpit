@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -351,8 +351,8 @@ def _pooled(engine: Any) -> _Connection:
 
 
 @pytest.fixture(params=["oracledb", "oracledb_async"])
-def driver(request: pytest.FixtureRequest) -> Iterator[str]:
-    yield request.param
+def driver(request: pytest.FixtureRequest) -> str:
+    return request.param
 
 
 # --- the transaction ------------------------------------------------------------------------------------------------
