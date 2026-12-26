@@ -279,7 +279,7 @@ class ProviderTransport:
             return urllib.request.Request(base + target, data=data, headers=sent, method=method)  # noqa: S310
 
         self._request = request
-        self.clean = _cleaner((*credentials.values(), *secrets))
+        self._clean = _cleaner((*credentials.values(), *secrets))
         self._secure = base.startswith("https:")
         self._context: Any = None
         self._deadline = deadline
@@ -370,7 +370,7 @@ class ProviderTransport:
                     else _LoopbackHandler(debuglevel=0)
                 )
                 with opener.open(request, timeout=budget.timeout) as response:
-                    return read(response, _read_json(response, max_bytes, expect, self.clean))
+                    return read(response, _read_json(response, max_bytes, expect, self._clean))
         except (OSError, ValueError, http.client.HTTPException) as error:
             raise self._refusal(error, budget) from None
 

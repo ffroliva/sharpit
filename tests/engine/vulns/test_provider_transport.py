@@ -131,7 +131,7 @@ def test_an_answer_never_holds_a_secret_that_the_header_has_in_another_form(serv
     )
     answer = client.get_json("/x", None, LIMIT, WHAT, expect=list)
     assert [text.replace("=", "") for text in answer] == [f"{HIDDEN} {HIDDEN} {HIDDEN}", HIDDEN, HIDDEN, "kept"]
-    assert client.clean(f"a {user} b") == f"a {HIDDEN} b"
+    assert client._clean(f"a {user} b") == f"a {HIDDEN} b"
 
 
 def test_a_sent_body_can_have_a_query(serve: Serve) -> None:

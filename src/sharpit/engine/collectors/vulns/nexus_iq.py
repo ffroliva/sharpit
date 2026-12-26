@@ -152,11 +152,13 @@ class NexusIqVulnerabilityProvider:
         remediation = _Remediation()
         vulnerable = [package for package, component in components.by_package.items() if component.issues]
         if self._application and vulnerable:
-            remediation = self._fetch_remediation(transport, vulnerable, request.max_advisories)
+            remediation = self._fetch_remediation(transport, vulnerable, request.max_advisories, deadline)
         return _outcome(request, components, details, remediation, deadline.check_expired())
 
-    def _fetch_remediation(self, transport: ProviderTransport, packages: list[Package], limit: int) -> _Remediation:
-        """BootUI ``fetchRemediations``, one package at a time."""
+    def _fetch_remediation(
+        self, transport: ProviderTransport, packages: list[Package], limit: int, deadline: ScanDeadline
+    ) -> _Remediation:
+        """BootUI ``fetchRemediations``, which asks for one package at a time."""
         result = _Remediation(missing=set(packages), capped=len(packages) > limit)
         try:
             application = self._resolve_application(transport)
@@ -169,12 +171,13 @@ class NexusIqVulnerabilityProvider:
             )
             return result
         asked = packages[: max(1, limit)]
-        for package in asked:
-            try:
-                result.versions[package] = self._remediation(transport, application, package)
-                result.missing.discard(package)
-            except (ProviderHttpError, UnexpectedAnswer) as error:
-                result.note = result.note or _cause(error)
+        calls = [partial(self._remediation, transport, application, package) for package in asked]
+        fetched = run_workers(calls, _FETCH_CONCURRENCY, deadline)
+        result.versions = {
+            package: found for package, found in zip(asked, fetched, strict=True) if isinstance(found, list)
+        }
+        result.missing -= result.versions.keys()
+        result.note = next((text for text in fetched if isinstance(text, str)), None)
         failures = len(asked) - len(result.versions)
         if failures:
             result.reason = f"{failures} remediation {'lookup' if failures == 1 else 'lookups'} failed"
@@ -186,14 +189,17 @@ class NexusIqVulnerabilityProvider:
         answer = transport.get_json("/api/v2/applications", query, _MAX_DETAIL_BYTES, what)
         return read_application(answer, self._application)
 
-    def _remediation(self, transport: ProviderTransport, application: str, package: Package) -> list[str]:
+    def _remediation(self, transport: ProviderTransport, application: str, package: Package) -> list[str] | str:
+        """The suggested versions, or why there are none."""
         what = f"{NEXUS_IQ_NAME} component remediation lookup"
         path = f"/api/v2/components/remediation/application/{application}"
         query = {"stageId": self._stage} if self._stage else None
-        answer = transport.send_json(
-            "POST", path, {"packageUrl": package_url(package)}, _MAX_DETAIL_BYTES, what, query=query
-        )
-        return read_remediation(answer, package.name, package.version)
+        body = {"packageUrl": package_url(package)}
+        try:
+            answer = transport.send_json("POST", path, body, _MAX_DETAIL_BYTES, what, query=query)
+            return read_remediation(answer, package.name, package.version)
+        except (ProviderHttpError, UnexpectedAnswer) as error:
+            return _cause(error)
 
 
 def _cause(error: ProviderHttpError | UnexpectedAnswer) -> str:
@@ -201,7 +207,7 @@ def _cause(error: ProviderHttpError | UnexpectedAnswer) -> str:
 
 
 def _query_components(transport: ProviderTransport, candidates: Sequence[Package]) -> _Components:
-    """BootUI ``queryComponentDetails``: the first batch without a usable answer is the last one."""
+    """BootUI ``queryComponentDetails``: the first refused batch is the last one."""
     result = _Components()
     what = f"{NEXUS_IQ_NAME} component details query"
     for start in range(0, len(candidates), _COMPONENT_BATCH_SIZE):

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -275,6 +276,33 @@ def test_the_advisory_limit_bounds_the_lookups(serve: Serve, scan: Scan) -> None
     assert report["scan"]["message"] == f"{DONE}, but configured package or advisory limits were applied."
     assert [row(report, name)["vulnerabilities"][0]["fixedVersions"] for name in names] == [["2.0"], ["2.0"], []]
     assert [row(report, name)["assessment"]["detailAssessmentComplete"] for name in names] == [True, True, False]
+
+
+@pytest.mark.parametrize("fault", [False, True], ids=["answered", "refused"])
+def test_lookups_overlap_and_the_order_of_the_answers_does_not_matter(fault: bool, serve: Serve, scan: Scan) -> None:
+    both = threading.Barrier(2, timeout=5)  # breaks unless two requests wait at once
+    second = threading.Event()
+    listed = [component(name, "1.0", issue("A-1")) for name in "ab"]
+    versions = {"a": "2.0", "b": "3.0"}
+    remediations = {f"pkg:pypi/{name}@1.0": remediation(change(new, name=name)) for name, new in versions.items()}
+    iq = NexusIq(listed, [detail("A-1")], applications=[BILLING], remediations=remediations)
+
+    def answer(handler: BaseHTTPRequestHandler) -> None:
+        if "remediation" not in handler.path:
+            return iq(handler)
+        both.wait()
+        first = b"pypi/a@" in handler.sent  # type: ignore[attr-defined]
+        if first:
+            second.wait(5)
+        (reply(b"", 403 if first else 429) if fault else iq)(handler)
+        second.set()
+
+    report = scan(serve(answer), *(Package(name, "1.0", None) for name in "ab"), APPLICATION_ID="billing")
+    denied = "insufficient permissions for the configured user/token"
+    cause = f"{NAME} component remediation lookup returned HTTP 403 ({denied})."
+    assert report["scan"]["message"] == (f"{DONE}, but 2 remediation lookups failed. {cause}" if fault else f"{DONE}.")
+    shown = [row(report, name)["vulnerabilities"][0]["fixedVersions"] for name in "ab"]
+    assert shown == ([[], []] if fault else [["2.0"], ["3.0"]])
 
 
 def test_no_form_of_the_login_reaches_the_report(serve: Serve, scan: Scan) -> None:
