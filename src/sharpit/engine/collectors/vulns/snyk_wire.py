@@ -113,7 +113,7 @@ def next_query(link: str, base_uri: str, path: str) -> Mapping[str, str] | None:
         return None
     own = {base.path + path}
     if not parts.scheme and not parts.netloc:
-        own |= {path, "/rest" + path} if base.path.endswith("/rest") else {path}
+        own.add(path)
     elif (parts.scheme, parts.netloc.lower()) != (base.scheme, base.netloc.lower()):
         return None
     if unquote(parts.path) not in set(map(unquote, own)):

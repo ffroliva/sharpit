@@ -551,6 +551,28 @@ def test_packages_are_asked_for_at_the_same_time(serve: Serve, scan: SnykScan) -
     assert (ids(report), ids(report, "other")) == (["A-1"], ["B-1"])
 
 
+def test_the_deadline_keeps_the_answers_before_it(serve: Serve, scan: SnykScan) -> None:
+    over = threading.Event()
+    snyk = Snyk(lib=[answer(issue("A-1"))])
+
+    def slow(handler: BaseHTTPRequestHandler) -> None:
+        if "other" in handler.path:
+            over.wait(30)
+        snyk(handler)
+
+    try:
+        report = scan(serve(slow), LIB, OTHER, limits={"SCAN_TIMEOUT": "2s"})
+        nothing = scan(serve(slow), OTHER, limits={"SCAN_TIMEOUT": "1s"})
+    finally:
+        over.set()
+    assert report["scan"]["status"] == "PARTIAL"
+    assert "but the scan deadline was reached; 1 package query was not completed." in report["scan"]["message"]
+    assert ids(report) == ["A-1"]
+    assert row(report, "other")["assessment"]["queryComplete"] is False
+    assert nothing["scan"]["status"] == "ERROR"
+    assert "deadline" in nothing["scan"]["message"]
+
+
 def test_an_answer_above_two_mebibytes_is_an_error_that_says_so(serve: Serve, scan: SnykScan) -> None:
     report = scan(serve(reply(b'{"a": "' + b"x" * (2 * 1024 * 1024) + b'"}')))
     assert report["scan"]["message"] == f"{NAME} scan failed: {QUERY} returned more than 2097152 bytes."
