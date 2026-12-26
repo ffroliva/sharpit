@@ -1,5 +1,5 @@
-"""Where a credential of the Dependency-Track settings can be seen: nowhere, except that ``FULL`` shows an environment
-variable of the application in the Configuration panel, the API key included, as it shows any other one."""
+"""Where a credential of the Dependency-Track settings can be seen: nowhere, except that ``FULL`` and
+``mask_secrets`` off show every environment variable of the application in the Configuration panel, these included."""
 
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ def _echoing(token: str) -> tuple[bytes, bytes]:
     return json.dumps([purl]).encode(), json.dumps([{"component": purl, "vulnerability": vulnerability}]).encode()
 
 
-@pytest.mark.parametrize("exposure", ["MASKED", "METADATA_ONLY", "FULL"])
+@pytest.mark.parametrize("exposure", ["MASKED", "METADATA_ONLY", "FULL", "MASKED, mask_secrets off"])
 @pytest.mark.parametrize("case", ["refused", "echoed", "in the base URI"])
 def test_no_surface_shows_a_planted_credential(
     case: str,
@@ -64,7 +64,7 @@ def test_no_surface_shows_a_planted_credential(
     capfd: pytest.CaptureFixture[str],
 ) -> None:
     caplog.set_level(logging.DEBUG)
-    key, access_token, user = (prefix + secrets.token_hex(20) for prefix in ("odt_", "tok", "user"))
+    key, access_token, user, password = (prefix + secrets.token_hex(20) for prefix in ("odt_", "tok", "user", "pw"))
     components, findings = _echoing(key)
 
     def answer(handler: Any) -> None:
@@ -72,14 +72,15 @@ def test_no_surface_shows_a_planted_credential(
         (reply(f"denied {key}".encode(), 401) if case == "refused" else reply(body, 200, X_Total_Count="1"))(handler)
 
     server = serve(answer)
-    base_uri = f"https://{user}:{access_token}@dt.internal" if case == "in the base URI" else server.base_uri
+    base_uri = f"https://{user}:{password}@dt.internal" if case == "in the base URI" else server.base_uri
     monkeypatch.setattr(tools, "inventory", lambda: [Package("lib", "1.0.0", None)])
     for name, value in {"BASE_URI": base_uri, "API_KEY": key, "PROJECT_UUID": UUID}.items():
         monkeypatch.setenv(PREFIX + name, value)
     monkeypatch.setenv("SHARPIT_VULNERABILITIES_PROVIDER", "dependency-track")
     app = FastAPI()
     options: dict[str, Any] = {"enabled": "ON", "state_dir": str(tmp_state_dir), "mcp_enabled": "ON"}
-    install(app, expose_values=exposure, authentication_token=access_token, **options)
+    options |= {"expose_values": exposure.partition(",")[0], "mask_secrets": "off" not in exposure}
+    install(app, authentication_token=access_token, **options)
     with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
         client.headers["Authorization"] = f"Bearer {access_token}"
         texts = _surfaces(client)
@@ -88,6 +89,8 @@ def test_no_surface_shows_a_planted_credential(
     assert "SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_API_KEY" in texts["config"]
     captured = capfd.readouterr()
     texts |= {"log": caplog.text, "stdout": captured.out, "stderr": captured.err}
-    planted = {"key": key, "token": access_token, "user": user}
+    planted = {"key": key, "token": access_token, "user": user, "password": password}
     shown = {(where, what) for where, text in texts.items() for what, value in planted.items() if value in text}
-    assert shown == ({(where, "key") for where in CONFIGURATION} if exposure == "FULL" else set())
+    environment = {"key", "user", "password"} if case == "in the base URI" else {"key"}
+    unmasked = exposure == "FULL" or "off" in exposure
+    assert shown == ({(where, what) for where in CONFIGURATION for what in environment} if unmasked else set())

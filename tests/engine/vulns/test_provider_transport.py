@@ -107,7 +107,7 @@ def test_a_list_is_returned_when_a_list_is_expected(serve: Serve) -> None:
     assert outcome(lambda: client.get_json("/x", None, LIMIT, WHAT, expect=list)) == ("ok", None, "[1, 2]")
 
 
-# ported: DependencyTrackVulnerabilityProvider.reachedTotalCount (the header; its reader decides what a count means)
+# BootUI DependencyTrackVulnerabilityProvider.reachedTotalCount reads this header; its reader decides what a count means
 @pytest.mark.parametrize(
     ("header", "total"),
     [

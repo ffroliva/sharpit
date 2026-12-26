@@ -153,7 +153,9 @@ def test_metadata_only_does_not_echo_the_provider_setting(tmp_state_dir: Path):
         "cli": client.post("/sharpit/api/cli/tools/vulnerabilities_scan", json={}),
     }
     for name, response in surfaces.items():
-        assert "Unknown SHARPIT_VULNERABILITIES_PROVIDER. Supported providers: osv." in response.text, name
+        assert (
+            "Unknown SHARPIT_VULNERABILITIES_PROVIDER. Supported providers: osv, dependency-track." in response.text
+        ), name
         assert "pasted-value" not in response.text, name
 
 

@@ -7,7 +7,6 @@ an upload in ``name`` and rewrites the package URL by its own rules (``zope.inte
 
 from __future__ import annotations
 
-import math
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -65,13 +64,16 @@ def component_coordinate(component: dict[str, Any]) -> Coordinate | None:
 
 
 def _pypi_coordinate(purl: str) -> Coordinate | None:
-    """BootUI ``PackageUrls.mavenCoordinates``, for PyPI: no namespace, no qualifiers, no subpath."""
+    """BootUI ``PackageUrls.mavenCoordinates``, for PyPI: no qualifiers, no subpath.
+
+    A namespace stays in the name, which then equals no package.
+    """
     if not purl.lower().startswith(_PYPI):
         return None
     path = purl[len(_PYPI) :].partition("#")[0].partition("?")[0]
     raw_name, _, raw_version = path.rpartition("@")
     name, version = unquote(raw_name).strip(), unquote(raw_version).strip()
-    if not name or "/" in name or not version:
+    if not name or not version:
         return None
     return coordinate(name, version)
 
@@ -185,7 +187,7 @@ def _severity(label: str | None, score: float | None) -> str:
 
 
 def _number(node: dict[str, Any], field: str, highest: float) -> float | None:
-    """A finite number from 0 to ``highest``, also when it is sent as a text."""
+    """A number from 0 to ``highest``, also when it is sent as a text."""
     value = node.get(field)
     if isinstance(value, bool) or not isinstance(value, (int, float, str)):
         return None
@@ -193,7 +195,7 @@ def _number(node: dict[str, Any], field: str, highest: float) -> float | None:
         number = float(value)
     except (ValueError, OverflowError):
         return None
-    return number if math.isfinite(number) and 0.0 <= number <= highest else None
+    return number if 0.0 <= number <= highest else None
 
 
 def _first_line(text: str | None) -> str | None:

@@ -475,6 +475,9 @@ def test_the_package_limit_is_partial(serve: Serve, scan: Scan) -> None:
     server = serve(DependencyTrack([items(held, 2)], [items([], 0)]))
     report = scan(server, LIB, Package("other", "2", None), limits={"MAX_PACKAGES": "1"})
     assert report["scan"]["status"] == "PARTIAL"
+    assert report["scan"]["message"] == (
+        f"Scan completed against {NAME}, but configured package or advisory limits were applied."
+    )
     assert report["scan"]["packagesScanned"] == 1
     assert row(report)["assessment"]["detailAssessmentComplete"] is True
     assert row(report, "other")["assessment"]["queryComplete"] is False
