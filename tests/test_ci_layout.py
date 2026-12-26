@@ -320,8 +320,9 @@ def test_junit_never_carries_captured_output() -> None:
 
 def test_live_runs_one_job_per_server() -> None:
     live = JOBS["live"]
-    for server in ("mysql84", "mysql80", "mariadb", "postgresql", "controls"):
+    for server in ("mysql84", "mysql80", "mariadb", "postgresql"):
         assert f"server: {server}," in live
+    assert "sqlite-default=2817" in live, "the SQLite rows run in the mysql84 job, whose server the example app needs"
     assert "services:" in live
     for key in ("MYSQL84", "MYSQL80", "MARIADB", "POSTGRESQL"):
         assert f"SHARPIT_LIVE_{key}_URL:" in live
@@ -351,7 +352,8 @@ def test_live_leg_pins_keep_the_old_case_totals() -> None:
     assert sum("test_example_app_records_its_server_family=1" in pins for pins in required) == 2
     assert sum("test_oracle_control=3" in pins for pins in required) == 2
     assert sum("test_a_server_answers=1" in pins for pins in required) == 4
-    assert sum("test_a_refused_statement_keeps_its_value_hidden=1" in pins for pins in required) == 5
+    refused = "test_a_refused_statement_keeps_its_value_hidden="
+    assert sum(int(pin.removeprefix(refused)) for pins in required for pin in pins if pin.startswith(refused)) == 5
 
 
 def _live_leg_filters() -> dict[str, str]:
@@ -801,7 +803,7 @@ def _matrix_jobs(body: str) -> int:
 def test_the_job_count_never_rises() -> None:
     """Every job pays setup and a slot in a 20-runner pool: lower these pins when a job goes, never raise them."""
     assert len(JOBS) == 19
-    assert sum(_matrix_jobs(body) for body in JOBS.values()) == 52
+    assert sum(_matrix_jobs(body) for body in JOBS.values()) == 51
 
 
 SECOND_WAVE = {"test-shard-locked", "lowest-shard", "no-sqlalchemy-shard", "live"}
@@ -1149,7 +1151,8 @@ def test_the_nightly_passes_its_matrix_legs_to_the_check() -> None:
 
 
 def test_the_nightly_pins_the_oracle_legs_ci_pins() -> None:
-    ci = {key: legs for key, _, legs in _live_rows(CI)}
+    # The SQLite leg needs no server, so only CI runs it (in its mysql84 job).
+    ci = {key: legs.replace(" sqlite-default=2817", "") for key, _, legs in _live_rows(CI)}
     assert _live_rows(NIGHTLY_LIVE) == [(key, image, ci[key]) for key, image in NIGHTLY_IMAGES]
 
 
