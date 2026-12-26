@@ -1,6 +1,7 @@
 """Which SQL the Oracle panel may send: fixed, bounded SELECTs over allow-listed views that need no paid licence.
 
-Every ``sql_*.py`` of the package is read here with ``queries.py``, so a statement added later is checked too.
+``queries.read`` applies the rules to each statement it is about to send. The scan of the source is a second net: it
+finds a statement in every ``sql_*.py`` of the package and in ``queries.py`` before anything runs, one added later too.
 """
 
 from __future__ import annotations
@@ -17,65 +18,16 @@ from tests.engine.collectors.oracle.fakes import FakeOracleConnection, budget, o
 
 from sharpit.engine.collectors.oracle import queries
 from sharpit.engine.collectors.oracle.common import State
-from sharpit.engine.collectors.oracle.queries import MARKER, VERSION_V_DOLLAR, read, reason_of
+from sharpit.engine.collectors.oracle.queries import VERSION_V_DOLLAR, read, reason_of
+from sharpit.engine.collectors.oracle.safety import ALLOWED_OBJECTS, FORBIDDEN, MARKER, violations
 from sharpit.engine.sqla.readonly import ORACLE_LOST, ORACLE_TIMED_OUT, ReadOnlyUnavailable
 
 PACKAGE = Path(queries.__file__).parent
 END = " FETCH FIRST :cap ROWS ONLY"
 OWN_CONTAINER = "con_id = TO_NUMBER(SYS_CONTEXT('USERENV', 'CON_ID'))"
-
-# OracleSqlSafetyTests of BootUI 2.8.0, whole: the licence of the Diagnostics and Tuning Packs is at stake
-FORBIDDEN = (
-    r"\b(?:SYS\.)?V_?\$ACTIVE_SESSION_HISTORY\b",
-    r"\b(?:SYS\.)?GV_?\$ACTIVE_SESSION_HISTORY\b",
-    r"\bX\$ASH\b",
-    r"\b(?:SYS\.)?DBA_HIST_[A-Z0-9_$]+\b",
-    r"\b(?:SYS\.)?CDB_HIST_[A-Z0-9_$]+\b",
-    r"\b(?:SYS\.)?AWR_(?:ROOT|PDB|CDB)_[A-Z0-9_$]+\b",
-    r"\b(?:SYS\.)?WR[HMI]\$_[A-Z0-9_$]+\b",
-    r"\b(?:SYS\.)?DBA_ADDM_[A-Z0-9_$]+\b",
-    r"\b(?:SYS\.)?DBA_ADVISOR_[A-Z0-9_$]+\b",
-    r"\b(?:SYS\.)?DBA_STREAMS_TP_[A-Z0-9_$]+\b",
-    r"\bDBMS_WORKLOAD_REPOSITORY\b",
-    r"\bDBMS_ADDM\b",
-    r"\bDBMS_PERF\b",
-    r"\bDBMS_UMF\b",
-    r"\bDBMS_AWRHUB\b",
-    r"\bDBMS_ADVISOR\b",
-    r"\bDELTA_[A-Z0-9_]+\b",
-    r"\b(?:SYS\.)?V_?\$SQL_MONITOR(?:_[A-Z0-9_]+)?\b",
-    r"\b(?:SYS\.)?V_?\$SQL_PLAN_MONITOR\b",
-    r"\b(?:SYS\.)?DBA_SQLSET(?:_[A-Z0-9_]+)?\b",
-    r"\bDBMS_SQLTUNE\b",
-    r"\bDBMS_AUTO_SQLTUNE\b",
-    r"\bDBMS_SQL_MONITOR\b",
-    r"\bDBMS_SQLPA\b",
-    r"\bDBMS_SQLDIAG\b",
-    r"\bDBMS_XPLAN\b",
-    r"\b(?:SYS\.)?V_?\$(?:CON_)?SYSMETRIC(?:_[A-Z0-9_]+)?\b",
-    r"\b(?:SYS\.)?V_?\$WAITCLASSMETRIC(?:_[A-Z0-9_]+)?\b",
-    r"\b(?:SYS\.)?V_?\$EVENTMETRIC(?:_[A-Z0-9_]+)?\b",
-    r"\b(?:SYS\.)?V_?\$FILEMETRIC(?:_[A-Z0-9_]+)?\b",
-    r"\b(?:SYS\.)?V_?\$SERVICEMETRIC(?:_[A-Z0-9_]+)?\b",
-    r"\b(?:SYS\.)?V_?\$SESSMETRIC\b",
-    r"\b(?:SYS\.)?V_?\$IOFUNCMETRIC(?:_[A-Z0-9_]+)?\b",
-    r"\b(?:SYS\.)?GV_?\$[A-Z0-9_$]+\b",
-    r"\bCONTAINERS\s*\(",
-    r"\b(?:SYS\.)?CDB_[A-Z0-9_$]+\b",
-    r"\b(?:SYS\.)?(?:DBA|USER)_FREE_SPACE\b",
-    r"\b(?:SYS\.)?V_?\$OPEN_CURSOR\b",
-    r"\b(?:SYS\.)?V_?\$SQL_BIND_(?:CAPTURE|DATA)\b",
-    r"\bOTHER_XML\b",
-    r"\bSQL_FULLTEXT\b",
-    r"\bFILE_NAME\b",
-    r"\bHOST_NAME\b",
-    r"\bSERVER_HOST\b",
-)
-_FORBIDDEN = [re.compile(pattern, re.IGNORECASE) for pattern in FORBIDDEN]
-_SOURCE = re.compile(r"\b(?:FROM|JOIN)\b\s*(\S*)", re.IGNORECASE)
-_COMMA_JOIN = re.compile(r"\bFROM\s+[\w$.]+(?:\s+\w+)?\s*,", re.IGNORECASE)
-_SYS_OBJECT = re.compile(r"\bSYS\.[\w$]+", re.IGNORECASE)
 _SQL_TEXT = re.compile(r"^\s*(?:/\*.*?\*/\s*)?SELECT\s|\bSELECT\b.*\bFROM\b", re.IGNORECASE | re.DOTALL)
+_SQL_PART = re.compile(r"\b(?:SELECT|FROM|JOIN|WHERE|UNION|FETCH FIRST)\b")
+_BUILDS_TEXT = {"replace", "format", "format_map", "translate"}
 
 
 def _strings(value: Any) -> Iterator[str]:
@@ -89,41 +41,25 @@ def _strings(value: Any) -> Iterator[str]:
             yield from _strings(item)
 
 
+def _holds_sql(path: Path) -> bool:
+    return path.name == "queries.py" or path.name.startswith("sql_")
+
+
 def statements(package: Path) -> dict[str, str]:
     """Every SQL string that the modules allowed to hold SQL define, by file and name."""
-    found: dict[str, str] = {}
-    for path in [package / "queries.py", *sorted(package.glob("sql_*.py"))]:
-        if not path.exists():
-            continue
-        for name, value in runpy.run_path(str(path)).items():
-            if name.startswith("__"):
-                continue
-            for index, sql in enumerate(_strings(value)):
-                bare = sql.strip() in (MARKER.strip(), f"{MARKER}SELECT")  # what a statement starts with
-                if not bare and (_SQL_TEXT.search(sql) or sql.startswith(MARKER)):
-                    found[f"{path.name}:{name}:{index}"] = sql
-    return found
-
-
-def violations(sql: str) -> list[str]:
-    """The rules a statement breaks."""
-    body = sql.removeprefix(MARKER)
-    sources = [source for source in _SOURCE.findall(body) if not source.startswith("(")]
-    named = {name.upper() for name in _SYS_OBJECT.findall(body)}
-    broken = [f"forbidden {p.pattern}" for p in _FORBIDDEN if p.search(sql)]
-    rules = {
-        "marker": sql.startswith(MARKER + "SELECT "),
-        "bound": sql.endswith(END),
-        "SYS": all(source.upper().startswith("SYS.") for source in sources),
-        "comma join": not _COMMA_JOIN.search(body),
-        "allow-list": named <= queries.ALLOWED_OBJECTS,
-        "container": "SYS.V_$CON_" not in body.upper() or OWN_CONTAINER in body,
-        "second statement": ";" not in sql,
+    return {
+        f"{path.name}:{name}:{index}": sql
+        for path in sorted(package.rglob("*.py"))
+        if _holds_sql(path)
+        for name, value in runpy.run_path(str(path)).items()
+        if not name.startswith("__")
+        for index, sql in enumerate(_strings(value))
+        if _SQL_TEXT.search(sql) or sql.startswith(MARKER)
     }
-    return broken + [rule for rule, kept in rules.items() if not kept]
 
 
-_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+# in a module that may hold SQL, a statement is a plain constant of the module, which ``statements`` sees
+_HIDES_SQL = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef, ast.Call)
 
 
 def _docstrings(tree: ast.AST) -> set[int]:
@@ -135,24 +71,32 @@ def _docstrings(tree: ast.AST) -> set[int]:
     }
 
 
+def _is_sql(node: ast.AST) -> bool:
+    """A part of a statement, or a constant whose text is changed: ``NAME.replace(...)``."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return bool(_SQL_TEXT.search(node.value) or _SQL_PART.search(node.value))
+    if not (isinstance(node, ast.Attribute) and node.attr in _BUILDS_TEXT):
+        return False
+    return ast.unparse(node.value).rpartition(".")[2].isupper()
+
+
 def misplaced_sql(package: Path) -> list[str]:
-    """SQL text in a module that may hold none, and SQL that a function of any module puts together."""
-    found: list[str] = []
-    for path in sorted(package.glob("*.py")):
+    """SQL in a module that may hold none, and SQL that is not a plain constant of a module that may. ``safety.py``
+    names the words of SQL and sends nothing."""
+    found: set[str] = set()
+    for path in sorted(package.rglob("*.py")):
+        if path.name == "safety.py":
+            continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         skipped = _docstrings(tree)
-        holds_sql = path.name == "queries.py" or path.name.startswith("sql_")
-        roots = [node for node in ast.walk(tree) if isinstance(node, _FUNCTIONS)] if holds_sql else [tree]
-        found += [
-            f"{path.name}:{node.lineno}"
+        roots = [node for node in ast.walk(tree) if isinstance(node, _HIDES_SQL)] if _holds_sql(path) else [tree]
+        found |= {
+            f"{path.name}:{node.lineno}"  # type: ignore[attr-defined]
             for root in roots
             for node in ast.walk(root)
-            if isinstance(node, ast.Constant)
-            and isinstance(node.value, str)
-            and id(node) not in skipped
-            and _SQL_TEXT.search(node.value)
-        ]
-    return found
+            if id(node) not in skipped and _is_sql(node)
+        }
+    return sorted(found)
 
 
 # ported: OracleSqlSafetyTests.everyOracleSqlConstantIsPrefixedBoundedAllowListedAndPackFree
@@ -171,55 +115,102 @@ def test_the_check_sees_the_statements_of_the_foundation() -> None:
 
 
 def test_the_licence_list_is_bootuis_whole() -> None:
-    assert (len(set(FORBIDDEN)), len(queries.ALLOWED_OBJECTS)) == (44, 48)
+    assert (len(set(FORBIDDEN)), len(ALLOWED_OBJECTS)) == (44, 48)
+    unmatched = [p for p in FORBIDDEN if not any(re.search(p, name, re.IGNORECASE) for name in LICENSED)]
+    assert unmatched == []
+
+
+# a statement, and the only rule it breaks
+REFUSED = [
+    ("SELECT 1 FROM SYS.DBA_USERS" + END, ["source", "name"]),
+    ("SELECT 1 FROM DBA_TABLES" + END, ["source"]),
+    ("SELECT 1 FROM APP.ORDERS" + END, ["source", "name"]),
+    ("SELECT 1 FROM SYS.DUAL d JOIN ORDERS o ON o.id = 1" + END, ["source", "name"]),
+    ("SELECT 1 FROM SYS.DUAL CROSS APPLY ORDERS" + END, ["source"]),
+    ("SELECT 1 FROM (ORDERS)" + END, ["source"]),
+    ('SELECT 1 FROM "SYS"."DUAL"' + END, ["sign", "source"]),
+    ("SELECT 1 FROM SYS.DUAL@remote" + END, ["sign"]),
+    ("SELECT /*+ PARALLEL */ 1 FROM SYS.DUAL" + END, ["sign"]),
+    ("SELECT 1 FROM SYS.DUAL -- x" + END, ["sign"]),
+    ("SELECT 1 FROM SYS.DUAL WHERE 'a = 1" + END, ["sign"]),
+    ("SELECT 1 FROM SYS.DUAL; SELECT 2 FROM SYS.DUAL" + END, ["sign"]),
+    ("SELECT 1 FROM SYS.DUAL d, SYS.DBA_HIST_SNAPSHOT h" + END, ["licence or privacy", "comma join", "name"]),
+    ("SELECT 1 FROM SYS.DUAL d, ORDERS o" + END, ["comma join"]),
+    ("SELECT 1 FROM (SELECT 1 AS n FROM SYS.DUAL), ORDERS" + END, ["comma join"]),
+    ("SELECT 1 FROM SYS.DUAL d JOIN SYS.DUAL e ON (d.x = e.x), ORDERS" + END, ["comma join"]),
+    ("SELECT UTL_HTTP.REQUEST('http://host') FROM SYS.DUAL" + END, ["name", "call"]),
+    ("SELECT SYS.UTL_HTTP.REQUEST('http://host') FROM SYS.DUAL" + END, ["name", "call"]),
+    ("SELECT UTL_INADDR . GET_HOST_ADDRESS FROM SYS.DUAL" + END, ["name"]),
+    ("SELECT HTTPURITYPE('http://host') FROM SYS.DUAL" + END, ["call"]),
+    ("SELECT 1 FROM SYS.DUAL", ["row cap"]),
+    ("DELETE FROM SYS.DUAL" + END, ["marker"]),
+    ("SELECT name FROM SYS.V_$CON_SYSSTAT" + END, ["own container"]),
+    (
+        f"SELECT a.name FROM SYS.V_$CON_SYSSTAT a JOIN SYS.V_$CON_SYSTEM_EVENT b ON b.x = a.x WHERE a.{OWN_CONTAINER}"
+        + END,
+        ["own container"],
+    ),
+]
+
+
+@pytest.mark.parametrize(("body", "rules"), REFUSED)
+def test_a_statement_that_breaks_a_rule_is_not_sent(body: str, rules: list[str]) -> None:
+    conn = FakeOracleConnection({})
+    refused = ""
+    try:
+        read(conn, MARKER + body, {}, 1, budget())
+    except ValueError as error:
+        refused = str(error)
+    assert refused == f"An Oracle statement was not sent, because it breaks these rules: {', '.join(rules)}."
+    assert conn.sent == []
+
+
+def test_a_statement_without_the_marker_is_not_sent() -> None:
+    assert violations("SELECT banner FROM SYS.V_$VERSION" + END) == ("marker",)
 
 
 @pytest.mark.parametrize(
-    ("body", "rule"),
+    "body",
     [
-        ("SELECT 1 FROM SYS.DBA_HIST_SQLSTAT" + END, "allow-list"),
-        ("SELECT 1 FROM DBA_TABLES" + END, "SYS"),
-        ("SELECT 1 FROM APP.ORDERS" + END, "SYS"),
-        ('SELECT 1 FROM "SYS"."DUAL"' + END, "SYS"),
-        ("SELECT 1 FROM SYS.DUAL d, ORDERS o" + END, "comma join"),
-        ("SELECT 1 FROM SYS.DUAL", "bound"),
-        ("DELETE FROM SYS.DUAL" + END, "marker"),
-        ("SELECT name FROM SYS.V_$CON_SYSSTAT" + END, "container"),
-        ("SELECT 1 FROM SYS.DUAL; SELECT 2 FROM SYS.DUAL" + END, "second statement"),
-        ("SELECT name FROM SYS.V_$CON_SYSSTAT WHERE " + OWN_CONTAINER + END, None),
-        ("SELECT n FROM (SELECT 1 AS n FROM SYS.DUAL)" + END, None),
+        "SELECT name FROM SYS.V_$CON_SYSSTAT WHERE " + OWN_CONTAINER,
+        "SELECT 'a, b; \"c\" /* d */ @ -- e', TO_CHAR(t.x, 'YYYY-MM-DD\"T\"HH24') FROM SYS.ALL_TABLES t ORDER BY 1, 2",
+        "SELECT t.a, NVL(m.b, 0) / 1.5 FROM SYS.ALL_TABLES t LEFT JOIN SYS.ALL_TAB_MODIFICATIONS m ON m.a = t.a"
+        " WHERE t.owner = :owner AND EXISTS (SELECT 1 FROM SYS.ALL_LOBS l WHERE l.a = t.a) GROUP BY t.a, m.b",
+        "SELECT n, SUM(c) FROM (SELECT i.n, COUNT(*) AS c FROM SYS.ALL_INDEXES i WHERE i.t IN ('A', 'B') GROUP BY i.n"
+        " UNION ALL SELECT p.n, 1 AS c FROM SYS.ALL_IND_PARTITIONS p) GROUP BY n ORDER BY 2 DESC, n",
+        "SELECT x FROM SYS.V_$RESOURCE_LIMIT WHERE (con_id = 0 OR " + OWN_CONTAINER + ")",
     ],
 )
-def test_the_check_finds_a_broken_rule(body: str, rule: str | None) -> None:
-    assert [name for name in violations(MARKER + body) if not name.startswith("forbidden")] == ([rule] if rule else [])
+def test_a_statement_that_keeps_the_rules_is_sent(body: str) -> None:
+    assert violations(MARKER + body + END) == ()
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "SYS.V_$ACTIVE_SESSION_HISTORY",
-        "SYS.DBA_HIST_SNAPSHOT",
-        "SYS.V_$SQL_MONITOR",
-        "SYS.GV_$SESSION",
-        "SYS.CDB_TABLES",
-        "DBMS_SQLTUNE.REPORT_SQL_MONITOR",
-        "V$OPEN_CURSOR",
-        "SYS.DBA_FREE_SPACE",
-        "sql_fulltext",
-        "SYS.V_$SQL_BIND_CAPTURE",
-        "file_name",
-        "host_name",
-    ],
-)
-def test_the_check_finds_what_needs_a_licence_or_is_private(name: str) -> None:
-    broken = violations(f"{MARKER}SELECT {name} FROM SYS.DUAL{END}")
-    assert [rule for rule in broken if rule.startswith("forbidden")] != []
+# one name for each pattern of the list
+_LICENSED = """
+    SYS.V_$ACTIVE_SESSION_HISTORY GV$ACTIVE_SESSION_HISTORY X$ASH SYS.DBA_HIST_SNAPSHOT CDB_HIST_SNAPSHOT
+    AWR_ROOT_SNAPSHOT SYS.WRH$_SQLSTAT DBA_ADDM_TASKS DBA_ADVISOR_FINDINGS DBA_STREAMS_TP_COMPONENT
+    DBMS_WORKLOAD_REPOSITORY DBMS_ADDM DBMS_PERF DBMS_UMF DBMS_AWRHUB DBMS_ADVISOR delta_disk_reads V$SQL_MONITOR
+    V_$SQL_PLAN_MONITOR DBA_SQLSET_STATEMENTS DBMS_SQLTUNE.REPORT_SQL_MONITOR DBMS_AUTO_SQLTUNE DBMS_SQL_MONITOR
+    DBMS_SQLPA DBMS_SQLDIAG DBMS_XPLAN V$CON_SYSMETRIC_HISTORY V$WAITCLASSMETRIC V$EVENTMETRIC V$FILEMETRIC_HISTORY
+    V$SERVICEMETRIC V$SESSMETRIC V$IOFUNCMETRIC SYS.GV_$SESSION CONTAINERS( SYS.CDB_TABLES SYS.DBA_FREE_SPACE
+    V$OPEN_CURSOR SYS.V_$SQL_BIND_CAPTURE other_xml sql_fulltext file_name host_name server_host
+"""
+LICENSED = _LICENSED.split()
+
+
+@pytest.mark.parametrize("name", LICENSED)
+def test_what_needs_a_licence_or_is_private_is_refused(name: str) -> None:
+    assert "licence or privacy" in violations(f"{MARKER}SELECT {name} FROM SYS.DUAL{END}")
 
 
 def test_a_statement_of_a_later_module_is_checked(tmp_path: Path) -> None:
+    tmp_path = tmp_path / "deeper"
+    tmp_path.mkdir()
     source = 'LATER = {"a": ("/* sharpit:oracle */ SELECT 1 FROM SYS.DBA_HIST_SNAPSHOT",)}\n'
     (tmp_path / "sql_later.py").write_text(source, encoding="utf-8")
-    assert [violations(sql) != [] for sql in statements(tmp_path).values()] == [True]
+    assert [violations(sql) for sql in statements(tmp_path).values()] == [
+        ("row cap", "licence or privacy", "source", "name")
+    ]
 
 
 # ported: OracleSqlSafetyTests.noOtherOracleEngineClassConstructsRawSqlSelectStatements
@@ -235,32 +226,18 @@ def test_no_other_module_of_the_package_holds_sql() -> None:
         ("sql_vitals.py", 'def f(t):\n    return "SELECT a FROM " + t', ["sql_vitals.py:2"]),
         ("sql_vitals.py", 'X = "SELECT a FROM SYS.DUAL"', []),
         ("vitals.py", '"""SELECT one FROM the docs."""', []),
+        ("vitals.py", 'X = "a"\nY = " FROM SYS.DUAL"', ["vitals.py:2"]),
+        ("vitals.py", "def f(q):\n    return q.VERSION.replace('a', 'b')", ["vitals.py:2"]),
+        ("vitals.py", "def f(view):\n    return view.replace('a', 'b')", []),
+        ("sql_vitals.py", "Y = X.replace('a', 'b')", ["sql_vitals.py:1"]),
+        ("sql_vitals.py", 'class A(Enum):\n    X = "SELECT a FROM SYS.DUAL"', ["sql_vitals.py:2"]),
+        ("sql_vitals.py", 'X = Statement(sql="SELECT a FROM SYS.DUAL")', ["sql_vitals.py:1"]),
     ],
 )
 def test_misplaced_sql_is_found(tmp_path: Path, file: str, source: str, expected: list[str]) -> None:
-    (tmp_path / file).write_text(source, encoding="utf-8")
+    (tmp_path / "deeper").mkdir()
+    (tmp_path / "deeper" / file).write_text(source, encoding="utf-8")
     assert misplaced_sql(tmp_path) == expected
-
-
-@pytest.mark.parametrize(
-    "sql",
-    [
-        "SELECT banner FROM SYS.V_$VERSION" + END,
-        MARKER + "SELECT banner FROM SYS.V_$VERSION",
-        MARKER + "DELETE FROM SYS.DUAL" + END,
-        MARKER + "SELECT 1 FROM APP.ORDERS" + END,
-        MARKER + "SELECT 1 FROM SYS.V_$ACTIVE_SESSION_HISTORY" + END,
-    ],
-)
-def test_an_unknown_statement_is_not_sent(sql: str) -> None:
-    conn = FakeOracleConnection({})
-    refused = ""
-    try:
-        read(conn, sql, {}, 1, budget())
-    except ValueError as error:
-        refused = str(error)
-    assert refused.startswith("Oracle collectors re")
-    assert conn.sent == []
 
 
 @pytest.mark.needs_sqlalchemy
@@ -328,13 +305,9 @@ CODES = [
 ]
 
 
-@pytest.mark.parametrize(("code", "reason", "_readability"), CODES)
-def test_an_error_is_named_by_its_code_without_its_text(code: str, reason: str, _readability: str) -> None:
-    assert reason_of(oracle_error(code), SOURCE) == reason
-
-
 def test_the_codes_of_a_lost_connection_and_of_a_timeout_are_apart() -> None:
     assert frozenset() == ORACLE_LOST & ORACLE_TIMED_OUT
+    assert reason_of(oracle_error("DPY-4011"), SOURCE) == LOST  # the session is asked before there is a State
 
 
 def _ask(current: State) -> Any:

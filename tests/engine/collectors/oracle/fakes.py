@@ -44,6 +44,7 @@ class FakeOracleConnection:
         self.answers = answers
         self.sent: list[tuple[str, dict[str, Any]]] = []
         self.results: list[FakeResult] = []
+        self.invalidated = False
 
     def exec_driver_sql(self, sql: str, parameters: dict[str, Any]) -> FakeResult:
         self.sent.append((sql, parameters))
@@ -76,6 +77,13 @@ def state(conn: Any = None, **options: Any) -> State:
         "masker": Masker(Exposure.MASKED, True),
         "exposure": Exposure.MASKED,
         "name": "orders",
-        "context": {"current_schema": "APP", "session_user": "APP", "con_id": "3", "con_name": "FREEPDB1", "sid": 42},
+        "context": {
+            "current_schema": "APP",
+            "session_user": "APP",
+            "con_id": "3",
+            "con_name": "FREEPDB1",
+            "service_name": "freepdb1",
+            "sid": 42,
+        },
     }
     return State(conn or FakeOracleConnection({}), **(defaults | options))

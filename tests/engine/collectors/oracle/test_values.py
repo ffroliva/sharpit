@@ -38,7 +38,8 @@ PASSWORD = "".join(["ti", "ger", "42"])
         (float("nan"), None),
         (float("inf"), None),
         (Decimal("NaN"), None),
-        (Decimal("1E+999999999"), None),
+        (Decimal("1E+200"), "1" + "0" * 200),
+        (Decimal("1E+201"), None),  # an exponent has no limit in Python, and its digits would fill the memory
         (-1, None),
         (True, None),
         ("", None),
@@ -97,6 +98,15 @@ def test_numbers_are_exact_or_unknown(function: Any, arguments: tuple[Any, ...],
         ("job scott/{}@host/service done", "job ******@host/service done"),
         ("oracle+oracledb://scott:{}@host/?service_name=x", "oracle+oracledb://******@host/?service_name=x"),
         ("jdbc:oracle:thin:scott/{}@host:1521/x", "jdbc:oracle:thin:******@host:1521/x"),
+        ("job scott/my {}@host", "job ******@host"),
+        ("scott/a@b my {}@host/service", "******@host/service"),
+        ("scott /my {}@host", "scott ******@host"),
+        ('job "my scott"/{}@host', "job ******@host"),
+        ('scott/"my {}@host', "******@host"),
+        ("oracle://scott:my {}@host/x", "oracle://******@host/x"),
+        ("a/{0}@one and b/{0}@two", "******@two"),
+        ("host/service?x=1&wallet_password={}", "host/service?x=1&wallet_password=******"),
+        ("wallet_password={}", "wallet_password=******"),
     ],
 )
 def test_a_login_is_hidden_under_every_exposure(masker: Masker, template: str, shown: str) -> None:
@@ -117,6 +127,7 @@ def test_a_login_in_url_parameters_is_hidden_under_every_exposure(masker: Masker
         "GET /orders/{id}",
         "ana@example.com",
         "@//host:1521/service",
+        "ana@example.com wrote orders/list",
         "Oracle Database 23ai Free Release 23.0.0.0.0",
         "SYS.V_$SESSION",
     ],
@@ -171,6 +182,7 @@ def test_a_setting_with_a_path_or_an_address_is_hidden(value: str, mask_secrets:
         (Exposure.MASKED, "undo_tablespace", None, None),
         (Exposure.FULL, "diagnostic_dest", "/u01/app/oracle", "/u01/app/oracle"),
         (Exposure.FULL, "dest", f"scott/{PASSWORD}@db", "******@db"),
+        (Exposure.FULL, "dest", f"scott/my {PASSWORD}@db", "******@db"),
         (Exposure.METADATA_ONLY, "open_cursors", 300, MASK),
         (Exposure.METADATA_ONLY, "undo_tablespace", None, None),
     ],
@@ -192,7 +204,9 @@ def test_a_required_text_says_with_metadata_only_that_it_is_there() -> None:
 
 
 @pytest.mark.parametrize(
-    "unit", ["a/", "@", '"', 'a/"', '" ', "a/b@", "?user=", "x://", "/ ", "jdbc:oracle:"], ids=lambda unit: repr(unit)
+    "unit",
+    ["a/", "@", '"', 'a/"', '" ', "a/b@", "?user=", "x://", "/ ", "jdbc:oracle:", 'a/b "', "pwd=", " a/b@"],
+    ids=lambda unit: repr(unit),
 )
 def test_hiding_a_login_takes_linear_time(unit: str) -> None:
     """512 KB of each start a pattern looks for. Time that grows with the square would be minutes, not seconds."""

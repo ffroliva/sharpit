@@ -88,6 +88,9 @@ class SectionState:
         if message and message not in self.reasons:
             self.reasons.append(message)
 
+    def took(self, rows: Rows) -> None:
+        """What a statement says about its rows."""
+
     def suggest(self, hint: str) -> None:
         """The first hint stays."""
         self.hint = self.hint or hint

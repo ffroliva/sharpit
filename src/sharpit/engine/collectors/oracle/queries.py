@@ -2,78 +2,20 @@
 
 The statements of a collector stand in its own ``sql_*.py``; no other module of the package holds SQL. Each one starts
 with the marker, names dictionary and ``V_$`` views with ``SYS.``, so that no schema or synonym can shadow them, binds
-every value, and ends with the row cap. None reads a view of the Diagnostics or Tuning Pack, ``GV$``, a bind value or a
-CLOB: ``tests/engine/collectors/oracle/test_queries_safety.py`` checks every statement of the package.
+every value, and ends with the row cap. ``safety.violations`` holds these rules; ``read`` sends nothing that breaks one.
 """
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from sharpit.engine.collectors.oracle.safety import violations
 from sharpit.engine.dbread import ReadBudget
 from sharpit.engine.sqla.readonly import ORACLE_LOST, ORACLE_TIMED_OUT, oracle_code
 
 Row = dict[str, Any]
-
-MARKER = "/* sharpit:oracle */ "
-_START = MARKER + "SELECT "
-_CAP = " FETCH FIRST :cap ROWS ONLY"
-_TARGET = re.compile(r"\b(?:FROM|JOIN)\s+([^\s,()]+)", re.IGNORECASE)
-ALLOWED_OBJECTS = frozenset(
-    {
-        "SYS.DUAL",
-        "SYS.V_$VERSION",
-        "SYS.PRODUCT_COMPONENT_VERSION",
-        "SYS.V_$INSTANCE",
-        "SYS.V_$CONTAINERS",
-        "SYS.V_$RESOURCE_LIMIT",
-        "SYS.V_$CON_SYS_TIME_MODEL",
-        "SYS.V_$SYS_TIME_MODEL",
-        "SYS.V_$CON_SYSSTAT",
-        "SYS.V_$SYSSTAT",
-        "SYS.V_$SGAINFO",
-        "SYS.V_$PGASTAT",
-        "SYS.ALL_OBJECTS",
-        "SYS.V_$SESSION",
-        "SYS.V_$TRANSACTION",
-        "SYS.V_$STATNAME",
-        "SYS.V_$SESSTAT",
-        "SYS.V_$LOCK",
-        "SYS.V_$SQLSTATS",
-        "SYS.V_$SQL",
-        "SYS.V_$SQLAREA",
-        "SYS.V_$CON_SYSTEM_EVENT",
-        "SYS.V_$SYSTEM_EVENT",
-        "SYS.ALL_TABLES",
-        "SYS.ALL_TAB_MODIFICATIONS",
-        "SYS.ALL_LOBS",
-        "SYS.USER_SEGMENTS",
-        "SYS.DBA_SEGMENTS",
-        "SYS.V_$SEGMENT_STATISTICS",
-        "SYS.ALL_INDEXES",
-        "SYS.ALL_IND_PARTITIONS",
-        "SYS.ALL_IND_SUBPARTITIONS",
-        "SYS.ALL_CONSTRAINTS",
-        "SYS.ALL_CONS_COLUMNS",
-        "SYS.ALL_IND_COLUMNS",
-        "SYS.DBA_INDEX_USAGE",
-        "SYS.V_$INDEX_USAGE_INFO",
-        "SYS.DBA_TABLESPACES",
-        "SYS.DBA_TABLESPACE_USAGE_METRICS",
-        "SYS.DBA_DATA_FILES",
-        "SYS.DBA_TEMP_FREE_SPACE",
-        "SYS.USER_TABLESPACES",
-        "SYS.USER_TS_QUOTAS",
-        "SYS.SESSION_PRIVS",
-        "SYS.V_$UNDOSTAT",
-        "SYS.V_$PARAMETER",
-        "SYS.NLS_SESSION_PARAMETERS",
-        "SYS.NLS_DATABASE_PARAMETERS",
-    }
-)
 
 SESSION_CONTEXT = (
     "/* sharpit:oracle */ SELECT"
@@ -86,8 +28,7 @@ SESSION_CONTEXT = (
     " SYS_CONTEXT('USERENV', 'DB_NAME') AS db_name,"
     " SYS_CONTEXT('USERENV', 'SERVICE_NAME') AS service_name,"
     " SYS_CONTEXT('USERENV', 'DATABASE_ROLE') AS database_role,"
-    " SYS_CONTEXT('USERENV', 'SID') AS sid,"
-    " SYS_CONTEXT('USERENV', 'ISDBA') AS is_dba"
+    " SYS_CONTEXT('USERENV', 'SID') AS sid"
     " FROM SYS.DUAL"
     " FETCH FIRST :cap ROWS ONLY"
 )
@@ -106,6 +47,7 @@ _CHANGED = 1466  # met on a table that was a few seconds old
 _MATERIALIZATION_BUDGET = (
     "Read budget exhausted while consuming results; completed rows are retained and remaining rows are unknown."
 )
+CONNECTION_LOST = "The Oracle connection became unusable; remaining sections were not queried."
 
 
 @dataclass(frozen=True)
@@ -119,10 +61,8 @@ class Rows:
 
 def read(conn: Any, sql: str, binds: Mapping[str, Any], cap: int, budget: ReadBudget) -> Rows:
     """Send one fixed statement for ``cap`` rows and one more, which only shows that there are more."""
-    if not sql.startswith(_START) or not sql.endswith(_CAP):
-        raise ValueError("Oracle collectors require a bounded fixed SELECT.")
-    if any(target.upper() not in ALLOWED_OBJECTS for target in _TARGET.findall(sql)):
-        raise ValueError("Oracle collectors read only the allow-listed SYS objects.")
+    if broken := violations(sql):
+        raise ValueError(f"An Oracle statement was not sent, because it breaks these rules: {', '.join(broken)}.")
     rows: list[Row] = []
     with conn.exec_driver_sql(sql, {**binds, "cap": cap + 1}) as result:
         keys = result.keys()
@@ -151,7 +91,7 @@ def reason_of(exc: Exception, source: str) -> str:
     if code in UNSUPPORTED:
         return f"Object {source} does not expose a column required on this Oracle version."
     if code in ORACLE_LOST:
-        return "The Oracle connection became unusable; remaining sections were not queried."
+        return CONNECTION_LOST
     if code == _CHANGED:
         return f"Oracle could not read {source} in this read-only transaction (ORA-01466). Read again."
     return f"Could not read {source} on this server. Raw driver error text and SQL are withheld."

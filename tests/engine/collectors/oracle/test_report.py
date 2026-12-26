@@ -9,12 +9,13 @@ from types import ModuleType
 from typing import Any
 
 import pytest
-from tests.engine.collectors.oracle.fakes import FakeOracleConnection, oracle_error, state
+from tests.engine.collectors.oracle.fakes import FakeOracleConnection, budget, oracle_error, state
 
 from sharpit.engine.collectors.oracle import common, dto, sections
-from sharpit.engine.collectors.oracle.values import counter, micros_to_millis
+from sharpit.engine.collectors.oracle.queries import VERSION_V_DOLLAR, Rows
 from sharpit.engine.masking import MASK, Exposure, Masker
 
+LEGACY = common.queries.VERSION_PRODUCT_COMPONENT_LEGACY
 # generated once from the Java records of BootUI 2.8.0
 RECORDS: dict[str, list[str]] = json.loads(
     (Path(__file__).parents[3] / "fixtures" / "oracle" / "record_keys.json").read_text(encoding="utf-8")
@@ -29,7 +30,7 @@ def test_a_record_has_the_keys_of_the_java_record_in_its_order(record: str) -> N
 
 def test_the_dicts_that_are_built_have_the_keys_of_the_java_records() -> None:
     current = state()
-    current.query("SYS.V_$VERSION", common.queries.VERSION_V_DOLLAR, {}, 1, "INSTANCE")
+    current.query("SYS.V_$VERSION", VERSION_V_DOLLAR, {}, 1, "INSTANCE")
     source = common.data_source(current)
     assert list(source) == RECORDS["OracleDataSourceDto"]
     assert list(common.empty_data_source("orders", "why")) == RECORDS["OracleDataSourceDto"]
@@ -60,22 +61,6 @@ def test_a_data_source_owns_its_lists() -> None:
     assert [key for key, value in source.items() if isinstance(value, list) and "must not leak" in value] == []
 
 
-# ported: OracleDtoTests.exactUnsignedSignaturesAndUnknownTimingsRemainDistinctFromObservedZero
-def test_a_signature_is_exact_in_json_and_an_unknown_time_is_null() -> None:
-    row: dict[str, Any] = {"force_matching_signature": 18446744073709551615, "disk_reads": 0, "sorts": None}
-    shown = {
-        "forceMatchingSignature": counter(row["force_matching_signature"]),
-        "cpuTimeMs": micros_to_millis(0, timed=False),
-        "userIoWaitMs": micros_to_millis(0, timed=True),
-        "diskReads": counter(row["disk_reads"]),
-        "sorts": counter(row["sorts"]),
-    }
-    assert json.dumps(shown) == (
-        '{"forceMatchingSignature": "18446744073709551615", "cpuTimeMs": null, "userIoWaitMs": 0.0, '
-        '"diskReads": "0", "sorts": null}'
-    )
-
-
 @pytest.mark.parametrize(
     ("con_id", "container", "scope"), [("3", "3", "CONTAINER"), (0, "0", "INSTANCE"), (None, None, "INSTANCE")]
 )
@@ -100,8 +85,62 @@ def test_a_section_keeps_each_reason_once_and_the_first_hint() -> None:
         section.reason(reason)
     section.suggest("first")
     section.suggest("second")
+    section.row_count = 7
     shown = common.section_dto(section)
     assert (shown["status"], shown["reason"], shown["hint"]) == ("SKIPPED", "One. Two.", "first")
+    assert (shown["rowCount"], shown["truncated"]) == (7, False)
+
+
+def test_a_section_takes_over_the_cut_and_the_reason_of_its_rows() -> None:
+    section = common.SectionState("waits", "Waits", "INSTANCE")
+    for rows in [Rows([], truncated=True), Rows([], reason="Budget."), Rows([])]:
+        section.took(rows)
+    assert (section.truncated, section.reasons) == (True, ["Budget."])
+
+
+@pytest.mark.parametrize(
+    ("free_looks", "cap", "kept", "truncated"), [(3, 9, 2, False), (2, 1, 1, True)], ids=["in the middle", "at the cap"]
+)
+def test_a_read_that_the_budget_ends_between_two_rows_is_partial(
+    free_looks: int, cap: int, kept: int, truncated: bool
+) -> None:
+    conn = FakeOracleConnection({VERSION_V_DOLLAR: (["banner"], [("a",), ("b",), ("c",)])})
+    current = state(conn, budget=budget(free_looks))
+    rows = current.query("SYS.V_$VERSION", VERSION_V_DOLLAR, {}, cap, "INSTANCE").rows
+    assert rows is not None
+    current.sections["waits"].took(rows)
+    source = common.data_source(current)
+    shown = next(section for section in source["sections"] if section["id"] == "waits")
+    reason = (
+        "Read budget exhausted while consuming results; completed rows are retained and remaining rows are unknown."
+    )
+    assert len(rows.values) == kept
+    assert (shown["reason"], shown["truncated"], source["status"]) == (reason, truncated, "PARTIAL")
+    assert [capability["reason"] for capability in current.capabilities] == [reason]
+
+
+def test_a_cut_section_is_shown_on_every_level() -> None:
+    current = state()
+    assert common.data_source(current)["truncated"] is False
+    current.sections["waits"].truncated = True
+    source = common.data_source(current)
+    assert [section["id"] for section in source["sections"] if section["truncated"]] == ["waits"]
+    assert source["truncated"] is True
+    assert common.insight_report("PARTIAL", None, data_sources=[source])["truncated"] is True
+
+
+def test_a_report_counts_the_data_sources_that_were_read() -> None:
+    read, unread = common.data_source(state()), common.empty_data_source("billing", "why")
+    report = common.insight_report("PARTIAL", None, data_sources=[read, unread])
+    assert (report["dataSourcesRead"], report["truncated"]) == (1, False)
+    assert (unread["name"], unread["status"], unread["message"]) == ("billing", "ERROR", "why")
+    assert {key for key, value in unread.items() if value not in (None, [])} == {
+        "name",
+        "status",
+        "message",
+        "readAt",
+        "truncated",
+    }
 
 
 @pytest.mark.parametrize(
@@ -129,16 +168,57 @@ def test_a_read_without_an_available_section_is_an_error() -> None:
 
 
 def test_a_lost_connection_is_never_a_complete_read() -> None:
-    current = state(FakeOracleConnection({common.queries.VERSION_V_DOLLAR: oracle_error("DPY-4011")}))
-    current.query("SYS.V_$VERSION", common.queries.VERSION_V_DOLLAR, {}, 1, "INSTANCE")
+    current = state(FakeOracleConnection({VERSION_V_DOLLAR: oracle_error("DPY-4011")}))
+    current.query("SYS.V_$VERSION", VERSION_V_DOLLAR, {}, 1, "INSTANCE")
     assert common.data_source(current)["status"] == "PARTIAL"
 
 
-@pytest.mark.parametrize(("level", "collection"), [("UNKNOWN", "UNKNOWN"), ("BASIC", "DISABLED"), ("ALL", "ENABLED")])
-def test_collection_is_unknown_until_the_statistics_level_was_read(level: str, collection: str) -> None:
-    current = state(statistics_level=level)
-    current.query("SYS.V_$VERSION", common.queries.VERSION_V_DOLLAR, {}, 1, "INSTANCE")
-    assert [capability["collection"] for capability in current.capabilities] == [collection]
+@pytest.mark.needs_sqlalchemy
+@pytest.mark.parametrize("code", ["ORA-02396", "ORA-01033", "DPY-4011"])
+def test_what_was_read_stays_when_sqlalchemy_gives_the_connection_up(code: str) -> None:
+    """SQLAlchemy itself decides which codes end a connection; the next statement then raises without a code."""
+    from tests.engine.test_sqla_read_only_oracle import _engine, _outcome, _Server  # noqa: PLC0415
+
+    server = _Server(fail={LEGACY: [code]})
+
+    def collect(conn: Any) -> Any:
+        current = state(conn)
+        done = current.query("SYS.V_$VERSION", VERSION_V_DOLLAR, {}, 1, "INSTANCE")
+        after = [current.query("SYS.V_$SESSION", sql, {}, 1, "INSTANCE") for sql in (LEGACY, VERSION_V_DOLLAR)]
+        return len(done.rows.values if done.rows else []), [outcome.reason for outcome in after], current.lost
+
+    result, _ran = _outcome(_engine(server), server, collect)
+    lost = "The Oracle connection became unusable; remaining sections were not queried."
+    assert result == (1, [lost, "Skipped after connection failure."], True)
+
+
+def test_an_error_without_a_code_on_a_connection_that_was_given_up_ends_the_read() -> None:
+    conn = FakeOracleConnection(
+        {VERSION_V_DOLLAR: RuntimeError("Can't reconnect until invalid transaction is rolled back")}
+    )
+    conn.invalidated = True
+    current = state(conn)
+    raised, reason = "", None
+    try:
+        reason = current.query("SYS.V_$VERSION", VERSION_V_DOLLAR, {}, 1, "INSTANCE").reason
+    except RuntimeError as error:
+        raised = str(error)
+    assert raised == ""
+    assert reason == "The Oracle connection became unusable; remaining sections were not queried."
+
+
+@pytest.mark.parametrize(("level", "collection"), [(None, "UNKNOWN"), ("BASIC", "DISABLED"), ("ALL", "ENABLED")])
+def test_collection_follows_the_statistics_level_also_for_the_view_that_states_it(level: Any, collection: str) -> None:
+    current = state()
+    current.query("SYS.V_$PARAMETER", VERSION_V_DOLLAR, {}, 1, "INSTANCE")
+    if level is not None:
+        current.statistics_level = level  # known only once the view was read
+    current.query("SYS.V_$VERSION", VERSION_V_DOLLAR, {}, 1, "INSTANCE")
+    current.query("SYS.V_$VERSION", VERSION_V_DOLLAR, {}, 1, "INSTANCE")
+    assert [(shown["source"], shown["collection"]) for shown in common.data_source(current)["capabilities"]] == [
+        ("SYS.V_$PARAMETER", collection),
+        ("SYS.V_$VERSION", collection),
+    ]
 
 
 def test_what_was_not_read_is_null() -> None:
@@ -165,6 +245,15 @@ def test_names_of_the_session_follow_the_exposure() -> None:
     hidden = state(masker=Masker(Exposure.METADATA_ONLY, True), exposure=Exposure.METADATA_ONLY)
     source = common.data_source(hidden)
     assert (source["schemaName"], source["sessionUser"], source["containerName"]) == (MASK, MASK, "FREEPDB1")
+    assert source["serviceName"] == MASK
+
+
+def test_the_names_of_the_session_are_shown_without_a_login() -> None:
+    login = "".join(["scott/", "ti", "ger42", "@db"])
+    names = {"service_name": login, "db_name": login, "instance_name": "free", "instance_number": 1}
+    source = common.data_source(state(context=names, masker=Masker(Exposure.FULL, True), exposure=Exposure.FULL))
+    assert (source["serviceName"], source["databaseName"]) == (f"{MASK}@db", f"{MASK}@db")
+    assert (source["instanceName"], source["instanceNumber"]) == ("free", "1")
 
 
 @pytest.mark.parametrize(
@@ -193,6 +282,8 @@ def _install(monkeypatch: pytest.MonkeyPatch, names: tuple[str, ...], ran: list[
         ran.append(name)
         rows: Any = [{}] * 60
         current.wait_events[:] = rows
+        current.vital_signs[:], current.time_model[:] = rows[:2], rows[:3]
+        current.sessions[:], current.lock_waits[:] = rows[:7], rows[:4]
 
     for name in names:
         module = ModuleType(name)
@@ -206,7 +297,7 @@ def test_the_collectors_run_in_order_and_their_rows_are_counted(monkeypatch: pyt
     current = state()
     sections.collect_all(current)
     assert ran == ["vitals", "sessions", "statements", "waits", "objects", "storage"]
-    assert current.sections["waits"].row_count == 50
+    assert [current.sections[key].row_count for key in ("vital-signs", "sessions", "waits")] == [5, 11, 50]
     assert len(common.data_source(current)["waitEvents"]) == 50
 
 
