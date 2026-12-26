@@ -230,6 +230,7 @@ class TransactionRecorder:
             buffered = panel and sampled
             if buffered and len(self._entries) >= self.max_entries:
                 self._evict_panel_for_begin_locked()
+            # the condition of the helper's loop, repeated here to save its call: keep them in step
             dropped, stubs = self._evict_open_locked() if len(self._open) >= 2 * self.max_entries else (0, ())
             row = build_row(
                 entry_id,

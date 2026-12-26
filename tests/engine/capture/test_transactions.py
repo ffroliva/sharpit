@@ -39,9 +39,15 @@ def _recorder(**options: object) -> TransactionRecorder:
     return TransactionRecorder(Masker("MASKED", True, None), application=lambda: None, **options)  # type: ignore[arg-type]
 
 
-def _begin(recorder: TransactionRecorder, connection_id: str | None = "db-1") -> int:
+def _begin(recorder: TransactionRecorder, connection_id: str | None = "db-1", **options: bool) -> int:
     return recorder.begin(
-        1, parent=None, method="orders:create", thread="MainThread", trace_id=None, connection_id=connection_id
+        1,
+        parent=None,
+        method="orders:create",
+        thread="MainThread",
+        trace_id=None,
+        connection_id=connection_id,
+        **options,
     )
 
 
@@ -144,6 +150,20 @@ def test_the_report_says_why_a_statement_count_is_unknown(statements: int, warni
         trace.record("select 1", duration_ns=1, thread="job", connection_id="db-2", dialect=Dialect.SQLITE)
     recorder.end(entry_id, "COMMITTED")
     assert recorder.report()["warnings"] == warnings
+
+
+def test_only_a_listed_row_takes_the_place_of_another_in_a_full_buffer() -> None:
+    recorder = _recorder(max_entries=2)
+
+    def listed() -> list[object]:
+        return [entry["id"] for entry in recorder.report()["entries"]]
+
+    first, second = (_begin(recorder) for _ in range(2))
+    recorder.end(first, "COMMITTED")
+    _begin(recorder, sampled=False)
+    assert sorted(listed()) == [first, second]
+    third = _begin(recorder)
+    assert sorted(listed()) == [second, third]
 
 
 def test_the_statement_count_is_unknown_without_sql_trace() -> None:
