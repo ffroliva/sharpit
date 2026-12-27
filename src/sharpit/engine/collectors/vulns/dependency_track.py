@@ -51,7 +51,6 @@ from sharpit.engine.collectors.vulns.provider_transport import (
     is_header_value,
     parse_credentialed_base_uri,
 )
-from sharpit.engine.masking import Exposure, Masker
 from sharpit.settings import SharpitSettings
 
 _LOG = logging.getLogger("sharpit")
@@ -163,9 +162,8 @@ def create_dependency_track(settings: SharpitSettings) -> VulnerabilityProvider:
 def _target_label(settings: SharpitSettings, project: _Project, host: str, api_key: str) -> str:
     if project.uuid is not None:
         return f"{host} (project {project.uuid})"
-    # masks under FULL too: a credential typed into a project setting is not a name to show
-    masker = Masker(Exposure.MASKED, True, settings.authentication_token)
-    name, version = (shown_setting(text, api_key, masker) for text in (project.name, project.version))
+    credentials = (api_key, settings.authentication_token or "", settings.identity_key or "")
+    name, version = (shown_setting(text, credentials) for text in (project.name, project.version))
     return f"{host} (project '{name}' version '{version}')"
 
 

@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import secrets
+import socket
 import sys
 import threading
 from collections.abc import Callable, Iterator
@@ -750,6 +751,37 @@ def test_an_upload_with_an_unknown_outcome_is_not_retried_and_names_the_target(
     assert _request_paths(server) == [("PUT", "/api/v1/bom")]
 
 
+# new: a connection that ends while the list is on its way may have delivered a part of it
+@pytest.mark.parametrize(
+    ("error", "cause"),
+    [
+        (ConnectionResetError(errno.ECONNRESET, "reset"), "the connection broke."),
+        (TimeoutError("timed out"), "no complete answer in time."),
+    ],
+)
+def test_a_connection_that_breaks_during_the_upload_names_the_target(
+    error: OSError,
+    cause: str,
+    serve: Serve,
+    tmp_state_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    api_key: str,
+) -> None:
+    sendall = socket.socket.sendall
+
+    def break_in_the_body(self: socket.socket, data: Any, *flags: int) -> None:
+        if bytes(data[:1]) == b"{" and b'"bom"' in data:
+            self.send(data[:20])
+            raise error
+        sendall(self, data, *flags)
+
+    monkeypatch.setattr(socket.socket, "sendall", break_in_the_body)
+    server = _upload_server(serve)
+    scan = _scan(tmp_state_dir, monkeypatch, api_key, server, UPLOAD_BOM="true")["scan"]
+    note = _sent(server, verb="may have reached")
+    assert scan["message"] == f"{NAME} scan failed: {NAME} BOM upload failed: {cause}{note}"
+
+
 def test_a_failed_read_after_the_upload_names_the_target(
     serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
 ) -> None:
@@ -895,18 +927,21 @@ def test_a_credential_typed_into_a_project_setting_is_masked(
 
 # new: a credential of sharpit itself has no shape that a mask knows
 @pytest.mark.parametrize("setting", ["PROJECT_NAME", "PROJECT_VERSION"])
-@pytest.mark.parametrize("planted", ["API key", "access token"])
+@pytest.mark.parametrize("planted", ["API key", "access token", "identity key"])
+@pytest.mark.parametrize("written", [str, lambda secret: quote(secret, safe="")], ids=["plain", "percent-encoded"])
 def test_a_credential_of_sharpit_in_a_project_setting_is_masked(
-    planted: str, setting: str, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+    written: Callable[[str], str], planted: str, setting: str, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    secrets_by_name = {name: "plain-words-" + secrets.token_urlsafe(4) for name in ("API key", "access token")}
+    names = ("API key", "access token", "identity key")
+    secrets_by_name = {name: "plain/words/" * 3 + secrets.token_urlsafe(4) for name in names}
     values = {"BASE_URI": "http://127.0.0.1:9", "API_KEY": secrets_by_name["API key"], "UPLOAD_BOM": "true"}
-    values |= _by_name() | {setting: f"x {secrets_by_name[planted]} y"}
+    values |= _by_name() | {setting: f"x {written(secrets_by_name[planted])} y"}
     environ = {PREFIX + name: value for name, value in values.items()}
     environ["SHARPIT_AUTHENTICATION_TOKEN"] = secrets_by_name["access token"]
+    environ["SHARPIT_IDENTITY_KEY"] = secrets_by_name["identity key"]
     message = _service(tmp_state_dir, monkeypatch, **environ).report()["scan"]["message"]
     assert "'x ****** y'" in message
-    assert secrets_by_name[planted] not in message
+    assert written(secrets_by_name[planted]) not in message
 
 
 @contextmanager

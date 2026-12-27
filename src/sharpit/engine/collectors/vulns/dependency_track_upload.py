@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import quote
@@ -16,14 +16,15 @@ from sharpit.engine.collectors.vulns.component_bom import encode_bom
 from sharpit.engine.collectors.vulns.deadline import ScanDeadline
 from sharpit.engine.collectors.vulns.provider import ScanRequest
 from sharpit.engine.collectors.vulns.provider_support import as_object, failure_text, text_field
-from sharpit.engine.collectors.vulns.provider_transport import Kind, ProviderHttpError, ProviderTransport
-from sharpit.engine.masking import MASK, Masker
+from sharpit.engine.collectors.vulns.provider_transport import Kind, ProviderHttpError, ProviderTransport, cleaner
+from sharpit.engine.masking import Exposure, Masker
 
 DISPLAY_NAME = "OWASP Dependency-Track"
 _SETTING = "SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_"
 _MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 INITIAL_POLL_SECONDS = 0.15
 MAX_POLL_SECONDS = 0.50
+_MASKER = Masker(Exposure.MASKED, True)
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 _NOT_SENT: tuple[Kind, ...] = ("address", "cleartext", "connect", "tls")
 _REPLACES = "; an upload replaces the project's component list."
@@ -48,9 +49,10 @@ class UploadError(Exception):
     """Fatal upload or workflow error; ``str()`` names the target when it may have received the package list."""
 
 
-def shown_setting(setting: str, api_key: str, masker: Masker) -> str:
+def shown_setting(setting: str, credentials: Iterable[str]) -> str:
     """A project setting as a text may name it: without control characters and without a credential typed into it."""
-    return masker.mask_text(_CONTROL.sub("", setting).strip().replace(api_key, MASK)) or ""
+    # masks under FULL too: a credential typed into a project setting is not a name to show
+    return _MASKER.mask_text(cleaner(credentials)(_CONTROL.sub("", setting).strip())) or ""
 
 
 @dataclass(frozen=True)
