@@ -56,8 +56,9 @@ class Page:
 
 
 def package_url(package: Package) -> str:
-    """The name as the package URL specification writes it for PyPI: Snyk compares names with regard to case."""
-    return f"pkg:pypi/{package.name.lower().replace('_', '-')}@{package.version}"
+    """The name as the package URL specification writes it for PyPI: lower case, ``_`` as ``-``, dots kept."""
+    raw = (package.raw_name or package.name).strip()
+    return f"pkg:pypi/{raw.lower().replace('_', '-')}@{package.version}"
 
 
 def read_page(answer: dict[str, Any], package: Package) -> Page | None:

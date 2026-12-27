@@ -11,6 +11,7 @@ import secrets
 import threading
 import time
 from http.server import BaseHTTPRequestHandler
+from importlib.metadata import distributions
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlsplit
@@ -18,7 +19,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 import pytest
 
 from conftest import SideEffectGuard
-from sharpit.engine.collectors.vulns.inventory import Package
+from sharpit.engine.collectors.vulns.inventory import Package, inventory
 from vulns.loopback import Serve, reply
 from vulns.nexusiq import CVSS3, CVSS4, Scan, ids, only, row
 from vulns.surfaces import EXPOSURES, CheckSurfaces
@@ -70,6 +71,14 @@ def coordinates(upgrade: object, *packages: dict[str, Any]) -> list[dict[str, An
 
 def issues_path(name: str = "lib", version: str = "1.0.0", root: str = "/rest") -> str:
     return f"{root}/orgs/{ORG}/packages/{quote(f'pkg:pypi/{name}@{version}', safe='')}/issues"
+
+
+def installed(tmp_path: Path, *specs: tuple[str, str]) -> tuple[Package, ...]:
+    for index, (name, version) in enumerate(specs):
+        info = tmp_path / f"dist-{index}.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n", encoding="utf-8")
+    return tuple(inventory(lambda: distributions(path=[str(tmp_path)])))
 
 
 class Snyk:
@@ -212,21 +221,24 @@ def test_reads_the_pages_of_each_package(serve: Serve, scan: SnykScan) -> None:
 
 
 @pytest.mark.parametrize(
-    ("name", "version", "segment"),
+    ("name", "version", "segment", "returned"),
     [
-        ("torch", "2.1.0+cu121", "pkg%3Apypi%2Ftorch%402.1.0%2Bcu121"),
-        ("torch", "1!2.0", "pkg%3Apypi%2Ftorch%401%212.0"),
-        ("Typing_Extensions", "4.0", "pkg%3Apypi%2Ftyping-extensions%404.0"),
-        ("zope.interface", "7.2", "pkg%3Apypi%2Fzope.interface%407.2"),
+        ("torch", "2.1.0+cu121", "pkg%3Apypi%2Ftorch%402.1.0%2Bcu121", "torch"),
+        ("torch", "1!2.0", "pkg%3Apypi%2Ftorch%401%212.0", "torch"),
+        ("Typing_Extensions", "4.0", "pkg%3Apypi%2Ftyping-extensions%404.0", "typing-extensions"),
+        ("zope.interface", "7.2", "pkg%3Apypi%2Fzope.interface%407.2", "zope.interface"),
+        ("zope.interface", "7.2", "pkg%3Apypi%2Fzope.interface%407.2", "zope-interface"),
     ],
 )
 def test_the_package_url_is_one_segment_encoded_once(
-    name: str, version: str, segment: str, serve: Serve, scan: SnykScan
+    name: str, version: str, segment: str, returned: str, serve: Serve, scan: SnykScan, tmp_path: Path
 ) -> None:
-    server = serve(reply(json.dumps(answer(name=name, version=version)).encode()))
-    report = scan(server, Package(name, version, None))
+    server = serve(reply(json.dumps(answer(name=returned, version=version)).encode()))
+    packages = installed(tmp_path, (name, version))
+    report = scan(server, *packages)
     assert urlsplit(server.requests[0][1]).path == f"/rest/orgs/{ORG}/packages/{segment}/issues"
     assert report["scan"]["status"] == "SCANNED"
+    assert row(report, packages[0].name)["assessment"]["queryComplete"] is True
 
 
 def test_a_base_path_of_its_own_is_kept(serve: Serve, scan: SnykScan) -> None:
