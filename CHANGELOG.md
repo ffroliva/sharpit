@@ -14,6 +14,19 @@ and the project uses [Semantic Versioning](https://semver.org/).
   after-response work, streaming chunks before the final body frame, disconnected clients, `HEAD` requests, and `304`
   responses without a body do not trigger false findings; events whose `requestId` cannot be matched to a retained
   HTTP request or that lack a monotonic timestamp are counted as unknown.
+- `SHARPIT_RUNTIME_JOURNAL_SAMPLING_ENABLED=true`, ported from BootUI, records only some of the requests while more than
+  `SHARPIT_RUNTIME_JOURNAL_SAMPLING_THRESHOLD_PER_SECOND` (100) arrive in a second, down to about
+  `SHARPIT_RUNTIME_JOURNAL_SAMPLING_TARGET_PER_SECOND` (50) and at least
+  `SHARPIT_RUNTIME_JOURNAL_SAMPLING_PER_ROUTE_FLOOR_PER_SECOND` (5; 0 disables the floor) of each route. A request that failed or was slow is
+  kept, every request counts for its route, and Runtime Insights reads only the requests recorded in full. It is off by
+  default, where BootUI's is on, and a test session of the pytest plugin records every request. Each worker process
+  decides alone. SQL Trace and its insights, Transactions, HTTP Exchanges, SQLAlchemy Statistics and the database rule
+  DB-RUNTIME-001 say how many requests were kept once one was left out.
+- `SHARPIT_VULNERABILITIES_PROVIDER=snyk`, ported from BootUI, asks the REST API of Snyk for the issues of each installed
+  package. It needs an API token, the id of the organization and, outside the default region, the address of the region
+  (`SHARPIT_VULNERABILITIES_SNYK_*`). Snyk limits this API to Enterprise plans and to 180 requests per minute; when Snyk
+  refuses a request for one of these reasons, the scan stops and keeps what it has. The provider was checked against
+  Snyk's documentation and local test servers, not against a real Snyk account.
 - `SHARPIT_VULNERABILITIES_PROVIDER=nexus-iq`, ported from BootUI, asks a Sonatype Nexus IQ server (Sonatype Lifecycle)
   for the advisories of the installed packages. It needs the server address, a user name and a token
   (`SHARPIT_VULNERABILITIES_NEXUS_IQ_*`), and no registered application. A package that Nexus IQ does not recognize, or

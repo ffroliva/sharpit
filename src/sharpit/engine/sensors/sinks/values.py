@@ -178,9 +178,8 @@ class _Entry:
             return "credentialsNotHeld" if redact_only else "valuesTooLong"
         shown = name if name is not None and valid_name(name) else fallback_name(name)
         if value in self.values:
-            at = self.values.index(value)
-            if not redact_only and self.redact_only[at]:  # BootUI holds it under this name only
-                self.names[at], self.raw_names[at], self.redact_only[at] = shown, name, False
+            if not redact_only:
+                self._give_name(self.values.index(value), shown, name)
             return None
         if len(self.values) >= MAX_VALUES:
             return "credentialsNotHeld" if redact_only else "valuesOverCount"
@@ -190,6 +189,11 @@ class _Entry:
         self.redact_only.append(redact_only)
         self.value_chars += vlen
         return None
+
+    def _give_name(self, at: int, shown: str, name: str | None) -> None:
+        """Hold a value that was held only to hide it under the name of its other parameter, BootUI's only one."""
+        if self.redact_only[at]:
+            self.names[at], self.raw_names[at], self.redact_only[at] = shown, name, False
 
 
 def _slashes(text: str) -> str:
@@ -364,13 +368,16 @@ class RequestValues:
         self._stopped = 0
         self._busy = 0
 
-    def _live_values(self, info: RequestInfo, entry: _Entry) -> bool:
-        """Whether the entry is live and holds values; path values are pulled only for a live entry (BootUI order)."""
+    def _refusal(self, info: RequestInfo, entry: _Entry) -> Match | None:
+        """The answer for an entry that is not live, holds no value or was stopped; None for one to compare with. Path
+        values are pulled only for a live entry (BootUI order)."""
         if entry.generation != self._generation or info.finished_ns is not None:
-            return False
+            return _EMPTY
         if entry.path_pending:
             self._pull_path(entry, info.scope)
-        return bool(entry.values)
+        if not entry.values:
+            return _EMPTY
+        return _STOPPED if entry.stopped else None
 
     def match(self, info: RequestInfo, text: str, kind: Kind) -> Match:
         """Which of ``info``'s values appear verbatim in ``text``, within the request's budgets. Never waits."""
@@ -383,17 +390,15 @@ class RequestValues:
             self._busy += 1
             return _BUSY
         try:
-            if not self._live_values(info, entry):
-                return _EMPTY
-            if entry.stopped:
-                return _STOPPED
+            if (refused := self._refusal(info, entry)) is not None:
+                return refused
             key = hash((kind, text_len, scanned)) if partial else hash(text) ^ _KIND_SALTS[kind]
             misses = entry.misses
             if key in misses:
                 return _REPEATED
-            seen = bool(entry.seen) and key in entry.seen
+            seen = key in entry.seen
             entry.checks += not seen
-            entry.comparisons += (MAX_SCAN if partial else text_len) * entry.value_chars
+            entry.comparisons += len(scanned) * entry.value_chars
             if entry.checks > MAX_CHECKS or entry.comparisons > MAX_COMPARISONS:
                 entry.stopped = True
                 self._stopped += 1
@@ -405,8 +410,7 @@ class RequestValues:
                 scanned, values, prefix = _slashes(scanned), entry.file_values, entry.file_prefix
             if prefix not in scanned or (scan := _scan(scanned, values)) is None:
                 if partial:  # never remembered: the rest of the text was not read
-                    self._partial += 1
-                    return _PARTIAL if self._live(info, entry) else _EMPTY
+                    return self._partial_miss(info, entry)
                 order = entry.misses_order
                 misses.discard(order[0])
                 order.append(key)
@@ -417,6 +421,10 @@ class RequestValues:
         finally:
             entry.lock.release()
         return self._matched(info, entry, text, spans, matched, names, key, partial, overflow, seen)
+
+    def _partial_miss(self, info: RequestInfo, entry: _Entry) -> Match:
+        self._partial += 1
+        return _PARTIAL if self._live(info, entry) else _EMPTY
 
     def _insert(self, info: RequestInfo) -> _Entry | Match:
         generation = self._generation

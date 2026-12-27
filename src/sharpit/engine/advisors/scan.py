@@ -238,7 +238,8 @@ class AdvisorScan:
             limitations = done.evidence["limitations"]
             complete = done.evidence["coverageComplete"] and not limitations
             coverage = Coverage.of(done.evaluated if complete else (), limitations)
-        return replace(coverage, notes=tuple(mask(self._masker, note) for note in coverage.notes))
+        coverage = replace(coverage, notes=tuple(mask(self._masker, note) for note in coverage.notes))
+        return coverage
 
     def _scan_once(self, request: Any) -> CachedScan:
         scanned_at = int(time.time() * 1000)

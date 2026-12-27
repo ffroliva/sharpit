@@ -15,7 +15,16 @@ EPOCH_NS = 1_700_000_000_000_000_000
 TIMING = Path(__file__).parents[2] / "fastapi"
 
 
-def _add(buffer: HttpExchangeBuffer, n: int, method: str, path: str, status: int, ms: int, route: str | None) -> None:
+def _add(
+    buffer: HttpExchangeBuffer,
+    n: int,
+    method: str,
+    path: str,
+    status: int,
+    ms: int,
+    route: str | None,
+    sampled: bool = True,
+) -> None:
     buffer.add(
         exchange_row(
             MASKED,
@@ -32,6 +41,7 @@ def _add(buffer: HttpExchangeBuffer, n: int, method: str, path: str, status: int
             request_headers=[],
             response_headers=[],
             route=route,
+            sampled=sampled,
         )
     )
 
@@ -90,6 +100,32 @@ def test_summarize_groups_by_method_and_route_and_computes_percentiles():
     masked = _route(report, "GET /nope/{value}")
     assert (masked["route"], masked["routeSource"], masked["status4xx"]) == ("/nope/{value}", "MASKED_PATH", 1)
     assert (report["topPerCriterion"], report["routesTruncated"], report["distinctRoutes"]) == (25, False, 3)
+
+
+TIMES = ("timedRequests", "avgDurationMs", "p50DurationMs", "p95DurationMs", "p99DurationMs")
+
+
+def test_requests_kept_because_they_were_slow_do_not_move_the_times_of_a_route():
+    alone, buffer = HttpExchangeBuffer(200), HttpExchangeBuffer(200)
+    for n in range(10):
+        _add(alone, n, "GET", "/pets", 200, 10 * (n + 1), "/pets")
+        _add(buffer, n, "GET", "/pets", 200, 10 * (n + 1), "/pets")
+    for n in range(10, 100):
+        _add(buffer, n, "GET", "/pets", 200, 9_000, "/pets", sampled=False)
+    expected = _route(summarize_http_routes(alone), "GET /pets")
+    report = summarize_http_routes(buffer)
+    pets = _route(report, "GET /pets")
+    assert {key: pets[key] for key in TIMES} == {key: expected[key] for key in TIMES}
+    assert report["window"]["timedExchanges"] == 10
+    assert (pets["requests"], pets["maxDurationMs"], pets["totalDurationMs"]) == (100, 9_000, 810_550)
+
+
+def test_the_times_of_a_route_without_a_sampled_request_are_unknown():
+    buffer = _buffer()
+    _add(buffer, 13, "GET", "/vets", 200, 9_000, "/vets", sampled=False)
+    vets = _route(summarize_http_routes(buffer), "GET /vets")
+    assert [vets[key] for key in TIMES] == [0, None, None, None, None]
+    assert vets["maxDurationMs"] == 9_000
 
 
 def test_summarize_keeps_the_top_routes_per_criterion_and_a_pinned_route():

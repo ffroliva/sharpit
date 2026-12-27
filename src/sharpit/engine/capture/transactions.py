@@ -14,13 +14,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from sharpit.engine import otel, sqla
 from sharpit.engine.capture import transaction_journal
-from sharpit.engine.capture.correlation import (
-    INTERNAL,
-    REQUEST,
-    keep_request,
-    record_if_failed,
-    request_ended,
-)
+from sharpit.engine.capture.correlation import INTERNAL, REQUEST, keep_request, record_if_failed, request_ended
 from sharpit.engine.capture.journal import NULL_SINK, JournalSink
 from sharpit.engine.capture.sqltrace import UNKNOWN_COUNT, SqlTraceRecorder, call_site
 from sharpit.engine.capture.streams import ChangeStream
@@ -116,7 +110,9 @@ def context_report(ctx: SharpitContext) -> dict[str, Any]:
             else "Transaction capture is not installed"
         )
         return unavailable_report(reason)
-    return recorder.report()
+    report = recorder.report()
+    report["warnings"] += ctx.capture.left_out()
+    return report
 
 
 class TransactionRecorder:

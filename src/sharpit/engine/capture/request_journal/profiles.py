@@ -28,6 +28,7 @@ from sharpit.engine.capture.request_journal.dto import (
     text_or_none,
     touched_resources,
     unavailable,
+    unsampled_reason,
 )
 from sharpit.engine.capture.request_journal.timeline import (
     compare_timed,
@@ -298,6 +299,7 @@ def profile_from_events(
     evicted_request_of: Callable[[str], bool] | None = None,
     sequences: Mapping[str, Sequence[int]],
     enabled: bool = True,
+    unsampled: bool = False,
 ) -> dict[str, Any]:
     """Build ``RequestJournalProfileDto`` from already-masked journal events."""
     active_masker = masker or Masker(Exposure.MASKED, True)
@@ -310,6 +312,8 @@ def profile_from_events(
         records, request_id, panel_enabled, evicted_request_of, sequences
     )
     if anchor is None:
+        if unsampled and visible({"source": "http"}, panel_enabled):
+            return unavailable(safe_id, unsampled_reason(safe_id))
         return unavailable(safe_id, not_retained_reason(safe_id))
     if not visible(anchor, panel_enabled):
         panel = panel_of(anchor)
@@ -396,6 +400,7 @@ class RequestJournalProfiles:
             evicted_request_of=evicted_traces.__contains__,
             sequences=sequences,
             enabled=True,
+            unsampled=self.journal.was_unsampled(request_id),
         )
 
 

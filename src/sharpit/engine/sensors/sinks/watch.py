@@ -182,18 +182,16 @@ def library_type(module: str, name: str) -> type | None:
     return found.__dict__.get(name) if type(found) is ModuleType else None
 
 
-def _read(argument: Argument, watched: _Watched, local: Any) -> object:
+def _read_keyword(argument: Argument, passed: dict[object, object]) -> object:
+    """``_read`` for a keyword of the function's ``**`` parameter; None when the call does not pass it."""
+    for key in passed:  # a key may be of a str subclass with its own ``__eq__``, which a lookup would run
+        if type(key) is str and key == argument.name:
+            return _read(argument, passed[key])
+    return None
+
+
+def _read(argument: Argument, value: object) -> object:
     """What the watch gets for ``argument``, or ``_UNREAD``; runs no code of the value, its type or a keyword."""
-    if argument.name in watched.parameters:
-        value: object = local[argument.name]
-    else:  # a keyword may be of a str subclass with its own ``__eq__``, which a lookup would run
-        passed: dict[object, object] = local[watched.keywords]
-        for key in passed:
-            if type(key) is str and key == argument.name:
-                value = passed[key]
-                break
-        else:
-            return None
     if argument.library is not None:
         return value if type(value) is library_type(*argument.library) else _UNREAD
     if argument.accepts is None:
@@ -336,18 +334,29 @@ class WatchHub:
                 watcher.settled(reason, waiting)
                 continue
             ready.append((watcher, waiting, tuple(codes)))
-            for position, code in codes:
-                if (entry := wanted.get(_identity(code))) is None:
-                    named = frozenset(_parameters(code))
-                    entry = code, _Watched(weakref.ref(code, self._gone), named, _keywords(code), [])
-                    wanted[_identity(code)] = entry
-                entry[1].routes.append((ref, position))
-        self._lazy = tuple([name for name in pending if type(sys.modules.get(name)) is _LAZY])
-        self._pending = tuple([name for name in pending if name not in self._lazy])
+            self._route(wanted, ref, codes)
+        # lists first: no generator here, as in ``_changed``
+        lazy = [name for name in pending if type(sys.modules.get(name)) is _LAZY]
+        waited = [name for name in pending if name not in lazy]
+        self._lazy, self._pending = tuple(lazy), tuple(waited)
         taken = bool(wanted) and not self._claimed()
         for watcher, waiting, watched in ready:
             watcher.settled(IDS_TAKEN if taken else None, waiting, () if taken else watched)
         self._arm({} if taken else wanted)
+
+    def _route(
+        self,
+        wanted: dict[int, tuple[CodeType, _Watched]],
+        ref: weakref.ref[Watcher],
+        codes: list[tuple[int, CodeType]],
+    ) -> None:
+        """Add the watcher to what is wanted of each of its functions."""
+        for position, code in codes:
+            if (entry := wanted.get(_identity(code))) is None:
+                named = frozenset(_parameters(code))
+                entry = code, _Watched(weakref.ref(code, self._gone), named, _keywords(code), [])
+                wanted[_identity(code)] = entry
+            entry[1].routes.append((ref, position))
 
     def _look(self, watcher: Watcher) -> tuple[list[tuple[int, CodeType]], str | None, tuple[str, ...]]:
         codes: list[tuple[int, CodeType]] = []
@@ -358,14 +367,19 @@ class WatchHub:
                 waiting.append(watch.module)
             elif isinstance(found, str):
                 return [], found, ()
+            elif self._can_stall(found):
+                return [], f"{watch.name} is a coroutine or a generator, and {_STALL}", ()
             else:
-                if found.co_flags & _RESUMABLE:
-                    if self._beside is None:
-                        self._beside = self._exceptions_monitored()
-                    if self._beside:
-                        return [], f"{watch.name} is a coroutine or a generator, and {_STALL}", ()
                 codes.append((position, found))
         return codes, None, tuple(dict.fromkeys(waiting))
+
+    def _can_stall(self, code: CodeType) -> bool:
+        """Whether ``code`` is a coroutine or a generator beside a tool that listens to handled exceptions."""
+        if not code.co_flags & _RESUMABLE:
+            return False
+        if self._beside is None:
+            self._beside = self._exceptions_monitored()
+        return self._beside
 
     def _exceptions_monitored(self) -> bool:
         """Whether another tool listens to EXCEPTION_HANDLED: a watched coroutine or generator first entered at the
@@ -407,7 +421,7 @@ class WatchHub:
         for code, _ in wanted.values():
             tool.listen_local(code, tool.monitoring.events.PY_START)
 
-    def _started(self, code: CodeType, _offset: int) -> None:
+    def _started(self, code: CodeType, _offset: int) -> None:  # NOSONAR - a call more fails at the recursion limit
         """Hand the call to every watcher of ``code``. An error passes into the host's call unless it is sharpit's own.
 
         Own is a ``BaseException`` that ends at a ``raise`` in a file of sharpit, and an ``Exception`` whose traceback
@@ -463,7 +477,10 @@ class WatchHub:
                 local = frame.f_locals
             values: list[object] = []
             for argument in watch.arguments:
-                value = _read(argument, watched, local)
+                if argument.name in watched.parameters:
+                    value = _read(argument, local[argument.name])
+                else:
+                    value = _read_keyword(argument, local[watched.keywords])
                 if value is _UNREAD:
                     watcher.unread(caller)
                     break

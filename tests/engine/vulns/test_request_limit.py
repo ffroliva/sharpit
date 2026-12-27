@@ -12,15 +12,13 @@ import ssl
 import threading
 import time
 import urllib.request
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
 
 import pytest
-from loopback import CHUNKED, Answer, Serve, drip, flood, peak, reply, serving
-from tlscert import dns_name, write_certificate
 
 from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.collectors.vulns.epss import EpssClient
@@ -30,6 +28,8 @@ from sharpit.engine.collectors.vulns.osv_provider import OsvVulnerabilityProvide
 from sharpit.engine.collectors.vulns.service import VulnerabilityService
 from sharpit.engine.singleflight import SingleFlight
 from sharpit.settings import SharpitSettings
+from vulns.loopback import CHUNKED, Answer, Serve, drip, flood, peak, reply
+from vulns.tlscert import dns_name, write_certificate
 
 WIDGET = Package("widget", "1.0.0", None)
 CVE = "CVE-2024-1001"
@@ -52,12 +52,6 @@ def no_proxy_variables(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
         monkeypatch.delenv(name, raising=False)
         monkeypatch.delenv(name.lower(), raising=False)
-
-
-@pytest.fixture
-def serve() -> Iterator[Serve]:
-    with serving() as start:
-        yield start
 
 
 def raw(document: object, status: str = "200 OK", *headers: str) -> bytes:

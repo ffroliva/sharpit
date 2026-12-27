@@ -52,6 +52,13 @@ class Tracking:
     keys: Mapping[str, Sequence[FindingKey]]
 
 
+def _check_bounds(offset: int | None, limit: int | None) -> None:
+    if offset is not None and offset < 0:
+        raise AdvisorViolationError(400, "Advisor violation offset must not be negative.")
+    if limit is not None and limit <= 0:
+        raise AdvisorViolationError(400, "Advisor violation limit must be positive.")
+
+
 class ViolationRetention:
     def __init__(self, max_retained: int) -> None:
         if max_retained <= 0:
@@ -154,10 +161,7 @@ class ViolationRetention:
             raise AdvisorViolationError(400, "Advisor rule ID must not be blank.")
         if not scan_id or not scan_id.strip():
             raise AdvisorViolationError(400, "Advisor scan ID must not be blank.")
-        if offset is not None and offset < 0:
-            raise AdvisorViolationError(400, "Advisor violation offset must not be negative.")
-        if limit is not None and limit <= 0:
-            raise AdvisorViolationError(400, "Advisor violation limit must be positive.")
+        _check_bounds(offset, limit)
         scan = self._scan
         if scan is None:
             raise AdvisorViolationError(

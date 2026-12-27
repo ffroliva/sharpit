@@ -142,13 +142,15 @@ def test_only_the_literal_false_says_a_digest_is_not_for_security(
     assert _targets(lane) == ["md5"]
 
 
-def test_the_value_of_usedforsecurity_is_not_asked_for_its_truth(lane: Lane, shop: ModuleType) -> None:
+def test_the_value_of_usedforsecurity_is_not_asked_for_its_truth(
+    lane: Lane, shop: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
     lane.lane.switch("security-sinks", False)
-    Falsy.asked = 0
+    monkeypatch.setattr(Falsy, "asked", 0)
     shop.hash("md5", usedforsecurity=Falsy())
     without = Falsy.asked
     lane.lane.switch("security-sinks", True)
-    Falsy.asked = 0
+    monkeypatch.setattr(Falsy, "asked", 0)
     shop.hash("md5", usedforsecurity=Falsy())
     assert _targets(lane) == ["md5"]
     assert Falsy.asked == without

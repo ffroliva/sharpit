@@ -834,27 +834,29 @@
     },
     {
       "name": "bootui.runtime-journal.sampling.enabled",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for runtime_journal_sampling_enabled",
-      "reason": "Adaptive request sampling (BootUI 2.8.0, PR #1886); sharpit ports it in 0.13.0."
+      "status": "partial",
+      "difference": "default differs: BootUI=True; sharpit=False"
     },
     {
       "name": "bootui.runtime-journal.sampling.per-route-floor-per-second",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for runtime_journal_sampling_per_route_floor_per_second",
-      "reason": "Adaptive request sampling (BootUI 2.8.0, PR #1886); sharpit ports it in 0.13.0."
+      "status": "matched",
+      "difference": null,
+      "runtimeDefault": 5,
+      "citation": "RequestSamplingSettings.java:24 (v2.8.0), a constant that the captured metadata leaves out"
     },
     {
       "name": "bootui.runtime-journal.sampling.target-per-second",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for runtime_journal_sampling_target_per_second",
-      "reason": "Adaptive request sampling (BootUI 2.8.0, PR #1886); sharpit ports it in 0.13.0."
+      "status": "matched",
+      "difference": null,
+      "runtimeDefault": 50,
+      "citation": "RequestSamplingSettings.java:22 (v2.8.0), a constant that the captured metadata leaves out"
     },
     {
       "name": "bootui.runtime-journal.sampling.threshold-per-second",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for runtime_journal_sampling_threshold_per_second",
-      "reason": "Adaptive request sampling (BootUI 2.8.0, PR #1886); sharpit ports it in 0.13.0."
+      "status": "matched",
+      "difference": null,
+      "runtimeDefault": 100,
+      "citation": "RequestSamplingSettings.java:20 (v2.8.0), a constant that the captured metadata leaves out"
     },
     {
       "name": "bootui.runtime-journal.sources",
@@ -1175,27 +1177,23 @@
     },
     {
       "name": "bootui.vulnerabilities.snyk.api-version",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for vulnerabilities_snyk_api_version",
-      "reason": "Dependency providers (BootUI 2.8.0, PR #1898); sharpit ports them in 0.13.0."
+      "status": "matched",
+      "difference": null
     },
     {
       "name": "bootui.vulnerabilities.snyk.base-uri",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for vulnerabilities_snyk_base_uri",
-      "reason": "Dependency providers (BootUI 2.8.0, PR #1898); sharpit ports them in 0.13.0."
+      "status": "matched",
+      "difference": null
     },
     {
       "name": "bootui.vulnerabilities.snyk.org-id",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for vulnerabilities_snyk_org_id",
-      "reason": "Dependency providers (BootUI 2.8.0, PR #1898); sharpit ports them in 0.13.0."
+      "status": "matched",
+      "difference": null
     },
     {
       "name": "bootui.vulnerabilities.snyk.token",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for vulnerabilities_snyk_token",
-      "reason": "Dependency providers (BootUI 2.8.0, PR #1898); sharpit ports them in 0.13.0."
+      "status": "matched",
+      "difference": null
     },
     {
       "name": "bootui.vulnerabilities.vex-file",

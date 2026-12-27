@@ -40,6 +40,9 @@ DTO_KEYS = (
     "requestId",
 )  # fmt: skip
 _TRACEPARENT = re.compile(r"00-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}", re.IGNORECASE)
+EXCHANGES_LEFT_OUT = (
+    "of the others only those kept for a reason such as a failure, a slow answer or a finding are listed."
+)
 _EMPTY_PAGE = {"total": 0, "matched": 0, "offset": 0, "limit": 0, "returned": 0, "hasMore": False}
 
 RawHeaders = Sequence[tuple[bytes, bytes]]

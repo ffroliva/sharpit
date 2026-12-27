@@ -23,7 +23,8 @@ from sharpit.engine.spi import SecuredRoute
 
 _OWASP = "https://genai.owasp.org/"
 _CHAT_ROOTS = ("/ai", "/api/ai", "/chat", "/api/chat", "/assistant")
-_VERSION = re.compile(r"^((?:/api)?)/v[0-9]+")  # ``/v1/chat`` and ``/api/v1/chat`` name the roots above
+# ``/v1/chat`` and ``/api/v1/chat`` name the roots above
+_VERSION = re.compile(r"^((?:/api)?)/v\d+", re.ASCII)
 _OPENAI_CHAT = "/chat/completions/"  # the OpenAI-compatible chat operation, under any prefix
 _MOUNT_SUFFIX = "/{path}"  # the adapter's path for a mount row (``/mcp/{path}``): the mount's own path is classified
 _UNKNOWN = "Authentication of an AI or MCP route could not be fully determined."

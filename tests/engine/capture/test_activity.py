@@ -79,6 +79,7 @@ def _request(
     path: str = "/x",
     method: str = "GET",
     route: str | None = None,
+    sampled: bool = True,
 ) -> None:
     started = time.time_ns() - ago_ms * 1_000_000
     assert ctx.capture.exchanges is not None
@@ -99,6 +100,7 @@ def _request(
             response_headers=HEADER,
             finished_epoch_ns=started + duration_ms * 1_000_000,
             route=route,
+            sampled=sampled,
         )
     )
 
@@ -742,3 +744,65 @@ def test_characterization_the_journal_report_carries_the_cached_health_status():
     report = _report(ctx, source="journal")
     assert report["sources"] == ["Runtime journal"]
     assert report["kpis"]["healthStatus"] == "DOWN"
+
+
+@pytest.mark.parametrize(("source", "exposure"), [("buffers", "MASKED"), (None, "METADATA_ONLY")])
+def test_buffer_feed_percentiles_rates_and_warning_leave_out_unsampled_requests(
+    source: str | None, exposure: str
+) -> None:
+    # no BootUI test; sharpit applies the journal feed's sampling rules to the buffer feed as well
+    from sharpit.engine.capture.journal import RuntimeJournal
+    from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
+
+    ctx = _ctx(expose_values=exposure)
+    sampler = RequestSampler(SamplingSettings())
+    for i in range(10):
+        sampler.sample("GET", "/fast")
+        _request(ctx, f"s{i}", status=200, duration_ms=10, ago_ms=2000 - i, path="/fast", route="/fast")
+    for i in range(90):
+        _request(ctx, f"u{i}", status=500, duration_ms=900, ago_ms=1000 - i, path="/slow", route="/slow", sampled=False)
+    sampler.unsampled = 90
+    ctx.capture.journal = RuntimeJournal(masker=ctx.masker, run_id=ctx.run_id, sampler=sampler)
+    _sql(ctx, "s0", "select 1")
+    report = _report(ctx, source=source)
+    kpis = report["kpis"]
+    assert kpis["p50LatencyMs"] == 10
+    assert kpis["p95LatencyMs"] == 10
+    assert kpis["latencySampleCount"] == 10
+    assert kpis["errorRatePercent"] == 0.0
+    assert kpis["slowestEndpointMs"] == 900
+    assert kpis["requestsPerMinute"] is None
+    assert kpis["sqlPerMinute"] is None
+    assert (
+        "Adaptive sampling kept 10 of 100 requests since the application started; of the others routine requests and "
+        "their work are not listed, and the rates per minute are not known."
+    ) in report["warnings"]
+
+
+@pytest.mark.parametrize(("source", "exposure"), [("buffers", "MASKED"), (None, "METADATA_ONLY")])
+@pytest.mark.parametrize("kept_unsampled", [True, False], ids=["only-unsampled-kept", "none-retained"])
+def test_buffer_feed_error_rate_is_null_when_no_sampled_request_is_retained(
+    source: str | None, exposure: str, kept_unsampled: bool
+) -> None:
+    # no BootUI test; sharpit nulls rates when sampling left requests out and no sampled exchange is retained
+    from sharpit.engine.capture.journal import RuntimeJournal
+    from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
+
+    ctx = _ctx(expose_values=exposure)
+    sampler = RequestSampler(SamplingSettings())
+    sampler.unsampled = 2
+    if kept_unsampled:
+        _request(ctx, "u0", status=500, duration_ms=900, path="/fail", route="/fail", sampled=False)
+    ctx.capture.journal = RuntimeJournal(masker=ctx.masker, run_id=ctx.run_id, sampler=sampler)
+    report = _report(ctx, source=source)
+    kpis = report["kpis"]
+    assert kpis["requestsPerMinute"] is None
+    assert kpis["sqlPerMinute"] is None
+    assert kpis["errorRatePercent"] is None
+    assert kpis["p50LatencyMs"] is None
+    assert kpis["latencySampleCount"] == 0
+    assert kpis["slowestEndpointMs"] == (900 if kept_unsampled else None)
+    assert (
+        "Adaptive sampling kept 0 of 2 requests since the application started; of the others routine requests and "
+        "their work are not listed, and the rates per minute are not known."
+    ) in report["warnings"]

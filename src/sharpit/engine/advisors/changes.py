@@ -109,6 +109,10 @@ class _RuleChange:
     unverified: int = 0
     resolved: list[str] = field(default_factory=list[str])
 
+    def mark(self, indexes: Iterable[int], marker: str) -> None:
+        for index in indexes:
+            self.markers[index] = marker
+
     def to_dto(self, rule_id: str) -> dict[str, Any]:
         return {
             "ruleId": rule_id,
@@ -156,12 +160,10 @@ def _compare_rule(
     for key in dict.fromkeys([*new_groups, *old_groups]):
         kept, added, gone = _pair(old.texts, old_groups.get(key, []), new.texts, new_groups.get(key, []))
         change.unchanged += len(kept)
-        for index in kept:
-            change.markers[index] = UNCHANGED
+        change.mark(kept, UNCHANGED)
         if comparable and before_coverage.concludes(rule_id, key[1]) and not old.truncated:
             change.new += len(added)
-            for index in added:
-                change.markers[index] = NEW
+            change.mark(added, NEW)
         else:
             change.unverified += len(added)
         if comparable and after_coverage.concludes(rule_id, key[1]) and not new.truncated:
