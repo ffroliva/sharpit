@@ -161,10 +161,12 @@ def test_every_prefix_and_delimiter_of_alternative_quoting(prefix: str, quotes: 
         (f'"{"a" * 129}"', "?"),
         ("a" * 129, "?"),
         ("größe", "?"),
-        ("json {'id':12345}", "json {?:?}"),
-        ("json {'id' :12345}", "json {? :?}"),
-        ("json {'id':1.5, 'on':true}", "json {?:?, ?:?}"),
-        ('json {"id":12e5}', "json {?:?}"),
+        ("json_object('id':12345)", "json_object(?:?)"),
+        ("json_object('id' :12345)", "json_object(? :?)"),
+        ("json_object('id':1.5, 'on':true)", "json_object(?:?, ?:?)"),
+        ("json_object(a:12e5)", "json_object(a:?)"),
+        ('"7839"', "?"),
+        ('"7a"', "?"),
     ],
 )
 def test_a_value_is_hidden_in_every_spelling(literal: str, expected: str) -> None:
@@ -183,12 +185,7 @@ def test_a_value_is_hidden_in_every_spelling(literal: str, expected: str) -> Non
         ("select json_object(ename :7839123456) from t", "select json_object(ename :?) from t"),
         ("select {a /**/ :7839} from t", "select {a :?} from t"),
         ("select a from t where b = :7839123456", "select a from t where b = :?"),
-        ('select json {a : "{p}"} from t', "select json {a :?} from t"),
-        ('select json {a:"{p}"} from t', "select json {a:?} from t"),
         ('select json_object(a : "{p}") from t', "select json_object(a :?) from t"),
-        ('select json ["{p}", 1] from t', "select json [?, ?] from t"),
-        ('select json [[1], "{p}"] from t', "select json [[?], ?] from t"),
-        ('select json {a : f("{p}")} from t', "select json {a : f(?)} from t"),
         ('select t."Doc".a[0], "b" from t', 'select t."Doc".a[?], "b" from t'),
         ("select a:7839, upper(b):7839 from t", "select a:?, upper(b):? from t"),
         ("select $42, #42 from t", "select ?, ? from t"),
@@ -200,12 +197,7 @@ def test_a_value_is_hidden_in_every_spelling(literal: str, expected: str) -> Non
         "long number",
         "braces",
         "no bind number",
-        "quoted",
-        "glued",
         "object",
-        "array",
-        "nested",
-        "call",
         "array step",
         "no JSON",
         "signs",
@@ -215,8 +207,15 @@ def test_a_value_that_looks_like_a_bind_or_a_name_is_hidden(sql: str, expected: 
     assert shown(sql.replace("{p}", PASSWORD)) == expected
 
 
-def test_a_column_named_by_is_shown() -> None:
-    assert shown('select "by", "x" from t') == 'select "by", "x" from t'
+@pytest.mark.parametrize("name", ["by", "x$by", "x#by"])
+def test_a_column_named_by_is_shown(name: str) -> None:
+    assert shown(f'select "{name}", "x" from t') == f'select "{name}", "x" from t'
+
+
+def test_a_quoted_name_of_digits_is_hidden() -> None:
+    """PIVOT names a column after its value."""
+    pivot = "from (select sal, empno from emp) pivot (sum(sal) for empno in (7839))"
+    assert shown(f'select "7839" {pivot}') == f"select ? {pivot.replace('(7839)', '(?)')}"
 
 
 def test_a_line_comment_ends_at_a_windows_line_end() -> None:
@@ -245,7 +244,6 @@ def test_a_connection_string_in_a_literal_does_not_move_the_quotes() -> None:
         "alter user u identified by\u3000 tiger",
         "select \u2018x\u2019 from t",
         "select u://a:b@c from t",
-        "select jdbc:oracle:thin:u/p@h from t",
         "-- only a comment",
         "select a -- it's\r tiger from t",
         " \n ",
@@ -274,6 +272,11 @@ UNREADABLE = {
     "backtick": "select `{p}` from t",
     "backslash": "select a \\ {p} from t",
     "slashes": "select a // {p}\nfrom t",
+    "json object": 'select json {a : "{p}"} from t',
+    "json array": 'select json [[1], "{p}"] from t',
+    "json with a backslash": 'select json {"a" : "x\\"{p}"} from t -- "',
+    "second statement": "select 1 from dual; alter system set encryption wallet open authenticated by {p}",
+    "natural language after a colon": "select ai: orders of {p}",
     "natural language": "select ai what does the account {p} own",
     "natural language after a number": "select ai 5 biggest customers of {p}",
     "natural language after from": "select ai from which country is {p}",
@@ -338,6 +341,11 @@ ORDINARY = {
     "json": (
         """select json_value("T"."Doc", '$.a'), ai from "T" where "Id" = :id""",
         'select json_value("T"."Doc", ?), ai from "T" where "Id" = :id',
+    ),
+    "one semicolon": ("update t set a = :1;", "update t set a = :1;"),
+    "function in a query": (
+        "with function f return int is begin return 1; end; select f from t",
+        "with function f return int is begin return ?; end; select f from t",
     ),
     "column ai": ("select ai, ai.id from t ai", "select ai, ai.id from t ai"),
 }

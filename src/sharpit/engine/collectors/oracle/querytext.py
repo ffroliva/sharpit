@@ -34,7 +34,7 @@ _QUOTED_REST = re.compile(r'(?:[^"]++|"")*+"')
 _CLOSING = {"[": "]", "{": "}", "<": ">", "(": ")"}
 _NO_DELIMITER = tuple(" \t\r\n")
 _NUMBER = re.compile(r"[0-9.]+(?:[eE][+-]?[0-9]+)?[fFdD]?")
-_NAME = re.compile(r"[A-Za-z0-9_$#]{1,128}")
+_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_$#]{0,127}")  # PIVOT names a column after its value, such as "7839"
 
 # The rules below read the text without its literals, comments and non-ASCII names, each space run one space.
 # The kinds the panel collects, and those that name an account, a role or a link before IDENTIFIED BY. Any other may
@@ -45,16 +45,17 @@ _KINDS = re.compile(
         [\w$#",.? ]*?\bidentified[ ]by(?![\w$#])""",
     re.VERBOSE | re.IGNORECASE,
 )
-# Another language inside those kinds, where ``"x"`` is a string or ``//`` a comment, and what no statement holds
+# Another language inside those kinds, where ``"x"`` may be a string or ``//`` a comment, and what no statement holds
 _OTHER_LANGUAGE = re.compile(
-    r"[`\\]|//|jdbc:|\bmle\b|\blanguage java|\baccess parameters\b|\bselect ai (?!,)", re.IGNORECASE
+    r"[`\\]|//|\bmle\b|\blanguage java|\baccess parameters\b|json ?[\[{]|\bselect ai(?![\w$#]| ?,)", re.IGNORECASE
 )
+# A second statement, whose kind was not looked at. A block and a function in a WITH hold semicolons of their own.
+_SECOND = re.compile(r"[( ]*(?:select|insert|update|delete|merge)(?![\w$#])[^;]*; ?[^ ]", re.IGNORECASE)
 # What follows holds one password or several, quoted or not: ``REPLACE old``, a second user, a second link
 _PASSWORDS = re.compile(r"\b(identified by)(?![\w$#]).*", re.IGNORECASE)
-_QUOTED_AFTER_BY = re.compile(r'(?<!")\b(by) ?"[^"]*"', re.IGNORECASE)
+_QUOTED_AFTER_BY = re.compile(r'(?<![\w$#"])(by) ?"[^"]*"', re.IGNORECASE)
 _JSON = re.compile(r"json|[\[{]", re.IGNORECASE)
 _MEMBER = re.compile(r': ?(?:[0-9]+|"[^"]*")')  # with JSON in the text a value, no bind variable and no name
-_JSON_VALUE = re.compile(r"json ?[\[{]", re.IGNORECASE)  # written as JSON, where ``"x"`` may be meant as a string
 _IN_LIST = re.compile(r"\b(in) ?\( ?\?(?: ?, ?\?)+ ?\)", re.IGNORECASE)
 
 
@@ -75,7 +76,7 @@ def _end(raw: str, token: re.Match[str]) -> int:
 def _shown_word(word: str) -> str | None:
     """A name in ASCII, ``?`` for another one. None for a sign that Oracle may read as a space or a quote."""
     if word.isascii():
-        return word if word[0].isalpha() and _NAME.fullmatch(word) else "?"
+        return word if _NAME.fullmatch(word) else "?"
     return "?" if all(c.isalnum() or c in "_$#" for c in word) else None
 
 
@@ -124,12 +125,10 @@ def _scrub(raw: str, cut: bool) -> str | None:
             break
         at = end
     text = re.sub(" +", " ", "".join(out)).strip()
-    if not _KINDS.match(text) or _OTHER_LANGUAGE.search(text):
+    if not _KINDS.match(text) or _OTHER_LANGUAGE.search(text) or _SECOND.match(text):
         return None
     if _JSON.search(text):
         text = _MEMBER.sub(":?", text)
-    if _JSON_VALUE.search(text):
-        text = re.sub('"[^"]*"', "?", text)
     text = _QUOTED_AFTER_BY.sub(r"\1 ?", _PASSWORDS.sub(r"\1 ?", text))
     return _IN_LIST.sub(r"\1 (?)", text)
 

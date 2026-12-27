@@ -717,7 +717,7 @@ def _oracle_row(rng: random.Random) -> Row:
                 f"select json_object(a.b[0]:{k}, c :{k}, upper(d) :{k}) from t where e = :{n}",
                 "select json_object(a.b[?]:?, c :?, upper(d) :?) from t where e = :?",
             ),
-            ("array", f'select json [[{k}], "{p}"] from t', "select json [[?], ?] from t"),
+            ("array", f'select json [[{k}], "{p}"] from t', None),
             ("hidden", _oracle_hidden(rng, p), None),
             ("cut", f"select {a}, {b} from t where c = {rng.choice(('', 'n'))}'{p}", "select ?, ? from t where c = ?"),
         )
