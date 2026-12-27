@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from vulnfakes import FakeOpener, FakeProvider, Reply
 
 from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.collectors.vulns.deadline import ScanDeadline
@@ -28,6 +27,7 @@ from sharpit.engine.collectors.vulns.provider_support import partial_message, ru
 from sharpit.engine.collectors.vulns.service import VulnerabilityService
 from sharpit.engine.singleflight import SingleFlight
 from sharpit.settings import SharpitSettings
+from vulns.vulnfakes import FakeOpener, FakeProvider, Reply
 
 PARSER = Package("parser", "1.0.0", None)
 OTHER = Package("other", "2.0.0", None)

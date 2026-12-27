@@ -74,7 +74,7 @@ class OsvVulnerabilityProvider:
     def scan(self, request: ScanRequest) -> ScanOutcome:
         packages = request.dependencies
         candidates = request.candidates
-        deadline = request.deadline if request.deadline is not None else ScanDeadline(request.scan_timeout)
+        deadline = request.active_deadline()
         try:
             query = self._client.querybatch(candidates, deadline)
         except OsvError as error:

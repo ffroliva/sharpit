@@ -34,9 +34,9 @@ from sharpit.engine.collectors.vulns.osv import text_field as _text
 
 _EVENT_TYPES = ("introduced", "fixed", "last_affected", "limit")
 _REFERENCE_PRIORITY = ("ADVISORY", "FIX")
-_MAX_ALIASES = 20
-_MAX_RAW_ALIASES = 500
-_MAX_REFERENCES = 20
+MAX_ALIASES = 20
+MAX_RAW_ALIASES = 500
+MAX_REFERENCES = 20
 _MAX_FIXED_VERSIONS = 10
 _CVE_ID = re.compile(r"CVE-\d{4}-\d{4,}", re.IGNORECASE | re.ASCII)
 
@@ -450,7 +450,7 @@ def _references(node: Any) -> list[str]:
     items = [cast(dict[str, Any], r) if isinstance(r, dict) else {} for r in cast(list[Any], node)]
     ordered = sorted(items, key=lambda r: _reference_rank(_text(r, "type")))  # stable: OSV order within a rank
     urls = [url for r in ordered if (url := _text(r, "url")) is not None]
-    return list(dict.fromkeys(urls))[:_MAX_REFERENCES]
+    return list(dict.fromkeys(urls))[:MAX_REFERENCES]
 
 
 def _reference_rank(kind: str | None) -> int:
@@ -465,12 +465,12 @@ def _strings(node: Any) -> list[str]:
 
 def _aliases(doc: dict[str, Any], own_id: str) -> list[str]:
     aliases = [alias for key in ("aliases", "upstream") for alias in _strings(doc.get(key)) if alias.strip() != own_id]
-    return order_aliases(aliases, _MAX_ALIASES)
+    return order_aliases(aliases, MAX_ALIASES)
 
 
 def _raw_aliases(doc: dict[str, Any], own_id: str) -> tuple[str, ...]:
     aliases = [alias for alias in _strings(doc.get("aliases")) if alias.strip().casefold() != own_id.casefold()]
-    return tuple(order_aliases(aliases, _MAX_RAW_ALIASES))
+    return tuple(order_aliases(aliases, MAX_RAW_ALIASES))
 
 
 def order_aliases(aliases: Iterable[str], limit: int) -> list[str]:

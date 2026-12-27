@@ -59,6 +59,10 @@ class ScanRequest:
         object.__setattr__(self, "max_packages", max(1, self.max_packages))
         object.__setattr__(self, "max_advisories", max(1, self.max_advisories))
 
+    def active_deadline(self) -> ScanDeadline:
+        """The deadline of the scan, or a new one for a provider that is called on its own."""
+        return self.deadline if self.deadline is not None else ScanDeadline(self.scan_timeout)
+
 
 @dataclass(frozen=True)
 class ScanOutcome:
@@ -137,7 +141,7 @@ class VulnerabilityProvider(Protocol):
 
 @dataclass(frozen=True)
 class DisabledProvider:
-    """A provider that never scans: one this version does not implement, or an unknown id."""
+    """A provider that never scans: one whose configuration is missing or invalid, or an unknown id."""
 
     id: str
     display_name: str
