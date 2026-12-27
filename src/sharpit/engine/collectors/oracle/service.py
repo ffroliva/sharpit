@@ -225,7 +225,7 @@ class _Reader:
         for as long as the pool allows, 30 seconds by default, in a thread that nothing can stop.
 
         shortcut: another checkout can take the connection after this look. The thread then waits for the pool's own
-        timeout while the answer ends with the budget; a checkout with a timeout of its own needs one in SQLAlchemy."""
+        timeout, but the answer ends with ``wall_timeout``. SQLAlchemy has no timeout for one checkout."""
         wait = ReadBudget.start(min(POOL_WAIT, self.budget.remaining()), clock=_clock)
         while (limit := sqla.maximum_pool_size(engine.pool)) is not None and engine.pool.checkedout() >= limit:
             if wait.exhausted():
