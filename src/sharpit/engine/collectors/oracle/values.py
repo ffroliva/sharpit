@@ -10,6 +10,10 @@ from sharpit.engine.masking import MASK, Exposure, Masker, mask_shown
 _MAX_TEXT = 400
 _MAX_DIGITS = 200  # an Oracle NUMBER has at most 126 digits before the point
 _EXACT_FLOAT = 2**53  # from here on a float may stand for a neighbour of the number the server sent
+_DIGITS = re.compile(r"\d+")
+# a path of this many bytes may have been cut inside a folder: V$SESSION.PROGRAM holds 48 or 84, and a character that
+# does not fit leaves up to three free (documented sizes, not measured)
+_MAY_BE_CUT = frozenset({*range(45, 49), *range(81, 85)})
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\s]+")
 _SCHEME = re.compile(r"[a-z][\w+.-]*://", re.IGNORECASE | re.ASCII)
 _USER_PARAMETER = re.compile(r"([?&;]user(?:name)?=)[^&;\s]*", re.IGNORECASE)
@@ -104,18 +108,25 @@ def _redact(value: str) -> str:
     return _hide_login(_IDENTIFIED_BY.sub(rf"\1 {MASK}", _PASSWORD.sub(rf"\1{MASK}", shown)))
 
 
-def text(value: object, masker: Masker) -> str | None:
-    """A name or a description, masked, on one line, at most 400 characters. The cut comes last: a secret that is cut
-    in two is not recognised any more."""
+def _whole(value: object, masker: Masker) -> str | None:
+    """A name or a description, masked, on one line."""
     if value is None:
         return None
     raw = str(value)
     if masker.holds_never_shown(raw):
         return MASK
-    safe = _CONTROL.sub(" ", masker.mask_name(_redact(raw))).strip()
-    if not safe:
-        return None
+    return _CONTROL.sub(" ", masker.mask_name(_redact(raw))).strip() or None
+
+
+def _cut(safe: str) -> str:
     return safe if len(safe) <= _MAX_TEXT else f"{safe[: _MAX_TEXT - 1]}…"
+
+
+def text(value: object, masker: Masker) -> str | None:
+    """A name or a description, masked, on one line, at most 400 characters. The cut comes last: a secret that is cut
+    in two is not recognised any more."""
+    safe = _whole(value, masker)
+    return None if safe is None else _cut(safe)
 
 
 def exposed(key: str, value: object, masker: Masker, exposure: Exposure) -> str | None:
@@ -128,9 +139,24 @@ def exposed(key: str, value: object, masker: Masker, exposure: Exposure) -> str 
     return None if safe is None else str(masker.mask(key, safe)[0])
 
 
+def client_exposed(key: str, value: object, masker: Masker, exposure: Exposure, *, program: bool = False) -> str | None:
+    """``exposed`` for what a client says of itself. ``MASKED`` hides every digit, because a user's number stands there
+    with or without a sign before it, and the folders of a ``program``. The credentials go first: what follows the last
+    ``/`` can be a password."""
+    if exposure is not Exposure.MASKED:
+        return exposed(key, value, masker, exposure)
+    safe = _whole(value, masker)
+    if safe is None:
+        return None
+    if program and (end := max(safe.rfind("/"), safe.rfind("\\")) + 1):
+        cut = len(str(value).encode("utf-8", "replace")) in _MAY_BE_CUT
+        safe = MASK if cut else safe[end:] or MASK
+    return str(masker.mask(key, _cut(_DIGITS.sub(MASK, safe)))[0])
+
+
 def optional_exposed(key: str, value: object, masker: Masker, exposure: Exposure) -> str | None:
-    """``exposed``, but nothing at all under ``METADATA_ONLY``."""
-    return None if exposure is Exposure.METADATA_ONLY else exposed(key, value, masker, exposure)
+    """``client_exposed``, but nothing at all under ``METADATA_ONLY``."""
+    return None if exposure is Exposure.METADATA_ONLY else client_exposed(key, value, masker, exposure)
 
 
 def setting_value(name: str, value: object, masker: Masker, exposure: Exposure) -> str | None:

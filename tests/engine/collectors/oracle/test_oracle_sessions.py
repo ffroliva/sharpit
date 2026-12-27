@@ -273,7 +273,7 @@ SHOWN = ("username", "schemaName", "program", "machine", "serviceName", "module"
         (Exposure.METADATA_ONLY, (MASK, MASK, MASK, MASK, MASK, None, None, None)),
         (
             Exposure.MASKED,
-            ("ALICE", "SALES", "uvicorn", "alice-laptop", "salespdb", "checkout", "pay", "user-4711"),
+            ("ALICE", "SALES", "uvicorn", "alice-laptop", "salespdb", "checkout", "pay", f"user-{MASK}"),
         ),
         (Exposure.FULL, ("ALICE", "SALES", "uvicorn", "alice-laptop", "salespdb", "checkout", "pay", "user-4711")),
     ],
@@ -281,6 +281,70 @@ SHOWN = ("username", "schemaName", "program", "machine", "serviceName", "module"
 def test_the_names_of_users_and_clients_follow_the_exposure(exposure: Exposure, shown: tuple[Any, ...]) -> None:
     current = _collect(WAITING | NAMED, masker=Masker(exposure, True), exposure=exposure)
     assert _column(current, *SHOWN) == [shown]
+
+
+CLIENT = ("module", "action", "client_identifier", "program")
+CLIENT_SHOWN = ("module", "action", "clientIdentifier", "program")
+
+
+@pytest.mark.parametrize("mask_secrets", [True, False])
+@pytest.mark.parametrize(
+    ("said", "shown"),
+    [
+        ("user4711", f"user{MASK}"),
+        ("user_4711", f"user_{MASK}"),
+        ("user-4711", f"user-{MASK}"),
+        ("4711", MASK),
+        ("a1b22 7", f"a{MASK}b{MASK} {MASK}"),
+        ("user \u0664\u0667\u0661\u0661", f"user {MASK}"),
+        ("scott/tiger@db7", f"{MASK}@db{MASK}"),
+        ("checkout", "checkout"),
+    ],
+)
+def test_a_number_in_what_a_client_says_of_itself_is_hidden(said: str, shown: str, mask_secrets: bool) -> None:
+    current = _collect(dict.fromkeys(CLIENT, said), masker=Masker(Exposure.MASKED, mask_secrets))
+    assert _column(current, *CLIENT_SHOWN) == [(shown,) * 4]
+
+
+def test_a_number_in_what_a_client_says_of_itself_is_shown_in_full() -> None:
+    full = Exposure.FULL
+    current = _collect(dict.fromkeys(CLIENT, "user4711"), masker=Masker(full, True), exposure=full)
+    assert _column(current, *CLIENT_SHOWN) == [("user4711",) * 4]
+
+
+HOME = "/home/alice/shop"
+
+
+@pytest.mark.parametrize("mask_secrets", [True, False])
+@pytest.mark.parametrize(
+    ("program", "shown"),
+    [
+        (f"{HOME}/bin/python", "python"),
+        ("C:\\Users\\alice\\shop\\python.exe", "python.exe"),
+        ("C:\\Users\\alice/shop/python.exe", "python.exe"),
+        ("\\\\server\\alice\\python.exe", "python.exe"),
+        (f"{HOME}/bin/python3.12", f"python{MASK}.{MASK}"),
+        (f"{HOME}/", MASK),
+        ("C:\\Users\\alice\\", MASK),
+        (f"{'/alice' * 100}/python", "python"),
+        ("python@alice-laptop (TNS V-V)", "python@alice-laptop (TNS V-V)"),
+        ("JDBC Thin Client", "JDBC Thin Client"),
+        (f"/{'a' * 47}", MASK),  # as long as the column: the server may have cut it inside a folder
+        (f"/{'a' * 43}", "a" * 43),
+        (f"/{'é' * 41}", MASK),
+    ],
+)
+def test_a_program_is_shown_without_its_folders(program: str, shown: str, mask_secrets: bool) -> None:
+    current = _collect({"program": program}, masker=Masker(Exposure.MASKED, mask_secrets))
+    assert _column(current, "program") == [shown]
+
+
+@pytest.mark.parametrize(
+    ("exposure", "shown"), [(Exposure.METADATA_ONLY, MASK), (Exposure.FULL, f"{HOME}/bin/python3.12")]
+)
+def test_the_folders_of_a_program_are_shown_in_full_only(exposure: Exposure, shown: str) -> None:
+    said = {"program": f"{HOME}/bin/python3.12"}
+    assert _column(_collect(said, masker=Masker(exposure, True), exposure=exposure), "program") == [shown]
 
 
 @pytest.mark.parametrize("exposure", [Exposure.MASKED, Exposure.FULL])

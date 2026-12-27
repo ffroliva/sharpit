@@ -6,7 +6,7 @@ from sharpit.engine.collectors.oracle import sql_sessions as sql
 from sharpit.engine.collectors.oracle.common import CONTAINER, SCHEMA, State
 from sharpit.engine.collectors.oracle.dto import Session
 from sharpit.engine.collectors.oracle.queries import Row
-from sharpit.engine.collectors.oracle.values import counter, integer, micros_to_millis, optional_exposed
+from sharpit.engine.collectors.oracle.values import client_exposed, counter, integer, micros_to_millis, optional_exposed
 
 _MAX_OBJECTS = 25
 _MAX_BLOCKERS = 10
@@ -154,7 +154,7 @@ def _session(
         "module": _optional(state, "oracle.session.module", row["module"]),
         "action": _optional(state, "oracle.session.action", row["action"]),
         "clientIdentifier": _optional(state, "oracle.session.client_id", row["client_identifier"]),
-        "program": state.exposed("oracle.session.program", row["program"]),
+        "program": client_exposed("oracle.session.program", row["program"], state.masker, state.exposure, program=True),
         "machine": state.exposed("oracle.session.machine", row["machine"]),
         "serviceName": state.exposed("oracle.session.service", row["service_name"]),
         "openCursors": cursors.get(sid),
