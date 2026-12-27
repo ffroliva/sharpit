@@ -300,6 +300,15 @@ def resolve(role: str, available: Iterable[str]) -> dict[str, str]:
     return {"logs": "sqltrace.mask_error", "trace": trace}
 
 
+def oracle_text(role: str) -> Callable[..., str | None] | None:
+    """The function behind the ``oracle`` surface."""
+    try:
+        from sharpit.engine.collectors.oracle.querytext import oracle_query_text  # noqa: PLC0415
+    except ImportError:
+        return None
+    return oracle_query_text
+
+
 def _with_dialect(mask: Callable[..., str | None], dialect: object, masker: object, text: str) -> str | None:
     return mask(masker, text, dialect)
 
@@ -345,10 +354,7 @@ def work(role: str, src: str, corpus_path: str, out_path: str, fields: list[str]
         return traces._sql_attribute(masker, "db.statement", row["st"], *dialect)  # noqa: SLF001
 
     full = Masker(Exposure.FULL, True)
-    try:
-        from sharpit.engine.collectors.oracle.querytext import oracle_query_text  # noqa: PLC0415
-    except ImportError:
-        oracle_query_text = None
+    oracle_query_text = oracle_text(role)
 
     def oracle(row: dict[str, Any]) -> str | None:
         return oracle_query_text(full, row["ot"], Exposure.FULL, row["oc"]) if oracle_query_text else None
