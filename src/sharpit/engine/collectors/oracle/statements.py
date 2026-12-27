@@ -15,8 +15,8 @@ from sharpit.engine.collectors.oracle.values import counter, integer, micros_to_
 _STATS = "SYS.V_$SQLSTATS"
 _AREA = "SYS.V_$SQLAREA"
 _CURSORS = "SYS.V_$SQL"
-_HELD = 1000  # what SQL_TEXT holds: a longer statement is cut there, and no column says so
-_MAY_BE_CUT = 990  # bytes; the column counts bytes, and a character that does not fit leaves some of them free
+_HELD = 1000  # the documented size of SQL_TEXT: a longer statement is cut there, and no column says so
+_MAY_BE_CUT = 990  # bytes, in case the server counts them: a character that does not fit leaves some of them free
 _PART_OF_A_BOOLEAN = re.compile(r"(?<![\w$#.])(?:t(?:ru?)?|f(?:a(?:ls?)?)?)$", re.IGNORECASE)
 
 
