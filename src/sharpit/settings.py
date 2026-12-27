@@ -80,6 +80,8 @@ class SharpitSettings:
     vulnerabilities_dependency_track_project_uuid: str | None = None
     vulnerabilities_dependency_track_project_name: str | None = None
     vulnerabilities_dependency_track_project_version: str | None = None
+    vulnerabilities_dependency_track_upload_bom: bool = False
+    vulnerabilities_dependency_track_auto_create: bool = False
     vulnerabilities_dependency_track_include_suppressed: bool = False
     vulnerabilities_nexus_iq_base_uri: str | None = field(default=None, repr=False)
     vulnerabilities_nexus_iq_username: str | None = field(default=None, repr=False)
