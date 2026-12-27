@@ -7,7 +7,6 @@ used, and an answer that names none and lists no issue is not taken for a clean 
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, cast
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
@@ -114,7 +113,7 @@ def _named(item: dict[str, Any]) -> set[Coordinate]:
     return {named for named in listed if named is not None}
 
 
-def next_query(link: str, base_uri: str, path: str) -> Mapping[str, str] | None:
+def next_query(link: str, base_uri: str, path: str) -> dict[str, str] | None:
     """The query of the next page, or None when ``link`` leads to another place than ``path`` below ``base_uri``.
 
     Only the query of a link is used, so no answer can choose where the token is sent. Snyk writes the path from its

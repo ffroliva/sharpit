@@ -162,7 +162,7 @@ class SnykVulnerabilityProvider:
             if following is None or following in asked:
                 result.cut = f"{_WHAT} returned a link to a next page that sharpit does not follow."
                 return result if result.findings else result.cut
-            query = dict(following)
+            query = following
         result.cut = f"{_WHAT} returned more than {_MAX_PAGES} pages."
         return result
 
