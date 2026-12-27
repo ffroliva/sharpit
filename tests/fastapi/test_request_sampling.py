@@ -484,6 +484,11 @@ def test_no_request_is_left_out_while_the_pytest_plugin_records() -> None:
     assert len(world.http()) == 1
 
 
+@pytest.mark.usefixtures("_session_sink")
+def test_the_status_says_that_sampling_is_off_while_the_pytest_plugin_records() -> None:
+    assert _installed(runtime_journal_sampling_enabled=True).status()["samplingThresholdPerSecond"] == 0
+
+
 def test_the_pytest_plugin_records_each_of_300_requests_in_a_second(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         """
@@ -507,7 +512,7 @@ def test_the_pytest_plugin_records_each_of_300_requests_in_a_second(pytester: py
         """
     )
     pytester.runpytest_subprocess("--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "-q", "-n", "0")
-    assert json.loads((pytester.path / "seen.json").read_text("utf-8")) == [True, 300]
+    assert json.loads((pytester.path / "seen.json").read_text("utf-8")) == [False, 300]
 
 
 def test_an_unsampled_request_skips_the_row_and_the_event(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -48,8 +48,8 @@ logger = logging.getLogger("sharpit")
 
 
 def _request_sampler(settings: SharpitSettings) -> RequestSampler | None:
-    """``None`` while sampling is off, so that a request then costs no decision."""
-    if not settings.runtime_journal_sampling_enabled:
+    """``None`` while sampling is off, so that a request then costs no decision; always so in a test session."""
+    if not settings.runtime_journal_sampling_enabled or dispatch.session_sink() is not None:
         return None
     return RequestSampler(
         SamplingSettings(

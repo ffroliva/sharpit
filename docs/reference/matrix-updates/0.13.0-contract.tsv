@@ -23,7 +23,7 @@ dto:RuntimeResourceProfileDto.baselinePinned	partial	sharpit has no resource sam
 dto:RuntimeResourceProfileDto.baselineStartedAt	partial	sharpit has no resource sampler, so no profile baseline can be pinned and the key is always null.
 dto:RuntimeResourceProfileDto.baselineFinishedAt	partial	sharpit has no resource sampler, so no profile baseline can be pinned and the key is always null.
 dto:RuntimeResourceProfileDto.comparison	partial	sharpit has no resource sampler, so no profile baseline can be pinned and the key is always null.
-dto:RuntimeJournalStatusDto.adaptiveSamplingActive	adapted	True once sampling left a request out or while the last request arrived above the threshold, as in BootUI, which reads the clock again for the second. False while sampling is off, which is the default.
+dto:RuntimeJournalStatusDto.adaptiveSamplingActive	ported	True once sampling left a request out, or when the last request arrived above the threshold, as in BootUI. False while sampling is off, which is the default.
 dto:RuntimeJournalStatusDto.samplingThresholdPerSecond	ported	The threshold in use, or 0 while sampling is off, as in BootUI.
 dto:RuntimeJournalStatusDto.sampledRequests	adapted	The requests that the sampler let through. 0 while sampling is off, where BootUI's sampler counts every request.
 dto:RuntimeJournalStatusDto.unsampledRequests	ported	The requests that sampling left out, those kept without their routine work included, as in BootUI.
