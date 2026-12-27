@@ -15,6 +15,8 @@ in the shapes of a driver error.
   Owner, 2026-11-07 (item 5): the ``statement`` surfaces are fed statements, the real ones of
   ``tests/masking/sql_corpus.py`` on PostgreSQL and the MySQL family, judged on their own markers; free text is
   measured on the log, exception and trace surfaces, where it really occurs (architecture spec section 9).
+  ``oracle`` is the statement text of the Oracle panel under ``FULL``, fed ``sql_corpus.oracle_rows``. A tree without
+  the panel shows nothing there, so against 0.4.0 every marker shown counts.
 * **A7:** ``mask_text`` on text with no SQL block is byte-identical to the baseline (``fa2d51e``), or hides more: 0
   secrets newly shown.
 """
@@ -41,11 +43,12 @@ WINDOW = 8  # a substring of a long secret counts (spec A2 r2, r3): every window
 BASELINES = {"a2": "v0.4.0", "a7": "fa2d51e"}
 A2_SURFACES = (
     "text_off", "text_on", "err_off", "err_on", "err_mysql", "rec_off", "rec_on",
-    "trace", "trace_on", "statement", "statement_on",
+    "trace", "trace_on", "statement", "statement_on", "oracle",
 )  # fmt: skip
 NEEDS_RESOLVING = frozenset({"err_off", "err_on", "err_mysql", "trace", "trace_on"})
 STATEMENT_FIELDS = frozenset({"statement", "statement_on"})  # fed real statements, judged on their markers
 STATEMENT_DIALECTS = ("postgresql", "mysql_family")  # Dialect values; sql_corpus names them postgresql and mysql
+ORACLE_FIELD = "oracle"  # fed Oracle statements, judged on their markers
 A7_SURFACES = ("text_off", "text_on")
 # the corpus's own fixed text: a window made of it is no part of a secret, whatever a masker does with the rest
 FIXED = (
@@ -179,7 +182,16 @@ def with_statements(data: list[dict[str, Any]], seed: int) -> list[dict[str, Any
         dialect = STATEMENT_DIALECTS[index % 2]
         found = keyword_names[dialect][index // 20] if index % 20 < 2 else pools[dialect][index // 2]
         row.update(st=found.text, ss=list(found.markers), sd=dialect)
+    for row, found in zip(data, module.oracle_rows(seed, len(data)), strict=True):
+        row.update(ot=found.text, os=list(found.markers), oc=found.shape == "cut")
     return data
+
+
+def judged_on(row: Mapping[str, Any], surface: str) -> tuple[str, list[str]]:
+    """The text ``surface`` was fed and the secrets it is judged on."""
+    if surface == ORACLE_FIELD:
+        return row["ot"], row["os"]
+    return (row["st"], row["ss"]) if surface in STATEMENT_FIELDS else (row["t"], row["s"])
 
 
 # --- the comparator: pure ---------------------------------------------------------------------------------------------
@@ -220,13 +232,16 @@ def a2_hits(
     old: Mapping[str, str | None],
     new: Mapping[str, str | None],
     statement_secrets: Iterable[str] = (),
+    oracle_secrets: Iterable[str] = (),
 ) -> collections.Counter[str]:
     """Per surface: the secrets the candidate shows on a surface where the baseline hid them. A statement surface is
-    judged on its statement's markers, ``statement_secrets``."""
+    judged on its statement's markers, ``statement_secrets``, and ``oracle`` on ``oracle_secrets``."""
     hits: collections.Counter[str] = collections.Counter()
     for surface in A2_SURFACES:
         if surface in old and surface in new:
             judged = statement_secrets if surface in STATEMENT_FIELDS else secrets
+            if surface == ORACLE_FIELD:
+                judged = oracle_secrets
             hits[surface] += sum(leaked(secret, old[surface], new[surface]) is not None for secret in judged)
     return hits
 
@@ -329,6 +344,15 @@ def work(role: str, src: str, corpus_path: str, out_path: str, fields: list[str]
         dialect = (Dialect(row["sd"]),) if parameters > 3 else ()
         return traces._sql_attribute(masker, "db.statement", row["st"], *dialect)  # noqa: SLF001
 
+    full = Masker(Exposure.FULL, True)
+    try:
+        from sharpit.engine.collectors.oracle.querytext import oracle_query_text  # noqa: PLC0415
+    except ImportError:
+        oracle_query_text = None
+
+    def oracle(row: dict[str, Any]) -> str | None:
+        return oracle_query_text(full, row["ot"], Exposure.FULL, row["oc"]) if oracle_query_text else None
+
     def recorded(masker: Masker, text: str, sql: str | None) -> str | None:
         recorder = sqltrace.SqlTraceRecorder(masker, max_sql_length=10**6)
         recorder.record(
@@ -357,6 +381,7 @@ def work(role: str, src: str, corpus_path: str, out_path: str, fields: list[str]
         "trace_on": lambda r: trace_mask(on, r["t"]),
         "statement": lambda r: statement(r, off),
         "statement_on": lambda r: statement(r, on),
+        "oracle": oracle,
     }
     meta = {"sharpit": sharpit.__file__, "version": sharpit.__version__, **names}
     with open(corpus_path, encoding="utf-8") as source, open(out_path, "w", encoding="utf-8") as out:
@@ -422,10 +447,10 @@ def a2_report(
     total: collections.Counter[str] = collections.Counter()
     shortest: dict[str, tuple[str, str, str | None, str | None]] = {}
     for row, old, new in zip(data, old_rows, new_rows, strict=True):
-        hits = a2_hits(row["s"], old, new, row.get("ss", ()))
+        hits = a2_hits(row["s"], old, new, row.get("ss", ()), row.get("os", ()))
         total += hits
         for surface in +hits:
-            text, judged = (row["st"], row["ss"]) if surface in STATEMENT_FIELDS else (row["t"], row["s"])
+            text, judged = judged_on(row, surface)
             if surface not in shortest or len(text) < len(shortest[surface][1]):
                 fragment = next(f for s in judged if (f := leaked(s, old[surface], new[surface])))
                 shortest[surface] = (fragment, text, old[surface], new[surface])

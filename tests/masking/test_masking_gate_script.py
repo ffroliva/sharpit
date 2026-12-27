@@ -89,6 +89,21 @@ def test_every_a2_row_carries_a_real_statement_of_a_known_dialect() -> None:
     assert all(row["ss"] and all(marker in row["st"] for marker in row["ss"]) for row in rows)
 
 
+def test_the_oracle_surface_is_judged_on_its_own_markers_where_the_baseline_had_no_such_surface() -> None:
+    new = {"oracle": f"select {MARKER} {SECRET}"}
+    assert +gate.a2_hits([SECRET], {"oracle": None}, new, [], [MARKER]) == {"oracle": 1}
+
+
+def test_every_a2_row_carries_an_oracle_statement_with_its_markers() -> None:
+    rows = gate.with_statements(gate.corpus(7, 40), 7)
+    assert all(row["os"] and all(marker in row["ot"] for marker in row["os"]) for row in rows)
+
+
+def test_a_hit_is_reported_with_the_text_its_surface_was_fed() -> None:
+    row = gate.with_statements(gate.corpus(7, 1), 7)[0]
+    assert gate.judged_on(row, "oracle") == (row["ot"], row["os"])
+
+
 def test_the_a2_statements_name_identifiers_that_end_in_a_keyword() -> None:
     rows = gate.with_statements(gate.corpus(7, 100), 7)
     named = [row["sd"] for row in rows if re.search(r"(?:x_|user_|a€)(?:in|values|like|ilike|array)\b", row["st"])]
