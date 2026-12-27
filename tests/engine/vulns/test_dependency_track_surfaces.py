@@ -44,6 +44,7 @@ def test_no_surface_shows_a_planted_credential(
     environ = {PREFIX + "BASE_URI": base_uri, PREFIX + "API_KEY": key, PREFIX + "PROJECT_UUID": UUID}
     environ["SHARPIT_VULNERABILITIES_PROVIDER"] = "dependency-track"
     environ[PREFIX + "UPLOAD_BOM"] = str(case == "echoed as the upload token")
-    status = {"refused": "ERROR", "in the base URI": "DISABLED"}.get(case, "SCANNED")
+    statuses = {"refused": "ERROR", "in the base URI": "DISABLED", "echoed as the upload token": "PARTIAL"}
+    status = statuses.get(case, "SCANNED")
     environment = {"key", "user", "password"} if case == "in the base URI" else {"key"}
     check_surfaces(environ, exposure, {"key": key, "user": user, "password": password}, environment, status)
