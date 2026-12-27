@@ -141,17 +141,18 @@ def exposed(key: str, value: object, masker: Masker, exposure: Exposure) -> str 
 
 def client_exposed(key: str, value: object, masker: Masker, exposure: Exposure, *, program: bool = False) -> str | None:
     """``exposed`` for what a client says of itself. ``MASKED`` hides every digit, because a user's number stands there
-    with or without a sign before it, and the folders of a ``program``. The credentials go first: what follows the last
-    ``/`` can be a password."""
+    with or without a sign before it, and the folders of a ``program``. The masker goes first: it knows a secret only
+    whole, and what follows the last ``/`` can be a password."""
     if exposure is not Exposure.MASKED:
         return exposed(key, value, masker, exposure)
     safe = _whole(value, masker)
     if safe is None:
         return None
+    safe = str(masker.mask(key, safe)[0])
     if program and (end := max(safe.rfind("/"), safe.rfind("\\")) + 1):
         cut = len(str(value).encode("utf-8", "replace")) in _MAY_BE_CUT
         safe = MASK if cut else safe[end:] or MASK
-    return str(masker.mask(key, _cut(_DIGITS.sub(MASK, safe)))[0])
+    return _cut(_DIGITS.sub(MASK, safe))
 
 
 def optional_exposed(key: str, value: object, masker: Masker, exposure: Exposure) -> str | None:

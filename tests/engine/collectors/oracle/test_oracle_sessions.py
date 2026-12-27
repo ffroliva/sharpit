@@ -366,6 +366,11 @@ def test_a_program_is_shown_without_its_folders(program: str, shown: str, mask_s
     assert _column(current, "program") == [shown]
 
 
+def test_what_the_masker_hides_whole_stays_hidden_in_a_program() -> None:
+    address = "".join(["https://u:", "tiger", "@h/last"])
+    assert _column(_collect({"program": address}), "program") == [MASK]
+
+
 @pytest.mark.parametrize(
     ("exposure", "shown"), [(Exposure.METADATA_ONLY, MASK), (Exposure.FULL, f"{HOME}/bin/python3.12")]
 )
