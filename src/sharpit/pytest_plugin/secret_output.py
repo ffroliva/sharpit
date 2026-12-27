@@ -15,12 +15,17 @@ def parse_canaries(lines: Iterable[str]) -> tuple[tuple[str, str], ...]:
     found: dict[str, str] = {}
     for number, line in enumerate(lines, 1):
         label, _, value = (part.strip() for part in line.partition("="))
-        if not label or not value:
-            raise ValueError(f"{INI}: line {number} is not label=value")
+        if not re.fullmatch(r"[\w.-]+", label) or not value:  # the report masks text such as "bearer token"
+            raise ValueError(
+                f"{INI}: line {number} is not label=value, with a label of letters, digits, '.', '_' or '-'"
+            )
         if len(value) < MIN_LENGTH:
             raise ValueError(f"{INI}: the value on line {number} needs at least {MIN_LENGTH} characters")
-        if value[0] in "\"'" or re.search(r"\s[#;]", value):
-            raise ValueError(f"{INI}: line {number} has a quote or a comment, which would count as part of the value")
+        if re.search(r"\s[#;]", value) or re.search(r"[^ -~]|[\"'\\]", value):
+            raise ValueError(
+                f"{INI}: line {number} has a comment, a quote, a backslash or a non-ASCII character in the value;"
+                " output can write these differently"
+            )
         if label in found:
             raise ValueError(f"{INI}: the label on line {number} is declared twice")
         found[label] = value

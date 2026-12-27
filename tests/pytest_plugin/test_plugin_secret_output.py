@@ -121,8 +121,8 @@ def test_an_entry_whose_secret_is_gone_is_fixed(pytester: pytest.Pytester) -> No
         ([f"={SECRET}"], "line 1"),
         (["short=abc123"], "at least 12"),
         ([f"{SECRET}=="], "at least 12"),
-        ([f'a="{SECRET}"'], "quote or a comment"),
-        ([f"a={SECRET}  # fake server"], "quote or a comment"),
+        ([f'a="{SECRET}"'], "a comment, a quote"),
+        ([f"a={SECRET}  # fake server"], "a comment, a quote"),
         ([f"a={SECRET}", f"a={SECRET}x"], "twice"),
     ],
 )
@@ -143,10 +143,11 @@ def test_no_capture_is_refused_because_nothing_would_be_checked(pytester: pytest
     assert "sharpit_canaries" in result.stdout.str() + result.stderr.str()
 
 
-def test_no_log_capture_is_refused_too(pytester: pytest.Pytester) -> None:
-    result, _ = _run(pytester, "def test_a(): pass\n", "-p", "no:logging", own_process=True)
+@pytest.mark.parametrize("plugin", ["no:logging", "no:capture"])
+def test_a_blocked_capture_plugin_is_refused_too(pytester: pytest.Pytester, plugin: str) -> None:
+    result, _ = _run(pytester, "def test_a(): pass\n", "-p", plugin, own_process=True)
     assert result.ret == pytest.ExitCode.USAGE_ERROR
-    assert "no:logging" in result.stdout.str() + result.stderr.str()
+    assert plugin in result.stdout.str() + result.stderr.str()
 
 
 @pytest.mark.skipif(pytest.version_tuple < (9,), reason="[tool.pytest] needs pytest 9")
@@ -158,6 +159,31 @@ def test_a_setting_of_the_wrong_type_is_refused_without_its_value(pytester: pyte
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     assert "must be a list" in shown
     assert SECRET not in shown
+
+
+@pytest.mark.parametrize("ending", ["pytest.skip('no database')", "raise OSError('no database')"])
+def test_setup_output_is_read_when_the_test_never_runs(pytester: pytest.Pytester, ending: str) -> None:
+    body = f"import pytest\n@pytest.fixture\ndef app():\n    print(VALUE)\n    {ending}\ndef test_a(app): pass\n"
+    result, findings = _run(pytester, body)
+    result.assert_outcomes(errors=1)
+    assert len(findings) == 1
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "bearer token=made-up-token-0123456789",
+        'a=made"up"token-0123456789',
+        "a=made\\\\up-token-0123456789",
+        "a=erfundenes-wört-0123456789",
+    ],
+)
+def test_a_declaration_the_search_would_miss_is_refused(pytester: pytest.Pytester, line: str) -> None:
+    result, _ = _run(pytester, "def test_a(): pass\n", ini=f"[pytest]\nsharpit_canaries =\n    {line}\n")
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    shown = result.stdout.str() + result.stderr.str()
+    assert "line 1" in shown
+    assert "0123456789" not in shown
 
 
 def test_a_clean_rerun_is_not_blamed_for_the_first_attempt(pytester: pytest.Pytester) -> None:

@@ -123,10 +123,19 @@ Use the same value in the tests, for example as the token of a fake server or in
 log records, stdout and stderr that pytest captured during the test's setup and call. The finding names the label and
 where it appeared, never the value.
 
-- Declare made-up values only, never a real secret. A value needs at least 12 characters.
+- Declare made-up values only, never a real secret. A value needs at least 12 characters, in plain
+  ASCII without quotes or backslashes. A label holds letters, digits, `.`, `_` and `-`.
 - pytest captures log records from the root logger's level up, which is `WARNING` by default. `log_level = "DEBUG"`
   includes the rest.
-- With `-s` or `-p no:logging` output is not captured, so sharpit refuses to start instead of passing without a check.
+- With `-s`, `-p no:capture` or `-p no:logging` output is not captured, so sharpit refuses to start instead of passing without a check.
+- With `--capture=sys` or `--capture=tee-sys` pytest does not capture the output of child processes and C code, so it
+  is not checked either.
+- An encoded value, for example the base64 text of a Basic authorization header, is not recognized.
+- With `--reruns` only the last attempt counts, as for every sharpit gate. A value written once per process, for
+  example by a cached function, can pass on the second attempt.
+- A baseline does not record the log level. Compare runs with the same `log_level`: with a higher one, a leak that is
+  still there is reported as fixed.
+- A value used as a parametrize argument is part of the test id, and the report shows test ids.
 - Not read: output that a test captures itself (`capsys`, `capfd`, `subtests`), output of a fixture's teardown, Python
   warnings, log records of a logger with `propagate = False`, and values passed to a log call through `extra=`.
 - The setup output of a shared fixture belongs to the test that ran the fixture first. With another test order or with

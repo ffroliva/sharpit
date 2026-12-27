@@ -198,8 +198,9 @@ def _canaries(config: Any, option: Any) -> tuple[tuple[str, str], ...]:
     canaries = secret_output.parse_canaries(lines)
     if canaries and getattr(option, "capture", None) == "no":
         raise ValueError(f"{secret_output.INI} needs captured output: remove -s (--capture=no)")
-    if canaries and config.pluginmanager.is_blocked("logging"):
-        raise ValueError(f"{secret_output.INI} needs pytest's log capture: remove -p no:logging")
+    for plugin in ("capture", "logging"):
+        if canaries and config.pluginmanager.is_blocked(plugin):
+            raise ValueError(f"{secret_output.INI} needs pytest's {plugin} plugin: remove -p no:{plugin}")
     return canaries
 
 
