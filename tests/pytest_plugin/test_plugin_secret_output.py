@@ -42,11 +42,12 @@ def _run(pytester: pytest.Pytester, body: str, *args: str, ini: str = INI) -> tu
 def test_a_declared_secret_in_the_output_fails_the_test(pytester: pytest.Pytester, case: str) -> None:
     result, findings = _run(pytester, SINKS[case])
     result.assert_outcomes(failed=1)
-    [finding] = findings
-    assert "api-token" in finding["message"]
-    assert case.split("-")[0] in finding["message"]
-    [line] = [x for x in result.outlines if x.startswith("sharpit: sharpit.secret-output")]
-    assert SECRET not in line
+    # A log handler left on the root logger by another test repeats a log line on stderr: a second, true finding.
+    [finding] = [f for f in findings if f"the test's {case.split('-')[0]} output" in f["message"]]
+    assert "'api-token'" in finding["message"]
+    lines = [x for x in result.outlines if x.startswith("sharpit: sharpit.secret-output")]
+    assert lines
+    assert SECRET not in "".join(lines)
 
 
 def test_each_sink_is_its_own_finding(pytester: pytest.Pytester) -> None:
