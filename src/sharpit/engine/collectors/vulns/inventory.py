@@ -274,7 +274,7 @@ def read_inventory(
         license_evidence["incomplete"] |= lossy
         packages.append(Package(name, version, location, license_evidence, raw_name))
     # a folder with a distribution was listed, so the large ones are not listed again
-    others = {str(Path(entry)) for entry in path if entry} - listed
+    others = {str(Path(entry)) for entry in path} - listed
     folders = sum(map(_hides_distributions, others))
     return InventoryRead(packages, unreadable + folders, folders)
 

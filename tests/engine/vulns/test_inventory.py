@@ -137,10 +137,14 @@ def test_a_folder_of_the_path_that_cannot_be_listed_is_counted(
 
 
 # new: importlib.metadata keeps the empty listing of a failed attempt until the folder changes
+@pytest.mark.parametrize("egg", [False, True])
 def test_a_folder_that_can_be_listed_again_is_counted_while_its_packages_are_missing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    egg: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    bad = _site(tmp_path, "bad")
+    bad = tmp_path / "old-1.0-py3.egg" if egg else _site(tmp_path, "bad")
+    if egg:
+        (bad / "EGG-INFO").mkdir(parents=True)
+        (bad / "EGG-INFO" / "PKG-INFO").write_text("Name: old\nVersion: 1.0\n", encoding="utf-8")
     monkeypatch.setattr(sys, "path", [str(bad)])
     with monkeypatch.context() as failing:
         _fail_to_list(failing, bad, PermissionError(errno.EACCES, "denied"))
@@ -153,10 +157,11 @@ def test_a_folder_that_can_be_listed_again_is_counted_while_its_packages_are_mis
 def test_a_normal_path_has_nothing_unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     good = _site(tmp_path, "good")
     (tmp_path / "empty").mkdir()
+    (tmp_path / "unpacked" / "EGG-INFO").mkdir(parents=True)  # Python reads this name in a folder.egg only
     (tmp_path / "file.txt").write_text("text", encoding="utf-8")
     with zipfile.ZipFile(tmp_path / "library.zip", "w") as archive:
         archive.writestr("module.py", "")
-    names = ("empty", "absent", "file.txt", "library.zip", "library.zip/inside", "not:a*path")
+    names = ("empty", "unpacked", "absent", "file.txt", "library.zip", "library.zip/inside", "not:a*path")
     monkeypatch.setattr(sys, "path", ["", *(str(tmp_path / name) for name in names), str(good)])
     monkeypatch.chdir(tmp_path / "empty")
     read = read_inventory()
