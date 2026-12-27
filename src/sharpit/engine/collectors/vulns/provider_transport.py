@@ -48,7 +48,7 @@ Kind = Literal[
     "transport",
 ]
 # what no path holds: a start other than one slash, a character no path has, a percent sign that starts no escape
-_NOT_A_PATH = re.compile(r"\A(?!/(?!/))|[^A-Za-z0-9\-._~:/@!$&'()*+,;=%]|%(?![0-9A-Fa-f]{2})")
+_NOT_A_PATH = re.compile(r"(?:\A(?!/(?!/)))|[^A-Za-z0-9\-._~:/@!$&'()*+,;=%]|%(?![0-9A-Fa-f]{2})")
 _SEPARATOR = re.compile(r"[/\\]")
 _MAX_ENCODINGS = 5  # a path still encoded after so many rounds is refused
 _READ_SIZE = 64 * 1024

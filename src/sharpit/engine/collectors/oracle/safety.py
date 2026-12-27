@@ -120,7 +120,7 @@ _FUNCTIONS = "COUNT DECODE GREATEST LEAST MAX MIN NVL ROUND SUM SYS_CONTEXT TO_C
 _BEFORE_A_PARENTHESIS = frozenset(f"{_FUNCTIONS} AND EXISTS FROM IN JOIN NOT ON OR WHERE".split())
 _LITERAL = re.compile(r"(?<![\w$#])'[^']*+'")  # after a letter it is another kind, such as q'a ... a': its quote stays
 _WORD = re.compile(r"[\w$#]++(?:\s*\.\s*[\w$#]++)*+|\S")  # a name with its dots is one word
-_GLUED_NUMBER = re.compile(r"(?:^\d[\d.]*|\.\d+)[^\d.]")  # Oracle reads 1FROM as 1 FROM
+_GLUED_NUMBER = re.compile(r"(?:(?:^\d[\d.]*)|\.\d+)[^\d.]")  # Oracle reads 1FROM as 1 FROM
 _FOREIGN_SIGN = re.compile(r"""[^\w\s$#.:,()=<>!+*/|-]|--|/\*""", re.ASCII)  # quotes, ";", "@", comments and hints
 _OWN_CONTAINER = re.compile(
     r"\b(?:WHERE|AND)\s+(?:\w+\.)?con_id = TO_NUMBER\(SYS_CONTEXT\('USERENV', 'CON_ID'\)\)", re.IGNORECASE
