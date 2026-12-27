@@ -20,6 +20,7 @@ import pytest
 import sharpit.engine.collectors.vulns.inventory as inventory_mod
 import sharpit.engine.tools as tools
 from sharpit.engine.activation import ActivationStatus
+from sharpit.engine.collectors.vulns.component_bom import cyclonedx_bom
 from sharpit.engine.collectors.vulns.dependency_track import create_dependency_track
 from sharpit.engine.collectors.vulns.inventory import Package
 from sharpit.engine.collectors.vulns.provider import ScanRequest
@@ -311,3 +312,117 @@ def test_cut_scan_request_refuses_upload_and_continues_reading(serve: Serve, api
     assert ("GET", f"/api/v1/component/project/{UUID}") in _request_paths(server)
     assert outcome.status == "PARTIAL"
     assert "refused" in outcome.message
+
+
+def test_bom_holds_name_version_and_purl_only_without_paths_env_user_or_direct_url(
+    serve: Serve, tmp_path: Path, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    user_canary = "canary_user_" + secrets.token_hex(6)
+    url_canary = f"https://privuser:privpass@private.corp.example/wheels/priv_{secrets.token_hex(4)}.whl"
+    env_canary = "env_canary_" + secrets.token_hex(6)
+    site = tmp_path / f"home_{user_canary}" / "site"
+    site.mkdir(parents=True)
+    info = site / "private_pkg-2.1.0+cu121.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_bytes(
+        (
+            "Metadata-Version: 2.1\n"
+            "Name: Private_Pkg\n"
+            "Version: 2.1.0+cu121\n"
+            f"Home-page: {url_canary}\n"
+            f"Author: {user_canary}\n"
+            f"License: Proprietary {url_canary}\n"
+        ).encode()
+    )
+    (info / "direct_url.json").write_text(json.dumps({"url": url_canary}), encoding="utf-8")
+    monkeypatch.setattr(inventory_mod, "distributions", lambda: distributions(path=[str(site)]))
+    monkeypatch.setenv("USER", user_canary)
+    monkeypatch.setenv("USERNAME", user_canary)
+    monkeypatch.setenv("PIP_INDEX_URL", url_canary)
+    monkeypatch.setenv("SHARPIT_EXTRA_ENV_CANARY", env_canary)
+
+    uploaded: list[bytes] = []
+    server = _upload_server(serve, components=[{"purl": "pkg:pypi/private-pkg@2.1.0%2Bcu121"}], uploaded=uploaded)
+    environ = {
+        "SHARPIT_VULNERABILITIES_PROVIDER": "dependency-track",
+        PREFIX + "BASE_URI": server.base_uri,
+        PREFIX + "API_KEY": api_key,
+        PREFIX + "PROJECT_UUID": UUID,
+        PREFIX + "UPLOAD_BOM": "true",
+    }
+    introspector: Any = SimpleNamespace(framework="fastapi", framework_version="0.0")
+    settings = load_settings({"state_dir": str(tmp_state_dir)}, environ)
+    svc = tools.vulnerability_service(SharpitContext(settings, ActivationStatus(True, "ON", "test", ()), introspector))
+
+    report = svc.scan()
+
+    assert report["scan"]["status"] == "SCANNED"
+    assert len(uploaded) == 1
+    decoded = base64.b64decode(json.loads(uploaded[0])["bom"]).decode("utf-8")
+    bom = json.loads(decoded)
+    assert set(bom) == {"bomFormat", "specVersion", "version", "components"}
+    assert len(bom["components"]) == 1
+    comp = bom["components"][0]
+    assert set(comp) == {"type", "bom-ref", "name", "version", "purl"}
+    assert comp["name"] == "private-pkg"
+    assert comp["version"] == "2.1.0+cu121"
+    assert comp["purl"] == "pkg:pypi/private-pkg@2.1.0%2Bcu121"
+    for secret in (user_canary, url_canary, env_canary, str(site), api_key, "private.corp.example", "Proprietary"):
+        assert secret not in decoded
+
+
+@pytest.mark.parametrize(
+    ("name", "version"),
+    [
+        ("pkg", "1.0 @ https://user:pw@private.corp/pkg.whl"),
+        ("pkg", "https://private.corp/pkg-1.0.whl"),
+        ("pkg", "/home/alice/pkg"),
+        ("pkg", r"C:\Users\alice\pkg"),
+        ("/home/alice/pkg", "1.0.0"),
+        ("pkg@https://private.corp/a", "1.0.0"),
+    ],
+)
+def test_bom_refuses_url_or_path_in_package_coordinates(name: str, version: str, serve: Serve, api_key: str) -> None:
+    rejected = False
+    try:
+        cyclonedx_bom([Package(name, version, None)])
+    except ValueError:
+        rejected = True
+    assert rejected is True
+
+    uploaded: list[bytes] = []
+    server = _upload_server(serve, uploaded=uploaded)
+    settings = load_settings(
+        {},
+        {
+            PREFIX + "BASE_URI": server.base_uri,
+            PREFIX + "API_KEY": api_key,
+            PREFIX + "PROJECT_UUID": UUID,
+            PREFIX + "UPLOAD_BOM": "true",
+        },
+    )
+    outcome = create_dependency_track(settings).scan(
+        ScanRequest(dependencies=[Package(name, version, None)], candidates=[Package(name, version, None)])
+    )
+    assert uploaded == []
+    assert outcome.status == "PARTIAL"
+    assert "refused" in outcome.message
+
+
+@pytest.mark.parametrize(
+    ("name", "version", "purl"),
+    [
+        ("torch", "2.1+cu121", "pkg:pypi/torch@2.1%2Bcu121"),
+        ("Zope.Interface", "1!2.0.post1", "pkg:pypi/zope-interface@1%212.0.post1"),
+        ("a", "2004d-beta_1", "pkg:pypi/a@2004d-beta_1"),
+    ],
+)
+def test_bom_accepts_every_spelling_of_a_python_package(name: str, version: str, purl: str) -> None:
+    (component,) = cyclonedx_bom([Package(name, version, None)])["components"]
+    assert component["version"] == version
+    assert component["purl"] == purl
+
+
+def test_bom_lists_a_package_once() -> None:
+    twice = [Package("Foo_Bar", "1.0", "/a"), Package("foo-bar", "1.0", "/b")]
+    assert [component["name"] for component in cyclonedx_bom(twice)["components"]] == ["foo-bar"]
