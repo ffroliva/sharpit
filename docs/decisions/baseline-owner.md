@@ -32,7 +32,9 @@ The reasons are checked in this order; the first that applies is the entry's rea
    call-phase report.
 5. `its test has a new finding of the same rule`: the run's findings hold a `new` finding of the entry's rule whose test
    has the entry's owner.
-6. `its test still shows it outside the gate`: an attempt of the owner still shows the entry when every phase is
+6. `the same declared secret reached that stream in another test`: for a `sharpit.secret-output` entry, the run's
+   findings hold a `new` `sharpit.secret-output` finding for the same declared label and stream in another test.
+7. `its test still shows it outside the gate`: an attempt of the owner still shows the entry when every phase is
    evaluated with no gate relaxed, at or above the entry's observed count, or at any count when the owner's own gate is
    off. For this check a `sharpit.max-queries` entry compares the queries of all phases of the attempt, summed, with
    its observed count, although the gate itself counts only the call phase, so queries moved into or split across

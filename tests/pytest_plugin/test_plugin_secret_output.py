@@ -332,3 +332,29 @@ def test_parametrized_secret_baseline_matches_the_same_test_between_runs(pyteste
     report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
     assert report["baseline"]["fixed"] == 1
     assert report["baseline"]["inconclusive"] == 0
+
+
+def test_shared_fixture_leak_moving_to_another_test_is_inconclusive_not_fixed(pytester: pytest.Pytester) -> None:
+    fixture = "import pytest\n@pytest.fixture(scope='module')\ndef client():\n    print(VALUE)\n"
+    first_order = f"{fixture}def test_a(client): pass\ndef test_b(client): pass\n"
+    second_order = f"{fixture}def test_b(client): pass\ndef test_a(client): pass\n"
+    _run(pytester, first_order, "--sharpit-report-only", "--sharpit-write-baseline=old.json", own_process=True)
+    result, _ = _run(pytester, second_order, "--sharpit-baseline=old.json", own_process=True)
+    assert result.ret == 1
+    report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
+    assert report["baseline"]["new"] == 1
+    assert report["baseline"]["fixed"] == 0
+    assert report["baseline"]["inconclusive"] == 1
+
+
+def test_stale_label_in_baseline_leaves_fixed_declared_label_fixed(pytester: pytest.Pytester) -> None:
+    both = f"[pytest]\nsharpit_canaries =\n    api-token={SECRET}\n    stale-token=stale-made-up-0123456789\n"
+    body = "def test_a():\n    print(VALUE)\n    print('stale-made-up-0123456789')\n"
+    _run(pytester, body, "--sharpit-report-only", "--sharpit-write-baseline=old.json", ini=both, own_process=True)
+    result, _ = _run(
+        pytester, "def test_a():\n    print('***')\n", "--sharpit-baseline=old.json", ini=INI, own_process=True
+    )
+    result.assert_outcomes(passed=1)
+    report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
+    assert report["baseline"]["fixed"] == 1
+    assert report["baseline"]["inconclusive"] == 1

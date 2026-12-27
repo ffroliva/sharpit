@@ -78,12 +78,16 @@ lists it in `baseline.inconclusiveFindings` with the first reason that applies:
    N+1 or unbounded-read entry, the `sqlite3` source lists evidence of untraced SQL in this run (`connections opened
    before capture started are not traced`, `connections opened before capture started could not be counted`, or
    `a connection factory or cursor class that does not subclass sqlite3.Connection / sqlite3.Cursor is not traced`);
-   or, for an unbounded-read entry, the unbounded-read source lists a limitation.
+   or, for an unbounded-read entry, the unbounded-read source lists a limitation; or, for a `sharpit.secret-output`
+   entry, its declared label was not present in `sharpit_canaries` for this run (other declared labels stay
+   unaffected).
 3. `its test did not run`: no test of the run has the entry's owner (deleted, renamed or not collected).
 4. `its test did not complete`: a call phase of its deciding attempt did not pass, or it never reached its call phase
    (skipped, a setup error).
 5. `its test has a new finding of the same rule`: the finding's identity may have changed.
-6. `its test still shows it outside the gate`: a marker, a fixture phase or a raised budget hides it from the gate. A
+6. `the same declared secret reached that stream in another test`: a `sharpit.secret-output` entry for the same label
+   and output stream appeared as `new` in another test (for example a shared fixture moving across tests).
+7. `its test still shows it outside the gate`: a marker, a fixture phase or a raised budget hides it from the gate. A
    `sharpit.max-queries` entry compares the queries of all phases of the attempt, summed, with its observed count here,
    although the gate counts only the call phase. A fixture that runs queries, such as one that seeds rows, therefore
    keeps a fixed max-queries entry inconclusive; clear it as described below. The other rules are checked phase by
@@ -139,7 +143,8 @@ where it appeared, never the value.
   output written while a test module is imported, Python
   warnings, log records of a logger with `propagate = False`, and values passed to a log call through `extra=`.
 - The setup output of a shared fixture belongs to the test that ran the fixture first. With another test order or with
-  `pytest-xdist`, the finding can move to another test, and a baseline then reports it as new.
+  `pytest-xdist`, the finding can move to another test; a baseline then reports it as `new` at that test and marks the
+  previous test's entry `inconclusive` rather than `fixed`.
 - Files and network requests are not read, and only the code your tests run is checked. A pass means that no declared
   secret was seen, not that none can leak.
 - pytest itself prints a failed test's captured output and test id.

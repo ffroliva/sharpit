@@ -144,14 +144,6 @@ def _incomplete_rules(data: dict[str, Any]) -> tuple[str, ...]:
     return (gates.UNBOUNDED_READ,) if _limited(data, "unbounded-read") else ()
 
 
-def _undeclared_secret_rule(state: Any) -> tuple[str, ...]:
-    """The secret-output rule, when the baseline holds an entry for a label this run did not look for."""
-    declared = tuple(f"the declared secret '{label}' " for label, _ in state.options.canaries)
-    entries = state.baseline_data.entries.values()
-    missed = any(e.rule_id == gates.SECRET_OUTPUT and not e.message.startswith(declared) for e in entries)
-    return (gates.SECRET_OUTPUT,) if missed else ()
-
-
 def _apply_baseline(state: Any, data: dict[str, Any], tests: Sequence[TestFacts] = ()) -> None:
     if state.baseline_data is None:
         return
@@ -164,7 +156,8 @@ def _apply_baseline(state: Any, data: dict[str, Any], tests: Sequence[TestFacts]
         ran=ran,
         in_part=in_part,
         tests=tests,
-        incomplete=(*_incomplete_rules(data), *_undeclared_secret_rule(state)),
+        incomplete=_incomplete_rules(data),
+        declared_secrets=frozenset(label for label, _ in state.options.canaries),
     )
     state.baseline_carried = comparison.carried
     by_fingerprint = {finding.fingerprint: finding for finding in comparison.findings}

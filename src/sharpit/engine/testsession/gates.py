@@ -305,6 +305,17 @@ def _annotate_baseline(found: list[Finding], baseline: Mapping[str, int | None])
     return annotated
 
 
+_DECLARED_PREFIX = "the declared secret '"
+
+
+def secret_label(message: str) -> str | None:
+    """The label named by a ``sharpit.secret-output`` message, or None if the text is not of that shape."""
+    if not message.startswith(_DECLARED_PREFIX):
+        return None
+    label, sep, _ = message.removeprefix(_DECLARED_PREFIX).partition("' ")
+    return label if sep and label else None
+
+
 def _secret_output_findings(
     call: PhaseFacts, node: str, dismissed: Collection[str], dismissed_pairs: Collection[tuple[str, str]]
 ) -> list[Finding]:
@@ -312,7 +323,7 @@ def _secret_output_findings(
         _finding(
             SECRET_OUTPUT,
             sink,
-            f"the declared secret '{label}' reached the test's {sink} output; mask it where it is written",
+            f"{_DECLARED_PREFIX}{label}' reached the test's {sink} output; mask it where it is written",
             node,
             dismissed,
             f"{label}:{sink}",

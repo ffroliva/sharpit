@@ -147,6 +147,7 @@ _UNPROVED = {
     "not_run": "its test did not run",
     "not_completed": "its test did not complete",
     "new_of_rule": "its test has a new finding of the same rule",
+    "moved_secret": "the same declared secret reached that stream in another test",
     "still_shown": "its test still shows it outside the gate",
 }
 
@@ -181,6 +182,9 @@ def unproved(
     by_owner: Mapping[str | None, Sequence[TestFacts]],
     incomplete: Collection[str],
     new_of_rule: Collection[tuple[str | None, str]],
+    *,
+    new_secret_outputs: Collection[tuple[str, str]] = (),
+    declared_secrets: Collection[str] | None = None,
 ) -> str | None:
     """Why an unseen entry is not proven fixed, or None when it is (advisor entries keep the current rule).
 
@@ -190,7 +194,11 @@ def unproved(
         return None
     if entry.owner is None:
         return _UNPROVED["no_owner"]
-    if entry.rule_id in incomplete:
+    if entry.rule_id in incomplete or (
+        entry.rule_id == gates.SECRET_OUTPUT
+        and declared_secrets is not None
+        and gates.secret_label(entry.message) not in declared_secrets
+    ):
         return _UNPROVED["incomplete"]
     mine = by_owner.get(entry.owner, ())
     if not mine:
@@ -199,6 +207,12 @@ def unproved(
         return _UNPROVED["not_completed"]
     if (entry.owner, entry.rule_id) in new_of_rule:
         return _UNPROVED["new_of_rule"]
+    if (
+        entry.rule_id == gates.SECRET_OUTPUT
+        and (label := gates.secret_label(entry.message)) is not None
+        and (label, entry.target) in new_secret_outputs
+    ):
+        return _UNPROVED["moved_secret"]
     if any(_still_shown(entry, t) for t in mine):
         return _UNPROVED["still_shown"]
     return None
@@ -213,6 +227,7 @@ def compare(
     in_part: Collection[str] = (),
     tests: Sequence[TestFacts],
     incomplete: Collection[str],
+    declared_secrets: Collection[str] | None = None,
 ) -> Comparison:
     """Annotate current findings and report baseline entries no longer seen."""
     if baseline is None:
@@ -247,7 +262,27 @@ def compare(
         for f in compared
         if f.baseline_state == "new"
     }
-    reasons = {e.fingerprint: reason for e in unseen if (reason := unproved(e, by_owner, incomplete, new_of_rule))}
+    new_secret_outputs = {
+        (label, f.target)
+        for f in compared
+        if f.rule_id == gates.SECRET_OUTPUT
+        and f.baseline_state == "new"
+        and (label := gates.secret_label(f.message)) is not None
+    }
+    reasons = {
+        e.fingerprint: reason
+        for e in unseen
+        if (
+            reason := unproved(
+                e,
+                by_owner,
+                incomplete,
+                new_of_rule,
+                new_secret_outputs=new_secret_outputs,
+                declared_secrets=declared_secrets,
+            )
+        )
+    }
     inconclusive = tuple(
         (e, reasons[e.fingerprint]) for e in sorted(unseen, key=lambda e: e.fingerprint) if e.fingerprint in reasons
     )

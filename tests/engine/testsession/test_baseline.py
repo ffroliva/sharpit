@@ -912,3 +912,62 @@ def test_a_baseline_written_by_release_0_12_0_still_loads() -> None:
     }
     owned = [entry for key, entry in loaded.entries.items() if key.startswith("test-runtime:")]
     assert [re.fullmatch(r"[0-9a-f]{16}", entry.owner or "") is not None for entry in owned] == [True] * len(owned)
+
+
+def _secret_finding(label: str, sink: str, node: str = OWN) -> Finding:
+    return Finding(
+        gates.SECRET_OUTPUT,
+        "test-runtime",
+        "HIGH",
+        sink,
+        f"the declared secret '{label}' reached the test's {sink} output; mask it where it is written",
+        node,
+        identity=f"{label}:{sink}",
+    )
+
+
+def test_secret_output_new_at_another_test_marks_old_entry_inconclusive(tmp_path: Path) -> None:
+    old = _baseline_of(tmp_path, _secret_finding("api-token", "stdout", OWN))
+    moved = _secret_finding("api-token", "stdout", OTHER)
+    result = _compare(old, _clean(OWN), _clean(OTHER), current=[moved])
+    assert result.fixed == ()
+    assert [entry.owner for entry, _ in result.inconclusive] == [baseline.owner_of(OWN)]
+    assert _reasons(result) == ["the same declared secret reached that stream in another test"]
+    assert [finding.baseline_state for finding in result.findings] == ["new"]
+
+
+@pytest.mark.parametrize(
+    "other",
+    [_secret_finding("api-token", "stderr", OTHER), _secret_finding("other-token", "stdout", OTHER)],
+    ids=["different-stream", "different-label"],
+)
+def test_secret_output_new_for_different_label_or_stream_still_fixes_old_entry(tmp_path: Path, other: Finding) -> None:
+    old = _baseline_of(tmp_path, _secret_finding("api-token", "stdout", OWN))
+    result = _compare(old, _clean(OWN), _clean(OTHER), current=[other])
+    assert [entry.owner for entry in result.fixed or ()] == [baseline.owner_of(OWN)]
+    assert result.inconclusive == ()
+
+
+def test_secret_output_existing_at_another_test_still_fixes_old_entry(tmp_path: Path) -> None:
+    first = _secret_finding("api-token", "stdout", OWN)
+    second = _secret_finding("api-token", "stdout", OTHER)
+    old = _baseline_of(tmp_path, first, second)
+    result = _compare(old, _clean(OWN), _clean(OTHER), current=[second])
+    assert [entry.owner for entry in result.fixed or ()] == [baseline.owner_of(OWN)]
+    assert result.inconclusive == ()
+    assert [finding.baseline_state for finding in result.findings] == ["existing"]
+
+
+def test_stale_secret_label_in_baseline_does_not_make_other_labels_inconclusive(tmp_path: Path) -> None:
+    fixed_entry = _secret_finding("api-token", "stdout", OWN)
+    stale_entry = _secret_finding("old-token", "stdout", OWN)
+    data = render_parts(part(tests=[_clean(OWN)]))
+    state = SimpleNamespace(
+        baseline_data=_baseline_of(tmp_path, fixed_entry, stale_entry),
+        partial=False,
+        options=SimpleNamespace(baseline="old.json", canaries=(("api-token", "made-up-token-0123456789"),)),
+        baseline_carried=(),
+    )
+    _apply_baseline(state, data, [_clean(OWN)])
+    assert data["baseline"]["fixed"] == 1
+    assert data["baseline"]["inconclusiveFindings"] == [{"fingerprint": stale_entry.fingerprint, "reason": INCOMPLETE}]
