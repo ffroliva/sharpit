@@ -468,10 +468,13 @@ def test_at_most_32_engines_are_looked_at(count: int, status: str, cut: bool) ->
     server = _server()
     engine = double._engine(server)
     asyncio.run(_warm(server, engine))
-    report = _read(_ctx(*((f"db{number}", engine) for number in range(count))))
+    other = SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))  # it would be named, if it were looked at
+    engines = [*[engine] * 32, other][:count]
+    report = _read(_ctx(*((f"db{number}", each) for number, each in enumerate(engines))))
     limit = "Datasource collection is limited to 32 targets."
     assert (report["status"], report["truncated"]) == (status, cut)
     assert report["limitations"] == ([limit] if cut else [])
+    assert report["diagnostics"] == []
 
 
 # --- time ------------------------------------------------------------------------------------------------------------
@@ -597,7 +600,7 @@ def test_a_cancelled_read_gives_the_lock_and_the_connection_back(driver: str) ->
 
 @pytest.mark.parametrize(
     "limits",
-    [{"POOL_WAIT": 0.05}, {"READ_BUDGET": 0.05, "POOL_WAIT": 60.0}],
+    [{"POOL_WAIT": 0.05}, {"READ_BUDGET": 0.05, "POOL_WAIT": 1.5}],
     ids=["wait", "budget"],
 )
 def test_a_full_pool_is_not_queued_for(limits: dict[str, float], driver: str, monkeypatch: pytest.MonkeyPatch) -> None:
