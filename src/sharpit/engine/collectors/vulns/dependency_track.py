@@ -16,9 +16,11 @@ from urllib.parse import urlsplit
 
 from sharpit.engine.collectors.vulns.deadline import ScanDeadline
 from sharpit.engine.collectors.vulns.dependency_track_upload import (
+    PROCESSED,
     UploadError,
     UploadResult,
     UploadTarget,
+    shown_setting,
     upload_bom,
 )
 from sharpit.engine.collectors.vulns.dependency_track_wire import Findings, component_coordinate, read_findings
@@ -47,6 +49,7 @@ from sharpit.engine.collectors.vulns.provider_transport import (
     is_header_value,
     parse_credentialed_base_uri,
 )
+from sharpit.engine.masking import Exposure, Masker
 from sharpit.settings import SharpitSettings
 
 DEPENDENCY_TRACK_ID = "dependency-track"
@@ -141,7 +144,7 @@ def create_dependency_track(settings: SharpitSettings) -> VulnerabilityProvider:
 
     upload = (
         UploadTarget(
-            host=urlsplit(base_uri).netloc,
+            label=_target_label(settings, project, urlsplit(base_uri).netloc, api_key),
             project_uuid=project.uuid,
             project_name=project.name,
             project_version=project.version,
@@ -152,6 +155,15 @@ def create_dependency_track(settings: SharpitSettings) -> VulnerabilityProvider:
     )
     include_suppressed = settings.vulnerabilities_dependency_track_include_suppressed
     return DependencyTrackVulnerabilityProvider(connect, project, include_suppressed, upload=upload)
+
+
+def _target_label(settings: SharpitSettings, project: _Project, host: str, api_key: str) -> str:
+    if project.uuid is not None:
+        return f"{host} (project {project.uuid})"
+    # masks under FULL too: a credential typed into a project setting is not a name to show
+    masker = Masker(Exposure.MASKED, True, settings.authentication_token)
+    name, version = (shown_setting(text, api_key, masker) for text in (project.name, project.version))
+    return f"{host} (project '{name}' version '{version}')"
 
 
 def _disabled_reason(settings: SharpitSettings, project: _Project) -> str | None:
@@ -202,7 +214,7 @@ class DependencyTrackVulnerabilityProvider:
         try:
             if self._upload is not None:
                 upload = upload_bom(transport, self._upload, request, deadline)
-                sent = self._upload.sent() if upload.uploaded else ""
+                sent = self._upload.sent() + PROCESSED * upload.completed if upload.uploaded else ""
                 if upload.deadline_expired:
                     deps = [ScannedDependency(package, []) for package in request.dependencies]
                     return ScanOutcome.partial(partial_message(DISPLAY_NAME, [upload.reason or ""]) + sent, 0, deps)

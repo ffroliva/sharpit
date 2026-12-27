@@ -640,7 +640,11 @@ _BASE_TOOLS: tuple[Tool, ...] = (
         "vulnerabilities",
         False,
         lambda c, a: vulnerabilities_view(
-            vulnerability_service(c.ctx).report(), a["query"], a["limit"], c.ctx.masker.mask_text
+            vulnerability_service(c.ctx).report(),
+            a["query"],
+            a["limit"],
+            c.ctx.masker.mask_text,
+            vulnerability_service(c.ctx).scan_notice,
         ),
         VULNERABILITIES_DEFAULT_LIMIT,
     ),

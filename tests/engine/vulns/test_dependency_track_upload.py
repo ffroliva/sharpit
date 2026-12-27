@@ -16,7 +16,7 @@ from importlib.metadata import distributions
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import quote, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
@@ -28,7 +28,7 @@ from sharpit import install
 from sharpit.engine.activation import ActivationStatus
 from sharpit.engine.collectors.vulns.component_bom import cyclonedx_bom
 from sharpit.engine.collectors.vulns.dependency_track import create_dependency_track
-from sharpit.engine.collectors.vulns.inventory import Package, read_inventory
+from sharpit.engine.collectors.vulns.inventory import InventoryRead, Package, read_inventory
 from sharpit.engine.collectors.vulns.provider import ScanRequest
 from sharpit.engine.collectors.vulns.service import VulnerabilityService
 from sharpit.engine.context import SharpitContext
@@ -54,10 +54,10 @@ def _json_reply(body: object, status: int = 200, **headers: str) -> Answer:
 def _service(
     state_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
-    packages: tuple[Package, ...] = (LIB,),
+    packages: tuple[Package, ...] | InventoryRead = (LIB,),
     **environ: str,
 ) -> VulnerabilityService:
-    monkeypatch.setattr(tools, "inventory", lambda: list(packages))
+    monkeypatch.setattr(tools, "inventory", lambda: packages)
     values = {"SHARPIT_VULNERABILITIES_PROVIDER": "dependency-track", **environ}
     introspector: Any = SimpleNamespace(framework="fastapi", framework_version="0.0")
     settings = load_settings({"state_dir": str(state_dir)}, values)
@@ -70,13 +70,14 @@ def _scan(
     api_key: str,
     server: Server,
     *packages: Package,
+    installed: InventoryRead | None = None,
     limits: dict[str, str] | None = None,
     **settings: str,
 ) -> dict[str, Any]:
     values = {"BASE_URI": server.base_uri, "API_KEY": api_key, "PROJECT_UUID": UUID, **settings}
     environ = {PREFIX + name: value for name, value in values.items()}
     limited = {"SHARPIT_VULNERABILITIES_" + name: value for name, value in (limits or {}).items()}
-    return _service(state_dir, monkeypatch, packages or (LIB,), **environ, **limited).scan()
+    return _service(state_dir, monkeypatch, installed or packages or (LIB,), **environ, **limited).scan()
 
 
 def _request_paths(server: Server) -> list[tuple[str, str]]:
@@ -110,7 +111,6 @@ def test_uploads_cyclonedx_bom_and_polls_with_legacy_fallback_on_dependency_trac
         if path == f"/api/v1/finding/project/{UUID}":
             _json_reply([], X_Total_Count="0")(req)
             return
-        _ = parse_qs(urlsplit(req.path).query)
         reply(b"{}", 404)(req)
 
     server = serve(handler)
@@ -151,6 +151,10 @@ def _dist_info(root: Path, folder: str, content: bytes) -> None:
     info = root / folder
     info.mkdir()
     (info / "METADATA").write_bytes(content)
+
+
+def _installed(site: Path) -> InventoryRead:
+    return read_inventory(lambda: distributions(path=[str(site)]))
 
 
 def _upload_server(
@@ -222,7 +226,6 @@ def test_unreadable_distribution_refuses_bom_upload_and_continues_reading(
     site.mkdir()
     _dist_info(site, "lib-1.0.0.dist-info", b"Metadata-Version: 2.1\nName: lib\nVersion: 1.0.0\n")
     _dist_info(site, "broken-0.0.dist-info", b"Metadata-Version: 2.1\nName: broken\n")  # missing Version
-    monkeypatch.setattr(tools, "inventory", lambda: read_inventory(lambda: distributions(path=[str(site)])))
 
     uploaded: list[bytes] = []
     finding = {
@@ -231,18 +234,7 @@ def test_unreadable_distribution_refuses_bom_upload_and_continues_reading(
         "analysis": {"isSuppressed": False},
     }
     server = _upload_server(serve, components=[{"purl": "pkg:pypi/lib@1.0.0"}], findings=[finding], uploaded=uploaded)
-    environ = {
-        "SHARPIT_VULNERABILITIES_PROVIDER": "dependency-track",
-        PREFIX + "BASE_URI": server.base_uri,
-        PREFIX + "API_KEY": api_key,
-        PREFIX + "PROJECT_UUID": UUID,
-        PREFIX + "UPLOAD_BOM": "true",
-    }
-    introspector: Any = SimpleNamespace(framework="fastapi", framework_version="0.0")
-    settings = load_settings({"state_dir": str(tmp_state_dir)}, environ)
-    svc = tools.vulnerability_service(SharpitContext(settings, ActivationStatus(True, "ON", "test", ()), introspector))
-
-    report = svc.scan()
+    report = _scan(tmp_state_dir, monkeypatch, api_key, server, installed=_installed(site), UPLOAD_BOM="true")
 
     assert uploaded == []
     assert ("PUT", "/api/v1/bom") not in _request_paths(server)
@@ -251,8 +243,9 @@ def test_unreadable_distribution_refuses_bom_upload_and_continues_reading(
     assert report["scan"]["status"] == "PARTIAL"
     host = urlsplit(server.base_uri).netloc
     assert report["scan"]["message"] == (
-        f"Scan completed against {NAME}, but the upload to {host} (project {UUID}) was refused, because 1 installed "
-        "distribution could not be read and an upload replaces the project's component list."
+        f"Scan completed against {NAME}, but the upload to {host} (project {UUID}) was refused, because the dependency "
+        "inventory is incomplete and an upload replaces the project's component list. "
+        "1 installed distribution could not be read and is missing from this inventory."
     )
     assert [v["id"] for v in report["dependencies"][0]["vulnerabilities"]] == ["CVE-2026-0100"]
 
@@ -263,23 +256,27 @@ def test_empty_inventory_with_unreadable_distribution_never_uploads(
     site = tmp_path / "site"
     site.mkdir()
     _dist_info(site, "broken-0.0.dist-info", b"Metadata-Version: 2.1\nName: broken\n")
-    monkeypatch.setattr(tools, "inventory", lambda: read_inventory(lambda: distributions(path=[str(site)])))
 
     server = _upload_server(serve)
-    environ = {
-        "SHARPIT_VULNERABILITIES_PROVIDER": "dependency-track",
-        PREFIX + "BASE_URI": server.base_uri,
-        PREFIX + "API_KEY": api_key,
-        PREFIX + "PROJECT_UUID": UUID,
-        PREFIX + "UPLOAD_BOM": "true",
-    }
-    introspector: Any = SimpleNamespace(framework="fastapi", framework_version="0.0")
-    settings = load_settings({"state_dir": str(tmp_state_dir)}, environ)
-    svc = tools.vulnerability_service(SharpitContext(settings, ActivationStatus(True, "ON", "test", ()), introspector))
-
-    svc.scan()
+    report = _scan(tmp_state_dir, monkeypatch, api_key, server, installed=_installed(site), UPLOAD_BOM="true")
 
     assert server.requests == []
+    assert report["scan"]["status"] == "PARTIAL"
+    assert report["scan"]["message"] == (
+        f"No PyPI distributions were discovered to scan. {_announced(server)} {NOTHING_UPLOADED} "
+        "1 installed distribution could not be read and is missing from this inventory."
+    )
+
+
+def _announced(server: Server, project: str = f"project {UUID}") -> str:
+    host = urlsplit(server.base_uri).netloc
+    return (
+        f"A scan uploads the names and versions of all installed packages to {host} ({project}), "
+        "which replaces the project's component list."
+    )
+
+
+NOTHING_UPLOADED = "Nothing was uploaded, because the list is empty."
 
 
 def test_empty_inventory_never_uploads_bom(
@@ -294,7 +291,9 @@ def test_empty_inventory_never_uploads_bom(
         PREFIX + "UPLOAD_BOM": "true",
     }
     svc = _service(tmp_state_dir, monkeypatch, (), **environ)
-    assert svc.scan()["scan"]["status"] == "SCANNED"
+    scan = svc.scan()["scan"]
+    assert scan["status"] == "SCANNED"
+    assert scan["message"] == f"No PyPI distributions were discovered to scan. {_announced(server)} {NOTHING_UPLOADED}"
     assert server.requests == []
 
     # Direct provider call with an empty inventory also refuses upload
@@ -303,27 +302,6 @@ def test_empty_inventory_never_uploads_bom(
     assert ("PUT", "/api/v1/bom") not in _request_paths(server)
     assert outcome.status == "PARTIAL"
     assert "empty" in outcome.message
-
-
-def test_cut_scan_request_refuses_upload_and_continues_reading(serve: Serve, api_key: str) -> None:
-    server = _upload_server(serve, components=[{"purl": "pkg:pypi/lib@1.0.0"}])
-    settings = load_settings(
-        {},
-        {
-            PREFIX + "BASE_URI": server.base_uri,
-            PREFIX + "API_KEY": api_key,
-            PREFIX + "PROJECT_UUID": UUID,
-            PREFIX + "UPLOAD_BOM": "true",
-        },
-    )
-    provider = create_dependency_track(settings)
-    other = Package("other", "2.0.0", None)
-    outcome = provider.scan(ScanRequest(dependencies=[LIB], candidates=[LIB, other]))
-
-    assert ("PUT", "/api/v1/bom") not in _request_paths(server)
-    assert ("GET", f"/api/v1/component/project/{UUID}") in _request_paths(server)
-    assert outcome.status == "PARTIAL"
-    assert "refused" in outcome.message
 
 
 def test_bom_holds_name_version_and_purl_only_without_paths_env_user_or_direct_url(
@@ -347,7 +325,6 @@ def test_bom_holds_name_version_and_purl_only_without_paths_env_user_or_direct_u
         ).encode()
     )
     (info / "direct_url.json").write_text(json.dumps({"url": url_canary}), encoding="utf-8")
-    monkeypatch.setattr(tools, "inventory", lambda: read_inventory(lambda: distributions(path=[str(site)])))
     monkeypatch.setenv("USER", user_canary)
     monkeypatch.setenv("USERNAME", user_canary)
     monkeypatch.setenv("PIP_INDEX_URL", url_canary)
@@ -355,18 +332,7 @@ def test_bom_holds_name_version_and_purl_only_without_paths_env_user_or_direct_u
 
     uploaded: list[bytes] = []
     server = _upload_server(serve, components=[{"purl": "pkg:pypi/private-pkg@2.1.0%2Bcu121"}], uploaded=uploaded)
-    environ = {
-        "SHARPIT_VULNERABILITIES_PROVIDER": "dependency-track",
-        PREFIX + "BASE_URI": server.base_uri,
-        PREFIX + "API_KEY": api_key,
-        PREFIX + "PROJECT_UUID": UUID,
-        PREFIX + "UPLOAD_BOM": "true",
-    }
-    introspector: Any = SimpleNamespace(framework="fastapi", framework_version="0.0")
-    settings = load_settings({"state_dir": str(tmp_state_dir)}, environ)
-    svc = tools.vulnerability_service(SharpitContext(settings, ActivationStatus(True, "ON", "test", ()), introspector))
-
-    report = svc.scan()
+    report = _scan(tmp_state_dir, monkeypatch, api_key, server, installed=_installed(site), UPLOAD_BOM="true")
 
     assert report["scan"]["status"] == "SCANNED"
     assert len(uploaded) == 1
@@ -452,6 +418,19 @@ def _sent(server: Server, project: str = f"project {UUID}", verb: str = "were up
     )
 
 
+FINISHED = (
+    " The server accepted the list and reports it as processed; sharpit cannot confirm that its analysis has ended, "
+    "so findings may be missing."
+)
+
+
+def _not_accepted(server: Server, project: str = f"project {UUID}") -> str:
+    host = urlsplit(server.base_uri).netloc
+    return (
+        f" The names and versions of all installed packages were sent to {host} ({project}), which did not accept them."
+    )
+
+
 def _by_name(name: str = "orders", version: str = "1.0") -> dict[str, str]:
     return {"PROJECT_UUID": "", "PROJECT_NAME": name, "PROJECT_VERSION": version}
 
@@ -463,7 +442,7 @@ def test_a_scan_with_an_upload_names_the_server_and_the_project(
     server = _upload_server(serve)
     scan = _scan(tmp_state_dir, monkeypatch, api_key, server, UPLOAD_BOM="true")["scan"]
     assert scan["status"] == "SCANNED"
-    assert scan["message"] == f"Scan completed against {NAME}.{_sent(server)}"
+    assert scan["message"] == f"Scan completed against {NAME}.{_sent(server)}{FINISHED}"
 
 
 # new: BootUI reads a missing token as a finished analysis
@@ -584,8 +563,31 @@ def test_a_refused_upload_is_an_error_and_sends_nothing_more(
     server = _upload_server(serve, accept=_json_reply({}, status))
     scan = _scan(tmp_state_dir, monkeypatch, api_key, server, UPLOAD_BOM="true")["scan"]
     assert scan["status"] == "ERROR"
-    assert scan["message"] == f"{NAME} scan failed: {NAME} BOM upload returned HTTP {status} ({cause})."
+    assert (
+        scan["message"]
+        == f"{NAME} scan failed: {NAME} BOM upload returned HTTP {status} ({cause}).{_not_accepted(server)}"
+    )
     assert _request_paths(server) == [("PUT", "/api/v1/bom")]
+
+
+# new: a redirect is not followed, but it answers a request that carried the list
+def test_a_redirected_upload_says_that_the_list_was_sent(
+    serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    server = _upload_server(serve, accept=reply(b"", 307, Location="https://elsewhere.test/api/v1/bom"))
+    scan = _scan(tmp_state_dir, monkeypatch, api_key, server, UPLOAD_BOM="true")["scan"]
+    assert scan["status"] == "ERROR"
+    assert scan["message"].endswith(f"to the final address.{_not_accepted(server)}")
+    assert _request_paths(server) == [("PUT", "/api/v1/bom")]
+
+
+# the genuine case: a connection that was never made carried nothing
+def test_an_unreachable_server_is_not_said_to_have_the_list(
+    serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    unreachable = SimpleNamespace(base_uri="http://127.0.0.1:1")
+    message = _scan(tmp_state_dir, monkeypatch, api_key, unreachable, UPLOAD_BOM="true")["scan"]["message"]  # type: ignore[arg-type]
+    assert message == f"{NAME} scan failed: {NAME} BOM upload failed: the server could not be reached."
 
 
 # new: Dependency-Track 4.13.6 answers 401, not 403, when the key may upload but not create the project
@@ -602,7 +604,9 @@ def test_a_refused_creation_names_the_permission(
     server = _upload_server(serve, accept=_json_reply({}, status))
     settings = _by_name() | {"UPLOAD_BOM": "true", "AUTO_CREATE": "true"}
     scan = _scan(tmp_state_dir, monkeypatch, api_key, server, **settings)["scan"]
-    assert scan["message"] == f"{NAME} scan failed: {NAME} BOM upload returned HTTP {status} ({cause})."
+    target = "project 'orders' version '1.0'"
+    refusal = f"{NAME} scan failed: {NAME} BOM upload returned HTTP {status} ({cause})."
+    assert scan["message"] == refusal + _not_accepted(server, target)
 
 
 def _hang_up(handler: BaseHTTPRequestHandler) -> None:
@@ -638,7 +642,20 @@ def test_a_failed_read_after_the_upload_names_the_target(
     server = serve(answer)
     scan = _scan(tmp_state_dir, monkeypatch, api_key, server, UPLOAD_BOM="true")["scan"]
     assert scan["status"] == "ERROR"
-    assert scan["message"].endswith(f"project components lookup returned HTTP 500.{_sent(server)}")
+    assert scan["message"].endswith(f"project components lookup returned HTTP 500.{_sent(server)}{FINISHED}")
+
+
+# new: a lone surrogate passes the JSON body of the upload and breaks the address of the project lookup after it
+def test_an_unexpected_error_after_the_upload_names_the_target(
+    serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    server = _upload_server(serve)
+    settings = _by_name("orders\ud800") | {"UPLOAD_BOM": "true"}
+    scan = _scan(tmp_state_dir, monkeypatch, api_key, server, **settings)["scan"]
+    assert len(_upload_requests(server)) == 1
+    assert scan["status"] == "ERROR"
+    note = f"{_announced(server, "project 'orders' version '1.0'")} This scan may already have done so."
+    assert scan["message"] == f"{NAME} scan failed because of an unexpected provider error. {note}"
 
 
 @pytest.mark.parametrize(
@@ -713,6 +730,22 @@ def test_a_credential_typed_into_a_project_setting_is_masked(
     message = _scan(tmp_state_dir, monkeypatch, api_key, server, **settings)["scan"]["message"]
     assert "version '1.0[31m'" in message
     assert planted not in message
+
+
+# new: a credential of sharpit itself has no shape that a mask knows
+@pytest.mark.parametrize("setting", ["PROJECT_NAME", "PROJECT_VERSION"])
+@pytest.mark.parametrize("planted", ["API key", "access token"])
+def test_a_credential_of_sharpit_in_a_project_setting_is_masked(
+    planted: str, setting: str, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secrets_by_name = {name: "plain-words-" + secrets.token_urlsafe(4) for name in ("API key", "access token")}
+    values = {"BASE_URI": "http://127.0.0.1:9", "API_KEY": secrets_by_name["API key"], "UPLOAD_BOM": "true"}
+    values |= _by_name() | {setting: f"x {secrets_by_name[planted]} y"}
+    environ = {PREFIX + name: value for name, value in values.items()}
+    environ["SHARPIT_AUTHENTICATION_TOKEN"] = secrets_by_name["access token"]
+    message = _service(tmp_state_dir, monkeypatch, **environ).report()["scan"]["message"]
+    assert "'x ****** y'" in message
+    assert secrets_by_name[planted] not in message
 
 
 @contextmanager
@@ -810,6 +843,46 @@ def test_no_read_uploads(
     assert server.requests == []
 
 
+# new: the exposure setting hides free text, not the server and the project that a scan changes
+@pytest.mark.parametrize("exposure", ["MASKED", "METADATA_ONLY", "FULL"])
+def test_every_surface_that_starts_or_announces_a_scan_names_the_target(
+    exposure: str, serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    server = _upload_server(serve)
+    planted = "ghp_" + secrets.token_hex(18)
+    project = {"project_uuid": None, "project_name": f"orders {planted}", "project_version": "1.0"}
+    options = {f"vulnerabilities_dependency_track_{name}": value for name, value in project.items()}
+    console = _console(tmp_state_dir, monkeypatch, api_key, server, mcp_enabled="ON", expose_values=exposure, **options)
+    with console as client:
+
+        def announced() -> dict[str, str]:
+            return {
+                "page": client.get(f"{API}/vulnerabilities").text,
+                "mcp": _mcp(client, "get_vulnerabilities_report").text,
+                "cli": client.post(f"{API}/cli/tools/get_vulnerabilities_report", json={}).text,
+                "tool list": client.get(f"{API}/cli").text,
+            }
+
+        texts = {f"{where} before": text for where, text in announced().items()}
+        texts["scan"] = client.post(f"{API}/vulnerabilities/scan").text
+        texts["cli scan"] = client.post(f"{API}/cli/tools/vulnerabilities_scan", json={}).text
+        texts |= {f"{where} after": text for where, text in announced().items()}
+    target = f"{urlsplit(server.base_uri).netloc} (project 'orders ******' version '1.0')"
+    assert [where for where, text in texts.items() if target not in text] == []
+    assert [where for where, text in texts.items() if planted in text] == []
+
+
+# the genuine case: without an upload there is no target to name, and the free text stays hidden
+def test_metadata_only_hides_the_message_of_a_scan_that_uploads_nothing(
+    serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    server = _upload_server(serve)
+    options: dict[str, Any] = {"vulnerabilities_dependency_track_upload_bom": False, "expose_values": "METADATA_ONLY"}
+    with _console(tmp_state_dir, monkeypatch, api_key, server, **options) as client:
+        report = client.post(f"{API}/cli/tools/get_vulnerabilities_report", json={}).json()
+    assert report["scan"]["message"] is None
+
+
 # new: an agent reads the tool list before it runs the scan
 @pytest.mark.parametrize(
     ("options", "named"),
@@ -817,6 +890,9 @@ def test_no_read_uploads(
         ({}, True),
         ({"vulnerabilities_enabled": False}, False),
         ({"vulnerabilities_dependency_track_upload_bom": False}, False),
+        ({"read_only": True}, False),
+        ({"panels": {"vulnerabilities": {"read_only": True}}}, False),
+        ({"panels": {"vulnerabilities": {"enabled": False}}}, False),
     ],
 )
 def test_the_scan_tool_names_the_server_only_when_it_uploads(

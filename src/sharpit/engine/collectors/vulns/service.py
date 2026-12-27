@@ -8,8 +8,8 @@ itself, so a scan whose caller stopped waiting (a ToolGate timeout) still lands 
 decisions are re-read and applied on every render; the cache itself is never mutated by them.
 
 PyPI adaptations: ``groupId`` is ``"pypi"``, ``artifactId``/``packageName`` the PEP 503 name, ``source``
-``"importlib.metadata"``, and the Maven-worded messages are reworded. Coverage is always ``COMPLETE`` over the
-inventory: there are no jar archives to identify (distributions without a name or version are not packages).
+``"importlib.metadata"``, and the Maven-worded messages are reworded. A distribution without a readable name or version
+counts as BootUI's unidentified archive: coverage is ``INCOMPLETE``, and a scan is then ``PARTIAL`` for every provider.
 Dropped: BootUI's ``" <query failure>."`` message suffix, because ``OsvClient.querybatch`` reports failed packages
 without the failure text.
 """
@@ -64,7 +64,7 @@ from sharpit.engine.collectors.vulns.snyk import SNYK_ID, SNYK_NAME, create_snyk
 from sharpit.engine.collectors.vulns.vex import CycloneDxVexFile, VexError, VulnerabilityTriage
 from sharpit.engine.masking import Masker
 from sharpit.engine.singleflight import SingleFlight
-from sharpit.settings import SharpitSettings
+from sharpit.settings import PanelSettings, SharpitSettings
 
 _LOG = logging.getLogger("sharpit")
 OPERATION = "vulnerabilities-scan"
@@ -110,6 +110,7 @@ class _Scan:
     dependencies: list[ScannedDependency]
     scanner: str = DEFAULT_SCANNER
     raw_aliases: Mapping[str, AbstractSet[str]] | None = None
+    unreadable: int = 0  # installed distributions that are in no list, because their identity could not be read
 
 
 # BootUI 2.2.0 ``RuntimeReachSummaryDto``: runtime reach comes from Code Inventory, which sharpit does not have
@@ -148,7 +149,7 @@ class VulnerabilityService:
         self.vex = CycloneDxVexFile(settings.vulnerabilities_vex_file)
         self._single_flight = single_flight
         self._cached: _Scan | None = None
-        self._packages: list[Package] | None = None  # inventory for NOT_SCANNED reports; every scan re-reads it
+        self._read: InventoryRead | None = None  # inventory for NOT_SCANNED reports; every scan re-reads it
 
     @property
     def provider(self) -> VulnerabilityProvider:
@@ -157,7 +158,11 @@ class VulnerabilityService:
     @property
     def scan_notice(self) -> str:
         """What a scan changes on a remote server, for the report and the tool list; empty when it changes nothing."""
-        notice = getattr(self._provider, "scan_notice", "") if self._disabled_reason() is None else ""
+        panel = self._settings.panels.get("vulnerabilities", PanelSettings())
+        refused = self._settings.read_only or panel.read_only or not panel.enabled
+        if refused or self._disabled_reason() is not None:
+            return ""
+        notice = getattr(self._provider, "scan_notice", "")
         return f" {notice}" if notice else ""
 
     def _scanner_name(self) -> str:
@@ -213,9 +218,9 @@ class VulnerabilityService:
         return loaded if isinstance(loaded, InventoryRead) else InventoryRead(list(loaded))
 
     def _inventory_only(self, status: str, message: str, enabled: bool, refresh: bool = False) -> _Scan:
-        packages = self._packages
-        if packages is None or refresh:
-            packages = self._packages = self._read_inventory().packages
+        read = self._read
+        if read is None or refresh:
+            read = self._read = self._read_inventory()
         return _Scan(
             enabled,
             status,
@@ -223,8 +228,9 @@ class VulnerabilityService:
             None,
             0,
             0,
-            [ScannedDependency(p, []) for p in packages],
+            [ScannedDependency(p, []) for p in read.packages],
             self._scanner_name(),
+            unreadable=read.unreadable,
         )
 
     def _scan_and_cache(self) -> _Scan:
@@ -235,8 +241,8 @@ class VulnerabilityService:
     def _scan(self) -> _Scan:
         settings = self._settings
         scanner = self._scanner_name()
-        inv = self._read_inventory()
-        packages = self._packages = inv.packages
+        read = self._read = self._read_inventory()
+        packages = read.packages
         scanned_at = int(time.time() * 1000)
         distinct = list(dict.fromkeys(packages))
         max_packages = max(1, settings.vulnerabilities_max_packages)
@@ -244,7 +250,9 @@ class VulnerabilityService:
         candidates = distinct[:max_packages]
         skipped = max(0, len(distinct) - max_packages)
         if not candidates:
-            return _Scan(True, "SCANNED", EMPTY_MESSAGE, scanned_at, 0, skipped, [], scanner, {})
+            notice = self.scan_notice
+            message = f"{EMPTY_MESSAGE}{notice}{' Nothing was uploaded, because the list is empty.' if notice else ''}"
+            return _Scan(True, "SCANNED", message, scanned_at, 0, skipped, [], scanner, {}, read.unreadable)
         deadline = ScanDeadline(settings.vulnerabilities_scan_timeout)
         request = ScanRequest(
             dependencies=packages,
@@ -254,13 +262,14 @@ class VulnerabilityService:
             max_packages=max_packages,
             max_advisories=max_advisories,
             deadline=deadline,
-            unreadable=inv.unreadable,
+            unreadable=read.unreadable,
         )
         try:
             outcome = self._provider.scan(request)
         except Exception as exc:  # the text can hold a URL with credentials or a token: only the type is logged
             _LOG.warning("sharpit vulnerability provider failed (%s)", type(exc).__name__)
-            message = f"{scanner} scan failed because of an unexpected provider error."
+            message = f"{scanner} scan failed because of an unexpected provider error.{self.scan_notice}"
+            message += " This scan may already have done so." if self.scan_notice else ""
             outcome = ScanOutcome.error(message, 0, [ScannedDependency(package, []) for package in packages])
         dependencies = list(outcome.dependencies)
         status = outcome.status
@@ -279,6 +288,7 @@ class VulnerabilityService:
             dependencies,
             scanner,
             outcome.raw_aliases,
+            read.unreadable,
         )
 
     def _enrich_epss(
@@ -411,7 +421,21 @@ def _find_cluster_root(parent: list[int], index: int) -> int:
     return index
 
 
+def _unreadable_text(count: int) -> str:
+    return f"{count} installed distribution{'' if count == 1 else 's'} could not be read"
+
+
+def _with_unreadable(scan: _Scan) -> _Scan:
+    """A list with gaps is never a finished scan, whatever the provider said about the packages it was given."""
+    if not scan.unreadable:
+        return scan
+    missing = f"{_unreadable_text(scan.unreadable)} and {'is' if scan.unreadable == 1 else 'are'} missing"
+    status = "PARTIAL" if scan.status == "SCANNED" else scan.status
+    return replace(scan, status=status, message=f"{scan.message} {missing} from this inventory.")
+
+
 def _render(scan: _Scan, dismissed: set[str], triage: dict[str, VulnerabilityTriage] | None = None) -> dict[str, Any]:
+    scan = _with_unreadable(scan)
     decisions = triage or {}
     rows: list[tuple[Package, str, list[Finding], int, dict[str, Any]]] = []
     active_severities: list[str] = []
@@ -455,12 +479,12 @@ def _render(scan: _Scan, dismissed: set[str], triage: dict[str, VulnerabilityTri
             "vulnerabilitiesFound": sum(r[3] for r in rows),
         },
         "coverage": {
-            "status": "COMPLETE",
-            "archivesFound": total,
+            "status": "INCOMPLETE" if scan.unreadable else "COMPLETE",
+            "archivesFound": total + scan.unreadable,
             "archivesIdentified": total,
-            "archivesUnidentified": 0,
-            "unidentifiedArchives": [],
-            "unidentifiedArchivesTruncated": False,
+            "archivesUnidentified": scan.unreadable,
+            "unidentifiedArchives": [],  # counted only: what cannot be read has no name, only a path
+            "unidentifiedArchivesTruncated": scan.unreadable > 0,
             "archivesFirstParty": 0,
             "firstPartyArchives": [],
             "firstPartyArchivesTruncated": False,
@@ -487,7 +511,7 @@ def _render(scan: _Scan, dismissed: set[str], triage: dict[str, VulnerabilityTri
 
 
 def _evidence(scan: _Scan) -> dict[str, Any]:
-    """BootUI ``DependencyReports.evidence`` (dismissals do not change it); coverage is always complete here."""
+    """BootUI ``DependencyReports.evidence`` (dismissals do not change it)."""
     if scan.status not in ("SCANNED", "PARTIAL"):
         return evidence()
     deps = scan.dependencies
@@ -500,6 +524,8 @@ def _evidence(scan: _Scan) -> dict[str, Any]:
         limitations.append("Some dependency queries were not completed.")
     if any(d.query_complete and not d.detail_complete for d in deps):
         limitations.append("Some advisory details were unavailable or could not be fully interpreted.")
+    if scan.unreadable:
+        limitations.append(f"Dependency inventory coverage is incomplete: {_unreadable_text(scan.unreadable)}.")
     if scan.packages_skipped > 0:
         limitations.append("Some inventory packages were excluded by the scan limit.")
     if any(not _known(f) for d in deps for f in d.findings):

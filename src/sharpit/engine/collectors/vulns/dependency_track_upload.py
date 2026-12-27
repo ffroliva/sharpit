@@ -17,7 +17,7 @@ from sharpit.engine.collectors.vulns.deadline import ScanDeadline
 from sharpit.engine.collectors.vulns.provider import ScanRequest
 from sharpit.engine.collectors.vulns.provider_support import as_object, failure_text, text_field
 from sharpit.engine.collectors.vulns.provider_transport import Kind, ProviderHttpError, ProviderTransport
-from sharpit.engine.masking import Exposure, Masker
+from sharpit.engine.masking import MASK, Masker
 
 DISPLAY_NAME = "OWASP Dependency-Track"
 _SETTING = "SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_"
@@ -25,8 +25,13 @@ _MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 INITIAL_POLL_SECONDS = 0.15
 MAX_POLL_SECONDS = 0.50
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
-_MASKER = Masker(Exposure.MASKED, True)  # under FULL too: a credential typed into a project setting is not one to show
-_NOT_SENT: tuple[Kind, ...] = ("address", "cleartext", "connect", "redirect", "tls")
+_NOT_SENT: tuple[Kind, ...] = ("address", "cleartext", "connect", "tls")
+_REPLACES = "; an upload replaces the project's component list."
+# 4.13.6 answers processing=false for a token it does not know, too, so the end of the analysis cannot be seen
+PROCESSED = (
+    " The server accepted the list and reports it as processed; sharpit cannot confirm that its analysis has ended, "
+    "so findings may be missing."
+)
 _POLL_STATUS_CAUSES = {
     401: f"authentication failed; check {_SETTING}API_KEY",
     403: "API key lacks required permissions such as VIEW_PORTFOLIO / VIEW_VULNERABILITY / BOM_UPLOAD",
@@ -39,15 +44,16 @@ class UploadError(Exception):
     """Fatal upload or workflow error; ``str()`` names the target when it may have received the package list."""
 
 
-def _shown(setting: str) -> str:
-    return _MASKER.mask_text(_CONTROL.sub("", setting).strip()) or ""
+def shown_setting(setting: str, api_key: str, masker: Masker) -> str:
+    """A project setting as a text may name it: without control characters and without a credential typed into it."""
+    return masker.mask_text(_CONTROL.sub("", setting).strip().replace(api_key, MASK)) or ""
 
 
 @dataclass(frozen=True)
 class UploadTarget:
     """Configured destination of a Dependency-Track BOM upload."""
 
-    host: str
+    label: str  # the server and the project, as every text about an upload names them
     project_uuid: str | None
     project_name: str
     project_version: str
@@ -57,26 +63,16 @@ class UploadTarget:
     def auto_creates(self) -> bool:
         return self.auto_create and self.project_uuid is None
 
-    def label(self) -> str:
-        """The server and the project, as every text about an upload names them."""
-        if self.project_uuid is not None:
-            return f"{self.host} (project {self.project_uuid})"
-        name, version = map(_shown, (self.project_name, self.project_version))
-        return f"{self.host} (project '{name}' version '{version}')"
-
     def announcement(self) -> str:
         """What a scan will do, for whoever is about to start it."""
         created = " A project that does not exist is created." if self.auto_creates else ""
         return (
-            f"A scan uploads the names and versions of all installed packages to {self.label()}, "
+            f"A scan uploads the names and versions of all installed packages to {self.label}, "
             f"which replaces the project's component list.{created}"
         )
 
-    def sent(self, verb: str = "were uploaded to") -> str:
-        return (
-            f" The names and versions of all installed packages {verb} {self.label()}; "
-            "an upload replaces the project's component list."
-        )
+    def sent(self, verb: str = "were uploaded to", effect: str = _REPLACES) -> str:
+        return f" The names and versions of all installed packages {verb} {self.label}{effect}"
 
 
 @dataclass(frozen=True)
@@ -106,7 +102,7 @@ def _upload_status_causes(target: UploadTarget) -> dict[int, str]:
 
 def _refusal(target: UploadTarget, detail: str) -> UploadResult:
     reason = (
-        f"the upload to {target.label()} was refused, because {detail} "
+        f"the upload to {target.label} was refused, because {detail} "
         "and an upload replaces the project's component list"
     )
     return UploadResult(uploaded=False, completed=False, reason=reason)
@@ -117,10 +113,7 @@ def _prepare_bom(target: UploadTarget, request: ScanRequest) -> str | UploadResu
     if not request.dependencies:
         return _refusal(target, "the dependency inventory is empty")
     if request.unreadable:
-        noun = "distribution" if request.unreadable == 1 else "distributions"
-        return _refusal(target, f"{request.unreadable} installed {noun} could not be read")
-    if not set(request.candidates).issubset(set(request.dependencies)):
-        return _refusal(target, "the dependency inventory is cut")
+        return _refusal(target, "the dependency inventory is incomplete")
     try:
         return encode_bom(request.dependencies)
     except ValueError:
@@ -145,9 +138,12 @@ def _submit_bom(transport: ProviderTransport, target: UploadTarget, encoded_bom:
             "PUT", "/api/v1/bom", _submit_payload(target, encoded_bom), _MAX_RESPONSE_BYTES, what
         )
     except ProviderHttpError as error:
-        # a refusal (4xx) changed nothing; after any other failure the server may have processed the list
-        unsent = error.kind in _NOT_SENT or (error.status is not None and error.status < 500)
-        note = "" if unsent else target.sent("may have reached")
+        if error.kind in _NOT_SENT:
+            note = ""
+        elif error.kind == "redirect" or (error.kind == "status" and (error.status or 0) < 500):
+            note = target.sent("were sent to", ", which did not accept them.")
+        else:  # the server may have processed the list
+            note = target.sent("may have reached")
         raise UploadError(failure_text(error, _upload_status_causes(target)) + note) from None
     token = text_field(as_object(answer), "token")
     if token is None:
