@@ -20,8 +20,8 @@ if TYPE_CHECKING:  # later tasks add these modules; the adapter owns the wiring
 
 
 WORK_LEFT_OUT: Final = (
-    "of the others only failed and slow work is listed, so totals are incomplete, and averages, percentiles and shares "
-    "lean toward slow work."
+    "of the others only failed and slow work is listed, so totals can be incomplete, and averages, percentiles and "
+    "shares can lean toward slow work."
 )
 
 
@@ -113,7 +113,10 @@ class CaptureState:
         if sampler is None or sampler.unsampled == 0:
             return []
         kept = sampler.sampled
-        return [f"Adaptive sampling kept {kept} of {kept + sampler.unsampled} requests; {of_the_others}"]
+        return [
+            f"Adaptive sampling kept {kept} of {kept + sampler.unsampled} requests since the application started; "
+            f"{of_the_others}"
+        ]
 
 
 def route_path(scope: Mapping[str, Any]) -> str:

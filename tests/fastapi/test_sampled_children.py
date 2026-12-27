@@ -569,8 +569,8 @@ def test_a_kept_statement_has_its_parent_in_live_activity(tmp_path: Path) -> Non
 
 
 LEFT_OUT_WARNING = (
-    "Adaptive sampling kept 0 of 2 routine requests: the others and their work are not listed, and the rates per "
-    "minute are not known."
+    "Adaptive sampling kept 0 of 2 requests since the application started; of the others routine requests and their "
+    "work are not listed, and the rates per minute are not known."
 )
 
 
@@ -655,8 +655,8 @@ def test_live_activity_buffer_feed_applies_sampling_rules(tmp_path: Path, query:
     assert kpis["latencySampleCount"] == 1
     assert kpis["errorRatePercent"] == 0.0
     assert (
-        "Adaptive sampling kept 1 of 2 routine requests: the others and their work are not listed, and the rates per "
-        "minute are not known."
+        "Adaptive sampling kept 1 of 2 requests since the application started; of the others routine requests and "
+        "their work are not listed, and the rates per minute are not known."
     ) in report["warnings"]
 
 
@@ -845,7 +845,11 @@ REPORTS: dict[str, Callable[[dict[str, Any]], list[str]]] = {
 
 @pytest.mark.parametrize(
     ("sampler", "says"),
-    [(None, []), (_ten_sampled(0), []), (_ten_sampled(90), ["Adaptive sampling kept 10 of 100 requests"])],
+    [
+        (None, []),
+        (_ten_sampled(0), []),
+        (_ten_sampled(90), ["Adaptive sampling kept 10 of 100 requests since the application started"]),
+    ],
     ids=["off", "none-left-out", "some-left-out"],
 )
 @pytest.mark.parametrize("path", REPORTS)
@@ -862,7 +866,9 @@ def test_the_route_summary_of_an_agent_says_when_requests_were_left_out(tmp_path
     world = World(tmp_path, _ten_sampled(90))
     tool = next(t for t in TOOLS if t.name == "get_http_routes")
     notes = tool.handler(SimpleNamespace(ctx=world.handle.context), {"limit": None})["notes"]
-    assert [text.split(";")[0] for text in notes if "sampling" in text] == ["Adaptive sampling kept 10 of 100 requests"]
+    assert [text.split(";")[0] for text in notes if "sampling" in text] == [
+        "Adaptive sampling kept 10 of 100 requests since the application started"
+    ]
 
 
 @pytest.mark.parametrize("left_out", [0, 90])
@@ -874,4 +880,20 @@ def test_the_runtime_rule_of_the_database_advisor_is_not_clean_once_requests_wer
     source = Source("db", "sqlite", "pysqlite", "AVAILABLE", None, {"tables": []})
     (read,) = _with_app_facts(world.handle.context, [source])
     outcome = rules_runtime.RULES[0].check(read)
-    assert ("Adaptive sampling kept 10 of 100 requests" in str(outcome)) is (left_out > 0)
+    assert ("Adaptive sampling kept 10 of 100 requests since the application started" in str(outcome)) is (left_out > 0)
+
+
+@pytest.mark.parametrize("path", [*REPORTS, "activity", "activity?source=buffers"])
+def test_sampling_warnings_state_that_counts_cover_the_run_since_startup_after_clear(tmp_path: Path, path: str) -> None:
+    world = World(tmp_path, _ten_sampled(90))
+    world.statement()
+    world.client.post("/sharpit/api/sql-trace/clear")
+    world.client.post("/sharpit/api/transactions/clear")
+    world.client.post("/sharpit/api/activity/journal/clear", json={"confirm": True})
+    world.client.get("/owners/1")
+    report = world.client.get(f"/sharpit/api/{path}").json()
+    warnings = REPORTS[path](report) if path in REPORTS else report["warnings"]
+    sampling = [text for text in warnings if "Adaptive sampling kept" in text]
+    assert len(sampling) == 1
+    assert "since the application started" in sampling[0]
+    assert "totals are incomplete" not in sampling[0]

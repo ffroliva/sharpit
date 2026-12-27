@@ -38,8 +38,8 @@ WINDOW_WARNING = (
     "open Live Activity."
 )
 LEFT_OUT_WARNING = (  # BootUI says how many it kept in Runtime Insights only
-    "Adaptive sampling kept {kept} of {total} routine requests: the others and their work are not listed, and the "
-    "rates per minute are not known."
+    "Adaptive sampling kept {kept} of {total} requests since the application started; of the others routine requests "
+    "and their work are not listed, and the rates per minute are not known."
 )
 
 Decided = tuple["FeedEvent", Decision]
