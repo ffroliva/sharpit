@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (361 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (360 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -910,7 +910,6 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (361 entries):
 | sampling | prop:bootui.runtime-journal.sampling.enabled | adapted | Off by default, where BootUI's is on: above the threshold, request values of some requests are not checked. An invalid value leaves sampling off. |
 | sampling | prop:bootui.runtime-journal.sampling.threshold-per-second | adapted | A value that is not a positive whole number takes the default of 100 and adds a warning, where BootUI raises it to 1. |
 | sampling | prop:bootui.runtime-journal.sampling.target-per-second | adapted | A value that is not a positive whole number takes the default of 50 and adds a warning, where BootUI raises it to 1. As in BootUI, one above the threshold is lowered to it. |
-| sampling | prop:bootui.runtime-journal.sampling.per-route-floor-per-second | adapted | A value that is not a positive whole number takes the default of 5 and adds a warning, where BootUI reads 0 and less as no floor. Without a floor a busy route can hide the others. As in BootUI, one above the target is lowered to it. |
 | sampling | journal:sampling-per-worker | adapted | Each worker process of the server has its own sampler, as it has its own journal: it counts the requests it receives and compares them with the threshold alone, so an application with four workers records up to four times the target. BootUI runs in one process. |
 | sampling | reports:left-out-requests | adapted | Once sampling left a request out, SQL Trace and its insights, Transactions, HTTP Exchanges with its route summary, and SQLAlchemy Statistics add a sentence with the number of requests that were kept and what of the others is listed. Their totals, averages and shares cover what was kept. BootUI says it in Runtime Insights only. |
 | sampling | http-exchanges:warnings | adapted | The report of HTTP Exchanges has a warnings list, empty while every request is recorded, where HttpExchangesReport has none. The page of the console does not show it yet; its route summary shows the same sentence. |

@@ -10,7 +10,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - `SHARPIT_RUNTIME_JOURNAL_SAMPLING_ENABLED=true`, ported from BootUI, records only some of the requests while more than
   `SHARPIT_RUNTIME_JOURNAL_SAMPLING_THRESHOLD_PER_SECOND` (100) arrive in a second, down to about
   `SHARPIT_RUNTIME_JOURNAL_SAMPLING_TARGET_PER_SECOND` (50) and at least
-  `SHARPIT_RUNTIME_JOURNAL_SAMPLING_PER_ROUTE_FLOOR_PER_SECOND` (5) of each route. A request that failed or was slow is
+  `SHARPIT_RUNTIME_JOURNAL_SAMPLING_PER_ROUTE_FLOOR_PER_SECOND` (5; 0 disables the floor) of each route. A request that failed or was slow is
   kept, every request counts for its route, and Runtime Insights reads only the requests recorded in full. It is off by
   default, where BootUI's is on, and a test session of the pytest plugin records every request. Each worker process
   decides alone. SQL Trace and its insights, Transactions, HTTP Exchanges, SQLAlchemy Statistics and the database rule

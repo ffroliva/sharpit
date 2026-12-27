@@ -371,8 +371,13 @@ def test_the_setting_installs_a_sampler_with_its_defaults() -> None:
 
 @pytest.mark.parametrize(
     ("threshold", "target", "floor", "used"),
-    [(80, 40, 3, (80, 40, 3)), (40, 80, 3, (40, 40, 3)), (40, 80, 90, (40, 40, 40))],
-    ids=["as-set", "target-above-the-threshold", "floor-above-the-target"],
+    [
+        (80, 40, 3, (80, 40, 3)),
+        (80, 40, 0, (80, 40, 0)),
+        (40, 80, 3, (40, 40, 3)),
+        (40, 80, 90, (40, 40, 40)),
+    ],
+    ids=["as-set", "zero-floor", "target-above-the-threshold", "floor-above-the-target"],
 )
 def test_the_sampler_has_the_rates_that_are_set(threshold: int, target: int, floor: int, used: object) -> None:
     sampler = _installed(

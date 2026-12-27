@@ -984,13 +984,38 @@ def test_an_unset_or_empty_sampling_setting_has_its_default(field: str, expected
     assert s.warnings == ()
 
 
-@pytest.mark.parametrize("raw", ["0", "-1", "many", "1.5"])
-@pytest.mark.parametrize("field", [field for field in SAMPLING_DEFAULTS if field.endswith("_per_second")])
-def test_a_sampling_rate_that_is_not_positive_takes_its_default_and_warns(field: str, raw: str):
+@pytest.mark.parametrize(
+    ("field", "raw"),
+    [
+        ("runtime_journal_sampling_threshold_per_second", "0"),
+        ("runtime_journal_sampling_target_per_second", "0"),
+        *(
+            (field, raw)
+            for field in SAMPLING_DEFAULTS
+            if field.endswith("_per_second")
+            for raw in ("-1", "many", "1.5")
+        ),
+    ],
+)
+def test_a_sampling_rate_that_is_not_valid_takes_its_default_and_warns(field: str, raw: str):
     env = f"SHARPIT_{field.upper()}"
     s = load_settings({}, {env: raw})
     assert getattr(s, field, None) == SAMPLING_DEFAULTS[field]
     assert f"Ignoring invalid {env} value '{raw}'" in s.warnings
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "env"),
+    [
+        ({}, {"SHARPIT_RUNTIME_JOURNAL_SAMPLING_PER_ROUTE_FLOOR_PER_SECOND": "0"}),
+        ({"runtime_journal_sampling_per_route_floor_per_second": 0}, {}),
+    ],
+    ids=["env-zero", "kwarg-zero"],
+)
+def test_sampling_per_route_floor_zero_means_no_floor(kwargs: dict[str, Any], env: dict[str, str]):
+    s = load_settings(kwargs, env)
+    assert s.runtime_journal_sampling_per_route_floor_per_second == 0
+    assert s.warnings == ()
 
 
 def test_an_invalid_sampling_switch_leaves_every_request_recorded():

@@ -359,7 +359,7 @@ SPECS: dict[str, tuple[_Parser, Any]] = {
     "runtime_journal_sampling_enabled": (parse_bool, False),
     "runtime_journal_sampling_threshold_per_second": (_int, None),
     "runtime_journal_sampling_target_per_second": (_int, None),
-    "runtime_journal_sampling_per_route_floor_per_second": (_int, None),
+    "runtime_journal_sampling_per_route_floor_per_second": (_non_negative_int, None),
     "agent_sensors": (_agent_sensors, None),
     "rest_api_naming_extra_action_words": (_rest_api_action_words, None),
     "rest_api_naming_ignored_words": (_rest_api_action_words, None),
