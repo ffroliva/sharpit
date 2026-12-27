@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sharpit.engine.capture.correlation import RequestInfo
+from sharpit.engine.capture.journal_events import CALL_ENDED_AT, RESPONSE_ENDED_AT
 from sharpit.engine.capture.routes import route_of
 from sharpit.engine.capture.streams import ChangeStream
 from sharpit.engine.masking import Masker
@@ -197,6 +198,8 @@ def http_event(
     ``perf_counter_ns`` start, the clock of the sql event's ``completedNanos``; the journal holds flat scalars);
     ``route`` is an extra label (BootUI derives it at read time with ``RouteLabel.of``); ``operation`` is null;
     ``path`` carries path-parameter values as ``HttpPayload.path`` does (masked at read);
+    ``responseEndedAt`` is the monotonic ``perf_counter_ns`` of the last response body byte (``None`` when no full
+    response body completed), next to ``callEndedAt`` (when the ASGI call returned or raised);
     ``childrenSampled`` is present only when it is false: a request the sampler left out, kept because of how it ended;
     ``noRoute`` is present only when it is true: a 404 that no declared route gave.
     ``started_ns`` and ``finished_ns`` are monotonic."""
@@ -206,6 +209,8 @@ def http_event(
         "epochMillis": started_epoch_ns // 1_000_000,
         "durationNanos": max(0, (info.finished_ns or info.started_ns) - info.started_ns),
         "startNanos": info.started_ns,
+        RESPONSE_ENDED_AT: info.response_ended_ns,
+        CALL_ENDED_AT: info.call_ended_ns,
         "traceId": traceparent_id(request_headers),
         "thread": threading.current_thread().name,
         "requestId": info.id,

@@ -6,10 +6,29 @@ from collections.abc import Mapping
 
 from sharpit.engine.capture.routes import route_of
 
+RESPONSE_ENDED_AT = "responseEndedAt"
+CALL_ENDED_AT = "callEndedAt"
+
 
 def text_or_none(value: object) -> str | None:
     """Return ``value`` if it is a non-empty ``str``, else ``None``."""
     return value if isinstance(value, str) and value else None
+
+
+def monotonic_ns(event: Mapping[str, object], key: str) -> int | None:
+    """Return a non-negative integer nanosecond timestamp at ``key``, else ``None``."""
+    value = event.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def response_ended_at(event: Mapping[str, object]) -> int | None:
+    """Monotonic ``perf_counter_ns`` of the last response body byte on an ``http`` event, else ``None``."""
+    return monotonic_ns(event, RESPONSE_ENDED_AT)
+
+
+def call_ended_at(event: Mapping[str, object]) -> int | None:
+    """Monotonic ``perf_counter_ns`` when the ASGI call returned on an ``http`` event, else ``None``."""
+    return monotonic_ns(event, CALL_ENDED_AT)
 
 
 def http_route(event: Mapping[str, object]) -> str | None:

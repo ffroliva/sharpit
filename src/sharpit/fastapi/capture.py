@@ -711,8 +711,11 @@ class CaptureMiddleware:
                         wiring.hook_failed("security event", exc)
                 REQUEST.reset(token)
                 try:
-                    finished = end_ns or time.perf_counter_ns()
+                    call_ended_ns = time.perf_counter_ns()
+                    finished = end_ns or call_ended_ns
                     info.finished_ns = finished
+                    info.response_ended_ns = end_ns
+                    info.call_ended_ns = call_ended_ns
                     info.call_returned = True  # dependency teardown and background tasks ran before this line
                     with _request_end_guard(wiring):
                         _end_request_sensors(self.ctx, info.id)
