@@ -237,10 +237,15 @@ def _has_yield_dependency(scope: Scope, app: object) -> bool:
     return False
 
 
-def _watch_dependency_exit(scope: Scope, app: object, on_exit: Callable[[object, object, object], None]) -> None:
-    stack = scope.get("fastapi_inner_astack")
-    if isinstance(stack, contextlib.AsyncExitStack) and _has_yield_dependency(scope, app):
-        stack.push(on_exit)
+def _watch_dependency_exit(
+    scope: Scope, wiring: CaptureWiring, on_exit: Callable[[object, object, object], None]
+) -> None:
+    try:
+        stack = scope.get("fastapi_inner_astack")
+        if isinstance(stack, contextlib.AsyncExitStack) and _has_yield_dependency(scope, wiring.app):
+            stack.push(on_exit)
+    except Exception as exc:  # noqa: BLE001
+        wiring.hook_failed("response", exc)
 
 
 def _after_response_error_class(exc: Exception) -> str:
@@ -715,6 +720,7 @@ class CaptureMiddleware:
 
             async def capture_send(message: Message) -> None:
                 nonlocal status, response_headers, size, end_ns
+                final_body = False
                 try:
                     kind = message["type"]
                     if kind == "http.response.start":
@@ -733,12 +739,13 @@ class CaptureMiddleware:
                             response_headers = message["headers"]
                     elif kind == "http.response.body":
                         size += len(message.get("body", b""))
-                        if not message.get("more_body", False) and end_ns is None:
-                            end_ns = time.perf_counter_ns()
-                            _watch_dependency_exit(scope, wiring.app, _mark_dep_exit)
+                        final_body = not message.get("more_body", False)
                 except Exception as exc:  # noqa: BLE001
                     wiring.hook_failed("response", exc)
                 await send(message)  # every chunk goes out as it comes: nothing is buffered
+                if final_body and end_ns is None and not client_left and status is not None and status >= 200:
+                    end_ns = time.perf_counter_ns()
+                    _watch_dependency_exit(scope, wiring, _mark_dep_exit)
 
             token = REQUEST.set(info)
             failed = cancelled = False
@@ -764,12 +771,13 @@ class CaptureMiddleware:
                 REQUEST.reset(token)
                 try:
                     call_ended_ns = time.perf_counter_ns()
-                    finished = end_ns or call_ended_ns
+                    response_ended_ns = None if (end_ns is None or client_left) else end_ns
+                    finished = response_ended_ns or call_ended_ns
                     info.finished_ns = finished
-                    info.response_ended_ns = end_ns
+                    info.response_ended_ns = response_ended_ns
                     info.call_ended_ns = call_ended_ns
                     info.dependency_exit_ns = dep_exit_ns
-                    if raised is not None and end_ns is not None:
+                    if raised is not None and response_ended_ns is not None:
                         info.after_response_error = _after_response_error_class(raised)
                         info.after_response_error_origin = (
                             ORIGIN_YIELD_DEPENDENCY
