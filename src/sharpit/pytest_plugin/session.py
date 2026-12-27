@@ -73,6 +73,25 @@ def record_call_completion(test: Any, report: Any) -> None:
     test.completed = report.passed and test.completed is not False
 
 
+def _phase_leaks(
+    item: Any, test: Any, report_obj: Any, canaries: tuple[tuple[str, str], ...]
+) -> list[tuple[str, str]] | None:
+    """Record phase state and return declared-secret leaks, or None when no gate evaluation runs for this report."""
+    if report_obj.when != "call":
+        record_other_phase(test, report_obj)
+        if report_obj.when == "teardown":
+            item.stash[_SECTIONS_BEFORE] = len(report_obj.sections)
+            return None
+        # a test that stops in its setup has no call report to carry the finding
+        if report_obj.passed:
+            return None
+        found = secret_output.leaks(report_obj, canaries, item.stash.get(_SECTIONS_BEFORE, 0))
+        return found or None
+    record_call_completion(test, report_obj)
+    test.outcome = report_obj.outcome
+    return secret_output.leaks(report_obj, canaries, item.stash.get(_SECTIONS_BEFORE, 0))
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item: Any, call: Any) -> Any:
     from sharpit import pytest_plugin
@@ -87,21 +106,9 @@ def pytest_runtest_makereport(item: Any, call: Any) -> Any:
         test = state.sink.current_test
         if test is None:
             return
-        if report_obj.when != "call":
-            record_other_phase(test, report_obj)
-            if report_obj.when == "teardown":
-                item.stash[_SECTIONS_BEFORE] = len(report_obj.sections)
-                return
-            # a test that stops in its setup has no call report to carry the finding
-            if report_obj.passed:
-                return
-            found = secret_output.leaks(report_obj, state.options.canaries, item.stash.get(_SECTIONS_BEFORE, 0))
-            if not found:
-                return
-        else:
-            record_call_completion(test, report_obj)
-            test.outcome = report_obj.outcome
-            found = secret_output.leaks(report_obj, state.options.canaries, item.stash.get(_SECTIONS_BEFORE, 0))
+        found = _phase_leaks(item, test, report_obj, state.options.canaries)
+        if found is None:
+            return
         budget = plugin.budget_for(
             item,
             state.options.max_queries,

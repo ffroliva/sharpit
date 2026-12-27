@@ -375,15 +375,19 @@ def pytest_load_initial_conftests(early_config: Any, parser: Any, args: list[str
         raise
 
 
+def _require_capture_plugins(config: Any) -> None:
+    manager = config.pluginmanager
+    for plugin in ("capturemanager", "logging-plugin"):
+        if not manager.has_plugin(plugin):
+            raise pytest.UsageError(f"sharpit: {secret_output.INI} needs pytest's {plugin} plugin to be registered")
+
+
 def pytest_sessionstart(session: Any) -> None:
     state = _state(session.config)
     if state is None:
         return
     if state.options.canaries:
-        manager = session.config.pluginmanager
-        for plugin in ("capturemanager", "logging-plugin"):
-            if not manager.has_plugin(plugin):
-                raise pytest.UsageError(f"sharpit: {secret_output.INI} needs pytest's {plugin} plugin to be registered")
+        _require_capture_plugins(session.config)
     key_errors: list[OSError | ValueError] = []
     try:
         identity_key = (
