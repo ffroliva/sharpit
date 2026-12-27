@@ -188,7 +188,9 @@ class _Call:
             elif work := self.place(end - max(0, took), end):
                 work.did[NOUNS[source]] += 1
                 work.wrote |= source == "sql" and _is_write(event)
-                if event.get("failed") is True:
+                if (
+                    event.get("failed") is True and source != "mail"
+                ):  # an email "fails" when the development trap holds it
                     work.errors.append(f"a failed {NOUNS[source]}")
 
     def transactions(self, events: Iterable[_Event], statements: Iterable[_Event]) -> None:
