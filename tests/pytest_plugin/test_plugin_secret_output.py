@@ -1,0 +1,113 @@
+"""``sharpit.secret-output``: a declared made-up secret in a test's output fails that test (issue 488)."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+
+from sharpit.engine.testsession.facts import PhaseFacts
+
+SECRET = "made-up-token-0123456789"
+INI = f"[pytest]\nsharpit_canaries =\n    api-token={SECRET}\n"
+SINKS = {
+    "log": "import logging\ndef test_a():\n    logging.getLogger('app').warning('header %s', VALUE)\n",
+    "log-traceback": (
+        "import logging\ndef test_a():\n    try: raise ValueError('header ' + VALUE)\n"
+        "    except ValueError: logging.getLogger('app').exception('request failed')\n"
+    ),
+    "stdout": "def test_a():\n    print('header', VALUE)\n    print('again', VALUE)\n",
+    "stderr": "import sys\ndef test_a():\n    print(VALUE, file=sys.stderr)\n",
+    "stdout-setup": ("import pytest\n@pytest.fixture\ndef client(): print(VALUE)\ndef test_a(client): pass\n"),
+}
+
+
+def _run(pytester: pytest.Pytester, body: str, *args: str, ini: str = INI) -> tuple[Any, list[dict[str, Any]]]:
+    pytester.makeini(ini)
+    pytester.makepyfile(f"VALUE = {SECRET!r}\n{body}")
+    result = pytester.runpytest_inprocess(
+        "--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report=report.json", *args
+    )
+    report = pytester.path / "report.json"
+    if not report.exists():
+        return result, []
+    data = json.loads(report.read_text(encoding="utf-8"))
+    findings = [f for f in data["findings"] if f["ruleId"] == "sharpit.secret-output"]
+    assert SECRET not in json.dumps(findings)
+    return result, findings
+
+
+@pytest.mark.parametrize("case", SINKS)
+def test_a_declared_secret_in_the_output_fails_the_test(pytester: pytest.Pytester, case: str) -> None:
+    result, findings = _run(pytester, SINKS[case])
+    result.assert_outcomes(failed=1)
+    [finding] = findings
+    assert "api-token" in finding["message"]
+    assert case.split("-")[0] in finding["message"]
+    [line] = [x for x in result.outlines if x.startswith("sharpit: sharpit.secret-output")]
+    assert SECRET not in line
+
+
+def test_each_sink_is_its_own_finding(pytester: pytest.Pytester) -> None:
+    _, findings = _run(pytester, "import sys\ndef test_a():\n    print(VALUE); print(VALUE, file=sys.stderr)\n")
+    assert len({f["fingerprint"] for f in findings}) == 2
+
+
+def test_other_output_passes_and_the_summary_names_the_gate(pytester: pytest.Pytester) -> None:
+    result, findings = _run(pytester, "def test_a():\n    print('api-token: ***')\n")
+    result.assert_outcomes(passed=1)
+    assert findings == []
+    assert "sharpit.secret-output" in result.stdout.str()
+
+
+def test_nothing_declared_checks_nothing_and_does_not_claim_to(pytester: pytest.Pytester) -> None:
+    result, findings = _run(pytester, "def test_a():\n    print(VALUE)\n", ini="[pytest]\n")
+    result.assert_outcomes(passed=1)
+    assert findings == []
+    assert "sharpit.secret-output" not in result.stdout.str()
+
+
+def test_report_only_lists_the_finding_and_passes(pytester: pytest.Pytester) -> None:
+    result, findings = _run(pytester, "def test_a():\n    print(VALUE)\n", "--sharpit-report-only")
+    result.assert_outcomes(passed=1)
+    assert len(findings) == 1
+
+
+def test_a_worker_reports_it_too(pytester: pytest.Pytester) -> None:
+    result, findings = _run(pytester, "def test_a():\n    print(VALUE)\n", "-n", "1")
+    result.assert_outcomes(failed=1)
+    assert len(findings) == 1
+
+
+@pytest.mark.parametrize(
+    ("lines", "says"),
+    [
+        ([SECRET], "line 1"),
+        ([f"={SECRET}"], "line 1"),
+        (["short=abc123"], "at least 12"),
+        ([f"a={SECRET}", f"a={SECRET}x"], "twice"),
+    ],
+)
+def test_a_bad_declaration_is_refused_without_its_value(pytester: pytest.Pytester, lines: list[str], says: str) -> None:
+    body = "".join(f"    {line}\n" for line in lines)
+    result, _ = _run(pytester, "def test_a(): pass\n", ini=f"[pytest]\nsharpit_canaries =\n{body}")
+    shown = result.stdout.str() + result.stderr.str()
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert "sharpit_canaries" in shown
+    assert says in shown
+    assert SECRET not in shown
+    assert "abc123" not in shown
+
+
+def test_no_capture_is_refused_because_nothing_would_be_checked(pytester: pytest.Pytester) -> None:
+    result, _ = _run(pytester, "def test_a():\n    print('x')\n", "-s")
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert "sharpit_canaries" in result.stdout.str() + result.stderr.str()
+
+
+def test_facts_of_an_earlier_worker_still_load() -> None:
+    data = PhaseFacts(secret_outputs=[("api-token", "log")]).to_json()
+    assert PhaseFacts.from_json(json.loads(json.dumps(data))).secret_outputs == [("api-token", "log")]
+    del data["secretOutputs"]
+    assert PhaseFacts.from_json(data).secret_outputs == []

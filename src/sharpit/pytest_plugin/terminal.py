@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any, cast
 
 from sharpit.engine.advisors.registry import ADVISORS
 from sharpit.engine.testsession.facts import SessionFacts
 from sharpit.engine.testsession.gates import ADVISOR as TEST_RUNTIME_GATES
-from sharpit.engine.testsession.gates import GATE_IDS, SWALLOWED, TEST_DOUBLE_NOTE
+from sharpit.engine.testsession.gates import GATE_IDS, SECRET_OUTPUT, SWALLOWED, TEST_DOUBLE_NOTE
 from sharpit.engine.testsession.outcome import unchecked_advisors
 from sharpit.engine.testsession.report import TEST_RUNTIME, finding_fails
 from sharpit.engine.testsession.sink import report_masker
@@ -74,7 +75,9 @@ def _write_summary(terminalreporter: Any, config: Any, state: Any, plugin: Any, 
     if would_fail is not None:
         terminalreporter.write_line(f"sharpit report-only: {would_fail} tests would fail, status {data['status']}")
     parts = state.parts if plugin._xdist_controller(config, state) else [state.sink.facts]
-    _write_coverage(terminalreporter, data, capture_note=_swallowed_capture_note(parts, len(state.missing_workers)))
+    gate_ids = [gate for gate in GATE_IDS if gate != SECRET_OUTPUT or state.options.canaries]
+    capture_note = _swallowed_capture_note(parts, len(state.missing_workers))
+    _write_coverage(terminalreporter, data, gate_ids=gate_ids, capture_note=capture_note)
 
 
 def _write_swallowed(terminalreporter: Any, findings: list[dict[str, Any]]) -> None:
@@ -131,12 +134,14 @@ def _swallowed_capture_note(parts: list[SessionFacts], missing_workers: int) -> 
     return f". {SWALLOWED} not attached on {len(unavailable)} of {len(parts) + missing_workers} processes: {reasons}"
 
 
-def _write_coverage(terminalreporter: Any, data: dict[str, Any], *, capture_note: str = "") -> None:
+def _write_coverage(
+    terminalreporter: Any, data: dict[str, Any], *, gate_ids: Sequence[str] = GATE_IDS, capture_note: str = ""
+) -> None:
     # advisors disabled leave no assessed app in the report, so the report alone decides
     try:
         not_ran = unchecked_advisors(data)
         ran = sorted(spec.id for spec in ADVISORS if spec.id not in {*not_ran, TEST_RUNTIME_GATES})
-        checked = [f"{TEST_RUNTIME_GATES} gates ({', '.join(GATE_IDS)})"]
+        checked = [f"{TEST_RUNTIME_GATES} gates ({', '.join(gate_ids)})"]
         checked.extend(f"{_advisor_name(advisor)} advisor" for advisor in ran)
         unchecked = [_advisor_name(advisor) for advisor in not_ran]
         terminalreporter.write_line(f"sharpit checked: {', '.join(checked)}{capture_note}")

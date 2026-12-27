@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +13,7 @@ from sharpit.engine.advisors.http_security import (
     parse_status_expectations,
 )
 from sharpit.engine.advisors.rules import SEVERITIES
+from sharpit.pytest_plugin import secret_output
 
 HEADER_OPTION = "--sharpit-required-response-header"
 STATUS_OPTION = "--sharpit-expected-status"
@@ -110,6 +111,9 @@ def _add_ini(parser: Any) -> None:
     )
     parser.addini("sharpit_required_response_headers", "METHOD ROUTE=HEADER lines", type="linelist", default=[])
     parser.addini("sharpit_expected_statuses", "METHOD ROUTE=STATUS[,STATUS...] lines", type="linelist", default=[])
+    parser.addini(
+        secret_output.INI, "label=value lines: made-up secrets no test output may hold", type="linelist", default=[]
+    )
     parser.addini("sharpit_require_reason", "Require a reason for accepted findings", type="bool", default=False)
 
 
@@ -134,6 +138,7 @@ class PluginOptions:
     http_required_headers: tuple[HeaderExpectation, ...] = ()
     http_expected_statuses: tuple[StatusExpectation, ...] = ()
     require_reason: bool = False
+    canaries: tuple[tuple[str, str], ...] = field(default=(), repr=False)
 
 
 def _value(config: Any, option: Any, name: str, default: Any) -> Any:
@@ -183,6 +188,13 @@ def _http_security(
     return observe, headers, statuses
 
 
+def _canaries(config: Any, option: Any) -> tuple[tuple[str, str], ...]:
+    canaries = secret_output.parse_canaries(_lines(config, option, "", secret_output.INI))
+    if canaries and getattr(option, "capture", None) == "no":
+        raise ValueError(f"{secret_output.INI} needs captured output: remove -s (--capture=no)")
+    return canaries
+
+
 def resolve(config: Any) -> PluginOptions:
     from sharpit.pytest_plugin.session import register_worker_apps  # lazy: keeps options import-light
 
@@ -227,4 +239,5 @@ def resolve(config: Any) -> PluginOptions:
         required_headers,
         expected_statuses,
         bool(_value(config, option, "require_reason", False)),
+        _canaries(config, option) if enabled else (),
     )

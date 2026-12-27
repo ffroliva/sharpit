@@ -108,6 +108,29 @@ To clear an entry that stays inconclusive, for example one whose test was delete
 also drops entries carried for an advisor that did not run in full, or delete its row from the baseline file, found by
 the fingerprint the report lists.
 
+## Secrets in test output
+
+`sharpit.secret-output` fails a test when a made-up secret you declared appears in what the test wrote. It is off until
+you declare one in the pytest configuration:
+
+```toml
+[tool.pytest.ini_options]
+log_level = "DEBUG"
+sharpit_canaries = ["api-token=made-up-token-0123456789"]
+```
+
+Use the same value in the tests, for example as the token of a fake server or in a request header. The gate reads the
+log records, stdout and stderr that pytest captured during the test's setup and call. The finding names the label and
+where it appeared, never the value.
+
+- Declare made-up values only, never a real secret. A value needs at least 12 characters.
+- pytest captures log records from the root logger's level up, which is `WARNING` by default. `log_level = "DEBUG"`
+  includes the rest.
+- With `-s` nothing is captured, so sharpit refuses to start instead of passing without a check.
+- Files and network requests are not read, and only the code your tests run is checked. A pass means that no declared
+  secret was seen, not that none can leak.
+- pytest itself prints a failed test's captured output, and other sharpit findings may quote an exception message.
+
 ## Accepted findings and required reasons
 
 Individual tests can accept findings using `@pytest.mark.sharpit(...)`:

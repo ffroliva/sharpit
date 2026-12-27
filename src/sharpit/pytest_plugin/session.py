@@ -12,8 +12,9 @@ try:
 except ImportError:  # pluggy before the public re-export
     from pluggy._result import Result
 
+from sharpit.engine.testsession.facts import PhaseFacts
 from sharpit.engine.testsession.partial import partial_run
-from sharpit.pytest_plugin import swallowed
+from sharpit.pytest_plugin import secret_output, swallowed
 from sharpit.pytest_plugin.apps import TEST_FILES, reconcile_workers
 from sharpit.pytest_plugin.paths import relativize_sql_locations
 
@@ -100,6 +101,8 @@ def pytest_runtest_makereport(item: Any, call: Any) -> Any:
         sqla.apply_relationship_facts(test)
         sqla.apply_unbounded_read_facts(test)
         relativize_sql_locations(test, item.config.rootpath)
+        if found := secret_output.leaks(report_obj, state.options.canaries):
+            test.phases.setdefault("call", PhaseFacts()).secret_outputs = found
         findings = plugin.gates.evaluate_test(
             test,
             budget,

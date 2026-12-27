@@ -20,7 +20,8 @@ N_PLUS_ONE = "sharpit.n-plus-one"
 EXCEPTION = "sharpit.exception"
 SWALLOWED = "sharpit.swallowed-exception"
 UNBOUNDED_READ = "sharpit.unbounded-read"
-GATE_IDS = (MAX_QUERIES, N_PLUS_ONE, EXCEPTION, SWALLOWED, UNBOUNDED_READ)
+SECRET_OUTPUT = "sharpit.secret-output"  # noqa: S105
+GATE_IDS = (MAX_QUERIES, N_PLUS_ONE, EXCEPTION, SWALLOWED, UNBOUNDED_READ, SECRET_OUTPUT)
 # said by a swallowed-exception finding whose exception a test double raised (issue 68); the severity is unchanged
 TEST_DOUBLE_NOTE = "a test double raised this, so this code path did not run"
 # a relationship site that starts with this names the declaration, not the load: no application frame was on the stack
@@ -304,6 +305,23 @@ def _annotate_baseline(found: list[Finding], baseline: Mapping[str, int | None])
     return annotated
 
 
+def _secret_output_findings(
+    call: PhaseFacts, node: str, dismissed: Collection[str], dismissed_pairs: Collection[tuple[str, str]]
+) -> list[Finding]:
+    return [
+        _finding(
+            SECRET_OUTPUT,
+            sink,
+            f"the declared secret '{label}' reached the test's {sink} output; mask it where it is written",
+            node,
+            dismissed,
+            f"{label}:{sink}",
+            dismissed_pairs,
+        )
+        for label, sink in call.secret_outputs
+    ]
+
+
 def evaluate_test(
     facts: TestFacts,
     budget: Budget,
@@ -322,4 +340,5 @@ def evaluate_test(
     found.extend(_exception_findings(call, node, budget, dismissed, dismissed_pairs))
     found.extend(_swallowed_findings(call, budget, node, dismissed, dismissed_pairs))
     found.extend(_unbounded_read_findings(call, budget, node, dismissed, dismissed_pairs))
+    found.extend(_secret_output_findings(call, node, dismissed, dismissed_pairs))
     return found if baseline is None else _annotate_baseline(found, baseline)

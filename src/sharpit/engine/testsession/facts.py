@@ -210,6 +210,8 @@ class PhaseFacts:
     unbounded_reads: list[UnboundedReadFact] = field(default_factory=list[UnboundedReadFact])
     # repeated-SELECT group -> (first application site, batched-query suggestion), for groups with no relationship
     statement_sites: dict[str, tuple[str | None, str]] = field(default_factory=dict[str, tuple[str | None, str]])
+    # (label, sink) of a declared made-up secret seen in the test's output; the value itself is never kept
+    secret_outputs: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -225,6 +227,7 @@ class PhaseFacts:
             "swallowed": [fact.to_json() for fact in self.swallowed],
             "unboundedReads": [fact.to_json() for fact in self.unbounded_reads],
             "statementSites": {k: list(v) for k, v in self.statement_sites.items()},
+            "secretOutputs": [list(v) for v in self.secret_outputs],
         }
 
     @classmethod
@@ -242,6 +245,7 @@ class PhaseFacts:
             [SwallowedFact.from_json(fact) for fact in data.get("swallowed", [])],
             [UnboundedReadFact.from_json(fact) for fact in data.get("unboundedReads", [])],
             {k: (v[0], v[1]) for k, v in data.get("statementSites", {}).items()},
+            [(v[0], v[1]) for v in data.get("secretOutputs", [])],
         )
 
 
