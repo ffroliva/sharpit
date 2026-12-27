@@ -22,9 +22,14 @@ and the project uses [Semantic Versioning](https://semver.org/).
   When the application is not found or a lookup fails, the findings stay and the scan is `PARTIAL`.
 - `SHARPIT_VULNERABILITIES_PROVIDER=dependency-track`, ported from BootUI, reads the findings of one OWASP
   Dependency-Track project for the installed packages. It needs the server address, an API key with `VIEW_PORTFOLIO` and
-  `VIEW_VULNERABILITY`, and the project (`SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_*`). It only reads: no bill of
-  materials is uploaded. A package that is not in the project, or a list that was not read in full, makes the scan
-  `PARTIAL`.
+  `VIEW_VULNERABILITY`, and the project (`SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_*`). By default it only reads. A
+  package that is not in the project, or a list that was not read in full, makes the scan `PARTIAL`.
+- `SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_UPLOAD_BOM` (default `false`), ported from BootUI, uploads a CycloneDX bill
+  of materials to the Dependency-Track project before each scan, which replaces the component list of the project. It
+  holds the name, version and package URL of all installed packages, and nothing is uploaded when one of them cannot be
+  read. The report before the scan, the tool list of the command line and the result name the server and the project.
+  `SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_AUTO_CREATE` (default `false`) also creates a project given by name and
+  version.
 - `GET /sharpit/api/database-connection-pools/sizing`, the read tool `get_database_connection_pool_sizing` and
   `sharpit db pool-sizing`, ported from BootUI, say for each SQLAlchemy pool what the recorded checkouts show about its
   maximum size: `INSUFFICIENT_EVIDENCE`, `NO_RESIZE_NEEDED` under the observed traffic, or `SHORTEN_HOLD_TIME_FIRST`.
