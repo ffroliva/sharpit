@@ -173,13 +173,15 @@ def test_xdist_flaky_rerun_keeps_baselined_secret_output_inconclusive(pytester: 
 
 @pytest.mark.parametrize("workers", [(), ("-n1",)], ids=["serial", "xdist"])
 def test_a_leak_that_moves_to_the_teardown_is_not_fixed(pytester: pytest.Pytester, workers: tuple[str, ...]) -> None:
+    # in its own process: a database driver that another test imported makes the run unknown, and writes no baseline
     def compared(body: str) -> list[int]:
-        result, _ = _run(pytester, body, *workers, "--sharpit-baseline=old.json")
+        result, _ = _run(pytester, body, *workers, "--sharpit-baseline=old.json", own_process=True)
         assert result.ret == 0
         found = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))["baseline"]
         return [found[key] for key in ("existing", "new", "fixed", "inconclusive")]
 
-    _run(pytester, "def test_a(): print(VALUE)\n", *workers, REPORT_ONLY, "--sharpit-write-baseline=old.json")
+    write = (*workers, REPORT_ONLY, "--sharpit-write-baseline=old.json")
+    _run(pytester, "def test_a(): print(VALUE)\n", *write, own_process=True)
     moved = _fixture("yield; print(VALUE)")
     assert compared(f"import pytest\n{moved}") == [1, 0, 0, 0]
     assert compared("def test_a(): pass\n") == [0, 0, 1, 0]
@@ -206,6 +208,7 @@ def test_a_section_of_another_plugin_does_not_hide_a_leak_of_the_rerun(pytester:
 CHILD = "def test_a(): subprocess.run([sys.executable, '-c', f'print({VALUE!r})'], check=True)"
 NOT_READ = {  # what the run itself says it does not read
     "capsys": "def test_a(capsys): print(VALUE); capsys.readouterr()",
+    "capfd": "def test_a(capfd): print(VALUE); capfd.readouterr()",
     "capture disabled": "def test_a(capsys):\n    with capsys.disabled(): print(VALUE)",
     "a module": "print(VALUE)\ndef test_a(): pass",
     "a debug record": "def test_a(): logging.getLogger('app').debug(VALUE)",
@@ -236,10 +239,10 @@ def test_the_run_says_what_the_gate_does_not_read(pytester: pytest.Pytester, cas
 def test_a_child_process_is_read_or_the_run_says_it_is_not(
     pytester: pytest.Pytester, capture: str, workers: tuple[str, ...]
 ) -> None:
-    body = f"import subprocess, sys\n{CHILD}\ndef test_b(): pass\n"
+    body = f"import os, subprocess, sys\n{CHILD}\ndef test_b(): os.write(1, VALUE.encode())  # as C code writes\n"
     result, findings = _run(pytester, body, f"--capture={capture}", *workers, own_process=True)
     said = [line for line in _limits(pytester, result) if "child processes" in line]
-    assert (len(findings), len(said)) == ((1, 0) if capture == "fd" else (0, 1))
+    assert (len(findings), len(said)) == ((2, 0) if capture == "fd" else (0, 1))
 
 
 def test_plugin_options_repr_hides_declared_secrets(pytester: pytest.Pytester) -> None:

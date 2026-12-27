@@ -258,7 +258,6 @@ def test_the_terminal_and_the_sarif_log_name_the_same_advisors_as_not_checked() 
         "tool": {"name": "sharpit", "version": "0"},
         "findings": [],
         "warnings": [],
-        "gates": {"secretOutput": True},
         "advisors": [
             {"advisor": "rest-api", "status": "PASSED", "reason": None, "apps": [assessed], "findings": []},
             {"advisor": "security", "status": "UNKNOWN", "reason": "boom", "apps": [], "findings": []},

@@ -153,22 +153,22 @@ def _swallowed_capture_note(parts: list[SessionFacts], missing_workers: int) -> 
 
 
 def _write_coverage(terminalreporter: Any, data: dict[str, Any], *, capture_note: str = "") -> None:
+    off = [] if data.get("gates", {}).get("secretOutput") else [SECRET_OUTPUT]  # until a value is declared
     # advisors disabled leave no assessed app in the report, so the report alone decides
     try:
         not_ran = unchecked_advisors(data)
         ran = sorted(spec.id for spec in ADVISORS if spec.id not in {*not_ran, TEST_RUNTIME_GATES})
-        off = [] if data.get("gates", {}).get("secretOutput") else [SECRET_OUTPUT]  # until a value is declared
         gates = [gate for gate in GATE_IDS if gate not in off]
         checked = [f"{TEST_RUNTIME_GATES} gates ({', '.join(gates)})"]
         checked.extend(f"{_advisor_name(advisor)} advisor" for advisor in ran)
-        unchecked = [*(_advisor_name(advisor) for advisor in not_ran), *off]
+        unchecked = [_advisor_name(advisor) for advisor in not_ran]
         terminalreporter.write_line(f"sharpit checked: {', '.join(checked)}{capture_note}")
     except Exception:  # noqa: BLE001
         terminalreporter.write_line("sharpit could not list what it checked")
         unchecked = [_advisor_name(spec.id) for spec in ADVISORS if spec.id != TEST_RUNTIME_GATES]
     terminalreporter.write_line(
         "sharpit did not check: "
-        f"{', '.join(unchecked)}; routes and SQL your tests did not exercise; "
+        f"{'; '.join([', '.join(unchecked), *off])}; routes and SQL your tests did not exercise; "
         "security testing (sharpit does no attack or penetration testing)"
     )
 
