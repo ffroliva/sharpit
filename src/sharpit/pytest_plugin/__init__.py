@@ -7,6 +7,7 @@ import logging
 import os
 import sys
 from collections import Counter as Counter  # compatibility seam: terminal.py resolves it here
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
@@ -27,6 +28,7 @@ from sharpit.engine.capture.correlation import TEST
 from sharpit.engine.capture.lockfree import LockFreeHandler
 from sharpit.engine.collectors.restapi.service import assess as assess  # compatibility seam for apps.py
 from sharpit.engine.sources import dispatch, sqlite
+from sharpit.engine.spi import ApiModel
 from sharpit.engine.sqltext import load_key
 from sharpit.engine.testsession import gates as gates
 from sharpit.engine.testsession import outcome
@@ -561,12 +563,7 @@ def pytest_runtest_teardown(item: Any, nextitem: Any) -> Any:
     finally:
         if phase is not None:
             try:
-                model_fn = (
-                    (lambda app: _apps.model_of(app, phase[0].sink.masker))
-                    if _model_of is _apps.model_of
-                    else _model_of
-                )
-                phase[0].sink.snapshot_apps(model_fn)
+                phase[0].sink.snapshot_apps(_model_for(phase[0]))
             except Exception as exc:  # noqa: BLE001
                 _record_hook_failure(phase[0].sink, exc)
         _phase_done(phase)
@@ -605,11 +602,20 @@ def _refresh_report_after_hook_failure(state: _State, config: Any, warning: str)
         _record_hook_failure(state.sink, write_exc)
 
 
+def _model_for(state: _State) -> Callable[[object], ApiModel]:
+    if _model_of is not _apps.model_of:
+        return _model_of
+
+    def _snapshot(app: object) -> ApiModel:
+        return _apps.model_of(app, state.sink.masker)
+
+    return _snapshot
+
+
 def _final_facts(state: _State) -> SessionFacts:
     sink = state.sink
     try:
-        model_fn = (lambda app: _apps.model_of(app, sink.masker)) if _model_of is _apps.model_of else _model_of
-        sink.snapshot_apps(model_fn, force=True)
+        sink.snapshot_apps(_model_for(state), force=True)
     except Exception as exc:  # noqa: BLE001
         _record_hook_failure(sink, exc)
     facts = sink.facts

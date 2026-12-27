@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal, NamedTuple, cast
 
 from sharpit.engine.advisors.findings import AdvisorRun, Finding, assessed_in_part, partial_notes
 from sharpit.engine.advisors.registry import ADVISORS
@@ -293,7 +293,7 @@ def unchecked_advisors(report: Mapping[str, Any]) -> list[str]:
 def unchecked_gates(report: Mapping[str, Any]) -> list[str]:
     """Test-runtime gate ids that did not run: the terminal's and SARIF's one list."""
     gates = report.get("gates")
-    if isinstance(gates, Mapping) and gates.get("secretOutput") is False:
+    if isinstance(gates, Mapping) and cast("Mapping[str, Any]", gates).get("secretOutput") is False:
         return [SECRET_OUTPUT]
     return []
 
