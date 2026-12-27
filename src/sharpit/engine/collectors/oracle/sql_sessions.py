@@ -74,11 +74,13 @@ STATEMENTS_SCHEMA_SCOPED = (
     " s.application_wait_time, s.buffer_gets, s.disk_reads, s.sorts"
     " FROM SYS.V_$SQLSTATS s"
     " WHERE (s.con_id = 0 OR s.con_id = TO_NUMBER(SYS_CONTEXT('USERENV', 'CON_ID')))"
+    " AND s.sql_text NOT LIKE '/* sharpit:%'"
     " AND EXISTS ("
     "SELECT 1 FROM SYS.V_$SQL c"
     " WHERE c.sql_id = s.sql_id"
     " AND c.con_id = s.con_id"
     " AND c.parsing_schema_name = :schema"
+    " AND c.command_type IN (2, 3, 6, 7, 47, 189)"
     ")"
     " ORDER BY s.elapsed_time DESC, s.sql_id"
     " FETCH FIRST :cap ROWS ONLY"
@@ -92,6 +94,8 @@ STATEMENTS_SQLAREA_FALLBACK = (
     " FROM SYS.V_$SQLAREA"
     " WHERE (con_id = 0 OR con_id = TO_NUMBER(SYS_CONTEXT('USERENV', 'CON_ID')))"
     " AND parsing_schema_name = :schema"
+    " AND command_type IN (2, 3, 6, 7, 47, 189)"
+    " AND sql_text NOT LIKE '/* sharpit:%'"
     " ORDER BY elapsed_time DESC, sql_id"
     " FETCH FIRST :cap ROWS ONLY"
 )
@@ -99,11 +103,12 @@ STATEMENTS_SQLAREA_FALLBACK = (
 # without sql_text: nothing here can leave out a statement that holds a password
 STATEMENTS_CONTAINER_FALLBACK = (
     "/* sharpit:oracle */ SELECT sql_id, plan_hash_value, force_matching_signature, version_count,"
-    " sql_text, executions, parse_calls, fetches, rows_processed,"
+    " executions, parse_calls, fetches, rows_processed,"
     " elapsed_time, cpu_time, user_io_wait_time, concurrency_wait_time,"
     " application_wait_time, buffer_gets, disk_reads, sorts"
     " FROM SYS.V_$SQLSTATS"
     " WHERE (con_id = 0 OR con_id = TO_NUMBER(SYS_CONTEXT('USERENV', 'CON_ID')))"
+    " AND sql_text NOT LIKE '/* sharpit:%'"
     " ORDER BY elapsed_time DESC, sql_id"
     " FETCH FIRST :cap ROWS ONLY"
 )

@@ -37,6 +37,8 @@ COLUMNS = (
 SIGNATURE = 18446744073709551610
 FIRST = "SELECT * FROM ORDERS WHERE SECRET = 'hunter2' AND CODE = q'[O'Brien]'"
 SECOND = "SELECT * FROM ORDERS WHERE SECRET = 'other' AND CODE = 'Smith'"
+SCRUBBED = "SELECT * FROM ORDERS WHERE SECRET = ? AND CODE = ?"
+MASKED = f"SELECT * FROM ORDERS WHERE SECRET = {MASK} AND CODE = ?"  # the masker hides what a SECRET is compared with
 ORDERS = [
     ("sql0000000001", 111222333, SIGNATURE, 1, FIRST, 50, 50, 100, 1000, 250000, 120000, 80000, 0, 50000, 4000, 25, 2),
     ("sql0000000002", 111222333, SIGNATURE, 1, SECOND, 10, 10, 10, 100, 50000, 30000, 20000, 0, 0, 800, 5, 1),
@@ -79,11 +81,12 @@ def _texts(current: State) -> list[str | None]:
 
 # ported: OracleInsightServiceTests.collectsPrivilegedSectionsComputesDeltasAndRedactsStatementLiterals
 @pytest.mark.parametrize(
-    ("exposure", "mask"), [(Exposure.FULL, True), (Exposure.MASKED, False), (Exposure.MASKED, True)]
+    ("exposure", "mask", "text"),
+    [(Exposure.FULL, True, SCRUBBED), (Exposure.MASKED, False, SCRUBBED), (Exposure.MASKED, True, MASKED)],
 )
-def test_the_statements_of_the_schema_without_their_literals(exposure: Exposure, mask: bool) -> None:
+def test_the_statements_of_the_schema_without_their_literals(exposure: Exposure, mask: bool, text: str) -> None:
     current = _collect(ORDERS, masker=Masker(exposure, mask), exposure=exposure)
-    assert _texts(current) == ["SELECT * FROM ORDERS WHERE SECRET = ? AND CODE = ?"] * 2
+    assert _texts(current) == [text] * 2
     assert [(s["literalVariantCount"], s["rowsPerFetch"]) for s in current.statements] == [(2, 10.0), (2, 10.0)]
     assert current.conn.sent == [(getattr(sql, SCHEMA), {"schema": "APP", "cap": 101})]
 
@@ -99,7 +102,7 @@ def test_the_numbers_of_a_statement() -> None:
             "planCount": 1,
             "schemaName": "APP",
             "scope": "SELECTED_SCHEMA",
-            "sqlText": "SELECT * FROM ORDERS WHERE SECRET = ? AND CODE = ?",
+            "sqlText": MASKED,
             "executions": "50",
             "parseCalls": "50",
             "fetches": "100",
@@ -136,15 +139,16 @@ def test_a_count_of_variants_and_an_average_need_their_numbers(
     assert [(s["literalVariantCount"], s["averageElapsedMs"]) for s in current.statements] == [(variants, average)]
 
 
-@pytest.mark.parametrize(("timed", "elapsed", "waited"), [(True, 250.0, 0.0), (None, 250.0, None), (False, None, None)])
-def test_a_time_that_was_not_measured_is_unknown(
-    timed: bool | None, elapsed: float | None, waited: float | None
-) -> None:
+@pytest.mark.parametrize(
+    ("timed", "times"), [(True, (250.0, 5.0, 0.0)), (None, (250.0, 5.0, None)), (False, (None, None, None))]
+)
+def test_a_time_that_was_not_measured_is_unknown(timed: bool | None, times: tuple[float | None, ...]) -> None:
     current = state(FakeOracleConnection({getattr(sql, SCHEMA): (COLUMNS, ORDERS[:1])}))
     current.timed = timed
     statements.collect(current)
-    shown = [(s["totalElapsedMs"], s["concurrencyWaitMs"], s["executions"]) for s in current.statements]
-    assert shown == [(elapsed, waited, "50")]
+    shown = [(s["totalElapsedMs"], s["averageElapsedMs"], s["concurrencyWaitMs"]) for s in current.statements]
+    assert shown == [times]
+    assert [s["executions"] for s in current.statements] == ["50"]
 
 
 # ---- where the statements come from ---------------------------------------------------------------------------------
@@ -154,7 +158,7 @@ def test_without_the_cursors_the_statements_come_from_the_sql_area() -> None:
     current = _collect(ORDERS, DENIED)
     assert _sent(current) == [SCHEMA, AREA]
     assert [(s["scope"], s["schemaName"]) for s in current.statements] == [("SELECTED_SCHEMA", "APP")] * 2
-    assert _texts(current) == ["SELECT * FROM ORDERS WHERE SECRET = ? AND CODE = ?"] * 2
+    assert _texts(current) == [MASKED] * 2
     assert (_section(current)["reason"], _section(current)["scope"]) == (None, "SELECTED_SCHEMA")
 
 
