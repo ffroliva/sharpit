@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import inspect
 import logging
 import os
 import sys
@@ -33,6 +32,7 @@ from sharpit.engine.capture.mail import HOOK as MAIL_HOOK
 from sharpit.engine.capture.mail import ensure_wrapped as ensure_mail_wrapped
 from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
 from sharpit.engine.capture.securitylogs import attach as attach_security_logs
+from sharpit.engine.capture.transaction_journal import failure_class
 from sharpit.engine.capture.transactions import SOURCE as TRANSACTIONS_SOURCE
 from sharpit.engine.capture.transactions import TransactionRecorder
 from sharpit.engine.collectors.sideeffects.arming import arm_sensors
@@ -221,54 +221,17 @@ def _nothing() -> None:
     return None
 
 
-def _is_yield_callable(call: object) -> bool:
-    if call is None:
-        return False
-    unwrapped = inspect.unwrap(cast("Callable[..., Any]", call)) if callable(call) else call
-    if inspect.isgeneratorfunction(unwrapped) or inspect.isasyncgenfunction(unwrapped):
-        return True
-    if not isinstance(call, type) and callable(call):
-        inner = inspect.getattr_static(type(call), "__call__", None)
-        return inspect.isgeneratorfunction(inner) or inspect.isasyncgenfunction(inner)
-    return False
-
-
-def _has_yield_dependency(scope: Scope, app: object) -> bool:
-    route = scope.get("route")
-    dependant = getattr(route, "dependant", None)
-    deps = getattr(dependant, "dependencies", None)
-    if not deps:
-        return False
-    raw_overrides = getattr(app, "dependency_overrides", None)
-    overrides: Mapping[object, object] | None = (
-        cast("Mapping[object, object]", raw_overrides) if isinstance(raw_overrides, Mapping) else None
-    )
-    pending = list(deps)
-    while pending:
-        dep = pending.pop()
-        call: object = getattr(dep, "call", None)
-        resolved: object = overrides.get(call, call) if overrides is not None else call
-        if _is_yield_callable(resolved):
-            return True
-        if sub := getattr(dep, "dependencies", None):
-            pending.extend(sub)
-    return False
-
-
 def _watch_dependency_exit(
     scope: Scope, wiring: CaptureWiring, on_exit: Callable[[object, object, object], None]
 ) -> None:
+    """Call ``on_exit`` before the first ``yield`` dependency of the request exits. FastAPI keeps their exits on this
+    stack; without one (or without the stack's own list, a detail of ``contextlib``) nothing is marked."""
     try:
         stack = scope.get("fastapi_inner_astack")
-        if isinstance(stack, contextlib.AsyncExitStack) and _has_yield_dependency(scope, wiring.app):
+        if getattr(stack, "_exit_callbacks", None) and isinstance(stack, contextlib.AsyncExitStack):
             stack.push(on_exit)
     except Exception as exc:  # noqa: BLE001
         wiring.hook_failed("response", exc)
-
-
-def _after_response_error_class(exc: Exception) -> str:
-    cls = type(exc)
-    return cls.__qualname__ if cls.__module__ in ("builtins", "") else f"{cls.__module__}.{cls.__qualname__}"
 
 
 def wiring_of(ctx: SharpitContext) -> CaptureWiring | None:
@@ -721,6 +684,7 @@ class CaptureMiddleware:
             size = 0
             end_ns: int | None = None
             dep_exit_ns: int | None = None
+            answered_exc: object = None  # being handled when the response ended: it came first
             pre_dep_exc: object = None
             disconnected = client_left = False  # client_left: before the answer was whole
 
@@ -738,7 +702,7 @@ class CaptureMiddleware:
                 return message
 
             async def capture_send(message: Message) -> None:
-                nonlocal status, response_headers, size, end_ns
+                nonlocal status, response_headers, size, end_ns, answered_exc
                 final_body = False
                 try:
                     kind = message["type"]
@@ -762,8 +726,9 @@ class CaptureMiddleware:
                 except Exception as exc:  # noqa: BLE001
                     wiring.hook_failed("response", exc)
                 await send(message)  # every chunk goes out as it comes: nothing is buffered
-                if final_body and end_ns is None and not client_left and status is not None and status >= 200:
+                if final_body and end_ns is None and not client_left:
                     end_ns = time.perf_counter_ns()
+                    answered_exc = sys.exception()
                     _watch_dependency_exit(scope, wiring, _mark_dep_exit)
 
             token = REQUEST.set(info)
@@ -792,19 +757,26 @@ class CaptureMiddleware:
                     call_ended_ns = time.perf_counter_ns()
                     response_ended_ns = None if (end_ns is None or client_left) else end_ns
                     dep_exit = cast("int | None", dep_exit_ns)  # set by _mark_dep_exit; pyright cannot see the closure
-                    dep_exc = cast("object", pre_dep_exc)
                     finished = response_ended_ns or call_ended_ns
                     info.finished_ns = finished
                     info.response_ended_ns = response_ended_ns
                     info.call_ended_ns = call_ended_ns
                     info.dependency_exit_ns = dep_exit
-                    if raised is not None and response_ended_ns is not None:
-                        info.after_response_error = _after_response_error_class(raised)
+                    # an error middleware answers an exception and raises it again: that one came before the response.
+                    # When another task sent the answer it cannot be told apart, so none is claimed after a 5xx.
+                    if (
+                        raised is not None
+                        and response_ended_ns
+                        and raised is not cast("object", answered_exc)
+                        and (sent or 500) < 500
+                    ):
+                        info.after_response_error = failure_class(raised)
                         info.after_response_error_origin = (
                             ORIGIN_YIELD_DEPENDENCY
-                            if dep_exit is not None and raised is not dep_exc
+                            if dep_exit is not None and raised is not cast("object", pre_dep_exc)
                             else ORIGIN_BACKGROUND_TASK
                         )
+                    pre_dep_exc = answered_exc = None  # their tracebacks hold this frame
                     info.call_returned = True  # dependency teardown and background tasks ran before this line
                     with _request_end_guard(wiring):
                         _end_request_sensors(self.ctx, info.id)

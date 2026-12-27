@@ -208,7 +208,8 @@ def http_event(
     ``route`` is an extra label (BootUI derives it at read time with ``RouteLabel.of``); ``operation`` is null;
     ``path`` carries path-parameter values as ``HttpPayload.path`` does (masked at read);
     ``responseEndedAt`` is the monotonic ``perf_counter_ns`` of the last response body byte (``None`` when no full
-    response body completed), next to ``callEndedAt`` (when the ASGI call returned or raised);
+    response body completed), next to ``callEndedAt`` (when the ASGI call returned or raised); ``durationNanos`` ends
+    with it, so it includes handing the last body part to the server;
     ``childrenSampled`` is present only when it is false: a request the sampler left out, kept because of how it ended;
     ``noRoute`` is present only when it is true: a 404 that no declared route gave.
     ``started_ns`` and ``finished_ns`` are monotonic."""
