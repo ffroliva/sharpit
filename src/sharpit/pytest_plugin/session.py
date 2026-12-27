@@ -56,6 +56,9 @@ def register_worker_apps(config: Any) -> None:
         manager.register(WorkerApps(), WORKER_APPS)
 
 
+_SECTIONS_BEFORE = pytest.StashKey[int]()  # output sections of the item's earlier attempts
+
+
 def record_other_phase(test: Any, report: Any) -> None:
     if report.when == "setup":
         test.completed = None  # a rerun reuses the same facts
@@ -86,6 +89,8 @@ def pytest_runtest_makereport(item: Any, call: Any) -> Any:
             return
         if report_obj.when != "call":
             record_other_phase(test, report_obj)
+            if report_obj.when == "teardown":
+                item.stash[_SECTIONS_BEFORE] = len(report_obj.sections)
             return
         record_call_completion(test, report_obj)
         test.outcome = report_obj.outcome
@@ -101,7 +106,7 @@ def pytest_runtest_makereport(item: Any, call: Any) -> Any:
         sqla.apply_relationship_facts(test)
         sqla.apply_unbounded_read_facts(test)
         relativize_sql_locations(test, item.config.rootpath)
-        if found := secret_output.leaks(report_obj, state.options.canaries):
+        if found := secret_output.leaks(report_obj, state.options.canaries, item.stash.get(_SECTIONS_BEFORE, 0)):
             test.phases.setdefault("call", PhaseFacts()).secret_outputs = found
         findings = plugin.gates.evaluate_test(
             test,

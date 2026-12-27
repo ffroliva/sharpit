@@ -7,7 +7,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- `pytest --sharpit` can fail a test that writes a secret to its output. Declare made-up secrets in `sharpit_canaries`; the new `sharpit.secret-output` gate looks for them in the captured log records, stdout and stderr. Off until a secret is declared (#488).
+- `pytest --sharpit` can fail a test that writes a secret to its output. Declare made-up secrets in `sharpit_canaries`; the new `sharpit.secret-output` gate looks for them in the log records, stdout and stderr pytest captured during a test's setup and call. Off until a secret is declared (#488).
 - `SHARPIT_VULNERABILITIES_PROVIDER=nexus-iq`, ported from BootUI, asks a Sonatype Nexus IQ server (Sonatype Lifecycle)
   for the advisories of the installed packages. It needs the server address, a user name and a token
   (`SHARPIT_VULNERABILITIES_NEXUS_IQ_*`), and no registered application. A package that Nexus IQ does not recognize, or

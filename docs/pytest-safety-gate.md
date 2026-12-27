@@ -126,7 +126,11 @@ where it appeared, never the value.
 - Declare made-up values only, never a real secret. A value needs at least 12 characters.
 - pytest captures log records from the root logger's level up, which is `WARNING` by default. `log_level = "DEBUG"`
   includes the rest.
-- With `-s` nothing is captured, so sharpit refuses to start instead of passing without a check.
+- With `-s` or `-p no:logging` output is not captured, so sharpit refuses to start instead of passing without a check.
+- Not read: output that a test captures itself (`capsys`, `capfd`, `subtests`), output of a fixture's teardown, Python
+  warnings, log records of a logger with `propagate = False`, and values passed to a log call through `extra=`.
+- The setup output of a shared fixture belongs to the test that ran the fixture first. With another test order or with
+  `pytest-xdist`, the finding can move to another test, and a baseline then reports it as new.
 - Files and network requests are not read, and only the code your tests run is checked. A pass means that no declared
   secret was seen, not that none can leak.
 - pytest itself prints a failed test's captured output, and other sharpit findings may quote an exception message.

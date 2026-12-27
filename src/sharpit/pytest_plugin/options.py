@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from sharpit.engine.advisors.http_security import (
     HeaderExpectation,
     StatusExpectation,
@@ -189,9 +191,15 @@ def _http_security(
 
 
 def _canaries(config: Any, option: Any) -> tuple[tuple[str, str], ...]:
-    canaries = secret_output.parse_canaries(_lines(config, option, "", secret_output.INI))
+    try:
+        lines = _lines(config, option, "", secret_output.INI)
+    except (TypeError, pytest.UsageError):  # pytest's message repeats the setting
+        raise ValueError(f"{secret_output.INI} must be a list of label=value lines") from None
+    canaries = secret_output.parse_canaries(lines)
     if canaries and getattr(option, "capture", None) == "no":
         raise ValueError(f"{secret_output.INI} needs captured output: remove -s (--capture=no)")
+    if canaries and config.pluginmanager.is_blocked("logging"):
+        raise ValueError(f"{secret_output.INI} needs pytest's log capture: remove -p no:logging")
     return canaries
 
 

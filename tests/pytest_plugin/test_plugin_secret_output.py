@@ -92,12 +92,37 @@ def test_a_worker_reports_it_too(pytester: pytest.Pytester) -> None:
     assert len(findings) == 1
 
 
+def test_an_entry_of_a_label_no_longer_declared_is_not_fixed(pytester: pytest.Pytester) -> None:
+    body = "def test_a():\n    print(VALUE)\n"
+    _run(pytester, body, "--sharpit-report-only", "--sharpit-write-baseline=old.json", own_process=True)
+    other = "[pytest]\nsharpit_canaries =\n    db-password=another-made-up-value\n"
+    _run(pytester, body, "--sharpit-baseline=old.json", ini=other, own_process=True)
+    report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
+    assert report["baseline"]["fixed"] == 0
+
+
+def test_an_entry_whose_secret_is_gone_is_fixed(pytester: pytest.Pytester) -> None:
+    _run(
+        pytester,
+        "def test_a():\n    print(VALUE)\n",
+        "--sharpit-report-only",
+        "--sharpit-write-baseline=old.json",
+        own_process=True,
+    )
+    _run(pytester, "def test_a():\n    print('***')\n", "--sharpit-baseline=old.json", own_process=True)
+    report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
+    assert report["baseline"]["fixed"] == 1
+
+
 @pytest.mark.parametrize(
     ("lines", "says"),
     [
         ([SECRET], "line 1"),
         ([f"={SECRET}"], "line 1"),
         (["short=abc123"], "at least 12"),
+        ([f"{SECRET}=="], "at least 12"),
+        ([f'a="{SECRET}"'], "quote or a comment"),
+        ([f"a={SECRET}  # fake server"], "quote or a comment"),
         ([f"a={SECRET}", f"a={SECRET}x"], "twice"),
     ],
 )
@@ -116,6 +141,29 @@ def test_no_capture_is_refused_because_nothing_would_be_checked(pytester: pytest
     result, _ = _run(pytester, "def test_a():\n    print('x')\n", "-s")
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     assert "sharpit_canaries" in result.stdout.str() + result.stderr.str()
+
+
+def test_no_log_capture_is_refused_too(pytester: pytest.Pytester) -> None:
+    result, _ = _run(pytester, "def test_a(): pass\n", "-p", "no:logging", own_process=True)
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert "no:logging" in result.stdout.str() + result.stderr.str()
+
+
+def test_a_setting_of_the_wrong_type_is_refused_without_its_value(pytester: pytest.Pytester) -> None:
+    pytester.makepyprojecttoml(f'[tool.pytest]\nsharpit_canaries = "api-token={SECRET}"\n')
+    pytester.makepyfile("def test_a(): pass\n")
+    result = pytester.runpytest_inprocess("--sharpit", "--sharpit-no-advisors")
+    shown = result.stdout.str() + result.stderr.str()
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert "must be a list" in shown
+    assert SECRET not in shown
+
+
+def test_a_clean_rerun_is_not_blamed_for_the_first_attempt(pytester: pytest.Pytester) -> None:
+    body = "seen = []\ndef test_a():\n    seen.append(1)\n    if len(seen) == 1:\n        raise OSError(print(VALUE))\n"
+    result, findings = _run(pytester, body, "--reruns=1")
+    assert result.ret == pytest.ExitCode.OK
+    assert findings == []
 
 
 def test_facts_of_an_earlier_worker_still_load() -> None:
