@@ -304,6 +304,15 @@ def test_an_email_and_an_ai_call_after_the_response_are_work_and_only_the_failed
         assert {c[2] for c in found["GET /ai/{status}"][1]} == {"1 AI call"}
 
 
+@pytest.mark.parametrize("source", ["rest-client", "messaging"])
+def test_the_check_says_that_calls_and_messages_which_nothing_records_are_not_counted(source: str) -> None:
+    journal = RuntimeJournal(sources=("http", "sql"))
+    _offer_request(journal, "plain")
+    check = _check(InsightsService(journal).report())
+    assert check["status"] == "EVALUATED"
+    assert f"Without the {source} source, which the runtime journal does not record" in str(check["reason"])
+
+
 def test_withheld_request_ids_make_the_check_not_applicable() -> None:
     journal = RuntimeJournal(sources=("http", "sql"), masker=Masker(Exposure.METADATA_ONLY, True))
     _offer_request(journal, "r1")
@@ -1162,7 +1171,7 @@ def test_a_commit_is_reported_when_its_write_ran_on_another_thread(engine: Any) 
         insert = next(event for event in journal.records("sql") if "INSERT" in str(event["sql"]))
         assert insert["thread"] not in (transaction["thread"], transaction["endThread"])
         service = insights_service(ctx)
-        assert _check(service.report())["reason"] is None
+        assert "committed while" not in str(_check(service.report())["reason"])
         found = _reported(service)
         if not EXITS_AFTER_RESPONSE:
             assert found == {}
@@ -1263,7 +1272,16 @@ def test_the_duration_ends_with_the_answer_when_the_client_had_left_before_it() 
         assert event["startNanos"] + event["durationNanos"] <= answered[0]
 
 
-@pytest.mark.parametrize("point", ["the end of the response", "the first exit"])
+@pytest.mark.parametrize(
+    "point",
+    [
+        "the end of the response",
+        pytest.param(
+            "the first exit",
+            marks=pytest.mark.skipif(not EXITS_AFTER_RESPONSE, reason="FastAPI before 0.118 runs no exit after it"),
+        ),
+    ],
+)
 def test_a_mark_that_fails_never_reaches_the_application(
     point: str, engine: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -44,8 +44,9 @@ TITLE = "Work after the response"
 MINIMUM_TIER = "REQUEST_ID"
 READS: frozenset[str] = frozenset({"http"})
 SQL, COMMIT = "SQL statement", "commit"
-NOUNS = {"sql": SQL, "mail": "email", "ai": "AI call"}
-EVIDENCE_SOURCES = ("sql", "transaction", "exception", "mail", "ai")  # BootUI's REST calls and messages: no producer
+NOUNS = {"sql": SQL, "rest-client": "REST call", "messaging": "message", "mail": "email", "ai": "AI call"}
+# REST calls and messages have no producer yet: the check says that their evidence is not counted
+EVIDENCE_SOURCES = ("sql", "transaction", "exception", "mail", "ai", "rest-client", "messaging")
 OPTIONAL_READS: frozenset[str] = frozenset(EVIDENCE_SOURCES)
 IMPLEMENTED = True
 
