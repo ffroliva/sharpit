@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 import pytest
 
 from conftest import SideEffectGuard
+from sharpit.engine.collectors.vulns import snyk as snyk_module
 from sharpit.engine.collectors.vulns.inventory import Package, inventory
 from vulns.loopback import Serve, reply
 from vulns.nexusiq import CVSS3, CVSS4, Scan, ids, only, row
@@ -252,13 +253,25 @@ def test_a_base_path_of_its_own_is_kept(serve: Serve, scan: SnykScan) -> None:
 
 @pytest.mark.parametrize(
     "link",
-    ["{rest}?offset=1", "{plain}?offset=1", "{base}{rest}?offset=1", {"href": "{plain}?offset=1", "meta": {}}],
-    ids=["from the host", "from the root", "absolute", "object"],
+    [
+        "{rest}?offset=1",
+        "{plain}?offset=1",
+        "{base}{rest}?offset=1",
+        {"href": "{plain}?offset=1", "meta": {}},
+        "{lower_hex}?offset=1",
+    ],
+    ids=["from the host", "from the root", "absolute", "object", "lowercase percent-encoding"],
 )
 def test_a_link_to_the_same_issues_is_followed(link: Any, serve: Serve, scan: SnykScan) -> None:
     snyk = Snyk()
     server = serve(snyk)
-    forms = {"rest": issues_path(), "plain": issues_path(root=""), "base": server.base_uri}
+    rest = issues_path()
+    forms = {
+        "rest": rest,
+        "plain": issues_path(root=""),
+        "base": server.base_uri,
+        "lower_hex": rest.replace("%3A", "%3a").replace("%2F", "%2f").replace("%40", "%40"),
+    }
     shown = {**link, "href": link["href"].format(**forms)} if isinstance(link, dict) else link.format(**forms)
     snyk.pages = {"lib": [answer(issue("A-1"), link=shown), answer(issue("A-2"))]}
     report = scan(server)
@@ -397,6 +410,57 @@ def test_a_later_page_that_fails_keeps_the_findings(serve: Serve, scan: SnykScan
     assert ids(report) == ["A-1"]
     assert report["scan"]["message"] == f"{CUT} returned HTTP 404."
     assert row(report)["assessment"]["queryComplete"] is False
+
+
+def test_an_unreadable_issue_on_an_earlier_page_keeps_the_package_incomplete(serve: Serve, scan: SnykScan) -> None:
+    pages = [
+        answer(issue("A-1"), {"attributes": {"title": "No id"}}, link=f"{issues_path()}?offset=1"),
+        answer(issue("A-2")),
+    ]
+    report = scan(serve(Snyk(lib=pages)))
+    assert ids(report) == ["A-1", "A-2"]
+    assert report["scan"]["status"] == "PARTIAL"
+    assert report["scan"]["message"] == f"{DONE}, but some issues could not be read or are about another package."
+    assert row(report)["assessment"]["queryComplete"] is False
+
+
+def test_a_confirmed_earlier_page_keeps_the_package_known_when_a_later_page_is_empty(
+    serve: Serve, scan: SnykScan
+) -> None:
+    pages = [answer(link=f"{issues_path()}?offset=1"), {**answer(), "meta": {}}]
+    report = scan(serve(Snyk(lib=pages)))
+    assert report["scan"]["status"] == "SCANNED"
+    assert row(report)["assessment"]["queryComplete"] is True
+
+
+def test_a_later_page_stopped_after_another_workers_refusal_is_truncated(
+    serve: Serve, scan: SnykScan, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorded = threading.Event()
+
+    class TrackedEvent(threading.Event):
+        def set(self) -> None:
+            super().set()
+            recorded.set()
+
+    monkeypatch.setattr(snyk_module, "Event", TrackedEvent)
+    page_one = json.dumps(answer(issue("A-1"), link=f"{issues_path()}?offset=1")).encode()
+
+    def handler(request: BaseHTTPRequestHandler) -> None:
+        if "other" in request.path:
+            reply(b"{}", 429)(request)
+            return
+        recorded.wait(5)
+        reply(page_one, 200)(request)
+
+    server = serve(handler)
+    report = scan(server, LIB, OTHER)
+    assert ids(report) == ["A-1"]
+    assert report["scan"]["status"] == "PARTIAL"
+    assert "some package issue pages were truncated" in report["scan"]["message"]
+    assert f"{QUERY} was stopped after a refusal." in report["scan"]["message"]
+    assert row(report)["assessment"]["queryComplete"] is False
+    assert all("offset=1" not in path for _method, path, _headers, _body in server.requests)
 
 
 # --- matching --------------------------------------------------------------------------------------------------------
@@ -591,6 +655,23 @@ def test_the_first_refusal_stops_the_scan(status: int, serve: Serve, scan: SnykS
     assert report["scan"]["status"] == "ERROR"
     assert len(server.requests) <= 8  # the ones that were already under way
     assert canary not in json.dumps(report)
+
+
+@pytest.mark.parametrize("status", REFUSALS)
+def test_the_single_flight_lock_is_released_after_a_refusal(status: int, serve: Serve, scan: SnykScan) -> None:
+    def respond(handler: BaseHTTPRequestHandler) -> None:
+        if len(server.requests) == 1:
+            reply(b"{}", status)(handler)
+            return
+        reply(json.dumps(answer()).encode(), 200)(handler)
+
+    server = serve(respond)
+    service = scan.service(LIB, BASE_URI=server.base_uri)
+    failed = service.scan()
+    assert failed["scan"]["status"] == "ERROR"
+    recovered = service.scan()
+    assert recovered["scan"]["status"] == "SCANNED"
+    assert row(recovered)["assessment"]["queryComplete"] is True
 
 
 def test_a_refusal_after_some_answers_is_partial(serve: Serve, scan: SnykScan) -> None:
