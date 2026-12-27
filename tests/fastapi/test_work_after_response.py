@@ -805,7 +805,42 @@ def test_streaming_response_sql_between_chunks_is_not_after_response_while_backg
         handle.uninstall_capture()
 
 
-def test_client_disconnect_during_stream_or_final_send_is_not_after_response(engine: Any) -> None:
+async def _recv_empty() -> dict[str, Any]:
+    return {"type": "http.request", "body": b"", "more_body": False}
+
+
+async def _recv_disconnect() -> dict[str, Any]:
+    return {"type": "http.disconnect"}
+
+
+async def _send_noop(_message: dict[str, Any]) -> None:
+    return None
+
+
+async def _run_mid_stream_disconnect(app: FastAPI, path: str) -> None:
+    chunk_sent = asyncio.Event()
+
+    async def recv_mid() -> dict[str, Any]:
+        await chunk_sent.wait()
+        return {"type": "http.disconnect"}
+
+    async def send_mid(message: dict[str, Any]) -> None:
+        if message["type"] == "http.response.body" and message.get("body") == b"first":
+            chunk_sent.set()
+
+    await app(_http_scope("GET", path), recv_mid, send_mid)
+
+
+async def _run_broken_final_send(app: FastAPI, path: str) -> None:
+    async def send_broken(message: dict[str, Any]) -> None:
+        if message["type"] == "http.response.body":
+            raise ConnectionResetError("client closed socket")
+
+    with pytest.raises(ConnectionResetError):
+        await app(_http_scope("GET", path), _recv_empty, send_broken)
+
+
+def _disconnect_app(engine: Any) -> FastAPI:
     app = FastAPI()
 
     def cleanup_sql() -> Iterator[Any]:
@@ -857,43 +892,18 @@ def test_client_disconnect_during_stream_or_final_send_is_not_after_response(eng
             conn.exec_driver_sql("INSERT INTO items (id, name) VALUES (34, 'late-after-disconnect')")
 
     app.add_route("/raw-disconnect", _RawAsgi(raw_after_disconnect), methods=["GET"])
+    return app
 
+
+def test_client_disconnect_during_stream_or_final_send_is_not_after_response(engine: Any) -> None:
+    app = _disconnect_app(engine)
     handle = install(app, enabled="ON", show_banner=False, config_scan=False, engines=[engine])
     try:
 
         async def _run_disconnects() -> None:
-            # Case A: mid-stream http.disconnect
-            chunk_sent = asyncio.Event()
-
-            async def recv_mid() -> dict[str, Any]:
-                await chunk_sent.wait()
-                return {"type": "http.disconnect"}
-
-            async def send_mid(message: dict[str, Any]) -> None:
-                if message["type"] == "http.response.body" and message.get("body") == b"first":
-                    chunk_sent.set()
-
-            await app(_http_scope("GET", "/stream-disconnect"), recv_mid, send_mid)
-
-            # Case B: transport raises ConnectionResetError on final http.response.body send
-            async def recv_once() -> dict[str, Any]:
-                return {"type": "http.request", "body": b"", "more_body": False}
-
-            async def send_broken(message: dict[str, Any]) -> None:
-                if message["type"] == "http.response.body":
-                    raise ConnectionResetError("client closed socket")
-
-            with pytest.raises(ConnectionResetError):
-                await app(_http_scope("GET", "/send-fails"), recv_once, send_broken)
-
-            # Case C: client disconnects on receive before the final body frame is sent
-            async def recv_disconnect() -> dict[str, Any]:
-                return {"type": "http.disconnect"}
-
-            async def send_noop(_message: dict[str, Any]) -> None:
-                return None
-
-            await app(_http_scope("GET", "/raw-disconnect"), recv_disconnect, send_noop)
+            await _run_mid_stream_disconnect(app, "/stream-disconnect")
+            await _run_broken_final_send(app, "/send-fails")
+            await app(_http_scope("GET", "/raw-disconnect"), _recv_disconnect, _send_noop)
 
         asyncio.run(_run_disconnects())
         journal = handle.context.capture.journal
@@ -912,7 +922,7 @@ def test_client_disconnect_during_stream_or_final_send_is_not_after_response(eng
         handle.uninstall_capture()
 
 
-def test_head_request_and_304_without_body_produce_no_false_after_response(engine: Any) -> None:
+def _head_and_304_app(engine: Any) -> FastAPI:
     app = FastAPI()
 
     def get_db() -> Iterator[Any]:
@@ -961,7 +971,11 @@ def test_head_request_and_304_without_body_produce_no_false_after_response(engin
 
     app.add_route("/raw-304", _RawAsgi(raw_headers_only), methods=["GET"])
     app.add_route("/raw-head", _RawAsgi(raw_headers_only), methods=["HEAD"])
+    return app
 
+
+def test_head_request_and_304_without_body_produce_no_false_after_response(engine: Any) -> None:
+    app = _head_and_304_app(engine)
     handle = install(app, enabled="ON", show_banner=False, config_scan=False, engines=[engine])
     try:
         client = TestClient(app)
@@ -970,14 +984,8 @@ def test_head_request_and_304_without_body_produce_no_false_after_response(engin
         assert client.get("/not-modified").status_code == 304
 
         async def _run_raw() -> None:
-            async def recv_once() -> dict[str, Any]:
-                return {"type": "http.request", "body": b"", "more_body": False}
-
-            async def send_noop(_message: dict[str, Any]) -> None:
-                return None
-
-            await app(_http_scope("GET", "/raw-304"), recv_once, send_noop)
-            await app(_http_scope("HEAD", "/raw-head"), recv_once, send_noop)
+            await app(_http_scope("GET", "/raw-304"), _recv_empty, _send_noop)
+            await app(_http_scope("HEAD", "/raw-head"), _recv_empty, _send_noop)
 
         asyncio.run(_run_raw())
         journal = handle.context.capture.journal
