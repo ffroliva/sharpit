@@ -699,6 +699,14 @@ def test_a_connection_that_cannot_be_put_back_is_discarded_and_named(clock: Any,
     assert engine.pool.checkedout() == 0
 
 
+def test_a_refused_connection_that_cannot_be_put_back_is_discarded_too(driver: str) -> None:
+    server = _server(user="SYS", fail={"ROLLBACK": ["ORA-00600"]})
+    ctx, engine = _one(server, driver)
+    assert _shown(_read(ctx)) == _failed(UNREAD)
+    assert engine.pool.checkedout() == 0
+    assert [connection for connection in server.connections if not connection.closed] == []
+
+
 # --- what a failure says ---------------------------------------------------------------------------------------------
 
 
