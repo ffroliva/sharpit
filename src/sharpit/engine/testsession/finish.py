@@ -112,7 +112,7 @@ def finish(
             "failOnSeverity": options.fail_on,
             "allowUnknown": options.allow_unknown,
             "maxUnattributedPercent": options.max_unattributed,
-            **({"secretOutput": True} if options.secret_output else {}),
+            "secretOutput": options.secret_output,
         },
         version=version,
         now_ms=now_ms,

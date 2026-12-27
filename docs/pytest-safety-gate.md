@@ -116,7 +116,8 @@ the fingerprint the report lists.
 ## Secrets in test output
 
 `sharpit.secret-output` fails a test when a made-up secret you declared appears in what the test wrote. It is off until
-you declare one in the pytest configuration:
+you declare one in the pytest configuration; until then the report holds `"secretOutput": false` under `gates`, and the
+terminal names the gate after `sharpit did not check:`.
 
 ```toml
 [tool.pytest.ini_options]

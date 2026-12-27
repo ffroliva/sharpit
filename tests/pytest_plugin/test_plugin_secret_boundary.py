@@ -217,7 +217,7 @@ def test_no_declared_value_can_mask_a_key_that_is_read_back() -> None:
 
 
 def test_an_undeclared_run_writes_the_same_bytes(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The golden file was written by the plugin as it was before the gate; the time and the version are cut."""
+    """The golden file holds what a run writes that declares no value; the time and the version are cut."""
     monkeypatch.setenv("SHARPIT_IDENTITY_KEY", "0123456789abcdef" * 4)
     monkeypatch.setenv("COLUMNS", "80")
     pytester.makeini("[pytest]\n")

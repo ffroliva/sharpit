@@ -157,11 +157,11 @@ def _write_coverage(terminalreporter: Any, data: dict[str, Any], *, capture_note
     try:
         not_ran = unchecked_advisors(data)
         ran = sorted(spec.id for spec in ADVISORS if spec.id not in {*not_ran, TEST_RUNTIME_GATES})
-        # the secret gate is off, and not listed, until a value is declared
-        gates = [g for g in GATE_IDS if g != SECRET_OUTPUT or data.get("gates", {}).get("secretOutput")]
+        off = [] if data.get("gates", {}).get("secretOutput") else [SECRET_OUTPUT]  # until a value is declared
+        gates = [gate for gate in GATE_IDS if gate not in off]
         checked = [f"{TEST_RUNTIME_GATES} gates ({', '.join(gates)})"]
         checked.extend(f"{_advisor_name(advisor)} advisor" for advisor in ran)
-        unchecked = [_advisor_name(advisor) for advisor in not_ran]
+        unchecked = [*(_advisor_name(advisor) for advisor in not_ran), *off]
         terminalreporter.write_line(f"sharpit checked: {', '.join(checked)}{capture_note}")
     except Exception:  # noqa: BLE001
         terminalreporter.write_line("sharpit could not list what it checked")

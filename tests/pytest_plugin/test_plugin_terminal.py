@@ -144,6 +144,8 @@ def test_summary_says_what_the_run_checked(pytester: pytest.Pytester) -> None:
     not_checked = next((line for line in stdout.splitlines() if line.startswith("sharpit did not check:")), "")
     assert "sharpit.n-plus-one" in checked
     assert "REST API" in checked
+    assert "sharpit.secret-output" not in checked
+    assert "sharpit.secret-output" in not_checked  # no made-up secret is declared
     assert "security" in not_checked
     assert "routes and SQL your tests did not exercise" in not_checked
     assert "security testing" in not_checked
@@ -256,6 +258,7 @@ def test_the_terminal_and_the_sarif_log_name_the_same_advisors_as_not_checked() 
         "tool": {"name": "sharpit", "version": "0"},
         "findings": [],
         "warnings": [],
+        "gates": {"secretOutput": True},
         "advisors": [
             {"advisor": "rest-api", "status": "PASSED", "reason": None, "apps": [assessed], "findings": []},
             {"advisor": "security", "status": "UNKNOWN", "reason": "boom", "apps": [], "findings": []},
