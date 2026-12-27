@@ -36,6 +36,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
   of materials to the Dependency-Track project before each scan, which replaces the component list of the project. It
   holds the name, version and package URL of all installed packages, and nothing is uploaded when one of them cannot be
   read. The report before the scan, the tool list of the command line and the result name the server and the project.
+  sharpit cannot confirm that the analysis on the server has ended, and the result says so.
   `SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_AUTO_CREATE` (default `false`) also creates a project given by name and
   version.
 - `GET /sharpit/api/database-connection-pools/sizing`, the read tool `get_database_connection_pool_sizing` and
@@ -247,6 +248,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A vulnerability scan is `PARTIAL`, with incomplete coverage, when an installed distribution has no readable name or
+  version, for every provider. The message, also before the first scan, says how many there are. Such a distribution was
+  left out without a word, or its error ended the scan.
 - An installed distribution whose metadata raises a read error no longer ends the package inventory of the
   Vulnerabilities panel: the other packages are listed and scanned.
 - With FastAPI 0.166 and later, the Beans page lists the application's own lifespan again instead of a FastAPI internal.

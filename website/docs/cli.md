@@ -146,7 +146,7 @@ Additional database utilities:
 - `sharpit fastapi-security`: Security dependencies, authentication filter chains, and `authenticationMechanismFound` (`springSecurityPresent` is a separate field: whether a FastAPI application was found to inspect).
 - `sharpit sqlalchemy-statistics list`: SQLAlchemy engine and pool execution totals.
 - `sharpit sqlalchemy-statistics enable`: Enable SQLAlchemy statistics collection (action).
-- `sharpit tools`: List tools advertised by the target application catalog.
+- `sharpit tools`: List tools advertised by the target application catalog. Below the table, it names the server and the project that a vulnerability scan changes, when an upload is configured.
 - `sharpit mcp status`: Display MCP server status and endpoint URL.
 - `sharpit mcp enable`: Enable the application's MCP endpoint (action).
 - `sharpit mcp disable`: Disable the application's MCP endpoint (action).
