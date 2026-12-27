@@ -224,12 +224,15 @@ def _has_yield_dependency(scope: Scope, app: object) -> bool:
     deps = getattr(dependant, "dependencies", None)
     if not deps:
         return False
-    overrides = getattr(app, "dependency_overrides", None)
+    raw_overrides = getattr(app, "dependency_overrides", None)
+    overrides: Mapping[object, object] | None = (
+        cast("Mapping[object, object]", raw_overrides) if isinstance(raw_overrides, Mapping) else None
+    )
     pending = list(deps)
     while pending:
         dep = pending.pop()
-        call = getattr(dep, "call", None)
-        resolved = overrides.get(call, call) if isinstance(overrides, Mapping) else call
+        call: object = getattr(dep, "call", None)
+        resolved: object = overrides.get(call, call) if overrides is not None else call
         if _is_yield_callable(resolved):
             return True
         if sub := getattr(dep, "dependencies", None):
@@ -772,16 +775,18 @@ class CaptureMiddleware:
                 try:
                     call_ended_ns = time.perf_counter_ns()
                     response_ended_ns = None if (end_ns is None or client_left) else end_ns
+                    dep_exit = cast("int | None", dep_exit_ns)  # set by _mark_dep_exit; pyright cannot see the closure
+                    dep_exc = cast("object", pre_dep_exc)
                     finished = response_ended_ns or call_ended_ns
                     info.finished_ns = finished
                     info.response_ended_ns = response_ended_ns
                     info.call_ended_ns = call_ended_ns
-                    info.dependency_exit_ns = dep_exit_ns
+                    info.dependency_exit_ns = dep_exit
                     if raised is not None and response_ended_ns is not None:
                         info.after_response_error = _after_response_error_class(raised)
                         info.after_response_error_origin = (
                             ORIGIN_YIELD_DEPENDENCY
-                            if dep_exit_ns is not None and raised is not pre_dep_exc
+                            if dep_exit is not None and raised is not dep_exc
                             else ORIGIN_BACKGROUND_TASK
                         )
                     info.call_returned = True  # dependency teardown and background tasks ran before this line
