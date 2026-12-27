@@ -1003,3 +1003,339 @@ def test_head_request_and_304_without_body_produce_no_false_after_response(engin
         assert [row["subject"] for row in found] == ["GET /not-modified-bg"]
     finally:
         handle.uninstall_capture()
+
+
+def _offer_http_with_bounds(
+    journal: RuntimeJournal,
+    request_id: str,
+    method: str,
+    route: str,
+    *,
+    started_ms: int = 1_700_000_000_000,
+    start_ns: int = 1_000 * MS,
+    response_ended_ns: int = 1_030 * MS,
+    call_ended_ns: int = 1_031 * MS,
+    status: int = 200,
+    children_sampled: bool = True,
+) -> None:
+    journal.offer(
+        {
+            "source": "http",
+            "requestId": request_id,
+            "method": method,
+            "path": route,
+            "routeTemplate": route,
+            "route": f"{method} {route}",
+            "status": status,
+            "epochMillis": started_ms,
+            "startNanos": start_ns,
+            "durationNanos": response_ended_ns - start_ns,
+            "responseEndedAt": response_ended_ns,
+            "callEndedAt": call_ended_ns,
+            "childrenSampled": children_sampled,
+            "traceId": None,
+            "thread": "t",
+            "operation": None,
+        }
+    )
+
+
+# ported: WorkAfterResponseTests.workStillRunningAfterTheResponseThatRanSqlIsReportedFromOneRequest
+# ported: WorkAfterResponseTests.aWaitedForTaskWhoseHandoffClosedJustAfterTheResponseIsNotReported
+def test_create_task_work_ending_after_http_event_is_found_by_request_id(engine: Any) -> None:
+    app = FastAPI()
+    release = asyncio.Event()
+    finished = asyncio.Event()
+    tasks: set[asyncio.Task[None]] = set()
+
+    @app.post("/detached-write")
+    async def detached_write() -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+        async def late_work() -> None:
+            await release.wait()
+            with engine.begin() as conn:
+                conn.exec_driver_sql("INSERT INTO items (id, name) VALUES (50, 'from-create-task')")
+            finished.set()
+
+        task = asyncio.create_task(late_work())
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+        return {"ok": True}
+
+    @app.post("/awaited-task")
+    async def awaited_task() -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+        async def inline_work() -> None:
+            with engine.begin() as conn:
+                conn.exec_driver_sql("INSERT INTO items (id, name) VALUES (51, 'awaited-create-task')")
+
+        await asyncio.create_task(inline_work())
+        return {"ok": True}
+
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False, engines=[engine])
+    try:
+
+        async def _run() -> None:
+            await app(_http_scope("POST", "/detached-write"), _recv_empty, _send_noop)
+            await app(_http_scope("POST", "/awaited-task"), _recv_empty, _send_noop)
+            release.set()
+            await asyncio.wait_for(finished.wait(), timeout=5.0)
+
+        asyncio.run(_run())
+        journal = handle.context.capture.journal
+        assert journal is not None
+        by_path = {event["path"]: event for event in journal.records("http")}
+        detached_http = by_path["/detached-write"]
+        detached_sql = [s for s in journal.records("sql") if s.get("requestId") == detached_http["requestId"]]
+        assert len(detached_sql) == 1
+        assert int(str(detached_sql[0]["completedNanos"])) > int(str(detached_http["callEndedAt"]))
+
+        service = insights_service(handle.context)
+        found = _observations(service.report())
+        assert [row["subject"] for row in found] == ["POST /detached-write"]
+        row = found[0]
+        assert row["status"] == "OBSERVED"
+        assert row["listed"] is True
+        assert row["affected"] == 1
+        assert "create_task" in str(row["sentence"])
+        assert "1 SQL statement" in str(row["sentence"])
+        detail = service.insight(str(row["id"]))
+        assert detail["rows"][0]["cells"][1] == "detached task"
+        assert "1 SQL statement" in detail["rows"][0]["cells"][2]
+        assert detail["rows"][0]["cells"][3] == "completed"
+        assert any("create_task" in tip for tip in row["whatToCheck"])
+    finally:
+        handle.uninstall_capture()
+
+
+# ported: WorkAfterResponseTests.aFastTaskStartingLongAfterTheResponseIsReported
+# ported: WorkAfterResponseTests.anUnmarkedLateTaskUsesTheActualResponseBoundaryNotItsStart
+def test_fast_detached_task_starting_long_after_response_measures_only_its_work_duration() -> None:
+    journal = RuntimeJournal(sources=("http", "sql"))
+    _offer_http_with_bounds(
+        journal,
+        "r-write",
+        "GET",
+        "/late-write",
+        start_ns=1_000 * MS,
+        response_ended_ns=1_030 * MS,
+        call_ended_ns=1_031 * MS,
+    )
+    _offer_sql(journal, "r-write", "INSERT INTO items (name) VALUES (?)", completed_ns=1_202 * MS, duration_ns=2 * MS)
+
+    _offer_http_with_bounds(
+        journal,
+        "r-read",
+        "GET",
+        "/late-read",
+        start_ns=2_000 * MS,
+        response_ended_ns=2_030 * MS,
+        call_ended_ns=2_031 * MS,
+    )
+    _offer_sql(journal, "r-read", "SELECT id FROM items", completed_ns=2_202 * MS, duration_ns=2 * MS)
+
+    service = InsightsService(journal)
+    by_subject = {row["subject"]: row for row in _observations(service.report())}
+    assert set(by_subject) == {"GET /late-write", "GET /late-read"}
+
+    write_row = by_subject["GET /late-write"]
+    assert write_row["listed"] is True
+    write_detail = service.insight(str(write_row["id"]))
+    assert write_detail["rows"][0]["cells"][1] == "detached task"
+    assert write_detail["rows"][0]["cells"][4] == "2 ms"
+
+    read_row = by_subject["GET /late-read"]
+    assert read_row["status"] == "OBSERVED"
+    assert read_row["listed"] is False
+    read_detail = service.insight(str(read_row["id"]))
+    assert read_detail["rows"][0]["cells"][1] == "detached task"
+    assert read_detail["rows"][0]["cells"][4] == "2 ms"
+
+
+# ported: WorkAfterResponseTests.aFailureAfterTheResponseIsNamed
+# ported: WorkAfterResponseTests.lateTailIoDoesNotTurnAnEarlierFailureIntoALateFailure
+def test_detached_task_logged_exception_after_response_is_reported_while_pre_response_is_not() -> None:
+    journal = RuntimeJournal(sources=("http", "sql", "exception"))
+    t0 = 1_700_000_000_000
+
+    # Case A: logged exception in detached task 40 ms after response
+    _offer_http_with_bounds(
+        journal,
+        "r-late-exc",
+        "POST",
+        "/late-exc",
+        started_ms=t0,
+        start_ns=1_000 * MS,
+        response_ended_ns=1_010 * MS,
+        call_ended_ns=1_011 * MS,
+    )
+    journal.offer(
+        {
+            "source": "exception",
+            "requestId": "r-late-exc",
+            "epochMillis": t0 + 50,
+            "durationNanos": -1,
+            "traceId": None,
+            "thread": "t",
+            "exceptionClass": "builtins.RuntimeError",
+            "logged": True,
+        }
+    )
+
+    # Case B: logged exception before response, then non-failing read in detached task after response
+    _offer_http_with_bounds(
+        journal,
+        "r-pre-exc-late-io",
+        "POST",
+        "/pre-exc-late-io",
+        started_ms=t0,
+        start_ns=2_000 * MS,
+        response_ended_ns=2_010 * MS,
+        call_ended_ns=2_011 * MS,
+    )
+    journal.offer(
+        {
+            "source": "exception",
+            "requestId": "r-pre-exc-late-io",
+            "epochMillis": t0 + 5,
+            "durationNanos": -1,
+            "traceId": None,
+            "thread": "t",
+            "exceptionClass": "builtins.ValueError",
+            "logged": True,
+        }
+    )
+    _offer_sql(journal, "r-pre-exc-late-io", "SELECT id FROM items", completed_ns=2_030 * MS, duration_ns=2 * MS)
+
+    # Case C: logged exception before response and no after-response work
+    _offer_http_with_bounds(
+        journal,
+        "r-pre-only",
+        "POST",
+        "/pre-only",
+        started_ms=t0,
+        start_ns=3_000 * MS,
+        response_ended_ns=3_010 * MS,
+        call_ended_ns=3_011 * MS,
+    )
+    journal.offer(
+        {
+            "source": "exception",
+            "requestId": "r-pre-only",
+            "epochMillis": t0 + 5,
+            "durationNanos": -1,
+            "traceId": None,
+            "thread": "t",
+            "exceptionClass": "builtins.ValueError",
+            "logged": True,
+        }
+    )
+
+    service = InsightsService(journal)
+    by_subject = {row["subject"]: row for row in _observations(service.report())}
+    assert set(by_subject) == {"POST /late-exc", "POST /pre-exc-late-io"}
+
+    exc_row = by_subject["POST /late-exc"]
+    assert exc_row["listed"] is True
+    assert "failed after the response" in str(exc_row["sentence"])
+    assert "RuntimeError" in str(exc_row["sentence"])
+    exc_detail = service.insight(str(exc_row["id"]))
+    assert exc_detail["rows"][0]["cells"][1] == "detached task"
+    assert exc_detail["rows"][0]["cells"][3] == "failed: RuntimeError"
+    assert exc_detail["rows"][0]["cells"][4] == "unknown"
+
+    tail_row = by_subject["POST /pre-exc-late-io"]
+    assert tail_row["listed"] is False
+    assert "failed after the response" not in str(tail_row["sentence"])
+    tail_detail = service.insight(str(tail_row["id"]))
+    assert tail_detail["rows"][0]["cells"][3] == "completed"
+
+
+def test_unmatched_and_unplaced_detached_task_work_is_counted_as_unknown() -> None:
+    # Case A: detached task SQL carries a requestId whose HTTP event is missing from the journal
+    journal = RuntimeJournal(sources=("http", "sql"))
+    _offer_http_with_bounds(journal, "r-kept", "GET", "/kept")
+    _offer_sql(journal, "r-evicted", "INSERT INTO items (name) VALUES (?)", completed_ns=2_000 * MS, duration_ns=3 * MS)
+    report = InsightsService(journal).report()
+    check = _check(report)
+    assert check["status"] == "EVALUATED"
+    assert _observations(report) == []
+    assert check["reason"] is not None
+    assert "1 recorded event" in str(check["reason"])
+    assert "not known" in str(check["reason"])
+
+    # Case B: only unmatched SQL with requestId (no retained HTTP event) -> INSUFFICIENT + unknown reason
+    only_orphan = RuntimeJournal(sources=("http", "sql"))
+    _offer_sql(only_orphan, "r-gone", "SELECT id FROM items", completed_ns=2_000 * MS, duration_ns=2 * MS)
+    orphan_check = _check(InsightsService(only_orphan).report())
+    assert orphan_check["status"] == "INSUFFICIENT"
+    assert "1 recorded event" in str(orphan_check["reason"])
+    assert "not known" in str(orphan_check["reason"])
+
+    # Case C: retained HTTP event has responseEndedAt, but SQL event lacks monotonic timestamps
+    missing_ts = RuntimeJournal(sources=("http", "sql"))
+    _offer_http_with_bounds(missing_ts, "r-no-ts", "GET", "/no-ts")
+    missing_ts.offer(
+        {
+            "source": "sql",
+            "requestId": "r-no-ts",
+            "sql": "SELECT id FROM items",
+            "provenance": "EXECUTION",
+            "durationNanos": 2 * MS,
+            "failed": False,
+        }
+    )
+    missing_check = _check(InsightsService(missing_ts).report())
+    assert missing_check["status"] == "EVALUATED"
+    assert "monotonic timestamp" in str(missing_check["reason"])
+    assert "not known" in str(missing_check["reason"])
+
+    # Case D: non-request SQL (requestId=None) and tail-rescued unsampled HTTP do not create false unknown counts
+    clean = RuntimeJournal(sources=("http", "sql"))
+    _offer_http_with_bounds(clean, "r-ok", "GET", "/ok")
+    _offer_http_with_bounds(clean, "r-rescued", "GET", "/ok", children_sampled=False)
+    clean.offer(
+        {
+            "source": "sql",
+            "requestId": None,
+            "sql": "SELECT 1",
+            "provenance": "EXECUTION",
+            "completedNanos": 500 * MS,
+            "durationNanos": 1 * MS,
+            "failed": False,
+        }
+    )
+    clean_check = _check(InsightsService(clean).report())
+    assert clean_check["status"] == "EVALUATED"
+    assert clean_check["eligibleRequests"] == 1
+    assert clean_check["reason"] is None
+
+
+def test_evaluate_scales_linearly_with_many_statements_and_transactions() -> None:
+    journal = RuntimeJournal(max_events=10_000, max_bytes=10_000_000, sources=("http", "sql", "transaction"))
+    _offer_http_with_bounds(
+        journal,
+        "r-large",
+        "POST",
+        "/bulk",
+        start_ns=1_000 * MS,
+        response_ended_ns=5_000 * MS,
+        call_ended_ns=5_001 * MS,
+    )
+    for i in range(4_000):
+        _offer_sql(
+            journal,
+            "r-large",
+            "INSERT INTO items (name) VALUES (?)" if i % 40 == 0 else "SELECT id FROM items",
+            completed_ns=(1_000 + i) * MS,
+            duration_ns=100_000,
+        )
+    for i in range(400):
+        _offer_tx(journal, "r-large", start_ns=(1_000 + i * 10) * MS, duration_ns=5 * MS, rolled_back=False)
+    _offer_sql(journal, "r-large", "INSERT INTO items (name) VALUES (?)", completed_ns=5_050 * MS, duration_ns=2 * MS)
+
+    started = time.perf_counter()
+    found = _observations(InsightsService(journal).report())
+    elapsed = time.perf_counter() - started
+    assert len(found) == 1
+    assert found[0]["subject"] == "POST /bulk"
+    assert found[0]["listed"] is True
+    assert elapsed < 5.0
