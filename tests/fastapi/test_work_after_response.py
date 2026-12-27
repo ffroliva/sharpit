@@ -611,3 +611,116 @@ def test_yield_dependency_exit_cases_in_journal_are_distinguished_and_prominent(
     assert commit_detail["rows"][0]["cells"][1] == "yield dependency exit"
     assert "commit after response" in commit_detail["rows"][0]["cells"][2]
     assert commit_detail["rows"][0]["cells"][3] == "completed"
+
+
+def test_closing_session_and_returning_connection_after_response_is_not_work(engine: Any) -> None:
+    app = FastAPI()
+    dep_exit_ns: list[int] = []
+
+    def get_db_close_only() -> Iterator[Any]:
+        session = orm.Session(engine)
+        try:
+            yield session
+            dep_exit_ns.append(time.perf_counter_ns())
+        finally:
+            session.close()
+
+    def get_db_commit_only() -> Iterator[Any]:
+        session = orm.Session(engine)
+        try:
+            yield session
+            session.commit()
+        finally:
+            session.close()
+
+    def get_conn_close_only() -> Iterator[Any]:
+        conn = engine.connect()
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    close_dep = Depends(get_db_close_only)
+    commit_dep = Depends(get_db_commit_only)
+    conn_dep = Depends(get_conn_close_only)
+
+    @app.get("/read-close")
+    def read_close(db: Any = close_dep) -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+        db.execute(sa.text("SELECT id FROM items")).fetchall()
+        return {"ok": True}
+
+    @app.get("/conn-close")
+    def conn_close(conn: Any = conn_dep) -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+        conn.execute(sa.text("SELECT id FROM items")).fetchall()
+        return {"ok": True}
+
+    @app.post("/commit-in-handler")
+    def commit_in_handler(db: Any = close_dep) -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+        db.execute(sa.text("INSERT INTO items (id, name) VALUES (10, 'in-handler')"))
+        db.commit()
+        return {"ok": True}
+
+    @app.get("/read-commit-close")
+    def read_commit_close(db: Any = commit_dep) -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+        db.execute(sa.text("SELECT id FROM items")).fetchall()
+        return {"ok": True}
+
+    @app.post("/yield-write-control")
+    def yield_write_control(db: Any = commit_dep) -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+        db.add(_Item(id=11, name="in-yield-control"))
+        return {"ok": True}
+
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False, engines=[engine])
+    try:
+        client = TestClient(app)
+        assert client.get("/read-close").status_code == 200
+        assert client.get("/conn-close").status_code == 200
+        assert client.post("/commit-in-handler").status_code == 200
+        assert client.get("/read-commit-close").status_code == 200
+        report = insights_service(handle.context).report()
+        assert _check(report)["status"] == "EVALUATED"
+        assert _observations(report) == []
+
+        journal = handle.context.capture.journal
+        assert journal is not None
+        first_http = journal.records("http")[0]
+        response_ended = first_http["responseEndedAt"]
+        assert isinstance(response_ended, int)
+        # Positive control: genuine write committed in yield exit is still reported when exit runs after response
+        assert client.post("/yield-write-control").status_code == 200
+        after_control = _observations(insights_service(handle.context).report())
+        if dep_exit_ns[0] > response_ended:
+            assert [row["subject"] for row in after_control] == ["POST /yield-write-control"]
+        else:
+            assert after_control == []
+    finally:
+        handle.uninstall_capture()
+
+
+# ported: WorkAfterResponseTests.aBodyThatFailedBeforeTheResponseIsNotALateFailure
+def test_closing_session_after_handled_pre_response_sql_error_is_not_after_response_failure(engine: Any) -> None:
+    app = FastAPI()
+
+    def get_db_close_only() -> Iterator[Any]:
+        session = orm.Session(engine)
+        try:
+            yield session
+        finally:
+            session.close()
+
+    close_dep = Depends(get_db_close_only)
+
+    @app.post("/handled-error")
+    def handled_error(db: Any = close_dep) -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+        with contextlib.suppress(sa.exc.IntegrityError):
+            db.execute(sa.text("INSERT INTO items (id, name) VALUES (1, 'dup-before-response')"))
+        return {"ok": True}
+
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False, engines=[engine])
+    try:
+        assert TestClient(app).post("/handled-error").status_code == 200
+        report = insights_service(handle.context).report()
+        assert _check(report)["status"] == "EVALUATED"
+        assert _observations(report) == []
+    finally:
+        handle.uninstall_capture()
