@@ -943,10 +943,16 @@ def test_an_exception_after_a_5xx_answer_sent_from_another_task_is_not_called_la
     async def forward(request: Any, call_next: Any) -> Any:  # pyright: ignore[reportUnusedFunction]
         return await call_next(request)
 
+    @app.get("/write")
+    def write(tasks: BackgroundTasks) -> None:  # pyright: ignore[reportUnusedFunction]
+        tasks.add_task(_write_item, engine, 7)
+
     with _installed(app, engine) as ctx:
         client = TestClient(app, raise_server_exceptions=False)
         assert client.get("/sub/boom").status_code == 500
-        assert list(_reported(insights_service(ctx))) == []
+        # the genuine case is a write: behind this middleware Starlette 0.44 loses an exception of the task
+        assert client.get("/write").status_code == 200
+        assert list(_reported(insights_service(ctx))) == ["GET /write"]
 
 
 # ported: WorkAfterResponseTests.aFailureAfterTheResponseIsNamed
