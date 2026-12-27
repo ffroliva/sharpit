@@ -3,29 +3,42 @@
 from __future__ import annotations
 
 import contextlib
+import time
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import pytest
 from fastapi.testclient import TestClient
 
-from fastapi import BackgroundTasks, FastAPI
+from fastapi import BackgroundTasks, Depends, FastAPI
 from sharpit import install
 from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.exchanges import http_event
 from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.engine.capture.transaction_journal import event_packet as tx_packet
 from sharpit.engine.collectors.insights import listing
 from sharpit.engine.collectors.insights import snapshot as snapshot_module
 from sharpit.engine.collectors.insights.service import InsightsService, insights_service
 from sharpit.engine.masking import Exposure, Masker
 
 sa = pytest.importorskip("sqlalchemy")
+orm = pytest.importorskip("sqlalchemy.orm")
 
 pytestmark = pytest.mark.needs_sqlalchemy
 
 MS = 1_000_000
 KIND = "work-after-response"
+
+
+class _Base(orm.DeclarativeBase):
+    pass
+
+
+class _Item(_Base):
+    __tablename__ = "items"
+    id = sa.Column(sa.Integer, primary_key=True)
+    name = sa.Column(sa.String, unique=True)
 
 
 @pytest.fixture
@@ -333,3 +346,259 @@ def test_work_after_response_not_applicable_when_ids_withheld_or_no_evidence_sou
     meta_check = _check(InsightsService(withheld).report())
     assert meta_check["status"] == "NOT_APPLICABLE"
     assert "METADATA_ONLY" in str(meta_check["reason"])
+
+
+def _offer_tx(
+    journal: RuntimeJournal,
+    request_id: str,
+    *,
+    start_ns: int,
+    duration_ns: int,
+    rolled_back: bool = False,
+    failure_class: str | None = None,
+    method: str = "app.db:get_db:10",
+) -> None:
+    event, _, _ = tx_packet(
+        epoch_millis=1_700_000_000_000,
+        duration_nanos=duration_ns,
+        trace_id=None,
+        request_id=request_id,
+        thread="worker-1",
+        end_thread="worker-1",
+        failed_or_slow=failure_class is not None,
+        method=method,
+        rolled_back=rolled_back,
+        nested=False,
+        savepoint=False,
+        start_nanos=start_ns,
+        fail_cls=failure_class,
+        begun=True,
+        boundary_known=True,
+    )
+    journal.offer(dict(event))
+
+
+def test_yield_dependency_exit_is_named_separately_from_background_tasks(engine: Any) -> None:
+    app = FastAPI()
+    dep_exit_ns: list[int] = []
+
+    def get_db() -> Iterator[Any]:
+        session = orm.Session(engine)
+        try:
+            yield session
+            dep_exit_ns.append(time.perf_counter_ns())
+            session.commit()
+        finally:
+            session.close()
+
+    def bg_query() -> None:
+        with engine.connect() as conn:
+            conn.execute(sa.text("SELECT id FROM items")).fetchall()
+
+    @app.post("/both")
+    def both(tasks: BackgroundTasks, db: Annotated[Any, Depends(get_db)]) -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+        db.add(_Item(id=2, name="written-in-yield"))
+        tasks.add_task(bg_query)
+        return {"ok": True}
+
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False, engines=[engine])
+    try:
+        response = TestClient(app).post("/both")
+        assert response.status_code == 200
+        journal = handle.context.capture.journal
+        assert journal is not None
+        http_rec = journal.records("http")[0]
+        response_ended = http_rec["responseEndedAt"]
+        assert isinstance(response_ended, int)
+        assert len(dep_exit_ns) == 1
+        service = insights_service(handle.context)
+        found = _observations(service.report())
+        assert len(found) == 1
+        row = found[0]
+        detail = service.insight(str(row["id"]))
+        tasks_seen = [r["cells"][1] for r in detail["rows"]]
+        assert "BackgroundTasks" in tasks_seen
+        if dep_exit_ns[0] > response_ended:
+            assert "yield dependency exit" in tasks_seen
+            assert "yield" in str(row["sentence"])
+            assert "BackgroundTasks" in str(row["sentence"])
+            assert row["listed"] is True
+        else:
+            assert "yield dependency exit" not in tasks_seen
+    finally:
+        handle.uninstall_capture()
+
+
+def test_yield_dependency_failed_commit_after_200_is_reported_from_one_request(tmp_path: Path) -> None:
+    fk_engine = sa.create_engine(f"sqlite:///{tmp_path / 'fk.db'}")
+
+    @sa.event.listens_for(fk_engine, "connect")
+    def enable_fk(dbapi_conn: Any, _record: object) -> None:
+        dbapi_conn.execute("PRAGMA foreign_keys = ON")
+
+    with fk_engine.begin() as conn:
+        conn.exec_driver_sql("CREATE TABLE parent (id INTEGER PRIMARY KEY)")
+        conn.exec_driver_sql(
+            "CREATE TABLE child ("
+            "id INTEGER PRIMARY KEY, pid INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)"
+        )
+
+    app = FastAPI()
+    dep_exit_ns: list[int] = []
+
+    def get_db() -> Iterator[Any]:
+        session = orm.Session(fk_engine)
+        try:
+            yield session
+            dep_exit_ns.append(time.perf_counter_ns())
+            session.commit()
+        finally:
+            session.close()
+
+    @app.post("/deferred-commit")
+    def deferred_commit(db: Annotated[Any, Depends(get_db)]) -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+        db.execute(sa.text("INSERT INTO child VALUES (1, 999)"))
+        return {"ok": True}
+
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False, engines=[fk_engine])
+    try:
+        response = TestClient(app, raise_server_exceptions=False).post("/deferred-commit")
+        with fk_engine.connect() as conn:
+            assert conn.exec_driver_sql("SELECT COUNT(*) FROM child").scalar() == 0
+        service = insights_service(handle.context)
+        report = service.report()
+        found = _observations(report)
+        if response.status_code == 200:
+            assert len(found) == 1
+            row = found[0]
+            assert row["status"] == "OBSERVED"
+            assert row["listed"] is True
+            assert row["affected"] == 1
+            sentence = str(row["sentence"])
+            assert "yield" in sentence
+            assert "200" in sentence
+            assert "failed" in sentence
+            assert "IntegrityError" in sentence
+            detail = service.insight(str(row["id"]))
+            assert detail["rows"][0]["cells"][1] == "yield dependency exit"
+            assert "IntegrityError" in detail["rows"][0]["cells"][3]
+            assert any("commit()" in tip for tip in row["whatToCheck"])
+        else:
+            assert response.status_code == 500
+            assert found == []
+    finally:
+        handle.uninstall_capture()
+        fk_engine.dispose()
+
+
+def test_yield_dependency_failed_orm_flush_in_commit_after_200_is_reported(engine: Any) -> None:
+    app = FastAPI()
+
+    def get_db() -> Iterator[Any]:
+        session = orm.Session(engine)
+        try:
+            yield session
+            session.commit()
+        finally:
+            session.close()
+
+    @app.post("/dup-commit")
+    def dup_commit(db: Annotated[Any, Depends(get_db)]) -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+        db.add(_Item(id=1, name="duplicate-pk"))
+        return {"ok": True}
+
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False, engines=[engine])
+    try:
+        response = TestClient(app, raise_server_exceptions=False).post("/dup-commit")
+        service = insights_service(handle.context)
+        found = _observations(service.report())
+        if response.status_code == 200:
+            assert len(found) == 1
+            row = found[0]
+            assert row["listed"] is True
+            assert "yield" in str(row["sentence"])
+            assert "200" in str(row["sentence"])
+            assert "IntegrityError" in str(row["sentence"])
+            detail = service.insight(str(row["id"]))
+            assert detail["rows"][0]["cells"][1] == "yield dependency exit"
+            assert "IntegrityError" in detail["rows"][0]["cells"][3]
+        else:
+            assert response.status_code == 500
+            assert found == []
+    finally:
+        handle.uninstall_capture()
+
+
+def test_yield_dependency_exit_cases_in_journal_are_distinguished_and_prominent() -> None:
+    journal = RuntimeJournal(sources=("http", "sql", "transaction"))
+
+    # Case A: write before response, deferred commit failed in yield exit after 200
+    journal.offer(
+        {
+            "source": "http",
+            "requestId": "r-fail",
+            "method": "POST",
+            "path": "/commit-fail",
+            "routeTemplate": "/commit-fail",
+            "route": "POST /commit-fail",
+            "status": 200,
+            "epochMillis": 1_700_000_000_000,
+            "startNanos": 1_000 * MS,
+            "durationNanos": 10 * MS,
+            "responseEndedAt": 1_010 * MS,
+            "dependencyExitAt": 1_012 * MS,
+            "callEndedAt": 1_025 * MS,
+            "afterResponseError": "sqlalchemy.exc.IntegrityError",
+            "afterResponseErrorOrigin": "yield-dependency",
+            "traceId": None,
+            "thread": "t",
+            "operation": None,
+        }
+    )
+    _offer_sql(journal, "r-fail", "INSERT INTO items (name) VALUES (?)", completed_ns=1_005 * MS, duration_ns=2 * MS)
+    _offer_tx(journal, "r-fail", start_ns=1_002 * MS, duration_ns=18 * MS, rolled_back=False)
+
+    # Case B: write before response, commit succeeded in yield exit after 200
+    journal.offer(
+        {
+            "source": "http",
+            "requestId": "r-commit",
+            "method": "POST",
+            "path": "/commit-ok",
+            "routeTemplate": "/commit-ok",
+            "route": "POST /commit-ok",
+            "status": 200,
+            "epochMillis": 1_700_000_000_000,
+            "startNanos": 2_000 * MS,
+            "durationNanos": 10 * MS,
+            "responseEndedAt": 2_010 * MS,
+            "dependencyExitAt": 2_012 * MS,
+            "callEndedAt": 2_025 * MS,
+            "traceId": None,
+            "thread": "t",
+            "operation": None,
+        }
+    )
+    _offer_sql(journal, "r-commit", "INSERT INTO items (name) VALUES (?)", completed_ns=2_005 * MS, duration_ns=2 * MS)
+    _offer_tx(journal, "r-commit", start_ns=2_002 * MS, duration_ns=18 * MS, rolled_back=False)
+
+    service = InsightsService(journal)
+    by_subject = {row["subject"]: row for row in _observations(service.report())}
+    assert set(by_subject) == {"POST /commit-fail", "POST /commit-ok"}
+
+    fail_row = by_subject["POST /commit-fail"]
+    assert fail_row["listed"] is True
+    assert "yield" in str(fail_row["sentence"])
+    assert "200" in str(fail_row["sentence"])
+    assert "IntegrityError" in str(fail_row["sentence"])
+    fail_detail = service.insight(str(fail_row["id"]))
+    assert fail_detail["rows"][0]["cells"][1] == "yield dependency exit"
+    assert fail_detail["rows"][0]["cells"][3] == "failed: IntegrityError"
+
+    commit_row = by_subject["POST /commit-ok"]
+    assert commit_row["listed"] is True
+    assert "yield" in str(commit_row["sentence"])
+    commit_detail = service.insight(str(commit_row["id"]))
+    assert commit_detail["rows"][0]["cells"][1] == "yield dependency exit"
+    assert "commit after response" in commit_detail["rows"][0]["cells"][2]
+    assert commit_detail["rows"][0]["cells"][3] == "completed"
