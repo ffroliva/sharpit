@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from sharpit.engine.collectors.oracle import sql_objects as sql
-from sharpit.engine.collectors.oracle.common import CONTAINER, SCHEMA_QUOTA, SESSION, State, grant_hint
+from sharpit.engine.collectors.oracle.common import CONTAINER, SCHEMA_QUOTA, SESSION, Outcome, State, grant_hint
 from sharpit.engine.collectors.oracle.dto import Tablespace
 from sharpit.engine.collectors.oracle.queries import Row
 from sharpit.engine.collectors.oracle.values import counter, integer, multiply_exact, number, ratio
@@ -31,16 +31,7 @@ def collect(state: State) -> None:
         state.give_up("storage", outcome)
         return
     elif state.owns_schema:
-        if outcome.denied:
-            section.suggest(grant_hint(_METRICS, _TABLESPACES, _DATA_FILES, _TEMP_SPACE, _UNDO))
-        if _quotas(state):
-            section.scope = SCHEMA_QUOTA
-            why = (
-                f"Container-wide {_METRICS} is inaccessible; showing" if outcome.denied else f"{outcome.reason} Showing"
-            )
-            section.reasons.insert(0, f"{why} schema tablespace quotas and segment bytes for SESSION_USER.")
-        elif outcome.reason and outcome.reason not in section.reasons:
-            section.reasons.insert(0, outcome.reason)
+        _instead(state, outcome)
     else:
         section.skipped, section.failed = outcome.denied, not outcome.denied
         why = f"{_METRICS} is inaccessible, and" if outcome.denied else outcome.reason
@@ -52,6 +43,19 @@ def collect(state: State) -> None:
             section.suggest(grant_hint(_METRICS, _TABLESPACES, _UNDO))
     if not state.lost:
         _undo(state)
+
+
+def _instead(state: State, outcome: Outcome) -> None:
+    """Read the quotas of the login, because ``outcome`` is that the tablespaces were not read."""
+    section = state.sections["storage"]
+    if outcome.denied:
+        section.suggest(grant_hint(_METRICS, _TABLESPACES, _DATA_FILES, _TEMP_SPACE, _UNDO))
+    if _quotas(state):
+        section.scope = SCHEMA_QUOTA
+        why = f"Container-wide {_METRICS} is inaccessible; showing" if outcome.denied else f"{outcome.reason} Showing"
+        section.reasons.insert(0, f"{why} schema tablespace quotas and segment bytes for SESSION_USER.")
+    elif outcome.reason and outcome.reason not in section.reasons:
+        section.reasons.insert(0, outcome.reason)
 
 
 def _by_tablespace(state: State, source: str, statement: str, scope: str) -> dict[str, Row]:
