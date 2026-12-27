@@ -178,9 +178,10 @@ def _event_end_ns(event: _Event) -> tuple[int, int] | None:
     return None
 
 
-def _collect_sql(request: Request, bounds: _Boundaries, by_origin: dict[str, _Work]) -> list[int]:
-    """Record after-response SQL statements and return sorted monotonic end times of all executed writes."""
+def _collect_sql(request: Request, bounds: _Boundaries, by_origin: dict[str, _Work]) -> tuple[list[int], list[int]]:
+    """Record after-response SQL statements; return sorted end times of executed writes and after-response failures."""
     write_ends: list[int] = []
+    failed_after_ends: list[int] = []
     for event in request.children.get("sql", ()):
         if event.get("provenance") != "EXECUTION":
             continue
@@ -196,21 +197,34 @@ def _collect_sql(request: Request, bounds: _Boundaries, by_origin: dict[str, _Wo
         work = _bucket(by_origin, bounds.origin_for(completed))
         work.sql += 1
         if event.get("failed") is True:
+            failed_after_ends.append(completed)
             work.record_failure(None)
         elif is_write:
             work.sql_writes += 1
         work.spans.append((max(completed - duration, bounds.response_ended), completed))
     write_ends.sort()
-    return write_ends
+    failed_after_ends.sort()
+    return write_ends, failed_after_ends
 
 
-def _has_write_in(write_ends: Sequence[int], start_ns: int, end_ns: int) -> bool:
-    idx = bisect.bisect_left(write_ends, start_ns)
-    return idx < len(write_ends) and write_ends[idx] <= end_ns
+def _has_in_window(timestamps: Sequence[int], start_ns: int, end_ns: int) -> bool:
+    idx = bisect.bisect_left(timestamps, start_ns)
+    return idx < len(timestamps) and timestamps[idx] <= end_ns
+
+
+def _is_after_response_tx_failure(
+    rolled_back: bool, start_ns: int, end_ns: int, response_ended: int, failed_after_ends: Sequence[int]
+) -> bool:
+    """A rollback on session close carries any pre-response statement error; only failures after the response count."""
+    return not rolled_back or start_ns > response_ended or _has_in_window(failed_after_ends, start_ns, end_ns)
 
 
 def _collect_transactions(
-    request: Request, bounds: _Boundaries, write_ends: Sequence[int], by_origin: dict[str, _Work]
+    request: Request,
+    bounds: _Boundaries,
+    write_ends: Sequence[int],
+    failed_after_ends: Sequence[int],
+    by_origin: dict[str, _Work],
 ) -> None:
     for event in request.children.get("transaction", ()):
         if event.get("begun", True) is not True or event.get("savepoint") is True:
@@ -225,11 +239,14 @@ def _collect_transactions(
         failure = text_or_none(event.get("failureClass"))
         rolled_back = event.get("rolledBack") is True
         if failure is not None:
-            work = _bucket(by_origin, bounds.origin_for(end_ns))
-            work.record_failure(failure)
-            work.spans.append((max(start_ns, bounds.response_ended), end_ns))
+            if _is_after_response_tx_failure(rolled_back, start_ns, end_ns, bounds.response_ended, failed_after_ends):
+                work = _bucket(by_origin, bounds.origin_for(end_ns))
+                work.record_failure(failure)
+                work.spans.append((max(start_ns, bounds.response_ended), end_ns))
         elif (
-            not rolled_back and event.get("boundaryKnown", True) is True and _has_write_in(write_ends, start_ns, end_ns)
+            not rolled_back
+            and event.get("boundaryKnown", True) is True
+            and _has_in_window(write_ends, start_ns, end_ns)
         ):
             work = _bucket(by_origin, bounds.origin_for(end_ns))
             work.committed_write = True
@@ -281,8 +298,8 @@ def _collect_request(request: Request, http_event: _Event) -> list[_Work] | None
         return None
     bounds = _Boundaries(response_ended, dependency_exit_at(http_event), call_ended_at(http_event))
     by_origin: dict[str, _Work] = {}
-    write_ends = _collect_sql(request, bounds, by_origin)
-    _collect_transactions(request, bounds, write_ends, by_origin)
+    write_ends, failed_after_ends = _collect_sql(request, bounds, by_origin)
+    _collect_transactions(request, bounds, write_ends, failed_after_ends, by_origin)
     _collect_io(request, bounds, by_origin)
     _collect_after_error(http_event, bounds, by_origin)
     return [by_origin[o] for o in _ORIGIN_ORDER if o in by_origin and not by_origin[o].empty]
