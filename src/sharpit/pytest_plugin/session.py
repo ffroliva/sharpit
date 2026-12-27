@@ -83,12 +83,13 @@ def _phase_leaks(item: Any, test: Any, report: Any, canaries: Any) -> list[tuple
         record_other_phase(test, report)
     if not canaries:
         return [] if call else None
-    if report.when == "teardown":
-        item.stash[_SECTIONS_BEFORE] = len(report.sections)
-    if not call and (report.when == "teardown" or report.passed):
+    start = item.stash.get(_SECTIONS_BEFORE, 0)
+    if report.when == "teardown":  # the item's sections are what pytest repeats, not what a plugin adds to a report
+        item.stash[_SECTIONS_BEFORE] = len(item._report_sections)
+    if report.when == "setup" and report.passed:  # the call's report repeats its output
         return None
-    found = secret_output.leaks(report, canaries, item.stash.get(_SECTIONS_BEFORE, 0))
-    return found if call else found or None  # a test that stops in its setup has no call report to carry a leak
+    found = secret_output.leaks(report, canaries, start)
+    return found if call else found or None
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -120,8 +121,12 @@ def pytest_runtest_makereport(item: Any, call: Any) -> Any:
         sqla.apply_relationship_facts(test)
         sqla.apply_unbounded_read_facts(test)
         relativize_sql_locations(test, item.config.rootpath)
+        teardown = report_obj.when == "teardown"
+        # the call's findings are in its own report already
+        reported = {finding["fingerprint"] for finding in test.findings} if teardown else set[str]()
         if found:
-            test.phases.setdefault("call", PhaseFacts()).secret_outputs = found
+            test.phases.setdefault("call", PhaseFacts())  # also when no call ran: a rerun is then a new attempt
+            test.phases.setdefault("teardown" if teardown else "call", PhaseFacts()).secret_outputs = found
         findings = plugin.gates.evaluate_test(
             test,
             budget,
@@ -137,7 +142,9 @@ def pytest_runtest_makereport(item: Any, call: Any) -> Any:
         messages = [
             f"sharpit: {finding.rule_id}: {finding.message}"
             for finding in findings
-            if plugin.gates.fails(finding.to_dto()) and not state.options.report_only
+            if finding.fingerprint not in reported
+            and plugin.gates.fails(finding.to_dto())
+            and not state.options.report_only
         ]
         if messages:
             report_obj.longrepr = f"{report_obj.longrepr}\n" if report_obj.failed else ""

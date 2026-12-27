@@ -40,6 +40,10 @@ def _fixture(body: str, scope: str = "function") -> str:
 
 CATCH = "    try: raise ValueError(VALUE)\n    except ValueError: logging.getLogger('app').exception('failed')"
 ONCE = "seen = []\ndef test_a():\n    seen.append(1)\n    if len(seen) == 1: raise OSError(print(VALUE))"
+FIRST = "seen = []\n@pytest.fixture\ndef first():\n    yield; print(VALUE if len(seen) < 2 else 'x')\n@pytest.fixture\n"
+SKIPPED = f"{FIRST}def app(first): pytest.skip()\ndef test_a(app): pass"
+FAILS_ONCE = f"{FIRST}def app(first):\n    seen.append(1)\n    if len(seen) == 1: raise OSError\ndef test_a(app): pass"
+TWICE = f"{FIRST}def app(first): pass\ndef test_a(app): print(VALUE)"
 XFAIL = "@pytest.mark.xfail\ndef test_a(): print(VALUE); assert 0"
 REPORT_ONLY = "--sharpit-report-only"
 # name -> body, options, pytest's outcomes, and the finding of each test and stream
@@ -55,11 +59,18 @@ CASES: dict[str, tuple[str, str, str, list[str]]] = {
     "a setup that skips": (_fixture("print(VALUE); pytest.skip()"), "", "errors", ["a stdout"]),
     "a setup that fails": (_fixture("print(VALUE); raise OSError"), "", "errors", ["a stdout"]),
     "a setup that fails, report only": (_fixture("print(VALUE); raise OSError"), REPORT_ONLY, "errors", ["a stdout"]),
-    "a failing teardown": (_fixture("yield; print(VALUE); raise OSError"), "", "passed errors", []),
+    "a teardown": (_fixture("yield; print(VALUE)"), "", "passed errors", ["a stdout"]),
+    "a teardown, report only": (_fixture("yield; print(VALUE)"), REPORT_ONLY, "passed", ["a stdout"]),
+    "a teardown on a worker": (_fixture("yield; print(VALUE)"), "-n1", "passed errors", ["a stdout"]),
+    "a failing teardown": (_fixture("yield; print(VALUE); raise OSError"), "", "passed errors", ["a stdout"]),
+    "a shared teardown": (_fixture("yield; print(VALUE)", "module"), "", "errors", ["b stdout"]),
+    "a teardown after a skip": (SKIPPED, "", "skipped errors", ["a stdout"]),
+    "a call and its teardown": (TWICE, "", "failed", ["a stdout"]),
     "a shared fixture": (_fixture("print(VALUE)", "module"), "", "failed passed", ["a stdout"]),
     "an expected failure": (XFAIL, "", "failed", ["a stdout"]),
     "an expected failure, report only": (XFAIL, REPORT_ONLY, "xfailed", ["a stdout"]),
     "a clean rerun": (ONCE, "--reruns=1", "passed", []),
+    "a clean rerun after a teardown": (FAILS_ONCE, "--reruns=1", "passed", []),
 }
 
 
@@ -76,8 +87,10 @@ def test_which_output_is_read_and_which_test_is_blamed(pytester: pytest.Pytester
     assert all("'api-token'" in finding["message"] for finding in findings)
     report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
     assert report["gates"]["secretOutput"] is True
-    if outcomes == "errors":
-        assert [test["outcome"] for test in report["tests"]] == ["error"]
+    if "errors" in outcomes:
+        assert report["tests"][-1]["outcome"] == "error"
+    in_teardown = ["teardown" in case and "call" not in case] * len(findings)
+    assert ["in its teardown" in finding["message"] for finding in findings] == in_teardown
     assert [line for line in result.stdout.lines if line.startswith("sharpit checked:") and "secret-output" in line]
 
 
@@ -151,6 +164,38 @@ def test_xdist_flaky_rerun_keeps_baselined_secret_output_inconclusive(pytester: 
     assert [row["reason"] for row in compared["inconclusiveFindings"]] == ["its test still shows it outside the gate"]
 
 
+@pytest.mark.parametrize("workers", [(), ("-n1",)], ids=["serial", "xdist"])
+def test_a_leak_that_moves_to_the_teardown_is_not_fixed(pytester: pytest.Pytester, workers: tuple[str, ...]) -> None:
+    def compared(body: str) -> list[int]:
+        result, _ = _run(pytester, body, *workers, "--sharpit-baseline=old.json")
+        assert result.ret == 0
+        found = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))["baseline"]
+        return [found[key] for key in ("existing", "new", "fixed", "inconclusive")]
+
+    _run(pytester, "def test_a(): print(VALUE)\n", *workers, REPORT_ONLY, "--sharpit-write-baseline=old.json")
+    moved = _fixture("yield; print(VALUE)")
+    assert compared(f"import pytest\n{moved}") == [1, 0, 0, 0]
+    assert compared("def test_a(): pass\n") == [0, 0, 1, 0]
+
+
+ADDS_A_SECTION = """
+import pytest
+@pytest.hookimpl(hookwrapper=True, trylast=True)
+def pytest_runtest_makereport():
+    report = (yield).get_result()
+    if report.when == "teardown": report.sections.append(("Another plugin", "text"))
+"""
+
+
+def test_a_section_of_another_plugin_does_not_hide_a_leak_of_the_rerun(pytester: pytest.Pytester) -> None:
+    """pytest repeats its own sections in the next attempt, not one that a plugin added to a single report."""
+    pytester.makeconftest(ADDS_A_SECTION)
+    body = "seen = []\ndef test_a():\n    seen.append(1)\n    assert len(seen) > 1\n    print(VALUE)\n"
+    result, findings = _run(pytester, body, "--reruns=1")
+    assert result.parseoutcomes().get("failed") == 1
+    assert [finding["target"] for finding in findings] == ["stdout"]
+
+
 def test_plugin_options_repr_hides_declared_secrets(pytester: pytest.Pytester) -> None:
     pytester.makeini(INI)
     resolved = plugin_options.resolve(pytester.parseconfig("--sharpit"))
@@ -159,7 +204,9 @@ def test_plugin_options_repr_hides_declared_secrets(pytester: pytest.Pytester) -
 
 
 def test_leaks_ignores_non_captured_report_sections() -> None:
-    report = SimpleNamespace(sections=[("Custom", SECRET), ("Other info", SECRET), ("Captured stdout call", SECRET)])
+    report = SimpleNamespace(
+        when="call", sections=[("Custom", SECRET), ("Other info", SECRET), ("Captured stdout call", SECRET)]
+    )
     assert secret_output.leaks(report, (("api-token", SECRET),)) == [("api-token", "stdout")]
 
 
@@ -181,6 +228,6 @@ def test_a_passed_setup_is_not_searched(pytester: pytest.Pytester, monkeypatch: 
     seen: list[str] = []
     monkeypatch.setattr(secret_output, "leaks", lambda report, *_: seen.append(report.when) or [])
     _run(pytester, "def test_ok(): pass\n")
-    assert seen == ["call"]
+    assert seen == ["call", "teardown"]
     _run(pytester, "import pytest\n" + _fixture("raise OSError"))
-    assert seen == ["call", "setup"]
+    assert seen == ["call", "teardown", "setup", "teardown"]

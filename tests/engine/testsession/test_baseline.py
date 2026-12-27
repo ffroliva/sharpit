@@ -925,7 +925,7 @@ def _leaking(node: str, label: str = "api-token", sink: str = "stdout"):
 
 
 def _secret_finding(label: str, node: str = OWN) -> Finding:
-    return gates._secret_output_findings(_leaking(node, label).phases["call"], node, (), ())[0]
+    return gates._secret_output_findings(_leaking(node, label).phases, node, (), ())[0]
 
 
 LEAKED = "the same declared secret still reaches that stream in another test"

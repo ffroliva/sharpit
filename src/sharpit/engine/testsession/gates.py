@@ -314,11 +314,17 @@ def secret_label(message: str) -> str | None:
 
 
 def _secret_output_findings(
-    call: PhaseFacts, node: str, dismissed: Collection[str], dismissed_pairs: Collection[tuple[str, str]]
+    phases: Mapping[str, PhaseFacts],
+    node: str,
+    dismissed: Collection[str],
+    dismissed_pairs: Collection[tuple[str, str]],
 ) -> list[Finding]:
+    """The phase is in the text, not in the identity: a leak that moves to the teardown is the same finding."""
+    call, teardown = (phases[name].secret_outputs if name in phases else [] for name in ("call", "teardown"))
     found: list[Finding] = []
-    for label, sink in call.secret_outputs:
-        text = f"{DECLARED_PREFIX}{label}' reached the test's {sink} output; mask it where it is written"
+    for label, sink in (*call, *(leak for leak in teardown if leak not in call)):
+        where = "" if (label, sink) in call else " in its teardown"
+        text = f"{DECLARED_PREFIX}{label}' reached the test's {sink} output{where}; mask it where it is written"
         found.append(_finding(SECRET_OUTPUT, sink, text, node, dismissed, f"{label}:{sink}", dismissed_pairs))
     return found
 
@@ -331,7 +337,9 @@ def evaluate_test(
     dismissed_pairs: Collection[tuple[str, str]] = (),
     baseline: Mapping[str, int | None] | None = None,
 ) -> list[Finding]:
-    """The gate findings of one test attempt (call phase only); a dismissed fingerprint stays listed, not failing."""
+    """The gate findings of one test attempt; a dismissed fingerprint stays listed, not failing.
+
+    Only the call phase counts, but for a declared secret, which counts in the teardown's output too."""
     call = facts.phases.get("call")
     if call is None:
         return []
@@ -341,5 +349,5 @@ def evaluate_test(
     found.extend(_exception_findings(call, node, budget, dismissed, dismissed_pairs))
     found.extend(_swallowed_findings(call, budget, node, dismissed, dismissed_pairs))
     found.extend(_unbounded_read_findings(call, budget, node, dismissed, dismissed_pairs))
-    found.extend(_secret_output_findings(call, node, dismissed, dismissed_pairs))
+    found.extend(_secret_output_findings(facts.phases, node, dismissed, dismissed_pairs))
     return found if baseline is None else _annotate_baseline(found, baseline)

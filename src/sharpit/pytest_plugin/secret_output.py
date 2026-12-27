@@ -42,9 +42,12 @@ def parse_canaries(lines: Iterable[str]) -> tuple[tuple[str, str], ...]:
 def leaks(report: Any, canaries: tuple[tuple[str, str], ...], start: int = 0) -> list[tuple[str, str]]:
     """``(label, sink)`` of each declared value in the captured output, which includes the setup's; never the value.
 
-    A rerun's report repeats the sections of the attempts before it: ``start`` skips them."""
+    A rerun's report repeats the sections of the attempts before it: ``start`` skips them. A teardown's repeats those
+    of the phases before it, so only its own are read."""
     # pytest names a section "Captured <stdout|stderr|log> <phase>"
-    captured = [(name.split()[1], text) for name, text in report.sections[start:] if name.startswith("Captured ")]
+    own = " teardown" if report.when == "teardown" else ""
+    sections = [(name, text) for name, text in report.sections[start:] if name.startswith("Captured ")]
+    captured = [(name.split()[1], text) for name, text in sections if name.endswith(own)]
     return sorted({(label, sink) for sink, text in captured for label, value in canaries if value in text})
 
 

@@ -125,8 +125,9 @@ sharpit_canaries = ["api-token=made-up-token-0123456789"]
 ```
 
 Use the same value in the tests, for example as the token of a fake server or in a request header. The gate reads the
-log records, stdout and stderr that pytest captured during the test's setup and call. The finding names the label and
-where it appeared, never the value.
+log records, stdout and stderr that pytest captured during the test's setup, call and teardown. The finding names the
+label and where it appeared, never the value. A secret seen only in the teardown is an error of that test, and the
+finding says `in its teardown`; a leak that moves there stays the same baseline entry.
 
 - Declare made-up values only, never a real secret. A value needs at least 12 characters, in plain
   ASCII without quotes or backslashes. A label holds letters, digits, `.`, `_` and `-`.
@@ -145,12 +146,13 @@ where it appeared, never the value.
   `log_level`, values and `--capture` mode: a higher `log_level`, a new value declared under the same label, or a
   switch from `--capture=fd` to `--capture=sys` (or `--capture=tee-sys`) can report an unchanged leak as fixed.
 - Not read: output that a test captures itself (`capsys`, `capfd`, `subtests`) or writes while capture is disabled, output
-  of a fixture's teardown, output written while a test module is imported, Python warnings, values passed to a log call
+  written while a test module is imported, Python warnings, values passed to a log call
   through `extra=`, and log records of a logger with `propagate = False` (pytest 9 captures those of a logger that was
   already set so before the phase started).
 - A background thread started by one test that writes while another test runs is captured under the running test and
   blames that test.
-- The setup output of a shared fixture belongs to the test that ran the fixture first. With another test order or with
+- The setup output of a shared fixture belongs to the test that ran the fixture first, and its teardown output to the
+  test that ran last. With another test order or with
   `pytest-xdist`, the finding can move: a baseline then reports it as `new` at the other test, and the first test's
   entry stays `inconclusive` while the same secret still reaches the same stream in any test.
 - Files and network requests are not read, and only the code your tests run is checked. A pass means that no declared
