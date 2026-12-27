@@ -208,6 +208,7 @@ TIMING_MODULES = (
     "test_http_journal_overhead.py",  # lane W5a P-http: journal on vs off per request
     "test_log_journal_overhead.py",  # lane W5a P-log: journal on vs off per WARN record
     "test_connection_journal_overhead.py",  # lane W5a P-connection: journal on vs off per released connection
+    "test_orm_journal_overhead.py",  # the ORM session events: listeners on vs off per session
     "test_mail_overhead.py",  # lane W7 E: the sendmail wrapper, suspended
     "test_request_sampler_overhead.py",  # the request sampler: one decision below and above the threshold
     "test_live_activity_overhead.py",  # lane L3.13: the Live Activity read over a full journal, wall budget
