@@ -854,6 +854,7 @@ def test_the_tools_table_is_followed_by_what_the_server_adds_to_an_action(name, 
     assert code == 0
     assert out.endswith("\nvulnerabilities scan: A scan uploads to dt.test (project 'a\\x1b[31m').\n") is shown
     assert "\x1b[31m" not in out
+    assert "Other text." not in out
     assert bundled not in out
 
 

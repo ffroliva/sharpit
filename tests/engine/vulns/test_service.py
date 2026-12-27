@@ -797,8 +797,8 @@ ONE_UNREADABLE = "1 installed distribution could not be read and is missing from
 TWO_UNREADABLE = "2 installed distributions could not be read and are missing from this inventory."
 
 
-# ported: DependencyCoverageDto.of, whose unidentified archives are here the distributions without a readable identity;
-# new: the scan is PARTIAL and says how many, where BootUI's status stays SCANNED
+# ported: OsvVulnerabilityScannerTests.completedNoMatchEvidenceDoesNotClaimCompleteInventoryCoverage
+# new: the scan is PARTIAL and says how many distributions are missing, where BootUI's status stays SCANNED
 @pytest.mark.parametrize(("unreadable", "text"), [(1, ONE_UNREADABLE), (2, TWO_UNREADABLE)])
 def test_an_unreadable_distribution_makes_a_clean_scan_partial(unreadable: int, text: str, tmp_state_dir: Path):
     report = service(FakeOsv(), InventoryRead([JINJA], unreadable), tmp_state_dir).scan()
