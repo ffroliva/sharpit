@@ -9,6 +9,7 @@ A list that was not read in full is ``PARTIAL``, never complete.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from typing import Any
@@ -52,6 +53,7 @@ from sharpit.engine.collectors.vulns.provider_transport import (
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.settings import SharpitSettings
 
+_LOG = logging.getLogger("sharpit")
 DEPENDENCY_TRACK_ID = "dependency-track"
 DISPLAY_NAME = "OWASP Dependency-Track"
 _SETTING = "SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_"
@@ -209,19 +211,48 @@ class DependencyTrackVulnerabilityProvider:
     def scan(self, request: ScanRequest) -> ScanOutcome:
         deadline = request.active_deadline()
         transport = self._connect(deadline, request.request_timeout)
-        upload: UploadResult | None = None
-        sent = ""
+        if self._upload is None:
+            return self._read(transport, request, deadline)
         try:
-            if self._upload is not None:
-                upload = upload_bom(transport, self._upload, request, deadline)
-                sent = self._upload.sent() + PROCESSED * upload.completed if upload.uploaded else ""
-                if upload.deadline_expired:
-                    deps = [ScannedDependency(package, []) for package in request.dependencies]
-                    return ScanOutcome.partial(partial_message(DISPLAY_NAME, [upload.reason or ""]) + sent, 0, deps)
+            upload = upload_bom(transport, self._upload, request, deadline)
+        except UploadError as error:
+            return failure(DISPLAY_NAME, request, str(error))
+        if not upload.uploaded:
+            return self._read_after_refusal(transport, request, deadline, upload)
+        sent = self._upload.sent() + PROCESSED * upload.completed
+        if upload.deadline_expired:
+            deps = [ScannedDependency(package, []) for package in request.dependencies]
+            return ScanOutcome.partial(partial_message(DISPLAY_NAME, [upload.reason or ""]) + sent, 0, deps)
+        outcome = self._read(transport, request, deadline, upload)
+        return replace(outcome, message=outcome.message + sent)
+
+    def _read_after_refusal(
+        self, transport: ProviderTransport, request: ScanRequest, deadline: ScanDeadline, upload: UploadResult
+    ) -> ScanOutcome:
+        """The project as it is; a step that fails here does not hide why nothing was uploaded."""
+        try:
+            outcome = self._read(transport, request, deadline, upload)
+        except Exception as error:  # the service's text for it says that the list may have been sent
+            _LOG.warning("sharpit vulnerability provider failed (%s)", type(error).__name__)
+            message = f"{DISPLAY_NAME} scan failed because of an unexpected provider error."
+            outcome = replace(failure(DISPLAY_NAME, request, ""), message=message)
+        if outcome.status != "ERROR":
+            return outcome  # the refusal is one of its reasons
+        reason = upload.reason or ""
+        return replace(outcome, message=f"{outcome.message} {reason[:1].upper()}{reason[1:]}.")
+
+    def _read(
+        self,
+        transport: ProviderTransport,
+        request: ScanRequest,
+        deadline: ScanDeadline,
+        upload: UploadResult | None = None,
+    ) -> ScanOutcome:
+        try:
             project_uuid = self._project.uuid or self._lookup_project(transport)
             if project_uuid is None:
                 cause = f"{DISPLAY_NAME} project lookup did not return a valid project UUID."
-                return failure(DISPLAY_NAME, request, cause + sent)
+                return failure(DISPLAY_NAME, request, cause)
             path = f"/api/v1/component/project/{project_uuid}"
             components = _Pages(transport, path, {}, _COMPONENT_PAGE_SIZE, "project components")
             in_bom = {key for page in components for item in page if (key := component_coordinate(as_object(item)))}
@@ -229,12 +260,9 @@ class DependencyTrackVulnerabilityProvider:
             query = {"suppressed": str(self._include_suppressed).lower()}
             pages = _Pages(transport, path, query, _FINDING_PAGE_SIZE, "project findings")
             findings = read_findings(pages, self._include_suppressed, request.max_advisories)
-        except UploadError as error:
-            return failure(DISPLAY_NAME, request, str(error))
         except ProviderHttpError as error:
-            return failure(DISPLAY_NAME, request, failure_text(error, _STATUS_CAUSES) + sent)
-        outcome = _outcome(request, components, in_bom, pages, findings, deadline.check_expired(), upload)
-        return replace(outcome, message=outcome.message + sent)
+            return failure(DISPLAY_NAME, request, failure_text(error, _STATUS_CAUSES))
+        return _outcome(request, components, in_bom, pages, findings, deadline.check_expired(), upload)
 
     def _lookup_project(self, transport: ProviderTransport) -> str | None:
         query = {"name": self._project.name, "version": self._project.version}

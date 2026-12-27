@@ -659,6 +659,49 @@ def test_an_unexpected_error_after_the_upload_names_the_target(
     assert scan["message"] == f"{NAME} scan failed because of an unexpected provider error. {note}"
 
 
+# new: the reason why nothing was uploaded outlives a later step that fails
+@pytest.mark.parametrize(
+    ("name", "failing", "answer", "failure"),
+    [
+        (
+            "orders",
+            "/project/lookup",
+            _json_reply({}, 404),
+            f": {NAME} project lookup returned HTTP 404 (the project was not found in Dependency-Track; "
+            "check the project settings and the base URI).",
+        ),
+        ("orders", "/project/lookup", _json_reply({}), f": {NAME} project lookup did not return a valid project UUID."),
+        ("orders", "/component/", _json_reply({}, 500), f": {NAME} project components lookup returned HTTP 500."),
+        ("orders", "/finding/", _json_reply({}, 500), f": {NAME} project findings lookup returned HTTP 500."),
+        ("orders\ud800", "no request", _json_reply({}), " because of an unexpected provider error."),
+    ],
+)
+def test_a_refused_upload_keeps_its_reason_when_a_later_step_fails(
+    name: str,
+    failing: str,
+    answer: Answer,
+    failure: str,
+    serve: Serve,
+    tmp_state_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    api_key: str,
+) -> None:
+    def handler(req: BaseHTTPRequestHandler) -> None:
+        (answer if failing in req.path else _json_reply({"uuid": UUID} if "/lookup" in req.path else []))(req)
+
+    server = serve(handler)
+    settings = _by_name(name) | {"UPLOAD_BOM": "true", "AUTO_CREATE": "true"}
+    invalid = Package("pkg", "not a version", None)
+    scan = _scan(tmp_state_dir, monkeypatch, api_key, server, LIB, invalid, **settings)["scan"]
+    host = urlsplit(server.base_uri).netloc
+    assert _upload_requests(server) == []
+    assert scan["status"] == "ERROR"
+    assert scan["message"] == (
+        f"{NAME} scan failed{failure} The upload to {host} (project 'orders' version '1.0') was refused, because the "
+        "dependency inventory contains an unreadable package and an upload replaces the project's component list."
+    )
+
+
 @pytest.mark.parametrize(
     ("settings", "expected"),
     [
