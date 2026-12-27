@@ -778,12 +778,13 @@ class CaptureMiddleware:
                     info.call_ended_ns = call_ended_ns
                     info.dependency_exit_ns = dep_exit
                     # an error middleware answers an exception and raises it again: that one came before the response.
-                    # When another task sent the answer it cannot be told apart, so none is claimed after a 5xx.
+                    # Sent from another task only Starlette's own is recognised, so none is claimed after a 5xx.
                     if (
                         raised is not None
                         and response_ended_ns
                         and raised is not cast("object", answered_exc)
                         and (sent or 500) < 500
+                        and not _passed(raised, _ANSWER_ERROR, "response_started", False)
                     ):
                         info.after_response_error = failure_class(raised)
                         info.after_response_error_origin = (
