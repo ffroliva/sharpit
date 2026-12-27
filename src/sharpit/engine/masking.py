@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import functools
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from enum import StrEnum
 from typing import Protocol
 from urllib.parse import unquote_plus
@@ -689,10 +689,12 @@ class Masker:
         token: str | None = None,
         capture_parameters: bool = False,
         identity_key: bytes | None = None,
+        never_shown: Iterable[str] = (),
     ) -> None:
         self._exposure = exposure
         self._mask_secrets = mask_secrets
         self._token = (token or "").strip()
+        self._extra_never_shown = tuple(dict.fromkeys(secret for secret in never_shown if secret))
         # SQL bind values are never shown under METADATA_ONLY, whatever the capture setting
         self.capture_parameters = capture_parameters and exposure is not Exposure.METADATA_ONLY
         self.identity_key = identity_key
@@ -704,15 +706,20 @@ class Masker:
     @identity_key.setter
     def identity_key(self, key: bytes | None) -> None:
         self._identity_key = key
-        self._never_shown = tuple(secret for secret in (self._token, _key_text(key)) if secret)
+        values = (self._token, _key_text(key), *self._extra_never_shown)
+        unique = tuple(dict.fromkeys(secret for secret in values if secret))
+        self._never_shown = tuple(sorted(unique, key=len, reverse=True)) if self._extra_never_shown else unique
+        self._never_shown_patterns = tuple((secret, re.compile(re.escape(secret))) for secret in self._never_shown)
 
     def holds_never_shown(self, text: str) -> bool:
-        """Whether ``text`` contains sharpit's own token or identity key."""
+        """Whether ``text`` contains sharpit's own token, identity key or a configured never-shown value."""
         return any(secret in text for secret in self._never_shown)
 
     def masked_twin(self) -> Masker:
-        """Return a fresh ``MASKED`` twin with secret masking on, keeping this masker's token and identity key."""
-        return Masker(Exposure.MASKED, True, self._token, identity_key=self.identity_key)
+        """Return a fresh ``MASKED`` twin with secret masking on, keeping this masker's never-shown values."""
+        return Masker(
+            Exposure.MASKED, True, self._token, identity_key=self.identity_key, never_shown=self._extra_never_shown
+        )
 
     def mask(self, name: str, value: object) -> tuple[object | None, bool]:
         """Return ``(display_value, masked)``."""
@@ -740,8 +747,9 @@ class Masker:
     def _run_passes(self, tracked: Tracked, strict: bool, final: bool = True) -> None:
         """The one pass chain. ``strict`` adds the two passes that guess a value runs to the end of its line. ``final``
         is false for the spans of a statement: the last two passes read the rendered text instead."""
-        for secret in self._never_shown:
-            tracked.sub(re.compile(re.escape(secret)), MASK)
+        for secret, pattern in self._never_shown_patterns:
+            if secret in tracked.text:
+                tracked.sub(pattern, MASK)
         if self._exposure is Exposure.FULL:
             return
         if not self.capture_parameters:

@@ -31,7 +31,8 @@ from sharpit.engine.sqltext import load_key
 from sharpit.engine.testsession import gates as gates
 from sharpit.engine.testsession import outcome
 from sharpit.engine.testsession.facts import SessionFacts
-from sharpit.engine.testsession.sink import TestSessionSink, report_masker_warnings
+from sharpit.engine.testsession.sink import TestSessionSink, report_masker, report_masker_warnings
+from sharpit.pytest_plugin import apps as _apps
 from sharpit.pytest_plugin.apps import (
     load_app as _load_app,
 )
@@ -269,7 +270,7 @@ def _attach(config: Any) -> None:
     except ValueError as exc:
         raise pytest.UsageError(str(exc)) from exc
     worker = getattr(config, "workerinput", {}).get("workerid", "master")
-    sink = TestSessionSink(worker)
+    sink = TestSessionSink(worker, report_masker(value for _, value in options.canaries))
     sink.configure_http(options.http_required_headers, options.http_expected_statuses)
     settings = load_settings({}, os.environ)
     loaded_baseline = None
@@ -554,7 +555,12 @@ def pytest_runtest_teardown(item: Any, nextitem: Any) -> Any:
     finally:
         if phase is not None:
             try:
-                phase[0].sink.snapshot_apps(_model_of)
+                model_fn = (
+                    (lambda app: _apps.model_of(app, phase[0].sink.masker))
+                    if _model_of is _apps.model_of
+                    else _model_of
+                )
+                phase[0].sink.snapshot_apps(model_fn)
             except Exception as exc:  # noqa: BLE001
                 _record_hook_failure(phase[0].sink, exc)
         _phase_done(phase)
@@ -596,7 +602,8 @@ def _refresh_report_after_hook_failure(state: _State, config: Any, warning: str)
 def _final_facts(state: _State) -> SessionFacts:
     sink = state.sink
     try:
-        sink.snapshot_apps(_model_of, force=True)
+        model_fn = (lambda app: _apps.model_of(app, sink.masker)) if _model_of is _apps.model_of else _model_of
+        sink.snapshot_apps(model_fn, force=True)
     except Exception as exc:  # noqa: BLE001
         _record_hook_failure(sink, exc)
     facts = sink.facts

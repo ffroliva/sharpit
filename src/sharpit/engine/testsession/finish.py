@@ -8,8 +8,9 @@ from typing import Any
 
 from sharpit.engine.advisors import http_security
 from sharpit.engine.advisors.http_security import HeaderExpectation, StatusExpectation
+from sharpit.engine.masking import Masker
 from sharpit.engine.testsession import outcome, report
-from sharpit.engine.testsession.facts import SessionFacts
+from sharpit.engine.testsession.facts import SessionFacts, mask_finding_text, mask_node_id
 from sharpit.engine.testsession.sink import HOOK_FAILURE_WARNING, report_masker
 
 HOOK_FAILURE_PREFIX = HOOK_FAILURE_WARNING.partition("{")[0]
@@ -31,7 +32,11 @@ class GateOptions:
 
 
 def _add_http_security(
-    merged: outcome.MergedFacts, parts: Sequence[SessionFacts], missing: Sequence[str], options: GateOptions
+    merged: outcome.MergedFacts,
+    parts: Sequence[SessionFacts],
+    missing: Sequence[str],
+    options: GateOptions,
+    masker: Masker,
 ) -> None:
     """Evaluate the configured HTTP expectations once, over every worker's merged facts (never per worker)."""
     if not options.advisors_enabled:
@@ -48,7 +53,7 @@ def _add_http_security(
     )
     if run is None:
         return
-    masker = report_masker()  # a configured route is text the host wrote: it is masked like any report string
+    # a configured route is text the host wrote: it is masked like any report string
     run = replace(
         run,
         findings=tuple(
@@ -80,14 +85,16 @@ def finish(
     version: str,
     now_ms: int,
     warnings: Sequence[str],
+    masker: Masker | None = None,
 ) -> tuple[dict[str, Any], str, list[str]]:
     """Merge run facts and render the report without depending on pytest or adapter state."""
+    active = masker or report_masker()
     merged = outcome.merge(parts, missing, fail_on=options.fail_on)
-    _add_http_security(merged, parts, missing, options)
-    masker = report_masker()  # an accepted finding's reason is text the test author wrote, masked like target/message
+    _add_http_security(merged, parts, missing, options, active)
+    # an accepted finding's reason is text the test author wrote, masked like target/message
     for finding in merged.findings:
         if finding.get("reason"):
-            finding["reason"] = masker.mask_text(finding["reason"]) or ""
+            finding["reason"] = active.mask_text(finding["reason"]) or ""
     for warning in warnings:
         if warning not in merged.warnings:
             merged.warnings.append(warning)
@@ -121,23 +128,16 @@ def finish(
     return data, status, reasons
 
 
-# `reason` is masked in memory in finish on purpose; node text is masked only at write time, so counts see clear ids
-_NODE_TEXT = ("target", "message", "testNodeId")  # a gate finding's target and message can hold its node id
-
-
-def masked_report(data: dict[str, Any]) -> dict[str, Any]:
+def masked_report(data: dict[str, Any], masker: Masker | None = None) -> dict[str, Any]:
     """A copy of the report for a file, with node ids masked as the SARIF writer masks them: a node id carries
     parametrize values. The report in memory keeps the clear ids, which tell apart tests whose masked ids are equal."""
-    masker = report_masker()
-
-    def finding(dto: dict[str, Any]) -> dict[str, Any]:
-        return {**dto, **{key: masker.mask_text(dto[key]) or "" for key in _NODE_TEXT if dto.get(key)}}
-
+    active = masker or report_masker()
     return {
         **data,
-        "tests": [{**test, "nodeId": masker.mask_text(test["nodeId"]) or ""} for test in data["tests"]],
-        "findings": [finding(dto) for dto in data["findings"]],
+        "tests": [{**test, "nodeId": mask_node_id(test["nodeId"], active)} for test in data["tests"]],
+        "findings": [mask_finding_text(dto, active) for dto in data["findings"]],
         "advisors": [
-            {**advisor, "findings": [finding(dto) for dto in advisor["findings"]]} for advisor in data["advisors"]
+            {**advisor, "findings": [mask_finding_text(dto, active) for dto in advisor["findings"]]}
+            for advisor in data["advisors"]
         ],
     }

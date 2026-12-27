@@ -19,6 +19,7 @@ from sharpit.engine.advisors.registry import ADVISORS
 from sharpit.engine.advisors.rules import Severity
 from sharpit.engine.advisors.scan import mask
 from sharpit.engine.collectors.restapi.rules import application_routes
+from sharpit.engine.masking import Masker
 from sharpit.engine.spi import ApiModel, ApiRouteInfo
 from sharpit.engine.testsession.outcome import AUTODETECT, NO_APPLICATION
 from sharpit.engine.testsession.sink import report_masker
@@ -243,8 +244,8 @@ def _is_flask_app(app: object) -> bool:
     return not (_classes("flask.app", "Flask") | _classes("flask.sansio.app", "Flask")).isdisjoint(type(app).__mro__)
 
 
-def _app_model(app: object) -> ApiModel | None:
-    shown = report_masker().mask_request_path
+def _app_model(app: object, masker: Masker | None = None) -> ApiModel | None:
+    shown = (masker or report_masker()).mask_request_path
     if _is_flask_app(app):
         from sharpit.flask import FlaskIntrospector
 
@@ -257,8 +258,8 @@ def _app_model(app: object) -> ApiModel | None:
     return FastApiIntrospector(app, shown=shown).api_model()
 
 
-def model_of(app: object) -> ApiModel:
-    model = _app_model(app)
+def model_of(app: object, masker: Masker | None = None) -> ApiModel:
+    model = _app_model(app, masker)
     return model if model is not None else ApiModel((), (), ())
 
 
@@ -271,7 +272,7 @@ def _configured_models(
             reason = mask(state.sink.masker, f"{_UNINSPECTABLE} ({_type_name(app)}); {_EXPECTED}")
             state.sink.facts.advisor_runs.append(AdvisorRun("rest-api", "UNKNOWN", (), {}, reason, state.options.app))
             return None
-        model = _app_model(app)
+        model = _app_model(app, state.sink.masker)
         if model is None:
             state.sink.facts.advisor_runs.append(
                 AdvisorRun(
@@ -307,7 +308,7 @@ def _discovered_models(state: Any) -> list[tuple[str, ApiModel]] | None:
         if (run := no_app_run(state.autodetected, state.options.require_app)) is not None:
             state.sink.facts.advisor_runs.append(run)
         return None
-    model = _app_model(chosen[1])
+    model = _app_model(chosen[1], state.sink.masker)
     if model is None:
         state.sink.facts.advisor_runs.append(
             AdvisorRun(

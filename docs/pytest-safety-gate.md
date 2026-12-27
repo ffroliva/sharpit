@@ -135,7 +135,6 @@ where it appeared, never the value.
   example by a cached function, can pass on the second attempt.
 - A baseline does not record the log level. Compare runs with the same `log_level`: with a higher one, a leak that is
   still there is reported as fixed.
-- A value used as a parametrize argument is part of the test id, and the report shows test ids.
 - Not read: output that a test captures itself (`capsys`, `capfd`, `subtests`), output of a fixture's teardown,
   output written while a test module is imported, Python
   warnings, log records of a logger with `propagate = False`, and values passed to a log call through `extra=`.
@@ -143,7 +142,7 @@ where it appeared, never the value.
   `pytest-xdist`, the finding can move to another test, and a baseline then reports it as new.
 - Files and network requests are not read, and only the code your tests run is checked. A pass means that no declared
   secret was seen, not that none can leak.
-- pytest itself prints a failed test's captured output, and other sharpit findings may quote an exception message.
+- pytest itself prints a failed test's captured output and test id.
 
 ## Accepted findings and required reasons
 

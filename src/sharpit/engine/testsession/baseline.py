@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import stat
@@ -12,8 +11,10 @@ from pathlib import Path
 from typing import Any, cast
 
 from sharpit.engine.advisors.findings import Finding
+from sharpit.engine.masking import Masker
 from sharpit.engine.testsession import gates
-from sharpit.engine.testsession.facts import PhaseFacts, TestFacts
+from sharpit.engine.testsession.facts import TestFacts
+from sharpit.engine.testsession.facts import owner_of as owner_of
 from sharpit.engine.testsession.files import write_text
 from sharpit.engine.testsession.outcome import deciding
 from sharpit.engine.testsession.report import clean_text
@@ -25,13 +26,6 @@ MAX_ENTRIES = 10_000
 _TOO_LARGE = "baseline must be at most 1 MiB"
 _TOO_MANY = f"baseline holds more than {MAX_ENTRIES:,} entries"
 TEST_RUNTIME_PREFIX = "test-runtime:"
-
-
-def owner_of(node_id: str | None) -> str | None:
-    """A 16-hex digest of the owning test's node id; the baseline never stores the id itself."""
-    if node_id is None:
-        return None
-    return hashlib.sha256(node_id.encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
 @dataclass(frozen=True)
@@ -147,7 +141,6 @@ def read(path: Path) -> Baseline:
     return Baseline(entries, raw)
 
 
-_UNRELAXED = gates.Budget(0, False, 0)
 _UNPROVED = {
     "no_owner": "recorded without its owner",
     "incomplete": "the run's evidence is incomplete",
@@ -159,17 +152,7 @@ _UNPROVED = {
 
 
 def _shown(facts: TestFacts) -> list[Finding]:
-    """What every phase of one attempt shows under an unrelaxed budget, so no budget or marker hides a finding.
-
-    Every phase counts for every rule, although the gates evaluate only the call phase. Max-queries counts the queries
-    of all phases summed, so queries moved into or split across fixtures are not proof of a fix.
-    """
-    shown: list[Finding] = []
-    for phase in facts.phases.values():
-        shown.extend(gates.evaluate_test(replace(facts, phases={"call": phase}), _UNRELAXED, 2, ()))
-    summed = PhaseFacts(queries=sum(phase.queries for phase in facts.phases.values()))
-    whole = gates.evaluate_test(replace(facts, phases={"call": summed}), _UNRELAXED, 2, ())
-    return [f for f in shown if f.rule_id != gates.MAX_QUERIES] + [f for f in whole if f.rule_id == gates.MAX_QUERIES]
+    return gates.unrelaxed_findings(facts)
 
 
 def _gate_off(rule_id: str, budget: gates.Budget | None) -> bool:
@@ -185,10 +168,11 @@ def _gate_off(rule_id: str, budget: gates.Budget | None) -> bool:
 
 def _still_shown(entry: Entry, facts: TestFacts) -> bool:
     gate_off = _gate_off(entry.rule_id, facts.budget)
+    pairs = facts.unrelaxed if facts.unrelaxed is not None else [(f.fingerprint, f.observed) for f in _shown(facts)]
     return any(
-        f.fingerprint == entry.fingerprint
-        and (gate_off or f.observed is None or entry.observed is None or f.observed >= entry.observed)
-        for f in _shown(facts)
+        fingerprint == entry.fingerprint
+        and (gate_off or observed is None or entry.observed is None or observed >= entry.observed)
+        for fingerprint, observed in pairs
     )
 
 
@@ -251,9 +235,18 @@ def compare(
     if partial:
         return Comparison(tuple(compared), None, "partial run", carried)
     by_owner: dict[str | None, list[TestFacts]] = {}
+    owner_by_fp: dict[str, str] = {}
     for test in tests:  # digest each node once: per entry it was quadratic on a large suite
-        by_owner.setdefault(owner_of(test.key.node_id), []).append(test)
-    new_of_rule = {(owner_of(f.test_node_id), f.rule_id) for f in compared if f.baseline_state == "new"}
+        owner = test.owner or owner_of(test.key.node_id)
+        by_owner.setdefault(owner, []).append(test)
+        if test.owner is not None:
+            for dto in test.findings:
+                owner_by_fp[dto["fingerprint"]] = test.owner
+    new_of_rule = {
+        (owner_by_fp.get(f.fingerprint) or owner_of(f.test_node_id), f.rule_id)
+        for f in compared
+        if f.baseline_state == "new"
+    }
     reasons = {e.fingerprint: reason for e in unseen if (reason := unproved(e, by_owner, incomplete, new_of_rule))}
     inconclusive = tuple(
         (e, reasons[e.fingerprint]) for e in sorted(unseen, key=lambda e: e.fingerprint) if e.fingerprint in reasons
@@ -274,7 +267,14 @@ def compare(
     return Comparison(tuple(compared), fixed, None, kept, inconclusive)
 
 
-def write(path: Path, findings: Sequence[Finding], keep: Sequence[Entry] = ()) -> None:
+def write(
+    path: Path,
+    findings: Sequence[Finding],
+    keep: Sequence[Entry] = (),
+    *,
+    masker: Masker | None = None,
+    owners: Mapping[str, str] | None = None,
+) -> None:
     """Write stable, sorted baseline bytes. Targets and messages are masked here, node ids included."""
     rows: dict[str, dict[str, Any]] = {
         e.fingerprint: {
@@ -287,6 +287,7 @@ def write(path: Path, findings: Sequence[Finding], keep: Sequence[Entry] = ()) -
         }
         for e in keep
     }
+    known_owners = owners or {}
     for finding in findings:
         if finding.dismissed or finding.advisor.lower() in {"vulnerability", "vulns"}:
             continue
@@ -298,14 +299,15 @@ def write(path: Path, findings: Sequence[Finding], keep: Sequence[Entry] = ()) -
             "ruleId": finding.rule_id,
             "message": finding.message,
             "observed": finding.observed,
-            "owner": owner_of(finding.test_node_id),
+            "owner": known_owners.get(finding.fingerprint) or owner_of(finding.test_node_id),
         }
     if len(rows) > MAX_ENTRIES:
         raise ValueError(_TOO_MANY)
-    masker = report_masker()  # a gate finding's target and message can hold its node id, which carries parametrize text
+    # a gate finding's target and message can hold its node id, which carries parametrize text
+    active = masker or report_masker()
     for row in rows.values():
-        row["target"] = masker.mask_text(row["target"]) or ""
-        row["message"] = masker.mask_text(row["message"]) or ""
+        row["target"] = active.mask_text(row["target"]) or ""
+        row["message"] = active.mask_text(row["message"]) or ""
     payload = {"schema": SCHEMA, "findings": [rows[key] for key in sorted(rows)]}
     text = clean_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")  # same cleaning as the report
     if len(text.encode("utf-8")) > MAX_BYTES:  # it could not be read back

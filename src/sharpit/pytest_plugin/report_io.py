@@ -57,6 +57,7 @@ def write_report(state: Any, session: Any, exitstatus: int) -> None:
             version=__version__,
             now_ms=time.time_ns() // 1_000_000,
             warnings=warnings,
+            masker=sink.masker,
         )
         tests = [test for part in parts for test in part.tests]
         _apply_baseline(state, data, tests)
@@ -68,7 +69,7 @@ def write_report(state: Any, session: Any, exitstatus: int) -> None:
             raise pytest.UsageError(refusal)
         if refusal:  # said here, as pytest prints no summary after an internal error, and its status is kept
             sys.stderr.write(f"ERROR: {refusal}\n")
-        elif not _write_baseline(state, data):  # last, so that no other failed write follows a replaced baseline
+        elif not _write_baseline(state, data, tests):  # last, so that no other failed write follows a replaced baseline
             _write_sarif(state, data, sink.masker)
             write_report_files(state, data)
         if exitstatus == 0 and outcome.exit_fails(
@@ -90,7 +91,7 @@ def write_report(state: Any, session: Any, exitstatus: int) -> None:
 
 def write_report_files(state: Any, data: dict[str, Any]) -> None:
     """The JSON and JUnit reports, written from one masked copy: every report file goes through here."""
-    written = masked_report(data)
+    written = masked_report(data, state.sink.masker)
     report.write_json(state.options.report, written)
     if state.options.junit:
         report.write_junit(state.options.junit, written, allow_unknown=_allows_unknown(state, data))
@@ -240,15 +241,18 @@ def _unknown(data: dict[str, Any], reason: str) -> None:
         data["statusReasons"] = list(data["unknownReasons"])
 
 
-def _write_baseline(state: Any, data: dict[str, Any]) -> bool:
+def _write_baseline(state: Any, data: dict[str, Any], tests: Sequence[TestFacts] = ()) -> bool:
     """Whether nothing failed; a failure is added to the report."""
     if not state.options.write_baseline:
         return True
+    owners = {dto["fingerprint"]: test.owner for test in tests if test.owner for dto in test.findings}
     try:
         baseline_io.write(
             state.options.write_baseline,
             [finding_from(finding) for finding in data["findings"]],
             state.baseline_carried,
+            masker=state.sink.masker,
+            owners=owners,
         )
     except (OSError, ValueError) as exc:
         _unknown(data, f"baseline write failed: {exc}")

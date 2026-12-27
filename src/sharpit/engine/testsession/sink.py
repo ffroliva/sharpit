@@ -34,10 +34,10 @@ HOOK_FAILURE_WARNING = "a sharpit session hook failed ({}); some facts may be mi
 _MASKING_OFF = ("false", "0", "no", "off")
 
 
-def report_masker() -> Masker:
+def report_masker(never_shown: Iterable[str] = ()) -> Masker:
     """The masker every report string goes through: default policy, whatever the environment says."""
     defaults = SharpitSettings()
-    return Masker(defaults.expose_values, defaults.mask_secrets)
+    return Masker(defaults.expose_values, defaults.mask_secrets, never_shown=never_shown)
 
 
 def report_masker_warnings(environ: Mapping[str, str]) -> list[str]:

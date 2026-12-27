@@ -342,3 +342,22 @@ def evaluate_test(
     found.extend(_unbounded_read_findings(call, budget, node, dismissed, dismissed_pairs))
     found.extend(_secret_output_findings(call, node, dismissed, dismissed_pairs))
     return found if baseline is None else _annotate_baseline(found, baseline)
+
+
+_UNRELAXED = Budget(0, False, 0)
+
+
+def unrelaxed_findings(facts: TestFacts) -> list[Finding]:
+    """What every phase of one attempt shows under an unrelaxed budget, so no budget or marker hides a finding.
+
+    Every phase counts for every rule, although the gates evaluate only the call phase. Max-queries counts the queries
+    of all phases summed, so queries moved into or split across fixtures are not proof of a fix.
+    """
+    from sharpit.engine.testsession.facts import PhaseFacts
+
+    shown: list[Finding] = []
+    for phase in facts.phases.values():
+        shown.extend(evaluate_test(replace(facts, phases={"call": phase}), _UNRELAXED, 2, ()))
+    summed = PhaseFacts(queries=sum(phase.queries for phase in facts.phases.values()))
+    whole = evaluate_test(replace(facts, phases={"call": summed}), _UNRELAXED, 2, ())
+    return [f for f in shown if f.rule_id != MAX_QUERIES] + [f for f in whole if f.rule_id == MAX_QUERIES]

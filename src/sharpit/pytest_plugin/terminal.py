@@ -6,12 +6,11 @@ from collections.abc import Sequence
 from typing import Any, cast
 
 from sharpit.engine.advisors.registry import ADVISORS
-from sharpit.engine.testsession.facts import SessionFacts
+from sharpit.engine.testsession.facts import SessionFacts, mask_node_id
 from sharpit.engine.testsession.gates import ADVISOR as TEST_RUNTIME_GATES
 from sharpit.engine.testsession.gates import GATE_IDS, SECRET_OUTPUT, SWALLOWED, TEST_DOUBLE_NOTE
-from sharpit.engine.testsession.outcome import unchecked_advisors
+from sharpit.engine.testsession.outcome import deciding, unchecked_advisors
 from sharpit.engine.testsession.report import TEST_RUNTIME, finding_fails
-from sharpit.engine.testsession.sink import report_masker
 from sharpit.pytest_plugin.apps import AUTODETECT, DETECTED_BY, skip_reason
 from sharpit.pytest_plugin.swallowed import SOURCE as SWALLOWED_SOURCE
 
@@ -39,9 +38,14 @@ def pytest_terminal_summary(terminalreporter: Any, exitstatus: int, config: Any)
 def _write_summary(terminalreporter: Any, config: Any, state: Any, plugin: Any, data: dict[str, Any]) -> None:
     terminalreporter.write_line(f"status: {data['status']}")
     terminalreporter.write_line(f"tests with findings: {sum(1 for test in data['tests'] if test['findings'])}")
+    parts = state.parts if plugin._xdist_controller(config, state) else [state.sink.facts]
     fail_on = data["gates"]["failOnSeverity"]
     failing = [f for f in data["findings"] if finding_fails(f, fail_on)]
-    would_fail = _would_fail(data, fail_on) if state.options.report_only else None
+    would_fail = (
+        _would_fail(data, fail_on, [test for part in parts for test in part.tests])
+        if state.options.report_only
+        else None
+    )
     notes = [f for f in data["findings"] if f["advisor"] != TEST_RUNTIME and not finding_fails(f, fail_on)]
     shown = data["findings"] if state.options.verbose else failing
     counts = plugin.Counter(finding["ruleId"] for finding in shown)  # facade seam: monkeypatchable
@@ -53,9 +57,10 @@ def _write_summary(terminalreporter: Any, config: Any, state: Any, plugin: Any, 
         (test for test in data["tests"] if test["findings"]),
         key=lambda test: (-len(test["findings"]), test["nodeId"]),
     )[:5]
-    masker = report_masker()  # counts above use the clear ids; a printed node id is masked like the report's
     for test in worst:
-        terminalreporter.write_line(f"  {masker.mask_text(test['nodeId'])}: {len(test['findings'])} finding(s)")
+        terminalreporter.write_line(
+            f"  {mask_node_id(test['nodeId'], state.sink.masker)}: {len(test['findings'])} finding(s)"
+        )
     if not worst:
         terminalreporter.write_line("  (none)")
     swallowed_to_show = (
@@ -74,7 +79,6 @@ def _write_summary(terminalreporter: Any, config: Any, state: Any, plugin: Any, 
         terminalreporter.write_line(f"warning: {warning}")
     if would_fail is not None:
         terminalreporter.write_line(f"sharpit report-only: {would_fail} tests would fail, status {data['status']}")
-    parts = state.parts if plugin._xdist_controller(config, state) else [state.sink.facts]
     capture_note = _swallowed_capture_note(parts, len(state.missing_workers))
     _write_coverage(terminalreporter, data, gate_ids=_active_gates(state.options), capture_note=capture_note)
 
@@ -163,8 +167,17 @@ def _advisor_name(advisor: str) -> str:
     return "REST API" if advisor == "rest-api" else advisor
 
 
-def _would_fail(data: dict[str, Any], fail_on: str) -> int:
+def _would_fail(data: dict[str, Any], fail_on: str, tests: Sequence[Any] = ()) -> int:
     findings = {finding["fingerprint"]: finding for finding in data["findings"]}
+    if tests:
+        return sum(
+            any(
+                finding_fails(findings[finding["fingerprint"]], fail_on)
+                for finding in test.findings
+                if finding["fingerprint"] in findings
+            )
+            for test in deciding(tests)
+        )
     latest: dict[tuple[str, str], dict[str, Any]] = {}
     for test in data["tests"]:
         key = (test["nodeId"], test["worker"])

@@ -125,7 +125,7 @@ def pytest_runtest_makereport(item: Any, call: Any) -> Any:
             if warning not in state.sink.facts.warnings:
                 state.sink.facts.warnings.append(warning)
         messages = [
-            f"sharpit: {finding.rule_id}: {finding.message}"
+            f"sharpit: {finding.rule_id}: {state.sink.masker.mask_text(finding.message) or ''}"
             for finding in findings
             if plugin.gates.fails(finding.to_dto()) and not state.options.report_only
         ]
@@ -193,7 +193,7 @@ def _finish_worker(plugin: Any, state: Any, session: Any, local_partial: dict[st
         plugin._record_hook_failure(state.sink, exc)
     plugin._advisors(state)
     try:
-        session.config.workeroutput["sharpit"] = state.sink.facts.to_json()
+        session.config.workeroutput["sharpit"] = state.sink.facts.to_json(state.sink.masker)
         session.config.workeroutput["sharpit_partial"] = {
             key: value for key, value in local_partial.items() if key not in {"collected", "run"}
         }
