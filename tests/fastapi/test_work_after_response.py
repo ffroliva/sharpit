@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import time
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
+from starlette.background import BackgroundTask
 
-from fastapi import BackgroundTasks, Depends, FastAPI
+from fastapi import BackgroundTasks, Depends, FastAPI, Response
 from sharpit import install
 from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.exchanges import http_event
@@ -722,5 +725,273 @@ def test_closing_session_after_handled_pre_response_sql_error_is_not_after_respo
         report = insights_service(handle.context).report()
         assert _check(report)["status"] == "EVALUATED"
         assert _observations(report) == []
+    finally:
+        handle.uninstall_capture()
+
+
+class _RawAsgi:
+    def __init__(self, handler: Any) -> None:
+        self._handler = handler
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        await self._handler(scope, receive, send)
+
+
+def _http_scope(method: str, path: str) -> dict[str, Any]:
+    return {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "headers": [],
+        "client": ("127.0.0.1", 12345),
+        "server": ("testserver", 80),
+    }
+
+
+def test_streaming_response_sql_between_chunks_is_not_after_response_while_background_task_is(engine: Any) -> None:
+    app = FastAPI()
+
+    @app.get("/stream")
+    def stream_chunks() -> StreamingResponse:  # pyright: ignore[reportUnusedFunction]
+        def generate() -> Iterator[bytes]:
+            try:
+                yield b"chunk-1\n"
+                with engine.connect() as conn:
+                    conn.exec_driver_sql("SELECT id FROM items").fetchall()
+                yield b"chunk-2\n"
+                with engine.begin() as conn:
+                    conn.exec_driver_sql("INSERT INTO items (id, name) VALUES (20, 'during-stream')")
+                yield b"chunk-3\n"
+            finally:
+                with engine.connect() as conn:
+                    conn.exec_driver_sql("SELECT COUNT(*) FROM items").scalar()
+
+        return StreamingResponse(generate())
+
+    @app.get("/stream-bg")
+    def stream_with_bg() -> StreamingResponse:  # pyright: ignore[reportUnusedFunction]
+        def after_stream() -> None:
+            with engine.begin() as conn:
+                conn.exec_driver_sql("INSERT INTO items (id, name) VALUES (21, 'after-stream')")
+
+        def generate() -> Iterator[bytes]:
+            yield b"a"
+            yield b"b"
+
+        return StreamingResponse(generate(), background=BackgroundTask(after_stream))
+
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False, engines=[engine])
+    try:
+        client = TestClient(app)
+        resp = client.get("/stream")
+        assert resp.status_code == 200
+        assert resp.content == b"chunk-1\nchunk-2\nchunk-3\n"
+        report = insights_service(handle.context).report()
+        assert _check(report)["status"] == "EVALUATED"
+        assert _observations(report) == []
+
+        # Positive control: a BackgroundTask attached to a StreamingResponse still runs after the final chunk
+        bg_resp = client.get("/stream-bg")
+        assert bg_resp.status_code == 200
+        found = _observations(insights_service(handle.context).report())
+        assert [row["subject"] for row in found] == ["GET /stream-bg"]
+        assert found[0]["listed"] is True
+    finally:
+        handle.uninstall_capture()
+
+
+def test_client_disconnect_during_stream_or_final_send_is_not_after_response(engine: Any) -> None:
+    app = FastAPI()
+
+    def cleanup_sql() -> Iterator[Any]:
+        try:
+            yield None
+        finally:
+            with engine.begin() as conn:
+                conn.exec_driver_sql("INSERT INTO items (id, name) VALUES (30, 'disconnect-cleanup')")
+
+    cleanup_dep = Depends(cleanup_sql)
+
+    @app.get("/stream-disconnect")
+    async def stream_disconnect(background_tasks: BackgroundTasks) -> StreamingResponse:  # pyright: ignore[reportUnusedFunction]
+        def after_disconnect() -> None:
+            with engine.begin() as conn:
+                conn.exec_driver_sql("INSERT INTO items (id, name) VALUES (31, 'bg-after-disconnect')")
+
+        background_tasks.add_task(after_disconnect)
+
+        async def generate() -> AsyncIterator[bytes]:
+            try:
+                yield b"first"
+                await asyncio.sleep(0.05)
+                yield b"second"
+            finally:
+                with engine.connect() as conn:
+                    conn.exec_driver_sql("SELECT id FROM items").fetchall()
+
+        return StreamingResponse(generate())
+
+    @app.get("/send-fails")
+    def send_fails(_: Any = cleanup_dep) -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+        return {"ok": True}
+
+    @app.get("/normal-bg-control")
+    def normal_bg_control(background_tasks: BackgroundTasks) -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+        def post_work() -> None:
+            with engine.begin() as conn:
+                conn.exec_driver_sql("INSERT INTO items (id, name) VALUES (33, 'normal-control')")
+
+        background_tasks.add_task(post_work)
+        return {"ok": True}
+
+    async def raw_after_disconnect(_scope: Any, receive: Any, send: Any) -> None:
+        await receive()
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+        with engine.begin() as conn:
+            conn.exec_driver_sql("INSERT INTO items (id, name) VALUES (34, 'late-after-disconnect')")
+
+    app.add_route("/raw-disconnect", _RawAsgi(raw_after_disconnect), methods=["GET"])
+
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False, engines=[engine])
+    try:
+
+        async def _run_disconnects() -> None:
+            # Case A: mid-stream http.disconnect
+            chunk_sent = asyncio.Event()
+
+            async def recv_mid() -> dict[str, Any]:
+                await chunk_sent.wait()
+                return {"type": "http.disconnect"}
+
+            async def send_mid(message: dict[str, Any]) -> None:
+                if message["type"] == "http.response.body" and message.get("body") == b"first":
+                    chunk_sent.set()
+
+            await app(_http_scope("GET", "/stream-disconnect"), recv_mid, send_mid)
+
+            # Case B: transport raises ConnectionResetError on final http.response.body send
+            async def recv_once() -> dict[str, Any]:
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            async def send_broken(message: dict[str, Any]) -> None:
+                if message["type"] == "http.response.body":
+                    raise ConnectionResetError("client closed socket")
+
+            with pytest.raises(ConnectionResetError):
+                await app(_http_scope("GET", "/send-fails"), recv_once, send_broken)
+
+            # Case C: client disconnects on receive before the final body frame is sent
+            async def recv_disconnect() -> dict[str, Any]:
+                return {"type": "http.disconnect"}
+
+            async def send_noop(_message: dict[str, Any]) -> None:
+                return None
+
+            await app(_http_scope("GET", "/raw-disconnect"), recv_disconnect, send_noop)
+
+        asyncio.run(_run_disconnects())
+        journal = handle.context.capture.journal
+        assert journal is not None
+        http_events = journal.records("http")
+        assert len(http_events) == 3
+        for event in http_events:
+            assert event["responseEndedAt"] is None
+        assert _observations(insights_service(handle.context).report()) == []
+
+        # Positive control: a completed request with BackgroundTasks SQL is still reported
+        assert TestClient(app).get("/normal-bg-control").status_code == 200
+        found = _observations(insights_service(handle.context).report())
+        assert [row["subject"] for row in found] == ["GET /normal-bg-control"]
+    finally:
+        handle.uninstall_capture()
+
+
+def test_head_request_and_304_without_body_produce_no_false_after_response(engine: Any) -> None:
+    app = FastAPI()
+
+    def get_db() -> Iterator[Any]:
+        session = orm.Session(engine)
+        try:
+            yield session
+        finally:
+            session.close()
+
+    dep = Depends(get_db)
+
+    @app.head("/head-sql")
+    def head_sql(db: Any = dep) -> Response:  # pyright: ignore[reportUnusedFunction]
+        db.execute(sa.text("SELECT id FROM items")).fetchall()
+        return Response(status_code=200)
+
+    @app.head("/head-stream")
+    def head_stream() -> StreamingResponse:  # pyright: ignore[reportUnusedFunction]
+        def generate() -> Iterator[bytes]:
+            yield b"a"
+            with engine.connect() as conn:
+                conn.exec_driver_sql("SELECT id FROM items").fetchall()
+            yield b"b"
+
+        return StreamingResponse(generate())
+
+    @app.get("/not-modified")
+    def not_modified(db: Any = dep) -> Response:  # pyright: ignore[reportUnusedFunction]
+        db.execute(sa.text("SELECT id FROM items")).fetchall()
+        return Response(status_code=304)
+
+    @app.get("/not-modified-bg")
+    def not_modified_bg(background_tasks: BackgroundTasks) -> Response:  # pyright: ignore[reportUnusedFunction]
+        def audit() -> None:
+            with engine.begin() as conn:
+                conn.exec_driver_sql("INSERT INTO items (id, name) VALUES (40, 'audit-304')")
+
+        background_tasks.add_task(audit)
+        return Response(status_code=304)
+
+    async def raw_headers_only(scope: Any, _receive: Any, send: Any) -> None:
+        status = 304 if scope["path"] == "/raw-304" else 200
+        await send({"type": "http.response.start", "status": status, "headers": []})
+        with engine.connect() as conn:
+            conn.exec_driver_sql("SELECT id FROM items").fetchall()
+
+    app.add_route("/raw-304", _RawAsgi(raw_headers_only), methods=["GET"])
+    app.add_route("/raw-head", _RawAsgi(raw_headers_only), methods=["HEAD"])
+
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False, engines=[engine])
+    try:
+        client = TestClient(app)
+        assert client.head("/head-sql").status_code == 200
+        assert client.head("/head-stream").status_code == 200
+        assert client.get("/not-modified").status_code == 304
+
+        async def _run_raw() -> None:
+            async def recv_once() -> dict[str, Any]:
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            async def send_noop(_message: dict[str, Any]) -> None:
+                return None
+
+            await app(_http_scope("GET", "/raw-304"), recv_once, send_noop)
+            await app(_http_scope("HEAD", "/raw-head"), recv_once, send_noop)
+
+        asyncio.run(_run_raw())
+        journal = handle.context.capture.journal
+        assert journal is not None
+        by_path = {event["path"]: event for event in journal.records("http")}
+        assert by_path["/raw-304"]["responseEndedAt"] is None
+        assert by_path["/raw-head"]["responseEndedAt"] is None
+        report = insights_service(handle.context).report()
+        assert _check(report)["status"] == "EVALUATED"
+        assert _observations(report) == []
+
+        # Positive control: genuine BackgroundTasks write after a 304 response is still reported
+        assert client.get("/not-modified-bg").status_code == 304
+        found = _observations(insights_service(handle.context).report())
+        assert [row["subject"] for row in found] == ["GET /not-modified-bg"]
     finally:
         handle.uninstall_capture()
