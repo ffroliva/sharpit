@@ -72,6 +72,11 @@ class RequestInfo:
     response_ended_ns: int | None = None
     # monotonic perf_counter_ns when the ASGI call returned or raised (after background tasks and dependency exits)
     call_ended_ns: int | None = None
+    # monotonic perf_counter_ns when FastAPI yield dependency teardown began (after BackgroundTasks)
+    dependency_exit_ns: int | None = None
+    # exception class name and origin when an uncaught error escaped the ASGI call after responseEndedAt
+    after_response_error: str | None = None
+    after_response_error_origin: str | None = None
 
 
 REQUEST: ContextVar[RequestInfo | None] = ContextVar("sharpit_request", default=None)

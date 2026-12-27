@@ -1,16 +1,27 @@
 """``work-after-response``: BootUI ``E/insights/WorkAfterResponse.java`` adapted for FastAPI and Python.
 
 Observes recorded work that ran after the last response body byte (``responseEndedAt`` on the ``http`` journal event):
-FastAPI ``BackgroundTasks``, ``yield`` dependency exits, and detached tasks (``asyncio.create_task`` / threads) that
-carry the request id through Python's ``ContextVar``.
+FastAPI ``BackgroundTasks``, ``yield`` dependency exits (including failed commits after a 2xx response), and detached
+tasks (``asyncio.create_task`` / threads) that carry the request id through Python's ``ContextVar``.
 """
 
 from __future__ import annotations
 
+import bisect
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
-from sharpit.engine.capture.journal_events import monotonic_ns, response_ended_at, text_or_none
+from sharpit.engine.capture.journal_events import (
+    AFTER_RESPONSE_ERROR,
+    AFTER_RESPONSE_ERROR_ORIGIN,
+    ORIGIN_BACKGROUND_TASK,
+    ORIGIN_YIELD_DEPENDENCY,
+    call_ended_at,
+    dependency_exit_at,
+    monotonic_ns,
+    response_ended_at,
+    text_or_none,
+)
 from sharpit.engine.collectors.insights import listing
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
 from sharpit.engine.collectors.insights.requests import Request, ids_withheld, project_requests
@@ -29,9 +40,14 @@ IMPLEMENTED = True
 MIN_REQUESTS = 1
 PROMINENT_AFTER_RESPONSE_NANOS = 50_000_000  # BootUI PROMINENT_AFTER_RESPONSE_MICROS = 50_000
 PROMINENT_SQL_COUNT = 3  # BootUI PROMINENT_SQL_COUNT = 3
-ORIGIN_BACKGROUND_TASK = "background-task"
+_ORIGIN_ORDER = (ORIGIN_BACKGROUND_TASK, ORIGIN_YIELD_DEPENDENCY)
 _ORIGIN_LABELS = {
     ORIGIN_BACKGROUND_TASK: "BackgroundTasks",
+    ORIGIN_YIELD_DEPENDENCY: "yield dependency exit",
+}
+_ORIGIN_PHRASES = {
+    ORIGIN_BACKGROUND_TASK: "in `BackgroundTasks`",
+    ORIGIN_YIELD_DEPENDENCY: "in a `yield` dependency exit",
 }
 COLUMNS = ["Request", "Task", "What it did", "Outcome", "After the response"]
 NOT_APPLICABLE = (
@@ -42,6 +58,8 @@ LIMITATIONS = [
     "Only work that carries the request's id via Python ContextVar (`BackgroundTasks`, `yield` dependency exits, "
     "and tasks or threads that inherited the request context) is seen; a worker thread or separate process started "
     "without copying context is not.",
+    "Closing a session or returning a pooled connection after the response without executing SQL, committing writes, "
+    "or failing is not counted as work.",
     "Pure Python work after the response that records no SQL, transaction commit, outbound call, email, AI call, "
     "or exception is not observed.",
 ]
@@ -73,13 +91,16 @@ class _Work:
     messages: int = 0
     mail: int = 0
     ai: int = 0
+    committed_write: bool = False
     failed: bool = False
     failure_class: str | None = None
     spans: list[tuple[int, int]] = field(default_factory=list[tuple[int, int]])
 
     @property
     def empty(self) -> bool:
-        return not (self.sql or self.rest or self.messages or self.mail or self.ai or self.failed)
+        return not (
+            self.sql or self.rest or self.messages or self.mail or self.ai or self.committed_write or self.failed
+        )
 
     @property
     def after_nanos(self) -> int:
@@ -89,6 +110,7 @@ class _Work:
     def significant(self) -> bool:
         return bool(
             self.failed
+            or self.committed_write
             or self.sql_writes
             or self.rest
             or self.messages
@@ -102,6 +124,8 @@ class _Work:
         parts: list[str] = []
         if self.sql:
             parts.append(counted(self.sql, "SQL statement"))
+        if self.committed_write:
+            parts.append("commit after response")
         if self.rest:
             parts.append(counted(self.rest, "REST call"))
         if self.messages:
@@ -117,6 +141,30 @@ class _Work:
             return "completed"
         return f"failed: {simple_name(self.failure_class)}" if self.failure_class else "failed"
 
+    def record_failure(self, failure_class: str | None) -> None:
+        self.failed = True
+        if failure_class and self.failure_class is None:
+            self.failure_class = failure_class
+
+
+@dataclass(frozen=True, slots=True)
+class _Boundaries:
+    response_ended: int
+    dep_exit: int | None
+    call_ended: int | None
+
+    def origin_for(self, end_ns: int) -> str:
+        if self.dep_exit is not None and end_ns >= self.dep_exit:
+            return ORIGIN_YIELD_DEPENDENCY
+        return ORIGIN_BACKGROUND_TASK
+
+
+def _bucket(by_origin: dict[str, _Work], origin: str) -> _Work:
+    work = by_origin.get(origin)
+    if work is None:
+        work = by_origin[origin] = _Work(origin)
+    return work
+
 
 def _event_end_ns(event: _Event) -> tuple[int, int] | None:
     """Return ``(end_ns, duration_ns)`` on the monotonic clock, else ``None``."""
@@ -130,7 +178,9 @@ def _event_end_ns(event: _Event) -> tuple[int, int] | None:
     return None
 
 
-def _collect_sql(request: Request, response_ended: int, work: _Work) -> None:
+def _collect_sql(request: Request, bounds: _Boundaries, by_origin: dict[str, _Work]) -> list[int]:
+    """Record after-response SQL statements and return sorted monotonic end times of all executed writes."""
+    write_ends: list[int] = []
     for event in request.children.get("sql", ()):
         if event.get("provenance") != "EXECUTION":
             continue
@@ -138,17 +188,58 @@ def _collect_sql(request: Request, response_ended: int, work: _Work) -> None:
         if timing is None:
             continue
         completed, duration = timing
-        if completed <= response_ended:
+        is_write = isinstance((sql := event.get("sql")), str) and read_statement(sql).is_write
+        if is_write:
+            write_ends.append(completed)
+        if completed <= bounds.response_ended:
             continue
+        work = _bucket(by_origin, bounds.origin_for(completed))
         work.sql += 1
         if event.get("failed") is True:
-            work.failed = True
-        elif isinstance((sql := event.get("sql")), str) and read_statement(sql).is_write:
+            work.record_failure(None)
+        elif is_write:
             work.sql_writes += 1
-        work.spans.append((max(completed - duration, response_ended), completed))
+        work.spans.append((max(completed - duration, bounds.response_ended), completed))
+    write_ends.sort()
+    return write_ends
 
 
-def _collect_io(request: Request, response_ended: int, work: _Work) -> None:
+def _has_write_in(write_ends: Sequence[int], start_ns: int, end_ns: int) -> bool:
+    idx = bisect.bisect_left(write_ends, start_ns)
+    return idx < len(write_ends) and write_ends[idx] <= end_ns
+
+
+def _collect_transactions(
+    request: Request, bounds: _Boundaries, write_ends: Sequence[int], by_origin: dict[str, _Work]
+) -> None:
+    for event in request.children.get("transaction", ()):
+        if event.get("begun", True) is not True or event.get("savepoint") is True:
+            continue
+        start_ns = monotonic_ns(event, "startNanos")
+        duration = monotonic_ns(event, "durationNanos")
+        if start_ns is None or duration is None:
+            continue
+        end_ns = start_ns + duration
+        if end_ns <= bounds.response_ended:
+            continue
+        failure = text_or_none(event.get("failureClass"))
+        rolled_back = event.get("rolledBack") is True
+        if failure is not None:
+            work = _bucket(by_origin, bounds.origin_for(end_ns))
+            work.record_failure(failure)
+            work.spans.append((max(start_ns, bounds.response_ended), end_ns))
+        elif (
+            not rolled_back and event.get("boundaryKnown", True) is True and _has_write_in(write_ends, start_ns, end_ns)
+        ):
+            work = _bucket(by_origin, bounds.origin_for(end_ns))
+            work.committed_write = True
+            phase_start = (
+                bounds.dep_exit if work.origin == ORIGIN_YIELD_DEPENDENCY and bounds.dep_exit else bounds.response_ended
+            )
+            work.spans.append((max(start_ns, phase_start), end_ns))
+
+
+def _collect_io(request: Request, bounds: _Boundaries, by_origin: dict[str, _Work]) -> None:
     counters = (("rest-client", "rest"), ("messaging", "messages"), ("mail", "mail"), ("ai", "ai"))
     for source, attr in counters:
         for event in request.children.get(source, ()):
@@ -156,72 +247,131 @@ def _collect_io(request: Request, response_ended: int, work: _Work) -> None:
             if timing is None:
                 continue
             completed, duration = timing
-            if completed <= response_ended:
+            if completed <= bounds.response_ended:
                 continue
+            work = _bucket(by_origin, bounds.origin_for(completed))
             setattr(work, attr, getattr(work, attr) + 1)
             if event.get("failed") is True:
-                work.failed = True
-            work.spans.append((max(completed - duration, response_ended), completed))
+                work.record_failure(None)
+            work.spans.append((max(completed - duration, bounds.response_ended), completed))
+
+
+def _collect_after_error(http_event: _Event, bounds: _Boundaries, by_origin: dict[str, _Work]) -> None:
+    error_class = text_or_none(http_event.get(AFTER_RESPONSE_ERROR))
+    if error_class is None:
+        return
+    origin = text_or_none(http_event.get(AFTER_RESPONSE_ERROR_ORIGIN))
+    if origin not in _ORIGIN_LABELS:
+        origin = ORIGIN_BACKGROUND_TASK
+    work = _bucket(by_origin, origin)
+    work.record_failure(error_class)
+    if bounds.call_ended is not None and not work.spans:
+        phase_start = (
+            bounds.dep_exit
+            if origin == ORIGIN_YIELD_DEPENDENCY and bounds.dep_exit is not None
+            else bounds.response_ended
+        )
+        if bounds.call_ended > phase_start:
+            work.spans.append((phase_start, bounds.call_ended))
 
 
 def _collect_request(request: Request, http_event: _Event) -> list[_Work] | None:
     response_ended = response_ended_at(http_event)
     if response_ended is None:
         return None
-    work = _Work(ORIGIN_BACKGROUND_TASK)
-    _collect_sql(request, response_ended, work)
-    _collect_io(request, response_ended, work)
-    return [] if work.empty else [work]
+    bounds = _Boundaries(response_ended, dependency_exit_at(http_event), call_ended_at(http_event))
+    by_origin: dict[str, _Work] = {}
+    write_ends = _collect_sql(request, bounds, by_origin)
+    _collect_transactions(request, bounds, write_ends, by_origin)
+    _collect_io(request, bounds, by_origin)
+    _collect_after_error(http_event, bounds, by_origin)
+    return [by_origin[o] for o in _ORIGIN_ORDER if o in by_origin and not by_origin[o].empty]
+
+
+def _join_phrases(phrases: Sequence[str]) -> str:
+    if len(phrases) == 1:
+        return phrases[0]
+    if len(phrases) == 2:
+        return f"{phrases[0]} and {phrases[1]}"
+    return f"{', '.join(phrases[:-1])}, and {phrases[-1]}"
 
 
 def _summary_parts(works: Sequence[_Work]) -> list[str]:
-    total_sql = sum(w.sql for w in works)
-    total_rest = sum(w.rest for w in works)
-    total_messages = sum(w.messages for w in works)
-    total_mail = sum(w.mail for w in works)
-    total_ai = sum(w.ai for w in works)
+    totals = (
+        (sum(w.sql for w in works), "SQL statement"),
+        (sum(w.rest for w in works), "REST call"),
+        (sum(w.messages for w in works), "message"),
+        (sum(w.mail for w in works), "email"),
+        (sum(w.ai for w in works), "AI call"),
+    )
+    parts = [counted(total, noun) for total, noun in totals if total]
     total_after = sum(w.after_nanos for w in works)
-    parts: list[str] = []
-    if total_sql:
-        parts.append(counted(total_sql, "SQL statement"))
-    if total_rest:
-        parts.append(counted(total_rest, "REST call"))
-    if total_messages:
-        parts.append(counted(total_messages, "message"))
-    if total_mail:
-        parts.append(counted(total_mail, "email"))
-    if total_ai:
-        parts.append(counted(total_ai, "AI call"))
     if total_after:
         parts.append(f"{millis(total_after)} ms after the response")
     return parts
+
+
+def _failure_clause(entries: Sequence[tuple[Request, _Work]]) -> str:
+    yield_2xx = [
+        (req, work)
+        for req, work in entries
+        if work.origin == ORIGIN_YIELD_DEPENDENCY and work.failed and req.status is not None and 200 <= req.status < 300
+    ]
+    if yield_2xx:
+        statuses = list(dict.fromkeys(req.status for req, _ in yield_2xx if req.status is not None))
+        status_text = str(statuses[0]) if len(statuses) == 1 else "2xx"
+        classes = list(dict.fromkeys(simple_name(w.failure_class) for _, w in yield_2xx if w.failure_class))
+        cls_note = f" ({', '.join(classes[:3])})" if classes else ""
+        return (
+            f", and {counted(len(yield_2xx), 'yield dependency exit')} failed after a {status_text} response"
+            f"{cls_note} (the client received {status_text} while the commit or teardown failed)"
+        )
+    failed = [work for _, work in entries if work.failed]
+    if not failed:
+        return ""
+    classes = list(dict.fromkeys(simple_name(w.failure_class) for w in failed if w.failure_class))
+    cls_note = f" ({', '.join(classes[:3])})" if classes else ""
+    return f", and {counted(len(failed), 'task')} failed after the response{cls_note}"
+
+
+def _checks_for(origins: Sequence[str]) -> list[str]:
+    checks: list[str] = []
+    if ORIGIN_YIELD_DEPENDENCY in origins:
+        checks.append(
+            "Move `commit()` and database writes out of `yield` dependency teardown into the endpoint, or use "
+            '`Depends(..., scope="function")` (FastAPI 0.121+) so teardown runs before the response is sent.'
+        )
+    if ORIGIN_BACKGROUND_TASK in origins or not checks:
+        checks.append(
+            "If the caller relies on this work, run it before returning the response, or return 202 Accepted and "
+            "expose its outcome separately."
+        )
+        checks.append(
+            "`BackgroundTasks` runs after the last body byte without retries; hand work that must not be lost to a "
+            "managed queue so a failure after the response is not lost."
+        )
+    return checks
 
 
 def _finding(
     route: str,
     eligible: int,
     exemplars: list[str],
-    entries: list[tuple[str, _Work]],
+    entries: list[tuple[Request, _Work]],
 ) -> Finding:
     works = [work for _, work in entries]
-    failed = sum(work.failed for work in works)
+    origins = [o for o in _ORIGIN_ORDER if any(w.origin == o for w in works)]
     prominent = any(work.significant for work in works)
     parts = _summary_parts(works)
     detail = f" ({', '.join(parts)})" if parts else ""
-    failure_note = f", and {counted(failed, 'task')} failed after the response" if failed else ""
+    where = _join_phrases([_ORIGIN_PHRASES[o] for o in origins])
     sentence = (
-        f"`{route}` ran work after the response in `BackgroundTasks` in "
-        f"{len(exemplars)} of {counted(eligible, 'request')}{detail}{failure_note}."
+        f"`{route}` ran work after the response {where} in "
+        f"{len(exemplars)} of {counted(eligible, 'request')}{detail}{_failure_clause(entries)}."
     )
     rows = [
-        [request_id, _ORIGIN_LABELS[work.origin], work.describe(), work.outcome(), f"{millis(work.after_nanos)} ms"]
-        for request_id, work in entries
-    ]
-    checks = [
-        "If the caller relies on this work, run it before returning the response, or return 202 Accepted and "
-        "expose its outcome separately.",
-        "`BackgroundTasks` runs after the last body byte without retries; hand work that must not be lost to a "
-        "managed queue so a failure after the response is not lost.",
+        [req.request_id, _ORIGIN_LABELS[work.origin], work.describe(), work.outcome(), f"{millis(work.after_nanos)} ms"]
+        for req, work in entries
     ]
     return Finding(
         key=route,
@@ -230,7 +380,7 @@ def _finding(
         sentence=sentence,
         eligible=eligible,
         affected=len(exemplars),
-        what_to_check=checks,
+        what_to_check=_checks_for(origins),
         exemplar_request_ids=exemplars[:3],
         columns=COLUMNS,
         rows=rows,
@@ -254,7 +404,7 @@ def evaluate(snapshot: Snapshot) -> Evaluation:
     for route, requests in by_route.items():
         route_eligible = 0
         exemplars: list[str] = []
-        entries: list[tuple[str, _Work]] = []
+        entries: list[tuple[Request, _Work]] = []
         for request in requests:
             http_event = http_by_id.get(request.request_id)
             if http_event is None:
@@ -265,7 +415,7 @@ def evaluate(snapshot: Snapshot) -> Evaluation:
             route_eligible += 1
             if found:
                 exemplars.append(request.request_id)
-                entries.extend((request.request_id, work) for work in found)
+                entries.extend((request, work) for work in found)
         eligible += route_eligible
         if entries:
             findings.append(_finding(route, route_eligible, exemplars, entries))

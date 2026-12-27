@@ -16,7 +16,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sharpit.engine.capture.correlation import RequestInfo
-from sharpit.engine.capture.journal_events import CALL_ENDED_AT, RESPONSE_ENDED_AT
+from sharpit.engine.capture.journal_events import (
+    AFTER_RESPONSE_ERROR,
+    AFTER_RESPONSE_ERROR_ORIGIN,
+    CALL_ENDED_AT,
+    DEPENDENCY_EXIT_AT,
+    RESPONSE_ENDED_AT,
+)
 from sharpit.engine.capture.routes import route_of
 from sharpit.engine.capture.streams import ChangeStream
 from sharpit.engine.masking import Masker
@@ -221,6 +227,12 @@ def http_event(
         "status": status,
         "route": f"{info.method} {route}",
     }
+    if info.dependency_exit_ns is not None:
+        event[DEPENDENCY_EXIT_AT] = info.dependency_exit_ns
+    if info.after_response_error is not None:
+        event[AFTER_RESPONSE_ERROR] = info.after_response_error
+    if info.after_response_error_origin is not None:
+        event[AFTER_RESPONSE_ERROR_ORIGIN] = info.after_response_error_origin
     if not info.sampled:
         event["childrenSampled"] = False
     if no_route:

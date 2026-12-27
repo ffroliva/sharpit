@@ -8,6 +8,12 @@ from sharpit.engine.capture.routes import route_of
 
 RESPONSE_ENDED_AT = "responseEndedAt"
 CALL_ENDED_AT = "callEndedAt"
+DEPENDENCY_EXIT_AT = "dependencyExitAt"
+AFTER_RESPONSE_ERROR = "afterResponseError"
+AFTER_RESPONSE_ERROR_ORIGIN = "afterResponseErrorOrigin"
+ORIGIN_BACKGROUND_TASK = "background-task"
+ORIGIN_YIELD_DEPENDENCY = "yield-dependency"
+ORIGIN_DETACHED_TASK = "detached-task"
 
 
 def text_or_none(value: object) -> str | None:
@@ -29,6 +35,11 @@ def response_ended_at(event: Mapping[str, object]) -> int | None:
 def call_ended_at(event: Mapping[str, object]) -> int | None:
     """Monotonic ``perf_counter_ns`` when the ASGI call returned on an ``http`` event, else ``None``."""
     return monotonic_ns(event, CALL_ENDED_AT)
+
+
+def dependency_exit_at(event: Mapping[str, object]) -> int | None:
+    """Monotonic ``perf_counter_ns`` when FastAPI ``yield`` dependency teardown began, else ``None``."""
+    return monotonic_ns(event, DEPENDENCY_EXIT_AT)
 
 
 def http_route(event: Mapping[str, object]) -> str | None:

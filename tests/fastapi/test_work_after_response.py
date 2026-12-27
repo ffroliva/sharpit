@@ -6,7 +6,7 @@ import contextlib
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -395,8 +395,10 @@ def test_yield_dependency_exit_is_named_separately_from_background_tasks(engine:
         with engine.connect() as conn:
             conn.execute(sa.text("SELECT id FROM items")).fetchall()
 
+    dep = Depends(get_db)
+
     @app.post("/both")
-    def both(tasks: BackgroundTasks, db: Annotated[Any, Depends(get_db)]) -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+    def both(tasks: BackgroundTasks, db: Any = dep) -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
         db.add(_Item(id=2, name="written-in-yield"))
         tasks.add_task(bg_query)
         return {"ok": True}
@@ -452,11 +454,16 @@ def test_yield_dependency_failed_commit_after_200_is_reported_from_one_request(t
             yield session
             dep_exit_ns.append(time.perf_counter_ns())
             session.commit()
+        except Exception:
+            session.rollback()
+            raise
         finally:
             session.close()
 
+    dep = Depends(get_db)
+
     @app.post("/deferred-commit")
-    def deferred_commit(db: Annotated[Any, Depends(get_db)]) -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+    def deferred_commit(db: Any = dep) -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
         db.execute(sa.text("INSERT INTO child VALUES (1, 999)"))
         return {"ok": True}
 
@@ -502,8 +509,10 @@ def test_yield_dependency_failed_orm_flush_in_commit_after_200_is_reported(engin
         finally:
             session.close()
 
+    dep = Depends(get_db)
+
     @app.post("/dup-commit")
-    def dup_commit(db: Annotated[Any, Depends(get_db)]) -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+    def dup_commit(db: Any = dep) -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
         db.add(_Item(id=1, name="duplicate-pk"))
         return {"ok": True}
 

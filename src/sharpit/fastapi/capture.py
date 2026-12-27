@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import logging
 import os
 import sys
@@ -26,6 +27,7 @@ from sharpit.engine.capture import route_path, under
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo, decide_failed, new_request_id
 from sharpit.engine.capture.exchanges import exchange_row, failed_or_slow, http_event
 from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.engine.capture.journal_events import ORIGIN_BACKGROUND_TASK, ORIGIN_YIELD_DEPENDENCY
 from sharpit.engine.capture.logtail import SharpitLogHandler
 from sharpit.engine.capture.mail import HOOK as MAIL_HOOK
 from sharpit.engine.capture.mail import ensure_wrapped as ensure_mail_wrapped
@@ -202,6 +204,48 @@ def _sqlite_traced(ctx: SharpitContext) -> bool:
 
 def _nothing() -> None:
     return None
+
+
+def _is_yield_callable(call: object) -> bool:
+    if call is None:
+        return False
+    unwrapped = inspect.unwrap(cast("Callable[..., Any]", call)) if callable(call) else call
+    if inspect.isgeneratorfunction(unwrapped) or inspect.isasyncgenfunction(unwrapped):
+        return True
+    if not isinstance(call, type) and callable(call):
+        inner = inspect.getattr_static(type(call), "__call__", None)
+        return inspect.isgeneratorfunction(inner) or inspect.isasyncgenfunction(inner)
+    return False
+
+
+def _has_yield_dependency(scope: Scope, app: object) -> bool:
+    route = scope.get("route")
+    dependant = getattr(route, "dependant", None)
+    deps = getattr(dependant, "dependencies", None)
+    if not deps:
+        return False
+    overrides = getattr(app, "dependency_overrides", None)
+    pending = list(deps)
+    while pending:
+        dep = pending.pop()
+        call = getattr(dep, "call", None)
+        resolved = overrides.get(call, call) if isinstance(overrides, Mapping) else call
+        if _is_yield_callable(resolved):
+            return True
+        if sub := getattr(dep, "dependencies", None):
+            pending.extend(sub)
+    return False
+
+
+def _watch_dependency_exit(scope: Scope, app: object, on_exit: Callable[[object, object, object], None]) -> None:
+    stack = scope.get("fastapi_inner_astack")
+    if isinstance(stack, contextlib.AsyncExitStack) and _has_yield_dependency(scope, app):
+        stack.push(on_exit)
+
+
+def _after_response_error_class(exc: Exception) -> str:
+    cls = type(exc)
+    return cls.__qualname__ if cls.__module__ in ("builtins", "") else f"{cls.__module__}.{cls.__qualname__}"
 
 
 def wiring_of(ctx: SharpitContext) -> CaptureWiring | None:
@@ -652,7 +696,14 @@ class CaptureMiddleware:
             response_headers: list[tuple[bytes, bytes]] = []
             size = 0
             end_ns: int | None = None
+            dep_exit_ns: int | None = None
+            pre_dep_exc: object = None
             disconnected = client_left = False  # client_left: before the answer was whole
+
+            def _mark_dep_exit(_exc_type: object, exc_val: object, _exc_tb: object) -> None:
+                nonlocal dep_exit_ns, pre_dep_exc
+                dep_exit_ns = time.perf_counter_ns()
+                pre_dep_exc = exc_val
 
             async def capture_receive() -> Message:
                 nonlocal disconnected, client_left
@@ -682,8 +733,9 @@ class CaptureMiddleware:
                             response_headers = message["headers"]
                     elif kind == "http.response.body":
                         size += len(message.get("body", b""))
-                        if not message.get("more_body", False):
+                        if not message.get("more_body", False) and end_ns is None:
                             end_ns = time.perf_counter_ns()
+                            _watch_dependency_exit(scope, wiring.app, _mark_dep_exit)
                 except Exception as exc:  # noqa: BLE001
                     wiring.hook_failed("response", exc)
                 await send(message)  # every chunk goes out as it comes: nothing is buffered
@@ -716,6 +768,14 @@ class CaptureMiddleware:
                     info.finished_ns = finished
                     info.response_ended_ns = end_ns
                     info.call_ended_ns = call_ended_ns
+                    info.dependency_exit_ns = dep_exit_ns
+                    if raised is not None and end_ns is not None:
+                        info.after_response_error = _after_response_error_class(raised)
+                        info.after_response_error_origin = (
+                            ORIGIN_YIELD_DEPENDENCY
+                            if dep_exit_ns is not None and raised is not pre_dep_exc
+                            else ORIGIN_BACKGROUND_TASK
+                        )
                     info.call_returned = True  # dependency teardown and background tasks ran before this line
                     with _request_end_guard(wiring):
                         _end_request_sensors(self.ctx, info.id)
