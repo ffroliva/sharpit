@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import itertools
 import json
 import logging
 import threading
@@ -75,7 +76,8 @@ def _row(**columns: Any) -> tuple[list[str], list[Any]]:
 
 def _server(**options: Any) -> Any:
     """An Oracle Database 26ai with a container, an instance and a few counters; the other views are empty."""
-    server = double._Server(**{"slow_on": SLOW, **options})
+    server = double._Server(**{"slow_on": SLOW, "pause": 0, **options})
+    server.fail = {sql: list(codes) for sql, codes in server.fail.items()}  # used up, one by one
     server.answers = {
         **{sql: (["dummy"], []) for sql in _sent()},
         queries.VERSION_V_DOLLAR: _row(banner="Oracle AI Database 26ai Free Release 23.26.0.0.0 - Develop"),
@@ -505,12 +507,19 @@ def test_a_budget_that_ends_before_the_first_section_is_an_error(ticks: Any) -> 
     assert _shown(_read(ctx)) == _failed("The read budget ran out while reading this datasource.")
 
 
-def test_a_driver_that_does_not_return_ends_the_answer_and_keeps_the_flight(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(service, "READ_BUDGET", 0.1)
+def test_a_driver_that_does_not_return_ends_the_answer_and_keeps_the_flight(
+    ticks: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(service, "READ_BUDGET", 0.8)
     monkeypatch.setattr(service, "STATEMENT_TIMEOUT", 0.05)
     monkeypatch.setattr(dbread, "WALL_MARGIN", 0.05)
     release = threading.Event()
-    server = _server(slow=lambda: release.wait(20))
+
+    def slow() -> None:
+        ticks.s = 1.0
+        release.wait(20)
+
+    server = _server(slow=slow)
     ctx, engine = _one(server)
 
     async def run() -> tuple[Any, bool, bool]:
@@ -563,7 +572,7 @@ def test_a_cancelled_read_gives_the_lock_and_the_connection_back(driver: str) ->
         if driver == "oracledb":
             release.wait(10)
 
-    server = _server(slow=slow)
+    server = _server(slow=slow, pause=30)
     ctx, engine = _one(server, driver)
 
     async def run() -> tuple[bool, bool]:
@@ -577,7 +586,7 @@ def test_a_cancelled_read_gives_the_lock_and_the_connection_back(driver: str) ->
     cancelled, freed = asyncio.run(run())
     assert (cancelled, freed) == (True, True)
     after = server.log[server.log.index(SLOW) + 1 :]
-    server.slow_on = "nothing"
+    server.pause = 0
     assert after in ([], ["ROLLBACK"])  # nothing more is asked for a reader who left
     assert engine.pool.checkedout() == 0
     assert _read(ctx)["status"] == "READ"
@@ -594,6 +603,8 @@ def test_a_cancelled_read_gives_the_lock_and_the_connection_back(driver: str) ->
 def test_a_full_pool_is_not_queued_for(limits: dict[str, float], driver: str, monkeypatch: pytest.MonkeyPatch) -> None:
     for name, value in limits.items():
         monkeypatch.setattr(service, name, value)
+    time = itertools.count()  # a look at the clock takes 10 ms, however busy the machine is
+    monkeypatch.setattr(service, "_clock", lambda: next(time) / 100)
     server = _server()
     ctx, engine = _one(server, driver)
 
@@ -652,7 +663,10 @@ def test_the_connection_goes_back_as_it_came(faults: dict[str, list[str]], drive
     assert engine.pool.checkedout() == 0
     assert [connection.transaction for connection in pooled] == [""] * len(pooled)
     assert [connection.call_timeout for connection in pooled] == [1234] * len(pooled)
-    assert [sql for sql in server.log if not sql.startswith("/* sharpit:oracle */ SELECT")] == [double.SET, "ROLLBACK"]
+    lost = "DPY-4011" in faults.get(SLOW, [])  # there is nothing left to roll back: the server ends that session
+    assert len(pooled) == (0 if lost else 1)
+    ended = [] if lost else ["ROLLBACK"]
+    assert [sql for sql in server.log if not sql.startswith("/* sharpit:oracle */ SELECT")] == [double.SET, *ended]
 
 
 def test_a_connection_lost_midway_keeps_what_was_read() -> None:
@@ -726,9 +740,10 @@ def test_one_engine_that_fails_does_not_hide_another_and_says_nothing_of_the_err
         (queries.SESSION_CONTEXT, (["sid"], []), "Required Oracle metadata was not reported; no safety or identity"),
         (queries.VERSION_V_DOLLAR, undecodable("hunter2"), queries.UNDECODED),
         (queries.VERSION_V_DOLLAR, (["scott"], [("tiger",)]), WITHHELD),
+        (queries.VERSION_V_DOLLAR, LookupError("unknown encoding: hunter2"), WITHHELD),
         (sql_sessions.SESSIONS, (["scott"], [("tiger",)]), WITHHELD),
     ],
-    ids=["no session", "not decoded", "missing column", "defect in a collector"],
+    ids=["no session", "not decoded", "missing column", "unknown encoding", "defect in a collector"],
 )
 def test_a_server_that_answers_something_else_has_a_fixed_reason(sql: str, answer: Any, message: str) -> None:
     server = _server()

@@ -84,6 +84,7 @@ class _Server:
     connections: list[_Connection] = field(default_factory=list)
     slow: Callable[[], None] = lambda: None
     slow_on: str = SLOW  # the statement that waits for ``slow``
+    pause: float = 30  # seconds the async driver then waits as well, until it is cancelled
     answers: dict[str, tuple[list[str], list[Any]] | Exception] = field(default_factory=dict)  # columns and rows
     rollback_limits: list[int] = field(default_factory=list)  # call_timeout at each ROLLBACK
     pool: _DriverPool | None = None
@@ -253,7 +254,7 @@ class _AsyncCursor(_Cursor):
         super().execute(sql)
         if sql == self.connection.server.slow_on:
             try:
-                await asyncio.sleep(30)
+                await asyncio.sleep(self.connection.server.pause)
             except asyncio.CancelledError:
                 self.connection.closed = True  # the driver drops the connection of a cancelled call
                 raise
