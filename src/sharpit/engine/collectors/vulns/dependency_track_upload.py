@@ -95,8 +95,8 @@ def _prepare_bom(target: UploadTarget, request: ScanRequest) -> str | UploadResu
     """Encode the whole inventory or return a refusal result without sending any request."""
     if not request.dependencies:
         return _refusal(target, "the dependency inventory is empty")
-    if not getattr(request, "inventory_complete", True):
-        detail = getattr(request, "inventory_incomplete_reason", None) or "the dependency inventory is incomplete"
+    if not request.inventory_complete:
+        detail = request.inventory_incomplete_reason or "the dependency inventory is incomplete"
         return _refusal(target, detail)
     if not set(request.candidates).issubset(set(request.dependencies)):
         return _refusal(target, "the dependency inventory is cut")

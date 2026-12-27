@@ -48,6 +48,8 @@ class ScanRequest:
     max_packages: int = 500
     max_advisories: int = 200
     deadline: ScanDeadline | None = None
+    inventory_complete: bool = True
+    inventory_incomplete_reason: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "dependencies", tuple(self.dependencies))

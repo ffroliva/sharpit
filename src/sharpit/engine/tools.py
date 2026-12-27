@@ -38,7 +38,7 @@ from sharpit.engine.collectors.pools import pools_report
 from sharpit.engine.collectors.restapi.service import RestApiService
 from sharpit.engine.collectors.threads import threads_report
 from sharpit.engine.collectors.vulns.epss import EpssClient
-from sharpit.engine.collectors.vulns.inventory import inventory
+from sharpit.engine.collectors.vulns.inventory import inventory, read_inventory
 from sharpit.engine.collectors.vulns.service import VulnerabilityService, select_provider
 from sharpit.engine.context import SharpitContext
 from sharpit.engine.endpoints import endpoint_targets
@@ -215,6 +215,9 @@ _ADVISOR_GUIDANCE = (  # McpToolDescriptions.advisorGuidance
 # --- Handlers (BootUiMcpTools) --------------------------------------------------------------------------------------
 
 
+_DEFAULT_INVENTORY = inventory
+
+
 def vulnerability_service(ctx: SharpitContext) -> VulnerabilityService:
     """The per-install service, shared by the REST routes and the tools (seeded in tests under the same key)."""
     settings = ctx.settings
@@ -225,7 +228,7 @@ def vulnerability_service(ctx: SharpitContext) -> VulnerabilityService:
             settings,
             select_provider(settings, ctx.masker),
             None if epss_uri is None else EpssClient(epss_uri, settings.vulnerabilities_request_timeout),
-            inventory,
+            lambda: read_inventory() if inventory is _DEFAULT_INVENTORY else inventory(),
             dismissal_store(ctx),
             ctx.single_flight,
         ),

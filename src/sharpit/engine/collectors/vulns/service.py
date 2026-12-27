@@ -36,7 +36,7 @@ from sharpit.engine.collectors.vulns.dependency_track import (
 )
 from sharpit.engine.collectors.vulns.epss import EpssClient, canonical_cve_id
 from sharpit.engine.collectors.vulns.interpreter import Finding, compare_versions
-from sharpit.engine.collectors.vulns.inventory import Package
+from sharpit.engine.collectors.vulns.inventory import InventoryRead, Package
 from sharpit.engine.collectors.vulns.nexus_iq import NEXUS_IQ_ID, NEXUS_IQ_NAME, create_nexus_iq
 from sharpit.engine.collectors.vulns.osv import OsvClient
 from sharpit.engine.collectors.vulns.osv_provider import (
@@ -128,7 +128,7 @@ class VulnerabilityService:
         settings: SharpitSettings,
         provider: VulnerabilityProvider | OsvClient,
         epss: EpssClient | None,  # None: its base URI is invalid, so enrichment is skipped
-        inventory: Callable[[], list[Package]],
+        inventory: Callable[[], list[Package] | InventoryRead],
         dismissals: DismissalStore,
         single_flight: SingleFlight,
     ) -> None:
@@ -202,10 +202,14 @@ class VulnerabilityService:
         if key in self.dismissals.list():
             self.dismissals.remove(key)
 
+    def _read_inventory(self) -> InventoryRead:
+        loaded = self._inventory()
+        return loaded if isinstance(loaded, InventoryRead) else InventoryRead(list(loaded))
+
     def _inventory_only(self, status: str, message: str, enabled: bool, refresh: bool = False) -> _Scan:
         packages = self._packages
         if packages is None or refresh:
-            packages = self._packages = self._inventory()
+            packages = self._packages = self._read_inventory().packages
         return _Scan(
             enabled,
             status,
@@ -225,14 +229,21 @@ class VulnerabilityService:
     def _scan(self) -> _Scan:
         settings = self._settings
         scanner = self._scanner_name()
-        packages = self._packages = self._inventory()
+        inv = self._read_inventory()
+        packages = self._packages = inv.packages
         scanned_at = int(time.time() * 1000)
         distinct = list(dict.fromkeys(packages))
         max_packages = max(1, settings.vulnerabilities_max_packages)
         max_advisories = max(1, settings.vulnerabilities_max_advisories)
         candidates = distinct[:max_packages]
         skipped = max(0, len(distinct) - max_packages)
+        incomplete_reason = _inventory_incomplete_reason(inv)
         if not candidates:
+            if not inv.complete:
+                message = (
+                    f"Dependency inventory could not be read in full ({incomplete_reason}); no packages were scanned."
+                )
+                return _Scan(True, "PARTIAL", message, scanned_at, 0, skipped, [], scanner, {})
             return _Scan(True, "SCANNED", EMPTY_MESSAGE, scanned_at, 0, skipped, [], scanner, {})
         deadline = ScanDeadline(settings.vulnerabilities_scan_timeout)
         request = ScanRequest(
@@ -243,6 +254,8 @@ class VulnerabilityService:
             max_packages=max_packages,
             max_advisories=max_advisories,
             deadline=deadline,
+            inventory_complete=inv.complete,
+            inventory_incomplete_reason=incomplete_reason,
         )
         try:
             outcome = self._provider.scan(request)
@@ -319,6 +332,16 @@ class VulnerabilityService:
             "enrichment was incomplete or unavailable." if result.failed else "remaining CVEs have no available data."
         )
         return f" EPSS: {len(result.scores)} of {len(cves)} requested CVEs have scores; {tail}"
+
+
+def _inventory_incomplete_reason(inv: InventoryRead) -> str | None:
+    if inv.complete:
+        return None
+    if inv.unreadable == 1:
+        return "1 distribution could not be read"
+    if inv.unreadable > 1:
+        return f"{inv.unreadable} distributions could not be read"
+    return "the dependency inventory could not be read in full"
 
 
 def _not_scanned_message(scanner: str) -> str:

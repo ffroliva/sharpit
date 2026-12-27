@@ -9,6 +9,7 @@ import base64
 import json
 import secrets
 from http.server import BaseHTTPRequestHandler
+from importlib.metadata import distributions
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -16,9 +17,12 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+import sharpit.engine.collectors.vulns.inventory as inventory_mod
 import sharpit.engine.tools as tools
 from sharpit.engine.activation import ActivationStatus
+from sharpit.engine.collectors.vulns.dependency_track import create_dependency_track
 from sharpit.engine.collectors.vulns.inventory import Package
+from sharpit.engine.collectors.vulns.provider import ScanRequest
 from sharpit.engine.collectors.vulns.service import VulnerabilityService
 from sharpit.engine.context import SharpitContext
 from sharpit.settings import load_settings
@@ -134,3 +138,176 @@ def test_uploads_cyclonedx_bom_and_polls_with_legacy_fallback_on_dependency_trac
             "purl": "pkg:pypi/lib@1.0.0",
         }
     ]
+
+
+def _dist_info(root: Path, folder: str, content: bytes) -> None:
+    info = root / folder
+    info.mkdir()
+    (info / "METADATA").write_bytes(content)
+
+
+def _upload_server(
+    serve: Serve,
+    *,
+    components: list[dict[str, Any]] | None = None,
+    findings: list[dict[str, Any]] | None = None,
+    uploaded: list[bytes] | None = None,
+) -> Server:
+    comps = components if components is not None else [{"purl": "pkg:pypi/lib@1.0.0"}]
+    fnds = findings if findings is not None else []
+
+    def handler(req: BaseHTTPRequestHandler) -> None:
+        path = urlsplit(req.path).path
+        if req.command == "PUT" and path == "/api/v1/bom":
+            if uploaded is not None:
+                uploaded.append(getattr(req, "sent", b""))
+            _json_reply({"token": UPLOAD_TOKEN})(req)
+            return
+        if path == f"/api/v1/event/token/{UPLOAD_TOKEN}":
+            _json_reply({"processing": False})(req)
+            return
+        if path == f"/api/v1/component/project/{UUID}":
+            _json_reply(comps, X_Total_Count=str(len(comps)))(req)
+            return
+        if path == f"/api/v1/finding/project/{UUID}":
+            _json_reply(fnds, X_Total_Count=str(len(fnds)))(req)
+            return
+        reply(b"{}", 404)(req)
+
+    return serve(handler)
+
+
+def test_bom_upload_sends_whole_inventory_not_max_packages_slice(
+    serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    uploaded: list[bytes] = []
+    pkgs = tuple(Package(f"pkg-{n}", "1.0.0", None) for n in range(4))
+    comps = [{"purl": f"pkg:pypi/pkg-{n}@1.0.0"} for n in range(4)]
+    server = _upload_server(serve, components=comps, uploaded=uploaded)
+
+    report = _scan(
+        tmp_state_dir,
+        monkeypatch,
+        api_key,
+        server,
+        *pkgs,
+        limits={"MAX_PACKAGES": "2"},
+        UPLOAD_BOM="true",
+    )
+
+    assert len(uploaded) == 1
+    bom = json.loads(base64.b64decode(json.loads(uploaded[0])["bom"]).decode("utf-8"))
+    assert [c["name"] for c in bom["components"]] == ["pkg-0", "pkg-1", "pkg-2", "pkg-3"]
+    assert report["scan"]["status"] == "PARTIAL"
+    assert report["scan"]["packagesScanned"] == 2
+    assert report["scan"]["packagesSkipped"] == 2
+
+
+def test_unreadable_distribution_refuses_bom_upload_and_continues_reading(
+    serve: Serve, tmp_path: Path, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    site = tmp_path / "site"
+    site.mkdir()
+    _dist_info(site, "lib-1.0.0.dist-info", b"Metadata-Version: 2.1\nName: lib\nVersion: 1.0.0\n")
+    _dist_info(site, "broken-0.0.dist-info", b"Metadata-Version: 2.1\nName: broken\n")  # missing Version
+    monkeypatch.setattr(inventory_mod, "distributions", lambda: distributions(path=[str(site)]))
+
+    uploaded: list[bytes] = []
+    finding = {
+        "component": {"purl": "pkg:pypi/lib@1.0.0"},
+        "vulnerability": {"vulnId": "CVE-2026-0100", "severity": "HIGH"},
+        "analysis": {"isSuppressed": False},
+    }
+    server = _upload_server(serve, components=[{"purl": "pkg:pypi/lib@1.0.0"}], findings=[finding], uploaded=uploaded)
+    environ = {
+        "SHARPIT_VULNERABILITIES_PROVIDER": "dependency-track",
+        PREFIX + "BASE_URI": server.base_uri,
+        PREFIX + "API_KEY": api_key,
+        PREFIX + "PROJECT_UUID": UUID,
+        PREFIX + "UPLOAD_BOM": "true",
+    }
+    introspector: Any = SimpleNamespace(framework="fastapi", framework_version="0.0")
+    settings = load_settings({"state_dir": str(tmp_state_dir)}, environ)
+    svc = tools.vulnerability_service(SharpitContext(settings, ActivationStatus(True, "ON", "test", ()), introspector))
+
+    report = svc.scan()
+
+    assert uploaded == []
+    assert ("PUT", "/api/v1/bom") not in _request_paths(server)
+    assert ("GET", f"/api/v1/component/project/{UUID}") in _request_paths(server)
+    assert ("GET", f"/api/v1/finding/project/{UUID}") in _request_paths(server)
+    assert report["scan"]["status"] == "PARTIAL"
+    assert "refused" in report["scan"]["message"]
+    assert "replaces the project's component list" in report["scan"]["message"]
+    assert [v["id"] for v in report["dependencies"][0]["vulnerabilities"]] == ["CVE-2026-0100"]
+
+
+def test_empty_inventory_with_unreadable_distribution_never_uploads_and_is_partial(
+    serve: Serve, tmp_path: Path, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    site = tmp_path / "site"
+    site.mkdir()
+    _dist_info(site, "broken-0.0.dist-info", b"Metadata-Version: 2.1\nName: broken\n")
+    monkeypatch.setattr(inventory_mod, "distributions", lambda: distributions(path=[str(site)]))
+
+    server = _upload_server(serve)
+    environ = {
+        "SHARPIT_VULNERABILITIES_PROVIDER": "dependency-track",
+        PREFIX + "BASE_URI": server.base_uri,
+        PREFIX + "API_KEY": api_key,
+        PREFIX + "PROJECT_UUID": UUID,
+        PREFIX + "UPLOAD_BOM": "true",
+    }
+    introspector: Any = SimpleNamespace(framework="fastapi", framework_version="0.0")
+    settings = load_settings({"state_dir": str(tmp_state_dir)}, environ)
+    svc = tools.vulnerability_service(SharpitContext(settings, ActivationStatus(True, "ON", "test", ()), introspector))
+
+    report = svc.scan()
+
+    assert server.requests == []
+    assert report["scan"]["status"] == "PARTIAL"
+    assert "could not be read" in report["scan"]["message"]
+
+
+def test_empty_inventory_never_uploads_bom(
+    serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    server = _upload_server(serve)
+    environ = {
+        "SHARPIT_VULNERABILITIES_PROVIDER": "dependency-track",
+        PREFIX + "BASE_URI": server.base_uri,
+        PREFIX + "API_KEY": api_key,
+        PREFIX + "PROJECT_UUID": UUID,
+        PREFIX + "UPLOAD_BOM": "true",
+    }
+    svc = _service(tmp_state_dir, monkeypatch, (), **environ)
+    assert svc.scan()["scan"]["status"] == "SCANNED"
+    assert server.requests == []
+
+    # Direct provider call with an empty inventory also refuses upload
+    settings = load_settings({}, environ)
+    outcome = create_dependency_track(settings).scan(ScanRequest(dependencies=[], candidates=[]))
+    assert ("PUT", "/api/v1/bom") not in _request_paths(server)
+    assert outcome.status == "PARTIAL"
+    assert "empty" in outcome.message
+
+
+def test_cut_scan_request_refuses_upload_and_continues_reading(serve: Serve, api_key: str) -> None:
+    server = _upload_server(serve, components=[{"purl": "pkg:pypi/lib@1.0.0"}])
+    settings = load_settings(
+        {},
+        {
+            PREFIX + "BASE_URI": server.base_uri,
+            PREFIX + "API_KEY": api_key,
+            PREFIX + "PROJECT_UUID": UUID,
+            PREFIX + "UPLOAD_BOM": "true",
+        },
+    )
+    provider = create_dependency_track(settings)
+    other = Package("other", "2.0.0", None)
+    outcome = provider.scan(ScanRequest(dependencies=[LIB], candidates=[LIB, other]))
+
+    assert ("PUT", "/api/v1/bom") not in _request_paths(server)
+    assert ("GET", f"/api/v1/component/project/{UUID}") in _request_paths(server)
+    assert outcome.status == "PARTIAL"
+    assert "refused" in outcome.message
