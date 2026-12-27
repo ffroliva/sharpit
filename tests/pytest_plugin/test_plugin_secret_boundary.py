@@ -262,7 +262,7 @@ def test_no_declared_value_can_mask_a_key_that_is_read_back() -> None:
     assert [key for key in keys if secret_output.redactor((("a", f"x{key}x"),))(key) != key] == []
 
 
-def test_an_undeclared_run_writes_the_same_bytes(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_undeclared_run_matches_the_golden_file(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
     """The golden file holds what a run writes that declares no value; the time and the version are cut."""
     monkeypatch.setenv("SHARPIT_IDENTITY_KEY", "0123456789abcdef" * 4)
     monkeypatch.setenv("COLUMNS", "80")
