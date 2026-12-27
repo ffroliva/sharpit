@@ -149,6 +149,7 @@ def test_no_log_capture_is_refused_too(pytester: pytest.Pytester) -> None:
     assert "no:logging" in result.stdout.str() + result.stderr.str()
 
 
+@pytest.mark.skipif(pytest.version_tuple < (9,), reason="[tool.pytest] needs pytest 9")
 def test_a_setting_of_the_wrong_type_is_refused_without_its_value(pytester: pytest.Pytester) -> None:
     pytester.makepyprojecttoml(f'[tool.pytest]\nsharpit_canaries = "api-token={SECRET}"\n')
     pytester.makepyfile("def test_a(): pass\n")

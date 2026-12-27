@@ -75,9 +75,13 @@ def _write_summary(terminalreporter: Any, config: Any, state: Any, plugin: Any, 
     if would_fail is not None:
         terminalreporter.write_line(f"sharpit report-only: {would_fail} tests would fail, status {data['status']}")
     parts = state.parts if plugin._xdist_controller(config, state) else [state.sink.facts]
-    gate_ids = [gate for gate in GATE_IDS if gate != SECRET_OUTPUT or state.options.canaries]
     capture_note = _swallowed_capture_note(parts, len(state.missing_workers))
-    _write_coverage(terminalreporter, data, gate_ids=gate_ids, capture_note=capture_note)
+    _write_coverage(terminalreporter, data, gate_ids=_active_gates(state.options), capture_note=capture_note)
+
+
+def _active_gates(options: Any) -> list[str]:
+    """The gates that ran: the secret-output gate is off until a secret is declared."""
+    return [gate for gate in GATE_IDS if gate != SECRET_OUTPUT or options.canaries]
 
 
 def _write_swallowed(terminalreporter: Any, findings: list[dict[str, Any]]) -> None:
