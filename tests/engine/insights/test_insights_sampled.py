@@ -329,12 +329,10 @@ REQUEST_OF: dict[str, Callable[[Sampled, int], object]] = {
     ),
     "unbatched-write-loop": lambda run, _: run.request(f"POST {ITEMS}", *(_write(at) for at in range(12))),
     "large-result-set": lambda run, _: run.request(f"GET {ITEMS}", _read(1, 900)),
-    "lazy-sql-after-handler": lambda run, _: run.request(f"GET {ITEMS}", _read(1)),
     "ai-usage-by-route": lambda run, _: run.request(f"GET {ITEMS}", _model_call()),
     "framework-warnings-by-route": lambda run, _: run.request(f"GET {ITEMS}", _warned()),
 }
-IMPLEMENTED = [spec.kind for spec in KINDS if spec.implemented]
-NEVER_REPORTS = {"lazy-sql-after-handler"}  # its reason for not being applicable is fixed
+EVALUATED = [spec.kind for spec in KINDS if spec.evaluate is not None]
 # the kinds that also read the failures of the requests that were left out: how many requests they compare with
 ELIGIBLE = {
     "exception-hotspots": 100, "framework-warnings-by-route": 100, "errors-behind-2xx": None, "pool-demand": None,
@@ -367,13 +365,18 @@ def _answer(kind: str, unsampled: int) -> tuple[Row, list[Row]]:
     return check, [row for row in report["observations"] if row["kind"] == kind]
 
 
-@pytest.mark.parametrize("kind", IMPLEMENTED)
+def test_implemented_kinds_without_an_evaluator_are_explicitly_pinned() -> None:
+    """Any kind that gains an evaluator automatically joins EVALUATED and must produce a non-empty control answer."""
+    assert [spec.kind for spec in KINDS if spec.implemented and spec.evaluate is None] == ["lazy-sql-after-handler"]
+
+
+@pytest.mark.parametrize("kind", EVALUATED)
 def test_ten_sampled_requests_make_a_kind_answer(kind: str) -> None:
-    """The control of the comparison below: two empty answers would be equal too."""
-    assert len(_answer(kind, 0)[1]) == (0 if kind in NEVER_REPORTS else 1)
+    """The control of the comparison below: every evaluated kind must produce a finding before comparing."""
+    assert len(_answer(kind, 0)[1]) == 1
 
 
-@pytest.mark.parametrize("kind", [kind for kind in IMPLEMENTED if kind not in ELIGIBLE])
+@pytest.mark.parametrize("kind", [kind for kind in EVALUATED if kind not in ELIGIBLE])
 def test_ninety_requests_that_were_left_out_change_nothing_a_kind_says(kind: str) -> None:
     assert _answer(kind, 90) == _answer(kind, 0)
 

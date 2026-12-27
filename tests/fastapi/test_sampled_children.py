@@ -880,42 +880,57 @@ def _ten_sampled(left_out: int) -> RequestSampler:
     return sampler
 
 
-REPORTS: dict[str, Callable[[dict[str, Any]], list[str]]] = {
-    "sql-trace": lambda report: report["warnings"],
-    "sql-trace/insights": lambda report: report["notes"],
-    "transactions": lambda report: report["warnings"],
-    "http-exchanges": lambda report: report.get("warnings", []),
-    "http-exchanges/routes": lambda report: report["notes"],
-    "sqlalchemy-statistics": lambda report: report["statistics"]["warnings"],
+_KEPT_PREFIX = "Adaptive sampling kept 10 of 100 requests since the application started"
+_WORK_WARNING = (
+    f"{_KEPT_PREFIX}; of the others only failed and slow work is listed, so totals can be incomplete, and averages, "
+    "percentiles and shares can lean toward slow work."
+)
+_EXCHANGES_WARNING = (
+    f"{_KEPT_PREFIX}; of the others only those kept for a reason such as a failure, a slow answer or a finding are "
+    "listed."
+)
+_ROUTES_WARNING = (
+    f"{_KEPT_PREFIX}; of the others only those kept for a reason such as a failure, a slow answer or a finding are "
+    "listed. They count in the requests, the errors and the total time with its share, and are left out of the "
+    "average and the percentiles."
+)
+_COUNTS_WARNING = (
+    f"{_KEPT_PREFIX}; of the others only failed and slow statements are counted, so the counts are lower bounds and a "
+    "repeated statement can be missing."
+)
+_TEXTS_WARNING = f"{_KEPT_PREFIX}; of the others only failed and slow statements were inspected."
+
+REPORTS: dict[str, tuple[Callable[[dict[str, Any]], list[str]], str]] = {
+    "sql-trace": (lambda report: report["warnings"], _WORK_WARNING),
+    "sql-trace/insights": (lambda report: report["notes"], _WORK_WARNING),
+    "transactions": (lambda report: report["warnings"], _WORK_WARNING),
+    "http-exchanges": (lambda report: report.get("warnings", []), _EXCHANGES_WARNING),
+    "http-exchanges/routes": (lambda report: report["notes"], _ROUTES_WARNING),
+    "sqlalchemy-statistics": (lambda report: report["statistics"]["warnings"], _COUNTS_WARNING),
 }
 
 
 @pytest.mark.parametrize(
-    ("sampler", "says"),
-    [
-        (None, []),
-        (_ten_sampled(0), []),
-        (_ten_sampled(90), ["Adaptive sampling kept 10 of 100 requests since the application started"]),
-    ],
+    ("sampler", "expected"),
+    [(None, False), (_ten_sampled(0), False), (_ten_sampled(90), True)],
     ids=["off", "none-left-out", "some-left-out"],
 )
 @pytest.mark.parametrize("path", REPORTS)
 def test_a_report_of_recorded_work_says_when_requests_were_left_out(
-    tmp_path: Path, path: str, sampler: RequestSampler | None, says: list[str]
+    tmp_path: Path, path: str, sampler: RequestSampler | None, expected: bool
 ) -> None:
     world = World(tmp_path, sampler)
     world.statement()
     report = world.client.get(f"/sharpit/api/{path}").json()
-    assert [text.split(";")[0] for text in REPORTS[path](report) if "sampling" in text] == says
+    reader, sentence = REPORTS[path]
+    assert [text for text in reader(report) if "sampling" in text] == ([sentence] if expected else [])
 
 
 def test_the_route_summary_of_an_agent_says_when_requests_were_left_out(tmp_path: Path) -> None:
     world = World(tmp_path, _ten_sampled(90))
     tool = next(t for t in TOOLS if t.name == "get_http_routes")
     notes = tool.handler(SimpleNamespace(ctx=world.handle.context), {"limit": None})["notes"]
-    assert [text.split(";")[0] for text in notes if "sampling" in text] == [
-        "Adaptive sampling kept 10 of 100 requests since the application started"
-    ]
+    assert [text for text in notes if "sampling" in text] == [_ROUTES_WARNING]
 
 
 @pytest.mark.parametrize("left_out", [0, 90])
@@ -927,7 +942,26 @@ def test_the_runtime_rule_of_the_database_advisor_is_not_clean_once_requests_wer
     source = Source("db", "sqlite", "pysqlite", "AVAILABLE", None, {"tables": []})
     (read,) = _with_app_facts(world.handle.context, [source])
     outcome = rules_runtime.RULES[0].check(read)
-    assert ("Adaptive sampling kept 10 of 100 requests since the application started" in str(outcome)) is (left_out > 0)
+    assert (_TEXTS_WARNING in str(outcome)) is (left_out > 0)
+
+
+@pytest.mark.parametrize(
+    ("path", "field"),
+    [
+        ("http-exchanges", lambda r: r["warnings"]),
+        ("sql-trace/insights", lambda r: r["notes"]),
+        ("sqlalchemy-statistics", lambda r: r["statistics"]["warnings"]),
+    ],
+    ids=["http-exchanges", "sql-trace-insights", "sqlalchemy-statistics"],
+)
+def test_unavailable_reports_emit_no_sampling_warning_with_sampler_active(
+    tmp_path: Path, path: str, field: Callable[[dict[str, Any]], list[str]]
+) -> None:
+    world = World(tmp_path, _ten_sampled(90), sql_trace_enabled=False)
+    world.handle.context.capture.exchanges = None
+    report = world.client.get(f"/sharpit/api/{path}").json()
+    assert report["unavailableReason"] is not None
+    assert field(report) == []
 
 
 @pytest.mark.parametrize("path", [*REPORTS, "activity", "activity?source=buffers"])
@@ -939,7 +973,7 @@ def test_sampling_warnings_state_that_counts_cover_the_run_since_startup_after_c
     world.client.post("/sharpit/api/activity/journal/clear", json={"confirm": True})
     world.client.get("/owners/1")
     report = world.client.get(f"/sharpit/api/{path}").json()
-    warnings = REPORTS[path](report) if path in REPORTS else report["warnings"]
+    warnings = REPORTS[path][0](report) if path in REPORTS else report["warnings"]
     sampling = [text for text in warnings if "Adaptive sampling kept" in text]
     assert len(sampling) == 1
     assert "since the application started" in sampling[0]
