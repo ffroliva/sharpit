@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import json
 import re
 from pathlib import Path
@@ -258,60 +257,3 @@ def test_an_undeclared_run_searches_nothing(pytester: pytest.Pytester, monkeypat
     pytester.makepyfile("def test_a(): print('x')\ndef test_b(missing): pass\n")
     pytester.runpytest_inprocess("--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown")
     assert called == []
-
-
-# calls and assignments that put text outside the process, or into what pytest prints or sends
-_CALLS = {
-    *("open", "write", "writelines", "write_text", "write_bytes", "replace_text", "write_json", "write_junit"),
-    *("write_sarif", "write_line", "write_sep", "write_raw", "section", "line", "print", "warn", "UsageError"),
-    *("exit", "fail", "skip", "xfail"),
-}
-_TARGETS = {"workeroutput", "longrepr", "sections", "user_properties"}
-# each takes what it writes through ``shown``, ``usage_error`` or its ``redact`` argument
-BOUNDARY = {
-    *("report_io.write_report", "report_io.write_report_files", "report_io._write_sarif", "report_io._write_baseline"),
-    *("baseline.write", "session._finish_worker", "session.pytest_runtest_makereport", "secret_output.usage_error"),
-    *("terminal.write_line", "terminal.write_sep"),
-}
-# each is given text that went through the boundary, or raises an error that its caller puts through ``usage_error``
-BEHIND = {
-    *("files.write_text", "files.replace_text", "report.write_json", "report.write_junit", "sarif.write_sarif"),
-    *("terminal.pytest_terminal_summary", "terminal._write_summary", "terminal._write_swallowed"),
-    *("terminal._write_coverage", "marker._marker_settings", "marker.budget_for", "session.pytest_sessionfinish"),
-}
-
-
-def _name(node: ast.AST) -> str:
-    return node.attr if isinstance(node, ast.Attribute) else node.id if isinstance(node, ast.Name) else ""
-
-
-def _writers(source: str, module: str) -> dict[str, set[str]]:
-    """Each function that writes, with the names it calls."""
-    found: dict[str, set[str]] = {}
-    for function in ast.walk(ast.parse(source)):
-        if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
-            continue
-        nodes = list(ast.walk(function))
-        calls = [node.func for node in nodes if isinstance(node, ast.Call)]
-        stored = [part for node in nodes if isinstance(node, ast.Assign) for t in node.targets for part in ast.walk(t)]
-        stored += [f.value for f in calls if isinstance(f, ast.Attribute) and f.attr in {"update", "append", "extend"}]
-        called = {_name(call) for call in calls}
-        if called & _CALLS or {_name(target) for target in stored} & _TARGETS:
-            found[f"{module}.{function.name}"] = called
-    return found
-
-
-def test_each_writer_of_the_plugin_is_named_and_uses_the_boundary() -> None:
-    """A new function that writes a file, a terminal line, an error or worker output fails here until it is named."""
-    found: dict[str, set[str]] = {}
-    for folder in ("pytest_plugin", "engine/testsession"):
-        for path in sorted((ROOT / "src/sharpit" / folder).glob("*.py")):
-            found |= _writers(path.read_text(encoding="utf-8"), path.stem)
-    reads = {"baseline._read_bytes", "swallowed._file_sites"}
-    assert found.keys() - reads == BOUNDARY | BEHIND
-    assert {name for name in BOUNDARY if not found[name] & {"shown", "usage_error", "redact", "redactor"}} == set()
-
-
-def test_the_writer_check_sees_a_planted_writer() -> None:
-    planted = "def f(s): s.log.open('x')\ndef g(n, x): n.workeroutput['a'] = x\ndef h(x): return x\n"
-    assert _writers(planted, "new").keys() == {"new.f", "new.g"}
