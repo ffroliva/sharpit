@@ -380,6 +380,23 @@ def test_autocommit_connection_keeps_its_panel_row() -> None:
         engine.dispose()
 
 
+@pytest.mark.parametrize(
+    ("engine_level", "connection_level", "events"),
+    [("AUTOCOMMIT", "SERIALIZABLE", 1), ("SERIALIZABLE", "AUTOCOMMIT", 0)],
+)
+def test_the_isolation_level_of_a_connection_overrides_that_of_its_engine(
+    engine_level: str, connection_level: str, events: int
+) -> None:
+    handle, engine = _install(engine=sa.create_engine("sqlite://", isolation_level=engine_level))
+    try:
+        with engine.connect().execution_options(isolation_level=connection_level) as conn, conn.begin():
+            pass
+        assert len(_records(handle)) == events
+    finally:
+        handle.uninstall_capture()
+        engine.dispose()
+
+
 def test_undetectable_autocommit_degrades_to_no_claim(monkeypatch: pytest.MonkeyPatch) -> None:
     engine = sa.create_engine("sqlite://")
     handle, engine = _install(engine=engine)

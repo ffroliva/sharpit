@@ -1,0 +1,21 @@
+{
+  "bootui": "v2.8.0",
+  "records": {
+    "OracleCapabilityDto": ["id", "source", "scope", "readability", "collection", "reason"],
+    "OracleChangeDto": ["metric", "scope", "unit", "delta", "previousReadAt", "readAt", "qualification"],
+    "OracleDataSourceDto": ["name", "schemaName", "sessionUser", "containerName", "containerId", "instanceName", "instanceNumber", "databaseName", "databaseRole", "serviceName", "serverVersion", "serverBanner", "statisticsLevel", "racCluster", "probeSid", "status", "message", "readStartedAt", "readAt", "capabilities", "sections", "vitalSigns", "timeModel", "sessions", "lockWaits", "statements", "waitEvents", "tables", "indexes", "tablespaces", "undoIntervals", "settings", "changes", "truncated"],
+    "OracleDiagnosticDto": ["source", "level", "message"],
+    "OracleIndexDto": ["schemaName", "tableName", "indexName", "indexType", "uniqueness", "status", "visibility", "partitioned", "unusablePartitions", "orphanedEntries", "supportsForeignKey", "blevel", "leafBlocks", "distinctKeys", "clusteringFactor", "segmentBytes", "totalAccessCount", "totalExecCount", "totalRowsReturned", "lastUsed", "logicalReads", "rowLockWaits"],
+    "OracleLockWaitDto": ["sid", "lockType", "heldMode", "requestedMode", "blockState", "secondsInMode", "objectOwner", "objectName", "id1", "id2"],
+    "OracleMetricDto": ["id", "label", "value", "unit", "scope", "source"],
+    "OracleSectionDto": ["id", "title", "status", "reason", "hint", "scope", "rowCount", "truncated"],
+    "OracleSessionDto": ["sid", "serialNumber", "bootUiProbe", "username", "schemaName", "status", "state", "waitClass", "event", "waitTimeMs", "lastCallSeconds", "sqlId", "module", "action", "clientIdentifier", "program", "machine", "serviceName", "openCursors", "transactionStatus", "transactionAgeSeconds", "undoBlocks", "undoRecords", "blockingStatus", "blockingInstance", "blockingSid", "finalBlockingInstance", "finalBlockingSid", "waitedObjectOwner", "waitedObjectName"],
+    "OracleSettingDto": ["name", "value", "databaseValue", "scope", "source", "modified"],
+    "OracleStatementDto": ["sqlId", "planHashValue", "forceMatchingSignature", "literalVariantCount", "planCount", "schemaName", "scope", "sqlText", "executions", "parseCalls", "fetches", "rowsProcessed", "rowsPerFetch", "totalElapsedMs", "averageElapsedMs", "cpuTimeMs", "userIoWaitMs", "concurrencyWaitMs", "applicationWaitMs", "bufferGets", "diskReads", "sorts"],
+    "OracleTableDto": ["schemaName", "tableName", "organization", "partitioned", "estimatedRows", "blocks", "segmentBytes", "lobBytes", "lastAnalyzed", "insertsSinceAnalyze", "updatesSinceAnalyze", "deletesSinceAnalyze", "truncatedSinceAnalyze", "logicalReads", "physicalReads", "rowLockWaits"],
+    "OracleTablespaceDto": ["tablespaceName", "contents", "scope", "status", "blockSizeBytes", "usedBytes", "allocatedBytes", "maxBytes", "usedPercentOfMax", "quotaMaxBytes", "unlimitedQuota", "autoextensible"],
+    "OracleUndoIntervalDto": ["beginTime", "endTime", "undoBlocks", "txCount", "maxQuerySeconds", "maxQuerySqlId", "snapshotTooOldCount", "noSpaceErrorCount", "tunedUndoRetentionSeconds"],
+    "OracleWaitEventDto": ["waitClass", "event", "scope", "totalWaits", "totalTimeouts", "timeWaitedMs", "averageWaitMs", "deltaWaits", "deltaTimeWaitedMs"],
+    "OracleInsightReport": ["localOnly", "disclaimer", "status", "message", "readStartedAt", "readAt", "dataSourcesRead", "dataSources", "diagnostics", "limitations", "truncated"]
+  }
+}

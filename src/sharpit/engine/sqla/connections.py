@@ -25,14 +25,11 @@ shortcut: a connection detached from the pool (``Connection.detach()``, or an as
 ``detach`` and never ``checkin``, so its lease ends and it offers no event; a state left by a listener gap is popped
 only at the next checkout made while the listener is on. Upgrade if a re-armed listener (``suspend_hook`` then resume)
 must not misattribute a release.
-
-A failed connect (BootUI ``failConnectionCheckout``, ``ConnectionFailurePayload``) is a ``connection`` event with
-``failed`` set and no hold: the exception's class and SQLState, never its message. ``waitNanos`` is null, since no
-event marks when the attempt began, and BootUI's ``startNanos`` is absent for the same reason. ``handle_error`` reports
-only an error of the dialect's DBAPI ``Error`` class raised while ``Engine.connect()`` connects. A pool timeout, any
-error of ``Engine.raw_connection()``, and a connect error of another class fire no event, so they are not recorded
-here. A connection refused to asyncpg is of another class (an ``OSError``), and so are asyncpg's own connect errors on
-SQLAlchemy 2.0.38, which does not translate them as 2.1.6 does, and a non-DBAPI error of a custom ``creator``.
+A connection of a request that is not sampled is followed as any other, and offers its event only when it was held for
+the slow-query threshold. BootUI does not follow it, unless the wait for it was slow. SQL Trace left out its statements,
+so their number is null.
+shortcut: a connection taken outside a request and used by one that is not sampled undercounts its statements; upgrade
+with a count of the statements left out per connection if an application shares one that way.
 """
 
 # pyright: reportPrivateUsage=false
@@ -46,7 +43,14 @@ import weakref
 from typing import TYPE_CHECKING, Any
 
 from sharpit.engine import otel
-from sharpit.engine.capture.correlation import INTERNAL, REQUEST, RequestInfo
+from sharpit.engine.capture.correlation import (
+    INTERNAL,
+    REQUEST,
+    RequestInfo,
+    children_wanted,
+    keep_request,
+    request_ended,
+)
 from sharpit.engine.capture.journal import SCALAR_BYTES
 from sharpit.engine.sources import dispatch  # the module, not its names: dispatch imports this package
 from sharpit.engine.sqla import leases
@@ -71,8 +75,8 @@ class Checkout:
     """One connection from checkout to release."""
 
     __slots__ = (
-        "connection_id", "contexts", "cursors", "epoch_ms", "marks", "obtained_ns", "proxy", "request_id", "thread",
-        "trace_id", "tracked",
+        "connection_id", "contexts", "cursors", "epoch_ms", "marks", "obtained_ns", "proxy", "request_id", "sampled",
+        "thread", "trace_id", "tracked",
     )  # fmt: skip
 
     def __init__(
@@ -85,6 +89,7 @@ class Checkout:
         self.proxy: weakref.ref[Any] | None = None  # set, with ``tracked``, by ``leases.track``
         self.tracked = True
         self.request_id = None if request is None else request.id  # not the request: a record's info outlives it
+        self.sampled = request is None or request.sampled or request.call_returned
         self.epoch_ms = time.time_ns() // 1_000_000
         self.thread = threading.current_thread().name
         self.trace_id = otel.current_trace_id()
@@ -209,6 +214,7 @@ def _offer_failure(ctx: SharpitContext, pool: object, error: BaseException) -> N
     request = REQUEST.get()
     if journal is None:
         return
+    children_wanted(request, True)
     marks = leases.marks_of(pool)
     journal.offer_flat(
         {
@@ -242,6 +248,10 @@ def _offer(ctx: SharpitContext, state: Checkout, held: int, connection_id: str) 
         return
     try:  # the event is built inside the guard: a failure loses this event, never the host's release
         slow = recorder.slow_held(held)
+        if not state.sampled:  # its lease was followed and released all the same
+            if not slow and not request_ended(state.request_id):
+                return
+            keep_request(state.request_id)
         name = state.marks.name_for(ctx)
         size = _EVENT_BYTES + len(state.thread)
         for text in (state.trace_id, state.request_id, name):
@@ -257,7 +267,7 @@ def _offer(ctx: SharpitContext, state: Checkout, held: int, connection_id: str) 
                 "failedOrSlow": slow,
                 "dataSource": name,
                 "waitNanos": None,  # not measured
-                "statements": _count_statements(ctx, state, connection_id),
+                "statements": _count_statements(ctx, state, connection_id) if state.sampled else None,
                 "checkoutNanos": state.obtained_ns,
                 "poolNumber": state.marks.number,  # a data source name can have had several pools
             },

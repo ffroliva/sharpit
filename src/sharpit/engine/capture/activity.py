@@ -20,6 +20,7 @@ from sharpit.engine.capture.activity_shape import entry as _entry
 from sharpit.engine.capture.activity_shape import kpis_from
 from sharpit.engine.capture.exchanges import DTO_KEYS as EXCHANGE_KEYS
 from sharpit.engine.capture.journal import DURABLE_STATUS_DEFAULTS, RuntimeJournal
+from sharpit.engine.capture.request_journal.profiles import NOT_SAMPLED_NOTE
 from sharpit.engine.capture.sqltrace import entry_dto, unbroken
 from sharpit.engine.paging import BadRequest
 from sharpit.engine.sqltext import Dialect
@@ -479,6 +480,9 @@ def request_profile(ctx: SharpitContext, request_id: str) -> dict[str, Any]:
     approximate = any(s["timestamp"] > row["endNs"] for s in statements)
     sql_ms = sum(s["durationMillis"] for s in statements)
     total = row["durationMs"]
+    sampled = row.get("childrenSampled") is not False
+    share = round(10000 * sql_ms / total) / 100 if sampled and total > 0 else None
+    notes = [*([] if sampled else [NOT_SAMPLED_NOTE]), *([APPROXIMATE] if approximate else [])]
     return {
         "available": True,
         "unavailableReason": None,
@@ -493,9 +497,9 @@ def request_profile(ctx: SharpitContext, request_id: str) -> dict[str, Any]:
             "totalMs": total,
             "sqlMs": sql_ms,
             "sqlCount": len(statements),
-            "sqlPercent": round(10000 * sql_ms / total) / 100 if total > 0 else None,
+            "sqlPercent": share,
         },
-        "notes": [APPROXIMATE] if approximate else [],
+        "notes": notes,
         "restCalls": [],  # no outbound-call or cache capture in sharpit: the 2.2.0 collections stay empty
         "cacheAccesses": [],
         "sections": [],

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import inspect
+import threading
+from collections.abc import Callable
+from typing import Any
 
 import pytest
 
@@ -36,9 +39,15 @@ def _recorder(**options: object) -> TransactionRecorder:
     return TransactionRecorder(Masker("MASKED", True, None), application=lambda: None, **options)  # type: ignore[arg-type]
 
 
-def _begin(recorder: TransactionRecorder, connection_id: str | None = "db-1") -> int:
+def _begin(recorder: TransactionRecorder, connection_id: str | None = "db-1", **options: bool) -> int:
     return recorder.begin(
-        1, parent=None, method="orders:create", thread="MainThread", trace_id=None, connection_id=connection_id
+        1,
+        parent=None,
+        method="orders:create",
+        thread="MainThread",
+        trace_id=None,
+        connection_id=connection_id,
+        **options,
     )
 
 
@@ -128,7 +137,7 @@ def test_sql_trace_unavailable_warning() -> None:
             [
                 "The SQL statement count of at least one transaction is unknown: since it began, more than 1,000 "
                 "statements of any connection were recorded, one of them left the SQL Trace buffer, SQL Trace was "
-                "paused, or the connection could not be identified."
+                "paused, the connection could not be identified, or request sampling left out its request."
             ],
         ),
     ],
@@ -141,6 +150,20 @@ def test_the_report_says_why_a_statement_count_is_unknown(statements: int, warni
         trace.record("select 1", duration_ns=1, thread="job", connection_id="db-2", dialect=Dialect.SQLITE)
     recorder.end(entry_id, "COMMITTED")
     assert recorder.report()["warnings"] == warnings
+
+
+def test_only_a_listed_row_takes_the_place_of_another_in_a_full_buffer() -> None:
+    recorder = _recorder(max_entries=2)
+
+    def listed() -> list[object]:
+        return [entry["id"] for entry in recorder.report()["entries"]]
+
+    first, second = (_begin(recorder) for _ in range(2))
+    recorder.end(first, "COMMITTED")
+    _begin(recorder, sampled=False)
+    assert sorted(listed()) == [first, second]
+    third = _begin(recorder)
+    assert sorted(listed()) == [second, third]
 
 
 def test_the_statement_count_is_unknown_without_sql_trace() -> None:
@@ -505,7 +528,6 @@ def test_listener_remover_releases_attachments_when_called(monkeypatch) -> None:
 
 def test_listener_release_never_runs_under_attach_lock(monkeypatch) -> None:
     import gc
-    import threading
 
     from sharpit.engine import sqla
     from sharpit.engine.capture import transactions
@@ -1007,7 +1029,6 @@ def test_failed_begin_closes_the_panel_row_unknown_with_a_masked_message() -> No
 
 
 def test_targets_reads_snapshot_without_taking_contexts_lock(monkeypatch: pytest.MonkeyPatch) -> None:
-    import threading
     from types import SimpleNamespace
 
     from sharpit.engine import sqla
@@ -1114,3 +1135,167 @@ def test_failed_savepoint_statement_does_not_stay_on_savepoint_stack() -> None:
     finally:
         handle.uninstall_capture()
         engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("listener", "end"),
+    [("_begin", "commit"), ("_end", "commit"), ("_end", "rollback")],
+    ids=["begin", "commit", "rollback"],
+)
+def test_an_error_in_a_listener_never_reaches_the_host(
+    monkeypatch: pytest.MonkeyPatch, listener: str, end: str
+) -> None:
+    from sharpit.engine.capture import transactions
+
+    def failing(*_args: object, **_options: object) -> None:
+        raise RuntimeError("listener failed")
+
+    recorder = _recorder()
+    engine, remove, _targets = _attached_sqlite(monkeypatch, recorder)
+    escaped: RuntimeError | None = None
+    try:
+        with engine.connect() as connection:
+            with monkeypatch.context() as patch:
+                patch.setattr(transactions, listener, failing)
+                try:
+                    getattr(connection.begin(), end)()
+                except RuntimeError as exc:
+                    escaped = exc
+            assert escaped is None, "the application must not see an error of a transaction listener"
+            before = recorder.report()["totalCaptured"]
+            connection.begin().commit()
+    finally:
+        remove()
+        engine.dispose()
+    report = recorder.report()
+    assert report["totalCaptured"] == before + 1, "the next transaction must be recorded"
+    assert report["entries"][0]["status"] == "COMMITTED", "the next transaction must end as usual"
+
+
+def test_an_error_in_the_end_of_one_recorder_stays_there(monkeypatch: pytest.MonkeyPatch) -> None:
+    def failing(*_args: object, **_options: object) -> None:
+        raise RuntimeError("end failed")
+
+    broken, healthy = _recorder(), _recorder()
+    engine, remove, targets = _attached_sqlite(monkeypatch, broken)
+    targets.append(_WeakContext(healthy, context_id="healthy"))
+    try:
+        with engine.connect() as connection:
+            with monkeypatch.context() as patch:
+                patch.setattr(broken, "end", failing)
+                connection.begin().commit()
+            status = healthy.report()["entries"][0]["status"]
+            connection.begin().commit()
+    finally:
+        remove()
+        engine.dispose()
+    assert status == "COMMITTED", "an error in one recorder must not keep another from ending its row"
+    assert broken.report()["entries"][0]["status"] == "COMMITTED", "the next transaction must be recorded as usual"
+
+
+def test_a_begin_forgets_what_a_transaction_that_ended_unseen_left_on_its_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``uninstall_capture`` detaches the listeners, so a transaction can end between two installs without an event."""
+    from sharpit.engine.capture import transactions
+
+    sa = pytest.importorskip("sqlalchemy")
+    recorder = _recorder()
+    engine, remove, _targets = _attached_sqlite(monkeypatch, recorder)
+    try:
+        with engine.connect() as connection:
+            unseen = connection.begin()
+            connection.begin_nested()
+            with pytest.raises(sa.exc.OperationalError):
+                connection.exec_driver_sql("no statement")
+            remove()
+            unseen.rollback()
+            attached = transactions.attach()
+            assert attached is not None
+            remove = attached
+            following = connection.begin()
+            frames = list(connection.info["sharpit_tx_savepoints"])
+            following.rollback()
+    finally:
+        remove()
+        engine.dispose()
+    assert frames == [], "a savepoint of the earlier transaction must not stay open in this one"
+    row = recorder.report()["entries"][0]
+    assert row["status"] == "ROLLED_BACK"
+    assert row["errorMessage"] is None, "the error of the earlier transaction is not this one's"
+
+
+class _Rival:
+    """A second thread that runs ``work`` while the first is inside ``recorder``'s lock: ``interrupt`` returns once the
+    rival waits for that lock or, when the lock is not held, has finished. No sleep decides the order."""
+
+    def __init__(self, recorder: TransactionRecorder, work: Callable[[], object]) -> None:
+        self._held = recorder._lock  # noqa: SLF001
+        self._decided = threading.Event()
+        self._thread = threading.Thread(target=self._run, args=(work,), daemon=True)
+        recorder._lock = self  # type: ignore[assignment]  # noqa: SLF001
+
+    def _run(self, work: Callable[[], object]) -> None:
+        try:
+            work()
+        finally:
+            self._decided.set()
+
+    def __enter__(self) -> None:
+        if not self._held.acquire(blocking=False):
+            self._decided.set()
+            self._held.acquire()
+
+    def __exit__(self, *_exc: object) -> None:
+        self._held.release()
+
+    def interrupt(self) -> None:
+        if self._thread.ident is None:
+            self._thread.start()
+            assert self._decided.wait(10), "the rival neither waited for the lock nor finished"
+
+    def join(self) -> None:
+        self._thread.join(10)
+        assert not self._thread.is_alive()
+
+
+def test_a_begin_in_another_thread_waits_for_this_one() -> None:
+    trace = SqlTraceRecorder(Masker("MASKED", True, None))
+    recorder = _recorder(sql_trace=trace)
+    rival = _Rival(recorder, lambda: recorder.end(_begin(recorder), "COMMITTED"))
+    cursor = trace.checkout_cursor
+
+    def interrupted() -> int:  # read inside ``begin``, between the row's id and its place in the ring
+        rival.interrupt()
+        return cursor()
+
+    trace.checkout_cursor = interrupted  # type: ignore[method-assign]
+    recorder.end(_begin(recorder), "COMMITTED")
+    rival.join()
+    report = recorder.report()
+    assert [row["id"] for row in report["entries"]] == [2, 1], "the rows must be listed in the order they began"
+    assert report["totalCaptured"] == 2
+
+
+@pytest.mark.parametrize("work", ["report", "clear"])
+def test_a_read_or_a_clear_in_another_thread_waits_for_the_end_of_a_row(
+    monkeypatch: pytest.MonkeyPatch, work: str
+) -> None:
+    from sharpit.engine.capture import transactions
+
+    recorder = _recorder()
+    seen: list[dict[str, Any] | None] = []
+    rival = _Rival(recorder, lambda: seen.append(getattr(recorder, work)()))
+
+    def interrupted(*_args: object) -> str:  # the last field that ``end`` writes
+        rival.interrupt()
+        return "failed"
+
+    monkeypatch.setattr(transactions, "error_text", interrupted)
+    recorder.end(_begin(recorder), "UNKNOWN", RuntimeError(), settle=True)
+    rival.join()
+    if work == "report":
+        assert seen[0] is not None
+        assert seen[0]["entries"][0]["errorMessage"] == "failed", "a report must not show a row that is half ended"
+    else:
+        assert recorder._unsettled == {}, "a cleared row must not stay behind, waiting for its commit"  # noqa: SLF001

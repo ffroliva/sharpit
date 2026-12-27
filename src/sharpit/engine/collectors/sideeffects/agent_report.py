@@ -51,6 +51,7 @@ _SKIPPED = (
     "dropped",
     "notKept",
     "errors",
+    "requestsNotSampled",  # BootUI adds AgentRequestValues.adapterSkipped
 )
 DEFAULT_LIMIT, MAX_LIMIT = 20, 500  # SideEffectsAgentReport.DEFAULT_LIMIT, SideEffectsService.MAX_LIMIT
 _REQUEST_ID = re.compile(r"[0-9a-f]{16}")

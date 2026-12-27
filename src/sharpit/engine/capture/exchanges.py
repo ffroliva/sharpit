@@ -140,9 +140,11 @@ def exchange_row(
     endpoint: str | None = None,
     finished_epoch_ns: int | None = None,
     route: str | None = None,
+    sampled: bool = True,
 ) -> dict[str, Any]:
     """One masked, capped row: the ``HttpExchangeDto`` keys plus ``error``, ``endpoint``, ``startNs`` and ``endNs``
-    (epoch ns, for Live Activity's ordering and its after-the-response check). ``route`` is the matched template."""
+    (epoch ns, for Live Activity's ordering and its after-the-response check). ``route`` is the matched template.
+    ``childrenSampled``, as in the journal: false for a request kept only for how it, or work of it, ended."""
     shown_path = _cut(masker.mask_request_path(path), MAX_PATH)
     route_label, route_source = route_of(route, shown_path)
     raw_query = query_string.decode("latin-1")
@@ -173,6 +175,7 @@ def exchange_row(
         "error": error,
         "endpoint": endpoint,
         "startNs": started_epoch_ns,
+        "childrenSampled": sampled,
         "endNs": finished_epoch_ns if finished_epoch_ns is not None else started_epoch_ns + duration_ms * 1_000_000,
     }
 
