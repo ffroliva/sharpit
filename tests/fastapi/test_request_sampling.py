@@ -1,6 +1,6 @@
 """One sampling decision per request: what a request that is left out still leaves, and which ones are kept anyway.
 
-No setting installs a sampler, so each test puts its own into the journal.
+Most tests put their own sampler into the journal; the ones about the settings read what ``install`` made of them.
 """
 
 from __future__ import annotations
@@ -357,6 +357,40 @@ def test_no_sampler_is_installed_by_default() -> None:
     assert journal.sampler is None
 
 
+def _installed(**options: Any) -> RuntimeJournal:
+    journal = install(FastAPI(), enabled="ON", show_banner=False, **options).context.capture.journal
+    assert journal is not None
+    return journal
+
+
+def test_the_setting_installs_a_sampler_with_its_defaults() -> None:
+    status = _installed(runtime_journal_sampling_enabled=True).status()
+    keys = ("adaptiveSamplingActive", "samplingThresholdPerSecond", "sampledRequests", "unsampledRequests")
+    assert [status[key] for key in keys] == [False, 100, 0, 0]
+
+
+@pytest.mark.parametrize(
+    ("threshold", "target", "floor", "used"),
+    [
+        (80, 40, 3, (80, 40, 3)),
+        (80, 40, 0, (80, 40, 0)),
+        (40, 80, 3, (40, 40, 3)),
+        (40, 80, 90, (40, 40, 40)),
+    ],
+    ids=["as-set", "zero-floor", "target-above-the-threshold", "floor-above-the-target"],
+)
+def test_the_sampler_has_the_rates_that_are_set(threshold: int, target: int, floor: int, used: object) -> None:
+    sampler = _installed(
+        runtime_journal_sampling_enabled=True,
+        runtime_journal_sampling_threshold_per_second=threshold,
+        runtime_journal_sampling_target_per_second=target,
+        runtime_journal_sampling_per_route_floor_per_second=floor,
+    ).sampler
+    assert sampler is not None
+    rates = sampler.settings
+    assert (rates.threshold_per_second, rates.target_per_second, rates.per_route_floor_per_second) == used
+
+
 def test_a_paused_journal_does_not_ask_the_sampler() -> None:
     # BootUI: RuntimeJournal.sampleRequest, which answers true while the journal is paused
     sampler = Fixed(False)
@@ -409,7 +443,7 @@ def test_above_the_threshold_routine_requests_are_left_out_and_a_failure_is_kept
         return now[0]
 
     while True:  # the slots come from a random key: one where the three routes have their own
-        sampler = RequestSampler(SamplingSettings(True, 5, 2, 1), clock)
+        sampler = RequestSampler(SamplingSettings(5, 2, 1), clock)
         if len({sampler.slot("GET", p) for p in ("/items/x", "/thread", "/raise")}) == 3:
             break
     world = World(sampler)
@@ -455,6 +489,11 @@ def test_no_request_is_left_out_while_the_pytest_plugin_records() -> None:
     assert len(world.http()) == 1
 
 
+@pytest.mark.usefixtures("_session_sink")
+def test_the_status_says_that_sampling_is_off_while_the_pytest_plugin_records() -> None:
+    assert _installed(runtime_journal_sampling_enabled=True).status()["samplingThresholdPerSecond"] == 0
+
+
 def test_the_pytest_plugin_records_each_of_300_requests_in_a_second(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         """
@@ -467,7 +506,8 @@ def test_the_pytest_plugin_records_each_of_300_requests_in_a_second(pytester: py
         def test_many():
             app = FastAPI()
             app.get("/items/{item_id}")(lambda item_id: {"id": item_id})
-            journal = install(app, enabled="ON", show_banner=False).context.capture.journal
+            options = {"runtime_journal_sampling_enabled": True}
+            journal = install(app, enabled="ON", show_banner=False, **options).context.capture.journal
             installed = journal.sampler is not None
             journal.sampler = RequestSampler(SamplingSettings(), iter(range(0, 10**9, 10**6)).__next__)
             client = TestClient(app)

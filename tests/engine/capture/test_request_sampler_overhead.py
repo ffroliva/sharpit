@@ -42,7 +42,7 @@ def _round(sampler: RequestSampler | _Never, path: str) -> float:
 
 @pytest.mark.parametrize(("per_second", "sheds"), [(50, False), (1_000, True)], ids=["below", "ten-times-above"])
 def test_request_sampler_decision_budget(per_second: int, sheds: bool) -> None:
-    sampler = RequestSampler(SamplingSettings(True, 100, 50, 5), _Steady(1_000_000_000 // per_second))
+    sampler = RequestSampler(SamplingSettings(100, 50, 5), _Steady(1_000_000_000 // per_second))
     result = paired(lambda: _round(_Never(), PATH), lambda: _round(sampler, PATH), ROUNDS)
     assert sampler.active is sheds, "the wrong branch was timed"
     check_budget(f"request sampler decision at {per_second}/s", result, DECISION_BUDGET, "µs", 1000)
@@ -51,6 +51,6 @@ def test_request_sampler_decision_budget(per_second: int, sheds: bool) -> None:
 @pytest.mark.parametrize("path", ["/" + "a" * 100_000, "/a" * 10_000, "/" * 100_000], ids=["long", "deep", "slashes"])
 def test_request_sampler_reads_a_hostile_path_as_fast_as_twelve_segments(path: str) -> None:
     """Without the cut the same paths cost tens to thousands of times as much; the fastest rounds are compared."""
-    sampler = RequestSampler(SamplingSettings(True, 100, 50, 5), _Steady(20_000_000))
+    sampler = RequestSampler(SamplingSettings(100, 50, 5), _Steady(20_000_000))
     result = paired(lambda: _round(sampler, TWELVE), lambda: _round(sampler, path), 10)
     assert min(result.on) <= 3 * min(result.off)

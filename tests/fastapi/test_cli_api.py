@@ -26,6 +26,8 @@ CLI_DISABLED = "sharpit CLI endpoint is disabled. Set SHARPIT_CLI_ENABLED=true t
 class FakeService:
     """``scan`` blocks until ``release`` (``busy=True``: raises ``ActionBusy``); ``report`` returns at once."""
 
+    scan_notice = ""
+
     def __init__(self, busy: bool = False) -> None:
         self.busy = busy
         self.fail = False

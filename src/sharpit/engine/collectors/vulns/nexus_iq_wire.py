@@ -15,15 +15,24 @@ from typing import Any, cast
 from urllib.parse import quote
 
 from sharpit.engine.collectors.vulns.cvss import score_vector, severity_for
-from sharpit.engine.collectors.vulns.interpreter import Finding, fix_available, order_aliases, order_fixed_versions
+from sharpit.engine.collectors.vulns.interpreter import (
+    MAX_ALIASES,
+    MAX_RAW_ALIASES,
+    Finding,
+    fix_available,
+    order_aliases,
+    order_fixed_versions,
+)
 from sharpit.engine.collectors.vulns.inventory import Package
 from sharpit.engine.collectors.vulns.provider_support import (
     Coordinate,
     as_object,
     coordinate,
     number_field,
+    objects,
     pypi_package,
     text_field,
+    web_addresses,
 )
 
 _MATCHED = ("exact", "similar")
@@ -48,9 +57,6 @@ _THREAT_CATEGORIES = {
     "low": "LOW",
     "none": "NONE",
 }
-_MAX_ALIASES = 20
-_MAX_RAW_ALIASES = 500
-_MAX_REFERENCES = 20
 
 
 class UnexpectedAnswer(Exception):
@@ -105,7 +111,7 @@ def read_components(answer: dict[str, Any], asked: Sequence[Coordinate]) -> list
 def _component(entry: dict[str, Any], asked: Coordinate) -> Component | None:
     known = (text_field(entry, "matchState") or "").lower() in _MATCHED
     listed = as_object(entry.get("securityData")).get("securityIssues")
-    issues = list(map(as_object, cast("list[Any]", listed))) if isinstance(listed, list) else []
+    issues = objects(listed)
     named = _returned_package(as_object(entry.get("component")))
     returned = coordinate(*named) if named is not None else None
     # an entry may leave its package out only when it says nothing about it either
@@ -149,9 +155,8 @@ def read_detail(answer: dict[str, Any], reference: str) -> Detail | None:
     aliases = [name for name in names if name.casefold() != own]
     if identifier is None or len(aliases) == len(names):
         return None
-    advisories = answer.get("advisories")
-    links = cast("list[Any]", advisories) if isinstance(advisories, list) else []
-    urls = [text_field(answer, "vulnerabilityLink"), *(text_field(as_object(link), "url") for link in links)]
+    links = objects(answer.get("advisories"))
+    urls = [text_field(answer, "vulnerabilityLink"), *(text_field(link, "url") for link in links)]
     score, cvss_version = _score(answer)
     return Detail(
         summary=text_field(answer, "description"),
@@ -159,7 +164,7 @@ def read_detail(answer: dict[str, Any], reference: str) -> Detail | None:
         score=score,
         cvss_version=cvss_version,
         aliases=tuple(aliases),
-        references=_web_addresses(urls),
+        references=web_addresses(urls),
     )
 
 
@@ -173,18 +178,13 @@ def _score(answer: dict[str, Any]) -> tuple[float | None, str | None]:
     """BootUI ``selectBestVector``: the highest CVSS 4 vector, else the highest CVSS 3 one, else the main number, whose
     CVSS version is unknown."""
     main, others = as_object(answer.get("mainSeverity")), answer.get("severityScores")
-    listed = list(map(as_object, cast("list[Any]", others))) if isinstance(others, list) else []
+    listed = objects(others)
     vectors = [text_field(item, "vector") for item in (main, *listed)]
     vectors.append(text_field(as_object(answer.get("customData")), "cvssVector"))
     scored = [found for vector in dict.fromkeys(vectors) if (found := score_vector(vector)) is not None]
     if not scored:
         return number_field(main, "score", 10.0), None
     return max(scored, key=lambda found: (found[1] == "4.0", found[0]))
-
-
-def _web_addresses(urls: Sequence[str | None]) -> tuple[str, ...]:
-    web = (url for url in urls if url is not None and url.lower().startswith(("https://", "http://")))
-    return tuple(dict.fromkeys(web))[:_MAX_REFERENCES]
 
 
 def read_application(answer: dict[str, Any], public_id: str) -> str | None:
@@ -235,9 +235,9 @@ def to_finding(issue: Issue, detail: Detail | None, fixed_versions: Sequence[str
         severity=severity,
         score=score,
         cvss_version=found.cvss_version,
-        aliases=order_aliases(found.aliases, _MAX_ALIASES),
-        references=list(_web_addresses((issue.url, *found.references))),
+        aliases=order_aliases(found.aliases, MAX_ALIASES),
+        references=list(web_addresses((issue.url, *found.references))),
         fixed_versions=list(fixed_versions),
         fix_available=bool(fixed_versions),
-        raw_aliases=tuple(order_aliases(found.aliases, _MAX_RAW_ALIASES)),
+        raw_aliases=tuple(order_aliases(found.aliases, MAX_RAW_ALIASES)),
     )

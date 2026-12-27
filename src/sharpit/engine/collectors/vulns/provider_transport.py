@@ -47,7 +47,8 @@ Kind = Literal[
     "too-large",
     "transport",
 ]
-_PATH = re.compile(r"/(?!/)(?:[A-Za-z0-9\-._~:/@!$&'()*+,;=]|%[0-9A-Fa-f]{2})*")
+# what no path holds: a start other than one slash, a character no path has, a percent sign that starts no escape
+_NOT_A_PATH = re.compile(r"(?:\A(?!/(?!/)))|[^A-Za-z0-9\-._~:/@!$&'()*+,;=%]|%(?![0-9A-Fa-f]{2})")
 _SEPARATOR = re.compile(r"[/\\]")
 _MAX_ENCODINGS = 5  # a path still encoded after so many rounds is refused
 _READ_SIZE = 64 * 1024
@@ -55,7 +56,7 @@ _NOT_A_HEADER_VALUE = re.compile(r"[^\x20-\x7e\xa0-\xff]")
 _AUTH_SCHEME = re.compile(r"\A(?:Basic|Bearer|token) +", re.IGNORECASE)
 _SURROGATE = re.compile("[\ud800-\udfff]")  # left alone by ``json``, and no answer of the console can carry it
 _HIDDEN = "******"
-_COUNT = re.compile(r"[0-9]{1,18}")
+_COUNT = re.compile(r"\d{1,18}", re.ASCII)
 _REDIRECTS = (301, 302, 303, 307, 308)
 _PROXY_VARIABLES = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
 _TEXTS: dict[Kind, str] = {
@@ -157,6 +158,10 @@ def time_limit(seconds: float) -> Generator[None]:
         _LEFT.reset(token)
 
 
+class _SendingBroke(OSError):
+    """The connection was made and broke while a request was being sent: the server may hold a part of it."""
+
+
 class _TimedStream(io.RawIOBase):
     """A socket's incoming bytes, status line and headers included; no read waits longer than ``left()``."""
 
@@ -206,7 +211,10 @@ class _TimedConnection(http.client.HTTPConnection):
         if self.sock is None:
             self.connect()
         cast("Any", self.sock).settimeout(self._left())  # for all of ``data``: ``sendall`` does not start it again
-        super().send(data)
+        try:
+            super().send(data)
+        except OSError as error:
+            raise _SendingBroke(error) from None
 
 
 # in this order ``HTTPSConnection.connect`` runs ``_TimedConnection.connect`` before its handshake
@@ -263,6 +271,7 @@ class ProviderTransport:
         *,
         timeout: float = DEFAULT_REQUEST_TIMEOUT,
         secrets: Iterable[str] = (),
+        accept: str = "application/json",
     ) -> None:
         """``secrets``: what an answer must not show either, when ``headers`` hold it in another form (Basic)."""
         base = parse_credentialed_base_uri(base_uri)
@@ -275,11 +284,11 @@ class ProviderTransport:
         # a closure, not an attribute: ``vars()``, a debugger's object view and ``pickle`` do not reach the values
         def request(method: str, target: str, data: bytes | None) -> urllib.request.Request:
             content = {} if data is None else {"Content-Type": "application/json"}
-            sent = {"Accept": "application/json", **content, **credentials}
+            sent = {"Accept": accept, **content, **credentials}
             return urllib.request.Request(base + target, data=data, headers=sent, method=method)  # noqa: S310
 
         self._request = request
-        self._clean = _cleaner((*credentials.values(), *secrets))
+        self._clean = cleaner((*credentials.values(), *secrets))
         self._secure = base.startswith("https:")
         self._context: Any = None
         self._deadline = deadline
@@ -331,7 +340,7 @@ class ProviderTransport:
         read: Callable[[http.client.HTTPResponse, Any], Any] = lambda _response, value: value,
     ) -> Any:
         try:
-            if not _PATH.fullmatch(path) or _leaves_base(path):
+            if _NOT_A_PATH.search(path) or _leaves_base(path):
                 raise _Refused("address")
             return self._exchange(self._request(method, target, data), max_bytes, expect, read)
         except _Refused as refusal:
@@ -389,6 +398,8 @@ class ProviderTransport:
     def _refusal(self, error: Exception, budget: RequestBudget) -> _Refused:
         connected = not isinstance(error, urllib.error.URLError)  # urllib wraps the failures up to the sent request
         reason = error.reason if isinstance(error, urllib.error.URLError) else error
+        if isinstance(reason, _SendingBroke):
+            connected, reason = True, reason.args[0]
         timed_out = isinstance(reason, TimeoutError)
         if self._deadline.check_expired() or (timed_out and budget.capped_by_deadline):
             self._deadline.mark_expired()
@@ -405,7 +416,7 @@ def _with_total_count(response: http.client.HTTPResponse, items: list[Any]) -> t
     return items, int(text) if _COUNT.fullmatch(text) else None
 
 
-def _cleaner(credentials: Iterable[str]) -> Callable[[Any], Any]:
+def cleaner(credentials: Iterable[str]) -> Callable[[Any], Any]:
     """Replaces the credentials, also percent-encoded, and lone surrogates in every string and key of a JSON value."""
     secrets = {secret for value in credentials if (secret := _AUTH_SCHEME.sub("", value).strip())}
     forms = {form for secret in secrets for form in (secret, quote(secret), quote(secret, safe=""))}

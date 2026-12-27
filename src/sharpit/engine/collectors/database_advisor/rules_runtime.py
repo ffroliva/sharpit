@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from sharpit.engine.advisors.rules import RuleDefinition
-from sharpit.engine.collectors.database_advisor.catalog import Outcome, Rule, Source
+from sharpit.engine.collectors.database_advisor.catalog import Outcome, Rule, Source, settled
 from sharpit.engine.sqltext import UNSUPPORTED_STATEMENT
 
 MIN_VARIANTS = 2
@@ -29,6 +29,7 @@ NORMALIZED_ONLY = (
     "SQL Trace keeps only normalized SQL text (parameter capture is off), so text variations with predicate "
     "literals cannot be observed."
 )
+TEXTS_LEFT_OUT = "of the others only failed and slow statements were inspected."
 _PLACEHOLDER = r"(?:\?|%s|\$\d+|:\w+|%\(\w+\)s)"
 _PLACEHOLDER_LIST = re.compile(rf"\(\s*{_PLACEHOLDER}(?:\s*,\s*{_PLACEHOLDER})+\s*\)")
 
@@ -47,10 +48,11 @@ def _count(shapes: dict[str, tuple[list[int], set[str]]], fingerprint: str, sql:
         texts.add(_digest(_PLACEHOLDER_LIST.sub("(?)", sql)))
 
 
-def facts(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """Counts per shape over the retained window, or ``{"skipped": reason}``."""
+def facts(rows: Sequence[dict[str, Any]], left_out: str | None = None) -> dict[str, Any]:
+    """Counts per shape over the retained window, or ``{"skipped": reason}``; ``left_out``: why the window lacks
+    statements that ran."""
     if not rows:
-        return {"skipped": NOTHING_CAPTURED}
+        return {"skipped": " ".join(filter(None, (NOTHING_CAPTURED, left_out)))}
     shapes: dict[str, tuple[list[int], set[str]]] = {}
     hidden = 0
     for row in rows:
@@ -74,7 +76,7 @@ def facts(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
         if len(texts) >= MIN_VARIANTS
     ]
     found.sort(key=lambda s: (-int(s["variants"]), str(s["key"])))
-    return {"statements": len(rows), "shapes": found}
+    return {"statements": len(rows), "shapes": found, "left_out": left_out}
 
 
 def _variations(source: Source) -> Outcome:
@@ -83,17 +85,18 @@ def _variations(source: Source) -> Outcome:
         return NOT_READ
     if "skipped" in window:
         return window["skipped"]
-    retained = window["statements"]
-    return [
+    retained, left_out = window["statements"], window["left_out"]
+    hits = [
         (
             f"sql-trace/shape {s['key']}",
             f"Shape {s['key']}: {s['executions']} {'execution' if s['executions'] == 1 else 'executions'}, "
             f"{s['variants']}{'+' if s['variants'] >= MAX_TRACKED_VARIANTS else ''} distinct texts containing "
-            f"predicate literals. Retained window: {retained} statements.",
+            f"predicate literals. Retained window: {retained} statements.{f' {left_out}' if left_out else ''}",
             f"shape={s['key']}",
         )
         for s in window["shapes"]
     ]
+    return settled(hits, left_out)
 
 
 RULES = (

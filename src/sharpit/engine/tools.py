@@ -23,8 +23,8 @@ from sharpit.engine.advisors.retention import AdvisorViolationError
 from sharpit.engine.capture import activity
 from sharpit.engine.capture.activity_query import ActivityFilter
 from sharpit.engine.capture.exceptions import unknown_group
-from sharpit.engine.capture.exchanges import unavailable_report
-from sharpit.engine.capture.routes import NOT_INSTALLED, summarize_http_routes
+from sharpit.engine.capture.exchanges import EXCHANGES_LEFT_OUT, unavailable_report
+from sharpit.engine.capture.routes import NOT_INSTALLED, REQUESTS_LEFT_OUT, summarize_http_routes
 from sharpit.engine.capture.sqltrace import SqlTraceRecorder
 from sharpit.engine.capture.sqltrace import unavailable_report as sql_trace_unavailable
 from sharpit.engine.collectors.alembic import alembic_report
@@ -38,7 +38,7 @@ from sharpit.engine.collectors.pools import pools_report
 from sharpit.engine.collectors.restapi.service import RestApiService
 from sharpit.engine.collectors.threads import threads_report
 from sharpit.engine.collectors.vulns.epss import EpssClient
-from sharpit.engine.collectors.vulns.inventory import inventory
+from sharpit.engine.collectors.vulns.inventory import read_inventory as inventory
 from sharpit.engine.collectors.vulns.service import VulnerabilityService, select_provider
 from sharpit.engine.context import SharpitContext
 from sharpit.engine.endpoints import endpoint_targets
@@ -345,7 +345,7 @@ def sql_trace_report(ctx: SharpitContext) -> dict[str, Any]:
     if traced:
         sources = [*sources, "sqlite3"]
     report = recorder.report(sources)
-    report["warnings"] = [*report["warnings"], *(sqlite.limitations() if traced else [])]
+    report["warnings"] += [*(sqlite.limitations() if traced else []), *ctx.capture.left_out()]
     return report
 
 
@@ -374,8 +374,15 @@ def http_exchanges_report(
     """``HttpExchangesReport``; unavailable when request capture is not installed for this context."""
     buffer = ctx.capture.exchanges
     if buffer is None:
-        return unavailable_report(NOT_INSTALLED)
-    return buffer.report(q, method, status_class, offset, limit, route)
+        return {**unavailable_report(NOT_INSTALLED), "warnings": []}
+    report = buffer.report(q, method, status_class, offset, limit, route)
+    return {**report, "warnings": ctx.capture.left_out(EXCHANGES_LEFT_OUT)}
+
+
+def http_routes_report(ctx: SharpitContext, limit: int | None, route: str | None = None) -> dict[str, Any]:
+    """``HttpRoutesReport``, which says when sampling left out requests that it lacks."""
+    left_out = ctx.capture.left_out(REQUESTS_LEFT_OUT)
+    return summarize_http_routes(ctx.capture.exchanges, limit=limit, route=route, left_out=left_out)
 
 
 def _sql_traces_view(ctx: SharpitContext, query: str | None, limit: int) -> dict[str, Any]:
@@ -633,7 +640,11 @@ _BASE_TOOLS: tuple[Tool, ...] = (
         "vulnerabilities",
         False,
         lambda c, a: vulnerabilities_view(
-            vulnerability_service(c.ctx).report(), a["query"], a["limit"], c.ctx.masker.mask_text
+            vulnerability_service(c.ctx).report(),
+            a["query"],
+            a["limit"],
+            c.ctx.masker.mask_text,
+            vulnerability_service(c.ctx).scan_notice,
         ),
         VULNERABILITIES_DEFAULT_LIMIT,
     ),
@@ -642,7 +653,9 @@ _BASE_TOOLS: tuple[Tool, ...] = (
         "Run the Dependencies advisor's explicit vulnerability scan (OSV.dev by default) for known vulnerabilities "
         "in this application's dependencies and return severity-ranked findings. This sends package names/versions "
         "to the configured vulnerability provider and, when enabled, CVE ids to FIRST for optional EPSS enrichment; "
-        "run only with approval. Check `scan.status`, `scan.message`, `coverage` and `scan.packagesSkipped`: partial "
+        "run only with approval. With SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_UPLOAD_BOM=true it also replaces the "
+        "component list of the configured Dependency-Track project. "
+        "Check `scan.status`, `scan.message`, `coverage` and `scan.packagesSkipped`: partial "
         "or unknown evidence is not a clean result, and inventory coverage does not prove reachability. Fixed "
         "versions are supported affected-interval candidates, not verified installable upgrades. Verify "
         "compatibility before changing a dependency. EPSS is the highest available per-CVE probability, not a "
@@ -698,7 +711,7 @@ _BASE_TOOLS: tuple[Tool, ...] = (
         _LIMIT_ONLY,
         "http-exchanges",
         False,
-        lambda c, a: summarize_http_routes(c.ctx.capture.exchanges, limit=a["limit"]),
+        lambda c, a: http_routes_report(c.ctx, a["limit"]),
     ),
     Tool(
         "get_request_profile",

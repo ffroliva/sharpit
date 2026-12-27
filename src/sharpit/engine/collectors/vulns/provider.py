@@ -48,6 +48,7 @@ class ScanRequest:
     max_packages: int = 500
     max_advisories: int = 200
     deadline: ScanDeadline | None = None
+    unreadable: int = 0  # installed distributions without a readable name or version, in neither list
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "dependencies", tuple(self.dependencies))
@@ -58,6 +59,10 @@ class ScanRequest:
             object.__setattr__(self, "scan_timeout", DEFAULT_SCAN_TIMEOUT)
         object.__setattr__(self, "max_packages", max(1, self.max_packages))
         object.__setattr__(self, "max_advisories", max(1, self.max_advisories))
+
+    def active_deadline(self) -> ScanDeadline:
+        """The deadline of the scan, or a new one for a provider that is called on its own."""
+        return self.deadline if self.deadline is not None else ScanDeadline(self.scan_timeout)
 
 
 @dataclass(frozen=True)
@@ -71,6 +76,7 @@ class ScanOutcome:
     raw_aliases: Mapping[str, AbstractSet[str]] | None = None
     # ``message`` as it reads if the scan deadline passes after ``scan`` returns (during EPSS enrichment)
     deadline_message: str | None = None
+    limitations: tuple[str, ...] = ()  # what the provider itself cannot confirm, for the evidence of the report
 
     def __post_init__(self) -> None:
         status = self.status.strip() if self.status else ""
@@ -137,7 +143,7 @@ class VulnerabilityProvider(Protocol):
 
 @dataclass(frozen=True)
 class DisabledProvider:
-    """A provider that never scans: one this version does not implement, or an unknown id."""
+    """A provider that never scans: one whose configuration is missing or invalid, or an unknown id."""
 
     id: str
     display_name: str

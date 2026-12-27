@@ -760,6 +760,8 @@ def _vuln_report(vulnerable: int = 12, clean: int = 3) -> dict[str, Any]:
 
 
 class _FakeVulnService:
+    scan_notice = ""
+
     def __init__(self, report: dict[str, Any]) -> None:
         self.cached = report
 

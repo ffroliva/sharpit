@@ -6,6 +6,7 @@ its routine work was never recorded, and keeps it for those that read failures (
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -16,6 +17,7 @@ from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.exchanges import http_event
 from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
 from sharpit.engine.capture.route_totals import RouteTotal, RouteTotalsSnapshot
+from sharpit.engine.collectors.insights.registry import KINDS
 from sharpit.engine.collectors.insights.requests import route_total
 from sharpit.engine.collectors.insights.snapshot import Snapshot
 
@@ -23,12 +25,14 @@ from sharpit.engine.collectors.insights.snapshot import Snapshot
 class Sampled(Sizing):
     """A run in which the sampler left requests out: ``left_out`` keeps one, as a failed or a slow one is."""
 
+    kept = 0
+
     def left_out(self, route: str, *children: Row, status: int = 200, took_ms: int = 30, thread: str = "t") -> str:
         if self.journal.sampler is None:
-            self.journal.sampler = RequestSampler(SamplingSettings(True, 10, 5, 2))
+            self.journal.sampler = RequestSampler(SamplingSettings(10, 5, 2))
         self.journal.sampler.unsampled += 1
-        self.requests += 1
-        request_id = f"r{self.requests}"
+        self.kept += 1
+        request_id = f"u{self.kept}"
         for child in children:
             self.journal.offer({**child, "requestId": request_id})
         method, _, template = route.partition(" ")
@@ -39,11 +43,21 @@ class Sampled(Sizing):
     def routine(self, route: str, times: int) -> None:
         """Requests that sampling left out and that nothing kept: each only counts for its route."""
         if self.journal.sampler is None:
-            self.journal.sampler = RequestSampler(SamplingSettings(True, 10, 5, 2))
+            self.journal.sampler = RequestSampler(SamplingSettings(10, 5, 2))
         method, _, template = route.partition(" ")
         for _ in range(times):
             self.journal.sampler.unsampled += 1
             self.journal.count_unsampled(method, template, 200, MS, 1, False)
+
+    def timed(self, route: str, at_ms: int, took_ms: int, *children: Row) -> None:
+        """A sampled request that began at ``at_ms``, where ``request`` begins each at 0 and takes 30 ms."""
+        self.requests += 1
+        request_id = f"r{self.requests}"
+        for child in children:
+            self.journal.offer({**child, "requestId": request_id})
+        method, _, template = route.partition(" ")
+        info = RequestInfo(request_id, "ctx", method, template, None, at_ms * MS, (at_ms + took_ms) * MS)
+        self.journal.offer(http_event(info, [], at_ms * MS, 200, template))
 
     def of_kind(self, kind: str) -> list[Row]:
         return [row for row in self.service().report()["observations"] if row["kind"] == kind]
@@ -273,3 +287,103 @@ def test_the_timeout_of_a_left_out_request_still_counts() -> None:
     run.left_out("GET /items", timeout(), status=500)
     limitations: list[Any] = run.pool()["limitations"]
     assert any("1 checkout of this process timed out" in text for text in limitations)
+
+
+# --- every kind ------------------------------------------------------------------------------------------------------
+
+ITEMS = "/items"
+
+
+def _write(at_ms: float) -> Row:
+    return spent("sql", at_ms, 1, sql="insert into items values (?)", batchSize=1, callSite="app.py:1")
+
+
+def _read(at_ms: float, rows: int = 1) -> Row:
+    return spent("sql", at_ms, 9, sql="select id from items where owner = ?", rowCount=rows, callSite="app.py:1")
+
+
+def _model_call() -> Row:
+    return {
+        "source": "ai", "operation": "chat", "traceId": None, "model": "a-model", "durationNanos": 5 * MS,
+        "inputTokens": 9_000, "outputTokens": 10, "finishReason": "stop", "failed": False,
+    }  # fmt: skip
+
+
+def _slow_once(run: Sampled, n: int) -> None:
+    took_ms = {0: 350, 9: 240}.get(n, 15)
+    run.timed(f"GET {ITEMS}", 1_000 * (n + 1), took_ms, *(_read(at) for at in range(0, 200, 10) if n == 9))
+
+
+# one of ten sampled requests of a route, which together make the kind answer
+REQUEST_OF: dict[str, Callable[[Sampled, int], object]] = {
+    "route-time-breakdown": lambda run, n: run.request(f"GET {ITEMS}", spent("sql", n * 40, 28)),
+    "route-latency-outliers": _slow_once,
+    "exception-hotspots": lambda run, _: run.request(f"GET {ITEMS}", _raised()),
+    "errors-behind-2xx": lambda run, _: run.request(f"GET {ITEMS}", _raised()),
+    "repeated-selects": lambda run, _: run.request(f"GET {ITEMS}", *(_read(at) for at in range(0, 100, 10))),
+    "connections-per-request": lambda run, _: run.request(f"GET {ITEMS}", connection(0, 20), connection(5, 5)),
+    "pool-demand": lambda run, _: run.request(f"GET {ITEMS}", timeout()),
+    "safe-method-dml": lambda run, _: run.request(f"GET {ITEMS}", _write(1)),
+    "split-transaction-writes": lambda run, _: run.request(
+        f"POST {ITEMS}", {**_write(1), "dataSource": "one"}, {**_write(3), "dataSource": "two"}
+    ),
+    "unbatched-write-loop": lambda run, _: run.request(f"POST {ITEMS}", *(_write(at) for at in range(12))),
+    "large-result-set": lambda run, _: run.request(f"GET {ITEMS}", _read(1, 900)),
+    "ai-usage-by-route": lambda run, _: run.request(f"GET {ITEMS}", _model_call()),
+    "framework-warnings-by-route": lambda run, _: run.request(f"GET {ITEMS}", _warned()),
+}
+EVALUATED = [spec.kind for spec in KINDS if spec.evaluate is not None]
+# the kinds that also read the failures of the requests that were left out: how many requests they compare with
+ELIGIBLE = {
+    "exception-hotspots": 100, "framework-warnings-by-route": 100, "errors-behind-2xx": None, "pool-demand": None,
+}  # fmt: skip
+
+
+def _kept_work() -> list[Row]:
+    """What a request that was left out can have: its statements, connections and calls that failed or were slow."""
+    slow = {"failedOrSlow": True}
+    writes = [{**_write(at), **slow, "dataSource": name} for at in range(12) for name in ("one", "two")]
+    reads = [{**_read(at, 900), **slow} for at in range(0, 100, 10)]
+    held = [{**connection(at, 800), **slow, "statements": None} for at in (0, 5)]
+    return [*writes, *reads, *held, {**_model_call(), "failed": True}]
+
+
+def _answer(kind: str, unsampled: int) -> tuple[Row, list[Row]]:
+    """The check and the rows of ``kind`` over ten sampled requests, each followed by its share of ``unsampled``: most
+    are only counted, one in three was kept with the work of it that failed or was slow."""
+    run = Sampled(QUIET)
+    route = "POST" if kind in {"split-transaction-writes", "unbatched-write-loop"} else "GET"
+    for n in range(10):
+        REQUEST_OF[kind](run, n)
+        for left_out in range(unsampled // 10):
+            if left_out % 3:
+                run.routine(f"{route} {ITEMS}", 1)
+            else:
+                run.left_out(f"{route} {ITEMS}", *_kept_work(), took_ms=900)
+    report: Any = run.service().report()
+    check = next(check for check in report["checks"] if check["kind"] == kind)
+    return check, [row for row in report["observations"] if row["kind"] == kind]
+
+
+def test_implemented_kinds_without_an_evaluator_are_explicitly_pinned() -> None:
+    """Any kind that gains an evaluator automatically joins EVALUATED and must produce a non-empty control answer."""
+    assert [spec.kind for spec in KINDS if spec.implemented and spec.evaluate is None] == ["lazy-sql-after-handler"]
+
+
+@pytest.mark.parametrize("kind", EVALUATED)
+def test_ten_sampled_requests_make_a_kind_answer(kind: str) -> None:
+    """The control of the comparison below: every evaluated kind must produce a finding before comparing."""
+    assert len(_answer(kind, 0)[1]) == 1
+
+
+@pytest.mark.parametrize("kind", [kind for kind in EVALUATED if kind not in ELIGIBLE])
+def test_ninety_requests_that_were_left_out_change_nothing_a_kind_says(kind: str) -> None:
+    assert _answer(kind, 90) == _answer(kind, 0)
+
+
+@pytest.mark.parametrize("kind", ELIGIBLE)
+def test_ninety_requests_that_were_left_out_only_change_what_a_failure_is_compared_with(kind: str) -> None:
+    (alone,), (mixed,) = _answer(kind, 0)[1], _answer(kind, 90)[1]
+    same = ("id", "subject", "status", "affected", "exemplarRequestIds", "evidenceRows", "listed")
+    assert {key: mixed[key] for key in same} == {key: alone[key] for key in same}
+    assert mixed["eligible"] == ELIGIBLE[kind]

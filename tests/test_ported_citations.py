@@ -110,6 +110,8 @@ UNRESOLVED_CITATION_ITEMS = {
     ("SecurityRulesTests", "weakBcryptStrength"),
     ("SecurityRulesTests", "weakPasswordEncoder"),
     ("SeverityOrder", "occurrenceCounts"),
+    # in BootUI 2.8.0; the inventory misses it, because its scanner does not read the Java text block before the method
+    ("SnykVulnerabilityProviderTests", "queriesEncodedMavenPurlPaginatesLinksAndParsesOpenApiV3Issues"),
     ("SqlStatementNormalizerTests", "leavesAnUnterminatedDollarRunAloneRatherThanSwallowingTheStatement"),
     ("SqlTraceControllerSupport", "recording"),
     ("SqlTraceRecorder", "isSlow"),

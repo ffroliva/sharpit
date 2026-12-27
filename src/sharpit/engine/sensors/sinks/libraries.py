@@ -12,7 +12,8 @@ from functools import partial
 
 from sharpit.engine.sensors.sinks.watch import Argument, Watch
 
-EXTERNAL_ENTITIES = "http://xml.org/sax/features/external-general-entities"  # xml.sax.handler.feature_external_ges
+# ``xml.sax.handler.feature_external_ges``: a name that is compared, never an address that is opened
+EXTERNAL_ENTITIES = "http://xml.org/sax/features/external-general-entities"  # NOSONAR - importing it loads xml.sax
 
 
 def external_entities(parser: str, name: str, state: bool) -> str | None:

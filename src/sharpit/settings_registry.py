@@ -191,14 +191,15 @@ def _uuid(raw: object) -> str:
     return str(raw) if isinstance(raw, UUID) else _str(raw)
 
 
-# The URI characters without ``?`` and ``#``: no query, fragment, blank, control character or stray percent sign
-_BASE_URI = re.compile(r"(?:[A-Za-z0-9\-._~:/@!$&'()*+,;=\[\]]|%[0-9A-Fa-f]{2})+")
+# What no base URI holds: anything but the URI characters without ``?`` and ``#``, so a query, fragment, blank or
+# control character, and a percent sign that starts no escape
+_NOT_A_BASE_URI = re.compile(r"[^A-Za-z0-9\-._~:/@!$&'()*+,;=\[\]%]|%(?![0-9A-Fa-f]{2})")
 
 
 def safe_base_uri(raw: object) -> str:
     """BootUI ``ScanDeadline.parseSafeBaseUri``: an absolute http(s) URI without user info, query or fragment."""
     value = _str(raw)
-    if not _BASE_URI.fullmatch(value):
+    if _NOT_A_BASE_URI.search(value):
         raise ValueError(raw)
     parts = urlsplit(value)
     # urllib's default opener also reads file: and ftp:, and it decodes "%40" or "%3A" in the authority
@@ -296,12 +297,18 @@ SPECS: dict[str, tuple[_Parser, Any]] = {
     ),  # never unset: the name would be used
     "vulnerabilities_dependency_track_project_name": (_str, UNSET),
     "vulnerabilities_dependency_track_project_version": (_str, UNSET),
+    "vulnerabilities_dependency_track_upload_bom": (parse_bool, False),
+    "vulnerabilities_dependency_track_auto_create": (parse_bool, False),
     "vulnerabilities_dependency_track_include_suppressed": (parse_bool, None),
     "vulnerabilities_nexus_iq_base_uri": (safe_base_uri, "invalid"),  # the provider is disabled and says why
     "vulnerabilities_nexus_iq_username": (_str, UNSET),
     "vulnerabilities_nexus_iq_token": (_api_key, UNSET),
     "vulnerabilities_nexus_iq_application_id": (_str, UNSET),
     "vulnerabilities_nexus_iq_stage_id": (_str, UNSET),
+    "vulnerabilities_snyk_base_uri": (safe_base_uri, "invalid"),  # the provider is disabled and says why
+    "vulnerabilities_snyk_token": (_api_key, UNSET),
+    "vulnerabilities_snyk_org_id": (_uuid, "invalid"),
+    "vulnerabilities_snyk_api_version": (_str, "invalid"),
     "vulnerabilities_epss_enabled": (parse_bool, False),
     "vulnerabilities_epss_base_uri": (safe_base_uri, UNSET),  # never the public default: EPSS is skipped
     "mcp_enabled": (_mode, "OFF"),
@@ -351,6 +358,10 @@ SPECS: dict[str, tuple[_Parser, Any]] = {
     "runtime_journal_max_bytes": (_byte_size, 32 * 1024 * 1024),
     "runtime_journal_queue_capacity": (_int, 10_000),
     "runtime_journal_sources": (_journal_sources, None),
+    "runtime_journal_sampling_enabled": (parse_bool, False),
+    "runtime_journal_sampling_threshold_per_second": (_int, None),
+    "runtime_journal_sampling_target_per_second": (_int, None),
+    "runtime_journal_sampling_per_route_floor_per_second": (_non_negative_int, None),
     "agent_sensors": (_agent_sensors, None),
     "rest_api_naming_extra_action_words": (_rest_api_action_words, None),
     "rest_api_naming_ignored_words": (_rest_api_action_words, None),
@@ -406,6 +417,8 @@ NEVER_ECHOED = {
     "vulnerabilities_nexus_iq_base_uri",
     "vulnerabilities_nexus_iq_username",
     "vulnerabilities_nexus_iq_token",
+    "vulnerabilities_snyk_base_uri",
+    "vulnerabilities_snyk_token",
     "vulnerabilities_provider",
 }
 
@@ -468,6 +481,8 @@ _NON_CREDENTIAL_FIELDS = {
     "vulnerabilities_osv_enabled": _FLAG,
     "vulnerabilities_nexus_iq_application_id": "Public id of an application, not a credential.",
     "vulnerabilities_nexus_iq_stage_id": "Name of a policy stage, not a credential.",
+    "vulnerabilities_snyk_org_id": "Id of an organization, not a credential.",
+    "vulnerabilities_snyk_api_version": "Date of an API version, not a credential.",
     "vulnerabilities_request_timeout": "Request timeout, not a credential.",
     "vulnerabilities_scan_timeout": "Whole scan deadline, not a credential.",
     "vulnerabilities_max_packages": "Package count limit, not a credential.",
@@ -476,6 +491,8 @@ _NON_CREDENTIAL_FIELDS = {
     "vulnerabilities_dependency_track_project_uuid": "Project identifier, not a credential.",
     "vulnerabilities_dependency_track_project_name": "Project name, not a credential.",
     "vulnerabilities_dependency_track_project_version": "Project version, not a credential.",
+    "vulnerabilities_dependency_track_upload_bom": _FLAG,
+    "vulnerabilities_dependency_track_auto_create": _FLAG,
     "vulnerabilities_dependency_track_include_suppressed": _FLAG,
     "vulnerabilities_epss_enabled": _FLAG,
     "mcp_enabled": "Boolean feature mode, not a credential.",
@@ -525,6 +542,10 @@ _NON_CREDENTIAL_FIELDS = {
     "runtime_journal_max_bytes": "Journal byte limit, not a credential.",
     "runtime_journal_queue_capacity": "Journal queue count limit, not a credential.",
     "runtime_journal_sources": "Journal source names, not credentials.",
+    "runtime_journal_sampling_enabled": _FLAG,
+    "runtime_journal_sampling_threshold_per_second": "Requests per second, not a credential.",
+    "runtime_journal_sampling_target_per_second": "Requests per second, not a credential.",
+    "runtime_journal_sampling_per_route_floor_per_second": "Requests per second, not a credential.",
     "agent_sensors": "Agent sensor ids, not credentials.",
     "rest_api_naming_extra_action_words": "REST API action path words, not credentials.",
     "rest_api_naming_ignored_words": "REST API resource path words, not credentials.",

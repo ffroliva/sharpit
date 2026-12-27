@@ -34,14 +34,14 @@ _MAX_CHARS = 512  # 12 segments, each a UUID, and their slashes are 444
 _BITS = 32  # a count is packed as ``window << _BITS | count``: one store replaces both
 _COUNT = (1 << _BITS) - 1
 _NEVER = -1 << _BITS  # no window yet, and a count of 0
-# ``looksLikeParameterSegment``: a decimal digit, unless the segment is an API version (v1 to v99), or 8 and more
-# characters of only hexadecimal digits and dashes
-_PARAMETER = re.compile(r"(?<![^/])(?![vV][0-9]{1,2}(?:/|\Z))(?:[^/0-9]*+[0-9][^/]*+|[0-9a-fA-F-]{8,}+(?=/|\Z))")
+_MIN_HEXADECIMAL = 8
+# not ``looksLikeParameterSegment``: an API version (v1 to v99), or no decimal digit and not 8 and more characters of
+# only hexadecimal digits and dashes. A digit of another script is text, as in BootUI
+_LITERAL = re.compile(rf"(?![a-fA-F-]{{{_MIN_HEXADECIMAL},}}\Z)\D*+|[vV]\d{{1,2}}", re.ASCII)
 
 
 @dataclass(frozen=True)
 class SamplingSettings:
-    enabled: bool = True
     threshold_per_second: int = 100
     target_per_second: int = 50
     per_route_floor_per_second: int = 5
@@ -88,7 +88,10 @@ def _count(packed: int, window: int) -> int:
 def route_shape(path: str) -> str:
     """``path`` with its parameter-like segments replaced, so ``/owners/1`` and ``/owners/9999`` are one route."""
     segments = path[:_MAX_CHARS].split("/", _MAX_SEGMENTS + 1)[: _MAX_SEGMENTS + 1]  # the first is before the slash
-    return _PARAMETER.sub("{}", "/".join(filter(None, segments)))
+    # a short word is no parameter: the comparison saves a pattern call for most segments
+    return "/".join(
+        [s if s.isalpha() and len(s) < _MIN_HEXADECIMAL or _LITERAL.fullmatch(s) else "{}" for s in segments if s]
+    )
 
 
 class RequestSampler:
@@ -116,7 +119,17 @@ class RequestSampler:
     @property
     def active(self) -> bool:
         """Whether a request was left out, or the last one arrived above the threshold."""
-        return self.settings.enabled and (self.above_threshold or self.unsampled > 0)
+        return self.above_threshold or self.unsampled > 0
+
+    def left_out(self, of_the_others: str) -> list[str]:
+        """A warning with whole-run counts once any request was left out, else empty."""
+        if self.unsampled == 0:
+            return []
+        kept = self.sampled
+        return [
+            f"Adaptive sampling kept {kept} of {kept + self.unsampled} requests since the application started; "
+            f"{of_the_others}"
+        ]
 
     def slot(self, method: str, path: str) -> int:
         return hash(f"{self._key}{method[:16].upper()} {route_shape(path)}") % SLOTS
@@ -124,9 +137,6 @@ class RequestSampler:
     def sample(self, method: str, path: str) -> bool:
         """The decision for one request, taken when it arrives."""
         settings = self.settings
-        if not settings.enabled:
-            self._sampled.add()
-            return True
         now = max(0, self._clock() - self._origin)
         window = now // _SUB_WINDOW
         arrivals = self._arrivals

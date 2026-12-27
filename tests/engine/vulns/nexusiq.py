@@ -7,11 +7,10 @@ from collections.abc import Sequence
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, ClassVar
 from urllib.parse import unquote
 
 import pytest
-from loopback import Server, reply
 
 import sharpit.engine.tools as tools
 from sharpit.engine.activation import ActivationStatus
@@ -19,6 +18,7 @@ from sharpit.engine.collectors.vulns.inventory import Package
 from sharpit.engine.collectors.vulns.service import VulnerabilityService
 from sharpit.engine.context import SharpitContext
 from sharpit.settings import load_settings
+from vulns.loopback import Server, reply
 
 NAME = "Sonatype Nexus IQ"
 FAILED = f"{NAME} scan failed: {NAME}"
@@ -93,6 +93,9 @@ class NexusIq:
 class Scan:
     """Scans ``packages`` against ``server`` with a login, unless ``settings`` say otherwise."""
 
+    prefix, provider = PREFIX, "nexus-iq"
+    login: ClassVar[dict[str, str]] = {"USERNAME": "iq-reader", "TOKEN": "iq-passcode-1"}
+
     def __init__(self, state_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         self._state_dir, self._monkeypatch = state_dir, monkeypatch
 
@@ -100,10 +103,10 @@ class Scan:
         self, *packages: Package, limits: dict[str, str] | None = None, **settings: str
     ) -> VulnerabilityService:
         self._monkeypatch.setattr(tools, "inventory", lambda: list(packages))
-        values = {"USERNAME": "iq-reader", "TOKEN": "iq-passcode-1", **settings}
-        environ = {PREFIX + name: value for name, value in values.items()}
+        values = {**self.login, **settings}
+        environ = {self.prefix + name: value for name, value in values.items()}
         environ |= {"SHARPIT_VULNERABILITIES_" + name: value for name, value in (limits or {}).items()}
-        environ["SHARPIT_VULNERABILITIES_PROVIDER"] = "nexus-iq"
+        environ["SHARPIT_VULNERABILITIES_PROVIDER"] = self.provider
         introspector: Any = SimpleNamespace(framework="fastapi", framework_version="0.0")
         context = load_settings({"state_dir": str(self._state_dir)}, environ)
         return tools.vulnerability_service(

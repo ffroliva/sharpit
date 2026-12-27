@@ -14,7 +14,13 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from sharpit.engine.collectors.vulns.cvss import score_vector, severity_for
-from sharpit.engine.collectors.vulns.interpreter import Finding, order_aliases
+from sharpit.engine.collectors.vulns.interpreter import (
+    MAX_ALIASES,
+    MAX_RAW_ALIASES,
+    MAX_REFERENCES,
+    Finding,
+    order_aliases,
+)
 from sharpit.engine.collectors.vulns.provider_support import (
     Coordinate,
     as_object,
@@ -28,9 +34,6 @@ _PYPI = "pkg:pypi/"
 _URL = re.compile(r"https?://[^\s)\]>\"']+")
 _ALIAS_FIELDS = ("cveId", "ghsaId", "sonatypeId", "osvId", "snykId", "vulnDbId")
 _STATES = ("EXPLOITABLE", "IN_TRIAGE", "FALSE_POSITIVE", "NOT_AFFECTED", "RESOLVED", "NOT_SET")
-_MAX_ALIASES = 20
-_MAX_RAW_ALIASES = 500
-_MAX_REFERENCES = 20
 _MAX_SUMMARY = 200
 
 
@@ -114,11 +117,11 @@ def _finding(finding: dict[str, Any], vuln_id: str) -> Finding:
         severity=_severity(text_field(vulnerability, "severity"), score),
         score=score,
         cvss_version=cvss_version,
-        aliases=order_aliases(aliases, _MAX_ALIASES),
+        aliases=order_aliases(aliases, MAX_ALIASES),
         references=_references(text_field(vulnerability, "references"), text_field(attribution, "referenceUrl")),
         fixed_versions=[],
         fix_available=False,
-        raw_aliases=tuple(order_aliases(aliases, _MAX_RAW_ALIASES)),
+        raw_aliases=tuple(order_aliases(aliases, MAX_RAW_ALIASES)),
         epss_score=number_field(vulnerability, "epssScore", 1.0),
         epss_percentile=number_field(vulnerability, "epssPercentile", 1.0),
     )
@@ -154,7 +157,7 @@ def _references(text: str | None, attribution: str | None) -> list[str]:
     urls: Iterable[str] = (match.group() for match in _URL.finditer(text or ""))
     distinct: dict[str, None] = dict.fromkeys(first)
     for url in urls:
-        if len(distinct) >= _MAX_REFERENCES:
+        if len(distinct) >= MAX_REFERENCES:
             break
         distinct[url] = None
     return list(distinct)
