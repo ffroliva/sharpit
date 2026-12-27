@@ -34,10 +34,8 @@ def _component(package: Package) -> dict[str, str]:
 
 
 def cyclonedx_bom(packages: Sequence[Package]) -> dict[str, Any]:
-    """Minimal CycloneDX 1.5 BOM containing name, version and purl only; raises ``ValueError`` when empty or invalid."""
+    """Minimal CycloneDX 1.5 BOM containing name, version and purl only; raises ``ValueError`` when invalid."""
     components = list({entry["purl"]: entry for entry in map(_component, packages)}.values())
-    if not components:
-        raise ValueError("Cannot build an empty BOM.")
     return {
         "bomFormat": BOM_FORMAT,
         "specVersion": SPEC_VERSION,
