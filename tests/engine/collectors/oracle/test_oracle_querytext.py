@@ -202,7 +202,7 @@ def test_a_connection_string_in_a_literal_does_not_move_the_quotes() -> None:
         'select "open',
         "select /* open",
         "select q' it's ' from t",
-        "select 1q'[it's]' from t",
+        "select 1q'[it's tiger 'x]' from t",
         "select a\u00a0b from t",
         "alter user u identified by\u3000 tiger",
         "select \u2018x\u2019 from t",
