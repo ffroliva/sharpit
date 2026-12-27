@@ -66,3 +66,44 @@ OBJECT_BY_ID = (
     " WHERE object_id = :object_id"
     " FETCH FIRST :cap ROWS ONLY"
 )
+
+STATEMENTS_SCHEMA_SCOPED = (
+    "/* sharpit:oracle */ SELECT s.sql_id, s.plan_hash_value, s.force_matching_signature, s.version_count,"
+    " s.sql_text, s.executions, s.parse_calls, s.fetches, s.rows_processed,"
+    " s.elapsed_time, s.cpu_time, s.user_io_wait_time, s.concurrency_wait_time,"
+    " s.application_wait_time, s.buffer_gets, s.disk_reads, s.sorts"
+    " FROM SYS.V_$SQLSTATS s"
+    " WHERE (s.con_id = 0 OR s.con_id = TO_NUMBER(SYS_CONTEXT('USERENV', 'CON_ID')))"
+    " AND EXISTS ("
+    "SELECT 1 FROM SYS.V_$SQL c"
+    " WHERE c.sql_id = s.sql_id"
+    " AND c.con_id = s.con_id"
+    " AND c.parsing_schema_name = :schema"
+    ")"
+    " ORDER BY s.elapsed_time DESC, s.sql_id"
+    " FETCH FIRST :cap ROWS ONLY"
+)
+
+STATEMENTS_SQLAREA_FALLBACK = (
+    "/* sharpit:oracle */ SELECT sql_id, plan_hash_value, force_matching_signature, version_count,"
+    " sql_text, executions, parse_calls, fetches, rows_processed,"
+    " elapsed_time, cpu_time, user_io_wait_time, concurrency_wait_time,"
+    " application_wait_time, buffer_gets, disk_reads, sorts"
+    " FROM SYS.V_$SQLAREA"
+    " WHERE (con_id = 0 OR con_id = TO_NUMBER(SYS_CONTEXT('USERENV', 'CON_ID')))"
+    " AND parsing_schema_name = :schema"
+    " ORDER BY elapsed_time DESC, sql_id"
+    " FETCH FIRST :cap ROWS ONLY"
+)
+
+# without sql_text: nothing here can leave out a statement that holds a password
+STATEMENTS_CONTAINER_FALLBACK = (
+    "/* sharpit:oracle */ SELECT sql_id, plan_hash_value, force_matching_signature, version_count,"
+    " sql_text, executions, parse_calls, fetches, rows_processed,"
+    " elapsed_time, cpu_time, user_io_wait_time, concurrency_wait_time,"
+    " application_wait_time, buffer_gets, disk_reads, sorts"
+    " FROM SYS.V_$SQLSTATS"
+    " WHERE (con_id = 0 OR con_id = TO_NUMBER(SYS_CONTEXT('USERENV', 'CON_ID')))"
+    " ORDER BY elapsed_time DESC, sql_id"
+    " FETCH FIRST :cap ROWS ONLY"
+)
