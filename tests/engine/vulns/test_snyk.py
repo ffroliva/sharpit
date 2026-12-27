@@ -355,7 +355,15 @@ def test_a_link_to_another_host_with_nothing_found_is_an_error(serve: Serve, sca
         {"next": {"href": ""}},
         5,
     ],
-    ids=["object without href", "number", "list in next", "links as list", "blank string", "blank href", "links number"],
+    ids=[
+        "object without href",
+        "number",
+        "list in next",
+        "links as list",
+        "blank string",
+        "blank href",
+        "links number",
+    ],
 )
 def test_an_unusable_next_link_is_never_clean(links: object, serve: Serve, scan: SnykScan) -> None:
     empty = scan(serve(Snyk(lib=[{**answer(), "links": links}])))
@@ -369,7 +377,9 @@ def test_an_unusable_next_link_is_never_clean(links: object, serve: Serve, scan:
     assert row(partial)["assessment"]["queryComplete"] is False
 
 
-@pytest.mark.parametrize("links", [None, {}, {"next": None}, "omit"], ids=["null links", "empty", "null next", "absent"])
+@pytest.mark.parametrize(
+    "links", [None, {}, {"next": None}, "omit"], ids=["null links", "empty", "null next", "absent"]
+)
 def test_a_missing_or_null_next_link_means_no_next_page(links: object, serve: Serve, scan: SnykScan) -> None:
     body = answer()
     if links == "omit":
