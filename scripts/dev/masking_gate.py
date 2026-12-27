@@ -15,8 +15,8 @@ in the shapes of a driver error.
   Owner, 2026-11-07 (item 5): the ``statement`` surfaces are fed statements, the real ones of
   ``tests/masking/sql_corpus.py`` on PostgreSQL and the MySQL family, judged on their own markers; free text is
   measured on the log, exception and trace surfaces, where it really occurs (architecture spec section 9).
-  ``oracle`` is the statement text of the Oracle panel under ``FULL``, fed ``sql_corpus.oracle_rows``. A tree without
-  the panel shows nothing there, so against 0.4.0 every marker shown counts.
+  ``oracle`` is the statement text of the Oracle panel under each exposure that shows one, fed
+  ``sql_corpus.oracle_rows``. A tree without the panel shows nothing there, so against 0.4.0 every marker shown counts.
 * **A7:** ``mask_text`` on text with no SQL block is byte-identical to the baseline (``fa2d51e``), or hides more: 0
   secrets newly shown.
 """
@@ -355,11 +355,13 @@ def work(role: str, src: str, corpus_path: str, out_path: str, fields: list[str]
         dialect = (Dialect(row["sd"]),) if parameters > 3 else ()
         return traces._sql_attribute(masker, "db.statement", row["st"], *dialect)  # noqa: SLF001
 
-    full = Masker(Exposure.FULL, True)
+    unmasked = Masker(Exposure.MASKED, False)
+    policies = ((Masker(Exposure.FULL, True), Exposure.FULL), (off, Exposure.MASKED), (unmasked, Exposure.MASKED))
     oracle_query_text = oracle_text(role)
 
     def oracle(row: dict[str, Any]) -> str | None:
-        return oracle_query_text(full, row["ot"], Exposure.FULL, row["oc"]) if oracle_query_text else None
+        texts = [oracle_query_text(m, row["ot"], e, row["oc"]) for m, e in policies] if oracle_query_text else []
+        return "\n".join(filter(None, texts)) or None
 
     def recorded(masker: Masker, text: str, sql: str | None) -> str | None:
         recorder = sqltrace.SqlTraceRecorder(masker, max_sql_length=10**6)
