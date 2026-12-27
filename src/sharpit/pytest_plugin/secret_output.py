@@ -36,6 +36,8 @@ def leaks(report: Any, canaries: tuple[tuple[str, str], ...], start: int = 0) ->
     """``(label, sink)`` of each declared value in the captured output, which includes the setup's; never the value.
 
     A rerun's report repeats the sections of the attempts before it: ``start`` skips them."""
+    if not canaries:
+        return []
     # pytest names a section "Captured <stdout|stderr|log> <phase>"
     return sorted(
         {

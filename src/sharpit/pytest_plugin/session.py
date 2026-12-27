@@ -87,17 +87,21 @@ def pytest_runtest_makereport(item: Any, call: Any) -> Any:
         test = state.sink.current_test
         if test is None:
             return
-        found = secret_output.leaks(report_obj, state.options.canaries, item.stash.get(_SECTIONS_BEFORE, 0))
         if report_obj.when != "call":
             record_other_phase(test, report_obj)
             if report_obj.when == "teardown":
                 item.stash[_SECTIONS_BEFORE] = len(report_obj.sections)
+                return
             # a test that stops in its setup has no call report to carry the finding
-            if report_obj.when == "teardown" or report_obj.passed or not found:
+            if report_obj.passed:
+                return
+            found = secret_output.leaks(report_obj, state.options.canaries, item.stash.get(_SECTIONS_BEFORE, 0))
+            if not found:
                 return
         else:
             record_call_completion(test, report_obj)
             test.outcome = report_obj.outcome
+            found = secret_output.leaks(report_obj, state.options.canaries, item.stash.get(_SECTIONS_BEFORE, 0))
         budget = plugin.budget_for(
             item,
             state.options.max_queries,

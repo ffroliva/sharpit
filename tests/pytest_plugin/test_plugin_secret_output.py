@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 import shutil
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from sharpit.engine.testsession.facts import PhaseFacts
+from sharpit.pytest_plugin import options as plugin_options
+from sharpit.pytest_plugin import secret_output
 
 SECRET = "made-up-token-0123456789"
 INI = f"[pytest]\nsharpit_canaries =\n    api-token={SECRET}\n"
@@ -382,3 +385,132 @@ def test_stale_label_in_baseline_leaves_fixed_declared_label_fixed(pytester: pyt
     report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
     assert report["baseline"]["fixed"] == 1
     assert report["baseline"]["inconclusive"] == 1
+
+
+def test_xdist_flaky_rerun_keeps_baselined_secret_output_inconclusive(pytester: pytest.Pytester) -> None:
+    leaking = "def test_a():\n    print(VALUE)\n"
+    flaky = (
+        "from pathlib import Path\n"
+        "def test_a():\n"
+        "    marker = Path('attempt.txt')\n"
+        "    if not marker.exists():\n"
+        "        marker.write_text('1', encoding='utf-8')\n"
+        "        print(VALUE)\n"
+        "        raise OSError('transient')\n"
+        "    print('***')\n"
+    )
+    _run(pytester, leaking, "-n", "1", "--sharpit-report-only", "--sharpit-write-baseline=old.json", own_process=True)
+    result, _ = _run(pytester, flaky, "-n", "1", "--reruns=1", "--sharpit-baseline=old.json", own_process=True)
+    assert result.ret == 0
+    report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
+    assert report["baseline"]["fixed"] == 0
+    assert report["baseline"]["inconclusive"] == 1
+    assert report["baseline"]["inconclusiveFindings"][0]["reason"] == "its test still shows it outside the gate"
+
+
+def test_failing_teardown_output_is_not_read(pytester: pytest.Pytester) -> None:
+    body = (
+        "import pytest\n"
+        "@pytest.fixture\n"
+        "def fx():\n"
+        "    yield\n"
+        "    print(VALUE)\n"
+        "    raise OSError('teardown boom')\n"
+        "def test_a(fx): pass\n"
+    )
+    result, findings = _run(pytester, body)
+    result.assert_outcomes(passed=1, errors=1)
+    assert findings == []
+
+
+def test_plugin_options_repr_hides_declared_secrets(pytester: pytest.Pytester) -> None:
+    pytester.makeini(INI)
+    resolved = plugin_options.resolve(pytester.parseconfig("--sharpit"))
+    assert resolved.canaries == (("api-token", SECRET),)
+    assert SECRET not in repr(resolved)
+
+
+def test_leaks_ignores_non_captured_report_sections() -> None:
+    canaries = (("api-token", SECRET),)
+    non_captured = SimpleNamespace(sections=[("Custom", SECRET), ("Other info", SECRET)])
+    mixed = SimpleNamespace(sections=[("Custom", SECRET), ("Other info", SECRET), ("Captured stdout call", SECRET)])
+    assert secret_output.leaks(non_captured, canaries) == []
+    assert secret_output.leaks(mixed, canaries) == [("api-token", "stdout")]
+
+
+def test_an_xfail_test_that_leaks_fails_in_gate_mode_and_records_in_report_only(pytester: pytest.Pytester) -> None:
+    body = "import pytest\n@pytest.mark.xfail(reason='expected')\ndef test_a():\n    print(VALUE)\n    assert False\n"
+    gated, findings = _run(pytester, body)
+    assert gated.ret == 1
+    assert len(findings) == 1
+    report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
+    assert report["status"] == "fail"
+    only, only_findings = _run(pytester, body, "--sharpit-report-only")
+    assert only.ret == 0
+    only.assert_outcomes(xfailed=1)
+    assert len(only_findings) == 1
+
+
+@pytest.mark.parametrize("scope", ["module", "class"])
+def test_module_and_class_fixture_leaks_blame_only_the_first_test(pytester: pytest.Pytester, scope: str) -> None:
+    if scope == "module":
+        body = (
+            "import pytest\n"
+            "@pytest.fixture(scope='module')\n"
+            "def fx():\n"
+            "    print(VALUE)\n"
+            "def test_first(fx): pass\n"
+            "def test_second(fx): pass\n"
+        )
+    else:
+        body = (
+            "import pytest\n"
+            "@pytest.fixture(scope='class')\n"
+            "def fx():\n"
+            "    print(VALUE)\n"
+            "class TestSuite:\n"
+            "    def test_first(self, fx): pass\n"
+            "    def test_second(self, fx): pass\n"
+        )
+    result, findings = _run(pytester, body)
+    result.assert_outcomes(failed=1, passed=1)
+    assert len(findings) == 1
+    assert findings[0]["testNodeId"].endswith("::test_first")
+
+
+@pytest.mark.skipif(pytest.version_tuple < (9,), reason="builtin subtests needs pytest 9")
+def test_subtest_output_is_not_read_while_outer_call_output_is(pytester: pytest.Pytester) -> None:
+    body = (
+        "def test_only_subtest(subtests):\n"
+        "    with subtests.test(i=1):\n"
+        "        print(VALUE)\n"
+        "def test_outer_beside_subtest(subtests):\n"
+        "    with subtests.test(i=1):\n"
+        "        print('ok')\n"
+        "    print(VALUE)\n"
+    )
+    result, findings = _run(pytester, body)
+    assert result.ret == 1
+    assert len(findings) == 1
+    assert findings[0]["testNodeId"].endswith("::test_outer_beside_subtest")
+
+
+def test_leaks_is_not_called_for_passed_setup_or_teardown(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[tuple[str, str]] = []
+    real = secret_output.leaks
+
+    def recording(report: Any, canaries: tuple[tuple[str, str], ...], start: int = 0) -> list[tuple[str, str]]:
+        seen.append((report.when, report.outcome))
+        return real(report, canaries, start)
+
+    monkeypatch.setattr(secret_output, "leaks", recording)
+    _run(pytester, "def test_ok(): pass\n")
+    assert seen == [("call", "passed")]
+    seen.clear()
+    _run(
+        pytester,
+        "import pytest\n@pytest.fixture\ndef broken():\n    raise OSError\ndef test_err(broken): pass\n",
+    )
+    assert seen == [("setup", "failed")]

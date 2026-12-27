@@ -192,14 +192,18 @@ def _http_security(
 
 def _canaries(config: Any, option: Any) -> tuple[tuple[str, str], ...]:
     try:
-        lines = _lines(config, option, "", secret_output.INI)
+        lines = list(config.getini(secret_output.INI))
+    except (ValueError, KeyError):
+        return ()
     except (TypeError, pytest.UsageError):  # pytest's message repeats the setting
         raise ValueError(f"{secret_output.INI} must be a list of label=value lines") from None
     canaries = secret_output.parse_canaries(lines)
-    if canaries and getattr(option, "capture", None) == "no":
+    if not canaries:
+        return ()
+    if getattr(option, "capture", None) == "no":
         raise ValueError(f"{secret_output.INI} needs captured output: remove -s (--capture=no)")
     for plugin in ("capture", "capturemanager", "logging", "logging-plugin"):
-        if canaries and config.pluginmanager.is_blocked(plugin):
+        if config.pluginmanager.is_blocked(plugin):
             raise ValueError(f"{secret_output.INI} needs pytest's {plugin} plugin: remove -p no:{plugin}")
     return canaries
 
