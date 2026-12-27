@@ -111,6 +111,7 @@ class _Scan:
     scanner: str = DEFAULT_SCANNER
     raw_aliases: Mapping[str, AbstractSet[str]] | None = None
     unreadable: int = 0  # installed distributions that are in no list, because their identity could not be read
+    limitations: tuple[str, ...] = ()  # of the provider
 
 
 # BootUI 2.2.0 ``RuntimeReachSummaryDto``: runtime reach comes from Code Inventory, which sharpit does not have
@@ -289,6 +290,7 @@ class VulnerabilityService:
             scanner,
             outcome.raw_aliases,
             read.unreadable,
+            outcome.limitations,
         )
 
     def _enrich_epss(
@@ -519,7 +521,7 @@ def _evidence(scan: _Scan) -> dict[str, Any]:
         (d.query_complete and d.detail_complete and all(map(_known, d.findings))) or any(map(_known, d.findings))
         for d in deps
     )
-    limitations: list[str] = []
+    limitations = list(scan.limitations)
     if any(not d.query_complete for d in deps):
         limitations.append("Some dependency queries were not completed.")
     if any(d.query_complete and not d.detail_complete for d in deps):

@@ -32,6 +32,10 @@ PROCESSED = (
     " The server accepted the list and reports it as processed; sharpit cannot confirm that its analysis has ended, "
     "so findings may be missing."
 )
+UNCONFIRMED = (
+    "The package list was uploaded to Dependency-Track, and sharpit cannot confirm that the analysis on the server has "
+    "ended: findings may be missing."
+)
 _POLL_STATUS_CAUSES = {
     401: f"authentication failed; check {_SETTING}API_KEY",
     403: "API key lacks required permissions such as VIEW_PORTFOLIO / VIEW_VULNERABILITY / BOM_UPLOAD",

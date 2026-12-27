@@ -76,6 +76,7 @@ class ScanOutcome:
     raw_aliases: Mapping[str, AbstractSet[str]] | None = None
     # ``message`` as it reads if the scan deadline passes after ``scan`` returns (during EPSS enrichment)
     deadline_message: str | None = None
+    limitations: tuple[str, ...] = ()  # what the provider itself cannot confirm, for the evidence of the report
 
     def __post_init__(self) -> None:
         status = self.status.strip() if self.status else ""

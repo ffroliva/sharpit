@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 from sharpit.engine.collectors.vulns.deadline import ScanDeadline
 from sharpit.engine.collectors.vulns.dependency_track_upload import (
     PROCESSED,
+    UNCONFIRMED,
     UploadError,
     UploadResult,
     UploadTarget,
@@ -222,9 +223,12 @@ class DependencyTrackVulnerabilityProvider:
         sent = self._upload.sent() + PROCESSED * upload.completed
         if upload.deadline_expired:
             deps = [ScannedDependency(package, []) for package in request.dependencies]
-            return ScanOutcome.partial(partial_message(DISPLAY_NAME, [upload.reason or ""]) + sent, 0, deps)
-        outcome = self._read(transport, request, deadline, upload)
-        return replace(outcome, message=outcome.message + sent)
+            outcome = ScanOutcome.partial(partial_message(DISPLAY_NAME, [upload.reason or ""]), 0, deps)
+        else:
+            outcome = self._read(transport, request, deadline, upload)
+        # PARTIAL as for a package that Snyk does not confirm or Nexus IQ does not recognize
+        status = "PARTIAL" if outcome.status == "SCANNED" else outcome.status
+        return replace(outcome, status=status, message=outcome.message + sent, limitations=(UNCONFIRMED,))
 
     def _read_after_refusal(
         self, transport: ProviderTransport, request: ScanRequest, deadline: ScanDeadline, upload: UploadResult

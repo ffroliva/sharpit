@@ -26,6 +26,7 @@ import sharpit.engine.tools as tools
 from conftest import SideEffectGuard
 from fastapi import FastAPI
 from sharpit import install
+from sharpit.cli import fail_on
 from sharpit.engine.activation import ActivationStatus
 from sharpit.engine.collectors.vulns.component_bom import cyclonedx_bom
 from sharpit.engine.collectors.vulns.dependency_track import create_dependency_track
@@ -117,7 +118,7 @@ def test_uploads_cyclonedx_bom_and_polls_with_legacy_fallback_on_dependency_trac
     server = serve(handler)
     report = _scan(tmp_state_dir, monkeypatch, api_key, server, UPLOAD_BOM="true")
 
-    assert report["scan"]["status"] == "SCANNED"
+    assert report["scan"]["status"] == "PARTIAL"  # SCANNED in BootUI, which takes the analysis for finished
     assert len(uploaded) == 1
     assert legacy_polls == 2
     assert _request_paths(server) == [
@@ -335,7 +336,7 @@ def test_bom_holds_name_version_and_purl_only_without_paths_env_user_or_direct_u
     server = _upload_server(serve, components=[{"purl": "pkg:pypi/private-pkg@2.1.0%2Bcu121"}], uploaded=uploaded)
     report = _scan(tmp_state_dir, monkeypatch, api_key, server, installed=_installed(site), UPLOAD_BOM="true")
 
-    assert report["scan"]["status"] == "SCANNED"
+    assert report["scan"]["status"] == "PARTIAL"
     assert len(uploaded) == 1
     decoded = base64.b64decode(json.loads(uploaded[0])["bom"]).decode("utf-8")
     bom = json.loads(decoded)
@@ -442,8 +443,94 @@ def test_a_scan_with_an_upload_names_the_server_and_the_project(
 ) -> None:
     server = _upload_server(serve)
     scan = _scan(tmp_state_dir, monkeypatch, api_key, server, UPLOAD_BOM="true")["scan"]
-    assert scan["status"] == "SCANNED"
+    assert scan["status"] == "PARTIAL"
     assert scan["message"] == f"Scan completed against {NAME}.{_sent(server)}{FINISHED}"
+
+
+UNCONFIRMED = (
+    "The package list was uploaded to Dependency-Track, and sharpit cannot confirm that the analysis on the server has "
+    "ended: findings may be missing."
+)
+
+
+# new: a client that reads only the evidence learns it too, whatever the server said about the analysis
+@pytest.mark.parametrize("poll", [{"processing": False}, {"processing": False, "status": "COMPLETED"}, {}])
+def test_an_upload_leaves_a_limitation_in_the_evidence(
+    poll: dict[str, Any], serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    server = _upload_server(serve, poll=_json_reply(poll))
+    report = _scan(tmp_state_dir, monkeypatch, api_key, server, UPLOAD_BOM="true")
+    assert UNCONFIRMED in report["evidence"]["limitations"]
+    assert report["evidence"]["coverageComplete"] is False
+    assert report["scan"]["status"] == "PARTIAL"
+
+
+def test_an_analysis_cut_off_by_the_deadline_leaves_the_limitation(
+    serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    server = _upload_server(serve, poll=_json_reply({"processing": True}))
+    report = _scan(tmp_state_dir, monkeypatch, api_key, server, limits={"SCAN_TIMEOUT": "600ms"}, UPLOAD_BOM="true")
+    assert UNCONFIRMED in report["evidence"]["limitations"]
+
+
+# the genuine case: a scan that sent no list has nothing to confirm
+@pytest.mark.parametrize(
+    ("packages", "upload", "status", "limitations"),
+    [
+        ((LIB,), "false", "SCANNED", []),
+        (
+            (LIB, Package("pkg", "not a version", None)),
+            "true",
+            "PARTIAL",
+            ["Some advisory details were unavailable or could not be fully interpreted."],
+        ),
+    ],
+)
+def test_a_scan_without_an_upload_has_no_such_limitation(
+    packages: tuple[Package, ...],
+    upload: str,
+    status: str,
+    limitations: list[str],
+    serve: Serve,
+    tmp_state_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    api_key: str,
+) -> None:
+    server = _upload_server(serve)
+    report = _scan(tmp_state_dir, monkeypatch, api_key, server, *packages, UPLOAD_BOM=upload)
+    assert _upload_requests(server) == []
+    assert report["scan"]["status"] == status
+    assert report["evidence"] == {"usable": True, "coverageComplete": not limitations, "limitations": limitations}
+
+
+@pytest.mark.parametrize("exposure", ["MASKED", "METADATA_ONLY", "FULL"])
+def test_every_surface_carries_the_limitation_of_an_upload(
+    exposure: str, serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    server = _upload_server(serve)
+    with _console(tmp_state_dir, monkeypatch, api_key, server, mcp_enabled="ON", expose_values=exposure) as client:
+        reports = {
+            "scan": client.post(f"{API}/vulnerabilities/scan").json(),
+            "cli scan": client.post(f"{API}/cli/tools/vulnerabilities_scan", json={}).json(),
+            "page": client.get(f"{API}/vulnerabilities").json(),
+            "cli": client.post(f"{API}/cli/tools/get_vulnerabilities_report", json={}).json(),
+            "mcp": json.loads(_mcp(client, "get_vulnerabilities_report").json()["result"]["content"][0]["text"]),
+        }
+    assert {where: report["evidence"]["limitations"] for where, report in reports.items()} == {
+        where: [UNCONFIRMED] for where in reports
+    }
+
+
+# new: a gate passes on the findings it was given, and says that this is no proof
+def test_a_gate_on_a_scan_with_an_upload_points_to_the_evidence(
+    serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    server = _upload_server(serve)
+    report = _scan(tmp_state_dir, monkeypatch, api_key, server, UPLOAD_BOM="true")
+    verdict = fail_on.evaluate(report, fail_on.parse("vulnerabilities_scan", "high"), "vulnerabilities_scan")
+    assert verdict.exit_code == 0
+    assert "note: the scan is PARTIAL" in verdict.message
+    assert "see the evidence in the output" in verdict.message
 
 
 # new: BootUI reads a missing token as a finished analysis
@@ -508,11 +595,13 @@ def test_an_unknown_analysis_state_is_partial_and_reading_goes_on(
 
 
 @pytest.mark.parametrize("status", ["COMPLETED", "completed"])
-def test_a_finished_analysis_with_a_status_is_scanned(
+def test_a_finished_analysis_with_a_status_is_read_in_full(
     status: str, serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
 ) -> None:
     server = _upload_server(serve, poll=_json_reply({"processing": False, "status": status}))
-    assert _scan(tmp_state_dir, monkeypatch, api_key, server, UPLOAD_BOM="true")["scan"]["status"] == "SCANNED"
+    report = _scan(tmp_state_dir, monkeypatch, api_key, server, UPLOAD_BOM="true")
+    assert report["scan"]["message"].endswith(FINISHED)
+    assert report["dependencies"][0]["assessment"]["detailAssessmentComplete"] is True
 
 
 @pytest.mark.parametrize(
@@ -723,7 +812,7 @@ def test_the_upload_names_the_project_and_creates_it_only_when_asked_by_name(
     (payload,) = _upload_requests(server)
     del payload["bom"]
     assert payload == expected
-    assert scan["status"] == "SCANNED"
+    assert scan["status"] == "PARTIAL"
 
 
 @pytest.mark.parametrize("auto_create", ["true", "false"])
