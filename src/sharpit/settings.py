@@ -11,7 +11,7 @@ from __future__ import annotations
 import dataclasses
 import difflib
 import os
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
@@ -294,6 +294,17 @@ def _panels(kwargs: Mapping[str, object], environ: Mapping[str, str], warnings: 
     return out
 
 
+def _auto_create_warnings(values: Mapping[str, Any]) -> Iterator[str]:
+    prefix = "vulnerabilities_dependency_track_"
+    if not values.get(prefix + "auto_create"):
+        return
+    no_effect = f"{_env_name(prefix + 'auto_create')} has no effect"
+    if not values.get(prefix + "upload_bom"):
+        yield f"{no_effect} without {_env_name(prefix + 'upload_bom')}=true"
+    elif values.get(prefix + "project_uuid"):
+        yield f"{no_effect} with {_env_name(prefix + 'project_uuid')}: it needs a project name and version"
+
+
 def load_settings(kwargs: Mapping[str, object], environ: Mapping[str, str]) -> SharpitSettings:
     unknown = sorted(set(kwargs) - _FIELDS - _RETIRED_SETTINGS)
     if unknown:
@@ -358,4 +369,5 @@ def load_settings(kwargs: Mapping[str, object], environ: Mapping[str, str]) -> S
         warnings.append(CAPTURE_SHOWS_VALUES)
     if len(set(values.get("identity_key") or "ab")) == 1:
         warnings.append(WEAK_IDENTITY_KEY)
+    warnings.extend(_auto_create_warnings(values))
     return SharpitSettings(**values, warnings=tuple(warnings))

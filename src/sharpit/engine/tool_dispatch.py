@@ -270,6 +270,13 @@ def tool_info(ctx: SharpitContext, tool: Tool) -> dict[str, Any]:
     }
 
 
+def _description(ctx: SharpitContext, tool: Tool) -> str:
+    """The scan names the server that it changes: an agent reads the tool list before it runs a tool."""
+    if tool.name != "vulnerabilities_scan":
+        return tool.description
+    return tool.description + _contracts().vulnerability_service(ctx).scan_notice
+
+
 def cli_status(ctx: SharpitContext, api_path: str | None = None) -> dict[str, Any]:
     """``CliServerStatus``; answered while disabled too, with no tools (nothing is invocable)."""
     contracts = _contracts()
@@ -284,7 +291,7 @@ def cli_status(ctx: SharpitContext, api_path: str | None = None) -> dict[str, An
             {
                 "name": tool.name,
                 "command": contracts.COMMANDS[tool.name],
-                "description": tool.description,
+                "description": _description(ctx, tool),
                 "panel": tool.panel,
                 "action": tool.action,
                 "schema": contracts._SCHEMA_NAMES[tuple(arguments)],

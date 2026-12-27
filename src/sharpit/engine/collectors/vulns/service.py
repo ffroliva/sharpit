@@ -156,8 +156,8 @@ class VulnerabilityService:
 
     @property
     def scan_notice(self) -> str:
-        """What a scan changes on a remote server, for the report and the tool list; empty when it only reads."""
-        notice = getattr(self._provider, "scan_notice", "")
+        """What a scan changes on a remote server, for the report and the tool list; empty when it changes nothing."""
+        notice = getattr(self._provider, "scan_notice", "") if self._disabled_reason() is None else ""
         return f" {notice}" if notice else ""
 
     def _scanner_name(self) -> str:

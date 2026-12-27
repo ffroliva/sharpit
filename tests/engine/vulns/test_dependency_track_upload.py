@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import secrets
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler
 from importlib.metadata import distributions
 from pathlib import Path
@@ -16,8 +19,11 @@ from typing import Any
 from urllib.parse import parse_qs, quote, urlsplit
 
 import pytest
+from fastapi.testclient import TestClient
 
 import sharpit.engine.tools as tools
+from fastapi import FastAPI
+from sharpit import install
 from sharpit.engine.activation import ActivationStatus
 from sharpit.engine.collectors.vulns.component_bom import cyclonedx_bom
 from sharpit.engine.collectors.vulns.dependency_track import create_dependency_track
@@ -581,6 +587,23 @@ def test_a_refused_upload_is_an_error_and_sends_nothing_more(
     assert _request_paths(server) == [("PUT", "/api/v1/bom")]
 
 
+# new: Dependency-Track 4.13.6 answers 401, not 403, when the key may upload but not create the project
+@pytest.mark.parametrize(
+    ("status", "cause"),
+    [
+        (401, f"authentication failed, or the API key lacks PROJECT_CREATION_UPLOAD; check {PREFIX}API_KEY"),
+        (403, "API key lacks required permissions such as BOM_UPLOAD / PROJECT_CREATION_UPLOAD"),
+    ],
+)
+def test_a_refused_creation_names_the_permission(
+    status: int, cause: str, serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    server = _upload_server(serve, accept=_json_reply({}, status))
+    settings = _by_name() | {"UPLOAD_BOM": "true", "AUTO_CREATE": "true"}
+    scan = _scan(tmp_state_dir, monkeypatch, api_key, server, **settings)["scan"]
+    assert scan["message"] == f"{NAME} scan failed: {NAME} BOM upload returned HTTP {status} ({cause})."
+
+
 def _hang_up(handler: BaseHTTPRequestHandler) -> None:
     handler.close_connection = True
 
@@ -678,3 +701,153 @@ def test_a_credential_typed_into_a_project_setting_is_masked(
     message = _scan(tmp_state_dir, monkeypatch, api_key, server, **settings)["scan"]["message"]
     assert "version '1.0[31m'" in message
     assert planted not in message
+
+
+@contextmanager
+def _console(
+    state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str, server: Server, **options: Any
+) -> Iterator[TestClient]:
+    """The installed console of an application whose settings upload to ``server``."""
+    monkeypatch.setattr(tools, "inventory", lambda: [LIB])
+    token = secrets.token_hex(20)
+    values = {"base_uri": server.base_uri, "api_key": api_key, "project_uuid": UUID, "upload_bom": True}
+    settings: dict[str, Any] = {f"vulnerabilities_dependency_track_{name}": value for name, value in values.items()}
+    settings |= {"vulnerabilities_provider": "dependency-track", "authentication_token": token}
+    app = FastAPI()
+    install(app, enabled="ON", state_dir=str(state_dir), **(settings | options))
+    with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
+        client.headers["Authorization"] = f"Bearer {token}"
+        yield client
+
+
+API = "/sharpit/api"
+
+
+def _rest_scan(client: TestClient) -> int:
+    return client.post(f"{API}/vulnerabilities/scan").status_code
+
+
+def _cli_scan(client: TestClient) -> int:
+    return client.post(f"{API}/cli/tools/vulnerabilities_scan", json={}).status_code
+
+
+def _mcp(client: TestClient, tool: str) -> Any:
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": {}}}
+    return client.post(f"{API}/mcp", json=call)
+
+
+@pytest.mark.parametrize("scan", [_rest_scan, _cli_scan])
+@pytest.mark.parametrize(
+    ("options", "statuses", "uploads"),
+    [
+        ({}, (200, 200), 1),  # the control: the same request uploads when nothing refuses it
+        ({"read_only": True}, (403, 403), 0),
+        ({"panels": {"vulnerabilities": {"read_only": True}}}, (403, 403), 0),
+        ({"panels": {"vulnerabilities": {"enabled": False}}}, (403, 403), 0),
+        ({"cli_enabled": False}, (200, 503), None),
+    ],
+)
+def test_a_refused_scan_sends_nothing(
+    options: dict[str, Any],
+    statuses: tuple[int, int],
+    uploads: int | None,
+    scan: Callable[[TestClient], int],
+    serve: Serve,
+    tmp_state_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    api_key: str,
+) -> None:
+    server = _upload_server(serve)
+    expected = (1 if scan is _rest_scan else 0) if uploads is None else uploads
+    with _console(tmp_state_dir, monkeypatch, api_key, server, **options) as client:
+        assert scan(client) == statuses[scan is _cli_scan]
+    assert len(_upload_requests(server)) == expected
+    assert bool(server.requests) is bool(expected)
+
+
+@pytest.mark.parametrize("mcp", ["ON", "OFF"])
+def test_the_scan_is_not_an_mcp_tool_so_mcp_never_uploads(
+    mcp: str, serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    server = _upload_server(serve)
+    with _console(tmp_state_dir, monkeypatch, api_key, server, mcp_enabled=mcp) as client:
+        answer = _mcp(client, "vulnerabilities_scan").text
+    assert "replaces the project" not in answer
+    assert server.requests == []
+
+
+def test_no_read_uploads(serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str) -> None:
+    server = _upload_server(serve)
+    host = urlsplit(server.base_uri).netloc
+    with _console(tmp_state_dir, monkeypatch, api_key, server, mcp_enabled="ON") as client:
+        texts = [client.get(f"{API}/{path}").text for path in ("vulnerabilities", "overview", "config", "cli")]
+        texts.append(_mcp(client, "get_vulnerabilities_report").text)
+        texts.append(client.post(f"{API}/cli/tools/get_vulnerabilities_report", json={}).text)
+    announced = [f"uploads the names and versions of all installed packages to {host}" in text for text in texts]
+    assert announced == [True, False, False, True, True, True]
+    assert server.requests == []
+
+
+# new: an agent reads the tool list before it runs the scan
+@pytest.mark.parametrize(
+    ("options", "named"),
+    [
+        ({}, True),
+        ({"vulnerabilities_enabled": False}, False),
+        ({"vulnerabilities_dependency_track_upload_bom": False}, False),
+    ],
+)
+def test_the_scan_tool_names_the_server_only_when_it_uploads(
+    options: dict[str, Any],
+    named: bool,
+    serve: Serve,
+    tmp_state_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    api_key: str,
+) -> None:
+    server = _upload_server(serve)
+    with _console(tmp_state_dir, monkeypatch, api_key, server, **options) as client:
+        described = {tool["name"]: tool["description"] for tool in client.get(f"{API}/cli").json()["tools"]}
+    host = urlsplit(server.base_uri).netloc
+    assert [name for name, text in described.items() if host in text] == ["vulnerabilities_scan"] * named
+
+
+WITHOUT_UPLOAD = f"{PREFIX}AUTO_CREATE has no effect without {PREFIX}UPLOAD_BOM=true"
+WITH_UUID = f"{PREFIX}AUTO_CREATE has no effect with {PREFIX}PROJECT_UUID: it needs a project name and version"
+
+
+@pytest.mark.parametrize(
+    ("settings", "warnings"),
+    [
+        ({}, ()),
+        ({"UPLOAD_BOM": "true"}, ()),
+        (_by_name() | {"UPLOAD_BOM": "true", "AUTO_CREATE": "true"}, ()),
+        (_by_name() | {"AUTO_CREATE": "true"}, (WITHOUT_UPLOAD,)),
+        ({"PROJECT_UUID": UUID, "AUTO_CREATE": "true"}, (WITHOUT_UPLOAD,)),
+        ({"PROJECT_UUID": UUID, "UPLOAD_BOM": "true", "AUTO_CREATE": "true"}, (WITH_UUID,)),
+        (_by_name() | {"PROJECT_UUID": UUID, "UPLOAD_BOM": "true", "AUTO_CREATE": "true"}, (WITH_UUID,)),
+    ],
+)
+def test_auto_create_without_effect_is_a_warning(settings: dict[str, str], warnings: tuple[str, ...]) -> None:
+    assert load_settings({}, {PREFIX + name: value for name, value in settings.items()}).warnings == warnings
+
+
+def test_auto_create_without_upload_warns_once_at_start_and_writes_nothing(
+    serve: Serve,
+    tmp_state_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    api_key: str,
+) -> None:
+    server = _upload_server(serve)
+    options = {"upload_bom": False, "auto_create": True}
+    named = {f"vulnerabilities_dependency_track_{name}": value for name, value in options.items()}
+    with (
+        caplog.at_level(logging.WARNING, "sharpit"),
+        _console(tmp_state_dir, monkeypatch, api_key, server, **named) as client,
+    ):
+        assert _rest_scan(client) == 200
+        client.get(f"{API}/vulnerabilities")
+    assert sum(WITHOUT_UPLOAD in message for message in caplog.messages) == 1
+    assert _upload_requests(server) == []
+    assert server.requests != []

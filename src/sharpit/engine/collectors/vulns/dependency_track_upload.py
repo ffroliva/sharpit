@@ -94,8 +94,10 @@ def _upload_status_causes(target: UploadTarget) -> dict[int, str]:
     hint = "check the project settings and the base URI"
     if target.project_uuid is None and not target.auto_create:
         hint = f"create it first or set {_SETTING}AUTO_CREATE=true"
+    # 4.13.6 answers 401 when the key may upload but not create the project
+    refused = ", or the API key lacks PROJECT_CREATION_UPLOAD" if target.auto_creates else ""
     return {
-        401: f"authentication failed; check {_SETTING}API_KEY",
+        401: f"authentication failed{refused}; check {_SETTING}API_KEY",
         403: f"API key lacks required permissions such as {permissions}",
         404: f"the project was not found in Dependency-Track; {hint}",
         429: "rate limit exceeded",
