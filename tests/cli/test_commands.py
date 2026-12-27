@@ -834,6 +834,29 @@ def test_tools_tolerates_malformed_catalog_entries():
     assert "future" in out
 
 
+# new: the server adds what an action changes with its own settings; the table has no room for a description
+@pytest.mark.parametrize(
+    ("name", "action", "added", "shown"),
+    [
+        ("vulnerabilities_scan", True, " A scan uploads to dt.test (project 'a\x1b[31m').", True),
+        ("vulnerabilities_scan", True, "", False),  # the genuine case: nothing to add
+        ("get_vulnerabilities_report", False, " Other text.", False),
+    ],
+)
+def test_the_tools_table_is_followed_by_what_the_server_adds_to_an_action(name, action, added, shown):
+    bundled = Manifest.bundled().by_name(name).description
+
+    class Catalog(FakeClient):
+        def catalog(self):
+            return {"enabled": True, "tools": [{"name": name, "action": action, "description": bundled + added}]}
+
+    code, out, _, _ = _run_cli(["tools"], terminal=True, client=Catalog(None))
+    assert code == 0
+    assert out.endswith("\nvulnerabilities scan: A scan uploads to dt.test (project 'a\\x1b[31m').\n") is shown
+    assert "\x1b[31m" not in out
+    assert bundled not in out
+
+
 def test_fail_on_verdict_flushes_answer_first(monkeypatch):
     events = []
 

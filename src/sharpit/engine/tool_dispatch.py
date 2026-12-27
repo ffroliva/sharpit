@@ -329,7 +329,16 @@ def cli_invoke(call: CallContext, name: str, args: object) -> tuple[int, dict[st
             status = 404 if exc.message.startswith(unlisted) else 400
         else:
             status = {contracts.SERVER_AT_CAPACITY: 429, contracts.TOOL_TIMEOUT: 504}.get(exc.code, 500)
-        return status, {"error": exc.message}
+        return status, {"error": exc.message + _goes_on(call.ctx, name, exc.code)}
+
+
+def _goes_on(ctx: SharpitContext, name: str, code: int) -> str:
+    """The caller stopped waiting, not the scan: one that changes a remote server says so."""
+    contracts = _contracts()
+    if code != contracts.TOOL_TIMEOUT or name != "vulnerabilities_scan":
+        return ""
+    notice = contracts.vulnerability_service(ctx).scan_notice
+    return f". The scan goes on in the application.{notice}" if notice else ""
 
 
 from sharpit.engine.tools import (  # noqa: E402, I001 - resolve facade types after definitions

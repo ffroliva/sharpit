@@ -782,6 +782,23 @@ def _catalog_tool_row(item: object, manifest: Manifest) -> dict[str, object]:
     }
 
 
+def _action_notes(catalog: dict[str, object]) -> str:
+    """What the server adds to the bundled description of an action, such as the server that a scan changes: the table
+    has no room for it, and ``--help`` makes no request."""
+    raw_tools = catalog.get("tools", [])
+    notes: list[str] = []
+    for item in cast(list[object], raw_tools) if isinstance(raw_tools, list) else []:
+        tool = _fields(item)
+        name, description = tool.get("name"), tool.get("description")
+        if tool.get("action") is not True or not isinstance(name, str) or not isinstance(description, str):
+            continue
+        known = Manifest.bundled().by_name(name)
+        added = description.removeprefix(known.description if known is not None else "").strip()
+        if added:
+            notes.append(safe_controls(f"\n{known.command if known is not None else name}: {added}"))
+    return "".join(notes)
+
+
 def _catalog_status(tool: dict[str, object]) -> str:
     action = tool.get("action") is True
     if tool.get("panelEnabled") is False:
@@ -831,10 +848,12 @@ def _run_tools(
     if not isinstance(payload, dict):
         raise ClientError("The target did not return a valid sharpit catalog.")
     catalog = cast(dict[str, object], payload)
+    footer = ""
     if options.json_output(terminal):
         displayed: object = cast(dict[str, object], payload)
     else:
         displayed = _catalog_listing(catalog)
+        footer = _action_notes(catalog)
     _emit(
         out,
         response.raw_body,
@@ -842,6 +861,7 @@ def _run_tools(
         _Emission(
             client.options.token, options.json_output(terminal), terminal, options.color_output(terminal, environment)
         ),
+        footer,
     )
     return ExitCodes.SUCCESS
 

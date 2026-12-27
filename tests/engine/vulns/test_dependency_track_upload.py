@@ -9,6 +9,7 @@ import base64
 import json
 import logging
 import secrets
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler
@@ -821,6 +822,27 @@ def test_the_scan_is_not_an_mcp_tool_so_mcp_never_uploads(
     assert server.requests == []
 
 
+# new: the caller stops waiting before the scan ends, so the refusal says what goes on
+@pytest.mark.parametrize("upload", [True, False])
+def test_a_scan_past_the_time_limit_says_that_the_upload_goes_on(
+    upload: bool, serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    answered = threading.Event()
+
+    def answer_later(handler: BaseHTTPRequestHandler) -> None:
+        answered.wait(10)
+        _json_reply({"token": UPLOAD_TOKEN, "uuid": UUID})(handler)
+
+    server = serve(answer_later)
+    options: dict[str, Any] = {"cli_execution_timeout": 0.1, "vulnerabilities_dependency_track_upload_bom": upload}
+    with _console(tmp_state_dir, monkeypatch, api_key, server, **options) as client:
+        answer = client.post(f"{API}/cli/tools/vulnerabilities_scan", json={})
+        answered.set()
+    assert answer.status_code == 504
+    goes_on = f". The scan goes on in the application. {_announced(server)}" if upload else ""
+    assert answer.json()["error"] == f"MCP tool execution timed out{goes_on}"
+
+
 def test_no_read_uploads(
     serve: Serve,
     tmp_state_dir: Path,
@@ -850,7 +872,7 @@ def test_every_surface_that_starts_or_announces_a_scan_names_the_target(
 ) -> None:
     server = _upload_server(serve)
     planted = "ghp_" + secrets.token_hex(18)
-    project = {"project_uuid": None, "project_name": f"orders {planted}", "project_version": "1.0"}
+    project = {"project_uuid": None, "project_name": f"orders {planted} {api_key}", "project_version": "1.0"}
     options = {f"vulnerabilities_dependency_track_{name}": value for name, value in project.items()}
     console = _console(tmp_state_dir, monkeypatch, api_key, server, mcp_enabled="ON", expose_values=exposure, **options)
     with console as client:
@@ -867,9 +889,10 @@ def test_every_surface_that_starts_or_announces_a_scan_names_the_target(
         texts["scan"] = client.post(f"{API}/vulnerabilities/scan").text
         texts["cli scan"] = client.post(f"{API}/cli/tools/vulnerabilities_scan", json={}).text
         texts |= {f"{where} after": text for where, text in announced().items()}
-    target = f"{urlsplit(server.base_uri).netloc} (project 'orders ******' version '1.0')"
+    target = f"{urlsplit(server.base_uri).netloc} (project 'orders ****** ******' version '1.0')"
     assert [where for where, text in texts.items() if target not in text] == []
     assert [where for where, text in texts.items() if planted in text] == []
+    assert [where for where, text in texts.items() if api_key in text] == []
 
 
 # the genuine case: without an upload there is no target to name, and the free text stays hidden
