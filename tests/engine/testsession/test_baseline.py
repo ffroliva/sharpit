@@ -199,7 +199,7 @@ def _apply(tmp_path, run: AdvisorRun, entry: Finding) -> tuple[dict, tuple]:
     old = _baseline_of(tmp_path, entry)
     data = render_parts(part(advisor_runs=[run]))
     state = SimpleNamespace(
-        baseline_data=old, partial=False, options=SimpleNamespace(baseline="old.json"), baseline_carried=()
+        baseline_data=old, partial=False, options=SimpleNamespace(baseline="old.json", canaries=()), baseline_carried=()
     )
     _apply_baseline(state, data)
     return data["baseline"], state.baseline_carried
@@ -530,7 +530,7 @@ def _apply_run(tmp_path, data: dict, *findings: Finding, partial: bool = False) 
     state = SimpleNamespace(
         baseline_data=_baseline_of(tmp_path, *findings),
         partial=partial,
-        options=SimpleNamespace(baseline="old.json"),
+        options=SimpleNamespace(baseline="old.json", canaries=()),
         baseline_carried=(),
     )
     _apply_baseline(state, data, [_clean()])
@@ -598,7 +598,7 @@ def test_report_lists_inconclusive_while_an_advisor_entry_is_carried(tmp_path) -
     old = _baseline_of(tmp_path, Finding("RAPI-1", "rest-api", "HIGH", "GET /m/x", "m"), runtime)
     data = render_parts(part(advisor_runs=[AdvisorRun.of("rest-api", [], _GAP, app="A#1")]))
     state = SimpleNamespace(
-        baseline_data=old, partial=False, options=SimpleNamespace(baseline="old.json"), baseline_carried=()
+        baseline_data=old, partial=False, options=SimpleNamespace(baseline="old.json", canaries=()), baseline_carried=()
     )
     _apply_baseline(state, data, [_clean(OTHER)])
     assert data["baseline"]["inconclusiveFindings"] == [{"fingerprint": runtime.fingerprint, "reason": DID_NOT_RUN}]

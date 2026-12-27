@@ -23,12 +23,13 @@ SINKS = {
 }
 
 
-def _run(pytester: pytest.Pytester, body: str, *args: str, ini: str = INI) -> tuple[Any, list[dict[str, Any]]]:
+def _run(
+    pytester: pytest.Pytester, body: str, *args: str, ini: str = INI, own_process: bool = False
+) -> tuple[Any, list[dict[str, Any]]]:
     pytester.makeini(ini)
     pytester.makepyfile(f"VALUE = {SECRET!r}\n{body}")
-    result = pytester.runpytest_inprocess(
-        "--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report=report.json", *args
-    )
+    run = pytester.runpytest_subprocess if own_process else pytester.runpytest_inprocess
+    result = run("--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report=report.json", *args)
     report = pytester.path / "report.json"
     if not report.exists():
         return result, []
@@ -77,8 +78,9 @@ def test_report_only_lists_the_finding_and_passes(pytester: pytest.Pytester) -> 
 
 def test_a_run_that_declares_nothing_does_not_call_an_old_finding_fixed(pytester: pytest.Pytester) -> None:
     body = "def test_a():\n    print(VALUE)\n"
-    _run(pytester, body, "--sharpit-report-only", "--sharpit-write-baseline=old.json")
-    result, _ = _run(pytester, body, "--sharpit-baseline=old.json", ini="[pytest]\n")
+    # In its own process: a database driver another test imported makes sharpit refuse to write a baseline.
+    _run(pytester, body, "--sharpit-report-only", "--sharpit-write-baseline=old.json", own_process=True)
+    result, _ = _run(pytester, body, "--sharpit-baseline=old.json", ini="[pytest]\n", own_process=True)
     result.assert_outcomes(passed=1)
     report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
     assert report["baseline"]["fixed"] == 0
