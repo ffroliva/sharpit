@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from functools import partial
-from typing import TYPE_CHECKING, Any, TypeGuard, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from sharpit.engine.capture.activity_decision import Decision, Memo, ShownValues, decide, duration_ms
 from sharpit.engine.capture.activity_rows import RENDERERS, RowContext, readable, render, row_severity, row_time
@@ -25,7 +25,6 @@ from sharpit.engine.sqltext import is_select_fingerprint
 
 if TYPE_CHECKING:
     from sharpit.engine.capture.journal import FeedEvent, FeedWindow, RuntimeJournal
-    from sharpit.engine.capture.request_sampler import RequestSampler
     from sharpit.settings import SharpitSettings
 
 MAX_SELECTS_PER_REQUEST = 16  # JournalActivityFeed.java:83-84
@@ -37,9 +36,8 @@ WINDOW_WARNING = (
     "Searched the newest {searched} of {retained} retained entries; older ones may match too. Narrow the query, or "
     "open Live Activity."
 )
-LEFT_OUT_WARNING = (  # BootUI says how many it kept in Runtime Insights only
-    "Adaptive sampling kept {kept} of {total} requests since the application started; of the others routine requests "
-    "and their work are not listed, and the rates per minute are not known."
+ACTIVITY_LEFT_OUT = (  # BootUI says how many it kept in Runtime Insights only
+    "of the others routine requests and their work are not listed, and the rates per minute are not known."
 )
 
 Decided = tuple["FeedEvent", Decision]
@@ -390,20 +388,14 @@ def _decided(
     return window, rows, default
 
 
-def _warnings(window: FeedWindow, window_warning: bool, sampler: RequestSampler | None) -> list[str]:
+def _warnings(window: FeedWindow, window_warning: bool, sampling_warning: list[str]) -> list[str]:
     """BootUI's sentence on a filtered agent read when the ring retains more events than the read examined
     (D-window, D-warning; ``McpAgentViews.java:283-293``), and that sampling left requests out, which BootUI's report
     does not say (``JournalActivityReports.java:114-120``)."""
-    found: list[str] = []
-    if _left_out(sampler):
-        found.append(LEFT_OUT_WARNING.format(kept=sampler.sampled, total=sampler.sampled + sampler.unsampled))
+    found = list(sampling_warning)
     if window_warning and window.examined < window.retained:
         found.append(WINDOW_WARNING.format(searched=window.examined, retained=window.retained))
     return found
-
-
-def _left_out(sampler: RequestSampler | None) -> TypeGuard[RequestSampler]:
-    return sampler is not None and sampler.unsampled > 0
 
 
 def _exchange(decision: Decision) -> dict[str, Any]:
@@ -498,11 +490,12 @@ def render_feed(
     enabled = panel_enabled or panel_gate(settings)
     window, decided, default = _decided(journal, settings, enabled, shown, masked, query.text is not None)
     ordered = _ordered(decided)
+    sampling_warning = [] if journal.sampler is None else journal.sampler.left_out(ACTIVITY_LEFT_OUT)
     report = partial(
         Feed,
         type_counts=_type_counts(ordered if default is decided else _ordered(default)),
-        kpis=_kpis(default, window.unbroken_from, masked, health, _left_out(journal.sampler)),
-        warnings=_warnings(window, window_warning, journal.sampler),
+        kpis=_kpis(default, window.unbroken_from, masked, health, bool(sampling_warning)),
+        warnings=_warnings(window, window_warning, sampling_warning),
         sources=[JOURNAL_SOURCE],
     )
     if query.run is not None and query.run != journal.run_id:

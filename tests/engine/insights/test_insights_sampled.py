@@ -29,7 +29,7 @@ class Sampled(Sizing):
 
     def left_out(self, route: str, *children: Row, status: int = 200, took_ms: int = 30, thread: str = "t") -> str:
         if self.journal.sampler is None:
-            self.journal.sampler = RequestSampler(SamplingSettings(True, 10, 5, 2))
+            self.journal.sampler = RequestSampler(SamplingSettings(10, 5, 2))
         self.journal.sampler.unsampled += 1
         self.kept += 1
         request_id = f"u{self.kept}"
@@ -43,7 +43,7 @@ class Sampled(Sizing):
     def routine(self, route: str, times: int) -> None:
         """Requests that sampling left out and that nothing kept: each only counts for its route."""
         if self.journal.sampler is None:
-            self.journal.sampler = RequestSampler(SamplingSettings(True, 10, 5, 2))
+            self.journal.sampler = RequestSampler(SamplingSettings(10, 5, 2))
         method, _, template = route.partition(" ")
         for _ in range(times):
             self.journal.sampler.unsampled += 1

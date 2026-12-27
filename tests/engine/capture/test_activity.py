@@ -751,7 +751,6 @@ def test_buffer_feed_percentiles_rates_and_warning_leave_out_unsampled_requests(
     source: str | None, exposure: str
 ) -> None:
     # no BootUI test; sharpit applies the journal feed's sampling rules to the buffer feed as well
-    from sharpit.engine.capture.activity_feed import LEFT_OUT_WARNING
     from sharpit.engine.capture.journal import RuntimeJournal
     from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
 
@@ -774,7 +773,10 @@ def test_buffer_feed_percentiles_rates_and_warning_leave_out_unsampled_requests(
     assert kpis["slowestEndpointMs"] == 900
     assert kpis["requestsPerMinute"] is None
     assert kpis["sqlPerMinute"] is None
-    assert LEFT_OUT_WARNING.format(kept=10, total=100) in report["warnings"]
+    assert (
+        "Adaptive sampling kept 10 of 100 requests since the application started; of the others routine requests and "
+        "their work are not listed, and the rates per minute are not known."
+    ) in report["warnings"]
 
 
 @pytest.mark.parametrize(("source", "exposure"), [("buffers", "MASKED"), (None, "METADATA_ONLY")])
@@ -783,7 +785,6 @@ def test_buffer_feed_error_rate_is_null_when_no_sampled_request_is_retained(
     source: str | None, exposure: str, kept_unsampled: bool
 ) -> None:
     # no BootUI test; sharpit nulls rates when sampling left requests out and no sampled exchange is retained
-    from sharpit.engine.capture.activity_feed import LEFT_OUT_WARNING
     from sharpit.engine.capture.journal import RuntimeJournal
     from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
 
@@ -801,4 +802,7 @@ def test_buffer_feed_error_rate_is_null_when_no_sampled_request_is_retained(
     assert kpis["p50LatencyMs"] is None
     assert kpis["latencySampleCount"] == 0
     assert kpis["slowestEndpointMs"] == (900 if kept_unsampled else None)
-    assert LEFT_OUT_WARNING.format(kept=0, total=2) in report["warnings"]
+    assert (
+        "Adaptive sampling kept 0 of 2 requests since the application started; of the others routine requests and "
+        "their work are not listed, and the rates per minute are not known."
+    ) in report["warnings"]

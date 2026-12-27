@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from sharpit.engine import sqla
 from sharpit.engine.capture.activity_feed import (
-    LEFT_OUT_WARNING,
+    ACTIVITY_LEFT_OUT,
     FeedFilter,
     RowDetails,
     no_request_flag,
@@ -463,18 +463,12 @@ def _buffer_report(
 
     cap = settings.activity_max_entries if not limit or limit <= 0 else min(limit, settings.activity_max_entries)
     visible = _visible(entries, cap, type, severity, since, q)
-    sampler = ctx.capture.journal.sampler if ctx.capture.journal is not None else None
-    left_out = sampler is not None and sampler.unsampled > 0
-    sampling_warning = (
-        [LEFT_OUT_WARNING.format(kept=sampler.sampled, total=sampler.sampled + sampler.unsampled)]
-        if left_out and sampler is not None
-        else []
-    )
+    sampling_warning = ctx.capture.left_out(ACTIVITY_LEFT_OUT)
     return {
         "available": bool(found),
         "entries": visible,
         "typeCounts": type_counts,
-        "kpis": _kpis(ctx, exchanges, groups, statements, left_out),
+        "kpis": _kpis(ctx, exchanges, groups, statements, bool(sampling_warning)),
         "sources": list(found),
         "warnings": [*warnings, *sampling_warning, *notes],
         "pageInfo": None,

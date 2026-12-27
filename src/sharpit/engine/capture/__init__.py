@@ -110,13 +110,7 @@ class CaptureState:
     def left_out(self, of_the_others: str = WORK_LEFT_OUT) -> list[str]:
         """That a report shows only the requests sampling kept, for its warnings; nothing while none was left out."""
         sampler = self.journal.sampler if self.journal is not None else None
-        if sampler is None or sampler.unsampled == 0:
-            return []
-        kept = sampler.sampled
-        return [
-            f"Adaptive sampling kept {kept} of {kept + sampler.unsampled} requests since the application started; "
-            f"{of_the_others}"
-        ]
+        return [] if sampler is None else sampler.left_out(of_the_others)
 
 
 def route_path(scope: Mapping[str, Any]) -> str:

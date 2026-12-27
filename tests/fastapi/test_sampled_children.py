@@ -226,7 +226,7 @@ def _nothing_left() -> Iterator[None]:
 def test_unsampled_routine_requests_skip_the_recorders_and_keep_the_route_counts(tmp_path: Path) -> None:
     # the clock stands still: the first ten requests are below the threshold, the pacer lets no other through, and a
     # route of its own slot still has its floor
-    sampler = RequestSampler(SamplingSettings(True, 10, 5, 2), clock=lambda: 0)
+    sampler = RequestSampler(SamplingSettings(10, 5, 2), clock=lambda: 0)
     sampler.slot = lambda method, path: int(path == "/vets")  # type: ignore[method-assign] - never one slot by chance
     world = World(tmp_path, sampler)
     for owner in range(50):
@@ -855,7 +855,7 @@ def test_a_sampled_request_is_checked(
 
 
 def test_the_journal_status_counts_the_requests_the_sampler_left_out() -> None:
-    sampler = RequestSampler(SamplingSettings(True, 2, 1, 1), clock=lambda: 0)
+    sampler = RequestSampler(SamplingSettings(2, 1, 1), clock=lambda: 0)
     journal = RuntimeJournal(sampler=sampler)
     answers = [journal.sample_request("GET", "/x") for _ in range(5)]
     status = journal.status()

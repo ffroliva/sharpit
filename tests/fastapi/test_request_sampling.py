@@ -443,7 +443,7 @@ def test_above_the_threshold_routine_requests_are_left_out_and_a_failure_is_kept
         return now[0]
 
     while True:  # the slots come from a random key: one where the three routes have their own
-        sampler = RequestSampler(SamplingSettings(True, 5, 2, 1), clock)
+        sampler = RequestSampler(SamplingSettings(5, 2, 1), clock)
         if len({sampler.slot("GET", p) for p in ("/items/x", "/thread", "/raise")}) == 3:
             break
     world = World(sampler)

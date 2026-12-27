@@ -844,7 +844,7 @@ class RuntimeJournal:
             return {}
         return {
             "adaptiveSamplingActive": sampler.active,
-            "samplingThresholdPerSecond": sampler.settings.threshold_per_second if sampler.settings.enabled else 0,
+            "samplingThresholdPerSecond": sampler.settings.threshold_per_second,
             "sampledRequests": sampler.sampled,
             "unsampledRequests": sampler.unsampled,
         }
