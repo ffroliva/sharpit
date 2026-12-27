@@ -13,7 +13,14 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from sharpit.engine import sqla
-from sharpit.engine.capture.activity_feed import FeedFilter, RowDetails, no_request_flag, panel_gate, render_feed
+from sharpit.engine.capture.activity_feed import (
+    LEFT_OUT_WARNING,
+    FeedFilter,
+    RowDetails,
+    no_request_flag,
+    panel_gate,
+    render_feed,
+)
 from sharpit.engine.capture.activity_shape import ENTRY_KEYS as ENTRY_KEYS  # re-exported for the tests
 from sharpit.engine.capture.activity_shape import KPI_KEYS as KPI_KEYS
 from sharpit.engine.capture.activity_shape import entry as _entry
@@ -302,15 +309,27 @@ def _kpis(
     exchanges: list[dict[str, Any]],
     groups: list[dict[str, Any]],
     statements: list[dict[str, Any]],
+    left_out: bool,
 ) -> dict[str, Any]:
-    """As in the journal feed, the statement rate leaves out what only a reserve kept; the slowest one does not."""
-    return kpis_from(
+    """As in the journal feed, the statement rate leaves out what only a reserve kept; the slowest one does not.
+    Once sampling left a request out, both rates are null, the percentiles and error rate cover the sampled requests
+    only, and the error rate is null when none is left."""
+    slowest = max(exchanges, key=lambda r: r["durationMs"], default=None)
+    sampled = [r for r in exchanges if r.get("childrenSampled") is not False]
+    kpis = kpis_from(
         _health(ctx),
-        exchanges,
+        sampled,
         [s["timestamp"] // 1_000_000 for s in unbroken(statements)],
         max((s["durationMillis"] for s in statements), default=None),
         sum(g["status"] == "OPEN" for g in groups),
+        slowest,
     )
+    if left_out:
+        kpis["requestsPerMinute"] = None
+        kpis["sqlPerMinute"] = None
+        if not sampled:
+            kpis["errorRatePercent"] = None
+    return kpis
 
 
 def _health(ctx: SharpitContext) -> str | None:
@@ -443,13 +462,20 @@ def _buffer_report(
 
     cap = settings.activity_max_entries if not limit or limit <= 0 else min(limit, settings.activity_max_entries)
     visible = _visible(entries, cap, type, severity, since, q)
+    sampler = ctx.capture.journal.sampler if ctx.capture.journal is not None else None
+    left_out = sampler is not None and sampler.unsampled > 0
+    sampling_warning = (
+        [LEFT_OUT_WARNING.format(kept=sampler.sampled, total=sampler.sampled + sampler.unsampled)]
+        if left_out and sampler is not None
+        else []
+    )
     return {
         "available": bool(found),
         "entries": visible,
         "typeCounts": type_counts,
-        "kpis": _kpis(ctx, exchanges, groups, statements),
+        "kpis": _kpis(ctx, exchanges, groups, statements, left_out),
         "sources": list(found),
-        "warnings": [*warnings, *notes],
+        "warnings": [*warnings, *sampling_warning, *notes],
         "pageInfo": None,
         "persistenceOption": None,
         "origins": [],

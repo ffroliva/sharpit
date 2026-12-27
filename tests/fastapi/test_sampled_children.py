@@ -625,6 +625,41 @@ def test_a_request_that_was_kept_does_not_move_the_percentiles_of_live_activity(
     assert kpis["requestsPerMinute"] is None
 
 
+@pytest.mark.parametrize(
+    ("query", "options"),
+    [("?source=buffers", {}), ("", {"expose_values": "METADATA_ONLY"})],
+    ids=["source-buffers", "metadata-only-default"],
+)
+def test_live_activity_buffer_feed_applies_sampling_rules(tmp_path: Path, query: str, options: dict[str, Any]) -> None:
+    class _OneThenDrop(RequestSampler):
+        def __init__(self) -> None:
+            super().__init__(SamplingSettings())
+            self._left = 1
+
+        def sample(self, method: str, path: str) -> bool:
+            del method, path
+            if self._left > 0:
+                self._left -= 1
+                self._sampled.add()
+                return True
+            self.unsampled += 1
+            return False
+
+    world = World(tmp_path, _OneThenDrop(), **options)
+    world.client.get("/owners/1")
+    world.client.get("/owners/999")
+    report = world.client.get(f"/sharpit/api/activity{query}").json()
+    kpis = report["kpis"]
+    assert kpis["requestsPerMinute"] is None
+    assert kpis["sqlPerMinute"] is None
+    assert kpis["latencySampleCount"] == 1
+    assert kpis["errorRatePercent"] == 0.0
+    assert (
+        "Adaptive sampling kept 1 of 2 routine requests: the others and their work are not listed, and the rates per "
+        "minute are not known."
+    ) in report["warnings"]
+
+
 NOT_SAMPLED_NOTE = (
     "Request sampling did not select this request: only its failed and slow work and its evidence were recorded, so "
     "the timeline and the touched resources are incomplete."
