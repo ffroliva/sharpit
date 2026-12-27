@@ -703,7 +703,10 @@ class CaptureMiddleware:
 
             def _mark_dep_exit(_exc_type: object, _exc: object, _exc_tb: object) -> None:
                 nonlocal dep_exit_ns
-                dep_exit_ns = time.perf_counter_ns()
+                try:  # it runs among the application's own exits
+                    dep_exit_ns = time.perf_counter_ns()
+                except Exception as exc:  # noqa: BLE001
+                    wiring.hook_failed("response", exc)
 
             async def capture_receive() -> Message:
                 nonlocal disconnected, client_left
