@@ -185,8 +185,9 @@ def test_routes_that_mask_alike_are_still_judged_apart(pytester: pytest.Pytester
     assert not [reason for reason in report["unknownReasons"] if "http-security" in reason]
 
 
-LABELS = ("made-up-token", "exceptions", "sharpit.secret-output")
-OWN_WORDS = [f"x-{label}-test-runtime-swallowed-declared-secret-y" for label in LABELS]
+LABELS = ("one", "two", "three")
+WORDS = ("in its teardown", "exceptions", "sharpit.secret-output")
+OWN_WORDS = [f"x-{word}-test-runtime-swallowed-declared-secret-y" for word in WORDS]
 
 
 def test_a_value_of_sharpit_words_keeps_its_label_and_its_baseline_entry(pytester: pytest.Pytester) -> None:

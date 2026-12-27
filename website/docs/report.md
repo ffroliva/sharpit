@@ -19,7 +19,7 @@ The report emits all contract keys (including nulls) in `camelCase`, with epoch 
 - `statusReasons`: Array of human-readable strings explaining why the session failed or was unknown.
 - `warnings`: Array of masked warning messages (such as settings fallbacks or source limitations).
 - `gates`: The configured thresholds for count gates and advisor severity, and whether `sharpit.secret-output` ran (`secretOutput`).
-- `sources`: List of capture sources (`sqlalchemy`, `sqlite3`, `exceptions`) with attachment status and limitations.
+- `sources`: List of capture sources (`sqlalchemy`, `sqlite3`, `exceptions`, and `secret-output` once a made-up secret is declared) with attachment status and limitations.
 - `workers`: Worker status list for parallel execution (e.g. `gw0`, `gw1`).
 - `severityCounts`: Finding counts grouped by severity in standard order (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`, `INFO`).
 - `totals`: Aggregated counts of tests, queries, filtered queries, unattributed queries, unattributed share percentage, and exceptions.

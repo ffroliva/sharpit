@@ -131,13 +131,15 @@ label and where it appeared, never the value. A secret seen only in the teardown
 finding says `in its teardown`; a leak that moves there stays the same baseline entry.
 
 - Declare made-up values only, never a real secret. A value needs at least 12 characters, in plain
-  ASCII without quotes or backslashes. A label holds letters, digits, `.`, `_` and `-`.
+  ASCII without quotes or backslashes. A label holds letters, digits, `.`, `_` and `-`, and
+  shares fewer than eight characters in a row with any declared value, because sharpit prints it.
 - pytest captures log records from the root logger's level up, which is `WARNING` by default. `log_level = "DEBUG"`
   includes the rest.
 - Without captured output (`-s`, or pytest's `capturemanager` or `logging-plugin` plugin disabled with `-p no:` or
   unregistered at session start) sharpit refuses to start instead of passing without a check.
 - With `--capture=sys` or `--capture=tee-sys` pytest does not capture the output of child processes and C code, so it
-  is not checked either.
+  is not checked either. The run says so: once as a `warning:` line in the terminal, and in the report among the
+  limitations of the `secret-output` source, which also names the output below that the gate never reads.
 - The gate looks for the whole value as declared. A shortened or encoded value, for example the first 12 characters of a
   token or the base64 text of a Basic authorization header, is not reported. Neither is a value split across lines by
   wrapping or interrupted by ANSI colour codes.
@@ -146,8 +148,8 @@ finding says `in its teardown`; a leak that moves there stays the same baseline 
 - A baseline does not record the log level, the declared values or the capture method. Compare runs with the same
   `log_level`, values and `--capture` mode: a higher `log_level`, a new value declared under the same label, or a
   switch from `--capture=fd` to `--capture=sys` (or `--capture=tee-sys`) can report an unchanged leak as fixed.
-- Not read: output that a test captures itself (`capsys`, `capfd`, `subtests`) or writes while capture is disabled, output
-  written while a test module is imported, Python warnings, values passed to a log call
+- Not read: output that a test takes itself (`capsys.readouterr()`, `capfd.readouterr()`, `subtests`) or writes while
+  capture is disabled, output written while a test module is imported, Python warnings, values passed to a log call
   through `extra=`, and log records of a logger with `propagate = False` (pytest 9 captures those of a logger that was
   already set so before the phase started).
 - A background thread started by one test that writes while another test runs is captured under the running test and
@@ -165,8 +167,8 @@ the value and any run of eight or more characters of it, in upper or lower case,
 a Python `repr`. Limits of the masking:
 
 - Base64 and other encodings are not recognized.
-- A run of characters that is also part of a label, or of a name or text sharpit itself writes, such as a rule id, stays
-  visible on its own. The whole value is always masked. Prefer random characters to words in a made-up value.
+- A run of characters that is also part of a name or text sharpit itself writes, such as a rule id, stays visible on its
+  own. The whole value is always masked. Prefer random characters to words in a made-up value.
 - pytest itself prints a failed test's captured output and test id, and errors about its own options.
 
 ## Accepted findings and required reasons

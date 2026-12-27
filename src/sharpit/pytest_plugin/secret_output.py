@@ -18,6 +18,13 @@ from sharpit.engine.testsession.redact import Redactor
 
 INI = "sharpit_canaries"
 MIN_LENGTH = 12  # a shorter value would match ordinary output by accident
+NOT_READ = (
+    f"{gates.SECRET_OUTPUT} does not read output that a test takes itself (capsys, capfd, subtests), output written with "
+    "capture disabled or by the import of a module, or a log record below pytest's log level"
+)
+NO_CHILDREN = (
+    f"{gates.SECRET_OUTPUT} does not read the output of child processes and C code with --capture=sys or tee-sys"
+)
 
 
 def parse_canaries(lines: Iterable[str]) -> tuple[tuple[str, str], ...]:
@@ -36,6 +43,13 @@ def parse_canaries(lines: Iterable[str]) -> tuple[tuple[str, str], ...]:
         if label in found:
             raise ValueError(f"{INI}: the label on line {number} is declared twice")
         found[label] = value
+    if not found:
+        return ()
+    masked = Redactor(found.values())
+    for number, label in enumerate(found, 1):
+        if masked(label) != label:  # sharpit prints the label, and with it that part of the value
+            shared = f"shares {redact.WINDOW} or more characters with a declared value"
+            raise ValueError(f"{INI}: the label on line {number} {shared}; choose another label")
     return tuple(found.items())
 
 
@@ -49,6 +63,12 @@ def leaks(report: Any, canaries: tuple[tuple[str, str], ...], start: int = 0) ->
     sections = [(name, text) for name, text in report.sections[start:] if name.startswith("Captured ")]
     captured = [(name.split()[1], text) for name, text in sections if name.endswith(own)]
     return sorted({(label, sink) for sink, text in captured for label, value in canaries if value in text})
+
+
+def source(capture: str) -> dict[str, Any]:
+    """The gate's entry in the report's sources; the terminal repeats its limitations as warnings."""
+    limitations = [NOT_READ, NO_CHILDREN] if capture in {"sys", "tee-sys"} else [NOT_READ]
+    return {"name": "secret-output", "attached": True, "reason": None, "limitations": limitations}
 
 
 # keys of the worker payload and of an advisor's evidence that are read back; the report's own are in its schema
@@ -70,7 +90,6 @@ def redactor(canaries: tuple[tuple[str, str], ...]) -> Redactor | None:
     own = (
         Path(redact.__file__).with_name("report.schema.json").read_text(encoding="utf-8"),
         _KEYS,
-        *(label for label, _ in canaries),
         *(f"{gates.ADVISOR}:{gate}:" for gate in gates.GATE_IDS),
         *(spec.id for spec in ADVISORS),
         *outcome.DRIVER_DIALECTS,

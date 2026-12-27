@@ -376,18 +376,21 @@ def pytest_load_initial_conftests(early_config: Any, parser: Any, args: list[str
         raise
 
 
-def _require_capture_plugins(config: Any, canaries: tuple[tuple[str, str], ...]) -> None:
-    for plugin in ("capturemanager", "logging-plugin") if canaries else ():
+def _start_secret_gate(config: Any, state: _State) -> None:
+    if not (canaries := state.options.canaries):
+        return
+    for plugin in ("capturemanager", "logging-plugin"):
         if not config.pluginmanager.has_plugin(plugin):
             text = f"sharpit: {secret_output.INI} needs pytest's {plugin} plugin; is it disabled with -p no:{plugin}?"
             raise secret_output.usage_error(text, canaries)
+    state.sink.facts.sources.append(secret_output.source(config.option.capture))
 
 
 def pytest_sessionstart(session: Any) -> None:
     state = _state(session.config)
     if state is None:
         return
-    _require_capture_plugins(session.config, state.options.canaries)
+    _start_secret_gate(session.config, state)
     key_errors: list[OSError | ValueError] = []
     try:
         identity_key = (

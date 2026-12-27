@@ -65,6 +65,7 @@ CASES: dict[str, tuple[str, str, str, list[str]]] = {
     "a failing teardown": (_fixture("yield; print(VALUE); raise OSError"), "", "passed errors", ["a stdout"]),
     "a shared teardown": (_fixture("yield; print(VALUE)", "module"), "", "errors", ["b stdout"]),
     "a teardown after a skip": (SKIPPED, "", "skipped errors", ["a stdout"]),
+    "output capsys was not asked for": ("def test_a(capsys): print(VALUE)", "", "failed", ["a stdout"]),
     "a call and its teardown": (TWICE, "", "failed", ["a stdout"]),
     "a shared fixture": (_fixture("print(VALUE)", "module"), "", "failed passed", ["a stdout"]),
     "an expected failure": (XFAIL, "", "failed", ["a stdout"]),
@@ -106,6 +107,8 @@ def test_which_output_is_read_and_which_test_is_blamed(pytester: pytest.Pytester
         ([f"a={SECRET}", f"a={SECRET}x"], "twice"),
         ([f"bearer token={SECRET}"], "line 1"),
         (["a=made\\up-token-0123456789"], "a backslash"),
+        ([f"made-up-tok={SECRET}"], "the label on line 1 shares"),
+        ([f"a={SECRET}", "MADE-UP-tok=zq7Kwx9Lm4pT"], "the label on line 2 shares"),
         (["a=erfundenes-wört-0123456789"], "non-ASCII"),
     ],
 )
@@ -116,7 +119,11 @@ def test_a_bad_declaration_is_refused_without_its_value(pytester: pytest.Pyteste
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     assert "sharpit_canaries" in shown
     assert says in shown
-    assert not [part for part in (SECRET, "abc123", "0123456789") if part in shown]
+    assert not [part for part in (SECRET, "abc123", "0123456789", "made-up-") if part in shown.lower()]
+
+
+def test_a_label_may_share_seven_characters_with_its_value() -> None:
+    assert secret_output.parse_canaries([f"made-up={SECRET}"]) == (("made-up", SECRET),)
 
 
 OPTIONS = ("-s", "-pno:logging", "-pno:capture", "-pno:logging-plugin", "-pno:capturemanager")
@@ -194,6 +201,45 @@ def test_a_section_of_another_plugin_does_not_hide_a_leak_of_the_rerun(pytester:
     result, findings = _run(pytester, body, "--reruns=1")
     assert result.parseoutcomes().get("failed") == 1
     assert [finding["target"] for finding in findings] == ["stdout"]
+
+
+CHILD = "def test_a(): subprocess.run([sys.executable, '-c', f'print({VALUE!r})'], check=True)"
+NOT_READ = {  # what the run itself says it does not read
+    "capsys": "def test_a(capsys): print(VALUE); capsys.readouterr()",
+    "capture disabled": "def test_a(capsys):\n    with capsys.disabled(): print(VALUE)",
+    "a module": "print(VALUE)\ndef test_a(): pass",
+    "a debug record": "def test_a(): logging.getLogger('app').debug(VALUE)",
+}
+
+
+def _limits(pytester: pytest.Pytester, result: pytest.RunResult) -> list[str]:
+    """What the report says the gate did not read; the terminal says each once too."""
+    report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
+    said = [line for source in report["sources"] if source["name"] == "secret-output" for line in source["limitations"]]
+    assert [line for line in report["warnings"] if "secret-output" in line] == said
+    assert [line for line in result.stdout.lines if line.startswith("warning: sharpit.secret-output")] == [
+        f"warning: {line}" for line in said
+    ]
+    return said
+
+
+@pytest.mark.parametrize("case", NOT_READ)
+def test_the_run_says_what_the_gate_does_not_read(pytester: pytest.Pytester, case: str) -> None:
+    result, findings = _run(pytester, f"import logging\n{NOT_READ[case]}\n")
+    assert result.parseoutcomes().get("passed") == 1
+    assert findings == []
+    assert [case.split()[-1] in line for line in _limits(pytester, result)] == [True]
+
+
+@pytest.mark.parametrize("workers", [(), ("-n2",)], ids=["serial", "xdist"])
+@pytest.mark.parametrize("capture", ["sys", "tee-sys", "fd"])
+def test_a_child_process_is_read_or_the_run_says_it_is_not(
+    pytester: pytest.Pytester, capture: str, workers: tuple[str, ...]
+) -> None:
+    body = f"import subprocess, sys\n{CHILD}\ndef test_b(): pass\n"
+    result, findings = _run(pytester, body, f"--capture={capture}", *workers, own_process=True)
+    said = [line for line in _limits(pytester, result) if "child processes" in line]
+    assert (len(findings), len(said)) == ((1, 0) if capture == "fd" else (0, 1))
 
 
 def test_plugin_options_repr_hides_declared_secrets(pytester: pytest.Pytester) -> None:
