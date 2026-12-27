@@ -43,7 +43,8 @@ def identify(conn: Any, budget: ReadBudget, masker: Masker) -> Server:
     """Ask the server for its version, and a supported one for its session.
 
     These statements go out before there is a report with sections, so an error is raised, not noted: a lost connection
-    or a timeout as the driver's error, the end of the time budget as ``TimeoutError``, no session as ``LookupError``.
+    or a timeout as the driver's error, the end of the time budget as ``TimeoutError``, no session or a text that the
+    driver could not decode as ``LookupError``.
     """
     banner, version = _from_banner(conn, budget, masker) or _from_component(conn, budget, masker) or (None, None)
     if banner is None:
@@ -64,6 +65,8 @@ def _read(conn: Any, budget: ReadBudget, sql: str, cap: int) -> queries.Rows:
     if budget.exhausted():
         raise TimeoutError(queries.out_of_time(_METADATA))
     rows = queries.read(conn, sql, {}, cap, budget)
+    if rows.reason == queries.UNDECODED:
+        raise LookupError(rows.reason)
     if rows.reason:
         raise TimeoutError(queries.out_of_time(_METADATA))
     return rows

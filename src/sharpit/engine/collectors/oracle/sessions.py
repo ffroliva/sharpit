@@ -19,6 +19,7 @@ _NO_TRANSACTIONS = f"{_TRANSACTION} is inaccessible; open transaction ages and u
 _NO_CURSORS = "is inaccessible; per-session open cursor counts are unknown."
 _NO_LOCKS = f"{_LOCK} is inaccessible; enqueue lock modes (TX/TM) could not be read."
 _MORE_OBJECTS = f"Only {_MAX_OBJECTS} objects are looked up by their id; the names of the others are unknown."
+_BLOCKER_GONE = "A session that blocks another was not found; it may have ended or run in another container."
 _BLOCKER = ("blocking_instance", "blocking_session", "final_blocking_instance", "final_blocking_session")
 _LOCK_MODES = {
     "0": "NONE",
@@ -61,7 +62,10 @@ def _missing_blockers(state: State, rows: list[Row]) -> list[Row]:
     found: list[Row] = []
     for sid in list(missing)[:_MAX_BLOCKERS]:
         blocker = state.rows("sessions", _SESSION, sql.SESSION_BY_SID, {"sid": int(sid)}, 1, CONTAINER)
-        found += blocker.values if blocker else []
+        if blocker is not None:
+            found += blocker.values
+            if not blocker.values and blocker.reason is None:
+                state.sections["sessions"].reason(_BLOCKER_GONE)
     return found
 
 

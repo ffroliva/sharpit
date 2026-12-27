@@ -6,7 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from tests.engine.collectors.oracle.fakes import FakeOracleConnection, oracle_error, state
+from tests.engine.collectors.oracle.fakes import FakeOracleConnection, oracle_error, state, undecodable
 
 from sharpit.engine.collectors.oracle import sql_sessions as sql
 from sharpit.engine.collectors.oracle import statements
@@ -55,10 +55,17 @@ def _row(**change: Any) -> tuple[Any, ...]:
     return tuple((dict(zip(COLUMNS, ORDERS[0], strict=True)) | change).values())
 
 
+def _without_text(rows: Rows) -> tuple[tuple[str, ...], Rows]:
+    """The columns and rows of the statement that does not ask for the text."""
+    at = COLUMNS.index("sql_text")
+    return COLUMNS[:at] + COLUMNS[at + 1 :], [row[:at] + row[at + 1 :] for row in rows]
+
+
 def _collect(rows: Rows, *errors: str | None, **options: Any) -> State:
     """``errors`` are the codes of the first statements in the order of the fallback; the next one answers."""
     names = (SCHEMA, AREA, CONTAINER)
-    answers: dict[str, Any] = {getattr(sql, name): (COLUMNS, rows) for name in names}
+    answers: dict[str, Any] = {getattr(sql, name): (COLUMNS, rows) for name in (SCHEMA, AREA)}
+    answers[getattr(sql, CONTAINER)] = _without_text(rows)
     answers |= {getattr(sql, name): oracle_error(code) for name, code in zip(names, errors, strict=False) if code}
     current = state(FakeOracleConnection(answers), **options)
     current.timed = True
@@ -162,22 +169,14 @@ def test_without_the_cursors_the_statements_come_from_the_sql_area() -> None:
     assert (_section(current)["reason"], _section(current)["scope"]) == (None, "SELECTED_SCHEMA")
 
 
-# what the server returns for a statement that no filter by its kind keeps out
-UNFILTERED = [
-    FIRST,
-    "select 1 from dual",
-    "ALTER USER app IDENTIFIED BY " + "".join(["ti", "ger", "42"]),
-    "/* c */ BEGIN NULL; END;",
-]
-
-
 def test_the_statements_of_the_whole_container_have_numbers_and_no_text() -> None:
-    current = _collect([_row(sql_text=text) for text in UNFILTERED], DENIED, DENIED)
+    current = _collect(ORDERS, DENIED, DENIED)
     assert _sent(current) == [SCHEMA, AREA, CONTAINER]
-    assert _texts(current) == [None] * 4
+    assert _texts(current) == [None] * 2
     assert [(s["scope"], s["schemaName"], s["bufferGets"]) for s in current.statements] == [
-        ("CONTAINER", None, "4000")
-    ] * 4
+        ("CONTAINER", None, "4000"),
+        ("CONTAINER", None, "800"),
+    ]
     section = _section(current)
     assert (section["status"], section["scope"]) == ("AVAILABLE", "CONTAINER")
     assert section["reason"] == (
@@ -289,6 +288,29 @@ def test_more_statements_than_the_limit_are_truncated() -> None:
     current = _collect(ORDERS, limits=RowLimits(max_statements=1))
     assert [s["sqlId"] for s in current.statements] == ["sql0000000001"]
     assert _section(current)["truncated"] is True
+
+
+HIDDEN = "SELECT * FROM t WHERE a = 'hunter2"
+BROKEN = undecodable(HIDDEN)
+UNDECODED = "The driver could not decode a text; completed rows are retained and remaining rows are unknown."
+
+
+@pytest.mark.parametrize(
+    ("answer", "kept"),
+    [((COLUMNS, [ORDERS[0], BROKEN, ORDERS[1]]), ["sql0000000001"]), (BROKEN, [])],
+    ids=["while the rows are fetched", "while the statement is sent"],  # the asyncio adapter fetches when it sends
+)
+def test_a_text_that_cannot_be_decoded_does_not_end_the_read(answer: Any, kept: list[str]) -> None:
+    current, raised = state(FakeOracleConnection({getattr(sql, SCHEMA): answer})), None
+    try:
+        statements.collect(current)
+    except UnicodeError as error:
+        raised = error
+    assert raised is None
+    assert [s["sqlId"] for s in current.statements] == kept
+    assert (_section(current)["status"], _section(current)["reason"]) == ("AVAILABLE", UNDECODED)
+    assert data_source(current)["status"] == "PARTIAL"
+    assert "hunter2" not in str(data_source(current))
 
 
 def test_a_schema_that_is_not_known_has_no_ranking() -> None:

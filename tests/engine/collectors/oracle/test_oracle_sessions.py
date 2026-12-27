@@ -6,7 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from tests.engine.collectors.oracle.fakes import FakeOracleConnection, budget, oracle_error, state
+from tests.engine.collectors.oracle.fakes import FakeOracleConnection, budget, oracle_error, state, undecodable
 
 from sharpit.engine.collectors.oracle import sessions
 from sharpit.engine.collectors.oracle import sql_sessions as sql
@@ -168,6 +168,33 @@ def test_a_blocker_outside_the_list_is_looked_up() -> None:
         ("99", "VALID", "1", "7"),
         ("7", None, None, None),
     ]
+
+
+GONE = "A session that blocks another was not found; it may have ended or run in another container."
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        (_users(), GONE),
+        (_users({"sid": 7}), None),
+        (oracle_error("ORA-00942"), "Object SYS.V_$SESSION is missing or inaccessible to the connected account."),
+        (
+            undecodable("hunter2"),
+            "The driver could not decode a text; completed rows are retained and remaining rows are unknown.",
+        ),
+    ],
+    ids=["gone", "found", "denied", "not decoded"],
+)
+def test_a_blocker_that_was_looked_up_and_not_found_is_stated(answer: Answer, reason: str | None) -> None:
+    current = state(FakeOracleConnection({sql.SESSIONS: _users(_blocked(99, by=7)), sql.SESSION_BY_SID: answer}))
+    current.instance_number, raised = "1", None
+    try:
+        sessions.collect(current)
+    except UnicodeError as error:
+        raised = error
+    assert raised is None
+    assert _section(current)["reason"] == reason
 
 
 @pytest.mark.parametrize(("blockers", "truncated"), [(10, False), (11, True)])
@@ -463,7 +490,7 @@ def test_sessions_that_were_not_read(code: str, status: str, granted: bool) -> N
     ],
 )
 def test_a_denied_view_beside_the_sessions_is_named(statement: str, reason: str) -> None:
-    waiting = WAITING | _blocked(99, by=7)
+    waiting = WAITING | (_blocked(99, by=7) if statement == "SESSION_BY_SID" else {})
     current = _collect(waiting, answers={getattr(sql, statement): oracle_error("ORA-00942")})
     assert _column(current, "sid") == ["99"]
     assert (_section(current)["status"], _section(current)["reason"]) == ("AVAILABLE", reason)
