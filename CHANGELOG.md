@@ -7,6 +7,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The runtime journal records the `orm` source: one event for each SQLAlchemy ORM session of a request, with its
+  statements, connection acquisitions, flushes (automatic, explicit, and at a commit), flush time without the statements,
+  and the largest number of entities seen in its identity map, which is a lower bound. Entities, parameters and
+  statements are never recorded. The request profile in Live Activity and the route latency outliers show these numbers.
+  Sessions of `AsyncSession`, `scoped_session` and subclasses of `Session` are included. The listeners need SQL tracing
+  on and `sqlalchemy.orm` imported by the time the application starts.
 - `SHARPIT_RUNTIME_JOURNAL_SAMPLING_ENABLED=true`, ported from BootUI, records only some of the requests while more than
   `SHARPIT_RUNTIME_JOURNAL_SAMPLING_THRESHOLD_PER_SECOND` (100) arrive in a second, down to about
   `SHARPIT_RUNTIME_JOURNAL_SAMPLING_TARGET_PER_SECOND` (50) and at least
