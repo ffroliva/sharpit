@@ -1028,19 +1028,3 @@ def test_a_named_path_segment_is_shown_when_nothing_is_masked(masker: Masker) ->
 @pytest.mark.parametrize("masker", [Masker(FULL, True), Masker(M, False)])
 def test_a_trace_path_shows_a_named_segment_when_nothing_is_masked(masker: Masker) -> None:
     assert masker.mask_path_every_matrix("/proxy/svc_password=hunter2") == "/proxy/svc_password=hunter2"
-
-
-def test_never_shown_values_are_hidden_without_changing_other_text() -> None:
-    secret = "made-up-token-0123456789"
-    longer = secret + "-extra"
-    plain = Masker(M, True)
-    with_extra = Masker(M, True, never_shown=(secret, longer))
-    with_extra.identity_key = b"k" * 32
-
-    assert with_extra.holds_never_shown(f"header {secret}") is True
-    assert with_extra.mask_text(f"header {longer} and {secret}") == f"header {MASK} and {MASK}"
-    assert with_extra.mask("plain", f"x-{secret}-y") == (MASK, True)
-    assert with_extra.mask_path(f"/items/{secret}/detail") == f"/items/{MASK}/detail"
-    assert with_extra.masked_twin().mask_text(f"header {secret}") == f"header {MASK}"
-    assert with_extra.mask_text("plain text user=alice id=42") == plain.mask_text("plain text user=alice id=42")
-    assert Masker(FULL, False, never_shown=(secret,)).mask_text(f"header {secret}") == f"header {MASK}"

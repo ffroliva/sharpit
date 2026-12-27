@@ -2,38 +2,17 @@
 
 from __future__ import annotations
 
-import hashlib
 import re
 from collections import Counter
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from typing import Any, ClassVar, Self, cast
 
 from sharpit.engine.advisors.findings import AdvisorRun, Finding
 from sharpit.engine.advisors.rules import Severity
-from sharpit.engine.testsession.gates import Budget, unrelaxed_findings
-
-if TYPE_CHECKING:
-    from sharpit.engine.masking import Masker
+from sharpit.engine.testsession.gates import Budget
 
 PHASES = ("setup", "call", "teardown")
-_NODE_TEXT = ("target", "message", "testNodeId", "reason")
-
-
-def owner_of(node_id: str | None) -> str | None:
-    """A 16-hex digest of the owning test's node id; the baseline never stores the id itself."""
-    if node_id is None:
-        return None
-    return hashlib.sha256(node_id.encode("utf-8", "surrogatepass")).hexdigest()[:16]
-
-
-def mask_node_id(node_id: str, masker: Masker) -> str:
-    """Mask a test node id in one place for every report, terminal and worker output."""
-    return masker.mask_text(node_id) or ""
-
-
-def mask_finding_text(dto: dict[str, Any], masker: Masker) -> dict[str, Any]:
-    """A copy of a finding DTO with its test-author and node-id text masked."""
-    return {**dto, **{key: masker.mask_text(dto[key]) or "" for key in _NODE_TEXT if dto.get(key)}}
 
 
 @dataclass(frozen=True)
@@ -197,6 +176,18 @@ class HttpFacts:
         else:
             self.exchanges[key] = 1
 
+    def renamed(self, names: Mapping[str, str]) -> HttpFacts:
+        """The same exchanges with each configured method, route and header by its other name."""
+
+        def name(text: str) -> str:
+            return names.get(text, text)
+
+        return replace(
+            self,
+            exchanges={(name(m), name(r), s, tuple(map(name, p))): c for (m, r, s, p), c in self.exchanges.items()},
+            incomplete={(name(m), name(r)) for m, r in self.incomplete},
+        )
+
     def to_json(self) -> dict[str, Any]:
         return {
             "exchanges": [[m, r, s, list(p), c] for (m, r, s, p), c in sorted(self.exchanges.items())],
@@ -249,7 +240,7 @@ class PhaseFacts:
             "swallowed": [fact.to_json() for fact in self.swallowed],
             "unboundedReads": [fact.to_json() for fact in self.unbounded_reads],
             "statementSites": {k: list(v) for k, v in self.statement_sites.items()},
-            "secretOutputs": [list(v) for v in self.secret_outputs],
+            **({"secretOutputs": self.secret_outputs} if self.secret_outputs else {}),
         }
 
     @classmethod
@@ -282,25 +273,15 @@ class TestFacts:
     findings: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
     http: HttpFacts = field(default_factory=HttpFacts)
     completed: bool | None = None
-    owner: str | None = None  # 16-hex digest of clear node_id when shipped masked from a worker
-    unrelaxed: list[tuple[str, int | None]] | None = None  # (fingerprint, observed) before node_id masking
+    # set by a worker whose payload is masked (``baseline.keep_identity``): what the clear node id and texts gave
+    owner: str | None = None
+    unrelaxed: list[tuple[str, int | None]] | None = None  # (fingerprint, observed)
 
-    def to_json(self, masker: Masker | None = None) -> dict[str, Any]:
+    def to_json(self) -> dict[str, Any]:
         budget = self.budget
-        node_id = self.key.node_id
-        shown_node = mask_node_id(node_id, masker) if masker is not None else node_id
-        owner = self.owner
-        unrelaxed = self.unrelaxed
-        if masker is not None and shown_node != node_id:
-            owner = owner or owner_of(node_id)
-            if unrelaxed is None:
-                unrelaxed = [(f.fingerprint, f.observed) for f in unrelaxed_findings(self)]
-        findings = [mask_finding_text(dto, masker) for dto in self.findings] if masker is not None else self.findings
-        reason = budget.reason if budget is not None else None
-        if reason and masker is not None:
-            reason = masker.mask_text(reason) or ""
-        data: dict[str, Any] = {
-            "nodeId": shown_node,
+        return {
+            **({} if self.owner is None else {"owner": self.owner, "unrelaxed": self.unrelaxed}),
+            "nodeId": self.key.node_id,
             "worker": self.key.worker,
             "attempt": self.key.attempt,
             "outcome": self.outcome,
@@ -314,17 +295,12 @@ class TestFacts:
                 "allowSwallowed": budget.allow_swallowed,
                 "allowUnboundedRead": budget.allow_unbounded_read,
                 "unboundedReadFactor": budget.unbounded_read_factor,
-                "reason": reason,
+                "reason": budget.reason,
             },
             "phases": {name: phase.to_json() for name, phase in self.phases.items()},
-            "findings": findings,
+            "findings": self.findings,
             "http": self.http.to_json(),
         }
-        if owner is not None:
-            data["owner"] = owner
-        if unrelaxed is not None:
-            data["unrelaxed"] = [[fingerprint, observed] for fingerprint, observed in unrelaxed]
-        return data
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Self:
@@ -371,11 +347,10 @@ class SessionFacts:
     sqlite_seen: bool = False
     http_unassociated: HttpFacts = field(default_factory=HttpFacts)
 
-    def to_json(self, masker: Masker | None = None) -> dict[str, Any]:
-        warnings = [masker.mask_text(w) or "" for w in self.warnings] if masker is not None else self.warnings
+    def to_json(self) -> dict[str, Any]:
         return {
             "worker": self.worker,
-            "tests": [t.to_json(masker) for t in self.tests],
+            "tests": [t.to_json() for t in self.tests],
             "unattributed": self.unattributed,
             "topUnattributed": self.top_unattributed,
             "unattributedExceptions": self.unattributed_exceptions,
@@ -386,7 +361,7 @@ class SessionFacts:
             "preexisting": self.preexisting,
             "aliases": self.aliases,
             "advisorRuns": [r.to_dto() for r in self.advisor_runs],
-            "warnings": warnings,
+            "warnings": self.warnings,
             "exceptionsSourceOk": self.exceptions_source_ok,
             "sqliteSeen": self.sqlite_seen,
             "httpUnassociated": self.http_unassociated.to_json(),

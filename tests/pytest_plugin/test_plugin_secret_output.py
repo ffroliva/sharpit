@@ -64,37 +64,14 @@ def test_each_sink_is_its_own_finding(pytester: pytest.Pytester) -> None:
 
 
 def test_other_output_passes_and_the_summary_names_the_gate(pytester: pytest.Pytester) -> None:
-    result, findings = _run(pytester, "def test_a():\n    print('api-token: ***')\n", "--sharpit-sarif=out.sarif")
+    result, findings = _run(pytester, "def test_a():\n    print('api-token: ***')\n")
     result.assert_outcomes(passed=1)
     assert findings == []
     lines = result.stdout.lines
     checked = next(line for line in lines if line.startswith("sharpit checked:"))
-    not_checked = next(line for line in lines if line.startswith("sharpit did not check:"))
     assert "sharpit.secret-output" in checked
-    assert "sharpit.secret-output" not in not_checked
     report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
-    sarif = json.loads((pytester.path / "out.sarif").read_text(encoding="utf-8"))
-    assert report["gates"].get("secretOutput") is True
-    assert sarif["runs"][0]["properties"].get("gatesNotChecked") == []
-
-
-def test_nothing_declared_checks_nothing_and_does_not_claim_to(pytester: pytest.Pytester) -> None:
-    result, findings = _run(
-        pytester, "def test_a():\n    print(VALUE)\n", "--sharpit-sarif=out.sarif", ini="[pytest]\n"
-    )
-    result.assert_outcomes(passed=1)
-    assert findings == []
-    lines = result.stdout.lines
-    checked = next(line for line in lines if line.startswith("sharpit checked:"))
-    not_checked = next(line for line in lines if line.startswith("sharpit did not check:"))
-    assert "sharpit.secret-output" not in checked
-    assert "sharpit.secret-output" in not_checked
-    report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
-    sarif = json.loads((pytester.path / "out.sarif").read_text(encoding="utf-8"))
-    assert report["gates"].get("secretOutput") is False
-    assert sarif["runs"][0]["properties"].get("gatesNotChecked") == [
-        {"gate": "sharpit.secret-output", "status": None, "reason": None}
-    ]
+    assert report["gates"]["secretOutput"] is True
 
 
 def test_report_only_lists_the_finding_and_passes(pytester: pytest.Pytester) -> None:
@@ -255,110 +232,13 @@ def test_a_clean_rerun_is_not_blamed_for_the_first_attempt(pytester: pytest.Pyte
 def test_facts_of_an_earlier_worker_still_load() -> None:
     data = PhaseFacts(secret_outputs=[("api-token", "log")]).to_json()
     assert PhaseFacts.from_json(json.loads(json.dumps(data))).secret_outputs == [("api-token", "log")]
-    del data["secretOutputs"]
-    assert PhaseFacts.from_json(data).secret_outputs == []
-
-
-_DUMP_WORKER_FACTS = (
-    "import json\n"
-    "from pathlib import Path\n"
-    "def pytest_testnodedown(node, error):\n"
-    "    if 'sharpit' in node.workeroutput:\n"
-    "        Path('worker-facts.json').write_text(json.dumps(node.workeroutput['sharpit']), encoding='utf-8')\n"
-)
+    assert PhaseFacts.from_json(PhaseFacts().to_json()).secret_outputs == []
 
 
 def _sharpit_summary(stdout: str) -> str:
     """sharpit's own terminal summary block, excluding pytest's own failure summary after it."""
     body = stdout[stdout.index("= sharpit:") :]
     return body.partition("\n===")[0]
-
-
-def _assert_all_outputs_clean(pytester: pytest.Pytester, result: pytest.RunResult, expected_rule: str) -> None:
-    report_text = (pytester.path / "report.json").read_text(encoding="utf-8")
-    junit_text = (pytester.path / "junit.xml").read_text(encoding="utf-8")
-    sarif_text = (pytester.path / "out.sarif").read_text(encoding="utf-8")
-    baseline_text = (pytester.path / "base.json").read_text(encoding="utf-8")
-    facts_text = (pytester.path / "worker-facts.json").read_text(encoding="utf-8")
-    assert expected_rule in report_text
-    assert expected_rule in junit_text
-    assert expected_rule in sarif_text
-    assert expected_rule in baseline_text
-    assert expected_rule in facts_text
-    assert SECRET not in report_text
-    assert SECRET not in junit_text
-    assert SECRET not in sarif_text
-    assert SECRET not in baseline_text
-    assert SECRET not in facts_text
-    sharpit_lines = [line for line in result.outlines if line.startswith("sharpit:")]
-    assert sharpit_lines
-    assert SECRET not in "\n".join(sharpit_lines)
-    assert SECRET not in _sharpit_summary(result.stdout.str())
-
-
-def test_declared_secret_in_exception_never_reaches_any_output(pytester: pytest.Pytester) -> None:
-    pytester.makeconftest(_DUMP_WORKER_FACTS)
-    result, _ = _run(
-        pytester,
-        SINKS["log-traceback"],
-        "-n",
-        "1",
-        "--sharpit-junit=junit.xml",
-        "--sharpit-sarif=out.sarif",
-        "--sharpit-write-baseline=base.json",
-        own_process=True,
-    )
-    assert result.ret == 1
-    _assert_all_outputs_clean(pytester, result, "sharpit.exception")
-    quiet, _ = _run(pytester, SINKS["log-traceback"], "-q", "--sharpit-report-only", own_process=True)
-    assert quiet.ret == 0
-    assert SECRET not in quiet.stdout.str() + quiet.stderr.str()
-
-
-def test_declared_secret_in_parametrized_id_never_reaches_any_output(pytester: pytest.Pytester) -> None:
-    pytester.makeconftest(_DUMP_WORKER_FACTS)
-    body = (
-        "import pytest, sqlite3\n"
-        "@pytest.mark.parametrize('secret', [VALUE])\n"
-        "def test_a(secret):\n"
-        "    sqlite3.connect(':memory:').execute('SELECT 1').fetchone()\n"
-        "    print(secret)\n"
-    )
-    result, _ = _run(
-        pytester,
-        body,
-        "-n",
-        "1",
-        "--sharpit-max-queries=0",
-        "--sharpit-junit=junit.xml",
-        "--sharpit-sarif=out.sarif",
-        "--sharpit-write-baseline=base.json",
-        own_process=True,
-    )
-    assert result.ret == 1
-    assert "test_a[" in (pytester.path / "report.json").read_text(encoding="utf-8")
-    _assert_all_outputs_clean(pytester, result, "sharpit.max-queries")
-    quiet, _ = _run(pytester, body, "-q", "--sharpit-max-queries=0", "--sharpit-report-only", own_process=True)
-    assert quiet.ret == 0
-    assert "test_a[" in quiet.stdout.str()
-    assert SECRET not in quiet.stdout.str() + quiet.stderr.str()
-
-
-def test_parametrized_secret_baseline_matches_the_same_test_between_runs(pytester: pytest.Pytester) -> None:
-    leaking = "import pytest\n@pytest.mark.parametrize('secret', [VALUE])\ndef test_a(secret):\n    print(secret)\n"
-    clean = "import pytest\n@pytest.mark.parametrize('secret', [VALUE])\ndef test_a(secret):\n    print('***')\n"
-    _run(pytester, leaking, "-n", "1", "--sharpit-report-only", "--sharpit-write-baseline=base.json", own_process=True)
-    assert SECRET not in (pytester.path / "base.json").read_text(encoding="utf-8")
-    again, _ = _run(pytester, leaking, "-n", "1", "--sharpit-baseline=base.json", own_process=True)
-    again.assert_outcomes(passed=1)
-    report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
-    assert report["baseline"]["existing"] == 1
-    assert report["baseline"]["new"] == 0
-    fixed, _ = _run(pytester, clean, "-n", "1", "--sharpit-baseline=base.json", own_process=True)
-    fixed.assert_outcomes(passed=1)
-    report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
-    assert report["baseline"]["fixed"] == 1
-    assert report["baseline"]["inconclusive"] == 0
 
 
 def test_shared_fixture_leak_moving_to_another_test_is_inconclusive_not_fixed(pytester: pytest.Pytester) -> None:

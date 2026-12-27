@@ -77,7 +77,7 @@
         "failOnSeverity": {"enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]},
         "allowUnknown": {"type": "boolean"},
         "maxUnattributedPercent": {"type": "number"},
-        "secretOutput": {"type": "boolean"}
+        "secretOutput": {"const": true, "description": "Present when a made-up secret is declared."}
       }
     },
     "sources": {"type": "array", "items": {"$ref": "#/$defs/source"}},

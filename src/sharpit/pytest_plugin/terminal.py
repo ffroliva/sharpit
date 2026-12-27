@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
 from sharpit.engine.advisors.registry import ADVISORS
-from sharpit.engine.testsession.facts import SessionFacts, mask_node_id
+from sharpit.engine.testsession.baseline import owners_of
+from sharpit.engine.testsession.facts import SessionFacts, TestFacts
 from sharpit.engine.testsession.gates import ADVISOR as TEST_RUNTIME_GATES
-from sharpit.engine.testsession.gates import GATE_IDS, SWALLOWED, TEST_DOUBLE_NOTE
-from sharpit.engine.testsession.outcome import deciding, unchecked_advisors, unchecked_gates
+from sharpit.engine.testsession.gates import GATE_IDS, SECRET_OUTPUT, SWALLOWED, TEST_DOUBLE_NOTE
+from sharpit.engine.testsession.outcome import deciding, unchecked_advisors
 from sharpit.engine.testsession.report import TEST_RUNTIME, finding_fails
+from sharpit.engine.testsession.sink import report_masker
 from sharpit.pytest_plugin.apps import AUTODETECT, DETECTED_BY, skip_reason
+from sharpit.pytest_plugin.secret_output import shown
 from sharpit.pytest_plugin.swallowed import SOURCE as SWALLOWED_SOURCE
 
 
@@ -26,6 +29,7 @@ def pytest_terminal_summary(terminalreporter: Any, exitstatus: int, config: Any)
     state = plugin._state(config)
     if state is None:
         return
+    terminalreporter = _Shown(terminalreporter, state)
     try:
         terminalreporter.write_sep("=", f"sharpit: {data['status']}")
         if (notice := app_notice(getattr(state, "autodetected", None), state.options.require_app, data)) is not None:
@@ -35,20 +39,30 @@ def pytest_terminal_summary(terminalreporter: Any, exitstatus: int, config: Any)
         plugin._refresh_report_after_hook_failure(state, config, plugin._record_hook_failure(state.sink, exc))
 
 
+class _Shown:
+    """The terminal reporter; every line of the summary goes through the boundary here."""
+
+    def __init__(self, reporter: Any, state: Any) -> None:
+        self._reporter, self._state = reporter, state
+
+    def write_line(self, line: str) -> None:
+        self._reporter.write_line(shown(self._state, line))
+
+    def write_sep(self, sep: str, title: str) -> None:
+        self._reporter.write_sep(sep, shown(self._state, title))
+
+
 def _write_summary(terminalreporter: Any, config: Any, state: Any, plugin: Any, data: dict[str, Any]) -> None:
     terminalreporter.write_line(f"status: {data['status']}")
     terminalreporter.write_line(f"tests with findings: {sum(1 for test in data['tests'] if test['findings'])}")
-    parts = state.parts if plugin._xdist_controller(config, state) else [state.sink.facts]
     fail_on = data["gates"]["failOnSeverity"]
     failing = [f for f in data["findings"] if finding_fails(f, fail_on)]
-    would_fail = (
-        _would_fail(data, fail_on, [test for part in parts for test in part.tests])
-        if state.options.report_only
-        else None
-    )
+    parts = state.parts if plugin._xdist_controller(config, state) else [state.sink.facts]
+    tests = [test for part in parts for test in part.tests]
+    would_fail = _would_fail(data, fail_on, tests) if state.options.report_only else None
     notes = [f for f in data["findings"] if f["advisor"] != TEST_RUNTIME and not finding_fails(f, fail_on)]
-    shown = data["findings"] if state.options.verbose else failing
-    counts = plugin.Counter(finding["ruleId"] for finding in shown)  # facade seam: monkeypatchable
+    listed = data["findings"] if state.options.verbose else failing
+    counts = plugin.Counter(finding["ruleId"] for finding in listed)  # facade seam: monkeypatchable
     terminalreporter.write_line("gate counts:")
     for rule, count in sorted(counts.items()):
         terminalreporter.write_line(f"  {rule}: {count}")
@@ -57,10 +71,9 @@ def _write_summary(terminalreporter: Any, config: Any, state: Any, plugin: Any, 
         (test for test in data["tests"] if test["findings"]),
         key=lambda test: (-len(test["findings"]), test["nodeId"]),
     )[:5]
+    masker = report_masker()  # counts above use the clear ids; a printed node id is masked like the report's
     for test in worst:
-        terminalreporter.write_line(
-            f"  {mask_node_id(test['nodeId'], state.sink.masker)}: {len(test['findings'])} finding(s)"
-        )
+        terminalreporter.write_line(f"  {masker.mask_text(test['nodeId'])}: {len(test['findings'])} finding(s)")
     if not worst:
         terminalreporter.write_line("  (none)")
     swallowed_to_show = (
@@ -70,7 +83,7 @@ def _write_summary(terminalreporter: Any, config: Any, state: Any, plugin: Any, 
             f for f in data["findings"] if finding_fails(f, fail_on) or (f["ruleId"] == SWALLOWED and f.get("reason"))
         ]
     )
-    _write_swallowed(terminalreporter, swallowed_to_show)
+    _write_swallowed(terminalreporter, swallowed_to_show, owners_of(tests))
     path = config.option.sharpit_report or config.getini("sharpit_report")
     terminalreporter.write_line(f"report: {path}")
     if notes and not state.options.verbose:
@@ -79,19 +92,22 @@ def _write_summary(terminalreporter: Any, config: Any, state: Any, plugin: Any, 
         terminalreporter.write_line(f"warning: {warning}")
     if would_fail is not None:
         terminalreporter.write_line(f"sharpit report-only: {would_fail} tests would fail, status {data['status']}")
-    capture_note = _swallowed_capture_note(parts, len(state.missing_workers))
-    _write_coverage(terminalreporter, data, capture_note=capture_note)
+    _write_coverage(terminalreporter, data, capture_note=_swallowed_capture_note(parts, len(state.missing_workers)))
 
 
-def _write_swallowed(terminalreporter: Any, findings: list[dict[str, Any]]) -> None:
+def _write_swallowed(
+    terminalreporter: Any, findings: list[dict[str, Any]], owners: Mapping[str, str] | None = None
+) -> None:
     """List swallowed-exception clauses with their distinct test counts; test-double notes appear when applicable."""
-    clauses: dict[str, dict[str, bool]] = {}  # location -> test node id -> whether a test double raised it there
+    clauses: dict[
+        str, dict[str, bool]
+    ] = {}  # location -> test (its owner when its id came masked) -> whether a test double raised it there
     reasons: dict[str, dict[str, str]] = {}
     for finding in findings:
         if finding["ruleId"] != SWALLOWED:
             continue
         doubles = clauses.setdefault(finding["target"], {})
-        node = finding["testNodeId"]
+        node = (owners or {}).get(finding.get("fingerprint", "")) or finding["testNodeId"]
         # a test counts once per clause; one real raise among its attempts clears the note
         doubles[node] = doubles.get(node, True) and TEST_DOUBLE_NOTE in finding["message"]
         if finding.get("reason"):
@@ -137,59 +153,34 @@ def _swallowed_capture_note(parts: list[SessionFacts], missing_workers: int) -> 
     return f". {SWALLOWED} not attached on {len(unavailable)} of {len(parts) + missing_workers} processes: {reasons}"
 
 
-def _write_coverage(
-    terminalreporter: Any, data: dict[str, Any], *, gate_ids: Sequence[str] | None = None, capture_note: str = ""
-) -> None:
+def _write_coverage(terminalreporter: Any, data: dict[str, Any], *, capture_note: str = "") -> None:
     # advisors disabled leave no assessed app in the report, so the report alone decides
-    not_ran_gates = unchecked_gates(data) if gate_ids is None else [g for g in GATE_IDS if g not in gate_ids]
-    active_gates = [g for g in GATE_IDS if g not in not_ran_gates] if gate_ids is None else list(gate_ids)
     try:
         not_ran = unchecked_advisors(data)
         ran = sorted(spec.id for spec in ADVISORS if spec.id not in {*not_ran, TEST_RUNTIME_GATES})
-        checked = [f"{TEST_RUNTIME_GATES} gates ({', '.join(active_gates)})"]
+        # the secret gate is off, and not listed, until a value is declared
+        gates = [g for g in GATE_IDS if g != SECRET_OUTPUT or data.get("gates", {}).get("secretOutput")]
+        checked = [f"{TEST_RUNTIME_GATES} gates ({', '.join(gates)})"]
         checked.extend(f"{_advisor_name(advisor)} advisor" for advisor in ran)
         unchecked = [_advisor_name(advisor) for advisor in not_ran]
         terminalreporter.write_line(f"sharpit checked: {', '.join(checked)}{capture_note}")
     except Exception:  # noqa: BLE001
         terminalreporter.write_line("sharpit could not list what it checked")
         unchecked = [_advisor_name(spec.id) for spec in ADVISORS if spec.id != TEST_RUNTIME_GATES]
-    did_not = [", ".join(unchecked)] if unchecked else []
-    did_not.extend(not_ran_gates)
-    did_not.extend(
-        (
-            "routes and SQL your tests did not exercise",
-            "security testing (sharpit does no attack or penetration testing)",
-        )
+    terminalreporter.write_line(
+        "sharpit did not check: "
+        f"{', '.join(unchecked)}; routes and SQL your tests did not exercise; "
+        "security testing (sharpit does no attack or penetration testing)"
     )
-    terminalreporter.write_line(f"sharpit did not check: {'; '.join(did_not)}")
 
 
 def _advisor_name(advisor: str) -> str:
     return "REST API" if advisor == "rest-api" else advisor
 
 
-def _would_fail(data: dict[str, Any], fail_on: str, tests: Sequence[Any] = ()) -> int:
-    findings = {finding["fingerprint"]: finding for finding in data["findings"]}
-    if tests:
-        return sum(
-            any(
-                finding_fails(findings[finding["fingerprint"]], fail_on)
-                for finding in test.findings
-                if finding["fingerprint"] in findings
-            )
-            for test in deciding(tests)
-        )
-    latest: dict[tuple[str, str], dict[str, Any]] = {}
-    for test in data["tests"]:
-        key = (test["nodeId"], test["worker"])
-        if key not in latest or test["attempt"] >= latest[key]["attempt"]:
-            latest[key] = test
-    return sum(
-        any(
-            finding_fails(findings[fingerprint], fail_on) for fingerprint in test["findings"] if fingerprint in findings
-        )
-        for test in latest.values()
-    )
+def _would_fail(data: dict[str, Any], fail_on: str, tests: Sequence[TestFacts]) -> int:
+    failing = {finding["fingerprint"] for finding in data["findings"] if finding_fails(finding, fail_on)}
+    return sum(any(finding["fingerprint"] in failing for finding in test.findings) for test in deciding(tests))
 
 
 def app_notice(names: list[str] | None, require_app: bool, data: dict[str, Any]) -> str | None:

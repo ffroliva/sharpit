@@ -74,22 +74,23 @@ def record_call_completion(test: Any, report: Any) -> None:
 
 
 def _phase_leaks(
-    item: Any, test: Any, report_obj: Any, canaries: tuple[tuple[str, str], ...]
+    item: Any, test: Any, report: Any, canaries: tuple[tuple[str, str], ...]
 ) -> list[tuple[str, str]] | None:
-    """Record phase state and return declared-secret leaks, or None when no gate evaluation runs for this report."""
-    if report_obj.when != "call":
-        record_other_phase(test, report_obj)
-        if report_obj.when == "teardown":
-            item.stash[_SECTIONS_BEFORE] = len(report_obj.sections)
-            return None
-        # a test that stops in its setup has no call report to carry the finding
-        if report_obj.passed:
-            return None
-        found = secret_output.leaks(report_obj, canaries, item.stash.get(_SECTIONS_BEFORE, 0))
-        return found or None
-    record_call_completion(test, report_obj)
-    test.outcome = report_obj.outcome
-    return secret_output.leaks(report_obj, canaries, item.stash.get(_SECTIONS_BEFORE, 0))
+    """Record the phase; its declared-secret leaks, or None when the gates do not run for this report."""
+    call = report.when == "call"
+    if call:
+        record_call_completion(test, report)
+        test.outcome = report.outcome
+    else:
+        record_other_phase(test, report)
+    if not canaries:
+        return [] if call else None
+    if report.when == "teardown":
+        item.stash[_SECTIONS_BEFORE] = len(report.sections)
+    if not call and (report.when == "teardown" or report.passed):
+        return None
+    found = secret_output.leaks(report, canaries, item.stash.get(_SECTIONS_BEFORE, 0))
+    return found if call else found or None  # a test that stops in its setup has no call report to carry a leak
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -136,13 +137,13 @@ def pytest_runtest_makereport(item: Any, call: Any) -> Any:
             if warning not in state.sink.facts.warnings:
                 state.sink.facts.warnings.append(warning)
         messages = [
-            f"sharpit: {finding.rule_id}: {state.sink.masker.mask_text(finding.message) or ''}"
+            f"sharpit: {finding.rule_id}: {finding.message}"
             for finding in findings
             if plugin.gates.fails(finding.to_dto()) and not state.options.report_only
         ]
         if messages:
             report_obj.longrepr = f"{report_obj.longrepr}\n" if report_obj.failed else ""
-            report_obj.longrepr = f"{report_obj.longrepr}{'\n'.join(messages)}"
+            report_obj.longrepr = f"{report_obj.longrepr}{secret_output.shown(state, '\n'.join(messages))}"
             report_obj.outcome = "failed"
             test.outcome = "failed" if report_obj.when == "call" else "error"
     except Exception as exc:  # noqa: BLE001
@@ -204,13 +205,13 @@ def _finish_worker(plugin: Any, state: Any, session: Any, local_partial: dict[st
         plugin._record_hook_failure(state.sink, exc)
     plugin._advisors(state)
     try:
-        session.config.workeroutput["sharpit"] = state.sink.facts.to_json(state.sink.masker)
-        session.config.workeroutput["sharpit_partial"] = {
-            key: value for key, value in local_partial.items() if key not in {"collected", "run"}
-        }
+        secret_output.keep_identities(state, state.sink.facts)
+        sent: dict[str, Any] = {"sharpit": state.sink.facts.to_json()}
+        sent["sharpit_partial"] = {k: v for k, v in local_partial.items() if k not in {"collected", "run"}}
         names = getattr(state, "autodetected", None)
         snapshot = names is None and state.options.advisors and not state.options.app
-        session.config.workeroutput[APPS_KEY] = {"names": names, "snapshot": snapshot}
+        sent[APPS_KEY] = {"names": names, "snapshot": snapshot}
+        session.config.workeroutput.update(secret_output.shown(state, sent))
     except Exception as exc:  # noqa: BLE001
         plugin._record_hook_failure(state.sink, exc)
 

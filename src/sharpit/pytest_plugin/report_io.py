@@ -17,6 +17,7 @@ from sharpit.engine.testsession import baseline as baseline_io
 from sharpit.engine.testsession import gates, outcome, report, sarif
 from sharpit.engine.testsession.facts import TestFacts, finding_from
 from sharpit.engine.testsession.finish import HOOK_FAILURE_PREFIX, GateOptions, finish, masked_report
+from sharpit.pytest_plugin import secret_output
 
 
 def write_report(state: Any, session: Any, exitstatus: int) -> None:
@@ -58,7 +59,6 @@ def write_report(state: Any, session: Any, exitstatus: int) -> None:
             version=__version__,
             now_ms=time.time_ns() // 1_000_000,
             warnings=warnings,
-            masker=sink.masker,
         )
         tests = [test for part in parts for test in part.tests]
         _apply_baseline(state, data, tests)
@@ -67,9 +67,9 @@ def write_report(state: Any, session: Any, exitstatus: int) -> None:
         write_report_files(state, data)
         refusal = _baseline_refusal(state, data, exitstatus, tests)
         if refusal and exitstatus == 0:
-            raise pytest.UsageError(refusal)
+            raise secret_output.usage_error(refusal, state.options.canaries)
         if refusal:  # said here, as pytest prints no summary after an internal error, and its status is kept
-            sys.stderr.write(f"ERROR: {refusal}\n")
+            sys.stderr.write(f"ERROR: {secret_output.shown(state, refusal)}\n")
         elif not _write_baseline(state, data, tests):  # last, so that no other failed write follows a replaced baseline
             _write_sarif(state, data, sink.masker)
             write_report_files(state, data)
@@ -92,7 +92,7 @@ def write_report(state: Any, session: Any, exitstatus: int) -> None:
 
 def write_report_files(state: Any, data: dict[str, Any]) -> None:
     """The JSON and JUnit reports, written from one masked copy: every report file goes through here."""
-    written = masked_report(data, state.sink.masker)
+    written = secret_output.shown(state, masked_report(data))
     report.write_json(state.options.report, written)
     if state.options.junit:
         report.write_junit(state.options.junit, written, allow_unknown=_allows_unknown(state, data))
@@ -157,7 +157,7 @@ def _apply_baseline(state: Any, data: dict[str, Any], tests: Sequence[TestFacts]
         in_part=in_part,
         tests=tests,
         incomplete=_incomplete_rules(data),
-        declared_secrets=frozenset(label for label, _ in state.options.canaries),
+        declared=[label for label, _ in state.options.canaries],
     )
     state.baseline_carried = comparison.carried
     by_fingerprint = {finding.fingerprint: finding for finding in comparison.findings}
@@ -220,7 +220,7 @@ def _write_sarif(state: Any, data: dict[str, Any], masker: Any) -> None:
     if not state.options.sarif:
         return
     try:
-        sarif.write_sarif(state.options.sarif, data, masker)
+        sarif.write_sarif(state.options.sarif, secret_output.shown(state, data), masker)
     except OSError as exc:
         _unknown(data, f"SARIF write failed: {exc}")
 
@@ -235,18 +235,17 @@ def _unknown(data: dict[str, Any], reason: str) -> None:
         data["statusReasons"] = list(data["unknownReasons"])
 
 
-def _write_baseline(state: Any, data: dict[str, Any], tests: Sequence[TestFacts] = ()) -> bool:
+def _write_baseline(state: Any, data: dict[str, Any], tests: Sequence[TestFacts]) -> bool:
     """Whether nothing failed; a failure is added to the report."""
     if not state.options.write_baseline:
         return True
-    owners = {dto["fingerprint"]: test.owner for test in tests if test.owner for dto in test.findings}
     try:
         baseline_io.write(
             state.options.write_baseline,
             [finding_from(finding) for finding in data["findings"]],
             state.baseline_carried,
-            masker=state.sink.masker,
-            owners=owners,
+            owners=baseline_io.owners_of(tests),
+            redact=lambda payload: secret_output.shown(state, payload),
         )
     except (OSError, ValueError) as exc:
         _unknown(data, f"baseline write failed: {exc}")

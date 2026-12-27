@@ -8,14 +8,13 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal, NamedTuple, cast
+from typing import Any, Literal, NamedTuple
 
 from sharpit.engine.advisors.findings import AdvisorRun, Finding, assessed_in_part, partial_notes
 from sharpit.engine.advisors.registry import ADVISORS
 from sharpit.engine.advisors.rules import severity_rank
 from sharpit.engine.testsession.facts import SessionFacts, TestFacts
 from sharpit.engine.testsession.gates import ADVISOR as TEST_RUNTIME_GATES
-from sharpit.engine.testsession.gates import SECRET_OUTPUT
 
 type Status = Literal["pass", "fail", "unknown"]
 
@@ -288,14 +287,6 @@ def unchecked_advisors(report: Mapping[str, Any]) -> list[str]:
         if any(app.get("status") in _ASSESSED for app in advisor["apps"])
     }
     return [spec.id for spec in ADVISORS if spec.id not in checked and spec.id != TEST_RUNTIME_GATES]
-
-
-def unchecked_gates(report: Mapping[str, Any]) -> list[str]:
-    """Test-runtime gate ids that did not run: the terminal's and SARIF's one list."""
-    gates = report.get("gates")
-    if isinstance(gates, Mapping) and cast("Mapping[str, Any]", gates).get("secretOutput") is False:
-        return [SECRET_OUTPUT]
-    return []
 
 
 def _plural(count: int, noun: str) -> str:

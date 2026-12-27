@@ -190,7 +190,7 @@ def _http_security(
     return observe, headers, statuses
 
 
-def _canaries(config: Any, option: Any) -> tuple[tuple[str, str], ...]:
+def declared(config: Any, option: Any) -> tuple[tuple[str, str], ...]:
     try:
         lines = list(config.getini(secret_output.INI))
     except (ValueError, KeyError):
@@ -202,13 +202,20 @@ def _canaries(config: Any, option: Any) -> tuple[tuple[str, str], ...]:
         return ()
     if getattr(option, "capture", None) == "no":
         raise ValueError(f"{secret_output.INI} needs captured output: remove -s (--capture=no)")
-    for plugin in ("capture", "capturemanager", "logging", "logging-plugin"):
-        if config.pluginmanager.is_blocked(plugin):
-            raise ValueError(f"{secret_output.INI} needs pytest's {plugin} plugin: remove -p no:{plugin}")
     return canaries
 
 
 def resolve(config: Any) -> PluginOptions:
+    try:
+        return _resolve(config)
+    except (TypeError, ValueError, pytest.UsageError) as exc:  # the text can repeat a setting that holds the value
+        canaries = declared(config, getattr(config, "known_args_namespace", config.option))
+        if not canaries:
+            raise
+        raise ValueError(str(secret_output.usage_error(str(exc), canaries))) from None
+
+
+def _resolve(config: Any) -> PluginOptions:
     from sharpit.pytest_plugin.session import register_worker_apps  # lazy: keeps options import-light
 
     # the facade's pytest_configure resolves first on every process, the xdist controller included
@@ -252,5 +259,5 @@ def resolve(config: Any) -> PluginOptions:
         required_headers,
         expected_statuses,
         bool(_value(config, option, "require_reason", False)),
-        _canaries(config, option) if enabled else (),
+        declared(config, option) if enabled else (),
     )

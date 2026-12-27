@@ -347,8 +347,10 @@ def _entry_of(tmp_path, rule: str, node: str = OWN) -> baseline.Baseline:
     return _baseline_of(tmp_path, _old_finding(rule, node))
 
 
-def _compare(old: baseline.Baseline, *tests, current=(), incomplete=()) -> baseline.Comparison:
-    return baseline.compare(list(current), old, partial=False, tests=list(tests), incomplete=incomplete)
+def _compare(old: baseline.Baseline, *tests, current=(), incomplete=(), declared=()) -> baseline.Comparison:
+    return baseline.compare(
+        list(current), old, partial=False, tests=list(tests), incomplete=incomplete, declared=declared
+    )
 
 
 def _reasons(result: baseline.Comparison) -> list[str]:
@@ -926,36 +928,37 @@ def _secret_finding(label: str, sink: str, node: str = OWN) -> Finding:
     )
 
 
-def test_secret_output_new_at_another_test_marks_old_entry_inconclusive(tmp_path: Path) -> None:
-    old = _baseline_of(tmp_path, _secret_finding("api-token", "stdout", OWN))
-    moved = _secret_finding("api-token", "stdout", OTHER)
-    result = _compare(old, _clean(OWN), _clean(OTHER), current=[moved])
+LABELS = ("api-token", "other-token")
+LEAKED = "the same declared secret still reaches that stream in another test"
+
+
+def _leaking(node: str, label: str = "api-token", sink: str = "stdout", **kwargs):
+    return attempt_facts(node, call=PhaseFacts(secret_outputs=[(label, sink)]), **kwargs)
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["new-there", "existing-there"])
+def test_a_secret_still_shown_at_another_test_leaves_the_entry_inconclusive(tmp_path: Path, known: bool) -> None:
+    """A shared fixture's leak belongs to whichever test ran it first: gone from one test proves no fix."""
+    first, second = (_secret_finding("api-token", "stdout", node) for node in (OWN, OTHER))
+    old = _baseline_of(tmp_path, first, *([second] if known else []))
+    result = _compare(old, _clean(OWN), _leaking(OTHER), current=[second], declared=LABELS)
     assert result.fixed == ()
-    assert [entry.owner for entry, _ in result.inconclusive] == [baseline.owner_of(OWN)]
-    assert _reasons(result) == ["the same declared secret reached that stream in another test"]
-    assert [finding.baseline_state for finding in result.findings] == ["new"]
+    assert [entry.owner for entry in result.carried] == [baseline.owner_of(OWN)]
+    assert _reasons(result) == [LEAKED]
 
 
-@pytest.mark.parametrize(
-    "other",
-    [_secret_finding("api-token", "stderr", OTHER), _secret_finding("other-token", "stdout", OTHER)],
-    ids=["different-stream", "different-label"],
-)
-def test_secret_output_new_for_different_label_or_stream_still_fixes_old_entry(tmp_path: Path, other: Finding) -> None:
+def test_a_secret_shown_only_in_an_attempt_that_was_rerun_leaves_the_entry_inconclusive(tmp_path: Path) -> None:
     old = _baseline_of(tmp_path, _secret_finding("api-token", "stdout", OWN))
-    result = _compare(old, _clean(OWN), _clean(OTHER), current=[other])
-    assert [entry.owner for entry in result.fixed or ()] == [baseline.owner_of(OWN)]
-    assert result.inconclusive == ()
+    result = _compare(old, _clean(OWN), _leaking(OTHER), _clean(OTHER, attempt=2), declared=LABELS)
+    assert _reasons(result) == [LEAKED]
 
 
-def test_secret_output_existing_at_another_test_still_fixes_old_entry(tmp_path: Path) -> None:
-    first = _secret_finding("api-token", "stdout", OWN)
-    second = _secret_finding("api-token", "stdout", OTHER)
-    old = _baseline_of(tmp_path, first, second)
-    result = _compare(old, _clean(OWN), _clean(OTHER), current=[second])
+@pytest.mark.parametrize(("label", "sink"), [("api-token", "stderr"), ("other-token", "stdout")])
+def test_another_label_or_stream_still_fixes_the_entry(tmp_path: Path, label: str, sink: str) -> None:
+    old = _baseline_of(tmp_path, _secret_finding("api-token", "stdout", OWN))
+    result = _compare(old, _clean(OWN), _leaking(OTHER, label, sink), declared=LABELS)
     assert [entry.owner for entry in result.fixed or ()] == [baseline.owner_of(OWN)]
     assert result.inconclusive == ()
-    assert [finding.baseline_state for finding in result.findings] == ["existing"]
 
 
 def test_stale_secret_label_in_baseline_does_not_make_other_labels_inconclusive(tmp_path: Path) -> None:

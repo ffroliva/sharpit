@@ -7,7 +7,6 @@ import logging
 import os
 import sys
 from collections import Counter as Counter  # compatibility seam: terminal.py resolves it here
-from collections.abc import Callable
 from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
@@ -28,13 +27,12 @@ from sharpit.engine.capture.correlation import TEST
 from sharpit.engine.capture.lockfree import LockFreeHandler
 from sharpit.engine.collectors.restapi.service import assess as assess  # compatibility seam for apps.py
 from sharpit.engine.sources import dispatch, sqlite
-from sharpit.engine.spi import ApiModel
 from sharpit.engine.sqltext import load_key
 from sharpit.engine.testsession import gates as gates
 from sharpit.engine.testsession import outcome
 from sharpit.engine.testsession.facts import SessionFacts
-from sharpit.engine.testsession.sink import TestSessionSink, report_masker, report_masker_warnings
-from sharpit.pytest_plugin import apps as _apps
+from sharpit.engine.testsession.redact import Redactor
+from sharpit.engine.testsession.sink import TestSessionSink, report_masker_warnings
 from sharpit.pytest_plugin import secret_output
 from sharpit.pytest_plugin.apps import (
     load_app as _load_app,
@@ -147,6 +145,7 @@ class _State:
     partial: bool = False
     baseline_carried: tuple[Any, ...] = ()
     marker_usage_error: str | None = None
+    redact: Redactor | None = None  # None: nothing is declared
 
 
 def _state(config: Any) -> _State | None:
@@ -169,12 +168,12 @@ def pytest_configure(config: Any) -> None:
     try:
         options = resolve(config)
     except (TypeError, ValueError) as exc:
-        raise pytest.UsageError(f"sharpit: {exc}") from exc
+        raise secret_output.usage_error(f"sharpit: {exc}", ()) from exc  # resolve took the values out
     if options.enabled:
         try:
             _validate_activation()
         except ValueError as exc:
-            raise pytest.UsageError(str(exc)) from exc
+            raise secret_output.usage_error(str(exc), options.canaries) from exc
         try:
             _attach(config)  # also covers pytester.runpytest_inprocess, where initial conftests already ran
         except pytest.UsageError:
@@ -192,13 +191,14 @@ def pytest_collection_modifyitems(config: Any, items: list[Any]) -> None:
         for item in items:
             budget_for(item, options.max_queries, require_reason=options.require_reason)
     except pytest.UsageError as exc:
+        error = secret_output.usage_error(str(exc), options.canaries)
         if (state := _state(config)) is not None:
-            state.marker_usage_error = str(exc)
+            state.marker_usage_error = str(error)
         if hasattr(config, "workerinput"):
             # Let xdist complete its scheduling handshake with an empty collection.
             items.clear()
             return
-        raise
+        raise error from None
 
 
 def _validate_activation() -> list[str]:
@@ -271,9 +271,9 @@ def _attach(config: Any) -> None:
     try:
         warnings = _validate_activation()
     except ValueError as exc:
-        raise pytest.UsageError(str(exc)) from exc
+        raise secret_output.usage_error(str(exc), options.canaries) from exc
     worker = getattr(config, "workerinput", {}).get("workerid", "master")
-    sink = TestSessionSink(worker, report_masker(value for _, value in options.canaries))
+    sink = TestSessionSink(worker)
     sink.configure_http(options.http_required_headers, options.http_expected_statuses)
     settings = load_settings({}, os.environ)
     loaded_baseline = None
@@ -316,6 +316,7 @@ def _attach(config: Any) -> None:
         (),
         -1,
         worker_partial_facts=[],
+        redact=secret_output.redactor(options.canaries),
     )
     _active_state = state
     setattr(config, _STATE_ATTR, state)
@@ -375,19 +376,18 @@ def pytest_load_initial_conftests(early_config: Any, parser: Any, args: list[str
         raise
 
 
-def _require_capture_plugins(config: Any) -> None:
-    manager = config.pluginmanager
-    for plugin in ("capturemanager", "logging-plugin"):
-        if not manager.has_plugin(plugin):
-            raise pytest.UsageError(f"sharpit: {secret_output.INI} needs pytest's {plugin} plugin to be registered")
+def _require_capture_plugins(config: Any, canaries: tuple[tuple[str, str], ...]) -> None:
+    for plugin in ("capturemanager", "logging-plugin") if canaries else ():
+        if not config.pluginmanager.has_plugin(plugin):
+            text = f"sharpit: {secret_output.INI} needs pytest's {plugin} plugin; is it disabled with -p no:{plugin}?"
+            raise secret_output.usage_error(text, canaries)
 
 
 def pytest_sessionstart(session: Any) -> None:
     state = _state(session.config)
     if state is None:
         return
-    if state.options.canaries:
-        _require_capture_plugins(session.config)
+    _require_capture_plugins(session.config, state.options.canaries)
     key_errors: list[OSError | ValueError] = []
     try:
         identity_key = (
@@ -567,7 +567,7 @@ def pytest_runtest_teardown(item: Any, nextitem: Any) -> Any:
     finally:
         if phase is not None:
             try:
-                phase[0].sink.snapshot_apps(_model_for(phase[0]))
+                phase[0].sink.snapshot_apps(_model_of)
             except Exception as exc:  # noqa: BLE001
                 _record_hook_failure(phase[0].sink, exc)
         _phase_done(phase)
@@ -606,20 +606,10 @@ def _refresh_report_after_hook_failure(state: _State, config: Any, warning: str)
         _record_hook_failure(state.sink, write_exc)
 
 
-def _model_for(state: _State) -> Callable[[object], ApiModel]:
-    if _model_of is not _apps.model_of:
-        return _model_of
-
-    def _snapshot(app: object) -> ApiModel:
-        return _apps.model_of(app, state.sink.masker)
-
-    return _snapshot
-
-
 def _final_facts(state: _State) -> SessionFacts:
     sink = state.sink
     try:
-        sink.snapshot_apps(_model_for(state), force=True)
+        sink.snapshot_apps(_model_of, force=True)
     except Exception as exc:  # noqa: BLE001
         _record_hook_failure(sink, exc)
     facts = sink.facts
@@ -661,7 +651,9 @@ def _collect_worker_data(state: _State, node: Any, error: Any) -> None:
     else:
         from sharpit.engine.testsession.facts import SessionFacts
 
-        state.parts.append(SessionFacts.from_json(data))
+        part = SessionFacts.from_json(data)
+        secret_output.rename_http(state, part, back=True)
+        state.parts.append(part)
 
 
 def pytest_unconfigure(config: Any) -> None:

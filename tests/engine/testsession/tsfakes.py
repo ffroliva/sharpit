@@ -101,7 +101,6 @@ GATES = {
     "failOnSeverity": "HIGH",
     "allowUnknown": False,
     "maxUnattributedPercent": 10,
-    "secretOutput": False,
 }
 NOW = 1_761_955_200_000
 

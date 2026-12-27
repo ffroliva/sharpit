@@ -705,15 +705,3 @@ def test_a_run_without_a_baseline_has_no_baseline_summary() -> None:
 
 def test_a_log_with_a_baseline_summary_is_schema_valid() -> None:
     assert _errors(to_sarif(_baselined(inconclusive=2, fixed=None), report_masker())) == []
-
-
-def test_an_inactive_secret_output_gate_is_listed_in_gates_not_checked_without_a_note() -> None:
-    off = _report(*map(_passed, ASSESSING)) | {"gates": {"secretOutput": False}}
-    on = _report(*map(_passed, ASSESSING)) | {"gates": {"secretOutput": True}}
-
-    assert _properties(off).get("gatesNotChecked") == [
-        {"gate": "sharpit.secret-output", "status": None, "reason": None}
-    ]
-    assert _notifications(off) == []
-    assert _properties(on).get("gatesNotChecked") == []
-    assert _errors(to_sarif(off, report_masker())) == []

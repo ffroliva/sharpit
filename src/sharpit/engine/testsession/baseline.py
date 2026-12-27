@@ -2,19 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
 from sharpit.engine.advisors.findings import Finding
-from sharpit.engine.masking import Masker
 from sharpit.engine.testsession import gates
-from sharpit.engine.testsession.facts import TestFacts
-from sharpit.engine.testsession.facts import owner_of as owner_of
+from sharpit.engine.testsession.facts import PhaseFacts, TestFacts
 from sharpit.engine.testsession.files import write_text
 from sharpit.engine.testsession.outcome import deciding
 from sharpit.engine.testsession.report import clean_text
@@ -26,6 +25,13 @@ MAX_ENTRIES = 10_000
 _TOO_LARGE = "baseline must be at most 1 MiB"
 _TOO_MANY = f"baseline holds more than {MAX_ENTRIES:,} entries"
 TEST_RUNTIME_PREFIX = "test-runtime:"
+
+
+def owner_of(node_id: str | None) -> str | None:
+    """A 16-hex digest of the owning test's node id; the baseline never stores the id itself."""
+    if node_id is None:
+        return None
+    return hashlib.sha256(node_id.encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
 @dataclass(frozen=True)
@@ -141,19 +147,30 @@ def read(path: Path) -> Baseline:
     return Baseline(entries, raw)
 
 
+_UNRELAXED = gates.Budget(0, False, 0)
 _UNPROVED = {
     "no_owner": "recorded without its owner",
     "incomplete": "the run's evidence is incomplete",
     "not_run": "its test did not run",
     "not_completed": "its test did not complete",
     "new_of_rule": "its test has a new finding of the same rule",
-    "moved_secret": "the same declared secret reached that stream in another test",
+    "leaked": "the same declared secret still reaches that stream in another test",
     "still_shown": "its test still shows it outside the gate",
 }
 
 
 def _shown(facts: TestFacts) -> list[Finding]:
-    return gates.unrelaxed_findings(facts)
+    """What every phase of one attempt shows under an unrelaxed budget, so no budget or marker hides a finding.
+
+    Every phase counts for every rule, although the gates evaluate only the call phase. Max-queries counts the queries
+    of all phases summed, so queries moved into or split across fixtures are not proof of a fix.
+    """
+    shown: list[Finding] = []
+    for phase in facts.phases.values():
+        shown.extend(gates.evaluate_test(replace(facts, phases={"call": phase}), _UNRELAXED, 2, ()))
+    summed = PhaseFacts(queries=sum(phase.queries for phase in facts.phases.values()))
+    whole = gates.evaluate_test(replace(facts, phases={"call": summed}), _UNRELAXED, 2, ())
+    return [f for f in shown if f.rule_id != gates.MAX_QUERIES] + [f for f in whole if f.rule_id == gates.MAX_QUERIES]
 
 
 def _gate_off(rule_id: str, budget: gates.Budget | None) -> bool:
@@ -167,13 +184,28 @@ def _gate_off(rule_id: str, budget: gates.Budget | None) -> bool:
     }.get(rule_id, False)
 
 
+def keep_identity(facts: TestFacts) -> None:
+    """Record what the controller derives from the clear node id and texts, before they are masked and sent to it."""
+    facts.owner = owner_of(facts.key.node_id)
+    facts.unrelaxed = [(f.fingerprint, f.observed) for f in _shown(facts)]
+
+
+def _owner(facts: TestFacts) -> str | None:
+    return facts.owner or owner_of(facts.key.node_id)
+
+
+def owners_of(tests: Iterable[TestFacts]) -> dict[str, str]:
+    """Fingerprint to owner, for the findings of a worker that masked its node ids."""
+    return {dto["fingerprint"]: test.owner for test in tests if test.owner for dto in test.findings}
+
+
 def _still_shown(entry: Entry, facts: TestFacts) -> bool:
     gate_off = _gate_off(entry.rule_id, facts.budget)
-    pairs = facts.unrelaxed if facts.unrelaxed is not None else [(f.fingerprint, f.observed) for f in _shown(facts)]
+    shown = facts.unrelaxed if facts.unrelaxed is not None else [(f.fingerprint, f.observed) for f in _shown(facts)]
     return any(
         fingerprint == entry.fingerprint
         and (gate_off or observed is None or entry.observed is None or observed >= entry.observed)
-        for fingerprint, observed in pairs
+        for fingerprint, observed in shown
     )
 
 
@@ -182,23 +214,20 @@ def unproved(
     by_owner: Mapping[str | None, Sequence[TestFacts]],
     incomplete: Collection[str],
     new_of_rule: Collection[tuple[str | None, str]],
-    *,
-    new_secret_outputs: Collection[tuple[str, str]] = (),
-    declared_secrets: Collection[str] | None = None,
+    leaked: Collection[tuple[str | None, str]] = (),
+    declared: Collection[str] = (),
 ) -> str | None:
     """Why an unseen entry is not proven fixed, or None when it is (advisor entries keep the current rule).
 
-    ``by_owner`` holds the run's tests by owner digest and ``new_of_rule`` the (owner, rule) pairs of its new findings.
+    ``by_owner`` holds the run's tests by owner digest and ``new_of_rule`` the (owner, rule) pairs of its new findings;
+    ``leaked`` the (label, stream) of every declared secret any attempt of the run wrote, ``declared`` the labels.
     """
     if not entry.fingerprint.startswith(TEST_RUNTIME_PREFIX):
         return None
     if entry.owner is None:
         return _UNPROVED["no_owner"]
-    if entry.rule_id in incomplete or (
-        entry.rule_id == gates.SECRET_OUTPUT
-        and declared_secrets is not None
-        and gates.secret_label(entry.message) not in declared_secrets
-    ):
+    label = gates.secret_label(entry.message) if entry.rule_id == gates.SECRET_OUTPUT else None
+    if entry.rule_id in incomplete or (entry.rule_id == gates.SECRET_OUTPUT and label not in declared):
         return _UNPROVED["incomplete"]
     mine = by_owner.get(entry.owner, ())
     if not mine:
@@ -207,14 +236,10 @@ def unproved(
         return _UNPROVED["not_completed"]
     if (entry.owner, entry.rule_id) in new_of_rule:
         return _UNPROVED["new_of_rule"]
-    if (
-        entry.rule_id == gates.SECRET_OUTPUT
-        and (label := gates.secret_label(entry.message)) is not None
-        and (label, entry.target) in new_secret_outputs
-    ):
-        return _UNPROVED["moved_secret"]
     if any(_still_shown(entry, t) for t in mine):
         return _UNPROVED["still_shown"]
+    if (label, entry.target) in leaked:
+        return _UNPROVED["leaked"]
     return None
 
 
@@ -227,7 +252,7 @@ def compare(
     in_part: Collection[str] = (),
     tests: Sequence[TestFacts],
     incomplete: Collection[str],
-    declared_secrets: Collection[str] | None = None,
+    declared: Collection[str] = (),
 ) -> Comparison:
     """Annotate current findings and report baseline entries no longer seen."""
     if baseline is None:
@@ -250,38 +275,19 @@ def compare(
     if partial:
         return Comparison(tuple(compared), None, "partial run", carried)
     by_owner: dict[str | None, list[TestFacts]] = {}
-    owner_by_fp: dict[str, str] = {}
     for test in tests:  # digest each node once: per entry it was quadratic on a large suite
-        owner = test.owner or owner_of(test.key.node_id)
-        by_owner.setdefault(owner, []).append(test)
-        if test.owner is not None:
-            for dto in test.findings:
-                owner_by_fp[dto["fingerprint"]] = test.owner
+        by_owner.setdefault(_owner(test), []).append(test)
+    owners = owners_of(tests)
     new_of_rule = {
-        (owner_by_fp.get(f.fingerprint) or owner_of(f.test_node_id), f.rule_id)
+        (owners.get(f.fingerprint) or owner_of(f.test_node_id), f.rule_id)
         for f in compared
         if f.baseline_state == "new"
     }
-    new_secret_outputs = {
-        (label, f.target)
-        for f in compared
-        if f.rule_id == gates.SECRET_OUTPUT
-        and f.baseline_state == "new"
-        and (label := gates.secret_label(f.message)) is not None
-    }
+    leaked = {pair for test in tests for phase in test.phases.values() for pair in phase.secret_outputs}
     reasons = {
         e.fingerprint: reason
         for e in unseen
-        if (
-            reason := unproved(
-                e,
-                by_owner,
-                incomplete,
-                new_of_rule,
-                new_secret_outputs=new_secret_outputs,
-                declared_secrets=declared_secrets,
-            )
-        )
+        if (reason := unproved(e, by_owner, incomplete, new_of_rule, leaked, declared))
     }
     inconclusive = tuple(
         (e, reasons[e.fingerprint]) for e in sorted(unseen, key=lambda e: e.fingerprint) if e.fingerprint in reasons
@@ -307,10 +313,13 @@ def write(
     findings: Sequence[Finding],
     keep: Sequence[Entry] = (),
     *,
-    masker: Masker | None = None,
     owners: Mapping[str, str] | None = None,
+    redact: Callable[[Any], Any] = lambda value: value,
 ) -> None:
-    """Write stable, sorted baseline bytes. Targets and messages are masked here, node ids included."""
+    """Write stable, sorted baseline bytes. Targets and messages are masked here, node ids included.
+
+    ``owners`` (``owners_of``) names the owner of a finding whose node id was masked; ``redact`` reads every row.
+    """
     rows: dict[str, dict[str, Any]] = {
         e.fingerprint: {
             "fingerprint": e.fingerprint,
@@ -322,7 +331,6 @@ def write(
         }
         for e in keep
     }
-    known_owners = owners or {}
     for finding in findings:
         if finding.dismissed or finding.advisor.lower() in {"vulnerability", "vulns"}:
             continue
@@ -334,16 +342,15 @@ def write(
             "ruleId": finding.rule_id,
             "message": finding.message,
             "observed": finding.observed,
-            "owner": known_owners.get(finding.fingerprint) or owner_of(finding.test_node_id),
+            "owner": (owners or {}).get(finding.fingerprint) or owner_of(finding.test_node_id),
         }
     if len(rows) > MAX_ENTRIES:
         raise ValueError(_TOO_MANY)
-    # a gate finding's target and message can hold its node id, which carries parametrize text
-    active = masker or report_masker()
+    masker = report_masker()  # a gate finding's target and message can hold its node id, which carries parametrize text
     for row in rows.values():
-        row["target"] = active.mask_text(row["target"]) or ""
-        row["message"] = active.mask_text(row["message"]) or ""
-    payload = {"schema": SCHEMA, "findings": [rows[key] for key in sorted(rows)]}
+        row["target"] = masker.mask_text(row["target"]) or ""
+        row["message"] = masker.mask_text(row["message"]) or ""
+    payload = redact({"schema": SCHEMA, "findings": [rows[key] for key in sorted(rows)]})
     text = clean_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")  # same cleaning as the report
     if len(text.encode("utf-8")) > MAX_BYTES:  # it could not be read back
         raise ValueError(_TOO_LARGE)
