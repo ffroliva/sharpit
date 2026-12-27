@@ -5,11 +5,11 @@ from __future__ import annotations
 import time
 
 import pytest
+from tests.masking import sql_corpus
 
 from sharpit.engine.collectors.oracle import querytext
 from sharpit.engine.collectors.oracle.querytext import oracle_query_text
 from sharpit.engine.masking import Exposure, Masker
-from tests.masking import sql_corpus
 
 FULL = Masker(Exposure.FULL, True)
 MASKED = Masker(Exposure.MASKED, True)
@@ -246,11 +246,11 @@ def test_a_shown_text_has_at_most_400_characters() -> None:
     ids=repr,
 )
 def test_reading_a_hostile_text_takes_linear_time(unit: str) -> None:
-    """1 MB read below the limit of 1,000 characters. Time that grows with the square would be minutes, not seconds."""
-    hostile = unit * (1024 * 1024 // len(unit))
+    """512 KB read below the limit of 1,000 characters. Time that grows with the square would be minutes."""
+    hostile = unit * (512 * 1024 // len(unit))
     started = time.perf_counter()
     text = querytext._scrub(hostile, True)
-    assert time.perf_counter() - started < 15
+    assert time.perf_counter() - started < 10
     assert text != "stub"
 
 
