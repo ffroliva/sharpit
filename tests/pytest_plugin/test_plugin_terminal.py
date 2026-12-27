@@ -149,13 +149,11 @@ def test_summary_says_what_the_run_checked(pytester: pytest.Pytester) -> None:
     assert "security testing" in not_checked
 
 
-def test_summary_advisor_lists_follow_assessor_registry(pytester: pytest.Pytester) -> None:
-    pytester.makeconftest(
-        """
-        import sharpit.pytest_plugin.apps as apps
-        apps.advisor_assessors = lambda: []
-        """
-    )
+def test_summary_advisor_lists_follow_assessor_registry(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # patched here, not in a conftest of the in-process run: nothing would undo that for the tests that follow
+    monkeypatch.setattr("sharpit.pytest_plugin.apps.advisor_assessors", lambda: [])
     pytester.makepyfile(appmod=NOTES_APP, test_notes="def test_ok(): pass")
 
     result = pytester.runpytest_inprocess("--sharpit", "--sharpit-app=appmod:app", "--sharpit-report=report.json", "-q")
