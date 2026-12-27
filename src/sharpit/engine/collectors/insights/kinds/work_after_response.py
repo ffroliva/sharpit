@@ -44,8 +44,8 @@ TITLE = "Work after the response"
 MINIMUM_TIER = "REQUEST_ID"
 READS: frozenset[str] = frozenset({"http"})
 SQL, COMMIT = "SQL statement", "commit"
-NOUNS = {"sql": SQL, "rest-client": "REST call", "messaging": "message", "mail": "email", "ai": "AI call"}
-EVIDENCE_SOURCES = ("sql", "transaction", "exception", "mail", "ai", "rest-client", "messaging")
+NOUNS = {"sql": SQL, "mail": "email", "ai": "AI call"}
+EVIDENCE_SOURCES = ("sql", "transaction", "exception", "mail", "ai")  # BootUI's REST calls and messages: no producer
 OPTIONAL_READS: frozenset[str] = frozenset(EVIDENCE_SOURCES)
 IMPLEMENTED = True
 
@@ -76,10 +76,12 @@ YIELD_CHECK = (
     '`Depends(..., scope="function")` (FastAPI 0.121 and later), whose exit runs before the response is sent.'
 )
 LIMITATIONS = [
-    "Only recorded SQL, commits, calls, messages, emails and exceptions that carry the request's id are seen: not "
-    "plain Python work, nor a thread or process started without the request's context.",
+    "Only recorded SQL, commits, emails, AI calls and exceptions that carry the request's id are seen: not an outbound "
+    "HTTP call, a message to a broker or plain Python work, nor a thread or process started without the request's "
+    "context.",
     "A commit is recorded before the database answers it, so the outcome of a commit is not known unless its error "
-    "left the request.",
+    "left the request. An email is recorded before it is sent, or held by the development trap.",
+    "A write outside a recorded transaction (autocommit mode) counts as a write of a transaction that was open then.",
     "Where work ran is judged by when it ended: middleware work in the exit phase, or a started task that ends before "
     "the request's call does, is named after that phase.",
     "A worker that a request starts and that then serves others counts as that request's work for up to 5 minutes.",
