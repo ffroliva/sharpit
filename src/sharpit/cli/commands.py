@@ -784,7 +784,8 @@ def _catalog_tool_row(item: object, manifest: Manifest) -> dict[str, object]:
 
 def _action_notes(catalog: dict[str, object]) -> str:
     """What the server adds to the bundled description of an action, such as the server that a scan changes: the table
-    has no room for it, and ``--help`` makes no request."""
+    has no room for it, and ``--help`` makes no request. A description of another version is printed whole: too much
+    text is better than an upload that nobody announced."""
     raw_tools = catalog.get("tools", [])
     notes: list[str] = []
     for item in cast(list[object], raw_tools) if isinstance(raw_tools, list) else []:

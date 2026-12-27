@@ -858,6 +858,17 @@ def test_the_tools_table_is_followed_by_what_the_server_adds_to_an_action(name, 
     assert bundled not in out
 
 
+# new: a server of another version may describe the action in other words
+def test_the_description_of_an_action_of_another_version_is_printed_whole():
+    class Catalog(FakeClient):
+        def catalog(self):
+            tool = {"name": "vulnerabilities_scan", "action": True, "description": "Scan. It uploads to dt.test."}
+            return {"enabled": True, "tools": [tool]}
+
+    _, out, _, _ = _run_cli(["tools"], terminal=True, client=Catalog(None))
+    assert out.endswith("\nvulnerabilities scan: Scan. It uploads to dt.test.\n")
+
+
 def test_fail_on_verdict_flushes_answer_first(monkeypatch):
     events = []
 
