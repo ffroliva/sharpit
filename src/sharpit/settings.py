@@ -136,6 +136,11 @@ class SharpitSettings:
     runtime_journal_max_bytes: int = 32 * 1024 * 1024
     runtime_journal_queue_capacity: int = 10_000
     runtime_journal_sources: tuple[str, ...] = _JOURNAL_SOURCES
+    # BootUI RequestSamplingSettings; BootUI's default is on
+    runtime_journal_sampling_enabled: bool = False
+    runtime_journal_sampling_threshold_per_second: int = 100
+    runtime_journal_sampling_target_per_second: int = 50
+    runtime_journal_sampling_per_route_floor_per_second: int = 5
     agent_sensors: tuple[str, ...] = ()  # none: BootUI's default set would leave a hook that cannot be removed (W6 S3)
     agent_security_sinks_request_values: bool = False
     runtime_insights_ai_token_threshold: int = 8000  # tokens of one model call (AiUsageByRoute.java:35)

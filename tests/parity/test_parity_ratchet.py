@@ -14,7 +14,7 @@ ROUTES_MATCHED_PIN = 5
 # advisors.require-dismissal-note, vulnerabilities.enabled and vulnerabilities.provider. 94 adds
 # the six vulnerabilities.dependency-track properties that read a project. 97 adds the address and the login of
 # vulnerabilities.nexus-iq, 99 its application and stage.
-PROPERTIES_MATCHED_PIN = 99
+PROPERTIES_MATCHED_PIN = 102
 
 
 def test_matched_routes_ratchet() -> None:
