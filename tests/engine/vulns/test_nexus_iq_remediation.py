@@ -9,14 +9,15 @@ from __future__ import annotations
 import json
 import secrets
 import threading
-from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
 
 import pytest
-from loopback import Serve, reply, serving
-from nexusiq import (
+
+from sharpit.engine.collectors.vulns.inventory import Package
+from vulns.loopback import Serve, reply
+from vulns.nexusiq import (
     APPLICATION,
     NAME,
     PREFIX,
@@ -32,17 +33,9 @@ from nexusiq import (
     row,
 )
 
-from sharpit.engine.collectors.vulns.inventory import Package
-
 DONE = f"Scan completed against {NAME}"
 BILLING = {"id": APPLICATION, "publicId": "billing", "name": "Billing"}
 LIB = "pkg:pypi/lib@1.0.0"
-
-
-@pytest.fixture
-def serve() -> Iterator[Serve]:
-    with serving() as start:
-        yield start
 
 
 @pytest.fixture

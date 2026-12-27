@@ -21,6 +21,7 @@ SHARED_CONNECTION_REFUSED = "This engine's pool shares its connection with the a
 _SHARING_POOLS = frozenset({"StaticPool", "SingletonThreadPool", "AssertionPool"})
 # Oracle does not bind SYS to a read-only transaction. Whether it binds the others was not measured: refused too.
 _ORACLE_ADMINISTRATORS = frozenset({"SYS", "SYSBACKUP", "SYSDG", "SYSKM", "SYSRAC", "PUBLIC"})
+_SET_READ_ONLY = "SET TRANSACTION READ ONLY"
 _ORACLE_SELECT = re.compile(r"\s*(?:/\*[^*]*\*/\s*)?SELECT\s", re.IGNORECASE)
 # BootUI's OracleQuery.fatal and timedOut, in python-oracledb's codes: not connected, connection closed, call timeout
 ORACLE_LOST = frozenset[int | str]({28, 1012, 3113, 3114, 3135, "DPY-1001", "DPY-4011"})
@@ -87,7 +88,7 @@ def bounded_read_only[T](
     lock_ms = max(1, int(lock_timeout * 1000))
     try:
         # a driver error here (a dropped connection) propagates as itself: READ_ONLY_REFUSED is only the check below
-        conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+        conn.exec_driver_sql(_SET_READ_ONLY)
         conn.exec_driver_sql(f"SET LOCAL statement_timeout = {stmt_ms}")
         conn.exec_driver_sql(f"SET LOCAL lock_timeout = {lock_ms}")
         setting = conn.exec_driver_sql("SELECT current_setting('transaction_read_only')").scalar()
@@ -209,12 +210,12 @@ def _oracle_set_read_only(conn: Any, rollback: Callable[[], None]) -> None:
     """``SET TRANSACTION READ ONLY``; an open transaction is rolled back once and the statement sent once more."""
     with _oracle_refusal(READ_ONLY_REFUSED):
         try:
-            conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+            conn.exec_driver_sql(_SET_READ_ONLY)
         except Exception as exc:
             if oracle_code(exc) != 1453:  # a transaction is open, so this is not its first statement
                 raise
             rollback()
-            conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+            conn.exec_driver_sql(_SET_READ_ONLY)
 
 
 def _oracle_check_account(conn: Any) -> None:
@@ -338,6 +339,12 @@ async def run_db_read[T](
     stmt = budget if statement_timeout is None else statement_timeout
     lock = () if lock_timeout is None else (lock_timeout,)  # bounded_read_only's own default otherwise
     sync = getattr(engine, "sync_engine", engine)
+
+    def limited(conn: Any) -> T:
+        if read_only:
+            return bounded_read_only(conn, fn, stmt, *lock, oracle=oracle)
+        return bounded(conn, fn, stmt)
+
     with internal():  # the thread and the greenlet copy this context, so the listeners see the marker
         try:
             if oracle and not read_only:
@@ -352,15 +359,11 @@ async def run_db_read[T](
                     # (aiosqlite) may still run the call, so one extra read can overlap; track the driver if it matters
                     async_engine = engine if isinstance(engine, AsyncEngine) else AsyncEngine(sync)
                     async with async_engine.connect() as conn:
-                        if read_only:
-                            return await conn.run_sync(bounded_read_only, fn, stmt, *lock, oracle=oracle)
-                        return await conn.run_sync(bounded, fn, stmt)
+                        return await conn.run_sync(limited)
 
                 def read() -> T:
                     with sync.connect() as conn:
-                        if read_only:
-                            return bounded_read_only(conn, fn, stmt, *lock, oracle=oracle)
-                        return bounded(conn, fn, stmt)
+                        return limited(conn)
 
                 if executor is None:
                     return await asyncio.to_thread(read)

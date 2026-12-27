@@ -277,9 +277,10 @@ def test_a_masked_metric_name_that_fits_one_metric_finds_it(registry: CollectorR
 
 def test_a_masked_metric_name_that_fits_several_metrics_is_refused(registry: CollectorRegistry) -> None:
     _keyed(registry, 1, 2)
+    ctx = _ctx()
 
     with pytest.raises(MetricsRequestError) as refused:
-        metric_detail(_ctx(), MASK)
+        metric_detail(ctx, MASK)
     assert str(refused.value) == f"'{MASK}' is ambiguous: 2 names look like it with their keys hidden"
 
 

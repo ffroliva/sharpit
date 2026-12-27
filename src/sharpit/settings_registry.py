@@ -191,14 +191,15 @@ def _uuid(raw: object) -> str:
     return str(raw) if isinstance(raw, UUID) else _str(raw)
 
 
-# The URI characters without ``?`` and ``#``: no query, fragment, blank, control character or stray percent sign
-_BASE_URI = re.compile(r"(?:[A-Za-z0-9\-._~:/@!$&'()*+,;=\[\]]|%[0-9A-Fa-f]{2})+")
+# What no base URI holds: anything but the URI characters without ``?`` and ``#``, so a query, fragment, blank or
+# control character, and a percent sign that starts no escape
+_NOT_A_BASE_URI = re.compile(r"[^A-Za-z0-9\-._~:/@!$&'()*+,;=\[\]%]|%(?![0-9A-Fa-f]{2})")
 
 
 def safe_base_uri(raw: object) -> str:
     """BootUI ``ScanDeadline.parseSafeBaseUri``: an absolute http(s) URI without user info, query or fragment."""
     value = _str(raw)
-    if not _BASE_URI.fullmatch(value):
+    if _NOT_A_BASE_URI.search(value):
         raise ValueError(raw)
     parts = urlsplit(value)
     # urllib's default opener also reads file: and ftp:, and it decodes "%40" or "%3A" in the authority
@@ -302,6 +303,10 @@ SPECS: dict[str, tuple[_Parser, Any]] = {
     "vulnerabilities_nexus_iq_token": (_api_key, UNSET),
     "vulnerabilities_nexus_iq_application_id": (_str, UNSET),
     "vulnerabilities_nexus_iq_stage_id": (_str, UNSET),
+    "vulnerabilities_snyk_base_uri": (safe_base_uri, "invalid"),  # the provider is disabled and says why
+    "vulnerabilities_snyk_token": (_api_key, UNSET),
+    "vulnerabilities_snyk_org_id": (_uuid, "invalid"),
+    "vulnerabilities_snyk_api_version": (_str, "invalid"),
     "vulnerabilities_epss_enabled": (parse_bool, False),
     "vulnerabilities_epss_base_uri": (safe_base_uri, UNSET),  # never the public default: EPSS is skipped
     "mcp_enabled": (_mode, "OFF"),
@@ -406,6 +411,8 @@ NEVER_ECHOED = {
     "vulnerabilities_nexus_iq_base_uri",
     "vulnerabilities_nexus_iq_username",
     "vulnerabilities_nexus_iq_token",
+    "vulnerabilities_snyk_base_uri",
+    "vulnerabilities_snyk_token",
     "vulnerabilities_provider",
 }
 
@@ -468,6 +475,8 @@ _NON_CREDENTIAL_FIELDS = {
     "vulnerabilities_osv_enabled": _FLAG,
     "vulnerabilities_nexus_iq_application_id": "Public id of an application, not a credential.",
     "vulnerabilities_nexus_iq_stage_id": "Name of a policy stage, not a credential.",
+    "vulnerabilities_snyk_org_id": "Id of an organization, not a credential.",
+    "vulnerabilities_snyk_api_version": "Date of an API version, not a credential.",
     "vulnerabilities_request_timeout": "Request timeout, not a credential.",
     "vulnerabilities_scan_timeout": "Whole scan deadline, not a credential.",
     "vulnerabilities_max_packages": "Package count limit, not a credential.",

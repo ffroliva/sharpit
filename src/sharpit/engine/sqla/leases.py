@@ -108,9 +108,11 @@ class PoolMarks:
         if not self.queues:
             return ()
         if self.maximum is None:
-            return (CLASS_UNKNOWN,)
-        full = (FULL,) if self.most >= self.maximum else ()
-        return (*full, self.unproven) if self.unproven else full
+            found = [CLASS_UNKNOWN]
+        else:
+            found = [FULL] if self.most >= self.maximum else []
+            found += [self.unproven] if self.unproven else []
+        return tuple(found)
 
 
 class Lease(NamedTuple):
@@ -193,7 +195,7 @@ def _collected(key: int, marks: PoolMarks) -> None:
         else:
             _left_out = True
         del _marks[key]
-    except Exception:  # noqa: BLE001, S110 - runs in the host's garbage collection, also while the process ends
+    except Exception:  # noqa: BLE001, S110 - runs in the host's garbage collection and while the process ends
         pass
 
 
@@ -215,7 +217,7 @@ def forget() -> None:
 
 
 def _missed() -> None:
-    for marks in list(_marks.values()):
+    for marks in list(_marks.values()):  # NOSONAR - snapshot: another thread can add or drop a pool meanwhile
         marks.unproven = UNSEEN
 
 
@@ -270,7 +272,7 @@ def open_connections(ctx: SharpitContext) -> OpenConnections:
     if registry is None:
         return OpenConnections(at_ns=at_ns)
     leases: list[Lease] = []
-    for state in list(_open):
+    for state in list(_open):  # NOSONAR - snapshot: the loop and other threads change the open leases meanwhile
         if not _still_open(state):  # released while no listener saw it
             _open.pop(state, None)
         elif any(ref() is ctx for ref in state.contexts):

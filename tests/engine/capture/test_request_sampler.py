@@ -239,7 +239,8 @@ BOOTUI_DECISIONS = (
 def test_a_clock_that_goes_back_leaves_the_decisions_of_bootui() -> None:
     """A newer window is neither replaced nor counted, and has no room for a floor; no time is before the start."""
     decisions = _decisions(SamplingSettings(True, 20, 10, 2), 4_500, _arrivals_with_a_clock_that_goes_back())
-    assert f"{int(decisions, 2):0150x}" == BOOTUI_DECISIONS
+    packed = f"{int(decisions, 2):0150x}"
+    assert packed == BOOTUI_DECISIONS
 
 
 def test_a_clock_that_goes_back_does_not_bring_the_pacer_back() -> None:

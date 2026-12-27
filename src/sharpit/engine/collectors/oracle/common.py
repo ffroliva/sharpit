@@ -70,6 +70,10 @@ def grant_hint(view: str, *more: str) -> str:
     )
 
 
+def metric(key: str, label: str, value: str | None, unit: str, scope: str, source: str) -> Metric:
+    return {"id": key, "label": label, "value": value, "unit": unit, "scope": scope, "source": source}
+
+
 @dataclass
 class SectionState:
     """A section while it is read. Partial evidence keeps ``AVAILABLE`` and states its reasons.
@@ -148,6 +152,7 @@ class State:
     container_open_time: str | None = None
     rac_cluster: bool | None = None
     statistics_level: str = UNKNOWN
+    timed: bool | None = None  # whether the server measures times; None is unknown
     open_cursors_limit: str | None = None
     sections: dict[str, SectionState] = field(default_factory=lambda: {})
     capabilities: list[Capability] = field(default_factory=lambda: [])
@@ -197,6 +202,27 @@ class State:
     def exposed(self, key: str, value: object) -> str | None:
         return exposed(key, value, self.masker, self.exposure)
 
+    def micros(self, value: object) -> str | None:
+        """A time of the server in microseconds. A server that does not measure times reports 0: where that is so, or
+        could be so, the time is unknown."""
+        exact = None if self.timed is False else counter(value)
+        return None if exact == "0" and self.timed is None else exact
+
+    def is_lost(self, section: str) -> bool:
+        """Whether the connection was lost before this section, which is then skipped."""
+        if self.lost:
+            self.sections[section].skipped = True
+            self.sections[section].reason("Not queried after connection failure.")
+        return self.lost
+
+    def give_up(self, section: str, outcome: Outcome, *views: str) -> None:
+        """End a section whose statement gave no rows; ``views`` are those a DBA can grant."""
+        ended = self.sections[section]
+        ended.skipped, ended.failed = outcome.denied, not outcome.denied
+        ended.reason(outcome.reason)
+        if outcome.denied and views:
+            ended.suggest(grant_hint(*views))
+
     def query(self, section: str, source: str, sql: str, binds: Mapping[str, Any], cap: int, scope: str) -> Outcome:
         """Send one statement for a section; a refusal by the server is an outcome. An error without an Oracle code is
         raised: it is sharpit's own refusal or a defect, and says nothing about ``source``.
@@ -209,6 +235,12 @@ class State:
         elif outcome.reason:
             self.sections[section].unread.append(outcome.reason)
         return outcome
+
+    def rows(self, section: str, source: str, sql: str, binds: Mapping[str, Any], cap: int, scope: str) -> Rows | None:
+        """Read a supplementary view: a failure adds its reason and leaves the section standing."""
+        outcome = self.query(section, source, sql, binds, cap, scope)
+        self.sections[section].reason(outcome.reason)
+        return outcome.rows
 
     def _ask(self, source: str, sql: str, binds: Mapping[str, Any], cap: int, scope: str) -> Outcome:
         if self.lost:

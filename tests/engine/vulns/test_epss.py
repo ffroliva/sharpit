@@ -12,10 +12,10 @@ import urllib.request
 from typing import Any
 
 import pytest
-from vulnfakes import FakeOpener, fixture_text, replies
 
 from sharpit.engine.collectors.vulns.deadline import ScanDeadline
 from sharpit.engine.collectors.vulns.epss import EpssClient, EpssResult, canonical_cve_id, epss_cve_chunks
+from vulns.vulnfakes import FakeOpener, fixture_text, replies
 
 BASE = "http://epss.test"
 LONG_ONE = "CVE-2024-" + "1" * 1200

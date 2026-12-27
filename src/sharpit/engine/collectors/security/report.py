@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields
 from typing import Any
 
@@ -214,7 +214,7 @@ def _in_scope(rule: SecurityRule, inputs: Inputs) -> bool:
         return False
     try:
         return rule.applies is None or rule.applies(inputs)
-    except Exception:  # noqa: BLE001 - unreadable applicability: evaluate, so the check reports its own failure
+    except Exception:  # noqa: BLE001 - evaluated when that is unreadable; the check then reports its own failure
         return True
 
 
@@ -233,6 +233,12 @@ def _coverage(inputs: Inputs, settled: Iterable[SecurityRule], static: bool, lim
     # the standing WebSocket limitation names what no rule reports on, so it says nothing about a finding
     notes = tuple(item for item in limitations if item != WEBSOCKET_ORIGIN_LIMITATION)
     return Coverage(frozenset(concluded), notes, frozenset({RULE_ID}))
+
+
+def _findings(rule: RuleDefinition, violations: Iterable[Violation]) -> Iterator[Finding]:
+    for v in violations:
+        severity = v.severity or rule.severity
+        yield Finding(rule.id, ADVISOR, severity, v.target, v.message, identity=v.identity, scope=v.scope)
 
 
 def scan_evaluation(inputs: Inputs) -> Evaluation:
@@ -266,18 +272,7 @@ def scan_evaluation(inputs: Inputs) -> Evaluation:
             continue
         evaluated.append(definition.id)
         settled += [] if isinstance(found, PartialViolations) else [rule]
-        findings.extend(
-            Finding(
-                definition.id,
-                ADVISOR,
-                v.severity or definition.severity,
-                v.target,
-                v.message,
-                identity=v.identity,
-                scope=v.scope,
-            )
-            for v in found
-        )
+        findings += _findings(definition, found)
 
     if inspection.evaluated:
         evaluated.append(RULE_ID)

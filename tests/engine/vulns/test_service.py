@@ -15,7 +15,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from vulnfakes import FakeOpener, Reply, fixture_text
 
 import sharpit.engine.collectors.vulns.service as vuln_service
 from conftest import SideEffectGuard, golden
@@ -28,6 +27,7 @@ from sharpit.engine.collectors.vulns.service import OPERATION, VulnerabilityServ
 from sharpit.engine.collectors.vulns.vex import CycloneDxVexFile, VulnerabilityTriage
 from sharpit.engine.singleflight import ActionBusy, SingleFlight
 from sharpit.settings import SharpitSettings
+from vulns.vulnfakes import FakeOpener, Reply, fixture_text
 
 JINJA = Package("jinja2", "3.1.3", None)
 FLASK = Package("flask", "3.0.0", None)
