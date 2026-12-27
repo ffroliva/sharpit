@@ -7,7 +7,7 @@ import time
 from typing import Any
 
 import pytest
-from tests.engine.collectors.oracle.fakes import FakeOracleConnection, budget, oracle_error
+from tests.engine.collectors.oracle.fakes import FakeOracleConnection, budget, oracle_error, undecodable
 
 from sharpit.engine.collectors.oracle import identity, queries
 from sharpit.engine.masking import Exposure, Masker
@@ -139,6 +139,16 @@ def test_a_session_that_does_not_return_one_row_is_an_error(rows: tuple[tuple[st
     expected = "Required Oracle metadata was not reported; no safety or identity value was inferred."
     with pytest.raises(LookupError, match=expected):
         _identify(_banner(BANNER) | {queries.SESSION_CONTEXT: (("CURRENT_SCHEMA",), rows)})
+
+
+@pytest.mark.parametrize("statement", [queries.VERSION_V_DOLLAR, queries.SESSION_CONTEXT])
+def test_a_version_or_session_that_cannot_be_decoded_is_an_error_without_its_text(statement: str) -> None:
+    with pytest.raises((LookupError, UnicodeError)) as caught:
+        _identify(_banner(BANNER) | {statement: undecodable("hunter2")})
+    error = caught.value
+    assert "hunter2" not in repr(error)
+    assert (error.__cause__, error.__context__) == (None, None)
+    assert "could not decode a text" in str(error)
 
 
 def test_a_password_in_a_banner_is_hidden() -> None:
