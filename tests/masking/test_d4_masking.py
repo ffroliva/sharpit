@@ -31,6 +31,8 @@ class _Introspector:
 
 
 class _Service:
+    scan_notice = ""
+
     def report(self) -> dict[str, Any]:
         vuln = {
             "id": "GHSA-1",

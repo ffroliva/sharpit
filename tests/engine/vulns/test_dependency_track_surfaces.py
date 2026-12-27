@@ -26,7 +26,7 @@ def _echoing(token: str) -> tuple[bytes, bytes]:
 
 
 @pytest.mark.parametrize("exposure", EXPOSURES)
-@pytest.mark.parametrize("case", ["refused", "echoed", "in the base URI"])
+@pytest.mark.parametrize("case", ["refused", "echoed", "in the base URI", "echoed as the upload token"])
 def test_no_surface_shows_a_planted_credential(
     case: str, exposure: str, serve: Serve, check_surfaces: CheckSurfaces
 ) -> None:
@@ -35,12 +35,16 @@ def test_no_surface_shows_a_planted_credential(
 
     def answer(handler: Any) -> None:
         body = components if "/component/" in handler.path else findings
+        if "/component/" not in handler.path and "/finding/" not in handler.path:  # the upload and its token
+            body = json.dumps({"token": key, "processing": False}).encode()
         (reply(f"denied {key}".encode(), 401) if case == "refused" else reply(body, 200, X_Total_Count="1"))(handler)
 
     server = serve(answer)
     base_uri = f"https://{user}:{password}@dt.internal" if case == "in the base URI" else server.base_uri
     environ = {PREFIX + "BASE_URI": base_uri, PREFIX + "API_KEY": key, PREFIX + "PROJECT_UUID": UUID}
     environ["SHARPIT_VULNERABILITIES_PROVIDER"] = "dependency-track"
-    status = {"refused": "ERROR", "echoed": "SCANNED", "in the base URI": "DISABLED"}[case]
+    environ[PREFIX + "UPLOAD_BOM"] = str(case == "echoed as the upload token")
+    statuses = {"refused": "ERROR", "in the base URI": "DISABLED", "echoed as the upload token": "PARTIAL"}
+    status = statuses.get(case, "SCANNED")
     environment = {"key", "user", "password"} if case == "in the base URI" else {"key"}
     check_surfaces(environ, exposure, {"key": key, "user": user, "password": password}, environment, status)

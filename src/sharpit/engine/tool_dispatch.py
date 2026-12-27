@@ -270,6 +270,13 @@ def tool_info(ctx: SharpitContext, tool: Tool) -> dict[str, Any]:
     }
 
 
+def _description(ctx: SharpitContext, tool: Tool) -> str:
+    """The scan names the server that it changes: an agent reads the tool list before it runs a tool."""
+    if tool.name != "vulnerabilities_scan":
+        return tool.description
+    return tool.description + _contracts().vulnerability_service(ctx).scan_notice
+
+
 def cli_status(ctx: SharpitContext, api_path: str | None = None) -> dict[str, Any]:
     """``CliServerStatus``; answered while disabled too, with no tools (nothing is invocable)."""
     contracts = _contracts()
@@ -284,7 +291,7 @@ def cli_status(ctx: SharpitContext, api_path: str | None = None) -> dict[str, An
             {
                 "name": tool.name,
                 "command": contracts.COMMANDS[tool.name],
-                "description": tool.description,
+                "description": _description(ctx, tool),
                 "panel": tool.panel,
                 "action": tool.action,
                 "schema": contracts._SCHEMA_NAMES[tuple(arguments)],
@@ -322,7 +329,16 @@ def cli_invoke(call: CallContext, name: str, args: object) -> tuple[int, dict[st
             status = 404 if exc.message.startswith(unlisted) else 400
         else:
             status = {contracts.SERVER_AT_CAPACITY: 429, contracts.TOOL_TIMEOUT: 504}.get(exc.code, 500)
-        return status, {"error": exc.message}
+        return status, {"error": exc.message + _goes_on(call.ctx, name, exc.code)}
+
+
+def _goes_on(ctx: SharpitContext, name: str, code: int) -> str:
+    """The caller stopped waiting, not the scan: one that changes a remote server says so."""
+    contracts = _contracts()
+    if code != contracts.TOOL_TIMEOUT or name != "vulnerabilities_scan":
+        return ""
+    notice = contracts.vulnerability_service(ctx).scan_notice
+    return f". The scan goes on in the application.{notice}" if notice else ""
 
 
 from sharpit.engine.tools import (  # noqa: E402, I001 - resolve facade types after definitions

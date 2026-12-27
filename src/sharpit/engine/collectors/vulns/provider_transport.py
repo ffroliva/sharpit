@@ -158,6 +158,10 @@ def time_limit(seconds: float) -> Generator[None]:
         _LEFT.reset(token)
 
 
+class _SendingBroke(OSError):
+    """The connection was made and broke while a request was being sent: the server may hold a part of it."""
+
+
 class _TimedStream(io.RawIOBase):
     """A socket's incoming bytes, status line and headers included; no read waits longer than ``left()``."""
 
@@ -207,7 +211,10 @@ class _TimedConnection(http.client.HTTPConnection):
         if self.sock is None:
             self.connect()
         cast("Any", self.sock).settimeout(self._left())  # for all of ``data``: ``sendall`` does not start it again
-        super().send(data)
+        try:
+            super().send(data)
+        except OSError as error:
+            raise _SendingBroke(error) from None
 
 
 # in this order ``HTTPSConnection.connect`` runs ``_TimedConnection.connect`` before its handshake
@@ -281,7 +288,7 @@ class ProviderTransport:
             return urllib.request.Request(base + target, data=data, headers=sent, method=method)  # noqa: S310
 
         self._request = request
-        self._clean = _cleaner((*credentials.values(), *secrets))
+        self._clean = cleaner((*credentials.values(), *secrets))
         self._secure = base.startswith("https:")
         self._context: Any = None
         self._deadline = deadline
@@ -391,6 +398,8 @@ class ProviderTransport:
     def _refusal(self, error: Exception, budget: RequestBudget) -> _Refused:
         connected = not isinstance(error, urllib.error.URLError)  # urllib wraps the failures up to the sent request
         reason = error.reason if isinstance(error, urllib.error.URLError) else error
+        if isinstance(reason, _SendingBroke):
+            connected, reason = True, reason.args[0]
         timed_out = isinstance(reason, TimeoutError)
         if self._deadline.check_expired() or (timed_out and budget.capped_by_deadline):
             self._deadline.mark_expired()
@@ -407,7 +416,7 @@ def _with_total_count(response: http.client.HTTPResponse, items: list[Any]) -> t
     return items, int(text) if _COUNT.fullmatch(text) else None
 
 
-def _cleaner(credentials: Iterable[str]) -> Callable[[Any], Any]:
+def cleaner(credentials: Iterable[str]) -> Callable[[Any], Any]:
     """Replaces the credentials, also percent-encoded, and lone surrogates in every string and key of a JSON value."""
     secrets = {secret for value in credentials if (secret := _AUTH_SCHEME.sub("", value).strip())}
     forms = {form for secret in secrets for form in (secret, quote(secret), quote(secret, safe=""))}

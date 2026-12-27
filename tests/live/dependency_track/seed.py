@@ -5,8 +5,9 @@
 The server is the one of ``compose.yaml``, fresh: the forced first password change works once. ``--out`` saves the
 answers as ``<server version>-<name>.json``, with identifiers and times replaced by fixed ones; ``--check`` compares
 them with the saved ones and exits 1 when one differs. ``--provider`` lets sharpit's own provider read the large project
-and exits 1 when it does not see every package and finding. Standard library only, except for ``--provider``, which
-imports sharpit.
+and exits 1 when it does not see every package and finding; then it lets the provider upload, reads the component list
+back and exits 1 when that is not the uploaded one. Standard library only, except for ``--provider``, which imports
+sharpit.
 """
 
 from __future__ import annotations
@@ -277,6 +278,56 @@ def read_with_the_provider(admin: Client) -> str:
     return f"{outcome.packages_scanned} packages, {affected} affected, {outcome.message}"
 
 
+def upload_with_the_provider(admin: Client) -> list[str]:
+    """What the server holds after each upload of sharpit's provider, which must be the list it was given."""
+    from sharpit.engine.collectors.vulns.component_bom import cyclonedx_bom
+    from sharpit.engine.collectors.vulns.dependency_track import create_dependency_track
+    from sharpit.engine.collectors.vulns.inventory import Package
+    from sharpit.engine.collectors.vulns.provider import ScanRequest
+    from sharpit.settings import load_settings
+
+    permissions = ("VIEW_PORTFOLIO", "VIEW_VULNERABILITY", "BOM_UPLOAD")
+    creator = team_key(admin, "uploader", *permissions, "PROJECT_CREATION_UPLOAD")
+
+    def scan(client: Client, packages: list[Package], unreadable: int = 0) -> tuple[str, str]:
+        values: dict[str, object] = {
+            "base_uri": admin.base,
+            "api_key": client.headers["X-Api-Key"],
+            "project_name": "uploaded",
+            "project_version": VERSION,
+            "upload_bom": True,
+            "auto_create": True,
+        }
+        settings = load_settings(
+            {f"vulnerabilities_dependency_track_{key}": value for key, value in values.items()}, {}
+        )
+        # one candidate only: the upload must hold the packages beyond the package limit as well
+        outcome = create_dependency_track(settings).scan(ScanRequest(packages, packages[:1], unreadable=unreadable))
+        return outcome.status, outcome.message
+
+    def held() -> set[tuple[str, str, str]]:
+        lookup = urllib.parse.urlencode({"name": "uploaded", "version": VERSION})
+        project = admin.need("GET", f"/api/v1/project/lookup?{lookup}")["uuid"]
+        return {(c["name"], c["version"], c["purl"]) for c in components_of(admin, project).values()}
+
+    spelled = [(n, v) for n, v, _purl in (KEPT, NOT_NORMALISED, DROPPED, *SPELLINGS[:2])] + [("epoch", "1!2.0")]
+    packages = [Package(name, version, None) for name, version in spelled]
+    lines = [
+        "without PROJECT_CREATION_UPLOAD: " + " ".join(scan(team_key(admin, "no-creator", *permissions), packages))
+    ]
+    for label, sent, unreadable, expected in (
+        ("all packages", packages, 0, packages),
+        ("one package fewer", packages[:-1], 0, packages[:-1]),
+        ("an unreadable distribution", packages[:1], 1, packages[:-1]),
+    ):
+        status, message = scan(creator, sent, unreadable)
+        wanted = {(c["name"], c["version"], c["purl"]) for c in cyclonedx_bom(expected)["components"]}
+        if held() != wanted:
+            sys.exit(f"upload of {label}: {status}, {message}\n the server holds {held()}\n and not {wanted}")
+        lines.append(f"{label}: the server holds the {len(wanted)} expected components; {status}, {message}")
+    return lines
+
+
 def without_background_values(item: dict[str, Any]) -> dict[str, Any]:
     """A JSON object without what the server computes later, in its own time."""
     return {key: value for key, value in item.items() if key not in BACKGROUND}
@@ -304,7 +355,7 @@ def main() -> None:
     parser.add_argument("base", help="base address of a fresh server, for example http://127.0.0.1:8081")
     parser.add_argument("--out", type=Path, help="folder to save the answers in")
     parser.add_argument("--check", type=Path, help="folder of saved answers to compare with")
-    parser.add_argument("--provider", action="store_true", help="also read the large project with sharpit's provider")
+    parser.add_argument("--provider", action="store_true", help="also read and upload with sharpit's provider")
     options = parser.parse_args()
     base = options.base.rstrip("/")
     version = wait_until_ready(base)
@@ -320,6 +371,8 @@ def main() -> None:
         print(f"large | {line}")
     if options.provider:
         print(f"provider | {read_with_the_provider(admin)}")
+        for line in upload_with_the_provider(admin):
+            print(f"upload | {line}")
     if options.out:
         options.out.mkdir(parents=True, exist_ok=True)
         for file, content in fresh.items():
