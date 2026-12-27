@@ -121,6 +121,7 @@ class _Work:
     did: Counter[str] = field(default_factory=Counter[str])
     wrote: bool = False
     failed: str | None = None  # the exception that ended the work, or that its commit raised
+    left_exit: bool = False  # ``failed`` was raised by the exit of a ``yield`` dependency
     errors: list[str] = field(default_factory=list[str])  # recorded ones: the work may have handled them
     spans: list[tuple[int, int]] = field(default_factory=list[tuple[int, int]])
 
@@ -265,27 +266,29 @@ def _after(request: Request, http: _Event, unknown: Counter[str]) -> list[_Work]
     call.transactions(request.children["transaction"], request.children["sql"])
     call.exceptions(request, request.children["exception"])
     if (error := text_or_none(http.get(AFTER_RESPONSE_ERROR))) is not None:
-        exit_failed = http.get(AFTER_RESPONSE_ERROR_ORIGIN) == ORIGIN_YIELD_DEPENDENCY
-        call.of(ORIGIN_YIELD_DEPENDENCY if exit_failed else ORIGIN_BACKGROUND_TASK).failed = simple_name(error)
+        left_exit = http.get(AFTER_RESPONSE_ERROR_ORIGIN) == ORIGIN_YIELD_DEPENDENCY
+        work = call.of(ORIGIN_YIELD_DEPENDENCY if left_exit else ORIGIN_BACKGROUND_TASK)
+        work.failed, work.left_exit = simple_name(error), left_exit
     # of a request that sampling left out only failures are recorded: the rest of its work is not known
     return [work for work in call.works.values() if request.children_sampled or work.failed or work.errors]
 
 
 def _failures(entries: Sequence[tuple[Request, _Work]]) -> str:
+    """A failure is named after a ``yield`` dependency only when its exit raised it; what else failed is not known."""
     exits: list[str] = []
-    tasks: list[str] = []
+    failures: list[str] = []
     errors: list[str] = []
     for request, work in entries:
         if work.failed is None:
             errors += work.errors[-1:]
-        elif work.origin == ORIGIN_YIELD_DEPENDENCY and 200 <= (request.status or 0) < 300:
+        elif work.left_exit and 200 <= (request.status or 0) < 300:
             exits.append(work.failed)
         else:
-            tasks.append(work.failed)
+            failures.append(work.failed)
     clauses = (
-        (exits, "yield dependency exit", "failed after the client had received a 2xx response"),
-        (tasks, "task", "failed after the response"),
-        (errors, "task", "recorded an error after the response"),
+        (exits, "yield dependency exit", "failed after a 2xx response was sent"),
+        (failures, "failure", "after the response"),
+        (errors, "recorded error", "after the response"),
     )
     return "".join(
         f", and {counted(len(names), noun)} {what} ({', '.join(list(dict.fromkeys(names))[:3])})"

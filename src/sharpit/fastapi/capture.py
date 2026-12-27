@@ -15,8 +15,10 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from functools import partial
+from types import CodeType
 from typing import TYPE_CHECKING, Any, cast
 
+from starlette.middleware.errors import ServerErrorMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 import sharpit.fastapi.capture_exceptions as capture_exceptions
@@ -221,12 +223,28 @@ def _nothing() -> None:
     return None
 
 
-def _watch_dependency_exit(scope: Scope, on_exit: Callable[[object, object, object], None]) -> None:
-    """Call ``on_exit`` before the first ``yield`` dependency of the request exits. FastAPI keeps their exits on this
-    stack; without one (or without the stack's own list, a detail of ``contextlib``) nothing is marked."""
+def _watch_dependency_exit(scope: Scope, on_exit: Callable[[object, object, object], None]) -> object:
+    """Call ``on_exit`` before the first ``yield`` dependency of the request exits. FastAPI keeps their exits on the
+    stack returned; without one (or without the stack's own list, a detail of ``contextlib``) nothing is marked."""
     stack = scope.get("fastapi_inner_astack")
     if getattr(stack, "_exit_callbacks", None) and isinstance(stack, contextlib.AsyncExitStack):
         stack.push(on_exit)
+        return cast("object", stack)
+    return None
+
+
+_RUN_EXITS = contextlib.AsyncExitStack.__aexit__.__code__
+_ANSWER_ERROR = ServerErrorMiddleware.__call__.__code__
+
+
+def _passed(raised: Exception, code: CodeType, local: str, value: object) -> bool:
+    """Whether ``raised`` left a call of ``code`` whose ``local`` is ``value``, read from its traceback."""
+    trace = raised.__traceback__
+    while trace is not None:
+        if trace.tb_frame.f_code is code and trace.tb_frame.f_locals.get(local, _nothing) is value:
+            return True
+        trace = trace.tb_next
+    return False
 
 
 def wiring_of(ctx: SharpitContext) -> CaptureWiring | None:
@@ -680,13 +698,12 @@ class CaptureMiddleware:
             end_ns: int | None = None
             dep_exit_ns: int | None = None
             answered_exc: object = None  # being handled when the response ended: it came first
-            pre_dep_exc: object = None
+            exits: object = None  # the stack that runs the exits of the ``yield`` dependencies
             disconnected = client_left = False  # client_left: before the answer was whole
 
-            def _mark_dep_exit(_exc_type: object, exc_val: object, _exc_tb: object) -> None:
-                nonlocal dep_exit_ns, pre_dep_exc
+            def _mark_dep_exit(_exc_type: object, _exc: object, _exc_tb: object) -> None:
+                nonlocal dep_exit_ns
                 dep_exit_ns = time.perf_counter_ns()
-                pre_dep_exc = exc_val
 
             async def capture_receive() -> Message:
                 nonlocal disconnected, client_left
@@ -697,7 +714,7 @@ class CaptureMiddleware:
                 return message
 
             async def capture_send(message: Message) -> None:
-                nonlocal status, response_headers, size, end_ns, answered_exc
+                nonlocal status, response_headers, size, end_ns, answered_exc, exits
                 final_body = False
                 try:
                     kind = message["type"]
@@ -725,7 +742,7 @@ class CaptureMiddleware:
                     try:
                         end_ns = time.perf_counter_ns()
                         answered_exc = sys.exception()
-                        _watch_dependency_exit(scope, _mark_dep_exit)
+                        exits = _watch_dependency_exit(scope, _mark_dep_exit)
                     except Exception as exc:  # noqa: BLE001
                         wiring.hook_failed("response", exc)
 
@@ -771,10 +788,10 @@ class CaptureMiddleware:
                         info.after_response_error = failure_class(raised)
                         info.after_response_error_origin = (
                             ORIGIN_YIELD_DEPENDENCY
-                            if dep_exit is not None and raised is not cast("object", pre_dep_exc)
+                            if exits is not None and _passed(raised, _RUN_EXITS, "self", exits)
                             else ORIGIN_BACKGROUND_TASK
                         )
-                    pre_dep_exc = answered_exc = None  # their tracebacks hold this frame
+                    answered_exc = None  # its traceback holds this frame
                     info.call_returned = True  # dependency teardown and background tasks ran before this line
                     with _request_end_guard(wiring):
                         _end_request_sensors(self.ctx, info.id)
