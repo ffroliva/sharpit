@@ -7,8 +7,7 @@ from dataclasses import dataclass, field
 from typing import NamedTuple
 
 from sharpit.engine.collectors.oracle import sql_vitals as sql
-from sharpit.engine.collectors.oracle.common import CONTAINER, INSTANCE, SCHEMA, SESSION, State, grant_hint
-from sharpit.engine.collectors.oracle.dto import Metric
+from sharpit.engine.collectors.oracle.common import CONTAINER, INSTANCE, SCHEMA, SESSION, State, grant_hint, metric
 from sharpit.engine.collectors.oracle.queries import Row
 from sharpit.engine.collectors.oracle.values import counter, limit_or_counter, setting_value
 from sharpit.engine.masking import MASK
@@ -101,14 +100,12 @@ class _Views:
     state: State
     denied: list[str] = field(default_factory=lambda: [])
     read: bool = False
-    unread: bool = False
 
     def rows(self, source: str, statement: str, cap: int, scope: str) -> list[Row]:
         outcome = self.state.query("vital-signs", source, statement, {}, cap, scope)
         if outcome.rows is not None:
             self.read = True
             return outcome.rows.values
-        self.unread = True
         if outcome.denied:
             self.denied.append(source)
         else:
@@ -176,7 +173,7 @@ def _conclude(views: _Views) -> None:
             "inaccessible; schema-scoped indicators remain visible."
         )
         section.suggest(grant_hint(*denied))
-    if views.unread and not views.read and not state.vital_signs:
+    if not views.read and not state.vital_signs:
         section.skipped = bool(denied)
         section.failed = not section.skipped
 
@@ -184,11 +181,7 @@ def _conclude(views: _Views) -> None:
 def _add(state: State, key: str, label: str, value: str | None, unit: str, scope: str, source: str) -> None:
     """Add a vital sign. The first row of a name counts: it is that of the whole instance."""
     if all(known["id"] != key for known in state.vital_signs):
-        state.vital_signs.append(_metric(key, label, value, unit, scope, source))
-
-
-def _metric(key: str, label: str, value: str | None, unit: str, scope: str, source: str) -> Metric:
-    return {"id": key, "label": label, "value": value, "unit": unit, "scope": scope, "source": source}
+        state.vital_signs.append(metric(key, label, value, unit, scope, source))
 
 
 def _instance(views: _Views) -> None:
@@ -233,7 +226,7 @@ def _time_model(views: _Views) -> None:
     )
     for row in views.rows(source, statement, 16, scope):
         if name := state.text(row["stat_name"]):
-            state.time_model.append(_metric(name, name, state.micros(row["value"]), "us", scope, source))
+            state.time_model.append(metric(name, name, state.micros(row["value"]), "us", scope, source))
 
 
 def _counters(views: _Views, view: _Counters) -> None:
@@ -248,9 +241,7 @@ def _invalid_objects(state: State) -> None:
     if state.current_schema is None:
         return
     binds = {"schema": state.current_schema}
-    outcome = state.query("vital-signs", source, sql.SCHEMA_INVALID_OBJECTS, binds, 1, SCHEMA)
-    if outcome.rows is None:
-        state.sections["vital-signs"].reason(outcome.reason)
-    for row in outcome.rows.values if outcome.rows else ():
+    rows = state.rows("vital-signs", source, sql.SCHEMA_INVALID_OBJECTS, binds, 1, SCHEMA)
+    for row in rows.values if rows else ():
         count = counter(row["invalid_count"])
         _add(state, "schema_invalid_objects", "Invalid schema objects", count, "count", SCHEMA, source)

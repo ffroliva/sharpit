@@ -55,9 +55,8 @@ def collect(state: State) -> None:
 
 
 def _by_tablespace(state: State, source: str, statement: str, scope: str) -> dict[str, Row]:
-    outcome = state.query("storage", source, statement, {}, state.limits.max_tablespaces, scope)
-    state.sections["storage"].reason(outcome.reason)
-    return {row["tablespace_name"]: row for row in outcome.rows.values} if outcome.rows else {}
+    rows = state.rows("storage", source, statement, {}, state.limits.max_tablespaces, scope)
+    return {row["tablespace_name"]: row for row in rows.values} if rows else {}
 
 
 def _tablespace(state: State, row: Row, files: Row | None, temporary: Row | None) -> Tablespace:
@@ -80,9 +79,8 @@ def _tablespace(state: State, row: Row, files: Row | None, temporary: Row | None
 
 
 def _quotas(state: State) -> bool:
-    privilege = state.query("storage", "SYS.SESSION_PRIVS", sql.SESSION_UNLIMITED_TS_PRIV, {}, 1, SESSION)
-    state.sections["storage"].reason(privilege.reason)
-    everywhere = None if privilege.rows is None or privilege.rows.reason else bool(privilege.rows.values)
+    privilege = state.rows("storage", "SYS.SESSION_PRIVS", sql.SESSION_UNLIMITED_TS_PRIV, {}, 1, SESSION)
+    everywhere = None if privilege is None or privilege.reason else bool(privilege.values)
     segments = _by_tablespace(state, "SYS.USER_SEGMENTS", sql.USER_SEGMENTS_BY_TABLESPACE, SCHEMA_QUOTA)
     source, cap = "SYS.USER_TABLESPACES", state.limits.max_tablespaces
     outcome = state.query("storage", source, sql.USER_TABLESPACES_QUOTAS, {}, cap, SCHEMA_QUOTA)

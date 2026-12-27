@@ -70,6 +70,10 @@ def grant_hint(view: str, *more: str) -> str:
     )
 
 
+def metric(key: str, label: str, value: str | None, unit: str, scope: str, source: str) -> Metric:
+    return {"id": key, "label": label, "value": value, "unit": unit, "scope": scope, "source": source}
+
+
 @dataclass
 class SectionState:
     """A section while it is read. Partial evidence keeps ``AVAILABLE`` and states its reasons.
@@ -231,6 +235,12 @@ class State:
         elif outcome.reason:
             self.sections[section].unread.append(outcome.reason)
         return outcome
+
+    def rows(self, section: str, source: str, sql: str, binds: Mapping[str, Any], cap: int, scope: str) -> Rows | None:
+        """Read a supplementary view: a failure adds its reason and leaves the section standing."""
+        outcome = self.query(section, source, sql, binds, cap, scope)
+        self.sections[section].reason(outcome.reason)
+        return outcome.rows
 
     def _ask(self, source: str, sql: str, binds: Mapping[str, Any], cap: int, scope: str) -> Outcome:
         if self.lost:

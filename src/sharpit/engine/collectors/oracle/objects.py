@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections import defaultdict
 
 from sharpit.engine.collectors.oracle import sql_objects as sql
-from sharpit.engine.collectors.oracle.common import CONTAINER, SCHEMA, UNKNOWN, Outcome, State, grant_hint
+from sharpit.engine.collectors.oracle.common import CONTAINER, SCHEMA, UNKNOWN, Outcome, State, grant_hint, metric
 from sharpit.engine.collectors.oracle.queries import Row, Rows
 from sharpit.engine.collectors.oracle.values import counter, integer
 
@@ -47,13 +47,6 @@ def _whole(rows: Rows | None) -> bool:
 
 def _values(rows: Rows | None) -> list[Row]:
     return [] if rows is None else rows.values
-
-
-def _side(state: State, section: str, source: str, statement: str, schema: str, cap: int) -> Rows | None:
-    """Read what completes a catalog; the section stays, and says why it is not complete."""
-    outcome = state.query(section, source, statement, {"schema": schema}, cap, SCHEMA)
-    state.sections[section].reason(outcome.reason)
-    return outcome.rows
 
 
 class _Segments:
@@ -180,22 +173,16 @@ def _indexes(state: State, schema: str, segments: _Segments) -> None:
             }
         )
     known = _whole(catalog.rows) and None not in unusable
+    total = str(unusable.count(True)) if known else None
     state.vital_signs.append(
-        {
-            "id": "schema_unusable_indexes",
-            "label": "Unusable schema indexes",
-            "value": str(unusable.count(True)) if known else None,
-            "unit": "count",
-            "scope": SCHEMA,
-            "source": source,
-        }
+        metric("schema_unusable_indexes", "Unusable schema indexes", total, "count", SCHEMA, source)
     )
 
 
 def _unusable_partitions(state: State, schema: str) -> tuple[dict[str, int | None], bool]:
     """The unusable partitions of the indexes that have some, and whether the other indexes are known to have none."""
-    source, cap = "SYS.ALL_IND_PARTITIONS", state.limits.max_indexes
-    rows = _side(state, "indexes", source, sql.UNUSABLE_INDEX_PARTITIONS, schema, cap)
+    binds, cap = {"schema": schema}, state.limits.max_indexes
+    rows = state.rows("indexes", "SYS.ALL_IND_PARTITIONS", sql.UNUSABLE_INDEX_PARTITIONS, binds, cap, SCHEMA)
     return {row["index_name"]: integer(row["unusable_partitions"]) for row in _values(rows)}, _whole(rows)
 
 
@@ -238,10 +225,9 @@ def _usage(state: State, schema: str) -> dict[str, Row]:
 def _supporting_indexes(state: State, schema: str) -> tuple[set[tuple[str, str]], bool]:
     """The indexes, by table and name, whose leading columns are those of a foreign key in any order, and whether the
     others are known to support none."""
-    source = "SYS.ALL_CONSTRAINTS"
-    key_rows = _side(state, "indexes", source, sql.FOREIGN_KEY_COLUMNS, schema, _FOREIGN_KEYS)
-    source = "SYS.ALL_IND_COLUMNS"
-    column_rows = _side(state, "indexes", source, sql.INDEX_LEADING_COLUMNS, schema, _INDEX_COLUMNS)
+    binds = {"schema": schema}
+    key_rows = state.rows("indexes", "SYS.ALL_CONSTRAINTS", sql.FOREIGN_KEY_COLUMNS, binds, _FOREIGN_KEYS, SCHEMA)
+    column_rows = state.rows("indexes", "SYS.ALL_IND_COLUMNS", sql.INDEX_LEADING_COLUMNS, binds, _INDEX_COLUMNS, SCHEMA)
     keys: dict[tuple[str, str], set[str]] = defaultdict(set)
     for row in _values(key_rows):
         keys[row["table_name"], row["constraint_name"]].add(row["column_name"])
@@ -266,7 +252,7 @@ def _tables(state: State, schema: str, segments: _Segments) -> None:
     if catalog.rows is None:
         state.give_up("tables", catalog)
         return
-    lob_rows = _side(state, "tables", "SYS.ALL_LOBS", sql.SCHEMA_LOBS, schema, state.limits.max_tables * 4)
+    lob_rows = state.rows("tables", "SYS.ALL_LOBS", sql.SCHEMA_LOBS, binds, state.limits.max_tables * 4, SCHEMA)
     lobs: dict[str, list[str]] = defaultdict(list)
     for row in _values(lob_rows):
         lobs[row["table_name"]] += [row[column] for column in ("segment_name", "index_name") if row[column]]
