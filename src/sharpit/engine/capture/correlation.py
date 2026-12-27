@@ -71,8 +71,9 @@ class RequestInfo:
     unchecked: bool = False  # of a request that is not sampled: a check of its values was skipped
     # of a request that is not sampled: records its work that failed only if the request fails (``record_if_failed``)
     undecided: deque[Callable[[], None]] | None = None
-    # what each ORM session did for this request, by the session's state; offered when the request ends
-    orm_sessions: dict[Any, SessionMeter] = field(default_factory=dict[Any, "SessionMeter"])
+    # what each ORM session did for this request, by the session's state; offered when the request ends. A lambda: every
+    # request builds it, and calling ``dict[...]`` costs several times more
+    orm_sessions: dict[Any, SessionMeter] = field(default_factory=lambda: {})
 
 
 REQUEST: ContextVar[RequestInfo | None] = ContextVar("sharpit_request", default=None)

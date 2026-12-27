@@ -385,6 +385,17 @@ def following_sessions(ctx: SharpitContext) -> bool:
         return sa is not None and ctx.context_id in _statement_contexts and _session_events.attached(sa)
 
 
+def sessions_unavailable_reason(ctx: SharpitContext) -> str | None:
+    """Why no ORM session is recorded though SQLAlchemy is there and not suspended, else ``None``."""
+    if ctx.capture.sql_trace is None:  # the session listeners come with the statement listeners
+        return f"{_sqla.tracing_unavailable_reason(ctx) or 'The SQL Trace panel is disabled'}."
+    if _sqla.sqlalchemy_module() is None or _sqla.SQLALCHEMY in ctx.capture.suspended_sources:
+        return None
+    if "sqlalchemy.orm" not in sys.modules:
+        return "sqlalchemy.orm is not imported by this application."
+    return None if following_sessions(ctx) else "sqlalchemy.orm was imported after the listeners were attached."
+
+
 def following_statements(ctx: SharpitContext) -> bool:
     """Whether the statement listeners run for ``ctx``: SQLAlchemy statements can be recorded."""
     with _lock:

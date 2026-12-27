@@ -671,9 +671,7 @@ def insights_service(ctx: SharpitContext) -> InsightsService:
     def disabled_reason(source: str) -> str | None:
         if source == "transaction" and not ctx.settings.transactions_enabled:
             return "Transactions are disabled via SHARPIT_TRANSACTIONS_ENABLED=false."
-        if source == "orm" and not ctx.settings.sql_trace_enabled:  # its listeners come with the statement listeners
-            return f"{sqla.TRACING_DISABLED}."
-        return None
+        return sqla.sessions_unavailable_reason(ctx) if source == "orm" else None
 
     def open_transactions() -> tuple[dict[str, object], ...]:
         recorder = ctx.capture.transactions

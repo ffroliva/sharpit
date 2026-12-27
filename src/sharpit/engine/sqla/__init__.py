@@ -163,6 +163,7 @@ from sharpit.engine.sqla.listeners import (  # noqa: E402
     note_request_captured,
     remove,
     routed,
+    sessions_unavailable_reason,
 )
 from sharpit.engine.sqla.orm import (  # noqa: E402
     GENERIC_BATCH,
@@ -231,6 +232,7 @@ __all__ = [
     "request_ended",
     "routed",
     "run_db_read",
+    "sessions_unavailable_reason",
     "set_identity_key",
     "set_unbounded_read_factor",
     "SQLALCHEMY",

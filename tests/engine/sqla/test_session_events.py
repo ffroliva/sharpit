@@ -19,7 +19,7 @@ sa = pytest.importorskip("sqlalchemy")
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import orm  # noqa: E402
 
-from fastapi import FastAPI  # noqa: E402
+from fastapi import Depends, FastAPI  # noqa: E402
 from sharpit import install  # noqa: E402
 from sharpit.engine import sqla  # noqa: E402
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo, internal  # noqa: E402
@@ -169,15 +169,20 @@ def test_orm_journal_event_offered_once_per_session_and_request_with_bootui_fiel
     assert event["wrote"] is True
 
 
-def test_the_request_end_publishes_the_sessions_of_a_real_request():
+def test_the_request_end_publishes_a_session_whose_dependency_commits_after_the_response():
     handle = _install(("orm", "http"))
 
-    @handle.host.get("/items")
-    def items() -> int:
+    def database() -> Iterator[Any]:
         with orm.Session(handle.engine) as session:
-            session.add(Item(name="a"))
+            yield session
+            session.add(Item(name="late"))
             session.commit()
-            return len(session.scalars(sa.select(Item)).all())
+
+    @handle.host.get("/items")
+    def items(session: Any = Depends(database)) -> int:  # noqa: B008 - how FastAPI declares a dependency
+        session.add(Item(name="a"))
+        session.commit()
+        return len(session.scalars(sa.select(Item)).all())
 
     with TestClient(handle.host, client=("127.0.0.1", 50000)) as client:
         assert client.get("/items").json() == 1
@@ -185,6 +190,7 @@ def test_the_request_end_publishes_the_sessions_of_a_real_request():
     event = _only(handle)
     assert event["requestId"] == http["requestId"]
     assert event["connectionAcquisitions"] == 2
+    assert event["commitFlushes"] == 2
 
 
 def test_a_flush_that_raises_closes_its_measurement_and_the_next_one_starts_afresh():
@@ -584,7 +590,7 @@ def test_without_the_orm_nothing_of_it_is_imported_and_the_source_is_not_armed(t
     assert done.stdout.split() == ["False", "False"]
 
 
-def test_the_insights_say_why_the_source_is_not_recorded():
+def test_the_insights_say_why_the_source_is_not_recorded(monkeypatch: pytest.MonkeyPatch):
     def reason(handle: Any) -> str:
         checks = insights_service(handle.context).report()["checks"]
         return str(next(c for c in checks if c["kind"] == "slow-flush")["reason"])
@@ -594,3 +600,10 @@ def test_the_insights_say_why_the_source_is_not_recorded():
     handle.context.capture.wiring.suspend_hook(HOOK_SQLA_LISTENERS)
     assert "listener is not armed" in reason(handle)
     assert "SHARPIT_SQL_TRACE_ENABLED=false" in reason(_install(sql_trace_enabled=False))
+    sqla.detach_all()
+    loaded = sys.modules["sqlalchemy.orm"]
+    monkeypatch.delitem(sys.modules, "sqlalchemy.orm")  # an application that uses SQLAlchemy Core only
+    handle = _install()
+    assert "sqlalchemy.orm is not imported" in reason(handle)
+    monkeypatch.setitem(sys.modules, "sqlalchemy.orm", loaded)
+    assert "imported after the listeners were attached" in reason(handle)
