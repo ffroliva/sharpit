@@ -209,12 +209,11 @@ class InventoryRead:
 def _read_distribution(dist: Distribution) -> tuple[Any, str, str, bool] | None:
     """``(metadata, raw_name, version, lossy)`` for one distribution, or None when its identity is unreadable."""
     try:
-        metadata, lossy = dist.metadata, False
-        version = metadata.get("Version") if isinstance(metadata, email.message.Message) else dist.version
+        metadata, version, lossy = dist.metadata, dist.version, False
     except UnicodeDecodeError:
         metadata, lossy = _lossy_metadata(dist), True
         version = metadata.get("Version")
-    except (OSError, ValueError, KeyError):
+    except (OSError, KeyError):  # no metadata file, or (in a future Python) no version in it
         return None
     raw_name = metadata.get("Name")  # a missing key via [] is deprecated (KeyError in a future Python)
     if not raw_name or not version:

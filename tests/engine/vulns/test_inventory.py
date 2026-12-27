@@ -57,6 +57,22 @@ def test_dedupes_skips_versionless_and_sharpit():
     ]
 
 
+# new: one unreadable distribution is counted and does not hide the packages after it
+@pytest.mark.parametrize("error", [FileNotFoundError("METADATA"), PermissionError("METADATA"), KeyError("Version")])
+def test_a_distribution_that_cannot_be_read_is_counted_and_the_others_are_listed(error: Exception):
+    class Unreadable:
+        @property
+        def metadata(self) -> dict[str, str]:
+            raise error
+
+    try:
+        read = read_inventory(lambda: [Unreadable(), FakeDist("jinja2", "3.1.2", None)])  # type: ignore[list-item]
+    except type(error):
+        pytest.fail("one unreadable distribution ended the inventory")
+    assert read.unreadable == 1
+    assert read.packages == [Package("jinja2", "3.1.2", None)]
+
+
 # adapted: OsvVulnerabilityScannerTests.deduplicatesIdenticalPackageVersionInputsBeforeQueryingOsv
 # (BootUI dedupes package:version before querying; sharpit does it once, in the inventory)
 def test_identical_name_version_queried_once():

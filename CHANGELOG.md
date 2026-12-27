@@ -239,6 +239,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- An installed distribution whose metadata raises a read error no longer ends the package inventory of the
+  Vulnerabilities panel: the other packages are listed and scanned.
 - With FastAPI 0.166 and later, the Beans page lists the application's own lifespan again instead of a FastAPI internal.
   With FastAPI 0.167 and later, a route guarded by `include_router(..., dependencies=[Annotated[T, Depends(...)]])` is no
   longer shown as unsecured. With Starlette 1.11.1 and later, the security explanation finds a mounted application again.
