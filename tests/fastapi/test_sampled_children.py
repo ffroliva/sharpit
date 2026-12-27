@@ -1,6 +1,6 @@
 """What a request that the sampler left out still records: its failed and slow work, and its evidence.
 
-No setting installs a sampler, so each test puts its own into the journal.
+Each test puts its own sampler into the journal.
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ import contextlib
 import logging
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -26,9 +26,13 @@ from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
 from sharpit.engine.capture.traces import span_buffer
 from sharpit.engine.capture.transactions import TransactionRecorder
+from sharpit.engine.collectors.database_advisor import rules_runtime
+from sharpit.engine.collectors.database_advisor.catalog import Source
+from sharpit.engine.collectors.database_advisor.report import _with_app_facts  # pyright: ignore[reportPrivateUsage]
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.sensors.sinks.checks import WEAK_DIGEST, CheckRow
 from sharpit.engine.sqla import leases
+from sharpit.engine.tools import TOOLS
 
 sa = pytest.importorskip("sqlalchemy")
 
@@ -222,7 +226,7 @@ def _nothing_left() -> Iterator[None]:
 def test_unsampled_routine_requests_skip_the_recorders_and_keep_the_route_counts(tmp_path: Path) -> None:
     # the clock stands still: the first ten requests are below the threshold, the pacer lets no other through, and a
     # route of its own slot still has its floor
-    sampler = RequestSampler(SamplingSettings(True, 10, 5, 2), clock=lambda: 0)
+    sampler = RequestSampler(SamplingSettings(10, 5, 2), clock=lambda: 0)
     sampler.slot = lambda method, path: int(path == "/vets")  # type: ignore[method-assign] - never one slot by chance
     world = World(tmp_path, sampler)
     for owner in range(50):
@@ -565,8 +569,8 @@ def test_a_kept_statement_has_its_parent_in_live_activity(tmp_path: Path) -> Non
 
 
 LEFT_OUT_WARNING = (
-    "Adaptive sampling kept 0 of 2 routine requests: the others and their work are not listed, and the rates per "
-    "minute are not known."
+    "Adaptive sampling kept 0 of 2 requests since the application started; of the others routine requests and their "
+    "work are not listed, and the rates per minute are not known."
 )
 
 
@@ -621,6 +625,41 @@ def test_a_request_that_was_kept_does_not_move_the_percentiles_of_live_activity(
     assert kpis["requestsPerMinute"] is None
 
 
+@pytest.mark.parametrize(
+    ("query", "options"),
+    [("?source=buffers", {}), ("", {"expose_values": "METADATA_ONLY"})],
+    ids=["source-buffers", "metadata-only-default"],
+)
+def test_live_activity_buffer_feed_applies_sampling_rules(tmp_path: Path, query: str, options: dict[str, Any]) -> None:
+    class _OneThenDrop(RequestSampler):
+        def __init__(self) -> None:
+            super().__init__(SamplingSettings())
+            self._left = 1
+
+        def sample(self, method: str, path: str) -> bool:
+            del method, path
+            if self._left > 0:
+                self._left -= 1
+                self._sampled.add()
+                return True
+            self.unsampled += 1
+            return False
+
+    world = World(tmp_path, _OneThenDrop(), **options)
+    world.client.get("/owners/1")
+    world.client.get("/owners/999")
+    report = world.client.get(f"/sharpit/api/activity{query}").json()
+    kpis = report["kpis"]
+    assert kpis["requestsPerMinute"] is None
+    assert kpis["sqlPerMinute"] is None
+    assert kpis["latencySampleCount"] == 1
+    assert kpis["errorRatePercent"] == 0.0
+    assert (
+        "Adaptive sampling kept 1 of 2 requests since the application started; of the others routine requests and "
+        "their work are not listed, and the rates per minute are not known."
+    ) in report["warnings"]
+
+
 NOT_SAMPLED_NOTE = (
     "Request sampling did not select this request: only its failed and slow work and its evidence were recorded, so "
     "the timeline and the touched resources are incomplete."
@@ -634,6 +673,53 @@ def test_the_profile_of_a_request_says_that_its_routine_work_was_not_recorded(tm
     request_id = world.events("http")[0]["requestId"]
     notes = world.client.get(f"/sharpit/api/activity/request/{request_id}/journal").json()["notes"]
     assert (NOT_SAMPLED_NOTE in notes) is not answer
+
+
+def test_looking_up_a_left_out_request_explains_sampling_while_evicted_keeps_buffer_text(tmp_path: Path) -> None:
+    world = World(
+        tmp_path,
+        Fixed(True),
+        http_exchanges_expose_request_id_header=True,
+        http_exchanges_max_exchanges=1,
+    )
+    first = world.client.get("/vets")
+    evicted_id = first.headers["x-sharpit-request-id"]
+    world.client.get("/vets")
+    world.journal.sampler = Fixed(False)
+    left_out = world.client.get("/vets")
+    left_out_id = left_out.headers["x-sharpit-request-id"]
+
+    evicted_profile = world.client.get(f"/sharpit/api/activity/request/{evicted_id}").json()
+    assert evicted_profile["available"] is False
+    assert evicted_profile["unavailableReason"] == "Request is no longer in the buffer"
+
+    left_out_profile = world.client.get(f"/sharpit/api/activity/request/{left_out_id}").json()
+    assert left_out_profile["available"] is False
+    assert left_out_profile["unavailableReason"] == "Request was not recorded because adaptive sampling left it out"
+
+    journal_profile = world.client.get(f"/sharpit/api/activity/request/{left_out_id}/journal").json()
+    assert journal_profile["available"] is False
+    assert (
+        journal_profile["unavailableReason"]
+        == f"The runtime journal did not record request {left_out_id} because adaptive sampling left it out."
+    )
+
+
+def test_looking_up_a_left_out_request_under_metadata_only_does_not_echo_its_id(tmp_path: Path) -> None:
+    world = World(
+        tmp_path,
+        Fixed(False),
+        http_exchanges_expose_request_id_header=True,
+        expose_values="METADATA_ONLY",
+    )
+    left_out_id = world.client.get("/vets").headers["x-sharpit-request-id"]
+    journal_profile = world.client.get(f"/sharpit/api/activity/request/{left_out_id}/journal").json()
+    assert journal_profile["available"] is False
+    assert left_out_id not in journal_profile["unavailableReason"]
+    assert (
+        journal_profile["unavailableReason"]
+        == "The runtime journal did not record this request because adaptive sampling left it out."
+    )
 
 
 @pytest.mark.parametrize("sampler", [None, Fixed(True)], ids=["no-sampler", "sampled"])
@@ -769,7 +855,7 @@ def test_a_sampled_request_is_checked(
 
 
 def test_the_journal_status_counts_the_requests_the_sampler_left_out() -> None:
-    sampler = RequestSampler(SamplingSettings(True, 2, 1, 1), clock=lambda: 0)
+    sampler = RequestSampler(SamplingSettings(2, 1, 1), clock=lambda: 0)
     journal = RuntimeJournal(sampler=sampler)
     answers = [journal.sample_request("GET", "/x") for _ in range(5)]
     status = journal.status()
@@ -784,3 +870,111 @@ def test_the_journal_status_without_a_sampler_says_that_none_runs() -> None:
     status = RuntimeJournal().status()
     keys = ("adaptiveSamplingActive", "samplingThresholdPerSecond", "sampledRequests", "unsampledRequests")
     assert [status[key] for key in keys] == [False, 0, 0, 0]
+
+
+def _ten_sampled(left_out: int) -> RequestSampler:
+    sampler = RequestSampler(SamplingSettings())
+    for _ in range(10):
+        sampler.sample("GET", "/vets")
+    sampler.unsampled = left_out
+    return sampler
+
+
+_KEPT_PREFIX = "Adaptive sampling kept 10 of 100 requests since the application started"
+_WORK_WARNING = (
+    f"{_KEPT_PREFIX}; of the others only failed and slow work is listed, so totals can be incomplete, and averages, "
+    "percentiles and shares can lean toward slow work."
+)
+_EXCHANGES_WARNING = (
+    f"{_KEPT_PREFIX}; of the others only those kept for a reason such as a failure, a slow answer or a finding are "
+    "listed."
+)
+_ROUTES_WARNING = (
+    f"{_KEPT_PREFIX}; of the others only those kept for a reason such as a failure, a slow answer or a finding are "
+    "listed. They count in the requests, the errors and the total time with its share, and are left out of the "
+    "average and the percentiles."
+)
+_COUNTS_WARNING = (
+    f"{_KEPT_PREFIX}; of the others only failed and slow statements are counted, so the counts are lower bounds and a "
+    "repeated statement can be missing."
+)
+_TEXTS_WARNING = f"{_KEPT_PREFIX}; of the others only failed and slow statements were inspected."
+
+REPORTS: dict[str, tuple[Callable[[dict[str, Any]], list[str]], str]] = {
+    "sql-trace": (lambda report: report["warnings"], _WORK_WARNING),
+    "sql-trace/insights": (lambda report: report["notes"], _WORK_WARNING),
+    "transactions": (lambda report: report["warnings"], _WORK_WARNING),
+    "http-exchanges": (lambda report: report.get("warnings", []), _EXCHANGES_WARNING),
+    "http-exchanges/routes": (lambda report: report["notes"], _ROUTES_WARNING),
+    "sqlalchemy-statistics": (lambda report: report["statistics"]["warnings"], _COUNTS_WARNING),
+}
+
+
+@pytest.mark.parametrize(
+    ("sampler", "expected"),
+    [(None, False), (_ten_sampled(0), False), (_ten_sampled(90), True)],
+    ids=["off", "none-left-out", "some-left-out"],
+)
+@pytest.mark.parametrize("path", REPORTS)
+def test_a_report_of_recorded_work_says_when_requests_were_left_out(
+    tmp_path: Path, path: str, sampler: RequestSampler | None, expected: bool
+) -> None:
+    world = World(tmp_path, sampler)
+    world.statement()
+    report = world.client.get(f"/sharpit/api/{path}").json()
+    reader, sentence = REPORTS[path]
+    assert [text for text in reader(report) if "sampling" in text] == ([sentence] if expected else [])
+
+
+def test_the_route_summary_of_an_agent_says_when_requests_were_left_out(tmp_path: Path) -> None:
+    world = World(tmp_path, _ten_sampled(90))
+    tool = next(t for t in TOOLS if t.name == "get_http_routes")
+    notes = tool.handler(SimpleNamespace(ctx=world.handle.context), {"limit": None})["notes"]
+    assert [text for text in notes if "sampling" in text] == [_ROUTES_WARNING]
+
+
+@pytest.mark.parametrize("left_out", [0, 90])
+def test_the_runtime_rule_of_the_database_advisor_is_not_clean_once_requests_were_left_out(
+    tmp_path: Path, left_out: int
+) -> None:
+    world = World(tmp_path, _ten_sampled(left_out))
+    world.statement()
+    source = Source("db", "sqlite", "pysqlite", "AVAILABLE", None, {"tables": []})
+    (read,) = _with_app_facts(world.handle.context, [source])
+    outcome = rules_runtime.RULES[0].check(read)
+    assert (_TEXTS_WARNING in str(outcome)) is (left_out > 0)
+
+
+@pytest.mark.parametrize(
+    ("path", "field"),
+    [
+        ("http-exchanges", lambda r: r["warnings"]),
+        ("sql-trace/insights", lambda r: r["notes"]),
+        ("sqlalchemy-statistics", lambda r: r["statistics"]["warnings"]),
+    ],
+    ids=["http-exchanges", "sql-trace-insights", "sqlalchemy-statistics"],
+)
+def test_unavailable_reports_emit_no_sampling_warning_with_sampler_active(
+    tmp_path: Path, path: str, field: Callable[[dict[str, Any]], list[str]]
+) -> None:
+    world = World(tmp_path, _ten_sampled(90), sql_trace_enabled=False)
+    world.handle.context.capture.exchanges = None
+    report = world.client.get(f"/sharpit/api/{path}").json()
+    assert report["unavailableReason"] is not None
+    assert field(report) == []
+
+
+@pytest.mark.parametrize("path", [*REPORTS, "activity", "activity?source=buffers"])
+def test_sampling_warnings_state_that_counts_cover_the_run_since_startup_after_clear(tmp_path: Path, path: str) -> None:
+    world = World(tmp_path, _ten_sampled(90))
+    world.statement()
+    world.client.post("/sharpit/api/sql-trace/clear")
+    world.client.post("/sharpit/api/transactions/clear")
+    world.client.post("/sharpit/api/activity/journal/clear", json={"confirm": True})
+    world.client.get("/owners/1")
+    report = world.client.get(f"/sharpit/api/{path}").json()
+    warnings = REPORTS[path][0](report) if path in REPORTS else report["warnings"]
+    sampling = [text for text in warnings if "Adaptive sampling kept" in text]
+    assert len(sampling) == 1
+    assert "since the application started" in sampling[0]
+    assert "totals are incomplete" not in sampling[0]

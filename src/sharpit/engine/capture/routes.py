@@ -7,6 +7,7 @@ with every value-like segment replaced (``mask_route``), so a raw id or token in
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Final
 
 if TYPE_CHECKING:
@@ -16,6 +17,11 @@ DEFAULT_TOP_PER_CRITERION: Final[int] = 25
 MAX_TOP_PER_CRITERION: Final[int] = 100
 FRAMEWORK_TEMPLATE: Final = "FRAMEWORK_TEMPLATE"
 MASKED_PATH: Final = "MASKED_PATH"
+REQUESTS_LEFT_OUT = (
+    "of the others only those kept for a reason such as a failure, a slow answer or a finding are listed. They "
+    "count in the requests, the errors and the total time with its share, and are left out of the average and the "
+    "percentiles."
+)
 NOT_INSTALLED = "Request capture is not installed"
 # (criterion, the HttpRouteDto key it ranks by): BootUI's golden tags every route with these three
 _CRITERIA = (("REQUESTS", "requests"), ("TOTAL_DURATION", "totalDurationMs"), ("P95_DURATION", "p95DurationMs"))
@@ -44,6 +50,11 @@ def _nearest_rank(ordered: list[int], fraction: float) -> int | None:
     return ordered[max(1, math.ceil(fraction * len(ordered))) - 1] if ordered else None
 
 
+def _sampled(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Without the requests that were kept because they failed or were slow: they would move the times."""
+    return [r for r in rows if r["childrenSampled"]]
+
+
 def _window(retention: dict[str, Any], hidden: int, rows: list[dict[str, Any]]) -> dict[str, Any]:
     starts = [r["startNs"] // 1_000_000 for r in rows]
     return {
@@ -52,7 +63,7 @@ def _window(retention: dict[str, Any], hidden: int, rows: list[dict[str, Any]]) 
         "evicted": retention["evicted"],
         "hiddenSelfExchanges": hidden,
         "summarizedExchanges": len(rows),  # sharpit never stores its own requests: every retained row is visible
-        "timedExchanges": len(rows),
+        "timedExchanges": len(_sampled(rows)),
         "oldestTimestamp": min(starts, default=None),
         "newestTimestamp": max(starts, default=None),
         "totalDurationMs": sum(r["durationMs"] for r in rows),
@@ -61,8 +72,8 @@ def _window(retention: dict[str, Any], hidden: int, rows: list[dict[str, Any]]) 
 
 def _route_dto(rows: list[dict[str, Any]], window_ms: int) -> dict[str, Any]:
     first = rows[0]
-    durations = sorted(r["durationMs"] for r in rows)
-    total = sum(durations)
+    durations = sorted(r["durationMs"] for r in _sampled(rows))
+    total = sum(r["durationMs"] for r in rows)
     families = [r["statusFamily"] for r in rows]
     return {
         "id": f"{first['method']} {first['route']}",
@@ -78,11 +89,11 @@ def _route_dto(rows: list[dict[str, Any]], window_ms: int) -> dict[str, Any]:
         "errorCount": sum(r["status"] >= 400 or r["error"] for r in rows),
         "timedRequests": len(durations),
         "totalDurationMs": total,
-        "avgDurationMs": round(total / len(durations), 2),
+        "avgDurationMs": round(sum(durations) / len(durations), 2) if durations else None,
         "p50DurationMs": _nearest_rank(durations, 0.50),
         "p95DurationMs": _nearest_rank(durations, 0.95),
         "p99DurationMs": _nearest_rank(durations, 0.99),
-        "maxDurationMs": durations[-1],
+        "maxDurationMs": max(r["durationMs"] for r in rows),
         "shareOfRetainedTimePercent": round(100 * total / window_ms, 2) if window_ms > 0 else 0.0,
         "topFor": [],
     }
@@ -104,9 +115,14 @@ def unavailable_routes(reason: str, top: int) -> dict[str, Any]:
 
 
 def summarize_http_routes(
-    exchanges: HttpExchangeBuffer | None, *, limit: int | None = None, route: str | None = None
+    exchanges: HttpExchangeBuffer | None,
+    *,
+    limit: int | None = None,
+    route: str | None = None,
+    left_out: Iterable[str] = (),
 ) -> dict[str, Any]:
-    """``HttpRoutesReport``: one row per ``METHOD route``, the top ``limit`` per criterion plus a pinned ``route``."""
+    """``HttpRoutesReport``: one row per ``METHOD route``, the top ``limit`` per criterion plus a pinned ``route``;
+    ``left_out`` joins the notes."""
     top = min(max(DEFAULT_TOP_PER_CRITERION if limit is None else limit, 1), MAX_TOP_PER_CRITERION)
     if exchanges is None:
         return unavailable_routes(NOT_INSTALLED, top)
@@ -133,5 +149,5 @@ def summarize_http_routes(
         "topPerCriterion": top,
         "routesTruncated": len(shown) < len(dtos),
         "distinctRoutes": len(dtos),
-        "notes": _notes(len(rows)),
+        "notes": [*_notes(len(rows)), *left_out],
     }

@@ -345,6 +345,13 @@ PROPERTIES = {
     "bootui.runtime-journal.max-bytes": ("runtime_journal_max_bytes", "39KB"),
     "bootui.runtime-journal.queue-capacity": ("runtime_journal_queue_capacity", "40"),
     "bootui.runtime-journal.sources": ("runtime_journal_sources", "SQL,http"),
+    "bootui.runtime-journal.sampling.enabled": ("runtime_journal_sampling_enabled", "true"),
+    "bootui.runtime-journal.sampling.threshold-per-second": ("runtime_journal_sampling_threshold_per_second", "41"),
+    "bootui.runtime-journal.sampling.target-per-second": ("runtime_journal_sampling_target_per_second", "42"),
+    "bootui.runtime-journal.sampling.per-route-floor-per-second": (
+        "runtime_journal_sampling_per_route_floor_per_second",
+        "43",
+    ),
     "bootui.agent.sensors": ("agent_sensors", "Processes,files"),  # W6 S3
     "bootui.rest-api.naming.extra-action-words": ("rest_api_naming_extra_action_words", "Escalate,approve"),
     "bootui.rest-api.naming.ignored-words": ("rest_api_naming_ignored_words", "refund"),
@@ -792,6 +799,10 @@ def test_invalid_settings_warning_order_matches_pre_split_registry():
         "RUNTIME_JOURNAL_MAX_BYTES",
         "RUNTIME_JOURNAL_QUEUE_CAPACITY",
         "RUNTIME_JOURNAL_SOURCES",
+        "RUNTIME_JOURNAL_SAMPLING_ENABLED",
+        "RUNTIME_JOURNAL_SAMPLING_THRESHOLD_PER_SECOND",
+        "RUNTIME_JOURNAL_SAMPLING_TARGET_PER_SECOND",
+        "RUNTIME_JOURNAL_SAMPLING_PER_ROUTE_FLOOR_PER_SECOND",
         "AGENT_SENSORS",
         "AGENT_SECURITY_SINKS_REQUEST_VALUES",
         "RUNTIME_INSIGHTS_AI_TOKEN_THRESHOLD",
@@ -954,6 +965,64 @@ def test_runtime_insights_settings_invalid_values_fail_safe(field: str, env: str
     s = load_settings({}, {env: raw})
     assert getattr(s, field, None) == expected
     assert f"Ignoring invalid {env} value '{raw}'" in s.warnings
+
+
+# bootui.runtime-journal.sampling.* (RequestSamplingSettings.java:17-31)
+SAMPLING_DEFAULTS = {
+    "runtime_journal_sampling_enabled": False,  # BootUI: true
+    "runtime_journal_sampling_threshold_per_second": 100,
+    "runtime_journal_sampling_target_per_second": 50,
+    "runtime_journal_sampling_per_route_floor_per_second": 5,
+}
+
+
+@pytest.mark.parametrize("raw", [None, "", "  "], ids=["unset", "empty", "blank"])
+@pytest.mark.parametrize(("field", "expected"), SAMPLING_DEFAULTS.items())
+def test_an_unset_or_empty_sampling_setting_has_its_default(field: str, expected: Any, raw: str | None):
+    s = load_settings({}, {} if raw is None else {f"SHARPIT_{field.upper()}": raw})
+    assert getattr(s, field, None) == expected
+    assert s.warnings == ()
+
+
+@pytest.mark.parametrize(
+    ("field", "raw"),
+    [
+        ("runtime_journal_sampling_threshold_per_second", "0"),
+        ("runtime_journal_sampling_target_per_second", "0"),
+        *(
+            (field, raw)
+            for field in SAMPLING_DEFAULTS
+            if field.endswith("_per_second")
+            for raw in ("-1", "many", "1.5")
+        ),
+    ],
+)
+def test_a_sampling_rate_that_is_not_valid_takes_its_default_and_warns(field: str, raw: str):
+    env = f"SHARPIT_{field.upper()}"
+    s = load_settings({}, {env: raw})
+    assert getattr(s, field, None) == SAMPLING_DEFAULTS[field]
+    assert f"Ignoring invalid {env} value '{raw}'" in s.warnings
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "env"),
+    [
+        ({}, {"SHARPIT_RUNTIME_JOURNAL_SAMPLING_PER_ROUTE_FLOOR_PER_SECOND": "0"}),
+        ({"runtime_journal_sampling_per_route_floor_per_second": 0}, {}),
+    ],
+    ids=["env-zero", "kwarg-zero"],
+)
+def test_sampling_per_route_floor_zero_means_no_floor(kwargs: dict[str, Any], env: dict[str, str]):
+    s = load_settings(kwargs, env)
+    assert s.runtime_journal_sampling_per_route_floor_per_second == 0
+    assert s.warnings == ()
+
+
+def test_an_invalid_sampling_switch_leaves_every_request_recorded():
+    env = "SHARPIT_RUNTIME_JOURNAL_SAMPLING_ENABLED"
+    s = load_settings({}, {env: "maybe"})
+    assert getattr(s, "runtime_journal_sampling_enabled", None) is False
+    assert f"Ignoring invalid {env} value 'maybe'" in s.warnings
 
 
 # W7 E: BootUI P:3286-3320 (email.*); a non-positive or unparsable value takes the field's default and warns

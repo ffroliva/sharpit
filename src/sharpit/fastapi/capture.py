@@ -29,6 +29,7 @@ from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.capture.logtail import SharpitLogHandler
 from sharpit.engine.capture.mail import HOOK as MAIL_HOOK
 from sharpit.engine.capture.mail import ensure_wrapped as ensure_mail_wrapped
+from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
 from sharpit.engine.capture.securitylogs import attach as attach_security_logs
 from sharpit.engine.capture.transactions import SOURCE as TRANSACTIONS_SOURCE
 from sharpit.engine.capture.transactions import TransactionRecorder
@@ -41,8 +42,22 @@ from sharpit.fastapi.request_id_header import with_request_id_header
 
 if TYPE_CHECKING:
     from sharpit.engine.context import SharpitContext
+    from sharpit.settings import SharpitSettings
 
 logger = logging.getLogger("sharpit")
+
+
+def _request_sampler(settings: SharpitSettings) -> RequestSampler | None:
+    """``None`` while sampling is off, so that a request then costs no decision; always so in a test session."""
+    if not settings.runtime_journal_sampling_enabled or dispatch.session_sink() is not None:
+        return None
+    return RequestSampler(
+        SamplingSettings(
+            threshold_per_second=settings.runtime_journal_sampling_threshold_per_second,
+            target_per_second=settings.runtime_journal_sampling_target_per_second,
+            per_route_floor_per_second=settings.runtime_journal_sampling_per_route_floor_per_second,
+        )
+    )
 
 
 def _panel_enabled(ctx: SharpitContext, panel_id: str) -> bool:
@@ -292,6 +307,7 @@ class CaptureWiring:
             sources=ctx.settings.runtime_journal_sources,
             masker=ctx.masker,
             run_id=ctx.run_id,
+            sampler=_request_sampler(ctx.settings),
         )
         ctx.capture.hooks.register(journal)
         if ctx.capture.exceptions is not None:
@@ -761,6 +777,7 @@ class CaptureMiddleware:
                                 finished - info.started_ns,
                                 started_epoch_ns // 1_000_000,
                                 no_route,
+                                request_id=info.id,
                             )
                         buffer = journal = None  # counted: no row and no event
                     if buffer is not None:

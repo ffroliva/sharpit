@@ -42,7 +42,6 @@ _LITERAL = re.compile(rf"(?![a-fA-F-]{{{_MIN_HEXADECIMAL},}}\Z)\D*+|[vV]\d{{1,2}
 
 @dataclass(frozen=True)
 class SamplingSettings:
-    enabled: bool = True
     threshold_per_second: int = 100
     target_per_second: int = 50
     per_route_floor_per_second: int = 5
@@ -120,7 +119,17 @@ class RequestSampler:
     @property
     def active(self) -> bool:
         """Whether a request was left out, or the last one arrived above the threshold."""
-        return self.settings.enabled and (self.above_threshold or self.unsampled > 0)
+        return self.above_threshold or self.unsampled > 0
+
+    def left_out(self, of_the_others: str) -> list[str]:
+        """A warning with whole-run counts once any request was left out, else empty."""
+        if self.unsampled == 0:
+            return []
+        kept = self.sampled
+        return [
+            f"Adaptive sampling kept {kept} of {kept + self.unsampled} requests since the application started; "
+            f"{of_the_others}"
+        ]
 
     def slot(self, method: str, path: str) -> int:
         return hash(f"{self._key}{method[:16].upper()} {route_shape(path)}") % SLOTS
@@ -128,9 +137,6 @@ class RequestSampler:
     def sample(self, method: str, path: str) -> bool:
         """The decision for one request, taken when it arrives."""
         settings = self.settings
-        if not settings.enabled:
-            self._sampled.add()
-            return True
         now = max(0, self._clock() - self._origin)
         window = now // _SUB_WINDOW
         arrivals = self._arrivals
