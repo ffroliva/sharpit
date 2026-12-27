@@ -307,6 +307,43 @@ def test_a_link_to_another_host_with_nothing_found_is_an_error(serve: Serve, sca
     assert report["scan"]["message"] == f"{NAME} scan failed: {UNFOLLOWED}"
 
 
+@pytest.mark.parametrize(
+    "links",
+    [
+        {"next": {"url": "/rest/orgs/x/issues?offset=1"}},
+        {"next": 5},
+        {"next": ["/rest/orgs/x/issues?offset=1"]},
+        ["/rest/orgs/x/issues?offset=1"],
+        {"next": ""},
+        {"next": {"href": ""}},
+        5,
+    ],
+    ids=["object without href", "number", "list in next", "links as list", "blank string", "blank href", "links number"],
+)
+def test_an_unusable_next_link_is_never_clean(links: object, serve: Serve, scan: SnykScan) -> None:
+    empty = scan(serve(Snyk(lib=[{**answer(), "links": links}])))
+    assert empty["scan"]["status"] == "ERROR"
+    assert empty["scan"]["message"] == f"{NAME} scan failed: {UNFOLLOWED}"
+    assert row(empty)["assessment"]["queryComplete"] is False
+    partial = scan(serve(Snyk(lib=[{**answer(issue("A-1")), "links": links}])))
+    assert partial["scan"]["status"] == "PARTIAL"
+    assert partial["scan"]["message"] == f"{DONE}, but some package issue pages were truncated. {UNFOLLOWED}"
+    assert ids(partial) == ["A-1"]
+    assert row(partial)["assessment"]["queryComplete"] is False
+
+
+@pytest.mark.parametrize("links", [None, {}, {"next": None}, "omit"], ids=["null links", "empty", "null next", "absent"])
+def test_a_missing_or_null_next_link_means_no_next_page(links: object, serve: Serve, scan: SnykScan) -> None:
+    body = answer()
+    if links == "omit":
+        body.pop("links")
+    else:
+        body["links"] = links
+    report = scan(serve(Snyk(lib=[body])))
+    assert report["scan"]["status"] == "SCANNED"
+    assert row(report)["assessment"]["queryComplete"] is True
+
+
 def test_pages_without_end_stop_at_ten(serve: Serve, scan: SnykScan) -> None:
     pages = [answer(issue(f"A-{n}"), link=f"{issues_path()}?offset={n + 1}") for n in range(12)]
     server = serve(Snyk(lib=pages))

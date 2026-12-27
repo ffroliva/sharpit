@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 from sharpit.engine.collectors.vulns.cvss import score_vector, severity_for
@@ -79,9 +79,22 @@ def read_page(answer: dict[str, Any], package: Package) -> Page | None:
             findings.append(_finding(issue_id, attributes, about_it, package.version))
     found = as_object(as_object(meta.get("match")).get("details")).get("name_version") is not False
     known = found and (named == own or bool(findings))
-    link = as_object(answer.get("links")).get("next")
-    next_link = text_field({"href": link} if isinstance(link, str) else as_object(link), "href")
-    return Page(findings, known, len(findings) == len(issues), next_link)
+    return Page(findings, known, len(findings) == len(issues), _next_link(answer))
+
+
+def _next_link(answer: dict[str, Any]) -> str | None:
+    """None when no next page is announced, the link text when readable, or '' when present and unreadable."""
+    links = answer.get("links")
+    if links is None:
+        return None
+    if not isinstance(links, dict):
+        return ""
+    link = cast("dict[str, Any]", links).get("next")
+    if link is None:
+        return None
+    if isinstance(link, str):
+        return link.strip()
+    return text_field(cast("dict[str, Any]", link), "href") or "" if isinstance(link, dict) else ""
 
 
 def _coordinate(package: dict[str, Any]) -> Coordinate | None:
