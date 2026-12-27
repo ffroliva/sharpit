@@ -336,13 +336,16 @@ def _finding(route: str, entries: list[tuple[Request, _Work]], kept: int, eligib
 
 def _unmatched(snapshot: Snapshot) -> int:
     index = snapshot.request_index
-    return sum(
-        text_or_none(event.get("requestId")) is not None
-        and index.owner(event) is None
-        and not index.left_out_event(event)
-        for source in EVIDENCE_SOURCES
-        for event in _work_events(source, snapshot.records.get(source, ()))
-    )
+    judged = {request.request_id for request in index.all_requests}
+    unmatched = 0
+    for source in EVIDENCE_SOURCES:
+        # nearly every event has its request: the cheap question first
+        others = (e for e in snapshot.records.get(source, ()) if e.get("requestId") not in judged)
+        unmatched += sum(
+            text_or_none(event.get("requestId")) is not None and not (index.left_out and index.left_out_event(event))
+            for event in _work_events(source, others)
+        )
+    return unmatched
 
 
 def evaluate(snapshot: Snapshot) -> Evaluation:
