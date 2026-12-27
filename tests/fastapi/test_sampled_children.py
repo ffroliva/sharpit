@@ -1,6 +1,6 @@
 """What a request that the sampler left out still records: its failed and slow work, and its evidence.
 
-No setting installs a sampler, so each test puts its own into the journal.
+Each test puts its own sampler into the journal.
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ import contextlib
 import logging
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -26,9 +26,13 @@ from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
 from sharpit.engine.capture.traces import span_buffer
 from sharpit.engine.capture.transactions import TransactionRecorder
+from sharpit.engine.collectors.database_advisor import rules_runtime
+from sharpit.engine.collectors.database_advisor.catalog import Source
+from sharpit.engine.collectors.database_advisor.report import _with_app_facts  # pyright: ignore[reportPrivateUsage]
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.sensors.sinks.checks import WEAK_DIGEST, CheckRow
 from sharpit.engine.sqla import leases
+from sharpit.engine.tools import TOOLS
 
 sa = pytest.importorskip("sqlalchemy")
 
@@ -784,3 +788,55 @@ def test_the_journal_status_without_a_sampler_says_that_none_runs() -> None:
     status = RuntimeJournal().status()
     keys = ("adaptiveSamplingActive", "samplingThresholdPerSecond", "sampledRequests", "unsampledRequests")
     assert [status[key] for key in keys] == [False, 0, 0, 0]
+
+
+def _ten_sampled(left_out: int) -> RequestSampler:
+    sampler = RequestSampler(SamplingSettings())
+    for _ in range(10):
+        sampler.sample("GET", "/vets")
+    sampler.unsampled = left_out
+    return sampler
+
+
+REPORTS: dict[str, Callable[[dict[str, Any]], list[str]]] = {
+    "sql-trace": lambda report: report["warnings"],
+    "sql-trace/insights": lambda report: report["notes"],
+    "transactions": lambda report: report["warnings"],
+    "http-exchanges": lambda report: report.get("warnings", []),
+    "http-exchanges/routes": lambda report: report["notes"],
+    "sqlalchemy-statistics": lambda report: report["statistics"]["warnings"],
+}
+
+
+@pytest.mark.parametrize(
+    ("sampler", "says"),
+    [(None, []), (_ten_sampled(0), []), (_ten_sampled(90), ["Adaptive sampling kept 10 of 100 requests"])],
+    ids=["off", "none-left-out", "some-left-out"],
+)
+@pytest.mark.parametrize("path", REPORTS)
+def test_a_report_of_recorded_work_says_when_requests_were_left_out(
+    tmp_path: Path, path: str, sampler: RequestSampler | None, says: list[str]
+) -> None:
+    world = World(tmp_path, sampler)
+    world.statement()
+    report = world.client.get(f"/sharpit/api/{path}").json()
+    assert [text.split(";")[0] for text in REPORTS[path](report) if "sampling" in text] == says
+
+
+def test_the_route_summary_of_an_agent_says_when_requests_were_left_out(tmp_path: Path) -> None:
+    world = World(tmp_path, _ten_sampled(90))
+    tool = next(t for t in TOOLS if t.name == "get_http_routes")
+    notes = tool.handler(SimpleNamespace(ctx=world.handle.context), {"limit": None})["notes"]
+    assert [text.split(";")[0] for text in notes if "sampling" in text] == ["Adaptive sampling kept 10 of 100 requests"]
+
+
+@pytest.mark.parametrize("left_out", [0, 90])
+def test_the_runtime_rule_of_the_database_advisor_is_not_clean_once_requests_were_left_out(
+    tmp_path: Path, left_out: int
+) -> None:
+    world = World(tmp_path, _ten_sampled(left_out))
+    world.statement()
+    source = Source("db", "sqlite", "pysqlite", "AVAILABLE", None, {"tables": []})
+    (read,) = _with_app_facts(world.handle.context, [source])
+    outcome = rules_runtime.RULES[0].check(read)
+    assert ("Adaptive sampling kept 10 of 100 requests" in str(outcome)) is (left_out > 0)

@@ -13,7 +13,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
   `SHARPIT_RUNTIME_JOURNAL_SAMPLING_PER_ROUTE_FLOOR_PER_SECOND` (5) of each route. A request that failed or was slow is
   kept, every request counts for its route, and Runtime Insights reads only the requests recorded in full. It is off by
   default, where BootUI's is on, and a test session of the pytest plugin records every request. Each worker process
-  decides alone.
+  decides alone. SQL Trace and its insights, Transactions, HTTP Exchanges, SQLAlchemy Statistics and the database rule
+  DB-RUNTIME-001 say how many requests were kept once one was left out.
 - `SHARPIT_VULNERABILITIES_PROVIDER=nexus-iq`, ported from BootUI, asks a Sonatype Nexus IQ server (Sonatype Lifecycle)
   for the advisories of the installed packages. It needs the server address, a user name and a token
   (`SHARPIT_VULNERABILITIES_NEXUS_IQ_*`), and no registered application. A package that Nexus IQ does not recognize, or

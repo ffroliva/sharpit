@@ -116,7 +116,7 @@ def context_report(ctx: SharpitContext) -> dict[str, Any]:
             else "Transaction capture is not installed"
         )
         return unavailable_report(reason)
-    return recorder.report()
+    return {**(report := recorder.report()), "warnings": [*report["warnings"], *ctx.capture.left_out()]}
 
 
 class TransactionRecorder:

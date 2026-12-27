@@ -60,6 +60,10 @@ REPORT_KEYS = ("available", "enableAvailable", "unavailableReason", "statistics"
 
 MAX_N_PLUS_ONE = 20
 RECORDING_PAUSED = "SQL Trace recording is paused: these counters are frozen until it resumes."
+COUNTS_LEFT_OUT = (
+    "of the others only failed and slow statements are counted, so the counts are lower bounds and a repeated "
+    "statement can be missing."
+)
 ROUTE_UNKNOWN = "No HTTP Exchanges row for this request (HTTP Exchanges disabled, or the row was evicted)"
 
 
@@ -146,7 +150,10 @@ def statistics_report(ctx: SharpitContext) -> dict[str, Any]:
         statementCount=totals.statements,
         nPlusOne=n_plus_one(rows, exchanges, ctx.settings.sql_trace_n_plus_one_threshold, ctx.masker),
         nPlusOneWindow=f"retained SQL Trace window ({len(rows)} statements)",
-        warnings=[RECORDING_PAUSED] if recorder is not None and not recorder.recording else [],
+        warnings=[
+            *([RECORDING_PAUSED] if recorder is not None and not recorder.recording else []),
+            *(ctx.capture.left_out(COUNTS_LEFT_OUT) if recorder is not None else []),
+        ],
     )
     statistics.update(dict.fromkeys(CACHE_COUNT_KEYS, 0))
     return {

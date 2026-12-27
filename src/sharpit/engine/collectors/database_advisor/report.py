@@ -346,7 +346,11 @@ def _with_app_facts(ctx: SharpitContext, sources: list[Source]) -> list[Source]:
         reason = f"Entity discovery failed ({type(exc).__name__})."
         declared = {"skipped": reason, "known_absent": False, "errors": [reason]}
     trace = ctx.capture.sql_trace
-    window = rules_runtime.facts(trace.rows() if trace is not None else [])
+    window = (
+        rules_runtime.facts(trace.rows(), " ".join(ctx.capture.left_out(rules_runtime.TEXTS_LEFT_OUT)) or None)
+        if trace is not None
+        else rules_runtime.facts([])
+    )
     first, *rest = sources
     return [replace(first, catalog={**first.catalog, "orm": declared, "runtime": window})] + [
         replace(s, catalog={**s.catalog, "orm": declared}) for s in rest

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Final, Protocol
 
 if TYPE_CHECKING:  # later tasks add these modules; the adapter owns the wiring
     from sharpit.engine.capture.exceptions import ExceptionStore
@@ -17,6 +17,12 @@ if TYPE_CHECKING:  # later tasks add these modules; the adapter owns the wiring
     from sharpit.engine.sensors.lane import SensorLane
     from sharpit.engine.sensors.sinks.matcher import SinkMatcher
     from sharpit.engine.sqla import EngineRegistry  # pyright: ignore[reportMissingImports, reportUnknownVariableType]
+
+
+WORK_LEFT_OUT: Final = (
+    "of the others only failed and slow work is listed, so totals are incomplete, and averages, percentiles and shares "
+    "lean toward slow work."
+)
 
 
 class CaptureHooks(Protocol):
@@ -100,6 +106,14 @@ class CaptureState:
     attachers: list[Callable[[], Callable[[], None] | None]] = field(
         default_factory=list[Callable[[], Callable[[], None] | None]]
     )
+
+    def left_out(self, of_the_others: str = WORK_LEFT_OUT) -> list[str]:
+        """That a report shows only the requests sampling kept, for its warnings; nothing while none was left out."""
+        sampler = self.journal.sampler if self.journal is not None else None
+        if sampler is None or sampler.unsampled == 0:
+            return []
+        kept = sampler.sampled
+        return [f"Adaptive sampling kept {kept} of {kept + sampler.unsampled} requests; {of_the_others}"]
 
 
 def route_path(scope: Mapping[str, Any]) -> str:
