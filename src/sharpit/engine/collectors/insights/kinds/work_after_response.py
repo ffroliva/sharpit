@@ -88,7 +88,7 @@ LIMITATIONS = [
 UNMATCHED = "of a request that is still running, was left out by sampling or is no longer retained"
 UNPLACED = "that has not ended or has no monotonic time"
 LATE = "that started more than 5 minutes after the request ended"
-SHARED = "that committed while another transaction held the same write"
+SHARED = "that committed while another transaction was open at the same write"
 _Event = dict[str, object]
 
 
@@ -216,20 +216,16 @@ class _Call:
                     work.failed = simple_name(failure)
         if commits:
             done = (s for s in _work_events("sql", statements) if s.get("failed") is not True and _is_write(s))
-            timed = [(at, s) for s in done if (at := count(s.get("completedNanos"))) is not None]
-            self._commits(commits, windows, sorted(timed, key=lambda pair: pair[0]))
+            times = (count(s.get("completedNanos")) for s in done)
+            self._commits(commits, windows, sorted(at for at in times if at is not None))
 
-    def _commits(self, commits: list[Window], windows: list[Window], writes: list[tuple[int, _Event]]) -> None:
-        """A commit is work when its transaction alone held a write; whose write it was is not known when others that
-        overlap it held it too."""
+    def _commits(self, commits: list[Window], windows: list[Window], writes: list[int]) -> None:
+        """A commit is work when its transaction was the only one open at a write; with others open at each of them,
+        whose writes they were is not known. The thread says nothing: a session is used from several."""
         starts, ends = sorted(w.start_nanos for w in windows), sorted(w.end_nanos for w in windows)
-        times = [at for at, _ in writes]
         for window in commits:
-            held = writes[bisect_left(times, window.start_nanos) : bisect_right(times, window.end_nanos)]
-            if any(
-                bisect_right(starts, at) - bisect_left(ends, at) == 1 and window.contains(write, at)
-                for at, write in held
-            ):
+            held = writes[bisect_left(writes, window.start_nanos) : bisect_right(writes, window.end_nanos)]
+            if any(bisect_right(starts, at) - bisect_left(ends, at) == 1 for at in held):
                 if work := self.place(window.start_nanos, window.end_nanos):
                     work.did[COMMIT] += 1
             elif held:
