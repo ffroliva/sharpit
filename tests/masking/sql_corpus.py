@@ -60,7 +60,7 @@ class Row:
     markers: tuple[str, ...]  # must stay hidden
     shape: str  # the class of statement
     plain: bool  # no name or literal opener in it is sensitive: the output must equal ``expected``
-    expected: str  # what the statement surface shows, from the template
+    expected: str | None  # what the statement surface shows, from the template; None: no text at all
     quoted_identifier: tuple[str, ...] = ()  # decision D6, issue #59: shown as identifiers, counted and not failed
     ambiguous: bool = False  # reads two ways: stops at its first opener
     tail: str = ""  # what follows the literals in the statement: a row that is not ambiguous keeps it
@@ -659,9 +659,28 @@ def _oracle_value(rng: random.Random) -> tuple[str, str]:
     )
 
 
+def _oracle_hidden(rng: random.Random, p: str) -> str:
+    """A statement with ``p`` where its reading is not certain, so that no text of it may be shown."""
+    return rng.choice(
+        (
+            f"administer key management export keys with secret {p} to 'f'",
+            f"create pluggable database l using 'f' decrypt using {p}",
+            f"alter system set encryption wallet open authenticated by {p}",
+            f'create java source named "Db" as class Db {{ String p = "{p}"; }}',
+            f'select a from external ((a int) access parameters (load when (a = "{p}")))',
+            f"with function f return int as mle language javascript q {p}; select f from t",
+            f"select u://{p} from t",
+            f"select a -- x\r, '\n{p}' from t",
+            f"select 1q'[it's {p} 'x]' from t",
+            f"alter user u identified\u00a0by {p}",
+            f"select 5identified by {p} from t",
+        )
+    )
+
+
 def _oracle_row(rng: random.Random) -> Row:
     (m1, a), (m2, b), (m3, c) = (_oracle_value(rng) for _ in range(3))
-    p, q = _mark(rng), _mark(rng)
+    p, q, n = _mark(rng), _mark(rng), _digits(rng)
     password, old = rng.choice(((p, q), (f'"{p}"', f'"{q}"')))
     shape, text, expected = rng.choice(
         (
@@ -689,10 +708,16 @@ def _oracle_row(rng: random.Random) -> Row:
                 f"set role r identified by {password}, s identified by {old}",
                 "set role r identified by ?",
             ),
+            (
+                "member",
+                f"select json_object(a.b[0]:{n}, c :{n}, upper(d) :{n}) from t",
+                "select json_object(a.b[?]:?, c :?, upper(d) :?) from t",
+            ),
+            ("hidden", _oracle_hidden(rng, p), None),
             ("cut", f"select {a}, {b} from t where c = {rng.choice(('', 'n'))}'{p}", "select ?, ? from t where c = ?"),
         )
     )
-    return Row(text, tuple(m for m in (m1, m2, m3, p, q) if m in text), shape, True, expected)
+    return Row(text, tuple(m for m in (m1, m2, m3, p, q, n) if m in text), shape, True, expected)
 
 
 def oracle_rows(seed: int, n: int) -> list[Row]:

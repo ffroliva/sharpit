@@ -113,14 +113,6 @@ def test_metadata_only_shows_no_text(masker: Masker) -> None:
             "create database link l authenticated by u identified by {p} connect to v identified by {q}",
             "create database link l authenticated by u identified by ?",
         ),
-        (
-            "administer key management export keys with secret {p} to 'f' identified by {q}",
-            "administer key management ?",
-        ),
-        (
-            "create pluggable database p using 'f' decrypt using {p}",
-            "create pluggable database p using ? decrypt using ?",
-        ),
     ],
 )
 def test_a_password_is_hidden_quoted_or_not(masker: Masker, sql: str, expected: str) -> None:
@@ -135,9 +127,7 @@ def test_a_quoted_run_after_by_is_hidden_as_in_bootui() -> None:
     "sql",
     [
         "select replace(a, b, c) from t",
-        "create or replace view v as select id from t",
         "select identified, by_whom from t",
-        "alter table t modify (a encrypt using ? no salt)",
         "select t.true from t",
         "select a into :1 from t where b = :name and c = :2",
     ],
@@ -165,7 +155,7 @@ def test_every_prefix_and_delimiter_of_alternative_quoting(prefix: str, quotes: 
         ("4.2e-7f", "?"),
         (".12345", "?"),
         ("-7", "-?"),
-        ("123abc", "?"),
+        ("42f", "?"),
         ("FALSE", "?"),
         ('"two words"', "?"),
         (f'"{"a" * 129}"', "?"),
@@ -179,6 +169,32 @@ def test_every_prefix_and_delimiter_of_alternative_quoting(prefix: str, quotes: 
 )
 def test_a_value_is_hidden_in_every_spelling(literal: str, expected: str) -> None:
     assert shown(f"select {literal} from t") == f"select {expected} from t"
+
+
+# ---- values beside a colon or in a bracket --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("select json_object(j.a[0]:7839) from t", "select json_object(j.a[?]:?) from t"),
+        ("select json_object(ename :7839) from t", "select json_object(ename :?) from t"),
+        ("select json_object(upper(a) :7839) from t", "select json_object(upper(a) :?) from t"),
+        ("select json_object(ename :7839123456) from t", "select json_object(ename :?) from t"),
+        ("select {a /**/ :7839} from t", "select {a :?} from t"),
+        ("select a from t where b = :7839123456", "select a from t where b = :?"),
+        ('select json {a : "{p}"} from t', "select json {a :?} from t"),
+        ('select json {a:"{p}"} from t', "select json {a:?} from t"),
+        ("select $42, #42 from t", "select ?, ? from t"),
+    ],
+    ids=["after ]", "after a name", "after )", "long number", "braces", "no bind number", "quoted", "glued", "signs"],
+)
+def test_a_value_that_looks_like_a_bind_or_a_name_is_hidden(sql: str, expected: str) -> None:
+    assert shown(sql.replace("{p}", PASSWORD)) == expected
+
+
+def test_a_column_named_by_is_shown() -> None:
+    assert shown('select "by", "x" from t') == 'select "by", "x" from t'
 
 
 def test_a_line_comment_ends_at_a_windows_line_end() -> None:
@@ -218,6 +234,97 @@ def test_a_text_that_was_not_understood_is_not_shown(sql: str | None) -> None:
     assert shown(sql) is None
 
 
+UNREADABLE = {
+    "external table": """select * from external ((a char(9)) type oracle_loader default directory d access parameters
+        (records delimited by newline load when (a = "{p}")) location ('f'))""",
+    "external modify": 'select * from t external modify (access /**/ parameters (load when (a = "{p}")))',
+    "external value": "select * from external ((a int) type oracle_hdfs access parameters (com.x.pw={p}))",
+    "external table insert": 'insert into t select * from external ((a int) access parameters (x "{p}"))',
+    "external table made": 'create table t (a int) organization external (access parameters (x "{p}"))',
+    "java": 'create or replace and compile java source named "Db" as public class Db { static String p = "{p}"; }',
+    "java with identified by": 'create java source named "Db" as class Db { String p = "{p}"; /* identified by */ }',
+    "javascript": "create mle module m language javascript as const k = `{p}`;",
+    "javascript comment": "create mle module m language javascript as // don't\nconst k = '{p}'; // it's",
+    "javascript in a query": "with function f return int as mle language javascript {{ return {p}; }} select f from t",
+    "javascript in a block": "declare function f return number as mle language javascript q {p} ; begin f; end;",
+    "java in a query": 'with function f return number as language java name "{p}"; select f from t',
+    "other language": "select f({{ {p} }}) from t",
+    "backtick": "select `{p}` from t",
+    "backslash": "select a \\ {p} from t",
+    "slashes": "select a // {p}\nfrom t",
+    "natural language": "select ai what does the account {p} own",
+    "wrapped": "create or replace procedure p wrapped\na000000\n{p}",
+    "quoted array": 'select json ["{p}", 1] from t',
+    "wallet": "alter system set encryption wallet open authenticated by {p}",
+    "wallet quoted": 'alter system set encryption wallet open authenticated by "{p}"',
+    "parameter": "alter session set x = {p}",
+    "parameter quoted": 'alter system set "_x" = "{p}"',
+    "proxy": "alter user u grant connect through v authenticated using password {p}",
+    "key management": "administer key management export keys with secret {p} to 'f' identified by {p}",
+    "database key": "create pluggable database p using 'f' decrypt using {p}",
+    "column key": "alter table t modify (a encrypt using 'AES256' identified by {p})",
+    "number before a password": "create pluggable database p using 'f' port=1521decrypt using {p}",
+    "blank before a password": "create pluggable database p using 'f' port=1521\u00a0decrypt using {p}",
+    "number before identified": "alter user u quota 5identified by {p}",
+    "number before a word": "select 123{p} from t",
+    "number before a sign": "select 5\u00a0{p} from t",
+    "no statement": "{p} select a from t",
+    "definition": "create or replace view v as select {p} from t",
+    "column definition": "alter table t modify (a encrypt using ? no salt)",
+}
+
+
+@pytest.mark.parametrize("masker", SHOWING.values(), ids=SHOWING.keys())
+@pytest.mark.parametrize("sql", UNREADABLE.values(), ids=UNREADABLE.keys())
+def test_a_kind_of_text_that_is_not_certainly_understood_is_not_shown(sql: str, masker: Masker) -> None:
+    assert shown(sql.replace("{p}", PASSWORD), masker) is None
+
+
+ORDINARY = {
+    "select": (
+        'select /*+ index(e "E_IX") */ e."Name", e.sal * 1.5 from "HR"."Emp" e where e.id = :1 and e.dept in (1, 2)',
+        'select e."Name", e.sal * ? from "HR"."Emp" e where e.id = :1 and e.dept in (?)',
+    ),
+    "with": (
+        """with x as (select "a", language from t where b between :1 and :2) select * from x fetch first 5 rows only""",
+        'with x as (select "a", language from t where b between :1 and :2) select * from x fetch first ? rows only',
+    ),
+    "brackets": ("(select a from t) union (select b from u)", "(select a from t) union (select b from u)"),
+    "insert": (
+        """insert /*+ append */ into "Orders" ("Id", note) values (:1, 'x', 3)""",
+        'insert into "Orders" ("Id", note) values (:1, ?, ?)',
+    ),
+    "update": (
+        """update "Orders" set "note" = 'x', total = total + 1e3 where "Id" = :id""",
+        'update "Orders" set "note" = ?, total = total + ? where "Id" = :id',
+    ),
+    "delete": (
+        """delete /*+ parallel(4) */ from "Orders" where "Id" = :1 or total < 12.50""",
+        'delete from "Orders" where "Id" = :1 or total < ?',
+    ),
+    "merge": (
+        'merge /*+ x */ into "T" t using (select :1 id from dual) s on (t."Id" = s.id) '
+        """when matched then update set t.n = 5 when not matched then insert ("Id") values ('x')""",
+        'merge into "T" t using (select :1 id from dual) s on (t."Id" = s.id) '
+        'when matched then update set t.n = ? when not matched then insert ("Id") values (?)',
+    ),
+    "block": (
+        "declare n int := 5; begin for i in 1..n loop p(i, :1); end loop; for i in 1..10 loop q; end loop; end;",
+        "declare n int := ?; begin for i in ?..n loop p(i, :1); end loop; for i in ?..? loop q; end loop; end;",
+    ),
+    "json": (
+        """select json_value("T"."Doc", '$.a'), ai from "T" where "Id" = :id""",
+        'select json_value("T"."Doc", ?), ai from "T" where "Id" = :id',
+    ),
+    "column ai": ("select ai from t", "select ai from t"),
+}
+
+
+@pytest.mark.parametrize(("sql", "expected"), ORDINARY.values(), ids=ORDINARY.keys())
+def test_an_ordinary_statement_stays_readable(sql: str, expected: str) -> None:
+    assert shown(sql) == expected
+
+
 @pytest.mark.parametrize("masker", SHOWING.values(), ids=SHOWING.keys())
 def test_a_statement_with_sharpits_own_token_is_not_shown(masker: Masker) -> None:
     token = "-".join(["own", "console", "token"])
@@ -251,16 +358,40 @@ def test_a_shown_text_has_at_most_400_characters() -> None:
 
 @pytest.mark.parametrize(
     "unit",
-    ["'", '"', "/*", "/**/", "--", "q'[", "nq'", "in (?,", "in (1,2) ", "identified ", 'by "', "1e-", ".1", ":1", "a "],
+    [
+        "'",
+        '"',
+        "/*",
+        "/**/",
+        "--",
+        "q'[",
+        "nq'",
+        "in (?,",
+        "in (1,2) ",
+        "identified ",
+        'by "',
+        "1e-",
+        ".1",
+        ":1",
+        "a ",
+        "1a ",
+        "[",
+        "(",
+        "..",
+        "json ",
+        "language ",
+        "select ai ",
+        "create user ",
+    ],
     ids=repr,
 )
 def test_reading_a_hostile_text_takes_linear_time(unit: str) -> None:
     """512 KB read below the limit of 1,000 characters. Time that grows with the square would be minutes."""
     hostile = unit * (512 * 1024 // len(unit))
     started = time.perf_counter()
-    text = querytext._scrub(hostile, True)
+    querytext._scrub(hostile, True)
+    querytext._scrub(f"create user {hostile}", True)
     assert time.perf_counter() - started < 10
-    assert text != "stub"
 
 
 # ---- fuzz -----------------------------------------------------------------------------------------------------------

@@ -94,9 +94,28 @@ def test_the_oracle_surface_is_judged_on_its_own_markers_where_the_baseline_had_
     assert +gate.a2_hits([SECRET], {"oracle": None}, new, [], [MARKER]) == {"oracle": 1}
 
 
+def test_free_text_secrets_are_not_judged_on_the_oracle_surface() -> None:
+    assert not +gate.a2_hits([SECRET], {"oracle": None}, {"oracle": SECRET}, [], [MARKER])
+
+
+ORACLE_MODULE = "sharpit.engine.collectors.oracle.querytext"
+
+
+def test_a_candidate_whose_oracle_module_cannot_be_imported_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every row would be None, and A2 would pass without having read one statement."""
+    monkeypatch.setitem(sys.modules, ORACLE_MODULE, None)
+    with pytest.raises(ImportError):
+        gate.oracle_text("candidate")
+
+
+def test_a_baseline_may_have_no_oracle_module(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, ORACLE_MODULE, None)
+    assert gate.oracle_text("baseline") is None
+
+
 def test_every_a2_row_carries_an_oracle_statement_with_its_markers() -> None:
     rows = gate.with_statements(gate.corpus(7, 40), 7)
-    assert all(row["os"] and all(marker in row["ot"] for marker in row["os"]) for row in rows)
+    assert all(row.get("os") and all(marker in row["ot"] for marker in row["os"]) for row in rows)
 
 
 def test_a_hit_is_reported_with_the_text_its_surface_was_fed() -> None:
