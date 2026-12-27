@@ -35,12 +35,57 @@ def _windows(text: str) -> list[str]:
     return [form[i : i + 8] for form in forms for i in range(len(form) - 7) if form[i : i + 8] in text]
 
 
-def _outputs(pytester: pytest.Pytester, result: pytest.RunResult) -> dict[str, str]:
-    """Everything sharpit wrote or sent; pytest's own lines (a failed test's id and output) are not sharpit's."""
-    names = ("report.json", "junit.xml", "out.sarif", "base.json")
-    found = {n: (pytester.path / n).read_text(encoding="utf-8") for n in names if (pytester.path / n).exists()}
-    found |= {path.name: path.read_text(encoding="utf-8") for path in pytester.path.glob("sent-*.json")}
+_IGNORED_DIRS = frozenset({"__pycache__", ".pytest_cache"})
+_CAPTURED_HEADER = re.compile(r"-+ Captured .+ -+")
+_SECTION_HEADER = re.compile(r"[=_]+ .+ [=_]+")
+_PLANTED_TITLE = re.compile(r"_+ test_id_mark\[.*\] _+")
+_PLANTED_PROGRESS = re.compile(r"test_file_mark_\S+\.py\s+[.FEsex]+\s+\[\s*\d+%\]")
+
+
+def _folder_files(root: Path) -> set[Path]:
+    return {
+        rel
+        for path in root.rglob("*")
+        if path.is_file() and not (_IGNORED_DIRS & set((rel := path.relative_to(root)).parts))
+    }
+
+
+def _non_planted_line(line: str) -> str | None:
+    if _PLANTED_TITLE.fullmatch(line) or _PLANTED_PROGRESS.fullmatch(line):
+        return None
+    if line.startswith("FAILED test_file_mark_"):
+        _, sep, tail = line.partition(" - ")
+        return tail if sep else None
+    return line
+
+
+def _non_planted_stdout(lines: list[str]) -> str:
+    """Every stdout line outside pytest's own echo of the test's planted filename, ids and captured output."""
+    kept: list[str] = []
+    in_captured = False
+    for line in lines:
+        if _CAPTURED_HEADER.fullmatch(line):
+            in_captured = True
+            continue
+        if _SECTION_HEADER.fullmatch(line):
+            in_captured = False
+        if not in_captured and (shown := _non_planted_line(line)) is not None:
+            kept.append(shown)
+    return "\n".join(kept)
+
+
+def _outputs(pytester: pytest.Pytester, result: pytest.RunResult, *, before: set[Path] | None = None) -> dict[str, str]:
+    """Every file the run created and every stdout/stderr line where planted test output does not appear by design."""
+    created = sorted(_folder_files(pytester.path) - (before or set()))
+    found = {rel.as_posix(): (pytester.path / rel).read_text(encoding="utf-8", errors="replace") for rel in created}
     found["step summary"] = render_summary(json.loads(found["report.json"]))
+    found["stdout"] = _non_planted_stdout(result.outlines)
+    found["stderr"] = "\n".join(result.errlines)
+    return found
+
+
+def _golden_outputs(pytester: pytest.Pytester, result: pytest.RunResult, *, before: set[Path]) -> dict[str, str]:
+    found = {k: v for k, v in _outputs(pytester, result, before=before).items() if k not in {"stdout", "stderr"}}
     out = result.stdout.str()
     found["terminal"] = out[out.index("= sharpit:") :].partition("\n===")[0]
     found["lines"] = "\n".join(x for x in (*result.outlines, *result.errlines) if x.startswith(("sharpit", "ERROR: ")))
@@ -91,11 +136,12 @@ def test_no_output_holds_part_of_a_value(pytester: pytest.Pytester, workers: tup
         def test_swallowed(): app.swallow_{SHORT}()
         """
     pytester.makepyfile(**{app: module, f"test_file_mark_{SHORT}": tests})
+    before = _folder_files(pytester.path)
     status = f"--sharpit-expected-status=GET /route-mark/{VALUE}=200"
     unknown = (f"--sharpit-baseline=warning-mark-{SHORT}.json", "--sharpit-http-security", status)
     extra = ("--sharpit-write-baseline=base.json",) if known else unknown
     result = pytester.runpytest_subprocess(*RUN, "--sharpit-max-queries=2", *extra, *workers)
-    found = _outputs(pytester, result)
+    found = _outputs(pytester, result, before=before)
     marks = ("title", "route", "message", "sql", "id", "file", "fixture", "reason")
     joined = "\n".join(found.values()).replace("\\", "")
     assert [m for m in (*marks, *(() if known else ("warning",))) if not re.search(rf"{m}[-_ ]mark", joined)] == []
@@ -240,10 +286,15 @@ def test_an_undeclared_run_writes_the_same_bytes(pytester: pytest.Pytester, monk
         """
     )
     base = (*RUN, "--sharpit-no-advisors", "--sharpit-max-queries=2", "-p", "no:randomly")
+    before = _folder_files(pytester.path)
     result = pytester.runpytest_subprocess(*base, "--sharpit-write-baseline=base.json")
-    found = _outputs(pytester, result)
+    found = _golden_outputs(pytester, result, before=before)
     result = pytester.runpytest_subprocess(*base, "--sharpit-baseline=base.json", "-n", "1")
-    found |= {f"xdist {name}": text for name, text in _outputs(pytester, result).items() if name != "base.json"}
+    found |= {
+        f"xdist {name}": text
+        for name, text in _golden_outputs(pytester, result, before=before).items()
+        if name != "base.json"
+    }
     volatile = r'(?<="generatedAt": )\d+|(?<="version": ")[^"]+|(?<=sharpit )\d+\.\d+\.\d+\w*|(?<=(?:fail|pass) )=+'
     golden = json.loads((ROOT / "tests/fixtures/pytest_undeclared_run.json").read_text(encoding="utf-8"))
     assert found.keys() == golden.keys()
