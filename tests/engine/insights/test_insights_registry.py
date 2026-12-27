@@ -51,8 +51,8 @@ BOOTUI_KINDS = (
     ("heap-growth-after-gc", "Heap growth after GC", REQ, {"gc"}, set()),
     ("ai-usage-by-route", "AI usage by route", "TRACE_ID", {"ai"}, set()),
     ("framework-warnings-by-route", "Framework warnings by route", REQ, {"log"}, set()),
-    ("work-after-response", "Work after the response", "PROPAGATED", {"http", "agent.executors"},
-     {"sql", "rest-client", "messaging"}),
+    ("work-after-response", "Work after the response", REQ, {"http"},
+     {"sql", "transaction", "exception", "mail", "ai", "rest-client", "messaging"}),  # adapted: no Java executor agent
     ("changed-code-not-executed", "Changed code not executed", REQ, set(), set()),
 )  # fmt: skip
 
