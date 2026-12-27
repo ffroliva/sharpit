@@ -26,16 +26,13 @@ def parse_canaries(lines: Iterable[str]) -> tuple[tuple[str, str], ...]:
     for number, line in enumerate(lines, 1):
         label, _, value = (part.strip() for part in line.partition("="))
         if not re.fullmatch(r"[\w.-]+", label) or not value:  # the report masks text such as "bearer token"
-            raise ValueError(
-                f"{INI}: line {number} is not label=value, with a label of letters, digits, '.', '_' or '-'"
-            )
+            expected = "label=value, with a label of letters, digits, '.', '_' or '-'"
+            raise ValueError(f"{INI}: line {number} is not {expected}")
         if len(value) < MIN_LENGTH:
             raise ValueError(f"{INI}: the value on line {number} needs at least {MIN_LENGTH} characters")
         if re.search(r"\s[#;]", value) or re.search(r"[^ -~]|[\"'\\]", value):
-            raise ValueError(
-                f"{INI}: line {number} has a comment, a quote, a backslash or a non-ASCII character in the value;"
-                " output can write these differently"
-            )
+            refused = "a comment, a quote, a backslash or a non-ASCII character"
+            raise ValueError(f"{INI}: line {number} has {refused} in the value; output can write these differently")
         if label in found:
             raise ValueError(f"{INI}: the label on line {number} is declared twice")
         found[label] = value
@@ -47,15 +44,8 @@ def leaks(report: Any, canaries: tuple[tuple[str, str], ...], start: int = 0) ->
 
     A rerun's report repeats the sections of the attempts before it: ``start`` skips them."""
     # pytest names a section "Captured <stdout|stderr|log> <phase>"
-    return sorted(
-        {
-            (label, name.split()[1])
-            for name, text in report.sections[start:]
-            if name.startswith("Captured ")
-            for label, value in canaries
-            if value in text
-        }
-    )
+    captured = [(name.split()[1], text) for name, text in report.sections[start:] if name.startswith("Captured ")]
+    return sorted({(label, sink) for sink, text in captured for label, value in canaries if value in text})
 
 
 # keys of the worker payload and of an advisor's evidence that are read back; the report's own are in its schema
@@ -92,32 +82,24 @@ def shown(state: Any, value: Any) -> Any:
 
 
 def usage_error(text: str, canaries: tuple[tuple[str, str], ...]) -> pytest.UsageError:
-    redact_text = redactor(canaries)
-    return pytest.UsageError(text if redact_text is None else redact_text(text))
+    return pytest.UsageError(redact_text(text) if (redact_text := redactor(canaries)) else text)
 
 
-def keep_identities(state: Any, facts: SessionFacts) -> None:
-    """Before masked facts are sent: record what tells apart two tests, or two configured routes, that mask alike."""
-    if state.redact is None:
-        return
-    for test in facts.tests:
-        baseline.keep_identity(test)
-    rename_http(state, facts, back=False)
+def keep_identities(state: Any, facts: SessionFacts, *, received: bool = False) -> None:
+    """Keep apart, across the masked payload, two tests or two configured routes that mask alike.
 
-
-def rename_http(state: Any, facts: SessionFacts, *, back: bool) -> None:
-    """Send a configured method, route or header that masking would change as its digest, and read it back."""
+    The sender records each test's owner; a configured method, route or header that masking changes travels as its
+    digest, which the receiver, who has the same configuration, turns back.
+    """
     if state.redact is None:
         return
     expected = (*state.options.http_required_headers, *state.options.http_expected_statuses)
-    names = {
-        text: baseline.owner_of(text) or ""
-        for expectation in expected
-        for text in expectation
-        if isinstance(text, str) and shown(state, text) != text
-    }
-    if back:
+    texts = {text for line in expected for text in line if isinstance(text, str)}
+    names = {text: baseline.owner_of(text) or "" for text in texts if state.redact(text) != text}
+    if received:
         names = {digest: text for text, digest in names.items()}
     for test in facts.tests:
         test.http = test.http.renamed(names)
+        if not received:
+            baseline.keep_identity(test)
     facts.http_unassociated = facts.http_unassociated.renamed(names)

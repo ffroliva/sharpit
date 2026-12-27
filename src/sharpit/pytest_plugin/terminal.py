@@ -99,9 +99,8 @@ def _write_swallowed(
     terminalreporter: Any, findings: list[dict[str, Any]], owners: Mapping[str, str] | None = None
 ) -> None:
     """List swallowed-exception clauses with their distinct test counts; test-double notes appear when applicable."""
-    clauses: dict[
-        str, dict[str, bool]
-    ] = {}  # location -> test (its owner when its id came masked) -> whether a test double raised it there
+    # location -> test (its owner when its id came masked) -> whether a test double raised it there
+    clauses: dict[str, dict[str, bool]] = {}
     reasons: dict[str, dict[str, str]] = {}
     for finding in findings:
         if finding["ruleId"] != SWALLOWED:

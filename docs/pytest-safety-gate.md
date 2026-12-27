@@ -132,9 +132,8 @@ where it appeared, never the value.
   ASCII without quotes or backslashes. A label holds letters, digits, `.`, `_` and `-`.
 - pytest captures log records from the root logger's level up, which is `WARNING` by default. `log_level = "DEBUG"`
   includes the rest.
-- With `-s`, `-p no:capture`, `-p no:capturemanager`, `-p no:logging`, `-p no:logging-plugin`, or if the
-  `capturemanager` or `logging-plugin` plugins are not registered at session start, output is not captured, so sharpit
-  refuses to start instead of passing without a check.
+- Without captured output (`-s`, or pytest's `capturemanager` or `logging-plugin` plugin disabled with `-p no:` or
+  unregistered at session start) sharpit refuses to start instead of passing without a check.
 - With `--capture=sys` or `--capture=tee-sys` pytest does not capture the output of child processes and C code, so it
   is not checked either.
 - The gate looks for the whole value as declared. A shortened or encoded value, for example the first 12 characters of a
@@ -145,28 +144,22 @@ where it appeared, never the value.
 - A baseline does not record the log level, the declared values or the capture method. Compare runs with the same
   `log_level`, values and `--capture` mode: a higher `log_level`, a new value declared under the same label, or a
   switch from `--capture=fd` to `--capture=sys` (or `--capture=tee-sys`) can report an unchanged leak as fixed.
-- Not read: output that a test captures itself (`capsys`, `capfd`, `subtests`) or writes while capture is disabled
-  (`capsys.disabled()`, `capfd.disabled()`), output of a fixture's teardown, output written while a test module is
-  imported, Python warnings, values passed to a log call through `extra=`, and (depending on the pytest version) log
-  records of a logger with `propagate = False` (pytest 9 captures non-propagating loggers that already existed before
-  the phase started, but misses loggers created or set to `propagate = False` during the phase; earlier pytest versions
-  did not capture them).
+- Not read: output that a test captures itself (`capsys`, `capfd`, `subtests`) or writes while capture is disabled, output
+  of a fixture's teardown, output written while a test module is imported, Python warnings, values passed to a log call
+  through `extra=`, and log records of a logger with `propagate = False` (pytest 9 captures those of a logger that was
+  already set so before the phase started).
 - A background thread started by one test that writes while another test runs is captured under the running test and
   blames that test.
 - The setup output of a shared fixture belongs to the test that ran the fixture first. With another test order or with
-  `pytest-xdist`, the finding can move to another test; a baseline then reports it as `new` at that test and marks the
-  previous test's entry `inconclusive` rather than `fixed`. An entry fixed at one test stays `inconclusive` while the
-  same secret still reaches the same stream in another.
+  `pytest-xdist`, the finding can move: a baseline then reports it as `new` at the other test, and the first test's
+  entry stays `inconclusive` while the same secret still reaches the same stream in any test.
 - Files and network requests are not read, and only the code your tests run is checked. A pass means that no declared
   secret was seen, not that none can leak.
 
 Everything sharpit writes masks a declared value as `******`: the JSON, JUnit and SARIF reports, the baseline, the
 terminal summary, its error messages, and what a `pytest-xdist` worker sends. Masking covers more than the gate reports:
-
-- the value, and any run of eight or more characters of it, so that a shortened token does not leak;
-- these in upper or lower case, percent-encoded, or escaped as in JSON or a Python `repr`.
-
-Limits of the masking:
+the value and any run of eight or more characters of it, in upper or lower case, percent-encoded, or escaped as in JSON or
+a Python `repr`. Limits of the masking:
 
 - Base64 and other encodings are not recognized.
 - A run of characters that is also part of a label, or of a name or text sharpit itself writes, such as a rule id, stays

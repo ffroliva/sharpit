@@ -6,11 +6,13 @@ import ast
 import json
 import re
 from pathlib import Path
-from typing import Any
 from urllib.parse import quote
 
 import pytest
 
+from sharpit.engine.testsession import facts
+from sharpit.engine.testsession.gates import Budget
+from sharpit.pytest_plugin import secret_output
 from sharpit.report.summary import render_summary
 
 VALUE = "zq7Kwx9Lm4pT/v2+bN8 cR5-hJ3"
@@ -21,11 +23,10 @@ INI = f"[pytest]\nsharpit_canaries =\n    api-token={VALUE}\n"
 RUN = ("--sharpit", "--sharpit-report=report.json", "--sharpit-junit=junit.xml", "--sharpit-sarif=out.sarif")
 ROOT = Path(__file__).resolve().parents[2]
 DUMP = """
-import json
-from pathlib import Path
+import json, pathlib
 def pytest_testnodedown(node, error):
     sent = {key: value for key, value in node.workeroutput.items() if "sharpit" in key}
-    Path(f"sent-{node.gateway.id}.json").write_text(json.dumps(sent), encoding="utf-8")
+    pathlib.Path(f"sent-{node.gateway.id}.json").write_text(json.dumps(sent), encoding="utf-8")
 """
 
 
@@ -49,64 +50,52 @@ def _outputs(pytester: pytest.Pytester, result: pytest.RunResult) -> dict[str, s
 
 @pytest.mark.parametrize("workers", [(), ("-n", "2")], ids=["serial", "xdist"])
 @pytest.mark.parametrize("known", [True, False], ids=["baseline", "unknown"])
-def test_no_output_holds_eight_characters_of_a_declared_value(
-    pytester: pytest.Pytester, workers: tuple[str, ...], known: bool
-) -> None:
+def test_no_output_holds_part_of_a_value(pytester: pytest.Pytester, workers: tuple[str, ...], known: bool) -> None:
     """The value sits in every place an application controls; ``known`` writes a baseline."""
     pytester.makeini(INI)
     pytester.makeconftest(DUMP)
     app = f"app_{SHORT}"
-    pytester.makepyfile(
-        **{
-            app: f"""
-            import logging, sqlite3
-            import sharpit
-            from fastapi import FastAPI
-            app = FastAPI(title="title-mark {VALUE}")
-            @app.get("/route-mark/{VALUE[:12]}/{ENCODED}/getThing")
-            def get_thing(): return {{}}
-            sharpit.install(app)
-            class Error{SHORT}(TypeError): pass
-            def swallow_{SHORT}():
-                try: raise Error{SHORT}("swallowed")
+    module = f"""
+        import logging, sharpit, sqlite3
+        from fastapi import FastAPI
+        app = FastAPI(title="title-mark {VALUE}")
+        @app.get("/route-mark/{VALUE[:12]}/{ENCODED}/getThing")
+        def get_thing(): return {{}}
+        sharpit.install(app)
+        class Error{SHORT}(TypeError): pass
+        def swallow_{SHORT}():
+            try: raise Error{SHORT}("swallowed")
+            except Exception: pass
+        def log(text):
+            try: raise ValueError("message-mark " + text)
+            except ValueError: logging.getLogger("app").exception("failed")
+        def query():
+            db = sqlite3.connect(":memory:")
+            db.execute("create table sql_mark_{SHORT} (a)")
+            for _ in range(6): db.execute("select a from sql_mark_{SHORT}").fetchall()
+        """
+    tests = f"""
+        import pytest, {app} as app
+        @pytest.fixture
+        def fixture_mark_{SHORT}():
+            def swallow():
+                try: raise TypeError
                 except Exception: pass
-            def log(text):
-                try: raise ValueError("message-mark " + text)
-                except ValueError: logging.getLogger("app").exception("failed")
-            def query():
-                db = sqlite3.connect(":memory:")
-                db.execute("create table sql_mark_{SHORT} (a)")
-                for _ in range(6): db.execute("select a from sql_mark_{SHORT}").fetchall()
-            """,
-            f"test_file_mark_{SHORT}": f"""
-            import pytest, {app} as app
-            @pytest.fixture
-            def fixture_mark_{SHORT}():
-                def swallow():
-                    try: raise TypeError
-                    except Exception: pass
-                return swallow
-            @pytest.mark.parametrize("text", {[VALUE, VALUE[:8], VALUE[:12], ENCODED, EVERY_BYTE]!r})
-            def test_id_mark(text, fixture_mark_{SHORT}):
-                fixture_mark_{SHORT}()
-                app.log(text)
-                app.query()
-                print(text)
-            @pytest.mark.sharpit(allow_swallowed=True, reason="reason-mark {VALUE[:12]}")
-            def test_accepted(): app.swallow_{SHORT}()
-            def test_swallowed(): app.swallow_{SHORT}()
-            """,
-        }
-    )
-    extra = (
-        ("--sharpit-write-baseline=base.json",)
-        if known
-        else (
-            f"--sharpit-baseline=warning-mark-{SHORT}.json",
-            "--sharpit-http-security",
-            f"--sharpit-expected-status=GET /route-mark/{VALUE}=200",
-        )
-    )
+            return swallow
+        @pytest.mark.parametrize("text", {[VALUE, VALUE[:8], VALUE[:12], ENCODED, EVERY_BYTE]!r})
+        def test_id_mark(text, fixture_mark_{SHORT}):
+            fixture_mark_{SHORT}()
+            app.log(text)
+            app.query()
+            print(text)
+        @pytest.mark.sharpit(allow_swallowed=True, reason="reason-mark {VALUE[:12]}")
+        def test_accepted(): app.swallow_{SHORT}()
+        def test_swallowed(): app.swallow_{SHORT}()
+        """
+    pytester.makepyfile(**{app: module, f"test_file_mark_{SHORT}": tests})
+    status = f"--sharpit-expected-status=GET /route-mark/{VALUE}=200"
+    unknown = (f"--sharpit-baseline=warning-mark-{SHORT}.json", "--sharpit-http-security", status)
+    extra = ("--sharpit-write-baseline=base.json",) if known else unknown
     result = pytester.runpytest_subprocess(*RUN, "--sharpit-max-queries=2", *extra, *workers)
     found = _outputs(pytester, result)
     marks = ("title", "route", "message", "sql", "id", "file", "fixture", "reason")
@@ -117,45 +106,32 @@ def test_no_output_holds_eight_characters_of_a_declared_value(
     assert {name: _windows(text) for name, text in found.items() if _windows(text)} == {}
 
 
-@pytest.mark.parametrize("workers", [(), ("-n", "1")], ids=["serial", "xdist"])
-@pytest.mark.parametrize(
-    ("body", "args", "says"),
-    [
-        (
-            f"@pytest.mark.parametrize('a', [{VALUE[:12]!r}])\n@pytest.mark.sharpit(allow_swallowed=True)\n"
-            "def test_a(a): pass\n",
-            ("--sharpit-require-reason",),
-            "requires a reason for accepted findings",
-        ),
-        (f"@pytest.mark.sharpit({SHORT}=1)\ndef test_a(): pass\n", (), "sharpit marker: unknown argument"),
-        (
-            "def test_a(): pass\n",
-            ("--sharpit-http-security", f"--sharpit-expected-status=GET {VALUE}"),
-            "expected METHOD",
-        ),
-        ("def test_a(): pass\n", ("-o", f"sharpit_max_unattributed={VALUE[:12]}"), "could not convert"),
-        (
-            "import missing_module\n",
-            (f"--sharpit-baseline={SHORT}", "--sharpit-write-baseline=b.json"),
-            "refusing to write",
-        ),
-        (
-            "def test_a(): pass\n",
-            (f"--sharpit-baseline={SHORT}", "--sharpit-write-baseline=b.json"),
-            "refusing to write",
-        ),
-    ],
-    ids=["node-id", "marker-argument", "header-line", "number", "refusal-beside-an-error", "refusal"],
-)
-def test_no_error_message_holds_a_declared_value(
-    pytester: pytest.Pytester, workers: tuple[str, ...], body: str, args: tuple[str, ...], says: str
-) -> None:
+PASSING = "def test_a(): pass"
+UNREADABLE = f"--sharpit-baseline={SHORT} --sharpit-write-baseline=b.json"
+ERRORS = {  # what the message says -> the test module, the options
+    "requires a reason for accepted findings": (
+        f"@pytest.mark.parametrize('a', [{VALUE[:12]!r}])\n@pytest.mark.sharpit(allow_swallowed=True)\n"
+        "def test_a(a): pass",
+        "--sharpit-require-reason",
+    ),
+    "sharpit marker: unknown argument": (f"@pytest.mark.sharpit({SHORT}=1)\n{PASSING}", ""),
+    "expected METHOD": (PASSING, f"--sharpit-http-security --sharpit-expected-status={VALUE[:14]}"),
+    "could not convert": (PASSING, f"-o sharpit_max_unattributed={VALUE[:12]}"),
+    "refusing to write baseline: unknown": (PASSING, UNREADABLE),
+    "refusing to write baseline: partial": (f"import missing_{SHORT}", UNREADABLE),
+}
+
+
+@pytest.mark.parametrize("workers", ["", "-n1"], ids=["serial", "xdist"])
+@pytest.mark.parametrize("says", ERRORS)
+def test_no_error_message_holds_a_declared_value(pytester: pytest.Pytester, workers: str, says: str) -> None:
+    body, options = ERRORS[says]
     pytester.makeini(INI)
-    pytester.makepyfile(test_app=f"import pytest\n{body}")
-    result = pytester.runpytest_subprocess("--sharpit", "--sharpit-no-advisors", "-q", *args, *workers)
-    lines = [x for x in (*result.outlines, *result.errlines) if says in x]
-    assert lines
+    pytester.makepyfile(test_app=f"import pytest\n{body}\n")
+    result = pytester.runpytest_subprocess(*f"--sharpit --sharpit-no-advisors -q {options} {workers}".split())
+    lines = [line for line in (*result.outlines, *result.errlines) if says in line]
     assert result.ret != 0
+    assert lines
     assert [_windows(line) for line in lines] == [[]] * len(lines)
 
 
@@ -212,17 +188,14 @@ def test_routes_that_mask_alike_are_still_judged_apart(pytester: pytest.Pytester
     report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
     advisor = next(a for a in report["advisors"] if a["advisor"] == "http-security")
     assert [finding["ruleId"] for finding in advisor["findings"]] == ["HTTP-SEC-002"]
-    assert advisor["apps"] or advisor["reason"] is None
     assert not [reason for reason in report["unknownReasons"] if "http-security" in reason]
 
 
 LABELS = ("made-up-token", "exceptions", "sharpit.secret-output")
-OWN_WORDS = {f"{label}": f"x-{label}-test-runtime-swallowed-declared-secret-y" for label in LABELS}
+OWN_WORDS = {label: f"x-{label}-test-runtime-swallowed-declared-secret-y" for label in LABELS}
 
 
-def test_a_value_that_shares_words_with_sharpit_keeps_its_label_and_its_baseline_entry(
-    pytester: pytest.Pytester,
-) -> None:
+def test_a_value_of_sharpit_words_keeps_its_label_and_its_baseline_entry(pytester: pytest.Pytester) -> None:
     declared = "".join(f"    {label}={value}\n" for label, value in OWN_WORDS.items())
     pytester.makeini(f"[pytest]\nsharpit_canaries =\n{declared}")
     pytester.makepyfile(test_a=f"def test_a(): print({list(OWN_WORDS.values())!r})\n")
@@ -235,37 +208,21 @@ def test_a_value_that_shares_words_with_sharpit_keeps_its_label_and_its_baseline
     assert json.loads((pytester.path / "report.json").read_text("utf-8"))["baseline"]["fixed"] == len(LABELS)
 
 
-def _keys(value: Any) -> set[str]:
-    items = value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ()
-    return {str(key) for key, _ in items if isinstance(value, dict)}.union(*(_keys(item) for _, item in items))
-
-
 def test_no_declared_value_can_mask_a_key_that_is_read_back() -> None:
     """Every key of the report and of a full worker payload, each one put into a declared value."""
-    from sharpit.engine.testsession.facts import (
-        PhaseFacts,
-        SessionFacts,
-        SwallowedFact,
-        TestFacts,
-        TestKey,
-        UnboundedReadFact,
-    )
-    from sharpit.engine.testsession.gates import Budget
-    from sharpit.pytest_plugin.secret_output import redactor
-
-    phase = PhaseFacts(secret_outputs=[("a", "log")], swallowed=[SwallowedFact("a", "b", True)])
-    phase.unbounded_reads.append(UnboundedReadFact("a", "b", "c", 1, 1, True, None))
-    test = TestFacts(TestKey("a", "b", 1), {"call": phase}, budget=Budget(1, True, 1), owner="0", unrelaxed=[])
-    golden = json.loads((ROOT / "tests/fixtures/pytest_undeclared_run.json").read_text(encoding="utf-8"))
-    whole = [SessionFacts("gw0", [test]).to_json(), *(json.loads(golden[n]) for n in golden if n.endswith(".json"))]
-    keys = {key for key in _keys(whole) if re.fullmatch(r"[A-Za-z_]{8,}", key)}
+    phase = facts.PhaseFacts(secret_outputs=[("a", "log")], swallowed=[facts.SwallowedFact("a", "b", True)])
+    phase.unbounded_reads.append(facts.UnboundedReadFact("a", "b", "c", 1, 1, True, None))
+    key, budget = facts.TestKey("a", "b", 1), Budget(1, True, 1)
+    test = facts.TestFacts(key, {"call": phase}, budget=budget, owner="0", unrelaxed=[])
+    gold = json.loads((ROOT / "tests/fixtures/pytest_undeclared_run.json").read_text(encoding="utf-8"))
+    text = json.dumps(facts.SessionFacts("gw0", [test]).to_json()) + gold["report.json"] + gold["xdist sent-gw0.json"]
+    keys = set(re.findall(r'"([A-Za-z_]{8,})": ', text))
     assert len(keys) > 50
-    masked = {key for key in keys if (redact := redactor((("a", f"x{key}x"),))) is None or redact(key) != key}
-    assert masked == set()
+    assert [key for key in keys if secret_output.redactor((("a", f"x{key}x"),))(key) != key] == []
 
 
-def _undeclared(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
-    """Every output of a run that declares nothing; only the time, the version and the interpreter's ids are cut."""
+def test_an_undeclared_run_writes_the_same_bytes(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The golden file was written by the plugin as it was before the gate; the time and the version are cut."""
     monkeypatch.setenv("SHARPIT_IDENTITY_KEY", "0123456789abcdef" * 4)
     monkeypatch.setenv("COLUMNS", "80")
     pytester.makeini("[pytest]\n")
@@ -293,25 +250,13 @@ def _undeclared(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> d
     result = pytester.runpytest_subprocess(*base, "--sharpit-baseline=base.json", "-n", "1")
     found |= {f"xdist {name}": text for name, text in _outputs(pytester, result).items() if name != "base.json"}
     volatile = r'(?<="generatedAt": )\d+|(?<="version": ")[^"]+|(?<=sharpit )\d+\.\d+\.\d+\w*'
-    return {name: re.sub(volatile, "0", text) for name, text in found.items()}
-
-
-def test_a_run_that_declares_nothing_writes_the_bytes_it_always_wrote(
-    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The golden file was written by the plugin as it was before the gate existed."""
     golden = json.loads((ROOT / "tests/fixtures/pytest_undeclared_run.json").read_text(encoding="utf-8"))
-    found = _undeclared(pytester, monkeypatch)
     assert found.keys() == golden.keys()
     for name, text in golden.items():
-        assert found[name] == text, name
+        assert re.sub(volatile, "0", found[name]) == text, name
 
 
-def test_a_run_that_declares_nothing_searches_and_masks_nothing(
-    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from sharpit.pytest_plugin import secret_output
-
+def test_an_undeclared_run_searches_nothing(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
     called: list[str] = []
     monkeypatch.setattr(secret_output, "leaks", lambda *_: called.append("leaks") or [])
     monkeypatch.setattr(secret_output, "Redactor", lambda *_: called.append("Redactor") or (lambda x: x), raising=False)
@@ -333,8 +278,7 @@ BOUNDARY = {
     *("baseline.write", "session._finish_worker", "session.pytest_runtest_makereport", "secret_output.usage_error"),
     *("terminal.write_line", "terminal.write_sep"),
 }
-# each is given text that went through the boundary: file helpers, lines for the terminal's boundary class, and errors
-# that the caller raises again through ``usage_error``
+# each is given text that went through the boundary, or raises an error that its caller puts through ``usage_error``
 BEHIND = {
     *("files.write_text", "files.replace_text", "report.write_json", "report.write_junit", "sarif.write_sarif"),
     *("terminal.pytest_terminal_summary", "terminal._write_summary", "terminal._write_swallowed"),

@@ -190,10 +190,6 @@ def keep_identity(facts: TestFacts) -> None:
     facts.unrelaxed = [(f.fingerprint, f.observed) for f in _shown(facts)]
 
 
-def _owner(facts: TestFacts) -> str | None:
-    return facts.owner or owner_of(facts.key.node_id)
-
-
 def owners_of(tests: Iterable[TestFacts]) -> dict[str, str]:
     """Fingerprint to owner, for the findings of a worker that masked its node ids."""
     return {dto["fingerprint"]: test.owner for test in tests if test.owner for dto in test.findings}
@@ -276,19 +272,13 @@ def compare(
         return Comparison(tuple(compared), None, "partial run", carried)
     by_owner: dict[str | None, list[TestFacts]] = {}
     for test in tests:  # digest each node once: per entry it was quadratic on a large suite
-        by_owner.setdefault(_owner(test), []).append(test)
+        by_owner.setdefault(test.owner or owner_of(test.key.node_id), []).append(test)
     owners = owners_of(tests)
-    new_of_rule = {
-        (owners.get(f.fingerprint) or owner_of(f.test_node_id), f.rule_id)
-        for f in compared
-        if f.baseline_state == "new"
-    }
+    new = [f for f in compared if f.baseline_state == "new"]
+    new_of_rule = {(owners.get(f.fingerprint) or owner_of(f.test_node_id), f.rule_id) for f in new}
     leaked = {pair for test in tests for phase in test.phases.values() for pair in phase.secret_outputs}
-    reasons = {
-        e.fingerprint: reason
-        for e in unseen
-        if (reason := unproved(e, by_owner, incomplete, new_of_rule, leaked, declared))
-    }
+    evidence = (by_owner, incomplete, new_of_rule, leaked, declared)
+    reasons = {e.fingerprint: reason for e in unseen if (reason := unproved(e, *evidence))}
     inconclusive = tuple(
         (e, reasons[e.fingerprint]) for e in sorted(unseen, key=lambda e: e.fingerprint) if e.fingerprint in reasons
     )

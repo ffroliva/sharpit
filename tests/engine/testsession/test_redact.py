@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-import time
+import timeit
 from urllib.parse import quote, quote_plus
 
 import pytest
@@ -62,14 +62,6 @@ def test_text_sharpit_writes_itself_stays_and_the_whole_value_still_goes() -> No
 )
 def test_the_search_is_linear_on_512_kilobytes(piece: str) -> None:
     """Four times the text costs about four times the time; a quadratic search costs sixteen."""
-
-    def seconds(size: int) -> float:
-        text = (piece * (size // len(piece) + 1))[:size]
-        best = 60.0
-        for _ in range(3):
-            start = time.perf_counter()
-            redact(text)
-            best = min(best, time.perf_counter() - start)
-        return best
-
-    assert seconds(512 * 1024) < 10 * max(seconds(128 * 1024), 0.005)
+    texts = [(piece * (size // len(piece) + 1))[:size] for size in (128 * 1024, 512 * 1024)]
+    small, large = (min(timeit.repeat(lambda text=text: redact(text), number=1, repeat=3)) for text in texts)
+    assert large < 10 * max(small, 0.005)

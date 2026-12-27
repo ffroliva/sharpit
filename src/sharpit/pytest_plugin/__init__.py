@@ -652,7 +652,7 @@ def _collect_worker_data(state: _State, node: Any, error: Any) -> None:
         from sharpit.engine.testsession.facts import SessionFacts
 
         part = SessionFacts.from_json(data)
-        secret_output.rename_http(state, part, back=True)
+        secret_output.keep_identities(state, part, received=True)
         state.parts.append(part)
 
 

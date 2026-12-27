@@ -310,27 +310,17 @@ DECLARED_PREFIX = "the declared secret '"
 
 def secret_label(message: str) -> str | None:
     """The label named by a ``sharpit.secret-output`` message, or None if the text is not of that shape."""
-    if not message.startswith(DECLARED_PREFIX):
-        return None
-    label, sep, _ = message.removeprefix(DECLARED_PREFIX).partition("' ")
-    return label if sep and label else None
+    return message.split("'")[1] if message.startswith(DECLARED_PREFIX) else None
 
 
 def _secret_output_findings(
     call: PhaseFacts, node: str, dismissed: Collection[str], dismissed_pairs: Collection[tuple[str, str]]
 ) -> list[Finding]:
-    return [
-        _finding(
-            SECRET_OUTPUT,
-            sink,
-            f"{DECLARED_PREFIX}{label}' reached the test's {sink} output; mask it where it is written",
-            node,
-            dismissed,
-            f"{label}:{sink}",
-            dismissed_pairs,
-        )
-        for label, sink in call.secret_outputs
-    ]
+    found: list[Finding] = []
+    for label, sink in call.secret_outputs:
+        text = f"{DECLARED_PREFIX}{label}' reached the test's {sink} output; mask it where it is written"
+        found.append(_finding(SECRET_OUTPUT, sink, text, node, dismissed, f"{label}:{sink}", dismissed_pairs))
+    return found
 
 
 def evaluate_test(

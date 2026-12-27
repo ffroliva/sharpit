@@ -916,61 +916,41 @@ def test_a_baseline_written_by_release_0_12_0_still_loads() -> None:
     assert [re.fullmatch(r"[0-9a-f]{16}", entry.owner or "") is not None for entry in owned] == [True] * len(owned)
 
 
-def _secret_finding(label: str, sink: str, node: str = OWN) -> Finding:
-    return Finding(
-        gates.SECRET_OUTPUT,
-        "test-runtime",
-        "HIGH",
-        sink,
-        f"the declared secret '{label}' reached the test's {sink} output; mask it where it is written",
-        node,
-        identity=f"{label}:{sink}",
-    )
+def _leaking(node: str, label: str = "api-token", sink: str = "stdout"):
+    return attempt_facts(node, call=PhaseFacts(secret_outputs=[(label, sink)]))
 
 
-LABELS = ("api-token", "other-token")
+def _secret_finding(label: str, node: str = OWN) -> Finding:
+    return gates._secret_output_findings(_leaking(node, label).phases["call"], node, (), ())[0]
+
+
 LEAKED = "the same declared secret still reaches that stream in another test"
 
 
-def _leaking(node: str, label: str = "api-token", sink: str = "stdout", **kwargs):
-    return attempt_facts(node, call=PhaseFacts(secret_outputs=[(label, sink)]), **kwargs)
-
-
-@pytest.mark.parametrize("known", [False, True], ids=["new-there", "existing-there"])
-def test_a_secret_still_shown_at_another_test_leaves_the_entry_inconclusive(tmp_path: Path, known: bool) -> None:
+@pytest.mark.parametrize(
+    ("known", "others", "reasons"),
+    [
+        (False, [_leaking(OTHER)], [LEAKED]),
+        (True, [_leaking(OTHER)], [LEAKED]),
+        (False, [_leaking(OTHER), _clean(OTHER, attempt=2)], [LEAKED]),
+        (False, [_leaking(OTHER, sink="stderr")], []),
+        (False, [_leaking(OTHER, "other-token")], []),
+    ],
+    ids=["new-there", "existing-there", "in-a-rerun", "other-stream", "other-label"],
+)
+def test_a_secret_is_fixed_only_when_no_test_shows_it(tmp_path: Path, known: bool, others: list, reasons: list) -> None:
     """A shared fixture's leak belongs to whichever test ran it first: gone from one test proves no fix."""
-    first, second = (_secret_finding("api-token", "stdout", node) for node in (OWN, OTHER))
+    first, second = (_secret_finding("api-token", node) for node in (OWN, OTHER))
     old = _baseline_of(tmp_path, first, *([second] if known else []))
-    result = _compare(old, _clean(OWN), _leaking(OTHER), current=[second], declared=LABELS)
-    assert result.fixed == ()
-    assert [entry.owner for entry in result.carried] == [baseline.owner_of(OWN)]
-    assert _reasons(result) == [LEAKED]
+    current = [second] if reasons else []
+    result = _compare(old, _clean(OWN), *others, current=current, declared=("api-token", "other-token"))
+    assert _reasons(result) == reasons
+    assert [entry.owner for entry in result.fixed or ()] == ([] if reasons else [baseline.owner_of(OWN)])
+    assert [entry.owner for entry in result.carried] == ([baseline.owner_of(OWN)] if reasons else [])
 
 
-def test_a_secret_shown_only_in_an_attempt_that_was_rerun_leaves_the_entry_inconclusive(tmp_path: Path) -> None:
-    old = _baseline_of(tmp_path, _secret_finding("api-token", "stdout", OWN))
-    result = _compare(old, _clean(OWN), _leaking(OTHER), _clean(OTHER, attempt=2), declared=LABELS)
-    assert _reasons(result) == [LEAKED]
-
-
-@pytest.mark.parametrize(("label", "sink"), [("api-token", "stderr"), ("other-token", "stdout")])
-def test_another_label_or_stream_still_fixes_the_entry(tmp_path: Path, label: str, sink: str) -> None:
-    old = _baseline_of(tmp_path, _secret_finding("api-token", "stdout", OWN))
-    result = _compare(old, _clean(OWN), _leaking(OTHER, label, sink), declared=LABELS)
-    assert [entry.owner for entry in result.fixed or ()] == [baseline.owner_of(OWN)]
-    assert result.inconclusive == ()
-
-
-def test_stale_secret_label_in_baseline_does_not_make_other_labels_inconclusive(tmp_path: Path) -> None:
-    fixed_entry = _secret_finding("api-token", "stdout", OWN)
-    stale_entry = _secret_finding("old-token", "stdout", OWN)
-    data = render_parts(part(tests=[_clean(OWN)]))
-    state = SimpleNamespace(
-        baseline_data=_baseline_of(tmp_path, fixed_entry, stale_entry),
-        partial=False,
-        options=SimpleNamespace(baseline="old.json", canaries=(("api-token", "made-up-token-0123456789"),)),
-        baseline_carried=(),
-    )
-    _apply_baseline(state, data, [_clean(OWN)])
-    assert data["baseline"]["fixed"] == 1
-    assert data["baseline"]["inconclusiveFindings"] == [{"fingerprint": stale_entry.fingerprint, "reason": INCOMPLETE}]
+def test_a_label_that_is_no_longer_declared_leaves_only_its_own_entry_inconclusive(tmp_path: Path) -> None:
+    old = _baseline_of(tmp_path, _secret_finding("api-token"), _secret_finding("old-token"))
+    result = _compare(old, _clean(OWN), declared=("api-token",))
+    assert [entry.message.split("'")[1] for entry in result.fixed or ()] == ["api-token"]
+    assert _reasons(result) == [INCOMPLETE]

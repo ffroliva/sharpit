@@ -113,9 +113,7 @@ def _add_ini(parser: Any) -> None:
     )
     parser.addini("sharpit_required_response_headers", "METHOD ROUTE=HEADER lines", type="linelist", default=[])
     parser.addini("sharpit_expected_statuses", "METHOD ROUTE=STATUS[,STATUS...] lines", type="linelist", default=[])
-    parser.addini(
-        secret_output.INI, "label=value lines: made-up secrets no test output may hold", type="linelist", default=[]
-    )
+    parser.addini(secret_output.INI, "label=value lines: made-up secrets to look for", type="linelist", default=[])
     parser.addini("sharpit_require_reason", "Require a reason for accepted findings", type="bool", default=False)
 
 
@@ -198,9 +196,7 @@ def declared(config: Any, option: Any) -> tuple[tuple[str, str], ...]:
     except (TypeError, pytest.UsageError):  # pytest's message repeats the setting
         raise ValueError(f"{secret_output.INI} must be a list of label=value lines") from None
     canaries = secret_output.parse_canaries(lines)
-    if not canaries:
-        return ()
-    if getattr(option, "capture", None) == "no":
+    if canaries and getattr(option, "capture", None) == "no":
         raise ValueError(f"{secret_output.INI} needs captured output: remove -s (--capture=no)")
     return canaries
 

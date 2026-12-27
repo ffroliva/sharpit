@@ -178,15 +178,12 @@ class HttpFacts:
 
     def renamed(self, names: Mapping[str, str]) -> HttpFacts:
         """The same exchanges with each configured method, route and header by its other name."""
-
-        def name(text: str) -> str:
-            return names.get(text, text)
-
-        return replace(
-            self,
-            exchanges={(name(m), name(r), s, tuple(map(name, p))): c for (m, r, s, p), c in self.exchanges.items()},
-            incomplete={(name(m), name(r)) for m, r in self.incomplete},
-        )
+        exchanges = {
+            (names.get(m, m), names.get(r, r), s, tuple(names.get(h, h) for h in p)): c
+            for (m, r, s, p), c in self.exchanges.items()
+        }
+        incomplete = {(names.get(m, m), names.get(r, r)) for m, r in self.incomplete}
+        return replace(self, exchanges=exchanges, incomplete=incomplete)
 
     def to_json(self) -> dict[str, Any]:
         return {

@@ -73,9 +73,7 @@ def record_call_completion(test: Any, report: Any) -> None:
     test.completed = report.passed and test.completed is not False
 
 
-def _phase_leaks(
-    item: Any, test: Any, report: Any, canaries: tuple[tuple[str, str], ...]
-) -> list[tuple[str, str]] | None:
+def _phase_leaks(item: Any, test: Any, report: Any, canaries: Any) -> list[tuple[str, str]] | None:
     """Record the phase; its declared-secret leaks, or None when the gates do not run for this report."""
     call = report.when == "call"
     if call:
