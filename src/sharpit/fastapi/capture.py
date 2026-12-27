@@ -772,7 +772,7 @@ class CaptureMiddleware:
                     call_ended_ns = time.perf_counter_ns()
                     response_ended_ns = None if (end_ns is None or client_left) else end_ns
                     dep_exit = cast("int | None", dep_exit_ns)  # set by _mark_dep_exit; pyright cannot see the closure
-                    finished = response_ended_ns or call_ended_ns
+                    finished = end_ns or call_ended_ns
                     info.finished_ns = finished
                     info.response_ended_ns = response_ended_ns
                     info.call_ended_ns = call_ended_ns
