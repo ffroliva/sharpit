@@ -110,6 +110,16 @@ def test_an_error_without_an_oracle_code_is_raised() -> None:
         _identify({queries.VERSION_V_DOLLAR: ValueError("a defect")})
 
 
+def test_an_invalidated_connection_raises_even_on_a_non_lost_oracle_code() -> None:
+    error = oracle_error("ORA-02396")
+    conn = FakeOracleConnection({queries.VERSION_V_DOLLAR: error, queries.SESSION_CONTEXT: CONTEXT})
+    conn.invalidated = True
+    with pytest.raises(Exception, match="ORA-02396") as caught:
+        identity.identify(conn, budget(), Masker(Exposure.MASKED, True))
+    assert caught.value is error
+    assert [sql for sql, _binds in conn.sent] == [queries.VERSION_V_DOLLAR]
+
+
 def test_the_end_of_the_time_budget_does_not_deny_that_the_server_is_oracle() -> None:
     conn = FakeOracleConnection(_banner(BANNER) | {queries.SESSION_CONTEXT: CONTEXT})
     with pytest.raises(TimeoutError, match="missing rows are unknown"):

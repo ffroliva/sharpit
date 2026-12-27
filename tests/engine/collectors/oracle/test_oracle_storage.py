@@ -240,3 +240,10 @@ def test_a_denied_undo_view_does_not_hide_denied_data_files() -> None:
     reason = _section(_collect({sql.DBA_DATA_FILES_ROLLUP: DENIED, sql.UNDO_INTERVALS: DENIED}))["reason"]
     assert "SYS.DBA_DATA_FILES is missing or inaccessible" in reason
     assert "SYS.V_$UNDOSTAT is inaccessible" in reason
+
+
+def test_an_undo_view_that_timed_out_adds_its_reason_beside_earlier_ones() -> None:
+    reason = _section(_collect({sql.DBA_DATA_FILES_ROLLUP: DENIED, sql.UNDO_INTERVALS: TIMEOUT}))["reason"]
+    assert "SYS.DBA_DATA_FILES is missing or inaccessible" in reason
+    assert "Time budget or statement timeout reached while reading SYS.V_$UNDOSTAT" in reason
+    assert "SYS.V_$UNDOSTAT is inaccessible" not in reason

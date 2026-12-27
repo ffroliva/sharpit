@@ -393,18 +393,38 @@ def test_as_many_objects_as_the_limits_are_not_cut() -> None:
     assert _unusable(current) == "0"
 
 
-def test_cut_segments_are_told_to_both_sections(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("answers", "table_bytes", "index_bytes"),
+    [
+        ({sql.SEGMENT_STATISTICS: (STATISTICS, [("ORDERS", "TABLE", "logical reads", 800)])}, "524288", None),
+        ({sql.DBA_SEGMENT_SIZES: (SIZES, [("ORDERS", "TABLE", 524288)])}, "524288", None),
+    ],
+    ids=["sizes", "statistics"],
+)
+def test_cut_segments_are_told_to_both_sections(
+    monkeypatch: pytest.MonkeyPatch, answers: dict[str, Any], table_bytes: str | None, index_bytes: str | None
+) -> None:
     monkeypatch.setattr(objects, "_SEGMENTS", 1)
-    current = _collect()
+    current = _collect(answers)
     assert (_section(current, "indexes")["truncated"], _section(current, "tables")["truncated"]) == (True, True)
-    assert (current.tables[0]["segmentBytes"], current.indexes[0]["segmentBytes"]) == ("524288", None)
+    assert (current.tables[0]["segmentBytes"], current.indexes[0]["segmentBytes"]) == (table_bytes, index_bytes)
 
 
+@pytest.mark.parametrize(
+    ("statement", "failed_section", "kept_section"),
+    [(sql.INDEXES_CATALOG, "indexes", "tables"), (sql.TABLES_CATALOG, "tables", "indexes")],
+)
 @pytest.mark.parametrize(("error", "status"), [(DENIED, "SKIPPED"), (TIMEOUT, "FAILED")])
-def test_a_catalog_that_was_not_read_ends_its_section_only(error: Exception, status: str) -> None:
-    current = _collect({sql.INDEXES_CATALOG: error})
-    assert (_section(current, "indexes")["status"], _section(current, "tables")["status"]) == (status, "AVAILABLE")
-    assert current.tables[0]["segmentBytes"] == "524288"
+def test_a_catalog_that_was_not_read_ends_its_section_only(
+    statement: str, failed_section: str, kept_section: str, error: Exception, status: str
+) -> None:
+    current = _collect({statement: error})
+    assert (_section(current, failed_section)["status"], _section(current, kept_section)["status"]) == (
+        status,
+        "AVAILABLE",
+    )
+    kept = current.tables[0] if kept_section == "tables" else current.indexes[0]
+    assert kept["segmentBytes"] == ("524288" if kept_section == "tables" else "131072")
 
 
 def test_a_session_without_a_schema_reads_no_catalog() -> None:

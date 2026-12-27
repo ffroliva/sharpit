@@ -243,9 +243,18 @@ def test_a_password_in_a_setting_is_hidden_in_full_exposure() -> None:
 
 
 def test_settings_cut_at_the_limit_are_truncated() -> None:
-    current = _collect(limits=RowLimits(max_settings=2))
+    nls = {sql.NLS_PARAMETERS: (NLS, [("NLS_SORT", "BINARY", "BINARY"), ("NLS_COMP", "BINARY", "BINARY")])}
+    current = _collect(nls, limits=RowLimits(max_settings=2))
     assert _section(current, "settings")["truncated"] is True
     assert [setting["name"] for setting in current.settings] == ["statistics_level", "open_cursors", "NLS_SORT"]
+
+
+def test_nls_settings_use_the_remaining_settings_budget() -> None:
+    nls = (NLS, [("NLS_SORT", "BINARY", "BINARY"), ("NLS_COMP", "BINARY", "BINARY"), ("NLS_TERRITORY", "US", "US")])
+    answers = _parameters(("open_cursors", "300")) | {sql.NLS_PARAMETERS: nls}
+    current = _collect(answers, limits=RowLimits(max_settings=3))
+    assert _section(current, "settings")["truncated"] is True
+    assert [setting["name"] for setting in current.settings] == ["open_cursors", "NLS_SORT", "NLS_COMP"]
 
 
 def test_settings_within_the_limit_are_not_truncated() -> None:
