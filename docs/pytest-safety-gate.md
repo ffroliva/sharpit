@@ -139,7 +139,7 @@ finding says `in its teardown`; a leak that moves there stays the same baseline 
   unregistered at session start) sharpit refuses to start instead of passing without a check.
 - With `--capture=sys` or `--capture=tee-sys` pytest does not capture the output of child processes and C code, so it
   is not checked either. The run says so: once as a `warning:` line in the terminal, and in the report among the
-  limitations of the `secret-output` source, which also names the output below that the gate never reads.
+  limitations of the `secret-output` source, which also names the output below that the gate does not read.
 - The gate looks for the whole value as declared. A shortened or encoded value, for example the first 12 characters of a
   token or the base64 text of a Basic authorization header, is not reported. Neither is a value split across lines by
   wrapping or interrupted by ANSI colour codes.
@@ -149,9 +149,9 @@ finding says `in its teardown`; a leak that moves there stays the same baseline 
   `log_level`, values and `--capture` mode: a higher `log_level`, a new value declared under the same label, or a
   switch from `--capture=fd` to `--capture=sys` (or `--capture=tee-sys`) can report an unchanged leak as fixed.
 - Not read: output that a test takes itself (`capsys.readouterr()`, `capfd.readouterr()`, `subtests`) or writes while
-  capture is disabled, output written while a test module is imported, Python warnings, values passed to a log call
-  through `extra=`, and log records of a logger with `propagate = False` (pytest 9 captures those of a logger that was
-  already set so before the phase started).
+  capture is disabled, output written while a test module is imported, Python warnings, log records below pytest's log
+  level, values passed to a log call through `extra=`, and log records of a logger with `propagate = False` (pytest 9
+  captures those of a logger that was already set so before the phase started).
 - A background thread started by one test that writes while another test runs is captured under the running test and
   blames that test.
 - The setup output of a shared fixture belongs to the test that ran the fixture first, and its teardown output to the

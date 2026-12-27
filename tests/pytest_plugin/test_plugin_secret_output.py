@@ -206,12 +206,25 @@ def test_a_section_of_another_plugin_does_not_hide_a_leak_of_the_rerun(pytester:
 
 
 CHILD = "def test_a(): subprocess.run([sys.executable, '-c', f'print({VALUE!r})'], check=True)"
-NOT_READ = {  # what the run itself says it does not read
-    "capsys": "def test_a(capsys): print(VALUE); capsys.readouterr()",
-    "capfd": "def test_a(capfd): print(VALUE); capfd.readouterr()",
-    "capture disabled": "def test_a(capsys):\n    with capsys.disabled(): print(VALUE)",
-    "a module": "print(VALUE)\ndef test_a(): pass",
-    "a debug record": "def test_a(): logging.getLogger('app').debug(VALUE)",
+NO_PROPAGATE = (
+    "def test_a():\n"
+    "    log = logging.getLogger('no-propagate')\n"
+    "    log.propagate = False\n"
+    "    log.addHandler(logging.NullHandler())\n"
+    "    try: log.warning(VALUE)\n"
+    "    finally:\n"
+    "        log.handlers.clear()\n"
+    "        log.propagate = True"
+)
+NOT_READ = {  # what the run itself says it does not read: case -> (phrase in limitation, test body)
+    "capsys": ("capsys", "def test_a(capsys): print(VALUE); capsys.readouterr()"),
+    "capfd": ("capfd", "def test_a(capfd): print(VALUE); capfd.readouterr()"),
+    "capture disabled": ("capture disabled", "def test_a(capsys):\n    with capsys.disabled(): print(VALUE)"),
+    "a module": ("import of a module", "print(VALUE)\ndef test_a(): pass"),
+    "a debug record": ("below pytest's log level", "def test_a(): logging.getLogger('app').debug(VALUE)"),
+    "Python warnings": ("Python warnings", "def test_a(): warnings.warn(VALUE, stacklevel=1)"),
+    "log extra=": ("extra=", "def test_a(): logging.getLogger('app').warning('ok', extra={'secret': VALUE})"),
+    "propagate = False": ("propagate = False", NO_PROPAGATE),
 }
 
 
@@ -228,10 +241,11 @@ def _limits(pytester: pytest.Pytester, result: pytest.RunResult) -> list[str]:
 
 @pytest.mark.parametrize("case", NOT_READ)
 def test_the_run_says_what_the_gate_does_not_read(pytester: pytest.Pytester, case: str) -> None:
-    result, findings = _run(pytester, f"import logging\n{NOT_READ[case]}\n")
+    phrase, body = NOT_READ[case]
+    result, findings = _run(pytester, f"import logging, warnings\n{body}\n")
     assert result.parseoutcomes().get("passed") == 1
     assert findings == []
-    assert [case.split()[-1] in line for line in _limits(pytester, result)] == [True]
+    assert [phrase in line for line in _limits(pytester, result)] == [True]
 
 
 @pytest.mark.parametrize("workers", [(), ("-n2",)], ids=["serial", "xdist"])
