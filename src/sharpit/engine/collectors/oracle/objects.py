@@ -146,9 +146,10 @@ def _indexes(state: State, schema: str, segments: _Segments) -> None:
     unusable: list[bool | None] = []
     for row in catalog.rows.values:
         name, table = row["index_name"], row["table_name"]
+        partitioned = bool(_flag(row["partitioned"]))
         broken = _broken_parts(row, partitions)
-        status = _status(state.text(row["status"]), broken)
-        unusable.append(None if status in (None, "N/A") else status.startswith("UNUSABLE"))
+        status = _status(state.text(row["status"]), partitioned, broken)
+        unusable.append(None if status is None or status.upper() == "N/A" else status.upper().startswith("UNUSABLE"))
         # An index can belong to another schema than its table; the views below were asked for this one only.
         own = name if row["schema_name"] == schema else ""
         used = usage.get(own, {})
@@ -161,7 +162,7 @@ def _indexes(state: State, schema: str, segments: _Segments) -> None:
                 "uniqueness": state.text(row["uniqueness"]),
                 "status": status,
                 "visibility": state.text(row["visibility"]),
-                "partitioned": bool(_flag(row["partitioned"])),
+                "partitioned": partitioned,
                 "unusablePartitions": broken,
                 "orphanedEntries": _flag(row["orphaned_entries"]),
                 "supportsForeignKey": True if (table, name) in supporting else False if all_keys else None,
@@ -206,9 +207,9 @@ def _broken_parts(row: Row, partitions: tuple[dict[str, int | None], bool]) -> i
     return found.get(row["index_name"], 0 if whole and not left_out else None)
 
 
-def _status(status: str | None, broken: int | None) -> str | None:
+def _status(status: str | None, partitioned: bool, broken: int | None) -> str | None:
     """A partitioned index has the status N/A: its partitions tell."""
-    if status != "N/A" or broken is None:
+    if not partitioned or status is None or status.upper() != "N/A" or broken is None:
         return status
     return "UNUSABLE_PARTITIONS" if broken else "PARTITIONED_VALID"
 

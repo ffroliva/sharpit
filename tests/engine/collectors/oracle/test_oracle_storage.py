@@ -216,6 +216,16 @@ def test_quotas_that_were_not_read_fail_the_section() -> None:
     section = _section(_collect(OWNER | {sql.USER_TABLESPACES_QUOTAS: TIMEOUT}))
     assert section["status"] == "FAILED"
     assert "while reading SYS.USER_TABLESPACES" in section["reason"]
+    assert "showing" not in section["reason"].lower()
+
+
+def test_a_lost_connection_on_tablespaces_does_not_claim_a_quota_fallback() -> None:
+    current = _collect({sql.DBA_TABLESPACES_METRICS: oracle_error("ORA-03113")})
+    section = _section(current)
+    assert section["status"] == "FAILED"
+    assert current.tablespaces == []
+    assert section["reason"] == "The Oracle connection became unusable; remaining sections were not queried."
+    assert [sent[0] for sent in current.conn.sent] == [sql.DBA_TABLESPACES_METRICS]
 
 
 def test_after_a_lost_connection_the_storage_is_skipped() -> None:

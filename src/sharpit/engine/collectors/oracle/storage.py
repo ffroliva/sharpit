@@ -27,13 +27,20 @@ def collect(state: State) -> None:
         for row in outcome.rows.values:
             name = row["tablespace_name"]
             state.tablespaces.append(_tablespace(state, row, files.get(name), temporary.get(name)))
+    elif state.lost:
+        state.give_up("storage", outcome)
+        return
     elif state.owns_schema:
-        section.scope = SCHEMA_QUOTA
-        why = f"Container-wide {_METRICS} is inaccessible; showing" if outcome.denied else f"{outcome.reason} Showing"
-        section.reason(f"{why} schema tablespace quotas and segment bytes for SESSION_USER.")
         if outcome.denied:
             section.suggest(grant_hint(_METRICS, _TABLESPACES, _DATA_FILES, _TEMP_SPACE, _UNDO))
-        _quotas(state)
+        if _quotas(state):
+            section.scope = SCHEMA_QUOTA
+            why = (
+                f"Container-wide {_METRICS} is inaccessible; showing" if outcome.denied else f"{outcome.reason} Showing"
+            )
+            section.reasons.insert(0, f"{why} schema tablespace quotas and segment bytes for SESSION_USER.")
+        elif outcome.reason and outcome.reason not in section.reasons:
+            section.reasons.insert(0, outcome.reason)
     else:
         section.skipped, section.failed = outcome.denied, not outcome.denied
         why = f"{_METRICS} is inaccessible, and" if outcome.denied else outcome.reason
@@ -43,7 +50,8 @@ def collect(state: State) -> None:
         )
         if outcome.denied:
             section.suggest(grant_hint(_METRICS, _TABLESPACES, _UNDO))
-    _undo(state)
+    if not state.lost:
+        _undo(state)
 
 
 def _by_tablespace(state: State, source: str, statement: str, scope: str) -> dict[str, Row]:
@@ -71,7 +79,7 @@ def _tablespace(state: State, row: Row, files: Row | None, temporary: Row | None
     }
 
 
-def _quotas(state: State) -> None:
+def _quotas(state: State) -> bool:
     privilege = state.query("storage", "SYS.SESSION_PRIVS", sql.SESSION_UNLIMITED_TS_PRIV, {}, 1, SESSION)
     state.sections["storage"].reason(privilege.reason)
     everywhere = None if privilege.rows is None or privilege.rows.reason else bool(privilege.rows.values)
@@ -80,7 +88,7 @@ def _quotas(state: State) -> None:
     outcome = state.query("storage", source, sql.USER_TABLESPACES_QUOTAS, {}, cap, SCHEMA_QUOTA)
     if outcome.rows is None:
         state.give_up("storage", outcome)
-        return
+        return False
     for row in outcome.rows.values:
         # -1 is Oracle's sign for a quota without a limit
         unlimited = True if str(row["quota_max_bytes"]).strip() in ("-1", "-1.0") else everywhere
@@ -102,6 +110,7 @@ def _quotas(state: State) -> None:
                 "autoextensible": None,
             }
         )
+    return True
 
 
 def _undo(state: State) -> None:

@@ -263,9 +263,24 @@ def test_the_partitions_tell_the_status_of_a_partitioned_index(
     assert (index["status"], index["unusablePartitions"], _unusable(current)) == (status, broken, total)
 
 
+@pytest.mark.parametrize("partitioned", ["NO", None])
+def test_an_unpartitioned_index_with_na_status_stays_na(partitioned: str | None) -> None:
+    catalog = (INDEX, [_index(status="N/A", partitioned=partitioned)])
+    current = _collect({sql.INDEXES_CATALOG: catalog})
+    assert current.indexes[0]["status"] == "N/A"
+
+
 def test_the_partitions_of_a_domain_index_are_unknown() -> None:
-    catalog = (INDEX, [_index(status="N/A", partitioned="YES", index_type="DOMAIN")])
-    assert _collect({sql.INDEXES_CATALOG: catalog}).indexes[0]["unusablePartitions"] is None
+    catalog = (
+        INDEX,
+        [_index("IX_DOM", status="N/A", partitioned="YES", index_type="DOMAIN"), _index("IX_BAD", status="UNUSABLE")],
+    )
+    current = _collect({sql.INDEXES_CATALOG: catalog})
+    assert (current.indexes[0]["status"], current.indexes[0]["unusablePartitions"], _unusable(current)) == (
+        "N/A",
+        None,
+        None,
+    )
 
 
 def test_an_unusable_index_is_counted() -> None:

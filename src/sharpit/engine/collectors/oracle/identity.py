@@ -54,25 +54,25 @@ def identify(conn: Any, budget: ReadBudget, masker: Masker) -> Server:
     version = version or found[0]
     if int(found[1]) < _MIN_MAJOR:
         return Server(BEFORE_19C, version, banner)
-    rows = _rows(conn, budget, queries.SESSION_CONTEXT, 1)
-    if not rows:
-        raise LookupError("The server returned no session context.")
-    return Server(None, version, banner, rows[0])
+    rows = _read(conn, budget, queries.SESSION_CONTEXT, 1)
+    if len(rows.values) != 1 or rows.truncated:
+        raise LookupError("Required Oracle metadata was not reported; no safety or identity value was inferred.")
+    return Server(None, version, banner, rows.values[0])
 
 
-def _rows(conn: Any, budget: ReadBudget, sql: str, cap: int) -> list[Row]:
+def _read(conn: Any, budget: ReadBudget, sql: str, cap: int) -> queries.Rows:
     if budget.exhausted():
         raise TimeoutError(queries.out_of_time(_METADATA))
     rows = queries.read(conn, sql, {}, cap, budget)
     if rows.reason:
         raise TimeoutError(queries.out_of_time(_METADATA))
-    return rows.values
+    return rows
 
 
 def _rows_or_code(conn: Any, budget: ReadBudget, sql: str) -> list[Row] | int | str:
     """The rows, or the code with which the server refused this one statement."""
     try:
-        return _rows(conn, budget, sql, 5)
+        return _read(conn, budget, sql, 5).values
     except Exception as exc:
         code = oracle_code(exc)
         if not code or conn.invalidated or code in ORACLE_LOST | ORACLE_TIMED_OUT:

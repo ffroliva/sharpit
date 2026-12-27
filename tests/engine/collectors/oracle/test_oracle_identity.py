@@ -124,9 +124,11 @@ def test_a_spent_budget_stops_the_fallback_after_a_denied_version_view() -> None
     assert [sql for sql, _binds in conn.sent] == [queries.VERSION_V_DOLLAR]
 
 
-def test_a_session_without_a_row_is_an_error() -> None:
-    with pytest.raises(LookupError, match="no session context"):
-        _identify(_banner(BANNER) | {queries.SESSION_CONTEXT: (("CURRENT_SCHEMA",), ())})
+@pytest.mark.parametrize("rows", [(), (("APP",), ("OTHER",))], ids=["empty", "multiple"])
+def test_a_session_that_does_not_return_one_row_is_an_error(rows: tuple[tuple[str], ...]) -> None:
+    expected = "Required Oracle metadata was not reported; no safety or identity value was inferred."
+    with pytest.raises(LookupError, match=expected):
+        _identify(_banner(BANNER) | {queries.SESSION_CONTEXT: (("CURRENT_SCHEMA",), rows)})
 
 
 def test_a_password_in_a_banner_is_hidden() -> None:
