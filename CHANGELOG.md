@@ -7,13 +7,13 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- The `work-after-response` Runtime Insights check observes SQL, transaction commits, outbound REST, messaging, email,
-  AI calls, and failures that run after the last response body byte (`responseEndedAt` on `http` journal events),
-  separating FastAPI `BackgroundTasks`, `yield` dependency exits (including commits that fail after a 2xx response),
-  and detached `asyncio.create_task` work correlated by `requestId`. Session close and connection return without
-  after-response work, streaming chunks before the final body frame, disconnected clients, `HEAD` requests, and `304`
-  responses without a body do not trigger false findings; events whose `requestId` cannot be matched to a retained
-  HTTP request or that lack a monotonic timestamp are counted as unknown.
+- The `work-after-response` Runtime Insights check, ported from BootUI, reports SQL, commits, outbound calls, messages,
+  email, AI calls and failures recorded after the last response body byte. It names where they ran: `BackgroundTasks` or
+  middleware, the exit of a `yield` dependency, or a task or thread that the request started. The outcome of a commit is
+  reported as unknown unless its error left the request, because a commit is recorded before the database answers it.
+  Work that starts more than 5 minutes after its request, or whose request is not retained, is counted as unknown.
+  Closing a session is not work. The `http` journal event has the new fields `responseEndedAt` and `callEndedAt`, and
+  its duration now includes handing the last body part to the server.
 - `SHARPIT_RUNTIME_JOURNAL_SAMPLING_ENABLED=true`, ported from BootUI, records only some of the requests while more than
   `SHARPIT_RUNTIME_JOURNAL_SAMPLING_THRESHOLD_PER_SECOND` (100) arrive in a second, down to about
   `SHARPIT_RUNTIME_JOURNAL_SAMPLING_TARGET_PER_SECOND` (50) and at least
