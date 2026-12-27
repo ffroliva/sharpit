@@ -70,8 +70,7 @@ def test_no_output_holds_part_of_a_value(pytester: pytest.Pytester, workers: tup
             try: raise ValueError("message-mark " + text)
             except ValueError: logging.getLogger("app").exception("failed")
         def query():
-            db = sqlite3.connect(":memory:")
-            db.execute("create table sql_mark_{SHORT} (a)")
+            (db := sqlite3.connect(":memory:")).execute("create table sql_mark_{SHORT} (a)")
             for _ in range(6): db.execute("select a from sql_mark_{SHORT}").fetchall()
         """
     tests = f"""
@@ -106,19 +105,16 @@ def test_no_output_holds_part_of_a_value(pytester: pytest.Pytester, workers: tup
     assert {name: _windows(text) for name, text in found.items() if _windows(text)} == {}
 
 
+REQUIRE = "--sharpit-require-reason"
 PASSING = "def test_a(): pass"
 UNREADABLE = f"--sharpit-baseline={SHORT} --sharpit-write-baseline=b.json"
 ERRORS = {  # what the message says -> the test module, the options
-    "requires a reason for accepted findings": (
-        f"@pytest.mark.parametrize('a', [{VALUE[:12]!r}])\n@pytest.mark.sharpit(allow_swallowed=True)\n"
-        "def test_a(a): pass",
-        "--sharpit-require-reason",
-    ),
+    "requires a reason": (f"@pytest.mark.sharpit(allow_swallowed=True)\ndef test_{SHORT}(): pass", REQUIRE),
     "sharpit marker: unknown argument": (f"@pytest.mark.sharpit({SHORT}=1)\n{PASSING}", ""),
     "expected METHOD": (PASSING, f"--sharpit-http-security --sharpit-expected-status={VALUE[:14]}"),
     "could not convert": (PASSING, f"-o sharpit_max_unattributed={VALUE[:12]}"),
     "refusing to write baseline: unknown": (PASSING, UNREADABLE),
-    "refusing to write baseline: partial": (f"import missing_{SHORT}", UNREADABLE),
+    "ERROR: sharpit: refusing": ("def test_a(): assert 0", UNREADABLE),  # said on stderr, the exit status is kept
 }
 
 
@@ -131,8 +127,7 @@ def test_no_error_message_holds_a_declared_value(pytester: pytest.Pytester, work
     result = pytester.runpytest_subprocess(*f"--sharpit --sharpit-no-advisors -q {options} {workers}".split())
     lines = [line for line in (*result.outlines, *result.errlines) if says in line]
     assert result.ret != 0
-    assert lines
-    assert [_windows(line) for line in lines] == [[]] * len(lines)
+    assert {tuple(_windows(line)) for line in lines} == {()}
 
 
 @pytest.mark.parametrize("workers", [(), ("-n", "1")], ids=["serial", "xdist"])
@@ -192,13 +187,13 @@ def test_routes_that_mask_alike_are_still_judged_apart(pytester: pytest.Pytester
 
 
 LABELS = ("made-up-token", "exceptions", "sharpit.secret-output")
-OWN_WORDS = {label: f"x-{label}-test-runtime-swallowed-declared-secret-y" for label in LABELS}
+OWN_WORDS = [f"x-{label}-test-runtime-swallowed-declared-secret-y" for label in LABELS]
 
 
 def test_a_value_of_sharpit_words_keeps_its_label_and_its_baseline_entry(pytester: pytest.Pytester) -> None:
-    declared = "".join(f"    {label}={value}\n" for label, value in OWN_WORDS.items())
+    declared = "".join(f"    {label}={value}\n" for label, value in zip(LABELS, OWN_WORDS, strict=True))
     pytester.makeini(f"[pytest]\nsharpit_canaries =\n{declared}")
-    pytester.makepyfile(test_a=f"def test_a(): print({list(OWN_WORDS.values())!r})\n")
+    pytester.makepyfile(test_a=f"def test_a(): print({OWN_WORDS!r})\n")
     run = (*RUN, "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report-only")
     pytester.runpytest_subprocess(*run, "--sharpit-write-baseline=base.json", "-n", "1")
     messages = [f["message"] for f in json.loads((pytester.path / "report.json").read_text("utf-8"))["findings"]]
@@ -249,7 +244,7 @@ def test_an_undeclared_run_writes_the_same_bytes(pytester: pytest.Pytester, monk
     found = _outputs(pytester, result)
     result = pytester.runpytest_subprocess(*base, "--sharpit-baseline=base.json", "-n", "1")
     found |= {f"xdist {name}": text for name, text in _outputs(pytester, result).items() if name != "base.json"}
-    volatile = r'(?<="generatedAt": )\d+|(?<="version": ")[^"]+|(?<=sharpit )\d+\.\d+\.\d+\w*'
+    volatile = r'(?<="generatedAt": )\d+|(?<="version": ")[^"]+|(?<=sharpit )\d+\.\d+\.\d+\w*|(?<=(?:fail|pass) )=+'
     golden = json.loads((ROOT / "tests/fixtures/pytest_undeclared_run.json").read_text(encoding="utf-8"))
     assert found.keys() == golden.keys()
     for name, text in golden.items():

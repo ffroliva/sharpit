@@ -17,7 +17,7 @@ from engine.testsession.tsfakes import attempt_facts, part, render_parts
 from sharpit.engine.advisors.findings import AdvisorRun, Finding
 from sharpit.engine.sources import sqlite as sqlite_source
 from sharpit.engine.testsession import baseline, gates
-from sharpit.engine.testsession.facts import PhaseFacts
+from sharpit.engine.testsession.facts import PhaseFacts, TestKey
 from sharpit.pytest_plugin.report_io import _apply_baseline
 from sharpit.pytest_plugin.session import UNBOUNDED_READ_LIMITATION
 
@@ -431,9 +431,13 @@ def test_changed_statement_is_not_fixed(tmp_path) -> None:
     ids=["allow-n-plus-one", "raised-threshold", "raised-max-exceptions", "dropped-max-queries", "count-at-baseline"],
 )
 def test_finding_still_shown_outside_the_gate_is_not_fixed(tmp_path, rule, budget, call) -> None:
-    result = _compare(_entry_of(tmp_path, rule), attempt_facts(OWN, call=call, budget=budget))
+    facts = attempt_facts(OWN, call=call, budget=budget)
+    result = _compare(_entry_of(tmp_path, rule), facts)
     assert result.fixed == ()
     assert _reasons(result) == [STILL_SHOWN]
+    baseline.keep_identity(facts)  # a worker whose node ids are masked says the same
+    facts.key = TestKey("test_m.py::******", facts.key.worker, facts.key.attempt)
+    assert _reasons(_compare(_entry_of(tmp_path, rule), facts)) == [STILL_SHOWN]
 
 
 def test_finding_moved_to_setup_phase_is_not_fixed(tmp_path) -> None:

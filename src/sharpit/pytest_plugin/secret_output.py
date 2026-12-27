@@ -55,7 +55,8 @@ _KEYS = (
     "programmingError legacyLocation testDouble statement template pageSize hasLimit exchanges incomplete unobservable "
     "notFound overflow topUnattributed unattributedExceptions untracedDrivers engineDrivers preexisting aliases "
     "advisorRuns exceptionsSourceOk sqliteSeen httpUnassociated deselected selection uncollected interrupted snapshot "
-    "coverageComplete limitations autodetect detectedFrom detectedBy unbounded-read swallowed-exceptions pytest-plugin"
+    "sharpit_apps sharpit_partial coverageComplete limitations autodetect detectedFrom detectedBy unbounded-read "
+    "swallowed-exceptions pytest-plugin"
 )
 
 

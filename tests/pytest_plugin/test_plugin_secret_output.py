@@ -159,9 +159,8 @@ def test_plugin_options_repr_hides_declared_secrets(pytester: pytest.Pytester) -
 
 
 def test_leaks_ignores_non_captured_report_sections() -> None:
-    sections = [("Custom", SECRET), ("Other info", SECRET), ("Captured stdout call", SECRET)]
-    found = secret_output.leaks(SimpleNamespace(sections=sections), (("api-token", SECRET),))
-    assert found == [("api-token", "stdout")]
+    report = SimpleNamespace(sections=[("Custom", SECRET), ("Other info", SECRET), ("Captured stdout call", SECRET)])
+    assert secret_output.leaks(report, (("api-token", SECRET),)) == [("api-token", "stdout")]
 
 
 @pytest.mark.skipif(pytest.version_tuple < (9,), reason="builtin subtests needs pytest 9")
