@@ -15,7 +15,8 @@ _MAX_READ = 1000  # what SQL_TEXT holds
 _MAX_SHOWN = 400
 _WORD = r"A-Za-z0-9_$#\x80-\U0010ffff"
 _TOKEN = re.compile(
-    rf"""(?P<space>[\x00-\x20\x7f]+|--[^\r\n]*)
+    rf"""(?P<space>[\x00-\x20\x7f]+)
+    |(?P<line>--[^\n]*)
     |(?P<comment>/\*)
     |(?P<alternative>[nN]?[qQ]')
     |(?P<string>[nN]?')
@@ -29,7 +30,7 @@ _TOKEN = re.compile(
 _STRING_REST = re.compile(r"(?:[^']++|'')*+'")
 _QUOTED_REST = re.compile(r'(?:[^"]++|"")*+"')
 _CLOSING = {"[": "]", "{": "}", "<": ">", "(": ")"}
-_NO_DELIMITER = " \t\r\n"
+_NO_DELIMITER = tuple(" \t\r\n")
 _NAME = re.compile(r"[A-Za-z0-9_$#]{1,128}")
 
 # The rules below read the text without its literals, comments and non-ASCII names, each space run one space.
@@ -46,12 +47,12 @@ _IN_LIST = re.compile(r"\b(in) ?\( ?\?(?: ?, ?\?)+ ?\)", re.IGNORECASE)
 def _end(raw: str, token: re.Match[str]) -> int:
     """The index after ``token``, its closing quote or mark included; -1 when that is missing."""
     start, kind = token.end(), token.lastgroup
-    if kind == "comment" or kind == "alternative":
+    if kind in ("comment", "alternative"):
         opened = raw[start : start + 1]
         closing = "*/" if kind == "comment" else f"{_CLOSING.get(opened, opened)}'"
         found = raw.find(closing, start if kind == "comment" else start + 1)
         return found + 2 if found >= 0 else -1
-    if kind == "string" or kind == "quoted":
+    if kind in ("string", "quoted"):
         rest = (_STRING_REST if kind == "string" else _QUOTED_REST).match(raw, start)
         return rest.end() if rest else -1
     return start
@@ -64,10 +65,22 @@ def _shown_word(word: str) -> str | None:
     return "?" if all(c.isalnum() or c in "_$#" for c in word) else None
 
 
+def _is_unclear(raw: str, token: re.Match[str]) -> bool:
+    """Whether it is not known where the server ends ``token``."""
+    kind, end = token.lastgroup, token.end()
+    if kind == "line":  # a carriage return alone may end the comment or not
+        return "\r" in token[0][:-1]
+    if kind == "alternative":  # a blank is no delimiter
+        return raw.startswith(_NO_DELIMITER, end)
+    return kind == "number" and token[0][-1] in "qQ" and raw.startswith("'", end)  # ``1q'``: a literal of which kind?
+
+
 def _shown(raw: str, token: re.Match[str], end: int) -> str | None:
     """What stands for ``token`` in the text; None when it is not known how the server reads it."""
     kind = token.lastgroup
-    if kind == "space" or kind == "comment":
+    if _is_unclear(raw, token):
+        return None
+    if kind in ("space", "line", "comment"):
         return " "
     if kind == "bind":
         return token[0]
@@ -75,10 +88,6 @@ def _shown(raw: str, token: re.Match[str], end: int) -> str | None:
         return _shown_word(token[0])
     if kind == "quoted" and _NAME.fullmatch(raw, token.end(), end - 1):
         return raw[token.start() : end]
-    if kind == "alternative" and raw[token.end() : token.end() + 1] in tuple(_NO_DELIMITER):
-        return None
-    if kind == "number" and token[0][-1] in "qQ" and raw.startswith("'", end):  # ``1q'``: a literal of which kind?
-        return None
     return "?"
 
 
