@@ -1181,13 +1181,18 @@ def test_a_failure_that_no_yield_exit_raised_is_not_given_to_one(path: str, engi
     def plain() -> None:  # pyright: ignore[reportUnusedFunction]
         return None
 
+    def fail() -> None:
+        raise RuntimeError("after the application returned")
+
     class FailsLate:
         def __init__(self, app: Any) -> None:
             self.app = app
 
         async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-            await self.app(scope, receive, send)
-            raise RuntimeError("after the application returned")
+            async with contextlib.AsyncExitStack() as own:  # a stack like FastAPI's, with an exit that fails
+                if scope["path"] == "/middleware":
+                    own.callback(fail)
+                await self.app(scope, receive, send)
 
     app.add_middleware(FailsLate)
     with _installed(app, engine) as ctx:

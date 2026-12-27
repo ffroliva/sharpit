@@ -15,7 +15,6 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from functools import partial
-from types import CodeType
 from typing import TYPE_CHECKING, Any, cast
 
 from starlette.middleware.errors import ServerErrorMiddleware
@@ -233,11 +232,12 @@ def _watch_dependency_exit(scope: Scope, on_exit: Callable[[object, object, obje
     return None
 
 
-_RUN_EXITS = contextlib.AsyncExitStack.__aexit__.__code__
-_ANSWER_ERROR = ServerErrorMiddleware.__call__.__code__
+# None when another library has replaced the method: no frame has that code, so nothing is recognised
+_RUN_EXITS = getattr(contextlib.AsyncExitStack.__aexit__, "__code__", None)
+_ANSWER_ERROR = getattr(ServerErrorMiddleware.__call__, "__code__", None)
 
 
-def _passed(raised: Exception, code: CodeType, local: str, value: object) -> bool:
+def _passed(raised: Exception, code: object, local: str, value: object) -> bool:
     """Whether ``raised`` left a call of ``code`` whose ``local`` is ``value``, read from its traceback."""
     trace = raised.__traceback__
     while trace is not None:
