@@ -472,6 +472,7 @@ def orm_flushes(event: Mapping[str, object], request_start: int) -> list[dict[st
     event_ms = event_epoch_ms(event) or request_start
     thread = text_or_none(event.get("thread"))
     thread_kind = text_or_none(event.get("threadKind"))
+    bound = "at least " if event.get("entitiesLowerBound") else ""
     items: list[dict[str, Any]] = []
     for raw_flush in cast("Iterable[object]", raw_flushes):
         if not isinstance(raw_flush, Mapping):
@@ -483,7 +484,7 @@ def orm_flushes(event: Mapping[str, object], request_start: int) -> list[dict[st
             {
                 "source": "orm",
                 "label": "Auto-flush before a query" if auto else "Flush",
-                "detail": f"{entities} {'entity' if entities == 1 else 'entities'} in context",
+                "detail": f"{bound}{entities} {'entity' if entities == 1 else 'entities'} in context",
                 "offsetMillis": event_ms + int_or(flush.get("offsetNanos"), 0) // 1_000_000 - request_start,
                 "durationMicros": int_or(flush.get("durationNanos"), 0) // 1_000,
                 "severity": "WARN" if auto else "OK",

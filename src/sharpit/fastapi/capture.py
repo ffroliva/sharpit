@@ -730,6 +730,9 @@ class CaptureMiddleware:
                     finished = end_ns or time.perf_counter_ns()
                     info.finished_ns = finished
                     info.call_returned = True  # dependency teardown and background tasks ran before this line
+                    if info.orm_sessions:
+                        with _request_end_guard(wiring):
+                            sqla.request_ended(self.ctx, info)
                     with _request_end_guard(wiring):
                         _end_request_sensors(self.ctx, info.id)
                         info.endpoint = capture_exceptions.endpoint_name(scope.get("endpoint"))

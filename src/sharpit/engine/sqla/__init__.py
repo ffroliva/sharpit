@@ -156,6 +156,7 @@ from sharpit.engine.sqla.listeners import (  # noqa: E402
     detach_session,
     engine_connect,
     following_connections,
+    following_sessions,
     following_statements,
     handle_error,
     listeners_were_attached,
@@ -182,6 +183,7 @@ from sharpit.engine.sqla.readonly import (  # noqa: E402
     is_internal,
     run_db_read,
 )
+from sharpit.engine.sqla.session_events import request_ended  # noqa: E402
 
 __all__ = [
     "TEST",
@@ -216,6 +218,7 @@ __all__ = [
     "detach_session",
     "engine_connect",
     "following_connections",
+    "following_sessions",
     "following_statements",
     "handle_error",
     "is_internal",
@@ -225,6 +228,7 @@ __all__ = [
     "logger",
     "note_request_captured",
     "remove",
+    "request_ended",
     "routed",
     "run_db_read",
     "set_identity_key",

@@ -19,6 +19,7 @@ from sharpit.engine.sqla import _lock
 from sharpit.engine.sqla import connections as _connections
 from sharpit.engine.sqla import leases as _leases
 from sharpit.engine.sqla import orm as _orm
+from sharpit.engine.sqla import session_events as _session_events
 from sharpit.engine.sqla.dialect_source import connection_dialect
 from sharpit.engine.sqla.inspect import EngineRegistry
 from sharpit.engine.sqla.orm import (
@@ -88,7 +89,7 @@ def before_cursor_execute(
             return
         _record_relationship(context)
         targets = dispatch.recording(conn.engine)  # routed once here; the after hook delivers to the same targets
-        if not targets and dispatch.session_sink() is None:
+        if not targets and dispatch.session_sink() is None and getattr(conn, _session_events.OWNER, None) is None:
             return
         start = (time.perf_counter_ns(), targets)
         if context is not None:
@@ -132,9 +133,12 @@ def _emit(
     rowcount: int,
     error: BaseException | None,
     batch_size: int | None = None,
+    context: Any = None,
 ) -> None:
     started, targets = state
     duration = time.perf_counter_ns() - started
+    if (session := getattr(conn, _session_events.OWNER, None)) is not None:  # inline: Core pays one lookup
+        _session_events.statement(session, duration, context)
     try:
         connection_id: str | None = hex(id(conn.connection.dbapi_connection))
     except Exception:  # noqa: BLE001 - an invalidated connection has no DBAPI connection
@@ -167,7 +171,7 @@ def after_cursor_execute(
         start = _pop_start(conn, context)
         if start is not None:
             parameters, rows = _named(parameters, context, executemany)
-            _emit(start, conn, statement, parameters, executemany, getattr(cursor, "rowcount", -1), None, rows)
+            _emit(start, conn, statement, parameters, executemany, getattr(cursor, "rowcount", -1), None, rows, context)
     except Exception as exc:  # noqa: BLE001
         dispatch.routing_failed(exc)
 
@@ -184,7 +188,7 @@ def handle_error(exception_context: Any) -> None:
             error = exception_context.sqlalchemy_exception or exception_context.original_exception
             executemany = bool(getattr(context, "executemany", False))
             parameters, rows = _named(exception_context.parameters, context, executemany)
-            _emit(start, conn, exception_context.statement or "", parameters, executemany, -1, error, rows)
+            _emit(start, conn, exception_context.statement or "", parameters, executemany, -1, error, rows, context)
     except Exception as exc:  # noqa: BLE001
         dispatch.routing_failed(exc)
 
@@ -200,10 +204,10 @@ _LISTENERS: dict[str, Callable[..., None]] = {
 }
 
 
-def _records_connections(ctx: SharpitContext) -> bool:
-    """Whether ``ctx``'s journal is configured for ``connection`` (BootUI ``journal.records(CONNECTION)``)."""
+def _journals(ctx: SharpitContext, source: str) -> bool:
+    """Whether ``ctx``'s journal is configured for ``source`` (BootUI ``journal.records(CONNECTION)``)."""
     journal = ctx.capture.journal
-    return journal is not None and (journal.sources is None or _connections.SOURCE in journal.sources)
+    return journal is not None and (journal.sources is None or source in journal.sources)
 
 
 def _target(sa: Any, name: str) -> Any:
@@ -219,7 +223,7 @@ def _sync_listeners() -> None:
     sa = _sqla.sqlalchemy_module()
     if sa is None:
         return
-    followed = any(_records_connections(c) for c in _statement_contexts.values())
+    followed = any(_journals(c, _connections.SOURCE) for c in _statement_contexts.values())
     wanted = {
         DISCOVERY_EVENT: bool(_discovery_contexts),
         **dict.fromkeys(STATEMENT_EVENTS, bool(_statement_contexts) or _session),
@@ -236,6 +240,7 @@ def _sync_listeners() -> None:
             sa.event.remove(target, name, fn)
     if not followed:
         _leases.forget()
+    _session_events.sync(sa, any(_journals(c, _session_events.SOURCE) for c in _statement_contexts.values()))
 
 
 def _rollback_add(
@@ -371,6 +376,13 @@ def following_connections(ctx: SharpitContext) -> bool:
     with _lock:
         armed = attached()
         return ctx.context_id in _statement_contexts and all(armed[name] for name in POOL_EVENTS)
+
+
+def following_sessions(ctx: SharpitContext) -> bool:
+    """Whether the ORM session listeners run for ``ctx``: the ``orm`` journal event can be produced."""
+    with _lock:
+        sa = _sqla.sqlalchemy_module()
+        return sa is not None and ctx.context_id in _statement_contexts and _session_events.attached(sa)
 
 
 def following_statements(ctx: SharpitContext) -> bool:
