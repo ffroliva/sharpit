@@ -792,7 +792,7 @@ class CaptureMiddleware:
                         info.after_response_error = failure_class(raised)
                         info.after_response_error_origin = (
                             ORIGIN_YIELD_DEPENDENCY
-                            if exits is not None and _passed(raised, _RUN_EXITS, "self", exits)
+                            if (ran := cast("object", exits)) is not None and _passed(raised, _RUN_EXITS, "self", ran)
                             else ORIGIN_BACKGROUND_TASK
                         )
                     answered_exc = None  # its traceback holds this frame
