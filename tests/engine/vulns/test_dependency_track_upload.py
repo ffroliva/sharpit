@@ -22,6 +22,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import sharpit.engine.tools as tools
+from conftest import SideEffectGuard
 from fastapi import FastAPI
 from sharpit import install
 from sharpit.engine.activation import ActivationStatus
@@ -692,6 +693,17 @@ def test_the_report_before_a_scan_announces_the_upload_and_sends_nothing(
     assert server.requests == []
 
 
+# new: Dependency-Track creates a project by name and version only, so a UUID never announces a new project
+def test_a_project_uuid_is_never_announced_as_created(
+    tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+):
+    values = {"BASE_URI": "http://127.0.0.1:9", "API_KEY": api_key, "UPLOAD_BOM": "true", "AUTO_CREATE": "true"}
+    environ = {PREFIX + name: value for name, value in (values | {"PROJECT_UUID": UUID}).items()}
+    message = _service(tmp_state_dir, monkeypatch, **environ).report()["scan"]["message"]
+    assert f"(project {UUID})" in message
+    assert "is created" not in message
+
+
 def test_a_credential_typed_into_a_project_setting_is_masked(
     serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
 ) -> None:
@@ -776,15 +788,25 @@ def test_the_scan_is_not_an_mcp_tool_so_mcp_never_uploads(
     assert server.requests == []
 
 
-def test_no_read_uploads(serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str) -> None:
+def test_no_read_uploads(
+    serve: Serve,
+    tmp_state_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    api_key: str,
+    no_side_effects: SideEffectGuard,
+) -> None:
     server = _upload_server(serve)
     host = urlsplit(server.base_uri).netloc
+    no_side_effects.unblock_network()  # the event loop of TestClient opens a socket pair on Windows
     with _console(tmp_state_dir, monkeypatch, api_key, server, mcp_enabled="ON") as client:
+        no_side_effects.block_network()
         texts = [client.get(f"{API}/{path}").text for path in ("vulnerabilities", "overview", "config", "cli")]
         texts.append(_mcp(client, "get_vulnerabilities_report").text)
         texts.append(client.post(f"{API}/cli/tools/get_vulnerabilities_report", json={}).text)
+        no_side_effects.unblock_network()
     announced = [f"uploads the names and versions of all installed packages to {host}" in text for text in texts]
     assert announced == [True, False, False, True, True, True]
+    assert no_side_effects.violations == []
     assert server.requests == []
 
 
