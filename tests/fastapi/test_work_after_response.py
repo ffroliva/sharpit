@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import time
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
@@ -1340,3 +1341,41 @@ def test_evaluate_scales_linearly_with_many_statements_and_transactions() -> Non
     assert found[0]["subject"] == "POST /bulk"
     assert found[0]["listed"] is True
     assert elapsed < 5.0
+
+
+def test_yield_dependency_with_function_scope_closes_before_response_and_is_not_reported(engine: Any) -> None:
+    app = FastAPI()
+
+    def get_db() -> Iterator[Any]:
+        session = orm.Session(engine)
+        try:
+            yield session
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    dep = Depends(get_db, scope="function") if "scope" in inspect.signature(Depends).parameters else Depends(get_db)
+
+    @app.post("/commit-before-response")
+    def commit_before_response(db: Any = dep) -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+        db.add(_Item(id=60, name="before-response"))
+        return {"ok": True}
+
+    @app.post("/fail-before-response")
+    def fail_before_response(db: Any = dep) -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+        db.add(_Item(id=1, name="dup-before-response"))
+        return {"ok": True}
+
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False, engines=[engine])
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        assert client.post("/commit-before-response").status_code == 200
+        assert client.post("/fail-before-response").status_code == 500
+        report = insights_service(handle.context).report()
+        assert _check(report)["status"] == "EVALUATED"
+        assert _observations(report) == []
+    finally:
+        handle.uninstall_capture()

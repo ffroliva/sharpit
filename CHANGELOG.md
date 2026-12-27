@@ -7,6 +7,13 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The `work-after-response` Runtime Insights check observes SQL, transaction commits, outbound REST, messaging, email,
+  AI calls, and failures that run after the last response body byte (`responseEndedAt` on `http` journal events),
+  separating FastAPI `BackgroundTasks`, `yield` dependency exits (including commits that fail after a 2xx response),
+  and detached `asyncio.create_task` work correlated by `requestId`. Session close and connection return without
+  after-response work, streaming chunks before the final body frame, disconnected clients, `HEAD` requests, and `304`
+  responses without a body do not trigger false findings; events whose `requestId` cannot be matched to a retained
+  HTTP request or that lack a monotonic timestamp are counted as unknown.
 - `SHARPIT_VULNERABILITIES_PROVIDER=nexus-iq`, ported from BootUI, asks a Sonatype Nexus IQ server (Sonatype Lifecycle)
   for the advisories of the installed packages. It needs the server address, a user name and a token
   (`SHARPIT_VULNERABILITIES_NEXUS_IQ_*`), and no registered application. A package that Nexus IQ does not recognize, or

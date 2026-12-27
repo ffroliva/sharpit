@@ -1,0 +1,1 @@
+kind:work-after-response	adapted	Observes FastAPI BackgroundTasks, yield dependency exits (including failed commits after a 2xx response), and detached asyncio.create_task work using responseEndedAt, dependencyExitAt, and callEndedAt on http journal events and ContextVar requestId propagation, rather than a BootUI Java executor agent.
