@@ -75,6 +75,15 @@ def test_report_only_lists_the_finding_and_passes(pytester: pytest.Pytester) -> 
     assert len(findings) == 1
 
 
+def test_a_run_that_declares_nothing_does_not_call_an_old_finding_fixed(pytester: pytest.Pytester) -> None:
+    body = "def test_a():\n    print(VALUE)\n"
+    _run(pytester, body, "--sharpit-report-only", "--sharpit-write-baseline=old.json")
+    result, _ = _run(pytester, body, "--sharpit-baseline=old.json", ini="[pytest]\n")
+    result.assert_outcomes(passed=1)
+    report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
+    assert report["baseline"]["fixed"] == 0
+
+
 def test_a_worker_reports_it_too(pytester: pytest.Pytester) -> None:
     result, findings = _run(pytester, "def test_a():\n    print(VALUE)\n", "-n", "1")
     result.assert_outcomes(failed=1)

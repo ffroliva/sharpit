@@ -154,7 +154,7 @@ def _apply_baseline(state: Any, data: dict[str, Any], tests: Sequence[TestFacts]
         ran=ran,
         in_part=in_part,
         tests=tests,
-        incomplete=_incomplete_rules(data),
+        incomplete=(*_incomplete_rules(data), *(() if state.options.canaries else (gates.SECRET_OUTPUT,))),
     )
     state.baseline_carried = comparison.carried
     by_fingerprint = {finding.fingerprint: finding for finding in comparison.findings}
