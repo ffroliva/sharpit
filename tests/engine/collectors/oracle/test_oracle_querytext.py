@@ -127,6 +127,10 @@ def test_a_password_is_hidden_quoted_or_not(masker: Masker, sql: str, expected: 
     assert shown(sql.format(p=PASSWORD, q=OTHER), masker) == expected
 
 
+def test_a_quoted_run_after_by_is_hidden_as_in_bootui() -> None:
+    assert shown('select a from t order by "createdAt", "b"') == 'select a from t order by ?, "b"'
+
+
 @pytest.mark.parametrize(
     "sql",
     [
@@ -177,6 +181,10 @@ def test_a_value_is_hidden_in_every_spelling(literal: str, expected: str) -> Non
     assert shown(f"select {literal} from t") == f"select {expected} from t"
 
 
+def test_a_line_comment_ends_at_a_windows_line_end() -> None:
+    assert shown("select a -- it's\r\nfrom t") == "select a from t"
+
+
 def test_a_connection_string_in_a_literal_does_not_move_the_quotes() -> None:
     """Taken out before the literals are read, ``a:b'||c@`` leaves an odd quote, and the next literal is shown."""
     assert shown(f"select 'x://a:b'||c@d, '{PASSWORD}' from t") == "select ?||c@d, ? from t"
@@ -201,6 +209,7 @@ def test_a_connection_string_in_a_literal_does_not_move_the_quotes() -> None:
         "select u://a:b@c from t",
         "select jdbc:oracle:thin:u/p@h from t",
         "-- only a comment",
+        "select a -- it's\r tiger from t",
         " \n ",
         None,
     ],
