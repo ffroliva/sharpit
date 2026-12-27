@@ -161,7 +161,7 @@ def test_a_normal_path_has_nothing_unreadable(tmp_path: Path, monkeypatch: pytes
     (tmp_path / "file.txt").write_text("text", encoding="utf-8")
     with zipfile.ZipFile(tmp_path / "library.zip", "w") as archive:
         archive.writestr("module.py", "")
-    names = ("empty", "unpacked", "absent", "file.txt", "library.zip", "library.zip/inside", "not:a*path")
+    names = ("empty", "unpacked", "absent", "file.txt", "library.zip", "library.zip/inside", "a*b")
     monkeypatch.setattr(sys, "path", ["", *(str(tmp_path / name) for name in names), str(good)])
     monkeypatch.chdir(tmp_path / "empty")
     read = read_inventory()
