@@ -200,10 +200,9 @@ class Package:
 
 @dataclass(frozen=True)
 class InventoryRead:
-    """Installed distributions together with whether every distribution's identity could be read."""
+    """The installed packages, and how many distributions have no readable name or version."""
 
     packages: list[Package]
-    complete: bool = True
     unreadable: int = 0
 
 
@@ -218,46 +217,30 @@ def _read_distribution(dist: Distribution) -> tuple[Any, str, str, bool] | None:
     except (OSError, ValueError, KeyError):
         return None
     raw_name = metadata.get("Name")  # a missing key via [] is deprecated (KeyError in a future Python)
-    if (
-        not isinstance(raw_name, str)
-        or not isinstance(version, str)
-        or not raw_name
-        or not version
-        or "\ufffd" in raw_name
-        or "\ufffd" in version
-    ):
+    if not raw_name or not version:
         return None
     return metadata, raw_name, version, lossy
 
 
-def read_inventory(source: Callable[[], Iterable[Distribution]] | None = None) -> InventoryRead:
+def read_inventory(source: Callable[[], Iterable[Distribution]] = distributions) -> InventoryRead:
     """Read installed distributions and count any whose metadata, name or version could not be read."""
     packages: list[Package] = []
     seen: set[tuple[str, str]] = set()
     unreadable = 0
-    iteration_failed = False
-    reader = distributions if source is None else source
-    try:
-        for dist in reader():
-            parsed = _read_distribution(dist)
-            if parsed is None:
-                unreadable += 1
-                continue
-            metadata, raw_name, version, lossy = parsed
-            name = canonicalize_name(raw_name)
-            if name == _OWN or (name, version) in seen:
-                continue
-            seen.add((name, version))
-            license_evidence = _license_evidence(metadata)
-            license_evidence["incomplete"] |= lossy
-            packages.append(Package(name, version, _location(dist), license_evidence, raw_name))
-    except OSError:
-        iteration_failed = True
-    return InventoryRead(packages, complete=(unreadable == 0 and not iteration_failed), unreadable=unreadable)
-
-
-def inventory(source: Callable[[], Iterable[Distribution]] | None = None) -> list[Package]:
-    return read_inventory(source).packages
+    for dist in source():
+        parsed = _read_distribution(dist)
+        if parsed is None:
+            unreadable += 1
+            continue
+        metadata, raw_name, version, lossy = parsed
+        name = canonicalize_name(raw_name)
+        if name == _OWN or (name, version) in seen:
+            continue
+        seen.add((name, version))
+        license_evidence = _license_evidence(metadata)
+        license_evidence["incomplete"] |= lossy
+        packages.append(Package(name, version, _location(dist), license_evidence, raw_name))
+    return InventoryRead(packages, unreadable)
 
 
 def _lossy_metadata(dist: Distribution) -> Any:

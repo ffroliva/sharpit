@@ -1,14 +1,15 @@
 """Installed-distribution inventory (spec 8 Vulnerabilities: dedupe/skip rules)."""
 
 import zipfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import FrozenInstanceError
 from importlib.metadata import distributions
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from sharpit.engine.collectors.vulns.inventory import Package, inventory
+from sharpit.engine.collectors.vulns.inventory import Package, read_inventory
 
 
 class FakeDist:
@@ -29,6 +30,10 @@ class FakeDist:
         if self._where == "boom":
             raise RuntimeError("third-party finder bug")
         return Path(self._where) / path
+
+
+def inventory(source: Callable[[], Iterable[Any]] = distributions) -> list[Package]:
+    return read_inventory(source).packages
 
 
 # new: spec 8 inventory rules (PEP 503 names, first-on-sys.path dedupe, skip versionless and sharpit)

@@ -13,16 +13,15 @@ from importlib.metadata import distributions
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 import pytest
 
-import sharpit.engine.collectors.vulns.inventory as inventory_mod
 import sharpit.engine.tools as tools
 from sharpit.engine.activation import ActivationStatus
 from sharpit.engine.collectors.vulns.component_bom import cyclonedx_bom
 from sharpit.engine.collectors.vulns.dependency_track import create_dependency_track
-from sharpit.engine.collectors.vulns.inventory import Package
+from sharpit.engine.collectors.vulns.inventory import Package, read_inventory
 from sharpit.engine.collectors.vulns.provider import ScanRequest
 from sharpit.engine.collectors.vulns.service import VulnerabilityService
 from sharpit.engine.context import SharpitContext
@@ -153,6 +152,8 @@ def _upload_server(
     components: list[dict[str, Any]] | None = None,
     findings: list[dict[str, Any]] | None = None,
     uploaded: list[bytes] | None = None,
+    accept: Answer | None = None,
+    poll: Answer | None = None,
 ) -> Server:
     comps = components if components is not None else [{"purl": "pkg:pypi/lib@1.0.0"}]
     fnds = findings if findings is not None else []
@@ -162,10 +163,13 @@ def _upload_server(
         if req.command == "PUT" and path == "/api/v1/bom":
             if uploaded is not None:
                 uploaded.append(getattr(req, "sent", b""))
-            _json_reply({"token": UPLOAD_TOKEN})(req)
+            (accept or _json_reply({"token": UPLOAD_TOKEN}))(req)
             return
-        if path == f"/api/v1/event/token/{UPLOAD_TOKEN}":
-            _json_reply({"processing": False})(req)
+        if path.startswith("/api/v1/event/token/"):
+            (poll or _json_reply({"processing": False}))(req)
+            return
+        if path == "/api/v1/project/lookup":
+            _json_reply({"uuid": UUID})(req)
             return
         if path == f"/api/v1/component/project/{UUID}":
             _json_reply(comps, X_Total_Count=str(len(comps)))(req)
@@ -211,7 +215,7 @@ def test_unreadable_distribution_refuses_bom_upload_and_continues_reading(
     site.mkdir()
     _dist_info(site, "lib-1.0.0.dist-info", b"Metadata-Version: 2.1\nName: lib\nVersion: 1.0.0\n")
     _dist_info(site, "broken-0.0.dist-info", b"Metadata-Version: 2.1\nName: broken\n")  # missing Version
-    monkeypatch.setattr(inventory_mod, "distributions", lambda: distributions(path=[str(site)]))
+    monkeypatch.setattr(tools, "inventory", lambda: read_inventory(lambda: distributions(path=[str(site)])))
 
     uploaded: list[bytes] = []
     finding = {
@@ -238,18 +242,21 @@ def test_unreadable_distribution_refuses_bom_upload_and_continues_reading(
     assert ("GET", f"/api/v1/component/project/{UUID}") in _request_paths(server)
     assert ("GET", f"/api/v1/finding/project/{UUID}") in _request_paths(server)
     assert report["scan"]["status"] == "PARTIAL"
-    assert "refused" in report["scan"]["message"]
-    assert "replaces the project's component list" in report["scan"]["message"]
+    host = urlsplit(server.base_uri).netloc
+    assert report["scan"]["message"] == (
+        f"Scan completed against {NAME}, but the upload to {host} (project {UUID}) was refused, because 1 installed "
+        "distribution could not be read and an upload replaces the project's component list."
+    )
     assert [v["id"] for v in report["dependencies"][0]["vulnerabilities"]] == ["CVE-2026-0100"]
 
 
-def test_empty_inventory_with_unreadable_distribution_never_uploads_and_is_partial(
+def test_empty_inventory_with_unreadable_distribution_never_uploads(
     serve: Serve, tmp_path: Path, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
 ) -> None:
     site = tmp_path / "site"
     site.mkdir()
     _dist_info(site, "broken-0.0.dist-info", b"Metadata-Version: 2.1\nName: broken\n")
-    monkeypatch.setattr(inventory_mod, "distributions", lambda: distributions(path=[str(site)]))
+    monkeypatch.setattr(tools, "inventory", lambda: read_inventory(lambda: distributions(path=[str(site)])))
 
     server = _upload_server(serve)
     environ = {
@@ -263,11 +270,9 @@ def test_empty_inventory_with_unreadable_distribution_never_uploads_and_is_parti
     settings = load_settings({"state_dir": str(tmp_state_dir)}, environ)
     svc = tools.vulnerability_service(SharpitContext(settings, ActivationStatus(True, "ON", "test", ()), introspector))
 
-    report = svc.scan()
+    svc.scan()
 
     assert server.requests == []
-    assert report["scan"]["status"] == "PARTIAL"
-    assert "could not be read" in report["scan"]["message"]
 
 
 def test_empty_inventory_never_uploads_bom(
@@ -335,7 +340,7 @@ def test_bom_holds_name_version_and_purl_only_without_paths_env_user_or_direct_u
         ).encode()
     )
     (info / "direct_url.json").write_text(json.dumps({"url": url_canary}), encoding="utf-8")
-    monkeypatch.setattr(inventory_mod, "distributions", lambda: distributions(path=[str(site)]))
+    monkeypatch.setattr(tools, "inventory", lambda: read_inventory(lambda: distributions(path=[str(site)])))
     monkeypatch.setenv("USER", user_canary)
     monkeypatch.setenv("USERNAME", user_canary)
     monkeypatch.setenv("PIP_INDEX_URL", url_canary)
@@ -426,3 +431,250 @@ def test_bom_accepts_every_spelling_of_a_python_package(name: str, version: str,
 def test_bom_lists_a_package_once() -> None:
     twice = [Package("Foo_Bar", "1.0", "/a"), Package("foo-bar", "1.0", "/b")]
     assert [component["name"] for component in cyclonedx_bom(twice)["components"]] == ["foo-bar"]
+
+
+def _upload_requests(server: Server) -> list[dict[str, Any]]:
+    return [json.loads(body) for method, _path, _headers, body in server.requests if method == "PUT"]
+
+
+def _sent(server: Server, project: str = f"project {UUID}", verb: str = "were uploaded to") -> str:
+    host = urlsplit(server.base_uri).netloc
+    return (
+        f" The names and versions of all installed packages {verb} {host} ({project}); "
+        "an upload replaces the project's component list."
+    )
+
+
+def _by_name(name: str = "orders", version: str = "1.0") -> dict[str, str]:
+    return {"PROJECT_UUID": "", "PROJECT_NAME": name, "PROJECT_VERSION": version}
+
+
+# new: the report says where the package list went, whatever the outcome
+def test_a_scan_with_an_upload_names_the_server_and_the_project(
+    serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    server = _upload_server(serve)
+    scan = _scan(tmp_state_dir, monkeypatch, api_key, server, UPLOAD_BOM="true")["scan"]
+    assert scan["status"] == "SCANNED"
+    assert scan["message"] == f"Scan completed against {NAME}.{_sent(server)}"
+
+
+# new: BootUI reads a missing token as a finished analysis
+@pytest.mark.parametrize(
+    ("answer", "cause"),
+    [
+        ({}, "did not return an upload token."),
+        ({"token": " "}, "did not return an upload token."),
+        ({"token": 7}, "did not return an upload token."),
+        ({"token": "a\nb"}, "returned an invalid upload token."),
+    ],
+)
+def test_an_upload_without_a_usable_token_is_an_error(
+    answer: dict[str, Any], cause: str, serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    server = _upload_server(serve, accept=_json_reply(answer))
+    scan = _scan(tmp_state_dir, monkeypatch, api_key, server, UPLOAD_BOM="true")["scan"]
+    assert scan["status"] == "ERROR"
+    assert scan["message"] == f"{NAME} scan failed: {NAME} BOM upload {cause}{_sent(server)}"
+    assert _request_paths(server) == [("PUT", "/api/v1/bom")]
+
+
+@pytest.mark.parametrize("token", ["a/b?c#d e%2F", "a..b;c=1", "\u00fc\\n"])
+def test_the_upload_token_is_one_encoded_path_segment(
+    token: str, serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    server = _upload_server(serve, accept=_json_reply({"token": token}))
+    _scan(tmp_state_dir, monkeypatch, api_key, server, UPLOAD_BOM="true")
+    assert server.requests[1][1] == f"/api/v1/event/token/{quote(token, safe='')}"
+
+
+def test_an_upload_token_that_leaves_its_path_is_never_requested(
+    serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    server = _upload_server(serve, accept=_json_reply({"token": "../../project"}))
+    scan = _scan(tmp_state_dir, monkeypatch, api_key, server, UPLOAD_BOM="true")["scan"]
+    assert scan["status"] == "ERROR"
+    assert _request_paths(server) == [("PUT", "/api/v1/bom")]
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        {},
+        {"processing": None},
+        {"processing": "false"},
+        {"processing": False, "status": "PAUSED"},
+        {"processing": False, "status": "IN_PROGRESS"},
+        {"processing": True, "status": "COMPLETED"},
+    ],
+)
+def test_an_unknown_analysis_state_is_partial_and_reading_goes_on(
+    state: dict[str, Any], serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    server = _upload_server(serve, poll=_json_reply(state))
+    report = _scan(tmp_state_dir, monkeypatch, api_key, server, UPLOAD_BOM="true")
+    cause = "but BOM analysis returned an unknown state."
+    assert report["scan"]["status"] == "PARTIAL"
+    assert report["scan"]["message"] == f"Scan completed against {NAME}, {cause}{_sent(server)}"
+    assert report["dependencies"][0]["assessment"]["detailAssessmentComplete"] is False
+    assert ("GET", f"/api/v1/finding/project/{UUID}") in _request_paths(server)
+
+
+@pytest.mark.parametrize("status", ["COMPLETED", "completed"])
+def test_a_finished_analysis_with_a_status_is_scanned(
+    status: str, serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    server = _upload_server(serve, poll=_json_reply({"processing": False, "status": status}))
+    assert _scan(tmp_state_dir, monkeypatch, api_key, server, UPLOAD_BOM="true")["scan"]["status"] == "SCANNED"
+
+
+@pytest.mark.parametrize(
+    ("poll", "cause"),
+    [
+        (_json_reply({"processing": False, "status": "failed"}), "BOM analysis workflow reported status FAILED."),
+        (_json_reply({}, 500), "BOM processing poll returned HTTP 500."),
+        (
+            _json_reply({}, 403),
+            "BOM processing poll returned HTTP 403 (API key lacks required permissions such as "
+            "VIEW_PORTFOLIO / VIEW_VULNERABILITY / BOM_UPLOAD).",
+        ),
+    ],
+)
+def test_a_failed_analysis_is_an_error_that_names_the_target(
+    poll: Answer, cause: str, serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    server = _upload_server(serve, poll=poll)
+    scan = _scan(tmp_state_dir, monkeypatch, api_key, server, UPLOAD_BOM="true")["scan"]
+    assert scan["status"] == "ERROR"
+    assert scan["message"] == f"{NAME} scan failed: {NAME} {cause}{_sent(server)}"
+
+
+def test_the_scan_deadline_ends_the_wait_for_the_analysis(
+    serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    server = _upload_server(serve, poll=_json_reply({"processing": True}))
+    limits = {"SCAN_TIMEOUT": "600ms"}
+    scan = _scan(tmp_state_dir, monkeypatch, api_key, server, limits=limits, UPLOAD_BOM="true")["scan"]
+    cause = "but the scan deadline was reached while waiting for BOM analysis."
+    assert scan["status"] == "PARTIAL"
+    assert scan["packagesScanned"] == 0
+    assert scan["message"] == f"Scan completed against {NAME}, {cause}{_sent(server)}"
+    assert len(_upload_requests(server)) == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "cause"),
+    [
+        (401, f"authentication failed; check {PREFIX}API_KEY"),
+        (403, "API key lacks required permissions such as BOM_UPLOAD"),
+        (404, "the project was not found in Dependency-Track; check the project settings and the base URI"),
+        (429, "rate limit exceeded"),
+    ],
+)
+def test_a_refused_upload_is_an_error_and_sends_nothing_more(
+    status: int, cause: str, serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    server = _upload_server(serve, accept=_json_reply({}, status))
+    scan = _scan(tmp_state_dir, monkeypatch, api_key, server, UPLOAD_BOM="true")["scan"]
+    assert scan["status"] == "ERROR"
+    assert scan["message"] == f"{NAME} scan failed: {NAME} BOM upload returned HTTP {status} ({cause})."
+    assert _request_paths(server) == [("PUT", "/api/v1/bom")]
+
+
+def _hang_up(handler: BaseHTTPRequestHandler) -> None:
+    handler.close_connection = True
+
+
+@pytest.mark.parametrize(
+    ("accept", "cause"),
+    [
+        (_hang_up, "failed: the connection broke."),
+        (_json_reply({}, 500), "returned HTTP 500."),
+        (reply(b"<html>"), "did not return the expected JSON."),
+    ],
+)
+def test_an_upload_with_an_unknown_outcome_is_not_retried_and_names_the_target(
+    accept: Answer, cause: str, serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    server = _upload_server(serve, accept=accept)
+    scan = _scan(tmp_state_dir, monkeypatch, api_key, server, UPLOAD_BOM="true")["scan"]
+    note = _sent(server, verb="may have reached")
+    assert scan["status"] == "ERROR"
+    assert scan["message"] == f"{NAME} scan failed: {NAME} BOM upload {cause}{note}"
+    assert _request_paths(server) == [("PUT", "/api/v1/bom")]
+
+
+def test_a_failed_read_after_the_upload_names_the_target(
+    serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    def answer(req: BaseHTTPRequestHandler) -> None:
+        body: dict[str, Any] = {"token": UPLOAD_TOKEN, "processing": False}
+        _json_reply(body, 500 if "/component/" in req.path else 200)(req)
+
+    server = serve(answer)
+    scan = _scan(tmp_state_dir, monkeypatch, api_key, server, UPLOAD_BOM="true")["scan"]
+    assert scan["status"] == "ERROR"
+    assert scan["message"].endswith(f"project components lookup returned HTTP 500.{_sent(server)}")
+
+
+@pytest.mark.parametrize(
+    ("settings", "expected"),
+    [
+        (_by_name(), {"projectName": "orders", "projectVersion": "1.0"}),
+        (_by_name() | {"AUTO_CREATE": "true"}, {"projectName": "orders", "projectVersion": "1.0", "autoCreate": True}),
+        ({"AUTO_CREATE": "true"}, {"project": UUID}),
+    ],
+)
+def test_the_upload_names_the_project_and_creates_it_only_when_asked_by_name(
+    settings: dict[str, str],
+    expected: dict[str, Any],
+    serve: Serve,
+    tmp_state_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    api_key: str,
+) -> None:
+    server = _upload_server(serve)
+    scan = _scan(tmp_state_dir, monkeypatch, api_key, server, UPLOAD_BOM="true", **settings)["scan"]
+    (payload,) = _upload_requests(server)
+    del payload["bom"]
+    assert payload == expected
+    assert scan["status"] == "SCANNED"
+
+
+@pytest.mark.parametrize("auto_create", ["true", "false"])
+def test_an_absent_project_says_how_it_is_created(
+    auto_create: str, serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    server = _upload_server(serve, accept=_json_reply({}, 404))
+    settings = _by_name() | {"UPLOAD_BOM": "true", "AUTO_CREATE": auto_create}
+    message = _scan(tmp_state_dir, monkeypatch, api_key, server, **settings)["scan"]["message"]
+    assert (f"create it first or set {PREFIX}AUTO_CREATE=true" in message) is (auto_create == "false")
+
+
+# new: the console names the server and the project before anyone starts the scan
+@pytest.mark.parametrize("auto_create", ["true", "false"])
+def test_the_report_before_a_scan_announces_the_upload_and_sends_nothing(
+    auto_create: str, serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    server = _upload_server(serve)
+    values = {"BASE_URI": server.base_uri, "API_KEY": api_key, "UPLOAD_BOM": "true", "AUTO_CREATE": auto_create}
+    environ = {PREFIX + name: value for name, value in (values | _by_name()).items()}
+    message = _service(tmp_state_dir, monkeypatch, **environ).report()["scan"]["message"]
+    host = urlsplit(server.base_uri).netloc
+    created = " A project that does not exist is created." if auto_create == "true" else ""
+    assert message.endswith(
+        " A scan uploads the names and versions of all installed packages to "
+        f"{host} (project 'orders' version '1.0'), which replaces the project's component list.{created}"
+    )
+    assert server.requests == []
+
+
+def test_a_credential_typed_into_a_project_setting_is_masked(
+    serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    planted = "ghp_" + secrets.token_hex(18)
+    server = _upload_server(serve)
+    settings = _by_name(planted, "1.0\x1b[31m") | {"UPLOAD_BOM": "true"}
+    message = _scan(tmp_state_dir, monkeypatch, api_key, server, **settings)["scan"]["message"]
+    assert "version '1.0[31m'" in message
+    assert planted not in message

@@ -9,8 +9,8 @@ A list that was not read in full is ``PARTIAL``, never complete.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -90,15 +90,10 @@ class _Pages:
         seen: set[int] = set()
         received, counts = 0, set[int | None]()
         for page in range(1, _MAX_PAGES + 1):
-            try:
-                query = {**self._query, "pageNumber": page, "pageSize": self._size}
-                items, total = self._transport.get_page(self._path, query, _MAX_RESPONSE_BYTES, self._what)
-            except ProviderHttpError as error:
-                if error.kind == "too-large":
-                    self.cause = f"an answer was larger than {_MAX_RESPONSE_BYTES} bytes"
-                if error.kind == "too-large" or (error.kind == "deadline" and page > 1):
-                    return
-                raise
+            fetched = self._fetch(page)
+            if fetched is None:
+                return
+            items, total = fetched
             counts.add(total)
             if len(counts) > 1:
                 self.cause = "the server's count changed between two pages"
@@ -114,6 +109,18 @@ class _Pages:
                 counted = total is not None and total > received
                 self.complete = self.cause is None and not counted and len(items) < self._size
                 return
+
+    def _fetch(self, page: int) -> tuple[list[Any], int | None] | None:
+        """One page and the server's count; None when the list is cut off here, which leaves the pages before it."""
+        query = {**self._query, "pageNumber": page, "pageSize": self._size}
+        try:
+            return self._transport.get_page(self._path, query, _MAX_RESPONSE_BYTES, self._what)
+        except ProviderHttpError as error:
+            if error.kind == "too-large":
+                self.cause = f"an answer was larger than {_MAX_RESPONSE_BYTES} bytes"
+            if error.kind == "too-large" or (error.kind == "deadline" and page > 1):
+                return None
+            raise
 
 
 def create_dependency_track(settings: SharpitSettings) -> VulnerabilityProvider:
@@ -185,22 +192,24 @@ class DependencyTrackVulnerabilityProvider:
         self._project = project
         self._include_suppressed = include_suppressed
         self._upload = upload
+        self.scan_notice = "" if upload is None else upload.announcement()
 
     def scan(self, request: ScanRequest) -> ScanOutcome:
         deadline = request.active_deadline()
         transport = self._connect(deadline, request.request_timeout)
         upload: UploadResult | None = None
+        sent = ""
         try:
             if self._upload is not None:
                 upload = upload_bom(transport, self._upload, request, deadline)
+                sent = self._upload.sent() if upload.uploaded else ""
                 if upload.deadline_expired:
-                    deps = [ScannedDependency(package, [], False, False) for package in request.dependencies]
-                    reasons = [upload.reason] if upload.reason else ["the scan deadline was reached"]
-                    return ScanOutcome.partial(_scan_message(self._upload, upload, reasons), 0, deps)
+                    deps = [ScannedDependency(package, []) for package in request.dependencies]
+                    return ScanOutcome.partial(partial_message(DISPLAY_NAME, [upload.reason or ""]) + sent, 0, deps)
             project_uuid = self._project.uuid or self._lookup_project(transport)
             if project_uuid is None:
                 cause = f"{DISPLAY_NAME} project lookup did not return a valid project UUID."
-                return failure(DISPLAY_NAME, request, cause)
+                return failure(DISPLAY_NAME, request, cause + sent)
             path = f"/api/v1/component/project/{project_uuid}"
             components = _Pages(transport, path, {}, _COMPONENT_PAGE_SIZE, "project components")
             in_bom = {key for page in components for item in page if (key := component_coordinate(as_object(item)))}
@@ -211,24 +220,15 @@ class DependencyTrackVulnerabilityProvider:
         except UploadError as error:
             return failure(DISPLAY_NAME, request, str(error))
         except ProviderHttpError as error:
-            return failure(DISPLAY_NAME, request, failure_text(error, _STATUS_CAUSES))
-        return _outcome(request, components, in_bom, pages, findings, deadline.check_expired(), self._upload, upload)
+            return failure(DISPLAY_NAME, request, failure_text(error, _STATUS_CAUSES) + sent)
+        outcome = _outcome(request, components, in_bom, pages, findings, deadline.check_expired(), upload)
+        return replace(outcome, message=outcome.message + sent)
 
     def _lookup_project(self, transport: ProviderTransport) -> str | None:
         query = {"name": self._project.name, "version": self._project.version}
         what = f"{DISPLAY_NAME} project lookup"
         found = text_field(transport.get_json("/api/v1/project/lookup", query, _MAX_RESPONSE_BYTES, what), "uuid")
         return found if found is not None and UUID.fullmatch(found) else None
-
-
-def _scan_message(target: UploadTarget | None, upload: UploadResult | None, reasons: Sequence[str]) -> str:
-    if target is None or upload is None or not upload.uploaded:
-        return partial_message(DISPLAY_NAME, reasons)
-    head = (
-        f"Scan completed against {DISPLAY_NAME} on {target.host} "
-        f"(uploaded full package inventory to {target.label()}, replacing its component list)"
-    )
-    return f"{head}, but {'; '.join(reasons)}." if reasons else f"{head}."
 
 
 def _outcome(
@@ -238,7 +238,6 @@ def _outcome(
     pages: _Pages,
     findings: Findings,
     expired: bool,
-    target: UploadTarget | None = None,
     upload: UploadResult | None = None,
 ) -> ScanOutcome:
     # the pages after the advisory limit are left out by the limit, which has its own reason
@@ -256,9 +255,26 @@ def _outcome(
         assessed = complete and package in candidates
         detailed = assessed and in_project and not findings.capped and upload_complete
         dependencies.append(ScannedDependency(package, list((found or {}).values()), assessed, detailed))
-    reasons = limit_reasons(len(candidates) < len(set(request.dependencies)) or findings.capped, expired)
+    limited = len(candidates) < len(set(request.dependencies)) or findings.capped
+    reasons = _reasons(components, pages, findings, missing, limited=limited, expired=expired, complete=complete)
     if upload is not None and upload.reason is not None:
         reasons.append(upload.reason)
+    status = "PARTIAL" if reasons else "SCANNED"
+    return ScanOutcome(status, partial_message(DISPLAY_NAME, reasons), len(candidates), dependencies)
+
+
+def _reasons(
+    components: _Pages,
+    pages: _Pages,
+    findings: Findings,
+    missing: set[Coordinate],
+    *,
+    limited: bool,
+    expired: bool,
+    complete: bool,
+) -> list[str]:
+    """Why the answer is not complete; empty when it is."""
+    reasons = limit_reasons(limited, expired)
     if not complete:
         unread = None if findings.complete else "a finding has no package, version or advisory id"
         causes = list(dict.fromkeys(filter(None, (components.cause, pages.cause, unread))))
@@ -267,5 +283,4 @@ def _outcome(
     if missing and components.complete:  # else a package may be on a page that was not read
         noun = "local dependency is" if len(missing) == 1 else "local dependencies are"
         reasons.append(f"{len(missing)} {noun} not present in the Dependency-Track project BOM")
-    status = "PARTIAL" if reasons else "SCANNED"
-    return ScanOutcome(status, _scan_message(target, upload, reasons), len(candidates), dependencies)
+    return reasons

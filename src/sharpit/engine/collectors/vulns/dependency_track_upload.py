@@ -16,7 +16,8 @@ from sharpit.engine.collectors.vulns.component_bom import encode_bom
 from sharpit.engine.collectors.vulns.deadline import ScanDeadline
 from sharpit.engine.collectors.vulns.provider import ScanRequest
 from sharpit.engine.collectors.vulns.provider_support import as_object, failure_text, text_field
-from sharpit.engine.collectors.vulns.provider_transport import ProviderHttpError, ProviderTransport
+from sharpit.engine.collectors.vulns.provider_transport import Kind, ProviderHttpError, ProviderTransport
+from sharpit.engine.masking import Exposure, Masker
 
 DISPLAY_NAME = "OWASP Dependency-Track"
 _SETTING = "SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_"
@@ -24,16 +25,22 @@ _MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 INITIAL_POLL_SECONDS = 0.15
 MAX_POLL_SECONDS = 0.50
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
+_MASKER = Masker(Exposure.MASKED, True)  # under FULL too: a credential typed into a project setting is not one to show
+_NOT_SENT: tuple[Kind, ...] = ("address", "cleartext", "connect", "redirect", "tls")
 _POLL_STATUS_CAUSES = {
     401: f"authentication failed; check {_SETTING}API_KEY",
-    403: "API key lacks required permissions such as VIEW_PORTFOLIO / VIEW_VULNERABILITY",
+    403: "API key lacks required permissions such as VIEW_PORTFOLIO / VIEW_VULNERABILITY / BOM_UPLOAD",
     404: "the BOM processing token was not found in Dependency-Track",
     429: "rate limit exceeded",
 }
 
 
 class UploadError(Exception):
-    """Fatal upload or workflow error; ``str()`` is a fixed text without credentials or URLs."""
+    """Fatal upload or workflow error; ``str()`` names the target when it may have received the package list."""
+
+
+def _shown(setting: str) -> str:
+    return _MASKER.mask_text(_CONTROL.sub("", setting).strip()) or ""
 
 
 @dataclass(frozen=True)
@@ -51,16 +58,25 @@ class UploadTarget:
         return self.auto_create and self.project_uuid is None
 
     def label(self) -> str:
+        """The server and the project, as every text about an upload names them."""
         if self.project_uuid is not None:
-            return f"project {self.project_uuid}"
-        name = _CONTROL.sub("", self.project_name).strip()
-        version = _CONTROL.sub("", self.project_version).strip()
-        return f"project '{name}' version '{version}'"
+            return f"{self.host} (project {self.project_uuid})"
+        name, version = map(_shown, (self.project_name, self.project_version))
+        return f"{self.host} (project '{name}' version '{version}')"
 
-    def effect(self) -> str:
-        if self.auto_creates:
-            return "creates the project if absent and replaces its component list"
-        return "replaces the project's component list"
+    def announcement(self) -> str:
+        """What a scan will do, for whoever is about to start it."""
+        created = " A project that does not exist is created." if self.auto_creates else ""
+        return (
+            f"A scan uploads the names and versions of all installed packages to {self.label()}, "
+            f"which replaces the project's component list.{created}"
+        )
+
+    def sent(self, verb: str = "were uploaded to") -> str:
+        return (
+            f" The names and versions of all installed packages {verb} {self.label()}; "
+            "an upload replaces the project's component list."
+        )
 
 
 @dataclass(frozen=True)
@@ -73,20 +89,23 @@ class UploadResult:
     reason: str | None = None
 
 
-def _upload_status_causes(auto_creates: bool) -> dict[int, str]:
-    permissions = "BOM_UPLOAD / PROJECT_CREATION_UPLOAD" if auto_creates else "BOM_UPLOAD"
+def _upload_status_causes(target: UploadTarget) -> dict[int, str]:
+    permissions = "BOM_UPLOAD / PROJECT_CREATION_UPLOAD" if target.auto_creates else "BOM_UPLOAD"
+    hint = "check the project settings and the base URI"
+    if target.project_uuid is None and not target.auto_create:
+        hint = f"create it first or set {_SETTING}AUTO_CREATE=true"
     return {
         401: f"authentication failed; check {_SETTING}API_KEY",
         403: f"API key lacks required permissions such as {permissions}",
-        404: "the project was not found in Dependency-Track; check the project settings and the base URI",
+        404: f"the project was not found in Dependency-Track; {hint}",
         429: "rate limit exceeded",
     }
 
 
 def _refusal(target: UploadTarget, detail: str) -> UploadResult:
     reason = (
-        f"BOM upload to {target.host} ({target.label()}) was refused because {detail} "
-        "and uploading replaces the project's component list"
+        f"the upload to {target.label()} was refused, because {detail} "
+        "and an upload replaces the project's component list"
     )
     return UploadResult(uploaded=False, completed=False, reason=reason)
 
@@ -95,9 +114,9 @@ def _prepare_bom(target: UploadTarget, request: ScanRequest) -> str | UploadResu
     """Encode the whole inventory or return a refusal result without sending any request."""
     if not request.dependencies:
         return _refusal(target, "the dependency inventory is empty")
-    if not request.inventory_complete:
-        detail = request.inventory_incomplete_reason or "the dependency inventory is incomplete"
-        return _refusal(target, detail)
+    if request.unreadable:
+        noun = "distribution" if request.unreadable == 1 else "distributions"
+        return _refusal(target, f"{request.unreadable} installed {noun} could not be read")
     if not set(request.candidates).issubset(set(request.dependencies)):
         return _refusal(target, "the dependency inventory is cut")
     try:
@@ -124,12 +143,15 @@ def _submit_bom(transport: ProviderTransport, target: UploadTarget, encoded_bom:
             "PUT", "/api/v1/bom", _submit_payload(target, encoded_bom), _MAX_RESPONSE_BYTES, what
         )
     except ProviderHttpError as error:
-        raise UploadError(failure_text(error, _upload_status_causes(target.auto_creates))) from None
+        # a refusal (4xx) changed nothing; after any other failure the server may have processed the list
+        unsent = error.kind in _NOT_SENT or (error.status is not None and error.status < 500)
+        note = "" if unsent else target.sent("may have reached")
+        raise UploadError(failure_text(error, _upload_status_causes(target)) + note) from None
     token = text_field(as_object(answer), "token")
     if token is None:
-        raise UploadError(f"{DISPLAY_NAME} BOM upload did not return an upload token.")
+        raise UploadError(f"{DISPLAY_NAME} BOM upload did not return an upload token.{target.sent()}")
     if _CONTROL.search(token):
-        raise UploadError(f"{DISPLAY_NAME} BOM upload returned an invalid upload token.")
+        raise UploadError(f"{DISPLAY_NAME} BOM upload returned an invalid upload token.{target.sent()}")
     return token
 
 
@@ -150,6 +172,7 @@ def _poll_state(root: dict[str, Any]) -> Literal["done", "processing", "failed",
 
 def _await_processing(
     transport: ProviderTransport,
+    target: UploadTarget,
     token: str,
     deadline: ScanDeadline,
     sleep: Callable[[float], None],
@@ -168,16 +191,11 @@ def _await_processing(
                 use_legacy = True
                 continue
             if error.kind == "deadline" or deadline.check_expired():
-                return UploadResult(
-                    uploaded=True,
-                    completed=False,
-                    deadline_expired=True,
-                    reason="the scan deadline was reached while waiting for BOM analysis",
-                )
-            raise UploadError(failure_text(error, _POLL_STATUS_CAUSES)) from None
+                break
+            raise UploadError(failure_text(error, _POLL_STATUS_CAUSES) + target.sent()) from None
         state = _poll_state(as_object(answer))
         if state == "failed":
-            raise UploadError(f"{DISPLAY_NAME} BOM analysis workflow reported status FAILED.")
+            raise UploadError(f"{DISPLAY_NAME} BOM analysis workflow reported status FAILED.{target.sent()}")
         if state == "done":
             return UploadResult(uploaded=True, completed=True)
         if state == "unknown":
@@ -208,4 +226,4 @@ def upload_bom(
     if isinstance(prepared, UploadResult):
         return prepared
     token = _submit_bom(transport, target, prepared)
-    return _await_processing(transport, token, deadline, sleep)
+    return _await_processing(transport, target, token, deadline, sleep)

@@ -154,6 +154,12 @@ class VulnerabilityService:
     def provider(self) -> VulnerabilityProvider:
         return self._provider
 
+    @property
+    def scan_notice(self) -> str:
+        """What a scan changes on a remote server, for the report and the tool list; empty when it only reads."""
+        notice = getattr(self._provider, "scan_notice", "")
+        return f" {notice}" if notice else ""
+
     def _scanner_name(self) -> str:
         name = self._provider.display_name
         return name.strip() if name and name.strip() else DEFAULT_SCANNER
@@ -174,7 +180,7 @@ class VulnerabilityService:
         cached = self._cached
         if cached is None:
             reason = self._disabled_reason()
-            message = _not_scanned_message(self._scanner_name()) if reason is None else reason
+            message = _not_scanned_message(self._scanner_name()) + self.scan_notice if reason is None else reason
             cached = self._inventory_only("NOT_SCANNED", message, reason is None)
         return _render(cached, set(self.dismissals.list()), self.vex.decisions())
 
@@ -237,13 +243,7 @@ class VulnerabilityService:
         max_advisories = max(1, settings.vulnerabilities_max_advisories)
         candidates = distinct[:max_packages]
         skipped = max(0, len(distinct) - max_packages)
-        incomplete_reason = _inventory_incomplete_reason(inv)
         if not candidates:
-            if not inv.complete:
-                message = (
-                    f"Dependency inventory could not be read in full ({incomplete_reason}); no packages were scanned."
-                )
-                return _Scan(True, "PARTIAL", message, scanned_at, 0, skipped, [], scanner, {})
             return _Scan(True, "SCANNED", EMPTY_MESSAGE, scanned_at, 0, skipped, [], scanner, {})
         deadline = ScanDeadline(settings.vulnerabilities_scan_timeout)
         request = ScanRequest(
@@ -254,8 +254,7 @@ class VulnerabilityService:
             max_packages=max_packages,
             max_advisories=max_advisories,
             deadline=deadline,
-            inventory_complete=inv.complete,
-            inventory_incomplete_reason=incomplete_reason,
+            unreadable=inv.unreadable,
         )
         try:
             outcome = self._provider.scan(request)
@@ -332,16 +331,6 @@ class VulnerabilityService:
             "enrichment was incomplete or unavailable." if result.failed else "remaining CVEs have no available data."
         )
         return f" EPSS: {len(result.scores)} of {len(cves)} requested CVEs have scores; {tail}"
-
-
-def _inventory_incomplete_reason(inv: InventoryRead) -> str | None:
-    if inv.complete:
-        return None
-    if inv.unreadable == 1:
-        return "1 distribution could not be read"
-    if inv.unreadable > 1:
-        return f"{inv.unreadable} distributions could not be read"
-    return "the dependency inventory could not be read in full"
 
 
 def _not_scanned_message(scanner: str) -> str:

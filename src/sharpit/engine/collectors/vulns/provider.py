@@ -48,8 +48,7 @@ class ScanRequest:
     max_packages: int = 500
     max_advisories: int = 200
     deadline: ScanDeadline | None = None
-    inventory_complete: bool = True
-    inventory_incomplete_reason: str | None = None
+    unreadable: int = 0  # installed distributions without a readable name or version, in neither list
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "dependencies", tuple(self.dependencies))
