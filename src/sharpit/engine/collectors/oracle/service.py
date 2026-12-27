@@ -1,24 +1,251 @@
-"""The ``oracle`` panel's report."""
+"""The ``oracle`` panel's report: ``oracle_report`` serves the last read, ``read_oracle`` reads every Oracle engine.
+
+Port of BootUI ``OracleInsightService``. Each engine is read through ``sqla.run_db_read(read_only=True, oracle=True)``,
+which reads nothing unless the read-only transaction was accepted and the account is no administrator. The counters of
+the last read live in memory only.
+"""
 
 from __future__ import annotations
 
+import asyncio
 import time
+from concurrent.futures import Executor
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
 
-from sharpit.engine.collectors.oracle.common import empty_data_source, insight_report
-from sharpit.engine.collectors.oracle.dto import InsightReport
-from sharpit.engine.collectors.oracle.limits import RowLimits  # noqa: F401
-from sharpit.engine.context import SharpitContext
-from sharpit.engine.dbread import READ_BUDGET, STATEMENT_TIMEOUT  # noqa: F401
+from sharpit.engine import dbread, sqla
+from sharpit.engine.collectors.oracle import queries
+from sharpit.engine.collectors.oracle.common import State, data_source, empty_data_source, insight_report, now_ms
+from sharpit.engine.collectors.oracle.comparisons import Comparisons
+from sharpit.engine.collectors.oracle.dto import DataSource, Diagnostic, InsightReport
+from sharpit.engine.collectors.oracle.identity import NO_SESSION, identify
+from sharpit.engine.collectors.oracle.limits import RowLimits
+from sharpit.engine.collectors.oracle.sections import collect_all
+from sharpit.engine.collectors.oracle.values import text
+from sharpit.engine.daemon_executor import DaemonExecutor
+from sharpit.engine.dbread import READ_BUDGET, STATEMENT_TIMEOUT, ReadBudget
+from sharpit.engine.masking import Exposure, Masker
+from sharpit.engine.singleflight import ActionBusy, Flight, SingleFlight
+from sharpit.engine.sqla.readonly import oracle_code
 
-POOL_FULL = "stub"
-POOL_WAIT = 0.0
-_clock = time.monotonic
+if TYPE_CHECKING:
+    from sharpit.engine.context import SharpitContext
+
+OPERATION = "oracle-read"
+MAX_SOURCES = 32
+POOL_WAIT = 5.0  # seconds: one busy pool leaves time for the other engines
+_POOL_POLL = 0.05
+
+NOT_READ = "No Oracle read has run. Run Oracle read explicitly to contact existing SQLAlchemy engines."
+POLICY_CHANGED = "Exposure policy changed; the cached report was invalidated without contacting Oracle."
+DISCARDED = "Exposure policy changed during collection; its result was discarded. Run a new read."
+NOT_AN_ORACLE_ENGINE = "A non-Oracle SQLAlchemy engine was skipped without borrowing a connection."
+TOO_MANY = f"Datasource collection is limited to {MAX_SOURCES} targets."
+WITHHELD = "Collection failed; driver/error text is withheld for safety."
+NOT_RESTORED = "Session restoration failed; the connection was discarded."
+POOL_FULL = "The application's connection pool had no free connection in time, so sharpit did not read this datasource."
+_MESSAGES = {
+    "DISABLED": "No supported Oracle SQLAlchemy engine was found.",
+    "ERROR": "No Oracle datasource produced usable observations.",
+    "PARTIAL": "Some evidence is incomplete; inspect section reasons and collection limits.",
+}
+
+_clock = time.monotonic  # test seam: the read budget's clock
+
+type _Policy = tuple[Exposure, Masker]
+
+
+@dataclass
+class OracleState:
+    last: tuple[_Policy, InsightReport] | None = None  # one assignment publishes both
+    comparisons: Comparisons = field(default_factory=Comparisons)
+
+
+def _policy(ctx: SharpitContext) -> _Policy:
+    return ctx.settings.expose_values, ctx.masker
 
 
 def oracle_report(ctx: SharpitContext) -> InsightReport:
-    ctx.lazy("oracle", dict)
-    return insight_report("STUB", "stub", data_sources=[empty_data_source("stub", "stub")])
+    """The last read, or a ``NOT_READ`` report: looks for no engine, never connects and changes nothing."""
+    if (reason := sqla.unavailable_reason()) is not None:
+        return insight_report("DISABLED", reason)
+    state = ctx.peek("oracle")
+    if not isinstance(state, OracleState) or state.last is None:
+        return insight_report("NOT_READ", NOT_READ)
+    policy, report = state.last
+    return report if policy == _policy(ctx) else insight_report("NOT_READ", POLICY_CHANGED)
 
 
 async def read_oracle(ctx: SharpitContext) -> InsightReport:
-    return oracle_report(ctx)
+    """Read every registered Oracle engine (single-flight, held until every worker thread returns)."""
+    if (reason := sqla.unavailable_reason()) is not None:
+        return insight_report("DISABLED", reason)
+    single = ctx.lazy(f"singleflight:{OPERATION}", SingleFlight)
+    release = single.try_acquire(OPERATION)
+    if release is None:
+        raise ActionBusy(OPERATION, single.active)
+    flight = Flight(release)
+    try:
+        state = ctx.lazy("oracle", OracleState)
+        policy = _policy(ctx)
+        if state.last is not None and state.last[0] != policy:
+            state.comparisons = Comparisons()
+        report = await _read(ctx, policy, state.comparisons, flight)
+        if (current := _policy(ctx)) != policy:
+            state.comparisons = Comparisons()
+            report = insight_report("NOT_READ", DISCARDED)
+        state.last = current, report
+        return report
+    finally:
+        flight.done()
+
+
+async def _read(ctx: SharpitContext, policy: _Policy, comparisons: Comparisons, flight: Flight) -> InsightReport:
+    started_at = now_ms()
+    registry = ctx.capture.engine_registry
+    engines = registry.engines() if registry is not None else []
+    budget = ReadBudget.start(READ_BUDGET, clock=_clock)
+    executor = ctx.lazy("oracle.executor", lambda: DaemonExecutor(2, thread_name_prefix="sharpit-oracle"))
+    reader = _Reader(*policy, comparisons, budget, executor, flight)
+    cut = len(engines) > MAX_SOURCES
+    limitations = [TOO_MANY] if cut else []
+    sources: list[DataSource] = []
+    reached: set[str] = set()
+    pools: set[object] = set()  # an engine and its copies with other options share one
+    try:
+        for name, engine in engines[:MAX_SOURCES]:
+            shown = text(name, reader.masker) or ""
+            if engine.dialect.name != "oracle":
+                reader.diagnostics.append({"source": shown, "level": "INFO", "message": NOT_AN_ORACLE_ENGINE})
+                continue
+            if engine.pool in pools:
+                continue
+            if budget.exhausted():
+                limitations.append(f"{shown}: not reached because collection stopped.")
+                continue
+            reached.add(name)
+            source = await reader.read(name, shown, engine)
+            if source is not None:
+                sources.append(source)
+            if source is None or source["status"] != "ERROR":
+                pools.add(engine.pool)
+    finally:
+        budget.deadline = float("-inf")  # a worker thread whose reader left asks the server nothing more
+    comparisons.retain(reached)
+    status = _status(sources, limitations)
+    limitations += [
+        f"{source['name']}: {section['title']} retained {section['rowCount']} rows; additional rows were omitted by "
+        "sharpit caps."
+        for source in sources
+        for section in source["sections"]
+        if section["truncated"]
+    ]
+    report = insight_report(
+        status,
+        _MESSAGES.get(status),
+        read_started_at=started_at,
+        read_at=now_ms(),
+        data_sources=sources,
+        diagnostics=reader.diagnostics,
+        limitations=limitations,
+    )
+    return {**report, "truncated": cut or report["truncated"]}
+
+
+def _status(sources: list[DataSource], limitations: list[str]) -> str:
+    statuses = {source["status"] for source in sources}
+    if statuses - {"ERROR"}:
+        return "PARTIAL" if limitations or statuses != {"READ"} else "READ"
+    return "ERROR" if sources or limitations else "DISABLED"
+
+
+@dataclass
+class _Reader:
+    """One read of all engines, under the policy that held when it began."""
+
+    exposure: Exposure
+    masker: Masker
+    comparisons: Comparisons
+    budget: ReadBudget
+    executor: Executor
+    flight: Flight
+    diagnostics: list[Diagnostic] = field(default_factory=lambda: [])
+
+    async def read(self, name: str, shown: str, engine: Any) -> DataSource | None:
+        """The engine's entry in the report; None for a server that is not Oracle Database 19c or later."""
+        finished: list[State] = []
+
+        def collect(conn: Any) -> str | None:
+            server = identify(conn, self.budget, self.masker)
+            if server.refused is None:
+                state = State(
+                    conn,
+                    self.budget,
+                    RowLimits(),
+                    self.masker,
+                    self.exposure,
+                    shown,
+                    server.context,
+                    server.version,
+                    server.banner,
+                    now_ms(),
+                )
+                collect_all(state)
+                finished.append(state)
+            return server.refused
+
+        try:
+            if not await self._has_room(engine):
+                return empty_data_source(shown, POOL_FULL)
+            refused = await sqla.run_db_read(
+                engine,
+                collect,
+                STATEMENT_TIMEOUT,
+                executor=self.executor,
+                done=self.flight.worker(),
+                wall_timeout=self.budget.remaining() + STATEMENT_TIMEOUT + dbread.WALL_MARGIN,
+                read_only=True,
+                oracle=True,
+            )
+        except TimeoutError:
+            # what was read is dropped: the thread may still write it, and a section that it did not reach looks empty
+            return empty_data_source(shown, dbread.BUDGET_RAN_OUT if self.budget.exhausted() else WITHHELD)
+        except Exception as exc:  # noqa: BLE001 - every failure of one engine is that engine's entry
+            if not finished:
+                return empty_data_source(shown, _reason(exc))
+            self.diagnostics.append({"source": shown, "level": "ERROR", "message": NOT_RESTORED})
+            return {**data_source(finished[0]), "status": "ERROR", "message": NOT_RESTORED}
+        if refused is not None:
+            self.diagnostics.append({"source": shown, "level": "INFO", "message": refused})
+            return None
+        return self._compared(name, finished[0])
+
+    async def _has_room(self, engine: Any) -> bool:
+        """Wait until the application's pool can give a connection. A checkout would queue among the application's own
+        for as long as the pool allows, 30 seconds by default, in a thread that nothing can stop.
+
+        shortcut: another checkout can take the connection after this look. The thread then waits for the pool's own
+        timeout while the answer ends with the budget; a checkout with a timeout of its own needs one in SQLAlchemy."""
+        wait = ReadBudget.start(min(POOL_WAIT, self.budget.remaining()), clock=_clock)
+        while (limit := sqla.maximum_pool_size(engine.pool)) is not None and engine.pool.checkedout() >= limit:
+            if wait.exhausted():
+                return False
+            await asyncio.sleep(_POOL_POLL)
+        return True
+
+    def _compared(self, name: str, state: State) -> DataSource:
+        source = data_source(state)
+        changes, waits = self.comparisons.observe(name, state, source["readAt"] or now_ms())
+        return {**source, "changes": changes, "waitEvents": waits[: state.limits.max_waits]}
+
+
+def _reason(exc: Exception) -> str:
+    """Why an engine was not read, in sharpit's own words: the text of an error can hold addresses, names and SQL."""
+    if isinstance(exc, sqla.ReadOnlyUnavailable):
+        return exc.reason
+    module = sqla.sqlalchemy_module()
+    if module is not None and isinstance(exc, module.exc.TimeoutError):
+        return POOL_FULL
+    if (known := str(exc)) in (NO_SESSION, queries.UNDECODED):  # the fixed texts of ``identify``
+        return known
+    return queries.reason_of(exc, "datasource metadata") if oracle_code(exc) else WITHHELD

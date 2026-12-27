@@ -18,6 +18,7 @@ NOT_ORACLE = (
     "This datasource did not confirm a genuine Oracle Database 19c+ server (Oracle compatibility modes and non-Oracle "
     "servers are skipped)."
 )
+NO_SESSION = "Required Oracle metadata was not reported; no safety or identity value was inferred."
 _MIN_MAJOR = 19
 _VERSION = re.compile(r"(?<![\d.])(\d+)(?:\.\d+){1,4}", re.ASCII)
 _METADATA = "datasource metadata"
@@ -57,7 +58,7 @@ def identify(conn: Any, budget: ReadBudget, masker: Masker) -> Server:
         return Server(BEFORE_19C, version, banner)
     rows = _read(conn, budget, queries.SESSION_CONTEXT, 1)
     if len(rows.values) != 1 or rows.truncated:
-        raise LookupError("Required Oracle metadata was not reported; no safety or identity value was inferred.")
+        raise LookupError(NO_SESSION)
     return Server(None, version, banner, rows.values[0])
 
 
