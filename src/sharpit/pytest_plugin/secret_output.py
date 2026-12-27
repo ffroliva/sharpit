@@ -19,8 +19,8 @@ from sharpit.engine.testsession.redact import Redactor
 INI = "sharpit_canaries"
 MIN_LENGTH = 12  # a shorter value would match ordinary output by accident
 NOT_READ = (
-    f"{gates.SECRET_OUTPUT} does not read output that a test takes itself (capsys, capfd, subtests), output written with "
-    "capture disabled or by the import of a module, or a log record below pytest's log level"
+    f"{gates.SECRET_OUTPUT} does not read output that a test takes itself (capsys, capfd, subtests), output written "
+    "with capture disabled or by the import of a module, or a log record below pytest's log level"
 )
 NO_CHILDREN = (
     f"{gates.SECRET_OUTPUT} does not read the output of child processes and C code with --capture=sys or tee-sys"
