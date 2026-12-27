@@ -589,5 +589,6 @@ def test_reading_the_report_takes_no_connection(tmp_path: pathlib.Path):
     pool, journal = shop.engines["a"].pool, shop.context.capture.journal
     before = (pool.checkedin(), pool.checkedout(), len(journal.records("connection")))
     shop.reason()
+    after = (pool.checkedin(), pool.checkedout(), len(journal.records("connection")))
     assert before == (2, 0, 2)
-    assert (pool.checkedin(), pool.checkedout(), len(journal.records("connection"))) == before
+    assert after == before

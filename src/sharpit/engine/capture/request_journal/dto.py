@@ -82,6 +82,13 @@ def not_retained_reason(request_id: str | None) -> str:
     return f"The runtime journal does not retain a visible completed request or execution {request_id}{suffix}"
 
 
+def unsampled_reason(request_id: str | None) -> str:
+    """Why the journal has no profile for a request that adaptive sampling left out."""
+    if request_id is None:
+        return "The runtime journal did not record this request because adaptive sampling left it out."
+    return f"The runtime journal did not record request {request_id} because adaptive sampling left it out."
+
+
 def not_retained(profile: Mapping[str, Any] | None, request_id: str | None) -> bool:
     """Whether ``profile`` reports that ``request_id`` is not retained."""
     return (

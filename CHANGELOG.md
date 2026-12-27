@@ -7,6 +7,14 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `SHARPIT_RUNTIME_JOURNAL_SAMPLING_ENABLED=true`, ported from BootUI, records only some of the requests while more than
+  `SHARPIT_RUNTIME_JOURNAL_SAMPLING_THRESHOLD_PER_SECOND` (100) arrive in a second, down to about
+  `SHARPIT_RUNTIME_JOURNAL_SAMPLING_TARGET_PER_SECOND` (50) and at least
+  `SHARPIT_RUNTIME_JOURNAL_SAMPLING_PER_ROUTE_FLOOR_PER_SECOND` (5; 0 disables the floor) of each route. A request that failed or was slow is
+  kept, every request counts for its route, and Runtime Insights reads only the requests recorded in full. It is off by
+  default, where BootUI's is on, and a test session of the pytest plugin records every request. Each worker process
+  decides alone. SQL Trace and its insights, Transactions, HTTP Exchanges, SQLAlchemy Statistics and the database rule
+  DB-RUNTIME-001 say how many requests were kept once one was left out.
 - `SHARPIT_VULNERABILITIES_PROVIDER=snyk`, ported from BootUI, asks the REST API of Snyk for the issues of each installed
   package. It needs an API token, the id of the organization and, outside the default region, the address of the region
   (`SHARPIT_VULNERABILITIES_SNYK_*`). Snyk limits this API to Enterprise plans and to 180 requests per minute; when Snyk

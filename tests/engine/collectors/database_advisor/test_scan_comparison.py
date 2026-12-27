@@ -160,7 +160,7 @@ def test_a_model_finding_is_resolved_once_whatever_datasource_reported_it(servic
 
 
 def test_a_shape_that_left_the_sql_trace_window_is_not_fixed(service: DatabaseAdvisorService) -> None:
-    window = {"statements": 9, "shapes": [{"key": "k", "executions": 9, "variants": 9}]}
+    window = {"statements": 9, "shapes": [{"key": "k", "executions": 9, "variants": 9}], "left_out": None}
     changes = _changes(
         service, [_source("main", KEYED, runtime=window)], [_source("main", KEYED, runtime=window | {"shapes": []})]
     )

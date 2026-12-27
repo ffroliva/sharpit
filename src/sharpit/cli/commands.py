@@ -545,14 +545,17 @@ def _emit_result(
     return outcome.exit_code
 
 
+def _fields(value: Any) -> dict[str, Any]:
+    """A JSON object's fields; none for any other value."""
+    return cast("dict[str, Any]", value) if isinstance(value, dict) else {}
+
+
 def _next_page_footer(tool: ManifestTool, payload: Any) -> str:
     """Where the next page starts; only for the list commands whose rows keep their position between calls."""
-    if tool.schema != "QUERY_LIMIT_OFFSET" or not isinstance(payload, dict):
+    page = _fields(_fields(payload).get("page"))
+    if tool.schema != "QUERY_LIMIT_OFFSET" or page.get("hasMore") is not True:
         return ""
-    page = cast("dict[str, Any]", payload).get("page")
-    if not isinstance(page, dict) or cast("dict[str, Any]", page).get("hasMore") is not True:
-        return ""
-    counts = [cast("dict[str, Any]", page).get(key) for key in ("offset", "returned", "matched")]
+    counts = [page.get(key) for key in ("offset", "returned", "matched")]
     if not all(type(count) is int and 0 <= count < 2**31 for count in counts):  # the response is not trusted
         return ""
     offset, returned, matched = cast("list[int]", counts)

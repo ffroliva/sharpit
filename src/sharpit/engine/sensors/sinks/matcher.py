@@ -80,7 +80,10 @@ def _keep(match: Match) -> bool:
     return (match.flags & ~F_SEEN) == 0 and bool(match.spans)
 
 
-def _position_bits(pos: int, *, unreported: bool) -> tuple[str | None, bool, bool, bool]:
+type _Position = tuple[str | None, bool, bool, bool]  # location, bare literal, crosses a literal, unknown
+
+
+def _position_bits(pos: int, *, unreported: bool) -> _Position:
     base = pos & 3
     location = _LOCATION_LABELS.get(base)
     bare = bool(pos & FLAG_BARE_LITERAL)
@@ -94,11 +97,8 @@ def _build_row(
     target: str | None,
     parameter: str,
     *,
-    location: str | None,
+    position: _Position,
     numeric: bool,
-    bare_literal: bool,
-    crosses_literal: bool,
-    position_unknown: bool,
     call_site: str,
     at: int,
     request_id: str,
@@ -106,6 +106,7 @@ def _build_row(
     parameter_hash: int,
     redacted_hash: int,
 ) -> dict[str, object]:
+    location, bare_literal, crosses_literal, position_unknown = position
     return {
         "source": "security-sinks",
         "kind": row_kind,
@@ -240,17 +241,13 @@ class SinkMatcher:
         for idx, name in enumerate(match.names):
             if name in match.redact_only:
                 continue
-            loc, bare, crosses, unknown = _position_bits(positions[idx], unreported=name in match.unreported)
             built.append(
                 _build_row(
                     "SQL text",
                     target,
                     display_name(name, self._masker),
-                    location=loc,
+                    position=_position_bits(positions[idx], unreported=name in match.unreported),
                     numeric=name in match.numeric,
-                    bare_literal=bare,
-                    crosses_literal=crosses,
-                    position_unknown=unknown,
                     call_site=call_site,
                     at=at,
                     request_id=req.id,
@@ -283,11 +280,8 @@ class SinkMatcher:
                 row_kind,
                 target,
                 display_name(name, self._masker),
-                location=None,
+                position=(None, False, False, name in match.unreported),
                 numeric=name in match.numeric,
-                bare_literal=False,
-                crosses_literal=False,
-                position_unknown=name in match.unreported,
                 call_site=call_site,
                 at=at,
                 request_id=req.id,

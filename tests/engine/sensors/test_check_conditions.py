@@ -169,13 +169,13 @@ def test_a_renamed_argument_switches_the_group_off(
 
 
 @every_watch
-def test_a_call_made_inside_sharpits_own_callback_is_not_seen(build: Callable[..., Lane], name: str) -> None:
+def test_a_call_made_inside_sharpits_own_callback_is_not_seen(
+    build: Callable[..., Lane], monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
     lane = build(_spec(name)[0])
-    BUSY.active = True
-    try:
+    with monkeypatch.context() as inside:
+        inside.setattr(BUSY, "active", True)
         CALLS[name]()
-    finally:
-        BUSY.active = False
     during = lane.rows()
     CALLS[name]()
     assert during == []

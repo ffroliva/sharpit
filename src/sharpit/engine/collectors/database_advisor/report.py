@@ -8,7 +8,7 @@ the report with its retained details. A rule that could judge no datasource is `
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -17,6 +17,7 @@ from sharpit.engine.advisors.changes import Coverage
 from sharpit.engine.advisors.findings import Finding
 from sharpit.engine.advisors.registry import advisor_for
 from sharpit.engine.advisors.report import evidence
+from sharpit.engine.advisors.rules import RuleDefinition
 from sharpit.engine.advisors.scan import AdvisorScan, CachedScan, Evaluation, ScanSpec, Scope, mask
 from sharpit.engine.advisors.suppression import suppression
 from sharpit.engine.collectors.database_advisor import RULES, rules_orm, rules_runtime
@@ -156,6 +157,19 @@ def _coverage(
     return Coverage(frozenset(concluded), tuple(notes), scopes=frozenset(s.name for s in sources))
 
 
+def _findings(rule: RuleDefinition, readable: Sequence[Source], outcomes: Sequence[Outcome]) -> Iterator[Finding]:
+    """What one rule found on every datasource. Model facts repeat on every source: each is reported once."""
+    once = rule.id in _MODEL_SCOPED
+    seen: set[str] = set()
+    hits = ((s.name, *hit) for s, o in zip(readable, outcomes, strict=True) if not isinstance(o, str) for hit in o)
+    for name, target, text, key in hits:
+        if once and key in seen:
+            continue
+        seen.add(key)
+        scope = None if once else name
+        yield Finding(rule.id, ADVISOR, rule.severity, target, text, identity=key, scope=scope)
+
+
 def _run_rules(
     sources: Sequence[Source], readable: Sequence[Source]
 ) -> tuple[list[str], list[Finding], int, int, list[dict[str, Any]], Coverage]:
@@ -183,17 +197,7 @@ def _run_rules(
             diagnostics.append(_diagnostic(rule_id, "INFO", f"Skipped: {reasons[0]}"))
             continue
         evaluated.append(rule_id)
-        severity = rule.definition.severity
-        hits = ((s.name, *hit) for s, o in zip(readable, outcomes, strict=True) if not isinstance(o, str) for hit in o)
-        seen: set[str] = set()
-        for name, target, text, key in hits:
-            scope: str | None = name
-            if rule_id in _MODEL_SCOPED:  # model facts repeat on every source: report each once
-                if key in seen:
-                    continue
-                seen.add(key)
-                scope = None
-            findings.append(Finding(rule_id, ADVISOR, severity, target, text, identity=key, scope=scope))
+        findings += _findings(rule.definition, readable, outcomes)
     coverage = _coverage(sources, concluded, open_rules, failed_rules)
     return evaluated, findings, skipped, len(failed_rules), diagnostics, coverage
 
@@ -325,7 +329,7 @@ class DatabaseAdvisorService(AdvisorScan):
         listed = self.dismissals.list_findings()
         occurrences = {} if scan is None else scan.occurrences
         block = suppression(
-            [f for f in listed.dismissed if (owner := advisor_for(f.rule_id)) is not None and owner.id == ADVISOR],
+            [f for f in listed.dismissed if _is_own_rule(f.rule_id)],
             catalog={rule.id for rule in self.rules},
             dismissed_rules=self.dismissals.list(),
             reported={rule: [identity for _, _, identity, _ in found] for rule, found in occurrences.items()},
@@ -334,6 +338,11 @@ class DatabaseAdvisorService(AdvisorScan):
             mask=lambda text: mask(self._masker, text),
         )
         return {**super()._dismiss(report, scan), "suppression": block}
+
+
+def _is_own_rule(rule_id: str) -> bool:
+    owner = advisor_for(rule_id)
+    return owner is not None and owner.id == ADVISOR
 
 
 def _with_app_facts(ctx: SharpitContext, sources: list[Source]) -> list[Source]:
@@ -346,7 +355,11 @@ def _with_app_facts(ctx: SharpitContext, sources: list[Source]) -> list[Source]:
         reason = f"Entity discovery failed ({type(exc).__name__})."
         declared = {"skipped": reason, "known_absent": False, "errors": [reason]}
     trace = ctx.capture.sql_trace
-    window = rules_runtime.facts(trace.rows() if trace is not None else [])
+    window = (
+        rules_runtime.facts(trace.rows(), " ".join(ctx.capture.left_out(rules_runtime.TEXTS_LEFT_OUT)) or None)
+        if trace is not None
+        else rules_runtime.facts([])
+    )
     first, *rest = sources
     return [replace(first, catalog={**first.catalog, "orm": declared, "runtime": window})] + [
         replace(s, catalog={**s.catalog, "orm": declared}) for s in rest

@@ -13,7 +13,14 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from sharpit.engine import sqla
-from sharpit.engine.capture.activity_feed import FeedFilter, RowDetails, no_request_flag, panel_gate, render_feed
+from sharpit.engine.capture.activity_feed import (
+    ACTIVITY_LEFT_OUT,
+    FeedFilter,
+    RowDetails,
+    no_request_flag,
+    panel_gate,
+    render_feed,
+)
 from sharpit.engine.capture.activity_shape import ENTRY_KEYS as ENTRY_KEYS  # re-exported for the tests
 from sharpit.engine.capture.activity_shape import KPI_KEYS as KPI_KEYS
 from sharpit.engine.capture.activity_shape import entry as _entry
@@ -47,6 +54,7 @@ PROFILE_KEYS = (
     "approximate",
 )  # fmt: skip
 EVICTED = "Request is no longer in the buffer"
+LEFT_OUT_PROFILE = "Request was not recorded because adaptive sampling left it out"
 NO_SOURCE = "Live Activity has no source: request capture is not installed and no other source is available"
 APPROXIMATE = (
     "Some statements finished after the response was sent (for example in BackgroundTasks); they are listed here "
@@ -302,15 +310,27 @@ def _kpis(
     exchanges: list[dict[str, Any]],
     groups: list[dict[str, Any]],
     statements: list[dict[str, Any]],
+    left_out: bool,
 ) -> dict[str, Any]:
-    """As in the journal feed, the statement rate leaves out what only a reserve kept; the slowest one does not."""
-    return kpis_from(
+    """As in the journal feed, the statement rate leaves out what only a reserve kept; the slowest one does not.
+    Once sampling left a request out, both rates are null, the percentiles and error rate cover the sampled requests
+    only, and the error rate is null when none is left."""
+    slowest = max(exchanges, key=lambda r: r["durationMs"], default=None)
+    sampled = [r for r in exchanges if r.get("childrenSampled") is not False]
+    kpis = kpis_from(
         _health(ctx),
-        exchanges,
+        sampled,
         [s["timestamp"] // 1_000_000 for s in unbroken(statements)],
         max((s["durationMillis"] for s in statements), default=None),
         sum(g["status"] == "OPEN" for g in groups),
+        slowest,
     )
+    if left_out:
+        kpis["requestsPerMinute"] = None
+        kpis["sqlPerMinute"] = None
+        if not sampled:
+            kpis["errorRatePercent"] = None
+    return kpis
 
 
 def _health(ctx: SharpitContext) -> str | None:
@@ -443,13 +463,14 @@ def _buffer_report(
 
     cap = settings.activity_max_entries if not limit or limit <= 0 else min(limit, settings.activity_max_entries)
     visible = _visible(entries, cap, type, severity, since, q)
+    sampling_warning = ctx.capture.left_out(ACTIVITY_LEFT_OUT)
     return {
         "available": bool(found),
         "entries": visible,
         "typeCounts": type_counts,
-        "kpis": _kpis(ctx, exchanges, groups, statements),
+        "kpis": _kpis(ctx, exchanges, groups, statements, bool(sampling_warning)),
         "sources": list(found),
-        "warnings": [*warnings, *notes],
+        "warnings": [*warnings, *sampling_warning, *notes],
         "pageInfo": None,
         "persistenceOption": None,
         "origins": [],
@@ -472,6 +493,9 @@ def request_profile(ctx: SharpitContext, request_id: str) -> dict[str, Any]:
     found, _ = _sources(ctx)
     row = found["requests"].get(request_id) if "requests" in found else None
     if row is None:
+        journal = ctx.capture.journal
+        if "requests" in found and journal is not None and journal.was_unsampled(request_id):
+            return _unavailable_profile(LEFT_OUT_PROFILE)
         return _unavailable_profile(EVICTED)
     request = {k: row[k] for k in EXCHANGE_KEYS}
     if not ctx.settings.panels["http-exchanges"].enabled:  # the headers belong to that panel (spec §7.4)

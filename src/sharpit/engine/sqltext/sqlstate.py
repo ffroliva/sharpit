@@ -18,7 +18,8 @@ def sql_state(error: BaseException) -> str | None:
         if id(current) in seen:
             continue
         seen.add(id(current))
-        for name in ("sqlstate", "pgcode"):  # psycopg, asyncpg and mysql-connector; psycopg2
+        # the first is the name in psycopg, asyncpg and mysql-connector, the second in psycopg2
+        for name in ("sqlstate", "pgcode"):
             value = getattr(current, name, None)
             if isinstance(value, str) and _SQL_STATE.fullmatch(value.strip()):
                 return value.strip()

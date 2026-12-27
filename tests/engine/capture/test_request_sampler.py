@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings, route_shape
 
 MS = 1_000_000
@@ -29,7 +30,7 @@ class Clock:
 def _sampler(clock: Clock, *paths: str) -> RequestSampler:
     """100 a second, 50, 5. The key is random, so ``paths`` share a slot now and then: one where they do not."""
     while True:
-        sampler = RequestSampler(SamplingSettings(True, 100, 50, 5), clock)
+        sampler = RequestSampler(SamplingSettings(100, 50, 5), clock)
         if len({sampler.slot("GET", path) for path in paths}) == len(paths):
             return sampler
 
@@ -114,7 +115,7 @@ def test_the_first_request_above_the_threshold_waits_for_the_pacer() -> None:
 def test_the_pacer_makes_up_for_requests_that_arrive_between_two_of_its_turns() -> None:
     """A turn comes every 20 ms and a request every 3 ms: without the catch-up each turn is lost for up to 2 ms."""
     clock = Clock()
-    sampler = RequestSampler(SamplingSettings(True, 100, 50, 0), clock)
+    sampler = RequestSampler(SamplingSettings(100, 50, 0), clock)
     sampled = 0
     for i in range(4_000):
         clock.advance(3 * MS)
@@ -182,16 +183,14 @@ def test_empty_segments_do_not_change_the_route() -> None:
 
 # ported: AdaptiveRequestSamplerTests.disabledSamplerAlwaysSamplesEverything
 def test_a_disabled_sampler_samples_everything() -> None:
-    clock = Clock(0)
-    sampler = RequestSampler(SamplingSettings(enabled=False), clock)
-    decisions: list[bool] = []
-    for i in range(1_000):
-        clock.advance(MS // 10)
-        decisions.append(sampler.sample("GET", f"/owners/{i}"))
+    journal = RuntimeJournal(sampler=None)
+    decisions = [journal.sample_request("GET", f"/owners/{i}") for i in range(1_000)]
+    status = journal.status()
     assert decisions == [True] * 1_000
-    assert sampler.sampled == 1_000
-    assert sampler.unsampled == 0
-    assert sampler.active is False
+    assert status["sampledRequests"] == 0
+    assert status["unsampledRequests"] == 0
+    assert status["adaptiveSamplingActive"] is False
+    assert status["samplingThresholdPerSecond"] == 0
 
 
 @pytest.mark.parametrize(
@@ -200,7 +199,7 @@ def test_a_disabled_sampler_samples_everything() -> None:
 )
 def test_settings_are_clamped_to_each_other(given: tuple[int, int, int], kept: tuple[int, int, int]) -> None:
     # BootUI: the constructor of RequestSamplingSettings
-    settings = SamplingSettings(True, *given)
+    settings = SamplingSettings(*given)
     shown = (settings.threshold_per_second, settings.target_per_second, settings.per_route_floor_per_second)
     assert shown == kept
 
@@ -238,15 +237,16 @@ BOOTUI_DECISIONS = (
 
 def test_a_clock_that_goes_back_leaves_the_decisions_of_bootui() -> None:
     """A newer window is neither replaced nor counted, and has no room for a floor; no time is before the start."""
-    decisions = _decisions(SamplingSettings(True, 20, 10, 2), 4_500, _arrivals_with_a_clock_that_goes_back())
-    assert f"{int(decisions, 2):0150x}" == BOOTUI_DECISIONS
+    decisions = _decisions(SamplingSettings(20, 10, 2), 4_500, _arrivals_with_a_clock_that_goes_back())
+    packed = f"{int(decisions, 2):0150x}"
+    assert packed == BOOTUI_DECISIONS
 
 
 def test_a_clock_that_goes_back_does_not_bring_the_pacer_back() -> None:
     before = [(900, "a"), (100, "b"), (100, "d"), (100, "e"), (900, "a"), (900, "a"), (900, "a")]
     after = [(1_200, "x"), (1_200, "x"), (1_200, "x"), (1_200, "x"), (1_800, "x")]
     # BootUI 2.8.0's compiled AdaptiveRequestSampler decides the same
-    assert _decisions(SamplingSettings(True, 2, 2, 1), 0, before + after) == "111100010000"
+    assert _decisions(SamplingSettings(2, 2, 1), 0, before + after) == "111100010000"
 
 
 def test_a_long_path_is_cut_before_it_is_split() -> None:
@@ -293,7 +293,7 @@ def _eager_switching() -> Iterator[None]:
 
 @pytest.mark.usefixtures("_eager_switching")
 def test_no_request_of_four_threads_is_lost_from_the_counters() -> None:
-    sampler = RequestSampler(SamplingSettings(True, 100, 50, 5))
+    sampler = RequestSampler(SamplingSettings(100, 50, 5))
     kept = [0] * 4
 
     def work(me: int) -> None:
