@@ -10,7 +10,6 @@ import json
 import secrets
 import time
 import uuid
-from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,7 +17,6 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from loopback import Answer, Serve, Server, reply, serving
 
 import sharpit.engine.tools as tools
 from conftest import SideEffectGuard
@@ -29,6 +27,7 @@ from sharpit.engine.collectors.vulns.inventory import Package
 from sharpit.engine.collectors.vulns.service import VulnerabilityService
 from sharpit.engine.context import SharpitContext
 from sharpit.settings import load_settings
+from vulns.loopback import Answer, Serve, Server, reply
 
 ANSWERS = Path(__file__).parents[2] / "live" / "dependency_track" / "answers"
 PREFIX = "SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_"
@@ -41,12 +40,6 @@ LIB = Package("lib", "1.0.0", None)
 @pytest.fixture
 def token() -> str:
     return secrets.token_hex(24)
-
-
-@pytest.fixture
-def serve() -> Iterator[Serve]:
-    with serving() as start:
-        yield start
 
 
 class DependencyTrack:

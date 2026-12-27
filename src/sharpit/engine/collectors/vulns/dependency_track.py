@@ -8,7 +8,6 @@ A list that was not read in full is ``PARTIAL``, never complete.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
@@ -23,11 +22,13 @@ from sharpit.engine.collectors.vulns.provider import (
     VulnerabilityProvider,
 )
 from sharpit.engine.collectors.vulns.provider_support import (
+    UUID,
     Coordinate,
     as_object,
     coordinate,
     failure,
     failure_text,
+    limit_reasons,
     partial_message,
     text_field,
 )
@@ -43,7 +44,6 @@ from sharpit.settings import SharpitSettings
 DEPENDENCY_TRACK_ID = "dependency-track"
 DISPLAY_NAME = "OWASP Dependency-Track"
 _SETTING = "SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_"
-_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
 _MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 _COMPONENT_PAGE_SIZE = 500
 _FINDING_PAGE_SIZE = 200
@@ -147,7 +147,7 @@ def _disabled_reason(settings: SharpitSettings, project: _Project) -> str | None
     if not is_header_value(api_key):
         return f"scanning is disabled because {_SETTING}API_KEY contains a character that no HTTP header holds."
     if project.uuid is not None:
-        valid = _UUID.fullmatch(project.uuid) is not None
+        valid = UUID.fullmatch(project.uuid) is not None
         return None if valid else f"{_SETTING}PROJECT_UUID must be a valid 36-character UUID."
     if not project.name or not project.version:
         return f"scanning requires either {_SETTING}PROJECT_UUID or both PROJECT_NAME and PROJECT_VERSION."
@@ -172,7 +172,7 @@ class DependencyTrackVulnerabilityProvider:
         self._include_suppressed = include_suppressed
 
     def scan(self, request: ScanRequest) -> ScanOutcome:
-        deadline = request.deadline if request.deadline is not None else ScanDeadline(request.scan_timeout)
+        deadline = request.active_deadline()
         transport = self._connect(deadline, request.request_timeout)
         try:
             project_uuid = self._project.uuid or self._lookup_project(transport)
@@ -194,7 +194,7 @@ class DependencyTrackVulnerabilityProvider:
         query = {"name": self._project.name, "version": self._project.version}
         what = f"{DISPLAY_NAME} project lookup"
         found = text_field(transport.get_json("/api/v1/project/lookup", query, _MAX_RESPONSE_BYTES, what), "uuid")
-        return found if found is not None and _UUID.fullmatch(found) else None
+        return found if found is not None and UUID.fullmatch(found) else None
 
 
 def _outcome(
@@ -231,11 +231,7 @@ def _reasons(
     complete: bool,
 ) -> list[str]:
     """Why the answer is not complete; empty when it is."""
-    reasons: list[str] = []
-    if limited:
-        reasons.append("configured package or advisory limits were applied")
-    if expired:
-        reasons.append("the scan deadline was reached")
+    reasons = limit_reasons(limited, expired)
     if not complete:
         unread = None if findings.complete else "a finding has no package, version or advisory id"
         causes = list(dict.fromkeys(filter(None, (components.cause, pages.cause, unread))))

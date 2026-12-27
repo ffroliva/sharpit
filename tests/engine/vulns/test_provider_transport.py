@@ -14,14 +14,12 @@ import secrets
 import socket
 import ssl
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 import pytest
-from loopback import CHUNKED, Answer, Serve, drip, flood, listening, peak, reply, serving
-from tlscert import dns_name, ip_name, write_certificate
 
 from conftest import SideEffectGuard
 from sharpit.engine.capture.correlation import INTERNAL
@@ -32,6 +30,8 @@ from sharpit.engine.collectors.vulns.provider_transport import (
     ProviderTransport,
     parse_credentialed_base_uri,
 )
+from vulns.loopback import CHUNKED, Answer, Serve, drip, flood, listening, peak, reply
+from vulns.tlscert import dns_name, ip_name, write_certificate
 
 WHAT = "Acme SCA query"
 HIDDEN = "******"
@@ -49,12 +49,6 @@ def no_proxy_variables(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in PROXY_VARIABLES:
         monkeypatch.delenv(name, raising=False)
         monkeypatch.delenv(name.lower(), raising=False)
-
-
-@pytest.fixture
-def serve() -> Iterator[Serve]:
-    with serving() as start:
-        yield start
 
 
 def transport(base_uri: str, headers: dict[str, str] | None = None, seconds: float = 30.0) -> ProviderTransport:

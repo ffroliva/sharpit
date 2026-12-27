@@ -60,6 +60,20 @@ def test_identical_name_version_queried_once():
     assert [p.name for p in inventory(lambda: dists)] == ["requests"]
 
 
+# new: metadata Name is carried in raw_name while name stays PEP 503 normalised and comparison ignores raw_name
+def test_inventory_carries_metadata_raw_name():
+    dists = [FakeDist("zope.interface", "7.2"), FakeDist("Typing_Extensions", "4.12.2")]
+
+    result = inventory(lambda: dists)
+
+    assert [(p.name, p.raw_name) for p in result] == [
+        ("zope-interface", "zope.interface"),
+        ("typing-extensions", "Typing_Extensions"),
+    ]
+    assert result[0] == Package("zope-interface", "7.2", str(Path("/site")))
+    assert hash(result[0]) == hash(Package("zope-interface", "7.2", str(Path("/site"))))
+
+
 # new: any locate_file failure leaves the location unknown instead of aborting the inventory
 def test_location_failure_of_any_kind_is_none():
     assert inventory(lambda: [FakeDist("rich", "13.7.1", "boom")]) == [Package("rich", "13.7.1", None)]

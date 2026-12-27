@@ -60,6 +60,7 @@ from sharpit.engine.collectors.vulns.provider import (
     unknown_provider,
 )
 from sharpit.engine.collectors.vulns.provider_support import ProviderSpec, partial_message
+from sharpit.engine.collectors.vulns.snyk import SNYK_ID, SNYK_NAME, create_snyk
 from sharpit.engine.collectors.vulns.vex import CycloneDxVexFile, VexError, VulnerabilityTriage
 from sharpit.engine.masking import Masker
 from sharpit.engine.singleflight import SingleFlight
@@ -81,10 +82,10 @@ def _osv(settings: SharpitSettings) -> VulnerabilityProvider:
 
 
 PROVIDERS: tuple[ProviderSpec, ...] = (
-    ProviderSpec(OSV_ID, DEFAULT_SCANNER, ("", "osv.dev"), _osv),
-    ProviderSpec(NEXUS_IQ_ID, NEXUS_IQ_NAME, factory=create_nexus_iq),
-    ProviderSpec(DEPENDENCY_TRACK_ID, DISPLAY_NAME, factory=create_dependency_track),
-    ProviderSpec("snyk", "Snyk"),
+    ProviderSpec(OSV_ID, DEFAULT_SCANNER, _osv, ("", "osv.dev")),
+    ProviderSpec(NEXUS_IQ_ID, NEXUS_IQ_NAME, create_nexus_iq),
+    ProviderSpec(DEPENDENCY_TRACK_ID, DISPLAY_NAME, create_dependency_track),
+    ProviderSpec(SNYK_ID, SNYK_NAME, create_snyk),
 )
 
 
@@ -94,14 +95,7 @@ def select_provider(settings: SharpitSettings, masker: Masker) -> VulnerabilityP
     name = configured.strip().lower()
     spec = next((s for s in PROVIDERS if name == s.id or name in s.aliases), None)
     if spec is None:
-        return unknown_provider(configured, masker, ", ".join(s.id for s in PROVIDERS if s.factory is not None))
-    if spec.factory is None:
-        return DisabledProvider(
-            spec.id,
-            spec.display_name,
-            f"{spec.display_name} scanning is not available in this version of sharpit. "
-            f"Set SHARPIT_VULNERABILITIES_PROVIDER={OSV_ID} to scan with {DEFAULT_SCANNER}.",
-        )
+        return unknown_provider(configured, masker, ", ".join(s.id for s in PROVIDERS))
     return spec.factory(settings)
 
 

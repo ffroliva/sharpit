@@ -9,11 +9,11 @@ import urllib.request
 from typing import Any
 
 import pytest
-from vulnfakes import FakeOpener, fixture_text, replies
 
 from sharpit.engine.collectors.vulns.deadline import ScanDeadline
 from sharpit.engine.collectors.vulns.inventory import Package
 from sharpit.engine.collectors.vulns.osv import OsvClient, OsvError, QueryResult
+from vulns.vulnfakes import FakeOpener, fixture_text, replies
 
 BASE = "http://osv.test"
 COMPLETE = Package("complete", "1.0.0", None)

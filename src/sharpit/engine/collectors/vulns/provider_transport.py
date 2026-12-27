@@ -264,6 +264,7 @@ class ProviderTransport:
         *,
         timeout: float = DEFAULT_REQUEST_TIMEOUT,
         secrets: Iterable[str] = (),
+        accept: str = "application/json",
     ) -> None:
         """``secrets``: what an answer must not show either, when ``headers`` hold it in another form (Basic)."""
         base = parse_credentialed_base_uri(base_uri)
@@ -276,7 +277,7 @@ class ProviderTransport:
         # a closure, not an attribute: ``vars()``, a debugger's object view and ``pickle`` do not reach the values
         def request(method: str, target: str, data: bytes | None) -> urllib.request.Request:
             content = {} if data is None else {"Content-Type": "application/json"}
-            sent = {"Accept": "application/json", **content, **credentials}
+            sent = {"Accept": accept, **content, **credentials}
             return urllib.request.Request(base + target, data=data, headers=sent, method=method)  # noqa: S310
 
         self._request = request
