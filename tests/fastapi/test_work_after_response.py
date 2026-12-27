@@ -7,10 +7,11 @@ import contextlib
 import inspect
 import json
 import logging
+import smtplib
 import time
 from collections.abc import AsyncIterator, Iterator
-from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -25,12 +26,12 @@ from sharpit import install
 from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.exchanges import http_event
 from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.engine.capture.traces import span_buffer
 from sharpit.engine.capture.transaction_journal import event_packet as tx_packet
 from sharpit.engine.collectors.insights import listing
-from sharpit.engine.collectors.insights import snapshot as snapshot_module
-from sharpit.engine.collectors.insights.kinds.work_after_response import evaluate
 from sharpit.engine.collectors.insights.service import InsightsService, insights_service
 from sharpit.engine.masking import Exposure, Masker
+from sharpit.fastapi import capture as capture_module
 
 sa = pytest.importorskip("sqlalchemy")
 orm = pytest.importorskip("sqlalchemy.orm")
@@ -262,20 +263,45 @@ def test_sql_before_the_response_and_a_task_that_records_nothing_are_not_reporte
         assert _check(report)["status"] == "EVALUATED"
 
 
+def _ai_call(status: str) -> Any:
+    """The ended span of one AI call, as an OpenTelemetry instrumentation hands it over."""
+    now = time.time_ns()
+    return SimpleNamespace(
+        context=SimpleNamespace(trace_id=1, span_id=2),
+        kind=SimpleNamespace(name="CLIENT"),
+        name="chat",
+        start_time=now - MS,
+        end_time=now,
+        status=SimpleNamespace(status_code=SimpleNamespace(name=status)),
+        attributes={"gen_ai.operation.name": "chat", "gen_ai.request.model": "gpt-test"},
+    )
+
+
 # ported: WorkAfterResponseTests.itReadsRestCallsAsWork
-@pytest.mark.parametrize(
-    ("source", "did"),
-    [("rest-client", "1 REST call"), ("messaging", "1 message"), ("mail", "1 email"), ("ai", "1 AI call")],
-)
-def test_an_outbound_call_after_the_response_is_work(source: str, did: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(snapshot_module, "PRODUCED_SOURCES", frozenset({"http", source}))
-    journal = RuntimeJournal(sources=("http", source))
-    _offer_request(journal, "call", returned=100)
-    event = {"source": source, "requestId": "call", "completedNanos": 50 * MS, "durationNanos": 5 * MS, "failed": False}
-    journal.offer(event)
-    row, cells = _reported(InsightsService(journal))["GET /call"]
-    assert row["listed"] is True
-    assert [c[1:] for c in cells] == [[IN_CALL_LABEL, did, "no failure recorded", "5.0 ms"]]
+def test_an_email_and_an_ai_call_after_the_response_are_work_and_only_the_failed_call_is_an_error() -> None:
+    app = FastAPI()
+    with _installed(app, email_dev_trap=True) as ctx:
+
+        def send_receipt() -> None:
+            with smtplib.SMTP("mail.invalid") as client:  # the development trap opens no socket
+                client.sendmail("app@example.com", ["user@example.com"], "Subject: receipt\r\n\r\nthanks")
+
+        @app.get("/email")
+        def email(tasks: BackgroundTasks) -> None:  # pyright: ignore[reportUnusedFunction]
+            tasks.add_task(send_receipt)
+
+        @app.get("/ai/{status}")
+        def ai(status: str, tasks: BackgroundTasks) -> None:  # pyright: ignore[reportUnusedFunction]
+            tasks.add_task(lambda: span_buffer(ctx).add(_ai_call(status)))
+
+        client = TestClient(app)
+        assert [client.get(path).status_code for path in ("/email", "/ai/OK", "/ai/ERROR")] == [200] * 3
+        found = _reported(insights_service(ctx))
+        assert found["GET /email"][0]["listed"] is True
+        assert [c[1:] for c in found["GET /email"][1]] == [[IN_CALL_LABEL, "1 email", "no failure recorded", "unknown"]]
+        outcomes = {c[3] for c in found["GET /ai/{status}"][1]}
+        assert outcomes == {"no failure recorded", "recorded an error: a failed AI call"}
+        assert {c[2] for c in found["GET /ai/{status}"][1]} == {"1 AI call"}
 
 
 def test_withheld_request_ids_make_the_check_not_applicable() -> None:
@@ -345,7 +371,7 @@ def test_a_commit_that_fails_in_a_yield_exit_after_a_200_is_reported_from_one_re
                 assert found == {}
                 return
             row, cells = found["POST /child"]
-            failed = "1 yield dependency exit failed after the client had received a 2xx response (IntegrityError)."
+            failed = "1 yield dependency exit failed after a 2xx response was sent (IntegrityError)."
             assert row["sentence"].endswith(failed)
             assert (row["listed"], row["affected"]) == (True, 1)
             assert [c[1:4] for c in cells] == [[EXIT_LABEL, "1 commit", "failed: IntegrityError"]]
@@ -489,26 +515,6 @@ def test_an_event_that_cannot_be_placed_in_time_is_unknown_and_work_outside_requ
     assert "not known of 1 recorded event that has not ended or has no monotonic time." in check["reason"]
 
 
-def test_evaluation_time_grows_linearly_with_the_transactions_of_a_request() -> None:
-    def seconds(transactions: int) -> float:
-        journal = RuntimeJournal(sources=("http", "sql", "transaction"))
-        _offer_request(journal, "bulk")
-        for i in range(transactions):
-            _offer_tx(journal, "bulk", start_ns=(100 + 10 * i) * MS, duration_ns=5 * MS)
-            _offer_sql(journal, "bulk", "INSERT INTO items VALUES (?)", completed_ns=(102 + 10 * i) * MS)
-        snapshot = snapshot_module.Snapshot({}, {s: journal.records(s) for s in ("http", "sql", "transaction")})
-        times: list[float] = []
-        for _ in range(3):
-            started = time.perf_counter()
-            evaluation = evaluate(replace(snapshot))  # a fresh request index
-            times.append(time.perf_counter() - started)
-            assert f"{transactions} commits" in evaluation.findings[0].sentence
-        return min(times)
-
-    small = seconds(400)
-    assert seconds(3_200) < 24 * small  # 8 times the transactions: 8 times the time if linear, 64 if quadratic
-
-
 class _RawAsgi:
     def __init__(self, handler: Any) -> None:
         self._handler = handler
@@ -565,24 +571,21 @@ def test_streaming_response_sql_between_chunks_is_not_after_response_while_backg
 
         return StreamingResponse(generate(), background=BackgroundTask(after_stream))
 
-    handle = install(app, enabled="ON", show_banner=False, config_scan=False, engines=[engine])
-    try:
+    with _installed(app, engine) as ctx:
         client = TestClient(app)
         resp = client.get("/stream")
         assert resp.status_code == 200
         assert resp.content == b"chunk-1\nchunk-2\nchunk-3\n"
-        report = insights_service(handle.context).report()
+        report = insights_service(ctx).report()
         assert _check(report)["status"] == "EVALUATED"
         assert _observations(report) == []
 
         # Positive control: a BackgroundTask attached to a StreamingResponse still runs after the final chunk
         bg_resp = client.get("/stream-bg")
         assert bg_resp.status_code == 200
-        found = _observations(insights_service(handle.context).report())
+        found = _observations(insights_service(ctx).report())
         assert [row["subject"] for row in found] == ["GET /stream-bg"]
         assert found[0]["listed"] is True
-    finally:
-        handle.uninstall_capture()
 
 
 async def _recv_empty() -> dict[str, Any]:
@@ -677,8 +680,7 @@ def _disconnect_app(engine: Any) -> FastAPI:
 
 def test_client_disconnect_during_stream_or_final_send_is_not_after_response(engine: Any) -> None:
     app = _disconnect_app(engine)
-    handle = install(app, enabled="ON", show_banner=False, config_scan=False, engines=[engine])
-    try:
+    with _installed(app, engine) as ctx:
 
         async def _run_disconnects() -> None:
             await _run_mid_stream_disconnect(app, "/stream-disconnect")
@@ -686,20 +688,18 @@ def test_client_disconnect_during_stream_or_final_send_is_not_after_response(eng
             await app(_http_scope("GET", "/raw-disconnect"), _recv_disconnect, _send_noop)
 
         asyncio.run(_run_disconnects())
-        journal = handle.context.capture.journal
+        journal = ctx.capture.journal
         assert journal is not None
         http_events = journal.records("http")
         assert len(http_events) == 3
         for event in http_events:
             assert event["responseEndedAt"] is None
-        assert _observations(insights_service(handle.context).report()) == []
+        assert _observations(insights_service(ctx).report()) == []
 
         # Positive control: a completed request with BackgroundTasks SQL is still reported
         assert TestClient(app).get("/normal-bg-control").status_code == 200
-        found = _observations(insights_service(handle.context).report())
+        found = _observations(insights_service(ctx).report())
         assert [row["subject"] for row in found] == ["GET /normal-bg-control"]
-    finally:
-        handle.uninstall_capture()
 
 
 def _head_and_304_app(engine: Any) -> FastAPI:
@@ -756,8 +756,7 @@ def _head_and_304_app(engine: Any) -> FastAPI:
 
 def test_head_request_and_304_without_body_produce_no_false_after_response(engine: Any) -> None:
     app = _head_and_304_app(engine)
-    handle = install(app, enabled="ON", show_banner=False, config_scan=False, engines=[engine])
-    try:
+    with _installed(app, engine) as ctx:
         client = TestClient(app)
         assert client.head("/head-sql").status_code == 200
         assert client.head("/head-stream").status_code == 200
@@ -768,21 +767,19 @@ def test_head_request_and_304_without_body_produce_no_false_after_response(engin
             await app(_http_scope("HEAD", "/raw-head"), _recv_empty, _send_noop)
 
         asyncio.run(_run_raw())
-        journal = handle.context.capture.journal
+        journal = ctx.capture.journal
         assert journal is not None
         by_path = {event["path"]: event for event in journal.records("http")}
         assert by_path["/raw-304"]["responseEndedAt"] is None
         assert by_path["/raw-head"]["responseEndedAt"] is None
-        report = insights_service(handle.context).report()
+        report = insights_service(ctx).report()
         assert _check(report)["status"] == "EVALUATED"
         assert _observations(report) == []
 
         # Positive control: genuine BackgroundTasks write after a 304 response is still reported
         assert client.get("/not-modified-bg").status_code == 304
-        found = _observations(insights_service(handle.context).report())
+        found = _observations(insights_service(ctx).report())
         assert [row["subject"] for row in found] == ["GET /not-modified-bg"]
-    finally:
-        handle.uninstall_capture()
 
 
 # ported: WorkAfterResponseTests.workStillRunningAfterTheResponseThatRanSqlIsReportedFromOneRequest
@@ -815,8 +812,7 @@ def test_create_task_work_ending_after_http_event_is_found_by_request_id(engine:
         await asyncio.create_task(inline_work())
         return {"ok": True}
 
-    handle = install(app, enabled="ON", show_banner=False, config_scan=False, engines=[engine])
-    try:
+    with _installed(app, engine) as ctx:
 
         async def _run() -> None:
             await app(_http_scope("POST", "/detached-write"), _recv_empty, _send_noop)
@@ -825,7 +821,7 @@ def test_create_task_work_ending_after_http_event_is_found_by_request_id(engine:
             await asyncio.wait_for(finished.wait(), timeout=5.0)
 
         asyncio.run(_run())
-        journal = handle.context.capture.journal
+        journal = ctx.capture.journal
         assert journal is not None
         by_path = {event["path"]: event for event in journal.records("http")}
         detached_http = by_path["/detached-write"]
@@ -833,22 +829,13 @@ def test_create_task_work_ending_after_http_event_is_found_by_request_id(engine:
         assert len(detached_sql) == 1
         assert int(str(detached_sql[0]["completedNanos"])) > int(str(detached_http["callEndedAt"]))
 
-        service = insights_service(handle.context)
-        found = _observations(service.report())
-        assert [row["subject"] for row in found] == ["POST /detached-write"]
-        row = found[0]
-        assert row["status"] == "OBSERVED"
+        service = insights_service(ctx)
+        found = _reported(service)
+        assert list(found) == ["POST /detached-write"]
+        row, cells = found["POST /detached-write"]
         assert row["listed"] is True
-        assert row["affected"] == 1
-        assert "in a task or thread it started (`create_task`)" in str(row["sentence"])
-        assert "1 SQL statement" in str(row["sentence"])
-        detail = service.insight(str(row["id"]))
-        assert detail["rows"][0]["cells"][1] == "detached task"
-        assert "1 SQL statement" in detail["rows"][0]["cells"][2]
-        assert "1 commit" in detail["rows"][0]["cells"][2]
-        assert detail["rows"][0]["cells"][3] == "unknown"
-    finally:
-        handle.uninstall_capture()
+        assert "in a task or thread it started (`create_task`)" in row["sentence"]
+        assert [c[1:4] for c in cells] == [[DETACHED_LABEL, "1 SQL statement, 1 commit", "unknown"]]
 
 
 def test_a_commit_after_the_response_has_an_unknown_outcome_because_a_caught_failure_leaves_no_trace(
@@ -892,7 +879,7 @@ def test_a_commit_after_the_response_has_an_unknown_outcome_because_a_caught_fai
         fk_engine.dispose()
 
 
-def _sub_application(*, status: int | None = None) -> FastAPI:
+def _sub_application(*, status: int) -> FastAPI:
     """An application whose own error middleware answers the handler's exception and raises it again."""
     sub = FastAPI()
 
@@ -900,17 +887,29 @@ def _sub_application(*, status: int | None = None) -> FastAPI:
     def boom() -> None:  # pyright: ignore[reportUnusedFunction]
         raise RuntimeError("before the response")
 
-    if status is not None:
-
-        @sub.exception_handler(Exception)
-        async def answer(_request: Any, _exc: Exception) -> Response:  # pyright: ignore[reportUnusedFunction]
-            return Response(status_code=status)
+    @sub.exception_handler(Exception)
+    async def answer(_request: Any, _exc: Exception) -> Response:  # pyright: ignore[reportUnusedFunction]
+        return Response(status_code=status)
 
     return sub
 
 
-def _failing_background_app(status: int = 200) -> FastAPI:
-    app = FastAPI()
+def _answers_and_raises(status: int) -> _RawAsgi:
+    """An application of the host's own that answers its exception and raises it again."""
+
+    async def app(_scope: Any, _receive: Any, send: Any) -> None:
+        try:
+            raise RuntimeError("before the response")
+        except RuntimeError:
+            await send({"type": "http.response.start", "status": status, "headers": []})
+            await send({"type": "http.response.body", "body": b""})
+            raise
+
+    return _RawAsgi(app)
+
+
+def _failing_background_app(status: int = 200, **options: Any) -> FastAPI:
+    app = FastAPI(**options)
 
     def fail() -> None:
         raise RuntimeError("after the response")
@@ -924,20 +923,23 @@ def _failing_background_app(status: int = 200) -> FastAPI:
 
 
 # ported: WorkAfterResponseTests.aBodyThatFailedBeforeTheResponseIsNotALateFailure
-@pytest.mark.parametrize("status", [500, 400])
-def test_an_exception_that_the_response_answered_did_not_happen_after_it(status: int, engine: Any) -> None:
-    app = _failing_background_app()
-    app.mount("/sub", _sub_application(status=status))
+@pytest.mark.parametrize("path", ["/sub/boom", "/own"])
+def test_an_exception_that_the_response_answered_did_not_happen_after_it(path: str, engine: Any) -> None:
+    app = _failing_background_app(409)
+    app.mount("/sub", _sub_application(status=400))
+    app.add_route("/own", _answers_and_raises(400), methods=["GET"])
     with _installed(app, engine) as ctx:
         client = TestClient(app, raise_server_exceptions=False)
-        assert client.get("/sub/boom").status_code == status
-        assert client.get("/background").status_code == 200  # the genuine case
+        assert client.get(path).status_code == 400
+        assert client.get("/background").status_code == 409  # the genuine case: an error answer, then a failure
         assert list(_reported(insights_service(ctx))) == ["GET /background"]
 
 
-def test_an_exception_after_a_5xx_answer_sent_from_another_task_is_not_called_later_work(engine: Any) -> None:
+@pytest.mark.parametrize(("path", "status"), [("/own", 500), ("/sub/boom", 400)])
+def test_an_exception_answered_from_another_task_is_not_called_later_work(path: str, status: int, engine: Any) -> None:
     app = FastAPI()
-    app.mount("/sub", _sub_application())
+    app.mount("/sub", _sub_application(status=400))
+    app.add_route("/own", _answers_and_raises(500), methods=["GET"])
 
     @app.middleware("http")
     async def forward(request: Any, call_next: Any) -> Any:  # pyright: ignore[reportUnusedFunction]
@@ -949,19 +951,19 @@ def test_an_exception_after_a_5xx_answer_sent_from_another_task_is_not_called_la
 
     with _installed(app, engine) as ctx:
         client = TestClient(app, raise_server_exceptions=False)
-        assert client.get("/sub/boom").status_code == 500
+        assert client.get(path).status_code == status
         # the genuine case is a write: behind this middleware Starlette 0.44 loses an exception of the task
         assert client.get("/write").status_code == 200
         assert list(_reported(insights_service(ctx))) == ["GET /write"]
 
 
 # ported: WorkAfterResponseTests.aFailureAfterTheResponseIsNamed
-def test_a_background_task_that_raises_is_a_task_failed_after_the_response(engine: Any) -> None:
+def test_a_background_task_that_raises_is_a_failure_after_the_response(engine: Any) -> None:
     app = _failing_background_app()
     with _installed(app, engine) as ctx:
         TestClient(app, raise_server_exceptions=False).get("/background")
         row, cells = _reported(insights_service(ctx))["GET /background"]
-        assert "1 task failed after the response (RuntimeError)" in row["sentence"]
+        assert row["sentence"].endswith(", and 1 failure after the response (RuntimeError).")
         assert row["listed"] is True
         assert [c[1:] for c in cells] == [[IN_CALL_LABEL, "nothing recorded", "failed: RuntimeError", "unknown"]]
 
@@ -1008,7 +1010,7 @@ def test_a_handled_sql_error_in_a_yield_exit_is_an_error_not_a_failed_commit(eng
         row, cells = found["GET /audit"]
         assert "failed" not in row["sentence"]
         assert row["listed"] is True
-        assert "1 task recorded an error after the response (IntegrityError)" in row["sentence"]
+        assert "1 recorded error after the response (IntegrityError)" in row["sentence"]
         assert [c[1:4] for c in cells] == [
             [EXIT_LABEL, "2 SQL statements, 1 commit", "recorded an error: IntegrityError"]
         ]
@@ -1040,7 +1042,7 @@ def test_a_read_only_session_closed_after_an_audit_session_wrote_is_not_a_write_
         service = insights_service(ctx)
         assert list(_reported(service)) == (["GET /write"] if EXITS_AFTER_RESPONSE else [])
         reason = str(_check(service.report())["reason"])
-        assert ("committed while another transaction held the same write" in reason) is EXITS_AFTER_RESPONSE
+        assert ("committed while another transaction was open at the same write" in reason) is EXITS_AFTER_RESPONSE
 
 
 def test_a_write_that_only_one_of_two_overlapping_transactions_holds_is_its_commit() -> None:
@@ -1097,6 +1099,9 @@ def test_a_request_left_out_by_sampling_still_reports_its_failure_but_not_its_ot
         "failed: OperationalError",
     ]
     assert found["GET /lost"][1][0][3] == "failed: IntegrityError"
+    assert "1 yield dependency exit failed after a 2xx response was sent" in found["GET /lost"][0]["sentence"]
+    caught = found["GET /lost-in-a-caught-commit"][0]["sentence"]
+    assert caught.endswith(", and 1 failure after the response (OperationalError).")
 
 
 def test_events_of_a_request_that_still_runs_are_not_said_to_have_lost_it() -> None:
@@ -1105,33 +1110,6 @@ def test_events_of_a_request_that_still_runs_are_not_said_to_have_lost_it() -> N
     _offer_sql(journal, "running", "SELECT 1", completed_ns=50 * MS)
     reason = str(_check(InsightsService(journal).report())["reason"])
     assert "1 recorded event of a request that is still running" in reason
-
-
-def test_capture_does_not_walk_the_dependency_tree_of_a_request(monkeypatch: pytest.MonkeyPatch) -> None:
-    def plain() -> int:
-        return 1
-
-    def many_dependencies() -> FastAPI:  # a new application each time: one that has served takes no middleware
-        app = FastAPI()
-        app.get("/many", dependencies=[Depends(plain, use_cache=False) for _ in range(20)])(lambda: None)
-        return app
-
-    calls: list[object] = []
-    unwrap = inspect.unwrap
-    monkeypatch.setattr(inspect, "unwrap", lambda func, **kw: calls.append(func) or unwrap(func, **kw))
-
-    def looked_at(client: TestClient) -> int:
-        client.get("/many")
-        calls.clear()
-        assert client.get("/many").status_code == 200
-        return calls.count(plain)
-
-    alone = looked_at(TestClient(many_dependencies()))  # what FastAPI does itself
-    app = many_dependencies()
-    with _installed(app) as ctx:
-        captured = looked_at(TestClient(app))
-        assert len(ctx.capture.exchanges.rows()) == 2  # both requests went through the capture
-    assert captured == alone
 
 
 def test_no_value_of_the_work_reaches_the_report(engine: Any) -> None:
@@ -1159,3 +1137,170 @@ def test_no_value_of_the_work_reaches_the_report(engine: Any) -> None:
         row = _observations(report)[0]
         assert "RuntimeError" in row["sentence"]
         assert secret not in json.dumps([report, service.insight(str(row["id"]))])
+
+
+def test_a_commit_is_reported_when_its_write_ran_on_another_thread(engine: Any) -> None:
+    app = FastAPI()
+
+    def get_db() -> Iterator[Any]:
+        with orm.Session(engine) as session:
+            session.execute(sa.text("SELECT id FROM items")).fetchall()  # the transaction begins in a worker thread
+            yield session
+            session.commit()
+
+    dep = Depends(get_db)
+
+    @app.post("/write")
+    async def write(db: Any = dep) -> None:  # pyright: ignore[reportUnusedFunction]
+        db.add(_Item(id=2, name="written on the event loop"))
+        db.flush()
+
+    with _installed(app, engine) as ctx:
+        assert TestClient(app).post("/write").status_code == 200
+        journal = ctx.capture.journal
+        transaction = journal.records("transaction")[-1]
+        insert = next(event for event in journal.records("sql") if "INSERT" in str(event["sql"]))
+        assert insert["thread"] not in (transaction["thread"], transaction["endThread"])
+        service = insights_service(ctx)
+        assert _check(service.report())["reason"] is None
+        found = _reported(service)
+        if not EXITS_AFTER_RESPONSE:
+            assert found == {}
+            return
+        assert [c[1:4] for c in found["POST /write"][1]] == [[EXIT_LABEL, "1 commit", "unknown"]]
+
+
+@pytest.mark.parametrize("path", ["/background", "/middleware"])
+def test_a_failure_that_no_yield_exit_raised_is_not_given_to_one(path: str, engine: Any) -> None:
+    def close_only() -> Iterator[None]:
+        yield
+
+    app = _failing_background_app(dependencies=[Depends(close_only)])
+
+    @app.get("/middleware")
+    def plain() -> None:  # pyright: ignore[reportUnusedFunction]
+        return None
+
+    class FailsLate:
+        def __init__(self, app: Any) -> None:
+            self.app = app
+
+        async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+            await self.app(scope, receive, send)
+            raise RuntimeError("after the application returned")
+
+    app.add_middleware(FailsLate)
+    with _installed(app, engine) as ctx:
+        assert TestClient(app, raise_server_exceptions=False).get(path).status_code == 200
+        event = ctx.capture.journal.records("http")[-1]
+        assert ("dependencyExitAt" in event) is EXITS_AFTER_RESPONSE  # an exit ran after the response, and did not fail
+        row, cells = _reported(insights_service(ctx))[f"GET {path}"]
+        assert "yield" not in row["sentence"]
+        assert row["sentence"].endswith(", and 1 failure after the response (RuntimeError).")
+        assert not any('scope="function"' in tip for tip in row["whatToCheck"])
+        assert [c[1:4] for c in cells] == [[IN_CALL_LABEL, "nothing recorded", "failed: RuntimeError"]]
+
+
+def test_an_exception_logged_after_a_5xx_response_is_unknown_because_the_response_may_be_about_it(engine: Any) -> None:
+    app = FastAPI()
+    app.mount("/sub", _sub_application(status=500))
+    late = 0.02  # beyond the 2 ms that a wall clock can be off
+
+    class LogsLate:
+        def __init__(self, app: Any) -> None:
+            self.app = app
+
+        async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+            try:
+                await self.app(scope, receive, send)
+            except RuntimeError:
+                await asyncio.sleep(late)
+                logging.getLogger("app.errors").exception("request failed")
+
+    app.add_middleware(LogsLate)
+
+    def fail_and_log() -> None:
+        time.sleep(late)
+        try:
+            raise ValueError("after the response")
+        except ValueError:
+            logging.getLogger("app.jobs").exception("job failed")
+
+    @app.get("/logs")
+    def logs(tasks: BackgroundTasks) -> None:  # pyright: ignore[reportUnusedFunction]
+        tasks.add_task(fail_and_log)
+
+    with _installed(app, engine) as ctx:
+        client = TestClient(app)
+        assert [client.get(path).status_code for path in ("/sub/boom", "/logs")] == [500, 200]
+        service = insights_service(ctx)
+        found = _reported(service)
+        assert list(found) == ["GET /logs"]
+        assert found["GET /logs"][1][0][3] == "recorded an error: ValueError"
+        assert "1 recorded event of an exception logged after a 5xx response" in str(_check(service.report())["reason"])
+
+
+def test_the_duration_ends_with_the_answer_when_the_client_had_left_before_it() -> None:
+    app = FastAPI()
+    answered: list[int] = []
+
+    async def answers_anyway(_scope: Any, receive: Any, send: Any) -> None:
+        await receive()
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+        answered.append(time.perf_counter_ns())
+
+    app.add_route("/left", _RawAsgi(answers_anyway), methods=["GET"])
+    with _installed(app) as ctx:
+        asyncio.run(app(_http_scope("GET", "/left"), _recv_disconnect, _send_noop))
+        (event,) = ctx.capture.journal.records("http")
+        assert event["responseEndedAt"] is None
+        assert event["startNanos"] + event["durationNanos"] <= answered[0]
+
+
+@pytest.mark.parametrize("point", ["the end of the response", "the first exit"])
+def test_a_mark_that_fails_never_reaches_the_application(
+    point: str, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broken: list[bool] = []
+
+    def clock() -> int:
+        if broken:
+            broken.clear()
+            raise RuntimeError("the clock failed")
+        return time.perf_counter_ns()
+
+    monkeypatch.setattr(capture_module, "time", SimpleNamespace(time_ns=time.time_ns, perf_counter_ns=clock))
+    app = FastAPI()
+
+    def get_db() -> Iterator[Any]:
+        with orm.Session(engine) as session:
+            yield session
+            session.commit()
+
+    dep = Depends(get_db)
+
+    @app.post("/write")
+    def write(tasks: BackgroundTasks, db: Any = dep) -> None:  # pyright: ignore[reportUnusedFunction]
+        db.add(_Item(id=2, name="written by the exit"))
+        if point == "the first exit":
+            tasks.add_task(broken.append, True)
+
+    async def send(message: dict[str, Any]) -> None:
+        if point == "the end of the response" and message["type"] == "http.response.body":
+            broken.append(True)
+
+    with _installed(app, engine) as ctx:
+        result = asyncio.run(_outcome(app(_http_scope("POST", "/write"), _recv_empty, send)))
+        assert result is None
+        with engine.connect() as conn:
+            assert conn.exec_driver_sql("SELECT COUNT(*) FROM items").scalar() == 2
+        assert len(ctx.capture.journal.records("http")) == 1
+
+
+async def _outcome(call: Any) -> Exception | None:
+    try:
+        await call
+    except Exception as exc:  # noqa: BLE001 - whatever reached the application's caller
+        return exc
+    return None

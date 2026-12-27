@@ -251,9 +251,7 @@ def test_work_after_response_not_applicable_when_no_evidence_source_is_recorded(
     run.request("GET /seed/work-after-response", 1)
     check = run.check("work-after-response")
     assert check["status"] == "NOT_APPLICABLE"
-    assert "none of the sql, transaction, exception, mail, ai, rest-client, and messaging sources" in str(
-        check["reason"]
-    )
+    assert "none of the sql, transaction, exception, mail, and ai sources" in str(check["reason"])
     assert all(o["kind"] != "work-after-response" for o in run.report()["observations"])  # type: ignore[attr-defined]
 
 

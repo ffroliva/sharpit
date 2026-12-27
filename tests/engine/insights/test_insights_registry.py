@@ -52,7 +52,7 @@ BOOTUI_KINDS = (
     ("ai-usage-by-route", "AI usage by route", "TRACE_ID", {"ai"}, set()),
     ("framework-warnings-by-route", "Framework warnings by route", REQ, {"log"}, set()),
     ("work-after-response", "Work after the response", REQ, {"http"},
-     {"sql", "transaction", "exception", "mail", "ai", "rest-client", "messaging"}),  # adapted: no Java executor agent
+     {"sql", "transaction", "exception", "mail", "ai"}),  # adapted: no Java executor agent, REST calls or messages
     ("changed-code-not-executed", "Changed code not executed", REQ, set(), set()),
 )  # fmt: skip
 
