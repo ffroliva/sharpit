@@ -600,7 +600,8 @@ def test_the_push_run_step_never_hides_a_red_run_or_an_untested_merge(
              "HEAD_SHA": "h", "HEAD_REF": "release/1"},
         capture_output=True, text=True, check=False,
     )  # fmt: skip
-    assert (done.returncode, output.read_text(encoding="utf-8")) == expected, done.stderr
+    result = (done.returncode, output.read_text(encoding="utf-8"))
+    assert result == expected, done.stderr
 
 
 def test_a_release_pull_request_keeps_its_own_sonar_analysis() -> None:

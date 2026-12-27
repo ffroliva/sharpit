@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import cast
 
-from sharpit.engine.appsource import source_file
+from sharpit.engine.appsource import ModuleInfo, source_file
 from sharpit.engine.collectors.security import (
     Inputs,
     RuleOutcome,
@@ -76,11 +76,12 @@ class _Scope:
         return ()
 
 
-def _imported(node: ast.Import | ast.ImportFrom) -> Iterator[tuple[str, str | None]]:
-    if isinstance(node, ast.Import):
-        for alias in node.names:
-            yield alias.asname or alias.name.partition(".")[0], _MODULE if alias.name == _MODULE else None
-        return
+def _imported(node: ast.Import) -> Iterator[tuple[str, str | None]]:
+    for alias in node.names:
+        yield alias.asname or alias.name.partition(".")[0], _MODULE if alias.name == _MODULE else None
+
+
+def _imported_from(node: ast.ImportFrom) -> Iterator[tuple[str, str | None]]:
     ours = node.level == 0 and node.module == _MODULE
     for alias in node.names:
         if alias.name != "*":
@@ -91,8 +92,10 @@ def _imported(node: ast.Import | ast.ImportFrom) -> Iterator[tuple[str, str | No
 
 def _bindings(node: ast.AST) -> Iterator[tuple[str, str | None]]:
     """The names one node binds in its scope, each with the part of hashlib it then holds."""
-    if isinstance(node, ast.Import | ast.ImportFrom):
+    if isinstance(node, ast.Import):
         yield from _imported(node)
+    elif isinstance(node, ast.ImportFrom):
+        yield from _imported_from(node)
     elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
         yield node.id, None
     elif isinstance(node, _NAMED) and node.name is not None:
@@ -132,6 +135,14 @@ def _inner_scope(node: ast.AST, scope: _Scope) -> _Scope | None:
     return _Scope(scope) if isinstance(node, _COMPREHENSIONS) else None
 
 
+def _bind_names(node: ast.AST, scope: _Scope, root: _Scope, order: int, certain: bool) -> None:
+    """Bind what ``node`` binds, a name that ``scope`` declares global in ``root``."""
+    for name, member in _bindings(node):
+        is_global = name in scope.global_names
+        home = root if is_global else scope
+        home.bind(name, order, member, certain=certain and not is_global)
+
+
 def _calls(tree: ast.Module) -> list[tuple[ast.Call, _Scope, int]]:
     """Every call with its scope and its place in the order of evaluation. No recursion: a long ``a + b + ...`` chain
     nests deeper than Python's stack."""
@@ -146,10 +157,7 @@ def _calls(tree: ast.Module) -> list[tuple[ast.Call, _Scope, int]]:
             calls.append((node, scope, order))
         elif isinstance(node, ast.Global):
             scope.global_names.update(node.names)
-        for name, member in _bindings(node):
-            is_global = name in scope.global_names
-            home = root if is_global else scope
-            home.bind(name, order, member, certain=certain and not is_global)
+        _bind_names(node, scope, root, order, certain)
         inner = _inner_scope(node, scope)
         inside = certain and not isinstance(node, _BLOCKS)
         for name, child in reversed(_children(node)):
@@ -190,6 +198,23 @@ def _use(call: ast.Call) -> str | None:
     return None if value is not None and value.value is False else "without usedforsecurity=False."
 
 
+def _weak_calls(module: ModuleInfo) -> Iterator[tuple[int, str | None]]:
+    """The line and the message of each call that asks for a weak digest, or may; no message when the algorithm is not
+    a literal."""
+    for call, scope, order in sorted(_calls(module.tree), key=lambda found: found[0].lineno):
+        function = _function(call, scope, order)
+        use = _use(call) if function is not None else None
+        if use is None:
+            continue
+        algorithm = _algorithm(call) if function == "new" else ""
+        if algorithm is None:
+            yield call.lineno, None
+        elif algorithm:
+            yield call.lineno, f"hashlib.{function} is called for {algorithm} {use}"
+        elif function != "new":
+            yield call.lineno, f"hashlib.{function} is called {use}"
+
+
 def weak_digests(inputs: Inputs) -> RuleOutcome:
     found: dict[str, Violation] = {}  # one finding per location
     unknown = ""  # the first place
@@ -197,17 +222,11 @@ def weak_digests(inputs: Inputs) -> RuleOutcome:
         if _MODULE not in module.imports:
             continue
         where = source_file(module)
-        for call, scope, order in sorted(_calls(module.tree), key=lambda found: found[0].lineno):
-            function = _function(call, scope, order)
-            use = _use(call) if function is not None else None
-            if use is None:
-                continue
-            algorithm = _algorithm(call) if function == "new" else ""
-            if algorithm is None:
-                unknown = unknown or f"{where} line {call.lineno}"
-            elif function != "new" or algorithm:
-                named = f" for {algorithm}" if algorithm else ""
-                violation = source_violation(where, call.lineno, f"hashlib.{function} is called{named} {use}")
+        for line, message in _weak_calls(module):
+            if message is None:
+                unknown = unknown or f"{where} line {line}"
+            else:
+                violation = source_violation(where, line, message)
                 found.setdefault(violation.target, violation)
     reason = (
         f"hashlib.new takes an algorithm that is not a literal (first at {unknown}), so whether it is weak is unknown."

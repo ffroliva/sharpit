@@ -138,8 +138,9 @@ def test_a_failed_pre_ping_that_reconnects_is_not_a_failed_checkout(tmp_path: Pa
     with handle.engine.connect() as conn:
         assert conn.connection.dbapi_connection is not driver
     assert [r.get("failed", False) for r in _records(handle)] == [False, False]
+    missing = sa.create_engine(f"sqlite:///{tmp_path / 'missing' / 'x.db'}")
     with pytest.raises(sa.exc.OperationalError):
-        sa.create_engine(f"sqlite:///{tmp_path / 'missing' / 'x.db'}").connect()
+        missing.connect()
     assert [r.get("failed", False) for r in _records(handle)] == [False, False, True]  # the control: a real failure
 
 
@@ -158,8 +159,9 @@ def test_a_pre_ping_error_that_names_its_engine_is_not_a_failed_checkout(is_pre_
 
 def test_a_failed_statement_is_not_a_failed_checkout(tmp_path: Path):
     handle = _install(sa.create_engine(f"sqlite:///{tmp_path / 's.db'}"))
+    statement = sa.text("select * from missing")
     with handle.engine.connect() as conn, pytest.raises(sa.exc.OperationalError):
-        conn.execute(sa.text("select * from missing"))
+        conn.execute(statement)
     assert [r.get("failed", False) for r in _records(handle)] == [False]
 
 
