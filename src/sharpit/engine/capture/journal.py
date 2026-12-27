@@ -403,6 +403,7 @@ class RuntimeJournal:
         self.before_read: Callable[[], None] = _nothing
         self._active_sources: frozenset[str] | None = self.sources
         self._evicted_traces: OrderedDict[str, None] = OrderedDict()
+        self._unsampled_ids: OrderedDict[str, None] = OrderedDict()
         self._lock = threading.RLock()
         self._clearing = threading.Lock()  # a clear walks what it dropped under this, never under the ring lock
         self._owned = cast("Any", self._lock)._is_owned  # whether THIS thread holds the lock
@@ -576,6 +577,15 @@ class RuntimeJournal:
         if len(traces) > _MAX_EVICTED_TRACES:
             traces.popitem(last=False)
 
+    def _remember_unsampled_id(self, request_id: str) -> None:
+        ids = self._unsampled_ids
+        if request_id in ids:
+            ids.move_to_end(request_id)
+            return
+        ids[request_id] = None
+        if len(ids) > _MAX_EVICTED_TRACES:
+            ids.popitem(last=False)
+
     def _lose(self, event: Mapping[str, object], at: int, now: int) -> None:
         """``EvidenceRing.lost`` for the oversize event, a cold path (the eviction loop does the same inline)."""
         started = _lost_start(event, at, now)
@@ -595,15 +605,31 @@ class RuntimeJournal:
         return self.sampler is None or not self._accepting or self.sampler.sample(method, path)
 
     def count_unsampled(
-        self, method: str, route: str | None, status: int, duration_ns: int, started_at: int, no_route: bool = False
+        self,
+        method: str,
+        route: str | None,
+        status: int,
+        duration_ns: int,
+        started_at: int,
+        no_route: bool = False,
+        request_id: str | None = None,
     ) -> None:
         """Count a finished request of which no event is kept (BootUI ``recordUnsampledRequest``). ``route`` is the
         matched template; ``started_at`` is epoch milliseconds; ``no_route`` as the event's ``noRoute``."""
         with self._lock:
             if self.accepts("http"):
                 self._route_totals.record(method, route, status, duration_ns, False, started_at, no_route)
+                if request_id:
+                    self._remember_unsampled_id(request_id)
             else:
                 self._dropped["http"] += 1
+
+    def was_unsampled(self, request_id: str | None) -> bool:
+        """Whether ``request_id`` belongs to a request that adaptive sampling left out."""
+        if not request_id:
+            return False
+        with self._lock:
+            return request_id in self._unsampled_ids
 
     def sql_cursor(self) -> int:
         """Return the SQL events accepted so far, at connection checkout."""

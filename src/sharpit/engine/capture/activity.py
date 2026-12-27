@@ -54,6 +54,7 @@ PROFILE_KEYS = (
     "approximate",
 )  # fmt: skip
 EVICTED = "Request is no longer in the buffer"
+LEFT_OUT_PROFILE = "Request was not recorded because adaptive sampling left it out"
 NO_SOURCE = "Live Activity has no source: request capture is not installed and no other source is available"
 APPROXIMATE = (
     "Some statements finished after the response was sent (for example in BackgroundTasks); they are listed here "
@@ -498,6 +499,9 @@ def request_profile(ctx: SharpitContext, request_id: str) -> dict[str, Any]:
     found, _ = _sources(ctx)
     row = found["requests"].get(request_id) if "requests" in found else None
     if row is None:
+        journal = ctx.capture.journal
+        if "requests" in found and journal is not None and journal.was_unsampled(request_id):
+            return _unavailable_profile(LEFT_OUT_PROFILE)
         return _unavailable_profile(EVICTED)
     request = {k: row[k] for k in EXCHANGE_KEYS}
     if not ctx.settings.panels["http-exchanges"].enabled:  # the headers belong to that panel (spec §7.4)

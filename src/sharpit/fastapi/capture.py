@@ -777,6 +777,7 @@ class CaptureMiddleware:
                                 finished - info.started_ns,
                                 started_epoch_ns // 1_000_000,
                                 no_route,
+                                request_id=info.id,
                             )
                         buffer = journal = None  # counted: no row and no event
                     if buffer is not None:

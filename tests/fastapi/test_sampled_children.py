@@ -675,6 +675,53 @@ def test_the_profile_of_a_request_says_that_its_routine_work_was_not_recorded(tm
     assert (NOT_SAMPLED_NOTE in notes) is not answer
 
 
+def test_looking_up_a_left_out_request_explains_sampling_while_evicted_keeps_buffer_text(tmp_path: Path) -> None:
+    world = World(
+        tmp_path,
+        Fixed(True),
+        http_exchanges_expose_request_id_header=True,
+        http_exchanges_max_exchanges=1,
+    )
+    first = world.client.get("/vets")
+    evicted_id = first.headers["x-sharpit-request-id"]
+    world.client.get("/vets")
+    world.journal.sampler = Fixed(False)
+    left_out = world.client.get("/vets")
+    left_out_id = left_out.headers["x-sharpit-request-id"]
+
+    evicted_profile = world.client.get(f"/sharpit/api/activity/request/{evicted_id}").json()
+    assert evicted_profile["available"] is False
+    assert evicted_profile["unavailableReason"] == "Request is no longer in the buffer"
+
+    left_out_profile = world.client.get(f"/sharpit/api/activity/request/{left_out_id}").json()
+    assert left_out_profile["available"] is False
+    assert left_out_profile["unavailableReason"] == "Request was not recorded because adaptive sampling left it out"
+
+    journal_profile = world.client.get(f"/sharpit/api/activity/request/{left_out_id}/journal").json()
+    assert journal_profile["available"] is False
+    assert (
+        journal_profile["unavailableReason"]
+        == f"The runtime journal did not record request {left_out_id} because adaptive sampling left it out."
+    )
+
+
+def test_looking_up_a_left_out_request_under_metadata_only_does_not_echo_its_id(tmp_path: Path) -> None:
+    world = World(
+        tmp_path,
+        Fixed(False),
+        http_exchanges_expose_request_id_header=True,
+        expose_values="METADATA_ONLY",
+    )
+    left_out_id = world.client.get("/vets").headers["x-sharpit-request-id"]
+    journal_profile = world.client.get(f"/sharpit/api/activity/request/{left_out_id}/journal").json()
+    assert journal_profile["available"] is False
+    assert left_out_id not in journal_profile["unavailableReason"]
+    assert (
+        journal_profile["unavailableReason"]
+        == "The runtime journal did not record this request because adaptive sampling left it out."
+    )
+
+
 @pytest.mark.parametrize("sampler", [None, Fixed(True)], ids=["no-sampler", "sampled"])
 def test_a_sampled_request_records_its_work(tmp_path: Path, sampler: RequestSampler | None) -> None:
     world = World(tmp_path, sampler)
