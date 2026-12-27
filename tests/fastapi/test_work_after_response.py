@@ -1102,14 +1102,13 @@ def test_events_of_a_request_that_still_runs_are_not_said_to_have_lost_it() -> N
 
 
 def test_capture_does_not_walk_the_dependency_tree_of_a_request(monkeypatch: pytest.MonkeyPatch) -> None:
-    app = FastAPI()
-
     def plain() -> int:
         return 1
 
-    @app.get("/many", dependencies=[Depends(plain, use_cache=False) for _ in range(20)])
-    def many() -> None:  # pyright: ignore[reportUnusedFunction]
-        return None
+    def many_dependencies() -> FastAPI:  # a new application each time: one that has served takes no middleware
+        app = FastAPI()
+        app.get("/many", dependencies=[Depends(plain, use_cache=False) for _ in range(20)])(lambda: None)
+        return app
 
     calls: list[object] = []
     unwrap = inspect.unwrap
@@ -1121,9 +1120,12 @@ def test_capture_does_not_walk_the_dependency_tree_of_a_request(monkeypatch: pyt
         assert client.get("/many").status_code == 200
         return calls.count(plain)
 
-    alone = looked_at(TestClient(app))  # what FastAPI does itself
-    with _installed(app):
-        assert looked_at(TestClient(app)) == alone
+    alone = looked_at(TestClient(many_dependencies()))  # what FastAPI does itself
+    app = many_dependencies()
+    with _installed(app) as ctx:
+        captured = looked_at(TestClient(app))
+        assert len(ctx.capture.exchanges.rows()) == 2  # both requests went through the capture
+    assert captured == alone
 
 
 def test_no_value_of_the_work_reaches_the_report(engine: Any) -> None:
