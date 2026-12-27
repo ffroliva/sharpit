@@ -61,6 +61,8 @@ def identify(conn: Any, budget: ReadBudget, masker: Masker) -> Server:
 
 
 def _rows(conn: Any, budget: ReadBudget, sql: str, cap: int) -> list[Row]:
+    if budget.exhausted():
+        raise TimeoutError(queries.out_of_time(_METADATA))
     rows = queries.read(conn, sql, {}, cap, budget)
     if rows.reason:
         raise TimeoutError(queries.out_of_time(_METADATA))

@@ -111,8 +111,17 @@ def test_an_error_without_an_oracle_code_is_raised() -> None:
 
 
 def test_the_end_of_the_time_budget_does_not_deny_that_the_server_is_oracle() -> None:
+    conn = FakeOracleConnection(_banner(BANNER) | {queries.SESSION_CONTEXT: CONTEXT})
     with pytest.raises(TimeoutError, match="missing rows are unknown"):
-        _identify(_banner(BANNER), looks=0)
+        identity.identify(conn, budget(0), Masker(Exposure.MASKED, True))
+    assert conn.sent == []
+
+
+def test_a_spent_budget_stops_the_fallback_after_a_denied_version_view() -> None:
+    conn = FakeOracleConnection({queries.VERSION_V_DOLLAR: DENIED, queries.SESSION_CONTEXT: CONTEXT})
+    with pytest.raises(TimeoutError, match="missing rows are unknown"):
+        identity.identify(conn, budget(1), Masker(Exposure.MASKED, True))
+    assert [sql for sql, _binds in conn.sent] == [queries.VERSION_V_DOLLAR]
 
 
 def test_a_session_without_a_row_is_an_error() -> None:
