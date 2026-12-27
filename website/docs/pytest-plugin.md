@@ -57,7 +57,7 @@ Pass `--sharpit-http-security` and build each test client from `sharpit_http_obs
 
 ## Count gates and the marker
 
-The `test-runtime` advisor evaluates five gates during the test's `call` phase.
+The `test-runtime` advisor evaluates six gates during the test's `call` phase. `sharpit.secret-output` also reads the setup's output.
 
 | Rule ID | Fails when | Severity |
 |---|---|---|

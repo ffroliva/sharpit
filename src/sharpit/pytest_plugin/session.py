@@ -97,7 +97,7 @@ def pytest_runtest_makereport(item: Any, call: Any) -> Any:
                 return
         else:
             record_call_completion(test, report_obj)
-        test.outcome = report_obj.outcome
+            test.outcome = report_obj.outcome
         budget = plugin.budget_for(
             item,
             state.options.max_queries,

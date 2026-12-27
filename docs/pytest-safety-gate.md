@@ -136,7 +136,8 @@ where it appeared, never the value.
 - A baseline does not record the log level. Compare runs with the same `log_level`: with a higher one, a leak that is
   still there is reported as fixed.
 - A value used as a parametrize argument is part of the test id, and the report shows test ids.
-- Not read: output that a test captures itself (`capsys`, `capfd`, `subtests`), output of a fixture's teardown, Python
+- Not read: output that a test captures itself (`capsys`, `capfd`, `subtests`), output of a fixture's teardown,
+  output written while a test module is imported, Python
   warnings, log records of a logger with `propagate = False`, and values passed to a log call through `extra=`.
 - The setup output of a shared fixture belongs to the test that ran the fixture first. With another test order or with
   `pytest-xdist`, the finding can move to another test, and a baseline then reports it as new.

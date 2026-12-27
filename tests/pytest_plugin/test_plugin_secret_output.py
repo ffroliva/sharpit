@@ -169,6 +169,14 @@ def test_setup_output_is_read_when_the_test_never_runs(pytester: pytest.Pytester
     assert len(findings) == 1
 
 
+def test_a_setup_error_keeps_its_outcome_in_report_only_mode(pytester: pytest.Pytester) -> None:
+    body = "import pytest\n@pytest.fixture\ndef app():\n    print(VALUE)\n    raise OSError\ndef test_a(app): pass\n"
+    _, findings = _run(pytester, body, "--sharpit-report-only")
+    assert len(findings) == 1
+    report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
+    assert [t["outcome"] for t in report["tests"]] == ["error"]
+
+
 @pytest.mark.parametrize(
     "line",
     [
