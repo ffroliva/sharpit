@@ -47,15 +47,14 @@ _KINDS = re.compile(
 )
 # Another language inside those kinds, where ``"x"`` is a string or ``//`` a comment, and what no statement holds
 _OTHER_LANGUAGE = re.compile(
-    r"""[`\\]|//|\{\{|jdbc:|\bmle\b|\blanguage[ ]java|\baccess[ ]parameters\b|\bselect[ ]ai[ ](?!from\b)\w
-    |\[[^\[\]"]*\"""",
-    re.VERBOSE | re.IGNORECASE,
+    r"[`\\]|//|jdbc:|\bmle\b|\blanguage java|\baccess parameters\b|\bselect ai (?!,)", re.IGNORECASE
 )
 # What follows holds one password or several, quoted or not: ``REPLACE old``, a second user, a second link
 _PASSWORDS = re.compile(r"\b(identified by)(?![\w$#]).*", re.IGNORECASE)
 _QUOTED_AFTER_BY = re.compile(r'(?<!")\b(by) ?"[^"]*"', re.IGNORECASE)
 _JSON = re.compile(r"json|[\[{]", re.IGNORECASE)
 _MEMBER = re.compile(r': ?(?:[0-9]+|"[^"]*")')  # with JSON in the text a value, no bind variable and no name
+_JSON_VALUE = re.compile(r"json ?[\[{]", re.IGNORECASE)  # written as JSON, where ``"x"`` may be meant as a string
 _IN_LIST = re.compile(r"\b(in) ?\( ?\?(?: ?, ?\?)+ ?\)", re.IGNORECASE)
 
 
@@ -129,6 +128,8 @@ def _scrub(raw: str, cut: bool) -> str | None:
         return None
     if _JSON.search(text):
         text = _MEMBER.sub(":?", text)
+    if _JSON_VALUE.search(text):
+        text = re.sub('"[^"]*"', "?", text)
     text = _QUOTED_AFTER_BY.sub(r"\1 ?", _PASSWORDS.sub(r"\1 ?", text))
     return _IN_LIST.sub(r"\1 (?)", text)
 
