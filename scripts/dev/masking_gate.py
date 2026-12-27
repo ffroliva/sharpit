@@ -456,7 +456,9 @@ def a2_report(
 ) -> int:
     total: collections.Counter[str] = collections.Counter()
     shortest: dict[str, tuple[str, str, str | None, str | None]] = {}
+    judged_oracle = False
     for row, old, new in zip(data, old_rows, new_rows, strict=True):
+        judged_oracle = judged_oracle or new["oracle"] is not None
         hits = a2_hits(row["s"], old, new, row.get("ss", ()), row.get("os", ()))
         total += hits
         for surface in +hits:
@@ -469,8 +471,11 @@ def a2_report(
         print(f"    was {was!r:.200}\n    now {now!r:.200}")
     for surface in A2_SURFACES:
         print(f"  {surface:10} {total[surface]:6} secrets shown that the baseline hid")
-    print(f"A2 {'PASS' if not total else 'FAIL'}: {sum(total.values())} secrets back")
-    return int(bool(total))
+    if not judged_oracle:
+        print("  the candidate showed no Oracle text, so that surface was not judged")
+    failed = bool(total) or not judged_oracle
+    print(f"A2 {'FAIL' if failed else 'PASS'}: {sum(total.values())} secrets back")
+    return int(failed)
 
 
 def a7_report(

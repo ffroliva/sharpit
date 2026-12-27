@@ -113,6 +113,13 @@ def test_a_baseline_may_have_no_oracle_module(monkeypatch: pytest.MonkeyPatch) -
     assert gate.oracle_text("baseline") is None
 
 
+@pytest.mark.parametrize(("text", "code"), [(None, 1), ("select a from t", 0)], ids=["no text", "a text"])
+def test_the_gate_fails_when_the_candidate_showed_no_oracle_text(text: str | None, code: int) -> None:
+    row = {"s": [], "t": "", "st": "", "ot": "select a from t", "ss": (), "os": ()}
+    surfaces = dict.fromkeys(gate.A2_SURFACES)
+    assert gate.a2_report([row], [surfaces], [{**surfaces, "oracle": text}]) == code
+
+
 def test_every_a2_row_carries_an_oracle_statement_with_its_markers() -> None:
     rows = gate.with_statements(gate.corpus(7, 40), 7)
     assert all(row.get("os") and all(marker in row["ot"] for marker in row["os"]) for row in rows)
