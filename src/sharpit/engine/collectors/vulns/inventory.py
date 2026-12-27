@@ -195,6 +195,7 @@ class Package:
     license: dict[str, Any] = field(
         default_factory=lambda: {"entries": [], "incomplete": False}, compare=False, hash=False
     )
+    raw_name: str | None = field(default=None, compare=False, hash=False)
 
 
 def inventory(source: Callable[[], Iterable[Distribution]] = distributions) -> list[Package]:
@@ -215,7 +216,7 @@ def inventory(source: Callable[[], Iterable[Distribution]] = distributions) -> l
         seen.add((name, version))
         license_evidence = _license_evidence(metadata)
         license_evidence["incomplete"] |= lossy
-        packages.append(Package(name, version, _location(dist), license_evidence))
+        packages.append(Package(name, version, _location(dist), license_evidence, raw_name))
     return packages
 
 

@@ -146,7 +146,7 @@ def _outcome(status: int | None, failed: bool, cancelled: bool, disconnected: bo
     return 500, True  # returned without a response: the server answers 500
 
 
-class _request_end_guard:  # noqa: N801 - a context manager, entered several times a request: cheaper than a generator
+class _request_end_guard:  # noqa: N801 - entered several times a request; cheaper than a generator's context manager
     """``lost``: the context whose http completion a failure here loses (counted as an http drop)."""
 
     __slots__ = ("_lost", "_wiring")

@@ -109,12 +109,13 @@ def test_a_read_session_closed_without_a_commit_still_counts_as_the_read() -> No
 
 def test_a_retry_after_a_failed_write_is_not_a_read_then_write() -> None:
     engine = _engine()
+    refused = sa.update(Customer).values(balance=5000)
 
     def work() -> None:
         with Session(engine) as session:
             session.scalars(sa.select(Customer.balance)).all()
             with pytest.raises(sa.exc.IntegrityError):
-                session.execute(sa.update(Customer).values(balance=5000))
+                session.execute(refused)
         with Session(engine) as session:
             session.scalars(sa.select(Customer.balance)).all()
             session.execute(sa.update(Customer).values(balance=5))

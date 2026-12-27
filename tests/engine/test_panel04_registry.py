@@ -67,7 +67,8 @@ def test_every_0_4_panel_is_registered_behind_its_flag(monkeypatch: pytest.Monke
 
 
 def test_the_pools_panel_is_the_only_one_with_a_tool_module_and_no_route_module() -> None:
-    assert (*panels04.MODULE_PANEL_IDS, "database-connection-pools") == panels04.TOOL_MODULE_IDS
+    tool_modules = panels04.TOOL_MODULE_IDS
+    assert tool_modules == (*panels04.MODULE_PANEL_IDS, "database-connection-pools")
 
 
 def test_tool_only_module_id_adds_tools_without_importing_route_module(

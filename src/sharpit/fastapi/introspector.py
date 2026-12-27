@@ -8,7 +8,7 @@ import re
 import sys
 import sysconfig
 import types
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -255,6 +255,12 @@ def _consumes(route: object) -> str | None:
 
 def _framework(handler: str) -> bool:
     return handler.partition(":")[0].partition(".")[0] in ("fastapi", "starlette", "sharpit")
+
+
+def _backend_types(wrappers: Sequence[object]) -> list[str]:
+    """The backend type of each ``AuthenticationMiddleware`` in ``wrappers``."""
+    backends = [_attrs(w).get("backend") for w in wrappers if issubclass(type(w), AuthenticationMiddleware)]
+    return [_dotted(type(backend)) for backend in backends if backend is not None]
 
 
 def _served_as_is(app: object) -> bool:
@@ -680,7 +686,8 @@ class FastApiIntrospector:
 
     def _row(self, info: RouteInfo) -> RouteInfo:
         """The one place a declared path is masked; the template as written stays beside it, for matching only."""
-        return replace(info, path=self.shown(info.path), declared=info.path)
+        masked: RouteInfo = replace(info, path=self.shown(info.path), declared=info.path)
+        return masked
 
     @staticmethod
     def _leaf(route: BaseRoute, prefix: str, host: str | None) -> RouteInfo:
@@ -808,12 +815,7 @@ class FastApiIntrospector:
                 # the wrapper's types join the stack; the walk goes on in the sub-app it wraps (nested mounts)
                 wrappers, inner = wrapped_middleware(child)
                 mount_names = wrappers if is_mount else ()
-                self._mount_backends.extend(
-                    _dotted(type(backend))
-                    for w in wrappers
-                    if issubclass(type(w), AuthenticationMiddleware)
-                    and (backend := _attrs(w).get("backend")) is not None
-                )
+                self._mount_backends.extend(_backend_types(wrappers))
                 self._chains(
                     inner,
                     (prefix or "") + child_path,

@@ -253,6 +253,13 @@ def _dispatch_name(dispatch: object) -> str:
     return str(named.__name__)
 
 
+def _dispatch_names(entry: object) -> list[str]:
+    """The name of the dispatch function a ``BaseHTTPMiddleware`` entry holds; empty when it holds none."""
+    options: object = attrs(entry).get("kwargs")
+    dispatch = cast("dict[str, object]", options).get("dispatch") if type(options) is dict else None
+    return [] if dispatch is None else [_dispatch_name(dispatch)]
+
+
 def stack_middleware(app: object) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
     """(middleware, auth backends) as dotted class names, outermost first, and the dispatch function names.
 
@@ -269,10 +276,7 @@ def stack_middleware(app: object) -> tuple[tuple[str, ...], tuple[str, ...], tup
             continue
         names.append(dotted(cls))
         if cls is BaseHTTPMiddleware:
-            options: object = attrs(entry).get("kwargs")
-            dispatch = cast("dict[str, object]", options).get("dispatch") if type(options) is dict else None
-            if dispatch is not None:
-                dispatches.append(_dispatch_name(dispatch))
+            dispatches += _dispatch_names(entry)
         if isinstance(cls, type) and issubclass(cls, AuthenticationMiddleware):
             backend = _backend(entry)
             if backend is not None:

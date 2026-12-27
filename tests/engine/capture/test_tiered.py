@@ -305,4 +305,5 @@ def test_no_reader_sees_more_rows_than_the_capacity():
 @pytest.mark.parametrize(("share", "expected"), [(25, (2, 2)), (50, (5, 4)), (100, (9, 0)), (0, (0, 0))])
 def test_the_two_reserves_leave_a_slot_for_the_newest_row(share: int, expected: tuple[int, int]):
     buffer = TieredBuffer[str](10, share)
-    assert (buffer.reserved_capacity, buffer.request_reserved_capacity) == expected
+    reserves = (buffer.reserved_capacity, buffer.request_reserved_capacity)
+    assert reserves == expected

@@ -115,6 +115,10 @@ pytestmark = [
     pytest.mark.bootui("prop:bootui.vulnerabilities.nexus-iq.stage-id"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.nexus-iq.token"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.nexus-iq.username"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.snyk.api-version"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.snyk.base-uri"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.snyk.org-id"),
+    pytest.mark.bootui("prop:bootui.vulnerabilities.snyk.token"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.osv-base-uri"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.osv-enabled"),
     pytest.mark.bootui("prop:bootui.vulnerabilities.provider"),
@@ -182,6 +186,9 @@ _TEXT_FIELDS = {
     "vulnerabilities_nexus_iq_stage_id",
     "vulnerabilities_nexus_iq_token",
     "vulnerabilities_nexus_iq_username",
+    "vulnerabilities_snyk_api_version",
+    "vulnerabilities_snyk_org_id",
+    "vulnerabilities_snyk_token",
 }
 
 

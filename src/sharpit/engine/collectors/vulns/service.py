@@ -60,6 +60,7 @@ from sharpit.engine.collectors.vulns.provider import (
     unknown_provider,
 )
 from sharpit.engine.collectors.vulns.provider_support import ProviderSpec, partial_message
+from sharpit.engine.collectors.vulns.snyk import SNYK_ID, SNYK_NAME, create_snyk
 from sharpit.engine.collectors.vulns.vex import CycloneDxVexFile, VexError, VulnerabilityTriage
 from sharpit.engine.masking import Masker
 from sharpit.engine.singleflight import SingleFlight
@@ -81,10 +82,10 @@ def _osv(settings: SharpitSettings) -> VulnerabilityProvider:
 
 
 PROVIDERS: tuple[ProviderSpec, ...] = (
-    ProviderSpec(OSV_ID, DEFAULT_SCANNER, ("", "osv.dev"), _osv),
-    ProviderSpec(NEXUS_IQ_ID, NEXUS_IQ_NAME, factory=create_nexus_iq),
-    ProviderSpec(DEPENDENCY_TRACK_ID, DISPLAY_NAME, factory=create_dependency_track),
-    ProviderSpec("snyk", "Snyk"),
+    ProviderSpec(OSV_ID, DEFAULT_SCANNER, _osv, ("", "osv.dev")),
+    ProviderSpec(NEXUS_IQ_ID, NEXUS_IQ_NAME, create_nexus_iq),
+    ProviderSpec(DEPENDENCY_TRACK_ID, DISPLAY_NAME, create_dependency_track),
+    ProviderSpec(SNYK_ID, SNYK_NAME, create_snyk),
 )
 
 
@@ -94,14 +95,7 @@ def select_provider(settings: SharpitSettings, masker: Masker) -> VulnerabilityP
     name = configured.strip().lower()
     spec = next((s for s in PROVIDERS if name == s.id or name in s.aliases), None)
     if spec is None:
-        return unknown_provider(configured, masker, ", ".join(s.id for s in PROVIDERS if s.factory is not None))
-    if spec.factory is None:
-        return DisabledProvider(
-            spec.id,
-            spec.display_name,
-            f"{spec.display_name} scanning is not available in this version of sharpit. "
-            f"Set SHARPIT_VULNERABILITIES_PROVIDER={OSV_ID} to scan with {DEFAULT_SCANNER}.",
-        )
+        return unknown_provider(configured, masker, ", ".join(s.id for s in PROVIDERS))
     return spec.factory(settings)
 
 
@@ -312,15 +306,9 @@ class VulnerabilityService:
             return ""
         result = self._epss.scores(cves, deadline)
         for finding in findings:
-            best: tuple[str, tuple[float, float]] | None = None
-            for cve in _cve_ids(finding):
-                score = result.scores.get(cve)
-                if score is not None and (
-                    best is None or score[0] > best[1][0] or (score[0] == best[1][0] and cve < best[0])
-                ):
-                    best = (cve, score)
+            best = _best_score(finding, result.scores)
             if best is not None:
-                finding.epss_score, finding.epss_percentile = best[1]
+                finding.epss_score, finding.epss_percentile = best
         tail = (
             "enrichment was incomplete or unavailable." if result.failed else "remaining CVEs have no available data."
         )
@@ -334,6 +322,16 @@ def _not_scanned_message(scanner: str) -> str:
 def _cve_ids(finding: Finding) -> list[str]:
     """The finding's own id (OSV records may be CVE records) then its aliases, canonical and distinct."""
     return list(dict.fromkeys(c for c in map(canonical_cve_id, [finding.id, *finding.aliases]) if c is not None))
+
+
+def _best_score(finding: Finding, scores: Mapping[str, tuple[float, float]]) -> tuple[float, float] | None:
+    """The score and percentile of the finding's highest-scored CVE; the id that sorts first decides between equals."""
+    best: tuple[str, tuple[float, float]] | None = None
+    for cve in _cve_ids(finding):
+        score = scores.get(cve)
+        if score is not None and (best is None or score[0] > best[1][0] or (score[0] == best[1][0] and cve < best[0])):
+            best = (cve, score)
+    return None if best is None else best[1]
 
 
 # --- rendering (DependencyReports.report / applyDismissals / evidence) ---

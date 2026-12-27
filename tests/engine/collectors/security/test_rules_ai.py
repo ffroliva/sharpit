@@ -404,6 +404,7 @@ def test_versioned_and_openai_compatible_paths_are_classified(run_rule: RuleRun,
         "/chatham",
         "/v1/chatham",
         "/v1/chatbot",
+        "/v\u0661/chat",  # a digit of another script is no version
         "/v1/items/chat",
         "/items/v1/chat",
         "/version1/chat",
