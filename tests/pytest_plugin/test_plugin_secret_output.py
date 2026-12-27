@@ -80,7 +80,8 @@ def test_which_output_is_read_and_which_test_is_blamed(pytester: pytest.Pytester
     body, option, outcomes, blamed = CASES[case]
     result, findings = _run(pytester, f"import logging, pytest, sys\n{body}\n", *option.split())
     counts = result.parseoutcomes()
-    assert {name: counts.get(name) for name in outcomes.split()} == dict.fromkeys(outcomes.split(), 1)
+    expected = {"errors": 0, **dict.fromkeys(outcomes.split(), 1)}
+    assert {name: counts.get(name, 0) for name in expected} == expected
     found = sorted(f"{finding['testNodeId'].rpartition('_')[2]} {finding['target']}" for finding in findings)
     if "a log" in blamed:  # a handler that another test left on the root logger repeats the line on stderr
         found = [line for line in found if line != "a stderr"]
