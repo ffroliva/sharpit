@@ -237,11 +237,10 @@ def a2_hits(
     """Per surface: the secrets the candidate shows on a surface where the baseline hid them. A statement surface is
     judged on its statement's markers, ``statement_secrets``, and ``oracle`` on ``oracle_secrets``."""
     hits: collections.Counter[str] = collections.Counter()
+    own = {**dict.fromkeys(STATEMENT_FIELDS, statement_secrets), ORACLE_FIELD: oracle_secrets}
     for surface in A2_SURFACES:
         if surface in old and surface in new:
-            judged = statement_secrets if surface in STATEMENT_FIELDS else secrets
-            if surface == ORACLE_FIELD:
-                judged = oracle_secrets
+            judged = own.get(surface, secrets)
             hits[surface] += sum(leaked(secret, old[surface], new[surface]) is not None for secret in judged)
     return hits
 
@@ -301,10 +300,13 @@ def resolve(role: str, available: Iterable[str]) -> dict[str, str]:
 
 
 def oracle_text(role: str) -> Callable[..., str | None] | None:
-    """The function behind the ``oracle`` surface."""
+    """The function behind the ``oracle`` surface. Only a baseline may lack it: a candidate without it would show
+    nothing and pass."""
     try:
         from sharpit.engine.collectors.oracle.querytext import oracle_query_text  # noqa: PLC0415
     except ImportError:
+        if role != "baseline":
+            raise
         return None
     return oracle_query_text
 
