@@ -67,7 +67,7 @@ def partial_message(name: str, reasons: Sequence[str]) -> str:
 
 
 def limit_reasons(limited: bool, expired: bool) -> list[str]:
-    """The first reasons of BootUI ``buildMessage``, the same in each provider."""
+    """The limit and deadline reasons of BootUI ``buildMessage`` for the credentialed providers."""
     reasons: list[str] = []
     if limited:
         reasons.append("configured package or advisory limits were applied")

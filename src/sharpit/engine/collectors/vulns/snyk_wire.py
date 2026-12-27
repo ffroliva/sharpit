@@ -62,11 +62,11 @@ def package_url(package: Package) -> str:
 
 
 def read_page(answer: dict[str, Any], package: Package) -> Page | None:
-    """None for an answer without a list of issues, or about another package."""
+    """None for an answer without a list of issues, with errors, or about another package."""
     own = coordinate(package.name, package.version)
     meta = as_object(answer.get("meta"))
     named = _coordinate(as_object(meta.get("package")))
-    if not isinstance(answer.get("data"), list) or named not in (None, own):
+    if not isinstance(answer.get("data"), list) or answer.get("errors") or named not in (None, own):
         return None
     findings: list[Finding] = []
     issues = objects(answer["data"])
@@ -130,9 +130,22 @@ def next_query(link: str, base_uri: str, path: str) -> Mapping[str, str] | None:
         own.add(path)
     elif (parts.scheme, parts.netloc.lower()) != (base.scheme, base.netloc.lower()):
         return None
-    if unquote(parts.path) not in set(map(unquote, own)):
+    if not any(_same_path(parts.path, candidate) for candidate in own):
         return None
     return dict(parse_qsl(parts.query, keep_blank_values=True)) or None
+
+
+def _same_path(actual: str, expected: str) -> bool:
+    """Path equality with percent-decoding, comparing only the organization UUID without regard to case."""
+    left, right = unquote(actual), unquote(expected)
+    if left == right:
+        return True
+    prefix, sep, tail = right.rpartition("/orgs/")
+    if not sep or not left.startswith(prefix + sep):
+        return False
+    left_org, _, left_rest = left[len(prefix) + len(sep) :].partition("/")
+    right_org, _, right_rest = tail.partition("/")
+    return left_org.casefold() == right_org.casefold() and left_rest == right_rest
 
 
 def _finding(issue_id: str, attributes: dict[str, Any], coordinates: list[dict[str, Any]], installed: str) -> Finding:

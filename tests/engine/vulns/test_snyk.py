@@ -267,6 +267,30 @@ def test_a_link_to_the_same_issues_is_followed(link: Any, serve: Serve, scan: Sn
 
 
 @pytest.mark.parametrize(
+    ("configured_org", "link_org"),
+    [(ORG.upper(), ORG.lower()), (ORG.lower(), ORG.upper())],
+    ids=["configured upper link lower", "configured lower link upper"],
+)
+def test_a_next_link_with_organization_id_in_another_case_is_followed(
+    configured_org: str, link_org: str, serve: Serve, scan: SnykScan
+) -> None:
+    link = f"{issues_path().replace(ORG, link_org)}?offset=1"
+    server = serve(Snyk(lib=[answer(issue("A-1"), link=link), answer(issue("A-2"))]))
+    report = scan(server, ORG_ID=configured_org)
+    assert report["scan"]["status"] == "SCANNED"
+    assert ids(report) == ["A-1", "A-2"]
+
+
+def test_a_next_link_with_package_name_in_another_case_is_refused(serve: Serve, scan: SnykScan) -> None:
+    link = f"{issues_path('LIB')}?offset=1"
+    server = serve(Snyk(lib=[answer(issue("A-1"), link=link), answer(issue("A-2"))]))
+    report = scan(server)
+    assert report["scan"]["status"] == "PARTIAL"
+    assert ids(report) == ["A-1"]
+    assert len(server.requests) == 1
+
+
+@pytest.mark.parametrize(
     "link",
     [
         "https://{host}{rest}?offset=1",
@@ -447,6 +471,19 @@ def test_an_answer_without_a_list_is_an_error(body: object, serve: Serve, scan: 
     assert report["scan"]["message"] == (
         f"{NAME} scan failed: {QUERY} did not return the issues of the requested package."
     )
+
+
+def test_an_answer_with_errors_beside_empty_data_is_not_clean(serve: Serve, scan: SnykScan) -> None:
+    broken = {**answer(), "errors": [{"status": "500", "detail": "backend failure"}]}
+    failed = scan(serve(Snyk(lib=[broken])))
+    assert failed["scan"]["status"] == "ERROR"
+    assert failed["scan"]["message"] == (
+        f"{NAME} scan failed: {QUERY} did not return the issues of the requested package."
+    )
+    assert row(failed)["assessment"]["queryComplete"] is False
+    clean = scan(serve(Snyk(lib=[{**answer(), "errors": []}])))
+    assert clean["scan"]["status"] == "SCANNED"
+    assert row(clean)["assessment"]["queryComplete"] is True
 
 
 # --- one issue -------------------------------------------------------------------------------------------------------

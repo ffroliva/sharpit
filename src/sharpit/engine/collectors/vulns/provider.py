@@ -141,7 +141,7 @@ class VulnerabilityProvider(Protocol):
 
 @dataclass(frozen=True)
 class DisabledProvider:
-    """A provider that never scans: one this version does not implement, or an unknown id."""
+    """A provider that never scans: one whose configuration is missing or invalid, or an unknown id."""
 
     id: str
     display_name: str
