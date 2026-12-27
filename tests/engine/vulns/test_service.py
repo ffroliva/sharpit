@@ -822,6 +822,40 @@ def test_an_inventory_read_in_full_is_a_complete_scan(tmp_state_dir: Path):
     assert (report["coverage"]["status"], report["evidence"]["limitations"]) == ("COMPLETE", [])
 
 
+# new: nobody knows how many distributions a folder holds that could not be listed, so it is named as a folder
+@pytest.mark.parametrize(
+    ("unreadable", "folders", "text"),
+    [
+        (1, 1, "1 folder of the Python path could not be read and is missing from this inventory."),
+        (2, 2, "2 folders of the Python path could not be read and are missing from this inventory."),
+        (
+            3,
+            1,
+            "2 installed distributions and 1 folder of the Python path could not be read and are missing from this "
+            "inventory.",
+        ),
+    ],
+)
+def test_a_folder_that_could_not_be_listed_makes_a_clean_scan_partial(
+    unreadable: int, folders: int, text: str, tmp_state_dir: Path
+):
+    svc = service(FakeOsv(), InventoryRead([JINJA], unreadable, folders), tmp_state_dir)
+    before, report = svc.report(), svc.scan()
+    assert before["scan"]["message"].endswith(f"known vulnerabilities. {text}")
+    assert report["scan"]["status"] == "PARTIAL"
+    assert report["scan"]["message"] == f"Scan completed against OSV.dev. {text}"
+    assert report["evidence"]["limitations"] == [
+        f"Dependency inventory coverage is incomplete: {text.partition(' and are ')[0].partition(' and is ')[0]}."
+    ]
+    assert report["coverage"]["status"] == "INCOMPLETE"
+
+
+def test_an_empty_inventory_with_an_unlisted_folder_names_the_folder(tmp_state_dir: Path):
+    scan = service(FakeOsv(), InventoryRead([], 1, 1), tmp_state_dir).scan()["scan"]
+    assert scan["status"] == "PARTIAL"
+    assert "1 folder of the Python path could not be read" in scan["message"]
+
+
 def test_the_report_before_a_scan_counts_unreadable_distributions(tmp_state_dir: Path):
     svc = service(FakeOsv(), InventoryRead([JINJA], 2), tmp_state_dir)
     for report in (svc.report(), svc.report()):  # the second one uses the inventory kept by the first

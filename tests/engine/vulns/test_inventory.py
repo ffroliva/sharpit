@@ -1,5 +1,8 @@
 """Installed-distribution inventory (spec 8 Vulnerabilities: dedupe/skip rules)."""
 
+import errno
+import os
+import sys
 import zipfile
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import FrozenInstanceError
@@ -98,6 +101,83 @@ def test_inventory_carries_metadata_raw_name():
 # new: any locate_file failure leaves the location unknown instead of aborting the inventory
 def test_location_failure_of_any_kind_is_none():
     assert inventory(lambda: [FakeDist("rich", "13.7.1", "boom")]) == [Package("rich", "13.7.1", None)]
+
+
+def _site(root: Path, name: str) -> Path:
+    """A folder of the path with one installed distribution."""
+    info = root / name / f"{name}-1.0.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n", encoding="utf-8")
+    return root / name
+
+
+def _fail_to_list(monkeypatch: pytest.MonkeyPatch, folder: Path, error: OSError) -> None:
+    listdir = os.listdir
+
+    def fail(path: Any = ".") -> list[str]:
+        if Path(path) == folder:
+            raise error
+        return listdir(path)
+
+    monkeypatch.setattr(os, "listdir", fail)
+
+
+# new: importlib.metadata hides the error of a folder that it cannot list, and leaves out what is installed there
+@pytest.mark.parametrize("error", [PermissionError(errno.EACCES, "denied"), OSError(errno.EIO, "mount is gone")])
+def test_a_folder_of_the_path_that_cannot_be_listed_is_counted(
+    error: OSError, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    good, bad = _site(tmp_path, "good"), _site(tmp_path, "bad")
+    monkeypatch.setattr(sys, "path", [str(bad), str(good), str(bad)])
+    _fail_to_list(monkeypatch, bad, error)
+    read = read_inventory()
+    assert [package.name for package in read.packages] == ["good"]
+    assert read.unreadable == 1
+    assert read.folders == 1
+
+
+# new: importlib.metadata keeps the empty listing of a failed attempt until the folder changes
+def test_a_folder_that_can_be_listed_again_is_counted_while_its_packages_are_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    bad = _site(tmp_path, "bad")
+    monkeypatch.setattr(sys, "path", [str(bad)])
+    with monkeypatch.context() as failing:
+        _fail_to_list(failing, bad, PermissionError(errno.EACCES, "denied"))
+        read_inventory()
+    read = read_inventory()
+    assert (len(read.packages), read.unreadable) in [(0, 1), (1, 0)]
+
+
+# the genuine cases: what a path normally holds beside folders with distributions
+def test_a_normal_path_has_nothing_unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    good = _site(tmp_path, "good")
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "file.txt").write_text("text", encoding="utf-8")
+    with zipfile.ZipFile(tmp_path / "library.zip", "w") as archive:
+        archive.writestr("module.py", "")
+    names = ("empty", "absent", "file.txt", "library.zip", "library.zip/inside", "not:a*path")
+    monkeypatch.setattr(sys, "path", ["", *(str(tmp_path / name) for name in names), str(good)])
+    monkeypatch.chdir(tmp_path / "empty")
+    read = read_inventory()
+    assert [package.name for package in read.packages] == ["good"]
+    assert read.unreadable == 0
+
+
+# new: a folder whose distributions were found was listed, so the large folders are listed once
+def test_a_folder_with_distributions_is_not_listed_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    good = _site(tmp_path, "good")
+    monkeypatch.setattr(sys, "path", [str(good)])
+    listed: list[str] = []
+    listdir = os.listdir
+
+    def record(path: Any = ".") -> list[str]:
+        listed.append(str(path))
+        return listdir(path)
+
+    monkeypatch.setattr(os, "listdir", record)
+    read_inventory()
+    assert listed.count(str(good)) == 1
 
 
 # new: Package is a dict key in QueryResult.ids

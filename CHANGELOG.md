@@ -252,6 +252,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - A vulnerability scan is `PARTIAL`, with incomplete coverage, when an installed distribution has no readable name or
   version, for every provider. The message, also before the first scan, says how many there are. Such a distribution was
   left out without a word, or its error ended the scan.
+- A vulnerability scan is also `PARTIAL` when a folder on `sys.path` exists and cannot be listed: Python hides the error,
+  and the packages in it were left out without a word.
 - An installed distribution whose metadata raises a read error no longer ends the package inventory of the
   Vulnerabilities panel: the other packages are listed and scanned.
 - With FastAPI 0.166 and later, the Beans page lists the application's own lifespan again instead of a FastAPI internal.

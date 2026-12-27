@@ -110,7 +110,8 @@ class _Scan:
     dependencies: list[ScannedDependency]
     scanner: str = DEFAULT_SCANNER
     raw_aliases: Mapping[str, AbstractSet[str]] | None = None
-    unreadable: int = 0  # installed distributions that are in no list, because their identity could not be read
+    unreadable: int = 0  # ``InventoryRead.unreadable``: what is in no list, because it could not be read
+    folders: int = 0
     limitations: tuple[str, ...] = ()  # of the provider
 
 
@@ -232,6 +233,7 @@ class VulnerabilityService:
             [ScannedDependency(p, []) for p in read.packages],
             self._scanner_name(),
             unreadable=read.unreadable,
+            folders=read.folders,
         )
 
     def _scan_and_cache(self) -> _Scan:
@@ -253,7 +255,9 @@ class VulnerabilityService:
         if not candidates:
             notice = self.scan_notice
             message = f"{EMPTY_MESSAGE}{notice}{' Nothing was uploaded, because the list is empty.' if notice else ''}"
-            return _Scan(True, "SCANNED", message, scanned_at, 0, skipped, [], scanner, {}, read.unreadable)
+            return _Scan(
+                True, "SCANNED", message, scanned_at, 0, skipped, [], scanner, {}, read.unreadable, read.folders
+            )
         deadline = ScanDeadline(settings.vulnerabilities_scan_timeout)
         request = ScanRequest(
             dependencies=packages,
@@ -290,6 +294,7 @@ class VulnerabilityService:
             scanner,
             outcome.raw_aliases,
             read.unreadable,
+            read.folders,
             outcome.limitations,
         )
 
@@ -423,15 +428,20 @@ def _find_cluster_root(parent: list[int], index: int) -> int:
     return index
 
 
-def _unreadable_text(count: int) -> str:
-    return f"{count} installed distribution{'' if count == 1 else 's'} could not be read"
+def _unreadable_text(scan: _Scan) -> str:
+    named = (
+        (scan.unreadable - scan.folders, "installed distribution", "installed distributions"),
+        (scan.folders, "folder of the Python path", "folders of the Python path"),
+    )
+    counted = " and ".join(f"{count} {one if count == 1 else many}" for count, one, many in named if count)
+    return f"{counted} could not be read"
 
 
 def _with_unreadable(scan: _Scan) -> _Scan:
     """A list with gaps is never a finished scan, whatever the provider said about the packages it was given."""
     if not scan.unreadable:
         return scan
-    missing = f"{_unreadable_text(scan.unreadable)} and {'is' if scan.unreadable == 1 else 'are'} missing"
+    missing = f"{_unreadable_text(scan)} and {'is' if scan.unreadable == 1 else 'are'} missing"
     status = "PARTIAL" if scan.status == "SCANNED" else scan.status
     return replace(scan, status=status, message=f"{scan.message} {missing} from this inventory.")
 
@@ -527,7 +537,7 @@ def _evidence(scan: _Scan) -> dict[str, Any]:
     if any(d.query_complete and not d.detail_complete for d in deps):
         limitations.append("Some advisory details were unavailable or could not be fully interpreted.")
     if scan.unreadable:
-        limitations.append(f"Dependency inventory coverage is incomplete: {_unreadable_text(scan.unreadable)}.")
+        limitations.append(f"Dependency inventory coverage is incomplete: {_unreadable_text(scan)}.")
     if scan.packages_skipped > 0:
         limitations.append("Some inventory packages were excluded by the scan limit.")
     if any(not _known(f) for d in deps for f in d.findings):

@@ -8,11 +8,15 @@ sharpit itself.
 from __future__ import annotations
 
 import email
+import errno
+import os
 import re
+import sys
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from importlib.metadata import Distribution, distributions
 from itertools import islice
+from pathlib import Path
 from typing import Any
 
 from packaging.utils import canonicalize_name
@@ -200,10 +204,15 @@ class Package:
 
 @dataclass(frozen=True)
 class InventoryRead:
-    """The installed packages, and how many distributions have no readable name or version."""
+    """The installed packages, and what is missing from them.
+
+    ``unreadable`` counts the distributions without a readable name or version and the ``folders`` of the path that
+    could not be listed: how many distributions one of those holds is not known.
+    """
 
     packages: list[Package]
     unreadable: int = 0
+    folders: int = 0
 
 
 def _read_distribution(dist: Distribution) -> tuple[Any, str, str, bool] | None:
@@ -221,12 +230,37 @@ def _read_distribution(dist: Distribution) -> tuple[Any, str, str, bool] | None:
     return metadata, raw_name, version, lossy
 
 
-def read_inventory(source: Callable[[], Iterable[Distribution]] = distributions) -> InventoryRead:
-    """Read installed distributions and count any whose metadata, name or version could not be read."""
+def _hides_distributions(folder: str) -> bool:
+    """Whether ``importlib.metadata``, which found nothing in ``folder``, could not list it.
+
+    It hides the error, and keeps the empty result until the folder changes, also when a later attempt would succeed.
+    """
+    try:
+        names = os.listdir(folder)
+    except (FileNotFoundError, NotADirectoryError):  # absent, or a zip file
+        return False
+    except OSError as error:
+        return error.errno != errno.EINVAL  # Windows gives EINVAL for a name that no file can have
+    suffixes = (".dist-info", "egg-info" if folder.lower().endswith(".egg") else ".egg-info")
+    return any(name.lower().endswith(suffixes) for name in names)
+
+
+def read_inventory(
+    source: Callable[[], Iterable[Distribution]] | None = None, path: Iterable[str] = ()
+) -> InventoryRead:
+    """Read installed distributions and count what could not be read.
+
+    ``path`` holds the entries that ``source`` searches; without a source, Python's finders search ``sys.path``.
+    """
+    if source is None:
+        source, path = distributions, tuple(sys.path)
     packages: list[Package] = []
     seen: set[tuple[str, str]] = set()
     unreadable = 0
+    listed: set[str | None] = set()
     for dist in source():
+        location = _location(dist)
+        listed.add(location)
         parsed = _read_distribution(dist)
         if parsed is None:
             unreadable += 1
@@ -238,8 +272,11 @@ def read_inventory(source: Callable[[], Iterable[Distribution]] = distributions)
         seen.add((name, version))
         license_evidence = _license_evidence(metadata)
         license_evidence["incomplete"] |= lossy
-        packages.append(Package(name, version, _location(dist), license_evidence, raw_name))
-    return InventoryRead(packages, unreadable)
+        packages.append(Package(name, version, location, license_evidence, raw_name))
+    # a folder with a distribution was listed, so the large ones are not listed again
+    others = {str(Path(entry)) for entry in path if entry} - listed
+    folders = sum(map(_hides_distributions, others))
+    return InventoryRead(packages, unreadable + folders, folders)
 
 
 def _lossy_metadata(dist: Distribution) -> Any:

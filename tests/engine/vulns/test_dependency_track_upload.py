@@ -6,9 +6,12 @@ Every end-to-end case starts from ``SHARPIT_*`` values and ends at the rendered 
 from __future__ import annotations
 
 import base64
+import errno
 import json
 import logging
+import os
 import secrets
+import sys
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -250,6 +253,31 @@ def test_unreadable_distribution_refuses_bom_upload_and_continues_reading(
         "1 installed distribution could not be read and is missing from this inventory."
     )
     assert [v["id"] for v in report["dependencies"][0]["vulnerabilities"]] == ["CVE-2026-0100"]
+
+
+# new: importlib.metadata hides the error of the folder, so the list looks complete and would replace the project
+def test_a_folder_that_cannot_be_listed_refuses_the_upload(
+    serve: Serve, tmp_path: Path, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    for name in ("lib", "hidden"):
+        (tmp_path / name).mkdir()
+        _dist_info(tmp_path / name, f"{name}-1.0.0.dist-info", f"Name: {name}\nVersion: 1.0.0\n".encode())
+    listdir = os.listdir
+
+    def fail(path: Any = ".") -> list[str]:
+        if Path(path) == tmp_path / "hidden":
+            raise PermissionError(errno.EACCES, "denied")
+        return listdir(path)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(sys, "path", [str(tmp_path / "lib"), str(tmp_path / "hidden")])
+        patched.setattr(os, "listdir", fail)
+        installed = read_inventory()
+    server = _upload_server(serve)
+    scan = _scan(tmp_state_dir, monkeypatch, api_key, server, installed=installed, UPLOAD_BOM="true")["scan"]
+    assert _upload_requests(server) == []
+    assert scan["status"] == "PARTIAL"
+    assert "was refused, because the dependency inventory is incomplete" in scan["message"]
 
 
 def test_empty_inventory_with_unreadable_distribution_never_uploads(
