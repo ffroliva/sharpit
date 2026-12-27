@@ -185,9 +185,21 @@ def test_a_value_is_hidden_in_every_spelling(literal: str, expected: str) -> Non
         ("select a from t where b = :7839123456", "select a from t where b = :?"),
         ('select json {a : "{p}"} from t', "select json {a :?} from t"),
         ('select json {a:"{p}"} from t', "select json {a:?} from t"),
+        ("select a:7839, upper(b):7839 from t", "select a:?, upper(b):? from t"),
         ("select $42, #42 from t", "select ?, ? from t"),
     ],
-    ids=["after ]", "after a name", "after )", "long number", "braces", "no bind number", "quoted", "glued", "signs"],
+    ids=[
+        "after ]",
+        "after a name",
+        "after )",
+        "long number",
+        "braces",
+        "no bind number",
+        "quoted",
+        "glued",
+        "no JSON",
+        "signs",
+    ],
 )
 def test_a_value_that_looks_like_a_bind_or_a_name_is_hidden(sql: str, expected: str) -> None:
     assert shown(sql.replace("{p}", PASSWORD)) == expected
@@ -246,6 +258,7 @@ UNREADABLE = {
     "javascript": "create mle module m language javascript as const k = `{p}`;",
     "javascript comment": "create mle module m language javascript as // don't\nconst k = '{p}'; // it's",
     "javascript in a query": "with function f return int as mle language javascript {{ return {p}; }} select f from t",
+    "any language in a query": "with function f return int as mle language other q {p}; select f from t",
     "javascript in a block": "declare function f return number as mle language javascript q {p} ; begin f; end;",
     "java in a query": 'with function f return number as language java name "{p}"; select f from t',
     "other language": "select f({{ {p} }}) from t",

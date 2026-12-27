@@ -670,9 +670,9 @@ def _oracle_hidden(rng: random.Random, p: str) -> str:
             f'select a from external ((a int) access parameters (load when (a = "{p}")))',
             f"with function f return int as mle language javascript q {p}; select f from t",
             f"select u://{p} from t",
-            f"select a -- x\r, '\n{p}' from t",
+            f"select a -- x\r, '\n{p} -- ' from t",
             f"select 1q'[it's {p} 'x]' from t",
-            f"alter user u identified\u00a0by {p}",
+            f"select identified\u00a0by {p} from t",
             f"select 5identified by {p} from t",
         )
     )
@@ -681,6 +681,7 @@ def _oracle_hidden(rng: random.Random, p: str) -> str:
 def _oracle_row(rng: random.Random) -> Row:
     (m1, a), (m2, b), (m3, c) = (_oracle_value(rng) for _ in range(3))
     p, q, n = _mark(rng), _mark(rng), _digits(rng)
+    k = str(rng.randint(10**4, 10**5 - 1))  # as short as the number of a bind variable
     password, old = rng.choice(((p, q), (f'"{p}"', f'"{q}"')))
     shape, text, expected = rng.choice(
         (
@@ -710,14 +711,14 @@ def _oracle_row(rng: random.Random) -> Row:
             ),
             (
                 "member",
-                f"select json_object(a.b[0]:{n}, c :{n}, upper(d) :{n}) from t",
-                "select json_object(a.b[?]:?, c :?, upper(d) :?) from t",
+                f"select json_object(a.b[0]:{k}, c :{k}, upper(d) :{k}) from t where e = :{n}",
+                "select json_object(a.b[?]:?, c :?, upper(d) :?) from t where e = :?",
             ),
             ("hidden", _oracle_hidden(rng, p), None),
             ("cut", f"select {a}, {b} from t where c = {rng.choice(('', 'n'))}'{p}", "select ?, ? from t where c = ?"),
         )
     )
-    return Row(text, tuple(m for m in (m1, m2, m3, p, q, n) if m in text), shape, True, expected)
+    return Row(text, tuple(m for m in (m1, m2, m3, p, q, n, k) if m in text), shape, True, expected)
 
 
 def oracle_rows(seed: int, n: int) -> list[Row]:
