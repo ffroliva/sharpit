@@ -53,6 +53,7 @@ def write_report(state: Any, session: Any, exitstatus: int) -> None:
                 http_statuses=state.options.http_expected_statuses,
                 partial_run=state.partial,
                 baseline=None if state.baseline_observed is None else frozenset(state.baseline_observed),
+                secret_output=bool(state.options.canaries),
             ),
             version=__version__,
             now_ms=time.time_ns() // 1_000_000,

@@ -161,7 +161,8 @@ To enforce in CI that every accepted finding carries a non-empty explanation, us
 `--sharpit-sarif PATH` writes one SARIF 2.1.0 log with one result per finding. The run also carries what it did not
 check, without adding a result or changing the gate. `runs[0].properties` holds `advisorsNotChecked` (the advisors the
 terminal lists after "sharpit did not check", each with the `status` and `reason` of its report entry, or `null` when
-it has none), `advisorsAssessedInPart`, and the report's `warnings`. `runs[0].invocations` holds one invocation with
+it has none), `gatesNotChecked` (each test-runtime gate that did not run, such as `sharpit.secret-output` when no
+made-up secret is declared), `advisorsAssessedInPart`, and the report's `warnings`. `runs[0].invocations` holds one invocation with
 `executionSuccessful: true` and a `note` for each advisor that was expected to run and did not (report status
 `UNKNOWN` or `SKIPPED`, descriptor `SHARPIT-ADVISOR-NOT-CHECKED`) or that assessed an application in part
 (`SHARPIT-ADVISOR-PARTIAL`). A fully assessed run has no notification, whatever its warnings. The properties

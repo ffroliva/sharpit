@@ -61,17 +61,37 @@ def test_each_sink_is_its_own_finding(pytester: pytest.Pytester) -> None:
 
 
 def test_other_output_passes_and_the_summary_names_the_gate(pytester: pytest.Pytester) -> None:
-    result, findings = _run(pytester, "def test_a():\n    print('api-token: ***')\n")
+    result, findings = _run(pytester, "def test_a():\n    print('api-token: ***')\n", "--sharpit-sarif=out.sarif")
     result.assert_outcomes(passed=1)
     assert findings == []
-    assert "sharpit.secret-output" in result.stdout.str()
+    lines = result.stdout.lines
+    checked = next(line for line in lines if line.startswith("sharpit checked:"))
+    not_checked = next(line for line in lines if line.startswith("sharpit did not check:"))
+    assert "sharpit.secret-output" in checked
+    assert "sharpit.secret-output" not in not_checked
+    report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
+    sarif = json.loads((pytester.path / "out.sarif").read_text(encoding="utf-8"))
+    assert report["gates"].get("secretOutput") is True
+    assert sarif["runs"][0]["properties"].get("gatesNotChecked") == []
 
 
 def test_nothing_declared_checks_nothing_and_does_not_claim_to(pytester: pytest.Pytester) -> None:
-    result, findings = _run(pytester, "def test_a():\n    print(VALUE)\n", ini="[pytest]\n")
+    result, findings = _run(
+        pytester, "def test_a():\n    print(VALUE)\n", "--sharpit-sarif=out.sarif", ini="[pytest]\n"
+    )
     result.assert_outcomes(passed=1)
     assert findings == []
-    assert "sharpit.secret-output" not in result.stdout.str()
+    lines = result.stdout.lines
+    checked = next(line for line in lines if line.startswith("sharpit checked:"))
+    not_checked = next(line for line in lines if line.startswith("sharpit did not check:"))
+    assert "sharpit.secret-output" not in checked
+    assert "sharpit.secret-output" in not_checked
+    report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
+    sarif = json.loads((pytester.path / "out.sarif").read_text(encoding="utf-8"))
+    assert report["gates"].get("secretOutput") is False
+    assert sarif["runs"][0]["properties"].get("gatesNotChecked") == [
+        {"gate": "sharpit.secret-output", "status": None, "reason": None}
+    ]
 
 
 def test_report_only_lists_the_finding_and_passes(pytester: pytest.Pytester) -> None:

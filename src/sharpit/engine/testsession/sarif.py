@@ -18,7 +18,7 @@ from urllib.parse import quote
 from sharpit.engine.advisors.findings import assessed_in_part
 from sharpit.engine.masking import Masker
 from sharpit.engine.testsession.files import write_text
-from sharpit.engine.testsession.outcome import unchecked_advisors
+from sharpit.engine.testsession.outcome import unchecked_advisors, unchecked_gates
 from sharpit.engine.testsession.report import json_text
 from sharpit.engine.testsession.sarif_rules import LEVELS, rules_of
 
@@ -182,8 +182,10 @@ def _coverage(data: Mapping[str, Any], masker: Masker) -> tuple[dict[str, Any], 
     runtime, runtime_notes = _runtime_coverage(data)
     comparison, baseline_notes = _baseline(data)
     notes.extend(runtime_notes + baseline_notes)
+    gates_not_checked = [{"gate": gate, "status": None, "reason": None} for gate in unchecked_gates(data)]
     properties = {
         "advisorsNotChecked": not_checked,
+        "gatesNotChecked": gates_not_checked,
         "advisorsAssessedInPart": in_part,
         "warnings": [_text(masker, warning) for warning in data["warnings"]],
         **runtime,

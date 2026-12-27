@@ -29,6 +29,7 @@ class GateOptions:
     http_statuses: tuple[StatusExpectation, ...] = ()
     partial_run: bool = False
     baseline: frozenset[str] | None = None  # fingerprints of the baseline in use; None: no baseline
+    secret_output: bool = False
 
 
 def _add_http_security(
@@ -118,6 +119,7 @@ def finish(
             "failOnSeverity": options.fail_on,
             "allowUnknown": options.allow_unknown,
             "maxUnattributedPercent": options.max_unattributed,
+            "secretOutput": options.secret_output,
         },
         version=version,
         now_ms=now_ms,
