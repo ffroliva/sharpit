@@ -33,6 +33,7 @@ from sharpit.engine.testsession import outcome
 from sharpit.engine.testsession.facts import SessionFacts
 from sharpit.engine.testsession.sink import TestSessionSink, report_masker, report_masker_warnings
 from sharpit.pytest_plugin import apps as _apps
+from sharpit.pytest_plugin import secret_output
 from sharpit.pytest_plugin.apps import (
     load_app as _load_app,
 )
@@ -376,6 +377,11 @@ def pytest_sessionstart(session: Any) -> None:
     state = _state(session.config)
     if state is None:
         return
+    if state.options.canaries:
+        manager = session.config.pluginmanager
+        for plugin in ("capturemanager", "logging-plugin"):
+            if not manager.has_plugin(plugin):
+                raise pytest.UsageError(f"sharpit: {secret_output.INI} needs pytest's {plugin} plugin to be registered")
     key_errors: list[OSError | ValueError] = []
     try:
         identity_key = (

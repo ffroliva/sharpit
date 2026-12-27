@@ -131,17 +131,26 @@ where it appeared, never the value.
   ASCII without quotes or backslashes. A label holds letters, digits, `.`, `_` and `-`.
 - pytest captures log records from the root logger's level up, which is `WARNING` by default. `log_level = "DEBUG"`
   includes the rest.
-- With `-s`, `-p no:capture` or `-p no:logging` output is not captured, so sharpit refuses to start instead of passing without a check.
+- With `-s`, `-p no:capture`, `-p no:capturemanager`, `-p no:logging`, `-p no:logging-plugin`, or if the
+  `capturemanager` or `logging-plugin` plugins are not registered at session start, output is not captured, so sharpit
+  refuses to start instead of passing without a check.
 - With `--capture=sys` or `--capture=tee-sys` pytest does not capture the output of child processes and C code, so it
   is not checked either.
-- An encoded value, for example the base64 text of a Basic authorization header, is not recognized.
+- An encoded value, for example the base64 text of a Basic authorization header, is not recognized. Neither is a value
+  split across lines by wrapping or interrupted by ANSI colour codes.
 - With `--reruns` only the last attempt counts, as for every sharpit gate. A value written once per process, for
   example by a cached function, can pass on the second attempt.
-- A baseline does not record the log level. Compare runs with the same `log_level`: with a higher one, a leak that is
-  still there is reported as fixed.
-- Not read: output that a test captures itself (`capsys`, `capfd`, `subtests`), output of a fixture's teardown,
-  output written while a test module is imported, Python
-  warnings, log records of a logger with `propagate = False`, and values passed to a log call through `extra=`.
+- A baseline does not record the log level, the declared values or the capture method. Compare runs with the same
+  `log_level`, values and `--capture` mode: a higher `log_level`, a new value declared under the same label, or a
+  switch from `--capture=fd` to `--capture=sys` (or `--capture=tee-sys`) can report an unchanged leak as fixed.
+- Not read: output that a test captures itself (`capsys`, `capfd`, `subtests`) or writes while capture is disabled
+  (`capsys.disabled()`, `capfd.disabled()`), output of a fixture's teardown, output written while a test module is
+  imported, Python warnings, values passed to a log call through `extra=`, and (depending on the pytest version) log
+  records of a logger with `propagate = False` (pytest 9 captures non-propagating loggers that already existed before
+  the phase started, but misses loggers created or set to `propagate = False` during the phase; earlier pytest versions
+  did not capture them).
+- A background thread started by one test that writes while another test runs is captured under the running test and
+  blames that test.
 - The setup output of a shared fixture belongs to the test that ran the fixture first. With another test order or with
   `pytest-xdist`, the finding can move to another test; a baseline then reports it as `new` at that test and marks the
   previous test's entry `inconclusive` rather than `fixed`.

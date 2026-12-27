@@ -133,7 +133,7 @@ def pytest_runtest_makereport(item: Any, call: Any) -> Any:
             report_obj.longrepr = f"{report_obj.longrepr}\n" if report_obj.failed else ""
             report_obj.longrepr = f"{report_obj.longrepr}{'\n'.join(messages)}"
             report_obj.outcome = "failed"
-            test.outcome = "failed"
+            test.outcome = "failed" if report_obj.when == "call" else "error"
     except Exception as exc:  # noqa: BLE001
         plugin._record_hook_failure(state.sink, exc)
 

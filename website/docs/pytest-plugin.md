@@ -46,6 +46,7 @@ continue to use `SHARPIT_*` environment variables.
 | `--sharpit-report-only` | `sharpit_report_only = true` | off | Report findings without letting them change pytest's exit status (unknown still fails) |
 | `--sharpit-baseline=PATH` | `sharpit_baseline` | none | Compare findings with a baseline: existing findings do not fail, new ones do |
 | `--sharpit-write-baseline=PATH` | none | none | Write a baseline after a complete run; refused for a partial or `unknown` run |
+| none | `sharpit_canaries` | none | `label=value` lines declaring made-up secrets that no test output may hold; enables `sharpit.secret-output` |
 
 ### Which application the REST API advisor assesses
 
