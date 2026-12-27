@@ -90,6 +90,7 @@ LIMITATIONS = [
 UNMATCHED = "of a request that is still running, was left out by sampling or is no longer retained"
 UNPLACED = "that has not ended or has no monotonic time"
 LATE = "that started more than 5 minutes after the request ended"
+ANSWERED = "of an exception logged after a 5xx response, which may be the one it answered"
 SHARED = "that committed while another transaction was open at the same write"
 _Event = dict[str, object]
 
@@ -244,6 +245,9 @@ class _Call:
                 continue
             at = request.start_nanos + (epoch - request.started_at) * 1_000_000
             if at <= self.ended + EPOCH_SLACK_NANOS:
+                continue
+            if (request.status or 0) >= 500:
+                self.unknown[ANSWERED] += 1
                 continue
             if self.returned < at <= self.returned + EPOCH_SLACK_NANOS:
                 at = self.returned
