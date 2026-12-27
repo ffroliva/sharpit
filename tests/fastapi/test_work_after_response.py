@@ -39,7 +39,7 @@ pytestmark = pytest.mark.needs_sqlalchemy
 
 MS = 1_000_000
 KIND = "work-after-response"
-# FastAPI 0.118 moved the exit of a ``yield`` dependency from before the response to after the background tasks.
+# Measured: FastAPI 0.117.1 runs the exit of a ``yield`` dependency before the response, 0.118.0 after background tasks.
 EXITS_AFTER_RESPONSE = Version(fastapi.__version__) >= Version("0.118")
 EXIT_LABEL = "yield dependency exit"
 IN_CALL_LABEL = "BackgroundTasks or middleware"
@@ -378,9 +378,7 @@ def test_closing_a_session_or_connection_after_the_response_is_not_work(engine: 
     def close(db: Any = closed) -> None:  # pyright: ignore[reportUnusedFunction]
         read(db)
 
-    @app.get("/connection")
-    def close_connection(conn: Any = connection) -> None:  # pyright: ignore[reportUnusedFunction]
-        read(conn)
+    app.get("/connection")(lambda conn=connection: read(conn))
 
     @app.get("/read-commit")
     def read_commit(db: Any = committed) -> None:  # pyright: ignore[reportUnusedFunction]
@@ -1075,15 +1073,23 @@ def test_middleware_work_after_the_response_is_not_blamed_on_background_tasks_al
 
 
 def test_a_request_left_out_by_sampling_still_reports_its_failure_but_not_its_other_work() -> None:
-    journal = RuntimeJournal(sources=("http", "sql"))
+    journal = RuntimeJournal(sources=("http", "sql", "transaction"))
     _offer_request(
         journal, "lost", sampled=False, exited=30, error="sqlalchemy.exc.IntegrityError", origin="yield-dependency"
     )
+    _offer_request(journal, "lost-in-a-caught-commit", sampled=False, exited=30, returned=60)
+    failed_commit = "sqlalchemy.exc.OperationalError"
+    _offer_tx(journal, "lost-in-a-caught-commit", start_ns=5 * MS, duration_ns=35 * MS, failure_class=failed_commit)
     _offer_request(journal, "routine", sampled=False)
     _offer_sql(journal, "routine", "INSERT INTO items VALUES (?)", completed_ns=50 * MS)
     service = InsightsService(journal)
     found = _reported(service)
-    assert set(found) == {"GET /lost"}
+    assert set(found) == {"GET /lost", "GET /lost-in-a-caught-commit"}
+    assert found["GET /lost-in-a-caught-commit"][1][0][1:4] == [
+        EXIT_LABEL,
+        "nothing recorded",
+        "failed: OperationalError",
+    ]
     assert found["GET /lost"][1][0][3] == "failed: IntegrityError"
 
 

@@ -221,17 +221,12 @@ def _nothing() -> None:
     return None
 
 
-def _watch_dependency_exit(
-    scope: Scope, wiring: CaptureWiring, on_exit: Callable[[object, object, object], None]
-) -> None:
+def _watch_dependency_exit(scope: Scope, on_exit: Callable[[object, object, object], None]) -> None:
     """Call ``on_exit`` before the first ``yield`` dependency of the request exits. FastAPI keeps their exits on this
     stack; without one (or without the stack's own list, a detail of ``contextlib``) nothing is marked."""
-    try:
-        stack = scope.get("fastapi_inner_astack")
-        if getattr(stack, "_exit_callbacks", None) and isinstance(stack, contextlib.AsyncExitStack):
-            stack.push(on_exit)
-    except Exception as exc:  # noqa: BLE001
-        wiring.hook_failed("response", exc)
+    stack = scope.get("fastapi_inner_astack")
+    if getattr(stack, "_exit_callbacks", None) and isinstance(stack, contextlib.AsyncExitStack):
+        stack.push(on_exit)
 
 
 def wiring_of(ctx: SharpitContext) -> CaptureWiring | None:
@@ -726,10 +721,13 @@ class CaptureMiddleware:
                 except Exception as exc:  # noqa: BLE001
                     wiring.hook_failed("response", exc)
                 await send(message)  # every chunk goes out as it comes: nothing is buffered
-                if final_body and end_ns is None and not client_left:
-                    end_ns = time.perf_counter_ns()
-                    answered_exc = sys.exception()
-                    _watch_dependency_exit(scope, wiring, _mark_dep_exit)
+                if final_body and end_ns is None:
+                    try:
+                        end_ns = time.perf_counter_ns()
+                        answered_exc = sys.exception()
+                        _watch_dependency_exit(scope, _mark_dep_exit)
+                    except Exception as exc:  # noqa: BLE001
+                        wiring.hook_failed("response", exc)
 
             token = REQUEST.set(info)
             failed = cancelled = False

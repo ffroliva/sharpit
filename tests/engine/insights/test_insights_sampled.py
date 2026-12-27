@@ -314,6 +314,16 @@ def _slow_once(run: Sampled, n: int) -> None:
     run.timed(f"GET {ITEMS}", 1_000 * (n + 1), took_ms, *(_read(at) for at in range(0, 200, 10) if n == 9))
 
 
+def _worked_after_its_response(run: Sampled, _: int) -> None:
+    run.requests += 1
+    request_id = f"r{run.requests}"
+    run.journal.offer({**_write(40), "requestId": request_id})
+    info = RequestInfo(
+        request_id, "ctx", "GET", ITEMS, None, 0, 30 * MS, response_ended_ns=30 * MS, call_ended_ns=60 * MS
+    )
+    run.journal.offer(http_event(info, [], MS, 200, ITEMS))
+
+
 # one of ten sampled requests of a route, which together make the kind answer
 REQUEST_OF: dict[str, Callable[[Sampled, int], object]] = {
     "route-time-breakdown": lambda run, n: run.request(f"GET {ITEMS}", spent("sql", n * 40, 28)),
@@ -331,11 +341,13 @@ REQUEST_OF: dict[str, Callable[[Sampled, int], object]] = {
     "large-result-set": lambda run, _: run.request(f"GET {ITEMS}", _read(1, 900)),
     "ai-usage-by-route": lambda run, _: run.request(f"GET {ITEMS}", _model_call()),
     "framework-warnings-by-route": lambda run, _: run.request(f"GET {ITEMS}", _warned()),
+    "work-after-response": _worked_after_its_response,
 }
 EVALUATED = [spec.kind for spec in KINDS if spec.evaluate is not None]
 # the kinds that also read the failures of the requests that were left out: how many requests they compare with
 ELIGIBLE = {
     "exception-hotspots": 100, "framework-warnings-by-route": 100, "errors-behind-2xx": None, "pool-demand": None,
+    "work-after-response": 100,
 }  # fmt: skip
 
 
