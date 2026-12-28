@@ -269,7 +269,8 @@ class OutboundRecorder:
         return None
 
     def _arm(self) -> bool:
-        global _refs  # noqa: PLW0603 - swapped whole under the lock, read without it by the wrappers
+        # swapped whole under the lock, read without it by the wrappers
+        global _refs  # noqa: PLW0603
         with _LOCK:
             _prune()
             _count_displaced()

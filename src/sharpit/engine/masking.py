@@ -697,9 +697,15 @@ def _is_key(m: re.Match[str]) -> bool:
     return any(_LONE_SMALL_LETTER.search(part) and re.search("[A-Z]", part) for part in re.split("[_-]", m[0]))
 
 
+def _mask_key_inside(key: re.Match[str]) -> str:
+    return MASK if _is_key(key) else key[0]
+
+
 def _mask_glued_key(m: re.Match[str]) -> str:
     """The mark, or the word that only ends like a prefix, with a key behind it hidden (``task_test_upload_<key>``)."""
-    return MASK if _is_key(m) else _KEY_INSIDE.sub(lambda key: MASK if _is_key(key) else key[0], m[0])
+    if _is_key(m):
+        return MASK
+    return _KEY_INSIDE.sub(_mask_key_inside, m[0])
 
 
 def _private_key_start(text: str) -> int:

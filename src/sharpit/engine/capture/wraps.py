@@ -59,7 +59,8 @@ def holds(owner: type, name: str, tag: str) -> bool:
             if func is not None and _ours(func, tag):
                 return True
             entry = entry.__wrapped__
-    except Exception:  # noqa: BLE001 - the last layer has no such attribute, and a host object can raise anything
+    # the last layer has no such attribute, and a host object can raise anything
+    except Exception:  # noqa: BLE001
         return False
     return False
 
