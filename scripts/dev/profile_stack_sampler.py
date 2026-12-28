@@ -37,7 +37,7 @@ import weakref
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 from starlette.responses import PlainTextResponse
 from starlette.types import Message
@@ -167,21 +167,21 @@ DEFAULT_CONFIG = ProfileConfig(
 )
 
 QUICK_CONFIG = ProfileConfig(
-    throughput_rounds=4,
+    throughput_rounds=2,
     warmup_rounds=1,
-    async_batch=8,
-    async_waves=2,
-    async_work=8_000,
-    sync_batch=8,
-    sync_waves=2,
-    sync_work=8_000,
-    threads_window_s=0.06,
+    async_batch=6,
+    async_waves=1,
+    async_work=10_000,
+    sync_batch=6,
+    sync_waves=1,
+    sync_work=10_000,
+    threads_window_s=0.05,
     threads_work=800,
-    attribution_waves=2,
+    attribution_waves=1,
     attribution_slices=3,
     attribution_slice_ms=5.0,
-    idle_duration_s=0.2,
-    churn_seconds=2.0,
+    idle_duration_s=0.12,
+    churn_seconds=1.2,
     churn_workers=4,
 )
 
@@ -274,7 +274,7 @@ def _request_id_from_context(ctx: object) -> str | None:
 @dataclass
 class _RequestBucket:
     samples: int = 0
-    frames: dict[tuple[str, str, int], int] = field(default_factory=dict)
+    frames: dict[tuple[str, str, int], int] = field(default_factory=lambda: {})
 
 
 @dataclass(frozen=True)
@@ -422,7 +422,7 @@ class StackSampler:
 
     def _sample_once(self) -> None:
         self._ticks += 1
-        frames = sys._current_frames()
+        frames = sys._current_frames()  # pyright: ignore[reportPrivateUsage]
         task, cr_frame = self._current_task_anchor()
         pending: list[_PendingAttribution] = []
         try:
@@ -560,7 +560,7 @@ class StackSampler:
         return _WalkResult(chosen_frame, gt_name, None, "none", None)
 
     def _confirm_pending(self, pending: list[_PendingAttribution]) -> None:
-        frames_after = sys._current_frames()
+        frames_after = sys._current_frames()  # pyright: ignore[reportPrivateUsage]
         try:
             for item in pending:
                 still_active = _frame_in_chain(frames_after.get(item.tid), item.anchor_frame)
@@ -616,10 +616,12 @@ def retained_frame_count(root: object) -> int:
 
 def _enqueue_children(obj: object, queue_objs: deque[object]) -> None:
     if isinstance(obj, dict):
-        queue_objs.extend(obj.keys())
-        queue_objs.extend(obj.values())
+        mapping = cast("dict[object, object]", obj)
+        queue_objs.extend(mapping.keys())
+        queue_objs.extend(mapping.values())
     elif isinstance(obj, (list, tuple, set, frozenset, deque)):
-        queue_objs.extend(obj)
+        items = cast("tuple[object, ...]", tuple(obj))
+        queue_objs.extend(items)
     elif hasattr(obj, "__dict__"):
         queue_objs.append(obj.__dict__)
 
@@ -1034,6 +1036,19 @@ class AttributionReport:
     uvloop: UvloopReport
 
 
+def _classify_sample(
+    sample: AttributionSample,
+    ground_truth: dict[str, str],
+    *,
+    expect_outside: bool,
+) -> str:
+    if expect_outside:
+        return "right" if sample.request_id is None else "wrong"
+    if sample.request_id is None:
+        return "unknown"
+    return "right" if ground_truth.get(sample.request_id) == sample.ground_truth_fn else "wrong"
+
+
 def evaluate_attribution(
     samples: tuple[AttributionSample, ...],
     ground_truth: dict[str, str],
@@ -1042,22 +1057,12 @@ def evaluate_attribution(
     expect_outside: bool = False,
 ) -> AttributionRow:
     """Compare each sampler attribution against the independent 1-to-1 function-name ground truth."""
-    right = wrong = unknown = 0
+    counts = {"right": 0, "wrong": 0, "unknown": 0}
     for sample in samples:
-        if not sample.ground_truth_fn.startswith(prefix):
-            continue
-        if expect_outside:
-            if sample.request_id is None:
-                right += 1
-            else:
-                wrong += 1
-            continue
-        if sample.request_id is None:
-            unknown += 1
-        elif ground_truth.get(sample.request_id) == sample.ground_truth_fn:
-            right += 1
-        else:
-            wrong += 1
+        if sample.ground_truth_fn.startswith(prefix):
+            verdict = _classify_sample(sample, ground_truth, expect_outside=expect_outside)
+            counts[verdict] += 1
+    right, wrong, unknown = counts["right"], counts["wrong"], counts["unknown"]
     return AttributionRow(prefix, right + wrong + unknown, right, wrong, unknown)
 
 
@@ -1120,6 +1125,25 @@ async def _drive_unique_waves(app: fastapi.FastAPI, path_prefix: str, batch: int
         await asyncio.gather(*tasks)
 
 
+def _inspect_loop_task(
+    loop: asyncio.AbstractEventLoop,
+    expected_task: list[asyncio.Task[Any]],
+    expected_req_id: str,
+) -> CrossThreadProbe:
+    try:
+        task = asyncio.current_task(loop)
+    except Exception as exc:  # noqa: BLE001
+        return CrossThreadProbe(False, f"{type(exc).__name__}: {exc}")
+    if task is None:
+        return CrossThreadProbe(False, "returned None")
+    if not expected_task or task is not expected_task[0]:
+        return CrossThreadProbe(False, "returned different task")
+    req_id = _request_id_from_context(task.get_context())
+    if req_id != expected_req_id:
+        return CrossThreadProbe(False, f"context mismatch ({req_id!r})")
+    return CrossThreadProbe(True, "matched task and context")
+
+
 def _probe_cross_thread_current_task(loop: asyncio.AbstractEventLoop) -> CrossThreadProbe:
     """Verify whether another thread sees the loop's exact active task and its REQUEST context."""
     outcome: list[CrossThreadProbe] = []
@@ -1131,18 +1155,7 @@ def _probe_cross_thread_current_task(loop: asyncio.AbstractEventLoop) -> CrossTh
     def _observer() -> None:
         started.wait(timeout=1.0)
         try:
-            task = asyncio.current_task(loop)
-            if task is None:
-                outcome.append(CrossThreadProbe(False, "returned None"))
-            elif not expected_task or task is not expected_task[0]:
-                outcome.append(CrossThreadProbe(False, "returned different task"))
-            else:
-                req_id = _request_id_from_context(task.get_context())
-                ok = req_id == probe_info.id
-                detail = "matched task and context" if ok else f"context mismatch ({req_id!r})"
-                outcome.append(CrossThreadProbe(ok, detail))
-        except Exception as exc:  # noqa: BLE001
-            outcome.append(CrossThreadProbe(False, f"{type(exc).__name__}: {exc}"))
+            outcome.append(_inspect_loop_task(loop, expected_task, probe_info.id))
         finally:
             done.set()
 
@@ -1198,15 +1211,9 @@ def _check_uvloop(cfg: ProfileConfig) -> UvloopReport:
             stats = sampler.stop()
         samples = stats.attribution_samples
         rows = (
-            AttributionRow(
-                "uvloop async", *_counts(evaluate_attribution(samples, ground_truth, f"{GT_PREFIX}async_"))
-            ),
-            AttributionRow(
-                "uvloop sync", *_counts(evaluate_attribution(samples, ground_truth, f"{GT_PREFIX}sync_"))
-            ),
-            AttributionRow(
-                "uvloop child", *_counts(evaluate_attribution(samples, ground_truth, f"{GT_PREFIX}child_"))
-            ),
+            AttributionRow("uvloop async", *_counts(evaluate_attribution(samples, ground_truth, f"{GT_PREFIX}async_"))),
+            AttributionRow("uvloop sync", *_counts(evaluate_attribution(samples, ground_truth, f"{GT_PREFIX}sync_"))),
+            AttributionRow("uvloop child", *_counts(evaluate_attribution(samples, ground_truth, f"{GT_PREFIX}child_"))),
         )
         return UvloopReport(True, f"uvloop {_dist_version('uvloop')}", probe, rows)
     finally:
@@ -1254,9 +1261,7 @@ def run_attribution(cfg: ProfileConfig) -> AttributionReport:
     rows = (
         AttributionRow("async endpoint", *_counts(evaluate_attribution(samples, ground_truth, f"{GT_PREFIX}async_"))),
         AttributionRow("sync endpoint", *_counts(evaluate_attribution(samples, ground_truth, f"{GT_PREFIX}sync_"))),
-        AttributionRow(
-            "async child task", *_counts(evaluate_attribution(samples, ground_truth, f"{GT_PREFIX}child_"))
-        ),
+        AttributionRow("async child task", *_counts(evaluate_attribution(samples, ground_truth, f"{GT_PREFIX}child_"))),
         AttributionRow("background task", *_counts(evaluate_attribution(samples, ground_truth, f"{GT_PREFIX}bg_"))),
         AttributionRow(
             "outside request",
@@ -1307,13 +1312,13 @@ class IdleRow:
 
 def _sample_single_thread(
     scenario: str,
-    target_fn: Callable[[threading.Event, threading.Event, list[Callable[[], None]]], None],
+    target_fn: Callable[[threading.Event, threading.Event, list[Callable[[], Any]]], None],
     duration_s: float,
 ) -> IdleRow:
     entered = threading.Event()
     stop = threading.Event()
     tid_box: list[int] = []
-    wakers: list[Callable[[], None]] = []
+    wakers: list[Callable[[], Any]] = []
 
     def _wrapper() -> None:
         tid_box.append(threading.get_ident())
@@ -1345,7 +1350,7 @@ def _wait_selector(
     selector_cls: type[selectors.BaseSelector],
     entered: threading.Event,
     stop: threading.Event,
-    wakers: list[Callable[[], None]],
+    wakers: list[Callable[[], Any]],
 ) -> None:
     sock_a, sock_b = socket.socketpair()
     sel = selector_cls()
@@ -1361,11 +1366,11 @@ def _wait_selector(
         sock_b.close()
 
 
-def _wait_select(entered: threading.Event, stop: threading.Event, wakers: list[Callable[[], None]]) -> None:
+def _wait_select(entered: threading.Event, stop: threading.Event, wakers: list[Callable[[], Any]]) -> None:
     _wait_selector(selectors.SelectSelector, entered, stop, wakers)
 
 
-def _wait_epoll(entered: threading.Event, stop: threading.Event, wakers: list[Callable[[], None]]) -> None:
+def _wait_epoll(entered: threading.Event, stop: threading.Event, wakers: list[Callable[[], Any]]) -> None:
     epoll_cls = getattr(selectors, "EpollSelector", None)
     if epoll_cls is None:
         entered.set()
@@ -1373,7 +1378,7 @@ def _wait_epoll(entered: threading.Event, stop: threading.Event, wakers: list[Ca
     _wait_selector(epoll_cls, entered, stop, wakers)
 
 
-def _wait_proactor(entered: threading.Event, stop: threading.Event, wakers: list[Callable[[], None]]) -> None:
+def _wait_proactor(entered: threading.Event, stop: threading.Event, wakers: list[Callable[[], Any]]) -> None:
     loop = asyncio.new_event_loop()
     try:
 
@@ -1389,7 +1394,7 @@ def _wait_proactor(entered: threading.Event, stop: threading.Event, wakers: list
         loop.close()
 
 
-def _wait_queue(entered: threading.Event, stop: threading.Event, wakers: list[Callable[[], None]]) -> None:
+def _wait_queue(entered: threading.Event, stop: threading.Event, wakers: list[Callable[[], Any]]) -> None:
     q: queue.Queue[int] = queue.Queue()
     wakers.append(lambda: q.put(0))
     entered.set()
@@ -1398,7 +1403,7 @@ def _wait_queue(entered: threading.Event, stop: threading.Event, wakers: list[Ca
             q.get(timeout=2.0)
 
 
-def _wait_condition(entered: threading.Event, stop: threading.Event, wakers: list[Callable[[], None]]) -> None:
+def _wait_condition(entered: threading.Event, stop: threading.Event, wakers: list[Callable[[], Any]]) -> None:
     cond = threading.Condition()
 
     def _wake() -> None:
@@ -1412,7 +1417,7 @@ def _wait_condition(entered: threading.Event, stop: threading.Event, wakers: lis
             cond.wait(timeout=2.0)
 
 
-def _busy_control(entered: threading.Event, stop: threading.Event, _wakers: list[Callable[[], None]]) -> None:
+def _busy_control(entered: threading.Event, stop: threading.Event, _wakers: list[Callable[[], Any]]) -> None:
     entered.set()
     acc = 0
     while not stop.is_set():
@@ -1475,7 +1480,7 @@ def _run_churn_wave(count: int, registry: weakref.WeakSet[_FrameCanary]) -> int:
     def _short_thread() -> int:
         canary = _FrameCanary(4096)
         registry.add(canary)
-        return _churn_cpu_work(3_000) + len(canary.payload)
+        return _churn_cpu_work(1_200) + len(canary.payload)
 
     threads = [threading.Thread(target=_short_thread, name="churn-leaf", daemon=True) for _ in range(count)]
     for th in threads:
@@ -1487,25 +1492,26 @@ def _run_churn_wave(count: int, registry: weakref.WeakSet[_FrameCanary]) -> int:
 
 def run_thread_churn(cfg: ProfileConfig) -> ChurnReport:
     """Run the 10 ms sampler under sustained thread churn and verify no frames or memory leak."""
+    # Resolve optional carrier imports before starting tracemalloc so one-time module loads are not charged to churn.
+    sampler = StackSampler(0.010, record_top_frames=True)
     gc.collect()
     was_tracing = tracemalloc.is_tracing()
     if not was_tracing:
         tracemalloc.start()
     try:
-        return _execute_churn(cfg)
+        return _execute_churn(cfg, sampler)
     finally:
         if not was_tracing:
             tracemalloc.stop()
 
 
-def _execute_churn(cfg: ProfileConfig) -> ChurnReport:
+def _execute_churn(cfg: ProfileConfig, sampler: StackSampler) -> ChurnReport:
     canaries: weakref.WeakSet[_FrameCanary] = weakref.WeakSet()
     # Warm up one wave before baseline memory reading.
     _run_churn_wave(cfg.churn_workers, canaries)
     gc.collect()
     start_cur, _ = tracemalloc.get_traced_memory()
 
-    sampler = StackSampler(0.010, record_top_frames=True)
     sampler.start()
     started = time.perf_counter()
     midpoint = started + cfg.churn_seconds / 2.0
@@ -1646,7 +1652,9 @@ def _print_idle(rows: list[IdleRow]) -> None:
         if not row.available:
             print(f"{row.scenario:<20} {'n/a':>8} {'n/a':>8} {'n/a':>9} {row.top_frame}")
         else:
-            print(f"{row.scenario:<20} {row.samples:>8d} {row.idle_recognised:>8d} {row.share_pct:>8.2f}% {row.top_frame}")
+            print(
+                f"{row.scenario:<20} {row.samples:>8d} {row.idle_recognised:>8d} {row.share_pct:>8.2f}% {row.top_frame}"
+            )
 
 
 def _print_churn(report: ChurnReport) -> None:
