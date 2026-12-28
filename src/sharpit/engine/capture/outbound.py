@@ -57,7 +57,6 @@ LIMITATION = (
     "the response: reading the body is not counted, and a call of another client is not recorded."
 )
 logger = logging.getLogger("sharpit")
-_ORIGINAL = "__sharpit_original__"  # wraps.wrap's marker on a wrapper
 _PATCHED = "__sharpit_outbound_import__"
 # httpx transports that call an application in this process: no call leaves it (Starlette's TestClient is an httpx
 # client)
@@ -146,6 +145,7 @@ _CLIENTS = (
     _Client("urllib.request", "urllib.request", "OpenerDirector", "open", _of_opener),
     _Client("aiohttp", "aiohttp", "ClientSession", "_request", _of_session, True),
 )
+_POOL = "urllib3.HTTPConnectionPool.urlopen"  # requests and a pool manager go through it
 _HEAD = ("http.client", "HTTPConnection", "getresponse")
 _WATCHED = frozenset({"httpx", "requests", "urllib3", "aiohttp"})  # ``urllib.request`` is loaded with sharpit
 
@@ -272,6 +272,7 @@ class OutboundRecorder:
         global _refs  # noqa: PLW0603 - swapped whole under the lock, read without it by the wrappers
         with _LOCK:
             _prune()
+            _count_displaced()
             if not any(r is self for r in _live()):
                 _refs = (*_refs, weakref.ref(self, _forget))
             if _FINDER not in sys.meta_path:  # before the wrap: an import from here on meets it
@@ -286,9 +287,10 @@ class OutboundRecorder:
 
 
 def observing(ctx: SharpitContext) -> bool:
-    """Whether a call of ``ctx``'s application can be recorded: a read, it wraps nothing."""
+    """Whether the calls of ``ctx``'s application are recorded: a read, it wraps nothing."""
     recorder = ctx.capture.outbound
-    return any(r is recorder for r in _live()) and any(client.key in _WRAPPED for client in _CLIENTS)
+    armed = any(r is recorder for r in _live()) and any(client.key in _WRAPPED for client in _CLIENTS)
+    return armed and not _displaced()
 
 
 # --- one call ---------------------------------------------------------------------------------------------------------
@@ -433,6 +435,21 @@ def _live() -> list[OutboundRecorder]:
     return [r for ref in _refs if (r := ref()) is not None]
 
 
+def _displaced() -> bool:
+    """Whether another tool took the wrapper of a client off, for example with an original it had kept, so that calls
+    pass unseen. Without its own wrapper a call that goes through urllib3 is still seen by the pool."""
+    wrapped = [(client, entry[0]) for client in _CLIENTS if (entry := _WRAPPED.get(client.key)) is not None]
+    seen = {client.key for client, owner in wrapped if wraps.holds(owner, client.method, TAG)}
+    return any(c.key not in seen and not (c.goes_through and _POOL in seen) for c, _ in wrapped)
+
+
+def _count_displaced() -> None:
+    """Before a client is wrapped again: the calls it made in between are missing."""
+    if _displaced():
+        for recorder in _live():
+            recorder.lost()
+
+
 def _prune(*, dead: weakref.ref[OutboundRecorder] | None = None, drop: OutboundRecorder | None = None) -> None:
     """Under ``_LOCK``: forget the collected, ``dead`` and ``drop``; with no recorder left, restore the originals."""
     global _refs  # noqa: PLW0603
@@ -458,15 +475,15 @@ def _wrap(key: str, cls: object, name: str, make: Callable[[Callable[..., Any]],
     owner = next((c for c in getattr(cls, "__mro__", ()) if name in c.__dict__), None)
     if owner is None:
         return False
-    if key in _WRAPPED and _WRAPPED[key][0] is owner:
+    if key in _WRAPPED and _WRAPPED[key][0] is owner and wraps.holds(owner, name, TAG):
         return True
     remove = wraps.wrap(owner, name, make, tag=TAG)
     if remove is None:
-        if _ORIGINAL not in getattr(owner.__dict__[name], "__dict__", {}):
+        if not wraps.holds(owner, name, TAG):
             return False
         remove = _stays  # ours, from an earlier arm: another tool wrapped it since, so it could not be taken off
     if key in _WRAPPED:
-        _WRAPPED[key][1]()  # the class of a module that was loaded again
+        _WRAPPED[key][1]()  # the class of a module that was loaded again; does nothing to a wrapper that was taken off
     _WRAPPED[key] = (owner, remove)
     return True
 
@@ -542,6 +559,7 @@ def _client_loaded(module: Any) -> None:
             return
         try:
             if _refs:
+                _count_displaced()
                 _wrap_loaded(just_loaded=module.__name__)
         finally:
             _LOCK.release()

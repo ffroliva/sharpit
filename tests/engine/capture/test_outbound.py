@@ -889,6 +889,63 @@ def test_a_client_that_cannot_be_wrapped_is_not_observed_and_not_zero(
         app.handle.uninstall_capture()
 
 
+def _instrumented(original: Any) -> Any:
+    @functools.wraps(original)
+    def instrumented(*args: Any, **options: Any) -> Any:
+        return original(*args, **options)
+
+    return instrumented
+
+
+@pytest.mark.parametrize("how", ["restores-what-it-kept", "takes-the-outer-layer-off"])
+def test_a_client_whose_wrap_was_taken_off_is_not_observed_until_it_is_wrapped_again(
+    monkeypatch: pytest.MonkeyPatch, server: Server, how: str
+) -> None:
+    # the second is an uninstrumentation that knows its layer by a marker, which functools.wraps copied to ours
+    original = httpx.Client.__dict__["_send_handling_auth"]
+    monkeypatch.setattr(httpx.Client, "_send_handling_auth", _instrumented(original))
+    app = Installed()
+    try:
+        observed = [outbound.observing(app.context)]
+        wrapped = httpx.Client.__dict__["_send_handling_auth"]
+        httpx.Client._send_handling_auth = original if how == "restores-what-it-kept" else wrapped.__wrapped__  # type: ignore[method-assign]
+        httpx.get(f"{server.base_uri}/users", verify=TLS)
+        assert app.events == []
+        observed.append(outbound.observing(app.context))
+        app.context.capture.outbound.attach()
+        observed.append(outbound.observing(app.context))
+        assert observed == [True, False, True]
+        httpx.get(f"{server.base_uri}/users", verify=TLS)
+        assert (len(app.events), app.dropped) == (1, 1)  # the calls between are missing: the source is incomplete
+    finally:
+        app.handle.uninstall_capture()
+
+
+def test_requests_without_its_wrap_is_observed_through_urllib3(app: Installed, server: Server) -> None:
+    pool = urllib3.HTTPConnectionPool
+    with pytest.MonkeyPatch.context() as patch:  # undone before the application is uninstalled
+        patch.setattr(requests.Session, "send", requests.Session.__dict__["send"].__wrapped__)
+        requests.get(f"{server.base_uri}/users")
+        assert [event["clientType"] for event in app.events] == ["urllib3"]
+        assert outbound.observing(app.context)
+        patch.setattr(pool, "urlopen", pool.__dict__["urlopen"].__wrapped__)
+        assert not outbound.observing(app.context)
+
+
+@pytest.mark.parametrize(("kind", "observed"), [("function", True), ("wrapt", True), ("bare-function", False)])
+def test_a_wrap_around_ours_is_observed_when_it_names_what_it_wraps(app: Installed, kind: str, observed: bool) -> None:
+    # a function that does not name it cannot be told from one that replaced ours
+    ours = httpx.Client.__dict__["_send_handling_auth"]
+    around = {
+        "function": _instrumented(ours),
+        "wrapt": wrapt.FunctionWrapper(ours, lambda wrapped, _instance, args, options: wrapped(*args, **options)),
+        "bare-function": lambda *args, **options: ours(*args, **options),
+    }[kind]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(httpx.Client, "_send_handling_auth", around)
+        assert outbound.observing(app.context) is observed
+
+
 def test_an_error_of_the_capture_never_reaches_the_call(
     app: Installed, server: Server, monkeypatch: pytest.MonkeyPatch
 ) -> None:

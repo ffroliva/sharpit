@@ -47,6 +47,12 @@ the outbound URL check of the `security-sinks` sensor finds that function by its
   20 with at most one digit.
 - A client that sharpit cannot wrap, because another tool replaced its method with an object that is no plain function,
   is not observed. A warning in the log names it, and the event count of `rest-client` is reported as incomplete.
+- When another tool takes sharpit's function off a client, for example by restoring an original it had kept, the calls of
+  that client are not recorded, and a read of the source says that it is not observed. When sharpit arms again (at the
+  startup, the first request, another installation or the late load of a client), it wraps the client again and reports
+  the event count as incomplete. requests and a pool manager remain observed through the urllib3 pool.
+- A function that another tool puts around sharpit's without naming it in `__wrapped__` cannot be told from one that
+  replaced it. The source then says that it is not observed although its calls are recorded.
 - When another tool wrapped a client after sharpit did, uninstalling leaves sharpit's function inside that wrap. It then
   passes every call through.
 - A call of another client, of `http.client` used directly or of a compiled library is not recorded.
