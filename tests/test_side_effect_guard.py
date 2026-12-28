@@ -313,6 +313,8 @@ def _sweep_error(
     guard.block_network()
     try:
         sweep(guard)
+    except AssertionError as error:  # a sweep checks its reads itself, before the shutdown
+        return str(error)
     finally:
         guard.unblock_network()
         guard.unwatch_sources()
