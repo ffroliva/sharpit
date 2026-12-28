@@ -50,7 +50,7 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> Iterator[Clock]:
     fake = Clock()
     monkeypatch.setattr(gc_pauses, "perf_counter_ns", fake)
     monkeypatch.setattr(gc_pauses, "THRESHOLD_NS", MS)  # the value of the next test; conftest.py puts it out of reach
-    for name in ("_recorded", "_shorter", "_started"):  # the ring outlives a test, and this clock starts over
+    for name in ("_recorded", "_shorter", "_started", "_ended"):  # the ring outlives a test, and this clock starts over
         monkeypatch.setattr(gc_pauses, name, 0)
     yield fake
     if enabled:

@@ -42,12 +42,13 @@ _ring = array("q", bytes(8 * _FIELDS * _SLOTS))
 _recorded = 0  # pauses ever written; the next one goes to ``_recorded % _SLOTS``
 _shorter = 0  # collections under the threshold since the last pause
 _started = 0  # the running collection's start, 0 for none
+_ended = 0  # the end of the last pause written: most requests start after it and need not read the ring
 _armed: set[GcPauses] = set()  # one callback serves every application of the process
 _lock = threading.RLock()  # guards ``_armed`` and the callback's registration; the callback never takes it
 
 
 def _on_collection(phase: str, info: dict[str, int]) -> None:
-    global _recorded, _shorter, _started  # noqa: PLW0603 - integers only: this must create nothing the collector tracks
+    global _ended, _recorded, _shorter, _started  # noqa: PLW0603 - integers only: this must create nothing the collector tracks
     try:
         now = perf_counter_ns()
         if phase == "start":
@@ -66,6 +67,7 @@ def _on_collection(phase: str, info: dict[str, int]) -> None:
         _ring[at + 2] = now - started
         _ring[at + 3] = _shorter
         _shorter = 0
+        _ended = now
         _recorded += 1  # last: a reader never sees a slot that is half written
     except Exception:  # noqa: BLE001 - the interpreter would report it as unraisable in the middle of the host's code
         return
@@ -127,6 +129,9 @@ class GcPauses:
         start, duration = event["startNanos"], event["durationNanos"]
         since = self._since
         if since is None or type(start) is not int or type(duration) is not int or start < since or not installed():
+            return
+        if _ended <= start:
+            event[PAUSES] = 0
             return
         count = nanos = oldest = 0
         earliest = 0
