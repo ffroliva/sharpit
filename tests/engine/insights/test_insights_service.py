@@ -245,6 +245,7 @@ def _request_events(request: int) -> list[dict[str, str | int | bool | None]]:
     """One request's events as the producers build them, in BootUI's mix: seven ``sql``, one ``ai``, one ``http``.
 
     BootUI's request holds a ``connection`` event where this one holds ``ai``: sharpit produces no connection source.
+    Every statement held the event loop, so ``event-loop-blocking`` has a finding for each route and call site.
     """
     request_id, route = f"r{request}", f"/api/route{request % 200}/{{id}}"
     sql: list[dict[str, str | int | bool | None]] = [
@@ -253,6 +254,7 @@ def _request_events(request: int) -> list[dict[str, str | int | bool | None]]:
             "thread": "MainThread", "durationNanos": 1_000_000, "startedAt": 1_700_000_000_000 + request,
             "dataSource": None, "failed": False, "phase": None, "completedNanos": 10_000 + request,
             "codePathStamp": 0, "provenance": "EXECUTION", "batchSize": 1, "callSite": f"app/db.py:load:{n}",
+            "rowCount": None, "textPartial": False, "onEventLoop": True,
         }
         for n in range(7)
     ]  # fmt: skip
@@ -280,6 +282,7 @@ def test_a_full_journal_is_projected_and_evaluated_well_within_the_read_budget()
         best = min(best, time.perf_counter() - start)
     assert report["window"]["retainedEvents"] == 50_000
     assert report["window"]["evictedEvents"] == 0
+    assert sum(row["kind"] == "event-loop-blocking" for row in report["observations"]) == 200 * 7
     check_wall_budget("insights report over a full journal", best, 2.0)
 
 

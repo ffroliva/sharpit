@@ -14,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.concurrency import run_in_threadpool
 
-from fastapi import BackgroundTasks, Depends, FastAPI
+from fastapi import BackgroundTasks, Depends, FastAPI, Request, Response, WebSocket
 from sharpit import install
 from sharpit.engine.collectors.insights.service import insights_service
 from sharpit.engine.sources import dispatch, sqlite
@@ -172,6 +172,43 @@ def test_a_synchronous_orm_session_holds_the_loop(engine: Any) -> None:
         assert [(row["subject"], row["affected"]) for row in _found(ctx)] == [("GET /x", 3)]
 
 
+def test_a_lazy_load_in_an_async_endpoint_holds_the_loop(engine: Any) -> None:
+    orm = pytest.importorskip("sqlalchemy.orm")
+    base = orm.declarative_base()
+
+    class Author(base):
+        __tablename__ = "author"
+        id = sa.Column(sa.Integer, primary_key=True)
+        books = orm.relationship("Book")
+
+    class Book(base):
+        __tablename__ = "book"
+        id = sa.Column(sa.Integer, primary_key=True)
+        author_id = sa.Column(sa.ForeignKey("author.id"))
+
+    base.metadata.create_all(engine)
+    with orm.Session(engine) as session:
+        session.add(Author(id=1, books=[Book(id=1)]))
+        session.commit()
+    app = FastAPI()
+
+    def load() -> Any:
+        with orm.Session(engine, expire_on_commit=False) as session:
+            return session, session.get(Author, 1)
+
+    @app.get("/x")
+    async def handler() -> int:
+        session, author = await run_in_threadpool(load)
+        with session:
+            session.add(author)
+            return len(author.books)
+
+    with _client(app, engine) as (client, ctx):
+        assert client.get("/x").json() == 1
+        assert _on_loop(ctx) == [False, True]
+        assert [row["affected"] for row in _found(ctx)] == [1]
+
+
 def test_an_async_orm_session_never_holds_the_loop(engine: Any, tmp_path: Path) -> None:
     pytest.importorskip("aiosqlite")
     asyncio_ext = pytest.importorskip("sqlalchemy.ext.asyncio")
@@ -210,11 +247,35 @@ def test_the_dialect_says_whether_a_driver_waits_on_the_loop(engine: Any, url: s
     assert _delivered_on_the_loop(engine, sa.engine.make_url(url).get_dialect()) == [expected]
 
 
+def test_an_async_engine_of_a_driver_that_has_both_forms_never_holds_the_loop(engine: Any) -> None:
+    """``postgresql+psycopg`` names a synchronous and an asynchronous dialect: ``create_async_engine`` takes the second.
+    Nothing connects."""
+    pytest.importorskip("psycopg")
+    asyncio_ext = pytest.importorskip("sqlalchemy.ext.asyncio")
+    async_engine = asyncio_ext.create_async_engine("postgresql+psycopg://")
+    assert _delivered_on_the_loop(engine, async_engine.sync_engine.dialect) == [False]
+
+
 @pytest.mark.parametrize(
     "dialect", [SimpleNamespace(), SimpleNamespace(is_async="yes"), None], ids=["no-flag", "no-boolean", "no-dialect"]
 )
 def test_a_dialect_that_does_not_say_whether_it_is_async_leaves_it_unknown(engine: Any, dialect: object) -> None:
     assert _delivered_on_the_loop(engine, dialect) == [None]
+
+
+@pytest.mark.parametrize("closed", [True, False], ids=["closed", "stopped"])
+def test_a_loop_left_from_an_earlier_server_leaves_it_unknown(engine: Any, closed: bool) -> None:
+    """An application served by asyncio and then by another async library (trio) keeps the loop that has ended."""
+    ended = asyncio.new_event_loop()
+    ended.run_until_complete(asyncio.sleep(0))
+    if closed:
+        ended.close()
+    app = FastAPI()
+    with _client(app, engine) as (_, ctx):
+        ctx.capture.loop = ended
+        _query(engine)
+        assert _on_loop(ctx) == [None]
+    ended.close()
 
 
 def test_no_loop_known_to_serve_the_app_leaves_it_unknown(engine: Any) -> None:
@@ -271,7 +332,7 @@ def test_start_up_and_shutdown_on_the_loop_are_no_finding(engine: Any) -> None:
         handle.uninstall_capture()
 
 
-def test_a_statement_that_runs_once_at_the_first_request_is_no_sufficient_finding(engine: Any) -> None:
+def test_a_statement_that_runs_once_at_the_first_request_is_a_finding_that_does_not_recur(engine: Any) -> None:
     app = FastAPI()
     prepared: list[int] = []
 
@@ -284,8 +345,8 @@ def test_a_statement_that_runs_once_at_the_first_request_is_no_sufficient_findin
         for _ in range(5):
             assert client.get("/x").status_code == 200
         rows = _found(ctx)
-        assert [row["status"] for row in rows] == ["INSUFFICIENT"]
-        assert rows[0]["listed"] is False
+        assert [(row["status"], row["listed"], row["affected"]) for row in rows] == [("OBSERVED", True, 1)]
+        assert "it recurs" not in rows[0]["sentence"]
 
 
 def test_an_async_background_task_and_an_async_dependency_hold_the_loop_like_the_endpoint(engine: Any) -> None:
@@ -310,6 +371,44 @@ def test_an_async_background_task_and_an_async_dependency_hold_the_loop_like_the
             assert client.get("/dependency").status_code == 200
         assert _on_loop(ctx) == [True] * 6
         assert sorted(row["subject"] for row in _found(ctx)) == ["GET /background", "GET /dependency"]
+
+
+def test_an_async_middleware_holds_the_loop_for_the_request_it_serves(engine: Any) -> None:
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def authorise(request: Request, call_next: Callable[[Request], Any]) -> Response:
+        _query(engine)
+        return await call_next(request)
+
+    @app.get("/x")
+    def handler() -> None: ...
+
+    with _client(app, engine) as (client, ctx):
+        assert client.get("/x").status_code == 200
+        assert _on_loop(ctx) == [True]
+        assert [(row["subject"], row["affected"]) for row in _found(ctx)] == [("GET /x", 1)]
+
+
+def test_a_statement_of_a_websocket_handler_is_not_counted(engine: Any) -> None:
+    app = FastAPI()
+
+    @app.get("/x")
+    def handler() -> None: ...
+
+    @app.websocket("/ws")
+    async def socket(websocket: WebSocket) -> None:
+        await websocket.accept()
+        await websocket.send_json(_query(engine))
+        await websocket.close()
+
+    with _client(app, engine) as (client, ctx):
+        assert client.get("/x").status_code == 200
+        with client.websocket_connect("/ws") as connection:
+            assert connection.receive_json() == 1
+        assert _on_loop(ctx) == [True]
+        assert _found(ctx) == []
+        assert _check(ctx)["eligibleRequests"] == 0
 
 
 def test_the_finding_names_the_line_that_ran_the_statement(engine: Any) -> None:

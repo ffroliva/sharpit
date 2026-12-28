@@ -11,6 +11,7 @@ from sharpit.engine.capture.exchanges import http_event
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.collectors.fastapi_advisor.rules_async import RULES
 from sharpit.engine.collectors.insights import text
+from sharpit.engine.collectors.insights.kinds import event_loop_blocking
 from sharpit.engine.collectors.insights.service import InsightsService
 from sharpit.engine.collectors.insights.sqlcapture import SqlCapture
 from sharpit.engine.masking import Exposure, Masker
@@ -60,7 +61,8 @@ class Run:
         return next(c for c in report["checks"] if c["kind"] == KIND)
 
 
-def test_a_site_that_held_the_loop_in_three_requests_is_reported_with_its_time() -> None:
+# ported: JournalFactObservationsTests.eventLoopBlockingCountsStatementsStartedOnAnEventLoopAndDoesNotApplyToSpringMvc
+def test_a_site_that_held_the_loop_in_three_requests_recurs_and_is_reported_with_its_time() -> None:
     run = Run()
     run.request("/orders", _sql(ms=20), _sql(ms=100))
     run.request("/orders", _sql(ms=30))
@@ -72,8 +74,8 @@ def test_a_site_that_held_the_loop_in_three_requests_is_reported_with_its_time()
     assert found["listed"] is True
     assert (found["eligible"], found["affected"]) == (3, 3)
     assert found["sentence"] == (
-        "`GET /orders` ran 4 SQL statements of a synchronous driver on the event loop, 200 ms in all and up to 100 ms "
-        "for one, in 3 of 3 requests that captured this SQL site; it recurs, at `app.orders:find:12`."
+        "`GET /orders` started 4 SQL statements of a synchronous driver on an event-loop thread, 200 ms in all and up "
+        "to 100 ms for one, in 3 of 3 requests that captured this SQL site, at `app.orders:find:12`; it recurs."
     )
     assert found["exemplarRequestIds"] == ["r1", "r2", "r3"]
     detail: Any = run.service.insight(str(found["id"]))
@@ -87,15 +89,23 @@ def test_a_site_that_held_the_loop_in_three_requests_is_reported_with_its_time()
 
 
 @pytest.mark.parametrize("requests", [1, 2])
-def test_fewer_than_three_requests_are_not_enough(requests: int) -> None:
+def test_one_statement_is_enough_and_is_said_to_recur_only_from_three_requests(requests: int) -> None:
     run = Run()
     for _ in range(requests):
-        run.request("/orders", *[_sql(ms=900)] * 5)
+        run.request("/orders", _sql(ms=900))
     found = run.only()
-    assert found["status"] == "INSUFFICIENT"
-    assert found["listed"] is False
-    assert "(3 requests needed to establish a recurring pattern)" in found["sentence"]
-    assert "it recurs" not in found["sentence"]
+    assert found["status"] == "OBSERVED"
+    assert found["listed"] is True
+    assert found["unlistedReason"] is None
+    assert found["sentence"].endswith(" that captured this SQL site, at `app.orders:find:12`.")
+
+
+def test_a_site_that_looks_like_a_secret_hides_only_what_follows_it() -> None:
+    run = Run()
+    run.request("/orders", _sql(site="app.auth:password:12"))
+    sentence = run.only()["sentence"]
+    assert "in 1 of 1 request that captured this SQL site, at `app.auth:" in sentence
+    assert "password" not in sentence
 
 
 @pytest.mark.parametrize("on_loop", [False, None])
@@ -188,8 +198,8 @@ def test_without_a_call_site_the_statement_is_the_site() -> None:
     for _ in range(3):
         run.request("/orders", _sql(site=None), _sql(site=None, sql="select id from stock"))
     assert sorted(row["sentence"].rsplit(", at ", 1)[1] for row in run.observations()) == [
-        "`select * from orders`.",
-        "`select id from stock`.",
+        "`select * from orders`; it recurs.",
+        "`select id from stock`; it recurs.",
     ]
 
 
@@ -229,23 +239,46 @@ def test_without_any_measured_time_the_sentence_names_none() -> None:
     assert " ms" not in run.only()["sentence"]
 
 
-def test_the_advice_names_the_fixes_and_that_other_requests_wait() -> None:
+def test_the_advice_names_the_fixes_their_cost_and_that_other_requests_wait() -> None:
     run = Run()
-    for _ in range(3):
-        run.request("/orders", _sql())
-    fix, wait, static = run.only()["whatToCheck"]
-    assert "`create_async_engine`" in fix
-    assert "`def` instead of `async def`" in fix
-    assert "every other request" in wait
-    assert "how many waited is not measured" in wait
+    run.request("/orders", _sql())
+    advice = run.only()["whatToCheck"]
+    assert len(advice) == 4
+    thread, driver, wait, static = advice
+    assert "`def` instead of `async def`" in thread
+    assert "`run_in_threadpool`" in thread
+    assert "size of the connection pool" in thread
+    assert "`check_same_thread`" in thread
+    assert "`create_async_engine`" in driver
+    assert "lazy load" in driver
+    assert "serves no other request" in wait
+    assert "how many requests waited is not measured" in wait
     assert "FASTAPI-ASYNC-002" in static
+
+
+def test_the_fixed_texts_are_masked_once_for_all_findings_and_shown_as_written() -> None:
+    """A finding per route and call site repeats them: 1,400 findings masked them 9,800 times."""
+    run = Run()
+    for route in range(20):
+        run.request(f"/orders{route}", _sql())
+    masked: list[str] = []
+    mask = run.service._mask
+    run.service._mask = lambda text: masked.append(text) or mask(text)
+    rows = run.observations()
+    fixed = [*event_loop_blocking.WHAT_TO_CHECK, *event_loop_blocking.LIMITATIONS]
+    assert len(rows) == 20
+    assert {text: masked.count(text) for text in fixed} == dict.fromkeys(fixed, 1)
+    assert [*rows[0]["whatToCheck"], *rows[0]["limitations"]] == fixed
 
 
 def test_the_advisor_rule_it_points_to_exists() -> None:
     assert "FASTAPI-ASYNC-002" in {rule.id for rule in RULES}
 
 
-@pytest.mark.parametrize("words", ["start-up", "test client", "background task", "fetching its rows", "file access"])
+@pytest.mark.parametrize(
+    "words",
+    ["start-up", "test client", "background task", "fetching its rows", "file access", "WebSocket", "still running"],
+)
 def test_the_limitations_say_what_is_and_is_not_counted(words: str) -> None:
     run = Run()
     for _ in range(3):

@@ -6,6 +6,7 @@ docs/development/overhead-budgets.md.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Iterator
 
@@ -47,7 +48,20 @@ def test_sql_journal_event_overhead_budget_with_a_feed_reader(handle: SharpitHan
     _sql_journal_event_budget(handle, read=True)
 
 
-def _sql_journal_event_budget(handle: SharpitHandle, *, read: bool) -> None:
+def test_sql_journal_event_overhead_budget_on_the_serving_loop(handle: SharpitHandle):
+    """The same budget for a statement of an ``async def`` endpoint: its event says that it held the loop."""
+
+    async def served() -> None:
+        handle.context.capture.loop = asyncio.get_running_loop()
+        _sql_journal_event_budget(handle, read=False, case=", on the serving loop")
+
+    asyncio.run(served())
+    journal = handle.context.capture.journal
+    assert journal is not None
+    assert {event["onEventLoop"] for event in journal.records("sql")} == {True}
+
+
+def _sql_journal_event_budget(handle: SharpitHandle, *, read: bool, case: str = "") -> None:
     capture = handle.context.capture
     journal = capture.journal
     assert journal is not None
@@ -75,7 +89,7 @@ def _sql_journal_event_budget(handle: SharpitHandle, *, read: bool) -> None:
         finally:
             capture.journal = journal
     assert len(journal.records("sql")) > 0
-    check_budget("SQL journal event per statement" + (", feed read" if read else ""), result, BUDGET_NS, "µs", 1000)
+    check_budget("SQL journal event per statement" + (", feed read" if read else case), result, BUDGET_NS, "µs", 1000)
 
 
 def test_sql_journal_event_overhead_budget_on_a_full_ring(handle: SharpitHandle):
