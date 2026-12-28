@@ -456,6 +456,7 @@ _ENTRY_LIMIT = "Entry count limit, not a credential."
 _INDEX_LIMIT = "Index count limit, not a credential."
 _TABLE_LIMIT = "Table count limit, not a credential."
 _SESSION_LIMIT = "Session count limit, not a credential."
+_RATE_LIMIT = "Requests per second, not a credential."
 
 _NON_CREDENTIAL_FIELDS = {
     "enabled": "Activation mode, not a credential.",
@@ -543,9 +544,9 @@ _NON_CREDENTIAL_FIELDS = {
     "runtime_journal_queue_capacity": "Journal queue count limit, not a credential.",
     "runtime_journal_sources": "Journal source names, not credentials.",
     "runtime_journal_sampling_enabled": _FLAG,
-    "runtime_journal_sampling_threshold_per_second": "Requests per second, not a credential.",
-    "runtime_journal_sampling_target_per_second": "Requests per second, not a credential.",
-    "runtime_journal_sampling_per_route_floor_per_second": "Requests per second, not a credential.",
+    "runtime_journal_sampling_threshold_per_second": _RATE_LIMIT,
+    "runtime_journal_sampling_target_per_second": _RATE_LIMIT,
+    "runtime_journal_sampling_per_route_floor_per_second": _RATE_LIMIT,
     "agent_sensors": "Agent sensor ids, not credentials.",
     "rest_api_naming_extra_action_words": "REST API action path words, not credentials.",
     "rest_api_naming_ignored_words": "REST API resource path words, not credentials.",
