@@ -417,3 +417,38 @@ def test_a_secret_looking_statement_does_not_cut_off_the_outlier_sentence() -> N
         assert row["sentence"].endswith("ms outside recorded child calls.")
     finally:
         run.close()
+
+
+def _orm_rows(monkeypatch: Any, target: dict[str, object], base: dict[str, object]) -> tuple[Any, dict[str, list[str]]]:
+    _record_optional_sources(monkeypatch)
+    finding = _evaluate_child_evidence("orm", target, ("cache", {"operation": "MISS"}), base)
+    assert finding is not None
+    return finding, {row[0]: row[1:] for row in finding.rows}
+
+
+def test_two_lower_bounds_of_the_context_size_have_no_difference(monkeypatch: Any) -> None:
+    finding, rows = _orm_rows(
+        monkeypatch,
+        {"flushes": 1, "entitiesInContext": 8, "entitiesLowerBound": True},
+        {"flushes": 1, "entitiesInContext": 3, "entitiesLowerBound": True},
+    )
+    assert rows["Peak entities in context"] == ["at least 8", "at least 3", "unknown"]
+    assert "in context" not in finding.sentence
+
+
+def test_flushes_of_unknown_origin_are_not_compared_by_kind(monkeypatch: Any) -> None:
+    finding, rows = _orm_rows(
+        monkeypatch, {"flushes": 0, "partialFlushes": 0, "unknownFlushes": 2}, {"flushes": 1, "partialFlushes": 0}
+    )
+    assert rows["ORM (flushes / auto-flushes)"] == ["unknown", "1 / 0", "unknown"]
+    assert "flush" not in finding.sentence
+
+
+def test_incomplete_orm_statements_leave_no_gap_to_report(monkeypatch: Any) -> None:
+    known, unknown = {"statements": 1, "flushes": 1}, {"statements": None, "statementsIncomplete": True, "flushes": 1}
+    with_gap, _ = _orm_rows(monkeypatch, known, known)
+    assert "outside recorded child calls" in with_gap.sentence
+    for target, base in ((unknown, known), (known, unknown)):
+        without_gap, rows = _orm_rows(monkeypatch, target, base)
+        assert "outside recorded child calls" not in without_gap.sentence
+        assert "unknown" in rows["ORM (flushes / auto-flushes)"]

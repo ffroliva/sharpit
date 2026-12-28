@@ -146,42 +146,39 @@ def is_sql_executed(event: Mapping[str, object]) -> bool:
 
 
 def orm_summary(children: list[tuple[int, dict[str, object]]]) -> dict[str, Any] | None:
-    """Aggregate ORM session counters across ``children`` into ``RequestOrmDto``."""
-    sessions = 0
-    totals = [0] * 11
-    entities = -1
-    for _, ev in children:
-        if ev.get("source") != "orm":
-            continue
-        sessions += 1
-        totals[0] += int_or(ev.get("statements"), 0)
-        totals[1] += max(0, int_or(ev.get("statementNanos"), 0))
-        totals[2] += int_or(ev.get("connectionAcquisitions"), 0)
-        totals[3] += int_or(ev.get("flushes"), 0)
-        totals[4] += int_or(ev.get("partialFlushes"), 0)
-        totals[5] += max(0, int_or(ev.get("flushNanos"), 0))
-        totals[6] += max(0, int_or(ev.get("partialFlushNanos"), 0))
-        totals[7] += int_or(ev.get("dirtyEntities"), 0)
-        entities = max(entities, int_or(ev.get("entitiesInContext"), -1))
-        totals[8] += int_or(ev.get("l2Hits"), 0)
-        totals[9] += int_or(ev.get("l2Misses"), 0)
-        totals[10] += int_or(ev.get("l2Puts"), 0)
-    if sessions == 0:
+    """Aggregate ORM session counters across ``children`` into ``RequestOrmDto``. A sum is null once a session does not
+    know its part: a number would read as the whole."""
+    sessions = [event for _, event in children if event.get("source") == "orm"]
+    if not sessions:
         return None
+
+    def total(key: str, absent: int | None = 0) -> int | None:
+        values = [event.get(key, absent) for event in sessions]
+        return None if None in values else sum(max(0, int_or(value, 0)) for value in values)
+
+    def micros(key: str) -> int | None:
+        nanos = total(key)
+        return None if nanos is None else nanos // 1_000
+
+    sizes = [size for event in sessions if (size := int_or(event.get("entitiesInContext"), -1)) >= 0]
     return {
-        "sessions": sessions,
-        "statements": totals[0],
-        "statementMicros": totals[1] // 1_000,
-        "connectionAcquisitions": totals[2],
-        "flushes": totals[3],
-        "autoFlushes": totals[4],
-        "flushMicros": totals[5] // 1_000,
-        "autoFlushMicros": totals[6] // 1_000,
-        "dirtyEntities": totals[7],
-        "entitiesInContext": entities,
-        "l2Hits": totals[8],
-        "l2Misses": totals[9],
-        "l2Puts": totals[10],
+        "sessions": len(sessions),
+        "statementsIncomplete": any(event.get("statementsIncomplete") is True for event in sessions),
+        "statements": total("statements"),
+        "statementMicros": micros("statementNanos"),
+        "connectionAcquisitions": total("connectionAcquisitions"),
+        "flushes": total("flushes"),
+        "autoFlushes": total("partialFlushes"),
+        "unknownFlushes": total("unknownFlushes"),
+        "flushMicros": micros("flushNanos"),
+        "autoFlushMicros": micros("partialFlushNanos"),
+        "unknownFlushMicros": micros("unknownFlushNanos"),
+        "dirtyEntities": total("dirtyEntities"),
+        "entitiesInContext": max(sizes, default=None),
+        "entitiesLowerBound": any(event.get("entitiesLowerBound") is True for event in sessions),
+        "l2Hits": total("l2Hits", None),
+        "l2Misses": total("l2Misses", None),
+        "l2Puts": total("l2Puts", None),
     }
 
 

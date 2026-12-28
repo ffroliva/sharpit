@@ -632,6 +632,8 @@ def _producing(ctx: SharpitContext, panel_enabled: Callable[[str], bool], source
         return not getattr(ctx.capture.wiring, "capture_too_late", False)
     if source == "transaction":
         return not panel_enabled("transactions") or transactions.following(ctx)
+    if source == "orm":
+        return sqla.following_sessions(ctx)
     # no recorder (capture or its panel off): the SQL-capture state already says why, as it does for ``sql``
     return source != "connection" or ctx.capture.sql_trace is None or sqla.following_connections(ctx)
 
@@ -669,7 +671,7 @@ def insights_service(ctx: SharpitContext) -> InsightsService:
     def disabled_reason(source: str) -> str | None:
         if source == "transaction" and not ctx.settings.transactions_enabled:
             return "Transactions are disabled via SHARPIT_TRANSACTIONS_ENABLED=false."
-        return None
+        return sqla.sessions_unavailable_reason(ctx) if source == "orm" else None
 
     def open_transactions() -> tuple[dict[str, object], ...]:
         recorder = ctx.capture.transactions

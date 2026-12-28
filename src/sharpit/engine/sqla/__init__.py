@@ -156,12 +156,14 @@ from sharpit.engine.sqla.listeners import (  # noqa: E402
     detach_session,
     engine_connect,
     following_connections,
+    following_sessions,
     following_statements,
     handle_error,
     listeners_were_attached,
     note_request_captured,
     remove,
     routed,
+    sessions_unavailable_reason,
 )
 from sharpit.engine.sqla.orm import (  # noqa: E402
     GENERIC_BATCH,
@@ -182,6 +184,7 @@ from sharpit.engine.sqla.readonly import (  # noqa: E402
     is_internal,
     run_db_read,
 )
+from sharpit.engine.sqla.session_events import publish_request  # noqa: E402
 
 __all__ = [
     "TEST",
@@ -216,6 +219,7 @@ __all__ = [
     "detach_session",
     "engine_connect",
     "following_connections",
+    "following_sessions",
     "following_statements",
     "handle_error",
     "is_internal",
@@ -225,8 +229,10 @@ __all__ = [
     "logger",
     "note_request_captured",
     "remove",
+    "publish_request",
     "routed",
     "run_db_read",
+    "sessions_unavailable_reason",
     "set_identity_key",
     "set_unbounded_read_factor",
     "SQLALCHEMY",

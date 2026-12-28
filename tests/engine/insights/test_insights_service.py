@@ -66,9 +66,9 @@ def test_a_zero_eligible_check_preserves_the_explanation_of_uncounted_work() -> 
 def test_enabled_but_unproduced_source_is_not_applicable() -> None:
     journal = _journal()
     journal.offer(AI)
-    orm = _checks(journal)["orm-auto-flush"]
-    assert orm["status"] == "NOT_APPLICABLE"
-    assert orm["reason"] == NOT_RECORDED.format("orm")
+    check = _checks(journal)["gc-inflated-latency"]
+    assert check["status"] == "NOT_APPLICABLE"
+    assert check["reason"] == NOT_RECORDED.format("gc")
 
 
 def test_produced_sources_are_a_subset_of_the_journal_sources() -> None:
@@ -104,6 +104,10 @@ def test_every_produced_source_has_a_producer_test() -> None:
         "transaction": (
             "tests/engine/capture/test_transaction_journal.py",
             "test_transaction_journal_event_offered_once_per_transaction_with_bootui_fields",
+        ),
+        "orm": (
+            "tests/engine/sqla/test_session_events.py",
+            "test_orm_journal_event_offered_once_per_session_and_request_with_bootui_fields",
         ),
     }
     assert set(producer_tests) == snapshot_module.PRODUCED_SOURCES

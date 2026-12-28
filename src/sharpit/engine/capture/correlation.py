@@ -8,8 +8,11 @@ from collections.abc import Callable, Generator, Mapping, MutableMapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, TypeGuard
+from typing import TYPE_CHECKING, Any, TypeGuard
 from urllib.parse import parse_qs
+
+if TYPE_CHECKING:
+    from sharpit.engine.capture.orm_journal import SessionMeter
 
 MAX_UNDECIDED = 16
 
@@ -68,6 +71,9 @@ class RequestInfo:
     unchecked: bool = False  # of a request that is not sampled: a check of its values was skipped
     # of a request that is not sampled: records its work that failed only if the request fails (``record_if_failed``)
     undecided: deque[Callable[[], None]] | None = None
+    # what each ORM session did for this request, by the session's state; offered when the request ends. A lambda: every
+    # request builds it, and calling ``dict[...]`` costs several times more
+    orm_sessions: dict[Any, SessionMeter] = field(default_factory=lambda: {})
     # monotonic perf_counter_ns of the last response body byte (None when no full response body completed)
     response_ended_ns: int | None = None
     # monotonic perf_counter_ns when the ASGI call returned or raised (after background tasks and dependency exits)

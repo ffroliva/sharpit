@@ -797,6 +797,9 @@ class CaptureMiddleware:
                         )
                     answered_exc = None  # its traceback holds this frame
                     info.call_returned = True  # dependency teardown and background tasks ran before this line
+                    if info.orm_sessions:
+                        with _request_end_guard(wiring):
+                            sqla.publish_request(self.ctx, info)
                     with _request_end_guard(wiring):
                         _end_request_sensors(self.ctx, info.id)
                         info.endpoint = capture_exceptions.endpoint_name(scope.get("endpoint"))
