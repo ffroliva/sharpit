@@ -341,6 +341,32 @@ def test_a_pool_manager_and_the_event_read_the_same_host(url: str) -> None:
     assert (target and target.host) == expected
 
 
+@pytest.mark.parametrize(
+    ("url", "path"),
+    [
+        (f"{SHORT_SECRET}/orders", "/{…}/orders"),
+        (f"{SHORT_SECRET}:8080/orders", "/{…}/orders"),
+        (f"@{SHORT_SECRET}/orders", "/{…}/orders"),
+        (f"users?u=https://{SHORT_SECRET}/x", "/users"),
+        (f"//{SHORT_SECRET}/orders", "//{…}/orders"),
+        ("*", "/{…}"),
+        (f"?{SHORT_SECRET}", "/"),
+        ("", "/"),
+    ],
+)
+def test_the_host_of_a_pool_is_its_own(app: Installed, server: Server, url: str, path: str) -> None:
+    with urllib3.HTTPConnectionPool("127.0.0.1", server.port, retries=False) as pool, contextlib.suppress(Exception):
+        pool.urlopen("GET", url)  # most of them urllib3 refuses: the call failed, and it is recorded
+    assert [(event["host"], event["path"]) for event in app.events] == [(f"127.0.0.1:{server.port}", path)]
+    assert SHORT_SECRET not in _all(app)
+
+
+def test_a_pool_that_reaches_a_proxy_is_given_the_whole_address(app: Installed, server: Server) -> None:
+    with urllib3.HTTPConnectionPool("127.0.0.1", server.port, retries=False) as proxy:
+        proxy.urlopen("GET", f"http://h.test/users/{SHORT_SECRET}", assert_same_host=False)
+    assert [(event["host"], event["path"]) for event in app.events] == [("h.test", "/users/{…}")]
+
+
 def test_an_address_in_a_query_is_not_the_scheme_of_the_call(app: Installed, server: Server) -> None:
     with pytest.warns(FutureWarning, match="without a scheme"):
         urllib3.PoolManager().request("GET", f"127.0.0.1:{server.port}/users?u=https://x")

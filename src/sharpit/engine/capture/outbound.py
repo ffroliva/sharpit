@@ -64,6 +64,7 @@ _PATCHED = "__sharpit_outbound_import__"
 _IN_PROCESS = frozenset({"starlette.testclient", "httpx._transports.asgi", "httpx._transports.wsgi"})
 
 _WHOLE_ADDRESS = re.compile(r"[a-zA-Z][a-zA-Z0-9+-]*:|/")  # urllib3's ``_SCHEME_RE``: any other text starts with a host
+_WITH_SCHEME = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://")
 
 Args = tuple[Any, ...]
 Kwargs = dict[str, Any]
@@ -87,11 +88,12 @@ def _of_pool_manager(args: Args, kwargs: Kwargs) -> tuple[object, str]:
 
 def _of_pool(args: Args, kwargs: Kwargs) -> tuple[object, str]:
     pool, url = args[0], str(_argument(args, kwargs, 2, "url"))
-    if not url.startswith("/"):  # through a proxy the whole address
+    if _WITH_SCHEME.match(url):  # through a proxy the whole address
         return _of_pool_manager(args, kwargs)
+    path = url if url.startswith("/") else f"/{url}"  # any other text is sent to the pool's host: never a host itself
     host = f"[{pool.host}]" if ":" in pool.host else pool.host
     port = "" if pool.port in (None, {"http": 80, "https": 443}.get(pool.scheme)) else f":{pool.port}"
-    return _argument(args, kwargs, 1, "method"), f"{pool.scheme}://{host}{port}{url}"
+    return _argument(args, kwargs, 1, "method"), f"{pool.scheme}://{host}{port}{path}"
 
 
 def _of_opener(args: Args, kwargs: Kwargs) -> tuple[object, str]:
