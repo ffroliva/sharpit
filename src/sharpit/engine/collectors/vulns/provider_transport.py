@@ -47,8 +47,8 @@ Kind = Literal[
     "too-large",
     "transport",
 ]
-# what no path holds: a start other than one slash, a character no path has, a percent sign that starts no escape
-_NOT_A_PATH = re.compile(r"(?:\A(?!/(?!/)))|[^A-Za-z0-9\-._~:/@!$&'()*+,;=%]|%(?![0-9A-Fa-f]{2})")
+# what no path holds: a character no path has, or a percent sign that starts no escape
+_NOT_A_PATH = re.compile(r"[^A-Za-z0-9\-._~:/@!$&'()*+,;=%]|%(?![0-9A-Fa-f]{2})")
 _SEPARATOR = re.compile(r"[/\\]")
 _MAX_ENCODINGS = 5  # a path still encoded after so many rounds is refused
 _READ_SIZE = 64 * 1024
@@ -340,7 +340,7 @@ class ProviderTransport:
         read: Callable[[http.client.HTTPResponse, Any], Any] = lambda _response, value: value,
     ) -> Any:
         try:
-            if _NOT_A_PATH.search(path) or _leaves_base(path):
+            if not path.startswith("/") or path.startswith("//") or _NOT_A_PATH.search(path) or _leaves_base(path):
                 raise _Refused("address")
             return self._exchange(self._request(method, target, data), max_bytes, expect, read)
         except _Refused as refusal:
