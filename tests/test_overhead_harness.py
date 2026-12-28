@@ -11,6 +11,7 @@ import json
 import re
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from tests.overhead import Paired, check_budget, paired
@@ -250,3 +251,19 @@ def test_the_rounds_run_with_the_heap_the_budgets_were_set_with(request: pytest.
     measured = paired(with_the_tests, with_the_tests, 1)
     assert (measured.off, measured.on) == ([1], [1])
     assert with_the_tests() == 0
+
+
+@pytest.mark.parametrize(("other", "freezes"), [((), 0), (("test_guard.py",), 1)], ids=["timing-files", "mixed"])
+def test_a_run_of_timing_files_alone_keeps_its_heap(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, other: tuple[str, ...], freezes: int
+) -> None:
+    conftest = request.config.pluginmanager.get_plugin(str(Path(__file__).parent / "conftest.py"))
+    assert conftest is not None
+    calls: list[str] = []
+    watched = SimpleNamespace(collect=lambda: calls.append("collect"), freeze=lambda: calls.append("freeze"))
+    monkeypatch.setattr(conftest, "gc", watched)
+    items = [SimpleNamespace(path=Path(name)) for name in (*_timing_modules(), *other)]
+
+    conftest.pytest_collection_finish(SimpleNamespace(items=items))
+
+    assert calls.count("freeze") == freezes

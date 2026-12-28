@@ -335,12 +335,15 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     _REPO_STATE_SNAPSHOT.update(_snapshot(Path(__file__).parents[1] / ".sharpit"))
 
 
-def pytest_collection_finish() -> None:
+def pytest_collection_finish(session: pytest.Session) -> None:
     """Leave the collected tests and their modules out of every collection and heap walk of the run.
 
     They live as long as the process, up to a million objects: each ``gc.collect()`` took 0.3 s, and so did each first
-    installation of a test, which looks for the connections that exist.
+    installation of a test, which looks for the connections that exist. A run of timing files alone keeps the heap its
+    budgets were set with: a smaller one halves the base time, and so doubles the share of the same overhead.
     """
+    if all(item.path.name in TIMING_MODULES for item in session.items):
+        return
     gc.collect()
     gc.freeze()
 

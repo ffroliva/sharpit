@@ -119,11 +119,13 @@ def paired(off: Callable[[], float], on: Callable[[], float], rounds: int) -> Pa
     The rounds run with the whole heap of the process, as the budgets were set: conftest freezes the collected tests.
     """
     skip_under_coverage()
+    frozen = gc.get_freeze_count()
     gc.unfreeze()
     try:
         return _rounds(off, on, rounds)
     finally:
-        gc.freeze()
+        if frozen:
+            gc.freeze()
 
 
 def _rounds(off: Callable[[], float], on: Callable[[], float], rounds: int) -> Paired:
