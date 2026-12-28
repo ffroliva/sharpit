@@ -803,6 +803,85 @@ def test_the_wall_timeout_while_waiting_for_a_connection_blames_the_pool(
     assert engine.pool.checkedout() == 0
 
 
+def test_a_cancelled_request_during_the_pool_check_releases_the_flight(
+    driver: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_sleep = asyncio.sleep
+    server = _server(timeout=9000)
+    ctx, engine = _one(server, driver)
+
+    async def run() -> tuple[bool, bool]:
+        waiting = asyncio.Event()
+
+        async def wait_in_check(delay: float) -> None:
+            if delay == service._POOL_POLL:
+                waiting.set()
+                await real_sleep(10)
+            else:
+                await real_sleep(delay)
+
+        monkeypatch.setattr(service.asyncio, "sleep", wait_in_check)
+        held = await engine.connect() if driver == "oracledb_async" else engine.connect()
+        try:
+            task = asyncio.create_task(read_oracle(ctx))
+            await waiting.wait()
+            task.cancel()
+            await asyncio.wait([task])
+            return task.cancelled(), _free(ctx)
+        finally:
+            closed = held.close()
+            if closed is not None:
+                await closed
+
+    cancelled, freed = asyncio.run(run())
+    pooled = [connection for connection in server.connections if not connection.closed]
+    assert (cancelled, freed) == (True, True)
+    assert server.log == []
+    assert engine.pool.checkedout() == 0
+    assert [(connection.transaction, connection.call_timeout) for connection in pooled] == [("", 9000)]
+    assert _read(ctx)["status"] == "READ"
+
+
+def test_a_cancelled_request_during_the_checkout_releases_the_flight_and_connection(
+    driver: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sqla, "maximum_pool_size", lambda _pool: None)
+    server = _server(timeout=9000)
+    ctx, engine = _one(server, driver, pool_timeout=10.0)
+    sync = getattr(engine, "sync_engine", engine)
+
+    async def run() -> tuple[bool, bool, bool]:
+        held = await engine.connect() if driver == "oracledb_async" else engine.connect()
+        entered = threading.Event()
+        original_connect = sync.pool.connect
+
+        def tracked_connect(*args: Any, **kwargs: Any) -> Any:
+            entered.set()
+            return original_connect(*args, **kwargs)
+
+        monkeypatch.setattr(sync.pool, "connect", tracked_connect)
+        try:
+            task = asyncio.create_task(read_oracle(ctx))
+            assert await _until(entered.is_set)
+            await asyncio.sleep(0.02)
+            task.cancel()
+            await asyncio.wait([task])
+            busy = await _busy(ctx) if driver == "oracledb" else not _free(ctx)
+        finally:
+            closed = held.close()
+            if closed is not None:
+                await closed
+        return task.cancelled(), busy, await _until(lambda: _free(ctx))
+
+    cancelled, busy, freed = asyncio.run(run())
+    pooled = [connection for connection in server.connections if not connection.closed]
+    assert (cancelled, busy, freed) == (True, driver == "oracledb", True)
+    assert server.log == ([double.SET, readonly.ORACLE_SESSION, "ROLLBACK"] if driver == "oracledb" else [])
+    assert engine.pool.checkedout() == 0
+    assert [(connection.transaction, connection.call_timeout) for connection in pooled] == [("", 9000)]
+    assert _read(ctx)["status"] == "READ"
+
+
 @pytest.mark.parametrize(
     ("faults", "saved", "during"),
     [
