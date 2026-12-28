@@ -10,7 +10,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - The `transaction-across-remote-call` Runtime Insights check, ported from BootUI, reports a transaction that was still
   open when an outbound HTTP or AI call of 20 ms or more started: the line that opened it, the call, how long the
   connection was held and, when the pool size is known, the request rate at which the route alone would use every
-  connection. The advice depends on whether the transaction wrote, and says so when that is not known.
+  connection. The advice depends on whether the transaction wrote, and says that SQLAlchemy keeps a transaction from
+  the first statement until `commit()`, `rollback()` or `close()`, so a session dependency holds it during an awaited
+  call.
 - The runtime journal records the outgoing HTTP calls of httpx, requests, urllib3, `urllib.request` and aiohttp as
   `rest-client` events, one for each call, and the profile of a request shows them on its timeline: method, host, shape of
   the path, status, duration, and whether the call held the event loop. A path keeps ordinary words such as `users` and

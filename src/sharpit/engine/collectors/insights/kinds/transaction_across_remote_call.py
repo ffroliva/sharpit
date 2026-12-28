@@ -7,6 +7,7 @@ it is insufficient below 3 transactions. A line whose calls were all faster is c
 
 Deviations (see ``docs/reference/matrix-updates/0.13.0-transaction-across-remote-call.tsv``):
 - ``sqlEffect``, judged on the statement as it was sent, says whether a transaction wrote; BootUI reads the text;
+- the advice says when SQLAlchemy begins and ends a transaction, where BootUI names ``@Transactional``;
 - a time that was not measured is unknown, not empty or zero. SQLAlchemy reports no wait for a checkout.
 """
 
@@ -45,9 +46,16 @@ COLUMNS = ["Request", "Call", "Call (ms)", "Transaction open (ms)", "Connection 
 POOL_DEMAND = (
     "Check `pool-demand` in Runtime Insights for datasource-wide occupancy, queueing waits, and acquisition timeouts."
 )
+COMMIT_FIRST = (
+    "SQLAlchemy begins a transaction at the first statement and keeps it, with its connection, until `commit()`, "
+    "`rollback()` or `close()`: a session from a dependency stays in it while the handler awaits a call. Read what the "
+    "rest of the request needs, then call `session.commit()` before the remote call; with `expire_on_commit` at its "
+    "default, an attribute read afterwards runs a query and so begins the next transaction."
+)
 WROTE_CHECKS = [
     "Make the remote call before the write transaction begins or after it commits, so no connection waits on the "
     "network.",
+    COMMIT_FIRST,
     "If the external call and database write must succeed together, consider an outbox or a compensating action "
     "instead of one open transaction.",
     POOL_DEMAND,
@@ -55,12 +63,14 @@ WROTE_CHECKS = [
 READ_ONLY_CHECKS = [
     "No SQL write was recorded inside these transactions: finish the read transaction before calling out, so no "
     "connection is held during network I/O.",
+    COMMIT_FIRST,
     "If an unrecorded write belongs to the unit of work, use an outbox or compensating action rather than holding a "
     "pooled connection open across the remote call.",
     POOL_DEMAND,
 ]
 UNKNOWN_CHECKS = [
     "Make the remote call before the transaction begins or after it commits, so no connection waits on the network.",
+    COMMIT_FIRST,
     "If the call belongs to the unit of work, consider an outbox or a compensating action instead.",
     POOL_DEMAND,
 ]
