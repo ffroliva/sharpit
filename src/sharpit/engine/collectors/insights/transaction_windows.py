@@ -266,6 +266,8 @@ class TransactionWindows:
         return {id(stmt): self._shortest(around) for stmt, around in self.containing(self._sql)}
 
     def _placement(self, statement: Mapping[str, object]) -> _Placement:
+        if not self._windows:
+            return _OUTSIDE
         known = self._placements.get(id(statement))
         if known is not None:
             return known
@@ -273,6 +275,9 @@ class TransactionWindows:
 
     def _shortest(self, around: Sequence[Window]) -> _Placement:
         """The shortest of ``around`` and the shortest physical one; of equals, the one recorded first."""
+        if len(around) < 2:  # as in most requests
+            only = around[0] if around else None
+            return only, only if only is not None and only.independent else None
 
         def order(window: Window) -> tuple[int, int]:
             return window.span(), self._numbers[window]

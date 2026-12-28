@@ -285,7 +285,7 @@ def evaluate(snapshot: Snapshot) -> Evaluation:
     transactions, sql = events_by_request(snapshot, "transaction"), events_by_request(snapshot, "sql")
     eligible = 0
     for route, requests in requests_by_route(snapshot).items():
-        if not route.strip():
+        if not route.strip() or not any(request.request_id in transactions for request in requests):
             continue
         boundary = boundaries[route] = _Boundary()
         for request in requests:
