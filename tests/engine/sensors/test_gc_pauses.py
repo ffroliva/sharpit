@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+import importlib.util
 import sys
 import threading
 from collections.abc import Callable, Iterator
@@ -48,6 +49,7 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> Iterator[Clock]:
     gc.disable()
     fake = Clock()
     monkeypatch.setattr(gc_pauses, "perf_counter_ns", fake)
+    monkeypatch.setattr(gc_pauses, "THRESHOLD_NS", MS)  # the value of the next test; conftest.py puts it out of reach
     for name in ("_recorded", "_shorter", "_started"):  # the ring outlives a test, and this clock starts over
         monkeypatch.setattr(gc_pauses, name, 0)
     yield fake
@@ -97,6 +99,15 @@ def test_a_collection_of_one_millisecond_is_recorded_and_shorter_ones_only_count
     assert [event["durationNanos"] for event in events] == [MS, 130 * MS]
     assert [event["generation"] for event in events] == [2, 1]
     assert [event["shorterCollections"] for event in events] == [3, 1]
+
+
+def test_the_threshold_of_an_application_is_one_millisecond() -> None:
+    spec = importlib.util.spec_from_file_location("gc_pauses_as_shipped", gc_pauses.__file__)
+    assert spec is not None
+    assert spec.loader is not None
+    shipped = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(shipped)
+    assert shipped.THRESHOLD_NS == 1_000_000
 
 
 def test_a_real_collection_reaches_the_callback(monkeypatch: pytest.MonkeyPatch, make: Callable[[], GcPauses]) -> None:
@@ -232,8 +243,11 @@ def test_the_oldest_generation_is_the_highest_number(clock: Clock, make: Callabl
     assert event["gcOldestGeneration"] == 2
 
 
-def test_the_callback_creates_no_object_the_collector_tracks(make: Callable[[], GcPauses]) -> None:
+def test_the_callback_creates_no_object_the_collector_tracks(
+    make: Callable[[], GcPauses], monkeypatch: pytest.MonkeyPatch
+) -> None:
     make()
+    monkeypatch.setattr(gc_pauses, "THRESHOLD_NS", MS)
     info = {"generation": 2}
     enabled = gc.isenabled()
     gc.disable()

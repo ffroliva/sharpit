@@ -26,6 +26,7 @@ def _no_real_collection(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     if others:
         gc.callbacks.remove(gc_pauses._on_collection)
     monkeypatch.setattr(gc_pauses, "_armed", set())
+    monkeypatch.setattr(gc_pauses, "THRESHOLD_NS", 1_000_000)  # as shipped; conftest.py puts it out of reach
     yield
     if others:
         gc.callbacks.append(gc_pauses._on_collection)

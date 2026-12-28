@@ -563,18 +563,18 @@
         {
           "kind": "event-loop-blocking",
           "title": "Blocking on event loops",
-          "status": "NOT_APPLICABLE",
-          "eligibleRequests": 0,
+          "status": "EVALUATED",
+          "eligibleRequests": 2,
           "findings": 0,
-          "reason": "sharpit has not implemented this observation yet."
+          "reason": null
         },
         {
           "kind": "gc-inflated-latency",
           "title": "Pauses during slow requests",
-          "status": "NOT_APPLICABLE",
-          "eligibleRequests": 0,
+          "status": "EVALUATED",
+          "eligibleRequests": 1,
           "findings": 0,
-          "reason": "The runtime journal does not record the gc source (SHARPIT_RUNTIME_JOURNAL_SOURCES)."
+          "reason": null
         },
         {
           "kind": "heap-growth-after-gc",
@@ -1477,18 +1477,18 @@
         {
           "kind": "event-loop-blocking",
           "title": "Blocking on event loops",
-          "status": "NOT_APPLICABLE",
-          "eligibleRequests": 0,
+          "status": "EVALUATED",
+          "eligibleRequests": 2,
           "findings": 0,
-          "reason": "sharpit has not implemented this observation yet."
+          "reason": null
         },
         {
           "kind": "gc-inflated-latency",
           "title": "Pauses during slow requests",
-          "status": "NOT_APPLICABLE",
-          "eligibleRequests": 0,
+          "status": "EVALUATED",
+          "eligibleRequests": 1,
           "findings": 0,
-          "reason": "The runtime journal does not record the gc source (SHARPIT_RUNTIME_JOURNAL_SOURCES)."
+          "reason": null
         },
         {
           "kind": "heap-growth-after-gc",
@@ -2720,18 +2720,18 @@
         {
           "kind": "event-loop-blocking",
           "title": "Blocking on event loops",
-          "status": "NOT_APPLICABLE",
-          "eligibleRequests": 0,
+          "status": "EVALUATED",
+          "eligibleRequests": 5,
           "findings": 0,
-          "reason": "sharpit has not implemented this observation yet."
+          "reason": null
         },
         {
           "kind": "gc-inflated-latency",
           "title": "Pauses during slow requests",
-          "status": "NOT_APPLICABLE",
-          "eligibleRequests": 0,
+          "status": "EVALUATED",
+          "eligibleRequests": 4,
           "findings": 0,
-          "reason": "The runtime journal does not record the gc source (SHARPIT_RUNTIME_JOURNAL_SOURCES)."
+          "reason": null
         },
         {
           "kind": "heap-growth-after-gc",
@@ -3983,18 +3983,18 @@
         {
           "kind": "event-loop-blocking",
           "title": "Blocking on event loops",
-          "status": "NOT_APPLICABLE",
-          "eligibleRequests": 0,
+          "status": "EVALUATED",
+          "eligibleRequests": 6,
           "findings": 0,
-          "reason": "sharpit has not implemented this observation yet."
+          "reason": null
         },
         {
           "kind": "gc-inflated-latency",
           "title": "Pauses during slow requests",
-          "status": "NOT_APPLICABLE",
-          "eligibleRequests": 0,
+          "status": "EVALUATED",
+          "eligibleRequests": 5,
           "findings": 0,
-          "reason": "The runtime journal does not record the gc source (SHARPIT_RUNTIME_JOURNAL_SOURCES)."
+          "reason": null
         },
         {
           "kind": "heap-growth-after-gc",

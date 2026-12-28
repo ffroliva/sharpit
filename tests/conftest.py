@@ -39,6 +39,7 @@ from _tracer_provider import kept_tracer_provider
 from sharpit.engine import sqla
 from sharpit.engine.appsource import SourceIndex
 from sharpit.engine.capture import transactions
+from sharpit.engine.sensors import gc_pauses
 from sharpit.engine.sources import sqlite
 from sharpit.engine.sqltext.identity import KEY_BYTES, KEY_NAME, load_key
 
@@ -218,6 +219,10 @@ class _CheckedModule(pytest.Module):
 def pytest_pycollect_makemodule(module_path: Path, parent: Any) -> pytest.Module:
     return _CheckedModule.from_parent(parent, path=module_path)
 
+
+# The heap of a test process is large, so its own collections take 1 ms and more at any point of a test, and each would
+# be a ``gc`` event in a journal whose events the test counts. The tests of the pauses set the shipped value again.
+gc_pauses.THRESHOLD_NS = sys.maxsize
 
 TIMING_MODULES = (
     "test_capture_overhead.py",
