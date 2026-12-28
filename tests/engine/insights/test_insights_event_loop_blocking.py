@@ -1,0 +1,248 @@
+"""``event-loop-blocking``: statements of a synchronous driver on the loop, from the ``sql`` event's ``onEventLoop``."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from sharpit.engine.capture.correlation import RequestInfo
+from sharpit.engine.capture.exchanges import http_event
+from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.engine.collectors.fastapi_advisor.rules_async import RULES
+from sharpit.engine.collectors.insights.service import InsightsService
+from sharpit.engine.collectors.insights.sqlcapture import SqlCapture
+from sharpit.engine.masking import Exposure, Masker
+
+KIND = "event-loop-blocking"
+SQL = "select * from orders"
+SITE = "app.orders:find:12"
+NOT_RECORDED = "No SQL statement is recorded here."
+
+
+def _sql(on_loop: bool | None = True, *, site: str | None = SITE, sql: str = SQL, ms: float | None = 20) -> Any:
+    return {
+        "source": "sql", "sql": sql, "provenance": "EXECUTION", "failed": False, "callSite": site,
+        "thread": "MainThread", "durationNanos": None if ms is None else int(ms * 1_000_000), "onEventLoop": on_loop,
+    }  # fmt: skip
+
+
+class Run:
+    def __init__(self, exposure: Exposure = Exposure.MASKED, capture: SqlCapture | None = None) -> None:
+        self.journal = RuntimeJournal(sources=("http", "sql"), masker=Masker(exposure, True))
+        self.service = InsightsService(self.journal, sql_capture=lambda: capture or SqlCapture.capturing())
+        self._requests = 0
+
+    def request(self, path: str, *events: dict[str, object]) -> None:
+        self._requests += 1
+        request_id = f"r{self._requests}"
+        for event in events:
+            self.journal.offer(event | {"requestId": request_id})
+        info = RequestInfo(request_id, "ctx", "GET", path, None, 0, 10_000_000)
+        self.journal.offer(http_event(info, [], 1_000_000, 200, path))
+
+    def observations(self) -> list[dict[str, Any]]:
+        report: Any = self.service.report()
+        return [o for o in report["observations"] if o["kind"] == KIND]
+
+    def only(self) -> dict[str, Any]:
+        found = self.observations()
+        assert len(found) == 1
+        return found[0]
+
+    def cells(self) -> list[list[str]]:
+        detail: Any = self.service.insight(str(self.only()["id"]))
+        return [row["cells"] for row in detail["rows"]]
+
+    def check(self) -> dict[str, Any]:
+        report: Any = self.service.report()
+        return next(c for c in report["checks"] if c["kind"] == KIND)
+
+
+def test_a_site_that_held_the_loop_in_three_requests_is_reported_with_its_time() -> None:
+    run = Run()
+    run.request("/orders", _sql(ms=20), _sql(ms=100))
+    run.request("/orders", _sql(ms=30))
+    run.request("/orders", _sql(ms=50))
+
+    found = run.only()
+    assert found["subject"] == "GET /orders"
+    assert found["status"] == "OBSERVED"
+    assert found["listed"] is True
+    assert (found["eligible"], found["affected"]) == (3, 3)
+    assert found["sentence"] == (
+        "`GET /orders` ran 4 SQL statements of a synchronous driver on the event loop, 200 ms in all and up to 100 ms "
+        "for one, in 3 of 3 requests that captured this SQL site; it recurs, at `app.orders:find:12`."
+    )
+    assert found["exemplarRequestIds"] == ["r1", "r2", "r3"]
+    detail: Any = run.service.insight(str(found["id"]))
+    assert detail["columns"] == ["Request", "Thread", "Statement", "Time (ms)"]
+    assert run.cells() == [
+        ["r1", "MainThread", SQL, "20"],
+        ["r1", "MainThread", SQL, "100"],
+        ["r2", "MainThread", SQL, "30"],
+        ["r3", "MainThread", SQL, "50"],
+    ]
+
+
+@pytest.mark.parametrize("requests", [1, 2])
+def test_fewer_than_three_requests_are_not_enough(requests: int) -> None:
+    run = Run()
+    for _ in range(requests):
+        run.request("/orders", *[_sql(ms=900)] * 5)
+    found = run.only()
+    assert found["status"] == "INSUFFICIENT"
+    assert found["listed"] is False
+    assert "(3 requests needed to establish a recurring pattern)" in found["sentence"]
+    assert "it recurs" not in found["sentence"]
+
+
+@pytest.mark.parametrize("on_loop", [False, None])
+def test_a_statement_that_is_not_known_to_hold_the_loop_is_no_finding(on_loop: bool | None) -> None:
+    run = Run()
+    for _ in range(3):
+        run.request("/orders", _sql(on_loop))
+    assert run.observations() == []
+
+
+# ported: EventLoopBlockingTests.unknownIssuingKindsAreUnassessedAndSpringClientLabelsDoNotClaimQuarkusParity
+def test_statements_that_do_not_say_where_they_ran_are_unassessed() -> None:
+    run = Run()
+    for _ in range(3):
+        run.request("/orders", _sql(None))
+    without_the_key = _sql()
+    del without_the_key["onEventLoop"]
+    run.request("/orders", without_the_key)
+    check = run.check()
+    assert check["eligibleRequests"] == 0
+    assert "4 SQL statements had no classified issuing thread and could not be assessed." in check["reason"]
+
+
+def test_a_statement_that_was_only_prepared_did_not_hold_the_loop() -> None:
+    run = Run()
+    for _ in range(3):
+        run.request("/orders", _sql() | {"provenance": "PREPARATION"})
+    assert run.observations() == []
+    assert run.check()["eligibleRequests"] == 0
+
+
+def test_a_check_that_assessed_every_statement_names_none_as_unassessed() -> None:
+    run = Run()
+    run.request("/orders", _sql(False))
+    assert run.check()["reason"] is None
+
+
+# ported: EventLoopBlockingTests.eligibleUnitsAreAUnionButEachFindingUsesOnlyItsCapturedSitePopulation
+def test_eligible_requests_are_a_union_but_each_finding_uses_only_its_captured_site_population() -> None:
+    run = Run()
+    other = "app.stock:load:7"
+    run.request("/mixed", _sql(), _sql(site=other))
+    run.request("/mixed", _sql())
+    run.request("/mixed", _sql(False, site=other))
+    run.request("/mixed")
+
+    assert run.check()["eligibleRequests"] == 3
+    rows = {row["sentence"].rsplit("`", 2)[1]: (row["affected"], row["eligible"]) for row in run.observations()}
+    assert rows == {SITE: (2, 2), other: (1, 2)}
+
+
+# ported: EventLoopBlockingTests.missingRestSourceDoesNotDiscardExecutedJdbcAndRequestsWithoutCallsAreNotEligible
+def test_requests_without_statements_are_not_eligible() -> None:
+    run = Run()
+    run.request("/orders", _sql())
+    run.request("/no-calls")
+    assert run.check()["eligibleRequests"] == 1
+    assert "1 SQL statement " in run.only()["sentence"]
+
+
+# ported: EventLoopBlockingTests.r2SqlOnlyCaptureGapsAreUnavailableRatherThanInsufficient
+def test_a_capture_gap_is_unavailable_rather_than_insufficient() -> None:
+    run = Run(capture=SqlCapture.not_recorded(NOT_RECORDED))
+    run.request("/no-calls")
+    check = run.check()
+    assert check["status"] == "UNAVAILABLE"
+    assert check["reason"] == NOT_RECORDED
+    assert check["eligibleRequests"] == 0
+
+
+# ported: EventLoopBlockingTests.r2SqlOnlyCaptureGapsDoNotEraseRetainedJdbcExecutions
+def test_a_capture_gap_does_not_erase_retained_statements() -> None:
+    run = Run(capture=SqlCapture.not_recorded(NOT_RECORDED))
+    run.request("/orders", _sql())
+    assert run.check()["status"] == "EVALUATED"
+    assert "1 SQL statement " in run.only()["sentence"]
+
+
+def test_a_request_that_ran_one_site_on_and_off_the_loop_counts_once() -> None:
+    run = Run()
+    for _ in range(3):
+        run.request("/orders", _sql(False), _sql(), _sql(False))
+    found = run.only()
+    assert (found["eligible"], found["affected"]) == (3, 3)
+    assert "ran 3 SQL statements" in found["sentence"]
+
+
+def test_without_a_call_site_the_statement_is_the_site() -> None:
+    run = Run()
+    for _ in range(3):
+        run.request("/orders", _sql(site=None), _sql(site=None, sql="select id from stock"))
+    assert sorted(row["sentence"].rsplit(", at ", 1)[1] for row in run.observations()) == [
+        "`select * from orders`.",
+        "`select id from stock`.",
+    ]
+
+
+def test_routes_are_reported_apart() -> None:
+    run = Run()
+    for _ in range(3):
+        run.request("/orders", _sql())
+        run.request("/stock", _sql())
+    assert sorted(row["subject"] for row in run.observations()) == ["GET /orders", "GET /stock"]
+
+
+def test_a_time_that_was_not_measured_is_unknown_and_the_total_a_lower_bound() -> None:
+    run = Run()
+    for ms in (20, 30, None):
+        run.request("/orders", _sql(ms=ms))
+    assert run.cells()[2][3] == "unknown"
+    assert ", at least 50 ms in all and at least 30 ms for one, " in run.only()["sentence"]
+
+
+def test_without_any_measured_time_the_sentence_names_none() -> None:
+    run = Run()
+    for _ in range(3):
+        run.request("/orders", _sql(ms=None))
+    assert " ms" not in run.only()["sentence"]
+
+
+def test_the_advice_names_the_fixes_and_that_other_requests_wait() -> None:
+    run = Run()
+    for _ in range(3):
+        run.request("/orders", _sql())
+    fix, wait, static = run.only()["whatToCheck"]
+    assert "`create_async_engine`" in fix
+    assert "`def` instead of `async def`" in fix
+    assert "every other request" in wait
+    assert "how many waited is not measured" in wait
+    assert "FASTAPI-ASYNC-002" in static
+
+
+def test_the_advisor_rule_it_points_to_exists() -> None:
+    assert "FASTAPI-ASYNC-002" in {rule.id for rule in RULES}
+
+
+@pytest.mark.parametrize("words", ["start-up", "test client", "background task", "fetching its rows", "file access"])
+def test_the_limitations_say_what_is_and_is_not_counted(words: str) -> None:
+    run = Run()
+    for _ in range(3):
+        run.request("/orders", _sql())
+    assert words in " ".join(run.only()["limitations"])
+
+
+def test_metadata_only_exposure_withholds_the_check() -> None:
+    run = Run(Exposure.METADATA_ONLY)
+    for _ in range(3):
+        run.request("/orders", _sql())
+    check = run.check()
+    assert check["status"] == "NOT_APPLICABLE"
+    assert "Request ids are withheld at METADATA_ONLY exposure" in check["reason"]
