@@ -12,7 +12,7 @@ _MAX_DIGITS = 200  # an Oracle NUMBER has at most 126 digits before the point
 _EXACT_FLOAT = 2**53  # from here on a float may stand for a neighbour of the number the server sent
 _DIGITS = re.compile(r"\d+")
 # a path of this many bytes may have been cut inside a folder: V$SESSION.PROGRAM holds 48 or 84, and a character that
-# does not fit leaves up to three free (documented sizes, not measured)
+# does not fit leaves up to three free (84 was measured on Oracle Database Free 23.26, 48 is documented)
 _MAY_BE_CUT = frozenset({*range(45, 49), *range(81, 85)})
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\s]+")
 _SCHEME = re.compile(r"[a-z][\w+.-]*://", re.IGNORECASE | re.ASCII)

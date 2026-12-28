@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from tests.engine.collectors.oracle.fakes import FakeOracleConnection, budget, oracle_error, state, undecodable
 
-from sharpit.engine.collectors.oracle import sessions
+from sharpit.engine.collectors.oracle import sessions, sql_vitals, vitals
 from sharpit.engine.collectors.oracle import sql_sessions as sql
 from sharpit.engine.collectors.oracle.common import State, data_source
 from sharpit.engine.collectors.oracle.limits import RowLimits
@@ -64,7 +64,7 @@ def _collect(*users: dict[str, Any], answers: dict[str, Answer] | None = None, *
         sql.OBJECT_BY_ID: (OBJECT_COLUMNS, [(71, "APP", "ORDERS", None, "TABLE")]),
     }
     current = state(FakeOracleConnection(known | (answers or {})), **options)
-    current.instance_number, current.timed = "1", True
+    current.instance_number, current.timed, current.one_clock = "1", True, True
     sessions.collect(current)
     return current
 
@@ -82,16 +82,52 @@ def _column(current: State, *names: str) -> list[Any]:
     return [tuple(row[name] for name in names) if len(names) > 1 else row[names[0]] for row in rows]
 
 
-# measured on Oracle Database Free 23.26: where SYSDATE follows the time zone of the container
-# (TIME_AT_DBTIMEZONE = DATABASE), START_DATE has the year 26, and a transaction of 2 seconds the age of 63114076807
+def _with_clock(answer: Answer) -> State:
+    """The sessions after the settings, which say whether SYSDATE and START_DATE come from one clock."""
+    known = {
+        sql.SESSIONS: _users({}),
+        sql.TRANSACTIONS: (TRANSACTION_COLUMNS, [TRANSACTION]),
+        sql_vitals.PARAMETERS: answer,
+    }
+    current = state(FakeOracleConnection(known))
+    vitals.collect(current)
+    sessions.collect(current)
+    return current
+
+
+def _clock(*values: str | None) -> Answer:
+    names = ("name", "value", "isdefault", "ismodified", "ispdb_modifiable")
+    return names, [("time_at_dbtimezone", value, "TRUE", "FALSE", "TRUE") for value in values]
+
+
+# measured on Oracle Database Free 23.26 with the time zone +05:30 for the container: SYSDATE follows it with USER_SQL
+# and DATABASE, START_DATE does not. A transaction of a second had the ages 19801 and, with the year 26, 63114076807.
 @pytest.mark.parametrize(
-    ("age", "shown"),
-    [(63114076807, None), (3_153_600_000, None), (3_153_599_999, 3_153_599_999), (0, 0), (-19800, None)],
+    ("answer", "shown"),
+    [
+        (_clock("off"), 4),
+        (_clock(), 4),  # a server without the parameter has one clock
+        (_clock("USER_SQL"), None),
+        (_clock("DATABASE"), None),
+        (_clock(None), None),
+        (oracle_error("ORA-00942"), None),
+        ((_clock()[0], [("processes", "300", "TRUE", "FALSE", "TRUE")] * (RowLimits().max_settings + 1)), None),
+        ((_clock()[0], [undecodable("hunter2")]), None),
+    ],
+    ids=["off", "no such parameter", "user_sql", "database", "no value", "denied", "cut before it", "lost before it"],
 )
-def test_an_age_that_no_transaction_can_have_is_unknown(age: int, shown: int | None) -> None:
-    rows = [(*TRANSACTION[:2], age, *TRANSACTION[3:])]
-    current = _collect({}, answers={sql.TRANSACTIONS: (TRANSACTION_COLUMNS, rows)})
+def test_the_age_of_a_transaction_is_unknown_unless_the_server_has_one_clock(answer: Answer, shown: int | None) -> None:
+    current = _with_clock(answer)
     assert _column(current, "transactionAgeSeconds", "transactionStatus") == [(shown, "ACTIVE")]
+
+
+@pytest.mark.parametrize(("value", "said"), [("off", False), ("USER_SQL", True)])
+def test_the_section_says_why_the_ages_are_unknown(value: str, said: bool) -> None:
+    assert ("TIME_AT_DBTIMEZONE" in str(_section(_with_clock(_clock(value)))["reason"])) is said
+
+
+def test_the_parameter_of_the_clock_is_not_a_setting_of_the_report() -> None:
+    assert [setting["name"] for setting in _with_clock(_clock("off")).settings] == []
 
 
 # ported: OracleInsightServiceTests.collectsPrivilegedSectionsComputesDeltasAndRedactsStatementLiterals
