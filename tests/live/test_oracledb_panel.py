@@ -7,6 +7,7 @@ own and run in one process. A test that prints ``ANSWER`` records what the serve
 import asyncio
 import dataclasses
 import json
+import re
 import secrets
 import string
 import threading
@@ -454,19 +455,11 @@ def test_no_secret_of_another_session_stands_in_the_report(app: App) -> None:
             assert sys.one(HELD, secret=literal) >= 1
             assert sys.one("SELECT COUNT(*) FROM v$session WHERE client_identifier = :secret", secret=token) == 1
             blocks = [row[0] for row in sys.do(find, secret=held)]
-            answer("statements that hold the password of a block", len(blocks))
+            assert blocks
             listed = {sys.one(find, secret=literal), *blocks}
             kept = sys.do("SELECT sql_text FROM v$sqlstats WHERE UPPER(sql_text) LIKE '%IDENTIFIED BY%'")
-            # what the server keeps of it, with the values of this run taken out before they are printed
-            answer(
-                "texts with IDENTIFIED BY in V$SQLSTATS",
-                {
-                    text.replace(password, "<password>")
-                    .replace(held, "<held>")
-                    .replace(str(database.url.password), "<server>")
-                    for (text,) in kept
-                },
-            )
+            # what the server keeps of it; every quoted name is taken out before it is printed
+            answer("texts with IDENTIFIED BY in V$SQLSTATS", {re.sub('"[^"]*"', '"<name>"', text) for (text,) in kept})
             assert sys.one(HELD, secret=password) == 0
             ctx = app.context(("orders", engine))
             planted = {"literal": literal, "password": password, "held": held, "client identifier": token}
@@ -547,7 +540,7 @@ def test_an_address_that_lost_its_end_shows_no_password(sync_app: App, exposure:
         sid = client.one("SELECT TO_NUMBER(SYS_CONTEXT('USERENV', 'SID')) FROM dual")
         raw = sys.do(f"SELECT {', '.join(names)} FROM v$session WHERE sid = :sid", sid=sid)[0]
         kept = {name: len(value.encode()) for name, value in zip(names, raw, strict=True)}
-        answer("Q10 bytes of 154 that V$SESSION keeps", kept)
+        assert kept == {"module": 64, "action": 64, "program": 84, "machine": 64}
         assert all(value.startswith(address[:40]) and "@" not in value for value in raw)
         ctx = sync_app.context(("orders", sync_app.engine("sharpit_reader", OWNER_SCHEMA)))
         _expose(ctx, exposure, enabled)
@@ -557,25 +550,16 @@ def test_an_address_that_lost_its_end_shows_no_password(sync_app: App, exposure:
     assert secret[:8] not in json.dumps(source)
 
 
-def test_what_the_server_does_with_a_long_client_identifier(sync_app: App) -> None:
-    database, kept = sync_app.database, "SELECT client_identifier FROM v$session WHERE sid = :sid"
-    sid = "SELECT TO_NUMBER(SYS_CONTEXT('USERENV', 'SID')) FROM dual"
-    with database.login("sys") as sys:
-        for size in (64, 65):
-            with database.login("sharpit_owner") as owner:
-                number = owner.one(sid)
-                owner.connection.client_identifier = "c" * size
-                try:
-                    owner.do("SELECT 1 FROM dual")
-                except oracledb.DatabaseError as refused:
-                    answer(f"Q11 {size} bytes from the driver", refused.args[0].full_code)
-                answer(f"Q11 {size} bytes from the driver are kept as", len(sys.one(kept, sid=number) or ""))
-        with database.login("sharpit_owner") as owner:
-            try:
-                owner.do("BEGIN DBMS_SESSION.SET_IDENTIFIER(RPAD('c', 100, 'c')); END;")
-            except oracledb.DatabaseError as refused:
-                answer("Q11 100 bytes from DBMS_SESSION", refused.args[0].full_code)
-            answer("Q11 100 bytes from DBMS_SESSION are kept as", len(sys.one(kept, sid=owner.one(sid)) or ""))
+def test_the_server_refuses_a_client_identifier_that_it_would_have_to_cut(sync_app: App) -> None:
+    said = "c" * 64
+    with sync_app.database.login("sharpit_owner") as owner:
+        assert _code(owner, "BEGIN DBMS_SESSION.SET_IDENTIFIER(RPAD('c', 65, 'c')); END;") == 28264
+        owner.connection.client_identifier = said
+        sid = owner.one("SELECT TO_NUMBER(SYS_CONTEXT('USERENV', 'SID')) FROM dual")
+        source = sync_app.read_one(sync_app.engine("sharpit_reader", OWNER_SCHEMA))
+        assert _named(source["sessions"], "sid", str(sid))["clientIdentifier"] == said
+        owner.connection.client_identifier = said + "c"
+        assert _code(owner, "SELECT 1 FROM dual") == 28264
 
 
 @pytest.mark.parametrize("start", ["C:/", "job"], ids=["a path", "no path"])
@@ -850,6 +834,23 @@ def _reopen(database: Database, *changes: str) -> None:
             time.sleep(0.5)
 
 
+def _age_with_the_time_of_the_container(app: App, sid: int) -> int | None:
+    """The age in the panel when its own session has SYSDATE_AT_DBTIMEZONE, which only a session can have here."""
+    change = "ALTER SESSION SET SYSDATE_AT_DBTIMEZONE = TRUE"
+    with app.database.login("sharpit_reader") as reader:
+        try:
+            reader.do(change)
+        except oracledb.DatabaseError as refused:
+            answer("Q4 SYSDATE_AT_DBTIMEZONE = TRUE for a session", refused.args[0].full_code)
+            return None
+        clocks = reader.do(
+            "SELECT TO_CHAR(SYSDATE, 'HH24:MI:SS'), TO_CHAR(SYSTIMESTAMP, 'HH24:MI:SS TZH:TZM') FROM dual"
+        )
+        answer("Q4 SYSDATE_AT_DBTIMEZONE = TRUE for a session: SYSDATE, SYSTIMESTAMP", clocks)
+    source = app.read_one(app.engine("sharpit_reader", change))
+    return _named(source["sessions"], "sid", str(sid))["transactionAgeSeconds"]
+
+
 def test_the_age_of_a_transaction_in_a_container_with_another_time_zone(sync_app: App) -> None:
     """The last test: it closes the container under every other connection."""
     database = sync_app.database
@@ -875,6 +876,8 @@ def test_the_age_of_a_transaction_in_a_container_with_another_time_zone(sync_app
                 session = _named(source["sessions"], "sid", str(sid))
                 assert session["transactionStatus"] == "ACTIVE"
                 ages[value] = session["transactionAgeSeconds"]
+                if value == "OFF":
+                    ages["SYSDATE_AT_DBTIMEZONE"] = _age_with_the_time_of_the_container(sync_app, sid)
                 owner.connection.rollback()
     finally:
         _reopen(
@@ -884,4 +887,4 @@ def test_the_age_of_a_transaction_in_a_container_with_another_time_zone(sync_app
         )
     answer("Q4 the ages in the panel", ages)
     assert ages.pop("OFF") in range(1, 60)
-    assert ages == {"USER_SQL": None, "DATABASE": None}
+    assert ages == {"SYSDATE_AT_DBTIMEZONE": None, "USER_SQL": None, "DATABASE": None}

@@ -150,7 +150,7 @@ jobs:
           test_a_long_statement_is_cut_by_its_bytes_and_keeps_its_numbers=8
           test_a_client_name_that_the_server_cut_is_hidden_and_the_other_sessions_stay=2
           test_an_address_that_lost_its_end_shows_no_password=2
-          test_what_the_server_does_with_a_long_client_identifier=1
+          test_the_server_refuses_a_client_identifier_that_it_would_have_to_cut=1
           test_a_program_that_its_column_cut_is_hidden=2
           test_the_marker_stays_in_the_text_and_leaves_sharpits_statements_out=1
           test_a_wait_for_a_row_lock_and_the_idle_session_after_it=4
