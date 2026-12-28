@@ -119,7 +119,8 @@ def test_attribution_end_to_end_records_right_and_zero_wrong() -> None:
         threads_window_s=0.05,
         threads_work=20,
         attribution_waves=2,
-        attribution_work_ms=25.0,
+        attribution_slices=3,
+        attribution_slice_ms=4.0,
         idle_duration_s=0.06,
         churn_seconds=0.1,
         churn_workers=2,
@@ -127,7 +128,8 @@ def test_attribution_end_to_end_records_right_and_zero_wrong() -> None:
     report = sampler_mod.run_attribution(cfg)
     by_cat = {row.category: row for row in report.rows}
 
-    for category in ("async endpoint", "sync endpoint", "async child task", "outside request"):
+    assert report.stdlib_cross_thread.ok is True
+    for category in ("async endpoint", "sync endpoint", "async child task", "background task", "outside request"):
         row = by_cat[category]
         assert row.total > 0, f"{category} collected no samples"
         assert row.wrong == 0, f"{category} had wrong attributions: {row}"
@@ -149,7 +151,8 @@ def test_cli_prints_compact_report_and_version_matrix(
         threads_window_s=0.04,
         threads_work=15,
         attribution_waves=1,
-        attribution_work_ms=20.0,
+        attribution_slices=2,
+        attribution_slice_ms=4.0,
         idle_duration_s=0.05,
         churn_seconds=0.08,
         churn_workers=2,
@@ -163,5 +166,5 @@ def test_cli_prints_compact_report_and_version_matrix(
     assert "A/A control" in out
     assert "Internal names read by the sampler:" in out
     assert "not measured" in out
-    assert "Step 3: Waiting vs working" in out
-    assert "Step 4: Thread churn" in out
+    assert "3. Waiting vs working" in out or "Step 3: Waiting vs working" in out
+    assert "4. Thread churn" in out or "Step 4: Thread churn" in out

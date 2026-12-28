@@ -140,7 +140,8 @@ class ProfileConfig:
     threads_window_s: float
     threads_work: int
     attribution_waves: int
-    attribution_work_ms: float
+    attribution_slices: int
+    attribution_slice_ms: float
     idle_duration_s: float
     churn_seconds: float
     churn_workers: int
@@ -158,7 +159,8 @@ DEFAULT_CONFIG = ProfileConfig(
     threads_window_s=0.25,
     threads_work=800,
     attribution_waves=6,
-    attribution_work_ms=25.0,
+    attribution_slices=4,
+    attribution_slice_ms=5.0,
     idle_duration_s=1.0,
     churn_seconds=60.0,
     churn_workers=6,
@@ -176,7 +178,8 @@ QUICK_CONFIG = ProfileConfig(
     threads_window_s=0.06,
     threads_work=800,
     attribution_waves=2,
-    attribution_work_ms=15.0,
+    attribution_slices=3,
+    attribution_slice_ms=5.0,
     idle_duration_s=0.2,
     churn_seconds=2.0,
     churn_workers=4,
@@ -940,25 +943,33 @@ def run_throughput(cfg: ProfileConfig) -> list[ThroughputRow]:
 
 
 # ---------------------------------------------------------------------------
-# Step 2: Attribution with independent function-name ground truth + uvloop
+# 2. Attribution with independent 1-to-1 function-name ground truth + uvloop
 # ---------------------------------------------------------------------------
 
 
 def _rename_fn(fn: types.FunctionType, new_name: str) -> Any:
     new_code = fn.__code__.replace(co_name=new_name, co_qualname=new_name)
-    renamed = types.FunctionType(new_code, fn.__globals__, new_name, fn.__defaults__, fn.__closure__)
-    return renamed
+    return types.FunctionType(new_code, fn.__globals__, new_name, fn.__defaults__, fn.__closure__)
 
 
-def _make_async_gt_worker(name: str, ground_truth: dict[str, str], work_ms: float) -> Any:
+def _burn_slice(slice_s: float) -> int:
+    deadline = time.perf_counter() + slice_s
+    acc = 0
+    while time.perf_counter() < deadline:
+        acc ^= _cpu_leaf(1_500)
+    return acc
+
+
+def _make_async_gt_worker(name: str, ground_truth: dict[str, str], slices: int, slice_ms: float) -> Any:
+    slice_s = slice_ms / 1000.0
+
     async def _template() -> int:
         info = REQUEST.get()
         if isinstance(info, RequestInfo):
             ground_truth[info.id] = name
-        deadline = time.perf_counter() + work_ms / 1000.0
         acc = 0
-        while time.perf_counter() < deadline:
-            acc ^= _cpu_leaf(120)
+        for _ in range(slices):
+            acc ^= _burn_slice(slice_s)
             await asyncio.sleep(0)
         return acc
 
@@ -966,24 +977,24 @@ def _make_async_gt_worker(name: str, ground_truth: dict[str, str], work_ms: floa
 
 
 def _make_sync_gt_worker(name: str, ground_truth: dict[str, str], work_ms: float) -> Any:
+    work_s = work_ms / 1000.0
+
     def _template() -> int:
         info = REQUEST.get()
         if isinstance(info, RequestInfo):
             ground_truth[info.id] = name
-        deadline = time.perf_counter() + work_ms / 1000.0
-        acc = 0
-        while time.perf_counter() < deadline:
-            acc ^= _cpu_leaf(150)
-        return acc
+        return _burn_slice(work_s)
 
     return _rename_fn(_template, name)
 
 
 def _make_outside_gt_worker(name: str, stop_event: threading.Event) -> Any:
+    payload = b"o" * 8_192
+
     def _template() -> int:
         acc = 0
         while not stop_event.is_set():
-            acc ^= _cpu_leaf(150)
+            acc ^= _busy_work_leaf(payload, 800)
         return acc
 
     return _rename_fn(_template, name)
@@ -1003,16 +1014,23 @@ class AttributionRow:
 
 
 @dataclass(frozen=True)
+class CrossThreadProbe:
+    ok: bool
+    detail: str
+
+
+@dataclass(frozen=True)
 class UvloopReport:
     available: bool
     detail: str
-    cross_thread_ok: bool | None
-    attribution: AttributionRow | None
+    cross_thread: CrossThreadProbe | None
+    rows: tuple[AttributionRow, ...]
 
 
 @dataclass(frozen=True)
 class AttributionReport:
     rows: tuple[AttributionRow, ...]
+    stdlib_cross_thread: CrossThreadProbe
     uvloop: UvloopReport
 
 
@@ -1023,7 +1041,7 @@ def evaluate_attribution(
     *,
     expect_outside: bool = False,
 ) -> AttributionRow:
-    """Compare each sampler attribution against the independent function-name ground truth."""
+    """Compare each sampler attribution against the independent 1-to-1 function-name ground truth."""
     right = wrong = unknown = 0
     for sample in samples:
         if not sample.ground_truth_fn.startswith(prefix):
@@ -1045,129 +1063,185 @@ def evaluate_attribution(
 
 def _build_attribution_app(
     ground_truth: dict[str, str],
-    work_ms: float,
-    async_slots: int,
-    sync_slots: int,
-    child_slots: int,
+    slices: int,
+    slice_ms: float,
+    counts: tuple[int, int, int, int],
 ) -> tuple[fastapi.FastAPI, SharpitHandle]:
+    """Build parameterized routes backed by one uniquely named function per request."""
+    async_n, sync_n, child_n, bg_n = counts
+    sync_work_ms = max(30.0, slices * slice_ms * 2.5)
+    async_workers = [
+        _make_async_gt_worker(f"{GT_PREFIX}async_{i}", ground_truth, slices, slice_ms) for i in range(async_n)
+    ]
+    sync_workers = [_make_sync_gt_worker(f"{GT_PREFIX}sync_{i}", ground_truth, sync_work_ms) for i in range(sync_n)]
+    child_workers = [
+        _make_async_gt_worker(f"{GT_PREFIX}child_{i}", ground_truth, slices, slice_ms) for i in range(child_n)
+    ]
+    bg_workers = [_make_sync_gt_worker(f"{GT_PREFIX}bg_{i}", ground_truth, sync_work_ms) for i in range(bg_n)]
     app = fastapi.FastAPI()
 
-    for idx in range(async_slots):
-        worker = _make_async_gt_worker(f"{GT_PREFIX}async_{idx}", ground_truth, work_ms)
+    @app.get("/attr/async/{idx}")
+    async def async_route(idx: int) -> PlainTextResponse:  # pyright: ignore[reportUnusedFunction]
+        if idx < 0:
+            return PlainTextResponse("warmup")
+        return PlainTextResponse(str(await async_workers[idx]()))
 
-        async def _async_route(_w: Any = worker) -> PlainTextResponse:
-            return PlainTextResponse(str(await _w()))
+    @app.get("/attr/sync/{idx}")
+    def sync_route(idx: int) -> PlainTextResponse:  # pyright: ignore[reportUnusedFunction]
+        if idx < 0:
+            return PlainTextResponse("warmup")
+        return PlainTextResponse(str(sync_workers[idx]()))
 
-        app.add_api_route(f"/attr/async/{idx}", _async_route, methods=["GET"])
+    @app.get("/attr/child/{idx}")
+    async def child_route(idx: int) -> PlainTextResponse:  # pyright: ignore[reportUnusedFunction]
+        if idx < 0:
+            return PlainTextResponse("warmup")
+        return PlainTextResponse(str(await asyncio.create_task(child_workers[idx]())))
 
-    for idx in range(sync_slots):
-        worker = _make_sync_gt_worker(f"{GT_PREFIX}sync_{idx}", ground_truth, work_ms)
-
-        def _sync_route(_w: Any = worker) -> PlainTextResponse:
-            return PlainTextResponse(str(_w()))
-
-        app.add_api_route(f"/attr/sync/{idx}", _sync_route, methods=["GET"])
-
-    for idx in range(child_slots):
-        worker = _make_async_gt_worker(f"{GT_PREFIX}child_{idx}", ground_truth, work_ms)
-
-        async def _child_route(_w: Any = worker) -> PlainTextResponse:
-            val = await asyncio.create_task(_w())
-            return PlainTextResponse(str(val))
-
-        app.add_api_route(f"/attr/child/{idx}", _child_route, methods=["GET"])
+    @app.get("/attr/bg/{idx}")
+    async def bg_route(  # pyright: ignore[reportUnusedFunction]
+        idx: int, background_tasks: fastapi.BackgroundTasks
+    ) -> PlainTextResponse:
+        if idx >= 0:
+            background_tasks.add_task(bg_workers[idx])
+        return PlainTextResponse("ok")
 
     handle = install(app, enabled="ON", show_banner=False)
     return app, handle
 
 
-async def _drive_slot_waves(app: fastapi.FastAPI, path_prefix: str, slots: int, waves: int) -> None:
-    for _ in range(waves):
+async def _drive_unique_waves(app: fastapi.FastAPI, path_prefix: str, batch: int, waves: int) -> None:
+    for wave in range(waves):
+        base = wave * batch
         tasks = [
-            asyncio.create_task(app(_make_scope(f"{path_prefix}/{idx}"), _receive_empty, _send_noop))
-            for idx in range(slots)
+            asyncio.create_task(app(_make_scope(f"{path_prefix}/{base + slot}"), _receive_empty, _send_noop))
+            for slot in range(batch)
         ]
         await asyncio.gather(*tasks)
 
 
-def _check_uvloop(cfg: ProfileConfig) -> UvloopReport:
-    if sys.platform != "linux":
-        return UvloopReport(False, f"not available (platform={sys.platform})", None, None)
-    try:
-        import uvloop  # type: ignore[import-not-found]  # noqa: PLC0415
-    except ImportError:
-        return UvloopReport(False, "not available (uvloop not installed)", None, None)
-
-    ground_truth: dict[str, str] = {}
-    app, handle = _build_attribution_app(ground_truth, cfg.attribution_work_ms, 6, 0, 0)
-    loop = uvloop.new_event_loop()
-    cross_ok = False
-    try:
-        loop.run_until_complete(app(_make_scope("/attr/async/0"), _receive_empty, _send_noop))
-        cross_ok = _probe_cross_thread_current_task(loop)
-        sampler = StackSampler(0.010, loop=loop, loop_tid=threading.get_ident(), record_attribution=True)
-        sampler.start()
-        try:
-            loop.run_until_complete(_drive_slot_waves(app, "/attr/async", 6, cfg.attribution_waves))
-        finally:
-            stats = sampler.stop()
-        row = evaluate_attribution(stats.attribution_samples, ground_truth, f"{GT_PREFIX}async_")
-        detail = f"uvloop {_dist_version('uvloop')}"
-        return UvloopReport(True, detail, cross_ok, AttributionRow("uvloop async", row.total, row.right, row.wrong, row.unknown))
-    finally:
-        loop.close()
-        handle.uninstall_capture()
-
-
-def _probe_cross_thread_current_task(loop: asyncio.AbstractEventLoop) -> bool:
-    observed: list[bool] = []
+def _probe_cross_thread_current_task(loop: asyncio.AbstractEventLoop) -> CrossThreadProbe:
+    """Verify whether another thread sees the loop's exact active task and its REQUEST context."""
+    outcome: list[CrossThreadProbe] = []
     started = threading.Event()
     done = threading.Event()
+    expected_task: list[asyncio.Task[Any]] = []
+    probe_info = RequestInfo("probe-req", "ctx", "GET", "/probe", None, 0, None)
 
     def _observer() -> None:
         started.wait(timeout=1.0)
         try:
             task = asyncio.current_task(loop)
-            observed.append(task is not None and task.get_context() is not None)
-        except Exception:  # noqa: BLE001
-            observed.append(False)
+            if task is None:
+                outcome.append(CrossThreadProbe(False, "returned None"))
+            elif not expected_task or task is not expected_task[0]:
+                outcome.append(CrossThreadProbe(False, "returned different task"))
+            else:
+                req_id = _request_id_from_context(task.get_context())
+                ok = req_id == probe_info.id
+                detail = "matched task and context" if ok else f"context mismatch ({req_id!r})"
+                outcome.append(CrossThreadProbe(ok, detail))
+        except Exception as exc:  # noqa: BLE001
+            outcome.append(CrossThreadProbe(False, f"{type(exc).__name__}: {exc}"))
         finally:
             done.set()
 
     async def _busy() -> None:
-        th = threading.Thread(target=_observer, daemon=True)
-        th.start()
-        started.set()
-        deadline = time.perf_counter() + 0.1
-        while not done.is_set() and time.perf_counter() < deadline:
-            _cpu_leaf(120)
-        th.join(timeout=1.0)
+        current = asyncio.current_task()
+        if current is not None:
+            expected_task.append(current)
+        token = REQUEST.set(probe_info)
+        th = threading.Thread(target=_observer, name="current-task-probe", daemon=True)
+        try:
+            th.start()
+            started.set()
+            deadline = time.perf_counter() + 0.15
+            while not done.is_set() and time.perf_counter() < deadline:
+                _cpu_leaf(1_000)
+            th.join(timeout=1.0)
+        finally:
+            REQUEST.reset(token)
 
     loop.run_until_complete(_busy())
-    return bool(observed and observed[0])
+    return outcome[0] if outcome else CrossThreadProbe(False, "probe did not run")
+
+
+def _check_uvloop(cfg: ProfileConfig) -> UvloopReport:
+    if sys.platform != "linux":
+        return UvloopReport(False, f"not available (platform={sys.platform})", None, ())
+    try:
+        import uvloop  # type: ignore[import-not-found]  # noqa: PLC0415
+    except ImportError:
+        return UvloopReport(False, "not available (uvloop not installed)", None, ())
+
+    batch = 6
+    total_per_kind = batch * cfg.attribution_waves
+    ground_truth: dict[str, str] = {}
+    app, handle = _build_attribution_app(
+        ground_truth,
+        cfg.attribution_slices,
+        cfg.attribution_slice_ms,
+        (total_per_kind, total_per_kind, total_per_kind, 0),
+    )
+    loop = uvloop.new_event_loop()
+    try:
+        for prefix in ("/attr/async/-1", "/attr/sync/-1", "/attr/child/-1"):
+            loop.run_until_complete(app(_make_scope(prefix), _receive_empty, _send_noop))
+        probe = _probe_cross_thread_current_task(loop)
+        sampler = StackSampler(0.010, loop=loop, loop_tid=threading.get_ident(), record_attribution=True)
+        sampler.start()
+        try:
+            loop.run_until_complete(_drive_unique_waves(app, "/attr/async", batch, cfg.attribution_waves))
+            loop.run_until_complete(_drive_unique_waves(app, "/attr/sync", batch, cfg.attribution_waves))
+            loop.run_until_complete(_drive_unique_waves(app, "/attr/child", batch, cfg.attribution_waves))
+        finally:
+            stats = sampler.stop()
+        samples = stats.attribution_samples
+        rows = (
+            AttributionRow(
+                "uvloop async", *_counts(evaluate_attribution(samples, ground_truth, f"{GT_PREFIX}async_"))
+            ),
+            AttributionRow(
+                "uvloop sync", *_counts(evaluate_attribution(samples, ground_truth, f"{GT_PREFIX}sync_"))
+            ),
+            AttributionRow(
+                "uvloop child", *_counts(evaluate_attribution(samples, ground_truth, f"{GT_PREFIX}child_"))
+            ),
+        )
+        return UvloopReport(True, f"uvloop {_dist_version('uvloop')}", probe, rows)
+    finally:
+        loop.close()
+        handle.uninstall_capture()
 
 
 def run_attribution(cfg: ProfileConfig) -> AttributionReport:
-    """Step 2: attribution across async, sync, child-task, and outside-request workloads plus uvloop."""
+    """Measure attribution across async, sync, child-task, background-task, and outside workloads plus uvloop."""
+    async_batch, sync_batch, child_batch, bg_batch = 6, 6, 4, 4
+    counts = (
+        async_batch * cfg.attribution_waves,
+        sync_batch * cfg.attribution_waves,
+        child_batch * cfg.attribution_waves,
+        bg_batch * cfg.attribution_waves,
+    )
     ground_truth: dict[str, str] = {}
-    app, handle = _build_attribution_app(ground_truth, cfg.attribution_work_ms, 8, 8, 4)
+    app, handle = _build_attribution_app(ground_truth, cfg.attribution_slices, cfg.attribution_slice_ms, counts)
     loop = asyncio.new_event_loop()
     stop_outside = threading.Event()
     outside_worker = _make_outside_gt_worker(f"{GT_PREFIX}outside_0", stop_outside)
     outside_thread = threading.Thread(target=outside_worker, name="outside-control", daemon=True)
     try:
-        # Warm up routing and middleware stack before recording samples.
-        loop.run_until_complete(app(_make_scope("/attr/async/0"), _receive_empty, _send_noop))
-        loop.run_until_complete(app(_make_scope("/attr/sync/0"), _receive_empty, _send_noop))
-        loop.run_until_complete(app(_make_scope("/attr/child/0"), _receive_empty, _send_noop))
+        for warmup_path in ("/attr/async/-1", "/attr/sync/-1", "/attr/child/-1", "/attr/bg/-1"):
+            loop.run_until_complete(app(_make_scope(warmup_path), _receive_empty, _send_noop))
+        stdlib_probe = _probe_cross_thread_current_task(loop)
 
         outside_thread.start()
         sampler = StackSampler(0.010, loop=loop, loop_tid=threading.get_ident(), record_attribution=True)
         sampler.start()
         try:
-            loop.run_until_complete(_drive_slot_waves(app, "/attr/async", 8, cfg.attribution_waves))
-            loop.run_until_complete(_drive_slot_waves(app, "/attr/sync", 8, cfg.attribution_waves))
-            loop.run_until_complete(_drive_slot_waves(app, "/attr/child", 4, cfg.attribution_waves))
+            loop.run_until_complete(_drive_unique_waves(app, "/attr/async", async_batch, cfg.attribution_waves))
+            loop.run_until_complete(_drive_unique_waves(app, "/attr/sync", sync_batch, cfg.attribution_waves))
+            loop.run_until_complete(_drive_unique_waves(app, "/attr/child", child_batch, cfg.attribution_waves))
+            loop.run_until_complete(_drive_unique_waves(app, "/attr/bg", bg_batch, cfg.attribution_waves))
         finally:
             stats = sampler.stop()
     finally:
@@ -1180,13 +1254,16 @@ def run_attribution(cfg: ProfileConfig) -> AttributionReport:
     rows = (
         AttributionRow("async endpoint", *_counts(evaluate_attribution(samples, ground_truth, f"{GT_PREFIX}async_"))),
         AttributionRow("sync endpoint", *_counts(evaluate_attribution(samples, ground_truth, f"{GT_PREFIX}sync_"))),
-        AttributionRow("async child task", *_counts(evaluate_attribution(samples, ground_truth, f"{GT_PREFIX}child_"))),
+        AttributionRow(
+            "async child task", *_counts(evaluate_attribution(samples, ground_truth, f"{GT_PREFIX}child_"))
+        ),
+        AttributionRow("background task", *_counts(evaluate_attribution(samples, ground_truth, f"{GT_PREFIX}bg_"))),
         AttributionRow(
             "outside request",
             *_counts(evaluate_attribution(samples, ground_truth, f"{GT_PREFIX}outside_", expect_outside=True)),
         ),
     )
-    return AttributionReport(rows=rows, uvloop=_check_uvloop(cfg))
+    return AttributionReport(rows=rows, stdlib_cross_thread=stdlib_probe, uvloop=_check_uvloop(cfg))
 
 
 def _counts(row: AttributionRow) -> tuple[int, int, int, int]:
@@ -1196,14 +1273,17 @@ def _counts(row: AttributionRow) -> tuple[int, int, int, int]:
 def version_matrix_commands() -> tuple[tuple[str, str], ...]:
     """Exact commands for the required Python, AnyIO, Starlette, and uvloop combinations."""
     script = "scripts/dev/profile_stack_sampler.py --step attribution"
+    base = "uv run --isolated --no-dev --extra fastapi"
+    low = f'{base} --with "anyio>=3.6.2" --resolution lowest-direct'
+    high = f"{base} --resolution highest"
     return (
-        ("Python 3.12, oldest anyio + Starlette", f"uv run --isolated --python 3.12 --extra fastapi --resolution lowest python {script}"),
-        ("Python 3.12, newest anyio + Starlette", f"uv run --isolated --python 3.12 --extra fastapi --resolution highest python {script}"),
-        ("Python 3.13, oldest anyio + Starlette", f"uv run --isolated --python 3.13 --extra fastapi --resolution lowest python {script}"),
-        ("Python 3.13, newest anyio + Starlette", f"uv run --isolated --python 3.13 --extra fastapi --resolution highest python {script}"),
-        ("Python 3.14, oldest anyio + Starlette", f"uv run --isolated --python 3.14 --extra fastapi --resolution lowest python {script}"),
-        ("Python 3.14, newest anyio + Starlette", f"uv run --isolated --python 3.14 --extra fastapi --resolution highest python {script}"),
-        ("Linux + uvloop (Python 3.13)", f"uv run --isolated --python 3.13 --extra fastapi --with uvloop python {script}"),
+        ("Python 3.12, oldest anyio + Starlette", f"{low} --python 3.12 python {script}"),
+        ("Python 3.12, newest anyio + Starlette", f"{high} --python 3.12 python {script}"),
+        ("Python 3.13, oldest anyio + Starlette", f"{low} --python 3.13 python {script}"),
+        ("Python 3.13, newest anyio + Starlette", f"{high} --python 3.13 python {script}"),
+        ("Python 3.14, oldest anyio + Starlette", f"{low} --python 3.14 python {script}"),
+        ("Python 3.14, newest anyio + Starlette", f"{high} --python 3.14 python {script}"),
+        ("Linux + uvloop (Python 3.13)", f"{base} --with uvloop --python 3.13 python {script}"),
     )
 
 
@@ -1491,7 +1571,7 @@ def _print_throughput(rows: list[ThroughputRow]) -> None:
 
 
 def _print_attribution(report: AttributionReport, versions: dict[str, str]) -> None:
-    print("\n=== Step 2: Attribution against function-name ground truth (10 ms sampler) ===")
+    print("\n=== 2. Request attribution against function-name ground truth (10 ms sampler) ===")
     print(
         f"Measured environment: Python {versions['python']}, starlette {versions['starlette']}, "
         f"anyio {versions['anyio']}, fastapi {versions['fastapi']}"
@@ -1504,13 +1584,20 @@ def _print_attribution(report: AttributionReport, versions: dict[str, str]) -> N
             f"{row.category:<18} {row.total:>7d} {row.right:>7d} {row.wrong:>7d} "
             f"{row.unknown:>8d} {row.right_pct:>8.2f}%"
         )
-    if report.uvloop.available and report.uvloop.attribution is not None:
-        uv_row = report.uvloop.attribution
+    print(
+        f"Cross-thread asyncio.current_task(loop) [stdlib control]: "
+        f"ok={report.stdlib_cross_thread.ok} ({report.stdlib_cross_thread.detail})"
+    )
+    if report.uvloop.available and report.uvloop.cross_thread is not None:
         print(
-            f"uvloop ({report.uvloop.detail}): cross-thread asyncio.current_task(loop)={report.uvloop.cross_thread_ok}; "
-            f"right={uv_row.right}/{uv_row.total} ({uv_row.right_pct:.2f}%), "
-            f"wrong={uv_row.wrong}, unknown={uv_row.unknown}"
+            f"uvloop ({report.uvloop.detail}): cross-thread asyncio.current_task(loop)="
+            f"{report.uvloop.cross_thread.ok} ({report.uvloop.cross_thread.detail})"
         )
+        for row in report.uvloop.rows:
+            print(
+                f"  {row.category:<16} {row.total:>7d} {row.right:>7d} {row.wrong:>7d} "
+                f"{row.unknown:>8d} {row.right_pct:>8.2f}%"
+            )
     else:
         print(f"uvloop: {report.uvloop.detail}")
 
