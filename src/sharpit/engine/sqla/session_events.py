@@ -118,7 +118,11 @@ def _open(info: RequestInfo, state: SessionState) -> SessionMeter | None:
         return None
     sessions = info.orm_sessions
     journals = [ctx.capture.journal for ctx in dispatch.connection_targets(None, SOURCE)]  # the request's own
-    for gone in [known for known in list(sessions) if known.session() is None]:
+    for gone in [
+        known
+        for known in list(sessions)  # NOSONAR - snapshot: removing list() races with concurrent dict writes
+        if known.session() is None
+    ]:
         if (ended := sessions.pop(gone, None)) is not None:
             _publish(gone, ended, journals)
     if len(sessions) < MAX_SESSIONS:
@@ -132,7 +136,7 @@ def _open(info: RequestInfo, state: SessionState) -> SessionMeter | None:
     return None
 
 
-def _flush_kind(frame: FrameType | None) -> FlushKind:
+def _flush_kind(frame: FrameType | None) -> FlushKind:  # NOSONAR - per-flush frame walk; splitting adds calls
     """Who called ``Session.flush``: SQLAlchemy before a query, a commit, or anybody else.
 
     With another function in between, a wrapper of ``Session.flush`` and a hook that flushes look the same: unknown."""
@@ -285,7 +289,7 @@ def publish_request(ctx: SharpitContext, info: RequestInfo) -> None:
     if journal is None or not journal.accepts(SOURCE) or not dispatch.routes_context(ctx):
         return
     if "sqlalchemy" not in ctx.capture.suspended_sources:
-        for state, meter in list(sessions.items()):  # a thread the request left behind may still add one
+        for state, meter in list(sessions.items()):  # NOSONAR - snapshot: removing list() races with other threads
             _publish(state, meter, [journal])
 
 
@@ -313,7 +317,7 @@ def attached(sa: Any) -> bool:
 
 def sync(sa: Any, wanted: bool) -> None:
     """Listen while a context records the source, remove once none does (the caller holds the package's lock)."""
-    global _gaps, _attached_ns  # noqa: PLW0603 - written under the lock, read lock-free
+    global _gaps, _attached_ns  # noqa: PLW0603  # written under the lock, read lock-free
     orm = sys.modules.get("sqlalchemy.orm")
     if orm is None:
         return
