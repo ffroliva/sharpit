@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from sharpit.engine.collectors.insights.service import UNKNOWN_PREFIX, UNKNOWN_SUFFIX
@@ -337,22 +337,22 @@ def _asks(
 
 @dataclass(frozen=True, slots=True)
 class _ObservationSlice:
-    observations: list[Row] = field(default_factory=list[Row])
-    omitted: int = 0
-    insufficient: int = 0
-    partial: int = 0
+    observations: list[Row]
+    omitted: int
+    insufficient: int
+    partial: int
 
 
 @dataclass(frozen=True, slots=True)
 class _WindowCoverage:
-    requests: int = 0
-    coverage: list[Row] = field(default_factory=list[Row])
-    not_run: list[str] = field(default_factory=list[str])
-    not_exercised: list[str] = field(default_factory=list[str])
-    not_exercised_omitted: int = 0
-    evaluated_checks: list[str] = field(default_factory=list[str])
-    complete_window: bool | None = None
-    exercised_owner_counts: dict[str, int] = field(default_factory=dict[str, int])
+    requests: int
+    coverage: list[Row]
+    not_run: list[str]
+    not_exercised: list[str]
+    not_exercised_omitted: int
+    evaluated_checks: list[str]
+    complete_window: bool | None
+    exercised_owner_counts: dict[str, int]
 
 
 def agent_list(report: Row, query: str | None, limit: int | None, steps: Steps) -> Row:
@@ -363,9 +363,18 @@ def agent_list(report: Row, query: str | None, limit: int | None, steps: Steps) 
         unavailable = _Next(steps).ask(
             "get_config", "query", JOURNAL_SETTINGS, "whether the runtime journal is enabled"
         )
-        return _list(
-            False, report["unavailableReason"], asked, _WindowCoverage(), _ObservationSlice(), [], unavailable.rows
+        empty_window = _WindowCoverage(
+            requests=0,
+            coverage=[],
+            not_run=[],
+            not_exercised=[],
+            not_exercised_omitted=0,
+            evaluated_checks=[],
+            complete_window=None,
+            exercised_owner_counts={},
         )
+        empty_slice = _ObservationSlice(observations=[], omitted=0, insufficient=0, partial=0)
+        return _list(False, report["unavailableReason"], asked, empty_window, empty_slice, [], unavailable.rows)
     matching = [o for o in report["observations"] if _matches(o, asked)]
 
     def exact(row: Row) -> bool:  # a subject named exactly lists first, and its lead row is the one followed up
