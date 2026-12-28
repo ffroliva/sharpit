@@ -88,6 +88,15 @@ def test_a_wait_changes_by_its_count_and_its_exact_time() -> None:
     assert second == ("4", 0.2)  # 0.3 - 0.1 as floats is 0.19999999999999998
 
 
+def test_waits_without_a_readable_event_are_not_compared_with_each_other() -> None:
+    comparisons, seen = Comparisons(), []
+    for observed_at, totals in ((10_000, ("5", "100")), (20_000, ("6", "101"))):
+        sample = _sample(waits=[(total, 250.0) for total in totals])
+        sample.wait_events = [{**wait, "event": None} for wait in sample.wait_events]
+        seen = comparisons.observe("orders", sample, observed_at)[1]
+    assert [(wait["deltaWaits"], wait["deltaTimeWaitedMs"]) for wait in seen] == [(None, None)] * 2
+
+
 def test_a_change_counts_from_the_last_read_that_saw_the_counter() -> None:
     comparisons = Comparisons()
     comparisons.observe("orders", _sample(), 10_000)

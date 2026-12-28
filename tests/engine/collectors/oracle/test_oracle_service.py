@@ -336,6 +336,28 @@ def test_a_text_that_cannot_be_decoded_makes_the_read_partial(driver: str) -> No
     assert "hunter2" not in json.dumps(report)
 
 
+IN_PART = "The driver could not decode a text in full; that value is unknown."
+
+
+# measured on Oracle Database Free 23.26: SQL_TEXT ends after 1,000 bytes, inside a character too
+def test_a_statement_cut_inside_a_character_costs_its_own_text_only(driver: str) -> None:
+    server = _server()
+    ctx, _engine = _one(server, driver)
+    listed = sql_sessions.STATEMENTS_CONTAINER_FALLBACK.split("SELECT ", 1)[1].split(" FROM ", 1)[0]
+    row = dict.fromkeys([*listed.split(", "), "sql_text"], 1)
+    texts = {"first": "SELECT 'hunter2 né".encode()[:-1], "second": b"SELECT a FROM t"}
+    server.answers[sql_sessions.STATEMENTS_SCHEMA_SCOPED] = (
+        list(row),
+        [tuple((row | {"sql_id": key, "sql_text": double.Text(raw)}).values()) for key, raw in texts.items()],
+    )
+    report = _read(ctx)
+    source = report["dataSources"][0]
+    shown = [(statement["sqlId"], statement["sqlText"], statement["executions"]) for statement in source["statements"]]
+    assert shown == [("first", None, "1"), ("second", "SELECT a FROM t", "1")]
+    assert {section["id"]: section["reason"] for section in source["sections"]}["statements"] == IN_PART
+    assert "hunter2" not in json.dumps(report)
+
+
 def test_a_new_exposure_applies_to_the_next_read_and_nothing_is_compared_across_it(clock: Any) -> None:
     ctx, _engine = _one(_server())
     _read(ctx)
@@ -1007,6 +1029,7 @@ def test_one_engine_that_fails_does_not_hide_another_and_says_nothing_of_the_err
     [
         (queries.SESSION_CONTEXT, (["sid"], []), identity.NO_SESSION),
         (queries.VERSION_V_DOLLAR, undecodable("hunter2"), queries.UNDECODED),
+        (queries.VERSION_V_DOLLAR, (["banner"], [(double.Text(b"Oracle Database 26ai hunter2 \xc3"),)]), IN_PART),
         (queries.VERSION_V_DOLLAR, (["scott"], [("tiger",)]), WITHHELD),
         (queries.VERSION_V_DOLLAR, LookupError("unknown encoding: hunter2"), WITHHELD),
         (queries.VERSION_V_DOLLAR, LookupError(identity.NO_SESSION), WITHHELD),
@@ -1016,6 +1039,7 @@ def test_one_engine_that_fails_does_not_hide_another_and_says_nothing_of_the_err
     ids=[
         "no session",
         "not decoded",
+        "not decoded in full",
         "missing column",
         "unknown encoding",
         "foreign lookup error with known text",

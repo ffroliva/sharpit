@@ -247,3 +247,35 @@ def test_an_undo_view_that_timed_out_adds_its_reason_beside_earlier_ones() -> No
     assert "SYS.DBA_DATA_FILES is missing or inaccessible" in reason
     assert "Time budget or statement timeout reached while reading SYS.V_$UNDOSTAT" in reason
     assert "SYS.V_$UNDOSTAT is inaccessible" not in reason
+
+
+A, B = "TS_A\ufffd", "TS_B\ufffd"  # two tablespaces; the driver put U+FFFD for the bytes it could not decode
+
+
+def test_tablespaces_without_a_readable_name_share_no_number() -> None:
+    current = _collect(
+        {
+            sql.DBA_TABLESPACES_METRICS: (
+                METRICS,
+                [(name, "PERMANENT", "ONLINE", 8192, 128, 10240, 1.25) for name in (A, B)],
+            ),
+            sql.DBA_DATA_FILES_ROLLUP: (FILES, [(A, 100, 100, 1), (B, 200, 200, 0)]),
+            sql.DBA_TEMP_SPACE: (TEMP, [(A, 300, 0, 0), (B, 400, 0, 0)]),
+        }
+    )
+    shown = [
+        (space["tablespaceName"], space["allocatedBytes"], space["autoextensible"]) for space in current.tablespaces
+    ]
+    assert shown == [(None, None, None)] * 2
+
+
+def test_quotas_without_a_readable_name_share_no_number() -> None:
+    rows = [(name, "PERMANENT", "ONLINE", 8192, None, 1000) for name in (A, B)]
+    current = _collect(
+        OWNER
+        | {
+            sql.USER_TABLESPACES_QUOTAS: (QUOTA, rows),
+            sql.USER_SEGMENTS_BY_TABLESPACE: (("TABLESPACE_NAME", "USED_BYTES"), [(A, 77), (B, 88)]),
+        }
+    )
+    assert [(space["tablespaceName"], space["usedBytes"]) for space in current.tablespaces] == [(None, None)] * 2

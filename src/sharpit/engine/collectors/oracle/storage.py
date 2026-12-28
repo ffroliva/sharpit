@@ -60,7 +60,8 @@ def _instead(state: State, outcome: Outcome) -> None:
 
 def _by_tablespace(state: State, source: str, statement: str, scope: str) -> dict[str, Row]:
     rows = state.rows("storage", source, statement, {}, state.limits.max_tablespaces, scope)
-    return {row["tablespace_name"]: row for row in rows.values} if rows else {}
+    # a null name, of which the driver could decode a part only, is no key
+    return {row["tablespace_name"]: row for row in rows.values if row["tablespace_name"] is not None} if rows else {}
 
 
 def _tablespace(state: State, row: Row, files: Row | None, temporary: Row | None) -> Tablespace:

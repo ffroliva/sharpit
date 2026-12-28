@@ -84,7 +84,18 @@ SERVERS: dict[str, tuple[str, str, int, str, dict[str, str]]] = {
         "postgresql+psycopg",
         {"POSTGRES_PASSWORD": PASSWORD, "POSTGRES_DB": DATABASE},
     ),
+    # not "oracle": in this folder that word names the test oracle, and a ``-k oracle`` would select both
+    "oracledb": (
+        "oracledb",
+        "gvenzl/oracle-free:23.26.4-slim-faststart"
+        "@sha256:cebd977833411a42170777d8e9ccf616a028a2bb137ae96498354ab6c7510268",
+        1521,
+        "oracle+oracledb",
+        {"ORACLE_PASSWORD": PASSWORD},  # of SYS and SYSTEM
+    ),
 }
+# family -> the user and what follows the port in the URL; every other family: root and the database
+LOGINS = {"postgresql": ("postgres", DATABASE), "oracledb": ("system", "?service_name=FREEPDB1")}
 
 
 @dataclass(frozen=True)
@@ -148,9 +159,10 @@ def _boot(key: str) -> Iterator[LiveServer]:
     url = os.environ.get(f"SHARPIT_LIVE_{key.upper()}_URL")
     if url:
         _wait_until_it_answers(url)
-        url = _worker_database_url(url, os.environ.get("PYTEST_XDIST_WORKER"))
-        _ensure_worker_database(url, family)
-        _wait_until_it_answers(url)
+        if family != "oracledb":  # its accounts are made once per server, so its tests run in one process
+            url = _worker_database_url(url, os.environ.get("PYTEST_XDIST_WORKER"))
+            _ensure_worker_database(url, family)
+            _wait_until_it_answers(url)
         yield LiveServer(url, family, image, key)
         return
     if not _docker_answers():
@@ -162,8 +174,8 @@ def _boot(key: str) -> Iterator[LiveServer]:
         container = container.with_env(name, value)
     with container:
         host, mapped = container.get_container_host_ip(), container.get_exposed_port(port)
-        user = "postgres" if family == "postgresql" else "root"
-        url = f"{driver}://{user}:{PASSWORD}@{host}:{mapped}/{DATABASE}"
+        user, database = LOGINS.get(family, ("root", DATABASE))
+        url = f"{driver}://{user}:{PASSWORD}@{host}:{mapped}/{database}"
         _wait_until_it_answers(url)
         yield LiveServer(url, family, image, key)
 
