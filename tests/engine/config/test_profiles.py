@@ -502,7 +502,7 @@ def test_profile_diff_has_no_side_effects(
         report = response.json()
         assert "profileSources" in report
         assert report["profileSources"][0]["properties"][0]["value"] == "fixture"
-        no_side_effects.finish()  # before the shutdown, which is no read
+        no_side_effects.reads_done()
     assert no_side_effects.violations == []
 
 

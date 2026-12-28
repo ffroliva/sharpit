@@ -405,3 +405,16 @@ def test_a_directory_made_in_the_cwd_is_still_a_side_effect(
     error = _sweep_error(lambda _guard: (Path.cwd() / name).mkdir(parents=True), tmp_path, monkeypatch)
     assert error is not None
     assert "cwd changed" in error
+
+
+def test_an_effect_after_the_reads_is_still_reported_and_the_released_callback_is_not(tmp_path: Path) -> None:
+    """A read can leave work to a thread that writes only during the shutdown."""
+    guard = SideEffectGuard(tmp_path)
+    undo = CHANGES["gc.callbacks"](tmp_path)
+    guard.installed()
+    guard.reads_done()
+    undo()
+    released = _verify_error(guard)
+    (guard.state_dir / "late.txt").write_text("written by a thread of a read")
+    assert released is None
+    assert re.search(r"state dir changed: .*late\.txt", str(_verify_error(guard)))

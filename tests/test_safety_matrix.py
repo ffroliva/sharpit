@@ -796,7 +796,7 @@ def test_every_get_no_side_effects(no_side_effects: SideEffectGuard, path: str, 
             no_side_effects.watch_sources(EXAMPLES)  # spec §4.4: a sharpit GET never opens the app's source
         for query in ("", "?q=sharpit&offset=0&limit=5"):
             assert _get_problem(path, client.get(path + query)) is None
-        no_side_effects.finish()  # before the shutdown, which is no read
+        no_side_effects.reads_done()
     assert no_side_effects.violations == []
     assert ran() == []
 
@@ -831,7 +831,7 @@ def test_every_mcp_tool_no_side_effects(no_side_effects: SideEffectGuard, tool: 
         arguments = _tool_arguments(tool, app.state.sharpit)
         call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}
         answer = client.post("/sharpit/api/mcp", json=call).json()
-        no_side_effects.finish()  # before the shutdown, which is no read
+        no_side_effects.reads_done()
     if tool == "get_side_effects":
         assert answer["error"]["code"] == -32602, answer
         assert answer["error"]["message"].startswith("Tool not available in this application:")
