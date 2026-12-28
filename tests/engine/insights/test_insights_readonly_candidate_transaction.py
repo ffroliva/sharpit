@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import sys
-from collections.abc import Callable
-from types import FrameType
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from tests.work import lines_executed
 
 from fastapi import FastAPI
 from sharpit import install
@@ -585,33 +583,6 @@ def test_a_statement_whose_event_does_not_say_that_it_is_a_read_is_not_one(answe
     assert "3 executions of read-write transactions could not be judged" in str(run.check()["reason"])
 
 
-class _WorkLimit(BaseException):
-    """Not an ``Exception``: nothing under test may swallow it."""
-
-
-def _lines_executed(call: Callable[[], object], limit: int) -> int:
-    """The lines of Python that ``call`` runs, a count that no load changes. It stops past ``limit``."""
-    lines = 0
-
-    def trace(_frame: FrameType, event: str, _arg: object) -> Callable[..., Any]:
-        nonlocal lines
-        if event == "line":
-            lines += 1
-            if lines > limit:
-                raise _WorkLimit
-        return trace
-
-    outer = sys.gettrace()
-    sys.settrace(trace)
-    try:
-        call()
-    except _WorkLimit:
-        pass
-    finally:
-        sys.settrace(outer)
-    return lines
-
-
 @pytest.mark.parametrize("shape", ["one-after-the-other", "savepoints-in-one"])
 def test_the_work_for_one_request_follows_its_events_and_not_its_transactions_times_its_statements(shape: str) -> None:
     many = 5_000
@@ -627,7 +598,7 @@ def test_the_work_for_one_request_follows_its_events_and_not_its_transactions_ti
     limit = 250 * many  # 216 for each, at 500 as at 2,000 transactions; one pass more for each is 5,000
     found: list[Any] = []
 
-    lines = _lines_executed(lambda: found.append(kind.evaluate(snapshot)), limit)
+    lines = lines_executed(lambda: found.append(kind.evaluate(snapshot)), limit)
 
     assert lines <= limit, f"more than {limit} lines for {many} transactions and as many statements"
     assert [finding.affected for finding in found[0].findings] == [1 if shape == "savepoints-in-one" else many]
