@@ -11,10 +11,12 @@ on:
       - "src/sharpit/engine/collectors/oracle/**"
       - "src/sharpit/engine/sqla/readonly.py"
       - "src/sharpit/engine/dbread.py"
+      - "src/sharpit/engine/masking.py"
       - "tests/live/conftest.py"
       - "tests/live/test_oracledb_panel.py"
       - "tests/live/sql/**"
       - ".github/workflows/nightly-live.yml"
+      - "uv.lock"
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:

@@ -1190,7 +1190,8 @@ def test_a_push_runs_only_the_oracledb_job_of_the_nightly() -> None:
     push = NIGHTLY_LIVE.split("  push:\n", 1)[1].split("  schedule:\n", 1)[0]
     server = NIGHTLY_LIVE.split("\n  server:\n", 1)[1].split("\n  oracledb:\n", 1)[0]
     assert 'branches: [main, mvp, "release/**"]' in push
-    assert '"src/sharpit/engine/collectors/oracle/**"' in push
+    for path in ("src/sharpit/engine/collectors/oracle/**", "src/sharpit/engine/masking.py", "uv.lock"):
+        assert f'- "{path}"' in push
     assert "if: ${{ github.event_name != 'push' && !inputs.oracledb_only }}" in server
     assert "    if:" not in _oracledb_job().split("    steps:", 1)[0]
 
