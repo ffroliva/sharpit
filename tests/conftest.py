@@ -323,6 +323,16 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     _REPO_STATE_SNAPSHOT.update(_snapshot(Path(__file__).parents[1] / ".sharpit"))
 
 
+def pytest_collection_finish() -> None:
+    """Leave the collected tests and their modules out of every collection and heap walk of the run.
+
+    They live as long as the process, up to a million objects: each ``gc.collect()`` took 0.3 s, and so did each first
+    installation of a test, which looks for the connections that exist.
+    """
+    gc.collect()
+    gc.freeze()
+
+
 def _environ() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k != "PYTEST_CURRENT_TEST"}  # pytest rewrites it per phase
 
