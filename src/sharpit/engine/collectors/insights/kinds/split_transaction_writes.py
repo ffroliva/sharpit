@@ -163,9 +163,26 @@ def _group_writes(
     return units, split_candidates, boundary_known
 
 
-def _common_write_boundary(writes: list[dict[str, object]], windows: TransactionWindows) -> Window | None:
-    """The single independent, committed boundary shared by every write, or None."""
+def _record_detached_target(write: dict[str, object], write_by_table: dict[str, dict[str, object]]) -> bool:
+    """Record a detached DML write's target table and return whether its target name is masked."""
+    sql = write.get("sql")
+    if not isinstance(sql, str) or read_statement(sql).dml_verb not in _DETACHED_VERBS:
+        return False
+    if _MASKED_TARGET.search(sql) is not None:
+        return True
+    if target := write_target(sql):
+        write_by_table.setdefault(target, write)
+    return False
+
+
+def _single_write_boundary(
+    writes: list[dict[str, object]],
+    windows: TransactionWindows,
+) -> tuple[Window, dict[str, dict[str, object]], bool] | None:
+    """The one committed boundary of every write, its written tables, and whether a written table's name is masked."""
     write_boundary: Window | None = None
+    write_by_table: dict[str, dict[str, object]] = {}
+    masked_target = False
     for write in writes:
         boundary = _boundary(windows, write)
         if boundary is None or not boundary.independent or boundary.rolled_back:
@@ -174,34 +191,8 @@ def _common_write_boundary(writes: list[dict[str, object]], windows: Transaction
             write_boundary = boundary
         elif write_boundary is not boundary:
             return None
-    return write_boundary
-
-
-def _detached_write_targets(writes: list[dict[str, object]]) -> tuple[dict[str, dict[str, object]], bool]:
-    """Tables written by detached DML statements, and whether any written table's name is masked."""
-    write_by_table: dict[str, dict[str, object]] = {}
-    masked_target = False
-    for write in writes:
-        sql = write.get("sql")
-        if not isinstance(sql, str) or read_statement(sql).dml_verb not in _DETACHED_VERBS:
-            continue
-        if _MASKED_TARGET.search(sql) is not None:
-            masked_target = True
-        elif target := write_target(sql):
-            write_by_table.setdefault(target, write)
-    return write_by_table, masked_target
-
-
-def _single_write_boundary(
-    writes: list[dict[str, object]],
-    windows: TransactionWindows,
-) -> tuple[Window, dict[str, dict[str, object]], bool] | None:
-    """The one committed boundary of every write, its written tables, and whether a written table's name is masked."""
-    write_boundary = _common_write_boundary(writes, windows)
-    if write_boundary is None:
-        return None
-    write_by_table, masked_target = _detached_write_targets(writes)
-    if not (write_by_table or masked_target):
+        masked_target |= _record_detached_target(write, write_by_table)
+    if write_boundary is None or not (write_by_table or masked_target):
         return None
     return write_boundary, write_by_table, masked_target
 
