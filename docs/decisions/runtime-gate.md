@@ -6,12 +6,22 @@ The evaluator is implemented for 0.13.0 as a function over the reports. No pytes
 
 ## Decision
 
-The runtime gate answers one question about a test session: did request input reach a sink. A pass means exactly this:
+The runtime gate answers one question about a test session: did request input reach a sink. A pass claims only what the
+watched calls showed, and it says so in one sentence:
 
-> During the session every watched sink stayed recording and free of errors, and no path or query value of a request
-> reached one as it was sent.
+> V held values (4 to 256 characters) of R requests were compared with C texts of their own request, S of them SQL
+> statements; none of the compared texts contained one as it was sent. N shorter values were not compared. Watched: the
+> calls. Calls that are not listed or were not made are not judged. Limits: this document.
 
 It says nothing about the application as a whole, or about a route the session did not call.
+
+**The calls are named.** Each sink that compares a text declares the name of its call beside the code that compares it,
+and the sentence lists them all. A call that is watched without a comparison, as that of a driver or of a security
+check, has no name there. `os.spawn*` and `os.posix_spawn` are named only on a platform where the calling process raises
+their event.
+
+**The limits stand beside every pass.** They are one fixed list with stable ids, printed whole whether or not the
+application uses what a limit speaks of. The list is the table below.
 
 **One ledger.** Each session of an application has one ledger, `requestValueGaps` in `get_side_effects`. A sink that
 skipped, cut, dropped or failed a comparison, that was first watched during a request, or that was off while a request

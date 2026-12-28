@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import math
+import re
 from collections.abc import Iterator
 from dataclasses import replace
 from itertools import permutations
@@ -600,6 +601,22 @@ def test_a_pass_says_what_was_compared_and_what_was_not() -> None:
         f" Watched: {', '.join(gate.WATCHED)}. Calls that are not listed or were not made are not judged."
         " Limits: sharpit docs decision-runtime-gate."
     )
+
+
+CLAIMS = re.compile(r"\b(?:un|in)?(?:safe|clean|secure)(?:ly|ty|r|st)?\b", re.IGNORECASE)
+
+
+def test_no_word_of_the_output_judges_the_application() -> None:
+    """A gate tells what was compared: nothing it prints says that a route or an application is safe, clean, secure."""
+    counts = {**dict.fromkeys(gate.COUNTS, 1), "affected": 0}
+    every_gap = Evidence(gaps=gate._REASONS, counts=counts)
+    evidence = [every_gap, Evidence(counts=_counts()), Evidence(("a:b",), counts=_counts(affected=1))]
+    results = [one for each in evidence for one in gate.judge([SINK_KIND, *gate.REFUSED_KINDS, "other"], each)]
+    printed = [line for one in results for line in (one.kind, one.status, one.reason, *one.details)]
+    assert {one.status for one in results} == {"PASS", "VIOLATION", "NOT_ASSESSED"}
+    started = {line.partition(":")[0] for line in printed}
+    assert {*gate._REASONS, *gate._LOST, *(f"Limit {limit.id}" for limit in gate.LIMITS)} - started == set()
+    assert [line for line in printed if CLAIMS.search(line)] == []
 
 
 def test_the_shorter_values_of_several_applications_are_added() -> None:
