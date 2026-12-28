@@ -2,7 +2,7 @@ name: nightly-live
 # The server oracle and the live fuzz on a version matrix (design section 8, plan Task 20): what a real server returned
 # reaches no output, on more versions than the `live` job's one each. A schedule fires only from the default branch;
 # until a merge puts this file there, it runs by hand (`gh workflow run nightly-live.yml --ref <branch>`).
-# The Oracle panel has its live tests here and not in ci.yml: the image alone is 1.3 GB. A push that touches what it
+# The Oracle panel has its live tests here and not in ci.yml, whose pull request runs get no further job. A push that touches what it
 # reads runs that job only, and so does `-f oracledb_only=true`.
 on:
   push:
@@ -112,6 +112,7 @@ jobs:
           ORACLE_PASSWORD="$password" docker run --detach --name oracledb --publish 127.0.0.1:1521:1521 \
             --env ORACLE_PASSWORD --health-cmd healthcheck.sh --health-interval 5s --health-timeout 5s \
             --health-retries 60 "$IMAGE"
+          docker image inspect --format 'Unpacked image: {{.Size}} bytes' "$IMAGE"
           echo "SHARPIT_LIVE_ORACLEDB_URL=oracle+oracledb://system:$password@127.0.0.1:1521/?service_name=FREEPDB1" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -60,7 +60,7 @@ def _parameters(state: State) -> tuple[bool, bool]:
         )
     _statistics(state, raw)
     if outcome.rows is not None and not outcome.rows.truncated and outcome.rows.reason is None:
-        state.one_clock = raw.get(_CLOCK, "OFF") == "OFF"  # a server without the parameter has one clock
+        state.one_clock = raw.get(_CLOCK, "OFF") == "OFF"  # older servers have no such parameter
     return outcome.denied, outcome.rows is None
 
 

@@ -106,7 +106,7 @@ def _clock(*values: str | None) -> Answer:
     ("answer", "shown"),
     [
         (_clock("off"), 4),
-        (_clock(), 4),  # a server without the parameter has one clock
+        (_clock(), 4),  # assumed for a server without the parameter, not measured
         (_clock("USER_SQL"), None),
         (_clock("DATABASE"), None),
         (_clock(None), None),
