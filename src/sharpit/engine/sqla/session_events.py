@@ -82,15 +82,18 @@ def _state(session: Any, begun: Any = None) -> SessionState:
         state = _states[session] = SessionState(session)
         state.missed = True  # also when the lines below raise
         root = session.get_transaction()
-        taken = {} if root is None else getattr(root, "_connections", None)  # no public name says it
+        taken: Any = {} if root is None else getattr(root, "_connections", None)  # no public name says it
         state.missed = taken is None or any(entry[0] is not begun for entry in taken.values())
     return state
 
 
 def _meter(state: SessionState) -> SessionMeter | None:
     """The meter of the session's work now; ``None`` for sharpit's own work and a request that is not sampled."""
-    if INTERNAL.get():
-        return None
+    return None if INTERNAL.get() else _hosts_meter(state)
+
+
+def _hosts_meter(state: SessionState) -> SessionMeter | None:
+    """``_meter`` for work that is known to be the application's."""
     info = REQUEST.get()
     if info is not None and not info.call_returned:
         if not info.sampled:
@@ -244,10 +247,10 @@ def statement(connection: Any, nanos: int, context: Any) -> None:
     try:  # its own guard: a failure here never loses the statement's own row
         owners = _live_owners(connection)
         for state in owners:
-            if state.gaps != _gaps or (meter := _meter(state)) is None:
-                continue
+            if state.gaps != _gaps or (meter := _hosts_meter(state)) is None:
+                continue  # the statement listener has left out sharpit's own work
             if len(owners) == 1:
-                meter.statement(nanos, _wrote(context))
+                meter.statement(nanos, meter.wrote or _wrote(context))
             else:  # any of them may have sent it
                 meter.incomplete = True
     except Exception as exc:  # noqa: BLE001 - a listener never changes the host's query
