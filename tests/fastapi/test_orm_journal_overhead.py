@@ -87,7 +87,7 @@ def test_orm_journal_event_overhead_budget(handle: SharpitHandle):
     def run() -> int:
         started = time.perf_counter_ns()
         for n in range(PER_ROUND):
-            info = RequestInfo(str(n), ctx.context_id, "GET", "/x", None, 0, None)
+            info = RequestInfo(str(n), ctx.context_id, "GET", "/x", None, time.perf_counter_ns(), None)
             token = REQUEST.set(info)
             with orm.Session(engine) as session:
                 item = Item(name="a")
@@ -134,7 +134,7 @@ def test_a_statement_of_a_session_stays_within_the_statement_budget(handle: Shar
     statement = sa.text("select * from (select 1 as n) where n = :n")
 
     def run() -> int:
-        info = RequestInfo("r", ctx.context_id, "GET", "/x", None, 0, None)
+        info = RequestInfo("r", ctx.context_id, "GET", "/x", None, time.perf_counter_ns(), None)
         token = REQUEST.set(info)
         with orm.Session(engine) as session:
             session.connection()  # the transaction begins outside the timing

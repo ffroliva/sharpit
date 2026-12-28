@@ -1008,3 +1008,26 @@ def test_an_after_begin_listener_of_the_application_that_raises_is_not_affected(
     with _request(handle, "later"), orm.Session(handle.engine) as session:
         session.execute(sa.text("select 1"))
     assert [(event["requestId"], event["statements"]) for event in _records(handle)] == [("later", 1)]
+
+
+@pytest.mark.parametrize("seen", [True, False], ids=["seen", "unseen"])
+def test_a_request_that_began_before_the_listeners_came_back_has_unknown_statements(seen: bool):
+    handle = _install()
+    wiring = handle.context.capture.wiring
+    with _request(handle), orm.Session(handle.engine) as session:
+        if not seen:
+            wiring.suspend_hook(HOOK_SQLA_LISTENERS)
+        for _ in range(3):
+            session.execute(sa.text("select 1"))
+        session.commit()
+        if seen:
+            wiring.suspend_hook(HOOK_SQLA_LISTENERS)
+        wiring.resume_hook(HOOK_SQLA_LISTENERS)
+        for _ in range(2):
+            session.execute(sa.text("select 2"))
+    event = _only(handle)
+    assert event["statements"] is None
+    assert event["statementsIncomplete"] is True
+    with _request(handle, "later"), orm.Session(handle.engine) as session:
+        session.execute(sa.text("select 1"))
+    assert _records(handle)[-1]["statements"] == 1

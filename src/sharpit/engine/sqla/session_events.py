@@ -51,6 +51,7 @@ MAX_FRAMES = 14
 _SESSION_MODULE = "sqlalchemy.orm.session"
 _KINDS = {"_autoflush": FlushKind.AUTO, "_prepare_impl": FlushKind.COMMIT}
 _gaps = 0  # how often the listeners were removed: a meter that spans a gap missed events
+_attached_ns = 0  # when the listeners were last attached: a request that began before may have done work unseen
 
 
 class SessionState:
@@ -116,6 +117,7 @@ def _open(info: RequestInfo, state: SessionState) -> SessionMeter | None:
             _publish(gone, ended, journals)
     if len(sessions) < MAX_SESSIONS:
         meter = sessions[state] = SessionMeter(info.id)
+        meter.incomplete = info.started_ns < _attached_ns
         return meter
     state.left_out_of = info.id
     for journal in journals:
@@ -288,7 +290,7 @@ def attached(sa: Any) -> bool:
 
 def sync(sa: Any, wanted: bool) -> None:
     """Listen while a context records the source, remove once none does (the caller holds the package's lock)."""
-    global _gaps  # noqa: PLW0603 - written under the lock, read lock-free
+    global _gaps, _attached_ns  # noqa: PLW0603 - written under the lock, read lock-free
     orm = sys.modules.get("sqlalchemy.orm")
     if orm is None:
         return
@@ -297,6 +299,7 @@ def sync(sa: Any, wanted: bool) -> None:
         if wanted and not present:
             # before the application's own: a statement that one of them sends is the session's too
             sa.event.listen(orm.Session, name, fn, insert=fn is after_begin)
+            _attached_ns = time.perf_counter_ns()
         elif present and not wanted:
             sa.event.remove(orm.Session, name, fn)
             _gaps += 1
