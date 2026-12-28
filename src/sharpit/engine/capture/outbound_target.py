@@ -22,7 +22,9 @@ _IPV6 = re.compile(r"[0-9a-f:.]+")
 _LABEL = re.compile(r"[a-z0-9_-]+")
 _LABEL_PART = re.compile(r"[-_]")
 _MANY_DIGITS = re.compile(r"\d\D*\d")
-_LONG_PART, _LONGEST_PART = 10, 20  # a part of a host label: an identifier from 10 with digits, whatever it is from 20
+# a part of a host label is an identifier from 8 characters with digits (a number from 10), whatever it is over 20
+_LONG_PART, _LONG_NUMBER, _LONGEST_PART = 8, 10, 20
+_HEXADECIMAL = re.compile(r"(?=.*\d)[0-9a-f]{12,}")  # the parts of a label together
 
 # fmt: off
 _WORDS = frozenset(
@@ -127,13 +129,16 @@ def path_shape(path: str) -> str:
 
 
 def _opaque(part: str) -> bool:
-    return len(part) > _LONGEST_PART or (len(part) >= _LONG_PART and _MANY_DIGITS.search(part) is not None)
+    if len(part) > _LONGEST_PART:
+        return True
+    return len(part) >= (_LONG_NUMBER if part.isdigit() else _LONG_PART) and _MANY_DIGITS.search(part) is not None
 
 
 def _host_label(label: str) -> str:
-    if _LABEL.fullmatch(label) and not any(_opaque(part) for part in _LABEL_PART.split(label)):
-        return label
-    return HIDDEN
+    parts = _LABEL_PART.split(label)
+    if not _LABEL.fullmatch(label) or _HEXADECIMAL.fullmatch("".join(parts)) or any(_opaque(part) for part in parts):
+        return HIDDEN
+    return label
 
 
 def _host(host: str) -> str:

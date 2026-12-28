@@ -314,6 +314,49 @@ def test_the_address_is_kept_as_its_host_and_the_shape_of_its_path(
 
 
 @pytest.mark.parametrize(
+    "host",
+    [
+        "a1b2c3d4e.example.test",
+        "9f86d081-884c7d65.example.test",
+        "hook-k3x9q2zt.example.test",
+        "dead-beef-cafe-0001.example.test",
+        "dead_beef_cafe1.example.test",
+        "1234567890.example.test",
+        "abcdefghijabcdefghija.example.test",
+    ],
+)
+def test_a_host_label_that_looks_like_an_identifier_is_hidden(host: str) -> None:
+    assert target_of(f"https://{host}/") == ("https", "{…}.example.test", "/")
+
+
+# names of the forms the cloud providers and an operator give, with made-up values
+SHOWN_HOSTS = [
+    "localhost", "127.0.0.1", "api2.example.test", "web01-eu-west-1.example.test", "db-primary-01.example.test",
+    "s3.eu-west-1.amazonaws.com", "assets.s3.eu-central-1.amazonaws.com", "sqs.us-east-1.amazonaws.com",
+    "ip-10-0-0-12.eu-west-1.compute.internal", "ec2-10-0-0-12.compute-1.amazonaws.com",
+    "bedrock-runtime.us-east-1.amazonaws.com", "storage.googleapis.com", "europe-west1-docker.pkg.dev",
+    "europe-west1-shop.cloudfunctions.net", "shopfiles.blob.core.windows.net", "shop-prod.azurewebsites.net",
+    "redis-master-0.redis.default.svc.cluster.local", "db-fra1-12345.ondigitalocean.com", "api.example.test",
+]  # fmt: skip
+HIDDEN_HOSTS = [  # ordinary names too: the cost of the rule
+    ("server01.example.test", "{…}.example.test"),
+    ("worker12-eu.example.test", "{…}.example.test"),
+    ("ec2-203-0-113-25.compute-1.amazonaws.com", "{…}.compute-1.amazonaws.com"),
+    ("shop-7x9k2m4q-uc.a.run.app", "{…}.a.run.app"),
+    ("orders-7d9f8b6c5-x2x4z.shop.svc.cluster.local", "{…}.shop.svc.cluster.local"),
+    ("d111111abcdef8.cloudfront.net", "{…}.cloudfront.net"),
+    ("a1b2c3d4e5.execute-api.eu-west-1.amazonaws.com", "{…}.execute-api.eu-west-1.amazonaws.com"),
+    ("shop.c9akciq32rbd.eu-west-1.rds.amazonaws.com", "shop.{…}.eu-west-1.rds.amazonaws.com"),
+    ("shop-1234567890.eu-west-1.elb.amazonaws.com", "{…}.eu-west-1.elb.amazonaws.com"),
+]
+
+
+@pytest.mark.parametrize(("host", "shown"), [*((host, host) for host in SHOWN_HOSTS), *HIDDEN_HOSTS])
+def test_which_ordinary_host_names_are_shown(host: str, shown: str) -> None:
+    assert target_of(f"https://{host}/") == ("https", shown, "/")
+
+
+@pytest.mark.parametrize(
     ("read", "cut", "host", "path"),
     [
         ("", "@h.test/users", "{…}", "/{…}"),
