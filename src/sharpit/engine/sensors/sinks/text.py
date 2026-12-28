@@ -44,6 +44,7 @@ TEMPLATES = GroupSpec(
         Watch(_JINJA, _EXPRESSION, str, _SOURCE, requests_only=True),
     ),
 )
+WATCHED = tuple(watch.name for watch in TEMPLATES.watches)
 
 
 def expression_text(args: tuple[Any, ...]) -> str | None:

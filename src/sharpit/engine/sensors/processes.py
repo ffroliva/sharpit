@@ -30,6 +30,16 @@ SOURCE = "processes"
 UNKNOWN = "(unknown)"  # SideEffects.commandName's marker for a command it cannot name
 _EXECUTABLE = "(the executable)"
 _SYSTEM = "os.system"
+# event -> the call that raises it, as a pass of the runtime gate names it; None where no call of this process does: on
+# POSIX, os.spawn* is Python code that forks, and what it starts is an os.exec of the child
+_CALLS: Mapping[str, str | None] = {
+    "subprocess.Popen": "subprocess.Popen",
+    _SYSTEM: _SYSTEM,
+    "os.exec": "os.exec*",
+    "os.spawn": None if hasattr(os, "fork") else "os.spawn*",
+    "os.posix_spawn": "os.posix_spawn" if hasattr(os, "posix_spawn") else None,
+}
+WATCHED = tuple(call for call in _CALLS.values() if call is not None)
 _MAX = 128
 # a shell word's quoted run or escaped character; an assignment's value also takes an unnested $(...) or `...`
 _PIECE = r"""'[^']*'|"(?:[^"\\]|\\.)*"|\\."""
@@ -258,7 +268,7 @@ _ARGV_AT = {
 
 class ProcessesSensor:
     name = SOURCE
-    events = ("subprocess.Popen", _SYSTEM, "os.exec", "os.spawn", "os.posix_spawn")
+    events = tuple(_CALLS)
 
     def __init__(self, matcher: SinkMatcher | None = None, *, context_id: str | None = None) -> None:
         self._matcher = matcher

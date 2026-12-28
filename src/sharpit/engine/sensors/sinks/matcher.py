@@ -366,11 +366,20 @@ class SinkMatcher:
 
 _SEEN_MAX = 256
 _HTTP_SEND = "http.client.send"
+# the call, as a pass of the runtime gate names it -> its event
+_CALLS: Mapping[str, str] = {
+    "urllib.request.urlopen": "urllib.Request",
+    "http.client": _HTTP_SEND,
+    "eval": "compile",
+    "exec": "compile",
+    'compile as "<string>"': "compile",
+}
+WATCHED = tuple(_CALLS)
 
 
 class SecuritySinksSensor:
     name = "security-sinks"
-    events: tuple[str, ...] = ("urllib.Request", _HTTP_SEND, "compile")
+    events: tuple[str, ...] = tuple(dict.fromkeys(_CALLS.values()))
     matcher: SinkMatcher
 
     def __init__(self, matcher: SinkMatcher) -> None:

@@ -21,7 +21,10 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, TypeGuard, cast, get_args
 
+from sharpit.engine import sqla
+from sharpit.engine.sensors import files, processes
 from sharpit.engine.sensors.gaps import REASONS, UNNAMED
+from sharpit.engine.sensors.sinks import MAX_LENGTH, MIN_LENGTH, clients, matcher, text
 
 type Status = Literal["PASS", "VIOLATION", "NOT_ASSESSED"]
 # In this order of precedence: which of several is named does not depend on the order of applications or processes
@@ -48,6 +51,8 @@ REFUSED_KINDS = ("anonymous-success-on-restricted-route", "anonymous-data-reach"
 SINKS_SENSOR = "security-sinks"
 # Commands and file paths reach the matcher through their own sensors: with one off, those texts are not compared
 SENSORS = (SINKS_SENSOR, "processes", "files")
+# The calls whose texts are compared, each named beside the sink that compares it
+WATCHED = (*sqla.WATCHED, *processes.WATCHED, *files.WATCHED, *matcher.WATCHED, *text.WATCHED, *clients.WATCHED)
 SINK_ROW_KINDS = frozenset({"SQL text", "command", "file path", "outbound URL", "expression", "template"})
 CHECK_ROW_KINDS = frozenset({"weak digest", "weak cipher", "XML parser with external entities"})
 MAX_CALL_SITES = 5
@@ -94,8 +99,11 @@ _ACTIONS: Mapping[Reason, str] = {
     "CHECK_NOT_RUN": "The check does not run in sharpit: remove the kind.",
 }
 _MEASURES = frozenset(
-    {"affected", "requests", "requestsWithValues", "values", "checks", "sqlChecks", "unconfirmed", "omitted"}
-)
+    {
+        "affected", "requests", "requestsWithValues", "values", "tooShort", "checks", "sqlChecks", "unconfirmed",
+        "omitted",
+    }
+)  # fmt: skip
 # The ledger, and what only the view of the requests can tell
 _LOST: Mapping[str, tuple[str, str]] = {
     "window": ("session windows lost, cleared or did not sample a request", "keep every request in the journal"),
@@ -246,12 +254,17 @@ def _judge(kind: str, evidence: Evidence) -> GateResult:
         return GateResult(kind, "VIOLATION", "-", affected, evidence.call_sites, details)
     if gaps := gaps or _shortfalls(counts):
         return GateResult(kind, "NOT_ASSESSED", gaps[0], details=_details(gaps, evidence))
-    passed = (
-        f"{counts['values']} path and query values of {counts['requestsWithValues']} requests were compared with"
-        f" {counts['checks']} texts, {counts['sqlChecks']} of them SQL statements, and none reached a watched sink as"
-        " it was sent."
+    return GateResult(kind, "PASS", details=(_passed(counts),))
+
+
+def _passed(counts: Mapping[str, int]) -> str:
+    return (
+        f"{counts['values']} held values ({MIN_LENGTH} to {MAX_LENGTH} characters) of {counts['requestsWithValues']}"
+        f" requests were compared with {counts['checks']} texts of their own request, {counts['sqlChecks']} of them SQL"
+        " statements; none of the compared texts contained one as it was sent."
+        f" {counts['tooShort']} shorter values were not compared. Watched: {', '.join(WATCHED)}."
+        " Calls that are not listed or were not made are not judged."
     )
-    return GateResult(kind, "PASS", details=(passed,))
 
 
 def _gaps(evidence: Evidence) -> list[Reason]:
@@ -357,10 +370,10 @@ def _counters(value: object) -> Evidence:
     omitted = _count(report["omitted"])
     if _count(report["matched"]) != len(_list(report["rows"])) + omitted:
         raise _Gap("ERROR")
-    _count(report["requestValuesTooShort"])  # a stated limit, so for a reader: it only has to be a count
     counts = {
         "requestsWithValues": _count(report["requestsWithValues"]),
         "values": _count(report["requestValuesHeld"]),
+        "tooShort": _count(report["requestValuesTooShort"]),  # a stated limit: any count of them passes
         "checks": _count(report["requestValueChecks"]),
         "sqlChecks": _count(report["requestValueSqlChecks"]),
         "unconfirmed": _count(report["unconfirmedSinkMatches"]),

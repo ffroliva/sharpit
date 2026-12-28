@@ -109,6 +109,7 @@ CLIENTS = (
         ),
     ),
 )
+WATCHED = tuple(watch.name for spec in CLIENTS for watch in spec.watches)
 
 
 class ClientSink(CheckGroup):

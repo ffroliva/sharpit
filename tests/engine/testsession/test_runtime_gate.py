@@ -590,14 +590,23 @@ def test_all_that_is_wrong_is_told_the_first_code_first() -> None:
     ]  # fmt: skip
 
 
-def test_a_pass_is_one_sentence_over_the_requests_that_held_values() -> None:
+def test_a_pass_says_what_was_compared_and_what_was_not() -> None:
     values = request_values(requests=2, values=6, checks=9, sqlChecks=4, valuesTooShort=2)
     (result,) = gate.evaluate([SINK_KIND], _sinks(**values), _view(requests=3))
     assert result.status == "PASS"
-    assert result.details == (
-        "6 path and query values of 2 requests were compared with 9 texts, 4 of them SQL statements, and none reached a"
-        " watched sink as it was sent.",
+    assert result.details[0] == (
+        "6 held values (4 to 256 characters) of 2 requests were compared with 9 texts of their own request, 4 of them"
+        " SQL statements; none of the compared texts contained one as it was sent. 2 shorter values were not compared."
+        f" Watched: {', '.join(gate.WATCHED)}. Calls that are not listed or were not made are not judged."
     )
+
+
+def test_the_shorter_values_of_several_applications_are_added() -> None:
+    parts = [gate.read(_sinks(**request_values(requests=1, values=1, checks=1, sqlChecks=1, **short)), _view())
+             for short in ({"valuesTooShort": 2}, {"valuesTooShort": 3}, {})]  # fmt: skip
+    (result,) = gate.judge([SINK_KIND], gate.merge(parts))
+    assert result.status == "PASS"
+    assert " 5 shorter values were not compared. " in result.details[0]
 
 
 # --- a violation in evidence that is not sound

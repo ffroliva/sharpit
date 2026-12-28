@@ -40,6 +40,7 @@ from sharpit.engine.sensors.sinks.values import (
 
 SOURCE = "files"
 _RENAME = "os.rename"
+WATCHED = ("open", "os.remove", _RENAME, "shutil.copyfile")  # events that have the name of the call that raises them
 _FOLD = os.name == "nt"
 _MAX_PATTERN = 200  # SideEffects.MAX_PATTERN
 _ID_RUNS = re.compile(  # SideEffects.collapse: a JWT-like tail, a uuid, or any alphanumeric run
@@ -189,7 +190,7 @@ def _is_import(path: str) -> bool:
 
 class FilesSensor:
     name = SOURCE
-    events = ("open", "os.remove", _RENAME, "shutil.copyfile")
+    events = WATCHED
 
     def __init__(
         self,

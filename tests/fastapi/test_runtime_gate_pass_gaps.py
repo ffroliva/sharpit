@@ -584,7 +584,7 @@ def test_the_pass_counts_only_requests_that_held_a_value(planted: Callable[..., 
             assert client.get("/health").status_code == 200
         result = _judge(clinic.answers(client))
     assert result.status == "PASS"
-    assert result.details == (
-        "1 path and query values of 1 requests were compared with 1 texts, 1 of them SQL statements, and none reached a"
-        " watched sink as it was sent.",
+    assert result.details[0].startswith(
+        "1 held values (4 to 256 characters) of 1 requests were compared with 1 texts of their own request, 1 of them"
+        " SQL statements; none of the compared texts contained one as it was sent. 0 shorter values were not compared."
     )
