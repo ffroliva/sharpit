@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -226,14 +226,8 @@ class DependencyTrackVulnerabilityProvider:
             outcome = self._read(transport, request, deadline, upload)
         # PARTIAL as for a package that Snyk does not confirm or Nexus IQ does not recognize
         status = "PARTIAL" if outcome.status == "SCANNED" else outcome.status
-        return ScanOutcome(
-            status=status,
-            message=outcome.message + sent,
-            packages_scanned=outcome.packages_scanned,
-            dependencies=outcome.dependencies,
-            raw_aliases=outcome.raw_aliases,
-            deadline_message=outcome.deadline_message,
-            limitations=(UNCONFIRMED,),
+        return replace(  # NOSONAR - a listed copy drops new fields
+            outcome, status=status, message=outcome.message + sent, limitations=(UNCONFIRMED,)
         )
 
     def _read_after_refusal(
@@ -245,21 +239,12 @@ class DependencyTrackVulnerabilityProvider:
         except Exception as error:  # the service's text for it says that the list may have been sent
             _LOG.warning("sharpit vulnerability provider failed (%s)", type(error).__name__)
             message = f"{DISPLAY_NAME} scan failed because of an unexpected provider error."
-            outcome = ScanOutcome.error(
-                message, 0, [ScannedDependency(package, []) for package in request.dependencies]
-            )
+            outcome = replace(failure(DISPLAY_NAME, request, ""), message=message)
         if outcome.status != "ERROR":
             return outcome  # the refusal is one of its reasons
         reason = upload.reason or ""
-        return ScanOutcome(
-            status=outcome.status,
-            message=f"{outcome.message} {reason[:1].upper()}{reason[1:]}.",
-            packages_scanned=outcome.packages_scanned,
-            dependencies=outcome.dependencies,
-            raw_aliases=outcome.raw_aliases,
-            deadline_message=outcome.deadline_message,
-            limitations=outcome.limitations,
-        )
+        detail = f"{outcome.message} {reason[:1].upper()}{reason[1:]}."
+        return replace(outcome, message=detail)  # NOSONAR - a listed copy drops new fields
 
     def _read(
         self,
