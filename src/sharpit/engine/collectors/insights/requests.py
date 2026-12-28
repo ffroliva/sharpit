@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 from sharpit.engine.collectors.insights.snapshot import LOSS_HORIZON_SLACK_MILLIS, Snapshot
 from sharpit.engine.collectors.insights.text import counted
@@ -35,6 +36,13 @@ class Request:
     thread: str | None = None
     children_sampled: bool = True  # False: its routine work was left out, so what it lacks is not known
     children: dict[str, list[dict[str, object]]] = field(default_factory=dict[str, list[dict[str, object]]])
+
+
+def _with_children(request: Request, children: dict[str, list[dict[str, object]]]) -> Request:
+    """``replace(request, children=children)`` without its look at each field: every kind copies all requests here."""
+    values: dict[str, Any] = dict(vars(request))
+    values["children"] = children
+    return Request(**values)
 
 
 class RequestIndex:
@@ -105,8 +113,7 @@ class RequestIndex:
         if (projected := self._projected.get((failures, sources))) is None:
             joins = {s: self.join(s, _source_events(snapshot, s)) for s in sources}
             projected = self._projected[failures, sources] = tuple(
-                # not ``replace``, which looks at each field of each request: every kind copies them all here
-                Request(**{**vars(r), "children": {s: joins[s].get(r.request_id, []) for s in sources}})
+                _with_children(r, {s: joins[s].get(r.request_id, []) for s in sources})
                 for r in (self.all_requests if failures else self.requests)
             )
         return projected
