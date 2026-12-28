@@ -51,6 +51,9 @@ SESSION = {
     "sid": "99",
 }
 POOL_FULL = "The application's connection pool had no free connection in time, so sharpit did not read this datasource."
+NO_CONNECTION = (
+    "sharpit got no connection in time: the application's connection pool was full or the server did not answer."
+)
 SECRETS = ("scott", "tiger", "db.internal", "text of the driver", "hunter2")
 
 
@@ -777,7 +780,7 @@ def test_the_pools_own_timeout_has_the_same_reason(monkeypatch: pytest.MonkeyPat
     assert report["dataSources"][0]["message"] == POOL_FULL
 
 
-def test_the_wall_timeout_while_waiting_for_a_connection_blames_the_pool(
+def test_the_wall_timeout_without_a_connection_names_both_possible_causes(
     ticks: Any, driver: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(service, "READ_BUDGET", 0.5)
@@ -807,7 +810,7 @@ def test_the_wall_timeout_while_waiting_for_a_connection_blames_the_pool(
 
     report, freed = asyncio.run(run())
     assert freed is True
-    assert _shown(report) == _failed(POOL_FULL)
+    assert _shown(report) == _failed(NO_CONNECTION)
     assert engine.pool.checkedout() == 0
 
 

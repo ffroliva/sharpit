@@ -45,6 +45,10 @@ TOO_MANY = f"Datasource collection is limited to {MAX_SOURCES} targets."
 WITHHELD = "Collection failed; driver/error text is withheld for safety."
 NOT_RESTORED = "Session restoration failed; the connection was discarded."
 POOL_FULL = "The application's connection pool had no free connection in time, so sharpit did not read this datasource."
+# a checkout that did not return: a full pool and a server that does not answer look alike
+NO_CONNECTION = (
+    "sharpit got no connection in time: the application's connection pool was full or the server did not answer."
+)
 _MESSAGES = {
     "DISABLED": "No supported Oracle SQLAlchemy engine was found.",
     "ERROR": "No Oracle datasource produced usable observations.",
@@ -150,7 +154,7 @@ async def _read(ctx: SharpitContext, policy: _Policy, comparisons: Comparisons, 
             source = await reader.read(name, shown, engine)
             if source is not None:
                 sources.append(source)
-            if source is None or source["status"] != "ERROR" or source["message"] == POOL_FULL:
+            if source is None or source["status"] != "ERROR" or source["message"] in (POOL_FULL, NO_CONNECTION):
                 pools.add(engine.pool)
     finally:
         # an abandoned worker already in collect asks nothing more; one that gets its connection late still sends
@@ -237,7 +241,7 @@ class _Reader:
             )
         except TimeoutError:
             # what was read is dropped: the thread may still write it, and a section that it did not reach looks empty
-            reason = (dbread.BUDGET_RAN_OUT if started else POOL_FULL) if self.budget.exhausted() else WITHHELD
+            reason = (dbread.BUDGET_RAN_OUT if started else NO_CONNECTION) if self.budget.exhausted() else WITHHELD
             return empty_data_source(shown, reason)
         except Exception as exc:  # noqa: BLE001 - every failure of one engine is that engine's entry
             if not finished:
