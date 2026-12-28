@@ -231,6 +231,7 @@ def test_offer_happens_outside_the_recorder_lock(monkeypatch: pytest.MonkeyPatch
         return original(*args, **kwargs)
 
     monkeypatch.setattr(journal, "offer_flat", probe_lock)
+    recorder.journal = journal  # the recorder keeps the method it finds when the journal is set
     try:
         with engine.begin():
             pass
@@ -250,7 +251,6 @@ def test_transaction_event_carries_failure_class_never_error_text() -> None:
         recorder = handle.context.capture.transactions
         assert isinstance(recorder, transactions.TransactionRecorder)
         entry_id = recorder.begin(
-            1,
             parent=None,
             method="orders:save",
             thread="MainThread",
@@ -323,7 +323,9 @@ def test_offer_failure_never_reaches_the_host(
 ) -> None:
     handle, engine = _install()
     journal = handle.context.capture.journal
+    recorder = handle.context.capture.transactions
     assert journal is not None
+    assert recorder is not None
 
     def boom(*_args: Any, **_kwargs: Any) -> bool:
         raise RuntimeError("journal failure")
@@ -331,10 +333,12 @@ def test_offer_failure_never_reaches_the_host(
     try:
         with monkeypatch.context() as patch:
             patch.setattr(journal, "offer_flat", boom)
+            recorder.journal = journal  # the recorder keeps the method it finds when the journal is set
             with caplog.at_level("WARNING", logger="sharpit"), engine.begin():
                 pass
         assert "transaction journal" in caplog.text
         assert _records(handle) == ()
+        recorder.journal = journal
         with engine.begin():
             pass
         assert len(_records(handle)) == 1
@@ -556,11 +560,11 @@ def test_rolled_back_transaction_is_failed_or_slow_only_with_error_or_slow() -> 
         recorder = handle.context.capture.transactions
         assert isinstance(recorder, transactions.TransactionRecorder)
         err_id = recorder.begin(
-            1, parent=None, method="orders:err", thread="MainThread", trace_id=None, connection_id="c1"
+            parent=None, method="orders:err", thread="MainThread", trace_id=None, connection_id="c1"
         )
         recorder.end(err_id, "ROLLED_BACK", RollbackCause("secret"))
         slow_id = recorder.begin(
-            2, parent=None, method="orders:slow", thread="MainThread", trace_id=None, connection_id="c1"
+            parent=None, method="orders:slow", thread="MainThread", trace_id=None, connection_id="c1"
         )
         time.sleep(0.02)
         recorder.end(slow_id, "ROLLED_BACK")
@@ -582,7 +586,6 @@ def test_unknown_outcome_is_offered_with_an_unknown_boundary() -> None:
         recorder = handle.context.capture.transactions
         assert isinstance(recorder, transactions.TransactionRecorder)
         entry_id = recorder.begin(
-            1,
             parent=None,
             method="orders:orphan",
             thread="MainThread",
@@ -614,9 +617,9 @@ def test_evicted_open_row_offers_nothing() -> None:
         max_entries=1,
         journal=journal,
     )
-    first_id = recorder.begin(1, parent=None, method="m1", thread="MainThread", trace_id=None, connection_id="c1")
-    second_id = recorder.begin(1, parent=None, method="m2", thread="MainThread", trace_id=None, connection_id="c1")
-    _ = recorder.begin(1, parent=None, method="m3", thread="MainThread", trace_id=None, connection_id="c1")
+    first_id = recorder.begin(parent=None, method="m1", thread="MainThread", trace_id=None, connection_id="c1")
+    second_id = recorder.begin(parent=None, method="m2", thread="MainThread", trace_id=None, connection_id="c1")
+    _ = recorder.begin(parent=None, method="m3", thread="MainThread", trace_id=None, connection_id="c1")
     assert journal.records("transaction") == ()
     recorder.end(first_id, "COMMITTED")
     assert journal.records("transaction") == ()
@@ -637,7 +640,7 @@ def test_paused_panel_bounds_open_rows_and_counts_evicted_journal_drops() -> Non
         journal=journal,
     )
     for i in range(6):
-        recorder.begin(i, parent=None, method=f"m{i}", thread="MainThread", trace_id=None, connection_id=f"c{i}")
+        recorder.begin(parent=None, method=f"m{i}", thread="MainThread", trace_id=None, connection_id=f"c{i}")
 
     assert len(recorder._open) <= 4  # noqa: SLF001
     assert journal.status()["dropped"].get("transaction", 0) == 2
@@ -654,10 +657,10 @@ def test_evicted_open_row_exceeding_bound_counts_dropped_and_clear_does_not() ->
         max_entries=1,
         journal=journal,
     )
-    recorder.begin(1, parent=None, method="m1", thread="MainThread", trace_id=None, connection_id="c1")
-    second_id = recorder.begin(2, parent=None, method="m2", thread="MainThread", trace_id=None, connection_id="c2")
+    recorder.begin(parent=None, method="m1", thread="MainThread", trace_id=None, connection_id="c1")
+    second_id = recorder.begin(parent=None, method="m2", thread="MainThread", trace_id=None, connection_id="c2")
     recorder.begin(
-        3, parent=None, method="m3", thread="MainThread", trace_id=None, connection_id="c3", journal_offer=False
+        parent=None, method="m3", thread="MainThread", trace_id=None, connection_id="c3", journal_offer=False
     )
     assert journal.status()["dropped"].get("transaction", 0) == 1
 
@@ -678,11 +681,11 @@ def test_clear_empties_finished_buffer_and_records_in_flight_rows_in_panel_on_en
         max_entries=2,
         journal=journal,
     )
-    t0 = recorder.begin(0, parent=None, method="m0", thread="MainThread", trace_id=None, connection_id="c0")
+    t0 = recorder.begin(parent=None, method="m0", thread="MainThread", trace_id=None, connection_id="c0")
     recorder.end(t0, "COMMITTED")
-    t1 = recorder.begin(1, parent=None, method="m1", thread="MainThread", trace_id=None, connection_id="c1")
+    t1 = recorder.begin(parent=None, method="m1", thread="MainThread", trace_id=None, connection_id="c1")
     t2 = recorder.begin(
-        2, parent=None, method="m2", thread="MainThread", trace_id=None, connection_id="c2", journal_offer=False
+        parent=None, method="m2", thread="MainThread", trace_id=None, connection_id="c2", journal_offer=False
     )
     recorder.clear()
     assert recorder.report()["entries"] == []
@@ -861,7 +864,6 @@ def test_evicted_open_row_with_request_id_offers_incomplete_stub_and_counts_drop
         journal=journal,
     )
     recorder.begin(
-        1,
         parent=None,
         method="hold",
         thread="MainThread",
@@ -869,8 +871,8 @@ def test_evicted_open_row_with_request_id_offers_incomplete_stub_and_counts_drop
         connection_id="c1",
         request_id="req-hold",
     )
-    recorder.begin(2, parent=None, method="open1", thread="MainThread", trace_id=None, connection_id="c2")
-    recorder.begin(3, parent=None, method="open2", thread="MainThread", trace_id=None, connection_id="c3")
+    recorder.begin(parent=None, method="open1", thread="MainThread", trace_id=None, connection_id="c2")
+    recorder.begin(parent=None, method="open2", thread="MainThread", trace_id=None, connection_id="c3")
 
     assert journal.status()["dropped"].get("transaction", 0) == 1
     records = journal.records("transaction")
@@ -991,7 +993,7 @@ def test_rebind_journal_mid_finish_keeps_offer_flat_consistent_with_captured_jou
     j2 = FlatJournal()
     j1 = PlainJournal(on_accepts=lambda: setattr(recorder, "journal", j2))
     recorder.journal = j1
-    entry_id = recorder.begin(1, parent=None, method="m1", thread="MainThread", trace_id=None, connection_id="c1")
+    entry_id = recorder.begin(parent=None, method="m1", thread="MainThread", trace_id=None, connection_id="c1")
     recorder.end(entry_id, "COMMITTED")
 
     assert len(j1.offered) == 1

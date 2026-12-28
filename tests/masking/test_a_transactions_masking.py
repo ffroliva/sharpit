@@ -7,7 +7,7 @@ from sharpit.engine.masking import MASK, Exposure, Masker
 def test_error_message_masked() -> None:
     recorder = TransactionRecorder(Masker(Exposure.MASKED, True, None), application=lambda: None)
     entry_id = recorder.begin(
-        1, parent=None, method="orders:create", thread="MainThread", trace_id=None, connection_id="db-1"
+        parent=None, method="orders:create", thread="MainThread", trace_id=None, connection_id="db-1"
     )
     recorder.end(entry_id, "UNKNOWN", RuntimeError("failed at postgresql://user:secret@db.local/app"))
     message = recorder.report()["entries"][0]["errorMessage"]

@@ -6,36 +6,6 @@ import sys
 from typing import Any
 
 
-def build_row(
-    entry_id: int,
-    key: int,
-    parent: int | None,
-    method: str,
-    thread: str,
-    trace_id: str | None,
-    connection_id: str | None,
-    request_id: str | None,
-    otel_trace_id: str | None,
-    now: int,
-    start_ns: int,
-) -> dict[str, Any]:
-    row = _ROW_TEMPLATE.copy()
-    row["id"] = entry_id
-    row["methodName"] = method or "unknown"
-    row["propagation"] = "PARTICIPATING" if parent is not None else "NEW"
-    row["startTimestamp"] = now // 1_000_000
-    row["parentId"] = parent
-    row["thread"] = thread
-    row["traceId"] = trace_id
-    row["_startedNs"] = now
-    row["_startNanos"] = start_ns
-    row["_connectionId"] = connection_id
-    row["_key"] = key
-    row["_requestId"] = request_id
-    row["_otelTraceId"] = otel_trace_id
-    return row
-
-
 def failed(row: dict[str, Any], status: str) -> bool:
     """Whether the row of a request that is not sampled ends without a known outcome, or is rolled back by an exception
     that was not being handled when it began. SQLAlchemy also rolls back what is closed without a commit, as every
@@ -49,55 +19,45 @@ def failed(row: dict[str, Any], status: str) -> bool:
     return status == "UNKNOWN" or (status == "ROLLED_BACK" and raised is not None and id(raised) != row["_handling"])
 
 
-# Every row key in order, the constant fields set: ``build_row`` copies it, which is cheaper than a display of more
-# than 15 keys (CPython builds those pair by pair).
-_ROW_TEMPLATE: dict[str, Any] = {
+def shown(row: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
+    """The report's ``keys`` of ``row``, those that a recorder leaves to the read added."""
+    entry = {
+        "propagation": "NEW" if row["parentId"] is None else "PARTICIPATING",
+        "isolation": "UNKNOWN",  # never queried; BootUI reports UNKNOWN when it cannot tell
+        "startTimestamp": row["_startedNs"] // 1_000_000,
+        "connectionCount": 1,
+        "readOnly": None,
+        "errorMessage": None,
+    } | row
+    return {key: entry[key] for key in keys}
+
+
+# What every row holds: a recorder's ``begin`` copies it, which is cheaper than a display of more than 15 keys (CPython
+# builds those pair by pair), and fills it in place, which saves a call. A dict of up to 21 keys takes 464 bytes and one
+# of 22 takes 832, so what the report can derive is left to ``shown``, and two keys are set only when they are needed:
+# "errorMessage", and "_handling" of a request that is not sampled (its presence says so).
+ROW_TEMPLATE: dict[str, Any] = {
     "id": None,
     "methodName": None,
-    "propagation": None,
-    "isolation": "UNKNOWN",  # never queried; BootUI reports UNKNOWN when it cannot tell
     "status": "OPEN",
-    "startTimestamp": None,
     "endTimestamp": None,
     "durationMillis": 0,
     "parentId": None,
     "thread": None,
     "traceId": None,
     "sqlStatementCount": 0,
-    "connectionCount": 1,
-    "readOnly": None,
     "slow": False,
     "connectionHeld": False,
-    "errorMessage": None,
     "_startedNs": None,
     "_startNanos": None,
     "_connectionId": None,
-    "_key": None,
     "_requestId": None,
     "_otelTraceId": None,
     "_panel": None,
     "_inBuffer": None,
     "_savepoint": None,
     "_journal": None,
-    "_sqlStart": None,
-    "_sqlEpoch": None,
-    "_sampled": True,
-    "_handling": None,
+    # SQL Trace's cursor and epoch at the begin. An odd epoch is a pause, so the count is unknown; it stays so for a
+    # request that is not sampled, which left its statements out of the SQL Trace rows.
+    "_sql": (0, 1),
 }
-
-INTERNAL_KEYS = (
-    "_startedNs",
-    "_startNanos",
-    "_connectionId",
-    "_key",
-    "_requestId",
-    "_otelTraceId",
-    "_panel",
-    "_inBuffer",
-    "_savepoint",
-    "_journal",
-    "_sqlStart",
-    "_sqlEpoch",
-    "_sampled",
-    "_handling",
-)
